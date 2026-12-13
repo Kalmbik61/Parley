@@ -26,7 +26,7 @@ import { spawnPty, type ExitInfo } from '../pty/pty-process.js';
 import {
   OWN_CA_FILE, OWN_PREFLIGHT_LEAK, OWN_SANDBOX_DEFAULT_GATE, OWN_SANDBOX_PROBES_NOT_RUN, OWN_TOKEN_FILE, OWN_SANDBOX_PROFILE_FILE, findRealGitDir, ownSandboxProblem,
   ownSandboxProbesBlock, ownSandboxProbesReason, ownSandboxRunId,
-  parleyCodeRoots, prepareOwnSandboxRun, reapOwnCopies, secretLines, secretStrings,
+  parleyCodeRoots, parleyServerRoots, prepareOwnSandboxRun, reapOwnCopies, secretLines, secretStrings,
 } from './run.js';
 
 const exec = promisify(execFile);
@@ -126,6 +126,18 @@ describe('мелкие части запуска', () => {
     const repo = fileURLToPath(new URL('../../../../', import.meta.url));
     expect(roots).toContain(path.resolve(repo));
   });
+  it('читающему запуску — без корня рабочей копии: зависимости и сборка двух пакетов; в установленном приложении корни прежние', () => {
+    const repo = path.resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
+    const roots = parleyServerRoots();
+    expect(roots).not.toContain(repo);
+    expect(roots).toContain(path.join(repo, 'packages', 'core', 'dist'));
+    expect(roots.filter(root => root.startsWith(`${repo}${path.sep}`)).map(root => path.relative(repo, root)).sort()).toEqual([
+      'node_modules', 'packages/core/dist', 'packages/core/node_modules', 'packages/core/package.json',
+      'packages/protocol/dist', 'packages/protocol/node_modules', 'packages/protocol/package.json',
+    ]);
+    const installed = '/Applications/Parley.app/Contents/Resources/core/dist/mcp/server.js';
+    expect(parleyServerRoots(installed, '/opt/node/bin/node')).toEqual(parleyCodeRoots(installed, '/opt/node/bin/node'));
+  });
 });
 
 // --- Под настоящим sandbox-exec ---
@@ -206,7 +218,7 @@ describe.skipIf(unavailable !== undefined)('запуск под общей пе�
   });
 
   /** Новая попытка (настоящая `makeCopy`), сессия зарегистрирована в приёмнике с журналом, запуск подготовлен. */
-  async function prepared(script: string, args: string[], cliAdapter = adapter(), env: Record<string, string> = {}) {
+  async function prepared(script: string, args: string[], cliAdapter = adapter(), env: Record<string, string> = {}, over: { headless?: boolean } = {}) {
     attempt += 1;
     const copy = await makeCopy({ projectPath, root: path.join(root, 'work'), recordId: 'bd-1', attempt });
     const ref = { projectPath, workId: 'w-0001', sessionId: `s-0${attempt}` };
@@ -216,7 +228,7 @@ describe.skipIf(unavailable !== undefined)('запуск под общей пе�
       adapter: cliAdapter, clonePath: copy.clonePath, projectPath, hostPort: Number(new URL(hookUrl).port),
       inherited: process.env,
       planEnv: { ...env, PARLEY_HOOK_TOKEN: token, PARLEY_SESSION_ID: ref.sessionId, TMPDIR: path.join(copy.clonePath, '.parley-tmp'), HOOK_URL: hookUrl },
-      cli: '/bin/sh', args: ['-c', script, 'sh', ...args],
+      cli: '/bin/sh', args: ['-c', script, 'sh', ...args], ...over,
     });
     return { copy, ref, run, events: path.join(workPaths(projectPath, 'w-0001').events, `${ref.sessionId}.jsonl`) };
   }
@@ -230,6 +242,23 @@ describe.skipIf(unavailable !== undefined)('запуск под общей пе�
     await new Promise((resolve) => setTimeout(resolve, 50));
     return { out: out.replace(/\r/g, ''), exit };
   }
+
+  it('без терминала: сразу sandbox-exec, а профиль теряет только правило TTY', async () => {
+    const terminal = await prepared('true', []);
+    const headless = await prepared('echo HEADLESS', [], adapter(), {}, { headless: true });
+    try {
+      expect([headless.run.command, headless.run.args[0]]).toEqual([SANDBOX_EXEC, '-f']);
+      const profile = async (run: typeof terminal.run) => (await fs.readFile(path.join(run.attempt, OWN_SANDBOX_PROFILE_FILE), 'utf8')).split('\n');
+      const withTty = await profile(terminal.run);
+      expect(withTty.filter(line => line.includes('(param "TTY")'))).toHaveLength(1);
+      expect(await profile(headless.run)).toEqual(withTty.filter(line => !line.includes('(param "TTY")')));
+      const { stdout } = await exec(headless.run.command, headless.run.args, { cwd: headless.run.cwd, env: headless.run.env });
+      expect(stdout).toContain('HEADLESS');
+    } finally {
+      await terminal.run.finish({ exitCode: 0 });
+      await headless.run.finish({ exitCode: 0 });
+    }
+  });
 
   it('команда: обёртка, затем sandbox-exec -f <профиль>; профиль в папке попытки, вне копии и state', async () => {
     const { run, copy } = await prepared('true', []);

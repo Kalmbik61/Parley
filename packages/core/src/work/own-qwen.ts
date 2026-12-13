@@ -8,8 +8,9 @@
 import path from 'node:path';
 
 import { MCP_SERVER_NAME } from '../names.js';
+import { AGENT_RUN_MCP_NAME } from '../parley-agents/run-tools.js';
 import type { McpStdioServer } from './mcp-config.js';
-import type { OwnCliAdapter, OwnHeldToken, OwnLoginAccount } from './own-adapter.js';
+import type { OwnCliAdapter, OwnHeldToken, OwnLoginAccount, OwnReadRun } from './own-adapter.js';
 import { OwnLoginError, OwnProjectFileError } from './own-codex.js';
 import { QWEN_HOOK_EVENTS, QWEN_SYSTEM_SETTINGS_ENV } from './qwen-settings-file.js';
 import { feedHook, HOOK_TOKEN_ENV } from './settings-file.js';
@@ -97,11 +98,16 @@ const MCP_TOOL_MS = (30 * 60 + 60) * 1000;
  * Прокси дописывает засев: его порт известен только там. Хуки — только HTTP: журнал сессии за процесс пишет хост.
  */
 export function ownQwenSettings(server: McpStdioServer, hookUrl: string): string {
+  return qwenSettings({ name: MCP_SERVER_NAME, server, disabled: OWN_QWEN_TOOLS_OFF, hookUrl });
+}
+
+/** Настройки запуска с одним сервером MCP. Без `hookUrl` хуков нет вовсе (запуск чтения). */
+function qwenSettings({ name, server, disabled, hookUrl }: { name: string; server: McpStdioServer; disabled: readonly string[]; hookUrl?: string }): string {
   return `${JSON.stringify({
     ...QUIET,
     model: { catalogRefresh: false },
     tools: {
-      approvalMode: 'yolo', toolSearch: { enabled: false }, webSearch: { enabled: false }, disabled: OWN_QWEN_TOOLS_OFF,
+      approvalMode: 'yolo', toolSearch: { enabled: false }, webSearch: { enabled: false }, disabled,
       // Свой терминал для команд под профилем не открыть.
       shell: { enableInteractiveShell: false },
       // Проект мог бы задать: свою песочницу, белый список инструментов и программу, которую CLI запускает на старте.
@@ -109,12 +115,12 @@ export function ownQwenSettings(server: McpStdioServer, hookUrl: string): string
     },
     experimental: { cron: false, artifact: false, generatedUi: false, emitToolUseSummaries: false },
     ui: { enableFollowupSuggestions: false },
-    security: { auth: { selectedType: 'qwen-subscription', enforcedType: 'qwen-subscription' }, allowedHttpHookUrls: [hookUrl] },
+    security: { auth: { selectedType: 'qwen-subscription', enforcedType: 'qwen-subscription' }, ...(hookUrl === undefined ? {} : { allowedHttpHookUrls: [hookUrl] }) },
     // Одного флага `--allowed-mcp-server-names` мало: при смене настроек на ходу CLI оставляет из него то, что есть и в этом списке.
-    mcp: { allowed: [MCP_SERVER_NAME] },
-    mcpServers: { [MCP_SERVER_NAME]: { command: server.command, args: server.args, env: server.env, trust: true, timeout: MCP_TOOL_MS } },
-    disableAllHooks: false,
-    hooks: Object.fromEntries(QWEN_HOOK_EVENTS.map(event => [event, [{ hooks: [feedHook(hookUrl, event, HOOK_TOKEN_ENV)] }]])),
+    mcp: { allowed: [name] },
+    mcpServers: { [name]: { command: server.command, args: server.args, env: server.env, trust: true, timeout: MCP_TOOL_MS } },
+    disableAllHooks: hookUrl === undefined,
+    ...(hookUrl === undefined ? {} : { hooks: Object.fromEntries(QWEN_HOOK_EVENTS.map(event => [event, [{ hooks: [feedHook(hookUrl, event, HOOK_TOKEN_ENV)] }]])) }),
   }, null, 2)}\n`;
 }
 
@@ -215,3 +221,29 @@ export const qwenOwnAdapter: OwnCliAdapter = {
   readAllow: home => [path.join(home, '.local', 'lib', 'qwen-code')],
   secretEnv: [],
 };
+
+// ---- запуск чтения (этап 13) ----
+
+/** Запуск чтения выключает и то, что у `own` остаётся: файлы, командную строку, память и прочие встроенные инструменты 0.29.6. */
+const READ_TOOLS_OFF: readonly string[] = [
+  ...OWN_QWEN_TOOLS_OFF,
+  'read_file', 'write_file', 'edit', 'notebook_edit', 'run_shell_command', 'glob', 'grep_search', 'list_directory', 'zoom_image',
+  'read_mcp_resource', 'manage_memory', 'search_memory', 'save_memory', 'todo_write', 'monitor', 'task_stop', 'lsp', 'tool_search',
+  'structured_output', 'workflow',
+];
+
+/** `qwen -p`: тот же вход и окружение, что у `own`; настройки с токеном — в папке попытки, для CLI только на чтение. */
+export function qwenReadAdapter(run: OwnReadRun): OwnCliAdapter {
+  const settings = qwenSettings({ name: AGENT_RUN_MCP_NAME, server: run.server, disabled: READ_TOOLS_OFF });
+  const adapter: OwnCliAdapter = {
+    ...qwenOwnAdapter,
+    args: [
+      '-p', run.prompt, '--output-format', 'stream-json', '--allowed-mcp-server-names', AGENT_RUN_MCP_NAME,
+      // Предел ходов — как у Claude.
+      '--system-prompt', run.system, '--max-session-turns', '100', ...(run.model === null ? [] : ['--model', run.model]),
+    ],
+    seed: input => ({ ...qwenOwnAdapter.seed!({ ...input, mcp: settings }), secrets: [run.token] }),
+  };
+  delete adapter.project;
+  return adapter;
+}

@@ -114,22 +114,26 @@ export async function ownSandboxProblem(gate: OwnSandboxGate, platform: NodeJS.P
  */
 export function ownSandboxRunId(attempt: string): string {
   const hash = createHash('sha256').update(attempt).digest('hex').slice(0, 12);
-  return `${path.basename(path.dirname(attempt))}-${path.basename(attempt)}-${hash}`;
+  // Метка не длиннее 64 знаков: у длинных имён обрезается читаемая часть, различает запуски хеш.
+  return `${`${path.basename(path.dirname(attempt))}-${path.basename(attempt)}`.slice(0, 51)}-${hash}`;
 }
 
-/**
- * Процессы запусков, которые остались от прошлого хоста: копии записи (`agent-copies/<запись>`) с профилем общей песочницы.
- * `null` — никого не осталось, иначе причина.
- */
+/** Процессы прошлого хоста в одной папке попытки с профилем общей песочницы. `null` — никого не осталось, иначе причина. */
+export async function reapOwnAttempt(attempt: string): Promise<string | null> {
+  // Прошлый хост упал между подготовкой и обёрткой: токен остался на диске.
+  await fs.rm(path.join(attempt, OWN_TOKEN_FILE), { force: true }).catch(() => {});
+  if (!existsSync(path.join(attempt, OWN_SANDBOX_PROFILE_FILE))) return null;
+  const result = await reapOwnSandbox(ownSandboxRunService(ownSandboxRunId(await fs.realpath(attempt))));
+  return result.ok ? null : result.error;
+}
+
+/** То же по всем копиям записи (`agent-copies/<запись>`). */
 export async function reapOwnCopies(recordDir: string): Promise<string | null> {
   const names = await fs.readdir(recordDir).catch(() => [] as string[]);
   const failures: string[] = [];
   for (const name of names) {
-    // Прошлый хост упал между подготовкой и обёрткой: токен остался на диске.
-    await fs.rm(path.join(recordDir, name, OWN_TOKEN_FILE), { force: true }).catch(() => {});
-    if (!existsSync(path.join(recordDir, name, OWN_SANDBOX_PROFILE_FILE))) continue;
-    const result = await reapOwnSandbox(ownSandboxRunService(ownSandboxRunId(await fs.realpath(path.join(recordDir, name)))));
-    if (!result.ok) failures.push(result.error);
+    const failure = await reapOwnAttempt(path.join(recordDir, name));
+    if (failure !== null) failures.push(failure);
   }
   return failures.length === 0 ? null : failures.join('; ');
 }
@@ -170,6 +174,20 @@ export function parleyCodeRoots(entry: string = MCP_SERVER_ENTRY, execPath: stri
   }
   // Без корня рабочей копии — пакет сервера (`…/core/dist/mcp/server.js` → `…/core`).
   return [...roots, path.dirname(path.dirname(path.dirname(entry)))];
+}
+
+/**
+ * Корни для читающего запуска (13.4). Проект может быть самой рабочей копией Parley, а разрешение её корня сняло бы запрет
+ * проекта; читающему CLI из неё нужно только то, что грузит сервер MCP: зависимости и сборка двух пакетов.
+ * Исключение, только в разработке: когда проект — сама эта копия, CLI всё же читает внутри проекта то, что здесь
+ * перечислено (`node_modules` корня; `dist`, `node_modules` и `package.json` пакетов `core` и `protocol`). У
+ * установленного приложения код Parley лежит вне проекта.
+ */
+export function parleyServerRoots(entry: string = MCP_SERVER_ENTRY, execPath: string = process.execPath): string[] {
+  const [node, root] = parleyCodeRoots(entry, execPath) as [string, string];
+  if (!existsSync(path.join(root, 'pnpm-workspace.yaml'))) return [node, root];
+  const packages = ['core', 'protocol'].flatMap(name => ['dist', 'node_modules', 'package.json'].map(part => path.join(root, 'packages', name, part)));
+  return [node, path.join(root, 'node_modules'), ...packages];
 }
 
 /**
@@ -369,12 +387,16 @@ export interface OwnSandboxRunInput {
   mcp?: string;
   /** Входы, которые держит хост: нужны адаптеру с `login.held`. */
   logins?: HeldLogins;
+  /** Те же строки, что идут в файл секретов, — каждый раз до того, как CLI увидит вход: чтобы вырезать их из текстов. */
+  onSecrets?(lines: readonly string[]): void;
   /** Токен входа: нужен адаптеру с `token`. */
   token?: string;
   /** Свой адрес провайдера (Р6). */
   provider?: URL;
   /** Дом настоящего пользователя; по умолчанию — из каталога пользователей. */
   home?: string;
+  /** Запуск без терминала (трубы): обёртки нет, в профиле нет правила `TTY`. Остальное как всегда. */
+  headless?: boolean;
   /** Подмены для тестов. */
   startProxy?: (options: OwnProxyOptions) => Promise<OwnProxy>;
   /** Корень подставного сервера (PEM): добавляется к списку корней, не заменяет его. */
@@ -382,7 +404,7 @@ export interface OwnSandboxRunInput {
 }
 
 export interface OwnSandboxRun {
-  /** Команда для pty: обёртка терминала, затем `sandbox-exec` (`OWN_SANDBOX_TTY_WRAPPER`). */
+  /** Команда для pty: обёртка терминала, затем `sandbox-exec` (`OWN_SANDBOX_TTY_WRAPPER`); без терминала — сразу `sandbox-exec`. */
   command: string;
   args: string[];
   env: Record<string, string>;
@@ -446,8 +468,10 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
   let writerReady: (writer: BoxedWriter | null) => void = () => {};
   const writer = new Promise<BoxedWriter | null>((resolve) => { writerReady = resolve; });
   const held = input.adapter.login.held === undefined ? undefined : await holdLogin(input, state, attempt, async (text) => {
+    const lines = searchable(secretStrings(text));
+    input.onSecrets?.(lines);
     await ready;
-    await fs.appendFile(secretsFile, searchable(secretStrings(text)).map(line => `${line}\n`).join(''));
+    await fs.appendFile(secretsFile, lines.map(line => `${line}\n`).join(''));
   }, writer);
   if (held !== undefined) loginTexts.push(held.login.text);
   const domains = [...input.adapter.proxy.domains, ...(held?.account.domains ?? [])];
@@ -496,6 +520,7 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
       ...(token === undefined ? [] : [token]),
       ...input.adapter.secretEnv.flatMap(name => (env[name] === undefined ? [] : secretLines(env[name]!))),
     ]);
+    input.onSecrets?.(secrets);
     await fs.rm(secretsFile, { force: true });
     await fs.writeFile(secretsFile, secrets.length === 0 ? '' : `${secrets.join('\n')}\n`, { flag: 'wx', mode: 0o600 });
     secretsReady();
@@ -508,7 +533,7 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
     if (token !== undefined) await fs.writeFile(tokenFile, token, { flag: 'wx', mode: 0o600 });
     const sandbox = await ownSandboxProfile({
       copy: input.clonePath, state, attempt, runService, hostPort: input.hostPort, proxyPort: proxy.port,
-      tty: OWN_SANDBOX_TTY_FROM_WRAPPER,
+      ...(input.headless === true ? {} : { tty: OWN_SANDBOX_TTY_FROM_WRAPPER }),
       readAllow: [...ownToolReadAllow(home), ...input.adapter.readAllow(home), ...(gitDir === undefined ? [] : [gitDir]), ...(input.extraRead ?? [])],
       ...(token === undefined ? {} : { inputFile: tokenFile }),
       readDeny, project: input.projectPath, parleyState: stateDir(input.projectPath),

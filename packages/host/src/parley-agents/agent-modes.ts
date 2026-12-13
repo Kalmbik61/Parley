@@ -179,16 +179,23 @@ async function ownModeStatus(entry: ProviderEntry, session: AgentModeStatus, ver
   return problem === null ? { ok: true } : { ok: false, reason: ownSandboxText(problem).in(locale) };
 }
 
+/** `reads`: запись, готовность, версия (`agentRunReason`), затем песочница у тех, кто читает из неё; вход человека проверяет запуск. */
+async function readsModeStatus(entry: ProviderEntry, notReady: string | null, version: string | null, deps: AgentModeCheckDeps): Promise<AgentModeStatus> {
+  const reason = agentRunReason(entry, notReady, version);
+  if (reason !== null) return { ok: false, reason };
+  const problem = ownCopyKind(entry) === 'shared' ? await deps.sandbox() : null;
+  return problem === null ? { ok: true } : { ok: false, reason: ownSandboxText(problem).in(deps.locale) };
+}
+
 export async function agentModesFor(entry: ProviderEntry, deps: AgentModeCheckDeps): Promise<AgentModes> {
   const notReady = await deps.ready(entry);
   const version = deps.version(entry.runner.command);
-  const [readsReason, session] = await Promise.all([
-    agentRunReason(entry, notReady, version),
+  // Песочницу спрашивают и `reads`, и `own`: за один вызов — один вопрос.
+  let asked: Promise<OwnSandboxProblem | null> | undefined;
+  const once: AgentModeCheckDeps = { ...deps, sandbox: () => (asked ??= deps.sandbox()) };
+  const [reads, session] = await Promise.all([
+    readsModeStatus(entry, notReady, version, once),
     sessionModeStatus(entry, notReady, deps.locale),
   ]);
-  return {
-    reads: readsReason === null ? { ok: true } : { ok: false, reason: readsReason },
-    session,
-    own: await ownModeStatus(entry, session, version, deps),
-  };
+  return { reads, session, own: await ownModeStatus(entry, session, version, once) };
 }

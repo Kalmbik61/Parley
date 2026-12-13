@@ -4,6 +4,8 @@
  * запуска, стартует CLI с доказанным списком аргументов и очищенным окружением в нейтральной папке, читает поток
  * построчно и всегда за собой убирает: токен отозван, записи забраны, папка запуска удалена.
  *
+ * Codex, Kimi и Qwen идут в общей песочнице (`run-shared.ts`); условия ниже — про Claude, у них границу держит песочница.
+ *
  * Условия аудита этапа 0 (docs/audits/2026-12-07/agent-run-confinement.md, «Условия, при которых вердикт верен»),
  * каждое — правило здесь и тест рядом:
  * 1. аргументы дает только `agentRunCommand`, исполнитель ничего не добавляет;
@@ -22,6 +24,7 @@ import {
   agentRunEnv,
   agentRunMcpJson,
   agentRunPrompt,
+  ownCopyKind,
   parseAgentFile,
   parseClaudeLine,
   readParleyAgent,
@@ -37,6 +40,7 @@ import {
 } from '@parley/core';
 import { runTurn, type TurnHandle, type TurnSpec } from '../assistant/turn.js';
 import { agentRunBlockText } from './run-ready.js';
+import { startSharedRun, type SharedRun, type SharedRunDeps, type SharedRunEnd } from './run-shared.js';
 import type { RunRecord, RunTokens } from './run-tokens.js';
 import type { RunJournal } from './runs.js';
 
@@ -45,6 +49,8 @@ export const RUN_MINUTES_DEFAULT = 10;
 export const RUN_WATCH_MS = 30_000;
 /** Сколько процесс может жить после записанного `finish`: потом он отменяется (итог остаётся записанным `finish`). */
 export const RUN_FINISH_GRACE_MS = 15_000;
+/** Как часто смотрим, есть ли чего ждать от CLI под песочницей. */
+const SHARED_WATCH_MS = 500;
 /** Сколько знаков текста модели хранится (только как запасной итог). */
 const TEXT_KEEP = 8000;
 /** Сколько знаков хвоста текста модели попадает в итог `no-result`. */
@@ -108,11 +114,13 @@ export interface RunExecutorDeps {
   launchEnv(entry: ProviderEntry): Promise<NodeJS.ProcessEnv>;
   binary(command: string): Promise<string>;
   tokens: RunTokens;
-  journal?: Pick<RunJournal, 'addNote'>;
+  journal?: Pick<RunJournal, 'addNote'> & Partial<Pick<RunJournal, 'redact'>>;
   /** База маршрута запуска (`<origin>/agent-run`); `null` — сервер хуков ещё не поднят. */
   endpointUrl(): string | null;
   /** Очередь запоминает pid; зовётся один раз после старта процесса. */
   started?(runId: string, pid: number | null): void;
+  /** Codex, Kimi и Qwen; без него их запуски не идут. */
+  shared?: SharedRunDeps;
   run?(spec: TurnSpec, onEvent: Parameters<typeof runTurn>[1]): TurnHandle;
   now?(): number;
   log?(line: string): void;
@@ -122,6 +130,8 @@ export interface RunExecutorDeps {
 type Stop =
   | { kind: 'cancelled' }
   | { kind: 'timeout' }
+  /** У CLI под песочницей ждать нечего: причину назовёт `run-shared.ts`. */
+  | { kind: 'provider' }
   | { kind: 'tool-escape' | 'unknown-event'; detail: string };
 
 /** Ошибка подготовки с текстом для человека: итог `start`. */
@@ -165,8 +175,10 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
     let signalStop: () => void = () => {};
     const stopped = new Promise<void>((resolve) => { signalStop = resolve; });
 
-    // Токен нигде не печатается; на случай, если CLI повторит его в stderr, из текстов он вырезается.
-    const scrub = (text: string): string => (token === '' ? text : text.split(token).join('[redacted]'));
+    let shared: SharedRun | null = null;
+    // Токен и вход нигде не печатаются; на случай, если CLI повторит их, из текстов они вырезаются.
+    const scrub = (text: string): string =>
+      [token, ...(shared?.secrets() ?? [])].reduce((result, secret) => (secret === '' ? result : result.split(secret).join('[redacted]')), text);
     let note = '';
     const flushNote = (): void => {
       if (note.trim()) deps.journal?.addNote(request.runId, scrub(note));
@@ -207,7 +219,7 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
     const empty = { calls: 0, toolRefs: [] as RunRecord['toolRefs'], usage: null, providerSessionId: null };
     const failed = (reason: RunFailure, summary: string, extra: Partial<RunResult> = {}): RunResult => {
       deps.log?.(`Agent run ${request.runId} failed: ${reason}`);
-      return { end: { state: 'failed', reason, summary: scrub(clip(summary, 2000)) }, agentHash, ...empty, ...extra };
+      return { end: { state: 'failed', reason, summary: clip(scrub(summary), 2000) }, agentHash, ...empty, ...extra };
     };
     const interrupted = (): RunResult => ({ end: { state: 'interrupted', summary: 'The run was cancelled.' }, agentHash, ...empty });
 
@@ -242,6 +254,8 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
       watch.unref();
       // Папку запуска убирает только тот, кто её создал (id запуска сначала проверен).
       let owned = false;
+      // Журнал шагов пишет маршрут инструментов: вход и токен он вырезает тем же `scrub`.
+      const unredact = deps.journal?.redact?.(request.runId, scrub);
       try {
         // 1. Агент.
         const parsed = request.draftText === undefined
@@ -266,23 +280,34 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         const systemPrompt = agentRunPrompt({
           name: agent.name, instructions: agent.instructions, task: request.task, project: request.projectPath, tools,
         });
-        let command: ReturnType<typeof agentRunCommand>;
-        try {
-          command = agentRunCommand(entry, {
-            prompt: `${TASK_PREFIX}${request.task}`,
-            ...(request.model === null ? {} : { model: request.model }),
-            mcpConfig: mcpFile,
-            systemPrompt,
-          });
-        } catch (error) {
-          return failed('start', (error as Error).message);
+        const prompt = `${TASK_PREFIX}${request.task}`;
+        const sharedDeps = ownCopyKind(entry) === 'shared' ? deps.shared : undefined;
+        // Команду Claude собирает только `agentRunCommand`; `null` при пути песочницы — аргументы даст её адаптер.
+        let command: ReturnType<typeof agentRunCommand> = null;
+        if (sharedDeps === undefined) {
+          try {
+            command = agentRunCommand(entry, {
+              prompt,
+              ...(request.model === null ? {} : { model: request.model }),
+              mcpConfig: mcpFile,
+              systemPrompt,
+            });
+          } catch (error) {
+            return failed('start', (error as Error).message);
+          }
+          if (command === null) return failed('provider-not-ready', `${entry.label} can't run agents without a person.`);
         }
-        if (command === null) return failed('provider-not-ready', `${entry.label} can't run agents without a person.`);
         const problem = await guard(deps.ready(entry));
         if (problem !== null) return failed('provider-not-ready', problem);
         // Версия — условие аудита; исполнитель проверяет её сам, сразу после `ready` и до всего остального в запуске.
-        const block = agentRunBlock(entry, await guard(deps.version(entry.runner.command)));
+        const version = await guard(deps.version(entry.runner.command));
+        const block = agentRunBlock(entry, version);
         if (block !== null) return failed('provider-not-ready', `${agentRunBlockText(entry, block)} (${block})`);
+        // Допуск песочницы и вход человека — до папки запуска.
+        if (sharedDeps !== undefined) {
+          const refusal = await guard(sharedDeps.admit(entry));
+          if (refusal !== null) return failed('provider-not-ready', refusal);
+        }
         const url = deps.endpointUrl();
         if (url === null) return failed('start', 'Parley is still starting — try again.');
         halt();
@@ -291,14 +316,15 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         owned = true;
         await guardFile(privateDir(path.join(deps.home, 'agents', 'runs')));
         await guardFile(privateDir(runDir));
-        // Нейтральная постоянная рабочая папка вне репозиториев git.
-        const workdir = path.join(deps.home, 'agents', 'workdir');
+        // Нейтральная рабочая папка вне репозиториев git: у Claude постоянная, под песочницей — своя у каждого запуска.
+        const workdir = sharedDeps === undefined ? path.join(deps.home, 'agents', 'workdir') : path.join(runDir, 'work');
         await guardFile(privateDir(workdir));
+        if (sharedDeps !== undefined) await guardFile(privateDir(path.join(runDir, 'state', 'tmp')));
         const repository = await guard(repositoryAbove(workdir));
         if (repository !== null) {
           throw new StartError(`The agent working folder sits inside a git repository (${repository}); an unattended run needs a folder outside any repository.`);
         }
-        const binary = await guard(deps.binary(command.command));
+        const binary = await guard(deps.binary(command?.command ?? entry.runner.command));
         // `agentRunEnv` — последним: переменные сессии не проходят ни из окружения хоста, ни из ответа `launchEnv`.
         const env = agentRunEnv(await guard(deps.launchEnv(entry)));
         halt();
@@ -307,10 +333,24 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         // Промпт идёт в аргумент, файла для него нет.
         token = deps.tokens.issue({ runId: request.runId, agent: request.agent, projectPath: request.projectPath, tools }, flushNote);
         halt();
-        await guardFile(writeFile(mcpFile, agentRunMcpJson({ url, token }), { mode: 0o600 }));
-        await guardFile(chmod(mcpFile, 0o600));
+        if (sharedDeps !== undefined) {
+          // Присваивание внутри цепочки: при остановке посреди подготовки `finally` всё равно закроет то, что поднялось.
+          await guardFile(startSharedRun(sharedDeps, {
+            entry, runDir, projectPath: request.projectPath, url, token, system: systemPrompt, prompt,
+            model: request.model, binary, version, env,
+          }).then((started) => { shared = started; }));
+        } else {
+          await guardFile(writeFile(mcpFile, agentRunMcpJson({ url, token }), { mode: 0o600 }));
+          await guardFile(chmod(mcpFile, 0o600));
+        }
+        const sandboxed = shared as SharedRun | null;
 
         // 5. Разбор потока: сырая строка сначала идёт сторожу, потом обычному разборщику семейства.
+        // Под песочницей поток разбирает `run-shared.ts`: чужой инструмент там не тревога.
+        const parseShared = (line: string): AssistantStreamEvent[] => {
+          noticeFinish();
+          return stop === null ? sandboxed!.spec.parse(line) : [];
+        };
         const parse = (line: string): AssistantStreamEvent[] => {
           noticeFinish();
           if (stop !== null) return [];
@@ -335,9 +375,9 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
           if (stop !== null) return;
           if (event.type === 'session') seen.providerSessionId = event.id;
           else if (event.type === 'text') {
-            seen.text = (seen.text + event.delta).slice(-TEXT_KEEP);
-            // Журнал хранит первый КиБ; запас оставляет токен целым для scrub на границе префикса.
-            if (note.length < TEXT_KEEP) note += event.delta.slice(0, TEXT_KEEP - note.length);
+            // Сначала вырезать, потом обрезать: от разрезанного токена остаток уже не найти.
+            seen.text = scrub(seen.text + event.delta).slice(-TEXT_KEEP);
+            if (note.length < TEXT_KEEP) note = scrub(note + event.delta).slice(0, TEXT_KEEP);
           } else if (event.type === 'tool' || event.type === 'done' || event.type === 'error') {
             flushNote();
           }
@@ -346,7 +386,16 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
 
         // 6. Старт. Остановка, пришедшая после последнего await, процесс не стартует.
         halt();
-        handle = run({ command: binary, args: command.args, env, cwd: workdir, parse, timeoutMs: limitMs }, onEvent);
+        handle = run(sandboxed === null
+          ? { command: binary, args: command!.args, env, cwd: workdir, parse, timeoutMs: limitMs }
+          : {
+            ...sandboxed.spec, parse: parseShared, timeoutMs: limitMs,
+            // CLI вышел, а трубы может держать его потомок: канал инструментов закрывается сразу, не дожидаясь их.
+            exit: (code, signal) => {
+              deps.tokens.revoke(request.runId);
+              sandboxed.spec.exit!(code, signal);
+            },
+          }, onEvent);
         // Тревога, пришедшая, пока `run` ещё не вернул ручку, или отмена в этот момент.
         if (stopNow() !== null) handle.cancel();
         // 7. pid — очереди, которая убьёт сироту после перезапуска хоста.
@@ -355,32 +404,45 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         } catch (error) {
           deps.log?.(`Agent run ${request.runId}: could not record the process id: ${scrub((error as Error).message)}`);
         }
-        const end = await handle.done.finally(flushNote);
+        const faults = sandboxed === null ? null : setInterval(() => {
+          noticeFinish();
+          if (stop === null && sandboxed.liveFault() !== null) setStop({ kind: 'provider' });
+        }, SHARED_WATCH_MS);
+        const end = await handle.done.finally(() => {
+          if (faults !== null) clearInterval(faults);
+          flushNote();
+        });
 
         // Токен отзывается до чтения записей: итог после конца процесса уже не изменится.
         deps.tokens.revoke(request.runId);
         const record = deps.tokens.peek(request.runId);
-        const extra = { calls: record.calls, toolRefs: record.toolRefs, usage: seen.usage, providerSessionId: seen.providerSessionId };
-        const tail = clip(seen.text.slice(-TAIL_KEEP), TAIL_KEEP);
+        const closed: SharedRunEnd | null = sandboxed === null ? null : await sandboxed.close(handle.pid !== null);
+        const extra = { calls: record.calls, toolRefs: record.toolRefs, usage: closed?.usage ?? seen.usage, providerSessionId: seen.providerSessionId };
+        const tail = clip(scrub(seen.text).slice(-TAIL_KEEP), TAIL_KEEP);
         const stoppedBy = stopNow();
 
         // 10. Итог. Тревога сторожа сильнее всего: чужой инструмент — запуск не доказан, что бы ни записал `finish`.
         if (stoppedBy !== null && (stoppedBy.kind === 'tool-escape' || stoppedBy.kind === 'unknown-event')) {
           const what = stoppedBy.kind === 'tool-escape' ? 'A tool outside the agent channel was seen' : 'An unknown stream event was seen';
-          return failed(stoppedBy.kind, `${what} (${clip(stoppedBy.detail, 80)}); the run was stopped.`, extra);
+          return failed(stoppedBy.kind, `${what} (${clip(scrub(stoppedBy.detail), 80)}); the run was stopped.`, extra);
         }
         // Записанный хостом `finish` важнее любого позднего сбоя процесса: отмены, предела, кода выхода.
         if (record.finish !== null) return { end: { state: record.finish.outcome, summary: scrub(record.finish.summary) }, agentHash, ...extra };
         if (stoppedBy?.kind === 'cancelled') return { end: { state: 'interrupted', summary: 'The run was cancelled.' }, agentHash, ...extra };
         if (stoppedBy?.kind === 'timeout') return failed('timeout', limitText, extra);
-        if (seen.turnLimit) return failed('turn-limit', 'The run reached its turn limit without calling finish.', extra);
-        if (end.ok) return failed('no-result', `The agent ended without calling finish.${tail === '' ? '' : ` Its last words: ${tail}`}`, extra);
-        if (end.kind === 'cancelled') return { end: { state: 'interrupted', summary: 'The run was cancelled.' }, agentHash, ...extra };
+        if (seen.turnLimit || closed?.turnLimit === true) return failed('turn-limit', 'The run reached its turn limit without calling finish.', extra);
+        const noResult = (): RunResult => failed('no-result', `The agent ended without calling finish.${tail === '' ? '' : ` Its last words: ${tail}`}`, extra);
+        // Ход кончился без `finish`, но причина под песочницей бывает уже установлена (инструменты не поднялись).
+        if (end.ok) return closed?.failure ? failed(closed.failure.reason, closed.failure.summary, extra) : noResult();
+        // Остановка по причине CLI (`provider`) отменой не считается: причину назовёт `run-shared.ts`.
+        if (end.kind === 'cancelled' && stoppedBy?.kind !== 'provider') return { end: { state: 'interrupted', summary: 'The run was cancelled.' }, agentHash, ...extra };
         if (end.kind === 'timeout') return failed('timeout', limitText, extra);
-        if (end.kind === 'limit') return failed('limit', `The provider's usage limit was reached: ${clip(end.message, MESSAGE_KEEP)}`, extra);
-        if (end.kind === 'start') return failed('start', `The CLI did not start: ${clip(end.message, MESSAGE_KEEP)}`, extra);
-        if (seen.error !== null) return failed('other', `The CLI reported an error: ${clip(seen.error, MESSAGE_KEEP)}`, extra);
-        return failed('no-result', `The agent ended without calling finish.${tail === '' ? '' : ` Its last words: ${tail}`}`, extra);
+        // Под песочницей причины называет только `run-shared.ts`: по тексту stderr предел или сбой не угадываются.
+        if (closed !== null && end.kind !== 'start') return closed.failure === null ? noResult() : failed(closed.failure.reason, closed.failure.summary, extra);
+        if (end.kind === 'limit') return failed('limit', `The provider's usage limit was reached: ${clip(scrub(end.message), MESSAGE_KEEP)}`, extra);
+        if (end.kind === 'start') return failed('start', `The CLI did not start: ${clip(scrub(end.message), MESSAGE_KEEP)}`, extra);
+        if (seen.error !== null) return failed('other', `The CLI reported an error: ${clip(scrub(seen.error), MESSAGE_KEEP)}`, extra);
+        return noResult();
       } catch (error) {
         handle?.cancel();
         if (error instanceof Halted) {
@@ -391,6 +453,7 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         return failed(handle === null ? 'start' : 'other', message);
       } finally {
         // 9. Что бы ни случилось: токен отозван, записи забраны, папка запуска удалена.
+        unredact?.();
         clearInterval(watch);
         if (grace.timer !== null) clearTimeout(grace.timer);
         if (owned) {
@@ -398,7 +461,12 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
           deps.tokens.take(request.runId);
           // Незаконченная запись или создание папки не должны пережить уборку: ждём последнюю файловую операцию.
           await lastFile;
-          await rm(runDir, { recursive: true, force: true }).catch(() => undefined);
+          // Под песочницей сначала добить процессы, закрыть прокси и отпустить вход; не добили — папку не трогать.
+          const sandboxed = shared as SharedRun | null;
+          const survived = sandboxed === null ? null
+            : await sandboxed.close(handle !== null && handle.pid !== null).then((end) => end.survived, (error: unknown) => (error as Error).message);
+          if (survived === null) await rm(runDir, { recursive: true, force: true }).catch(() => undefined);
+          else deps.log?.(`Agent run ${request.runId}: processes may be left, the run folder is kept: ${scrub(survived)}`);
         }
       }
     };

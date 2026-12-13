@@ -24,10 +24,16 @@ export function qwenWaitFault(tail: string): OwnRunFault | null {
   return attempt >= QWEN_LIMIT_ATTEMPT ? { kind: 'limit', line } : null;
 }
 
+/** Сервер MCP Parley не поднялся: Qwen об этом предупреждает и продолжает без инструментов. */
+export function qwenToolsFault(tail: string): OwnRunFault | null {
+  const failed = cliLines(tail).find(line => /^Warning: MCP server\(s\) failed to start: .*\bparley\b/.test(line));
+  return failed === undefined ? null : { kind: 'tools', line: cliLine(failed.replace(/^Warning: /, '').replace(/ Continuing with .*/, '')) };
+}
+
 /** CLI вышел, а работа не сдана. `refused` — прокси отклонил обновление входа. */
 export function qwenExitFault(code: number, tail: string, refused: boolean): OwnRunFault {
-  const failed = cliLines(tail).find(line => /^Warning: MCP server\(s\) failed to start: .*\bparley\b/.test(line));
-  if (failed !== undefined) return { kind: 'tools', line: cliLine(failed.replace(/^Warning: /, '').replace(/ Continuing with .*/, '')) };
+  const tools = qwenToolsFault(tail);
+  if (tools !== null) return tools;
   if (code === 0) return { kind: 'unreported' };
   const line = lastLine(tail);
   if (line !== null && /^(You've used up your (weekly )?credits|Quota exhausted: )/.test(line)) return { kind: 'limit', line };

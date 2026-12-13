@@ -810,12 +810,12 @@ export function assistantCommand(
 
 /**
  * Семейства, которым аудит этапа 0 разрешил работать без человека (docs/audits/2026-12-07/agent-run-confinement.md).
- * Codex сюда не входит: его запуск доказывается отдельной задачей.
+ * Codex, Kimi и Qwen идут другим путём — под общей песочницей (этап 13, `agentReadAdapter`).
  */
 export const AGENT_RUN_FAMILIES = ['claude'] as const;
 export type AgentRunFamily = (typeof AGENT_RUN_FAMILIES)[number];
 
-/** Проверенная версия CLI по имени команды: ниже — запуск не допускается. Взято из аудита этапа 0. */
+/** Проверенная версия CLI семейств `AGENT_RUN_FAMILIES` по имени команды: ниже — запуск не допускается. Взято из аудита этапа 0. */
 export const AGENT_RUN_MIN_VERSIONS: Readonly<Record<string, string>> = { claude: '2.1.337' };
 
 /**
@@ -841,6 +841,8 @@ export type AgentRunBlock = 'unsupported' | 'custom-command' | 'version-unknown'
  * в коде, а не из реестра после `providers.json`: иначе подменённая команда стала бы эталоном сама для себя.
  */
 export function agentRunBlock(entry: ProviderEntry, version: string | null): AgentRunBlock | null {
+  // Codex, Kimi и Qwen: запись, команда и версия — те же, что у режима `own` (отказа `address` у них не бывает).
+  if (ownCopyKind(entry) === 'shared') return ownCopyBlock(entry, version) as AgentRunBlock | null;
   const family = providerFamily(entry);
   if (family === null || !(AGENT_RUN_FAMILIES as readonly string[]).includes(family)) return 'unsupported';
   if (entry.runner.command !== PROVIDERS[family as AgentRunFamily].runner.command) return 'custom-command';
@@ -854,6 +856,23 @@ export function agentRunBlock(entry: ProviderEntry, version: string | null): Age
   return null;
 }
 
+/** Нижняя версия CLI для запуска без человека; `null` — её нет. */
+export const agentRunMinVersion = (entry: ProviderEntry): string | null =>
+  ownCopyKind(entry) === 'shared' ? ownCopyMinVersion(entry) : AGENT_RUN_MIN_VERSIONS[entry.runner.command] ?? null;
+
+/**
+ * Значения запуска без человека: названные в `required` обязательны, и ни одно из `names` не начинается с `-` — иначе CLI
+ * прочёл бы его как флаг. Это ошибка вызывающего, а не состояние провайдера, поэтому исключение; в тексте только имя поля.
+ */
+export function assertAgentRunValues(values: Readonly<Record<string, string | null | undefined>>, names: readonly string[], required: readonly string[]): void {
+  for (const name of required) {
+    if (values[name] === undefined || values[name] === null || values[name] === '') throw new Error(`agent run argument "${name}" is required`);
+  }
+  for (const name of names) {
+    if (values[name]?.startsWith('-') === true) throw new Error(`agent run argument "${name}" starts with a dash`);
+  }
+}
+
 /**
  * Команда запуска агента; `null` — семейство не допущено или команда подменена. Версию проверяет вызывающий через
  * `agentRunBlock`. Для допущенной записи `prompt`, `mcpConfig` и `systemPrompt` обязательны, а они и `model` не
@@ -865,13 +884,8 @@ export function agentRunCommand(
   subs: RunnerSubstitutions,
 ): { command: string; args: string[] } | null {
   const block = agentRunBlock(entry, null);
-  if (block === 'unsupported' || block === 'custom-command') return null;
-  for (const name of ['prompt', 'mcpConfig', 'systemPrompt'] as const) {
-    if (subs[name] === undefined || subs[name] === '') throw new Error(`agent run argument "${name}" is required`);
-  }
-  for (const name of ['prompt', 'model', 'mcpConfig', 'systemPrompt'] as const) {
-    if (subs[name]?.startsWith('-') === true) throw new Error(`agent run argument "${name}" starts with a dash`);
-  }
+  if (block === 'unsupported' || block === 'custom-command' || ownCopyKind(entry) === 'shared') return null;
+  assertAgentRunValues(subs as Record<string, string | undefined>, ['prompt', 'model', 'mcpConfig', 'systemPrompt'], ['prompt', 'mcpConfig', 'systemPrompt']);
   const family = providerFamily(entry) as AgentRunFamily;
   return { command: entry.runner.command, args: substituteArgs(AGENT_RUN_TEMPLATES[family], subs) };
 }

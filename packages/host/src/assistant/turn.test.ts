@@ -39,6 +39,11 @@ describe('runTurn', () => {
     const handle = runTurn({ ...spec({}), command: '/nonexistent/claude' }, () => {});
     await expect(handle.done).resolves.toMatchObject({ ok: false, kind: 'start' });
   });
+  it('процесс убит сигналом — `exit` получает его имя', async () => {
+    const exits: unknown[][] = [];
+    await runTurn({ ...spec({}), command: '/bin/sh', args: ['-c', 'kill -TERM $$'], exit: (code, signal) => exits.push([code, signal]) }, () => {}).done;
+    expect(exits[0]).toEqual([null, 'SIGTERM']);
+  });
   it('pid — число у запущенного процесса и null, если процесс не стартовал', async () => {
     const running = runTurn(spec({ STUB_LINES: JSON.stringify([INIT, RESULT]) }), () => {});
     expect(typeof running.pid).toBe('number');

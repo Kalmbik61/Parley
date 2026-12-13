@@ -7,9 +7,10 @@ import path from 'node:path';
 import { parse } from 'smol-toml';
 
 import { MCP_SERVER_NAME } from '../names.js';
+import { AGENT_RUN_MCP_NAME } from '../parley-agents/run-tools.js';
 import { OWN_COPY_MAX_MINUTES } from './board-dispatch.js';
-import { tomlString } from './mcp-config.js';
-import type { OwnCliAdapter } from './own-adapter.js';
+import { CODEX_MCP_TOOL_TIMEOUT_SEC, OWN_CODEX_MCP_STARTUP_TIMEOUT_SEC, tomlString } from './mcp-config.js';
+import type { OwnCliAdapter, OwnReadRun } from './own-adapter.js';
 
 /** Дом Codex внутри `state`. */
 const CODEX_DIR = 'codex';
@@ -93,8 +94,11 @@ export function ownCodexLogin(source: string, now: number): string {
 
 // ---- config.toml ----
 
+/** Пространство имён инструментов сервера MCP у Codex: из имени он делает идентификатор JavaScript, `-` становится `_`. */
+const toolNamespace = (server: string): string => `mcp__${server.replaceAll('-', '_')}`;
+
 /** Пространство имён инструментов Parley у Codex. */
-export const OWN_CODEX_TOOL_NAMESPACE = `mcp__${MCP_SERVER_NAME}`;
+export const OWN_CODEX_TOOL_NAMESPACE = toolNamespace(MCP_SERVER_NAME);
 
 /**
  * Ключ, с которым инструменты Parley приходят модели сразу, а не по поиску из `exec`. Версия CLI без него на незнакомом
@@ -118,7 +122,7 @@ const CODEX_OFF: readonly string[] = [
  * `config.toml` запуска: доверие к папке копии (без него — экран доверия), выключение лишнего и, если CLI его знает, ключ
  * прямых инструментов. Настройки человека сюда не переносятся.
  */
-export function ownCodexConfig(input: { copy: string; directTools: boolean }): string {
+export function ownCodexConfig(input: { copy: string; directTools: boolean; server?: string }): string {
   return [
     'check_for_update_on_startup = false',
     'cli_auth_credentials_store = "file"',
@@ -129,7 +133,7 @@ export function ownCodexConfig(input: { copy: string; directTools: boolean }): s
     '', '[agents]', 'enabled = false',
     '', `[projects.${tomlString(input.copy)}]`, 'trust_level = "trusted"',
     '', '[features]', ...CODEX_OFF.map(name => `${name} = false`),
-    ...(input.directTools ? ['', '[features.code_mode]', `direct_only_tool_namespaces = [${tomlString(OWN_CODEX_TOOL_NAMESPACE)}]`] : []),
+    ...(input.directTools ? ['', '[features.code_mode]', `direct_only_tool_namespaces = [${tomlString(toolNamespace(input.server ?? MCP_SERVER_NAME))}]`] : []),
     '',
   ].join('\n');
 }
@@ -195,3 +199,47 @@ export const codexOwnAdapter: OwnCliAdapter = {
   readAllow: home => [path.join(home, '.codex', 'packages')],
   secretEnv: [],
 };
+
+// ---- запуск чтения (этап 13) ----
+
+/** Сверх `own`: ни командной строки, ни картинок, и CLI не добавляет в запрос навыки, права, окружение и `AGENTS.md`. */
+const READ_ARGS: readonly string[] = [
+  '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'view_image',
+  ...['skills.include_instructions', 'include_permissions_instructions', 'include_apps_instructions', 'include_collaboration_mode_instructions', 'include_environment_context']
+    .flatMap(key => ['-c', `${key}=false`]),
+  '-c', 'project_doc_max_bytes=0',
+];
+
+/** `[mcp_servers.parley-agent]`: окружение с токеном — в файле, а не в аргументах. */
+const readServer = (server: OwnReadRun['server']): string => [
+  `[mcp_servers.${tomlString(AGENT_RUN_MCP_NAME)}]`,
+  `command = ${tomlString(server.command)}`,
+  `args = [${server.args.map(tomlString).join(', ')}]`,
+  `env = { ${Object.entries(server.env).map(([name, value]) => `${name} = ${tomlString(value)}`).join(', ')} }`,
+  'required = true',
+  `startup_timeout_sec = ${OWN_CODEX_MCP_STARTUP_TIMEOUT_SEC}`,
+  `tool_timeout_sec = ${CODEX_MCP_TOOL_TIMEOUT_SEC}`,
+  'default_tools_approval_mode = "approve"',
+  '',
+].join('\n');
+
+/** `codex exec`: тот же вход, прокси и окружение, что у `own`; папка запуска пуста, файла проекта нет. */
+export function codexReadAdapter(run: OwnReadRun): OwnCliAdapter {
+  const adapter: OwnCliAdapter = {
+    ...codexOwnAdapter,
+    args: [
+      'exec', '--json', '--skip-git-repo-check', ...codexOwnAdapter.args, ...READ_ARGS,
+      '-c', `developer_instructions=${tomlString(run.system)}`, ...(run.model === null ? [] : ['--model', run.model]), run.prompt,
+    ],
+    seed: ({ copy, directTools }) => ({
+      folders: [path.join(CODEX_DIR, 'sessions')],
+      files: [{
+        to: path.join(CODEX_DIR, 'config.toml'),
+        text: `${ownCodexConfig({ copy, directTools: directTools === true, server: AGENT_RUN_MCP_NAME })}\n${readServer(run.server)}`,
+      }],
+      secrets: [run.token],
+    }),
+  };
+  delete adapter.project;
+  return adapter;
+}

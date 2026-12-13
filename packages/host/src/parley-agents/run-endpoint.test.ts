@@ -1,10 +1,12 @@
+import { once } from 'node:events';
 import { createServer, request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AGENT_RUN_TOOL_NAMES } from '@parley/core';
+import { AGENT_RUN_TOOL_NAMES, openMemoryDb } from '@parley/core';
 import { silentLog } from '../../test/feed-fakes.js';
 import { AGENT_RUN_BODY_LIMIT, AGENT_RUN_PATH, createRunEndpoint, type RunToolReply } from './run-endpoint.js';
 import { RUN_TOOL_CALLS_MAX, createRunTokens, type RunAdmission } from './run-tokens.js';
+import { createRunJournal } from './runs.js';
 
 let servers: Server[] = [];
 afterEach(async () => {
@@ -19,11 +21,11 @@ const admission = (runId: string, tools: string[] = FILE_TOOLS): RunAdmission =>
 const okTool = () => vi.fn(async (): Promise<RunToolReply> => ({ status: 200, body: { text: 'ok' } }));
 
 /** Сервер с маршрутами приёмника — как их подключает сервер хуков: только точный путь, остальное — 404. */
-async function boot(tool = okTool()) {
+async function boot(tool = okTool(), real?: ReturnType<typeof createRunJournal>) {
   const log = silentLog();
   const tokens = createRunTokens();
   const journal = { beginTool: vi.fn(() => 1), endTool: vi.fn() };
-  const endpoint = createRunEndpoint({ log, tokens, tool, journal });
+  const endpoint = createRunEndpoint({ log, tokens, tool, journal: real ?? journal });
   const routes = endpoint.routes();
   const server = createServer((req, res) => {
     const route = routes[(req.url ?? '').split('?')[0] ?? ''];
@@ -46,6 +48,57 @@ async function boot(tool = okTool()) {
 }
 
 const finishBody = JSON.stringify({ outcome: 'done', summary: 'All good.' });
+
+describe('запрос, переживший запуск: настоящий журнал, фильтр запуска уже снят', () => {
+  const SECRET = 'sign-in-value-0123456789abcdef';
+  /** Журнал с фильтром запуска и его конец, как у исполнителя: токен отозван, фильтр снят. */
+  async function setup(tool = okTool()) {
+    const db = openMemoryDb();
+    // Записи запуска в тесте нет — шаг ссылался бы в пустоту.
+    db.exec('PRAGMA foreign_keys = OFF');
+    const journal = createRunJournal(db, () => {}, () => {});
+    const unredact = journal.redact('run-a', text => text.split(SECRET).join('[redacted]'));
+    const booted = await boot(tool, journal);
+    const token = booted.tokens.issue(admission('run-a'));
+    const endRun = (): void => { booted.tokens.revoke('run-a'); unredact(); };
+    return { ...booted, steps: () => journal.listSteps('run-a'), token, endRun, stop: () => journal.stop() };
+  }
+
+  it('тело finish пришло после конца запуска — отказ 401, шага нет', async () => {
+    const { origin, token, steps, endRun, tokens, stop } = await setup();
+    const body = JSON.stringify({ outcome: 'done', summary: `Late ${SECRET}` });
+    const arrived = once(servers.at(-1)!, 'request');
+    const req = httpRequest(`${origin}${AGENT_RUN_PATH}/finish`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-length': String(Buffer.byteLength(body)) },
+    });
+    const answered = once(req, 'response');
+    req.write(body.slice(0, 10));
+    await arrived;
+    endRun();
+    req.end(body.slice(10));
+    const [res] = await answered;
+    expect((res as { statusCode: number }).statusCode).toBe(401);
+    expect(steps()).toEqual([]);
+    expect(tokens.peek('run-a').finish).toBeNull();
+    stop();
+  });
+
+  it('инструмент ответил после конца запуска — исход и длительность есть, текста ответа нет', async () => {
+    let answer: (reply: RunToolReply) => void = () => {};
+    let called: () => void = () => {};
+    const running = new Promise<void>(resolve => { called = resolve; });
+    const tool = okTool();
+    tool.mockImplementationOnce(() => { called(); return new Promise<RunToolReply>(resolve => { answer = resolve; }); });
+    const { post, token, steps, endRun, stop } = await setup(tool);
+    const response = post('read_file', token, '{"path":"a"}');
+    await running;
+    endRun();
+    answer({ status: 200, body: { text: `file with ${SECRET}` } });
+    expect((await response).status).toBe(200);
+    expect(steps()).toMatchObject([{ tool: 'read_file', ok: true, output: '', durationMs: expect.any(Number) }]);
+    stop();
+  });
+});
 
 describe('приёмник инструментов запуска агента (план агентов, 2.3)', () => {
   it('маршрут на list и на каждый инструмент запуска, и только на них', async () => {

@@ -14,7 +14,7 @@ Keep work that needs a conversation, a product decision or a risky change. An ag
 1. Open **Agents** in the left sidebar, click **New agent** and pick the **Commit watcher** example.
 2. Check the form and click **Save**. The mode is **Reads and reports**, and it may read **Files** and **Git history**.
 3. On the agent's card, click **Schedule**. Keep **On a timer**, pick **Weekdays** and set **At** to `09:00`.
-4. Pick **Project** and **Provider** (a Claude provider). In **Task** write:
+4. Pick **Project** and **Provider** (for example Claude). In **Task** write:
    `Look at the 20 most recent commits. Flag the risky ones and give their hashes.`
    Keep **Stops after** at 7 days and click **Save**.
 5. Do not wait until 09:00. In **Agents → Schedules**, open the menu of the row and choose **Run now**. Read the result in
@@ -55,13 +55,15 @@ Proposals made by your other sessions still wait under **Proposed by agents** fo
 | Provider | **Reads and reports** | **Works in a session** | **Works on its own** |
 |---|---|---|---|
 | Claude, GLM, your own providers that run through Claude Code (for example DeepSeek) | Yes | Yes | Yes |
-| Codex, Qwen Code, Kimi Code | Not yet | Yes | Yes |
+| Codex, Qwen Code, Kimi Code | Yes | Yes | Yes |
 | OpenCode, Grok Build | Not yet | Yes | Not yet |
 
 - On a timer (at most once a day) and from the board, any provider in the table can run an agent that **Works in a session**.
 - **Works on its own** needs macOS. The one exception is a Claude subscription without a connected token.
-- An extra subscription account cannot **Work on its own**.
-- Minimum versions for **Reads and reports**: Claude Code 2.1.337.
+- **Reads and reports** on Codex, Qwen Code and Kimi Code needs macOS too: the run goes in Parley's sandbox and uses your
+  subscription sign-in in that CLI. Codex and Kimi Code have no turn limit; the 10-minute limit stops them.
+- An extra subscription account cannot **Work on its own**, and an extra Codex account cannot run **Reads and reports**.
+- Minimum versions for **Reads and reports**: Claude Code 2.1.337, Codex 0.177.1, Kimi Code 2.8.1, Qwen Code 0.29.6.
 - Minimum versions for **Works on its own**: Claude Code 2.1.345 (also for GLM and your own providers), Codex 0.177.1,
   Kimi Code 2.8.1, Qwen Code 0.29.6.
 
@@ -358,7 +360,10 @@ The workspace's ordinary launch limits apply too. Runs spend your subscription.
 What an agent can see and do:
 
 - **Reads and reports** can read files that git tracks and the git log, as far as you ticked **Files** and **Git history**. It has
-  no shell, cannot edit, and gets no other tools. Secrets committed to git are readable.
+  no shell, cannot edit the project, and gets no other tools. Secrets committed to git are readable.
+  - Codex, Qwen Code and Kimi Code run in Parley's sandbox: the CLI cannot read the project or your home folder, apart from
+    developer tools and the run's own files, and reaches only the provider's addresses. Codex keeps its patch tool, which can
+    write only inside the temporary folder of the run.
 - **Works in a session** is an ordinary session of its CLI with the agent's instructions as its role. It can do what that session
   can, and asks for approvals as usual. The **Files** and **Git history** boxes do not limit it.
 - **Works on its own** edits its copy without asking. Any question, approval request, sign-in prompt or usage limit stops it, and
@@ -376,7 +381,7 @@ What an agent can see and do:
 | **Save** is greyed out on a schedule | A field is missing, or **Start without me** is not ticked, or there is no workspace | Fill them in. Session modes run at most once a day. |
 | Last result `skipped · …` | See [When a time is skipped](#when-a-time-is-skipped) | Usually nothing. It tries again. |
 | The schedule is paused | See [When a schedule pauses](#when-a-schedule-pauses) | Read **History** or **Runs**, fix, **Resume**. |
-| A reading agent cannot use your provider | **Reads and reports** needs Claude, GLM or your own provider on Claude Code | See [which providers can run which mode](#which-providers-can-run-which-mode). Update Claude Code if asked. |
+| A reading agent cannot use your provider | **Reads and reports** needs Claude, GLM, your own provider on Claude Code, Codex, Qwen Code or Kimi Code | See [which providers can run which mode](#which-providers-can-run-which-mode). Update the CLI or sign in if asked. |
 | The card says "Waits: …" | A board limit, or another card is starting | Wait, or finish other runs. |
 | "Not started: Parley was closed or the Mac was asleep when it was due" | The countdown ran out while you were away for more than 30 minutes | **Start again** |
 | "Failed: the agent asked a question" or "…asked for an approval" | **Works on its own** cannot ask | Make the task more exact, then **Start again**. |
