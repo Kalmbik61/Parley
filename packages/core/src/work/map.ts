@@ -114,6 +114,7 @@ export interface NewSession {
   createdBy?: string;
   /** Путь создания сессии; без поля ключа в записи нет. */
   origin?: string;
+  scheduledAgent?: true;
   recipeStart?: { key: string; row: number; at: string };
   contextFrom?: string[];
   /** Роль Claude Code, которой запустится сессия; без неё — обычная сессия. */
@@ -139,6 +140,9 @@ export function addSession(
   init: NewSession,
   at = new Date().toISOString(),
 ): WorkSession {
+  if (init.scheduledAgent !== undefined && (init.scheduledAgent !== true || init.origin !== 'board' || init.workspace !== undefined)) {
+    throw new Error('invalid scheduled session');
+  }
   if (init.parent != null) throw new Error('Parley sessions cannot have a parent');
   if (init.agent !== undefined && init.role !== undefined) throw new Error('agent-and-role-conflict');
   if (init.kimiPermissionMode !== undefined && (init.provider !== 'kimi' || !isKimiPermissionMode(init.kimiPermissionMode))) {
@@ -172,6 +176,7 @@ export function addSession(
     ...(init.workspace === undefined ? {} : { workspace: init.workspace }),
     ...(init.createdBy === undefined ? {} : { createdBy: init.createdBy }),
     ...(init.origin === undefined ? {} : { origin: init.origin }),
+    ...(init.scheduledAgent === true ? { scheduledAgent: true as const } : {}),
     ...(init.recipeStart === undefined ? {} : { recipeStart: init.recipeStart }),
     ...(init.model === undefined ? {} : { model: init.model }),
     ...(init.effort === undefined ? {} : { effort: init.effort }),
@@ -831,6 +836,9 @@ function migrateSession(session: Record<string, unknown>): void {
   delete session['agent'];
   // `origin` и `recipeStart` решают, кто вправе запускать рецепты: битое поле не убирается, а отказывает.
   if (session['origin'] !== undefined && typeof session['origin'] !== 'string') throw new Error('invalid session origin');
+  if (session['scheduledAgent'] !== undefined && (session['scheduledAgent'] !== true || session['origin'] !== 'board' || session['workspace'] !== undefined)) {
+    throw new Error('invalid scheduled session');
+  }
   const recipeStart = session['recipeStart'];
   if (recipeStart !== undefined && !(isRecord(recipeStart) && nonEmptyString(recipeStart['key']) &&
     Number.isInteger(recipeStart['row']) && (recipeStart['row'] as number) >= 0 && isIsoTime(recipeStart['at']))) {

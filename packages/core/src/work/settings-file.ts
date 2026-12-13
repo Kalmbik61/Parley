@@ -12,6 +12,7 @@
  * файле, а не в настройках человека.
  */
 
+import { scheduledClaudePermissions } from './scheduled-session.js';
 import { randomUUID } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, realpath, rename, unlink, writeFile } from 'node:fs/promises';
@@ -170,6 +171,8 @@ const SESSION_ID_ENV = `${ENV_PREFIX}SESSION_ID`;
 export const OWN_PARLEY_TOOLS: readonly string[] = ['report', 'check_inbox', 'wait_for'].map(name => `mcp__${MCP_SERVER_NAME}__${name}`);
 
 export interface WorkSettingsOptions {
+  /** Settings for a scheduled session; all interactive grants are excluded. */
+  scheduled?: { readOnly: boolean };
   autonomous?: boolean;
   /**
    * Сессия `own` (задача 11.2 плана agents v2): песочница, как у `autonomous`, плюс `blockWritesOutsideWorkingDirectories`,
@@ -278,10 +281,14 @@ export function workSettings({
   projectMcp,
   packetBridge,
   sharedSandbox = false,
+  scheduled,
 }: WorkSettingsOptions = {}): SettingsFile {
   if (sharedSandbox) return sharedSandboxSettings({ hookUrl, hookEvents, hookTokenEnv, model, disablePlugins, own });
   const hooks: Record<string, HookMatcher[]> = {};
   for (const event of HOOK_EVENTS) {
+    // Приёмник проверяет эти события до записи, чтобы запрос не попал в активность раньше отказа.
+    if (scheduled !== undefined && hookUrl !== undefined && hookEvents.includes(event)
+      && (event === 'PermissionRequest' || event === 'Notification')) continue;
     const timeout = TIMEOUT_SEC[event];
     const command: HookCommand = { type: 'command', command: HOOK_COMMAND };
     if (timeout !== undefined) command.timeout = timeout;
@@ -302,8 +309,16 @@ export function workSettings({
     }
   }
   // Мост пакета — второй командный хук `SessionStart`, сразу после журнального `cat >>`; без регистрации хуков моста нет.
-  if (packetBridge !== undefined && hookUrl !== undefined) {
+  if (scheduled === undefined && packetBridge !== undefined && hookUrl !== undefined) {
     hooks['SessionStart']?.[0]?.hooks.splice(1, 0, { type: 'command', command: packetBridge, timeout: PACKET_BRIDGE_TIMEOUT_SEC });
+  }
+  if (scheduled !== undefined) {
+    return {
+      hooks,
+      ...(model === undefined ? {} : { model }),
+      permissions: scheduledClaudePermissions(scheduled.readOnly),
+      ...(disablePlugins.length === 0 ? {} : { enabledPlugins: Object.fromEntries(disablePlugins.map(id => [id, false as const])) }),
+    };
   }
   const allow = own !== undefined ? [...OWN_PARLEY_TOOLS] : [
     ...(autonomous ? [`mcp__${MCP_SERVER_NAME}`] : []),

@@ -270,6 +270,8 @@ export interface WorkSession {
   createdBy?: string | null;
   /** Каким путём заведена сессия: 'agent' | 'swarm' | 'engine' | 'assistant' | значения новых путей; незнакомое значение сохраняется как есть. */
   origin?: string;
+  /** Trusted launch profile for a board session created by a schedule. */
+  scheduledAgent?: true;
   /** Сессия создана запуском рецепта комнаты: `key` — ключ этого запуска, `row` — строка рецепта, для которой её создали, `at` — когда. По нему считается часовой лимит, и по нему продолжается незавершённый запуск. */
   recipeStart?: { key: string; row: number; at: string };
   /** Сессии, чьи резюме и артефакты попали в бриф. */

@@ -2018,6 +2018,117 @@ describe('открытые задания комнаты в слое сесси�
   });
 });
 
+describe('scheduled session launch profile', () => {
+  it.each([false, true])('delivers one isolated Codex profile on launch and resume (readOnly=%s)', async (readOnly) => {
+    setEnv('PARLEY_CODEX_BIN', undefined);
+    setEnv('HARNAS_CODEX_BIN', undefined);
+    setEnv('CODEX_HOME', path.join(home, 'codex'));
+    await mkdir(process.env.CODEX_HOME!, { recursive: true });
+    await writeFile(path.join(process.env.CODEX_HOME!, 'config.toml'), [
+      'approval_policy = "on-request"',
+      'sandbox_mode = "workspace-write"',
+      '[sandbox_workspace_write]', 'writable_roots = ["/extra"]', 'network_access = true',
+      '[mcp_servers."extra.server"]', 'command = "unused"',
+    ].join('\n'));
+    await mkdir(agentsDir(home), { recursive: true });
+    await writeFile(path.join(agentsDir(home), 'scheduled.md'), agentFileText({
+      name: 'Scheduled', description: 'Checks files', tools: [], mode: 'session', instructions: 'Check the project.'
+    }));
+    const { work } = await createWork(project, { title: 'Timers', goal: '' });
+    const sessionId = await createPendingSession(project, work.id, {
+      provider: 'codex', label: 'Scheduled', task: 'Check the project.',
+      origin: 'board', scheduledAgent: true, role: { source: 'parley', name: 'scheduled' },
+    });
+    const session = await sessionOf(work.id, sessionId);
+    await expect(planLaunch(project, work.id, session)).rejects.toThrow('Trust the project folder');
+    const cwd = await realpath(project);
+    session.providerSessionId = 'native-id';
+    for (const planner of [planLaunch, planResume]) {
+      const plan = await planner(project, work.id, session, {
+        trust: { project: cwd, cwd }, codexWriteApprovals: 'auto',
+        ...(readOnly ? { requiredPermissions: { readOnly: true } } : {}),
+      });
+      expect(plan.args.includes('resume')).toBe(planner === planResume);
+      const overrides = plan.args.flatMap((arg, index) => arg === '-c' ? [plan.args[index + 1]!] : []);
+      expect(overrides.filter(arg => arg.startsWith('approval_policy='))).toEqual(['approval_policy="never"']);
+      expect(overrides.filter(arg => /^(?:sandbox_mode|default_permissions)=/.test(arg))).toEqual([
+        'default_permissions="parley-scheduled"',
+      ]);
+      const profile = parseTomlAssignment(overrides.find(arg => arg.startsWith('permissions.parley-scheduled='))!).value;
+      expect(profile).toEqual({
+        filesystem: readOnly ? { ':root': 'read' } : {
+          ':root': 'read',
+          ':workspace_roots': { '.': 'write', '.git': 'read', '.codex': 'read', '.agents': 'read', '.parley': 'read', '.harnas': 'read' },
+        },
+        network: { enabled: false },
+      });
+      expect(parseTomlAssignment(overrides.find(arg => arg.startsWith('sandbox_workspace_write='))!).value).toEqual({
+        writable_roots: [], network_access: false, exclude_slash_tmp: true, exclude_tmpdir_env_var: true,
+      });
+      const mcp = plan.args.filter(arg => arg.startsWith('mcp_servers'));
+      expect(mcp).toHaveLength(1);
+      expect(mcp[0]).toContain('PARLEY_TOOL_PROFILE="own"');
+      expect(mcp[0]).toContain('"extra.server"={command="false",enabled=false}');
+      expect(plan.args.join(' ')).not.toContain('on-request');
+    }
+    await mkdir(path.join(project, '.codex'));
+    await writeFile(path.join(project, '.codex', 'config.toml'), 'sandbox_mode = "danger-full-access"');
+    await expect(planResume(project, work.id, session, { trust: { project: cwd, cwd } })).rejects.toThrow('incompatible');
+  });
+
+
+  it('persists the Claude profile on launch and resume, with a separate settings file', async () => {
+    setEnv('PARLEY_CLAUDE_BIN', undefined);
+    setEnv('HARNAS_CLAUDE_BIN', undefined);
+    setEnv('HOME', home);
+    const cwd = await realpath(project);
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    await mkdir(agentsDir(home), { recursive: true });
+    await writeFile(path.join(agentsDir(home), 'scheduled.md'), agentFileText({
+      name: 'Scheduled', description: 'Checks files', tools: [], mode: 'session', instructions: 'Check the project.'
+    }));
+    const { work } = await createWork(project, { title: 'Timers', goal: '' });
+    const sessionId = await createPendingSession(project, work.id, {
+      provider: 'claude', label: 'Scheduled', task: 'Check the project.',
+      origin: 'board', scheduledAgent: true, role: { source: 'parley', name: 'scheduled' },
+      lean: true,
+    });
+    const id = 'c0ffee00-1111-2222-3333-444455556666';
+    await claudeTranscript(id);
+    await updateMap(project, work.id, map => {
+      map.sessions.find(row => row.id === sessionId)!.providerSessionId = id;
+    });
+    const session = await sessionOf(work.id, sessionId);
+    expect(session.scheduledAgent).toBe(true);
+    for (const planner of [planLaunch, planResume]) {
+      const plan = await planner(project, work.id, session, {
+        projectMcp: { enabled: ['outside'], disabled: [] },
+        agent: { url: 'http://127.0.0.1:1/agent', token: 'browser-token' },
+      });
+      expect(plan.args.slice(0, 8)).toEqual([
+        '--permission-mode', 'dontAsk', '--setting-sources', '', '--strict-mcp-config',
+        '--tools', 'Read,Glob,Grep,Edit,Write,NotebookEdit',
+        planner === planResume ? '--resume' : '--session-id',
+      ]);
+      const settingsFile = plan.args[plan.args.indexOf('--settings') + 1]!;
+      expect(settingsFile).toBe(path.join(workPaths(project, work.id).dir, 'settings', `${sessionId}.json`));
+      const settings = JSON.parse(await readFile(settingsFile, 'utf8'));
+      expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true);
+      expect(settings.permissions.allow).toContain('mcp__parley__report');
+      expect(settings.permissions.allow).not.toContain('Bash');
+      expect(settings.enabledMcpjsonServers).toBeUndefined();
+      const mcpFile = plan.args[plan.args.indexOf('--mcp-config') + 1]!;
+      const config = await readFile(mcpFile, 'utf8');
+      expect(JSON.parse(config).mcpServers.parley.env.PARLEY_TOOL_PROFILE).toBe('own');
+      expect(config).not.toContain('browser-token');
+      expect(plan.args.join(' ')).toContain('If a restriction prevents completing the task');
+    }
+
+    setEnv('PARLEY_CLAUDE_BIN', STUB);
+    await expect(planResume(project, work.id, session)).rejects.toThrow('unattended session profile');
+  });
+});
+
 describe('current role delivery on every session mode', () => {
   it.each(['claude', 'codex'])('builtin role text and read-only delivery survive resume (%s)', async provider => {
     const created = await createWork(project, { title: 'Roles', goal: '' });

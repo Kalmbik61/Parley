@@ -45,6 +45,17 @@ describe('workSettings', () => {
     expect(HOOK_EVENTS).toHaveLength(8);
   });
 
+  it('routes scheduled permission and notification events through the host before journaling', () => {
+    const hookUrl = 'http://127.0.0.1:12345/hooks';
+    const unattended = workSettings({ hookUrl, scheduled: { readOnly: true } }).hooks;
+    const manual = workSettings({ hookUrl }).hooks;
+    for (const event of ['PermissionRequest', 'Notification']) {
+      expect(unattended[event]?.[0]?.hooks.map(hook => hook.type)).toEqual(['http']);
+      expect(manual[event]?.[0]?.hooks.map(hook => hook.type)).toEqual(['command', 'http']);
+    }
+    expect(unattended['Stop']?.[0]?.hooks.map(hook => hook.type)).toEqual(['command', 'http']);
+  });
+
   it('команда у всех хуков одна: дописать stdin в журнал сессии', () => {
     const { hooks } = workSettings();
 
