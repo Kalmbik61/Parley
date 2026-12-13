@@ -3,6 +3,9 @@
  * главная кнопка и секции. Данные — `useChanges` (8.2a), решения — `review/state.ts`; здесь только
  * разметка и явные действия человека.
  *
+ * Не-git папка проекта (план 2026-12-05, §4.6): вместо панели сессии — `NestedChangesPanel` со всеми
+ * вложенными репозиториями. Режим выбирает обёртка `ChangesPanel` по `worktrees.available`.
+ *
  * Хост старее окна (решение сверки I9): его `worktrees.diff` отвечает без `stats`, `commits` и
  * `mergeBase` — без `worktrees.mergeCheck` (признак хоста этапа 8) вместо тела кнопка перезапуска
  * и ни одного вызова.
@@ -13,23 +16,20 @@
  * помнит его в сторе ревью и показывает своё состояние, а не ошибку git (перенос 8.2b).
  */
 
-import { displayLocale } from '../../shared/app-locale.js';
-import { useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { MoreHorizontal } from 'lucide-react';
 import { toast } from 'sonner';
-import type { BranchCommit, DiffFile, WindowWorkEntry } from '@parley/core';
+import type { DiffFile, WindowWorkEntry } from '@parley/core';
 import { refKey, type SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { errorText, S } from '../../shared/strings.js';
 import { ConfirmDialog } from '../components/dialogs/ConfirmDialog.js';
-import { FileTypeIcon } from '../components/FileTypeIcon.js';
 import { fileTabIds } from '../files/close-guard.js';
 import { tabId } from '../layout/ids.js';
 import { useLayoutStore } from '../layout/store.js';
 import { openTab } from '../layout/tree.js';
 import { useHostSupports } from '../lib/capabilities.js';
-import { cn } from '../lib/cn.js';
 import { sessionRowLabel, sessionTag } from '../lib/participant.js';
 import { useActivityStore } from '../store/activity.js';
 import { useHostStore } from '../store/host.js';
@@ -39,7 +39,9 @@ import { Button } from '../ui/button.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { ConflictsSection } from './ConflictsSection.js';
+import { NestedChangesPanel } from './NestedChangesPanel.js';
 import { PrimaryAction } from './PrimaryAction.js';
+import { Centered, CommitRow, FILE_ROW_HEIGHT, FileRow, MoreUntrackedRow } from './rows.js';
 import { Section } from './Section.js';
 import { changesSections, type ChangesSource } from './state.js';
 import { changesSessionOf, useReviewStore } from './store.js';
@@ -57,69 +59,63 @@ export interface ChangesPanelProps {
 
 type SectionKey = 'conflicts' | 'uncommitted' | 'branch' | 'commits';
 
-const FILE_STATUS: Record<string, string> = S.changes.fileStatus;
-
-function Centered({ children }: { children: string }): JSX.Element {
-  return <div className="flex flex-1 items-center justify-center p-4 text-center text-sm text-muted-foreground">{children}</div>;
-}
-
-/** Высота строки файла (`h-[30px]`, пилюли от 30px — спека окна 2026-09-29, 1.8) — шаг виртуального списка. */
-const FILE_ROW_HEIGHT = 30;
-
 /**
- * Строка правого сайдбара — пилюля с заливкой hover `text 6 %`. Вторичный текст внутри (буква статуса, автор
- * коммита) на этой заливке ниже 4.5:1 (наследство куска 1), поэтому на hover его цвет — основной: класс
- * подменяет переменную вторичного цвета для всего поддерева строки. Так же цвет текста успеха (`+N`,
- * accent-2-700: 4.31:1 на этой заливке в светлой теме): токен подменяется ступенью 800 (правки ревью куска 2);
- * `−N` (accent-700, 4.55:1) порог держит сам.
+ * Репозиторий ли папка проекта (`worktrees.available`): при монтировании, смене проекта и по `recheck()`.
+ * `null` — ответа об этом проекте ещё нет (или хост не знает `changes.repos` и спрашивать незачем).
+ * Отказ вызова считается git-проектом: остаётся панель сессии, она сама покажет свою ошибку.
  */
-const ROW_HOVER =
-  'transition-colors hover:bg-foreground/6 hover:[--muted-foreground:var(--foreground)] hover:[--status-success-text:var(--color-accent-2-800)]';
-
-function FileRow({ file, onOpen, style }: { file: DiffFile; onOpen(): void; style?: CSSProperties }): JSX.Element {
-  const title = file.oldPath === null ? file.path : `${file.oldPath} → ${file.path}`;
-  return (
-    <li className="min-w-0" {...(style === undefined ? null : { style })}>
-      <button
-        type="button"
-        title={title}
-        className={cn('flex h-[30px] w-full min-w-0 items-center gap-2 rounded-full px-3 text-left text-xs', ROW_HOVER)}
-        onClick={onOpen}
-      >
-        <span className="w-3 shrink-0 font-mono text-[11px] font-bold text-muted-foreground" title={FILE_STATUS[file.status] ?? file.status}>
-          {file.status}
-        </span>
-        <FileTypeIcon path={file.path} />
-        <span className="min-w-0 flex-1 truncate">{file.path}</span>
-        {/* Двоичный файл чисел не имеет (numstat `-`). `+N` — accent-2-700, `−N` — accent-700 (1.8). */}
-        {file.additions === null ? null : <span className="shrink-0 text-[11px] font-semibold tabular-nums text-status-success-text">{`+${file.additions}`}</span>}
-        {file.deletions === null ? null : <span className="shrink-0 text-[11px] font-semibold tabular-nums text-accent-700">{`−${file.deletions}`}</span>}
-      </button>
-    </li>
-  );
+function useGitProject(bridge: ParleyBridge, projectPath: string, enabled: boolean): { git: boolean | null; recheck(): void } {
+  const [answer, setAnswer] = useState<{ projectPath: string; git: boolean } | null>(null);
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    if (!enabled) return undefined;
+    let stale = false;
+    bridge.call('worktrees.available', { projectPath }).then(
+      ({ available }) => {
+        if (!stale) setAnswer({ projectPath, git: available });
+      },
+      (err: unknown) => {
+        if (stale) return;
+        console.warn('[parley] worktrees.available', decodeIpcError(err));
+        // Прежний ответ о том же проекте сбой повторной проверки не отменяет.
+        setAnswer((current) => (current?.projectPath === projectPath ? current : { projectPath, git: true }));
+      },
+    );
+    return () => {
+      stale = true;
+    };
+  }, [bridge, projectPath, enabled, asked]);
+  const recheck = useCallback(() => setAsked((current) => current + 1), []);
+  return { git: answer?.projectPath === projectPath ? answer.git : null, recheck };
 }
 
-function CommitRow({ commit, onOpen }: { commit: BranchCommit; onOpen(): void }): JSX.Element {
-  const when = new Date(commit.at).toLocaleString(displayLocale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-  return (
-    <li className="min-w-0">
-      <button
-        type="button"
-        title={`${commit.hash.slice(0, 7)} ${commit.subject}\n${commit.author} · ${when}`}
-        className={cn('flex w-full min-w-0 flex-col rounded-2xl px-3 py-1.5 text-left text-xs', ROW_HOVER)}
-        onClick={onOpen}
-      >
-        <span className="flex w-full min-w-0 items-center gap-2">
-          <span className="shrink-0 font-mono text-muted-foreground">{commit.hash.slice(0, 7)}</span>
-          <span className="truncate">{commit.subject}</span>
-        </span>
-        <span className="w-full truncate text-muted-foreground">{`${commit.author} · ${when}`}</span>
-      </button>
-    </li>
-  );
+export function ChangesPanel(props: ChangesPanelProps): JSX.Element {
+  const { bridge, workKey, entry } = props;
+  const supported = useHostSupports('changes.repos');
+  const connected = useHostStore((state) => state.status.state === 'connected');
+  const { git, recheck } = useGitProject(bridge, entry.projectPath, supported);
+  // Без связи вид не меняется: ответ о проекте помнится, а список перечитает `useRepoChanges`.
+  if (git === false && (supported || !connected)) {
+    return <NestedChangesPanel bridge={bridge} workKey={workKey} entry={entry} onRefresh={recheck} />;
+  }
+  // Пока ответа нет, стоит панель сессии (для git-проекта ничего не меняется), но ошибку она придерживает:
+  // в не-git папке `notARepo` мигнула бы перед списком репозиториев.
+  return <SessionChangesPanel {...props} checking={supported && git === null} onRefresh={recheck} />;
 }
 
-export function ChangesPanel({ bridge, workKey, entry, sendDeps }: ChangesPanelProps): JSX.Element {
+function SessionChangesPanel({
+  bridge,
+  workKey,
+  entry,
+  sendDeps,
+  checking,
+  onRefresh,
+}: ChangesPanelProps & {
+  /** Ответа `worktrees.available` ещё нет: вместо ошибки — «Loading…». */
+  checking: boolean;
+  /** «Refresh» заново спрашивает и о том, репозиторий ли папка. */
+  onRefresh(): void;
+}): JSX.Element {
   const supported = useHostSupports('worktrees.mergeCheck');
   const connected = useHostStore((state) => state.status.state === 'connected');
   const chosen = useReviewStore((state) => state.changesSession);
@@ -241,7 +237,14 @@ export function ChangesPanel({ bridge, workKey, entry, sendDeps }: ChangesPanelP
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem onSelect={refresh}>{S.files.refresh}</DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              refresh();
+              onRefresh();
+            }}
+          >
+            {S.files.refresh}
+          </DropdownMenuItem>
           {canDiscard ? (
             <DropdownMenuItem className="text-destructive" onSelect={() => setDiscardFirst(true)}>
               {S.changes.discardWorktreeEllipsis}
@@ -285,7 +288,7 @@ export function ChangesPanel({ bridge, workKey, entry, sendDeps }: ChangesPanelP
   let body: JSX.Element;
   if (ref === null) body = <Centered>{S.changes.noSession}</Centered>;
   else if (discarded) body = <Centered>{S.changes.worktreeDiscarded}</Centered>;
-  else if (error !== null) body = <Centered>{error}</Centered>;
+  else if (error !== null) body = <Centered>{checking ? S.changes.loading : error}</Centered>;
   else if (source === null) body = <Centered>{S.changes.loading}</Centered>;
   else {
     const { uncommitted, branch, moreUntracked } = changesSections(source);
@@ -331,11 +334,7 @@ export function ChangesPanel({ bridge, workKey, entry, sendDeps }: ChangesPanelP
               onToggle={() => toggle('uncommitted')}
             >
               {fileRows(uncommitted)}
-              {moreUntracked > 0 ? (
-                <li className="flex h-6 min-w-0 items-center px-3 text-xs text-muted-foreground" title={S.changes.moreUntrackedHint}>
-                  <span className="truncate">{S.changes.moreUntracked(moreUntracked)}</span>
-                </li>
-              ) : null}
+              {moreUntracked > 0 ? <MoreUntrackedRow count={moreUntracked} /> : null}
             </Section>
           )}
           {source.kind === 'worktree' ? (

@@ -3,14 +3,24 @@
  * `lsFiles` для ⌘P, `grep` для ⌘⇧F, `gitStatus` и `checkIgnored` для дерева, `gitShow`
  * для сравнения. Git у человека локализован: причины решаются только по коду выхода и
  * `ENOENT`, текст stderr не разбирается. Не-git корень (git нет в PATH login-shell или
- * папка не под git) работает обходом `walkFiles` и поиском в воркере.
+ * папка не под git) работает обходом `walkFiles` и поиском в воркере; у не-git проекта
+ * `gitStatus`, `gitShow` и `gitCommitFiles` читают git вложенных в него копий.
  */
 import { spawn } from 'node:child_process';
 import { lstat, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Worker } from 'node:worker_threads';
-import { checkoutGitDir, joinDiffFiles, parseNameStatusZ, parseNumstat, STATE_DIRS } from '@parley/core';
+import {
+  checkoutGitDir,
+  discoverNestedCheckouts,
+  joinDiffFiles,
+  parseNameStatusZ,
+  parseNumstat,
+  STATE_DIRS,
+  type NestedCheckout,
+  type NestedDiscovery,
+} from '@parley/core';
 import type { DiffFile, FileList, FileRoot, GitStatusLetter, GrepQuery, GrepResult, TextFile } from '../../shared/files-types.js';
 import { rootKey } from '../../shared/work-keys.js';
 import { HostError } from '../host-connection.js';
@@ -69,6 +79,17 @@ export const GREP_TOTAL_BYTES = 32 * 1024 * 1024;
 const STDERR_LIMIT = 64 * 1024;
 /** Каталоги, в которые обход не заходит: зависимости, git и карты core (оба имени каталога состояния). */
 const WALK_SKIP = new Set(['node_modules', '.git', ...STATE_DIRS]);
+
+/**
+ * Добавки к окружению git вложенных копий не-git проекта, как `NESTED_ENV` в core: пустой
+ * `GIT_ALLOW_PROTOCOL` запрещает все транспорты поверх конфигурации, `GIT_NO_LAZY_FETCH` не даёт
+ * partial clone дозагружать объект у promisor-remote — с программой из конфигурации (`ext::`).
+ */
+export const NESTED_GIT_ENV = { GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1' };
+/** Сколько вложенных копий читает статус одновременно. */
+const NESTED_CONCURRENCY = 4;
+/** Сколько живёт найденный список вложенных копий корня: поиск — полный обход на каждый вызов. */
+const NESTED_CACHE_MS = 2000;
 
 function errorCode(error: unknown): unknown {
   return (error as { code?: unknown } | null)?.code;
@@ -174,7 +195,8 @@ export async function gitRootOf(git: GitRunner, rootPath: string, pin: string[] 
  * Clean- и process-фильтры исполняют `status` (файл со сдвинутым mtime) и `diff` против рабочего
  * дерева, а к файлу их привязывает `.gitattributes` агента (C1). Имена драйверов берутся из той же
  * конфигурации, что увидит чтение, и каждому ставится пустая команда; `required=false` — иначе пустой
- * обязательный фильтр был бы отказом. Так же — `filterOverrides` в core.
+ * обязательный фильтр был бы отказом. Имя с `=` так не выключить — `-c` режет ключ по первому `=`,
+ * и фильтр исполнился бы: это отказ. Так же — `filterOverrides` в core.
  */
 export async function filterOverrides(git: GitRunner, cwd: string, pin: string[] = []): Promise<string[]> {
   const result = await git.run([...pin, 'config', '--null', '--name-only', '--get-regexp', FILTER_KEYS], cwd);
@@ -184,6 +206,8 @@ export async function filterOverrides(git: GitRunner, cwd: string, pin: string[]
   const drivers = new Set(
     parseLsFiles(result.stdout).map((key) => key.slice('filter.'.length, key.lastIndexOf('.'))),
   );
+  const unsafe = [...drivers].find((driver) => driver.includes('='));
+  if (unsafe !== undefined) throw new Error(`git filter driver ${JSON.stringify(unsafe)} cannot be disabled: "=" in its name`);
   return [...drivers].flatMap((driver) => [
     '-c',
     `filter.${driver}.clean=`,
@@ -616,18 +640,20 @@ export interface GitApi {
   grep(root: FileRoot, query: GrepQuery, signalId: string): Promise<GrepResult>;
   cancel(signalId: string): void;
   gitShow(root: FileRoot, rev: string, relPath: string): Promise<TextFile | null>;
-  /** Файлы коммита от первого родителя (кусок 8.3). */
-  gitCommitFiles(root: FileRoot, hash: string): Promise<DiffFile[]>;
+  /** Файлы коммита от первого родителя (кусок 8.3). `repo` — вложенная копия не-git проекта, путь от корня. */
+  gitCommitFiles(root: FileRoot, hash: string, repo?: string): Promise<DiffFile[]>;
   gitStatus(root: FileRoot): Promise<Record<string, GitStatusLetter>>;
   /** Имена папки dir, которые игнорирует git; не git или сбой — пустой набор. */
   checkIgnored(root: FileRoot, dir: string, names: string[]): Promise<Set<string>>;
-  /** Сброс кэша `lsFiles` корня: его `treeChanged` или конец слежения. */
+  /** Сброс кэшей корня (`lsFiles`, список вложенных копий): его `treeChanged` или конец слежения. */
   invalidate(rootKey: string): void;
 }
 
 export interface GitApiOptions {
   git: GitRunner;
-  roots: Pick<RootsRegistry, 'rootPath'>;
+  /** git вложенных копий не-git проекта: окружение с `NESTED_GIT_ENV`; по умолчанию — от `process.env`. */
+  nestedGit?: GitRunner;
+  roots: Pick<RootsRegistry, 'rootPath' | 'resolve'>;
   spawnWorker: () => Worker;
   /** Кэш `lsFiles` — только у корня под слежением дерева: сбросить иначе нечем. */
   isTreeWatched?: (rootKey: string) => boolean;
@@ -653,8 +679,20 @@ function lexicalPath(relPath: string): string {
   return normal;
 }
 
+/** Не больше `limit` вызовов `work` разом; ответы — в порядке `items`. */
+async function mapPooled<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (let i = next++; i < items.length; i = next++) out[i] = await work(items[i] as T);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
 export function createGitApi(options: GitApiOptions): GitApi {
   const { git, roots } = options;
+  const nestedGit = options.nestedGit ?? createGitRunner({ ...process.env, ...NESTED_GIT_ENV });
   const timeoutMs = options.grepTimeoutMs ?? GREP_TIMEOUT_MS;
   const showMaxBytes = options.showMaxBytes ?? LIMITS.openableBytes;
   const lsCache = new Map<string, Promise<FileList>>();
@@ -732,13 +770,133 @@ export function createGitApi(options: GitApiOptions): GitApi {
     args: string[],
     at: { rootPath: string; flags: string[] },
     extra: Parameters<GitRunner['run']>[2] = {},
+    runner: GitRunner = git,
   ): Promise<Awaited<ReturnType<GitRunner['run']>> | null> => {
     try {
-      return await git.run([...READ_FLAGS, ...at.flags, ...args], at.rootPath, extra);
+      return await runner.run([...READ_FLAGS, ...at.flags, ...args], at.rootPath, extra);
     } catch (error) {
       if (errorCode(error) === 'ENOENT') return null;
       throw error;
     }
+  };
+
+  /** Блоб ревизии командой `args`; отказ git — null. */
+  const blobOf = async (
+    args: string[],
+    at: { rootPath: string; flags: string[] },
+    relPath: string,
+    runner: GitRunner,
+  ): Promise<TextFile | null> => {
+    const result = await read(args, at, { maxBytes: showMaxBytes }, runner);
+    if (result === null) return null;
+    if (result.truncated) throw new HostError('files:too-large', `blob exceeds ${showMaxBytes} bytes: ${relPath}`);
+    // Нет файла в ревизии, нет ревизии (`hash^` у корневого коммита) или не git — null.
+    if (result.code !== 0) return null;
+    const { binary, utf8 } = detectText(result.stdout);
+    return {
+      text: result.stdout.toString('utf8'),
+      mtimeMs: 0,
+      size: result.stdout.length,
+      binary,
+      utf8,
+      readOnlyReason: result.stdout.length > LIMITS.editableBytes ? 'too-large' : utf8 ? null : 'not-utf8',
+    };
+  };
+
+  /*
+   * Вложенные копии не-git проекта (план 2026-12-05, §4.4): только у корня `project`, для которого
+   * `gitOf` ответил null. Сам корень остаётся не-git; git запускается лишь в копиях из поиска core,
+   * отдельным раннером (`NESTED_GIT_ENV`).
+   */
+
+  /** Найденные копии по пути корня; сбрасываются по `invalidate` его ключа. */
+  const nestedFound = new Map<string, { until: number; found: Promise<NestedDiscovery> }>();
+  const nestedPaths = new Map<string, string>();
+  const nestedOf = (root: FileRoot, rootPath: string): Promise<NestedDiscovery> => {
+    nestedPaths.set(rootKey(root), rootPath);
+    const cached = nestedFound.get(rootPath);
+    if (cached !== undefined && Date.now() < cached.until) return cached.found;
+    const found = discoverNestedCheckouts(rootPath);
+    nestedFound.set(rootPath, { until: Date.now() + NESTED_CACHE_MS, found });
+    found.catch(() => nestedFound.delete(rootPath));
+    return found;
+  };
+
+  /**
+   * git вложенной копии: каталог — внутри корня по realpath (агент мог подменить его ссылкой после
+   * поиска), gitdir из поиска закреплён. `null` — git нет в PATH; отказ реестра и фильтр, который
+   * не выключить, — бросок.
+   */
+  const nestedAt = async (root: FileRoot, checkout: NestedCheckout): Promise<{ rootPath: string; flags: string[] } | null> => {
+    await roots.resolve(root, checkout.path, 'read');
+    const pin = ['--git-dir', checkout.gitDir, '--work-tree', checkout.absPath];
+    try {
+      return { rootPath: checkout.absPath, flags: [...pin, ...(await filterOverrides(nestedGit, checkout.absPath, pin))] };
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return null;
+      throw error;
+    }
+  };
+
+  /** Копии, о сбое статуса которых уже сказано: слежение спрашивает статус раз в 2 с. */
+  const nestedWarned = new Set<string>();
+
+  /** Статус всех копий одной записью, пути — от корня; сбой копии её пропускает. */
+  const nestedStatus = async (root: FileRoot, rootPath: string): Promise<Record<string, GitStatusLetter>> => {
+    const { checkouts } = await nestedOf(root, rootPath);
+    const parts = await mapPooled(checkouts, NESTED_CONCURRENCY, async (checkout): Promise<Array<[string, GitStatusLetter]>> => {
+      try {
+        const at = await nestedAt(root, checkout);
+        if (at === null) return [];
+        const result = await read(['status', '--porcelain=v1', '-z', '-uall', NO_SUBMODULE_WALK, '--', '.'], at, {}, nestedGit);
+        if (result === null) return [];
+        if (result.code !== 0) throw new Error(`git status exited with code ${String(result.code)}`);
+        nestedWarned.delete(checkout.absPath);
+        return (
+          Object.entries(parseGitStatus(result.stdout, ''))
+            // `каталог/` — вложенная копия как неотслеживаемый каталог: это не файл (как в core).
+            .filter(([file]) => !file.endsWith('/'))
+            .map(([file, letter]) => [`${checkout.path}/${file}`, letter])
+        );
+      } catch (error) {
+        if (!nestedWarned.has(checkout.absPath)) {
+          nestedWarned.add(checkout.absPath);
+          console.warn(`[parley] files: git status failed in nested checkout ${checkout.absPath}`, error);
+        }
+        return [];
+      }
+    });
+    return Object.fromEntries(parts.flat());
+  };
+
+  const nestedShow = async (root: FileRoot, rootPath: string, rev: string, relPath: string): Promise<TextFile | null> => {
+    const { checkouts } = await nestedOf(root, rootPath);
+    // Самая глубокая копия на пути: worktree внутри репозитория главнее его самого.
+    const checkout = checkouts
+      .filter((candidate) => relPath.startsWith(`${candidate.path}/`))
+      .sort((a, b) => b.path.length - a.path.length)[0];
+    if (checkout === undefined) {
+      // Копию за ссылкой поиск не видит: ссылка наружу — отказ реестра, а не «файла нет».
+      await roots.resolve(root, path.posix.dirname(relPath), 'read').catch((error: unknown) => {
+        if (errorCode(error) !== 'not_found') throw error;
+      });
+      return null;
+    }
+    const at = await nestedAt(root, checkout);
+    if (at === null) return null;
+    // `cat-file blob`, а не `show`: на пути подмодуля `show` показал бы коммит — с `log.showSignature`
+    // и `gpg.program` из конфигурации копии.
+    return blobOf(['cat-file', 'blob', `${rev}:./${relPath.slice(checkout.path.length + 1)}`], at, relPath, nestedGit);
+  };
+
+  const nestedCommitFiles = async (root: FileRoot, rootPath: string, hash: string, repo: string): Promise<DiffFile[]> => {
+    const checkout = (await nestedOf(root, rootPath)).checkouts.find((candidate) => candidate.path === repo);
+    if (checkout === undefined) throw new HostError('not_found', `not a git checkout: ${repo}`);
+    const at = await nestedAt(root, checkout);
+    if (at === null) throw new HostError('not_found', `commit not found: ${hash}`);
+    const files = await gitCommitFiles(nestedGit, at.rootPath, hash, at.flags);
+    const fromRoot = (file: string): string => `${checkout.path}/${file}`;
+    return files.map((file) => ({ ...file, path: fromRoot(file.path), oldPath: file.oldPath === null ? null : fromRoot(file.oldPath) }));
   };
 
   const walk = (rootPath: string, signal?: AbortSignal): ReturnType<typeof walkFiles> =>
@@ -855,31 +1013,23 @@ export function createGitApi(options: GitApiOptions): GitApi {
       const normal = lexicalPath(relPath);
       const rootPath = await roots.rootPath(root);
       const at = await gitOf(root, rootPath);
-      if (at === null) return null;
+      if (at === null) return root.spec.kind === 'project' ? nestedShow(root, rootPath, rev, normal) : null;
       // `./` — путь от cwd, а не от корня репозитория: папка проекта бывает подкаталогом.
       // --no-textconv: сравнение показывает байты блоба, а не вывод фильтра из конфигурации.
-      const result = await read(['show', '--no-textconv', '--end-of-options', `${rev}:./${normal}`], at, {
-        maxBytes: showMaxBytes,
-      });
-      if (result === null) return null;
-      if (result.truncated) throw new HostError('files:too-large', `blob exceeds ${showMaxBytes} bytes: ${normal}`);
-      // Нет файла в ревизии, нет ревизии (`hash^` у корневого коммита) или не git — null.
-      if (result.code !== 0) return null;
-      const { binary, utf8 } = detectText(result.stdout);
-      return {
-        text: result.stdout.toString('utf8'),
-        mtimeMs: 0,
-        size: result.stdout.length,
-        binary,
-        utf8,
-        readOnlyReason: result.stdout.length > LIMITS.editableBytes ? 'too-large' : utf8 ? null : 'not-utf8',
-      };
+      return blobOf(['show', '--no-textconv', '--end-of-options', `${rev}:./${normal}`], at, normal, git);
     },
 
-    gitCommitFiles: async (root, hash) => {
+    gitCommitFiles: async (root, hash, repo) => {
       if (!isSafeRev(hash)) throw new HostError('bad_request', 'invalid revision');
+      const copy = repo === undefined ? null : lexicalPath(repo);
+      const onlyNested = (): HostError => new HostError('bad_request', 'repo is only for a project root that is not a git repository');
+      if (copy !== null && root.spec.kind !== 'project') throw onlyNested();
       const rootPath = await roots.rootPath(root);
       const at = await gitOf(root, rootPath);
+      if (copy !== null) {
+        if (at !== null) throw onlyNested();
+        return nestedCommitFiles(root, rootPath, hash, copy);
+      }
       // Не-git корень или подменённый `.git` — коммита здесь нет, как у отказа `rev-list`.
       if (at === null) throw new HostError('not_found', `commit not found: ${hash}`);
       return gitCommitFiles(git, rootPath, hash, at.flags);
@@ -888,7 +1038,7 @@ export function createGitApi(options: GitApiOptions): GitApi {
     gitStatus: async (root) => {
       const rootPath = await roots.rootPath(root);
       const info = await gitOf(root, rootPath);
-      if (info === null) return {};
+      if (info === null) return root.spec.kind === 'project' ? nestedStatus(root, rootPath) : {};
       // -uall: новая папка иначе пришла бы одной строкой `?? dir/`, без U у файлов.
       const result = await read(['status', '--porcelain=v1', '-z', '-uall', NO_SUBMODULE_WALK, ...PATHSPEC], info);
       if (result === null) return {};
@@ -929,6 +1079,8 @@ export function createGitApi(options: GitApiOptions): GitApi {
 
     invalidate: (key) => {
       lsCache.delete(key);
+      const rootPath = nestedPaths.get(key);
+      if (rootPath !== undefined) nestedFound.delete(rootPath);
     },
   };
 }

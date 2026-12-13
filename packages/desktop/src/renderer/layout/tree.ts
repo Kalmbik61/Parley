@@ -614,6 +614,12 @@ function parseTabSpec(value: unknown): TabSpec | null {
       if (commit !== null && typeof commit !== 'string') return null;
       return { kind: 'diff', id, sessionId: value.sessionId, commit };
     }
+    case 'repo-diff': {
+      if (typeof value.repo !== 'string') return null;
+      const commit = value.commit;
+      if (commit !== null && typeof commit !== 'string') return null;
+      return { kind: 'repo-diff', id, repo: value.repo, commit };
+    }
     case 'file': {
       const root = parseFileRootSpec(value.root);
       if (root === null || typeof value.path !== 'string') return null;

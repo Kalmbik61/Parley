@@ -42,6 +42,8 @@ export function isTabAlive(entry: WindowWorkEntry, tab: TabSpec): boolean {
     case 'board':
     case 'agents':
     case 'browser':
+    case 'repo-diff':
+      // `repo-diff`: репозитория может уже не быть — это показывает само тело вкладки (план 2026-12-05, §4.5).
       return true;
     case 'file': {
       // `root` — своя переменная, а не повторный `tab.root` внутри колбэка

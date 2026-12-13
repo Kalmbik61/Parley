@@ -19,6 +19,7 @@ All notable changes to Parley are documented in this file.
 - **A board card shows why its run failed.** When a session does not start, stops on a usage limit, or its changes cannot be collected, the card gives the reason in the language of the window, with the CLI's own error line as it was printed. Long reasons are shortened on the card; hover over it or open the card to read the rest.
 - **search_history finds earlier sessions by label and task.** It used to search only a session's report, so a session without one could not be found; closed sessions are included, and each session hit says its state.
 - **The app menu has a "Let agents use the browser" checkbox.** It sits in the Parley menu and is the same switch as the one in Settings → Browser, so you can use it while the main window is closed. Turning it off stops the browser operations agents are running right away.
+- **Changes of nested git repositories.** When the project folder is not a git repository itself, the Changes tab lists the repositories inside it, up to two folders deep, and their git worktrees. Each one shows its branch, the branch it is compared with, uncommitted files, branch changes and commits. Click a file or a commit to open its diff; the Files tree marks changed files in these repositories. The list is the same for every agent and works without a session. It is read-only: you cannot commit, merge or discard from it.
 
 ### Changed
 
@@ -35,6 +36,7 @@ All notable changes to Parley are documented in this file.
 - **Resuming a session no longer reports a changed brief when only unrelated sessions changed; a real change names the changed sections.** The notice now says, for example, "Colleagues, Recent decisions changed". After the update, a resumed session may get it once because the brief's format changed.
 - **get_map starts with your own work.** Sessions come as you, your circle, other open sessions, then closed ones, newest first in each group; live rooms and plans come before archived and finished ones.
 - **The built-in browser no longer crashes Parley on an address it does not allow.** When a tab or an agent's page was sent to such an address, for example one with an unregistered scheme, stopping the navigation could take down the whole app.
+- **A git filter with `=` in its name no longer runs when Parley reads changes.** Parley turns off the repository's clean and process filters before it reads changes, but this did not work for such a name. Parley now refuses to load the changes of a repository that defines one.
 
 ## 0.43.0
 

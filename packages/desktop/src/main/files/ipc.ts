@@ -104,19 +104,27 @@ export interface RegisterFilesIpcOptions {
   roots: RootsRegistry;
   /** git с PATH login-shell (`createGitRunner(shellEnv.env)` в `main/index.ts`). */
   git: GitRunner;
+  /** git вложенных копий не-git проекта (`NESTED_GIT_ENV`, там же в `main/index.ts`). */
+  nestedGit?: GitRunner;
   /** Воркер поиска: в сборке — `?nodeWorker` electron-vite. */
   spawnGrepWorker: () => Worker;
   /** Подставной `fs.watch` для тестов. */
   watchFs?: WatchFs;
 }
 
-export function registerFilesIpc({ ipcMain, roots, git, spawnGrepWorker, watchFs }: RegisterFilesIpcOptions): void {
+export function registerFilesIpc({ ipcMain, roots, git, nestedGit, spawnGrepWorker, watchFs }: RegisterFilesIpcOptions): void {
   const watch = createFileWatch({
     roots,
     ...(watchFs === undefined ? {} : { watchFs }),
     onTreeInvalidate: (key) => gitApi.invalidate(key),
   });
-  const gitApi = createGitApi({ git, roots, spawnWorker: spawnGrepWorker, isTreeWatched: (key) => watch.isTreeWatched(key) });
+  const gitApi = createGitApi({
+    git,
+    ...(nestedGit === undefined ? {} : { nestedGit }),
+    roots,
+    spawnWorker: spawnGrepWorker,
+    isTreeWatched: (key) => watch.isTreeWatched(key),
+  });
   const api = createFsApi(roots, { checkIgnored: gitApi.checkIgnored });
   const owners = new WeakMap<object, Owner>();
 
@@ -285,10 +293,11 @@ export function registerFilesIpc({ ipcMain, roots, git, spawnGrepWorker, watchFs
 
   ipcMain.handle(
     'files:git-commit-files',
-    withIpcError(async (_event, root: unknown, hash: unknown) => {
+    withIpcError(async (_event, root: unknown, hash: unknown, repo: unknown) => {
       if (!isFileRoot(root)) throw new HostError('bad_request', 'invalid file root');
       if (typeof hash !== 'string' || !isSafeRev(hash)) throw new HostError('bad_request', 'invalid revision');
-      return gitApi.gitCommitFiles(root, hash);
+      if (repo !== undefined && !isValidPathArg(repo)) throw new HostError('bad_request', 'invalid path');
+      return gitApi.gitCommitFiles(root, hash, repo);
     }),
   );
 

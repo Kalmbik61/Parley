@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { IpcMain } from 'electron';
@@ -77,7 +77,7 @@ function fakeWatchFs(): WatchFs & {
 }
 
 function setup(
-  extra: { rootPath?: string; git?: GitRunner; watchFs?: WatchFs } = {},
+  extra: { rootPath?: string; git?: GitRunner; nestedGit?: GitRunner; watchFs?: WatchFs } = {},
 ): { ipcMain: FakeIpcMain; roots: { [K in keyof RootsRegistry]: ReturnType<typeof vi.fn> } } {
   const ipcMain = new FakeIpcMain();
   const roots = {
@@ -99,6 +99,7 @@ function setup(
     ipcMain: ipcMain as unknown as IpcMain,
     roots: roots as unknown as RootsRegistry,
     git: extra.git ?? fakeGit(),
+    ...(extra.nestedGit === undefined ? {} : { nestedGit: extra.nestedGit }),
     spawnGrepWorker: () => {
       throw new Error('воркер в тестах каналов не нужен');
     },
@@ -290,6 +291,9 @@ describe('files/ipc: git, поиск и слежение (кусок 7.1b)', () 
       ['files:git-commit-files', ROOT, '--output=/tmp/x'],
       ['files:git-commit-files', ROOT, 42],
       ['files:git-commit-files', null, 'a'.repeat(40)],
+      ['files:git-commit-files', ROOT, 'a'.repeat(40), 42],
+      ['files:git-commit-files', ROOT, 'a'.repeat(40), null],
+      ['files:git-commit-files', ROOT, 'a'.repeat(40), 'a\0b'],
     ];
     for (const [channel, ...args] of bad) {
       expect(await code(ipcMain.invoke(channel, ...args)), `${channel} ${JSON.stringify(args).slice(0, 80)}`).toBe('bad_request');
@@ -300,6 +304,42 @@ describe('files/ipc: git, поиск и слежение (кусок 7.1b)', () 
     expect(await code(ipcMain.invoke('files:cancel', 's'.repeat(128)))).toBe('resolved');
     expect(await code(ipcMain.invoke('files:unwatch', 'i'.repeat(128)))).toBe('resolved');
     expect(await code(ipcMain.invoke('files:grep', ROOT, { ...QUERY, text: 'x'.repeat(1000) }, 's'.repeat(128)))).toBe('files:denied');
+  });
+
+  it('git-commit-files без repo идёт прежним путём; repo у git-корня — bad_request', async () => {
+    const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-filesipc-')));
+    try {
+      const git = fakeGit();
+      const nestedGit = fakeGit();
+      const { ipcMain } = setup({ rootPath: dir, git, nestedGit });
+      const hash = 'a'.repeat(40);
+      expect(await ipcMain.invoke('files:git-commit-files', ROOT, hash)).toEqual([]);
+      expect(await ipcMain.invoke('files:git-commit-files', ROOT, hash, undefined)).toEqual([]);
+      expect(git.run.mock.calls.some(([args]) => (args as string[]).includes('rev-list'))).toBe(true);
+      expect(await code(ipcMain.invoke('files:git-commit-files', ROOT, hash, 'a'))).toBe('bad_request');
+      expect(nestedGit.run).not.toHaveBeenCalled();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('не-git проект: git-commit-files с repo и git-status идут в копию раннером вложенных копий', async () => {
+    const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-filesipc-')));
+    try {
+      await mkdir(path.join(dir, 'a', '.git'), { recursive: true });
+      await writeFile(path.join(dir, 'a', '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      const git: GitRunner = { run: vi.fn(async () => ({ code: 128, stdout: Buffer.alloc(0), stderr: '', truncated: false })) };
+      const nestedGit = fakeGit();
+      const { ipcMain } = setup({ rootPath: dir, git, nestedGit });
+      expect(await ipcMain.invoke('files:git-commit-files', ROOT, 'a'.repeat(40), 'a')).toEqual([]);
+      expect(await ipcMain.invoke('files:git-status', ROOT)).toEqual({});
+      const nestedCalls = nestedGit.run.mock.calls as Array<[string[], string]>;
+      expect(nestedCalls.some(([args]) => args.includes('diff-tree') || args.includes('rev-list'))).toBe(true);
+      expect(nestedCalls.some(([args]) => args.includes('status'))).toBe(true);
+      expect(nestedCalls.every(([, cwd]) => cwd === path.join(dir, 'a'))).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('перезагрузка окна снимает его слежение и гасит незавершённый grep; закрытие — тоже (тест 13)', async () => {

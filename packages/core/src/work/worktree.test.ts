@@ -3,7 +3,7 @@ import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, t
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRANCH_PREFIX, DEFAULT_WORKTREE_ROOT, STATE_DIRS } from '../names.js';
 import {
   baseBranchOf,
@@ -21,6 +21,7 @@ import {
   joinDiffFiles,
   mergeCheck,
   mergeWorktree,
+  nestedRepoChanges,
   NothingToCommitError,
   PATCH_FILE_MAX_BYTES,
   PATCH_TOTAL_MAX_BYTES,
@@ -1780,5 +1781,331 @@ describe('worktreeVersion и projectVersion', () => {
     const info = await versioned();
     await rm(info.path, { recursive: true, force: true });
     expect((await worktreeVersion(project, info)).startsWith('volatile:')).toBe(true);
+  });
+});
+
+describe('nestedRepoChanges — вложенные копии не-git проекта', () => {
+  const exists = (file: string): Promise<boolean> =>
+    access(file).then(
+      () => true,
+      () => false,
+    );
+
+  /** Репозиторий `<проект>/<name>` с одним коммитом на ветке `branch`. */
+  async function nested(name: string, branch = 'main'): Promise<string> {
+    const dir = path.join(project, name);
+    await run('git', ['init', '-q', '-b', branch, dir]);
+    await setIdentity(dir);
+    await commitFile(dir, 'x.ts', 'раз\n');
+    return dir;
+  }
+
+  async function commitFile(dir: string, name: string, text: string): Promise<void> {
+    await writeFile(path.join(dir, name), text, 'utf8');
+    await git(dir, ['add', name]);
+    await git(dir, ['commit', '-q', '-m', name]);
+  }
+
+  const head = async (dir: string, revision = 'HEAD'): Promise<string> =>
+    (await git(dir, ['rev-parse', revision])).stdout.trim();
+
+  const only = async () => {
+    const { repos } = await nestedRepoChanges(project);
+    expect(repos).toHaveLength(1);
+    return repos[0]!;
+  };
+
+  /** Маркерная программа: пишет файл-признак и отдаёт вход как есть. */
+  async function markerScript(name: string, body = 'exec cat'): Promise<{ script: string; marker: string }> {
+    const script = path.join(root, `${name}.sh`);
+    const marker = path.join(root, `${name}-ran`);
+    await writeFile(script, `#!/bin/sh\necho ran >> '${marker}'\n${body}\n`, 'utf8');
+    await chmod(script, 0o755);
+    return { script, marker };
+  }
+
+  it('ветка от main: коммиты, файлы и незакоммиченное с префиксом копии', async () => {
+    const a = await nested('a');
+    const base = await head(a);
+    await git(a, ['checkout', '-q', '-b', 'feat']);
+    await commitFile(a, 'done.ts', 'готово\n');
+    await writeFile(path.join(a, 'x.ts'), 'раз\nдва\n', 'utf8');
+    await writeFile(path.join(a, 'new.ts'), 'новое\n', 'utf8');
+
+    const result = await nestedRepoChanges(project);
+
+    expect(result.truncated).toBe(false);
+    expect(result.repos).toHaveLength(1);
+    const repo = result.repos[0]!;
+    expect(repo).toMatchObject({
+      path: 'a',
+      kind: 'repo',
+      worktreeOf: null,
+      branch: 'feat',
+      base: 'main',
+      mergeBase: base,
+      stats: { additions: 3, deletions: 0 },
+      uncountedUntracked: 0,
+      outsideWorktrees: 0,
+      failed: false,
+    });
+    expect(repo.commits.map((commit) => commit.subject)).toEqual(['done.ts']);
+    expect(repo.files.map((file) => [file.path, file.status]).sort()).toEqual([
+      ['a/done.ts', 'A'],
+      ['a/new.ts', 'A'],
+      ['a/x.ts', 'M'],
+    ]);
+    expect(repo.uncommittedPaths.sort()).toEqual(['a/new.ts', 'a/x.ts']);
+  });
+
+  it('переименование: префикс и у oldPath', async () => {
+    const a = await nested('a');
+    await git(a, ['mv', 'x.ts', 'y.ts']);
+
+    expect((await only()).files).toEqual([{ path: 'a/y.ts', oldPath: 'a/x.ts', status: 'R', additions: 0, deletions: 0 }]);
+  });
+
+  it('на самой основной ветке — только незакоммиченное', async () => {
+    const a = await nested('a');
+    await commitFile(a, 'second.ts', '2\n');
+    await writeFile(path.join(a, 'x.ts'), 'правка\n', 'utf8');
+
+    const repo = await only();
+
+    expect(repo).toMatchObject({ branch: 'main', base: 'main', mergeBase: await head(a), commits: [] });
+    expect(repo.files.map((file) => file.path)).toEqual(['a/x.ts']);
+  });
+
+  it('origin/HEAD главнее main: локальная ветка с тем же именем, без неё — origin/<имя>', async () => {
+    const a = await nested('a', 'develop');
+    await git(a, ['branch', 'main']);
+    await git(a, ['update-ref', 'refs/remotes/origin/develop', 'HEAD']);
+    await git(a, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop']);
+    await git(a, ['checkout', '-q', '-b', 'feat']);
+    await commitFile(a, 'done.ts', 'готово\n');
+
+    expect(await only()).toMatchObject({ base: 'develop', mergeBase: await head(a, 'develop') });
+
+    await git(a, ['branch', '-q', '-D', 'develop']);
+    const repo = await only();
+    expect(repo.base).toBe('origin/develop');
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it('origin/HEAD в никуда — дальше по порядку: master', async () => {
+    const a = await nested('a', 'master');
+    await git(a, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/gone']);
+
+    expect(await only()).toMatchObject({ base: 'master', failed: false });
+  });
+
+  it('без main, master и origin — base: null, mergeBase = HEAD', async () => {
+    const a = await nested('a', 'trunk');
+    await writeFile(path.join(a, 'x.ts'), 'правка\n', 'utf8');
+
+    const repo = await only();
+
+    expect(repo).toMatchObject({ branch: 'trunk', base: null, mergeBase: await head(a), commits: [], failed: false });
+    expect(repo.files.map((file) => file.path)).toEqual(['a/x.ts']);
+  });
+
+  it('нет общего предка с основной веткой — mergeBase = HEAD', async () => {
+    const a = await nested('a');
+    await git(a, ['checkout', '-q', '--orphan', 'lone']);
+    await git(a, ['commit', '-q', '-m', 'сирота']);
+
+    expect(await only()).toMatchObject({ base: 'main', mergeBase: await head(a), commits: [], failed: false });
+  });
+
+  it('репозиторий без коммитов: файлы индекса и неотслеживаемые со статусом A', async () => {
+    const a = path.join(project, 'a');
+    await run('git', ['init', '-q', '-b', 'start', a]);
+    await writeFile(path.join(a, 'staged.ts'), 'раз\nдва\n', 'utf8');
+    await writeFile(path.join(a, 'removed.ts'), 'было\n', 'utf8');
+    await git(a, ['add', 'staged.ts', 'removed.ts']);
+    await rm(path.join(a, 'removed.ts'));
+    await writeFile(path.join(a, 'loose.ts'), 'три\n', 'utf8');
+
+    const repo = await only();
+
+    expect(repo).toMatchObject({ branch: 'start', base: null, mergeBase: null, commits: [], failed: false });
+    expect(repo.files.map((file) => [file.path, file.status, file.additions]).sort()).toEqual([
+      ['a/loose.ts', 'A', 1],
+      ['a/removed.ts', 'A', 0],
+      ['a/staged.ts', 'A', 2],
+    ]);
+    expect(repo.stats).toEqual({ additions: 3, deletions: 0 });
+    expect(repo.uncommittedPaths.sort()).toEqual(['a/loose.ts', 'a/removed.ts', 'a/staged.ts']);
+  });
+
+  it('отсоединённая голова — branch: null', async () => {
+    const a = await nested('a');
+    await git(a, ['checkout', '-q', '--detach']);
+
+    expect(await only()).toMatchObject({ branch: null, base: 'main', failed: false });
+  });
+
+  it('worktree — свой пункт со своей веткой; у основной копии его каталог не числится изменением', async () => {
+    const a = await nested('a');
+    const w = path.join(a, '.worktrees', 'w');
+    await git(a, ['worktree', 'add', '-q', '-b', 'fix', w]);
+    await git(a, ['worktree', 'add', '-q', '-b', 'away', path.join(root, 'away')]);
+    await writeFile(path.join(w, 'x.ts'), 'в копии\n', 'utf8');
+
+    const { repos } = await nestedRepoChanges(project);
+
+    expect(repos.map((repo) => [repo.path, repo.kind, repo.worktreeOf, repo.branch, repo.outsideWorktrees])).toEqual([
+      ['a', 'repo', null, 'main', 1],
+      ['a/.worktrees/w', 'worktree', 'a', 'fix', 0],
+    ]);
+    expect(repos[0]).toMatchObject({ files: [], uncommittedPaths: [] });
+    expect(repos[1]!.files.map((file) => file.path)).toEqual(['a/.worktrees/w/x.ts']);
+    expect(repos[1]!.uncommittedPaths).toEqual(['a/.worktrees/w/x.ts']);
+  });
+
+  it('сломанный .git/HEAD второй копии: у неё failed и одно предупреждение, первая отвечает полностью', async () => {
+    const a = await nested('a');
+    const b = await nested('b');
+    await writeFile(path.join(a, 'x.ts'), 'правка\n', 'utf8');
+    await writeFile(path.join(b, '.git', 'HEAD'), 'мусор\n', 'utf8');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const { repos } = await nestedRepoChanges(project);
+
+      expect(repos[0]).toMatchObject({ path: 'a', failed: false, branch: 'main' });
+      expect(repos[0]!.files.map((file) => file.path)).toEqual(['a/x.ts']);
+      expect(repos[1]).toEqual({
+        path: 'b',
+        kind: 'repo',
+        worktreeOf: null,
+        branch: null,
+        base: null,
+        mergeBase: null,
+        files: [],
+        uncommittedPaths: [],
+        commits: [],
+        stats: { additions: 0, deletions: 0 },
+        uncountedUntracked: 0,
+        outsideWorktrees: 0,
+        failed: true,
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain(b);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('git нет в PATH — весь вызов отказывает git-missing', async () => {
+    await nested('a');
+    const saved = process.env.PATH;
+    process.env.PATH = path.join(root, 'no-bin');
+    try {
+      await expect(nestedRepoChanges(project)).rejects.toMatchObject({ name: 'GitStateError', reason: 'git-missing' });
+    } finally {
+      process.env.PATH = saved;
+    }
+  });
+
+  it('подложенные core.fsmonitor, filter.clean, textconv, log.showSignature+gpg.program и core.pager не исполняются', async () => {
+    const a = await nested('a');
+    await git(a, ['checkout', '-q', '-b', 'feat']);
+    // Подписанный коммит в диапазоне ветки: без подписи `log.showSignature` не звал бы gpg.
+    const gpg = await markerScript(
+      'gpg',
+      `case "$*" in *-bsau*) echo '[GNUPG:] SIG_CREATED ' >&2; printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n';; esac`,
+    );
+    await git(a, ['config', 'gpg.program', gpg.script]);
+    await writeFile(path.join(a, 'signed.ts'), 'подпись\n', 'utf8');
+    await git(a, ['add', 'signed.ts']);
+    await git(a, ['commit', '-q', '-S', '-m', 'подписанный']);
+    await git(a, ['config', 'log.showSignature', 'true']);
+    await rm(gpg.marker, { force: true });
+    await git(a, ['log', '-n', '1', '--format=%H']);
+    expect(await exists(gpg.marker)).toBe(true); // обычный `log` gpg зовёт
+    await rm(gpg.marker);
+
+    const w = path.join(a, '.worktrees', 'w');
+    await git(a, ['worktree', 'add', '-q', '-b', 'fix', w]);
+    for (const dir of [a, w]) {
+      await writeFile(path.join(dir, '.gitattributes'), '* filter=x diff=x\n', 'utf8');
+      await writeFile(path.join(dir, 'x.ts'), 'правка\n', 'utf8');
+      await writeFile(path.join(dir, 'new.ts'), 'новое\n', 'utf8');
+      const past = new Date('2020-01-01T00:00:00Z');
+      await utimes(path.join(dir, 'signed.ts'), past, past);
+    }
+    const fsmon = await markerScript('fsmon', 'exit 1');
+    const filter = await markerScript('filter');
+    const textconv = await markerScript('textconv', 'exec cat "$1"');
+    const pager = await markerScript('pager');
+    await git(a, ['config', 'filter.x.clean', filter.script]);
+    await git(a, ['config', 'filter.x.required', 'true']);
+    await git(a, ['config', 'diff.x.textconv', textconv.script]);
+    await git(a, ['config', 'core.pager', pager.script]);
+    await git(a, ['config', 'core.fsmonitor', fsmon.script]);
+
+    const { repos } = await nestedRepoChanges(project);
+
+    for (const { marker } of [gpg, fsmon, filter, textconv, pager]) expect(await exists(marker)).toBe(false);
+    expect(repos.map((repo) => repo.failed)).toEqual([false, false]);
+    expect(repos[0]!.commits.map((commit) => commit.subject)).toEqual(['подписанный']);
+    expect(repos[0]!.files.map((file) => file.path)).toContain('a/x.ts');
+  });
+
+  it('фильтр с «=» в имени выключить нельзя: копия failed, а не исполнение; projectChanges такой копии отказывает', async () => {
+    const a = await nested('a');
+    await nested('b');
+    const filter = await markerScript('eq-filter');
+    await git(a, ['config', 'filter.x=y.clean', filter.script]);
+    await writeFile(path.join(a, '.gitattributes'), '* filter=x=y\n', 'utf8');
+    const past = new Date('2020-01-01T00:00:00Z');
+    await utimes(path.join(a, 'x.ts'), past, past);
+    // Выключатель через `-c` git режет по первому «=» — фильтр исполняется вопреки ему.
+    await git(a, ['--no-optional-locks', '-c', 'filter.x=y.clean=', '-c', 'diff.autoRefreshIndex=false', 'diff', '--numstat', 'HEAD']);
+    expect(await exists(filter.marker)).toBe(true);
+    await rm(filter.marker);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const { repos } = await nestedRepoChanges(project);
+
+      expect(repos.map((repo) => [repo.path, repo.failed])).toEqual([
+        ['a', true],
+        ['b', false],
+      ]);
+      await expect(projectChanges(a)).rejects.toThrow('cannot be disabled');
+      expect(await exists(filter.marker)).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('partial clone: дозагрузка объекта у подложенного promisor-remote ext:: не запускается', async () => {
+    await initProject();
+    await git(project, ['config', 'uploadpack.allowFilter', 'true']);
+    const source = project;
+    project = path.join(root, 'folder');
+    const p = path.join(project, 'p');
+    await mkdir(project);
+    await run('git', ['clone', '-q', '--filter=blob:none', '--no-checkout', `file://${source}`, p]);
+    await git(p, ['read-tree', 'HEAD']);
+    const remote = await markerScript('remote', 'exit 1');
+    await git(p, ['config', 'remote.origin.url', `ext::${remote.script}`]);
+    await git(p, ['config', 'protocol.ext.allow', 'always']);
+    await writeFile(path.join(p, 'README.md'), 'правка без старого объекта\n', 'utf8');
+    await expect(git(p, ['diff', '--numstat', 'HEAD'])).rejects.toThrow();
+    expect(await exists(remote.marker)).toBe(true); // обычный `diff` дозагрузку запускает
+    await rm(remote.marker);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const repo = await only();
+
+      expect(repo.failed).toBe(true);
+      expect(await exists(remote.marker)).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

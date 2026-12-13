@@ -22,6 +22,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { mapLimited } from '../map-limited.js';
 import { BRANCH_PREFIX, STATE_DIRS } from '../names.js';
+import { discoverNestedCheckouts, type NestedCheckout } from './nested-repos.js';
 import type { WorktreeInfo } from './types.js';
 
 const run = promisify(execFile);
@@ -529,6 +530,13 @@ const NO_SUBMODULE_WALK = '--ignore-submodules=dirty';
 interface GitAt {
   cwd: string;
   flags: string[];
+  /** Добавки к окружению git — только у чтений вложенных копий (`NESTED_ENV`). */
+  env?: Record<string, string>;
+}
+
+/** Окружение запуска git: `undefined` — наследуется как есть. */
+function gitEnv(at: GitAt): NodeJS.ProcessEnv | undefined {
+  return at.env === undefined ? undefined : { ...process.env, ...at.env };
 }
 
 /**
@@ -538,6 +546,7 @@ interface GitAt {
  * имена берутся из той же конфигурации, что увидит чтение, и каждому ставится пустая
  * команда; `required=false` — иначе пустой обязательный фильтр был бы отказом. Чтение без
  * фильтра сравнивает сырые байты: у LFS файл со сдвинутым mtime покажется изменённым.
+ * Имя с `=` так не выключить — `-c` режет ключ по первому `=`, и фильтр исполнился бы: это отказ.
  */
 async function filterOverrides(cwd: string, pin: string[]): Promise<string[]> {
   const { code, stdout } = await exitCode([
@@ -554,6 +563,8 @@ async function filterOverrides(cwd: string, pin: string[]): Promise<string[]> {
   if (code === 1) return [];
   if (code !== 0) throw new Error(`git config --get-regexp filter: exit code ${code}`);
   const drivers = new Set(zFields(stdout).map((key) => key.slice('filter.'.length, key.lastIndexOf('.'))));
+  const unsafe = [...drivers].find((driver) => driver.includes('='));
+  if (unsafe !== undefined) throw new Error(`git filter driver ${JSON.stringify(unsafe)} cannot be disabled: "=" in its name`);
   return [...drivers].flatMap((driver) => [
     '-c',
     `filter.${driver}.clean=`,
@@ -572,6 +583,7 @@ async function readerAt(cwd: string, pin: string[] = []): Promise<GitAt> {
 async function readGit(at: GitAt, args: string[]): Promise<string> {
   const { stdout } = await run('git', [...NO_FSMONITOR, ...READ_FLAGS, '-C', at.cwd, ...at.flags, ...args], {
     maxBuffer: MAX_BUFFER,
+    env: gitEnv(at),
   });
   return stdout;
 }
@@ -580,13 +592,14 @@ async function readGitBuffer(at: GitAt, args: string[]): Promise<Buffer> {
   const { stdout } = await run('git', [...NO_FSMONITOR, ...READ_FLAGS, '-C', at.cwd, ...at.flags, ...args], {
     encoding: 'buffer',
     maxBuffer: MAX_BUFFER,
+    env: gitEnv(at),
   });
   return stdout;
 }
 
 /** Код выхода и stdout без броска: у `--no-index` и `merge-tree` код 1 — ответ, а не сбой. */
 async function gitWithCode(at: GitAt, args: string[]): Promise<{ code: number; stdout: string }> {
-  return exitCode([...READ_FLAGS, '-C', at.cwd, ...at.flags, ...args]);
+  return exitCode([...READ_FLAGS, '-C', at.cwd, ...at.flags, ...args], gitEnv(at));
 }
 
 /** Общий каталог git проекта (`.git` основной копии) по realpath — опора проверки worktree. */
@@ -704,9 +717,9 @@ async function checkoutReader(projectPath: string, checkoutPath: string): Promis
   return readerAt(cwd, pin);
 }
 
-async function exitCode(args: string[]): Promise<{ code: number; stdout: string }> {
+async function exitCode(args: string[], env?: NodeJS.ProcessEnv): Promise<{ code: number; stdout: string }> {
   try {
-    return { code: 0, stdout: (await run('git', [...NO_FSMONITOR, ...args], { maxBuffer: MAX_BUFFER })).stdout };
+    return { code: 0, stdout: (await run('git', [...NO_FSMONITOR, ...args], { maxBuffer: MAX_BUFFER, env })).stdout };
   } catch (error) {
     const failed = error as { code?: unknown; stdout?: unknown };
     if (typeof failed.code === 'number' && typeof failed.stdout === 'string') {
@@ -767,13 +780,18 @@ async function workingTreeFiles(at: GitAt, diffArgs: string[], untracked: string
   const counted = new Set(counts.map((entry) => entry.path));
   const changed = parseNameStatusZ(status).filter((entry) => counted.has(entry.path));
   const tracked = joinDiffFiles(changed, counts);
-  const fresh = await mapLimited(untracked.slice(0, UNTRACKED_COUNTED), UNTRACKED_CONCURRENCY, (filePath) =>
+  return [...tracked, ...(await addedFiles(at, untracked))];
+}
+
+/** Файлы без левой стороны, все со статусом `A`: числа — у первых `UNTRACKED_COUNTED`, остальные — без чисел. */
+async function addedFiles(at: GitAt, paths: string[]): Promise<DiffFile[]> {
+  const counted = await mapLimited(paths.slice(0, UNTRACKED_COUNTED), UNTRACKED_CONCURRENCY, (filePath) =>
     untrackedCounts(at, filePath),
   );
-  const uncounted = untracked.slice(UNTRACKED_COUNTED).map(
+  const uncounted = paths.slice(UNTRACKED_COUNTED).map(
     (filePath): DiffFile => ({ path: filePath, status: 'A', oldPath: null, additions: null, deletions: null }),
   );
-  return [...tracked, ...fresh, ...uncounted];
+  return [...counted, ...uncounted];
 }
 
 /** Сколько неотслеживаемых осталось без чисел и патча. */
@@ -1130,6 +1148,201 @@ export async function projectChanges(
       uncountedUntracked: uncountedOf(untracked),
     };
   });
+}
+
+export interface RepoChanges {
+  /** Путь копии от папки проекта. */
+  path: string;
+  kind: 'repo' | 'worktree';
+  worktreeOf: string | null;
+  /** Текущая ветка; null — отсоединённая голова. У репозитория без коммитов — имя будущей ветки. */
+  branch: string | null;
+  /** Основная ветка, с которой сравнивается копия; null — не найдена или коммитов нет. */
+  base: string | null;
+  /** Хэш левой стороны «Изменений ветки»: общий предок с base, иначе HEAD; null — коммитов нет. */
+  mergeBase: string | null;
+  /** Пути — от ПАПКИ ПРОЕКТА (с префиксом `path/`), как у `WorktreeDiff.files`. */
+  files: DiffFile[];
+  uncommittedPaths: string[];
+  /** `git log mergeBase..HEAD`, свежие первыми, не больше 200. */
+  commits: BranchCommit[];
+  stats: { additions: number; deletions: number };
+  uncountedUntracked: number;
+  /** Число worktree этой копии вне папки проекта (только у kind: 'repo'). */
+  outsideWorktrees: number;
+  /** git отказал в этой копии: списки пусты, остальные копии отвечают как обычно. */
+  failed: boolean;
+}
+
+export interface NestedChanges {
+  repos: RepoChanges[];
+  truncated: boolean;
+}
+
+/** Сколько вложенных копий читается одновременно. */
+const NESTED_CONCURRENCY = 4;
+
+/**
+ * Чтениям вложенной копии сеть не нужна, а в partial clone `diff` лениво дотягивал бы объект у
+ * promisor-remote — с программой из конфигурации (`ext::`, `core.sshCommand`, `uploadpack`).
+ * Пустой `GIT_ALLOW_PROTOCOL` запрещает все транспорты поверх конфигурации; `GIT_NO_LAZY_FETCH`
+ * (git ≥ 2.45, старый его не знает) не даёт и начинать дозагрузку.
+ */
+const NESTED_ENV = { GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1' };
+
+const HEADS = 'refs/heads/';
+const ORIGIN = 'refs/remotes/origin/';
+
+/** Цель символьной ссылки; `null` — ссылка не символьная или её нет (у `HEAD` — отсоединённая голова). */
+async function symbolicTarget(at: GitAt, ref: string): Promise<string | null> {
+  const { code, stdout } = await gitWithCode(at, ['symbolic-ref', '--quiet', ref]);
+  if (code === 0) return stdout.trim();
+  if (code === 1) return null;
+  throw new Error(`git symbolic-ref ${ref}: exit code ${code}`);
+}
+
+/** Хэш коммита ревизии; `null` — она не разрешается (у `HEAD` — коммитов ещё нет). */
+async function commitOf(at: GitAt, revision: string): Promise<string | null> {
+  const { code, stdout } = await gitWithCode(at, ['rev-parse', '--verify', '--quiet', `${revision}^{commit}`]);
+  if (code === 0) return stdout.trim();
+  if (code === 1) return null;
+  throw new Error(`git rev-parse ${revision}: exit code ${code}`);
+}
+
+/**
+ * Основная ветка копии: цель `origin/HEAD` (локальная с тем же именем, иначе удалённая), затем `main`,
+ * затем `master`. `ref` — полное имя: короткое совпало бы с тегом.
+ */
+async function nestedBase(at: GitAt): Promise<{ name: string; ref: string } | null> {
+  const candidates: { name: string; ref: string }[] = [];
+  const target = await symbolicTarget(at, `${ORIGIN}HEAD`);
+  if (target?.startsWith(ORIGIN)) {
+    const name = target.slice(ORIGIN.length);
+    candidates.push({ name, ref: `${HEADS}${name}` }, { name: `origin/${name}`, ref: target });
+  }
+  candidates.push({ name: 'main', ref: `${HEADS}main` }, { name: 'master', ref: `${HEADS}master` });
+  for (const candidate of candidates) {
+    if ((await commitOf(at, candidate.ref)) !== null) return candidate;
+  }
+  return null;
+}
+
+/** Общий предок основной ветки и HEAD; нет его (код 1) или основной ветки — сам HEAD. */
+async function nestedMergeBase(at: GitAt, base: string | null, head: string): Promise<string> {
+  if (base === null) return head;
+  const { code, stdout } = await gitWithCode(at, ['merge-base', '--end-of-options', base, head]);
+  if (code === 0) return stdout.trim();
+  if (code === 1) return head;
+  throw new Error(`git merge-base ${base}: exit code ${code}`);
+}
+
+type CheckoutState = Omit<RepoChanges, 'path' | 'kind' | 'worktreeOf' | 'outsideWorktrees' | 'failed'>;
+
+/** Изменения одной копии; пути — от её корня. */
+async function checkoutState(checkout: NestedCheckout): Promise<CheckoutState> {
+  // gitdir — из поиска и закреплён: файл `.git`, подменённый агентом после него, git уже не читает.
+  const pin = ['--git-dir', checkout.gitDir, '--work-tree', checkout.absPath];
+  const at: GitAt = { ...(await readerAt(checkout.absPath, pin)), env: NESTED_ENV };
+  const target = await symbolicTarget(at, 'HEAD');
+  const branch = target?.startsWith(HEADS) ? target.slice(HEADS.length) : target;
+  const head = await commitOf(at, 'HEAD');
+  // Вложенный репозиторий или worktree git называет неотслеживаемым каталогом `имя/` — это не файл.
+  const isEntry = (filePath: string): boolean => !filePath.endsWith('/');
+  const untracked = (await untrackedFiles(at)).filter(isEntry);
+  const uncommittedPaths = parsePorcelainPaths(
+    await readGitBuffer(at, ['status', '--porcelain=v1', '-z', '--untracked-files=all', NO_SUBMODULE_WALK]),
+  ).filter(isEntry);
+
+  if (head === null) {
+    const indexed = zFields(await readGitBuffer(at, ['ls-files', '-z']));
+    const fresh = [...new Set([...indexed, ...untracked])];
+    const files = await addedFiles(at, fresh);
+    return {
+      branch,
+      base: null,
+      mergeBase: null,
+      files,
+      uncommittedPaths,
+      commits: [],
+      stats: sumStats(files),
+      uncountedUntracked: uncountedOf(fresh),
+    };
+  }
+
+  const base = await nestedBase(at);
+  const mergeBase = await nestedMergeBase(at, base?.ref ?? null, head);
+  const files = await workingTreeFiles(at, [mergeBase, '--'], untracked);
+  const commits = parseCommits(
+    await readGit(at, [
+      // Иначе подложенные `log.showSignature` и `gpg.program` исполнились бы на каждом обновлении.
+      '-c',
+      'log.showSignature=false',
+      'log',
+      '-n',
+      String(MAX_COMMITS),
+      '--format=%H%x00%s%x00%an%x00%aI',
+      '--end-of-options',
+      `${mergeBase}..${head}`,
+      '--',
+    ]),
+  );
+  return {
+    branch,
+    base: base?.name ?? null,
+    mergeBase,
+    files,
+    uncommittedPaths,
+    commits,
+    stats: sumStats(files),
+    uncountedUntracked: uncountedOf(untracked),
+  };
+}
+
+/**
+ * Изменения вложенных git-копий не-git проекта (план 2026-12-05, §4.2). Без `withGitState`: для такой
+ * папки он назвал бы любую ошибку `not-a-repo`. Отказ git в одной копии не роняет ответ.
+ */
+export async function nestedRepoChanges(projectPath: string): Promise<NestedChanges> {
+  const { checkouts, outside, truncated } = await discoverNestedCheckouts(projectPath);
+  const repos = await mapLimited(checkouts, NESTED_CONCURRENCY, async (checkout): Promise<RepoChanges> => {
+    const identity = {
+      path: checkout.path,
+      kind: checkout.kind,
+      worktreeOf: checkout.worktreeOf,
+      outsideWorktrees: outside[checkout.path] ?? 0,
+    };
+    try {
+      const state = await checkoutState(checkout);
+      const fromProject = (filePath: string): string => `${checkout.path}/${filePath}`;
+      return {
+        ...identity,
+        ...state,
+        files: state.files.map((file) => ({
+          ...file,
+          path: fromProject(file.path),
+          oldPath: file.oldPath === null ? null : fromProject(file.oldPath),
+        })),
+        uncommittedPaths: state.uncommittedPaths.map(fromProject),
+        failed: false,
+      };
+    } catch (error) {
+      if (isSpawnMissing(error)) throw new GitStateError('git-missing', `git is not available: ${String(error)}`);
+      console.warn(`nested checkout ${checkout.absPath}: git failed`, error);
+      return {
+        ...identity,
+        branch: null,
+        base: null,
+        mergeBase: null,
+        files: [],
+        uncommittedPaths: [],
+        commits: [],
+        stats: { additions: 0, deletions: 0 },
+        uncountedUntracked: 0,
+        failed: true,
+      };
+    }
+  });
+  return { repos, truncated };
 }
 
 /** Больше путей в status — версия «летучая»: каждый вызов даёт новое значение, окно всегда делает полный запрос. */

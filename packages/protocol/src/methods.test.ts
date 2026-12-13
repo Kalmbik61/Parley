@@ -237,6 +237,14 @@ describe('ревью изменений (кусок 8.1)', () => {
     expect(METHODS['changes.project'].safeParse({ ref, patch: false }).success).toBe(true);
   });
 
+  it('changes.repos — путь проекта, ответ NestedChanges', () => {
+    expect(METHODS['changes.repos'].safeParse({ projectPath: '/p' }).success).toBe(true);
+    expect(METHODS['changes.repos'].safeParse({}).success).toBe(false);
+    expect(METHODS['changes.repos'].safeParse({ ref }).success).toBe(false);
+    expectTypeOf<Result<'changes.repos'>>().toHaveProperty('repos');
+    expectTypeOf<Result<'changes.repos'>['truncated']>().toEqualTypeOf<boolean>();
+  });
+
   it('worktrees.version и changes.version — только ref, ответ { version: string }', () => {
     for (const name of ['worktrees.version', 'changes.version'] as const) {
       expect(METHODS[name].safeParse({ ref }).success).toBe(true);

@@ -54,9 +54,18 @@ export function changesSections(source: ChangesSource): { uncommitted: DiffFile[
     const more = Math.min(source.changes.uncountedUntracked ?? 0, source.changes.files.length);
     return { uncommitted: source.changes.files.slice(0, source.changes.files.length - more), branch: [], moreUntracked: more };
   }
-  const dirty = new Set(source.diff.uncommittedPaths);
-  const more = Math.min(source.diff.uncountedUntracked ?? 0, source.diff.files.length);
-  const listed = source.diff.files.slice(0, source.diff.files.length - more);
+  return branchSections(source.diff);
+}
+
+/** Деление отличия ветки по тому же правилу — для worktree сессии и для вложенного репозитория. */
+export function branchSections(diff: Pick<WorktreeDiff, 'files' | 'uncommittedPaths' | 'uncountedUntracked'>): {
+  uncommitted: DiffFile[];
+  branch: DiffFile[];
+  moreUntracked: number;
+} {
+  const dirty = new Set(diff.uncommittedPaths);
+  const more = Math.min(diff.uncountedUntracked ?? 0, diff.files.length);
+  const listed = diff.files.slice(0, diff.files.length - more);
   const uncommitted: DiffFile[] = [];
   const branch: DiffFile[] = [];
   for (const file of listed) (dirty.has(file.path) ? uncommitted : branch).push(file);

@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { STATE_DIRS } from '@parley/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FileRoot, GrepQuery } from '../../shared/files-types.js';
-import { rootKey } from '../../shared/work-keys.js';
+import { rootKey, workKey } from '../../shared/work-keys.js';
+import { createRootsRegistry } from '../roots.js';
 import {
   createGitApi,
   createGitRunner,
@@ -18,6 +19,7 @@ import {
   GREP_TOTAL_BYTES,
   isProjectWorktree,
   isSafeRev,
+  NESTED_GIT_ENV,
   parseGitStatus,
   parseLsFiles,
   probePcre,
@@ -67,7 +69,8 @@ function commitAll(repo: string, message = 'c'): string {
 }
 
 function api(rootPath: string, runner: GitRunner = createGitRunner(process.env), extra: Partial<Parameters<typeof createGitApi>[0]> = {}) {
-  return createGitApi({ git: runner, roots: { rootPath: () => rootPath }, spawnWorker, ...extra });
+  const roots = { rootPath: async () => rootPath, resolve: async (_root: FileRoot, rel: string) => path.join(rootPath, rel) };
+  return createGitApi({ git: runner, roots, spawnWorker, ...extra });
 }
 
 async function codeOf(promise: Promise<unknown>): Promise<string> {
@@ -1068,7 +1071,12 @@ describe('исполняемые ключи конфигурации и подл
     const WT: FileRoot = { workKey: ROOT.workKey, spec: { kind: 'worktree', sessionId: 's-01' } };
     const a = createGitApi({
       git: createGitRunner(process.env),
-      roots: { rootPath: async (root) => (root.spec.kind === 'project' ? project : worktree) },
+      roots: {
+        rootPath: async (root) => (root.spec.kind === 'project' ? project : worktree),
+        resolve: async () => {
+          throw new Error('вложенные копии у worktree не ищутся');
+        },
+      },
       spawnWorker,
     });
 
@@ -1111,5 +1119,227 @@ describe('isProjectWorktree (раунд fix-final-a, M6)', () => {
     expect(await isProjectWorktree(runner, path.join(dir, 'нет'), worktree)).toBe(false);
     await writeFile(path.join(worktree, '.git'), `gitdir: ${path.join(other, '.git')}\n`);
     expect(await isProjectWorktree(runner, project, worktree)).toBe(false);
+  });
+});
+
+describe('вложенные копии не-git проекта (план 2026-12-05, §4.4)', () => {
+  let project = '';
+  let a = '';
+  let b = '';
+  let w = '';
+  let head = '';
+  let NESTED: FileRoot;
+
+  beforeEach(async () => {
+    project = path.join(dir, 'project');
+    a = path.join(project, 'a');
+    b = path.join(project, 'g', 'b');
+    w = path.join(a, '.worktrees', 'w');
+    NESTED = { workKey: workKey(project, 'w-1'), spec: { kind: 'project' } };
+    await initRepo(a);
+    await writeFile(path.join(a, 'x.ts'), 'x из HEAD\n');
+    await writeFile(path.join(a, 'y.ts'), 'y из HEAD\n');
+    head = commitAll(a);
+    git(a, 'worktree', 'add', '-q', '-b', 'fix', w);
+    await initRepo(b);
+    await writeFile(path.join(b, 'z.ts'), 'z\n');
+    commitAll(b);
+    await writeFile(path.join(a, 'x.ts'), 'правка\n');
+    await writeFile(path.join(b, 'new.ts'), 'новое\n');
+    await writeFile(path.join(w, 'y.ts'), 'правка в копии\n');
+    await writeFile(path.join(project, 'notes.txt'), 'вне копий\n');
+  });
+
+  /** Настоящий реестр корней: проверка копии — его `resolve`. */
+  function nestedApi(nestedGit: GitRunner = createGitRunner({ ...process.env, ...NESTED_GIT_ENV })) {
+    const snapshot = { entries: [{ projectPath: project, map: { work: { id: 'w-1' }, sessions: [] } }], branches: {} };
+    const roots = createRootsRegistry({
+      list: async () => snapshot as never,
+      onChange: () => () => undefined,
+      onConnected: () => () => undefined,
+    });
+    return createGitApi({ git: createGitRunner(process.env), nestedGit, roots, spawnWorker });
+  }
+
+  function spied(): { runner: GitRunner; spy: ReturnType<typeof vi.spyOn<GitRunner, 'run'>> } {
+    const runner = createGitRunner({ ...process.env, ...NESTED_GIT_ENV });
+    return { runner, spy: vi.spyOn(runner, 'run') };
+  }
+
+  /** Маркерная программа: пишет файл-признак и отдаёт вход как есть. */
+  async function markerScript(name: string, body = 'exec cat'): Promise<{ script: string; marker: string }> {
+    const script = path.join(dir, `${name}.sh`);
+    const marker = path.join(dir, `${name}-ran`);
+    await writeFile(script, `#!/bin/sh\necho ran >> '${marker}'\n${body}\n`, { mode: 0o755 });
+    return { script, marker };
+  }
+
+  it('gitStatus: буквы всех копий с путями от корня; каталог вложенного worktree не файл', async () => {
+    expect(await nestedApi().gitStatus(NESTED)).toEqual({ 'a/x.ts': 'M', 'g/b/new.ts': 'U', 'a/.worktrees/w/y.ts': 'M' });
+  });
+
+  it('gitStatus: сбой копии пропускает её с одним предупреждением, остальные отвечают', async () => {
+    await writeFile(path.join(b, '.git', 'HEAD'), 'мусор\n');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const nested = nestedApi();
+      for (let i = 0; i < 2; i++) expect(await nested.gitStatus(NESTED)).toEqual({ 'a/x.ts': 'M', 'a/.worktrees/w/y.ts': 'M' });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain(b);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('список копий живёт в кэше и сбрасывается invalidate корня', async () => {
+    const nested = nestedApi();
+    await nested.gitStatus(NESTED);
+    const c = path.join(project, 'c');
+    await initRepo(c);
+    await writeFile(path.join(c, 'late.ts'), 'позже\n');
+    expect(await nested.gitStatus(NESTED)).not.toHaveProperty(['c/late.ts']);
+    nested.invalidate(rootKey(NESTED));
+    expect(await nested.gitStatus(NESTED)).toHaveProperty(['c/late.ts'], 'U');
+  });
+
+  it('gitShow: текст из HEAD копии, у worktree — своей; вне копий — null', async () => {
+    git(w, 'commit', '-q', '-am', 'в копии');
+    const nested = nestedApi();
+    expect((await nested.gitShow(NESTED, 'HEAD', 'a/x.ts'))?.text).toBe('x из HEAD\n');
+    expect((await nested.gitShow(NESTED, head, 'a/y.ts'))?.text).toBe('y из HEAD\n');
+    expect((await nested.gitShow(NESTED, 'HEAD', 'a/.worktrees/w/y.ts'))?.text).toBe('правка в копии\n');
+    for (const outside of ['notes.txt', 'g/notes.txt', 'nope/x.ts', 'a', 'a/nope.ts']) {
+      expect(await nested.gitShow(NESTED, 'HEAD', outside), outside).toBeNull();
+    }
+  });
+
+  it('копия за ссылкой наружу — files:denied, git в ней не запускается; в том числе подменённая после поиска', async () => {
+    const outside = path.join(dir, 'outside');
+    await initRepo(outside);
+    await writeFile(path.join(outside, 'z.ts'), 'секрет\n');
+    const hash = commitAll(outside);
+    await symlink(outside, path.join(project, 'link'));
+    const { runner, spy } = spied();
+    const nested = nestedApi(runner);
+    expect(await codeOf(nested.gitShow(NESTED, 'HEAD', 'link/z.ts'))).toBe('files:denied');
+    expect(await codeOf(nested.gitCommitFiles(NESTED, hash, 'link'))).toBe('not_found');
+    expect(spy).not.toHaveBeenCalled();
+
+    await nested.gitStatus(NESTED);
+    await rename(b, path.join(dir, 'moved'));
+    await symlink(outside, b);
+    spy.mockClear();
+    expect(await codeOf(nested.gitShow(NESTED, 'HEAD', 'g/b/z.ts'))).toBe('files:denied');
+    expect(await codeOf(nested.gitCommitFiles(NESTED, hash, 'g/b'))).toBe('files:denied');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('gitCommitFiles: пути с префиксом копии, в том числе oldPath', async () => {
+    git(a, 'checkout', '-q', 'x.ts');
+    git(a, 'mv', 'y.ts', 'renamed.ts');
+    await writeFile(path.join(a, 'x.ts'), 'второй\n');
+    // Не `add -A`: он закоммитил бы каталог worktree `.worktrees/w` ссылкой-подмодулем.
+    git(a, 'commit', '-q', '-am', 'second');
+    const second = git(a, 'rev-parse', 'HEAD').trim();
+    expect(await nestedApi().gitCommitFiles(NESTED, second, 'a')).toEqual([
+      { path: 'a/renamed.ts', oldPath: 'a/y.ts', status: 'R', additions: 0, deletions: 0 },
+      { path: 'a/x.ts', oldPath: null, status: 'M', additions: 1, deletions: 1 },
+    ]);
+  });
+
+  it('gitCommitFiles: repo вне корня — bad_request, не копия — not_found, без repo — прежний not_found', async () => {
+    const nested = nestedApi();
+    for (const repo of ['../x', '/etc', '', 'a/../..']) expect(await codeOf(nested.gitCommitFiles(NESTED, head, repo)), repo).toBe('bad_request');
+    for (const repo of ['g', 'nope', 'a/x.ts']) expect(await codeOf(nested.gitCommitFiles(NESTED, head, repo)), repo).toBe('not_found');
+    expect(await codeOf(nested.gitCommitFiles(NESTED, head))).toBe('not_found');
+  });
+
+  it('gitCommitFiles: repo у git-корня и у worktree — bad_request', async () => {
+    expect(await codeOf(api(a).gitCommitFiles(ROOT, head, 'a'))).toBe('bad_request');
+    const WT: FileRoot = { workKey: ROOT.workKey, spec: { kind: 'worktree', sessionId: 's-01' } };
+    expect(await codeOf(api(a).gitCommitFiles(WT, head, 'a'))).toBe('bad_request');
+  });
+
+  it('фильтр с «=» в имени не исполняется: копия пропущена в статусе, gitShow и gitCommitFiles отказывают; git-корень — тоже отказ', async () => {
+    const filter = await markerScript('eq-filter');
+    git(a, 'config', 'filter.x=y.clean', filter.script);
+    for (const copy of [a, w]) await writeFile(path.join(copy, '.gitattributes'), '* filter=x=y\n');
+    const past = new Date('2020-01-01T00:00:00Z');
+    await utimes(path.join(a, 'y.ts'), past, past);
+    // Выключатель через `-c` git режет по первому «=» — фильтр исполняется вопреки ему.
+    git(a, '--no-optional-locks', '-c', 'filter.x=y.clean=', 'status', '--porcelain');
+    expect(existsSync(filter.marker)).toBe(true);
+    await rm(filter.marker);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const nested = nestedApi();
+      expect(await nested.gitStatus(NESTED)).toEqual({ 'g/b/new.ts': 'U' });
+      await expect(nested.gitShow(NESTED, 'HEAD', 'a/x.ts')).rejects.toThrow('cannot be disabled');
+      await expect(nested.gitCommitFiles(NESTED, head, 'a')).rejects.toThrow('cannot be disabled');
+      await expect(api(a).gitStatus(ROOT)).rejects.toThrow('cannot be disabled');
+      expect(existsSync(filter.marker)).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('partial clone: дозагрузка у promisor-remote ext:: не запускается ни статусом, ни gitShow, ни gitCommitFiles', async () => {
+    const source = path.join(dir, 'source');
+    await initRepo(source);
+    git(source, 'config', 'uploadpack.allowFilter', 'true');
+    const text = Array.from({ length: 20 }, (_v, i) => `строка ${i}`).join('\n');
+    await writeFile(path.join(source, 'README.md'), `${text}\n`);
+    commitAll(source, 'first');
+    await writeFile(path.join(source, 'README.md'), `${text}\nещё\n`);
+    const second = commitAll(source, 'second');
+    const p = path.join(project, 'p');
+    git(dir, 'clone', '-q', '--filter=blob:none', '--no-checkout', `file://${source}`, p);
+    git(p, 'read-tree', 'HEAD');
+    const remote = await markerScript('remote', 'exit 1');
+    git(p, 'config', 'remote.origin.url', `ext::${remote.script}`);
+    git(p, 'config', 'protocol.ext.allow', 'always');
+    // Переименование с правкой в индексе: статусу для поиска переименований нужен недостающий блоб.
+    await writeFile(path.join(p, 'NEW.md'), `${text}\nиначе\n`);
+    git(p, 'add', 'NEW.md');
+    git(p, 'update-index', '--force-remove', 'README.md');
+    // Обычные чтения дозагрузку запускают.
+    for (const args of [['status', '--porcelain'], ['show', 'HEAD:./README.md'], ['diff-tree', '-r', '--numstat', 'HEAD^', 'HEAD']]) {
+      expect(() => git(p, ...args)).toThrow();
+      expect(existsSync(remote.marker), args.join(' ')).toBe(true);
+      await rm(remote.marker);
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const nested = nestedApi();
+      expect(await nested.gitStatus(NESTED)).toMatchObject({ 'a/x.ts': 'M' });
+      expect(await nested.gitShow(NESTED, 'HEAD', 'p/README.md')).toBeNull();
+      await expect(nested.gitCommitFiles(NESTED, second, 'p')).rejects.toThrow();
+      expect(existsSync(remote.marker)).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('gitShow пути подмодуля — null: коммит не показывается, log.showSignature и gpg.program не исполняются', async () => {
+    const gpg = await markerScript(
+      'gpg',
+      `case "$*" in *-bsau*) echo '[GNUPG:] SIG_CREATED ' >&2; printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n';; esac`,
+    );
+    git(a, 'config', 'gpg.program', gpg.script);
+    git(a, 'commit', '-q', '-S', '-am', 'подписанный');
+    const signed = git(a, 'rev-parse', 'HEAD').trim();
+    git(a, 'update-index', '--add', '--cacheinfo', `160000,${signed},sub`);
+    git(a, 'commit', '-q', '--no-gpg-sign', '-m', 'ссылка');
+    git(a, 'config', 'log.showSignature', 'true');
+    await rm(gpg.marker, { force: true });
+    git(a, 'show', '--no-textconv', 'HEAD:./sub');
+    expect(existsSync(gpg.marker)).toBe(true); // `show` коммита gpg зовёт
+    await rm(gpg.marker);
+
+    const nested = nestedApi();
+    expect(await nested.gitShow(NESTED, 'HEAD', 'a/sub')).toBeNull();
+    await nested.gitStatus(NESTED);
+    await nested.gitCommitFiles(NESTED, signed, 'a');
+    expect(existsSync(gpg.marker)).toBe(false);
   });
 });

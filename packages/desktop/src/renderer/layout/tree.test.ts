@@ -847,6 +847,19 @@ describe('parseWorkLayout', () => {
     expect(parseWorkLayout(raw)).toBeNull();
   });
 
+  it('вкладка repo-diff переживает parseWorkLayout; без repo или с чужим commit — null', () => {
+    const branch: TabSpec = { kind: 'repo-diff', id: tabId.repoDiff('a', null), repo: 'a', commit: null };
+    const commit: TabSpec = { kind: 'repo-diff', id: tabId.repoDiff('g/b', 'abc1234'), repo: 'g/b', commit: 'abc1234' };
+    const layout = openTab(openTab(emptyLayout(), branch, 'active'), commit, 'active');
+    expect(parseWorkLayout(JSON.parse(JSON.stringify(layout)))).toEqual(layout);
+    for (const junk of [{ repo: undefined }, { repo: 5 }, { commit: undefined }, { commit: 5 }]) {
+      const raw = JSON.parse(JSON.stringify(layout)) as { root: { tabs: Array<Record<string, unknown>> } };
+      raw.root.tabs[0] = { ...raw.root.tabs[0], ...junk };
+      if ('repo' in junk && junk.repo === undefined) delete raw.root.tabs[0]!['repo'];
+      expect(parseWorkLayout(JSON.parse(JSON.stringify(raw))), JSON.stringify(junk)).toBeNull();
+    }
+  });
+
   it('отвергает сплит с одним ребёнком', () => {
     const layout = validLayout();
     const raw = JSON.parse(JSON.stringify(layout)) as { root: { children?: unknown[] } };

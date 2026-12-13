@@ -67,7 +67,7 @@ import { createCertChoiceStore, createClientCert, humanWait } from './browser/cl
 import { createInspector, forwardBatches } from './browser/inspector.js';
 import { saveDiagnostics } from './diagnostics/bundle.js';
 import { AGENT_SHOT_MAX_AGE_MS, AGENT_SHOT_PREFIX, cleanupDrops, cleanupDropsTree, DropTooLargeError, dropsDir, MAX_DROP_IMAGE_BYTES, saveImage } from './drops.js';
-import { createGitRunner, isProjectWorktree } from './files/git-api.js';
+import { createGitRunner, isProjectWorktree, NESTED_GIT_ENV } from './files/git-api.js';
 import createGrepWorker from './files/grep-worker?nodeWorker';
 import { registerFilesIpc } from './files/ipc.js';
 import { answerBrowserAgentOps, HostConnection } from './host-connection.js';
@@ -989,6 +989,8 @@ if (!gotLock) {
     };
     // git — с PATH login-shell, как хост; один раннер у файлового API и проверки корней.
     const gitRunner = createGitRunner(shellEnv.env);
+    // git вложенных копий не-git проекта — без транспортов и ленивой дозагрузки.
+    const nestedGitRunner = createGitRunner({ ...shellEnv.env, ...NESTED_GIT_ENV });
     // Корень worktree — только в каталоге worktree харнесса (настройки core с окружением хоста) или
     // зарегистрированный worktree проекта: карту переписывает и агент (раунд fix-final-a, M6).
     const rootsOptions = {
@@ -1457,6 +1459,7 @@ if (!gotLock) {
       ipcMain,
       roots,
       git: gitRunner,
+      nestedGit: nestedGitRunner,
       spawnGrepWorker: () => createGrepWorker({}),
     });
     // Голосовой ввод (спека 2026-10-06-voice-input-design.md, 4.2): модели в ~/.parley/desktop/voice/models, движок —

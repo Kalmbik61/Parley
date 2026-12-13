@@ -18,6 +18,7 @@ import {
   isGitRoot,
   mergeCheck,
   mergeWorktree,
+  nestedRepoChanges,
   NothingToCommitError,
   projectChanges,
   projectVersion,
@@ -29,6 +30,7 @@ import {
   worktreeVersion,
   type MergeCheck,
   type MergeResult,
+  type NestedChanges,
   type ProjectChanges,
   type WorktreeDiff,
   type WorktreeInfo,
@@ -56,6 +58,8 @@ export interface WorktreesService {
   mergeCheck(ref: SessionRef): Promise<MergeCheck>;
   /** Изменения папки проекта — только у сессии без своего worktree (спека 11.5). */
   projectChanges(ref: SessionRef, patch?: boolean): Promise<ProjectChanges>;
+  /** Изменения вложенных репозиториев не-git проекта — по пути проекта, без сессии. */
+  nestedChanges(projectPath: string): Promise<NestedChanges>;
   /** То же для папки проекта сессии без своего worktree. */
   projectVersion(ref: SessionRef): Promise<string>;
   /** «Закоммитить всё в папке» — по кнопке человека, без каталога состояния (`.parley/`, `.harnas/`). */
@@ -262,6 +266,8 @@ export function createWorktreesService(
         return viaGit(() => projectChanges(ref.projectPath, patch === undefined ? {} : { patch }));
       });
     },
+
+    nestedChanges: (projectPath) => viaGit(() => nestedRepoChanges(projectPath)),
 
     async projectVersion(ref) {
       await requireNoWorktree(ref);

@@ -99,6 +99,11 @@ describe('isTabAlive', () => {
     expect(isTabAlive(entry, { kind: 'diff', id: 'd', sessionId: 's-99', commit: null })).toBe(false);
   });
 
+  it('repo-diff — всегда жива: пропавший репозиторий показывает сама вкладка', () => {
+    expect(isTabAlive(entry, { kind: 'repo-diff', id: 'r', repo: 'gone', commit: null })).toBe(true);
+    expect(isTabAlive(work('w-empty', '/tmp/e'), { kind: 'repo-diff', id: 'r', repo: 'a', commit: 'abc1234' })).toBe(true);
+  });
+
   it('room — по наличию комнаты', () => {
     const withRoom = work('w-b', '/tmp/b');
     withRoom.map.rooms.push({ id: 'r-01', title: 'r', creator: 'human', members: [], createdAt: '2026-01-01' });
@@ -206,6 +211,20 @@ describe('useLayoutPersistence', () => {
     const ids = groups(restored).flatMap((g) => g.tabs.map((t) => t.id));
     expect(ids).toEqual([aliveTab.id]);
     expect(groups(restored)).toHaveLength(1);
+  });
+
+  it('вкладки repo-diff переживают сохранение и восстановление раскладки, и в работе без сессий', async () => {
+    const bridge = createFakeBridge();
+    const branch: TabSpec = { kind: 'repo-diff', id: tabId.repoDiff('a', null), repo: 'a', commit: null };
+    const commit: TabSpec = { kind: 'repo-diff', id: tabId.repoDiff('a', 'abc1234'), repo: 'a', commit: 'abc1234' };
+    await bridge.app.saveLayout(keyA, openTab(openTab(emptyLayout(), branch, 'active'), commit, 'active'));
+
+    const entryA = work('w-a', '/tmp/a');
+    renderHook(() => useLayoutPersistence({ bridge, works: [entryA], worksLoaded: true, order: [keyA], visibleOrder: [keyA] }));
+    await waitFor(() => expect(useLayoutStore.getState().hydrated[keyA]).toBe(true));
+
+    const restored = useLayoutStore.getState().layouts[keyA] as WorkLayout;
+    expect(groups(restored)[0]?.tabs).toEqual([branch, commit]);
   });
 
   it('вид board у вкладки комнаты переживает сохранение и чтение раскладки', async () => {

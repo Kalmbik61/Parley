@@ -78,6 +78,11 @@ describe('capabilities', () => {
     expect(missingMethods(connected(null))).toEqual(expect.arrayContaining(review));
   });
 
+  it('виду вложенных репозиториев нужен changes.repos', () => {
+    expect(REQUIRED_METHODS).toContain('changes.repos');
+    expect(missingMethods(connected(null))).toContain('changes.repos');
+  });
+
   it('новый хост, отдавший ключи METHODS и NOTIFICATIONS протокола, — недостающих нет', () => {
     const all = [...Object.keys(METHODS), ...Object.keys(NOTIFICATIONS)].sort();
     expect(missingMethods(connected(all))).toEqual([]);

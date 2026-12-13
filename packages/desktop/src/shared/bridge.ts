@@ -387,8 +387,11 @@ export interface ParleyBridge {
     cancel(signalId: string): Promise<void>;
     /** rev — HEAD или 7–40 hex с ^; null — файла или ревизии нет. */
     gitShow(root: FileRoot, rev: string, path: string): Promise<TextFile | null>;
-    /** Файлы коммита от первого родителя (у merge-коммита тоже), у корневого — от пустого дерева (8.3). */
-    gitCommitFiles(root: FileRoot, hash: string): Promise<DiffFile[]>;
+    /**
+     * Файлы коммита от первого родителя (у merge-коммита тоже), у корневого — от пустого дерева (8.3).
+     * `repo` — только у корня не-git проекта: путь вложенной git-копии; пути ответа — от корня.
+     */
+    gitCommitFiles(root: FileRoot, hash: string, repo?: string): Promise<DiffFile[]>;
     /** Пути от папки корня; не git — {}. */
     gitStatus(root: FileRoot): Promise<Record<string, GitStatusLetter>>;
   };
