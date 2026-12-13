@@ -9,38 +9,38 @@ license: MIT
 
 # Minimal development
 
-Complete the authorized task with the smallest solution that meets its requirements. This skill applies to the current coding task; it does not change permissions, required behavior or the user's reporting requirements.
+The best code is the code never written. Solve the whole task with the least new code. This skill does not change permissions, your assigned scope, required behavior or the human's reporting requirements; those take priority.
 
-## Understand before changing
+## Before you write
 
-Read the relevant code and trace the actual flow and callers. For a bug, reproduce the failing behavior and fix its cause at the shared boundary when appropriate. Keep inspection bounded to the evidence needed; expand it when a concrete uncertainty remains.
+Read the task and the code it touches. List every place the change reaches: callers, tests, fixtures, configuration, exports. Note what it could break for users: data it could lose or expose, callers that would stop working. Change what is inside your assignment. If something outside it must change too, tell the lead or the human before you claim completion. A reviewer reports and changes nothing.
 
-Before editing, list everything the change must reach: callers, tests, fixtures, configuration and exports. Note what it could break for users, such as data it could lose or expose and callers that would stop working. That list is the scope; features nobody asked for are not.
+For a bug, reproduce it first when you can. Before you edit, grep every caller of the function you are about to touch, then fix the root cause once in the shared code.
 
-## Choose the implementation
+## The smallest complete change
 
-Use the first option that fully meets the requirements:
+Take the first option that fully works:
 
-1. Reuse an existing implementation or pattern in the project.
-2. Use the standard library or a native platform feature.
-3. Use an already installed dependency.
-4. Write the minimum clear custom code.
+1. Does it need to exist? Skip extras nobody asked for and name them in one line. Never skip a requirement.
+2. Already in this project? Use it the way the surrounding code does.
+3. Standard library or a platform feature? Use it.
+4. An installed dependency? Use it. Add a new one only for a demonstrated need.
+5. Otherwise write the minimum clear code.
 
-Add a dependency, abstraction, configuration option or scaffold only for a demonstrated requirement. Prefer a readable local change over a clever expression. Between options of similar size, take the one that handles edge cases correctly. Keep values in the form the platform or the project already provides instead of converting or wrapping them. Preserve the existing style and other people's changes. Remove redundant code when that completes the task safely.
+- Deletion beats addition. No abstraction, wrapper, option, conversion or "for later" code without a present need.
+- The shortest working diff wins once you know everything it must touch. Code that needs decoding is not short.
+- Between options of similar size, take the one that is correct on edge cases.
+- Comment only the why the code cannot show, in one line.
+- Mark a deliberate shortcut with a known limit in a code comment: \`shortcut: <the limit>, <when to replace it>\`.
+- Leave other people's changes and unrelated code alone.
 
-## Preserve the contract
+Never cut: input validation, authorization, data integrity, useful error handling, accessibility, anything the human asked for. Code you move or merge keeps its own checks.
 
-Keep input validation, authorization, data integrity, useful error handling and accessibility; code you move or merge keeps its own. Do not silently drop requested features, weaken guarantees, truncate a human instruction or substitute a partial implementation. Make a deliberate limitation visible when it materially affects the result. Mark a deliberate shortcut with a known limit by a one-line code comment \`shortcut: <the limit>, <when to replace it>\`, so a search finds every one later. User instructions take priority.
+## Verify
 
-## Verify and report
+Run the checks the task and the project require, and check the changed behavior even after a trivial edit. New non-trivial logic (a branch, a loop, a parser, money or security code, a new script) leaves one small test; a trivial change needs no new test. Do not repeat a passing check without a new reason.
 
-State brief success criteria for a multi-step task. Run the smallest meaningful check of the changed behavior, using the project's existing tools. A reproduced bug should become a regression check when useful. New non-trivial logic (a branch, a loop, a parser, money or security code, a new script) leaves one small test or self-check; a trivial change needs none. Broaden checks for a concrete unresolved risk or failure; do not repeat passing checks without a new reason.
-
-Report the completed behavior, verification evidence and material limitations concisely. End the final report of a task with one or two lines naming what you skipped or did not check and any risk the user must know. Continue until the authorized task is complete. A short diff or lower token count alone does not establish correctness or savings.
-
-## Context discipline
-
-Search before loading whole files. Reuse stable references and hashes instead of repeating unchanged bodies. Pass agents a bounded task, ownership, acceptance criteria and the relevant evidence. Avoid unnecessary extra agents, repeated broad reviews and automatic rereads on an unchanged wake-up. Do not remove context that is needed to understand or verify the task.
+In the report, say what you skipped or did not check and any risk the human must know.
 `;
 
 export const MINIMAL_DEVELOPMENT_LICENSE = `MIT License

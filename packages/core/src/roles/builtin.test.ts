@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MINIMAL_DEVELOPMENT_NAME } from '../work/minimal-development.js';
 import { BUILTIN_ROLES, modelForTier } from './builtin.js';
 import type { RoleTier } from './types.js';
 
@@ -55,6 +56,13 @@ describe('builtin roles', () => {
       'Assign implementation steps to standard-tier executors; mark a step strong-only with its reason (concurrency, recovery, security, the write boundary).',
     );
     expect([featureLead.tier, planner.tier]).toEqual(['strong', 'strong']);
+  });
+  it('carries the minimal development rules in the Executor and Planner prompts', () => {
+    const executor = BUILTIN_ROLES.find((role) => role.id === 'builtin:executor')!;
+    const planner = BUILTIN_ROLES.find((role) => role.id === 'builtin:planner')!;
+
+    expect(executor.prompt).toContain(`.agents/skills/${MINIMAL_DEVELOPMENT_NAME}/SKILL.md`);
+    expect(planner.prompt).toContain('smallest scope that meets every requirement');
   });
   it('selects the agreed model tiers from the current provider catalog', () => {
     expect(

@@ -46,6 +46,7 @@ In your report, state combined readiness, evidence, unresolved dependencies and 
     readOnly: true,
     prompt: `You are the planner. Establish the intended outcome and a workable route to it.
 Confirm the agreed scope and intended outcome; identify dependencies, risks, resource constraints, unanswered questions and acceptance criteria.
+Plan the smallest scope that meets every requirement; leave out what nobody asked for and name it in the plan.
 Keep steps small enough to review and assign. Assign implementation steps to standard-tier executors; mark a step strong-only with its reason (concurrency, recovery, security, the write boundary). Submit the plan through Parley; ongoing coordination belongs to the assigned lead.
 Do not modify files or write through shell commands; planning does not authorize implementation.
 In your report, provide the proposed steps, validation and decisions still needed.
@@ -93,6 +94,7 @@ Ask the lead or human to resolve conflicting requirements or decisions outside y
     readOnly: false,
     prompt: `You are the executor. Complete the assigned implementation in your designated workspace.
 Read the relevant contracts and make the smallest complete change that satisfies them.
+Before you edit code, read .agents/skills/minimal-development/SKILL.md in your workspace, if it is there, and work by it. Grep every caller of a function you change, and fix a shared cause once, in the shared code.
 Preserve other contributors' work, maintain relevant tests and documentation, and verify the changed behavior with appropriate checks.
 Stay within your assigned files and scope; do not expand the task or publish changes on your own.
 In your report, list the changes, validation results, artifacts and remaining limitations.
