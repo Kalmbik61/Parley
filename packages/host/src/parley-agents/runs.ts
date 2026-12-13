@@ -32,6 +32,9 @@ export function createRunJournal(db: DatabaseSync, changed: (runId: string) => v
   const scrubTokens = (text: string): string => text.replace(/run_[a-f0-9]{64}/g, '[redacted]');
   const store = createRunStepsStore(db);
   const cooling = new Map<string, { dirty: boolean; timer: NodeJS.Timeout }>();
+  /** Фильтры идущих запусков: вырезают их секреты из аргументов и ответов инструментов до записи. */
+  const filters = new Map<string, (text: string) => string>();
+  const clean = (id: string, text: string): string => scrubTokens(filters.get(id)?.(text) ?? text);
 
   let stopped = false;
 
@@ -63,13 +66,18 @@ export function createRunJournal(db: DatabaseSync, changed: (runId: string) => v
   }
 
   return {
+    /** Регистрирует фильтр на время запуска; вернувшаяся функция его снимает. */
+    redact(id: string, filter: (text: string) => string): () => void {
+      filters.set(id, filter);
+      return () => { filters.delete(id); };
+    },
     beginTool: (id: string, tool: string, args?: unknown) => write(id, () => {
-      // Итог finish и результат чтения могут повторить токен. Чистим только копию для журнала.
-      const json = JSON.stringify(args);
-      const input = json?.includes('run_') ? JSON.parse(scrubTokens(json)) : args;
-      return store.beginTool(id, tool, input);
+      // Итог finish и результат чтения могут повторить токен или вход. Чистим только копию для журнала: сначала каждую
+      // строку (в JSON кавычки экранированы), затем всю запись — так вырезаются и имена полей.
+      const json = JSON.stringify(args, (_key, value: unknown) => (typeof value === 'string' ? clean(id, value) : value));
+      return store.beginTool(id, tool, json === undefined ? args : JSON.parse(clean(id, json)));
     }),
-    endTool: (id: string, seq: number, ok: boolean, output: string) => write(id, () => store.endTool(id, seq, ok, scrubTokens(output))),
+    endTool: (id: string, seq: number, ok: boolean, output: string) => write(id, () => store.endTool(id, seq, ok, clean(id, output))),
     addNote: (id: string, note: string) => write(id, () => store.addNote(id, note)),
     listSteps: store.listSteps,
     stop() {

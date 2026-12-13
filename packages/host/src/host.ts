@@ -665,7 +665,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       );
     } catch (error) {
       log.error('Could not open the agent run step journal. Steps are not recorded.', { error: String(error) });
-      return { beginTool: () => null, endTool: () => null, addNote: () => null, listSteps: () => [], stop: () => {} };
+      return { redact: () => () => {}, beginTool: () => null, endTool: () => null, addNote: () => null, listSteps: () => [], stop: () => {} };
     }
   })();
   handle.context.onShutdown(async () => runJournal.stop());

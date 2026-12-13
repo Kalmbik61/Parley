@@ -14,12 +14,13 @@ import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { agentReadAdapter, MCP_SERVER_ENTRY, PROVIDERS, runToolNames, type OwnCliAdapter } from '@parley/core';
+import { agentReadAdapter, MCP_SERVER_ENTRY, openMemoryDb, PROVIDERS, runToolNames, type OwnCliAdapter } from '@parley/core';
 import { createHeldLogins, type HeldLogins } from '../src/own-sandbox/held-login.js';
 import { OWN_SANDBOX_PROFILE_FILE, prepareOwnSandboxRun, type OwnSandboxRun } from '../src/own-sandbox/run.js';
 import { createRunEndpoint } from '../src/parley-agents/run-endpoint.js';
 import { createRunTokens, type RunRecord, type RunTokens } from '../src/parley-agents/run-tokens.js';
 import { createRunTools } from '../src/parley-agents/run-tools.js';
+import { createRunJournal, type RunJournal } from '../src/parley-agents/runs.js';
 import { reapOwnSandbox } from '../src/pty/own-reaper.js';
 import { fakeCodexLogin, startCodexLab, type CodexLab } from './codex-lab.js';
 import { guardedKimi, startKimiLab, type KimiLab } from './kimi-lab.js';
@@ -90,6 +91,8 @@ export interface ReadsStand {
   /** Маршрут запуска настоящего приёмника и его токены. */
   url: string;
   tokens: RunTokens;
+  /** Настоящий журнал шагов приёмника. */
+  journal: RunJournal;
   cli: Record<ReadsProvider, string>;
   logins: HeldLogins;
   /** Выдуманный вход человека, свежий. */
@@ -150,7 +153,12 @@ export async function startReadsStand(providers: readonly ReadsProvider[]): Prom
 
   const tokens = createRunTokens();
   const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
-  const routes = createRunEndpoint({ log: silent, tokens, tool: createRunTools() }).routes();
+  const db = openMemoryDb();
+  // Записей запусков в стенде нет — шаг ссылался бы в пустоту.
+  db.exec('PRAGMA foreign_keys = OFF');
+  const journal = createRunJournal(db, () => {}, () => {});
+  closers.push(async () => journal.stop());
+  const routes = createRunEndpoint({ log: silent, tokens, journal, tool: createRunTools() }).routes();
   const server: Server = createServer((req, res) => {
     const handler = routes[req.url ?? ''];
     if (handler === undefined) { res.writeHead(404).end(); return; }
@@ -242,7 +250,7 @@ export async function startReadsStand(providers: readonly ReadsProvider[]): Prom
   let count = 0;
 
   return {
-    root, userHome, project, labs, url, tokens, cli, logins, signIn, prepare, run,
+    root, userHome, project, labs, url, tokens, journal, cli, logins, signIn, prepare, run,
     close: async () => {
       logins.stop();
       for (const close of closers.reverse()) await close();

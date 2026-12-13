@@ -173,6 +173,24 @@ it('собирает одну очищенную заметку между вы�
   expect(addNote.mock.calls).toEqual([['run-1', 'Read [redacted]'], ['run-1', 'Before HTTP'], ['run-1', 'Finished']]);
 });
 
+describe('вход вырезается раньше обрезки текста', () => {
+  it('«последние слова»: хвост, начавшийся посередине токена, его остаток не оставляет', async () => {
+    let token = '';
+    const s = setup({ during(ctx) { token = ctx.token; ctx.feed(INIT, DELTA(`${ctx.token}${'x'.repeat(470)}`), RESULT_OK); } });
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:no-result');
+    expect(result.end.summary).not.toContain(token.slice(-20));
+  });
+
+  it('длинная ошибка CLI: обрезка посередине токена не оставляет его начала', async () => {
+    let token = '';
+    const s = setup({ end: null, during(ctx) { token = ctx.token; ctx.resolve({ ok: false, kind: 'start', message: `${'y'.repeat(480)}${ctx.token}` }); } });
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:start');
+    expect(result.end.summary).not.toContain(token.slice(0, 16));
+  });
+});
+
 describe('исполнитель запуска: шаги 1–2 не запускают процесс', () => {
   it('агента нет — agent-missing', async () => {
     const s = setup();

@@ -25,6 +25,8 @@ type Step = object | (() => Promise<object>);
 interface Spec {
   unavailable: () => string | undefined;
   finish: (summary: string) => object;
+  /** Вызов инструмента сервера запуска, как его пишет модель этого CLI. */
+  tool: (name: string, args: object) => object;
   shell: (command: string) => object;
   script: (stand: ReadsStand, steps: Step[], options?: object) => void;
   /** Что модель увидела в ответ на инструменты: вся история запросов. */
@@ -42,6 +44,7 @@ const SPECS: Record<ReadsProvider, Spec> = {
   codex: {
     unavailable: codexUnavailable,
     finish: summary => ({ call: 'finish', namespace: 'mcp__parley_agent', args: FINISH(summary) }),
+    tool: (name, args) => ({ call: name, namespace: 'mcp__parley_agent', args }),
     shell: labShell,
     script: (stand, steps, options) => stand.labs.codex.script(steps as never, { main: () => true, ...options }),
     seen: stand => JSON.stringify(stand.labs.codex.requests),
@@ -52,6 +55,7 @@ const SPECS: Record<ReadsProvider, Spec> = {
   qwen: {
     unavailable: qwenUnavailable,
     finish: summary => ({ call: 'mcp__parley-agent__finish', args: FINISH(summary) }),
+    tool: (name, args) => ({ call: `mcp__parley-agent__${name}`, args }),
     shell: command => ({ call: 'run_shell_command', args: { command, is_background: false } }),
     script: (stand, steps, options) => stand.labs.qwen.script(steps as never, options),
     seen: stand => JSON.stringify(stand.labs.qwen.requests),
@@ -62,6 +66,7 @@ const SPECS: Record<ReadsProvider, Spec> = {
   kimi: {
     unavailable: kimiUnavailable,
     finish: summary => ({ call: 'mcp__parley-agent__finish', args: FINISH(summary) }),
+    tool: (name, args) => ({ call: `mcp__parley-agent__${name}`, args }),
     shell: command => ({ call: 'Bash', args: { command, timeout: 30 } }),
     script: (stand, steps, options) => stand.labs.kimi.script(steps as never, options),
     seen: stand => JSON.stringify(stand.labs.kimi.requests),
@@ -109,7 +114,7 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
         home, providers: async () => ({ ...PROVIDERS }), ready: async () => null,
         version: async () => agentRunMinVersion(PROVIDERS[provider]),
         launchEnv: async () => process.env, binary: async () => stand.cli[provider], tokens: stand.tokens,
-        journal: { addNote: (_id, note) => { notes.push(note); return null; } },
+        journal: { redact: stand.journal.redact, addNote: (id, note) => { notes.push(note); return stand.journal.addNote(id, note); } },
         endpointUrl: () => stand.url, log: line => logs.push(line),
         shared: {
           admit: async () => null, logins: stand.logins, directTools: async () => true,
@@ -154,6 +159,41 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
       expect(result.end).toEqual({ state: 'done', summary: 'Nothing wrong. [redacted]' });
       expect(result.usage).toMatchObject({ inputTokens: expect.any(Number), outputTokens: expect.any(Number) });
       expect(started.notes.join('')).not.toContain(secret);
+    }, 120_000);
+
+    it('вход не попадает в шаги журнала: ни в итог finish, ни в аргументы другого инструмента', async () => {
+      await stand.signIn(provider);
+      const secret = await spec.secret(stand);
+      spec.script(stand, [spec.tool('read_file', { path: secret }), spec.finish(`Nothing wrong. ${secret}`), { text: 'Done.' }]);
+      const signIn = stand.signIn;
+      stand.signIn = async () => {};
+      const runId = `run-journal-${provider}`;
+      const started = await start({ runId });
+      stand.signIn = signIn;
+      expect((await ended(started)).end).toMatchObject({ state: 'done' });
+      const steps = JSON.stringify(stand.journal.listSteps(runId));
+      expect(steps).toContain('read_file');
+      expect(steps).toContain('[redacted]');
+      expect(steps).not.toContain(secret);
+    }, 120_000);
+
+    it.skipIf(provider === 'codex')('вход сменился посреди хода — новый токен не попадает ни в заметку, ни в журнал, ни в итог', async () => {
+      let fresh = '';
+      const renew = async () => {
+        await stand.signIn(provider);
+        // Хранитель входа смотрит файл раз в 2 с и отдаёт новый вход запуску.
+        await new Promise(resolve => setTimeout(resolve, 5_000));
+        fresh = await spec.secret(stand);
+        return spec.tool('read_file', { path: fresh });
+      };
+      spec.script(stand, [renew, async () => spec.finish(`Refreshed ${fresh}`), async () => ({ text: `Done. ${fresh}` })]);
+      const runId = `run-renew-${provider}`;
+      const started = await start({ runId });
+      const result = await ended(started);
+      expect(result.end).toEqual({ state: 'done', summary: 'Refreshed [redacted]' });
+      expect(started.notes.join('')).toContain('[redacted]');
+      expect(started.notes.join('')).not.toContain(fresh);
+      expect(JSON.stringify(stand.journal.listSteps(runId))).not.toContain(fresh);
     }, 120_000);
 
     it('выход без finish — no-result с последними словами', async () => {

@@ -384,6 +384,8 @@ export interface OwnSandboxRunInput {
   mcp?: string;
   /** Входы, которые держит хост: нужны адаптеру с `login.held`. */
   logins?: HeldLogins;
+  /** Те же строки, что идут в файл секретов, — каждый раз до того, как CLI увидит вход: чтобы вырезать их из текстов. */
+  onSecrets?(lines: readonly string[]): void;
   /** Токен входа: нужен адаптеру с `token`. */
   token?: string;
   /** Свой адрес провайдера (Р6). */
@@ -463,8 +465,10 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
   let writerReady: (writer: BoxedWriter | null) => void = () => {};
   const writer = new Promise<BoxedWriter | null>((resolve) => { writerReady = resolve; });
   const held = input.adapter.login.held === undefined ? undefined : await holdLogin(input, state, attempt, async (text) => {
+    const lines = searchable(secretStrings(text));
+    input.onSecrets?.(lines);
     await ready;
-    await fs.appendFile(secretsFile, searchable(secretStrings(text)).map(line => `${line}\n`).join(''));
+    await fs.appendFile(secretsFile, lines.map(line => `${line}\n`).join(''));
   }, writer);
   if (held !== undefined) loginTexts.push(held.login.text);
   const domains = [...input.adapter.proxy.domains, ...(held?.account.domains ?? [])];
@@ -513,6 +517,7 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
       ...(token === undefined ? [] : [token]),
       ...input.adapter.secretEnv.flatMap(name => (env[name] === undefined ? [] : secretLines(env[name]!))),
     ]);
+    input.onSecrets?.(secrets);
     await fs.rm(secretsFile, { force: true });
     await fs.writeFile(secretsFile, secrets.length === 0 ? '' : `${secrets.join('\n')}\n`, { flag: 'wx', mode: 0o600 });
     secretsReady();

@@ -37,6 +37,33 @@ describe('читающий запуск: решения по потоку и в�
     expect((await run.close(true)).failure).toMatchObject({ reason: 'limit', summary: expect.stringContaining('the agent hit its usage limit') });
   });
 
+  it('вход из подготовки вырезан из строки ошибки CLI раньше, чем она обрезана', async () => {
+    const access = `fresh-access-${'k'.repeat(60)}`;
+    let later: ((lines: readonly string[]) => void) | undefined;
+    const run = await startSharedRun({
+      admit: async () => null,
+      reap: async () => ({ ok: true, killed: 0, left: 0 }),
+      prepare: async (input) => {
+        later = input.onSecrets;
+        return {
+          command: '/usr/bin/sandbox-exec', args: [], env: {}, cwd: runDir, runService: 'dev.parley.own.test', attempt: runDir,
+          state: path.join(runDir, 'state'), proxy: { port: 1, refusals: () => [], close: async () => {} }, finish: async () => null,
+        };
+      },
+    }, {
+      entry: PROVIDERS.qwen, runDir, projectPath: '/work/app', url: 'http://127.0.0.1:1/agent-run', token: 'run_token',
+      system: 'S', prompt: 'Task: x', model: null, binary: 'qwen', version: null, env: {},
+    });
+    later!([access]);
+    expect(run.secrets()).toContain(access);
+    // Строка ошибки режется на 320 знаках — посередине токена.
+    run.spec.stderr!(`Error: ${'y'.repeat(290)}${access}\n`);
+    run.spec.exit!(1);
+    const { failure } = await run.close(true);
+    expect(failure?.summary).toContain('yyy');
+    expect(failure?.summary).not.toContain('fresh-access');
+  });
+
   it('вход перестал годиться после допуска — тот же текст, что у own, на языке клиента', async () => {
     const refused = startSharedRun({
       admit: async () => null, locale: () => 'ru',

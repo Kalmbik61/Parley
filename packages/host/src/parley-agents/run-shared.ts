@@ -4,7 +4,7 @@
  * в `run-executor.ts`.
  */
 
-import { readFile, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import {
   agentReadAdapter,
@@ -16,7 +16,6 @@ import {
   type ProviderEntry,
   type RunUsage,
 } from '@parley/core';
-import { OWN_SECRETS_FILE } from '../agents-copy/own-copy.js';
 import { KILL_GRACE_MS, type TurnSpec } from '../assistant/turn.js';
 import type { AppLocale } from '@parley/core/i18n';
 import { hostText, type HostText } from '../host-text.js';
@@ -106,24 +105,20 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
   });
   if (adapter === null) throw new Error(`${input.entry.label} can't run agents without a person.`);
   const directTools = provider === 'codex' ? await deps.directTools?.(input.binary, input.version) : undefined;
+  // Вход приходит из подготовки и при каждом обновлении — раньше, чем его увидит CLI.
+  const secrets = new Set([input.token]);
+  const clean = (text: string): string => [...secrets].reduce((result, secret) => result.split(secret).join('[redacted]'), text);
   const prepared = await (deps.prepare ?? prepareOwnSandboxRun)({
     adapter, clonePath: path.join(runDir, 'work'), projectPath: input.projectPath, hostPort: Number(new URL(input.url).port),
     inherited: input.env, planEnv: { TMPDIR: path.join(state, 'tmp') }, cli: input.binary, args: adapter.args, headless: true,
     ...(directTools === undefined ? {} : { directTools }),
     ...(deps.logins === undefined ? {} : { logins: deps.logins }),
+    onSecrets: (lines) => { for (const line of lines) if (line !== '') secrets.add(line); },
     extraRead: parleyServerRoots(),
   }).catch((error: unknown) => {
     // Вход мог перестать годиться уже после допуска: текст тот же, что у `own`.
     throw error instanceof OwnLoginError ? new Error(ownLoginProblemText(input.entry, adapter, error.problem).in(deps.locale?.())) : error;
   });
-
-  let secrets: string[] = [input.token];
-  // Вход, обновлённый за время запуска, дописывается в тот же файл: читается ещё раз в конце.
-  const readSecrets = async (): Promise<void> => {
-    const text = await readFile(path.join(prepared.attempt, OWN_SECRETS_FILE), 'utf8').catch(() => '');
-    secrets = [...new Set([...secrets, ...text.split('\n').filter(Boolean)])];
-  };
-  await readSecrets();
 
   let tail = '';
   let turnLimit = false;
@@ -144,6 +139,7 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
     cwd: prepared.cwd,
     bound: async () => {},
     event: () => {},
+    clean,
     row(row) {
       // Расход Kimi есть только в журнале: по записи на шаг.
       if (row.type !== 'usage.record' || row.usageScope !== 'turn') return;
@@ -177,7 +173,7 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
   const fault = (): OwnRunFault | null => {
     if (stopped !== null) return stopped;
     if (said !== null) {
-      if (said.kind === 'limit') return { kind: 'limit', line: cliLine(said.message) };
+      if (said.kind === 'limit') return { kind: 'limit', line: cliLine(clean(said.message)) };
       return said.kind === 'sign-in' || signInRefused() ? { kind: 'sign-in' } : null;
     }
     const journal = kimi?.fault() ?? null;
@@ -197,13 +193,12 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
     }
     await kimi?.finish();
     const survived = await reap();
-    await readSecrets();
     const refused = await prepared.finish({ exitCode: code ?? -1 });
     const found = fault();
     const known = found === null ? null : faultEnd(found);
     const failure = refused !== null ? { reason: 'start' as const, summary: refused }
       : known !== null ? { reason: known.reason, summary: known.text.in(deps.locale?.()) }
-        : said !== null ? { reason: 'other' as const, summary: `The CLI reported an error: ${said.message}` }
+        : said !== null ? { reason: 'other' as const, summary: `The CLI reported an error: ${clean(said.message)}` }
           : null;
     return { usage, turnLimit, failure, survived };
   };
@@ -213,7 +208,8 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
     spec: {
       command: prepared.command, args: prepared.args, env: prepared.env, cwd: prepared.cwd, parse, group: true,
       stderr(chunk) {
-        tail = `${tail}${chunk}`.slice(-OWN_OUTPUT_TAIL);
+        // Сначала вырезать: строки причин берутся из хвоста и режутся.
+        tail = clean(`${tail}${chunk}`).slice(-OWN_OUTPUT_TAIL);
         turnLimit ||= provider === 'qwen' && TURN_LIMIT.test(tail);
       },
       exit(value) {
@@ -224,7 +220,7 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
       },
     },
     liveFault,
-    secrets: () => secrets,
+    secrets: () => [...secrets],
     close: (spawned) => (closing ??= end(spawned)),
   };
 }

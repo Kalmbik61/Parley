@@ -114,7 +114,7 @@ export interface RunExecutorDeps {
   launchEnv(entry: ProviderEntry): Promise<NodeJS.ProcessEnv>;
   binary(command: string): Promise<string>;
   tokens: RunTokens;
-  journal?: Pick<RunJournal, 'addNote'>;
+  journal?: Pick<RunJournal, 'addNote'> & Partial<Pick<RunJournal, 'redact'>>;
   /** База маршрута запуска (`<origin>/agent-run`); `null` — сервер хуков ещё не поднят. */
   endpointUrl(): string | null;
   /** Очередь запоминает pid; зовётся один раз после старта процесса. */
@@ -219,7 +219,7 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
     const empty = { calls: 0, toolRefs: [] as RunRecord['toolRefs'], usage: null, providerSessionId: null };
     const failed = (reason: RunFailure, summary: string, extra: Partial<RunResult> = {}): RunResult => {
       deps.log?.(`Agent run ${request.runId} failed: ${reason}`);
-      return { end: { state: 'failed', reason, summary: scrub(clip(summary, 2000)) }, agentHash, ...empty, ...extra };
+      return { end: { state: 'failed', reason, summary: clip(scrub(summary), 2000) }, agentHash, ...empty, ...extra };
     };
     const interrupted = (): RunResult => ({ end: { state: 'interrupted', summary: 'The run was cancelled.' }, agentHash, ...empty });
 
@@ -254,6 +254,8 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
       watch.unref();
       // Папку запуска убирает только тот, кто её создал (id запуска сначала проверен).
       let owned = false;
+      // Журнал шагов пишет маршрут инструментов: вход и токен он вырезает тем же `scrub`.
+      const unredact = deps.journal?.redact?.(request.runId, scrub);
       try {
         // 1. Агент.
         const parsed = request.draftText === undefined
@@ -373,9 +375,9 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
           if (stop !== null) return;
           if (event.type === 'session') seen.providerSessionId = event.id;
           else if (event.type === 'text') {
-            seen.text = (seen.text + event.delta).slice(-TEXT_KEEP);
-            // Журнал хранит первый КиБ; запас оставляет токен целым для scrub на границе префикса.
-            if (note.length < TEXT_KEEP) note += event.delta.slice(0, TEXT_KEEP - note.length);
+            // Сначала вырезать, потом обрезать: от разрезанного токена остаток уже не найти.
+            seen.text = scrub(seen.text + event.delta).slice(-TEXT_KEEP);
+            if (note.length < TEXT_KEEP) note = scrub(note + event.delta).slice(0, TEXT_KEEP);
           } else if (event.type === 'tool' || event.type === 'done' || event.type === 'error') {
             flushNote();
           }
@@ -409,13 +411,13 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         const record = deps.tokens.peek(request.runId);
         const closed: SharedRunEnd | null = sandboxed === null ? null : await sandboxed.close(handle.pid !== null);
         const extra = { calls: record.calls, toolRefs: record.toolRefs, usage: closed?.usage ?? seen.usage, providerSessionId: seen.providerSessionId };
-        const tail = clip(seen.text.slice(-TAIL_KEEP), TAIL_KEEP);
+        const tail = clip(scrub(seen.text).slice(-TAIL_KEEP), TAIL_KEEP);
         const stoppedBy = stopNow();
 
         // 10. Итог. Тревога сторожа сильнее всего: чужой инструмент — запуск не доказан, что бы ни записал `finish`.
         if (stoppedBy !== null && (stoppedBy.kind === 'tool-escape' || stoppedBy.kind === 'unknown-event')) {
           const what = stoppedBy.kind === 'tool-escape' ? 'A tool outside the agent channel was seen' : 'An unknown stream event was seen';
-          return failed(stoppedBy.kind, `${what} (${clip(stoppedBy.detail, 80)}); the run was stopped.`, extra);
+          return failed(stoppedBy.kind, `${what} (${clip(scrub(stoppedBy.detail), 80)}); the run was stopped.`, extra);
         }
         // Записанный хостом `finish` важнее любого позднего сбоя процесса: отмены, предела, кода выхода.
         if (record.finish !== null) return { end: { state: record.finish.outcome, summary: scrub(record.finish.summary) }, agentHash, ...extra };
@@ -429,9 +431,9 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         if (end.kind === 'timeout') return failed('timeout', limitText, extra);
         // Под песочницей причины называет только `run-shared.ts`: по тексту stderr предел или сбой не угадываются.
         if (closed !== null && end.kind !== 'start') return closed.failure === null ? noResult() : failed(closed.failure.reason, closed.failure.summary, extra);
-        if (end.kind === 'limit') return failed('limit', `The provider's usage limit was reached: ${clip(end.message, MESSAGE_KEEP)}`, extra);
-        if (end.kind === 'start') return failed('start', `The CLI did not start: ${clip(end.message, MESSAGE_KEEP)}`, extra);
-        if (seen.error !== null) return failed('other', `The CLI reported an error: ${clip(seen.error, MESSAGE_KEEP)}`, extra);
+        if (end.kind === 'limit') return failed('limit', `The provider's usage limit was reached: ${clip(scrub(end.message), MESSAGE_KEEP)}`, extra);
+        if (end.kind === 'start') return failed('start', `The CLI did not start: ${clip(scrub(end.message), MESSAGE_KEEP)}`, extra);
+        if (seen.error !== null) return failed('other', `The CLI reported an error: ${clip(scrub(seen.error), MESSAGE_KEEP)}`, extra);
         return noResult();
       } catch (error) {
         handle?.cancel();
@@ -443,6 +445,7 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         return failed(handle === null ? 'start' : 'other', message);
       } finally {
         // 9. Что бы ни случилось: токен отозван, записи забраны, папка запуска удалена.
+        unredact?.();
         clearInterval(watch);
         if (grace.timer !== null) clearTimeout(grace.timer);
         if (owned) {
