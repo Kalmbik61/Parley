@@ -1139,8 +1139,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       consents: consentsService,
       projectMcp,
       scheduledBoardStart: {
-        allowed: (ref) => boardDispatcher.scheduledStartAllowed(ref),
-        cancel: (ref) => boardDispatcher.cancelScheduledStart(ref),
+        allowed: (ref, profile) => boardDispatcher.scheduledStartAllowed(ref, profile),
+        cancel: (ref, problem) => boardDispatcher.cancelScheduledStart(ref, problem),
       },
       legacyScheduledSession: (ref, session) => {
         const runRef = `${ref.workId}/${ref.sessionId}`;
@@ -1820,7 +1820,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       runs: agentRuns,
       providers: () => loadProviders(),
       ready: agentRunReady,
-      activity: { db: sideDb, dispatch: dispatchStore },
+      activity: {
+        db: sideDb,
+        dispatch: dispatchStore,
+        activityOf: ref => activityService.get(ref)?.activity ?? null,
+        heldFor: ref => consentsService.heldFor(ref),
+      },
       session: {
         dispatcher: boardDispatcher,
         readiness: sessionModeReady,

@@ -249,6 +249,10 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(STUB)} "$@"
     const requestProjectMcp = vi.fn();
     const service = createSessionsService(host, fakeWorks(), createPtyManager(host), fakeActivity(), {
       consents: { request, requestProjectMcp }, projectMcp: { inspect },
+      scheduledBoardStart: {
+        allowed: async (_ref, profile) => profile?.agent === 'scheduled' && profile.provider === provider,
+        cancel: vi.fn(),
+      },
       providerVersions: {
         ready: Promise.resolve(), get: () => provider === 'claude' ? '2.1.345' : '0.177.1',
         fresh: async () => provider === 'claude' ? '2.1.345' : '0.177.1',

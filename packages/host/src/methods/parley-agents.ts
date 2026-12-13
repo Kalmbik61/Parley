@@ -8,14 +8,16 @@ import {
   SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
   isOwnSession, listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readBoardItems, readParleyAgent, scheduledSessionAllowed, takeAgentProposal,
 } from '@parley/core';
-import type { AgentMode, DispatchRow, DispatchState, ParleyAgent, ProviderEntry } from '@parley/core';
+import type { AgentMode, DispatchRow, DispatchState, ParleyAgent, ProviderEntry, SessionActivity } from '@parley/core';
+import { sessionAttention } from '@parley/core/attention';
 import type { AppLocale } from '@parley/core/i18n';
-import type { AgentActivityItem, AgentActivityState, AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView } from '@parley/protocol';
+import type { AgentActivityItem, AgentActivityState, AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView, SessionRef } from '@parley/protocol';
 import { requestLocale, type AnyHandler, type Handler, type RequestInfo } from '../context.js';
 import { knownMap } from '../backlog/take-card.js';
 import { projectKey } from '../board/dispatcher.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import type { DispatchStore } from '../board/dispatch-store.js';
+import { runSessionId } from '../board/observe.js';
 import type { AgentModeStatus } from '../parley-agents/agent-modes.js';
 import { HostError } from '../errors.js';
 import { hostText, type HostText } from '../host-text.js';
@@ -99,6 +101,8 @@ export interface AgentRunMethodDeps {
   activity?: {
     db: DatabaseSync;
     dispatch: Pick<DispatchStore, 'listAgentActivity' | 'scheduleName' | 'listSchedule' | 'listByState'>;
+    activityOf?(ref: SessionRef): SessionActivity | null;
+    heldFor?(ref: SessionRef): boolean;
     now?(): number;
   };
   /** Проект есть в снимке работ хоста (тот же признак, что у проверок телефона). */
@@ -189,7 +193,7 @@ const ACTIVITY_PRIORITY: Record<AgentActivityState, number> = {
   waits: 0, running: 1, queued: 2, done: 3, nothing: 3, failed: 3, cancelled: 3,
 };
 
-function activityHandler({ db, dispatch, now = Date.now }: NonNullable<AgentRunMethodDeps['activity']>): Handler<'agents.activity'> {
+function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: NonNullable<AgentRunMethodDeps['activity']>): Handler<'agents.activity'> {
   const listRuns = db.prepare(`SELECT id, agent, task, trigger, state, reason, schedule_id AS scheduleId,
     started_at AS startedAt, ended_at AS endedAt, created_at AS createdAt
     FROM agent_runs WHERE state <> 'skipped' ORDER BY rowid DESC`);
@@ -222,26 +226,60 @@ function activityHandler({ db, dispatch, now = Date.now }: NonNullable<AgentRunM
       }, run.scheduleId);
     }
 
-    for (const row of dispatch.listAgentActivity()) {
-      if (row.target.kind !== 'role' || !row.target.role.startsWith('parley:')) continue;
-      add({
+    const works = new Map<string, Promise<Awaited<ReturnType<typeof knownMap>> | null>>();
+    const currentSession = async (row: DispatchRow) => {
+      // У повтора в очереди runRef хранит предыдущую попытку до начала новой.
+      if (row.state === 'waiting') return null;
+      const sessionId = runSessionId(row);
+      if (sessionId === null || !/^s-\d+$/.test(sessionId)) return null;
+      const ref = { projectPath: row.workProjectPath, workId: row.workId, sessionId };
+      const key = JSON.stringify([ref.projectPath, ref.workId]);
+      let work = works.get(key);
+      if (work === undefined) {
+        work = knownMap(ref.projectPath, ref.workId).catch(() => null);
+        works.set(key, work);
+      }
+      const session = (await work)?.map.sessions.find(entry => entry.id === sessionId);
+      return session === undefined ? null : { ref, session };
+    };
+
+    const cardEntries = await Promise.all(dispatch.listAgentActivity().map(async (row) => {
+      if (row.target.kind !== 'role' || !row.target.role.startsWith('parley:')) return null;
+      let mapped = CARD_ACTIVITY_STATE[row.state];
+      let notStarted = row.state === 'waiting' || row.attempts === 0;
+      // До фильтров читаем карту только там, где живое состояние может изменить категорию.
+      if (row.state === 'starting' || row.state === 'running') {
+        const current = await currentSession(row);
+        if (current !== null) {
+          const { ref, session } = current;
+          const held = heldFor?.(ref) === true;
+          const pending = session.lifecycle === 'pending';
+          const queued = pending && session.queued != null;
+          if (held || sessionAttention(session, activityOf?.(ref) ?? null) === 'needs-you') mapped = 'waits';
+          else if (queued) mapped = 'queued';
+          if (pending && (queued || held)) notStarted = true;
+        }
+      }
+      const item: AgentActivityItem = {
         kind: 'card', id: row.id, agent: row.target.role.slice('parley:'.length), title: row.cardId,
-        source: cardActivitySource(row.trigger), state: CARD_ACTIVITY_STATE[row.state],
-        // До первой попытки startAt — время, назначенное диспетчером, а не начало запуска.
-        startedAt: row.attempts === 0 ? row.createdAt : row.startAt,
-        ...(row.attempts === 0 ? { notStarted: true } : {}),
-        ...(row.doneAt === null ? {} : { endedAt: row.doneAt }),
+        source: cardActivitySource(row.trigger), state: mapped,
+        startedAt: notStarted ? row.createdAt : row.startAt,
+        ...(notStarted ? { notStarted: true } : {}),
+        ...(row.state === 'waiting' || row.doneAt === null ? {} : { endedAt: row.doneAt }),
         cardId: row.cardId,
         ...(row.reason === null ? {} : { reason: row.reason }),
-      }, row.scheduleId, row);
+      };
+      return { item, row };
+    }));
+    for (const entry of cardEntries) {
+      if (entry !== null) add(entry.item, entry.row.scheduleId, entry.row);
     }
 
     const selected = entries.sort((a, b) =>
       ACTIVITY_PRIORITY[a.item.state] - ACTIVITY_PRIORITY[b.item.state] || b.item.startedAt.localeCompare(a.item.startedAt),
     ).slice(0, limit);
-    // Читаем доску и карту только для карточек из выдачи, один раз на проект и работу соответственно.
+    // Доски и карты исторических запусков читаем только для карточек из выдачи.
     const cards = new Map<string, Promise<Awaited<ReturnType<typeof readBoardItems>> | null>>();
-    const works = new Map<string, Promise<Awaited<ReturnType<typeof knownMap>> | null>>();
     const items = await Promise.all(selected.map(async ({ item, scheduleId, row }) => {
       if (item.source.kind === 'schedule' && scheduleId != null) {
         const name = dispatch.scheduleName(scheduleId);
@@ -254,24 +292,23 @@ function activityHandler({ db, dispatch, now = Date.now }: NonNullable<AgentRunM
         board = readBoardItems(row.cardProjectPath).catch(() => null);
         cards.set(row.cardProjectPath, board);
       }
-      const [workId, sessionId, extra] = row.runRef?.split('/') ?? [];
-      if (workId === row.workId && sessionId !== undefined && /^s-\d+$/.test(sessionId) && extra === undefined) {
-        const key = JSON.stringify([row.workProjectPath, workId]);
-        let work = works.get(key);
-        if (work === undefined) {
-          work = knownMap(row.workProjectPath, workId).catch(() => null);
-          works.set(key, work);
-        }
-        const session = (await work)?.map.sessions.find(entry => entry.id === sessionId);
-        if (session !== undefined) {
-          const liveDispatch = ALIVE_STATES.has(row.state);
-          const liveOwn = (isOwnSession(session) && (session.lifecycle !== 'closed' || liveDispatch))
-            || (row.copyPath !== null && liveDispatch);
-          if (!liveOwn) item.sessionRef = { projectPath: row.workProjectPath, workId, sessionId };
-          if (session.summary) item.summary = session.summary;
-        }
-      }
       const card = (await board)?.items.find(card => card.id === row.cardId);
+      const current = await currentSession(row);
+      if (current !== null) {
+        const { ref, session } = current;
+        const liveDispatch = ALIVE_STATES.has(row.state);
+        const liveOwn = (isOwnSession(session) && (session.lifecycle !== 'closed' || liveDispatch))
+          || (row.copyPath !== null && liveDispatch);
+        if (!liveOwn) item.sessionRef = ref;
+        const reviewAt = row.trigger !== 'rule:review' && card?.taken === row.runRef ? card.review : undefined;
+        const snapshot = reviewAt !== undefined && reviewAt >= row.createdAt && (row.doneAt === null || reviewAt <= row.doneAt)
+          ? session.boardReports?.findLast(report => report.reviewAt === reviewAt && report.cardIds.includes(row.cardId))
+          : undefined;
+        const cutoff = reviewAt === undefined || (row.doneAt !== null && row.doneAt < reviewAt) ? row.doneAt : reviewAt;
+        const otherCard = session.boardReports?.some(report => report.summary === session.summary && !report.cardIds.includes(row.cardId));
+        if (snapshot !== undefined) item.summary = snapshot.summary;
+        else if (session.summary && !otherCard && (cutoff === null || session.resultAt === null || session.resultAt <= cutoff)) item.summary = session.summary;
+      }
       if (card !== undefined) {
         item.title = card.title;
         if (card.details) item.task = card.details;

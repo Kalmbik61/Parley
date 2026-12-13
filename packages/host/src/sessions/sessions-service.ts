@@ -12,7 +12,7 @@
  * ручной `resume`, а живой PTY закрытой в карте сессии хост гасит сам.
  */
 
-import { hostText } from '../host-text.js';
+import { hostText, type HostText } from '../host-text.js';
 import { scheduledSessionProblem } from '../parley-agents/scheduled-session.js';
 import { ownCopyBlockText, ownLoginProblemText, ownProjectFileText, ownSandboxText } from '../parley-agents/agent-modes.js';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
@@ -292,9 +292,17 @@ export type LaunchMode = 'launch' | 'resume' | 'new';
  */
 export type LaunchOutcome = 'started' | 'held' | 'queued';
 
+/** Values from the snapshot that will actually be delivered to the CLI. */
+export interface ScheduledBoardProfile {
+  agent: string;
+  agentHash: string;
+  provider: string;
+  model: string | null;
+}
+
 export class ScheduledBoardStartRefused extends HostError {
-  constructor() {
-    super('conflict', hostText('boardScheduledCardStale'));
+  constructor(readonly problem?: HostText) {
+    super('conflict', problem ?? hostText('boardScheduledCardStale'));
   }
 }
 
@@ -558,8 +566,8 @@ export interface SessionsFeedOptions {
   /** Looks up pre-profile board timer sessions before a process can be restored. */
   legacyScheduledSession?(ref: SessionRef, session: WorkSession): boolean;
   scheduledBoardStart?: {
-    allowed(ref: SessionRef): Promise<boolean>;
-    cancel(ref: SessionRef): Promise<void>;
+    allowed(ref: SessionRef, profile?: ScheduledBoardProfile): Promise<boolean>;
+    cancel(ref: SessionRef, problem?: HostText): Promise<void>;
   };
   /**
    * Канал агента к браузеру окна (спека браузера 2026-10-07, 3.7): адрес эндпоинта (`null` — не слушает) и токены на
@@ -1350,7 +1358,7 @@ export function createSessionsService(
       return (await launchDetailed(ref, mode, options)).outcome;
     } catch (error) {
       // Закрытие сессии идёт после снятия блокировки запуска, включая запуск из очереди машины.
-      if (error instanceof ScheduledBoardStartRefused) await feed.scheduledBoardStart?.cancel(ref);
+      if (error instanceof ScheduledBoardStartRefused) await feed.scheduledBoardStart?.cancel(ref, error.problem);
       throw error;
     }
   }
@@ -1386,6 +1394,7 @@ export function createSessionsService(
     // Запуск прошёл сверх потолка машины: текст уведомления человеку готов, уходит после старта.
     let overLimit: string | null = null;
     let processStarted = false;
+    let scheduledFromQueue = false;
     let agentChannel: { url: string; token: string } | undefined;
     let ownStartEnded: (() => void) | undefined;
     try {
@@ -1396,15 +1405,29 @@ export function createSessionsService(
         throw new Error(`session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
       }
       loggedProvider = session.provider;
+      // Закрытая не поднимается ничем (спека 7.1): процесс без пути в `active` жил бы без записи в карте.
+      if (session.lifecycle === 'closed') {
+        throw new Error(`session ${ref.sessionId} is closed`);
+      }
       const scheduled = session.origin === 'board' && session.scheduledAgent === true;
+      scheduledFromQueue = scheduled && session.queued != null;
       const legacyTimer = !scheduled && session.origin === 'board' && feed.legacyScheduledSession?.(ref, session) === true;
-      const timerStart = session.lifecycle === 'pending' && (scheduled || legacyTimer) ? feed.scheduledBoardStart : undefined;
+      // The role checked against the card is the same file snapshot the launch plan receives.
+      const timerRole = scheduled ? sessionRole(session) : null;
+      const parsed = timerRole?.source === 'parley' ? await readParleyAgent(timerRole.name) : null;
+      const timerAgent = parsed?.status === 'valid' && parsed.agent.mode === 'session' ? parsed.agent : undefined;
+      if (scheduled && timerAgent === undefined) throw new ScheduledBoardStartRefused();
+      const profile = timerAgent === undefined ? undefined : {
+        agent: timerAgent.stem, agentHash: timerAgent.hash, provider: session.provider,
+        model: choice.model === undefined ? session.model ?? null : choice.model,
+      };
+      const timerStart = scheduled || (session.lifecycle === 'pending' && legacyTimer && feed.scheduledBoardStart !== undefined);
       const verifyTimer = async (): Promise<void> => {
-        if (!(await timerStart?.allowed(ref).catch(() => false)) || stoppedWhileStarting.has(key) || closing.has(key)) {
+        if (!(await feed.scheduledBoardStart?.allowed(ref, profile).catch(() => false)) || stoppedWhileStarting.has(key) || closing.has(key)) {
           throw new ScheduledBoardStartRefused();
         }
       };
-      if (timerStart !== undefined) await verifyTimer();
+      if (timerStart) await verifyTimer();
       if (legacyTimer && !isOwnSession(session)) {
         throw new HostError('bad_request', hostText('scheduledSessionLegacy'));
       }
@@ -1418,11 +1441,6 @@ export function createSessionsService(
         if (unsafeRecord || unverifiedRetry) {
           throw new HostError('conflict', 'Kimi startup is not ready. Stop any remaining process and resume this session yourself to retry.');
         }
-      }
-      // Закрытая не поднимается ничем (спека 7.1): процесс без пути в `active`
-      // жил бы без записи в карте.
-      if (session.lifecycle === 'closed') {
-        throw new Error(`session ${ref.sessionId} is closed`);
       }
       // Архив освобождает процессы агентов: до Reopen сессии работы не поднимает ни письмо, ни человек.
       if (map.work.status === 'archived') {
@@ -1456,11 +1474,9 @@ export function createSessionsService(
       // Первым: отказ готовности провайдера не оставляет следа в карте, в том числе резерва бюджета.
       if (scheduled) {
         const current = (await loadProviders())[session.provider];
-        if (!current || !scheduledSessionAllowed(current)) {
-          throw new HostError('bad_request', hostText('scheduledSessionProvider'));
-        }
-        const problem = await scheduledSessionProblem(current, ref.projectPath, providerVersions?.fresh);
-        if (problem !== null) throw new HostError('bad_request', problem);
+        const problem = current === undefined ? hostText('scheduledSessionProvider')
+          : await scheduledSessionProblem(current, ref.projectPath, providerVersions?.fresh);
+        if (problem !== null) throw new ScheduledBoardStartRefused(problem);
       }
       const entry = await timer.step('provider', () => readyProvider(session.provider, true));
       if (entry.family === 'grok' && feed.grok === undefined) {
@@ -1535,7 +1551,7 @@ export function createSessionsService(
       // Codex под общей песочницей (12.7) доверяет только папке копии, из своего `config.toml`: спрашивать не о чем.
       if (sandboxAdapter === undefined && byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })) {
         trusted = await timer.step('trust', () => isTrusted(ref.projectPath));
-        if (!trusted && scheduled) throw new HostError('bad_request', hostText('scheduledSessionTrust'));
+        if (!trusted && scheduled) throw new ScheduledBoardStartRefused(hostText('scheduledSessionTrust'));
         if (!trusted && feed.consents !== undefined) {
           const by = options.by ?? 'human';
           // Кто просил: подъём и ручной resume — `resume`, человек и доска — `launch`, агент (`create_session`, автозапуск) —
@@ -1772,9 +1788,15 @@ export function createSessionsService(
           ? await feed.packetHook() : undefined;
         return { hookUrl: url, codexHookCommand: codexCommand, packetBridge: bridge };
       });
-      const roleCatalog = feed.roleCatalog
-        ? await timer.step('roles', () => feed.roleCatalog!(session.workspace?.path ?? session.worktree?.path ?? ref.projectPath))
-        : undefined;
+      const roleCatalog: RoleCatalog | undefined = timerAgent !== undefined
+        ? {
+            roles: [{
+              id: timerAgent.id, source: 'parley', name: timerAgent.name, description: timerAgent.description,
+              provider: 'claude', readOnly: false, prompt: timerAgent.instructions, tools: [...timerAgent.tools],
+            }],
+            diagnostics: [], partial: false,
+          }
+        : feed.roleCatalog ? await timer.step('roles', () => feed.roleCatalog!(roleCwd(ref, session))) : undefined;
       // Канал агента к браузеру (спека браузера 3.7): свой токен на каждый запуск, у всех провайдеров. Адрес и токен
       // уходят только в конфиг MCP-сервера, в окружение процесса — нет.
       const agentUrl = scheduled ? null : feed.agent?.url() ?? null;
@@ -1908,7 +1930,7 @@ export function createSessionsService(
           host.log.warn('custom provider history root could not be watched', { ref, provider: entry.id, error: String(error) });
         }
       }
-      if (scheduled && !scheduledSessionAllowed(entry)) throw new HostError('bad_request', hostText('scheduledSessionProvider'));
+      if (scheduled && !scheduledSessionAllowed(entry)) throw new ScheduledBoardStartRefused(hostText('scheduledSessionProvider'));
       const inherited = scheduled ? ownCopyEnv(process.env, {
         PARLEY_HOME: parleyHome(),
         ...(entry.id === 'codex' ? { CODEX_HOME: scheduledCodexHome(plan.cwd) } : {}),
@@ -2095,7 +2117,7 @@ export function createSessionsService(
         // The hook token and inherited host environment are now final. No PTY starts on guard failure.
         handle = await timer.step('spawn', async () => {
           validateSpawnBudget(command, args, env, await spawnLimits());
-          if (timerStart !== undefined) await verifyTimer();
+          if (timerStart) await verifyTimer();
           gitWriteGrants.set(key, Boolean(session.provider === 'codex' && !session.workspace && session.worktree &&
             plan.args.some(arg => arg.startsWith('sandbox_workspace_write.writable_roots='))));
           const track = (spawned: PtyHandle): PtyHandle => {
@@ -2289,7 +2311,11 @@ export function createSessionsService(
       // Новый агент поднят: замена окончена — `switching` снят, письма ждавшим (спека замены агента, 5.3 шаг 8).
       if (session.switching !== null && session.switching !== undefined) await finishSwitch(ref);
       return 'started';
-    } catch (error) {
+    } catch (cause) {
+      // The capacity pump drops terminal failures. Settle the dispatch before it drops this entry.
+      const queuedTerminalFailure = scheduledFromQueue && !processStarted && !(cause instanceof ScheduledBoardStartRefused)
+        && !(cause instanceof HostError && cause.data?.['code'] === 'resource-budget');
+      const error = queuedTerminalFailure ? new ScheduledBoardStartRefused(hostText('boardStartFailedNoCause')) : cause;
       // Отказ роли (спека 2026-11-12, 2.6) уже ушёл уведомлением `role-missing` со своим текстом: общий `launch-failed`
       // встал бы первым в строке статуса и спрятал его.
       if (notify && error instanceof HostError && !(error instanceof ScheduledBoardStartRefused)
@@ -2817,6 +2843,9 @@ export function createSessionsService(
       if (next === undefined) throw new HostError('bad_request', hostText('providerNoModel', { id: entry.id }));
       // Та же модель — ни записи, ни перезапуска: меню отмечает её и так.
       if (next === session.model) return { model: next, effort: session.effort ?? null, restarted: false };
+      if (session.origin === 'board' && session.scheduledAgent === true) {
+        throw new HostError('conflict', hostText('scheduledSessionModel'));
+      }
       // Нет выбора effort — его нет и после смены (умолчание роли не вытесняется); выбор, которого у новой модели
       // нет, становится явным «Default» (`null`).
       const effort =

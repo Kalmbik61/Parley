@@ -7,19 +7,20 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addSession, agentFileText, agentsDir, BOARD_START_DELAY_MS, compareQueued, createWork, DEFAULT_RESOURCE_LIMITS, ENGINE,
-  openMemoryDb, readMap, readParleyAgent, readStoredMap, saveConfig, updateMap } from '@parley/core';
+  grantTrust, openMemoryDb, readMap, readParleyAgent, readStoredMap, revokeTrust, saveConfig, updateMap } from '@parley/core';
 import type { BoardItem, LaunchClass, MachineTicket, WorkSession } from '@parley/core';
 import type { EventData, EventName, SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
 import { createDispatchStore } from '../board/dispatch-store.js';
 import { createBoardDispatcher } from '../board/dispatcher.js';
+import { createCapacityService } from '../capacity/capacity-service.js';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
 import { createScheduleStore } from '../parley-agents/schedules.js';
@@ -141,10 +142,108 @@ beforeEach(async () => {
 
 afterEach(async () => {
   for (const run of cleanup.splice(0)) await run();
+  vi.unstubAllEnvs();
   for (const key of extraEnv) delete process.env[key];
   extraEnv = [];
   await rm(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
+
+async function scheduledRig(options: {
+  provider?: 'claude' | 'codex';
+  model?: string;
+  ticket?: MachineTicket;
+  machine?: true;
+} = {}) {
+  const { provider = 'claude', model = null, ticket = QUEUE } = options;
+  const home = path.join(project, 'home');
+  const bin = path.join(project, 'bin');
+  const agents = agentsDir(process.env.PARLEY_HOME);
+  await Promise.all([mkdir(home), mkdir(bin), mkdir(agents, { recursive: true })]);
+  await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: {
+    [await realpath(project)]: { hasTrustDialogAccepted: true },
+  } }));
+  await symlink(STUB, path.join(bin, provider));
+  const writeRole = (instructions: string, mode: 'session' | 'reads' = 'session') =>
+    writeFile(path.join(agents, 'reviewer.md'), agentFileText({
+      name: 'Reviewer', description: 'Reviews changes', tools: [], instructions, mode,
+    }));
+  await writeRole('Review the approved edits.');
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('CODEX_HOME', path.join(home, '.codex'));
+  vi.stubEnv('PARLEY_CLAUDE_PROJECTS_DIR', path.join(home, '.claude', 'projects'));
+  vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH ?? ''}`);
+  vi.stubEnv(`PARLEY_${provider.toUpperCase()}_BIN`, undefined);
+  vi.stubEnv(`HARNAS_${provider.toUpperCase()}_BIN`, undefined);
+  if (provider === 'codex') await grantTrust(project, 'window');
+
+  const { work } = await createWork(project, { title: 'Scheduled review' });
+  const readAgent = vi.fn((stem: string) => readParleyAgent(stem, process.env.PARLEY_HOME));
+  const parsed = await readAgent('reviewer');
+  if (parsed?.status !== 'valid') throw new Error('Expected a valid agent');
+  const db = openMemoryDb();
+  let now = Date.now();
+  const at = new Date(now).toISOString();
+  const store = createDispatchStore(db, () => now);
+  const schedules = createScheduleStore(db, () => now);
+  const card: BoardItem = { id: 'b-001', title: 'Review', details: 'Review', state: 'backlog', checked: false, section: null };
+  schedules.insert({
+    id: 'daily', agent: 'reviewer', agentHash: parsed.agent.hash, projectPath: project, task: card.details,
+    provider, model, kind: 'timer', state: 'active', workId: work.id, everyMinutes: 1440,
+    when: { every: 1440 }, name: null, columnKey: null, expiresDays: 7, startWithoutMe: false,
+    maxMinutes: 10, pauseReason: null, nextDueAt: at, expiresAt: new Date(now + 86_400_000).toISOString(),
+    failures: 0, createdAt: at, updatedAt: at,
+  });
+  const host = fakeHost();
+  const pty = createPtyManager(host);
+  const fake = fakeCapacity(ticket);
+  const machine = createCapacityService(host, {
+    pty, works: {
+      snapshot: () => ({ entries: [{ projectPath: project, map: readStoredMap(project, work.id) }], branches: {} }),
+      onChange: () => () => {},
+    },
+    pressure: { current: () => ({ level: 'normal' }), onReading: () => () => {} },
+    config: () => Promise.resolve({ machineConcurrent: 1, sleepAfterMinutes: 0 }),
+    launch: (ref, mode, choice) => sessions.launch(ref, mode, choice),
+    retry: () => {}, sleep: () => undefined,
+  });
+  const version = provider === 'claude' ? '2.1.345' : '0.177.1';
+  const fresh = vi.fn((): Promise<string> => Promise.resolve(version));
+  const sessions = createSessionsService(host, fakeWorks(), pty, fakeActivity(), {
+    capacity: options.machine ? machine : fake.capacity,
+    providerVersions: { ready: Promise.resolve(), get: () => version, fresh },
+    scheduledBoardStart: {
+      allowed: (...args) => dispatcher.scheduledStartAllowed(...args),
+      cancel: (...args) => dispatcher.cancelScheduledStart(...args),
+    },
+  });
+  cleanup.push(async () => { machine.stop(); await sessions.stopAll(); db.close(); });
+  const dispatcher = createBoardDispatcher({
+    store, sessions, readMap, now: () => now, rules: { schedules, readAgent, changed: () => {} },
+    readCards: async () => [{ ...card }],
+    take: async ({ target }) => {
+      if (!('sessionId' in target)) throw new Error('Expected a session');
+      Object.assign(card, { state: 'in-progress', taken: `${target.workId}/${target.sessionId}` });
+      return [];
+    },
+    returnCard: async () => { delete card.taken; card.state = 'backlog'; return true; },
+    limits: async () => DEFAULT_RESOURCE_LIMITS, roleTitle: async () => 'Reviewer', leanAgents: async () => false,
+    startRecipe: async () => { throw new Error('Unexpected recipe'); }, recipeName: async () => null,
+    archiveRoom: async () => {}, markReview: async () => {}, activityOf: () => undefined,
+    lastLetterFrom: () => null, notify: () => {},
+  });
+  const row = await dispatcher.delegate({
+    cardProjectPath: project, workProjectPath: project, workId: work.id, cardId: card.id!, target: { kind: 'role', role: 'parley:reviewer' },
+    provider, model, worktree: false, trigger: 'schedule', scheduleId: 'daily',
+  });
+  const start = async () => {
+    now += BOARD_START_DELAY_MS;
+    await dispatcher.tick();
+    const session = (await readMap(project, work.id)).sessions[0];
+    if (session === undefined) throw new Error(`Expected pending session: ${store.get(row.id)?.detail}`);
+    return { projectPath: project, workId: work.id, sessionId: session.id };
+  };
+  return { card, dispatcher, fake, fresh, machine, pty, readAgent, row, schedules, sessions, start, store, writeRole };
+}
 
 describe('scheduled board launch', () => {
   it('leaves an ordinary Delegate in the machine queue without consulting the timer guard', async () => {
@@ -162,98 +261,106 @@ describe('scheduled board launch', () => {
     expect(allowed).not.toHaveBeenCalled();
   });
 
-  it.each(['edit while queued', 'pause while queued', 'edit during first launch'] as const)(
+  it.each(['edit while queued', 'pause while queued', 'edit during first launch', 'change session model'] as const)(
     'cancels the card before any process can start (%s)', async change => {
-      const home = path.join(project, 'home');
-      const bin = path.join(project, 'bin');
-      const agents = agentsDir(process.env.PARLEY_HOME);
-      await Promise.all([mkdir(home), mkdir(bin), mkdir(agents, { recursive: true })]);
-      await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: {
-        [await realpath(project)]: { hasTrustDialogAccepted: true },
-      } }));
-      await writeFile(path.join(bin, 'claude'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
-      await writeFile(path.join(agents, 'reviewer.md'), agentFileText({
-        name: 'Reviewer', description: 'Reviews changes', tools: [], instructions: 'Review the edits.', mode: 'session',
-      }));
-      vi.stubEnv('HOME', home);
-      vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH ?? ''}`);
-      vi.stubEnv('PARLEY_CLAUDE_BIN', undefined);
-      vi.stubEnv('HARNAS_CLAUDE_BIN', undefined);
-      try {
-        const { work } = await createWork(project, { title: 'Scheduled review' });
-        const readAgent = (stem: string) => readParleyAgent(stem, process.env.PARLEY_HOME);
-        const parsed = await readAgent('reviewer');
-        if (parsed?.status !== 'valid') throw new Error('Expected a valid agent');
-        const db = openMemoryDb();
-        let now = Date.now();
-        const at = new Date(now).toISOString();
-        const store = createDispatchStore(db, () => now);
-        const schedules = createScheduleStore(db, () => now);
-        const card: BoardItem = { id: 'b-001', title: 'Review', details: 'Review', state: 'backlog', checked: false, section: null };
-        schedules.insert({
-          id: 'daily', agent: 'reviewer', agentHash: parsed.agent.hash, projectPath: project, task: card.details,
-          provider: 'claude', model: null, kind: 'timer', state: 'active', workId: work.id, everyMinutes: 1440,
-          when: { every: 1440 }, name: null, columnKey: null, expiresDays: 7, startWithoutMe: false,
-          maxMinutes: 10, pauseReason: null, nextDueAt: at, expiresAt: new Date(now + 86_400_000).toISOString(),
-          failures: 0, createdAt: at, updatedAt: at,
-        });
-        const initial = change === 'edit during first launch';
-        const { capacity, admit, state } = fakeCapacity(initial ? START : QUEUE);
-        if (initial) admit.mockImplementationOnce(async () => {
-          schedules.update('daily', { task: 'Changed while reserving a slot' });
-          return START;
-        });
-        const { sessions, pty } = rig(capacity, {
-          providerVersions: { ready: Promise.resolve(), get: () => '2.1.345', fresh: async () => '2.1.345' },
-          scheduledBoardStart: {
-            allowed: (ref) => dispatcher.scheduledStartAllowed(ref),
-            cancel: (ref) => dispatcher.cancelScheduledStart(ref),
-          },
-        });
-        const spawn = vi.spyOn(pty, 'start').mockImplementation(() => { throw new Error('Unexpected process start'); });
-        const dispatcher = createBoardDispatcher({
-          store, sessions, readMap, now: () => now, rules: { schedules, readAgent, changed: () => {} },
-          readCards: async () => [{ ...card }],
-          take: async ({ target }) => {
-            if (!('sessionId' in target)) throw new Error('Expected a session');
-            Object.assign(card, { state: 'in-progress', taken: `${target.workId}/${target.sessionId}` });
-            return [];
-          },
-          returnCard: async () => { delete card.taken; card.state = 'backlog'; return true; },
-          limits: async () => DEFAULT_RESOURCE_LIMITS, roleTitle: async () => 'Reviewer', leanAgents: async () => false,
-          startRecipe: async () => { throw new Error('Unexpected recipe'); }, recipeName: async () => null,
-          archiveRoom: async () => {}, markReview: async () => {}, activityOf: () => undefined,
-          lastLetterFrom: () => null, notify: () => {},
-        });
-        const row = await dispatcher.delegate({
-          cardProjectPath: project, workProjectPath: project, workId: work.id, cardId: card.id!, target: { kind: 'role', role: 'parley:reviewer' },
-          provider: 'claude', model: null, worktree: false, trigger: 'schedule', scheduleId: 'daily',
-        });
-        now += BOARD_START_DELAY_MS;
-        await dispatcher.tick();
-        const session = (await readMap(project, work.id)).sessions[0];
-        if (session === undefined) throw new Error(`Expected pending session: ${store.get(row.id)?.detail}`);
-        const ref = { projectPath: project, workId: work.id, sessionId: session.id };
-        if (!initial) {
-          expect(session.queued).toMatchObject({ by: 'board' });
-          expect(store.get(row.id)?.state).toBe('running');
-          expect(await dispatcher.scheduledStartAllowed({ ...ref, projectPath: path.dirname(project) })).toBe(false);
+      const initial = change === 'edit during first launch';
+      const { card, dispatcher, fake, pty, row, schedules, sessions, start, store } = await scheduledRig({
+        ticket: initial ? START : QUEUE, ...(change === 'change session model' ? { model: 'sonnet' } : {}),
+      });
+      if (initial) fake.admit.mockImplementationOnce(async () => {
+        schedules.update('daily', { task: 'Changed while reserving a slot' });
+        return START;
+      });
+      const spawn = vi.spyOn(pty, 'start').mockImplementation(() => { throw new Error('Unexpected process start'); });
+      const ref = await start();
+      if (!initial) {
+        expect((await sessionOf(ref)).queued).toMatchObject({ by: 'board' });
+        expect(store.get(row.id)?.state).toBe('running');
+        expect(await dispatcher.scheduledStartAllowed({ ...ref, projectPath: path.dirname(project) })).toBe(false);
+        if (change === 'change session model') {
+          await expect(sessions.setModel(ref, 'opus')).rejects.toThrow('Change the model in the schedule');
+          expect((await sessionOf(ref)).model).toBe('sonnet');
+          // A queued record from an earlier host may already contain a changed model.
+          await updateMap(project, ref.workId, map => { map.sessions[0]!.model = 'opus'; });
+          expect(schedules.get('daily')?.model).toBe('sonnet');
+        } else {
           schedules.update('daily', change === 'pause while queued' ? { state: 'paused' } : { task: 'Changed in the queue' });
-          state.ticket = START;
-          await expect(sessions.launch(ref, 'launch', { by: session.queued!.by })).rejects.toThrow('no longer matches');
         }
-        expect(spawn).not.toHaveBeenCalled();
-        const closed = await sessionOf(ref);
-        expect(closed.lifecycle).toBe('closed');
-        expect(closed.queued ?? null).toBeNull();
-        expect(store.get(row.id)).toMatchObject({ state: 'cancelled', reason: 'start-failed' });
-        expect(card.state).toBe('backlog');
-        expect(card.taken).toBeUndefined();
-      } finally {
-        vi.unstubAllEnvs();
+        fake.state.ticket = START;
+        await expect(sessions.launch(ref, 'launch', { by: 'board' })).rejects.toThrow('no longer matches');
       }
+      expect(spawn).not.toHaveBeenCalled();
+      const closed = await sessionOf(ref);
+      expect(closed.lifecycle).toBe('closed');
+      expect(closed.queued ?? null).toBeNull();
+      expect(store.get(row.id)).toMatchObject({ state: 'cancelled', reason: 'start-failed' });
+      expect(card.state).toBe('backlog');
+      expect(card.taken).toBeUndefined();
     },
   );
+
+  it('resumes with the approved role and refuses a changed role in reads mode', async () => {
+    const { pty, start, sessions, writeRole } = await scheduledRig({ ticket: START });
+    const spawn = vi.spyOn(pty, 'start');
+    const ref = await start();
+    expect(spawn.mock.lastCall?.[1].args.join(' ')).toContain('Review the approved edits.');
+    await sessions.stop(ref);
+    const sleeping = await sessionOf(ref);
+    expect(sleeping.lifecycle).toBe('sleeping');
+    const transcriptDir = path.join(process.env.PARLEY_CLAUDE_PROJECTS_DIR!, 'fixture');
+    await mkdir(transcriptDir, { recursive: true });
+    await writeFile(path.join(transcriptDir, `${sleeping.providerSessionId}.jsonl`), '');
+    await expect(sessions.launch(ref, 'resume')).resolves.toBe('started');
+    expect(spawn.mock.lastCall?.[1].args).toContain('--resume');
+    expect(spawn.mock.lastCall?.[1].args.join(' ')).toContain('Review the approved edits.');
+    await sessions.stop(ref);
+
+    await writeRole('These instructions were never approved for write access.', 'reads');
+    spawn.mockClear();
+    await expect(sessions.launch(ref, 'resume')).rejects.toThrow('no longer matches');
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('checks the role snapshot read for resume even if the file is restored during verification', async () => {
+    const { pty, readAgent, start, sessions, writeRole } = await scheduledRig({ ticket: START });
+    const ref = await start();
+    await sessions.stop(ref);
+    await writeRole('Unapproved instructions in session mode.');
+    readAgent.mockImplementationOnce(async (stem) => {
+      await writeRole('Review the approved edits.');
+      return readParleyAgent(stem, process.env.PARLEY_HOME);
+    });
+    const spawn = vi.spyOn(pty, 'start').mockImplementation(() => { throw new Error('Unexpected process start'); });
+    await expect(sessions.launch(ref, 'resume')).rejects.toThrow('no longer matches');
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['trust revoked', 'Trust the project folder in Parley before scheduling this Codex session.'],
+    ['unsupported version', 'Scheduled sessions require Codex 0.177.1 or newer. Install or update the standard CLI.'],
+    ['probe error', 'the start failed'],
+  ] as const)('releases the card with a safe reason on capacity promotion (%s)', async (change, detail) => {
+    const { card, fresh, machine, pty, row, start, store } = await scheduledRig({ provider: 'codex', machine: true });
+    const blocker = { projectPath: project, workId: row.workId, sessionId: 's-99' };
+    expect(await machine.admit({ ref: blocker, launchClass: 'human' })).toMatchObject({ kind: 'start' });
+    const spawn = vi.spyOn(pty, 'start').mockImplementation(() => { throw new Error('Unexpected process start'); });
+    const ref = await start();
+    expect(await sessionOf(ref)).toMatchObject({ lifecycle: 'pending', queued: { by: 'board' } });
+    expect(store.get(row.id)?.state).toBe('running');
+    expect(card.taken).toBe(`${ref.workId}/${ref.sessionId}`);
+
+    if (change === 'trust revoked') await revokeTrust(project);
+    else if (change === 'unsupported version') fresh.mockResolvedValue('0.0.1');
+    else fresh.mockRejectedValue(new Error('private provider diagnostic'));
+    machine.start();
+    machine.settle(blocker);
+    await vi.waitFor(() => expect(store.get(row.id)).toMatchObject({ state: 'failed', reason: 'start-failed', detail }));
+    expect(await sessionOf(ref)).toMatchObject({ lifecycle: 'closed' });
+    expect(machine.queue()).toEqual([]);
+    expect(card.state).toBe('backlog');
+    expect(card.taken).toBeUndefined();
+    expect(spawn).not.toHaveBeenCalled();
+  });
 });
 
 describe('launch(): ответ queue', () => {

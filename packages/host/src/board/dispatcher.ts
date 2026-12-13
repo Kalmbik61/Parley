@@ -44,7 +44,7 @@ import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
 import type { HostText } from '../host-text.js';
-import { ScheduledBoardStartRefused, type SessionsService } from '../sessions/sessions-service.js';
+import { ScheduledBoardStartRefused, type ScheduledBoardProfile, type SessionsService } from '../sessions/sessions-service.js';
 import type { takeCard } from '../backlog/take-card.js';
 import type { StartRecipeInput, StartRecipeResult } from '../recipes/start-recipe.js';
 import { budgetFits } from './budget.js';
@@ -75,9 +75,9 @@ export interface BoardDispatcher {
    */
   retry(rowId: string): Promise<DispatchRow | null>;
   /** Повторная проверка при фактическом запуске, в том числе после очереди машины. */
-  scheduledStartAllowed(ref: SessionRef): Promise<boolean>;
+  scheduledStartAllowed(ref: SessionRef, profile?: ScheduledBoardProfile): Promise<boolean>;
   /** Отказ отложенного запуска после освобождения блокировки службы сессий. */
-  cancelScheduledStart(ref: SessionRef): Promise<void>;
+  cancelScheduledStart(ref: SessionRef, problem?: HostText): Promise<void>;
   /** needs-you → running, ackAt = now. */
   keepWaiting(rowId: string): DispatchRow | null;
   /** failed / expired → cancelled. */
@@ -741,7 +741,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const detail = detailFields(out.detail ?? '');
     // Выпуск из очереди машины может совпасть с записью `running` после первого launch.
     const current = scheduledRefusal ? store.get(row.id) : null;
-    const expect = current?.runRef === row.runRef && (canLaunchScheduled(current) || current?.state === 'cancelled')
+    const expect = current?.runRef === row.runRef && (canLaunchScheduled(current) || (out.state === 'cancelled' && current?.state === 'cancelled'))
       ? current.state : 'starting';
     let wrote: DispatchRow | null;
     if (returned) {
@@ -879,17 +879,22 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   const canLaunchScheduled = (row: DispatchRow | null): row is DispatchRow & { state: 'starting' | 'running' | 'needs-you' } =>
     row !== null && (row.state === 'starting' || row.state === 'running' || row.state === 'needs-you');
 
-  async function scheduledStartAllowed(ref: SessionRef): Promise<boolean> {
+  async function scheduledStartAllowed(ref: SessionRef, profile?: ScheduledBoardProfile): Promise<boolean> {
     const row = store.scheduledForSession(ref);
     if (!canLaunchScheduled(row)) return false;
     const card = (await deps.readCards(row.cardProjectPath)).find(item => item.id === row.cardId);
-    if (await scheduledMode(row, card) === null) return false;
+    const mode = await scheduledMode(row, card);
+    if (mode === null) return false;
 
     // The card can be edited or released while the agent file is being read.
     const fresh = (await deps.readCards(row.cardProjectPath)).find(item => item.id === row.cardId);
     const current = store.scheduledForSession(ref);
-    return canLaunchScheduled(current) && current.id === row.id && current.attempts === row.attempts
-      && fresh?.state === 'in-progress' && fresh.taken === current.runRef && currentTimer(current, fresh) !== null;
+    if (!canLaunchScheduled(current) || current.id !== row.id || current.attempts !== row.attempts
+      || fresh?.state !== 'in-progress' || fresh.taken !== current.runRef) return false;
+    const timer = currentTimer(current, fresh);
+    return timer !== null && (profile === undefined || (mode === 'session'
+      && timer.agent === profile.agent && timer.agentHash === profile.agentHash
+      && timer.provider === profile.provider && timer.model === profile.model));
   }
 
   // ---- старт ----
@@ -2083,9 +2088,13 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       }, { state: row.state });
     },
     scheduledStartAllowed,
-    async cancelScheduledStart(ref) {
+    async cancelScheduledStart(ref, problem) {
       const row = store.scheduledForSession(ref);
-      if (canLaunchScheduled(row) || row?.state === 'cancelled') await settle(row, ref, true, staleTimer, true);
+      if (canLaunchScheduled(row) && problem !== undefined) {
+        await settle(row, ref, true, {
+          state: 'failed', reason: 'start-failed', detail: problem, notice: stopText(row.cardId, startFailed(problem)),
+        }, true);
+      } else if (canLaunchScheduled(row) || row?.state === 'cancelled') await settle(row, ref, true, staleTimer, true);
       else await closeQuiet(ref);
     },
     keepWaiting(rowId) {

@@ -1,12 +1,12 @@
 import { chmod, mkdir, readdir, rm, symlink, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { addBacklogItem, addSession, createWork, updateMap, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
+import { activityOf, addBacklogItem, addSession, boardTake, createWork, markBoardReview, updateMap, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
 import type { AgentColor, DispatchRow } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
-import { METHODS, parleyAgentsMethodSchemas } from '@parley/protocol';
+import { METHODS, parleyAgentsMethodSchemas, refKey } from '@parley/protocol';
 import { isRemoteForbidden } from '@parley/protocol/remote';
-import type { Params, Result } from '@parley/protocol';
+import type { Params, Result, SessionRef } from '@parley/protocol';
 import { removeHome, tempHome } from '../../test/helpers.js';
 import { createDispatchStore } from '../board/dispatch-store.js';
 import type { RequestInfo } from '../context.js';
@@ -1438,10 +1438,16 @@ describe('agents.activity', () => {
   function fixture() {
     const db = openMemoryDb();
     const dispatch = createDispatchStore(db, () => now);
+    const blocked = new Set<string>();
+    const held = new Set<string>();
     const setup = createParleyAgentsHandlers(home, {
       runs: createAgentRuns({ db, home, execute: () => { throw new Error('Unexpected execution'); } }),
       providers: async () => ({}), ready: async () => null, projectKnown: () => true,
-      activity: { db, dispatch, now: () => now },
+      activity: {
+        db, dispatch, now: () => now,
+        activityOf: (ref: SessionRef) => blocked.has(refKey(ref)) ? { ...activityOf(), activity: 'blocked' } as const : null,
+        heldFor: (ref: SessionRef) => held.has(refKey(ref)),
+      },
     });
     const insertRun = db.prepare(`INSERT INTO agent_runs
       (id, schedule_id, agent, agent_hash, project_path, task, provider, trigger, state, reason, max_minutes, created_at, started_at, ended_at)
@@ -1463,7 +1469,7 @@ describe('agents.activity', () => {
       (setup['agents.activity'] as unknown as (p: Params<'agents.activity'>, r: RequestInfo) => Promise<Result<'agents.activity'>>)(
         METHODS['agents.activity'].parse(params), request(),
       );
-    return { db, run, card, activity };
+    return { db, dispatch, run, card, activity, blocked, held };
   }
 
   it('shows a refused scheduled request in Runs after the schedule is gone', async () => {
@@ -1575,6 +1581,119 @@ describe('agents.activity', () => {
       expect(refreshed.find(item => item.id === complete)?.sessionRef).toEqual({
         projectPath: home, workId, sessionId: own!.id,
       });
+    } finally {
+      t.db.close();
+    }
+  });
+
+  it('определяет очередь машины, согласие и вопрос до фильтров, счётчиков и лимита', async () => {
+    const t = fixture();
+    try {
+      const { work } = await createWork(home, { title: 'Work' });
+      const { sessions: [queued, held, blocked, running] } = await updateMap(home, work.id, map => {
+        for (const label of ['Queued', 'Held', 'Blocked', 'Running']) addSession(map, { provider: 'claude', label });
+        const [queued, held, blocked, running] = map.sessions;
+        queued!.lifecycle = 'pending';
+        queued!.queued = { class: 'agent', by: 'board', mode: 'launch', at: at(-40), reason: 'machine-limit', live: 2, limit: 2 };
+        held!.lifecycle = 'pending';
+        blocked!.lifecycle = running!.lifecycle = 'active';
+      });
+      const ref = (sessionId: string) => refKey({ projectPath: home, workId: work.id, sessionId });
+      t.blocked.add(ref(blocked!.id));
+      t.held.add(ref(held!.id));
+      const row = (sessionId: string, offset: number) => t.card({
+        workId: work.id, startAt: at(offset), runRef: `${work.id}/${sessionId}`, state: 'running',
+      });
+      const queuedId = row(queued!.id, -10);
+      const heldId = row(held!.id, -20);
+      const blockedId = row(blocked!.id, -30);
+      const runningId = row(running!.id, -40);
+
+      const counts = { running: 1, waits: 2, failed: 0 };
+      expect(await t.activity({ state: 'running', limit: 1 })).toEqual({
+        items: [expect.objectContaining({ id: runningId, state: 'running' })], counters: counts,
+      });
+      expect((await t.activity({ state: 'waits', limit: 2 })).items.map(item => item.id)).toEqual([heldId, blockedId]);
+      expect((await t.activity({ state: 'queued', limit: 1 })).items).toEqual([
+        expect.objectContaining({ id: queuedId, state: 'queued', notStarted: true }),
+      ]);
+      expect((await t.activity({ limit: 1 })).items[0]?.id).toBe(heldId);
+
+      t.blocked.clear();
+      expect((await t.activity({ state: 'running', limit: 1 })).items[0]?.id).toBe(blockedId);
+    } finally {
+      t.db.close();
+    }
+  });
+
+  it('не показывает отчёт, сессию и время старта прошлой попытки в очереди повтора', async () => {
+    const t = fixture();
+    try {
+      const { work } = await createWork(home, { title: 'Work' });
+      const { sessions: [previous] } = await updateMap(home, work.id, map => {
+        const session = addSession(map, { provider: 'claude', label: 'Previous attempt' });
+        session.lifecycle = 'closed';
+        session.closedAt = at(-10);
+        session.summary = 'Previous report';
+      });
+      const lastRun = { workId: work.id, runRef: `${work.id}/${previous!.id}` };
+      const manual = t.card({ ...lastRun, state: 'failed', doneAt: at(-10) });
+      expect((await t.activity({ state: 'failed' })).items).toEqual([expect.objectContaining({
+        id: manual, summary: 'Previous report', sessionRef: { projectPath: home, workId: work.id, sessionId: previous!.id },
+      })]);
+      t.dispatch.update(manual, { state: 'waiting', startAt: at(30_000), doneAt: null });
+      const automatic = t.card({ ...lastRun, state: 'waiting', startAt: at(40_000), retries: 1, reason: 'start-failed' });
+
+      const { items } = await t.activity({ state: 'queued' });
+      expect(items.map(item => item.id)).toEqual([automatic, manual]);
+      for (const item of items) {
+        expect(item).toMatchObject({ startedAt: at(0), notStarted: true });
+        expect(item).not.toHaveProperty('sessionRef');
+        expect(item).not.toHaveProperty('summary');
+        expect(item).not.toHaveProperty('endedAt');
+      }
+    } finally {
+      t.db.close();
+    }
+  });
+
+  it('показывает снимок сдачи этой карточки и не подменяет его последующим отчётом', async () => {
+    const t = fixture();
+    try {
+      const first = await addBacklogItem(home, { title: 'First card' });
+      const legacy = await addBacklogItem(home, { title: 'Legacy card' });
+      const second = await addBacklogItem(home, { title: 'Second card' });
+      const { work } = await createWork(home, { title: 'Work' });
+      const { sessions: [author, reviewer] } = await updateMap(home, work.id, map => {
+        addSession(map, { provider: 'claude', label: 'Author' });
+        addSession(map, { provider: 'claude', label: 'Reviewer' });
+      });
+      const runRef = `${work.id}/${author!.id}`;
+      for (const { id } of [first, legacy, second]) await boardTake(home, id, runRef);
+      const { reviewAt: firstReview } = await markBoardReview(home, [first.id, legacy.id], [runRef]);
+      const { reviewAt: secondReview } = await markBoardReview(home, [second.id], [runRef]);
+      await updateMap(home, work.id, map => {
+        const [author, reviewer] = map.sessions;
+        author!.summary = 'Second report';
+        author!.resultAt = secondReview!;
+        author!.boardReports = [
+          { cardIds: [first.id], reviewAt: firstReview!, summary: 'First report', artifacts: [] },
+          { cardIds: [second.id], reviewAt: secondReview!, summary: 'Second report', artifacts: [] },
+        ];
+        reviewer!.summary = 'Independent review';
+        reviewer!.resultAt = secondReview!;
+      });
+      const firstRun = t.card({ workId: work.id, cardId: first.id, runRef, state: 'done', doneAt: firstReview! });
+      const legacyRun = t.card({ workId: work.id, cardId: legacy.id, runRef, state: 'done', doneAt: firstReview! });
+      const secondRun = t.card({ workId: work.id, cardId: second.id, runRef, state: 'done', doneAt: secondReview! });
+      const review = t.card({
+        workId: work.id, cardId: first.id, runRef: `${work.id}/${reviewer!.id}`, trigger: 'rule:review', state: 'done', doneAt: secondReview!,
+      });
+      const { items } = await t.activity({ state: 'done' });
+      expect(items.find(item => item.id === firstRun)?.summary).toBe('First report');
+      expect(items.find(item => item.id === secondRun)?.summary).toBe('Second report');
+      expect(items.find(item => item.id === legacyRun)).not.toHaveProperty('summary');
+      expect(items.find(item => item.id === review)?.summary).toBe('Independent review');
     } finally {
       t.db.close();
     }
