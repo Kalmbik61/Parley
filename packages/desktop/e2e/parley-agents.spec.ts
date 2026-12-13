@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { access, appendFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, appendFile, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { proposeAgent } from '@parley/core';
@@ -27,7 +27,7 @@ const shots = path.resolve(dirname, '../test-results/parley-agents');
 const auditShots = path.resolve(dirname, '../test-results/parley-agents-audit');
 let project = '';
 
-const VALID_FILE = `---\nname: Code reviewer\ndescription: Reads a diff and lists the risks.\ntools: [files, git]\n---\nReview the change and list the risks.\n`;
+const VALID_FILE = `---\nname: Code reviewer\ndescription: Reads a diff and lists the risks.\nprovider: codex\ntools: [files, git]\n---\nReview the change and list the risks.\n`;
 const BROKEN_FILE = 'No header here, only text.\n';
 const SESSION_FILE = `---\nname: Release helper\ndescription: Prepares a release checklist.\nmode: session\nprovider: claude\ncolor: teal\n---\nInspect the project and prepare a checklist.\n`;
 
@@ -62,13 +62,43 @@ async function snapAudit(app: ElectronApplication, window: Page, name: string): 
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(app, window, theme);
     await expect(window.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 20_000 });
-    await window.screenshot({ path: path.join(auditShots, `${name}-${theme}.png`) });
+    await window.screenshot({ path: path.join(auditShots, `${name}-${theme}.png`), scale: 'css' });
   }
   await setTheme(app, window, 'light');
 }
 
 async function setWindow(app: ElectronApplication, width: number, height: number): Promise<void> {
-  await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, ...size }), { width, height });
+  await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentBounds({ x: 0, y: 0, ...size }), { width, height });
+  const window = await app.firstWindow();
+  await expect.poll(() => window.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height]);
+}
+
+/** Штатное имя CLI в тестовом PATH: таймер Session не допускает переопределение бинаря. */
+async function claudeStubEnvironment(home: string): Promise<Record<string, string>> {
+  const bin = path.join(home, 'bin');
+  await mkdir(bin);
+  await symlink(process.execPath, path.join(bin, 'node'));
+  await symlink(stubAgent, path.join(bin, 'claude'));
+  const env = Object.fromEntries(Object.entries(process.env).filter(
+    (entry): entry is [string, string] => entry[1] !== undefined && !/^(PARLEY|HARNAS)_.*_BIN$/.test(entry[0]),
+  ));
+  return {
+    ...env,
+    HOME: home,
+    CODEX_HOME: path.join(home, '.codex'),
+    CLAUDE_CONFIG_DIR: home,
+    PARLEY_HOME: home,
+    PARLEY_APP_DATA: path.join(home, 'app-data'),
+    PARLEY_WORKTREE_ROOT: path.join(home, 'worktrees'),
+    PARLEY_TERMINAL_RENDERER: 'dom',
+    PARLEY_SKIP_VERSION_PROBE: '',
+    PARLEY_CODEX_BIN: '',
+    PARLEY_QWEN_BIN: '',
+    PARLEY_OPENCODE_BIN: '',
+    PARLEY_GROK_BIN: '',
+    PARLEY_KIMI_BIN: '',
+    PATH: [bin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter),
+  };
 }
 
 const exists = (file: string): Promise<boolean> => access(file).then(() => true, () => false);
@@ -260,7 +290,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await writeFile(path.join(agentsDir, 'reviewer.md'), VALID_FILE);
     await writeFile(path.join(agentsDir, 'broken.md'), BROKEN_FILE);
 
-    const env = { ...process.env, PARLEY_HOME: home, PARLEY_CLAUDE_BIN: stubAgent, PARLEY_TERMINAL_RENDERER: 'dom' };
+    const env = await claudeStubEnvironment(home);
     const electronApp = await electron.launch({ args: [mainEntry], env });
     app = electronApp;
     const window = await electronApp.firstWindow();
@@ -339,7 +369,37 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     expect(cyrillicText).toContain('name: "Ревьюер кода"');
     await expect(window.locator('[data-agent="revyuer-koda"]')).toBeVisible({ timeout: 20_000 });
     await expect(window.locator('[data-agent]')).toHaveCount(3);
+    const codexIcon = reviewer.getByRole('img', { name: 'Codex', exact: true });
+    const claudeIcon = watcher.getByRole('img', { name: 'Claude', exact: true });
+    await expect(codexIcon).toHaveAttribute('aria-label', 'Codex');
+    await expect(claudeIcon).toHaveAttribute('aria-label', 'Claude');
+    await expect(codexIcon.locator('img[data-agent-icon]')).toBeVisible();
+    await expect(claudeIcon.locator('img[data-agent-icon]')).toBeVisible();
+    await codexIcon.scrollIntoViewIfNeeded();
+    await expect(claudeIcon).toBeInViewport();
+
+    const tooltip = window.getByRole('tooltip', { name: 'Codex', exact: true });
+    const run = reviewer.getByRole('button', { name: 'Run: Code reviewer', exact: true });
+    await expect(tooltip).toBeHidden();
     await snapAudit(electronApp, window, 'gallery');
+    await codexIcon.hover();
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toBeInViewport({ ratio: 0.99 });
+    await snapAudit(electronApp, window, 'gallery-provider-tooltip');
+    const runBox = await run.boundingBox();
+    if (runBox === null) throw new Error('Кнопка Run не видна');
+    // После pointerleave Radix закрывает подсказку на следующем движении за пределами зоны перехода.
+    await window.mouse.move(runBox.x + runBox.width / 2, runBox.y + runBox.height / 2, { steps: 10 });
+    await expect(tooltip).toBeHidden();
+
+    await run.focus();
+    await window.keyboard.press('Shift+Tab');
+    await expect(codexIcon).toBeFocused();
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toBeInViewport({ ratio: 0.99 });
+    await window.keyboard.press('Escape');
+    await expect(tooltip).toBeHidden();
+    await expect(codexIcon).toBeFocused();
 
     // ── 3в. Поиск и фильтр галереи ───────────────────────────────────────────────────────────────────────────
     const search = window.getByLabel('Search agents…');
@@ -405,6 +465,54 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     expect(await exists(path.join(agentsDir, 'reviewer.md'))).toBe(true);
     expect(await exists(path.join(agentsDir, 'broken.md'))).toBe(true);
     expect(await exists(path.join(agentsDir, 'revyuer-koda.md'))).toBe(true);
+  });
+
+  test('Claude Session: права таймера видны до сохранения и при прокрутке', async () => {
+    test.setTimeout(90_000);
+    const agentsDir = path.join(home, 'agents');
+    await mkdir(agentsDir, { recursive: true });
+    await writeFile(path.join(agentsDir, 'release-helper.md'), SESSION_FILE);
+
+    const electronApp = await electron.launch({ args: [mainEntry], env: await claudeStubEnvironment(home) });
+    app = electronApp;
+    const window = await electronApp.firstWindow();
+    await setWindow(electronApp, 800, 500);
+    await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+
+    const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'Release preparation', goal: '' });
+    const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
+    await expect(workCard).toHaveCount(1, { timeout: 20_000 });
+    await workCard.click();
+    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
+    const agent = window.locator('[data-agent="release-helper"]');
+    await agent.getByRole('button', { name: 'Schedule: Release helper', exact: true }).click({ timeout: 20_000 });
+
+    const form = window.getByRole('dialog', { name: 'New schedule', exact: true });
+    const scroller = form.locator('.overflow-y-auto');
+    const scrollTop = () => scroller.evaluate(el => el.scrollTop);
+    const permissions = form.locator('[data-schedule-permissions]');
+    const back = form.getByRole('button', { name: 'Back', exact: true });
+    const save = form.getByRole('button', { name: 'Save', exact: true });
+    await expect(form.getByRole('combobox', { name: 'Agent', exact: true })).toHaveText('Release helper');
+    await expect(form.getByRole('button', { name: 'On a timer', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(form.getByRole('combobox', { name: 'Provider', exact: true })).toHaveText('Claude', { timeout: 20_000 });
+    await expect(permissions).toContainText(/cannot run git, gh, or tests/i);
+    await expect.poll(scrollTop).toBe(0);
+    await expect(permissions).toBeInViewport({ ratio: 0.99 });
+    await expect(save).toBeInViewport({ ratio: 0.99 });
+    await expect(back).toBeInViewport({ ratio: 0.99 });
+    await snapAudit(electronApp, window, 'claude-timer-permissions');
+
+    await form.getByLabel('Task', { exact: true }).scrollIntoViewIfNeeded();
+    await expect.poll(scrollTop).toBeGreaterThan(0);
+    await expect(permissions).toBeInViewport({ ratio: 0.99 });
+    await expect(save).toBeInViewport({ ratio: 0.99 });
+    await expect(back).toBeInViewport({ ratio: 0.99 });
+    await snapAudit(electronApp, window, 'claude-timer-permissions-scrolled');
+
+    await back.click();
+    await expect(form).toBeHidden();
+    await expect(window.getByRole('button', { name: 'Scheduled (0)', exact: true })).toBeVisible();
   });
 
   test('Session-агент: Run из Agents, отсчёт на другой карточке и панель доски', async () => {
