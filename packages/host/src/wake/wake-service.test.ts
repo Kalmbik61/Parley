@@ -14,6 +14,7 @@ import {
   DEFAULT_RESOURCE_LIMITS,
   HUMAN,
   LIMIT_RETURN_TEXT,
+  nudgeText,
   PARLEY,
   readStoredMap,
   reserveAttempt,
@@ -215,6 +216,20 @@ describe('WakeService', () => {
     expect(stream()).toContain(expected);
     expect(stream()).not.toContain('секретное тело письма');
     void ref;
+  });
+
+  it('1а: живой сессии own (доска и копия) напоминание сторожа печатается указателем', async () => {
+    const { workId, sessionId } = await activeSession();
+    await updateMap(project, workId, (map) => {
+      const session = map.sessions.find((candidate) => candidate.id === sessionId)!;
+      session.origin = 'board';
+      session.workspace = { kind: 'clone', path: project, branch: 'parley/own', sha: 'a'.repeat(40) };
+    });
+    const { stream } = await rig(sessionId, workId);
+
+    await sendLetter(workId, sessionId, nudgeText([]), PARLEY);
+
+    await waitFor(() => stream().includes(`echo: ${pointer(1)}`), 3000);
   });
 
   it('2: письмо во время хода — указатель уходит только после Stop', async () => {

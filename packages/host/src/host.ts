@@ -31,6 +31,7 @@ import {
   workDb,
   createWork,
   findRunnerBinary,
+  ownCopyBlock,
   grantTrust,
   isMember,
   isTrusted,
@@ -109,6 +110,8 @@ import { createCodexLogPoller } from './activity/codex-log-poll.js';
 import { linkTerminalActivity } from './activity/terminal-link.js';
 import { createGlmCheckService } from './limits/glm-check.js';
 import type { GlmCheckOptions } from './limits/glm-check.js';
+import { startOwnSandboxCheck, type OwnSandboxCheckOptions } from './own-sandbox/check.js';
+import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxGate } from './own-sandbox/run.js';
 import { createAuthService } from './providers/auth-service.js';
 import type { AuthServiceOptions } from './providers/auth-service.js';
 import { createCustomCheckService } from './providers/custom-check.js';
@@ -146,7 +149,8 @@ import { loadAgentCatalogCache } from './parley-agents/catalog-cache.js';
 import { AGENT_RUN_PATH, createRunEndpoint } from './parley-agents/run-endpoint.js';
 import { createRunExecutor } from './parley-agents/run-executor.js';
 import { createRunPidRouter } from './parley-agents/run-pids.js';
-import { agentModesFor } from './parley-agents/agent-modes.js';
+import { agentModesFor, assertOwnProvider, ownCopyBlockText } from './parley-agents/agent-modes.js';
+import { createHeldLogins, type HeldLoginsOptions } from './own-sandbox/held-login.js';
 import { createAgentRunReady } from './parley-agents/run-ready.js';
 import { createAgentRuns, createRunJournal, type RunJournal } from './parley-agents/runs.js';
 import type { AgentRuns } from './parley-agents/runs.js';
@@ -177,18 +181,20 @@ import { createVoiceSessionService } from './voice/voice-session-service.js';
 import { createVoiceTelemetry, LIVE_USD_PER_MINUTE } from './voice/telemetry.js';
 import { dailyBudget } from './voice/budget.js';
 import { AGENT_BROWSER_PATH, createBrowserEndpoint } from './agent/browser-endpoint.js';
+import { createHookJournal } from './hooks/hook-journal.js';
 import { createHookServer, type HookRequest } from './hooks/hook-server.js';
 import { createMcpOAuthService, MCP_OAUTH_CALLBACK_PATH } from './mcp-broker/oauth.js';
 import { openElicitationUrl } from './mcp-broker/elicitation-url.js';
 import { createPacketEndpoint, PACKET_PATH, packetContext } from './hooks/packet-endpoint.js';
 import { ensurePacketHookLauncher } from './hooks/packet-hook-launcher.js';
 import { createInlineMail, hookWithInlineMail } from './hooks/inline-mail.js';
+import { createFirstTurnHold } from './hooks/first-turn-hold.js';
 import { appendMailJournal } from './feed/mail-journal.js';
 import { createSilentEndings } from './endings/silent-endings.js';
 import { createGrokJournalSessions } from './grok/journal-session.js';
 import { createGrokSessions } from './grok/sessions.js';
 import { grokSessionState } from './methods/grok.js';
-import { assistantSessionInput, createSessionsService } from './sessions/sessions-service.js';
+import { assistantSessionInput, createSessionsService, type SessionsFeedOptions } from './sessions/sessions-service.js';
 import { createOpencodeSupervisor } from './opencode/server.js';
 import { createOpencodeBridge } from './opencode/events.js';
 import { providerLaunchEnv } from './sessions/provider-env.js';
@@ -261,6 +267,16 @@ export interface HostOptions {
    * тесты подменяют `fetch`, а E2E окна — исход без сети (`PARLEY_GLM_CHECK_STUB`).
    */
   glmCheck?: GlmCheckOptions;
+  /**
+   * Проверка общей песочницы `own` при старте на новой версии macOS (задача 12.2): фон, старт её не ждёт. Боевой хост
+   * подключает её в `main.ts` только на macOS; тесты не передают ничего или подменяют раннер.
+   */
+  ownSandboxCheck?: OwnSandboxCheckOptions;
+  /**
+   * Общая песочница `own` в тестах: допуск и подготовка запуска (`SessionsFeedOptions.ownSandbox`), дом, из
+   * которого читается вход человека, и период тика доски. Боевой хост не задаёт: дом — из каталога пользователей.
+   */
+  ownSandbox?: SessionsFeedOptions['ownSandbox'] & { userHome?: string; boardTickMs?: number; logins?: Partial<Omit<HeldLoginsOptions, 'root' | 'context' | 'log'>> };
   /** Подмена сети проверки своего провайдера (спека 5.5); боевой хост не задаёт. */
   customCheck?: CustomCheckOptions;
   /** Подмена команд CLI и PTY службы входа в аккаунты подписки (спека подписок 5.5); боевой хост не задаёт. */
@@ -446,6 +462,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     ownedPids: () => new Set(ptyManager.list().map((h) => h.pid)),
     // Служба активности создаётся позже: лог сессии берётся из её индекса лениво, на каждую сверку живости.
     logFileOf: (ref) => activityService.logFile(ref),
+    logIndexOf: (session) => activityService.ownLogIndex(session),
   });
   // Сервис зовёт onFailure по разу на каждый код сбоя (конфликт снимка, журнал решения), а у человека одна карточка
   // с одним текстом: повтор для той же работы только вытеснял бы из строки статуса прежние уведомления.
@@ -601,6 +618,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     opencodeServer: (ref) => opencodeSupervisor.get(ref),
     kimiNativeDecide: (ref, requestId, decision) => kimiNative.decide(ref, requestId, decision),
     kimiBlocksChat: (ref) => sessionsService.kimiBlocksChat(ref),
+    ownRoots: () => activityService.ownRoots(),
     grokInterrupt: (ref) => grokJournal.interrupt(ref),
     grokDecide: (ref, cardId, decision) => grokJournal.decide(ref, cardId, decision),
   });
@@ -759,6 +777,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         }
       },
     });
+  // Первый `UserPromptSubmit` запуска общей песочницы ждёт `tools/list` его сервера MCP (задача 12.5г).
+  const firstTurnHold = createFirstTurnHold({ log, gate: (ref) => sessionsService.ownFirstTurn(ref) });
   const toolsEndpoint = createToolsEndpoint({
     openElicitationUrl,
     requestMcpElicitation: (...args) => consentsService.requestMcpElicitation(...args),
@@ -773,6 +793,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     // Qwen readiness needs the agent's Parley MCP client connected (spec 2026-11-11, 3.4 amendment).
     generationOf: (ref) => activityService.processGeneration(ref),
     onList: (ref, generation, names) => {
+      // Ответ ушёл по действующему токену запуска, поэтому поколение процесса здесь не сверяется.
+      firstTurnHold.toolsListed(ref);
       activityService.mcpListed(ref, generation);
       if (generation === null || generation !== activityService.processGeneration(ref)) return;
       if (kimiNative.has(ref)) {
@@ -801,6 +823,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       }, { touch: false });
     },
   });
+  const hookJournal = createHookJournal(
+    (ref, error) => log.warn('own sandbox hook journal: the event was not written', { ref, error: String(error) }),
+    { onLimit: (ref, size) => log.warn('own sandbox hook journal: the session journal reached its size limit, further events are not written', { ref, size }) },
+  );
   // One hook handler chain: the HTTP hook receiver and the OpenCode event bridge (spec 2026-11-12, 4.4) both feed it.
   const dispatchHook = (request: HookRequest): void => {
       if (request.body.client_type === 'kimi_code_cli') {
@@ -823,6 +849,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         if (!inlineMail.handle(adapted)) adapted.respond({});
         return;
       }
+      // Запуск общей песочницы `own`: журнал за процесс CLI пишет хост — до разбора лентой, строки по порядку прихода.
+      if (request.journal === true) void hookJournal.append(request.ref, request.body);
       void qwenBinding.onHook(request);
       readyJournal.onHook(request.ref);
       try {
@@ -831,8 +859,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         log.warn(`compaction hook failed: ${error instanceof Error ? error.message : String(error)}`);
       }
       // Указатель на письма с хуком `UserPromptSubmit`: хост отвечает сам (письма в `additionalContext`), а лента получает
-      // событие с глухим `respond`: её `{}` второй ответ не перебьёт.
-      hookWithInlineMail(inlineMail, (hook) => feedService.onHook(hook))(request);
+      // событие с глухим `respond`: её `{}` второй ответ не перебьёт. Первый ход запуска общей песочницы отвечает CLI
+      // только после инструментов; лента и письма получают событие сразу.
+      hookWithInlineMail(inlineMail, (hook) => feedService.onHook(hook))(firstTurnHold.wrap(request));
   };
   // Путь пакета состояния комнаты (спека 2026-11-16, 3.5): доступ проверяет приёмник общей с `/hooks` точкой, сессия — из регистрации.
   // Возможности запуска (навигатор, профиль, канал агента) — из состояния хоста: снимок запуска, который процесс MCP этой сессии
@@ -1045,6 +1074,23 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       if (state?.owner === 'chat' && !state.busy) wakeService.grokReadyChanged(ref);
     },
   });
+  // Пробы песочницы `own` на новой версии macOS: фон; остановка хоста дожидается их уборки (заданий launchd, связки).
+  const ownSandboxCheck = options.ownSandboxCheck === undefined ? undefined : startOwnSandboxCheck({ log, ...options.ownSandboxCheck });
+  handle.context.onShutdown(async () => { await ownSandboxCheck?.done; });
+  // Допуск общей песочницы — один для форм, расписаний и запуска (12.10). Проверка кончилась — окно перечитывает список
+  // провайдеров: событие общее, провайдер в нём — любой из тех, кто под песочницей.
+  let ownSandboxChecking = ownSandboxCheck !== undefined;
+  const ownSandboxGate: OwnSandboxGate = { ...OWN_SANDBOX_DEFAULT_GATE, ...options.ownSandbox?.gate, checking: () => ownSandboxChecking };
+  void ownSandboxCheck?.done.then(() => {
+    ownSandboxChecking = false;
+    handle.context.broadcast('providers.changed', { provider: 'codex' });
+  });
+  // Вход Kimi для запусков `own` держит хост (12.8). Слежение и служебные запуски — только пока есть живые запуски.
+  const ownLoginContext = { home: options.ownSandbox?.userHome ?? os.userInfo().homedir, env: process.env };
+  const ownLogins = createHeldLogins({
+    root: path.join(paths.dir, 'own-login'), context: ownLoginContext, log: handle.context.log, ...options.ownSandbox?.logins,
+  });
+  handle.context.onShutdown(async () => ownLogins.stop());
   sessionsService = createSessionsService(
     handle.context,
     worksService,
@@ -1064,9 +1110,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       kimiNative,
       kimiHasHistory: feedService.kimiHasHistory,
       kimiSeedCheckpoint: feedService.kimiSeedCheckpoint,
+      kimiOwnEvent: feedService.kimiNativeEvent,
+      ownLogins,
       freezeHistoryForSwitch: feedService.freezeHistoryForSwitch,
       deferFirst: (ref, pid, text) => wakeService.deferFirst(ref, pid, text),
       providerVersions,
+      ownSandbox: { ...options.ownSandbox, gate: ownSandboxGate },
       signedIn: accountSignedIn,
       codexHookCommand: codexHookCommandOnce,
       packetHook: packetHookOnce,
@@ -1080,6 +1129,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         unregister: (ref) => {
           browserEndpoint.unregister(ref);
           toolsEndpoint.forget(ref);
+          firstTurnHold.forget(ref);
         },
       },
       // Замена агента (спека 2026-10-30): эпизод «застрял» закрывается молча, будильник (создан ниже) забывает прежний
@@ -1096,6 +1146,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Сервисы создаются ниже, замыкания читают их позже; у обоих `stop()` идемпотентен.
   handle.context.onShutdown(async () => wakeService.stop());
   handle.context.onShutdown(async () => autoSleepService.stop());
+  // До остановки сессий: придержанный первый хук отвечен, пока его CLI жив.
+  handle.context.onShutdown(async () => firstTurnHold.stop());
   handle.context.onShutdown(() => sessionsService.stopAll());
   handle.context.onShutdown(async () => {
     await kimiAuth.stop();
@@ -1365,6 +1417,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const dispatchStore = createDispatchStore(sideDb);
   const boardDispatcher = createBoardDispatcher({
     store: dispatchStore,
+    ...(options.ownSandbox?.boardTickMs === undefined ? {} : { tickMs: options.ownSandbox.boardTickMs }),
     rules: {
       schedules: agentSchedules,
       readAgent: stem => readParleyAgent(stem, agentRunsHome),
@@ -1395,6 +1448,23 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       const parsed = await readParleyAgent(role.slice('parley:'.length));
       return parsed?.status === 'valid' && parsed.agent.mode === 'own';
     },
+    ownProvider: async (provider) => {
+      const registry = await loadProviders();
+      // Нет записи — скажет `sessions.create`.
+      if (Object.hasOwn(registry, provider)) await assertOwnProvider(registry[provider]!, {
+        ...ownLoginContext,
+        async renew(entry, adapter) {
+          // Старый CLI служебно не запускаем: на нём обновление входа не проверялось.
+          const { command } = entry.runner;
+          const block = ownCopyBlock(entry, await providerVersions.fresh(command));
+          if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
+          await ownLogins.ensure(adapter, await findRunnerBinary(command, process.env));
+        },
+      });
+    },
+    ownReapFailure: (ref) => sessionsService.ownReapFailure(ref),
+    ownRunFault: (ref) => sessionsService.ownRunFault(ref),
+    ownTokenRun: (ref) => sessionsService.ownTokenRun(ref),
     lastLetterFrom,
     heldOf: (ref) => consentsService.heldFor(ref),
     notify: ({ text }) =>
@@ -1404,7 +1474,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     log: (line) => log.info(line),
   });
   const sessionModeReady = async (entry: ProviderEntry, mode: 'session' | 'own' = 'session') => (await agentModesFor(entry, {
-    ready: sessionReady, version: command => providerVersions.get(command),
+    ready: sessionReady, version: command => providerVersions.get(command), sandbox: () => ownSandboxProblem(ownSandboxGate),
     // Причина уходит в отказ `agents.runNow` и расписаний, а их зовёт окно.
     locale: handle.context.locale?.(),
   }))[mode];
@@ -1413,6 +1483,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     runs: agentRuns,
     cards: {
       ready: async (provider, mode) => {
+        // Срок настал, пока песочницу ещё проверяют: отказ поставил бы расписание на паузу.
+        if (mode === 'own') await ownSandboxCheck?.done;
         const registry = await loadProviders();
         return Object.hasOwn(registry, provider) && (await sessionModeReady(registry[provider]!, mode)).ok;
       },
@@ -1699,6 +1771,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     ...(cliUpdates === undefined ? {} : { cliUpdates }),
     ...(cliUpdateRunner === undefined ? {} : { cliUpdateRunner }),
     ...(cliInstaller === undefined ? {} : { cliInstaller }),
+    ownSandbox: () => ownSandboxProblem(ownSandboxGate),
     codexCatalog,
     qwenCatalog,
     opencodeCatalog,

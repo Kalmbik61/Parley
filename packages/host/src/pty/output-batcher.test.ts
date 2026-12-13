@@ -98,6 +98,18 @@ describe('OutputBatcher', () => {
     expect(flush).toHaveBeenCalledTimes(4);
   });
 
+  it('drain отдаёт остаток сразу и один раз', () => {
+    const flush = vi.fn();
+    const batcher = new OutputBatcher(flush);
+
+    batcher.push('Error: last words');
+    batcher.drain();
+    batcher.drain();
+    vi.advanceTimersByTime(16);
+
+    expect(flush.mock.calls).toEqual([['Error: last words']]);
+  });
+
   it('порядок данных сохраняется: куски в сумме равны входу', () => {
     const flush = vi.fn();
     const batcher = new OutputBatcher(flush);

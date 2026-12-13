@@ -310,8 +310,11 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
       const current = sessions.get(key) === session;
       session.terminal = null;
       if (session.codexInspectionTimer !== undefined) clearTimeout(session.codexInspectionTimer);
+      if (current) session.batcher.drain();
       session.batcher.dispose();
       session.screen.dispose();
+      // Процессы песочницы `own`, которые помощник не добил, переживают остановку: это надо видеть в журнале.
+      if (exit.reap !== undefined && !exit.reap.ok) host.log.error('добивание песочницы own не удалось', { ref, ...exit.reap });
       try {
         if (!current) return;
         sessions.delete(key);

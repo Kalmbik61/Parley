@@ -4,6 +4,8 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { hostText, type HostText } from '../host-text.js';
+
 /**
  * Отдельная копия проекта для агента режима `own` (Р10 спеки agents v2, задача 11.1 плана).
  *
@@ -22,10 +24,13 @@ const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const AUTHOR = { name: 'Parley agent', email: 'agent@parley.local' };
 
 export type OwnCopyErrorCode =
-  | 'bad-input' | 'not-a-git-repository' | 'no-commit' | 'reserved-path' | 'copy-exists' | 'hardlink' | 'outside-copies';
+  | 'bad-input' | 'not-a-git-repository' | 'no-commit' | 'reserved-path' | 'copy-exists' | 'hardlink' | 'outside-copies' | 'secret' | 'copy-replaced';
 export class OwnCopyError extends Error {
-  constructor(readonly code: OwnCopyErrorCode, message: string) {
-    super(message);
+  /** Текст для человека; у внутренних сбоев его нет. */
+  readonly display?: HostText;
+  constructor(readonly code: OwnCopyErrorCode, message: string | HostText) {
+    super(typeof message === 'string' ? message : message.english);
+    if (typeof message !== 'string') this.display = message;
     this.name = 'OwnCopyError';
   }
 }
@@ -37,6 +42,18 @@ const runGit: GitRunner = async (args, env) =>
   (await exec('git', args, { env, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 })).stdout;
 
 export interface OwnCopy { gitDir: string; clonePath: string; base: string }
+
+/**
+ * Папка состояния запуска общей песочницы рядом с клоном и дом CLI в ней (задача 12.4). Создаёт её только запуск под
+ * общей песочницей (`prepareOwnSandboxRun`), не `makeCopy`: у пути этапа 11 её нет; удаляется вместе с попыткой.
+ */
+export const STATE_DIR = 'state';
+export const STATE_HOME_DIR = 'home';
+/**
+ * Строки секретов запуска (Р12): хост пишет их в папку попытки — вне копии и `state`, агенту не на запись — до старта CLI,
+ * по одной на строку, `0600`. Перед публикацией ветки они ищутся в собранном дереве (`publishBranch`).
+ */
+export const OWN_SECRETS_FILE = 'own-secrets';
 export type PublishResult = { status: 'published' | 'branch-exists'; branch: string; ref: string; commit: string };
 
 function copyPaths(root: string, recordId: string, attempt: number) {
@@ -86,7 +103,7 @@ async function isProjectRoot(git: HostGit, projectPath: string): Promise<boolean
 }
 async function requireProjectRoot(git: HostGit, projectPath: string) {
   if (!await isProjectRoot(git, projectPath)) {
-    throw new OwnCopyError('not-a-git-repository', `A separate copy needs a git repository at the project root; ${projectPath} is not one.`);
+    throw new OwnCopyError('not-a-git-repository', hostText('ownCopyNotGit', { project: projectPath }));
   }
 }
 
@@ -100,7 +117,7 @@ async function assertNoHardlinks(dir: string, top = dir): Promise<void> {
     const stat = await fs.lstat(file);
     if (stat.isDirectory()) await assertNoHardlinks(file, top);
     else if (stat.nlink > 1) {
-      throw new OwnCopyError('hardlink', `The copy has a file with ${stat.nlink} hard links: ${path.relative(top, file)}`);
+      throw new OwnCopyError('hardlink', hostText('ownCopyHardlink', { links: stat.nlink, file: path.relative(top, file) }));
     }
   }
 }
@@ -115,9 +132,9 @@ export async function makeCopy(
   await requireProjectRoot(git, input.projectPath);
   let base: string;
   try { base = text(await git(['-C', input.projectPath, 'rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'])); }
-  catch { throw new OwnCopyError('no-commit', `The project at ${input.projectPath} has no commit to copy.`); }
+  catch { throw new OwnCopyError('no-commit', hostText('ownCopyNoCommit', { project: input.projectPath })); }
   if ((await git(['-C', input.projectPath, 'ls-tree', base, '--', TEMP_DIR])).length) {
-    throw new OwnCopyError('reserved-path', `The project tracks the reserved path ${TEMP_DIR}.`);
+    throw new OwnCopyError('reserved-path', hostText('ownCopyReserved', { path: TEMP_DIR }));
   }
   if (await exists(attemptDir)) throw new OwnCopyError('copy-exists', `The copy already exists: ${attemptDir}`);
   await fs.mkdir(path.dirname(gitDir), { recursive: true });
@@ -209,11 +226,41 @@ async function nestedRepositories(top: string, skip: ReadonlySet<string>, tracke
  * `skippedRepositories`. Защиту держит снятие gitlink, а не обход: процесс агента, переживший остановку, создал бы `.git`
  * после обхода.
  */
+/**
+ * Корень копии и `state` в папке попытки — настоящие папки на своём месте (находка №2 проверки этапа 12): агент под
+ * общей песочницей может переименовать корень (`mv clone state/x`) и поставить на его место ссылку наружу; тогда захват
+ * (`GIT_WORK_TREE`) собрал бы в ветку файлы, которых агент прочесть не может. Проверка — `lstat` (не ссылка, папка) и
+ * `realpath` (тот же путь в настоящей папке попытки); `state` может не быть (запуск этапа 11). Возвращает номера inode,
+ * чтобы сверить их после захвата. Агент жив во время захвата, поэтому это сужает окно, а не закрывает его: подмену
+ * корня запрещает и профиль песочницы.
+ */
+async function attemptRoots(clonePath: string): Promise<string> {
+  if (path.basename(clonePath) !== 'clone') throw new OwnCopyError('bad-input', `Not a copy root: ${clonePath}`);
+  const attempt = path.dirname(clonePath);
+  const realAttempt = await fs.realpath(attempt);
+  const marks: string[] = [];
+  for (const name of ['clone', STATE_DIR]) {
+    const root = path.join(attempt, name);
+    let stat;
+    try { stat = await fs.lstat(root); } catch (error) {
+      if (errnoCode(error) === 'ENOENT' && name === STATE_DIR) { marks.push(`${name}:none`); continue; }
+      if (errnoCode(error) === 'ENOENT') throw new OwnCopyError('copy-replaced', hostText('ownCopyGone', { name }));
+      throw error;
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory() || await fs.realpath(root) !== path.join(realAttempt, name)) {
+      throw new OwnCopyError('copy-replaced', hostText('ownCopyReplaced', { name }));
+    }
+    marks.push(`${name}:${stat.dev}:${stat.ino}`);
+  }
+  return marks.join(' ');
+}
+
 export async function captureCopy(
   input: { gitDir: string; clonePath: string; base: string; message: string; date?: Date }, run: GitRunner = runGit,
 ): Promise<CaptureResult> {
   checkObjectId(input.base, 'base');
   if (!input.message.trim()) throw new OwnCopyError('bad-input', 'The capture message is empty.');
+  const roots = await attemptRoots(input.clonePath);
   const git = hostGit(input.gitDir, run);
   const index = path.join(path.dirname(input.gitDir), `capture-${randomUUID()}.index`);
   const env = { GIT_INDEX_FILE: index, GIT_WORK_TREE: input.clonePath };
@@ -233,6 +280,10 @@ export async function captureCopy(
       await bare(['update-index', '--add', '--replace', ...submodules.flatMap(link => ['--cacheinfo', `${GITLINK},${link.oid},${link.name}`])]);
     }
     const skippedRepositories = planted.length + nested.length;
+    // Подмена во время захвата: корни те же, что в начале, — иначе собранное не берётся.
+    if (await attemptRoots(input.clonePath) !== roots) {
+      throw new OwnCopyError('copy-replaced', hostText('ownCopyChanged'));
+    }
     const tree = text(await bare(['write-tree']));
     if (tree === text(await bare(['rev-parse', '--verify', `${input.base}^{tree}`]))) return { commit: null, skippedRepositories };
     const date = input.date === undefined ? {} : { GIT_AUTHOR_DATE: input.date.toISOString(), GIT_COMMITTER_DATE: input.date.toISOString() };
@@ -253,12 +304,65 @@ export async function changedFiles(input: { gitDir: string; base: string; commit
 }
 
 /**
+ * Изменённые захватом файлы (base..commit), в которых есть хоть одна строка из файла секретов: в содержимом (`git grep -F
+ * -f`, двоичные файлы — тоже), в имени и в цели символической ссылки. Файлы проекта, которых агент не менял, не ищутся:
+ * секрет в них положил не этот запуск. Строки идут файлом, а не аргументами: в списке процессов их не видно. Файла нет или он пуст —
+ * искать нечего. Файл секретов — только обычный файл без ссылок: его пишет хост в папку попытки, куда агенту писать нельзя.
+ */
+async function secretFiles(git: HostGit, gitDir: string, commit: string, secretsFile: string | undefined): Promise<string[]> {
+  if (secretsFile === undefined) return [];
+  let stat;
+  try { stat = await fs.lstat(secretsFile); } catch (error) { if (errnoCode(error) === 'ENOENT') return []; throw error; }
+  if (!stat.isFile() || stat.nlink !== 1) throw new OwnCopyError('bad-input', 'The secrets file of this run is not a regular file.');
+  const secrets = (await fs.readFile(secretsFile, 'utf8')).split('\n').filter(Boolean);
+  if (secrets.length === 0) return [];
+  // Изменения захвата относительно base (у коммита захвата один родитель): `:<mode> <mode> <sha> <sha> <status>\0<path>\0`.
+  const raw = (await git([`--git-dir=${gitDir}`, 'diff-tree', '-r', '-z', '--no-renames', '--no-commit-id', '--diff-filter=d', `${commit}^`, commit]))
+    .toString('utf8').split('\0');
+  const hits = new Set<string>();
+  const files: string[] = [];
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const [, mode, , sha] = raw[i]!.slice(1).split(' ');
+    const name = raw[i + 1]!;
+    if (secrets.some(secret => name.includes(secret))) hits.add(name);
+    if (mode === '120000') {
+      // Цель символической ссылки — содержимое её объекта.
+      const target = (await git([`--git-dir=${gitDir}`, 'cat-file', 'blob', sha!])).toString('utf8');
+      if (secrets.some(secret => target.includes(secret))) hits.add(name);
+    } else if (mode !== GITLINK) files.push(name);
+  }
+  // Содержимое изменённых файлов — `git grep` по коммиту, пачками путей (`:(literal)`, без разбора масок).
+  for (let at = 0; at < files.length; at += SECRET_GREP_BATCH) {
+    let out: Buffer;
+    try {
+      out = await git([`--git-dir=${gitDir}`, 'grep', '-l', '-z', '-F', '--no-textconv', '-f', secretsFile, commit, '--',
+        ...files.slice(at, at + SECRET_GREP_BATCH).map(name => `:(literal)${name}`)]);
+    } catch (error) {
+      // Код 1 у `git grep` — совпадений нет.
+      if ((error as { code?: unknown }).code === 1) continue;
+      throw error;
+    }
+    const prefix = `${commit}:`;
+    for (const name of out.toString('utf8').split('\0').filter(Boolean)) hits.add(name.startsWith(prefix) ? name.slice(prefix.length) : name);
+  }
+  // Путь идёт в причину на карточке: секрет из имени в нём не показывается.
+  return [...hits].map(name => secrets.reduce((shown, secret) => shown.split(secret).join('<secret>'), name));
+}
+
+/**
  * Коммит приходит в проект под `refs/parley/agent-copies/<recordId>-<attempt>`, затем ветка создаётся только если её
  * нет (`update-ref` с нулевым старым значением). Без checkout: рабочее дерево и HEAD проекта не меняются. Ветка уже
  * есть и указывает на другой коммит — `branch-exists`, коммит остаётся под `refs/parley/…`.
+ *
+ * Перед этим — поиск секретов запуска (`secretsFile`, Р12): находка — отказ `secret` с путями файлов (без самих строк), и
+ * коммит в проект не попадает. Это защита от случайной утечки, а не граница: закодированный или разрезанный токен её
+ * пройдёт.
  */
+/** Сколько путей идёт в один `git grep` поиска секретов: предел длины командной строки. */
+const SECRET_GREP_BATCH = 200;
+
 export async function publishBranch(
-  input: { projectPath: string; gitDir: string; commit: string; branch: string; recordId: string; attempt: number },
+  input: { projectPath: string; gitDir: string; commit: string; branch: string; recordId: string; attempt: number; secretsFile?: string },
   run: GitRunner = runGit,
 ): Promise<PublishResult> {
   checkIds(input.recordId, input.attempt);
@@ -270,6 +374,11 @@ export async function publishBranch(
     await git(['check-ref-format', branchRef]);
   } catch { throw new OwnCopyError('bad-input', `Invalid branch name: ${JSON.stringify(input.branch)}`); }
   await requireProjectRoot(git, input.projectPath);
+  const leaked = await secretFiles(git, input.gitDir, input.commit, input.secretsFile);
+  if (leaked.length > 0) {
+    const files = leaked.slice(0, 3).join(', ');
+    throw new OwnCopyError('secret', leaked.length > 3 ? hostText('ownCopySecretMore', { files, more: leaked.length - 3 }) : hostText('ownCopySecret', { files }));
+  }
   const ref = `refs/parley/agent-copies/${input.recordId}-${input.attempt}`;
   const project = (args: string[]) => git(['-C', input.projectPath, ...args]);
   await project(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-prune', '--no-recurse-submodules', '--', input.gitDir, `+${input.commit}:${ref}`]);

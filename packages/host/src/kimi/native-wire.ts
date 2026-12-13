@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { OWN_FEED_OPEN } from '../own-sandbox/feed-root.js';
 import { workspaceKey } from './date-provenance.js';
 
 const READ_BYTES = 256 * 1024;
@@ -77,11 +78,13 @@ export async function proveKimiEmptyStartup({ home, cwd, sessionId }: Binding, e
   }
 }
 
-export async function createKimiWire({ home, cwd, sessionId }: Binding, { snapshot = false } = {}) {
+/** `exactHome` — дом пишет агент (`own`, 12.8): ссылка в любом звене пути увела бы чтение хоста наружу. */
+export async function createKimiWire({ home, cwd, sessionId }: Binding, { snapshot = false, exactHome = false } = {}) {
   if (!path.isAbsolute(home) || !path.isAbsolute(cwd) || !KIMI_SESSION_ID.test(sessionId)) throw new Error('Invalid Kimi wire binding');
   const canonical = await realpath(home);
+  if (exactHome && canonical !== home) throw new Error('The Kimi home goes through a link');
   const dir = path.join(canonical, 'sessions', workspaceKey(cwd), sessionId, 'agents');
-  const tail = (id: string) => createWireTail(path.join(dir, id, 'wire.jsonl'), snapshot);
+  const tail = (id: string) => createWireTail(path.join(dir, id, 'wire.jsonl'), snapshot, exactHome);
   const main = tail('main');
   const children: { id: string; tail: ReturnType<typeof tail> }[] = [];
   const parentByChild = new Map<string, string>();
@@ -126,7 +129,7 @@ export async function createKimiWire({ home, cwd, sessionId }: Binding, { snapsh
   };
 }
 
-function createWireTail(file: string, snapshot: boolean) {
+function createWireTail(file: string, snapshot: boolean, own: boolean) {
   let offset = 0;
   let horizon: number | undefined;
   let identity: { dev: number; ino: number } | undefined;
@@ -146,7 +149,7 @@ function createWireTail(file: string, snapshot: boolean) {
       let fd;
       try {
         if (await realpath(file) !== file) return stop('invalid');
-        fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        fd = await open(file, own ? OWN_FEED_OPEN : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         const stat = await fd.stat();
         if (!stat.isFile() || stat.nlink !== 1 || await realpath(file) !== file) return stop('invalid');
         if (identity !== undefined && (stat.dev !== identity.dev || stat.ino !== identity.ino)) return stop('replaced');

@@ -7,6 +7,7 @@
 
 import { open } from 'node:fs/promises';
 import { parseQwenLine, type QwenRecord } from '@parley/core';
+import { openOwnFeed, ownLiveFeedRoot } from '../own-sandbox/feed-root.js';
 
 export const QWEN_SEED_MAX_BYTES = 32 * 1024 * 1024;
 
@@ -25,10 +26,13 @@ export function createQwenTail(file: string, options: { seedMaxBytes?: number } 
     async read() {
       let handle;
       try {
-        handle = await open(file, 'r');
+        // The agent writes the transcript of a shared-sandbox run: the file may become a link or a pipe between reads.
+        const own = ownLiveFeedRoot(file);
+        handle = own === null ? await open(file, 'r') : await openOwnFeed(own, file);
       } catch {
         return [];
       }
+      if (handle === null) return [];
       try {
         const { size } = await handle.stat();
         let dropFirst = false;

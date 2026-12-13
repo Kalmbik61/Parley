@@ -51,7 +51,7 @@ import {
   workIdentity,
   writeHostLease,
 } from '@parley/core';
-import type { HostLease, LetterReader, MapWrittenEvent, Message, WindowWorkEntry, WindowWorkMap, WorkEntry, WorkMap, WorksWatcher } from '@parley/core';
+import type { HostLease, LetterReader, MapWrittenEvent, Message, ReconcileOptions, WindowWorkEntry, WindowWorkMap, WorkEntry, WorkMap, WorksWatcher } from '@parley/core';
 import { COMPACT_WORKS_FEATURE, LEGACY_SNAPSHOT_MAX_BYTES, ROOMS_MAIL_FEATURE, WORKS_SYNC_FEATURE, encodeLine } from '@parley/protocol';
 import type { RoomsMailEvent, SessionRef, WorksSnapshot, WorksSyncWorkKey } from '@parley/protocol';
 import type { Client } from '../client.js';
@@ -96,6 +96,8 @@ export interface WorksServiceOptions {
   ownedPids?: () => ReadonlySet<number>;
   /** Лог сессии из индекса логов хоста: сверка живости читает его без поиска по истории (`reconcileMap`, `logFileOf`). */
   logFileOf?: (ref: SessionRef) => string | null;
+  /** Журнал запуска `own`, который хост читает сам (`reconcileMap`, `logIndexOf`). */
+  logIndexOf?: NonNullable<ReconcileOptions['logIndexOf']>;
   /**
    * Сколько пачка писем копится до рассылки, мс; по умолчанию `MAIL_BATCH_MS`. Только для тестов: большое значение, чтобы
    * пачку выпускал снимок, а не таймер. Выше `MAIL_HOLD_MAX_MS` потолком ожидания пачки, которую держит снимок, становится
@@ -602,7 +604,7 @@ export function createWorksService(
     // Свои pid берутся раз на проход, а не на каждую работу: за проход PTY почти не меняются, а мёртвый свой процесс
     // сверка всё равно увидит по самому pid.
     const ownedPids = options.ownedPids?.();
-    const reconcileOptions = { ...lockOptions, ...(ownedPids === undefined ? {} : { ownedPids }) };
+    const reconcileOptions = { ...lockOptions, ...(ownedPids === undefined ? {} : { ownedPids }), ...(options.logIndexOf === undefined ? {} : { logIndexOf: options.logIndexOf }) };
     const logFileOf = options.logFileOf;
     for (const work of works) {
       const hasLiveCandidate = work.map.sessions.some(

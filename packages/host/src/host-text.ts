@@ -1,3 +1,4 @@
+import type { DispatchText } from '@parley/core';
 import { createTranslator, defineCatalog, type AppLocale } from '@parley/core/i18n';
 
 const catalog = defineCatalog(
@@ -60,6 +61,8 @@ const catalog = defineCatalog(
     savedKeyUnsupported: 'Provider does not support a saved key',
     providerKeySaveFailed: 'Unable to save provider key',
     providerKeyClearFailed: 'Unable to clear provider key',
+    agentTokenSaveFailed: 'Unable to save the agent token',
+    agentTokenClearFailed: 'Unable to remove the agent token',
     providerKeyApprovalClearFailed: 'Unable to clear provider key approval',
     keyCheckUnsupported: 'Provider does not support a key check',
     glmQuotaFailed: 'Unable to refresh GLM quota',
@@ -108,10 +111,27 @@ const catalog = defineCatalog(
     agentRunTaskNul: 'The task must not contain a NUL character',
     agentRunAlreadyActive: 'This agent already has a manual run that is queued or going',
     agentModeNotReady: "This agent's mode comes with a later update",
-    agentOwnUnsupported: '{provider} cannot work in a separate copy of the project yet. Choose the built-in Claude provider.',
+    agentOwnUnsupported: '{provider} cannot work in a separate copy of the project yet. Choose Claude, Codex, Kimi or Qwen.',
     agentOwnCustomCommand: '{provider} runs a custom command or custom arguments instead of the built-in CLI, so Parley will not let it work in a separate copy. Use the built-in provider.',
+    agentOwnAddress: '{provider} cannot work in a separate copy: its address must be https on port 443 with a public domain name, not an IP address, localhost or a private network.',
     agentOwnVersionUnknown: 'Parley could not read the {provider} CLI version. Check that "{command}" runs in a terminal, then try again.',
     agentOwnVersionOld: 'Update the {provider} CLI to {version} or newer to work in a separate copy.',
+    agentOwnLoginMissing: '{provider} cannot work in a separate copy: Parley found no sign-in file in its default folder. Run "{command} login", sign in with ChatGPT and keep the sign-in in a file, not in the keychain.',
+    agentOwnLoginUnsafe: '{provider} cannot work in a separate copy: its sign-in file is a link, has a second name, is too large or cannot be read. Parley only copies a regular file.',
+    agentOwnLoginUnsupported: '{provider} cannot work in a separate copy with this kind of sign-in. Run "{command} login" and sign in with ChatGPT.',
+    agentOwnLoginExpired: 'The {provider} sign-in expires before a run in a separate copy could finish. Open {provider} once so that it renews the sign-in, then try again.',
+    agentOwnHeldMissing: '{provider} cannot work in a separate copy: you are signed out, or its sign-in is not in the default folder. Run "{command} login" and try again.',
+    agentOwnHeldUnsupported: '{provider} cannot work in a separate copy with this kind of sign-in: only the standard {provider} service works there, without an address of your own. Run "{command} login".',
+    agentOwnQwenMissing: '{provider} cannot work in a separate copy: you are signed out, or its sign-in is not in the default folder. Start "{command}", sign in with /auth and try again.',
+    agentOwnQwenUnsupported: '{provider} cannot work in a separate copy with this kind of sign-in: only the {provider} subscription works there, without a key or an address of your own. Start "{command}" and sign in with /auth.',
+    agentOwnInstall: '{provider} cannot work in a separate copy: this installation of {provider} is not supported there yet, only the standalone one from its own installer is. Outside a separate copy it works as before.',
+    agentOwnHeldExpired: 'Parley could not renew the {provider} sign-in. Check the network and that {provider} itself works, then try again.',
+    agentOwnHeldAmbiguous: '{provider} cannot work in a separate copy: there are two sign-ins, for kimi.com and for kimi.ai, and no record of which one is yours. Write mainland-cn (kimi.com) or global (kimi.ai) into the file ~/.kimi-code/region and try again.',
+    agentOwnSandboxPlatform: 'This provider can work in a separate copy only on macOS.',
+    agentOwnSandboxChecking: 'Parley is still checking its sandbox on this version of macOS. Wait a little: the provider becomes available once the check passes.',
+    agentOwnSandboxUnchecked: 'Parley could not check its sandbox on this version of macOS. Restart the Parley host to check it again.',
+    agentOwnSandboxFailed: 'The Parley sandbox did not pass its check on this version of macOS.',
+    agentOwnSandboxReaper: 'This Parley installation has no helper that stops the processes of an agent. Reinstall Parley.',
     ownNeedsCopy: 'An agent that works on its own starts only in a separate copy of the project.',
     ownSessionNoResume: 'A session that worked in a separate copy cannot be continued or woken.',
     ownSessionToolRefused: 'This session works in its own copy of the project: it may only use report, check_inbox and wait_for.',
@@ -201,9 +221,38 @@ const catalog = defineCatalog(
     ownAskedApproval: 'the agent asked for an approval; an agent that works on its own never waits for one',
     ownAskedQuestion: 'the agent asked a question; an agent that works on its own never waits for an answer',
     ownSignIn: 'the agent CLI needs a sign-in',
+    ownTokenRefused: 'Claude did not accept the token of the agents: it was revoked, has expired or belongs to another organization. Run "claude setup-token" and connect the new token in Settings → Providers → Claude',
+    ownTokenGone: 'The Claude token of the agents was removed before the start. Start the card again.',
+    ownCliExited: 'the agent CLI stopped with exit code {code} before it handed in the work',
+    ownCliExitedLine: 'the agent CLI stopped with exit code {code} before it handed in the work: {line}',
+    ownCliStalled: 'the agent CLI started but never began the work; it may be waiting on a screen Parley does not know',
+    ownCliTools: 'the Parley tools did not start in the agent CLI, so the agent could not hand in the work: {line}',
+    ownCliToolsSilent: 'the Parley tools did not start in the agent CLI, so the agent could not hand in the work',
+    ownUnreported: 'the agent finished without handing in the work; its last message is in the session feed',
     ownLimit: 'the agent hit its usage limit',
+    ownLimitLine: 'the agent hit its usage limit: {line}',
     ownTimeLimit: 'the attempt ran out of its {minutes} minutes',
     ownInterrupted: 'the session was interrupted; an agent that works on its own is never continued',
+    ownProjectJson: 'The shared Parley sandbox could not prepare this run: the project file {file} is not valid JSON; fix it or remove it',
+    ownProjectToml: 'The shared Parley sandbox could not prepare this run: the project file {file} is not valid TOML',
+    ownProjectForbids: 'The shared Parley sandbox could not prepare this run: the project file {file} forbids the Parley tools ({detail}); the agent could not hand in the work',
+    ownProjectServer: 'The shared Parley sandbox could not prepare this run: the project file {file} sets up an MCP server named "{detail}"; remove or rename it',
+    ownProjectUnsafe: 'The shared Parley sandbox could not prepare this run: the project file {file} is a link, not a regular file or too large',
+    ownPrepareFailed: 'The shared Parley sandbox could not prepare this run. The reason is in the host log.',
+    ownCopyNotGit: 'A separate copy needs a git repository at the project root; {project} is not one.',
+    ownCopyNoCommit: 'The project at {project} has no commit to copy.',
+    ownCopyReserved: 'The project tracks the reserved path {path}.',
+    ownCopyHardlink: 'The copy has a file with {links} hard links: {file}',
+    ownCopyGone: 'The copy was not captured: its folder {name} is gone.',
+    ownCopyReplaced: 'The copy was not captured: its folder {name} was replaced by a link or a file.',
+    ownCopyChanged: 'The copy was not captured: its folders changed while it was being captured.',
+    ownCopySecret: 'The branch was not published: the changes contain a secret of this run ({files}).',
+    ownCopySecretMore: 'The branch was not published: the changes contain a secret of this run ({files} and {more} more).',
+    ownNotStopped: 'the session did not stop',
+    ownOutlived: 'processes of the sandbox outlived the stop; the copy was not captured',
+    ownNoCopy: 'the record has no copy to capture',
+    ownCaptureNoCause: 'the capture failed',
+    boardCause: '{cause}',
     ownCaptureFailed: 'Parley could not collect the changes of the copy: {cause}',
     autoReviewUnavailable:
       'Codex {version} is older than {minimum}: Auto-review is unavailable, approvals are asked in the terminal. Update Codex to use it.',
@@ -331,6 +380,8 @@ const catalog = defineCatalog(
     savedKeyUnsupported: 'Провайдер не поддерживает сохранение ключа',
     providerKeySaveFailed: 'Не удалось сохранить ключ провайдера',
     providerKeyClearFailed: 'Не удалось удалить ключ провайдера',
+    agentTokenSaveFailed: 'Не удалось сохранить токен агентов',
+    agentTokenClearFailed: 'Не удалось удалить токен агентов',
     providerKeyApprovalClearFailed:
       'Не удалось отозвать разрешение на использование ключа провайдера',
     keyCheckUnsupported: 'Провайдер не поддерживает проверку ключа',
@@ -379,10 +430,27 @@ const catalog = defineCatalog(
     agentRunTaskNul: 'Задание не должно содержать символ NUL',
     agentRunAlreadyActive: 'У этого агента уже есть ручной запуск в очереди или на ходу',
     agentModeNotReady: 'Режим этого агента станет доступен в следующем обновлении',
-    agentOwnUnsupported: '{provider} пока не может работать в отдельной копии проекта. Выберите встроенный провайдер Claude.',
+    agentOwnUnsupported: '{provider} пока не может работать в отдельной копии проекта. Выберите Claude, Codex, Kimi или Qwen.',
     agentOwnCustomCommand: '{provider} запускает свою команду или свои аргументы вместо встроенного CLI, поэтому Parley не даст ему работать в отдельной копии. Выберите встроенный провайдер.',
+    agentOwnAddress: '{provider} не может работать в отдельной копии: нужен адрес https на порту 443 с публичным доменным именем, а не IP-адрес, localhost или частная сеть.',
     agentOwnVersionUnknown: 'Parley не смог узнать версию CLI {provider}. Проверьте, что «{command}» запускается в терминале, и попробуйте снова.',
     agentOwnVersionOld: 'Обновите CLI {provider} до версии {version} или новее, чтобы работать в отдельной копии.',
+    agentOwnLoginMissing: '{provider} не может работать в отдельной копии: в его обычной папке нет файла входа. Выполните «{command} login», войдите через ChatGPT и храните вход в файле, а не в связке ключей.',
+    agentOwnLoginUnsafe: '{provider} не может работать в отдельной копии: файл входа — ссылка, имеет второе имя, слишком велик или не читается. Parley копирует только обычный файл.',
+    agentOwnLoginUnsupported: '{provider} не может работать в отдельной копии с таким видом входа. Выполните «{command} login» и войдите через ChatGPT.',
+    agentOwnLoginExpired: 'Вход {provider} истечёт раньше, чем закончится запуск в отдельной копии. Откройте {provider} один раз, чтобы он обновил вход, и попробуйте снова.',
+    agentOwnHeldMissing: '{provider} не может работать в отдельной копии: вход не выполнен или лежит не в обычной папке. Выполните «{command} login» и попробуйте снова.',
+    agentOwnHeldUnsupported: '{provider} не может работать в отдельной копии с таким видом входа: там доступна только обычная служба {provider}, без своего адреса. Выполните «{command} login».',
+    agentOwnQwenMissing: '{provider} не может работать в отдельной копии: вход не выполнен или лежит не в обычной папке. Запустите «{command}», войдите командой /auth и попробуйте снова.',
+    agentOwnQwenUnsupported: '{provider} не может работать в отдельной копии с таким видом входа: там доступна только подписка {provider}, без своего ключа и адреса. Запустите «{command}» и войдите командой /auth.',
+    agentOwnInstall: '{provider} не может работать в отдельной копии: эта установка {provider} там пока не поддержана, только отдельная, из его собственного установщика. Вне отдельной копии всё работает как прежде.',
+    agentOwnHeldExpired: 'Не удалось обновить вход {provider}. Проверьте сеть и работу самого {provider} и попробуйте снова.',
+    agentOwnHeldAmbiguous: '{provider} не может работать в отдельной копии: входов два — в kimi.com и в kimi.ai, и неизвестно, какой из них ваш. Запишите mainland-cn (kimi.com) или global (kimi.ai) в файл ~/.kimi-code/region и попробуйте снова.',
+    agentOwnSandboxPlatform: 'В отдельной копии этот провайдер работает только на macOS.',
+    agentOwnSandboxChecking: 'Parley ещё проверяет свою песочницу на этой версии macOS. Подождите немного: когда проверка пройдёт, провайдер станет доступен.',
+    agentOwnSandboxUnchecked: 'Не удалось проверить песочницу Parley на этой версии macOS. Перезапустите хост Parley, и проверка начнётся снова.',
+    agentOwnSandboxFailed: 'Песочница Parley не прошла проверку на этой версии macOS.',
+    agentOwnSandboxReaper: 'В этой установке Parley нет помощника, который останавливает процессы агента. Переустановите Parley.',
     ownNeedsCopy: 'Агент, который работает сам, запускается только в отдельной копии проекта.',
     ownSessionNoResume: 'Сессию, работавшую в отдельной копии, нельзя продолжить или разбудить.',
     ownSessionToolRefused: 'Эта сессия работает в своей копии проекта: ей доступны только report, check_inbox и wait_for.',
@@ -473,9 +541,38 @@ const catalog = defineCatalog(
     ownAskedApproval: 'агент попросил одобрения; агент, который работает сам, его не ждёт',
     ownAskedQuestion: 'агент задал вопрос; агент, который работает сам, ответа не ждёт',
     ownSignIn: 'CLI агента требует входа',
+    ownTokenRefused: 'Claude не принял токен агентов: он отозван, истёк или относится к другой организации. Выполните «claude setup-token» и подключите новый токен: Настройки → Провайдеры → Claude',
+    ownTokenGone: 'Токен Claude для агентов удалили до старта. Запустите карточку снова.',
+    ownCliTools: 'в CLI агента не поднялись инструменты Parley, и сдать работу ему было нечем: {line}',
+    ownCliToolsSilent: 'в CLI агента не поднялись инструменты Parley, и сдать работу ему было нечем',
+    ownUnreported: 'агент закончил, не сдав работу; его последнее сообщение — в ленте сессии',
     ownLimit: 'агент упёрся в лимит подписки',
+    ownLimitLine: 'агент упёрся в лимит подписки: {line}',
     ownTimeLimit: 'попытка исчерпала свои {minutes} минут',
+    ownCliExited: 'CLI агента вышел с кодом {code}, не сдав работу',
+    ownCliExitedLine: 'CLI агента вышел с кодом {code}, не сдав работу: {line}',
+    ownCliStalled: 'CLI агента запустился, но к работе не приступил: возможно, он ждёт на экране, которого Parley не знает',
     ownInterrupted: 'сессию прервали; агента, который работает сам, не продолжают',
+    ownProjectJson: 'Песочница Parley не смогла подготовить запуск: в файле проекта {file} неверный JSON; исправьте или удалите его',
+    ownProjectToml: 'Песочница Parley не смогла подготовить запуск: в файле проекта {file} неверный TOML',
+    ownProjectForbids: 'Песочница Parley не смогла подготовить запуск: файл проекта {file} запрещает инструменты Parley ({detail}), и агенту было бы нечем сдать работу',
+    ownProjectServer: 'Песочница Parley не смогла подготовить запуск: в файле проекта {file} есть сервер MCP с именем «{detail}»; удалите или переименуйте его',
+    ownProjectUnsafe: 'Песочница Parley не смогла подготовить запуск: файл проекта {file} — ссылка, не обычный файл или слишком велик',
+    ownPrepareFailed: 'Песочница Parley не смогла подготовить запуск. Причина записана в журнале хоста.',
+    ownCopyNotGit: 'Для отдельной копии нужен репозиторий git в корне проекта, а {project} — не он.',
+    ownCopyNoCommit: 'В проекте {project} нет коммита, с которого можно сделать копию.',
+    ownCopyReserved: 'В проекте под git лежит путь {path}, он занят Parley.',
+    ownCopyHardlink: 'В копии есть файл, у которого {links} жёстких ссылок: {file}',
+    ownCopyGone: 'пропала папка копии {name}',
+    ownCopyReplaced: 'на месте папки копии {name} оказалась ссылка или файл',
+    ownCopyChanged: 'папки копии сменились во время сбора',
+    ownCopySecret: 'в изменениях есть секрет этого запуска ({files}), ветка не опубликована',
+    ownCopySecretMore: 'в изменениях есть секрет этого запуска ({files} и ещё {more}), ветка не опубликована',
+    ownNotStopped: 'сессия не остановилась',
+    ownOutlived: 'процессы песочницы пережили остановку',
+    ownNoCopy: 'у записи нет копии, из которой собирать изменения',
+    ownCaptureNoCause: 'сбор изменений не удался',
+    boardCause: '{cause}',
     ownCaptureFailed: 'Parley не смог собрать изменения копии: {cause}',
     autoReviewUnavailable:
       'Минимальная версия Codex для автопроверки — {minimum}. В версии {version} разрешения запрашиваются в терминале. Чтобы включить автопроверку, обновите Codex.',
@@ -551,6 +648,8 @@ const ru = createTranslator('ru', catalog);
 export interface HostText {
   english: string;
   in(locale?: AppLocale): string;
+  /** Ключ и значения — для записи в базу (`storedHostText`); у составных текстов их нет. */
+  stored?: DispatchText;
 }
 
 /** Помечает собственный текст Parley. Переданные причины и внешняя диагностика остаются строками. */
@@ -558,5 +657,15 @@ export function hostText<Key extends keyof typeof catalog.en>(
   ...message: Parameters<typeof en<Key>>
 ): HostText {
   const english = en<Key>(...message);
-  return { english, in: (locale) => (locale === 'ru' ? ru<Key>(...message) : english) };
+  return {
+    english, in: (locale) => (locale === 'ru' ? ru<Key>(...message) : english),
+    stored: { key: message[0], values: { ...(message[1] as DispatchText['values'] | undefined) } },
+  };
+}
+
+/** Текст по записи из базы. Ключа в каталоге нет (его убрала другая версия Parley) или запись битая — `null`. */
+export function storedHostText(stored: DispatchText | null | undefined): HostText | null {
+  if (typeof stored !== 'object' || stored === null || typeof stored.key !== 'string' || !Object.hasOwn(catalog.en, stored.key)) return null;
+  const values = typeof stored.values === 'object' && stored.values !== null ? stored.values : {};
+  return (hostText as (key: string, values: DispatchText['values']) => HostText)(stored.key, values);
 }

@@ -10,7 +10,7 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { ALIVE_STATES, BOARD_FINISHED_PER_CARD, ensureBoardDispatchSchema } from '@parley/core';
-import type { DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger } from '@parley/core';
+import type { DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchText, DispatchTrigger } from '@parley/core';
 
 /** Поля копии агента `own` (задача 11.4): новая запись их не знает, пишет их старт и захват. */
 type CopyFields = 'copyPath' | 'copyBase' | 'captureAt' | 'branch' | 'filesChanged';
@@ -77,12 +77,13 @@ interface Raw {
   capture_at: string | null;
   branch: string | null;
   files_changed: number | null;
+  detail_text: string | null;
 }
 
 const STATES: readonly string[] = [...ALIVE_STATES, 'done', 'failed', 'cancelled', 'expired'];
 const DAY_MS = 24 * 60 * 60_000;
 
-/** Поле строки → колонка (без `id`; `target` и `returnTo` пишутся как JSON). */
+/** Поле строки → колонка (без `id`; `target`, `returnTo` и `detailText` пишутся как JSON). */
 const COLUMNS = {
   cardProjectPath: 'card_project_path',
   workProjectPath: 'work_project_path',
@@ -117,12 +118,13 @@ const COLUMNS = {
   captureAt: 'capture_at',
   branch: 'branch',
   filesChanged: 'files_changed',
+  detailText: 'detail_text',
 } as const satisfies Record<Exclude<keyof DispatchRow, 'id'>, string>;
 
 type Param = string | number | null;
 
 function toParam(field: string, value: unknown): Param {
-  if (field === 'target' || field === 'returnTo') return value === null ? null : JSON.stringify(value);
+  if (field === 'target' || field === 'returnTo' || field === 'detailText') return value == null ? null : JSON.stringify(value);
   if (field === 'worktree') return value ? 1 : 0;
   return value as Param;
 }
@@ -175,6 +177,7 @@ function fromRaw(row: Raw): DispatchRow {
     captureAt: row.capture_at ?? null,
     branch: row.branch ?? null,
     filesChanged: row.files_changed ?? null,
+    detailText: parse<DispatchText>(row.detail_text ?? null) ?? null,
   };
 }
 
@@ -207,7 +210,9 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
       const out = db.prepare(sql).get(...fields.map((f) => toParam(f, full[f]))) as unknown as { id: string };
       return get(out.id)!;
     },
-    update(id, patch, expect) {
+    update(id, given, expect) {
+      // Новый `detail` без своего ключа: прежний ключ относился к прежней причине.
+      const patch = given.detail !== undefined && given.detailText === undefined ? { ...given, detailText: null } : given;
       const sets: string[] = [];
       const values: Param[] = [];
       for (const [field, column] of Object.entries(COLUMNS)) {

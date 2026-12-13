@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BOARD_START_DELAY_MS, BOARD_ATTEMPTS_MAX, BOARD_WAITING_MAX, PROVIDERS, agentFileText, agentsDir, boardTake, createWork, markBoardReview, openMemoryDb, readBoardItems, readParleyAgent, updateBacklogItem } from '@parley/core';
+import { BOARD_START_DELAY_MS, BOARD_ATTEMPTS_MAX, BOARD_WAITING_MAX, PROVIDERS, agentFileText, agentsDir, boardTake, createWork, customProviderEntry, markBoardReview, openMemoryDb, readBoardItems, readParleyAgent, updateBacklogItem } from '@parley/core';
 import { METHODS, dispatchView } from '@parley/protocol';
 import type { ProviderEntry } from '@parley/core';
 import type { BoardDispatchMethodName, BoardDispatchMethodResults, Params, Result } from '@parley/protocol';
@@ -18,6 +18,8 @@ import { agentModesFor, type AgentModeStatus } from '../parley-agents/agent-mode
 import { createScheduleStore } from '../parley-agents/schedules.js';
 import { createAgentRuns } from '../parley-agents/runs.js';
 import { createBacklogHandlers } from './backlog.js';
+import type { AnyHandler, RequestInfo } from '../context.js';
+import { hostText } from '../host-text.js';
 import { createBoardDispatchHandlers } from './board-dispatch.js';
 
 let root: string;
@@ -67,13 +69,18 @@ function build(cardChangedThrows = false) {
     ...dispatcher,
     cardChanged: (p, id) => { cardChanges.push(id); if (cardChangedThrows) throw new Error('boom'); base(p, id); },
   };
-  const methods = createBoardDispatchHandlers({ dispatcher, get: (id) => store.get(id) }) as DispatchHandlers;
+  const methods = withRequest(createBoardDispatchHandlers({ dispatcher, get: (id) => store.get(id) }));
   const backlog = createBacklogHandlers(undefined, guarded);
   return { db, store, dispatcher, methods, backlog, changed, schedules, rules, readMap, notices, lines, cardChanges };
 }
 
 /** Handlers of the method table, each with its real result type; `[]` access stays `| undefined` for the tests' `!`. */
 type DispatchHandlers = { [K in BoardDispatchMethodName]: (params: unknown) => Promise<BoardDispatchMethodResults[K]> } & Record<string, ((params: unknown) => Promise<never>) | undefined>;
+
+/** Клиент окна на языке `locale`; без него — клиент без имени, ему отвечают по-английски. */
+const requestOf = (locale?: 'en' | 'ru') => (locale === undefined ? {} : { client: { name: 'desktop' }, host: { locale: () => locale } }) as unknown as RequestInfo;
+const withRequest = (handlers: Record<string, AnyHandler>, request = requestOf()) =>
+  Object.fromEntries(Object.entries(handlers).map(([name, handler]) => [name, (params: unknown) => handler(params as never, request)])) as unknown as DispatchHandlers;
 
 async function setup(env = build()) {
   const work = await createWork(project, { title: 'Work' });
@@ -97,10 +104,30 @@ describe('board.dispatch methods', () => {
     expect(await methods['board.dispatch.list']!({ projectPath: project })).toHaveLength(1);
   });
 
+  it('причина — на языке окна; слова CLI — как есть; старая запись без ключа не показывает русскому окну английскую фразу (12.10)', async () => {
+    const env = await setup();
+    const good = await env.methods['board.dispatch.delegate']!(env.params);
+    const detailIn = async (locale: 'en' | 'ru') => (await withRequest(
+      createBoardDispatchHandlers({ dispatcher: env.dispatcher, get: (id) => env.store.get(id) }), requestOf(locale),
+    )['board.dispatch.list']!({ projectPath: project }))[0]!.detail;
+    const set = (over: object) => env.store.update(good.id, { state: 'failed', ...over });
+    const exited = hostText('ownCliExitedLine', { code: 3, line: 'boom {code} <b>x</b>' });
+    set({ reason: 'start-failed', detail: exited.english, detailText: exited.stored });
+    expect(await detailIn('ru')).toBe('CLI агента вышел с кодом 3, не сдав работу: boom {code} <b>x</b>');
+    expect(await detailIn('en')).toBe('the agent CLI stopped with exit code 3 before it handed in the work: boom {code} <b>x</b>');
+    // Новая строка без своего ключа не наследует прежний.
+    for (const reason of ['start-failed', 'limit', 'capture-failed']) {
+      set({ reason, detail: 'the agent CLI needs something' });
+      expect([await detailIn('ru'), await detailIn('en')], reason).toEqual(['', 'the agent CLI needs something']);
+    }
+    set({ reason: 'retries-used', detail: 'provider-unavailable' });
+    expect(await detailIn('ru')).toBe('provider-unavailable');
+  });
+
   it('list skips a record that does not fit the schema and keeps the rest', async () => {
     const env = await setup();
     const lines: string[] = [];
-    const methods = createBoardDispatchHandlers({ dispatcher: env.dispatcher, get: (id) => env.store.get(id), log: (l) => lines.push(l) }) as DispatchHandlers;
+    const methods = withRequest(createBoardDispatchHandlers({ dispatcher: env.dispatcher, get: (id) => env.store.get(id), log: (l) => lines.push(l) }));
     const good = await methods['board.dispatch.delegate']!(env.params);
     const bad = env.store.insert({ ...env.store.get(good.id)!, id: undefined, cardId: 'card-x', state: 'cancelled' } as never);
     const listed = await methods['board.dispatch.list']!({ projectPath: project });
@@ -211,8 +238,8 @@ describe('board.dispatch methods', () => {
       runs: createAgentRuns({ db: t.db, home, execute: vi.fn() }), providers: async () => ({}), ready: async () => null,
       projectKnown: p => p === project, activity: { db: t.db, dispatch: t.store }, schedules: { store: t.schedules, rearm: vi.fn() },
     });
-    const history = methods['agents.scheduleHistory'] as unknown as (params: Params<'agents.scheduleHistory'>) => Promise<Result<'agents.scheduleHistory'>>;
-    expect(await history({ scheduleId: 'rule' })).toMatchObject({ dispatches: [{ id: row.id, trigger: 'rule:' + column }] });
+    const history = methods['agents.scheduleHistory'] as unknown as (params: Params<'agents.scheduleHistory'>, request: RequestInfo) => Promise<Result<'agents.scheduleHistory'>>;
+    expect(await history({ scheduleId: 'rule' }, requestOf())).toMatchObject({ dispatches: [{ id: row.id, trigger: 'rule:' + column }] });
     expect(t.store.listSchedule('rule', 2)).toMatchObject([{ id: row.id, scheduleId: 'rule' }]);
     await expect(t.methods['board.dispatch.startRule']!({ cardId: t.cardId })).rejects.toMatchObject({ code: 'conflict' });
   });
@@ -433,9 +460,14 @@ describe('agents.runNow own cards (задача 11.2 плана agents v2)', () 
       await writeFile(path.join(agentsDir(home), `${stem}.md`), agentFileText({ name: stem, description: stem, instructions: 'Do it.', tools: [], mode }));
     }
     const custom = { ...PROVIDERS.claude, id: 'custom-claude-2', label: 'Second account', runner: { ...PROVIDERS.claude.runner, configDir: '/x' } };
-    const registry: Record<string, ProviderEntry> = { claude: PROVIDERS.claude, glm: PROVIDERS.glm, 'custom-claude-2': custom };
+    // Свой провайдер с адресом, который прокси общей песочницы не пропустит (12.5).
+    const local = customProviderEntry({
+      id: 'custom-local', label: 'Local', preset: null, baseUrl: 'http://127.0.0.1:9999', auth: 'bearer',
+      models: { opus: 'm', sonnet: 'm', haiku: 'm', subagent: 'm' }, contextWindow: null, linkClaude: false,
+    });
+    const registry: Record<string, ProviderEntry> = { claude: PROVIDERS.claude, glm: PROVIDERS.glm, 'custom-claude-2': custom, 'custom-local': local };
     const readiness = vi.fn(async (entry: ProviderEntry, mode: 'session' | 'own' = 'session') =>
-      (await agentModesFor(entry, { ready: async () => null, version: () => '2.1.345' }))[mode]);
+      (await agentModesFor(entry, { ready: async () => null, version: () => '2.1.345', sandbox: async () => null }))[mode]);
     const handlers = createParleyAgentsHandlers(home, {
       runs: createAgentRuns({ db: openMemoryDb(), home, execute: vi.fn() }),
       providers: async () => registry, ready: async () => null, projectKnown: p => p === project,
@@ -463,7 +495,14 @@ describe('agents.runNow own cards (задача 11.2 плана agents v2)', () 
     expect(t.store.get(session.dispatchId)).toMatchObject({ worktree: true });
   });
 
-  it.each(['glm', 'custom-claude-2'])('%s для агента own — отказ до карточки', async provider => {
+  it('GLM для агента own (12.5) — карточка и запись диспетчера без worktree', async () => {
+    const t = await ownRun();
+    const card = await t.run({ provider: 'glm' });
+    if (card.kind !== 'card') throw new Error('Expected a card');
+    expect(t.store.get(card.dispatchId)).toMatchObject({ provider: 'glm', worktree: false });
+  });
+
+  it.each(['custom-local', 'custom-claude-2'])('%s для агента own — отказ до карточки', async provider => {
     const t = await ownRun();
     await expect(t.run({ provider })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('cannot work in a separate copy') });
     expect((await t.snapshot()).file.exists).toBe(false);

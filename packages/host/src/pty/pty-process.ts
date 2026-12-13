@@ -7,6 +7,8 @@
 
 import { spawn } from 'node-pty';
 import type { IPty } from 'node-pty';
+import { reapOwnSandbox } from './own-reaper.js';
+import type { OwnReapResult } from './own-reaper.js';
 
 export interface PtyLaunch {
   /** Interactive stock Kimi shared by the host sender and native Terminal. */
@@ -21,6 +23,12 @@ export interface PtyLaunch {
    * дальше — захват поэтому не опирается на то, что копию после остановки никто не трогает.
    */
   killGroup?: true;
+  /**
+   * Метка запуска общей песочницы `own` (`RUN_SERVICE`, `dev.parley.own.<id>`, Р9 спеки own-sandbox). Задана — после
+   * выхода ведущего и `killGroup` хост добивает помощником процессы этой песочницы, ушедшие из группы (`setsid`,
+   * ppid 1), и только потом сообщает о выходе: итог — в `ExitInfo.reap`. Заполняет запуск общей песочницы (12.4).
+   */
+  ownSandboxRunService?: string;
   command: string;
   args: string[];
   cwd: string;
@@ -38,6 +46,8 @@ export interface PtyLaunch {
 export interface ExitInfo {
   exitCode: number;
   signal: number | null;
+  /** Итог добивания песочницы запуска (`PtyLaunch.ownSandboxRunService`); сбой помощника остановку не роняет. */
+  reap?: OwnReapResult;
 }
 
 export interface PtyProcess {
@@ -64,6 +74,9 @@ export function spawnPty(launch: PtyLaunch, size: { cols: number; rows: number }
 
   const dataListeners = new Set<(data: string) => void>();
   const exitListeners = new Set<(exit: ExitInfo) => void>();
+  // После выхода ведущего его pid и группа больше не наши: сигнал, пришедший во время добивания (stop шлёт SIGKILL
+  // по сроку), ушёл бы уже чужой группе с тем же номером.
+  let exited = false;
 
   pty.onData((data) => {
     for (const listener of dataListeners) listener(data);
@@ -82,8 +95,20 @@ export function spawnPty(launch: PtyLaunch, size: { cols: number; rows: number }
   pty.onExit(({ exitCode, signal }) => {
     // Native Terminal can leave its private leader or MCP child in the PTY process group; so can an `own` agent.
     killGroup('SIGKILL');
+    exited = true;
     const info: ExitInfo = { exitCode, signal: signal ?? null };
-    for (const listener of exitListeners) listener(info);
+    const deliver = (exit: ExitInfo): void => {
+      for (const listener of exitListeners) listener(exit);
+    };
+    if (launch.ownSandboxRunService === undefined) {
+      deliver(info);
+      return;
+    }
+    // Процессы песочницы вне группы терминала: о выходе сообщаем после добивания, чтобы захват копии шёл без них.
+    void reapOwnSandbox(launch.ownSandboxRunService).then(
+      (reap) => deliver({ ...info, reap }),
+      (error: unknown) => deliver({ ...info, reap: { ok: false, error: String(error) } }),
+    );
   });
 
   return {
@@ -105,6 +130,7 @@ export function spawnPty(launch: PtyLaunch, size: { cols: number; rows: number }
     },
 
     kill(signal) {
+      if (exited) return;
       try {
         if (!killGroup(signal ?? 'SIGHUP')) pty.kill(signal);
       } catch {

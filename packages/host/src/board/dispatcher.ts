@@ -27,7 +27,7 @@ import {
   recipeBrief, recipeKey, recordTag, runVerdict,
   ResourceDeniedError, RoleChoiceError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, sessionLabel, startDecision,
   boardCardMessage, isGitRepo, reviewTask, sharedProjectPaths, startText,
-  OWN_COPY_MAX_MINUTES, ownBranch, ownCaptureDetail, ownNeedReason, workPaths,
+  OWN_COPY_MAX_MINUTES, OwnProjectFileError, ownBranch, ownCaptureDetail, ownNeedReason, workPaths,
 } from '@parley/core';
 import type {
   ParsedAgent, BoardItem, CloneWorkspace, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, NeedKind,
@@ -35,8 +35,10 @@ import type {
 } from '@parley/core';
 import { readdir } from 'node:fs/promises';
 import {
-  AGENT_COPIES_DIR, OwnCopyError, captureCopy, changedFiles, makeCopy, publishBranch, removeCopy,
+  AGENT_COPIES_DIR, OWN_SECRETS_FILE, OwnCopyError, captureCopy, changedFiles, makeCopy, publishBranch, removeCopy,
 } from '../agents-copy/own-copy.js';
+import { reapOwnCopies } from '../own-sandbox/run.js';
+import type { OwnRunFault } from '../own-sandbox/run-fault.js';
 import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
@@ -130,8 +132,22 @@ export interface BoardDispatcherDeps {
   notify(notice: { cardId: string; text: HostText }): void;
   /** Агент роли работает в режиме `own` (задача 11.4): старт идёт через отдельную копию проекта. Нет функции — режима нет. */
   ownAgent?(role: string): Promise<boolean>;
+  /**
+   * Годится ли провайдер режиму `own` (`assertOwnProvider`, задача 12.5) — до создания копии. `bad_request` — запись сразу
+   * `failed` с причиной, прочая ошибка — повтор. Нет функции — проверяет только `sessions.create`.
+   */
+  ownProvider?(provider: string): Promise<void>;
   /** Модуль копии (`agents-copy/own-copy.ts`); тесты подменяют его части. */
   ownCopy?: Partial<OwnCopyIo>;
+  /**
+   * `SessionsService.ownReapFailure` (задача 12.6b): процессы общей песочницы пережили остановку сессии — причина, иначе
+   * `null`. Нет функции — проверки нет.
+   */
+  ownReapFailure?(ref: SessionRef): string | null;
+  /** `SessionsService.ownRunFault` (задача 12.7): сервер не принял вход, CLI вышел сам с ошибкой или не начал работу. */
+  ownRunFault?(ref: SessionRef): OwnRunFault | null;
+  /** `SessionsService.ownTokenRun` (12.11): запуск шёл с токеном Claude — совет при отказе во входе свой. */
+  ownTokenRun?(ref: SessionRef): boolean;
   now?(): number;
   tickMs?: number;
   log?(line: string): void;
@@ -144,6 +160,8 @@ export interface OwnCopyIo {
   publish: typeof publishBranch;
   changedFiles: typeof changedFiles;
   remove: typeof removeCopy;
+  /** Добить процессы прошлого хоста в копиях записи (12.6, 12.8). */
+  reap: typeof reapOwnCopies;
 }
 
 /** Состояния, в которых у записи `own` есть живая копия (Р10, «Уборка»): прочие копии удаляются. */
@@ -158,7 +176,7 @@ const OWN_STOP_TEXT = {
 interface Outcome {
   state: 'waiting' | 'cancelled' | 'failed';
   reason: DispatchReason | null;
-  detail?: string;
+  detail?: string | HostText;
   patch?: Partial<DispatchRow>;
   notice?: HostText;
 }
@@ -227,12 +245,31 @@ const startFailed = (cause: HostText): HostText => ({
   english: hostText('boardStartFailed', { cause: cause.english }).english,
   in: (locale) => hostText('boardStartFailed', { cause: cause.in(locale) }).in(locale),
 });
+const captureFailed = (cause: HostText): HostText => ({
+  english: hostText('ownCaptureFailed', { cause: cause.english }).english,
+  in: (locale) => hostText('ownCaptureFailed', { cause: cause.in(locale) }).in(locale),
+});
 const ruleFailed = (cardId: string, cause: HostText): HostText => ({
   english: hostText('boardRuleFailed', { card: cardId, cause: cause.english }).english,
   in: (locale) => hostText('boardRuleFailed', { card: cardId, cause: cause.in(locale) }).in(locale),
 });
 /** Причина из внешней ошибки — строка как есть, без перевода. */
-const plain = (text: string): HostText => ({ english: text, in: () => text });
+const plain = (text: string): HostText => hostText('boardCause', { cause: text });
+
+/**
+ * Причина сбоя для карточки и уведомления: собственный текст Parley, если он у ошибки есть, иначе первая строка её
+ * сообщения как есть — это слова CLI, git или системы. Английская фраза Parley без перевода ключа не получает: карточка
+ * на другом языке покажет вместо неё общую фразу.
+ */
+function causeOf(error: unknown, fallback: HostText): HostText {
+  const line = firstLine(message(error));
+  if (error instanceof HostError || error instanceof OwnCopyError) return error.display ?? { english: line, in: () => line };
+  return line === '' ? fallback : plain(line);
+}
+
+/** Поля записи о причине: английская строка и ключ для перевода. Код или чужая строка (`string`) ключа не имеет. */
+const detailFields = (detail: string | HostText): Pick<DispatchRow, 'detail' | 'detailText'> =>
+  typeof detail === 'string' ? { detail, detailText: null } : { detail: firstLine(detail.english), detailText: detail.stored ?? null };
 
 /** Код отказа роли → фраза для человека: сам код (`role-permissions-unavailable`) ему ничего не говорит. */
 const ROLE_REFUSAL = {
@@ -282,7 +319,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   let asked = new Set<string>();
   /** Просьба «сейчас» пришла во время тика: следующий тик — сразу, а не через `tickMs`. */
   let wakeSoon = false;
-  /** Записи, начатые этим экземпляром хоста: `recover()` их не трогает. */
+  /** Записи, начатые или поднятые этим экземпляром хоста: `recover()` их не трогает. */
   const own = new Set<string>();
   /** `starting` прошлого экземпляра, чью работу не удалось прочитать при `recover()`: тик повторяет до BOARD_READ_FAILURES_MAX. */
   const orphans = new Map<string, number>();
@@ -293,10 +330,16 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   /** Участники комнаты запуска по записи — с последнего тика, где карта прочиталась (`watched()` карту не читает). */
   const roomRefs = new Map<string, SessionRef[]>();
   const copyIo: OwnCopyIo = {
-    make: makeCopy, capture: captureCopy, publish: publishBranch, changedFiles, remove: removeCopy, ...deps.ownCopy,
+    make: makeCopy, capture: captureCopy, publish: publishBranch, changedFiles, remove: removeCopy, reap: reapOwnCopies, ...deps.ownCopy,
   };
   /** Записи `own`, которые сейчас останавливаются, захватываются или убираются: второй шаг той же записи ждёт. */
   const ownBusy = new Set<string>();
+  /**
+   * Попытки (`attemptKey`), чьи процессы песочницы пережили добивание после перезапуска хоста: причина. Захватывать копию
+   * такой попытки нельзя, и её номер (а с ним и папка) больше не используется. У следующей попытки — своя папка.
+   */
+  const ownSurvivors = new Map<string, string>();
+  const attemptKey = (id: string, attempt: number): string => `${id}/${attempt}`;
   /** Записи `own`, чью сессию не удалось остановить или копию удалить: тик повторяет уборку. */
   const ownLeftovers = new Set<string>();
 
@@ -402,7 +445,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
    * Выход записи `own` из `running` или `needs-you` без захвата (Р10): остановка и выход процесса, карточка — в Backlog
    * (если её `taken` — этот запуск и `returnTo` не отмена), копия, итог условно от прежнего состояния.
    */
-  async function finishOwn(row: DispatchRow, state: 'failed' | 'cancelled', reason: DispatchReason | null, back: boolean, notice?: HostText): Promise<void> {
+  async function finishOwn(row: DispatchRow, state: 'failed' | 'cancelled', reason: DispatchReason | null, back: boolean, notice?: HostText, detail: string | HostText = ''): Promise<void> {
     if (ownBusy.has(row.id)) return;
     ownBusy.add(row.id);
     try {
@@ -411,8 +454,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       if (stopped) await dropCopy(row);
       else ownLeftovers.add(row.id);
       const wrote = returned
-        ? write(row.id, { state, reason, detail: '' }, { state: row.state })
-        : write(row.id, { state: 'returning', reason, detail: '', returnTo: { state, reason }, returnTries: 1 }, { state: row.state });
+        ? write(row.id, { state, reason, ...detailFields(detail) }, { state: row.state })
+        : write(row.id, { state: 'returning', reason, ...detailFields(detail), returnTo: { state, reason }, returnTries: 1 }, { state: row.state });
       if (wrote !== null && notice !== undefined) deps.notify({ cardId: row.cardId, text: notice });
     } finally {
       ownBusy.delete(row.id);
@@ -420,11 +463,23 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   }
 
   /** Остановка записи `own` по причине из Р10: вопрос, вход, лимит, прерывание, предел времени. Карточка — в Backlog. */
-  function stopOwn(row: DispatchRow, reason: DispatchReason): Promise<void> {
+  function stopOwn(row: DispatchRow, reason: DispatchReason, line?: string): Promise<void> {
+    const ref = reason === 'sign-in' ? runRefOf(row) : null;
+    const token = ref !== null && deps.ownTokenRun?.(ref) === true;
     const text = reason === 'time-limit'
       ? hostText('ownTimeLimit', { minutes: OWN_COPY_MAX_MINUTES })
+      : token ? hostText('ownTokenRefused')
+      : reason === 'limit' && line !== undefined ? hostText('ownLimitLine', { line })
       : reason in OWN_STOP_TEXT ? hostText(OWN_STOP_TEXT[reason as keyof typeof OWN_STOP_TEXT]) : hostText('boardSessionClosed');
-    return finishOwn(row, 'failed', reason, true, stopText(row.cardId, text));
+    return finishOwn(row, 'failed', reason, true, stopText(row.cardId, text), line === undefined && !token ? '' : text);
+  }
+
+  /** CLI вышел сам, не сдав работу, или не начал её (Codex, 12.7; Kimi, 12.8; Qwen, 12.9): причина — своими словами и строкой ошибки CLI. Повтора нет. */
+  function stopFaulty(row: DispatchRow, fault: Exclude<OwnRunFault, { kind: 'sign-in' | 'limit' }>): Promise<void> {
+    const text = fault.kind === 'stalled' ? hostText('ownCliStalled') : fault.kind === 'unreported' ? hostText('ownUnreported')
+      : fault.kind === 'tools' ? (fault.line === '' ? hostText('ownCliToolsSilent') : hostText('ownCliTools', { line: fault.line }))
+      : fault.line === null ? hostText('ownCliExited', { code: fault.code }) : hostText('ownCliExitedLine', { code: fault.code, line: fault.line });
+    return finishOwn(row, 'failed', 'start-failed', true, stopText(row.cardId, text), text);
   }
 
   /**
@@ -449,7 +504,15 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     ownBusy.add(row.id);
     try {
       if (!(await stopOwnSession(row))) {
-        await captureTry(row, new Error('the session did not stop'));
+        await captureTry(row, new HostError('internal', hostText('ownNotStopped')));
+        return;
+      }
+      // Процесс песочницы пережил остановку (12.6b): он мог менять копию и во время захвата — итог без захвата и ветки.
+      const ref = runRefOf(row);
+      const survived = ownSurvivors.get(attemptKey(row.id, row.attempts)) ?? (ref === null ? null : deps.ownReapFailure?.(ref) ?? null);
+      if (survived !== null) {
+        log(`board dispatcher: processes of ${row.id} outlived the stop: ${survived}`);
+        await captureTry(row, new HostError('internal', hostText('ownOutlived')), true);
         return;
       }
       const gitDir = engineGit(row);
@@ -459,13 +522,15 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       let exists = false;
       let files = 0;
       try {
-        if (row.copyPath === null || row.copyBase === null || row.captureAt === null) throw new Error('the record has no copy to capture');
+        if (row.copyPath === null || row.copyBase === null || row.captureAt === null) throw new HostError('internal', hostText('ownNoCopy'));
         ({ commit, skippedRepositories: skipped } = await copyIo.capture({
           gitDir, clonePath: row.copyPath, base: row.copyBase, message: row.detail || `Agent: ${row.cardId}`, date: new Date(row.captureAt),
         }));
         if (commit !== null) {
+          // Секреты запуска общей песочницы (Р12) лежат в папке попытки рядом с копией; у пути этапа 11 файла нет.
           const published = await copyIo.publish({
             projectPath: row.workProjectPath, gitDir, commit, branch: ownBranch(row.cardId, row.attempts), recordId: row.id, attempt: row.attempts,
+            secretsFile: path.join(path.dirname(row.copyPath), OWN_SECRETS_FILE),
           });
           exists = published.status === 'branch-exists';
           branch = exists ? published.ref : published.branch;
@@ -494,11 +559,18 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
   }
 
-  /** Неудачный круг захвата: `retries + 1`; на BOARD_RETRIES_MAX — карточка в Backlog, копия, `failed: capture-failed`. */
-  async function captureTry(row: DispatchRow, error: unknown): Promise<void> {
-    const cause = firstLine(message(error)) || 'the capture failed';
-    log(`board dispatcher: could not collect the changes of ${row.id}: ${cause}`);
-    const retries = row.retries + 1;
+  /**
+   * Неудачный круг захвата: `retries + 1`; на BOARD_RETRIES_MAX — карточка в Backlog, копия, `failed: capture-failed`.
+   * `final` — повтор не поможет: сразу итог.
+   */
+  async function captureTry(row: DispatchRow, error: unknown, final = false): Promise<void> {
+    const text = causeOf(error, hostText('ownCaptureNoCause'));
+    const cause = detailFields(text);
+    log(`board dispatcher: could not collect the changes of ${row.id}: ${text.english}`);
+    // Секрет в ветке (Р12): повтор соберёт тот же коммит — сразу итог, причина на карточке, копия удаляется как обычно.
+    // Секрет в ветке и подменённая копия — не сбой, повтор их не исправит: запись падает сразу, причина — на карточке.
+    const hopeless = final || (error instanceof OwnCopyError && (error.code === 'secret' || error.code === 'copy-replaced'));
+    const retries = hopeless ? Math.max(BOARD_RETRIES_MAX, row.retries + 1) : row.retries + 1;
     if (retries < BOARD_RETRIES_MAX) {
       write(row.id, { retries }, { state: 'capturing' });
       return;
@@ -506,11 +578,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const returned = await returnCard(row);
     await releaseOwn(row);
     const wrote = returned
-      ? write(row.id, { state: 'failed', reason: 'capture-failed', detail: cause, retries }, { state: 'capturing' })
+      ? write(row.id, { state: 'failed', reason: 'capture-failed', ...cause, retries }, { state: 'capturing' })
       : write(row.id, {
-        state: 'returning', reason: 'capture-failed', detail: cause, retries, returnTo: { state: 'failed', reason: 'capture-failed' }, returnTries: 1,
+        state: 'returning', reason: 'capture-failed', ...cause, retries, returnTo: { state: 'failed', reason: 'capture-failed' }, returnTries: 1,
       }, { state: 'capturing' });
-    if (wrote !== null) deps.notify({ cardId: row.cardId, text: stopText(row.cardId, hostText('ownCaptureFailed', { cause })) });
+    if (wrote !== null) deps.notify({ cardId: row.cardId, text: stopText(row.cardId, captureFailed(text)) });
   }
 
   /**
@@ -530,6 +602,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (verdict.kind === 'dead') {
       const text = hostText(verdict.reason === 'room-archived' ? 'boardRoomArchived' : 'boardSessionClosed');
       await finishOwn(row, 'failed', verdict.reason, verdict.returnCard, stopText(row.cardId, text));
+      return;
+    }
+    const fault = ref === null ? null : deps.ownRunFault?.(ref) ?? null;
+    if (fault !== null) {
+      await (fault.kind === 'sign-in' || fault.kind === 'limit' ? stopOwn(row, fault.kind, fault.kind === 'limit' ? fault.line : undefined) : stopFaulty(row, fault));
       return;
     }
     const need = ref === null ? undefined : deps.activityOf?.(ref)?.activity.need;
@@ -571,11 +648,15 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
   }
 
+  /** Папка копий записи, найденная при восстановлении. */
+  interface FoundCopies { root: string; workId: string; name: string }
+
   /**
-   * Восстановление (Р10, «Уборка»): по папкам работ из записей — копии живых записей `own` остаются, прочие удаляются;
-   * у записи с сессией она сначала останавливается. Запись, которой нет (вычищена `prune`), — папка удаляется.
+   * Первый шаг восстановления: процессы прошлого хоста в копиях добиваются — до подъёма незапущенных сессий (иначе под
+   * добивание попали бы уже свои), до захвата и до удаления. Ответ — найденные папки для `sweepCopies`.
    */
-  async function sweepCopies(): Promise<void> {
+  async function reapCopies(): Promise<FoundCopies[]> {
+    const found: FoundCopies[] = [];
     const works = new Map<string, Pick<DispatchRow, 'workProjectPath' | 'workId'>>();
     for (const row of store.listByState([...ALIVE_STATES, 'done', 'failed', 'cancelled', 'expired'])) {
       works.set(`${row.workProjectPath}\u0000${row.workId}`, row);
@@ -589,17 +670,36 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         continue;
       }
       for (const name of names) {
-        const row = store.get(name);
-        if (row !== null && row.workId === work.workId && OWN_LIVE.has(row.state)) continue;
-        try {
-          if (row !== null && row.workId === work.workId) {
-            await releaseOwn(row);
-          } else {
-            await copyIo.remove({ root, path: path.join(root, AGENT_COPIES_DIR, name) });
-          }
-        } catch (error) {
-          log(`board dispatcher: could not remove the leftover copy ${name}: ${message(error)}`);
+        found.push({ root, workId: work.workId, name });
+        if (own.has(name)) continue;
+        const attempt = store.get(name)?.attempts ?? 0;
+        const survived = await copyIo.reap(path.join(root, AGENT_COPIES_DIR, name)).catch(message);
+        if (survived !== null) {
+          log(`board dispatcher: processes of ${name} outlived the previous host: ${survived}`);
+          ownSurvivors.set(attemptKey(name, attempt), survived);
         }
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Последний шаг восстановления (Р10, «Уборка»): копии живых записей `own` остаются, прочие удаляются — и тех записей,
+   * которые завершило само восстановление; у записи с сессией она сначала останавливается. Записи нет (вычищена `prune`) —
+   * папка удаляется.
+   */
+  async function sweepCopies(found: readonly FoundCopies[]): Promise<void> {
+    for (const { root, workId, name } of found) {
+      const row = store.get(name);
+      if (row !== null && row.workId === workId && OWN_LIVE.has(row.state)) continue;
+      try {
+        if (row !== null && row.workId === workId) {
+          await releaseOwn(row);
+        } else {
+          await copyIo.remove({ root, path: path.join(root, AGENT_COPIES_DIR, name) });
+        }
+      } catch (error) {
+        log(`board dispatcher: could not remove the leftover copy ${name}: ${message(error)}`);
       }
     }
   }
@@ -624,16 +724,16 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     } else if (release !== null) {
       await closeQuiet(release);
     }
-    const detail = out.detail ?? '';
+    const detail = detailFields(out.detail ?? '');
     let wrote: DispatchRow | null;
     if (returned) {
-      wrote = write(row.id, { ...out.patch, state: out.state, reason: out.reason, detail }, { state: 'starting' });
+      wrote = write(row.id, { ...out.patch, state: out.state, reason: out.reason, ...detail }, { state: 'starting' });
     } else {
       // Счётчики (`attempts`, `retries`) пишутся сразу: тик возврата (1.7) только переводит состояние в `returnTo`.
       // Повторы возврата ограничены BOARD_RETURN_TRIES_MAX, это первая попытка.
       wrote = write(
         row.id,
-        { ...out.patch, state: 'returning', reason: out.reason, detail, returnTo: { state: out.state, reason: out.reason }, returnTries: 1 },
+        { ...out.patch, state: 'returning', reason: out.reason, ...detail, returnTo: { state: out.state, reason: out.reason }, returnTries: 1 },
         { state: 'starting' },
       );
       if (wrote === null) {
@@ -664,13 +764,17 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const retries = row.retries + 1;
     if (error instanceof RoleChoiceError) {
       const why = hostText(ROLE_REFUSAL[error.code]);
-      return { state: 'failed', reason: 'start-failed', detail: why.english, notice: stopText(row.cardId, startFailed(why)) };
+      return { state: 'failed', reason: 'start-failed', detail: why, notice: stopText(row.cardId, startFailed(why)) };
     }
-    const cause = firstLine(message(error)) || 'the start failed';
+    const cause = causeOf(error, hostText('boardStartFailedNoCause'));
+    // Файл проекта через две минуты не исправится.
+    if (error instanceof HostError && error.cause instanceof OwnProjectFileError) {
+      return { state: 'failed', reason: 'start-failed', detail: cause, notice: stopText(row.cardId, startFailed(cause)) };
+    }
     if (retries >= BOARD_RETRIES_MAX) {
       return {
         state: 'failed', reason: 'retries-used', detail: code, patch: { retries },
-        notice: stopText(row.cardId, failedAfterTries(plain(cause))),
+        notice: stopText(row.cardId, failedAfterTries(cause)),
       };
     }
     return { state: 'waiting', reason: code, detail: cause, patch: { retries, startAt: iso(now() + BOARD_START_DELAY_MS) } };
@@ -724,6 +828,13 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
 
   // ---- старт ----
 
+  /** Отказ до создания сессии: `bad_request` через две минуты не исправится — сразу `failed` с причиной, прочее — повтор. */
+  function createFailure(row: DispatchRow, error: unknown): Outcome {
+    if (!(error instanceof HostError && error.code === 'bad_request')) return retryOutcome(row, error, 'provider-unavailable');
+    const cause = causeOf(error, hostText('boardStartFailedNoCause'));
+    return { state: 'failed', reason: 'start-failed', detail: cause, notice: stopText(row.cardId, startFailed(cause)) };
+  }
+
   /** Шаги 2–7 спеки («Старт»); запись уже `starting`, строка `board_dispatch_starts` уже есть. */
   async function runStart(begun: DispatchRow, card: BoardItem, role: string): Promise<void> {
     let row = begun;
@@ -740,6 +851,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       return;
     }
     if (own) {
+      try {
+        await deps.ownProvider?.(row.provider);
+      } catch (error) {
+        await settle(row, null, false, createFailure(row, error));
+        return;
+      }
       const prepared = await prepareCopy(row, attempt);
       if (prepared === null) return;
       row = prepared.row;
@@ -776,13 +893,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       // Прочее — повтор с пределом.
       if (error instanceof ResourceDeniedError) {
         await settle(row, null, false, { state: 'waiting', reason: 'limit-work', patch: { attempts: attempt - 1 } });
-      } else if (error instanceof HostError && error.code === 'bad_request') {
-        const cause = firstLine(message(error)) || 'the start failed';
-        await settle(row, null, false, {
-          state: 'failed', reason: 'start-failed', detail: cause, notice: stopText(row.cardId, hostText('boardStartFailed', { cause })),
-        });
       } else {
-        await settle(row, null, false, retryOutcome(row, error, 'provider-unavailable'));
+        await settle(row, null, false, createFailure(row, error));
       }
       return;
     }
@@ -813,9 +925,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     } catch (error) {
       // Проект без git, без коммита, с занятым `.parley-tmp` или жёсткой ссылкой — повтор не поможет.
       if (error instanceof OwnCopyError && error.code !== 'copy-exists') {
-        const cause = firstLine(message(error)) || 'the copy was not made';
+        const cause = causeOf(error, hostText('boardStartFailedNoCause'));
         await settle(row, null, false, {
-          state: 'failed', reason: 'start-failed', detail: cause, notice: stopText(row.cardId, hostText('boardStartFailed', { cause })),
+          state: 'failed', reason: 'start-failed', detail: cause, notice: stopText(row.cardId, startFailed(cause)),
         });
       } else {
         await settle(row, null, false, retryOutcome(row, error, 'start-failed'));
@@ -992,8 +1104,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       return { state: 'failed', reason: 'role-missing', notice: hostText('boardRecipeRoleMissing', { card: row.cardId, recipe: recipeId }) };
     }
     // Прочие коды неожиданны: первая строка — единственное, что о них известно.
-    const cause = firstLine(message(error)) || 'the start failed';
-    return { state: 'failed', reason: 'start-failed', detail: cause, notice: stopText(row.cardId, hostText('boardStartFailed', { cause })) };
+    const cause = causeOf(error, hostText('boardStartFailedNoCause'));
+    return { state: 'failed', reason: 'start-failed', detail: cause, notice: stopText(row.cardId, startFailed(cause)) };
   }
 
   /** Итог, который завершает запись, убирает созданное; ожидание повтора — нет (повтор продолжит тем же ключом). */
@@ -1198,7 +1310,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     // бюджета — тогда счётчик `attempts` уже уменьшен, и метка прошлого `create` называет следующий номер.
     const same = row.retries > 0;
     const counted = same && row.label !== null && row.label.endsWith(` · ${row.id}-${row.attempts}`) && row.attempts > 0;
-    const attempt = counted ? row.attempts : row.attempts + 1;
+    const number = counted ? row.attempts : row.attempts + 1;
+    const attempt = ownSurvivors.has(attemptKey(row.id, number)) ? number + 1 : number;
     const retries = same ? row.retries : 0;
 
     const at = now();
@@ -1510,6 +1623,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (withRef === null) return true;
     if (found.lifecycle === 'pending' && (found.queued ?? null) === null) {
       const takenByIt = cards.find((item) => item.id === row.cardId)?.taken === runRef;
+      own.add(row.id);
       await afterCreate(withRef, session, takenByIt);
     } else {
       // Поднята (или стоит в очереди машины): запуск идёт.
@@ -1834,6 +1948,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       const ticked = store.tickedAt();
       const from = ticked === null ? at : Date.parse(ticked);
       catchUpAll({ from: Number.isNaN(from) ? at : from, to: at });
+      let copies: FoundCopies[] = [];
+      try {
+        copies = await reapCopies();
+      } catch (error) {
+        log(`board dispatcher: could not stop the processes left in agent copies: ${message(error)}`);
+      }
       for (const row of store.listByState(['starting'])) { // конечный список; записи этого экземпляра не трогаются
         if (own.has(row.id) || !sane(row, ['starting'])) continue;
         try {
@@ -1844,7 +1964,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       }
       // Копии `own`: живых записей остаются (`capturing` повторит тик), прочие удаляются.
       try {
-        await sweepCopies();
+        await sweepCopies(copies);
       } catch (error) {
         log(`board dispatcher: could not sweep agent copies: ${message(error)}`);
       }

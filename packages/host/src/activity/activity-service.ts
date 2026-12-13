@@ -39,6 +39,8 @@ import {
   isPointerText,
   isUntitledWork,
   linkSession,
+  isOwnSession,
+  updateMap,
   loadConfig,
   legacyUsage,
   loadProviders,
@@ -96,6 +98,7 @@ import { mailSessions } from '../mail-sessions.js';
 import { createSettler } from '../watch-settle.js';
 import type { MailNotice, WorksService, WorksView } from '../works/works-service.js';
 import { contextView, type CompactionTrack } from '../compaction/context-view.js';
+import { ownFeedRoots } from '../own-sandbox/feed-root.js';
 import { createLogIndex, type LogChange, type LogIndex } from './log-index.js';
 import { readSubagentMeta, type SubagentMeta } from './subagent-meta.js';
 
@@ -162,6 +165,18 @@ export interface ActivityService {
   reindexLog(file: string): Promise<void>;
   /** Следить за корнем истории Claude Code своего провайдера (спека своих провайдеров 5.6); идемпотентно. */
   watchClaudeRoot(root: string): void;
+  /**
+   * Лента запуска общей песочницы `own`: наблюдение до вызова ответа (`LogIndex.watchOwnRoot`). `codex` — сессия Codex,
+   * чья это лента: id разговора CLI снаружи не принимает, и сессия привязывается к треду своего корня; `'qwen'` — лента Qwen.
+   */
+  watchOwnRoot(root: string, codex?: SessionRef | 'qwen'): () => void;
+  /** Последний ход живого запуска `own` у Codex — по его ленте: `none` — ещё не было, `failed` — кончился ошибкой. */
+  ownTurn(ref: SessionRef): 'none' | 'ok' | 'failed';
+  /** Перенесённая лента завершённого запуска `own` (`LogIndex.addOwnFeed`). */
+  addOwnFeed(root: string): Promise<void>;
+  ownRoots(): string[];
+  /** Журнал живого запуска `own` для итоговых метрик (`LogIndex.ownLogIndex`). */
+  ownLogIndex: LogIndex['ownLogIndex'];
   /** Пользователь смотрел на сессию: `pty.attach` и `pty.input` (1.6). */
   markSeen(ref: SessionRef, at?: string): void;
   onChange(listener: (ref: SessionRef, value: SessionLive) => void): () => void;
@@ -581,9 +596,11 @@ export function createActivityService(
   const limits = options.limits;
 
   let initialLogIndex: Promise<void> | undefined;
-  const logIndex: LogIndex = createLogIndex(roots, options.timelineReader === undefined ? {} : { reader: options.timelineReader });
+  const logIndex: LogIndex = createLogIndex({ ownFeedRoots, ...roots }, options.timelineReader === undefined ? {} : { reader: options.timelineReader });
   const live = new Map<string, SessionLive>();
   const terminalStatuses = new Map<string, TerminalStatus>();
+  /** Корни лент Codex живых запусков `own` по ключу сессии (`watchOwnRoot`). */
+  const ownCodexRoots = new Map<string, string>();
   /** Выведенная активность до подмены на `blocked` удержанным вопросом: с ней сверяются сигналы терминала. */
   const derivedActivity = new Map<string, Activity>();
   /**
@@ -863,6 +880,8 @@ export function createActivityService(
     log: ActivityLog | null,
   ): EventRecord | null {
     if (!waitsForStartup(session, key)) return null;
+    // Запуск `own` у Qwen — без окна: ждать человека ему негде, а срок первого хода держит `ownRunFault`.
+    if (isQwen(session) && isOwnSession(session)) return null;
     const qwen = isQwen(session) ? qwenProcesses.get(key) : undefined;
     // Qwen under its sign-in picker says so itself: attention at once, not after the grace.
     const due = qwen?.authAt ?? startupDue(session, key);
@@ -1227,6 +1246,18 @@ export function createActivityService(
   function maybeLink(ref: SessionRef, key: string, session: WorkSession): void {
     if (session.providerSessionId !== null || session.startedAt === null) return;
     if (session.lifecycle !== 'active' || linkInFlight.has(key)) return;
+    // Сессия `own`: её лента — в своём `state`. Поиск по папке и времени отдал бы ей журнал человека из той же папки.
+    if (isOwnSession(session)) {
+      const root = ownCodexRoots.get(key);
+      const thread = root === undefined ? null : logIndex.ownCodexThread(root)?.id ?? null;
+      if (thread === null) return;
+      linkInFlight.add(key);
+      void updateMap(ref.projectPath, ref.workId, (map) => {
+        const target = map.sessions.find((candidate) => candidate.id === ref.sessionId);
+        if (target !== undefined && target.providerSessionId === null) target.providerSessionId = thread;
+      }).catch(() => {}).finally(() => linkInFlight.delete(key));
+      return;
+    }
     linkInFlight.add(key);
     void linkSession(ref.projectPath, ref.workId, session, roots)
       .catch(() => {})
@@ -2007,6 +2038,25 @@ export function createActivityService(
     watchClaudeRoot(root) {
       logIndex.watchClaudeRoot(root);
     },
+    ownTurn(ref) {
+      const root = ownCodexRoots.get(refKey(ref));
+      const turn = root === undefined ? undefined : logIndex.ownCodexThread(root)?.lastTurnEvent;
+      if (turn === undefined) return 'none';
+      return turn.type === 'task_complete' && turn.error !== undefined ? 'failed' : 'ok';
+    },
+    watchOwnRoot(root, codex) {
+      if (codex === undefined || codex === 'qwen') return logIndex.watchOwnRoot(root, codex);
+      const key = refKey(codex);
+      ownCodexRoots.set(key, root);
+      const unwatch = logIndex.watchOwnRoot(root, 'codex');
+      return () => {
+        if (ownCodexRoots.get(key) === root) ownCodexRoots.delete(key);
+        unwatch();
+      };
+    },
+    addOwnFeed: logIndex.addOwnFeed,
+    ownRoots: logIndex.ownRoots,
+    ownLogIndex: logIndex.ownLogIndex,
     reindexLog(file) {
       return logIndex.reindex(file);
     },

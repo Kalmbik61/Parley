@@ -102,6 +102,9 @@ interface Pending {
 
 export function createKimiAcp(options: KimiAcpOptions) {
   const grouped = process.platform !== 'win32';
+  // Точка подключения общей песочницы `own` (задача 12.8 плана этапа 12): здесь `command` и `args` заменятся командой
+  // `prepareOwnSandboxRun` (`own-sandbox/run.ts`), как у pty в `sessions-service.ts`. У ACP нет терминала: обёртка
+  // терминала не нужна (профиль без `TTY`), остальное — то же. Сейчас Kimi общим путём не идёт.
   const child = spawn(options.command, options.args, {
     cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'pipe'], detached: grouped, windowsHide: true,
   });

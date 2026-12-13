@@ -42,6 +42,19 @@ const KIMI_EVENTS: ReadonlySet<string> = new Set(KIMI_HOOK_EVENTS);
 /** Neutral family: no hook event is accepted. */
 const NO_EVENTS: ReadonlySet<string> = new Set();
 
+/**
+ * Поля тела хука, которые хост читает как пути к файлам или по которым выбирает путь разбора (задача 12.4, Р8). Под общей
+ * песочницей тело пишет агент (токен у него в окружении, приёмник ему открыт), поэтому для регистраций с журналом эти
+ * поля убираются до ленты, журнала и привязок:
+ * - `transcript_path` — лента читает по нему хвост и журналы субагентов (`feed-service.ts`, запасной путь без `logFile`),
+ *   активность — метаданные субагентов (`subagent-meta.ts`), привязка Qwen — транскрипт; проверка корней там лексическая;
+ * - `agent_transcript_path` — путь журнала субагента в карточке ленты;
+ * - `cwd` — привязки Qwen и Kimi сверяют по нему папку сессии;
+ * - `client_type` — `kimi_code_cli` уводит событие в ветку Kimi мимо журнала и ленты.
+ * Перечень и разбор остальных полей — аудит `docs/audits/2026-12-11/own-sandbox-12.4.md`.
+ */
+export const SHARED_SANDBOX_UNTRUSTED_HOOK_FIELDS = ['transcript_path', 'agent_transcript_path', 'cwd', 'client_type'] as const;
+
 /** Принятое событие хука одной сессии. */
 export interface HookRequest {
   ref: SessionRef;
@@ -49,6 +62,11 @@ export interface HookRequest {
   body: Record<string, unknown>;
   /** Ревизия агента запуска (`PARLEY_AGENT_REVISION`), под которым выдан токен; `undefined` — запуск без неё. */
   agentRevision?: string;
+  /**
+   * Запуск под общей песочницей `own` (задача 12.4): журнала `events/<id>.jsonl` его процесс не пишет, событие туда
+   * дописывает хост (`hook-journal.ts`).
+   */
+  journal?: true;
   /** Ответ хуку (200, JSON). Второй и следующие вызовы ничего не делают. */
   respond(json: HookResponse): void;
   /** Запрос уже отвечен кем-то (в том числе `{}` при закрытии сервера) или закрыт другой стороной: новый ответ ничего не отправит. */
@@ -115,7 +133,7 @@ export interface HookServer {
    * отзывается. `providerSessionId` — id сессии у Claude Code; `null` — сверять `session_id` не с чем,
    * первый принятый хук его запомнит. `provider` задаёт набор принимаемых событий (у Codex свой).
    */
-  register(ref: SessionRef, providerSessionId: string | null, provider?: string, agentRevision?: string): string;
+  register(ref: SessionRef, providerSessionId: string | null, provider?: string, agentRevision?: string, options?: { journal?: true }): string;
   /** Отзывает токен сессии: её хуки дальше — 401. */
   unregister(ref: SessionRef): void;
   /** `{}` всем висящим запросам, затем закрывает сервер и все соединения. */
@@ -132,6 +150,7 @@ interface Registration {
   /** События, которые принимает этот запуск: у Claude Code и Codex наборы разные. */
   events: ReadonlySet<string>;
   agentRevision?: string;
+  journal?: true;
 }
 
 /** Строка заголовка: у повторённого заголовка Node отдаёт массив — такой не принимаем. */
@@ -390,11 +409,14 @@ export function createHookServer(options: HookServerOptions): HookServer {
       registration.providerSessionId = sessionId;
     }
 
+    // Общая песочница: пути из тела агента хост не читает (`SHARED_SANDBOX_UNTRUSTED_HOOK_FIELDS`).
+    if (registration.journal === true) for (const field of SHARED_SANDBOX_UNTRUSTED_HOOK_FIELDS) delete body[field];
     const { respond, answered, onAbandon } = track(res);
     const request: HookRequest = {
       ref: registration.ref,
       body,
       ...(registration.agentRevision === undefined ? {} : { agentRevision: registration.agentRevision }),
+      ...(registration.journal === true ? { journal: true as const } : {}),
       respond,
       answered,
       onAbandon,
@@ -428,7 +450,7 @@ export function createHookServer(options: HookServerOptions): HookServer {
     },
     url: () => address,
     origin: () => base,
-    register(ref, providerSessionId, provider = 'claude', agentRevision) {
+    register(ref, providerSessionId, provider = 'claude', agentRevision, options) {
       const key = refKey(ref);
       const previous = tokenOfSession.get(key);
       if (previous !== undefined) byToken.delete(previous);
@@ -440,6 +462,7 @@ export function createHookServer(options: HookServerOptions): HookServer {
         provider,
         events: provider === 'kimi' ? KIMI_EVENTS : byFamily(provider, { claude: FEED_EVENTS, codex: CODEX_EVENTS, qwen: QWEN_EVENTS, opencode: NO_EVENTS, neutral: NO_EVENTS }),
         ...(agentRevision === undefined ? {} : { agentRevision }),
+        ...(options?.journal === true ? { journal: true as const } : {}),
       });
       tokenOfSession.set(key, token);
       return token;

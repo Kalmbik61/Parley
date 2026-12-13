@@ -7,6 +7,7 @@
 
 import { open } from 'node:fs/promises';
 import { parseRolloutLine, type RolloutRecord } from '@parley/core';
+import { openOwnFeed, ownLiveFeedRoot } from '../own-sandbox/feed-root.js';
 
 export const ROLLOUT_SEED_MAX_BYTES = 32 * 1024 * 1024;
 
@@ -25,10 +26,13 @@ export function createRolloutTail(file: string, options: { seedMaxBytes?: number
     async read() {
       let handle;
       try {
-        handle = await open(file, 'r');
+        // Ленту запуска общей песочницы пишет агент: файл мог стать ссылкой или каналом между чтениями.
+        const own = ownLiveFeedRoot(file);
+        handle = own === null ? await open(file, 'r') : await openOwnFeed(own, file);
       } catch {
         return [];
       }
+      if (handle === null) return [];
       try {
         const { size } = await handle.stat();
         let dropFirst = false;

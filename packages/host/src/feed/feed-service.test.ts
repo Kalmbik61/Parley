@@ -6,7 +6,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { realpath, rename, symlink, copyFile, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -53,6 +53,20 @@ import { codexScreen } from '../../../core/test/codex-screens.js';
 import type { FeedService, FeedServiceOptions } from './feed-service.js';
 import * as progressModule from './progress.js';
 import * as codexSource from './codex-source.js';
+
+/** After the check of an own transcript (`lstat` of the file) a test swaps the file or its folder, as the agent could. */
+const checked = vi.hoisted(() => ({ after: undefined as ((file: string) => Promise<void>) | undefined }));
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    lstat: async (file: string) => {
+      const info = await actual.lstat(file);
+      await checked.after?.(file);
+      return info;
+    },
+  };
+});
 
 const FIXTURES = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -1911,6 +1925,57 @@ describe('сев из журнала', () => {
     const agent = await service.snapshot(REF, 'agent-1');
     expect(agent.items.length).toBeGreaterThan(0);
     expect(reader.files).toHaveLength(2);
+  });
+
+  it('own sandbox root (12.5): a regular transcript seeds', async () => {
+    // A real path, as the host uses for `state`: no link is allowed anywhere in it.
+    const { root: given, session } = await history();
+    const root = await realpath(given);
+    fakes.setSessions([{ ref: REF, provider: 'glm' }]);
+    fakes.setLogFile(path.join(root, path.relative(given, session)));
+    start({ roots: () => [], ownRoots: () => [root] });
+    expect((await service.snapshot(REF)).items.length).toBeGreaterThan(0);
+  });
+
+  it('own sandbox root (12.5): a linked transcript stays unread', async () => {
+    const { root: given, session } = await history();
+    const root = await realpath(given);
+    const link = path.join(root, '-proj', 'planted.jsonl');
+    await symlink(session, link);
+    fakes.setSessions([{ ref: REF, provider: 'glm' }]);
+    fakes.setLogFile(link);
+    start({ roots: () => [], ownRoots: () => [root] });
+    expect((await service.snapshot(REF)).items).toEqual([]);
+  });
+
+  it.each(['file', 'folder'] as const)('own sandbox root: the %s is swapped for a link right after the check, the other transcript stays unread', async (what) => {
+    const { root: given } = await history();
+    const root = await realpath(given);
+    const human = path.join(path.dirname(root), 'human');
+    const line = (text: string) => `${JSON.stringify({ type: 'user', uuid: 'u-1', sessionId: 'x', timestamp: '2026-12-12T10:00:00.000Z', message: { role: 'user', content: text } })}\n`;
+    const file = path.join(root, '-copy', 'a.jsonl');
+    await mkdir(human);
+    await mkdir(path.dirname(file));
+    await writeFile(path.join(human, 'a.jsonl'), line('HUMAN TEXT'));
+    await writeFile(file, line('agent text'));
+    // The old code looked at the file twice before opening it: the file is swapped after the last look.
+    let left = what === 'file' ? 2 : 1;
+    checked.after = async (seen) => {
+      if (seen !== file) return;
+      left -= 1;
+      if (left !== 0) return;
+      const at = what === 'file' ? file : path.dirname(file);
+      await rename(at, path.join(path.dirname(root), 'moved'));
+      await symlink(what === 'file' ? path.join(human, 'a.jsonl') : human, at);
+    };
+    fakes.setSessions([{ ref: REF, provider: 'glm' }]);
+    fakes.setLogFile(file);
+    start({ roots: () => [], ownRoots: () => [root] });
+    try {
+      const items = JSON.stringify((await service.snapshot(REF)).items);
+      expect(items).toContain('agent text');
+      expect(items).not.toContain('HUMAN TEXT');
+    } finally { checked.after = undefined; }
   });
 
   it('mail: the Claude session transcript shows delivered letters, a subagent transcript does not', async () => {
