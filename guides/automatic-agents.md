@@ -17,7 +17,7 @@ Keep work that needs a conversation, a product decision or a risky change. An ag
 4. Pick **Project** and **Provider** (a Claude provider). In **Task** write:
    `Look at the 20 most recent commits. Flag the risky ones and give their hashes.`
    Keep **Stops after** at 7 days and click **Save**.
-5. Do not wait until 09:00. In **Agents → Schedules**, open the menu of the row and choose **Run now**. Read the result in
+5. To check it right away, click the play button (**Run now**) in the schedule row. Read the result in
    **Agents → Runs**.
 
 A run keeps no memory of earlier runs. Say in the task how far back to look.
@@ -45,7 +45,7 @@ Proposals made by your other sessions still wait under **Proposed by agents** fo
 | Mode | What it does | What you get | Time limit |
 |---|---|---|---|
 | **Reads and reports** | Reads tracked files and git history. Changes nothing. Creates no card. | A report in **Agents → Runs** | 10 minutes |
-| **Works in a session** | An ordinary agent session, started through a board card | A live session and a card in Review | No fixed limit |
+| **Works in a session** | An agent session started through a board card, with restricted permissions when started from a timer | A live session and a card in Review | No fixed limit |
 | **Works on its own** | Works in a copy of the project made from its last commit. Asks no questions. | A branch `agent/<card>-<attempt>` and a card in Review | 60 minutes per attempt |
 
 **Works on its own** needs a git project with at least one commit.
@@ -58,7 +58,8 @@ Proposals made by your other sessions still wait under **Proposed by agents** fo
 | Codex, Qwen Code, Kimi Code | Not yet | Yes | Yes |
 | OpenCode, Grok Build | Not yet | Yes | Not yet |
 
-- On a timer (at most once a day) and from the board, any provider in the table can run an agent that **Works in a session**.
+- A **Works in a session** timer needs a provider that supports restricted permissions. The schedule form shows which
+  providers are available and why a provider is unavailable.
 - **Works on its own** needs macOS. The one exception is a Claude subscription without a connected token.
 - An extra subscription account cannot **Work on its own**.
 - Minimum versions for **Reads and reports**: Claude Code 2.1.337.
@@ -95,9 +96,9 @@ flowchart TD
   room --> decision
 ```
 
-- **Run** (on the agent's card). For **Reads and reports** you give a project, a provider and a task, and the run starts. For the
-  other modes you also pick a workspace. Parley makes a card from your task and starts it at once. The first line of the task is
-  the card's title.
+- **Run** (on the agent's card) uses its saved timer. If the agent has several timers, pick one. To give it a new task, use
+  **Run a different task**. For an agent with no timer, **Run** already opens this form. Pick the project, provider and task,
+  and for the session modes pick a workspace as well. Parley makes a board card from the first line of the task in those modes.
 - **Schedule → On a timer.** The same, at the times you set.
 - **Assign an agent** (on a Backlog card; the button reads **Delegate…** after the first time). Pick one of your agents under
   **Your agents**, then click **Delegate**. The card starts in 2 minutes. Until then it shows **Start now** and **Cancel**.
@@ -112,13 +113,14 @@ Click **Schedule** on the agent's card, or **New schedule** in **Agents → Sche
 | Field | What it means |
 |---|---|
 | **When** | **Every hour**, **Every day**, **Weekdays**, **Mondays**, **Every 30 min** or **Other…**. Times are your local time. |
-| Interval | **Reads and reports**: from 15 minutes to 7 days. Other modes: at most once a day. |
-| **Start without me** | Only for the two session modes, and required there. You agree that a session may start when you are not at the Mac. |
+| Interval | 15 minutes to 7 days in every mode. The form estimates the number of starts per day and shows the upcoming times. |
 | **Workspace** | Required for the two session modes: the card and the session belong to it. |
+| **Provider** and **Model** | Choose the provider and optionally a specific model. Otherwise the provider's default model is used. |
 | **Stops after** | 7 or 30 days. Then the schedule pauses. **Resume** starts a new period. |
 | **Task** | What to do each time, up to 2000 characters. |
 
-A schedule runs while Parley is open.
+Saving a timer gives it permission to start while Parley is open. Click **Run now** in an active timer's row to use its saved
+task, project, workspace, provider and model. The run appears in the timer's **History**, and its next scheduled time stays the same.
 
 - **You closed the window.** Parley keeps running, and so do schedules.
 - **You quit Parley (⌘Q).** It asks first if sessions are live. Then it stops its host, with all sessions and runs. Nothing starts
@@ -143,11 +145,11 @@ at the next time.
 | `previous card still open` | The last card from this schedule is still waiting or working. |
 | `low memory` | The Mac is under critical memory pressure. |
 | `daily time limit reached` | All **Reads and reports** runs used 180 minutes in the last 24 hours. |
-| `provider limit nearly used` | A subscription limit window is 90% used or more. |
+| `provider limit nearly used` | A recent subscription reading shows 90% used or more. |
 
 ### When a schedule pauses
 
-When Parley pauses a schedule, it shows a notice. Fix the cause, then switch the schedule on again (**Resume**).
+When Parley pauses a schedule, it shows a notice. Fix the cause, then click **Resume**.
 
 | Status | Why |
 |---|---|
@@ -159,6 +161,7 @@ When Parley pauses a schedule, it shows a notice. Fix the cause, then switch the
 | `paused · the agent file is missing or not valid` | The file was removed or broken. |
 | `paused · something outside the agent's tools ran` | A safety stop. It also pauses other schedules on the same CLI. |
 | `paused · the workspace is archived` | Its workspace is archived. |
+| The timer can't use its saved provider or target | Check the explanation in **Schedules**, then choose a compatible provider or workspace. |
 | `paused · the card could not run` | The card failed, or the provider or workspace was not ready. |
 | `paused · the card needs your attention` | For example the session reported failed, or showed no activity for 2 hours. |
 
@@ -277,7 +280,7 @@ in **New session or room**, then click **Save as recipe…**.
 ### 3. A bug fix waiting in the morning
 
 - **Agent:** Bug fixer (example), **Works on its own**.
-- **Start:** **On a timer**, **Every day**, `02:00`, **Start without me**, a workspace, **Stops after** 7 days.
+- **Start:** **On a timer**, **Every day**, `02:00`, a workspace, **Stops after** 7 days.
 - **Task:**
 
   ```
@@ -289,7 +292,7 @@ in **New session or room**, then click **Save as recipe…**.
 
 Know this before you start:
 
-- The Mac must be awake and Parley open at 02:00, or the run happens after wake.
+- For a start at 02:00, keep the Mac awake and Parley open. A missed start can run after wake or when Parley opens again.
 - The copy holds committed files only. Installed dependencies are not in it, and in Parley's sandbox the agent cannot download
   them. Expect some checks to be reported as not run.
 - Every night is a new card made from the last commit. Delete or pause the schedule after you have the fix, or it does the same job
@@ -320,6 +323,16 @@ Know this before you start:
 | **Works on its own** | The board card shows the branch name and the number of changed files |
 | A schedule or a rule | Its row in **Agents → Schedules** → **History** |
 
+**Agents → Runs** shows runs that need your attention first, followed by work in progress and recent outcomes. Open a row for
+its task, report or reason. When **Open session** is available, it selects the session in the **Agents** group of the workspace
+it belongs to. That group also has a section for closed agent sessions.
+
+In **Review**, read the report preview on the card and click **View result** for the full report, author, time and artifact
+paths when available. If a review rule also produced a report, it appears under its own heading. Click **Show changes** to
+load the available diff. The panel names its source, such as the session's worktree or the saved result from an agent's copy.
+Changes in the shared project folder can include work by other people. You can close the panel and decide whether to
+**Accept** or **Return** the card later.
+
 When a run in a session starts from **Run**, a schedule or a column rule in a git project, the session gets its own worktree. With
 **Assign an agent** it does so only if you tick **Own worktree**.
 
@@ -347,7 +360,7 @@ If the branch name was already taken, Parley keeps the changes under a `refs/par
 | **Works on its own** attempt | 60 minutes of clock time, sleep included |
 | Timer schedules | 20 |
 | Failed **Reads and reports** runs in a row before a pause | 3 |
-| Wait before a card starts | 2 minutes (not for **Run**) |
+| Countdown for automatic board cards | 2 minutes. **Run** and **Run now** start without a countdown. |
 | Starts from the board, per workspace | 6 per hour, 30 seconds apart |
 | Board runs working at once, per workspace | 3 |
 | Cards waiting to start, per workspace | 20, for up to 24 hours |
@@ -359,8 +372,13 @@ What an agent can see and do:
 
 - **Reads and reports** can read files that git tracks and the git log, as far as you ticked **Files** and **Git history**. It has
   no shell, cannot edit, and gets no other tools. Secrets committed to git are readable.
-- **Works in a session** is an ordinary session of its CLI with the agent's instructions as its role. It can do what that session
-  can, and asks for approvals as usual. The **Files** and **Git history** boxes do not limit it.
+- A **Works in a session** timer uses a restricted session, including when you click **Run now** on its row. Claude can read
+  and make permitted edits within the working folder. Codex confines writes to the working folder and runs commands with
+  networking disabled. Read-only roles keep their limits. Requests outside the profile are denied. When Parley receives an
+  approval request, it stops the run and records the reason in **Runs**. The CLI can also deny an operation directly and the
+  agent can describe that limit in its report.
+- **Run a different task**, **Assign an agent** and column rules use the CLI's ordinary session permissions in
+  **Works in a session** mode, with the usual approval prompts.
 - **Works on its own** edits its copy without asking. Any question, approval request, sign-in prompt or usage limit stops it, and
   the card returns to Backlog with the reason.
   - In Parley's sandbox (macOS) it writes only to its copy and a temporary folder, cannot read your home folder apart from
@@ -373,7 +391,7 @@ What an agent can see and do:
 | What you see | Why | What to do |
 |---|---|---|
 | A schedule did not run at its time | Parley was quit or the Mac was asleep | It runs once after start or wake. Keep Parley open. |
-| **Save** is greyed out on a schedule | A field is missing, or **Start without me** is not ticked, or there is no workspace | Fill them in. Session modes run at most once a day. |
+| **Save** is greyed out on a schedule | A required field is missing, the provider is unavailable, or the first run would be after the schedule expires | Check the form. Choose an earlier start or 30 days if the first run is too late. |
 | Last result `skipped · …` | See [When a time is skipped](#when-a-time-is-skipped) | Usually nothing. It tries again. |
 | The schedule is paused | See [When a schedule pauses](#when-a-schedule-pauses) | Read **History** or **Runs**, fix, **Resume**. |
 | A reading agent cannot use your provider | **Reads and reports** needs Claude, GLM or your own provider on Claude Code | See [which providers can run which mode](#which-providers-can-run-which-mode). Update Claude Code if asked. |
