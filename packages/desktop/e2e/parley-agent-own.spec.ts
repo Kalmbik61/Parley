@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DispatchView } from '@parley/protocol';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { expectReviewInView } from './review-visibility.js';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
@@ -239,25 +240,7 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
     await snapBoth(electronApp, window, 'own-review-result');
     await showChanges.click();
     await expect(result.getByRole('listitem')).toHaveText([NOTE]);
-    const patch = result.locator('pre');
-    const addedLine = `+${NOTE_LINE}`;
-    await expect(patch).toContainText(addedLine);
-    await patch.scrollIntoViewIfNeeded();
-    await expect(patch).toBeInViewport({ ratio: 1 });
-    // Внутренняя прокрутка патча может скрывать строку даже при видимом <pre>.
-    expect(await patch.evaluate((element, line) => {
-      const node = element.firstChild;
-      const offset = node?.textContent?.indexOf(line) ?? -1;
-      if (node === null || offset === -1) return false;
-      const range = element.ownerDocument.createRange();
-      range.setStart(node, offset);
-      range.setEnd(node, offset + line.length);
-      const frame = element.getBoundingClientRect();
-      element.scrollTop += range.getBoundingClientRect().top - frame.top - element.clientHeight / 2;
-      const text = range.getBoundingClientRect();
-      return text.top >= frame.top && text.bottom <= frame.top + element.clientHeight
-        && text.left >= frame.left && text.right <= frame.left + element.clientWidth;
-    }, addedLine)).toBe(true);
+    await expectReviewInView(result.locator('pre'), `+${NOTE_LINE}`);
     await snapBoth(electronApp, window, 'own-review-changes');
     await ticket.press('Escape');
     await expect(ticket).toHaveCount(0);

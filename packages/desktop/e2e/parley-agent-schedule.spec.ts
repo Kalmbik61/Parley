@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { closeWorkDb, workDb } from '@parley/core';
 import type { BacklogSnapshot, DispatchView, ParleyAgentsMethodResults } from '@parley/protocol';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { expectReviewInView } from './review-visibility.js';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
@@ -420,9 +421,9 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     const previewBody = reviewCard.getByText(summary, { exact: true });
     await expect(reviewCard.getByText(submitted)).toBeVisible();
     await expect(reviewCard).not.toContainText(secondSummary);
-    await viewResult.scrollIntoViewIfNeeded();
-    await expect(viewResult).toBeInViewport({ ratio: 1 });
-    await expect(previewBody).toBeInViewport({ ratio: 1 });
+    await viewResult.evaluate(element => element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }));
+    await expectReviewInView(viewResult);
+    await expectReviewInView(previewBody);
     await snapBoth(electronApp, window, 'board-review-preview', auditShots);
     await viewResult.click();
     const ticket = window.getByRole('dialog', { name: task });
@@ -438,25 +439,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(result.getByText(secondArtifact, { exact: true })).toHaveCount(0);
     await snapBoth(electronApp, window, 'board-review-result', auditShots);
     await result.getByRole('button', { name: 'Show changes', exact: true }).click();
-    const patch = result.locator('pre');
-    const addedLine = `+${change}`;
-    await expect(patch).toContainText(addedLine);
-    await patch.scrollIntoViewIfNeeded();
-    await expect(patch).toBeInViewport({ ratio: 1 });
-    // Проверяем саму строку: <pre> может быть в окне, пока часть патча скрыта его внутренней прокруткой.
-    expect(await patch.evaluate((element, line) => {
-      const node = element.firstChild;
-      const offset = node?.textContent?.indexOf(line) ?? -1;
-      if (node === null || offset === -1) return false;
-      const range = element.ownerDocument.createRange();
-      range.setStart(node, offset);
-      range.setEnd(node, offset + line.length);
-      const frame = element.getBoundingClientRect();
-      element.scrollTop += range.getBoundingClientRect().top - frame.top - element.clientHeight / 2;
-      const text = range.getBoundingClientRect();
-      return text.top >= frame.top && text.bottom <= frame.top + element.clientHeight
-        && text.left >= frame.left && text.right <= frame.left + element.clientWidth;
-    }, addedLine)).toBe(true);
+    await expectReviewInView(result.locator('pre'), `+${change}`);
     await snapBoth(electronApp, window, 'board-review-changes', auditShots);
     await ticket.press('Escape');
     await expect(ticket).toHaveCount(0);
