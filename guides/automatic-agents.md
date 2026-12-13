@@ -24,15 +24,30 @@ A run keeps no memory of earlier runs. Say in the task how far back to look.
 
 ## Choose a mode
 
-| Mode | What it does | What you get | Time limit | Providers |
-|---|---|---|---|---|
-| **Reads and reports** | Reads tracked files and git history. Changes nothing. Creates no card. | A report in **Agents → Runs** | 10 minutes | Claude providers (Claude Code 2.1.337 or newer, GLM) |
-| **Works in a session** | An ordinary agent session, started through a board card | A live session and a card in Review | No fixed limit | Providers that can take a role |
-| **Works on its own** | Works in a copy of the project made from its last commit. Asks no questions. | A branch `agent/<card>-<attempt>` and a card in Review | 60 minutes per attempt | See below |
+| Mode | What it does | What you get | Time limit |
+|---|---|---|---|
+| **Reads and reports** | Reads tracked files and git history. Changes nothing. Creates no card. | A report in **Agents → Runs** | 10 minutes |
+| **Works in a session** | An ordinary agent session, started through a board card | A live session and a card in Review | No fixed limit |
+| **Works on its own** | Works in a copy of the project made from its last commit. Asks no questions. | A branch `agent/<card>-<attempt>` and a card in Review | 60 minutes per attempt |
 
-**Works on its own** needs a git project with at least one commit. It runs with Claude Code 2.1.345 or newer, and on macOS also with
-Codex 0.177.1, Kimi Code 2.8.1 and Qwen Code 0.29.6 or newer, GLM and your own Claude-compatible providers. If a provider cannot
-run it, the form says why.
+**Works on its own** needs a git project with at least one commit.
+
+### Which providers can run which mode
+
+| Provider | **Reads and reports** | **Works in a session** | **Works on its own** |
+|---|---|---|---|
+| Claude, GLM, your own providers that run through Claude Code (for example DeepSeek) | Yes | Yes | Yes |
+| Codex, Qwen Code, Kimi Code | No | Yes | Yes |
+| OpenCode, Grok Build | No | Yes | No |
+
+- On a timer (at most once a day) and from the board, any provider in the table can run an agent that **Works in a session**.
+- **Works on its own** needs macOS. The one exception is a Claude subscription without a connected token.
+- An extra subscription account cannot **Work on its own**.
+- Minimum versions for **Reads and reports**: Claude Code 2.1.337.
+- Minimum versions for **Works on its own**: Claude Code 2.1.345 (also for GLM and your own providers), Codex 0.177.1,
+  Kimi Code 2.8.1, Qwen Code 0.29.6.
+
+If a provider cannot run a mode, the form says why.
 
 ## How an agent starts
 
@@ -343,7 +358,7 @@ What an agent can see and do:
 | **Save** is greyed out on a schedule | A field is missing, or **Start without me** is not ticked, or there is no workspace | Fill them in. Session modes run at most once a day. |
 | Last result `skipped · …` | See [When a time is skipped](#when-a-time-is-skipped) | Usually nothing. It tries again. |
 | The schedule is paused | See [When a schedule pauses](#when-a-schedule-pauses) | Read **History** or **Runs**, fix, **Resume**. |
-| A reading agent cannot use your provider | **Reads and reports** needs a Claude provider | Pick one, and update Claude Code if asked. |
+| A reading agent cannot use your provider | **Reads and reports** needs Claude, GLM or your own provider on Claude Code | See [which providers can run which mode](#which-providers-can-run-which-mode). Update Claude Code if asked. |
 | The card says "Waits: …" | A board limit, or another card is starting | Wait, or finish other runs. |
 | "Not started: Parley was closed or the Mac was asleep when it was due" | The countdown ran out while you were away for more than 30 minutes | **Start again** |
 | "Failed: the agent asked a question" or "…asked for an approval" | **Works on its own** cannot ask | Make the task more exact, then **Start again**. |
