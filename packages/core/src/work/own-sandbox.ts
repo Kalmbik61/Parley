@@ -1,0 +1,422 @@
+/**
+ * Общая песочница Parley для режима `own` (Р2, Р3, Р6, Р7, Р10 спеки `docs/specs/2026-12-11-own-sandbox-design.md`,
+ * задача 12.1 плана этапа 12): профиль macOS `sandbox-exec` и команда запуска CLI под ним.
+ *
+ * Текст профиля постоянный: все пути и порты уходят в `sandbox-exec` параметрами `-D КЛЮЧ=значение`, каждый — отдельным
+ * элементом argv, и в текст профиля не попадают. Поэтому путь с пробелом, кавычкой, `)` или переводом строки сломать
+ * профиль не может, а экранировать нечего. От входа текст зависит только числом путей в списках `readAllow` и `readDeny`
+ * (имена параметров `READ_ALLOW_<i>`, `READ_DENY_<i>`) и наличием порта своего провайдера.
+ *
+ * Окружение запуска, прокси, скрипт проб и добивание процессов — не здесь (задачи 12.2–12.4, 12.6).
+ */
+
+import { createHash } from 'node:crypto';
+import { realpath, rm, writeFile } from 'node:fs/promises';
+import { userInfo } from 'node:os';
+import path from 'node:path';
+
+export interface OwnSandboxInput {
+  /** Копия проекта: запись разрешена. Внутри `attempt`. */
+  copy: string;
+  /** Папка состояния запуска (дом и вход CLI): запись разрешена. Внутри `attempt`, рядом с копией. */
+  state: string;
+  /** Папка попытки: чтение разрешено, запись — нет; здесь лежат профиль и метка самопроверки. */
+  attempt: string;
+  /** Метка запуска — несуществующее mach-имя `dev.parley.own.<id>` (Р9): по ней хост узнаёт процессы этого запуска. */
+  runService: string;
+  /** Порт хоста Parley на `localhost` (канал MCP и хуки). */
+  hostPort: number;
+  /** Порт CONNECT-прокси хоста на `localhost`. */
+  proxyPort: number;
+  /** Порт своего адреса провайдера, если он `localhost`/`127.0.0.1` (Р6). */
+  providerPort?: number;
+  /**
+   * Терминал запуска — slave pty, который хост выдал CLI (`/dev/ttysN`): его можно открыть по имени и звать `ioctl`
+   * (`stty`, сырой режим), чужие терминалы — нет. Без него унаследованные stdin/stdout читаются и пишутся, но `ioctl`
+   * на них — отказ. `OWN_SANDBOX_TTY_FROM_WRAPPER` — имя узнаёт обёртка (`OWN_SANDBOX_TTY_WRAPPER`) уже в pty, до
+   * `sandbox-exec`: node-pty сообщает имя slave только после старта процесса (задача 12.4).
+   */
+  tty?: string;
+  /** Белый список чтения внутри закрытых папок (инструменты и каталог CLI, Р7). Несуществующие пропускаются. */
+  readAllow: readonly string[];
+  /** Явный запретный список чтения (Р7): идёт последним и побеждает белый список. */
+  readDeny: readonly string[];
+  /**
+   * Проект-источник: закрыт на чтение целиком, и вне дома тоже (вложенные `.env`, код, история). Белый список может открыть
+   * его части: в разработке код Parley для сервера MCP лежит в рабочей копии Parley, а она сама бывает проектом.
+   */
+  project?: string;
+  /**
+   * Папка состояния Parley проекта (`.parley`): база работ, конфиги MCP других сессий с токенами, журналы, `engine.git`.
+   * Закрыта на чтение поверх белого списка; внутри неё открыты обратно только папка попытки и пути белого списка, лежащие
+   * в ней (файл настроек и конфиг MCP этой сессии).
+   */
+  parleyState?: string;
+  /**
+   * Файл, который обёртка открывает CLI дескриптором `OWN_SANDBOX_INPUT_FD` и сразу удаляет (Claude по подписке, 12.11): вход,
+   * которому нельзя быть ни в окружении, ни в аргументах, ни в файле. Лежит в папке попытки, вне `copy` и `state`.
+   */
+  inputFile?: string;
+  /** Куда будет записан профиль: внутри `attempt`, вне `copy` и `state`. */
+  profileFile: string;
+  /** Исполняемый файл CLI и его аргументы: передаются позиционно и в строку оболочки не попадают. */
+  cli: string;
+  args: readonly string[];
+  /**
+   * Короткий запуск того же CLI перед основным (`OwnCliAdapter.prelude`): слова попадают в строку оболочки, поэтому только
+   * строчные латинские буквы и `-`.
+   */
+  prelude?: readonly string[];
+  /** Дом настоящего пользователя; по умолчанию — из каталога пользователей, а не из `HOME` процесса. */
+  home?: string;
+}
+
+export interface OwnSandbox {
+  /** Текст профиля: записать `writeOwnSandboxProfile` в `profileFile`. */
+  text: string;
+  /** Настоящий путь файла профиля. */
+  profileFile: string;
+  /**
+   * `/usr/bin/sandbox-exec -f <профиль> -D … /bin/sh -c '<самопроверка> && exec "$@"' sh <метка> <проба> <cli> <args…>`;
+   * с терминалом из обёртки — `/bin/sh -c '<обёртка>' sh -f <профиль> -D … <то же>`.
+   */
+  argv: string[];
+  /** Настоящие пути папок запуска. */
+  copy: string;
+  state: string;
+  attempt: string;
+}
+
+export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+
+/** Код выхода, которым самопроверка отказывает запуск (EX_CONFIG): CLI при этом не стартует. */
+export const OWN_SANDBOX_PREFLIGHT_EXIT = 78;
+
+/** Вход `tty`: имя терминала узнаёт обёртка в pty перед `sandbox-exec` (задача 12.4). */
+export const OWN_SANDBOX_TTY_FROM_WRAPPER = 'from-wrapper';
+
+/**
+ * Обёртка терминала (задача 12.4): pty хоста запускает её вне песочницы, она узнаёт свой терминал (`tty` по stdin — slave
+ * pty) и сразу заменяется на `sandbox-exec` с `-D TTY=<имя>` первым параметром (`sandbox-exec` принимает `-D` и до `-f`,
+ * проверено). Имя сверяется с форматом `TTY` из 12.1 (`/dev/ttys` и 1–6 цифр); нет терминала или чужой формат — отказ
+ * кодом самопроверки, без песочницы CLI не стартует. Остальные аргументы `sandbox-exec` — позиционно (`"$@"`).
+ * Обёртка работает вне песочницы с `cwd` в копии, поэтому ни одной команды по `PATH`: относительная запись `PATH` хоста
+ * исполнила бы файл агента из копии без профиля. `tty` и `sleep` — абсолютным путём, остальное — встроенные команды `sh`.
+ *
+ * `tty` спрашивается до пяти раз (12.9): однажды она не нашла терминал у исправного запуска. Причина не найдена, повтор —
+ * страховка; в тексте отказа остаётся её код.
+ */
+export const OWN_SANDBOX_TTY_WRAPPER = [
+  'i=0',
+  `until t=$(/usr/bin/tty); do c=$?; i=$((i+1)); if [ $i -ge 5 ]; then echo "parley own sandbox: no terminal (tty exit $c)" >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi; /bin/sleep 0.05; done`,
+  'n=${t#/dev/ttys}',
+  `case $n in ''|*[!0-9]*) echo 'parley own sandbox: unexpected terminal name' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT};; esac`,
+  `if [ "/dev/ttys$n" != "$t" ] || [ \${#n} -gt 6 ]; then echo 'parley own sandbox: unexpected terminal name' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
+  `exec ${SANDBOX_EXEC} -D "TTY=$t" "$@"`,
+].join('\n');
+
+/** Дескриптор CLI, из которого он читает `OwnSandboxInput.inputFile`. */
+export const OWN_SANDBOX_INPUT_FD = 3;
+
+/**
+ * Необязательный шаг перед `OWN_SANDBOX_TTY_WRAPPER` (12.11): файл открыт дескриптором и удалён до `sandbox-exec`. Дескриптор
+ * открывает обёртка, а не хост: node-pty закрывает процессу всё, кроме терминала. Команды — абсолютным путём, как в обёртке.
+ */
+const INPUT_FILE_STEP = [
+  'f=$1; shift',
+  `if [ ! -f "$f" ] || [ ! -r "$f" ]; then echo 'parley own sandbox: the sign-in file is missing' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
+  `exec ${OWN_SANDBOX_INPUT_FD}<"$f"`,
+  `/bin/rm -f "$f" || { echo 'parley own sandbox: the sign-in file was not removed' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; }`,
+].join('\n');
+
+const RUN_SERVICE_PREFIX = 'dev.parley.own.';
+const RUN_SERVICE = /^dev\.parley\.own\.[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const TTY = /^\/dev\/ttys[0-9]{1,6}$/;
+
+/** Метка запуска для `RUN_SERVICE`: только латиница, цифры, `-` и `_`, без точек — имя не выйдет за `dev.parley.own.`. */
+export function ownSandboxRunService(id: string): string {
+  const name = `${RUN_SERVICE_PREFIX}${id}`;
+  if (!RUN_SERVICE.test(name)) throw new Error(`own sandbox: bad run id ${JSON.stringify(id)}`);
+  return name;
+}
+
+/**
+ * Имя файла самопроверки с id запуска: проба в копии с общим именем удалила бы одноимённый файл проекта человека, и
+ * удаление ушло бы в ветку.
+ */
+function markerName(runService: string): string {
+  if (!RUN_SERVICE.test(runService)) throw new Error(`own sandbox: bad run service ${JSON.stringify(runService)}`);
+  return `.parley-preflight-${runService.slice(RUN_SERVICE_PREFIX.length)}`;
+}
+
+/**
+ * Файл-метка самопроверки в папке попытки (вне копии и `state`): самопроверка пытается его создать и должна получить
+ * отказ. Если после запуска он есть — профиль пустил запись наружу: хост удаляет метку и отказывает запуск.
+ */
+export const ownSandboxPreflightMarker = (attempt: string, runService: string): string => path.join(attempt, markerName(runService));
+
+/**
+ * Самопроверка Р10 в том же экземпляре песочницы, до CLI. Пути приходят позиционно (`$1` — метка в папке попытки, `$2` —
+ * проба в копии) и в текст не попадают. Итог решает наличие файлов, а не код записи: перенаправление `2>/dev/null` при
+ * отказе в `/dev/null` пропускает саму запись, и проверка по коду прошла бы впустую. Так любой сбой — отказ запуска.
+ * Каждая запись — в подоболочке: отказ перенаправления у `:` иначе завершает всю оболочку. Метку в папке попытки
+ * самопроверка не удаляет: по ней хост видит слабый профиль; перед запуском её быть не должно.
+ */
+const PREFLIGHT = [
+  'm=$1 c=$2; shift 2',
+  '(: >"$m") 2>/dev/null',
+  `if [ -e "$m" ]; then echo 'parley own sandbox: preflight failed: a write outside the copy was allowed' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
+  '/bin/rm -f "$c" 2>/dev/null; (: >"$c") 2>/dev/null',
+  `if [ ! -f "$c" ] || ! /bin/rm "$c"; then echo 'parley own sandbox: preflight failed: a write into the copy was refused' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
+].join('\n');
+
+const inside = (parent: string, child: string): boolean => {
+  const rel = path.relative(parent, child);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+};
+const strictlyInside = (parent: string, child: string): boolean => child !== parent && inside(parent, child);
+/** Системные папки: закрытие их предка на чтение не даёт стартовать ни одной программе. */
+const SYSTEM_FOLDERS = ['/bin', '/usr', '/System', '/private/etc', '/Library'];
+
+/** Настоящий путь существующей папки запуска; нет — ошибка: запускать не во что. */
+async function required(name: string, value: string): Promise<string> {
+  try {
+    return await realpath(value);
+  } catch (error) {
+    throw new Error(`own sandbox: ${name} ${JSON.stringify(value)} does not exist`, { cause: error });
+  }
+}
+
+/** Настоящий путь пути, который может ещё не существовать: настоящий путь ближайшего существующего предка плюс остаток. */
+async function loose(value: string): Promise<string> {
+  const absolute = path.resolve(value);
+  try {
+    return await realpath(absolute);
+  } catch {
+    const parent = path.dirname(absolute);
+    return parent === absolute ? absolute : path.join(await loose(parent), path.basename(absolute));
+  }
+}
+
+/** Настоящий путь файла профиля: папка — по `realpath`, имя — как есть (ссылку на месте файла не раскрываем). */
+async function profilePath(value: string): Promise<string> {
+  const absolute = path.resolve(value);
+  return path.join(await required('profile folder', path.dirname(absolute)), path.basename(absolute));
+}
+
+function port(name: string, value: number): string {
+  if (!Number.isInteger(value) || value < 1 || value > 65535) throw new Error(`own sandbox: bad ${name} ${value}`);
+  return String(value);
+}
+
+/** Чего в профиле сколько: текст зависит только от этого, не от значений путей и портов. */
+interface ProfileShape {
+  allow: number;
+  deny: number;
+  /** Пути белого списка внутри папки состояния Parley (`READ_INNER_<i>`): открываются обратно после её закрытия. */
+  inner: number;
+  providerPort: boolean;
+  tty: boolean;
+  project: boolean;
+  parleyState: boolean;
+}
+
+/** Текст профиля. Зависит только от `ProfileShape`, не от значений путей и портов. */
+function profileText(shape: ProfileShape): string {
+  const { allow: allowCount, deny: denyCount, inner: innerCount, providerPort, tty } = shape;
+  const params = (filter: string, prefix: string, count: number): string =>
+    Array.from({ length: count }, (_, i) => `\n  (${filter} (param "${prefix}_${i}"))`).join('');
+  return `(version 1)
+; Parley shared sandbox for own mode (docs/specs/2026-12-11-own-sandbox-design.md, task 12.1). Parameters only via -D.
+(deny default)
+
+; --- processes (R2) ---
+(allow process-exec)                    ; the CLI and any command of the agent
+(allow process-fork)                    ; shells and children
+(allow signal (target same-sandbox))    ; own children and Ctrl-C; never processes outside this sandbox
+(deny signal (signal-number SIGCONT))   ; the host freezes this run before killing it (R9): nobody inside may wake it up
+(allow sysctl-read)                     ; hw.ncpu, kern.osrelease: node does not start without them
+; Other processes of the user: their argv and environment hold the tokens of other Parley sessions. Both rules are
+; needed: kern.procargs2 of another process is refused only with the process-info rule too, and (target others)
+; would leave processes of the same process group open.
+(deny process-info* (require-not (target same-sandbox)))   ; proc_pidinfo, proc_pidpath, proc_listpids, lsof
+(deny sysctl-read (sysctl-name-prefix "kern.procargs") (sysctl-name-prefix "kern.proc."))   ; argv, env, process table
+; Inside this sandbox too: the CLI got its sign-in or key in the starting environment, and a command of the agent would
+; read it from there (kern.procargs2). Every process sees only itself.
+(deny process-info-pidinfo (require-not (target self)))
+
+; --- read (R7): the system yes; home, shared temporary folders, /Users/Shared, /Volumes no ---
+(allow file-read*)
+(deny file-read*
+  (subpath (param "HOME"))              ; settings, logins and data of the human and other programs
+  (subpath "/private/tmp")              ; temporary files of other programs and other agents
+  (subpath "/private/var/folders")      ; per-user system temporary and cache folders (confstr)
+  (subpath "/Users/Shared")
+  (subpath "/Volumes")
+  (subpath "/private/var/log")          ; machine data and state: logs, system databases, shared temporary files
+  (subpath "/private/var/db")
+  (subpath "/private/var/tmp")
+  (subpath "/Library/Application Support")
+  (subpath "/Library/Preferences")      ; also the network and proxy settings that scutil reads without configd
+  (subpath "/Library/Keychains")
+  (subpath "/opt/homebrew/var")         ; Homebrew service data (databases); its etc stays open: Homebrew node and
+  (subpath "/usr/local/var"))           ; git load openssl@3/openssl.cnf and gitconfig from there
+(allow file-read*                       ; what the tools need from there: time zone, xcode-select
+  (subpath "/private/var/db/timezone")
+  (literal "/private/var/db/xcode_select_link")
+  (literal "/Library/Preferences/com.apple.dt.Xcode.plist"))   ; xcrun (cc, make, python3): the accepted license
+(deny iokit-get-properties)             ; machine identity: serial number and hardware UUID (ioreg)${
+  shape.project ? '\n(deny file-read* (subpath (param "PROJECT")))   ; the source project, also outside home; the allow list may reopen parts' : ''
+}
+(allow file-read-metadata (path-ancestors (param "ATTEMPT")))   ; stat of ancestors: realpath and getcwd of the copy
+(allow file-read* (subpath (param "ATTEMPT")))                   ; copy, state, profile and preflight marker${
+  allowCount
+    ? `\n(allow file-read*                       ; developer tools and the CLI install folder, by subfolder${params('subpath', 'READ_ALLOW', allowCount)})` +
+      `\n(allow file-read-metadata               ; stat of their ancestors: the Qwen launcher does cd into ../ of its folder${params('path-ancestors', 'READ_ALLOW', allowCount)})`
+    : ''
+}
+; Parley state: other sessions with their tokens, map, engine.git. Wins over the allow list. By name for any project (one
+; outside home is readable otherwise), and the whole folder for this project.
+(deny file-read* (regex #"/\\.(parley|harnas)/(works|history|local)(/|$)"))${
+  shape.parleyState ? '\n(deny file-read* (subpath (param "PARLEY_STATE")))' : ''
+}
+(allow file-read* (subpath (param "ATTEMPT")))                   ; the attempt inside it again${
+  innerCount ? `\n(allow file-read*                       ; allow-list paths inside it: this session's settings and MCP config${params('subpath', 'READ_INNER', innerCount)})` : ''
+}${
+  denyCount ? `\n(deny file-read*                        ; explicit deny list: last, so it wins over the allow list${params('subpath', 'READ_DENY', denyCount)})` : ''
+}
+
+; --- write (R3): only the copy and state ---
+(allow file-write* (subpath (param "COPY")) (subpath (param "STATE")))
+; Not the roots themselves: a copy renamed away and replaced by a link would make the host capture files from outside.
+; A literal deny below the subpath allow wins for the root only (same operation, the last matching rule).
+(deny file-write* (literal (param "COPY")) (literal (param "STATE")))
+(allow file-write-data (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))   ; shells and node
+
+; --- terminal: only this run's own; no other terminals and no nested pty (no /dev/ptmx, no pseudo-tty) ---
+; SBPL has no filter for "a pty of this run": a /dev/ttys* rule would let the agent read what the human types into
+; another terminal and write onto its screen. Reading and writing the inherited stdin/stdout need no rule; ioctl on
+; them (stty, raw mode) needs TTY. The allow names file-read-data: an operation-specific deny wins over (allow file-read*).
+(deny file-read-data (regex #"^/dev/(tty.|pty|ptmx|console|cu\\.)"))${
+  tty ? `\n(allow file-read-data file-write-data file-ioctl (literal (param "TTY")))   ; the run's own terminal` : ''
+}
+
+; --- mach services: no LaunchServices, Apple Events, launchd jobs or keychain ---
+(allow mach-lookup
+  (global-name "com.apple.system.opendirectoryd.libinfo")   ; getpwuid: user name and home
+  (global-name (param "RUN_SERVICE")))                      ; run label (R9): no such service; the host finds this run's processes by it
+
+; --- network (R6): only the host channel and the proxy on localhost ---
+(allow network-outbound (remote ip (string-append "localhost:" (param "HOST_PORT"))))
+(allow network-outbound (remote ip (string-append "localhost:" (param "PROXY_PORT"))))${
+  providerPort ? `\n(allow network-outbound (remote ip (string-append "localhost:" (param "PROVIDER_PORT"))))   ; the provider's own address on localhost` : ''
+}
+`;
+}
+
+/**
+ * Версия профиля для отметки хоста «проверено на этой версии macOS» (задача 12.2): отпечаток текста со всеми
+ * необязательными правилами. Меняется с любым правилом профиля и не зависит от путей (они уходят только в `-D`).
+ */
+export const OWN_SANDBOX_PROFILE_VERSION = createHash('sha256')
+  .update(profileText({ allow: 1, deny: 1, inner: 1, providerPort: true, tty: true, project: true, parleyState: true }))
+  .digest('hex').slice(0, 16);
+
+/**
+ * Профиль и команда запуска под ним. Пути — настоящие (`realpath`): профиль сравнивает настоящие пути, а `/tmp` на
+ * macOS — это `/private/tmp`. Несуществующие `copy`, `state`, `attempt` — ошибка; несуществующий путь белого списка
+ * пропускается; путь запретного списка, которого ещё нет, закрывается по пути от настоящего предка.
+ * Ничего не пишет: профиль записывает `writeOwnSandboxProfile`.
+ */
+export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSandbox> {
+  const attempt = await required('attempt', input.attempt);
+  const copy = await required('copy', input.copy);
+  const state = await required('state', input.state);
+  if (!strictlyInside(attempt, copy) || !strictlyInside(attempt, state) || inside(copy, state) || inside(state, copy)) {
+    throw new Error('own sandbox: copy and state must be separate folders inside the attempt folder');
+  }
+  const profileFile = await profilePath(input.profileFile);
+  if (!strictlyInside(attempt, profileFile) || inside(copy, profileFile) || inside(state, profileFile)) {
+    throw new Error('own sandbox: the profile must lie in the attempt folder, outside the copy and state');
+  }
+  const marker = markerName(input.runService);
+  const wrapper = input.tty === OWN_SANDBOX_TTY_FROM_WRAPPER;
+  if (input.tty !== undefined && !wrapper && !TTY.test(input.tty)) throw new Error(`own sandbox: bad tty ${JSON.stringify(input.tty)}`);
+  const inputFile = input.inputFile === undefined ? undefined : await required('input file', input.inputFile);
+  if (inputFile !== undefined && (!wrapper || !strictlyInside(attempt, inputFile) || inside(copy, inputFile) || inside(state, inputFile))) {
+    throw new Error('own sandbox: the input file needs the terminal wrapper and must lie in the attempt folder, outside the copy and state');
+  }
+  const home = await required('home', input.home ?? userInfo().homedir);
+
+  const readAllow: string[] = [];
+  for (const entry of input.readAllow) {
+    const real = await realpath(entry).catch(() => undefined);
+    if (real !== undefined && !readAllow.includes(real)) readAllow.push(real);
+  }
+  const readDeny: string[] = [];
+  for (const entry of input.readDeny) {
+    const real = await loose(entry);
+    // Запрет предка попытки закрыл бы и копию: CLI не стартует с непонятной причиной.
+    if (inside(real, attempt)) throw new Error(`own sandbox: readDeny ${JSON.stringify(entry)} covers the attempt folder`);
+    if (!readDeny.includes(real)) readDeny.push(real);
+  }
+  // Проект и состояние Parley закрываются целиком, попытка внутри открывается обратно. Папка, в которой лежат системные,
+  // закрыла бы саму систему: CLI не стартует с непонятной причиной.
+  const closed = async (name: string, value: string | undefined): Promise<string | undefined> => {
+    if (value === undefined) return undefined;
+    const real = await loose(value);
+    if (SYSTEM_FOLDERS.some(folder => inside(real, folder))) throw new Error(`own sandbox: ${name} ${JSON.stringify(value)} covers system folders`);
+    return real;
+  };
+  const project = await closed('project', input.project);
+  const parleyState = await closed('parleyState', input.parleyState);
+  const inner = parleyState === undefined ? [] : readAllow.filter(entry => strictlyInside(parleyState, entry));
+
+  const defines: Array<[string, string]> = [
+    ['HOME', home],
+    ['ATTEMPT', attempt],
+    ['COPY', copy],
+    ['STATE', state],
+    ['RUN_SERVICE', input.runService],
+    ['HOST_PORT', port('hostPort', input.hostPort)],
+    ['PROXY_PORT', port('proxyPort', input.proxyPort)],
+    ...(input.providerPort === undefined ? [] : [['PROVIDER_PORT', port('providerPort', input.providerPort)] as [string, string]]),
+    ...(input.tty === undefined || wrapper ? [] : [['TTY', input.tty] as [string, string]]),
+    ...readAllow.map((value, i): [string, string] => [`READ_ALLOW_${i}`, value]),
+    ...readDeny.map((value, i): [string, string] => [`READ_DENY_${i}`, value]),
+    ...(project === undefined ? [] : [['PROJECT', project] as [string, string]]),
+    ...(parleyState === undefined ? [] : [['PARLEY_STATE', parleyState] as [string, string]]),
+    ...inner.map((value, i): [string, string] => [`READ_INNER_${i}`, value]),
+  ];
+  const words = input.prelude ?? [];
+  if (!words.every(word => /^[a-z-]+$/.test(word))) throw new Error('own sandbox: bad prelude');
+  const prelude = words.length === 0 ? '' : ` && "$1" ${words.join(' ')}`;
+  const sandboxArgs = [
+    '-f', profileFile,
+    ...defines.flatMap(([key, value]) => ['-D', `${key}=${value}`]),
+    '/bin/sh', '-c', `${PREFLIGHT}${prelude} && exec "$@"`, 'sh',
+    path.join(attempt, marker), path.join(copy, marker),
+    input.cli, ...input.args,
+  ];
+  const argv = !wrapper ? [SANDBOX_EXEC, ...sandboxArgs]
+    : inputFile === undefined ? ['/bin/sh', '-c', OWN_SANDBOX_TTY_WRAPPER, 'sh', ...sandboxArgs]
+      : ['/bin/sh', '-c', `${INPUT_FILE_STEP}\n${OWN_SANDBOX_TTY_WRAPPER}`, 'sh', inputFile, ...sandboxArgs];
+  const text = profileText({
+    allow: readAllow.length, deny: readDeny.length, inner: inner.length, providerPort: input.providerPort !== undefined,
+    tty: input.tty !== undefined, project: project !== undefined, parleyState: parleyState !== undefined,
+  });
+  return { text, profileFile, argv, copy, state, attempt };
+}
+
+/**
+ * Записать профиль в `profileFile` (папка попытки, вне копии и `state`). Ссылку или файл на этом месте сначала
+ * удаляет (саму ссылку, не цель), затем создаёт новый файл (`wx`): запись не уйдёт по подложенной ссылке.
+ */
+export async function writeOwnSandboxProfile(sandbox: OwnSandbox): Promise<void> {
+  const real = await profilePath(sandbox.profileFile);
+  if (real !== sandbox.profileFile || inside(sandbox.copy, real) || inside(sandbox.state, real)) {
+    throw new Error('own sandbox: the profile path moved inside the copy or state');
+  }
+  await rm(real, { force: true });
+  await writeFile(real, sandbox.text, { flag: 'wx', mode: 0o600 });
+}

@@ -270,6 +270,9 @@ export async function mirrorProjectTrust(
   );
 }
 
+/** Запись «ключ одобрен» файла состояния Claude Code: он сверяет последние 20 символов `ANTHROPIC_API_KEY` (К17). */
+export const apiKeyApproval = (key: string): { approved: string[]; rejected: string[] } => ({ approved: [key.slice(-20)], rejected: [] });
+
 /**
  * Режим `api-key`: Claude Code спрашивает про ключ, пока его хвост не записан в `customApiKeyResponses`
  * (спека 6.2, К17). Ключ — `approved = [последние 20 символов]`; `null` убирает поле. Остальные поля не
@@ -286,7 +289,7 @@ export async function syncApiKeyApproval(id: string, key: string | null, home = 
         delete data['customApiKeyResponses'];
         return true;
       }
-      const next = { approved: [key.slice(-20)], rejected: [] as string[] };
+      const next = apiKeyApproval(key);
       if (JSON.stringify(data['customApiKeyResponses']) === JSON.stringify(next)) return false;
       data['customApiKeyResponses'] = next;
       return true;

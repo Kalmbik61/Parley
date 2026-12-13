@@ -30,9 +30,10 @@ export function silentEndingText(sessionId: string, ending: SilentEnding | { kin
   }
 }
 
-/** Напоминание самой сессии, кончившей ход без `report`; `recipients` — кому она может написать. */
+/** Напоминание самой сессии, кончившей ход без `report`; `recipients` — кому она может написать, пусто — некому. */
 export function nudgeText(recipients: readonly string[]): string {
-  return `You ended your turn without calling report. Call report {status: "done" | "failed", summary: "…"}, or tell ${recipients.join(', ')} what blocks you with send_message.`;
+  const tell = recipients.length === 0 ? '' : `, or tell ${recipients.join(', ')} what blocks you with send_message`;
+  return `You ended your turn without calling report. Call report {status: "done" | "failed", summary: "…"}${tell}.`;
 }
 
 /** Самое новое письмо-задание сессии (`isTaskLetter`) в любой комнате; `null` — задание было из создания. */
@@ -128,6 +129,8 @@ function coordinates(map: WorkMap, session: WorkSession): boolean {
  * напоминания сессия не написала ни одного письма (написала — отметка без письма). Дальше в задании — `null`.
  * Сессия без письма-задания, которую завёл человек (не `create_session` другой сессии), не получает напоминания:
  * она ещё ждёт свою часть от ведущего или решения человека, задания у неё нет. Черновик человека хост проверяет сам.
+ * Исключение — запуск доски (`origin: 'board'`) вне живых комнат: задание у него в брифе запуска. Напоминание он
+ * получает и без получателей; тогда второй раз ставится отметка без письма.
  */
 export function silentTurnStep(map: WorkMap, letters: LetterTx, sessionId: string, at: string): 'nudged' | 'told' | null {
   const session = sessionOf(map, sessionId);
@@ -135,10 +138,12 @@ export function silentTurnStep(map: WorkMap, letters: LetterTx, sessionId: strin
   if (swarmOfSession(map, sessionId) !== null || coordinates(map, session)) return null;
   if (letters.unreadFor(sessionId).length > 0) return null;
   const task = lastTaskLetter(map, letters, sessionId);
-  if (task === null && (session.createdBy == null || session.createdBy === '' || session.createdBy === HUMAN)) return null;
+  const boardTask = session.origin === 'board' &&
+    !map.rooms.some((room) => !isRoomArchived(room) && room.members.includes(sessionId));
+  if (task === null && !boardTask && (session.createdBy == null || session.createdBy === '' || session.createdBy === HUMAN)) return null;
   if (hasCurrentResult(session, task)) return null;
   const to = reportRecipients(map, letters, sessionId).map((recipient) => recipient.id);
-  if (to.length === 0) return null;
+  if (to.length === 0 && !boardTask) return null;
   const mark = markFor(session, task);
   if (mark.told.includes('turn')) return null;
   if (mark.nudgedAt === null) {
@@ -147,7 +152,7 @@ export function silentTurnStep(map: WorkMap, letters: LetterTx, sessionId: strin
     return 'nudged';
   }
   session.silentEnding = { ...mark, told: [...mark.told, 'turn'] };
-  if (letters.query({ from: sessionId, sinceAt: mark.nudgedAt, limit: 1 }).length > 0) return null;
+  if (to.length === 0 || letters.query({ from: sessionId, sinceAt: mark.nudgedAt, limit: 1 }).length > 0) return null;
   note(letters, to, silentEndingText(sessionId, { kind: 'turn' }), at);
   return 'told';
 }

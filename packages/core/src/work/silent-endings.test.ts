@@ -45,6 +45,8 @@ describe('тексты тихих концовок', () => {
     expect(silentEndingText('s-05', { kind: 'turn' })).toBe('s-05 ended its turn without a report.');
     expect(nudgeText(['s-01', 's-02'])).toBe(
       'You ended your turn without calling report. Call report {status: "done" | "failed", summary: "…"}, or tell s-01, s-02 what blocks you with send_message.');
+    expect(nudgeText([])).toBe(
+      'You ended your turn without calling report. Call report {status: "done" | "failed", summary: "…"}.');
   });
 });
 
@@ -198,6 +200,43 @@ describe('silentTurnStep', () => {
     letters.markRead('s-02', [map.messages[0]!.id], iso(NOW + 2 * MIN));
     expect(silentTurnStep(map, letters, 's-02', iso(NOW + 5 * MIN))).toBe('nudged');
     expect(map.messages[1]).toMatchObject({ from: PARLEY, to: ['s-02'], text: nudgeText(['s-01']) });
+  });
+});
+
+describe('silentTurnStep: запуск доски', () => {
+  /** Одна живая сессия, запущенная доской: задание в брифе, ни письма-задания, ни создателя, ни комнаты. */
+  const board = () => {
+    const map = emptyMap();
+    addSession(map, { provider: 'claude', label: 'card', task: 'do it', origin: 'board' });
+    map.sessions[0]!.lifecycle = 'active';
+    return { map, letters: mapLetterTx(map).letters };
+  };
+
+  it('получателей нет: одно напоминание, затем отметка без письма, затем тишина', () => {
+    const { map, letters } = board();
+    expect(silentTurnStep(map, letters, 's-01', iso(NOW))).toBe('nudged');
+    expect(map.messages[0]).toMatchObject({ from: PARLEY, to: ['s-01'], text: nudgeText([]) });
+    letters.markRead('s-01', [map.messages[0]!.id], iso(NOW + MIN));
+    expect(silentTurnStep(map, letters, 's-01', iso(NOW + 5 * MIN))).toBeNull();
+    expect(map.sessions[0]!.silentEnding).toEqual({ assignment: null, told: ['turn'], nudgedAt: iso(NOW) });
+    expect(silentTurnStep(map, letters, 's-01', iso(NOW + 10 * MIN))).toBeNull();
+    expect(map.messages).toHaveLength(1);
+  });
+
+  it('в живой комнате без письма-задания и с итогом — тишина; архивная комната не в счёт', () => {
+    const inRoom = board();
+    addSession(inRoom.map, { provider: 'claude', label: 'lead', task: '' });
+    addRoom(inRoom.map, { title: 'Room', creator: 's-02', ownerId: 's-02', members: ['s-01', 's-02'], lead: 's-02' });
+    expect(silentTurnStep(inRoom.map, inRoom.letters, 's-01', iso(NOW))).toBeNull();
+    expect(inRoom.map.messages).toHaveLength(0);
+    inRoom.map.rooms[0]!.archivedAt = iso(NOW);
+    expect(silentTurnStep(inRoom.map, inRoom.letters, 's-01', iso(NOW))).toBe('nudged');
+
+    const done = board();
+    done.map.sessions[0]!.result = 'done';
+    done.map.sessions[0]!.resultAt = iso(NOW - MIN);
+    expect(silentTurnStep(done.map, done.letters, 's-01', iso(NOW))).toBeNull();
+    expect(done.map.messages).toHaveLength(0);
   });
 });
 

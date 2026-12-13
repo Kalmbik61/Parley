@@ -1,5 +1,6 @@
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
+import type { Readable } from 'node:stream';
 
 /** Сырая запись .jsonl. Ни одно поле не обязательно — формат недокументирован. */
 export type RawRecord = Record<string, unknown>;
@@ -34,13 +35,13 @@ export async function forEachJsonlRecord(
   file: string,
   onRecord: (record: RawRecord, lineNo: number) => void,
   signal?: AbortSignal,
-  options: { start?: number } = {},
+  options: { start?: number; input?: Readable } = {},
 ): Promise<JsonlStats> {
   signal?.throwIfAborted();
   const stats: JsonlStats = { lines: 0, parsed: 0, malformed: 0, lastLineMalformed: false };
   const start = options.start ?? 0;
   let partial = start > 0;
-  const input = createReadStream(file, start > 0 ? { encoding: 'utf8', start } : 'utf8');
+  const input = options.input ?? createReadStream(file, start > 0 ? { encoding: 'utf8', start } : 'utf8');
   // Сигнал закрывает интерфейс и тогда, когда цикл ждёт следующего куска файла.
   const rl = createInterface({
     input,

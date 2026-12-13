@@ -186,13 +186,42 @@ describe('узкие исключения добровольно введённ�
       line: 'else env.ANTHROPIC_AUTH_TOKEN = value;',
     },
   ];
+  /** Согласовано ведущим в задаче 12.5 (Р12): только имена переменных, значений нет. */
+  const ownAdapterNames = {
+    file: 'packages/core/src/work/own-adapter.ts',
+    rule: 'ключ GLM вне окружения процесса',
+    line: "secretEnv: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'],",
+  };
+  /** Согласовано ведущим в задаче 12.11 (Р6): список доменов прокси, запроса нет. */
+  const ownTokenDomain = {
+    file: 'packages/core/src/work/own-adapter.ts',
+    rule: 'API провайдеров',
+    line: "proxy: { domains: ['api.anthropic.com'], via: 'env' },",
+  };
 
   it('новые исключения — только согласованные строки GLM', () => {
     expect(
       FRAME_EXCEPTIONS.filter((item) => GLM_RULES.includes(item.rule)).map(
         ({ file, rule, line }) => ({ file, rule, line }),
       ),
-    ).toEqual(approved);
+    ).toEqual([...approved, ownAdapterNames, ownTokenDomain]);
+  });
+
+  it('own-adapter.ts: имена переменных разрешены точной строкой, присвоение значения ключа — находка (12.5)', () => {
+    const { file, rule, line } = ownAdapterNames;
+    expect(scanSource(file, line)).toEqual([]);
+    for (const unsafe of ['env.ANTHROPIC_AUTH_TOKEN = key;', 'return { ANTHROPIC_AUTH_TOKEN: key };', "secretEnv: ['ANTHROPIC_AUTH_TOKEN', key],"]) {
+      expect(scanSource(file, unsafe), unsafe).toMatchObject([{ rule, text: unsafe }]);
+    }
+  });
+
+  it('own-adapter.ts: домен прокси разрешён точной строкой, запрос туда и другой адрес — находка (12.11)', () => {
+    const { file, rule, line } = ownTokenDomain;
+    expect(scanSource(file, line)).toEqual([]);
+    for (const unsafe of ["fetch('https://api.anthropic.com/v1/messages');", "proxy: { domains: ['api.anthropic.com', extra], via: 'env' },"]) {
+      expect(scanSource(file, unsafe), unsafe).toMatchObject([{ rule, text: unsafe }]);
+    }
+    expect(scanSource('packages/core/src/other.ts', line)).toMatchObject([{ rule }]);
   });
 
   it.each(approved)('разрешает только согласованную строку в $file', ({ file, rule, line }) => {
@@ -281,6 +310,19 @@ describe('исключения рамки: statusline.ts среди них бо�
       'packages/host/src/mcp-discovery/claude.ts | запись в каталоги агентов',
       'packages/host/src/mcp-discovery/claude.ts | запись в каталоги агентов',
       'packages/host/src/mcp-discovery/launch-plan.ts | запись в каталоги агентов',
+      'packages/core/src/work/own-adapter.ts | запись в каталоги агентов',
+      'packages/core/src/work/own-adapter.ts | ключ GLM вне окружения процесса',
+      'packages/core/src/work/own-adapter.ts | API провайдеров',
+      'packages/host/src/own-sandbox/run.ts | учётные данные агентов',
+      'packages/host/src/own-sandbox/run.ts | запись в каталоги агентов',
+      'packages/core/src/work/own-codex.ts | YOLO-флаги',
+      'packages/host/src/own-sandbox/probe-script.ts | учётные данные агентов',
+      'packages/host/src/own-sandbox/probes.ts | запись в каталоги агентов',
+      'packages/host/src/own-sandbox/probes.ts | учётные данные агентов',
+      'packages/host/src/own-sandbox/probes.ts | запись в каталоги агентов',
+      'packages/host/src/own-sandbox/probes.ts | учётные данные агентов',
+      'packages/host/src/own-sandbox/probes.ts | учётные данные агентов',
+      'packages/host/src/own-sandbox/probes.ts | запись в каталоги агентов',
     ]);
     for (const exception of FRAME_EXCEPTIONS) {
       expect(exception.reason, exception.file).not.toBe('');
@@ -349,6 +391,112 @@ describe('исключения рамки: statusline.ts среди них бо�
   });
 });
 
+/** Граница входа Codex у запуска `own` (план общей песочницы, задача 12.7). */
+describe('Codex под общей песочницей: флаг и файл входа', () => {
+  const BYPASS = "'--dangerously-bypass-approvals-and-sandbox',";
+  const sources = async (): Promise<Array<{ file: string; text: string }>> => {
+    const files = (await Promise.all(['core', 'host'].map(name => collectSourceFiles(path.join(repoRoot, 'packages', name, 'src'))))).flat();
+    return Promise.all(files.map(async file => ({ file: path.relative(repoRoot, file), text: await readFile(file, 'utf8') })));
+  };
+
+  it('тот же флаг в любом другом месте core и host — находка', async () => {
+    for (const file of ['packages/core/src/work/launch.ts', 'packages/core/src/providers.ts', 'packages/host/src/sessions/sessions-service.ts', 'packages/host/src/own-sandbox/run.ts']) {
+      expect(scanSource(file, BYPASS), file).toMatchObject([{ rule: 'YOLO-флаги' }]);
+    }
+    expect(scanSource('packages/core/src/work/own-codex.ts', `args.push(${BYPASS.slice(0, -1)});`)).toHaveLength(1);
+    const named = (await sources()).filter(({ text }) => text.includes('dangerously-bypass-approvals-and-sandbox')).map(({ file }) => file);
+    // `agents.ts` — список флагов, которые мешают забрать чужую сессию: он флаг узнаёт, а не передаёт.
+    expect(named.sort()).toEqual(['packages/core/src/work/agents.ts', 'packages/core/src/work/own-codex.ts']);
+  });
+
+  it('файл входа Codex назван только в адаптере, запретном списке чтения, пробах и одном комментарии', async () => {
+    // Путь из частей (`'.codex', 'auth.json'`) правило «учётные данные агентов» не видит — проверяется здесь.
+    const named = (await sources()).flatMap(({ file, text }) =>
+      text.split('\n').filter(line => /\.codex\W.*auth\.json/.test(line)).map(() => file));
+    expect(named.sort()).toEqual([
+      'packages/core/src/codex/discover.ts',
+      'packages/core/src/work/own-codex.ts',
+      'packages/host/src/own-sandbox/probes.ts', 'packages/host/src/own-sandbox/probes.ts',
+      'packages/host/src/own-sandbox/run.ts',
+    ]);
+  });
+
+  it('файл входа с `prepare` открывает только own-sandbox/login.ts и только на чтение', async () => {
+    const all = await sources();
+    // Путь входа (`file.from`) берут чтение `login.ts` и прежняя ветка `run.ts` для файлов без `prepare`.
+    expect(all.filter(({ text }) => /\bfile\.from\b/.test(text) && text.includes('login.files(')).map(({ file }) => file).sort())
+      .toEqual(['packages/host/src/own-sandbox/login.ts', 'packages/host/src/own-sandbox/run.ts']);
+    const login = all.find(({ file }) => file.endsWith('own-sandbox/login.ts'))!.text;
+    expect(login).toMatch(/import \{ open, realpath \} from 'node:fs\/promises';/);
+    expect(login.match(/\bopen\(.*/g)).toEqual(['open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);']);
+  });
+});
+
+/** Граница входа Kimi у запуска `own` (задача 12.8): вход держит хост, refresh-токен в песочницу не попадает. */
+describe('Kimi под общей песочницей: файл входа и служебный запуск', () => {
+  const sources = async (): Promise<Array<{ file: string; text: string }>> => {
+    const files = (await Promise.all(['core', 'host'].map(name => collectSourceFiles(path.join(repoRoot, 'packages', name, 'src'))))).flat();
+    return Promise.all(files.map(async file => ({ file: path.relative(repoRoot, file), text: await readFile(file, 'utf8') })));
+  };
+
+  it('имена файлов входа Kimi названы только в адаптере; читает их только own-sandbox/login.ts', async () => {
+    const all = await sources();
+    expect(all.filter(({ text }) => /kimi-code-env-|credentials['", ]+.*\$\{slot\}/.test(text)).map(({ file }) => file)).toEqual(['packages/core/src/work/own-kimi.ts']);
+    expect(all.filter(({ text }) => /\breadHeldLogin\b/.test(text)).map(({ file }) => file).sort())
+      .toEqual(['packages/host/src/own-sandbox/held-login.ts', 'packages/host/src/own-sandbox/login.ts']);
+  });
+
+  it('служебный запуск CLI человека — в одном месте, и зовёт его только хранитель входа', async () => {
+    const all = await sources();
+    expect(all.filter(({ text }) => /\brenewLogin\(/.test(text)).map(({ file }) => file).sort())
+      .toEqual(['packages/host/src/own-sandbox/held-login.ts', 'packages/host/src/own-sandbox/login-renew.ts']);
+    const renew = all.find(({ file }) => file.endsWith('own-sandbox/login-renew.ts'))!.text;
+    // Второй запуск (Qwen, 12.9) идёт в настоящем доме человека, поэтому программу зовёт сценарий, и только через `sandbox-exec`.
+    expect(renew.match(/\bspawn\(.*/g)).toEqual([
+      'spawn(input.cli, [...held.renew.args], {',
+      "spawn('/bin/sh', ['-c', IN_PLACE_SCRIPT, 'sh', at('input'), at('output'), at('done'), renew.answer, at('profile.sb'), input.cli, ...renew.args], {",
+    ]);
+    const script = /const IN_PLACE_SCRIPT = `([^`]*)`/.exec(renew)![1]!;
+    expect(script.match(/"\$@"/g)).toEqual(['"$@"']);
+    expect(script).toContain('${SANDBOX_EXEC} -f "$profile" "$@"');
+    // Обновление не прерывают по сроку: убивается только процесс, который уже ждёт человека.
+    expect(renew.match(/process\.kill\(.*SIG.*/g)).toEqual(["process.kill(-pid, 'SIGKILL');"]);
+  });
+});
+
+/** Граница входа Qwen у запуска `own` (задача 12.9): в `state` уходит только токен доступа, и пишет его туда процесс под профилем запуска. */
+describe('Qwen под общей песочницей: файл входа и писатель', () => {
+  const sources = async (): Promise<Array<{ file: string; text: string }>> => {
+    const files = (await Promise.all(['core', 'host'].map(name => collectSourceFiles(path.join(repoRoot, 'packages', name, 'src'))))).flat();
+    return Promise.all(files.map(async file => ({ file: path.relative(repoRoot, file), text: await readFile(file, 'utf8') })));
+  };
+
+  it('файл входа Qwen назван только в адаптере и в запретном списке чтения', async () => {
+    const named = (await sources()).flatMap(({ file, text }) => text.split('\n').filter(line => line.includes('subscription_credentials')).map(() => file));
+    expect(named.sort()).toEqual(['packages/core/src/work/own-qwen.ts', 'packages/core/src/work/own-qwen.ts', 'packages/host/src/own-sandbox/run.ts']);
+  });
+
+  it('дополнение к профилю обновления — только для тестов: боевой хост его не задаёт', async () => {
+    const all = await sources();
+    // В SBPL побеждает последнее правило: этой строкой профиль можно и расширить.
+    expect(all.filter(({ text }) => text.includes('extraProfile')).map(({ file }) => file).sort())
+      .toEqual(['packages/host/src/own-sandbox/held-login.ts', 'packages/host/src/own-sandbox/login-renew.ts']);
+    // Единственный путь к нему снаружи — `ownSandbox.logins` хоста, а боевой запуск `ownSandbox` не передаёт.
+    const main = all.find(({ file }) => file === 'packages/host/src/main.ts')!.text;
+    expect(main).toContain('startHost(options)');
+    expect(main).not.toMatch(/ownSandbox\b/);
+  });
+
+  it('в живой запуск пишет только писатель под профилем, и зовёт его только run.ts', async () => {
+    const all = await sources();
+    expect(all.filter(({ text }) => /\bcreateBoxedWriter\(/.test(text)).map(({ file }) => file).sort())
+      .toEqual(['packages/host/src/own-sandbox/boxed-write.ts', 'packages/host/src/own-sandbox/run.ts']);
+    const writer = all.find(({ file }) => file.endsWith('own-sandbox/boxed-write.ts'))!.text;
+    expect(writer.match(/\bspawn\(.*/g)).toEqual([expect.stringMatching(/^spawn\(SANDBOX_EXEC, \[\.\.\.params, /)]);
+    expect(writer).not.toMatch(/node:fs/);
+  });
+});
+
 /**
  * Закрепление использований константы пути (`PINNED_USES`): исключение на объявлении константы
  * пути снимает правило только со строки объявления, а запись через константу сканер не видит.
@@ -367,6 +515,7 @@ describe('закрепление использований констант п�
 
   it('все реальные закрепления совпадают с исходниками', async () => {
     expect(PINNED_USES.map(item => [item.file, item.name])).toEqual([
+      ['packages/core/src/work/own-codex.ts', 'auth.json'],
       ['packages/host/src/grok/native-terminal.ts', 'temporaryHome'],
     ]);
     for (const pin of PINNED_USES) {
@@ -481,7 +630,7 @@ describe('рамочный тест репозитория (тест 6)', () => 
         'packages/core/src/codex/discover.ts:9',
         'packages/core/src/providers.ts:20',
         'packages/core/src/providers.ts:369',
-        'packages/core/src/work/mcp-config.ts:238',
+        'packages/core/src/work/mcp-config.ts:245',
         // Комментарии обнаружения MCP (план реестра MCP 2026-12-04): описания источников `.claude.json`
         // и `.codex/config.toml`; сами пути читателей — в FRAME_EXCEPTIONS.
         'packages/host/src/mcp-discovery/claude.ts:163',

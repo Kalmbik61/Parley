@@ -6,7 +6,7 @@ import path from 'node:path';
 import { parleyHome } from './work/store.js';
 
 export type McpSecretId = `mcp:${string}:${string}` | `mcp-oauth:${string}`;
-export type SecretId = 'zai' | 'telegram' | 'voice:openai' | `custom:${string}` | McpSecretId;
+export type SecretId = 'zai' | 'claude-token' | 'telegram' | 'voice:openai' | `custom:${string}` | McpSecretId;
 
 /** Ошибка формата никогда не содержит введённый ключ. */
 export class SecretFormatError extends Error {
@@ -146,11 +146,11 @@ function serializedWrite<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /** Атомарно сохраняет уже проверенное значение. */
-async function storeSecret(id: SecretId, key: string): Promise<void> {
+async function storeSecret(id: SecretId, key: string, extra: Record<string, string> = {}): Promise<void> {
   await serializedWrite(async () => {
     const file = secretsPath();
     const data = await readStore(file);
-    data[id] = { ...(isRecord(data[id]) ? data[id] : {}), key };
+    data[id] = { ...(isRecord(data[id]) ? data[id] : {}), key, ...extra };
     await writeStore(file, data);
   });
 }
@@ -165,6 +165,49 @@ export async function writeSecret(id: SecretId, raw: string): Promise<string> {
 /** Сохраняет MCP-значение без обрезки и не возвращает ни его, ни подсказку. */
 export async function writeMcpSecret(id: McpSecretId, raw: string): Promise<void> {
   await storeSecret(id, normalizeMcpSecret(raw));
+}
+
+export type ClaudeTokenProblem = 'api-key' | 'format';
+
+/** Токен не подошёл. Сообщение никогда не содержит введённое. */
+export class ClaudeTokenError extends Error {
+  constructor(readonly problem: ClaudeTokenProblem) {
+    super(problem === 'api-key' ? 'This is an API key, not a token of `claude setup-token`' : 'Not a token of `claude setup-token`');
+    this.name = 'ClaudeTokenError';
+  }
+}
+
+/**
+ * Токен `claude setup-token` (12.11): пробелы и переносы убираются — терминал разрывает длинную строку при копировании. Длину
+ * Claude Code не описывает, поэтому она не проверяется.
+ */
+export function normalizeClaudeToken(raw: string): string {
+  const token = raw.replace(/[\s\p{Cc}\p{Cf}]+/gu, '');
+  if (token.startsWith('sk-ant-api')) throw new ClaudeTokenError('api-key');
+  if (!/^sk-ant-oat[\x21-\x7e]+$/.test(token)) throw new ClaudeTokenError('format');
+  return token;
+}
+
+/** Сохраняет токен агентов Claude и время подключения (ISO). */
+export async function writeClaudeToken(raw: string, now = new Date()): Promise<string> {
+  const token = normalizeClaudeToken(raw);
+  const savedAt = now.toISOString();
+  await storeSecret('claude-token', token, { savedAt });
+  return savedAt;
+}
+
+/** Токен агентов Claude или `null`. Берёт его только запуск под общей песочницей. */
+export async function readClaudeToken(): Promise<string | null> {
+  const token = await readRawSecret('claude-token');
+  if (token === null) return null;
+  try { return normalizeClaudeToken(token); } catch { return null; }
+}
+
+/** Когда токен подключён; `null` — не подключён. Самого токена и его хвоста окно не получает. */
+export async function claudeTokenSavedAt(): Promise<string | null> {
+  if (await readClaudeToken() === null) return null;
+  const entry = (await readStore(secretsPath()))['claude-token'];
+  return isRecord(entry) && typeof entry.savedAt === 'string' ? entry.savedAt : '';
 }
 
 /** Чужие поля остаются; пустой файл после удаления ключа больше не нужен. */

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parseTomlAssignment } from '../test/toml-mini.js';
-import { customProvidersFile, writeCustomProviders, type CustomProviderRecord } from './custom-providers.js';
+import { customProviderEntry, customProvidersFile, writeCustomProviders, type CustomProviderRecord } from './custom-providers.js';
 import {
   EFFORT_DESCRIPTION_MAX,
   EFFORT_TOKEN,
@@ -19,9 +19,13 @@ import {
   OWN_CLAUDE_TOOLS,
   OWN_COPY_MIN_VERSIONS,
   OWN_COPY_PROVIDERS,
+  OWN_SHARED_PROVIDERS,
   OWN_ENV_ALLOW,
   ownCopyBlock,
   ownCopyEnv,
+  ownCopyKind,
+  ownCopyMinVersion,
+  ownProviderHost,
   assistantCommand,
   codexModelsFile,
   commandInPath,
@@ -2204,17 +2208,89 @@ describe('запуск агента без человека: шаблоны и �
   });
 
   describe('режим own (задача 11.2 плана agents v2)', () => {
-    it('допущен только claude по id, версия из записи 2026-12-11', () => {
+    it('claude — по id на границе этапа 11, codex, kimi и qwen — под общей песочницей (12.7–12.9); версии из записей проверок', () => {
       expect([...OWN_COPY_PROVIDERS]).toEqual(['claude']);
-      expect(OWN_COPY_MIN_VERSIONS).toEqual({ claude: '2.1.345' });
+      expect([...OWN_SHARED_PROVIDERS]).toEqual(['codex', 'kimi', 'qwen']);
+      expect(OWN_COPY_MIN_VERSIONS).toEqual({ claude: '2.1.345', codex: '0.177.1', kimi: '2.8.1', qwen: '0.29.6' });
       expect([...OWN_CLAUDE_TOOLS]).toEqual(['Read', 'Write', 'Edit', 'NotebookEdit', 'Bash', 'ToolSearch']);
     });
 
-    it('GLM, свой endpoint, аккаунт Claude и прочие провайдеры — unsupported при любой версии', async () => {
+    it('четыре вида записей (12.5): claude и Claude с адресом допущены, аккаунт подписки — нет', async () => {
+      const own = { ...endpoint, id: 'custom-own', baseUrl: 'https://gateway.example.com/api' };
+      await writeCustomProviders([own, account], customProvidersFile());
+      const registry = await loadProviders();
+      const kinds = { claude: 'subscription', glm: 'address', 'custom-own': 'address', 'custom-claude-2': null } as const;
+      for (const [id, kind] of Object.entries(kinds)) {
+        const entry = registry[id]!;
+        expect(ownCopyKind(entry), id).toBe(kind);
+        expect(ownCopyBlock(entry, '2.1.345'), id).toBe(kind === null ? 'unsupported' : null);
+        expect(ownCopyBlock(entry, '2.1.344'), id).toBe(kind === null ? 'unsupported' : 'version-old');
+        expect(ownCopyMinVersion(entry), id).toBe(kind === null ? null : '2.1.345');
+      }
+      // Подмена команды, аргументов или лишнее окружение записи — отказ и у Claude с адресом.
+      for (const id of ['glm', 'custom-own']) {
+        const entry = registry[id]!;
+        for (const runner of [{ command: '/opt/x' }, { args: ['{prompt}'] }, { env: { ...entry.runner.env, X: '1' } }]) {
+          expect(ownCopyBlock({ ...entry, runner: { ...entry.runner, ...runner } }, '2.1.345'), id).toBe('custom-command');
+        }
+      }
+    });
+
+    it.each([
+      ['https://gateway.example.com/v1', 'gateway.example.com'], ['https://GATEWAY.example.com:443/', 'gateway.example.com'],
+      ['http://gateway.example.com', null], ['https://gateway.example.com:8443', null], ['https://localhost/v1', null],
+      ['https://api.localhost/v1', null], ['https://intranet/v1', null], ['https://127.0.0.1/v1', null], ['https://10.0.0.5', null],
+      ['https://8.8.8.8', null], ['https://0x7f.1', null], ['https://2130706433', null], ['https://[::1]/v1', null],
+    ] as const)('адрес %s → хост прокси %s', (baseUrl, host) => {
+      const entry = customProviderEntry({ ...endpoint, baseUrl });
+      expect(ownProviderHost(entry)).toBe(host);
+      expect(ownCopyBlock(entry, '2.1.345')).toBe(host === null ? 'address' : null);
+    });
+
+    it('аккаунт Claude и прочие провайдеры — unsupported при любой версии', async () => {
       await writeCustomProviders([endpoint, account], customProvidersFile());
       const registry = await loadProviders();
-      for (const id of ['glm', 'custom-local', 'custom-claude-2', 'codex', 'qwen', 'opencode', 'grok', 'kimi']) {
+      for (const id of ['custom-claude-2', 'opencode', 'grok']) {
         expect(ownCopyBlock(registry[id]!, '99.0.0'), id).toBe('unsupported');
+      }
+    });
+
+    it('codex (12.7): встроенная запись с версии 0.177.1; подмена записи, аккаунт, старая и неизвестная версия — отказ', async () => {
+      expect(ownCopyKind(PROVIDERS.codex)).toBe('shared');
+      expect(ownCopyMinVersion(PROVIDERS.codex)).toBe('0.177.1');
+      for (const [version, block] of [['codex-cli 0.177.1', null], ['0.178.0', null], ['0.177.0', 'version-old'], ['0.174.0', 'version-old'], ['?', 'version-unknown'], [null, 'version-unknown']] as const) {
+        expect(ownCopyBlock(PROVIDERS.codex, version), String(version)).toBe(block);
+      }
+      for (const override of [{ command: '/opt/codex' }, { args: ['{prompt}'] }, { resumeArgs: ['resume', '{providerSessionId}'] }]) {
+        await write({ codex: override });
+        expect(ownCopyBlock((await loadProviders())['codex']!, '9.0.0'), JSON.stringify(override)).toBe('custom-command');
+      }
+      const registry = await loadProviders();
+      expect(ownCopyKind({ ...registry['codex']!, account: { ...account } })).toBeNull();
+      expect(ownCopyBlock({ ...PROVIDERS.codex, id: 'codex-2' }, '9.0.0')).toBe('unsupported');
+    });
+
+    it('kimi (12.8): встроенная запись с версии 2.8.1; подмена записи, старая и неизвестная версия — отказ', async () => {
+      expect(ownCopyKind(PROVIDERS.kimi)).toBe('shared');
+      expect(ownCopyMinVersion(PROVIDERS.kimi)).toBe('2.8.1');
+      for (const [version, block] of [['2.8.1', null], ['kimi 2.9.0', null], ['2.8.0', 'version-old'], ['1.99.0', 'version-old'], ['?', 'version-unknown'], [null, 'version-unknown']] as const) {
+        expect(ownCopyBlock(PROVIDERS.kimi, version), String(version)).toBe(block);
+      }
+      for (const override of [{ command: '/opt/kimi' }, { args: ['{prompt}'] }, { resumeArgs: ['--resume', '{providerSessionId}'] }]) {
+        await write({ kimi: override });
+        expect(ownCopyBlock((await loadProviders())['kimi']!, '9.0.0'), JSON.stringify(override)).toBe('custom-command');
+      }
+      expect(ownCopyBlock({ ...PROVIDERS.kimi, id: 'kimi-2' }, '9.0.0')).toBe('unsupported');
+    });
+
+    it('qwen (12.9): встроенная запись с версии 0.29.6; подмена записи, старая и неизвестная версия — отказ', async () => {
+      expect(ownCopyKind(PROVIDERS.qwen)).toBe('shared');
+      for (const [version, block] of [['0.29.6', null], ['0.30.0', null], ['0.29.5', 'version-old'], ['?', 'version-unknown'], [null, 'version-unknown']] as const) {
+        expect(ownCopyBlock(PROVIDERS.qwen, version), String(version)).toBe(block);
+      }
+      for (const override of [{ command: '/opt/qwen' }, { args: ['{prompt}'] }, { resumeArgs: ['--resume', '{providerSessionId}'] }]) {
+        await write({ qwen: override });
+        expect(ownCopyBlock((await loadProviders())['qwen']!, '9.0.0'), JSON.stringify(override)).toBe('custom-command');
       }
     });
 

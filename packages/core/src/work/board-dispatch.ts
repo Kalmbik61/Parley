@@ -54,6 +54,12 @@ export type DispatchReason =
   // Агент `own` (Р10): вопрос человеку — остановка; предел времени; захват и публикация; сон или пробуждение.
   | 'asked-approval' | 'asked-question' | 'sign-in' | 'limit' | 'time-limit' | 'capture-failed' | 'branch-exists' | 'interrupted';
 
+/** Собственный текст хоста: ключ каталога и значения. Язык выбирается при показе, а не при записи. */
+export interface DispatchText {
+  key: string;
+  values: Record<string, string | number>;
+}
+
 export interface DispatchRow {
   id: string; // bd<n>, например bd7
   cardProjectPath: string; // канонический путь проекта карточки
@@ -70,6 +76,7 @@ export interface DispatchRow {
   state: DispatchState;
   reason: DispatchReason | null;
   detail: string; // первая строка отчёта и т. п., до 200 знаков
+  detailText?: DispatchText | null; // та же причина ключом каталога хоста; `null` — в `detail` не текст хоста или запись старая
   startAt: string;
   attempts: number; // начатых попыток этого Delegate
   retries: number; // повторов внутри текущей попытки

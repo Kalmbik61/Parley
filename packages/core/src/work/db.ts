@@ -357,7 +357,7 @@ CREATE TABLE IF NOT EXISTS board_dispatch_starts (row_id TEXT NOT NULL, work_id 
 CREATE INDEX IF NOT EXISTS board_dispatch_starts_work ON board_dispatch_starts (work_id, at);
 CREATE TABLE IF NOT EXISTS board_dispatch_clock (id INTEGER PRIMARY KEY CHECK (id = 1), ticked_at TEXT NOT NULL);`;
 
-/** Столбцы записи диспетчера, которых нет в `SCHEMA_BOARD_DISPATCH`: связь с расписанием (7.1) и копия агента `own` (11.4). */
+/** Столбцы записи диспетчера, которых нет в `SCHEMA_BOARD_DISPATCH`: связь с расписанием (7.1), копия агента `own` (11.4), причина для перевода (12.10). */
 const BOARD_DISPATCH_COLUMNS = [
   ['schedule_id', 'TEXT'],
   ['copy_path', 'TEXT'],
@@ -365,6 +365,7 @@ const BOARD_DISPATCH_COLUMNS = [
   ['capture_at', 'TEXT'],
   ['branch', 'TEXT'],
   ['files_changed', 'INTEGER'],
+  ['detail_text', 'TEXT'],
 ] as const;
 
 /** Таблицы диспетчера со всеми столбцами, повторяемо: их зовут шаг 23 и открытие хранилища записей диспетчера. */
