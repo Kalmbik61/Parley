@@ -13,6 +13,7 @@ describe('fixed minimal-development native asset', () => {
     expect(metadata.status).toBe('valid');
     if (metadata.status !== 'valid') throw new Error('invalid-builtin-metadata');
     expect(metadata.data).toEqual({ name: MINIMAL_DEVELOPMENT_NAME, description: expect.any(String), license: 'MIT' });
-    expect(JSON.stringify(metadata)).not.toContain('## Understand before changing');
+    expect(MINIMAL_DEVELOPMENT_SKILL_MD).toContain('## Before you write');
+    expect(JSON.stringify(metadata)).not.toContain('## Before you write');
   });
 });
