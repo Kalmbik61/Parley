@@ -7,6 +7,9 @@
 // закрыта, поэтому ворота — в копии; в ветку эта папка не попадает) и делает то, что в нём написано:
 //   done — пишет `agent-note.md` в копию и сдаёт `report(done)` через настоящий сервер MCP Parley из `-c mcp_servers.parley=…`;
 //   fail — печатает строку ошибки и выходит с кодом 3, как CLI, который не смог продолжать.
+//
+// `exec` — читающий запуск (этап 13.3, без песочницы): сервер MCP берётся из `$CODEX_HOME/config.toml`, заглушка читает
+// README через `read_file`, сдаёт `finish` и пишет поток `codex exec --json`.
 
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -29,14 +32,13 @@ function refuse(message, code) {
   process.exit(code);
 }
 
-/** Сервер MCP Parley — как его поднимает Codex по таблице из аргумента; строки TOML здесь читаются как JSON. */
-async function startMcp() {
-  const table = args.find((arg) => arg.startsWith('mcp_servers.parley='));
-  if (table === undefined) refuse('no Parley MCP server in the arguments', 2);
-  const string = '"(?:[^"\\\\]|\\\\.)*"';
-  const command = JSON.parse(new RegExp(`command=(${string})`).exec(table)[1]);
-  const list = JSON.parse(new RegExp(`args=(\\[(?:${string},?)*\\])`).exec(table)[1]);
-  const env = Object.fromEntries([...new RegExp(`env=\\{((?:[^"}]|${string})*)\\}`).exec(table)[1].matchAll(new RegExp(`"?([A-Za-z0-9_]+)"?=(${string})`, 'g'))]
+const STRING = '"(?:[^"\\\\]|\\\\.)*"';
+
+/** Сервер MCP — как его поднимает Codex по TOML из аргумента или `config.toml`; строки здесь читаются как JSON. */
+async function startMcp(table, separator) {
+  const command = JSON.parse(new RegExp(`command${separator}(${STRING})`).exec(table)[1]);
+  const list = JSON.parse(new RegExp(`args${separator}(\\[(?:${STRING},? ?)*\\])`).exec(table)[1]);
+  const env = Object.fromEntries([...new RegExp(`env${separator}\\{((?:[^"}]|${STRING})*)\\}`).exec(table)[1].matchAll(new RegExp(`"?([A-Za-z0-9_]+)"?${separator}(${STRING})`, 'g'))]
     .map((match) => [match[1], JSON.parse(match[2])]));
   const child = spawn(command, list, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] });
   child.on('error', (error) => refuse(`the Parley MCP server did not start: ${error.message}`, 4));
@@ -66,6 +68,26 @@ async function startMcp() {
   return { request };
 }
 
+if (args[0] === 'exec') {
+  const table = readFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), 'utf8').split('[mcp_servers."parley-agent"]')[1];
+  if (table === undefined) refuse('no parley-agent MCP server in config.toml', 2);
+  const mcp = await startMcp(table, ' = ');
+  const call = async (name, input) => {
+    const result = await mcp.request('tools/call', { name, arguments: input });
+    const said = (result.content ?? []).map((part) => part.text ?? '').join('');
+    if (result.isError === true) refuse(`${name} failed: ${said}`, 5);
+    return said;
+  };
+  const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
+  emit({ type: 'thread.started', thread_id: 'stub-thread' });
+  const readme = await call('read_file', { path: 'README.md' });
+  const summary = `Read README.md: ${readme.includes('# E2E project') ? 'it names the E2E project' : 'unexpected content'}.`;
+  await call('finish', { outcome: 'done', summary });
+  emit({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'Done.' } });
+  emit({ type: 'turn.completed', usage: { input_tokens: 120, output_tokens: 30 } });
+  process.exit(0);
+}
+
 const copy = process.cwd();
 if (!copy.split(path.sep).includes('agent-copies')) refuse(`the folder ${copy} is not a copy`, 3);
 let escaped = true;
@@ -89,7 +111,9 @@ if (readFileSync(gate, 'utf8').trim() === 'fail') {
 }
 
 writeFileSync(path.join(copy, 'agent-note.md'), 'Written by the Codex stub in its copy.\n');
-const mcp = await startMcp();
+const table = args.find((arg) => arg.startsWith('mcp_servers.parley='));
+if (table === undefined) refuse('no Parley MCP server in the arguments', 2);
+const mcp = await startMcp(table, '=');
 const result = await mcp.request('tools/call', { name: 'report', arguments: { status: 'done', summary: 'Wrote agent-note.md in the copy.' } });
 if (result.isError === true) refuse(`report failed: ${(result.content ?? []).map((part) => part.text ?? '').join('')}`, 5);
 process.stdout.write('stub-codex-own: reported done\r\n');

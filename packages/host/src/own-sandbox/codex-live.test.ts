@@ -11,10 +11,10 @@ import path from 'node:path';
 import { rootCertificates } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { addBacklogItem, agentFileText, agentsDir, codexOwnAdapter, createWork, OWN_COPY_MIN_VERSIONS, readMap, SANDBOX_EXEC, workPaths, type OwnCliAdapter } from '@parley/core';
+import { addBacklogItem, agentFileText, agentsDir, codexOwnAdapter, createWork, readMap, workPaths, type OwnCliAdapter } from '@parley/core';
 import type { DispatchView } from '@parley/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { FAKE_REFRESH, fakeCodexLogin, labOutputs, labShell, labTools, startCodexLab, type CodexLab, type LabAnswer, type LabStep } from '../../test/codex-lab.js';
+import { codexUnavailable, FAKE_REFRESH, fakeCodexLogin, labOutputs, labShell, labTools, startCodexLab, type CodexLab, type LabAnswer, type LabStep } from '../../test/codex-lab.js';
 import { connectRaw, hello, removeHome, tempHome, waitConnected, type TestClient } from '../../test/helpers.js';
 import { startHost, type HostOptions, type RunningHost } from '../host.js';
 import { probeCliVersion } from '../providers/versions.js';
@@ -24,18 +24,7 @@ const exec = promisify(execFile);
 const REPO = path.resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
 const FIXTURES = fileURLToPath(new URL('../../.parley/', import.meta.url));
 
-function unavailable(): string | undefined {
-  if (process.platform !== 'darwin') return 'not macOS';
-  const probe = spawnSync(SANDBOX_EXEC, ['-p', '(version 1)(allow default)', '/usr/bin/true'], { encoding: 'utf8' });
-  if (probe.status !== 0) return `sandbox-exec unavailable: ${probe.stderr.trim()}`;
-  const version = /\d+\.\d+\.\d+/.exec(spawnSync('codex', ['--version'], { encoding: 'utf8' }).stdout ?? '')?.[0];
-  if (version === undefined) return 'codex is not installed';
-  const at = (text: string) => text.split('.').map(Number);
-  const [have, need] = [at(version), at(OWN_COPY_MIN_VERSIONS.codex!)];
-  const differs = need.findIndex((part, index) => have[index] !== part);
-  return differs !== -1 && have[differs]! < need[differs]! ? `codex ${version} is older than ${OWN_COPY_MIN_VERSIONS.codex}` : undefined;
-}
-const skip = unavailable();
+const skip = codexUnavailable();
 if (skip !== undefined) console.warn(`own-sandbox codex: tests skipped — ${skip}`);
 /** Пакет установленного Codex: `<папка>/bin/codex`. Дом теста другой, поэтому папка открывается отдельно. */
 const codexPackage = (): string => path.dirname(path.dirname(realpathSync(spawnSync('/usr/bin/which', ['codex'], { encoding: 'utf8' }).stdout.trim())));

@@ -152,7 +152,8 @@ import { loadAgentCatalogCache } from './parley-agents/catalog-cache.js';
 import { AGENT_RUN_PATH, createRunEndpoint } from './parley-agents/run-endpoint.js';
 import { createRunExecutor } from './parley-agents/run-executor.js';
 import { createRunPidRouter } from './parley-agents/run-pids.js';
-import { agentModesFor, assertOwnProvider, ownCopyBlockText } from './parley-agents/agent-modes.js';
+import { agentModesFor, assertOwnProvider, ownCopyBlockText, ownSandboxText } from './parley-agents/agent-modes.js';
+import { createCodexToolsProbe } from './own-sandbox/codex-tools.js';
 import { createHeldLogins, type HeldLoginsOptions } from './own-sandbox/held-login.js';
 import { createAgentRunReady } from './parley-agents/run-ready.js';
 import { scheduledSessionProblem } from './parley-agents/scheduled-session.js';
@@ -702,7 +703,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       );
     } catch (error) {
       log.error('Could not open the agent run step journal. Steps are not recorded.', { error: String(error) });
-      return { beginTool: () => null, endTool: () => null, addNote: () => null, listSteps: () => [], stop: () => {} };
+      return { redact: () => () => {}, beginTool: () => null, endTool: () => null, addNote: () => null, listSteps: () => [], stop: () => {} };
     }
   })();
   handle.context.onShutdown(async () => runJournal.stop());
@@ -1432,6 +1433,18 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // папке запуска. Токены — те же, что у маршрута запуска; `launchEnv` и `binary` — те же функции, что у заданий помощника.
   const agentRunsHome = parleyHome();
   const agentRunPids = createRunPidRouter();
+  // Вход человека для режима `own` и читающих запусков Codex, Kimi, Qwen: одна проверка на доску и на исполнителя.
+  const assertOwnEntry = (entry: ProviderEntry): Promise<void> => assertOwnProvider(entry, {
+    ...ownLoginContext,
+    async renew(held, adapter) {
+      // Старый CLI служебно не запускаем: на нём обновление входа не проверялось.
+      const { command } = held.runner;
+      const block = ownCopyBlock(held, await providerVersions.fresh(command));
+      if (block !== null) throw new HostError('bad_request', ownCopyBlockText(held, block));
+      await ownLogins.ensure(adapter, await findRunnerBinary(command, process.env));
+    },
+  });
+  const codexRunTools = options.ownSandbox?.codexTools ?? createCodexToolsProbe({ warn: (text) => log.warn(text) });
   agentRuns = createAgentRuns({
     db: sideDb,
     home: agentRunsHome,
@@ -1452,6 +1465,24 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
           return origin === null ? null : `${origin}${AGENT_RUN_PATH}`;
         },
         started: agentRunPids.started,
+        // Codex, Kimi и Qwen читают и отчитываются из общей песочницы: тот же допуск и тот же вход, что у `own`.
+        shared: {
+          async admit(entry) {
+            const locale = handle.context.locale?.();
+            const problem = await ownSandboxProblem(ownSandboxGate);
+            if (problem !== null) return ownSandboxText(problem).in(locale);
+            try {
+              await assertOwnEntry(entry);
+              return null;
+            } catch (error) {
+              return error instanceof HostError ? error.displayMessage(locale) : (error as Error).message;
+            }
+          },
+          logins: ownLogins,
+          directTools: (binary, version) => codexRunTools.direct(binary, version),
+          locale: () => handle.context.locale?.(),
+          ...(options.ownSandbox?.prepare === undefined ? {} : { prepare: options.ownSandbox.prepare }),
+        },
         log: (line) => log.warn(line),
       }),
     ),
@@ -1503,16 +1534,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     ownProvider: async (provider) => {
       const registry = await loadProviders();
       // Нет записи — скажет `sessions.create`.
-      if (Object.hasOwn(registry, provider)) await assertOwnProvider(registry[provider]!, {
-        ...ownLoginContext,
-        async renew(entry, adapter) {
-          // Старый CLI служебно не запускаем: на нём обновление входа не проверялось.
-          const { command } = entry.runner;
-          const block = ownCopyBlock(entry, await providerVersions.fresh(command));
-          if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
-          await ownLogins.ensure(adapter, await findRunnerBinary(command, process.env));
-        },
-      });
+      if (Object.hasOwn(registry, provider)) await assertOwnEntry(registry[provider]!);
     },
     ownReapFailure: (ref) => sessionsService.ownReapFailure(ref),
     ownRunFault: (ref) => sessionsService.ownRunFault(ref),

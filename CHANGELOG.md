@@ -6,6 +6,10 @@ All notable changes to Parley are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **Reading agents run on Codex, Qwen Code and Kimi Code too.** On macOS, an agent in the **Reads and reports** mode can now use Codex 0.177.1, Kimi Code 2.8.1 or Qwen Code 0.29.6 or newer with your subscription sign-in in that CLI. Parley runs the CLI in its own sandbox: the agent reads the project only through the Files and Git history tools you ticked, the CLI cannot read your home folder apart from developer tools and the run's own files, and it reaches only the provider's addresses. Codex and Kimi Code have no turn limit, so the 10-minute limit of a run stops them.
+
 ### Changed
 
 - **Saving a timer authorizes automatic starts.** Parley runs it at the scheduled time while the app is open.
@@ -16,6 +20,10 @@ All notable changes to Parley are documented in this file.
 - **See a timer's permissions before saving.** Timed **Works in a session** runs, including **Run now** on a timer, use restricted permissions on supported Claude and Codex setups. If an approval request reaches Parley, it stops the run and records the reason in Runs. Timed Claude sessions have no shell access and cannot run `git`, `gh`, or tests. Timed Codex sessions limit writes to the working folder and run commands with networking disabled.
 - **Recognize providers by their icons.** Agent cards, Runs, and Schedules use the sidebar's provider icons. Hover over an icon or focus it with Tab to see the provider name. Model names still appear as text.
 - **Read the agent's submission before deciding on a Review card.** The card previews the report. Open **View result** to read the full report and artifact paths and load available file changes before you **Accept** or **Return** the card.
+
+### Fixed
+
+- **An agent can be saved without a description.** Saving a new agent, a saved one or a proposed one with **Description (optional)** left empty showed a raw validation error; Parley now takes the first line of the instructions.
 
 ## 0.44.1
 

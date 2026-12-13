@@ -31,7 +31,8 @@ export const parleyAgentsMethodSchemas = {
   'agents.get': z.object({ stem }),
   'agents.create': z.object({
     name: z.string().min(1).max(80),
-    description: z.string().min(1).max(300).optional(),
+    // Пустое описание — не ошибка: хост берёт первую строку инструкций (так же у `agents.save` и принятия предложения).
+    description: z.string().max(300).optional(),
     mode,
     color,
     provider,
@@ -41,7 +42,7 @@ export const parleyAgentsMethodSchemas = {
   'agents.save': z.object({
     stem,
     name: z.string().min(1).max(80),
-    description: z.string().min(1).max(300),
+    description: z.string().max(300).optional(),
     tools: z.array(z.enum(['files', 'git'])).max(2),
     instructions: z.string().min(1).max(32768),
     mode,
@@ -57,7 +58,7 @@ export const parleyAgentsMethodSchemas = {
     edit: z.object({
       stem: stem.optional(),
       name: z.string().min(1).max(80).optional(),
-      description: z.string().min(1).max(300).optional(),
+      description: z.string().max(300).optional(),
       tools: z.array(z.enum(['files', 'git'])).max(2).optional(),
       instructions: z.string().min(1).max(32768).optional(),
       mode,

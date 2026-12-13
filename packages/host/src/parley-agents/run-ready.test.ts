@@ -4,7 +4,7 @@ import type { ProviderEntry } from '@parley/core';
 import { agentRunBlockText, agentRunReason, createAgentRunReady } from './run-ready.js';
 
 const claude: ProviderEntry = PROVIDERS.claude;
-const codex: ProviderEntry = PROVIDERS.codex;
+const opencode: ProviderEntry = PROVIDERS.opencode;
 const custom: ProviderEntry = { ...PROVIDERS.claude, runner: { ...PROVIDERS.claude.runner, command: 'my-claude' } };
 const MIN = AGENT_RUN_MIN_VERSIONS['claude'] as string;
 
@@ -24,7 +24,7 @@ describe('agentRunReady', () => {
   });
 
   it('unsupported и custom-command отвечают сразу: готовность и проба не зовутся, кэш пуст или нет', async () => {
-    for (const [entry, block] of [[codex, 'unsupported'], [custom, 'custom-command']] as const) {
+    for (const [entry, block] of [[opencode, 'unsupported'], [custom, 'custom-command']] as const) {
       for (const cached of [null, MIN]) {
         const { check, ready, probe } = setup({ cached, ready: 'Add a key first' });
         expect(await check(entry), `${entry.id} ${String(cached)}`).toBe(agentRunBlockText(entry, block));
@@ -40,8 +40,8 @@ describe('agentRunReady', () => {
   });
 
   it('каждая причина agentRunBlock — свой английский текст, который говорит, что делать', async () => {
-    expect(await setup({ cached: MIN }).check(codex)).toBe(agentRunBlockText(codex, 'unsupported'));
-    expect(agentRunBlockText(codex, 'unsupported')).toContain('cannot run agents without a person');
+    expect(await setup({ cached: MIN }).check(opencode)).toBe(agentRunBlockText(opencode, 'unsupported'));
+    expect(agentRunBlockText(opencode, 'unsupported')).toContain('cannot run agents without a person');
     expect(await setup({ cached: MIN }).check(custom)).toBe(agentRunBlockText(custom, 'custom-command'));
     expect(agentRunBlockText(custom, 'custom-command')).toContain('Use the built-in provider');
     const old = await setup({ cached: '2.0.0' }).check(claude);
@@ -49,7 +49,7 @@ describe('agentRunReady', () => {
     const unknown = await setup().check(claude);
     expect(unknown).toBe(agentRunBlockText(claude, 'version-unknown'));
     expect(unknown).toContain('could not read');
-    for (const text of [old, unknown, agentRunBlockText(codex, 'unsupported'), agentRunBlockText(custom, 'custom-command')]) {
+    for (const text of [old, unknown, agentRunBlockText(opencode, 'unsupported'), agentRunBlockText(custom, 'custom-command')]) {
       expect(text).not.toMatch(/[А-Яа-яЁё]/);
     }
   });
@@ -84,7 +84,7 @@ describe('agentRunReason (чистое решение по трём входам
   });
 
   it('unsupported и custom-command — свои тексты, что бы ни пришло в готовности и версии', () => {
-    for (const [entry, block] of [[codex, 'unsupported'], [custom, 'custom-command']] as const) {
+    for (const [entry, block] of [[opencode, 'unsupported'], [custom, 'custom-command']] as const) {
       for (const [notReady, version] of [[null, MIN], ['Add a key first', MIN], ['Add a key first', null], [null, null]] as const) {
         expect(agentRunReason(entry, notReady, version), `${entry.id} ${String(notReady)} ${String(version)}`).toBe(agentRunBlockText(entry, block));
       }
@@ -101,7 +101,7 @@ describe('agentRunReason (чистое решение по трём входам
   });
 
   it('createAgentRunReady отвечает тем же, что и чистая функция, на тех же входах', async () => {
-    for (const entry of [claude, codex, custom]) {
+    for (const entry of [claude, opencode, custom]) {
       for (const [ready, cached] of [[null, MIN], [null, '2.0.0'], [null, null], ['Add a key first', MIN]] as const) {
         const { check } = setup({ ready, cached });
         expect(await check(entry), `${entry.id} ${String(ready)} ${String(cached)}`).toBe(agentRunReason(entry, ready, cached));

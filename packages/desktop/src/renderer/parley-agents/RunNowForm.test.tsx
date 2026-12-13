@@ -126,6 +126,21 @@ it('у провайдера со списком моделей «Default» вы�
   expect(runNowCalls(again.bridge)[0]!.params).not.toHaveProperty('model');
 });
 
+it('выбранная модель не переезжает к другому провайдеру, когда умолчание сменилось само', async () => {
+  const codex = (ready: boolean) => row({ id: 'codex', label: 'Codex', agentRuns: ready, models: [{ id: 'gpt-x', label: 'GPT X' }] });
+  const claude = row({ id: 'claude', label: 'Claude', agentRuns: true, models: [{ id: 'opus', label: 'Opus' }] });
+  const { bridge } = setup([codex(true), claude]);
+  await chooseOption(await screen.findByRole('combobox', { name: F.model }), 'GPT X');
+  bridge.setHandler('providers.list', () => ({ providers: [codex(false), claude] }));
+  bridge.emit('providers.changed', {});
+  // Выбор модели закрепил провайдера: запуск уходит с ним же (причину отказа назовёт хост), а не к Claude с моделью Codex.
+  await waitFor(() => expect(bridge.calls.filter(call => call.method === 'providers.list')).toHaveLength(2));
+  task('Look');
+  fireEvent.click(start());
+  await waitFor(() => expect(runNowCalls(bridge)).toHaveLength(1));
+  expect(runNowCalls(bridge)[0]!.params).toMatchObject({ provider: 'codex', model: 'gpt-x' });
+});
+
 it('пустая или из пробелов задача не даёт запустить', async () => {
   const { bridge } = setup();
   await screen.findByRole('combobox', { name: F.provider });

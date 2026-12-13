@@ -1,9 +1,14 @@
 /**
- * Запуск автономного агента (план агентов, задача 2.1): конфиг MCP для Claude и GLM (файл `--mcp-config`) и системный
- * текст запуска. Построитель конфигурации для Codex — в задаче 2.6: семейство пока не допущено.
+ * Запуск автономного агента (план агентов, задача 2.1): конфиг MCP для Claude и GLM (файл `--mcp-config`), системный
+ * текст запуска и адаптер «читающего» запуска Codex, Kimi и Qwen под общей песочницей (этап 13).
  */
 
-import { MCP_SERVER_ENTRY } from '../work/mcp-config.js';
+import { agentRunBlock, assertAgentRunValues, ownCopyKind, type ProviderEntry } from '../providers.js';
+import { MCP_SERVER_ENTRY, type McpStdioServer } from '../work/mcp-config.js';
+import type { OwnCliAdapter, OwnReadRun } from '../work/own-adapter.js';
+import { codexReadAdapter } from '../work/own-codex.js';
+import { kimiReadAdapter } from '../work/own-kimi.js';
+import { qwenReadAdapter } from '../work/own-qwen.js';
 import { AGENT_RUN_MCP_NAME } from './run-tools.js';
 
 export interface AgentRunMcpParams {
@@ -15,15 +20,31 @@ export interface AgentRunMcpParams {
   args?: string[];
 }
 
+const runServer = (params: AgentRunMcpParams): McpStdioServer => ({
+  type: 'stdio',
+  command: params.command ?? process.execPath,
+  args: params.args ?? [MCP_SERVER_ENTRY],
+  env: { PARLEY_AGENT_RUN_URL: params.url, PARLEY_AGENT_RUN_TOKEN: params.token },
+});
+
 /** Файл `--mcp-config` запуска: один сервер `parley-agent`, адрес и токен — в окружении его процесса. */
 export function agentRunMcpJson(params: AgentRunMcpParams): string {
-  const server = {
-    type: 'stdio',
-    command: params.command ?? process.execPath,
-    args: params.args ?? [MCP_SERVER_ENTRY],
-    env: { PARLEY_AGENT_RUN_URL: params.url, PARLEY_AGENT_RUN_TOKEN: params.token },
-  };
-  return `${JSON.stringify({ mcpServers: { [AGENT_RUN_MCP_NAME]: server } }, null, 2)}\n`;
+  return `${JSON.stringify({ mcpServers: { [AGENT_RUN_MCP_NAME]: runServer(params) } }, null, 2)}\n`;
+}
+
+export type AgentReadRun = AgentRunMcpParams & Omit<OwnReadRun, 'server' | 'token'>;
+
+const READ_ADAPTERS: Readonly<Record<string, (run: OwnReadRun) => OwnCliAdapter>> = { codex: codexReadAdapter, kimi: kimiReadAdapter, qwen: qwenReadAdapter };
+
+/**
+ * Адаптер запуска чтения у Codex, Kimi и Qwen: `adapter.args` — все аргументы CLI, засев — настройки с сервером запуска.
+ * `null` — запись идёт другим путём, это аккаунт или команда подменена. Версию проверяет вызывающий через `agentRunBlock`.
+ */
+export function agentReadAdapter(entry: ProviderEntry, run: AgentReadRun): OwnCliAdapter | null {
+  if (ownCopyKind(entry) !== 'shared' || agentRunBlock(entry, null) === 'custom-command') return null;
+  const { system, prompt, model, state } = run;
+  assertAgentRunValues({ system, prompt, model }, ['system', 'prompt', 'model'], ['system', 'prompt']);
+  return READ_ADAPTERS[entry.id]!({ server: runServer(run), token: run.token, system, prompt, model, state });
 }
 
 export interface AgentRunPromptInput {

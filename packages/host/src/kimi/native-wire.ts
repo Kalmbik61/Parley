@@ -25,8 +25,8 @@ const emptyStartupRows = new Set([
 type StartupProof = 'waiting' | 'unsafe' | 'empty' | 'unavailable' | 'ready';
 
 /** A discovery supplies a catalog, a failure clears it, and other records leave it alone. */
-export function parleyCatalogChange(row: Record<string, unknown>): Record<string, unknown> | null | undefined {
-  if (row.agentId !== 'main' || row.serverName !== 'parley') return;
+export function parleyCatalogChange(row: Record<string, unknown>, server = 'parley'): Record<string, unknown> | null | undefined {
+  if (row.agentId !== 'main' || row.serverName !== server) return;
   if (row.type === 'mcp.tools_discovered') return row;
   if (row.type === 'mcp.server_failed' || (row.type === 'mcp.server_failure_resolved' && row.resolution !== 'recovered')) return null;
 }

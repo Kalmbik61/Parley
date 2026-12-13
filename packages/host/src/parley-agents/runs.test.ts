@@ -1026,6 +1026,23 @@ describe('папки запусков после падения хоста', () 
     expect(await readFile(path.join(outside, 'keep.txt'), 'utf8')).toBe('keep');
   });
 
+  it('за ссылкой в agents/runs уборщик не идёт: токен и профиль в её цели целы, процессы чужого запуска не ищут', async () => {
+    const home = await newHome();
+    const outside = await mkdtemp(path.join(tmpdir(), 'parley-outside-'));
+    homes.push(outside);
+    // Так выглядит папка попытки общей песочницы: уборщик удалил бы токен и добил процессы по метке этого пути.
+    await writeFile(path.join(outside, 'own-token'), 'token');
+    await writeFile(path.join(outside, 'own-sandbox.sb'), '(version 1)');
+    await mkdir(path.join(home, 'agents', 'runs'), { recursive: true });
+    const link = path.join(home, 'agents', 'runs', 'run-link');
+    await symlink(outside, link);
+    const { runs, log } = setup({ home });
+    await runs.recover();
+    expect(existsSync(link)).toBe(false);
+    expect(await readFile(path.join(outside, 'own-token'), 'utf8')).toBe('token');
+    expect(log).not.toHaveBeenCalled();
+  });
+
   it('agents/runs нет совсем — recover проходит без ошибки и без записи в журнал', async () => {
     const home = await newHome();
     const { runs, log } = setup({ home });

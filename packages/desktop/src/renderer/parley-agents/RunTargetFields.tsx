@@ -1,6 +1,6 @@
 /**
  * Общие поля цели автономного запуска: проект, провайдер, модель и задача. Их делят «Run now» и форма расписания: что можно
- * выбрать, решает хост. Для расписаний готовность берётся из `agentModes`; старый «Run now» для Reads сохраняет совместимость
+ * выбрать, решает хост. Готовность берётся из `agentModes`; «Run now» для Reads сохраняет совместимость со старыми хостами
  * через `agentRuns`. Недоступные провайдеры выключены, под ними причина хоста или нейтральная подпись из каталога.
  */
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
@@ -22,18 +22,19 @@ const DEFAULT_MODEL = 'default model';
 
 function providerReady(row: ProviderRow, kind: TargetKind): boolean {
   if (kind === 'builder') return row.available;
-  if (kind === 'legacy-reads') return row.agentRuns === true;
+  if (kind === 'legacy-reads') return row.agentModes?.reads.ok ?? row.agentRuns === true;
   if (kind === 'scheduled-session') return row.agentModes?.session?.ok === true && row.scheduledSession?.ok === true;
   return row.agentModes?.[kind]?.ok === true;
 }
 
 function providerReason(row: ProviderRow, kind: TargetKind): string | undefined {
   if (kind === 'builder') return S.parleyAgents.agentStart.providerUnavailable;
-  if (kind === 'legacy-reads') return row.agentRunsReason;
+  if (kind === 'legacy-reads' && row.agentModes === undefined) return row.agentRunsReason;
   if (kind === 'scheduled-session' && row.scheduledSession?.ok !== true) {
     return row.scheduledSession?.reason ?? S.parleyAgents.schedules.form.sessionProfileUnavailable;
   }
-  const status = row.agentModes?.[kind === 'scheduled-session' ? 'session' : kind];
+  const mode = kind === 'scheduled-session' ? 'session' : kind === 'legacy-reads' ? 'reads' : kind;
+  const status = row.agentModes?.[mode];
   return status?.ok === false ? status.reason : undefined;
 }
 
@@ -120,8 +121,9 @@ export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, o
       setProviderState(value);
       if (value !== effectiveProvider) setModel(null);
     },
+    // Выбор модели закрепляет провайдера: сменится умолчание — модель прошлого не уедет к новому.
     setModel: (value) => {
-      if (options?.scheduleTimer) setProviderState(effectiveProvider);
+      setProviderState(effectiveProvider);
       setModel(value);
     },
   };

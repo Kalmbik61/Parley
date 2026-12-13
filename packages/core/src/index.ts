@@ -125,6 +125,7 @@ export {
   AGENT_RUN_MIN_VERSIONS,
   agentRunBlock,
   agentRunCommand,
+  agentRunMinVersion,
   agentRunEnv,
   OWN_CLAUDE_TOOLS,
   OWN_COPY_MIN_VERSIONS,
@@ -375,8 +376,10 @@ export type { AgentStemExhaustedError } from './parley-agents/stem.js';
 export { AGENT_RUN_MCP_NAME, AGENT_RUN_TOOLS, AGENT_RUN_TOOL_NAMES, runToolNames } from './parley-agents/run-tools.js';
 export { RUN_GONE, RUN_UNREACHABLE, agentRunServerFromEnv, createAgentRunServer } from './parley-agents/run-server.js';
 export type { AgentRunServerOptions } from './parley-agents/run-server.js';
-export { agentRunMcpJson, agentRunPrompt } from './parley-agents/run-launch.js';
-export type { AgentRunMcpParams, AgentRunPromptInput } from './parley-agents/run-launch.js';
+export { agentReadAdapter, agentRunMcpJson, agentRunPrompt } from './parley-agents/run-launch.js';
+export type { AgentReadRun, AgentRunMcpParams, AgentRunPromptInput } from './parley-agents/run-launch.js';
+export { parseAgentReadLine } from './parley-agents/reads-stream.js';
+export type { AgentReadFailure, AgentReadLine, AgentReadProvider } from './parley-agents/reads-stream.js';
 export { createRunStepsStore } from './parley-agents/run-steps.js';
 export type { AgentRunStep } from './parley-agents/run-steps.js';
 export { runUsage, streamAlarm, streamStart, turnLimitHit } from './parley-agents/stream-guard.js';

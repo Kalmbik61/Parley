@@ -26,11 +26,15 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createRunStepsStore, type RunUsage } from '@parley/core';
 import type { RunHandle, RunRequest, RunResult } from './run-executor.js';
 import type { RunRecord } from './run-tokens.js';
+import { reapOwnAttempt } from '../own-sandbox/run.js';
 
 export function createRunJournal(db: DatabaseSync, changed: (runId: string) => void, log: (line: string) => void) {
   const scrubTokens = (text: string): string => text.replace(/run_[a-f0-9]{64}/g, '[redacted]');
   const store = createRunStepsStore(db);
   const cooling = new Map<string, { dirty: boolean; timer: NodeJS.Timeout }>();
+  /** Фильтры идущих запусков: вырезают их секреты из аргументов и ответов инструментов до записи. */
+  const filters = new Map<string, (text: string) => string>();
+  const clean = (id: string, text: string): string => scrubTokens(filters.get(id)?.(text) ?? text);
 
   let stopped = false;
 
@@ -62,13 +66,18 @@ export function createRunJournal(db: DatabaseSync, changed: (runId: string) => v
   }
 
   return {
+    /** Регистрирует фильтр на время запуска; вернувшаяся функция его снимает. */
+    redact(id: string, filter: (text: string) => string): () => void {
+      filters.set(id, filter);
+      return () => { filters.delete(id); };
+    },
     beginTool: (id: string, tool: string, args?: unknown) => write(id, () => {
-      // Итог finish и результат чтения могут повторить токен. Чистим только копию для журнала.
-      const json = JSON.stringify(args);
-      const input = json?.includes('run_') ? JSON.parse(scrubTokens(json)) : args;
-      return store.beginTool(id, tool, input);
+      // Итог finish и результат чтения могут повторить токен или вход. Чистим только копию для журнала: сначала каждую
+      // строку (в JSON кавычки экранированы), затем всю запись — так вырезаются и имена полей.
+      const json = JSON.stringify(args, (_key, value: unknown) => (typeof value === 'string' ? clean(id, value) : value));
+      return store.beginTool(id, tool, json === undefined ? args : JSON.parse(clean(id, json)));
     }),
-    endTool: (id: string, seq: number, ok: boolean, output: string) => write(id, () => store.endTool(id, seq, ok, scrubTokens(output))),
+    endTool: (id: string, seq: number, ok: boolean, output: string) => write(id, () => store.endTool(id, seq, ok, clean(id, output))),
     addNote: (id: string, note: string) => write(id, () => store.addNote(id, note)),
     listSteps: store.listSteps,
     stop() {
@@ -588,7 +597,15 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
     for (const name of names) {
       if (own.has(name)) continue;
       try {
-        await rm(path.join(runsDir, name), { recursive: true, force: true });
+        const leftover = path.join(runsDir, name);
+        // Ссылка или файл вместо папки запуска: уборщику за ними ходить нельзя, удаляется сама запись.
+        // Запуск в общей песочнице (Codex, Kimi, Qwen) мог оставить процессы: пока их не добили, папку не трогаем.
+        const survived = (await lstat(leftover)).isDirectory() ? await reapOwnAttempt(leftover) : null;
+        if (survived !== null) {
+          deps.log?.(`agent runs: processes of ${name} outlived the previous host, the run folder is kept: ${survived}`);
+          continue;
+        }
+        await rm(leftover, { recursive: true, force: true });
       } catch (error) {
         deps.log?.(`agent runs: could not remove the run folder ${name}: ${(error as Error).message}`);
       }

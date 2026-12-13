@@ -15,6 +15,7 @@ import {
   AGENT_RUN_MIN_VERSIONS,
   agentRunBlock,
   agentRunCommand,
+  agentRunMinVersion,
   agentRunEnv,
   OWN_CLAUDE_TOOLS,
   OWN_COPY_MIN_VERSIONS,
@@ -2137,10 +2138,25 @@ describe('запуск агента без человека: шаблоны и �
     }
   });
 
-  it.each(['codex', 'qwen', 'opencode', 'grok', 'kimi'] as const)('%s не допущен: unsupported и нет команды', async (id) => {
+  it.each(['opencode', 'grok'] as const)('%s не допущен: unsupported и нет команды', async (id) => {
     const entry = (await loadProviders())[id]!;
     expect(agentRunBlock(entry, '99.0.0')).toBe('unsupported');
     expect(agentRunCommand(entry, literal)).toBeNull();
+  });
+
+  it.each(['codex', 'kimi', 'qwen'] as const)('%s: допуск и нижняя версия — те же, что у режима own; команды по шаблону Claude нет', async (id) => {
+    const entry = (await loadProviders())[id]!;
+    const min = OWN_COPY_MIN_VERSIONS[id]!;
+    expect(agentRunMinVersion(entry)).toBe(min);
+    expect(agentRunBlock(entry, min)).toBeNull();
+    expect(agentRunBlock(entry, '99.0.0')).toBeNull();
+    expect(agentRunBlock(entry, '0.0.1')).toBe('version-old');
+    expect(agentRunBlock(entry, null)).toBe('version-unknown');
+    expect(agentRunCommand(entry, literal)).toBeNull();
+    // Аккаунт подписки и подменённая команда — отказ, как в `ownCopyBlock`.
+    expect(agentRunBlock({ ...entry, id: `${id}-2`, account: account as NonNullable<ProviderEntry['account']> }, min)).toBe('unsupported');
+    await write({ [id]: { command: `/opt/${id}` } });
+    expect(agentRunBlock((await loadProviders())[id]!, min)).toBe('custom-command');
   });
 
   it('команда claude, подменённая в providers.json, — custom-command у claude и у аккаунта-копии', async () => {
