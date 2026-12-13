@@ -1659,21 +1659,27 @@ describe('agents.activity', () => {
   });
 
   it.each([
-    ['cancelled', 100, 'cancelled'],
-    ['cancelled', BOARD_START_DELAY_MS + 1, 'cancelled'],
-    ['expired', BOARD_WAIT_MAX_MS + 1, 'failed'],
-  ] as const)('скрывает прежнюю попытку при %s до старта повтора (%i мс)', async (state, elapsed, projectedState) => {
+    ['отмена до конца отсчёта', 'cancelled', 100, 'cancelled', false],
+    ['отмена после отсчёта', 'cancelled', BOARD_START_DELAY_MS + 1, 'cancelled', false],
+    ['истечение срока ожидания', 'expired', BOARD_WAIT_MAX_MS + 1, 'failed', false],
+    ['отмена после отсчёта с открытой сессией', 'cancelled', BOARD_START_DELAY_MS + 1, 'cancelled', true],
+  ] as const)('скрывает прежнюю попытку (%s)', async (_label, state, elapsed, projectedState, previousOpen) => {
     const t = fixture();
     try {
       const { work } = await createWork(home, { title: 'Work' });
       const { sessions: [previous] } = await updateMap(home, work.id, map => {
-        const session = addSession(map, { provider: 'claude', label: 'Previous attempt', task: 'Review card' });
-        session.lifecycle = 'closed';
-        session.closedAt = at(-10);
+        const session = addSession(map, {
+          provider: 'claude', label: 'Previous attempt', task: 'Review card', origin: 'board',
+          role: { source: 'parley', name: 'reviewer' },
+        }, at(-60_000));
+        session.lifecycle = previousOpen ? 'active' : 'closed';
+        session.closedAt = previousOpen ? null : at(-10);
         session.summary = 'Previous report';
+        session.resultAt = at(-20);
       });
       const id = t.card({ workId: work.id, runRef: `${work.id}/${previous!.id}`, state: 'failed', doneAt: at(-10) });
       t.dispatch.update(id, { state: 'waiting', startAt: at(BOARD_START_DELAY_MS), createdAt: at(0), doneAt: null });
+      if (previousOpen) t.dispatch.update(id, { reason: 'previous-run-open' });
       t.dispatch.update(id, { state, doneAt: at(elapsed), reason: state === 'expired' ? 'waited-too-long' : null });
 
       const { items } = await t.activity();
@@ -1682,6 +1688,32 @@ describe('agents.activity', () => {
       })]);
       expect(items[0]).not.toHaveProperty('sessionRef');
       expect(items[0]).not.toHaveProperty('summary');
+    } finally {
+      t.db.close();
+    }
+  });
+
+  it('сохраняет ссылку на сессию, созданную до отмены текущего запуска', async () => {
+    const t = fixture();
+    try {
+      const startAt = at(BOARD_START_DELAY_MS);
+      const doneAt = at(BOARD_START_DELAY_MS + 1);
+      const { work } = await createWork(home, { title: 'Work' });
+      const { sessions: [session] } = await updateMap(home, work.id, map => {
+        addSession(map, {
+          provider: 'claude', label: 'Current attempt', task: 'Review card', origin: 'board',
+          role: { source: 'parley', name: 'reviewer' },
+        }, startAt);
+      });
+      const id = t.card({ workId: work.id, runRef: `${work.id}/${session!.id}`, state: 'starting', startAt });
+      t.dispatch.update(id, { state: 'cancelled', doneAt });
+
+      const { items } = await t.activity();
+      expect(items).toEqual([expect.objectContaining({
+        id, state: 'cancelled', startedAt: startAt, endedAt: doneAt,
+        sessionRef: { projectPath: home, workId: work.id, sessionId: session!.id },
+      })]);
+      expect(items[0]).not.toHaveProperty('notStarted');
     } finally {
       t.db.close();
     }

@@ -305,9 +305,13 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
         board, saved === undefined && !item.notStarted ? currentSession(row) : (saved ?? null),
       ]);
       const card = boardSnapshot?.items.find(card => card.id === row.cardId);
+      const creation = current?.session.history[0];
       const closedAt = current?.session.closedAt;
-      if (row.state === 'cancelled' && closedAt != null && closedAt < row.createdAt) {
-        // Отсчёт уже мог пройти, пока диспетчер ещё держал повтор в очереди.
+      if (row.state === 'cancelled' && (
+        (creation?.event === 'pending' && creation.at < row.createdAt) ||
+        (closedAt != null && closedAt < row.createdAt)
+      )) {
+        // Отсчёт мог пройти, пока открытая сессия прошлой попытки держала повтор в очереди.
         item.startedAt = row.createdAt;
         item.notStarted = true;
       } else if (current !== null) {
