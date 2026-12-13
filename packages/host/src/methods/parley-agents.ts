@@ -243,24 +243,26 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
       return session === undefined ? null : { ref, session };
     };
 
-    const cardEntries = await Promise.all(dispatch.listAgentActivity().map(async (row) => {
-      if (row.target.kind !== 'role' || !row.target.role.startsWith('parley:')) return null;
+    const rows = dispatch.listAgentActivity();
+    // До фильтров читаем карту только там, где живое состояние может изменить категорию.
+    const liveSessions = new Map(await Promise.all(rows
+      .filter(row => row.state === 'starting' || row.state === 'running')
+      .map(async row => [row.id, await currentSession(row)] as const)));
+    for (const row of rows) {
+      if (row.target.kind !== 'role' || !row.target.role.startsWith('parley:')) continue;
       let mapped = CARD_ACTIVITY_STATE[row.state];
       let notStarted = row.state === 'waiting' || row.attempts === 0;
-      // До фильтров читаем карту только там, где живое состояние может изменить категорию.
-      if (row.state === 'starting' || row.state === 'running') {
-        const current = await currentSession(row);
-        if (current !== null) {
-          const { ref, session } = current;
-          const held = heldFor?.(ref) === true;
-          const pending = session.lifecycle === 'pending';
-          const queued = pending && session.queued != null;
-          if (held || sessionAttention(session, activityOf?.(ref) ?? null) === 'needs-you') mapped = 'waits';
-          else if (queued) mapped = 'queued';
-          if (pending && (queued || held)) notStarted = true;
-        }
+      const current = liveSessions.get(row.id);
+      if (current != null) {
+        const { ref, session } = current;
+        const held = heldFor?.(ref) === true;
+        const pending = session.lifecycle === 'pending';
+        const queued = pending && session.queued != null;
+        if (held || sessionAttention(session, activityOf?.(ref) ?? null) === 'needs-you') mapped = 'waits';
+        else if (queued) mapped = 'queued';
+        if (pending && (queued || held)) notStarted = true;
       }
-      const item: AgentActivityItem = {
+      add({
         kind: 'card', id: row.id, agent: row.target.role.slice('parley:'.length), title: row.cardId,
         source: cardActivitySource(row.trigger), state: mapped,
         startedAt: notStarted ? row.createdAt : row.startAt,
@@ -268,11 +270,7 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
         ...(row.state === 'waiting' || row.doneAt === null ? {} : { endedAt: row.doneAt }),
         cardId: row.cardId,
         ...(row.reason === null ? {} : { reason: row.reason }),
-      };
-      return { item, row };
-    }));
-    for (const entry of cardEntries) {
-      if (entry !== null) add(entry.item, entry.row.scheduleId, entry.row);
+      }, row.scheduleId, row);
     }
 
     const selected = entries.sort((a, b) =>
@@ -292,19 +290,20 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
         board = readBoardItems(row.cardProjectPath).catch(() => null);
         cards.set(row.cardProjectPath, board);
       }
-      const card = (await board)?.items.find(card => card.id === row.cardId);
-      const current = await currentSession(row);
+      const saved = liveSessions.get(row.id);
+      const [boardSnapshot, current] = await Promise.all([board, saved === undefined ? currentSession(row) : saved]);
+      const card = boardSnapshot?.items.find(card => card.id === row.cardId);
       if (current !== null) {
         const { ref, session } = current;
         const liveDispatch = ALIVE_STATES.has(row.state);
         const liveOwn = (isOwnSession(session) && (session.lifecycle !== 'closed' || liveDispatch))
           || (row.copyPath !== null && liveDispatch);
         if (!liveOwn) item.sessionRef = ref;
-        const reviewAt = row.trigger !== 'rule:review' && card?.taken === row.runRef ? card.review : undefined;
-        const snapshot = reviewAt !== undefined && reviewAt >= row.createdAt && (row.doneAt === null || reviewAt <= row.doneAt)
-          ? session.boardReports?.findLast(report => report.reviewAt === reviewAt && report.cardIds.includes(row.cardId))
-          : undefined;
-        const cutoff = reviewAt === undefined || (row.doneAt !== null && row.doneAt < reviewAt) ? row.doneAt : reviewAt;
+        const isAuthor = row.trigger !== 'rule:review' && card?.taken === row.runRef;
+        const review = isAuthor ? card?.review : undefined;
+        const reviewAt = review !== undefined && review >= row.createdAt && (row.doneAt === null || review <= row.doneAt) ? review : undefined;
+        const snapshot = session.boardReports?.findLast(report => report.reviewAt === reviewAt && report.cardIds.includes(row.cardId));
+        const cutoff = reviewAt ?? row.doneAt;
         const otherCard = session.boardReports?.some(report => report.summary === session.summary && !report.cardIds.includes(row.cardId));
         if (snapshot !== undefined) item.summary = snapshot.summary;
         else if (session.summary && !otherCard && (cutoff === null || session.resultAt === null || session.resultAt <= cutoff)) item.summary = session.summary;

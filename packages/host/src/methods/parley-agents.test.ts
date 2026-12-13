@@ -1591,7 +1591,7 @@ describe('agents.activity', () => {
     try {
       const { work } = await createWork(home, { title: 'Work' });
       const { sessions: [queued, held, blocked, running] } = await updateMap(home, work.id, map => {
-        for (const label of ['Queued', 'Held', 'Blocked', 'Running']) addSession(map, { provider: 'claude', label });
+        for (const label of ['Queued', 'Held', 'Blocked', 'Running']) addSession(map, { provider: 'claude', label, task: 'Review card' });
         const [queued, held, blocked, running] = map.sessions;
         queued!.lifecycle = 'pending';
         queued!.queued = { class: 'agent', by: 'board', mode: 'launch', at: at(-40), reason: 'machine-limit', live: 2, limit: 2 };
@@ -1631,7 +1631,7 @@ describe('agents.activity', () => {
     try {
       const { work } = await createWork(home, { title: 'Work' });
       const { sessions: [previous] } = await updateMap(home, work.id, map => {
-        const session = addSession(map, { provider: 'claude', label: 'Previous attempt' });
+        const session = addSession(map, { provider: 'claude', label: 'Previous attempt', task: 'Review card' });
         session.lifecycle = 'closed';
         session.closedAt = at(-10);
         session.summary = 'Previous report';
@@ -1665,8 +1665,8 @@ describe('agents.activity', () => {
       const second = await addBacklogItem(home, { title: 'Second card' });
       const { work } = await createWork(home, { title: 'Work' });
       const { sessions: [author, reviewer] } = await updateMap(home, work.id, map => {
-        addSession(map, { provider: 'claude', label: 'Author' });
-        addSession(map, { provider: 'claude', label: 'Reviewer' });
+        addSession(map, { provider: 'claude', label: 'Author', task: 'Prepare cards' });
+        addSession(map, { provider: 'claude', label: 'Reviewer', task: 'Review card' });
       });
       const runRef = `${work.id}/${author!.id}`;
       for (const { id } of [first, legacy, second]) await boardTake(home, id, runRef);

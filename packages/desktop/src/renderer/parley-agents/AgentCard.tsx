@@ -15,11 +15,11 @@ export interface AgentCardProps {
   agent: AgentSummary;
   /** Подпись провайдера из providers.store; если нет — id или умолчание окна. */
   providerLabel: string;
-  /** Текст расписания: интервал или neutral-строка. */
-  scheduleText: string;
+  /** Текст расписания для подтверждённого списка. */
+  scheduleText: string | null;
   activityState: AgentActivityItem['state'] | undefined;
   canRun: boolean;
-  timers: readonly ScheduleView[];
+  timers: readonly ScheduleView[] | null;
   now: number;
   runSchedule: ((schedule: ScheduleView) => Promise<'run' | 'card' | undefined>) | undefined;
   onViewSchedules: (() => void) | undefined;
@@ -52,8 +52,9 @@ export function AgentCard({ agent, providerLabel, scheduleText, activityState, t
   const [starting, setStarting] = useState<readonly string[]>([]);
   const [started, setStarted] = useState(false);
   const locked = busy || confirmDelete;
-  const timer = timers.length === 1 ? timers[0] : undefined;
-  const runUnavailable = timers.length === 0 ? null
+  const hasTimers = timers !== null && timers.length > 0;
+  const timer = timers?.length === 1 ? timers[0] : undefined;
+  const runUnavailable = !hasTimers ? null
     : runSchedule === undefined ? L.runUnavailable
       : timer === undefined ? null : scheduleRunBlocked(timer, now);
 
@@ -115,10 +116,12 @@ export function AgentCard({ agent, providerLabel, scheduleText, activityState, t
         </div>
       </div>
       <p className="line-clamp-2 text-sm text-muted-foreground" title={agent.description}>{agent.description}</p>
-      <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-        <Calendar aria-hidden size={12} />
-        <span className="truncate">{scheduleText}</span>
-      </div>
+      {scheduleText !== null && (
+        <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+          <Calendar aria-hidden size={12} />
+          <span className="truncate">{scheduleText}</span>
+        </div>
+      )}
       {activityText != null && <p className="text-xs text-muted-foreground">{activityText}</p>}
       {runUnavailable !== null && <p className="break-words text-xs text-muted-foreground">{runUnavailable}</p>}
       {error !== null && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
@@ -133,7 +136,7 @@ export function AgentCard({ agent, providerLabel, scheduleText, activityState, t
         </div>
       ) : (
         <div className="mt-auto flex min-w-0 flex-wrap items-center gap-1">
-          {timers.length > 1 && runSchedule !== undefined ? (
+          {timers !== null && timers.length > 1 && runSchedule !== undefined ? (
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
                 <Button type="button" size="sm" className="gap-1 px-2" aria-label={`${A.card.run}: ${agent.name}`} disabled={locked}>
@@ -158,15 +161,15 @@ export function AgentCard({ agent, providerLabel, scheduleText, activityState, t
                 {onViewSchedules !== undefined && <DropdownMenuItem onSelect={onViewSchedules}>{A.card.viewSchedules}</DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenu>
-          ) : (timers.length > 0 || canRun) && (
+          ) : (hasTimers || canRun) && (
             <Button type="button" size="sm" className="gap-1 px-2" aria-label={`${A.card.run}: ${agent.name}`}
-              disabled={locked || runUnavailable !== null || (timer !== undefined && starting.includes(timer.id))}
-              onClick={timer === undefined ? onRun : () => void startTimer(timer)}>
+              disabled={locked || timers === null || runUnavailable !== null || (timer !== undefined && starting.includes(timer.id))}
+              onClick={timers === null ? undefined : timer === undefined ? onRun : () => void startTimer(timer)}>
               <Play aria-hidden size={14} />
               {A.card.run}
             </Button>
           )}
-          {canRun && timers.length > 0 && (
+          {canRun && (timers === null || hasTimers) && (
             <Button type="button" size="sm" variant="outline" className="px-2"
               aria-label={`${A.card.manualRun}: ${agent.name}`} disabled={locked} onClick={onRun}>
               {A.card.manualRun}

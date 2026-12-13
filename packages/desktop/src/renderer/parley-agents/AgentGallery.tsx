@@ -16,7 +16,8 @@ import { scheduleWhenText } from './schedule-text.js';
 export interface AgentGalleryProps {
   bridge: ParleyBridge;
   agents: AgentSummary[];
-  schedules: ScheduleView[];
+  /** null, пока у галереи нет подтверждённого списка расписаний. */
+  schedules: ScheduleView[] | null;
   providers: ProviderInfo[];
   canRun: boolean;
   canRunSchedule?: boolean;
@@ -58,33 +59,37 @@ export function AgentGallery({ bridge, agents, schedules, providers, canRun, can
   const [selectedFilter, setFilter] = useState<Filter>('all');
   const activitySupported = useHostSupports('agents.activity');
   const activity = useParleyAgentsStore(s => activitySupported ? s.activity : null);
-  const filter = !activitySupported && (selectedFilter === 'running' || selectedFilter === 'waits') ? 'all' : selectedFilter;
+  const filterUnavailable = selectedFilter === 'scheduled' ? schedules === null
+    : !activitySupported && (selectedFilter === 'running' || selectedFilter === 'waits');
+  const filter = filterUnavailable ? 'all' : selectedFilter;
   const [query, setQuery] = useState('');
   const A = S.parleyAgents;
   const now = useNow(60_000).getTime();
 
   const scheduledStems = useMemo(() => {
     const set = new Set<string>();
-    for (const schedule of schedules) set.add(schedule.agent);
+    for (const schedule of schedules ?? []) set.add(schedule.agent);
     return set;
   }, [schedules]);
 
-  const latestStates = useMemo(() => {
-    const states = new Map<string, AgentActivityItem['state']>();
-    // Хост отдаёт активность от новой к старой: берём первую запись для каждого stem.
+  const latestActivity = useMemo(() => {
+    const latest = new Map<string, AgentActivityItem>();
+    // Хост сортирует для Runs по состоянию, затем по времени. Галерее нужна самая свежая запись.
     for (const item of activity?.items ?? []) {
-      if (!states.has(item.agent)) states.set(item.agent, item.state);
+      const previous = latest.get(item.agent);
+      if (previous === undefined || item.startedAt > previous.startedAt) latest.set(item.agent, item);
     }
-    return states;
+    return latest;
   }, [activity]);
 
   const groups = useMemo(() => ({
     all: agents,
-    running: agents.filter(agent => latestStates.get(agent.stem) === 'running'),
-    waits: agents.filter(agent => latestStates.get(agent.stem) === 'waits'),
+    running: agents.filter(agent => latestActivity.get(agent.stem)?.state === 'running'),
+    waits: agents.filter(agent => latestActivity.get(agent.stem)?.state === 'waits'),
     scheduled: agents.filter(agent => scheduledStems.has(agent.stem)),
-  }), [agents, latestStates, scheduledStems]);
-  const filters: Filter[] = activitySupported ? ['all', 'running', 'waits', 'scheduled'] : ['all', 'scheduled'];
+  }), [agents, latestActivity, scheduledStems]);
+  const filters: Filter[] = activitySupported ? ['all', 'running', 'waits'] : ['all'];
+  if (schedules !== null) filters.push('scheduled');
   const labels = { all: A.filterAll, running: A.filterWorking, waits: A.filterWaits, scheduled: A.filterScheduled };
   const normalizedQuery = query.trim().toLowerCase();
   const filtered = normalizedQuery === '' ? groups[filter] : groups[filter].filter(agent =>
@@ -145,10 +150,10 @@ export function AgentGallery({ bridge, agents, schedules, providers, canRun, can
       )}
       <div className="grid grid-cols-1 min-[640px]:grid-cols-2 min-[900px]:grid-cols-3 gap-3">
         {filtered.map((agent) => {
-          const agentSchedules = schedules.filter(schedule => schedule.agent === agent.stem);
+          const agentSchedules = schedules?.filter(schedule => schedule.agent === agent.stem) ?? [];
           const timers = agentSchedules.filter(schedule => schedule.kind === 'timer');
           const firstSchedule = timers[0] ?? agentSchedules[0];
-          const timing = timers.length > 1 ? A.card.scheduleCount(timers.length)
+          const timing = schedules === null ? null : timers.length > 1 ? A.card.scheduleCount(timers.length)
             : firstSchedule === undefined ? A.card.noSchedule : scheduleWhenText(firstSchedule);
           return (
             <AgentCard
@@ -156,8 +161,8 @@ export function AgentGallery({ bridge, agents, schedules, providers, canRun, can
               agent={agent}
               providerLabel={providerLabel(providers, agent)}
               scheduleText={timing}
-              activityState={latestStates.get(agent.stem)}
-              timers={timers}
+              activityState={latestActivity.get(agent.stem)?.state}
+              timers={schedules === null ? null : timers}
               now={now}
               runSchedule={canRunSchedule ? schedule => runSavedSchedule(bridge, schedule) : undefined}
               onViewSchedules={onViewSchedules}

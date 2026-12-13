@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useHostStore } from '../store/host.js';
 import { hostMethods } from '../lib/capabilities.js';
-import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
+import { resetParleyAgents, subscribeRunSessionChanges, useParleyAgentsStore } from './agents-store.js';
 import type { AgentsBridge } from './agents-store.js';
 
 /**
@@ -39,10 +39,11 @@ export function AgentsSync({ bridge }: { bridge: AgentsBridge }): null {
     const agents = bridge.on('agents.changed', event => { if (event.what !== 'run-steps') read(); });
     const dispatch = bridge.on('board.dispatch.changed', read);
     const cards = bridge.on('backlog.changed', read);
+    const sessions = subscribeRunSessionChanges(bridge, read);
     window.addEventListener('focus', read);
     read();
     return () => {
-      agents(); dispatch(); cards();
+      agents(); dispatch(); cards(); sessions();
       window.removeEventListener('focus', read);
       clearActivity();
     };

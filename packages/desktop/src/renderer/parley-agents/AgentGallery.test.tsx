@@ -59,6 +59,29 @@ afterEach(() => {
   useUiStore.getState().closeNewSessionDialog();
 });
 
+it.each(['running', 'done'] as const)('прежний Reads needs_human не скрывает более новый %s при порядке хоста', (state) => {
+  const A = S.parleyAgents;
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods: ['agents.list', 'agents.activity'] } });
+  useParleyAgentsStore.setState({ activity: {
+    // agents.activity puts waits first, even when the Reads run has ended and the next run has started.
+    items: [
+      { kind: 'run', id: 'old', agent: 'a', title: 'Old task', source: { kind: 'schedule' }, state: 'waits',
+        startedAt: '2026-12-13T10:00:00.000Z', endedAt: '2026-12-13T10:01:00.000Z' },
+      { kind: 'run', id: 'new', agent: 'a', title: 'New task', source: { kind: 'schedule' }, state,
+        startedAt: '2026-12-13T11:00:00.000Z', ...(state === 'done' ? { endedAt: '2026-12-13T11:01:00.000Z' } : {}) },
+    ],
+    counters: { running: Number(state === 'running'), waits: 1, failed: 0 },
+  } });
+  mount({ agents: [agent('a')] });
+
+  const card = within(screen.getByRole('article'));
+  expect(card.queryByText(A.filterWaits)).toBeNull();
+  expect(card.getByText(state === 'running' ? A.filterWorking : A.runs.states.done!)).toBeTruthy();
+  expect(screen.getByRole('button', { name: `${A.filterWaits} (0)` })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: `${A.filterWorking} (${state === 'running' ? 1 : 0})` }));
+  expect(screen.queryAllByRole('article')).toHaveLength(state === 'running' ? 1 : 0);
+});
+
 it('строка расписания на карточке — как в разделе Schedules: правило колонки и дни со временем', () => {
   mount({ schedules: [
     { ...schedule('s1', 'a'), kind: 'column', when: null, columnKey: 'review', everyMinutes: 0 },
@@ -180,7 +203,7 @@ it('показывает только последнюю активность к
   const connect = (methods: string[]) => useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods } });
   connect(['agents.list', 'agents.activity']);
   useParleyAgentsStore.setState({ activity: {
-    items: [activity('a', 'running', 4), activity('b', 'waits', 3), activity('c', 'done', 2), activity('c', 'running', 1)],
+    items: [activity('b', 'waits', 3), activity('a', 'running', 4), activity('c', 'running', 1), activity('c', 'done', 2)],
     counters: { running: 2, waits: 1, failed: 0 },
   } });
   mount({ agents: [agent('a'), agent('b'), agent('c'), agent('d')] });

@@ -14,7 +14,7 @@ import { AgentForm } from './AgentForm.js';
 import type { AgentInitialDraft } from './agent-draft.js';
 import { AgentGallery } from './AgentGallery.js';
 import { AgentStart } from './AgentStart.js';
-import { isBy, useParleyAgentsStore } from './agents-store.js';
+import { isBy, subscribeRunSessionChanges, useParleyAgentsStore } from './agents-store.js';
 import { BuilderCard } from './BuilderPanel.js';
 import { ProposalStrip } from './ProposalStrip.js';
 import { RunDetails } from './RunDetails.js';
@@ -60,6 +60,7 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
   const showProposals = methods.has('agents.proposals');
   const canBuild = showProposals && methods.has('sessions.create');
   const showSchedules = methods.has('agents.schedules');
+  const gallerySchedules = !showSchedules ? [] : budget === null || schedulesFailed ? null : schedules;
   const canRunSchedule = showSchedules && methods.has('agents.runScheduleNow');
   const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRunSchedule, cancel: methods.has('agents.cancelRun'), history: methods.has('agents.scheduleHistory') };
 
@@ -91,6 +92,10 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
   }, [builder]);
 
   const [activityRefresh, setActivityRefresh] = useState(0);
+  useEffect(() => {
+    if (!listOnScreen || !showActivity || section !== 'runs') return;
+    return subscribeRunSessionChanges(bridge, () => setActivityRefresh(value => value + 1));
+  }, [bridge, listOnScreen, section, showActivity]);
   const refresh = (): void => { void load(bridge); if (showProposals) void loadProposals(bridge); if (!showActivity && showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); };
   useEffect(() => {
     if (!listOnScreen) return;
@@ -168,10 +173,13 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
             )}
             {builder !== null && <BuilderCard builder={builder} onOpen={() => setStart(true)} />}
             <ProposalStrip bridge={bridge} proposals={toReview} onEdit={setProposalForm} />
+            {gallerySchedules === null && agents.length > 0 && (schedulesFailed
+              ? <p role="alert" className="text-sm text-destructive">{S.parleyAgents.schedules.readFailed}</p>
+              : <p role="status" className="text-sm text-muted-foreground">{S.parleyAgents.schedules.loading}</p>)}
             <AgentGallery
               bridge={bridge}
               agents={agents}
-              schedules={showSchedules ? schedules : []}
+              schedules={gallerySchedules}
               providers={providers}
               canRun={canRun}
               canRunSchedule={canRunSchedule}
