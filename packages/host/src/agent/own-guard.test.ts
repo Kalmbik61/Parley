@@ -24,7 +24,7 @@ import type { SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hostText } from '../host-text.js';
 import { createBrowserEndpoint } from './browser-endpoint.js';
-import { isOwnSessionRef, refuseOwnSessions } from './own-guard.js';
+import { hasRestrictedSessionToolsRef, refuseRestrictedSessions } from './own-guard.js';
 import { AGENT_SESSIONS_PATH, createSessionEndpoint } from './session-endpoint.js';
 import { AGENT_BROWSER_PATH } from './browser-endpoint.js';
 import { hostToolContext } from './tool-context.js';
@@ -59,7 +59,7 @@ afterEach(async () => {
   await Promise.all([home, project].map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-/** Маршруты собраны, как в `host.ts`: всё, кроме `/agent/tools`, — под `refuseOwnSessions`. */
+/** Маршруты собраны, как в `host.ts`: прямые маршруты проверяют запись, `/agent/tools` вызывает исполнитель. */
 async function boot() {
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const registry = createBrowserEndpoint({ log, clients: () => [], roomsOf: () => [] });
@@ -67,14 +67,14 @@ async function boot() {
   const sessions = createSessionEndpoint({ authenticate: (req) => registry.authenticate(req), create });
   const tools = createToolsEndpoint({
     authenticate: (req) => registry.authenticate(req),
-    contextFor: async (ref: SessionRef, launch: ToolLaunch) =>
-      hostToolContext(ref, await isOwnSessionRef(ref) ? { ...launch, toolProfile: 'own' } : launch, { providerRows: async () => [], onWorksChange: () => () => {} }),
+    contextFor: (ref: SessionRef, launch: ToolLaunch) =>
+      hostToolContext(ref, launch, { providerRows: async () => [], onWorksChange: () => () => {} }),
     log,
   });
-  const guard = { authenticate: (req: Parameters<typeof registry.authenticate>[0]) => registry.authenticate(req), isOwn: isOwnSessionRef };
+  const guard = { authenticate: (req: Parameters<typeof registry.authenticate>[0]) => registry.authenticate(req), hasRestrictedTools: hasRestrictedSessionToolsRef };
   const routes: Record<string, (req: Parameters<typeof registry.handle>[0], res: Parameters<typeof registry.handle>[1]) => void> = {
-    [AGENT_SESSIONS_PATH]: refuseOwnSessions((req, res) => sessions.handle(req, res), guard),
-    [AGENT_BROWSER_PATH]: refuseOwnSessions((req, res) => registry.handle(req, res), guard),
+    [AGENT_SESSIONS_PATH]: refuseRestrictedSessions((req, res) => sessions.handle(req, res), guard),
+    [AGENT_BROWSER_PATH]: refuseRestrictedSessions((req, res) => registry.handle(req, res), guard),
     [AGENT_TOOLS_PATH]: (req, res) => tools.handle(req, res),
   };
   const server = createServer((req, res) => routes[req.url ?? '']!(req, res));
@@ -84,6 +84,8 @@ async function boot() {
   const tokens = {
     own: registry.register({ projectPath: project, workId, sessionId: 's-01' }),
     plain: registry.register({ projectPath: project, workId, sessionId: 's-02' }),
+    missingSession: registry.register({ projectPath: project, workId, sessionId: 's-99' }),
+    missingMap: registry.register({ projectPath: project, workId: 'w-9999', sessionId: 's-01' }),
   };
   const post = (route: string, token: string, body: unknown) => new Promise<{ status: number; body: string }>((resolve, reject) => {
     const data = JSON.stringify(body);
@@ -146,6 +148,16 @@ describe('сессия own на маршрутах канала агента', (
     }
     expect(readStoredMap(project, workId).messages).toHaveLength(before);
     expect((await readBoardItems(project)).items.find((row) => row.id === 'b-001')?.taken).toBeUndefined();
+  });
+
+  it('токен без записи сессии или работы не даёт прав ни на прямой маршрут, ни на инструменты MCP', async () => {
+    const { post, callTool, tokens, create } = await boot();
+    for (const token of [tokens.missingSession, tokens.missingMap]) {
+      expect((await post(AGENT_SESSIONS_PATH, token, CREATE)).status).toBe(503);
+      expect(JSON.parse((await post(AGENT_TOOLS_PATH, token, { op: 'list', launch: {} })).body)).toMatchObject({ ok: false });
+      expect((await callTool(token, 'get_map', {})).isError).toBe(true);
+    }
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('/agent/tools: список сессии own — по записи, а не по снимку; report(done) двигает её карточку в Review', async () => {

@@ -7,6 +7,9 @@ import {
   syncApiKeyApproval,
   loadProviders,
   ownCopyKind,
+  scheduledSessionAllowed,
+  scheduledSessionMinVersion,
+  scheduledSessionVersionAllowed,
   providerCompatibilityError,
   providerReadiness,
   providerReadinessError,
@@ -226,12 +229,21 @@ export function createProvidersList(
         // а `agents.runNow` спрашивает вход заново, поэтому флаг может на миг отставать — окончательный ответ даёт `runNow`.
         const reason = agentRunReason(entry, agentRunNotReady, version);
         const agentModes = await agentModesFor(entry, { ready: async () => agentRunNotReady, version: () => version, sandbox, locale: requestLocale(request) });
+        const scheduledProblem = !scheduledSessionAllowed(entry)
+          ? hostText('scheduledSessionProvider').in(requestLocale(request))
+          : agentRunNotReady ?? (scheduledSessionVersionAllowed(entry, version) ? null
+            : hostText('scheduledSessionVersion', {
+                provider: entry.label, minimum: scheduledSessionMinVersion(entry),
+              }).in(requestLocale(request)));
         return {
           ...item,
           version,
           agentRuns: reason === null,
           ...(reason === null ? {} : { agentRunsReason: reason }),
           agentModes,
+          scheduledSession: scheduledProblem === null
+            ? { ok: true as const }
+            : { ok: false as const, reason: scheduledProblem },
           limits: limits?.get(item.id) ?? null,
           ...(update === undefined ? {} : { update }),
           ...(cli === undefined ? {} : { cli }),

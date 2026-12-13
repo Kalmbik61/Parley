@@ -40,7 +40,7 @@ import {
 } from '@parley/core';
 import type { OwnCliAdapter, RoleCatalog, RoomPlan, WorktreeInfo } from '@parley/core';
 import { claudeTokenAdapter, clearSecret, codexOwnAdapter, OWN_ENV_ALLOW, PROVIDERS, writeClaudeToken, writeSecret } from '@parley/core';
-import type { EventData, EventName, SessionRef } from '@parley/protocol';
+import { METHODS, type EventData, type EventName, type SessionRef } from '@parley/protocol';
 import { createActivityService } from '../activity/activity-service.js';
 import type { ActivityService, SessionLive } from '../activity/activity-service.js';
 import { createFeedService } from '../feed/feed-service.js';
@@ -208,6 +208,116 @@ async function readArgs(file: string): Promise<StubArgs> {
   await waitFor(() => existsSync(file), REAL_PROCESS_WAIT_MS);
   return JSON.parse(await readFile(file, 'utf8')) as StubArgs;
 }
+
+describe('scheduled session host admission', () => {
+  it('keeps the profile out of the public create schema and refuses a forged internal create', async () => {
+    const { work } = await createWork(project, { title: 'Timers' });
+    const params = { projectPath: project, workId: work.id, provider: 'claude', label: 'Timer', task: 'Check the files', parent: null };
+    expect(METHODS['sessions.create'].parse({ ...params, scheduledAgent: true, launchBy: 'board' })).toEqual(params);
+    const host = fakeHost();
+    const service = createSessionsService(host, fakeWorks(), createPtyManager(host), fakeActivity());
+    await expect(service.create({ ...params, scheduledAgent: true })).rejects.toThrow('schedule must start a Parley agent');
+    expect((await readMap(project, work.id)).sessions).toEqual([]);
+  });
+
+  it.each(['claude', 'codex'] as const)('starts stock-named %s with the saved profile and skips consent cards', async provider => {
+    const override = `PARLEY_${provider.toUpperCase()}_BIN`;
+    const legacyOverride = `HARNAS_${provider.toUpperCase()}_BIN`;
+    const priorOverride = process.env[override];
+    const priorLegacyOverride = process.env[legacyOverride];
+    delete process.env[override];
+    delete process.env[legacyOverride];
+    const originalPath = process.env.PATH;
+    const home = path.join(project, 'test-home');
+    const originalHome = process.env.HOME;
+    const originalCodexHome = process.env.CODEX_HOME;
+    const bin = path.join(project, 'bin');
+    await mkdir(bin);
+    await mkdir(home);
+    const binary = path.join(bin, provider);
+    const argsFile = path.join(project, 'scheduled-args.json');
+    await writeFile(binary, `#!/bin/sh
+export STUB_ARGS_FILE=${JSON.stringify(argsFile)}
+exec ${JSON.stringify(process.execPath)} ${JSON.stringify(STUB)} "$@"
+`, { mode: 0o700 });
+    process.env.PATH = `${bin}${path.delimiter}${originalPath ?? ''}`;
+    process.env.HOME = home;
+    process.env.CODEX_HOME = path.join(originalHome!, 'scheduled-codex');
+    const host = fakeHost();
+    const inspect = vi.fn();
+    const request = vi.fn();
+    const requestProjectMcp = vi.fn();
+    const service = createSessionsService(host, fakeWorks(), createPtyManager(host), fakeActivity(), {
+      consents: { request, requestProjectMcp }, projectMcp: { inspect },
+      providerVersions: {
+        ready: Promise.resolve(), get: () => provider === 'claude' ? '2.1.345' : '0.177.1',
+        fresh: async () => provider === 'claude' ? '2.1.345' : '0.177.1',
+      },
+    });
+    try {
+      const cwd = await realpath(project);
+      const profile = JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } });
+      await writeFile(path.join(home, '.claude.json'), profile);
+      await mkdir(agentsDir(parleyHome()), { recursive: true });
+      await writeFile(path.join(agentsDir(parleyHome()), 'scheduled.md'), agentFileText({
+        name: 'Scheduled', description: 'Checks files', tools: [], instructions: 'Check the files.', mode: 'session',
+      }));
+      const { work } = await createWork(project, { title: 'Timers' });
+      const input = {
+        projectPath: project, workId: work.id, provider, label: 'Timer', task: 'Check the files', parent: null,
+        launchBy: 'board', deferLaunch: true, scheduledAgent: true, role: { source: 'parley', name: 'scheduled' },
+      } as const;
+      if (provider === 'codex') {
+        await expect(service.create(input)).rejects.toThrow('Trust the project folder in Parley');
+        expect((await readMap(project, work.id)).sessions).toEqual([]);
+        await grantTrust(project, 'window');
+      }
+      const ref = await service.create(input);
+      try {
+        expect((await readMap(project, work.id)).sessions[0]).toMatchObject({ origin: 'board', scheduledAgent: true });
+        expect(await service.launch(ref, 'launch', { by: 'board' })).toBe('started');
+        const args = await readArgs(argsFile);
+        if (provider === 'claude') {
+          expect(args.argv).toContain('dontAsk');
+          expect(args.argv).toContain('--strict-mcp-config');
+        } else {
+          expect(args.argv).toContain('approval_policy="never"');
+          expect(args.argv).toContain('default_permissions="parley-scheduled"');
+        }
+        expect(inspect).not.toHaveBeenCalled();
+        expect(requestProjectMcp).not.toHaveBeenCalled();
+        expect(request).not.toHaveBeenCalled();
+        expect(await readFile(path.join(home, '.claude.json'), 'utf8')).toBe(profile);
+      } finally {
+        await service.stop(ref);
+      }
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+      if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = originalCodexHome;
+      if (priorOverride !== undefined) process.env[override] = priorOverride;
+      if (priorLegacyOverride !== undefined) process.env[legacyOverride] = priorLegacyOverride;
+    }
+  });
+
+  it('refuses legacy scheduled sessions on resume before opening an approval card', async () => {
+    const { work } = await createWork(project, { title: 'Timers' });
+    const sessionId = await createPendingSession(project, work.id, {
+      origin: 'board', provider: 'claude', label: 'Legacy', task: 'Check the files',
+    });
+    const ref = { projectPath: project, workId: work.id, sessionId };
+    const request = vi.fn();
+    const host = fakeHost();
+    const service = createSessionsService(host, fakeWorks(), createPtyManager(host), fakeActivity(), {
+      consents: { request }, legacyScheduledSession: candidate => candidate.sessionId === sessionId,
+    });
+    await expect(service.launch(ref, 'resume')).rejects.toThrow('no verified launch profile');
+    expect(request).not.toHaveBeenCalled();
+  });
+});
 
 describe('Git connectivity after worktree sessions', () => {
   async function fixture(provider = 'codex', role = 'executor', withWorktree = true) {

@@ -19,6 +19,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseTaken } from '@parley/core/board-card';
 import type { AgentSchedule } from '../parley-agents/schedule-rules.js';
 import type { ScheduleStore } from '../parley-agents/schedules.js';
+import { scheduleFingerprint } from '../parley-agents/schedule-fingerprint.js';
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
 import {
@@ -43,7 +44,7 @@ import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
 import type { HostText } from '../host-text.js';
-import type { SessionsService } from '../sessions/sessions-service.js';
+import { ScheduledBoardStartRefused, type SessionsService } from '../sessions/sessions-service.js';
 import type { takeCard } from '../backlog/take-card.js';
 import type { StartRecipeInput, StartRecipeResult } from '../recipes/start-recipe.js';
 import { budgetFits } from './budget.js';
@@ -70,9 +71,13 @@ export interface BoardDispatcher {
   startNow(rowId: string): DispatchRow | null;
   /**
    * failed / expired / cancelled → waiting, startAt = now + BOARD_START_DELAY_MS. У рецепта с отметкой уборки сначала
-   * дочищается прошлая попытка; не вышло — `HostError('conflict')`, запись не меняется (S3).
+   * дочищается прошлая попытка; не вышло — `HostError('conflict')`, запись не меняется (S3). Для таймера нужен Run now.
    */
   retry(rowId: string): Promise<DispatchRow | null>;
+  /** Повторная проверка при фактическом запуске, в том числе после очереди машины. */
+  scheduledStartAllowed(ref: SessionRef): Promise<boolean>;
+  /** Отказ отложенного запуска после освобождения блокировки службы сессий. */
+  cancelScheduledStart(ref: SessionRef): Promise<void>;
   /** needs-you → running, ackAt = now. */
   keepWaiting(rowId: string): DispatchRow | null;
   /** failed / expired → cancelled. */
@@ -92,6 +97,8 @@ export interface BoardDispatcher {
   need(ref: SessionRef, kind: NeedKind): Promise<void>;
   /** Сессии запусков `running` и `needs-you` — за чьей активностью следить (`wireSigns`). */
   watched(): SessionRef[];
+  hasScheduledPromptDispatch(ref: SessionRef): boolean;
+  refuseScheduledPrompt(ref: SessionRef, kind: 'approval' | 'question' | 'startup'): boolean;
   start(): void;
   stop(): void;
 }
@@ -196,6 +203,8 @@ const DONE_WITHOUT_CARD = 'Reported done without naming the card';
 /** Код в `detail` у `needs-you: silent`, когда работу не прочитать (R4): фразу окно берёт своё. */
 const WORKSPACE_UNREADABLE = 'workspace-unreadable';
 const DETAIL_MAX = 200;
+const isScheduledPromptRefusal = (row: DispatchRow | null): boolean =>
+  row?.trigger === 'schedule' && (row.detailText?.key === 'boardScheduledApprovalDenied' || row.detailText?.key === 'boardScheduledQuestionDenied');
 const TERMINAL: ReadonlySet<DispatchState> = new Set<DispatchState>(['done', 'failed', 'cancelled', 'expired']);
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -342,6 +351,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   const attemptKey = (id: string, attempt: number): string => `${id}/${attempt}`;
   /** Записи `own`, чью сессию не удалось остановить или копию удалить: тик повторяет уборку. */
   const ownLeftovers = new Set<string>();
+  const refusing = new Set<string>();
 
   function changed(row: DispatchRow): void {
     for (const listener of listeners) {
@@ -406,7 +416,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
    * Остановка сессии записи `own` с ожиданием выхода процесса: `close` ждёт выхода PTY (`pty.stop`, после паузы — SIGKILL) и
    * помечает сессию закрытой — её не продолжают. `false` — остановить не вышло, копию трогать нельзя.
    */
-  async function stopOwnSession(row: DispatchRow): Promise<boolean> {
+  async function stopDispatchSession(row: DispatchRow): Promise<boolean> {
     const ref = runRefOf(row);
     if (ref === null) return true;
     try {
@@ -437,7 +447,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
 
   /** Уборка записи `own` после выхода из живых состояний: остановка, ожидание выхода процесса, затем удаление копии. */
   async function releaseOwn(row: DispatchRow): Promise<void> {
-    if (await stopOwnSession(row)) await dropCopy(row);
+    if (await stopDispatchSession(row)) await dropCopy(row);
     else ownLeftovers.add(row.id);
   }
 
@@ -449,7 +459,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (ownBusy.has(row.id)) return;
     ownBusy.add(row.id);
     try {
-      const stopped = await stopOwnSession(row);
+      const stopped = await stopDispatchSession(row);
       const returned = back ? await returnCard(row) : true;
       if (stopped) await dropCopy(row);
       else ownLeftovers.add(row.id);
@@ -503,7 +513,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (ownBusy.has(row.id)) return;
     ownBusy.add(row.id);
     try {
-      if (!(await stopOwnSession(row))) {
+      if (!(await stopDispatchSession(row))) {
         await captureTry(row, new HostError('internal', hostText('ownNotStopped')));
         return;
       }
@@ -691,7 +701,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   async function sweepCopies(found: readonly FoundCopies[]): Promise<void> {
     for (const { root, workId, name } of found) {
       const row = store.get(name);
-      if (row !== null && row.workId === workId && OWN_LIVE.has(row.state)) continue;
+      if (row !== null && row.workId === workId
+        && (OWN_LIVE.has(row.state) || (row.state === 'returning' && isScheduledPromptRefusal(row)))) continue;
       try {
         if (row !== null && row.workId === workId) {
           await releaseOwn(row);
@@ -709,8 +720,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
    * от `starting`; проиграл (человек отменил) — запись уже `cancelled`, и если карточку вернуть не вышло, она
    * становится `returning` с `returnTo: cancelled`, а не остаётся отменённой при карточке у закрытой сессии.
    */
-  async function settle(row: DispatchRow, release: Release, taken: boolean, input: Outcome): Promise<void> {
+  async function settle(row: DispatchRow, release: Release, taken: boolean, input: Outcome, scheduledRefusal = false): Promise<void> {
+    // A refusal can arrive before sessions.launch returns. Its path owns cleanup and the final reason.
+    if (row.trigger === 'schedule' && isScheduledPromptRefusal(store.get(row.id))) return;
     const returned = taken ? await returnCard(row) : true;
+    if (row.trigger === 'schedule' && isScheduledPromptRefusal(store.get(row.id))) return;
     let out = input;
     let clean = true;
     // Запись `own` этой попытки (путь копии пишется до создания сессии): сессия — с ожиданием выхода, потом копия.
@@ -725,16 +739,20 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       await closeQuiet(release);
     }
     const detail = detailFields(out.detail ?? '');
+    // Выпуск из очереди машины может совпасть с записью `running` после первого launch.
+    const current = scheduledRefusal ? store.get(row.id) : null;
+    const expect = current?.runRef === row.runRef && (canLaunchScheduled(current) || current?.state === 'cancelled')
+      ? current.state : 'starting';
     let wrote: DispatchRow | null;
     if (returned) {
-      wrote = write(row.id, { ...out.patch, state: out.state, reason: out.reason, ...detail }, { state: 'starting' });
+      wrote = write(row.id, { ...out.patch, state: out.state, reason: out.reason, ...detail }, { state: expect });
     } else {
       // Счётчики (`attempts`, `retries`) пишутся сразу: тик возврата (1.7) только переводит состояние в `returnTo`.
       // Повторы возврата ограничены BOARD_RETURN_TRIES_MAX, это первая попытка.
       wrote = write(
         row.id,
         { ...out.patch, state: 'returning', reason: out.reason, ...detail, returnTo: { state: out.state, reason: out.reason }, returnTries: 1 },
-        { state: 'starting' },
+        { state: expect },
       );
       if (wrote === null) {
         wrote = write(row.id, { state: 'returning', returnTo: { state: 'cancelled', reason: null }, returnTries: 1 }, { state: 'cancelled' });
@@ -826,6 +844,41 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     return reviewTask(contents, rule.task, handedIn);
   }
 
+  const staleTimer = { state: 'cancelled', reason: 'start-failed', detail: hostText('boardScheduledCardStale') } as const;
+
+  function timerForCard(
+    input: Pick<DispatchRow, 'scheduleId' | 'workId' | 'workProjectPath' | 'target' | 'provider' | 'model'>,
+    card: BoardItem | undefined,
+  ): AgentSchedule | null {
+    const { scheduleId, target } = input;
+    const timer = scheduleId == null ? null : deps.rules?.schedules.get(scheduleId);
+    if (!timer || timer.kind !== 'timer' || timer.state !== 'active' || !(Date.parse(timer.expiresAt) > now())
+      || timer.workId !== input.workId || timer.projectPath !== input.workProjectPath
+      || timer.provider !== input.provider || timer.model !== input.model
+      || target.kind !== 'role' || target.role !== `parley:${timer.agent}`) return null;
+    // Как в dispatchAgentCard и при записи backlog: заголовок из первой строки, переводы строк в теле — LF.
+    if (card?.title !== timer.task.split(/[\r\n]/, 1)[0]!.slice(0, 120).trim()
+      || card.details !== timer.task.replace(/\r\n|\r/g, '\n')) return null;
+    return timer;
+  }
+
+  function currentTimer(row: DispatchRow, card: BoardItem | undefined): AgentSchedule | null {
+    const timer = timerForCard(row, card);
+    return timer !== null && scheduleFingerprint(timer) === row.prompt ? timer : null;
+  }
+
+  async function scheduledMode(row: DispatchRow, card: BoardItem | undefined): Promise<'session' | 'own' | null> {
+    const timer = currentTimer(row, card);
+    if (timer === null) return null;
+    const parsed = await deps.rules?.readAgent(timer.agent);
+    if (parsed?.status !== 'valid' || parsed.agent.hash !== timer.agentHash) return null;
+    const mode = parsed.agent.mode;
+    return mode === 'session' || mode === 'own' ? mode : null;
+  }
+
+  const canLaunchScheduled = (row: DispatchRow | null): row is DispatchRow & { state: 'starting' | 'running' | 'needs-you' } =>
+    row !== null && (row.state === 'starting' || row.state === 'running' || row.state === 'needs-you');
+
   // ---- старт ----
 
   /** Отказ до создания сессии: `bad_request` через две минуты не исправится — сразу `failed` с причиной, прочее — повтор. */
@@ -845,7 +898,16 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     let workspace: CloneWorkspace | undefined;
     let own: boolean;
     try {
-      own = (await deps.ownAgent?.(role)) === true;
+      if (row.trigger === 'schedule') {
+        const mode = await scheduledMode(row, card);
+        if (mode === null || currentTimer(row, card) === null) {
+          await settle(row, null, false, staleTimer);
+          return;
+        }
+        own = mode === 'own';
+      } else {
+        own = (await deps.ownAgent?.(role)) === true;
+      }
     } catch (error) {
       await settle(row, null, false, retryOutcome(row, error, 'start-failed'));
       return;
@@ -867,8 +929,13 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     let sessionId: string;
     try {
       const lean = await deps.leanAgents();
+      if (row.trigger === 'schedule' && currentTimer(row, card) === null) {
+        await settle(row, null, false, staleTimer);
+        return;
+      }
       const scheduleName = row.trigger === 'schedule' && row.scheduleId != null
         ? store.scheduleName(row.scheduleId) ?? row.scheduleId : undefined;
+      const sessionRole = roleFromId(role);
       const created = await sessions.create({
         projectPath: row.workProjectPath,
         workId: row.workId,
@@ -880,7 +947,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         parent: null,
         launchBy: 'board',
         deferLaunch: true,
-        role: roleFromId(role),
+        role: sessionRole,
+        ...(row.trigger === 'schedule' && !own && sessionRole.source === 'parley'
+          ? { scheduledAgent: true as const } : {}),
         // Копия вместо worktree: сессия `own` работает только в ней (Р10, «Запуск»).
         ...(workspace === undefined ? { worktree: row.worktree } : { worktree: false, workspace }),
         lean,
@@ -1011,6 +1080,19 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         return;
       }
     }
+    if (withRef.trigger === 'schedule') {
+      try {
+        const card = (await deps.readCards(withRef.cardProjectPath)).find(item => item.id === withRef.cardId);
+        const mode = await scheduledMode(withRef, card);
+        if (mode === null || card?.taken !== withRef.runRef || currentTimer(withRef, card) === null) {
+          await settle(withRef, session, true, staleTimer);
+          return;
+        }
+      } catch (error) {
+        await settle(withRef, session, true, retryOutcome(withRef, error, 'start-failed'));
+        return;
+      }
+    }
     // S4: отмена между взятием и подъёмом — процесс не поднимаем, чтобы тут же его закрыть.
     if (store.get(withRef.id)?.state !== 'starting') {
       await settle(withRef, session, true, { state: 'cancelled', reason: null });
@@ -1021,6 +1103,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     try {
       await sessions.launch(session, 'launch', { by: 'board' });
     } catch (error) {
+      if (error instanceof ScheduledBoardStartRefused) return;
       await settle(withRef, session, true, isBudgetRefusal(error) ? budgetOutcome(withRef) : retryOutcome(withRef, error, 'start-failed'));
       return;
     }
@@ -1273,6 +1356,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       write(row.id, { state: 'cancelled', reason: 'card-gone' }, { state: 'waiting' });
       return;
     }
+    if (row.trigger === 'schedule' && currentTimer(row, card) === null) {
+      write(row.id, { state: staleTimer.state, reason: staleTimer.reason, ...detailFields(staleTimer.detail) }, { state: 'waiting' });
+      return;
+    }
     try {
       map = await deps.readMap(row.workProjectPath, row.workId);
     } catch (error) {
@@ -1300,7 +1387,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       title = null;
     }
     if (title === null) {
-      if (target.kind === 'role') failNow(row, 'role-missing', hostText('boardRoleMissing', { role: target.role }), 'waiting');
+      if (row.trigger === 'schedule') {
+        write(row.id, { state: staleTimer.state, reason: staleTimer.reason, ...detailFields(staleTimer.detail) }, { state: 'waiting' });
+      } else if (target.kind === 'role') failNow(row, 'role-missing', hostText('boardRoleMissing', { role: target.role }), 'waiting');
       else failNow(row, 'recipe-gone', hostText('boardRecipeMissing', { recipe: target.recipeId }), 'waiting');
       return;
     }
@@ -1475,7 +1564,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       let ref = runRefOf(row);
       if (ref !== null) watchedKeys.add(refKey(ref));
       const seen = await reader.read(row);
-      if (seen === null) continue;
+      if (seen === null || (row.trigger === 'schedule' && isScheduledPromptRefusal(store.get(row.id)))) continue;
       // Решение 13: у комнаты признаки жизни — от любого участника; активность, согласие и отчёт ведущего — отдельно.
       let members: SessionRef[] = [];
       if (roomId !== null) {
@@ -1576,25 +1665,46 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   }
 
   /** `returning`: возврат на каждом тике; удался — `returnTo`; BOARD_RETURN_TRIES_MAX неудач — `failed: return-failed`. */
-  async function watchReturning(): Promise<void> {
-    for (const listed of store.listByState(['returning'])) {
-      if (stopped) break;
-      if (!sane(listed, ['returning'])) continue;
+  async function finishReturning(listed: DispatchRow): Promise<void> {
+    const refusal = isScheduledPromptRefusal(listed);
+    if (refusal && (refusing.has(listed.id) || store.get(listed.id)?.state !== 'returning')) return;
+    if (refusal) refusing.add(listed.id);
+    try {
+      if (refusal && listed.returnTries === 0) {
+        // После перезапуска возвращаем карточку только после остановки её процесса.
+        if (!(await stopDispatchSession(listed))) return;
+        if (isOwnRow(listed)) await dropCopy(listed);
+      }
       const to = listed.returnTo ?? { state: 'cancelled' as const, reason: null };
       if (await returnCard(listed)) {
-        // Счётчики попытки и повторов уже записаны при уходе в `returning`; `retries` возврат не трогает.
         write(listed.id, { state: to.state, reason: to.reason, returnTo: null }, { state: 'returning' });
-        continue;
+        return;
       }
       const tries = listed.returnTries + 1;
       if (tries >= BOARD_RETURN_TRIES_MAX) {
-        // Решение 10: в detail — код причины, ради которой возвращали.
-        const wrote = write(listed.id, { state: 'failed', reason: 'return-failed', detail: to.reason ?? '', returnTo: null, returnTries: tries }, { state: 'returning' });
-        if (wrote !== null) deps.notify({ cardId: listed.cardId, text: hostText('boardReturnFailed', { card: listed.cardId }) });
+        const wrote = write(listed.id, {
+          state: 'failed', reason: 'return-failed', ...(refusal ? {} : { detail: to.reason ?? '' }), returnTo: null, returnTries: tries,
+        }, { state: 'returning' });
+        if (wrote !== null && !refusal) deps.notify({ cardId: listed.cardId, text: hostText('boardReturnFailed', { card: listed.cardId }) });
       } else {
         write(listed.id, { returnTries: tries }, { state: 'returning' });
       }
+    } finally {
+      if (refusal) refusing.delete(listed.id);
     }
+  }
+
+  async function watchReturning(): Promise<void> {
+    for (const listed of store.listByState(['returning'])) {
+      if (stopped) break;
+      if (sane(listed, ['returning'])) await finishReturning(listed);
+    }
+  }
+
+  function promptDispatch(ref: SessionRef): DispatchRow | undefined {
+    return store.listByState(['starting', 'running', 'needs-you', 'returning']).find((row) =>
+      row.trigger === 'schedule' && row.target.kind === 'role' && row.target.role.startsWith('parley:') &&
+      row.workProjectPath === ref.projectPath && row.workId === ref.workId && runSessionId(row) === ref.sessionId);
   }
 
   /** `starting` прошлого экземпляра: сессия ищется по `board record <id>-<попытка>` в задаче, не по метке. */
@@ -1612,6 +1722,17 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const tag = recordTag(row.id, row.attempts);
     // Решение 2: после возвращённой попытки у той же записи может быть закрытая сессия с тем же ключом — берём не закрытую.
     const found = map.sessions.filter((candidate) => candidate.task.includes(tag) && candidate.lifecycle !== 'closed').at(-1);
+    if (row.trigger === 'schedule') {
+      const card = cards.find(item => item.id === row.cardId);
+      const mode = await scheduledMode(row, card);
+      if (mode === null || currentTimer(row, card) === null) {
+        const session = found === undefined ? null : { projectPath: row.workProjectPath, workId: row.workId, sessionId: found.id };
+        const runRef = session === null ? row.runRef : `${row.workId}/${session.sessionId}`;
+        const withRef = row.runRef === runRef ? row : write(row.id, { runRef }, { state: 'starting' });
+        if (withRef !== null) await settle(withRef, session, runRef !== null, staleTimer);
+        return true;
+      }
+    }
     if (found === undefined) {
       // Не найдена или закрыта: карточка (если взята этим запуском) — назад, попытка возвращается.
       await settle(row, null, row.runRef !== null, { state: 'waiting', reason: null, patch: { attempts: Math.max(0, row.attempts - 1) } });
@@ -1879,10 +2000,16 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       if (trigger === 'run' && target.kind === 'role') checkAgentRun(input.workId, target.role);
       else checkWaiting(input.workId);
       input.beforeInsert?.();
+      let prompt = input.prompt ?? '';
+      if (trigger === 'schedule') {
+        const timer = timerForCard(input, card);
+        if (timer === null) throw new HostError('conflict', hostText('scheduleEdited'));
+        prompt = scheduleFingerprint(timer);
+      }
       const row = store.insert({
         cardProjectPath: input.cardProjectPath, workProjectPath: input.workProjectPath, cardId: input.cardId, workId: input.workId,
         // Решение 14: у рецепта рабочие копии решают его строки — «Own worktree» записи не действует.
-        trigger, scheduleId: input.scheduleId ?? null, target, provider: input.provider, model: input.model, worktree: target.kind === 'recipe' ? false : input.worktree, prompt: input.prompt ?? '',
+        trigger, scheduleId: input.scheduleId ?? null, target, provider: input.provider, model: input.model, worktree: target.kind === 'recipe' ? false : input.worktree, prompt,
         state: 'waiting', reason: null, detail: '', startAt: iso(now() + (input.start === 'now' ? 0 : BOARD_START_DELAY_MS)), attempts: 0, retries: 0,
         returnTo: null, returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: null,
         lastSeenAt: null, ackAt: null, doneAt: null,
@@ -1905,6 +2032,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     async retry(rowId) {
       const row = store.get(rowId);
       if (row === null || (row.state !== 'failed' && row.state !== 'expired' && row.state !== 'cancelled')) return null;
+      if (row.trigger === 'schedule') throw new HostError('conflict', hostText('boardScheduledCardRetry'));
       if (row.attempts >= BOARD_ATTEMPTS_MAX) return null;
       if (store.aliveFor(row.cardProjectPath, row.cardId, row.trigger) !== null) return null;
       // S3: отметка уборки прошлой попытки рецепта снимается ниже (`retries: 0`) — сначала её ключ дочищается; не вышло —
@@ -1919,6 +2047,20 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         state: 'waiting', reason: null, detail: '', retries: 0, returnTo: null, returnTries: 0,
         startAt: iso(at + BOARD_START_DELAY_MS), createdAt: iso(at), doneAt: null,
       }, { state: row.state });
+    },
+    async scheduledStartAllowed(ref) {
+      const row = store.scheduledForSession(ref);
+      if (!canLaunchScheduled(row)) return false;
+      const card = (await deps.readCards(row.cardProjectPath)).find(item => item.id === row.cardId);
+      const mode = await scheduledMode(row, card);
+      const current = store.scheduledForSession(ref);
+      return mode !== null && canLaunchScheduled(current) && current.id === row.id
+        && card?.taken === current.runRef && currentTimer(current, card) !== null;
+    },
+    async cancelScheduledStart(ref) {
+      const row = store.scheduledForSession(ref);
+      if (canLaunchScheduled(row) || row?.state === 'cancelled') await settle(row, ref, true, staleTimer, true);
+      else await closeQuiet(ref);
     },
     keepWaiting(rowId) {
       return write(rowId, { state: 'running', reason: null, detail: '', ackAt: iso() }, { state: 'needs-you' });
@@ -2009,6 +2151,27 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       } catch (error) {
         log(`board dispatcher: could not stop ${row.id} after a question: ${message(error)}`);
       }
+    },
+    hasScheduledPromptDispatch(ref) {
+      return promptDispatch(ref) !== undefined;
+    },
+    refuseScheduledPrompt(ref, kind) {
+      const row = promptDispatch(ref);
+      if (row === undefined) return false;
+      if (isScheduledPromptRefusal(row)) return true;
+      if (row.state === 'returning') return true;
+      const reason = ownNeedReason(kind);
+      const detail = hostText(kind === 'approval' ? 'boardScheduledApprovalDenied' : 'boardScheduledQuestionDenied');
+      const returning = write(row.id, {
+        state: 'returning', reason, ...detailFields(detail), returnTo: { state: 'failed', reason }, returnTries: 0,
+      }, { state: row.state });
+      if (returning !== null) {
+        // Хук успевает отправить ответ до остановки процесса.
+        void Promise.resolve().then(() => finishReturning(returning)).catch((error: unknown) => {
+          log(`board dispatcher: could not finish refused schedule ${row.id}: ${message(error)}`);
+        });
+      }
+      return true;
     },
     watched() {
       return store.listByState(['running', 'needs-you']).flatMap((row) => {

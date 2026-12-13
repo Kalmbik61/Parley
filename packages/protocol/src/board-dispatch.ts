@@ -80,6 +80,7 @@ export const boardDispatchMethodSchemas = {
   'board.dispatch.retry': z.strictObject({ rowId }),
   'board.dispatch.keepWaiting': z.strictObject({ rowId }),
   'board.dispatch.clear': z.strictObject({ rowId }),
+  'board.dispatch.resultDiff': z.strictObject({ rowId }),
 };
 export type BoardDispatchMethodName = keyof typeof boardDispatchMethodSchemas;
 export type BoardDispatchMethodParams<M extends BoardDispatchMethodName> = z.infer<(typeof boardDispatchMethodSchemas)[M]>;
@@ -92,5 +93,6 @@ export type BoardDispatchMethodResults = {
   'board.dispatch.retry': DispatchView;
   'board.dispatch.keepWaiting': DispatchView;
   'board.dispatch.clear': DispatchView;
+  'board.dispatch.resultDiff': { files: string[]; patch: string; truncated: boolean };
 };
 export interface BoardDispatchEvents { 'board.dispatch.changed': { projectPath: string } }

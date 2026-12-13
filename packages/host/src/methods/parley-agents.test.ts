@@ -1,7 +1,7 @@
 import { chmod, mkdir, readdir, rm, symlink, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { addBacklogItem, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
+import { addBacklogItem, addSession, createWork, updateMap, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
 import type { AgentColor, DispatchRow } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
 import { METHODS, parleyAgentsMethodSchemas } from '@parley/protocol';
@@ -10,12 +10,14 @@ import type { Params, Result } from '@parley/protocol';
 import { removeHome, tempHome } from '../../test/helpers.js';
 import { createDispatchStore } from '../board/dispatch-store.js';
 import type { RequestInfo } from '../context.js';
+import { hostText, type HostText } from '../host-text.js';
 import { RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
 import type { RunHandle, RunRequest, RunResult } from '../parley-agents/run-executor.js';
 import { AGENT_RUNS_CONCURRENT, createAgentRuns, RUN_MINUTES_MAX, RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
 import type { RunInput } from '../parley-agents/runs.js';
 import { nextDue, PAUSE_REASONS, RUN_MINUTES_PER_DAY, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULES_MAX } from '../parley-agents/schedule-rules.js';
 import { createScheduleStore } from '../parley-agents/schedules.js';
+import { createScheduler } from '../parley-agents/scheduler.js';
 import { AGENT_RUN_TASK_MAX, agentRunTaskHasNul, createParleyAgentsHandlers, pauseReasonsMatchProtocol, scheduleNotice, scheduleNoticeText } from './parley-agents.js';
 
 let home: string;
@@ -550,7 +552,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
   const MINUTE = 60_000;
   const DAY = 24 * 60 * MINUTE;
   const iso = (ms: number): string => new Date(ms).toISOString();
-  type ScheduleMethod = 'agents.schedules' | 'agents.scheduleHistory' | 'agents.runs' | 'agents.saveSchedule' | 'agents.setSchedule' | 'agents.deleteSchedule' | 'agents.runNow';
+  type ScheduleMethod = 'agents.schedules' | 'agents.scheduleHistory' | 'agents.runs' | 'agents.saveSchedule' | 'agents.setSchedule' | 'agents.deleteSchedule' | 'agents.runNow' | 'agents.runScheduleNow';
   const reviewerText = (instructions = 'Read the diff.\n') => agentFileText({ name: 'Reviewer', description: 'Reviews diffs', tools: ['files'], instructions });
 
   function setup() {
@@ -568,13 +570,21 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     const gate: { notReady: string | null } = { notReady: null };
     const registry: Record<string, ProviderEntry> = { claude: PROVIDERS.claude };
     const ready = vi.fn<(entry: ProviderEntry) => Promise<string | null>>(async () => gate.notReady);
+    const scheduledProblem = vi.fn<() => Promise<HostText | null>>(async () => null);
     const providers = vi.fn(async () => registry);
     const rearm = vi.fn();
     const dispatch = createDispatchStore(db, () => clock.at);
+    const scheduler = createScheduler({
+      store, runs, readAgent: stem => readParleyAgent(stem, home),
+      ready: async () => null, family: async () => 'claude',
+      cards: { alive: () => false, last: () => undefined, start: vi.fn() },
+      limits: { get: () => null }, pressure: { current: () => ({ level: 'normal' }) },
+      notify: vi.fn(), changed: vi.fn(), now: () => clock.at,
+    });
     const methods = createParleyAgentsHandlers(home, {
       runs, providers, ready, projectKnown: (projectPath) => projectPath === PROJECT, activity: { db, dispatch },
-      session: { readiness: async () => ({ ok: true }), dispatcher: { checkAgentRun: vi.fn(), checkWaiting: vi.fn(), delegate: vi.fn() } },
-      schedules: { store, rearm, now: () => clock.at },
+      session: { readiness: async () => ({ ok: true }), scheduledProblem, dispatcher: { checkAgentRun: vi.fn(), checkWaiting: vi.fn(), delegate: vi.fn() } },
+      schedules: { store, rearm, runNow: scheduler.runNow, now: () => clock.at },
     });
     const addWork = (id: string, projectPath = PROJECT, status = 'active') => db.prepare(`
       INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json) VALUES (?, ?, 'Work', ?, ?, '{}', '{}')
@@ -588,7 +598,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
       scheduleId, agent: 'reviewer', expectedHash: scheduleId === null ? null : 'hash', projectPath: PROJECT, task: 'Check the diff',
       provider: 'claude', model: null, trigger: scheduleId === null ? 'manual' : 'schedule', maxMinutes: 10, ...over,
     });
-    return { clock, db, runs, store, dispatch, addWork, gate, registry, ready, providers, rearm, methods, run, fakes, execute, submitFor };
+    return { clock, db, runs, store, dispatch, addWork, gate, registry, ready, providers, rearm, methods, run, fakes, execute, submitFor, scheduledProblem };
   }
   const seed = async (stem = 'reviewer', text = reviewerText()) => {
     await mkdir(dir(), { recursive: true });
@@ -606,7 +616,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
   it('без хранилища расписаний методов расписаний нет, методы запусков остаются', () => {
     const runs = createAgentRuns({ db: openMemoryDb(), home, execute: vi.fn() });
     const methods = createParleyAgentsHandlers(home, { runs, providers: async () => ({}), ready: async () => null, projectKnown: () => true });
-    for (const name of ['agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.scheduleHistory']) expect(methods).not.toHaveProperty(name);
+    for (const name of ['agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.scheduleHistory', 'agents.runScheduleNow']) expect(methods).not.toHaveProperty(name);
     expect(methods).toHaveProperty('agents.runNow');
     expect(pauseReasonsMatchProtocol).toBe(true);
   });
@@ -633,17 +643,18 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     for (const mode of ['session', 'own'] as const) {
       const agent = `agent-${mode}`;
       await seed(agent, agentFileText({ name: 'Full agent', description: 'Full agent', tools: [], instructions: 'Do it.', mode }));
-      const timing = { agent, everyMinutes: 1440, startWithoutMe: true };
+      const timing = { agent, everyMinutes: 15 };
       await expect(t.run('agents.saveSchedule', sched(timing))).rejects.toMatchObject({ code: 'bad_request' });
       await expect(t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-2' }))).rejects.toMatchObject({ code: 'not_found' });
-      await expect(t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-1', startWithoutMe: false }))).rejects.toThrow('Start without me');
-      await expect(t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-1', everyMinutes: 30 }))).rejects.toThrow('once a day');
       const { id } = await t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-1' }));
-      await t.run('agents.setSchedule', { id, state: 'paused' });
-      t.store.update(id, { everyMinutes: 30, when: { every: 30 } });
-      await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow('once a day');
-      expect(t.store.get(id)?.state).toBe('paused');
-      expect(t.store.get(id)?.workId).toBe('w-1');
+      expect(t.store.get(id)).toMatchObject({ workId: 'w-1', startWithoutMe: true });
+      for (const everyMinutes of [15, 30, 60]) {
+        await t.run('agents.saveSchedule', sched({ id, agent, workId: 'w-1', everyMinutes, startWithoutMe: false }));
+        await t.run('agents.setSchedule', { id, state: 'paused' });
+        t.store.update(id, { startWithoutMe: false });
+        await t.run('agents.setSchedule', { id, state: 'active' });
+        expect(t.store.get(id)).toMatchObject({ state: 'active', everyMinutes, startWithoutMe: true, nextDueAt: iso(T0 + everyMinutes * MINUTE) });
+      }
     }
     await expect(t.run('agents.saveSchedule', sched({ kind: 'column', columnKey: 'review' }))).rejects.toMatchObject({ code: 'bad_request' });
     await expect(t.run('agents.saveSchedule', sched({ kind: 'column', agent: 'agent-session', columnKey: 'review', workId: 'w-2' }))).rejects.toMatchObject({ code: 'not_found' });
@@ -816,9 +827,55 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(t.store.list()).toEqual([]);
     expect(t.rearm).not.toHaveBeenCalled();
     const low = await t.run('agents.saveSchedule', sched({ everyMinutes: SCHEDULE_EVERY_MIN }));
-    const high = await t.run('agents.saveSchedule', sched({ everyMinutes: SCHEDULE_EVERY_MAX }));
+    const high = await t.run('agents.saveSchedule', sched({ everyMinutes: SCHEDULE_EVERY_MAX, expiresDays: 30 }));
     expect(t.store.get(low.id)?.everyMinutes).toBe(SCHEDULE_EVERY_MIN);
     expect(t.store.get(high.id)?.everyMinutes).toBe(SCHEDULE_EVERY_MAX);
+  });
+
+  it('save и Resume не обещают первый запуск на границе окончания периода', async () => {
+    const t = setup();
+    await seed();
+    const date = new Date(t.clock.at);
+    const at = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    const when = { at, days: [date.getDay() || 7] };
+    for (const timing of [{ everyMinutes: SCHEDULE_EVERY_MAX }, { when }]) {
+      await expect(t.run('agents.saveSchedule', sched(timing))).rejects.toThrow('Choose 30 days');
+    }
+    const { id } = await t.run('agents.saveSchedule', sched({ when, expiresDays: 30 }));
+    await t.run('agents.setSchedule', { id, state: 'paused' });
+    t.store.update(id, { expiresDays: 7 });
+    const before = t.store.get(id);
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow('Choose 30 days');
+    expect(t.store.get(id)).toEqual(before);
+  });
+
+  it('Run now по id ставит сохранённый Reads в очередь и сохраняет nextDueAt', async () => {
+    const t = setup();
+    await seed();
+    const { id } = await t.run('agents.saveSchedule', sched({ model: 'opus', task: 'Saved task' }));
+    const before = t.store.get(id);
+    await expect(t.run('agents.runScheduleNow', { id: 'missing' })).rejects.toMatchObject({ code: 'not_found' });
+    const result = await t.run('agents.runScheduleNow', { id });
+    expect(result).toMatchObject({ kind: 'run', runId: expect.any(String) });
+    expect(t.fakes[0]?.request).toMatchObject({ agent: 'reviewer', projectPath: PROJECT, task: 'Saved task', provider: 'claude', model: 'opus' });
+    expect(t.runs.list({ scheduleId: id })[0]).toMatchObject({ trigger: 'schedule', scheduleId: id, agentHash: before?.agentHash });
+    expect(t.store.get(id)).toEqual(before);
+  });
+
+  it('save и Resume таймера session требуют провайдера с правами для запуска без запросов', async () => {
+    const t = setup();
+    t.addWork('w-1');
+    await seed('reviewer', agentFileText({ name: 'Reviewer', description: 'Reviews', tools: [], instructions: 'Review.', mode: 'session' }));
+    t.registry.qwen = PROVIDERS.qwen;
+    const target = sched({ workId: 'w-1', provider: 'qwen' });
+    await expect(t.run('agents.saveSchedule', target)).rejects.toThrow('without permission prompts');
+    const issue = hostText('scheduledSessionClaudeTrust');
+    t.scheduledProblem.mockResolvedValueOnce(issue);
+    await expect(t.run('agents.saveSchedule', sched({ workId: 'w-1' }))).rejects.toThrow(issue.english);
+    const { id } = await t.run('agents.saveSchedule', sched({ workId: 'w-1' }));
+    t.store.update(id, { provider: 'qwen', state: 'paused', pauseReason: 'human' });
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow('without permission prompts');
+    expect(t.store.get(id)).toMatchObject({ state: 'paused', pauseReason: 'human' });
   });
 
   it('saveSchedule пишет расписание: хеш файла, активно, первый срок через интервал, срок действия, предел минут; задание без пробелов по краям', async () => {
@@ -1099,11 +1156,10 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, agentHash: await hashOf('releaser') });
     pause();
 
-    // Частота чаще раза в день — отказ и с новым файлом.
     await seed('releaser', sessionText('Prepare the release again.\n'));
     t.store.update(id, { everyMinutes: 30, when: { every: 30 } });
-    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow('once a day');
-    expect(t.store.get(id)?.state).toBe('paused');
+    expect(await t.run('agents.setSchedule', { id, state: 'active' })).toEqual({ ok: true });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', everyMinutes: 30, agentHash: await hashOf('releaser') });
   });
 
   it('возобновление перечитывает хеш, обнуляет счётчик, снимает причину, переносит срок и всегда продлевает срок действия: и неистёкший, и истёкший', async () => {
@@ -1410,11 +1466,28 @@ describe('agents.activity', () => {
     return { db, run, card, activity };
   }
 
+  it('shows a refused scheduled request in Runs after the schedule is gone', async () => {
+    const t = fixture();
+    try {
+      const detail = hostText('boardScheduledApprovalDenied');
+      const id = t.card({
+        cardId: 'b-010', state: 'failed', reason: 'asked-approval', detail: detail.english, detailText: detail.stored!,
+        trigger: 'schedule', scheduleId: 'removed-timer', doneAt: at(0),
+      });
+      expect((await t.activity({ state: 'failed' })).items).toEqual([expect.objectContaining({
+        id, state: 'failed', source: { kind: 'schedule' }, reason: 'asked-approval', detail: detail.english, endedAt: at(0),
+      })]);
+    } finally {
+      t.db.close();
+    }
+  });
+
   it('объединяет два вида записей, нормализует состояния и показывает черновик', async () => {
     const t = fixture();
     const backlog = await addBacklogItem(home, { title: 'Review card' });
     const waitingCard = t.card({ cardId: backlog.id, runRef: 'w-1/s-2', trigger: 'rule:review' });
-    const scheduledCard = t.card({ state: 'waiting', attempts: 0, trigger: 'schedule', scheduleId: 'sc-old', startAt: at(60_000) });
+    const scheduledCard = t.card({ state: 'waiting', attempts: 0, trigger: 'schedule', scheduleId: 'sc-old', startAt: at(60_000),
+      detail: 'Legacy detail' });
     const runStates = [
       ['queued', 'queued'], ['running', 'running'], ['needs_human', 'waits'], ['done', 'done'],
       ['nothing', 'nothing'], ['failed', 'failed'], ['interrupted', 'cancelled'],
@@ -1440,23 +1513,71 @@ describe('agents.activity', () => {
       ...Object.fromEntries(runStates), draft: 'waits', scheduled: 'done', restart: 'failed', [waitingCard]: 'waits', [scheduledCard]: 'queued',
       ...Object.fromEntries(cards.map((id, i) => [id, cardStates[i]![1]])),
     });
-    expect(items.map(item => item.startedAt)).toEqual(items.map(item => item.startedAt).sort().reverse());
     expect(items.find(item => item.id === waitingCard)).toEqual({
       kind: 'card', id: waitingCard, agent: 'reviewer', title: 'Review card', source: { kind: 'rule', name: 'Review' },
-      state: 'waits', startedAt: at(-30), cardId: backlog.id, sessionRef: { projectPath: home, workId: 'w-1', sessionId: 's-2' },
+      state: 'waits', startedAt: at(-30), cardId: backlog.id,
     });
     expect(items.find(item => item.id === 'draft')).toEqual({
       kind: 'run', id: 'draft', agent: '(draft)', title: 'Check draft', source: { kind: 'run' }, state: 'waits',
       startedAt: at(-20), endedAt: at(-19),
     });
     expect(items.find(item => item.id === 'scheduled')?.source).toEqual({ kind: 'schedule' });
-    expect(items.find(item => item.id === 'queued')?.startedAt).toBe(at(-51));
+    expect(items.find(item => item.id === 'queued')).toMatchObject({ startedAt: at(-51), notStarted: true });
     expect(items.find(item => item.id === scheduledCard)).toMatchObject({ startedAt: at(0), source: { kind: 'schedule' } });
     expect(items.find(item => item.id === cards[4])).toMatchObject({
       title: 'b-missing', source: { kind: 'run' }, endedAt: at(-80),
     });
     expect(items.find(item => item.id === cards[0])?.source).toEqual({ kind: 'card' });
     t.db.close();
+  });
+
+  it('читает задачу, отчёт и доступ к точной сессии без кэша окна', async () => {
+    const t = fixture();
+    try {
+      const backlog = await addBacklogItem(home, { title: 'Review card', details: 'First line\n\nSecond line' });
+      const work = await createWork(home, { title: 'Work' });
+      const other = await createWork(home, { title: 'Other work' });
+      const workId = work.work.id;
+      const saved = await updateMap(home, workId, map => {
+        const normal = addSession(map, { provider: 'claude', label: 'Reviewer', task: 'Review' });
+        normal.lifecycle = 'active';
+        normal.summary = 'Reviewed the change';
+        normal.summarySource = 'agent';
+        const own = addSession(map, { provider: 'claude', label: 'Own', task: 'Review', origin: 'board' });
+        own.lifecycle = 'active';
+        own.workspace = { kind: 'clone', path: path.join(home, 'clone'), branch: 'agent/review', sha: 'abc' };
+      });
+      const [normal, own] = saved.sessions;
+      const sameCard = { cardId: backlog.id, workId };
+      const ordinary = t.card({
+        ...sameCard, runRef: `${workId}/${normal!.id}`, reason: 'reported-failed', detail: 'Check the second section',
+      });
+      const isolated = t.card({ ...sameCard, runRef: `${workId}/${own!.id}`, state: 'running' });
+      const stale = t.card({ ...sameCard, runRef: `${other.work.id}/${normal!.id}` });
+      const captured = t.card({ ...sameCard, runRef: `${workId}/${own!.id}`, state: 'capturing' });
+      const { items } = await t.activity();
+
+      expect(items.find(item => item.id === ordinary)).toMatchObject({
+        task: 'First line\n\nSecond line', summary: 'Reviewed the change', reason: 'reported-failed', detail: 'Check the second section',
+        sessionRef: { projectPath: home, workId, sessionId: normal!.id },
+      });
+      expect(items.find(item => item.id === isolated)).not.toHaveProperty('sessionRef');
+      expect(items.find(item => item.id === stale)).not.toHaveProperty('sessionRef');
+
+      await updateMap(home, workId, map => {
+        const session = map.sessions.find(entry => entry.id === own!.id)!;
+        session.lifecycle = 'closed';
+        session.closedAt = at(0);
+      });
+      const complete = t.card({ ...sameCard, runRef: `${workId}/${own!.id}`, state: 'done', doneAt: at(0) });
+      const refreshed = (await t.activity()).items;
+      expect(refreshed.find(item => item.id === captured)).not.toHaveProperty('sessionRef');
+      expect(refreshed.find(item => item.id === complete)?.sessionRef).toEqual({
+        projectPath: home, workId, sessionId: own!.id,
+      });
+    } finally {
+      t.db.close();
+    }
   });
 
   it('фильтрует до лимита и считает последние сутки по обеим историям независимо от выдачи', async () => {
@@ -1469,12 +1590,14 @@ describe('agents.activity', () => {
     t.card({ state: 'failed', startAt: at(-day - 1) });
     t.card({ state: 'running', startAt: at(-300) });
     t.card();
+    t.run('queued', 'queued', -day - 2);
     for (let i = 1; i <= 205; i++) t.run(`done-${i}`, 'done', -i);
 
     const counts = { running: 1, waits: 2, failed: 2 };
     const limited = await t.activity({ limit: 200 });
     expect(limited.items).toHaveLength(200);
-    expect(limited.items[0]?.id).toBe('done-1');
+    expect(limited.items.slice(0, 5).map(item => item.state)).toEqual(['waits', 'waits', 'running', 'running', 'queued']);
+    expect(limited.items[5]?.id).toBe('done-1');
     expect(limited.counters).toEqual(counts);
     const filtered = await t.activity({ state: 'failed', limit: 1 });
     expect(filtered.items).toEqual([expect.objectContaining({ id: failedCard, state: 'failed' })]);

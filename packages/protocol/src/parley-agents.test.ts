@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { METHODS } from './methods.js';
 import type { Params, Result } from './methods.js';
 import type { AgentColor, AgentDetail, AgentMode, AgentSummary } from './parley-agents.js';
+import { isRemoteForbidden } from './remote/allowlist.js';
 
 const baseSave = {
   stem: 'reviewer',
@@ -95,6 +96,15 @@ describe('agents.activity schema', () => {
 describe('agents schedule wire compatibility', () => {
   const target = { id: null, agent: 'reviewer', projectPath: '/project', task: 'Check', provider: 'claude', model: null };
   const save = METHODS['agents.saveSchedule'];
+
+  it('runs a saved timer by id only, on local clients, with the existing Run now result', () => {
+    const run = METHODS['agents.runScheduleNow'];
+    expect(run.parse({ id: 'schedule' })).toEqual({ id: 'schedule' });
+    expect(run.safeParse({ id: '' }).success).toBe(false);
+    expect(run.safeParse({ id: 'schedule', task: 'Override' }).success).toBe(false);
+    expect(isRemoteForbidden('agents.runScheduleNow')).toBe(true);
+    expectTypeOf<Result<'agents.runScheduleNow'>>().toEqualTypeOf<Result<'agents.runNow'>>();
+  });
 
   it('accepts a legacy interval, a local timer and a column rule', () => {
     expect(save.safeParse({ ...target, everyMinutes: 30 }).success).toBe(true);

@@ -7,18 +7,22 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { addSession, compareQueued, createWork, ENGINE, readMap, readStoredMap, saveConfig, updateMap } from '@parley/core';
-import type { LaunchClass, MachineTicket, WorkSession } from '@parley/core';
+import { addSession, agentFileText, agentsDir, BOARD_START_DELAY_MS, compareQueued, createWork, DEFAULT_RESOURCE_LIMITS, ENGINE,
+  openMemoryDb, readMap, readParleyAgent, readStoredMap, saveConfig, updateMap } from '@parley/core';
+import type { BoardItem, LaunchClass, MachineTicket, WorkSession } from '@parley/core';
 import type { EventData, EventName, SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
+import { createDispatchStore } from '../board/dispatch-store.js';
+import { createBoardDispatcher } from '../board/dispatcher.js';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
+import { createScheduleStore } from '../parley-agents/schedules.js';
 import { createPtyManager } from '../pty/pty-manager.js';
 import type { WorksService } from '../works/works-service.js';
 import { createSessionsService } from './sessions-service.js';
@@ -140,6 +144,116 @@ afterEach(async () => {
   for (const key of extraEnv) delete process.env[key];
   extraEnv = [];
   await rm(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+describe('scheduled board launch', () => {
+  it('leaves an ordinary Delegate in the machine queue without consulting the timer guard', async () => {
+    const { ref } = await workWith(1);
+    const target = ref(1);
+    await updateMap(project, target.workId, (map) => { map.sessions[0]!.origin = 'board'; });
+    const { capacity } = fakeCapacity(QUEUE);
+    const allowed = vi.fn(async () => false);
+    const { sessions } = rig(capacity, {
+      legacyScheduledSession: () => false,
+      scheduledBoardStart: { allowed, cancel: vi.fn() },
+    });
+
+    expect(await sessions.launch(target, 'launch', { by: 'board' })).toBe('queued');
+    expect(allowed).not.toHaveBeenCalled();
+  });
+
+  it.each(['edit while queued', 'pause while queued', 'edit during first launch'] as const)(
+    'cancels the card before any process can start (%s)', async change => {
+      const home = path.join(project, 'home');
+      const bin = path.join(project, 'bin');
+      const agents = agentsDir(process.env.PARLEY_HOME);
+      await Promise.all([mkdir(home), mkdir(bin), mkdir(agents, { recursive: true })]);
+      await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: {
+        [await realpath(project)]: { hasTrustDialogAccepted: true },
+      } }));
+      await writeFile(path.join(bin, 'claude'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+      await writeFile(path.join(agents, 'reviewer.md'), agentFileText({
+        name: 'Reviewer', description: 'Reviews changes', tools: [], instructions: 'Review the edits.', mode: 'session',
+      }));
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH ?? ''}`);
+      vi.stubEnv('PARLEY_CLAUDE_BIN', undefined);
+      vi.stubEnv('HARNAS_CLAUDE_BIN', undefined);
+      try {
+        const { work } = await createWork(project, { title: 'Scheduled review' });
+        const readAgent = (stem: string) => readParleyAgent(stem, process.env.PARLEY_HOME);
+        const parsed = await readAgent('reviewer');
+        if (parsed?.status !== 'valid') throw new Error('Expected a valid agent');
+        const db = openMemoryDb();
+        let now = Date.now();
+        const at = new Date(now).toISOString();
+        const store = createDispatchStore(db, () => now);
+        const schedules = createScheduleStore(db, () => now);
+        const card: BoardItem = { id: 'b-001', title: 'Review', details: 'Review', state: 'backlog', checked: false, section: null };
+        schedules.insert({
+          id: 'daily', agent: 'reviewer', agentHash: parsed.agent.hash, projectPath: project, task: card.details,
+          provider: 'claude', model: null, kind: 'timer', state: 'active', workId: work.id, everyMinutes: 1440,
+          when: { every: 1440 }, name: null, columnKey: null, expiresDays: 7, startWithoutMe: false,
+          maxMinutes: 10, pauseReason: null, nextDueAt: at, expiresAt: new Date(now + 86_400_000).toISOString(),
+          failures: 0, createdAt: at, updatedAt: at,
+        });
+        const initial = change === 'edit during first launch';
+        const { capacity, admit, state } = fakeCapacity(initial ? START : QUEUE);
+        if (initial) admit.mockImplementationOnce(async () => {
+          schedules.update('daily', { task: 'Changed while reserving a slot' });
+          return START;
+        });
+        const { sessions, pty } = rig(capacity, {
+          providerVersions: { ready: Promise.resolve(), get: () => '2.1.345', fresh: async () => '2.1.345' },
+          scheduledBoardStart: {
+            allowed: (ref) => dispatcher.scheduledStartAllowed(ref),
+            cancel: (ref) => dispatcher.cancelScheduledStart(ref),
+          },
+        });
+        const spawn = vi.spyOn(pty, 'start').mockImplementation(() => { throw new Error('Unexpected process start'); });
+        const dispatcher = createBoardDispatcher({
+          store, sessions, readMap, now: () => now, rules: { schedules, readAgent, changed: () => {} },
+          readCards: async () => [{ ...card }],
+          take: async ({ target }) => {
+            if (!('sessionId' in target)) throw new Error('Expected a session');
+            Object.assign(card, { state: 'in-progress', taken: `${target.workId}/${target.sessionId}` });
+            return [];
+          },
+          returnCard: async () => { delete card.taken; card.state = 'backlog'; return true; },
+          limits: async () => DEFAULT_RESOURCE_LIMITS, roleTitle: async () => 'Reviewer', leanAgents: async () => false,
+          startRecipe: async () => { throw new Error('Unexpected recipe'); }, recipeName: async () => null,
+          archiveRoom: async () => {}, markReview: async () => {}, activityOf: () => undefined,
+          lastLetterFrom: () => null, notify: () => {},
+        });
+        const row = await dispatcher.delegate({
+          cardProjectPath: project, workProjectPath: project, workId: work.id, cardId: card.id!, target: { kind: 'role', role: 'parley:reviewer' },
+          provider: 'claude', model: null, worktree: false, trigger: 'schedule', scheduleId: 'daily',
+        });
+        now += BOARD_START_DELAY_MS;
+        await dispatcher.tick();
+        const session = (await readMap(project, work.id)).sessions[0];
+        if (session === undefined) throw new Error(`Expected pending session: ${store.get(row.id)?.detail}`);
+        const ref = { projectPath: project, workId: work.id, sessionId: session.id };
+        if (!initial) {
+          expect(session.queued).toMatchObject({ by: 'board' });
+          expect(store.get(row.id)?.state).toBe('running');
+          expect(await dispatcher.scheduledStartAllowed({ ...ref, projectPath: path.dirname(project) })).toBe(false);
+          schedules.update('daily', change === 'pause while queued' ? { state: 'paused' } : { task: 'Changed in the queue' });
+          state.ticket = START;
+          await expect(sessions.launch(ref, 'launch', { by: session.queued!.by })).rejects.toThrow('no longer matches');
+        }
+        expect(spawn).not.toHaveBeenCalled();
+        const closed = await sessionOf(ref);
+        expect(closed.lifecycle).toBe('closed');
+        expect(closed.queued ?? null).toBeNull();
+        expect(store.get(row.id)).toMatchObject({ state: 'cancelled', reason: 'start-failed' });
+        expect(card.state).toBe('backlog');
+        expect(card.taken).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 });
 
 describe('launch(): ответ queue', () => {

@@ -139,6 +139,71 @@ const ACTION: CodexSignal = { kind: 'needs-you', reason: 'action-required', deta
 /** OSC 9 «Approval requested: ls -la» — то, что печатает `STUB_APPROVAL` перед заголовком Action Required. */
 const APPROVAL: CodexSignal = { kind: 'needs-you', reason: 'approval-requested', detail: 'ls -la' };
 
+it('keeps a scheduled Codex approval out of activity broadcasts and listeners', async () => {
+  const { ref } = await codexSession();
+  const { ref: manual } = await codexSession();
+  const work = await works();
+  const refused: string[] = [];
+  const service = activity(work, {
+    refuseScheduledPrompt: (candidate, kind) => {
+      if (candidate.workId !== ref.workId) return false;
+      refused.push(kind);
+      return true;
+    },
+  });
+  await service.start();
+  const needs: SessionRef[] = [];
+  service.onChange((candidate, live) => {
+    if (live.activity.need !== null) needs.push(candidate);
+  });
+  service.terminalStarted(ref);
+  service.terminalStarted(manual);
+  service.terminalSignal(ref, APPROVAL);
+  service.terminalSignal(manual, APPROVAL);
+  expect(refused).toEqual(['approval']);
+  expect(changes(ref)).not.toContain('blocked');
+  expect(changes(manual)).toContain('blocked');
+  expect(needs).toEqual([manual]);
+});
+
+it('consumes a scheduled Notification from the journal without publishing its text', async () => {
+  const { ref, workId } = await codexSession({ provider: 'claude', eventsDir: true });
+  const work = await works();
+  const kinds: string[] = [];
+  const service = activity(work, {
+    refuseScheduledPrompt: (candidate, kind) => {
+      if (candidate.workId !== workId) return false;
+      kinds.push(kind);
+      return true;
+    },
+  });
+  await service.start();
+  await writeFile(path.join(workPaths(project, workId).events, `${ref.sessionId}.jsonl`), JSON.stringify({
+    hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'private tool argument',
+  }) + '\n');
+  await waitFor(() => kinds.includes('approval'));
+  expect(changes(ref)).not.toContain('blocked');
+  expect(JSON.stringify(broadcasts)).not.toContain('private tool argument');
+});
+
+it('keeps an unattended Codex startup wait away from notifications', async () => {
+  const { ref } = await codexSession();
+  const work = await works();
+  const startupWaits: SessionRef[] = [];
+  const service = activity(work, {
+    startupWaitMs: 15,
+    suppressScheduledStartup: candidate => {
+      startupWaits.push(candidate);
+      return true;
+    },
+  });
+  await service.start();
+  service.terminalStarted(ref);
+  await waitFor(() => startupWaits.length > 0);
+  expect(broadcasts.some(event => event.event === 'host.notice')).toBe(false);
+  expect(changes(ref)).not.toContain('blocked');
+});
+
 function changes(ref: SessionRef): string[] {
   return broadcasts
     .filter((entry) => entry.event === 'activity.changed')

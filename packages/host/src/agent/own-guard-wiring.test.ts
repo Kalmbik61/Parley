@@ -1,5 +1,5 @@
 /**
- * Подключение `refuseOwnSessions` в настоящем хосте (задача 11.3 плана agents v2). `own-guard.test.ts` проверяет обёртку
+ * Подключение `refuseRestrictedSessions` в настоящем хосте. `own-guard.test.ts` проверяет обёртку
  * на отдельном сервере, а здесь — что `startHost` обернул ею каждый маршрут канала агента, кроме `/agent/tools`: сессию
  * запускает настоящий хост (вместо claude — заглушка), токен и адрес — из конфига MCP этой сессии. Без обёртки маршрут
  * ответил бы сам, и этот тест — единственный, который это заметит.
@@ -51,8 +51,8 @@ async function responseTo(client: TestClient, id: number): Promise<RawMessage> {
   }
 }
 
-describe('хост: маршруты канала агента закрыты для сессии own (задача 11.3)', () => {
-  it('обычной сессии маршруты отвечают сами; та же сессия с записью own получает 403 на каждом, кроме /agent/tools', async () => {
+describe('хост: маршруты канала агента проверяют запись сессии', () => {
+  it('сессии own и session по расписанию получают 403 на прямых маршрутах; у ручной сессии доски прежние права', async () => {
     const home = await tempHome();
     homes.push(home);
     const running = await startHost({ home });
@@ -81,22 +81,28 @@ describe('хост: маршруты канала агента закрыты д
         mcpServers: { parley: { env: Record<string, string> } };
       };
       const { PARLEY_AGENT_URL: agentUrl, PARLEY_AGENT_TOKEN: agentToken } = config.mcpServers.parley.env;
-      const post = async (route: string): Promise<{ status: number; json: unknown }> => {
+      const post = async (route: string, body: unknown = {}): Promise<{ status: number; json: unknown }> => {
         const response = await fetch(new URL(route, agentUrl), {
           method: 'POST',
           headers: { Authorization: `Bearer ${agentToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
+          body: JSON.stringify(body),
         });
         const text = await response.text();
         return { status: response.status, json: text === '' ? null : (JSON.parse(text) as unknown) };
       };
 
-      // Контроль: обычная сессия — маршрут смонтирован и отвечает сам, не отказом own.
+      // Ручная сессия доски с тем же токеном и без scheduledAgent сохраняет обычный канал.
+      await updateMap(project, map.work.id, (work) => {
+        work.sessions.find((candidate) => candidate.id === ref.sessionId)!.origin = 'board';
+      });
       for (const route of GUARDED) {
         const plain = await post(route);
         expect(plain.status, route).not.toBe(404);
         expect(plain.json, route).not.toEqual(REFUSED);
       }
+      const launch = { skillNavigator: true, toolProfile: 'short' };
+      const list = () => post(AGENT_TOOLS_PATH, { op: 'list', launch });
+      expect((await list()).json).toMatchObject({ ok: true, result: { tools: expect.arrayContaining([expect.objectContaining({ name: 'get_map' })]) } });
 
       // Запись сессии в карте становится `own` (сессия доски с копией) — граница по записи, а не по окружению.
       await updateMap(project, map.work.id, (work) => {
@@ -108,9 +114,19 @@ describe('хост: маршруты канала агента закрыты д
         const own = await post(route);
         expect(own, route).toEqual({ status: 403, json: REFUSED });
       }
-      // `/agent/tools` не оборачивается: `report`, `check_inbox` и `wait_for` идут через него.
-      const tools = await post(AGENT_TOOLS_PATH);
-      expect(tools.json).not.toEqual(REFUSED);
+      await updateMap(project, map.work.id, (work) => {
+        const session = work.sessions.find((candidate) => candidate.id === ref.sessionId)!;
+        delete session.workspace;
+        session.scheduledAgent = true;
+      });
+      for (const route of GUARDED) {
+        expect((await post(route)).status, route).toBe(403);
+      }
+      const scheduledList = (await list()).json as { ok: boolean; result: { tools: { name: string }[] } };
+      expect(scheduledList.ok).toBe(true);
+      expect(scheduledList.result.tools.map((tool) => tool.name).sort()).toEqual(['check_inbox', 'report', 'wait_for']);
+      expect((await post(AGENT_TOOLS_PATH, { op: 'call', launch, callId: 'blocked', name: 'get_map', args: {} })).json)
+        .toMatchObject({ ok: true, result: { isError: true } });
 
       client.send({ id: 902, method: 'sessions.stop', params: { ref } });
       await responseTo(client, 902);

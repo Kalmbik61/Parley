@@ -142,6 +142,10 @@ export interface ActivityServiceOptions extends MetricsRoots {
    * 3.4), а у GLM без окна квоту перечитывает `refresh(true)`. Без неё — только текст ошибки.
    */
   limits?: Pick<LimitsService, 'get' | 'refresh'>;
+  /** Consume an unattended request before activity reaches window or Telegram listeners. */
+  refuseScheduledPrompt?: (ref: SessionRef, kind: 'approval' | 'question') => boolean;
+  /** Consume an unattended startup wait. The host may avoid a refusal if no prompt is visible. */
+  suppressScheduledStartup?: (ref: SessionRef) => boolean;
   now?: () => number;
 }
 
@@ -1342,12 +1346,14 @@ export function createActivityService(
       ...bareEvent(at, 'Notification'),
       notificationType: PARLEY_STARTUP_NOTIFICATION,
     };
-    host.broadcast('host.notice', {
-      kind: 'startup-wait',
-      ref,
-      text: hostText('codexStartupWaiting', { session: sessionTag(ref.sessionId) }).in(host.locale?.()),
-      at,
-    });
+    if (options.suppressScheduledStartup?.(ref) !== true) {
+      host.broadcast('host.notice', {
+        kind: 'startup-wait',
+        ref,
+        text: hostText('codexStartupWaiting', { session: sessionTag(ref.sessionId) }).in(host.locale?.()),
+        at,
+      });
+    }
     recompute(ref);
   }
 
@@ -1505,7 +1511,10 @@ export function createActivityService(
     if (nativeNeed) {
       waiting = { ...waiting, activity: 'blocked', need: nativeNeed };
     }
+    const kind = waiting.need?.kind;
+    if ((kind === 'approval' || kind === 'question') && options.refuseScheduledPrompt?.(ref, kind) === true) return;
     const need = publishedNeed(key, session, waiting.need, now);
+    if (need?.kind === 'startup' && options.suppressScheduledStartup?.(ref) === true) return;
     const published: SessionActivity = need === waiting.need ? waiting : { ...waiting, need };
     const value: SessionLive = { activity: published, metrics };
 
@@ -2142,6 +2151,8 @@ export function createActivityService(
       const key = refKey(ref);
       const state = terminals.get(key);
       if (state === undefined) return;
+      if (signal.kind === 'needs-you' && options.refuseScheduledPrompt?.(ref,
+        signal.reason === 'approval-requested' ? 'approval' : 'question') === true) return;
       // Неизвестное состояния не меняет и «работает» не значит (спека комнат, 3.6).
       // Время обновляется на каждом сигнале, даже повторном: он новее любого `Stop` от notify, который
       // журнал успел принять между кадрами, — так следующий кадр спиннера ставит терминальное событие

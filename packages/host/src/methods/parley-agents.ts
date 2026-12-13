@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   RULE_PROMPT_MAX, ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
   SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
-  listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
+  isOwnSession, listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readBoardItems, readParleyAgent, scheduledSessionAllowed, takeAgentProposal,
 } from '@parley/core';
 import type { AgentMode, DispatchRow, DispatchState, ParleyAgent, ProviderEntry } from '@parley/core';
 import type { AppLocale } from '@parley/core/i18n';
@@ -18,14 +18,15 @@ import type { BoardDispatcher } from '../board/dispatcher.js';
 import type { DispatchStore } from '../board/dispatch-store.js';
 import type { AgentModeStatus } from '../parley-agents/agent-modes.js';
 import { HostError } from '../errors.js';
-import { hostText } from '../host-text.js';
+import { hostText, type HostText } from '../host-text.js';
 import { DRAFT_AGENT_FILE, RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
 import { AGENT_RUNS_KEEP, DRAFT_AGENT, RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
 import type { AgentRun, AgentRuns } from '../parley-agents/runs.js';
-import { sessionTimingAllowed, nextDue, RUN_MINUTES_PER_DAY, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULE_FAILURES_MAX, SCHEDULES_MAX } from '../parley-agents/schedule-rules.js';
+import { nextDue, RUN_MINUTES_PER_DAY, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULE_FAILURES_MAX, SCHEDULES_MAX } from '../parley-agents/schedule-rules.js';
 import type { AgentSchedule, PauseReason } from '../parley-agents/schedule-rules.js';
 import { hasUsableNumbers } from '../parley-agents/schedules.js';
 import type { ScheduleStore } from '../parley-agents/schedules.js';
+import type { Scheduler } from '../parley-agents/scheduler.js';
 import { dispatchViewOf } from './board-dispatch.js';
 
 /** Запись и удаление идут по одному: два `save` подряд не теряют друг друга, `exists` не гонится с записью. */
@@ -44,7 +45,7 @@ const summary = (agent: ParleyAgent): AgentSummary => ({
 export function dispatchAgentCard(
   dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'checkWaiting' | 'delegate'>,
   params: { workId?: string | null | undefined; projectPath: string; task: string; agentId: string; provider: string; model?: string | null | undefined; mode?: AgentMode },
-  source: { trigger: 'run'; start: 'now' } | { trigger: 'schedule'; start: 'countdown'; scheduleId: string; beforeInsert(): void },
+  source: { trigger: 'run'; start: 'now' } | { trigger: 'schedule'; start: 'now' | 'countdown'; scheduleId: string; beforeInsert(): void },
 ) {
   const { workId, projectPath, task } = params;
   if (!workId) throw new HostError('bad_request', hostText('activeTargetWorkspace'));
@@ -92,6 +93,7 @@ export interface AgentRunMethodDeps {
   session?: {
     dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'checkWaiting' | 'delegate'>;
     readiness(entry: ProviderEntry, mode?: 'session' | 'own'): Promise<AgentModeStatus>;
+    scheduledProblem?(entry: ProviderEntry, projectPath: string): Promise<HostText | null>;
   };
   /** Чтение общей ленты напрямую из Side DB, независимо от лимита `agents.runs`. */
   activity?: {
@@ -106,6 +108,7 @@ export interface AgentRunMethodDeps {
     store: ScheduleStore;
     /** Планировщик пересчитывает таймер: расписания изменились. */
     rearm(): void;
+    runNow?: Scheduler['runNow'];
     /** Настенные часы, мс; в тестах подставные. */
     now?(): number;
   };
@@ -129,6 +132,8 @@ const PAUSE_SENTENCE: Record<PauseReason, string> = {
   'workspace-archived': 'its workspace is archived',
   'agent-changed': 'the agent file changed after the schedule was saved',
   'agent-missing': 'the agent file is missing or invalid',
+  'session-unavailable': 'the provider configuration cannot run a scheduled session without permission prompts',
+  'target-unavailable': 'its saved run target is unavailable',
   'tool-escape': "something outside the agent's tools ran during a run, so schedules on the same CLI are paused",
 };
 
@@ -180,6 +185,10 @@ function cardActivitySource(trigger: DispatchRow['trigger']): AgentActivityItem[
   }
 }
 
+const ACTIVITY_PRIORITY: Record<AgentActivityState, number> = {
+  waits: 0, running: 1, queued: 2, done: 3, nothing: 3, failed: 3, cancelled: 3,
+};
+
 function activityHandler({ db, dispatch, now = Date.now }: NonNullable<AgentRunMethodDeps['activity']>): Handler<'agents.activity'> {
   const listRuns = db.prepare(`SELECT id, agent, task, trigger, state, reason, schedule_id AS scheduleId,
     started_at AS startedAt, ended_at AS endedAt, created_at AS createdAt
@@ -191,12 +200,12 @@ function activityHandler({ db, dispatch, now = Date.now }: NonNullable<AgentRunM
     const since = new Date(stamp - RUN_SPENT_WINDOW_MS).toISOString();
     const until = new Date(stamp).toISOString();
     const counters = { running: 0, waits: 0, failed: 0 };
-    const entries: Array<{ item: AgentActivityItem; cardProjectPath?: string; scheduleId: string | null | undefined }> = [];
-    const add = (item: AgentActivityItem, scheduleId: string | null | undefined, cardProjectPath?: string) => {
+    const entries: Array<{ item: AgentActivityItem; row?: DispatchRow; scheduleId: string | null | undefined }> = [];
+    const add = (item: AgentActivityItem, scheduleId: string | null | undefined, row?: DispatchRow) => {
       if ((item.state === 'running' || item.state === 'waits' || item.state === 'failed') &&
           item.startedAt >= since && item.startedAt <= until) counters[item.state] += 1;
       if (state === undefined || state === item.state) {
-        entries.push({ item, scheduleId, ...(cardProjectPath === undefined ? {} : { cardProjectPath }) });
+        entries.push({ item, scheduleId, ...(row === undefined ? {} : { row }) });
       }
     };
 
@@ -207,40 +216,73 @@ function activityHandler({ db, dispatch, now = Date.now }: NonNullable<AgentRunM
         kind: 'run', id: run.id, agent: agentLabel(run.agent, locale), title: run.task,
         source: { kind: run.trigger === 'schedule' ? 'schedule' : 'run' },
         state: mapped, startedAt: run.startedAt ?? run.createdAt,
+        ...(run.startedAt === null ? { notStarted: true } : {}),
         ...(run.endedAt === null ? {} : { endedAt: run.endedAt }),
+        ...(run.reason ? { reason: run.reason } : {}),
       }, run.scheduleId);
     }
 
     for (const row of dispatch.listAgentActivity()) {
       if (row.target.kind !== 'role' || !row.target.role.startsWith('parley:')) continue;
-      const sessionId = row.runRef?.match(/^[^/]+\/(s-\d+)$/)?.[1];
       add({
         kind: 'card', id: row.id, agent: row.target.role.slice('parley:'.length), title: row.cardId,
         source: cardActivitySource(row.trigger), state: CARD_ACTIVITY_STATE[row.state],
         // До первой попытки startAt — время, назначенное диспетчером, а не начало запуска.
         startedAt: row.attempts === 0 ? row.createdAt : row.startAt,
+        ...(row.attempts === 0 ? { notStarted: true } : {}),
         ...(row.doneAt === null ? {} : { endedAt: row.doneAt }),
         cardId: row.cardId,
-        ...(sessionId === undefined ? {} : { sessionRef: { projectPath: row.workProjectPath, workId: row.workId, sessionId } }),
-      }, row.scheduleId, row.cardProjectPath);
+        ...(row.reason === null ? {} : { reason: row.reason }),
+      }, row.scheduleId, row);
     }
 
-    const selected = entries.sort((a, b) => b.item.startedAt.localeCompare(a.item.startedAt)).slice(0, limit);
-    // Читаем доску только для карточек из выдачи, один раз на проект.
-    const cards = new Map<string, ReturnType<typeof readBoardItems>>();
-    const items = await Promise.all(selected.map(async ({ item, scheduleId, cardProjectPath }) => {
+    const selected = entries.sort((a, b) =>
+      ACTIVITY_PRIORITY[a.item.state] - ACTIVITY_PRIORITY[b.item.state] || b.item.startedAt.localeCompare(a.item.startedAt),
+    ).slice(0, limit);
+    // Читаем доску и карту только для карточек из выдачи, один раз на проект и работу соответственно.
+    const cards = new Map<string, Promise<Awaited<ReturnType<typeof readBoardItems>> | null>>();
+    const works = new Map<string, Promise<Awaited<ReturnType<typeof knownMap>> | null>>();
+    const items = await Promise.all(selected.map(async ({ item, scheduleId, row }) => {
       if (item.source.kind === 'schedule' && scheduleId != null) {
         const name = dispatch.scheduleName(scheduleId);
         if (name !== null) item.source.name = name;
       }
-      if (cardProjectPath !== undefined) {
-        let pending = cards.get(cardProjectPath);
-        if (pending === undefined) {
-          pending = readBoardItems(cardProjectPath);
-          cards.set(cardProjectPath, pending);
+      if (row === undefined) return item;
+
+      let board = cards.get(row.cardProjectPath);
+      if (board === undefined) {
+        board = readBoardItems(row.cardProjectPath).catch(() => null);
+        cards.set(row.cardProjectPath, board);
+      }
+      const [workId, sessionId, extra] = row.runRef?.split('/') ?? [];
+      if (workId === row.workId && sessionId !== undefined && /^s-\d+$/.test(sessionId) && extra === undefined) {
+        const key = JSON.stringify([row.workProjectPath, workId]);
+        let work = works.get(key);
+        if (work === undefined) {
+          work = knownMap(row.workProjectPath, workId).catch(() => null);
+          works.set(key, work);
         }
-        const board = await pending.catch(() => null);
-        item.title = board?.items.find(card => card.id === item.cardId)?.title ?? item.title;
+        const session = (await work)?.map.sessions.find(entry => entry.id === sessionId);
+        if (session !== undefined) {
+          const liveDispatch = ALIVE_STATES.has(row.state);
+          const liveOwn = (isOwnSession(session) && (session.lifecycle !== 'closed' || liveDispatch))
+            || (row.copyPath !== null && liveDispatch);
+          if (!liveOwn) item.sessionRef = { projectPath: row.workProjectPath, workId, sessionId };
+          if (session.summary) item.summary = session.summary;
+        }
+      }
+      const card = (await board)?.items.find(card => card.id === row.cardId);
+      if (card !== undefined) {
+        item.title = card.title;
+        if (card.details) item.task = card.details;
+      }
+      if (row.detail !== '' || row.detailText != null) {
+        try {
+          const { detail } = dispatchViewOf(row, locale);
+          if (detail !== '') item.detail = detail;
+        } catch {
+          // У старой записи может быть неподдерживаемый формат. Состояние и отчёт остаются в ленте.
+        }
       }
       return item;
     }));
@@ -449,6 +491,13 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     if (modelError !== null) throw new HostError('bad_request', modelError);
     if (sessionRun) {
       if (!methodDeps.session) throw new HostError('bad_request', hostText('agentModeNotReady'));
+      if (scheduleKind === 'timer' && mode === 'session' && !scheduledSessionAllowed(entry)) {
+        throw new HostError('bad_request', hostText('scheduleSessionUnavailable'));
+      }
+      if (scheduleKind === 'timer' && mode === 'session') {
+        const problem = await methodDeps.session.scheduledProblem?.(entry, params.projectPath);
+        if (problem) throw new HostError('bad_request', problem);
+      }
       const status = await methodDeps.session.readiness(entry, mode);
       if (!status.ok) throw new HostError('bad_request', status.reason);
     } else {
@@ -508,6 +557,20 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   const { store } = scheduleDeps;
   const now = scheduleDeps.now ?? Date.now;
   const iso = (ms: number): string => new Date(ms).toISOString();
+  const runSavedSchedule = scheduleDeps.runNow;
+  if (runSavedSchedule !== undefined) {
+    const runScheduleNow: Handler<'agents.runScheduleNow'> = ({ id }) => runSavedSchedule(id);
+    withRuns['agents.runScheduleNow'] = runScheduleNow as AnyHandler;
+  }
+
+  function scheduleDates(when: AgentSchedule['when'], expiresDays: AgentSchedule['expiresDays'], at: number) {
+    // Старые столбцы правил колонок требуют TEXT NOT NULL.
+    if (when === null) return { nextDueAt: '', expiresAt: '' };
+    const nextDueAt = nextDue(when, at);
+    const expiresAt = iso(at + expiresDays * 24 * 60 * 60_000);
+    if (nextDueAt >= expiresAt) throw new HostError('bad_request', hostText('scheduleAfterExpiry'));
+    return { nextDueAt, expiresAt };
+  }
 
   const dispatch = methodDeps.activity?.dispatch;
   if (dispatch !== undefined) {
@@ -580,9 +643,6 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       throw new HostError('conflict', hostText('scheduleColumnTaken'));
     }
     const workId = params.workId ?? null;
-    if (agent.mode !== 'reads' && kind === 'timer' && !sessionTimingAllowed(when, params.startWithoutMe === true)) {
-      throw new HostError('bad_request', hostText('scheduleSessionTiming'));
-    }
     const pauseReason = checkScheduleWork(agent, params.projectPath, workId, kind);
     if (kind === 'timer' && existing?.kind !== 'timer' && store.list().filter((row) => row.kind === 'timer').length >= SCHEDULES_MAX) throw new HostError('conflict', hostText('schedulesLimit', { max: SCHEDULES_MAX }));
     const at = now();
@@ -591,11 +651,9 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       id: existing?.id ?? randomUUID(), agent: params.agent, agentHash: agent.hash, projectPath: params.projectPath, task,
       provider: params.provider, model: params.model, everyMinutes, maxMinutes: RUN_MINUTES_DEFAULT,
       kind, when, name: params.name || null, columnKey: params.columnKey ?? null, workId,
-      expiresDays, startWithoutMe: params.startWithoutMe ?? false,
+      expiresDays, startWithoutMe: kind === 'timer' && agent.mode !== 'reads' ? true : params.startWithoutMe ?? false,
       state: pauseReason === null ? 'active' : 'paused', pauseReason,
-      // У правил колонок нет следующего времени или срока действия. Старые столбцы требуют TEXT NOT NULL.
-      nextDueAt: when === null ? '' : nextDue(when, at),
-      expiresAt: when === null ? '' : iso(at + expiresDays * 24 * 60 * 60_000),
+      ...scheduleDates(when, expiresDays, at),
       failures: 0, createdAt: existing?.createdAt ?? iso(at), updatedAt: iso(at),
     };
     if (existing === null) store.insert(schedule);
@@ -632,18 +690,13 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     // Ни записи, ни `rearm`, ни события; починить строку может только правка (`saveSchedule` с `id`), которая числа проверяет.
     if (!hasUsableNumbers(fresh.kind, fresh.everyMinutes, fresh.maxMinutes) || (fresh.kind === 'timer' && fresh.when === null)) throw new HostError('bad_request', hostText('scheduleUnusableValues'));
     if (!isDeepStrictEqual(existing, fresh)) throw new HostError('conflict', hostText('scheduleEdited'));
-    // Режим и готовность провайдера к нему проверил `checkRunTarget`, частоту — строка ниже; новый файл агента принимается, как у `reads`
-    // и как обещает текст паузы `agent-changed`.
-    if (fresh.kind === 'timer' && agent.mode !== 'reads' && !sessionTimingAllowed(fresh.when, fresh.startWithoutMe)) {
-      throw new HostError('bad_request', hostText('scheduleSessionTiming'));
-    }
+    // Хеш нового файла принимается после тех же проверок режима, что и при сохранении.
     const pauseReason = checkScheduleWork(agent, fresh.projectPath, fresh.workId, fresh.kind);
     const at = now();
     store.update(id, {
       state: pauseReason === null ? 'active' : 'paused', pauseReason, failures: 0, agentHash: agent.hash,
-      nextDueAt: fresh.when === null ? '' : nextDue(fresh.when, at),
-      // Человек сказал, что расписание нужно: срок действия продлевается всегда, а не только у истёкшего.
-      expiresAt: fresh.kind === 'column' ? '' : iso(at + fresh.expiresDays * 24 * 60 * 60_000),
+      ...scheduleDates(fresh.when, fresh.expiresDays, at),
+      ...(fresh.kind === 'timer' && agent.mode !== 'reads' && { startWithoutMe: true }),
     });
     changed(request);
     return { ok: true as const };

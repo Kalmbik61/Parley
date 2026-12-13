@@ -83,6 +83,7 @@ export const parleyAgentsMethodSchemas = {
       projectPath: z.string().min(1), task: z.string(), provider: z.string().min(1),
     }),
   ]),
+  'agents.runScheduleNow': z.strictObject({ id: z.string().min(1) }),
   'agents.runs': z.object({ scheduleId: z.string().min(1).optional(), limit: z.number().int().min(1).max(200).optional() }),
   'agents.scheduleHistory': z.object({ scheduleId: z.string().min(1), limit: z.number().int().min(1).max(200).optional() }),
   'agents.activity': z.object({ state: activityState.optional(), limit: z.number().int().min(1).max(200).optional() }),
@@ -185,7 +186,16 @@ export interface AgentActivityItem {
   state: AgentActivityState;
   startedAt: string;
   endedAt?: string;
+  /** startedAt is the creation time when the run has never started. */
+  notStarted?: true;
   cardId?: string;
+  /** Full card description when the board has one. */
+  task?: string;
+  reason?: string;
+  /** Dispatch outcome detail, localized where the stored reason supports it. */
+  detail?: string;
+  /** Stored session summary, if available. Read-run reports use agents.run. */
+  summary?: string;
   sessionRef?: SessionRef;
 }
 
@@ -195,7 +205,7 @@ export interface AgentRunDetail extends AgentRunView {
 }
 
 /** Причина паузы расписания; копия `PAUSE_REASONS` хоста, совпадение сверяет тест хоста. */
-export type SchedulePauseReason = 'human' | 'failures' | 'needs-human' | 'expired' | 'agent-changed' | 'agent-missing' | 'tool-escape' | 'workspace-archived' | 'dispatch-failed' | 'needs-you';
+export type SchedulePauseReason = 'human' | 'failures' | 'needs-human' | 'expired' | 'agent-changed' | 'agent-missing' | 'tool-escape' | 'workspace-archived' | 'dispatch-failed' | 'needs-you' | 'session-unavailable' | 'target-unavailable';
 
 /** Расписание автономных запусков агента и то, что окну нужно рядом с ним. */
 export interface ScheduleView {
@@ -245,6 +255,7 @@ export interface ParleyAgentsMethodResults {
   'agents.acceptProposal': { status: 'saved'; id: string } | { status: 'exists' };
   'agents.dismissProposal': { ok: true };
   'agents.runNow': { kind: 'run'; runId: string } | { kind: 'card'; cardId: string; dispatchId: string };
+  'agents.runScheduleNow': ParleyAgentsMethodResults['agents.runNow'];
   'agents.runs': { runs: AgentRunView[] };
   'agents.scheduleHistory': { runs: AgentRunView[]; dispatches: DispatchView[] };
   'agents.activity': {
