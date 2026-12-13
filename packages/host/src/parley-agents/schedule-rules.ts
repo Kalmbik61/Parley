@@ -71,10 +71,16 @@ export type TickDecision =
   | { kind: 'skip'; reason: SkipReason }
   | { kind: 'run' };
 
+type ScheduleRevision = Omit<AgentSchedule, 'nextDueAt' | 'updatedAt' | 'state' | 'pauseReason' | 'failures'>;
+
 /** Поля запуска и срок согласия. Тик, пауза и результаты не меняют сохранённое задание. */
-export function scheduleRevision({
-  nextDueAt: _due, updatedAt: _updated, state: _state, pauseReason: _pause, failures: _failures, ...saved
-}: AgentSchedule): Omit<AgentSchedule, 'nextDueAt' | 'updatedAt' | 'state' | 'pauseReason' | 'failures'> {
+export function scheduleRevision(schedule: AgentSchedule): ScheduleRevision {
+  const saved: ScheduleRevision & Partial<AgentSchedule> = { ...schedule };
+  delete saved.nextDueAt;
+  delete saved.updatedAt;
+  delete saved.state;
+  delete saved.pauseReason;
+  delete saved.failures;
   return saved;
 }
 

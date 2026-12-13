@@ -524,7 +524,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
 
   // Активность живёт поверх работ: точка статуса и строка метрик окна (1.5).
   // `pty.attach`/`pty.input` (1.6) зовут её `markSeen`.
-  let scheduledPromptDispatch: Pick<BoardDispatcher, 'hasScheduledPromptDispatch' | 'refuseScheduledPrompt'> | undefined;
+  const scheduledPromptDispatch: {
+    current?: Pick<BoardDispatcher, 'hasScheduledPromptDispatch' | 'refuseScheduledPrompt'>;
+  } = {};
   const closingScheduled = new Set<string>();
   const promptSession = (ref: SessionRef) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find(session => session.id === ref.sessionId);
   const refuseScheduledPrompt = (ref: SessionRef, kind: 'approval' | 'question' | 'startup'): boolean => {
@@ -532,7 +534,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     const scheduled = session?.origin === 'board' && session.scheduledAgent === true;
     // Starting can reach an authenticated hook or terminal before the works snapshot refreshes.
     if ((session === undefined || scheduled || isOwnSession(session))
-      && scheduledPromptDispatch?.refuseScheduledPrompt(ref, kind) === true) return true;
+      && scheduledPromptDispatch.current?.refuseScheduledPrompt(ref, kind) === true) return true;
     if (!scheduled) return false;
     // The persisted profile survives removal of the schedule or dispatch history.
     const key = refKey(ref);
@@ -550,7 +552,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       const session = promptSession(ref);
       const scheduled = session?.origin === 'board' && session.scheduledAgent === true;
       if (!scheduled && ((session !== undefined && !isOwnSession(session))
-        || scheduledPromptDispatch?.hasScheduledPromptDispatch(ref) !== true)) return false;
+        || scheduledPromptDispatch.current?.hasScheduledPromptDispatch(ref) !== true)) return false;
       // The startup timeout alone is not evidence of a prompt.
       const lines = ptyManager.screenText(ref);
       if (lines !== undefined && recogniseCodexStartupPrompt(lines) !== null) refuseScheduledPrompt(ref, 'startup');
@@ -1523,7 +1525,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       }),
     log: (line) => log.info(line),
   });
-  scheduledPromptDispatch = boardDispatcher;
+  scheduledPromptDispatch.current = boardDispatcher;
   const sessionModeReady = async (entry: ProviderEntry, mode: 'session' | 'own' = 'session') => (await agentModesFor(entry, {
     ready: sessionReady, version: command => providerVersions.get(command), sandbox: () => ownSandboxProblem(ownSandboxGate),
     // Причина уходит в отказ `agents.runNow` и расписаний, а их зовёт окно.

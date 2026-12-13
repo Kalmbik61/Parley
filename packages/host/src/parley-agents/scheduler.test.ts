@@ -4,7 +4,7 @@ import { createAgentRuns, RUN_SPENT_WINDOW_MS, type AgentRuns, type RunInput } f
 import type { RunEnd, RunHandle, RunRequest, RunResult } from './run-executor.js';
 import { nextDue, RUN_MINUTES_PER_DAY, SCHEDULE_FAILURES_MAX, type AgentSchedule, type PauseReason } from './schedule-rules.js';
 import { createScheduleStore, type ScheduleStore } from './schedules.js';
-import { createScheduler, SCHEDULE_JITTER_MS, SCHEDULE_TICK_MS, SCHEDULE_WAKE_DELAY_MS } from './scheduler.js';
+import { createScheduler, SCHEDULE_JITTER_MS, SCHEDULE_TICK_MS, SCHEDULE_WAKE_DELAY_MS, type SchedulerDeps } from './scheduler.js';
 import { scheduleFingerprint } from './schedule-fingerprint.js';
 
 // Тесты идут на настоящем хранилище расписаний и настоящей очереди запусков (`createAgentRuns` на `openMemoryDb()`) с подставным
@@ -129,7 +129,7 @@ function setup() {
   const cards = {
     alive: vi.fn<(id: string) => boolean>(() => false),
     last: vi.fn<() => { id: string; createdAt: string } | undefined>(() => undefined),
-    start: vi.fn(async (_schedule: AgentSchedule, _agentId: string, beforeInsert: () => void, _start: 'now' | 'countdown') => {
+    start: vi.fn<SchedulerDeps['cards']['start']>(async (_schedule, _agentId, beforeInsert) => {
       beforeInsert();
       return { kind: 'card' as const, cardId: 'b-1', dispatchId: 'bd1' };
     }),

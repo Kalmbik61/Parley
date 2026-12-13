@@ -398,7 +398,11 @@ it('подсказка таймера Session описывает возможн�
 
 it('статус scheduledSession нужен только таймеру Session, правило колонки сохраняет прежнюю готовность', async () => {
   addSession();
-  const providers = PROVIDERS.map(({ scheduledSession: _, ...entry }) => entry);
+  const providers = PROVIDERS.map((provider) => {
+    const entry = { ...provider };
+    delete entry.scheduledSession;
+    return entry;
+  });
   const { bridge } = setup(null, providers);
   await ready();
   await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Reviewer');
