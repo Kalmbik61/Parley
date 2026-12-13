@@ -719,6 +719,21 @@ describe('реестр миграций', () => {
     }
   });
 
+  it.each([18, 19])('база с user_version %i, но без таблиц агентов, поднимается до последней: шаг 20 создаёт их сам', (from) => {
+    const db = open(':memory:');
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, from));
+      db.exec('DROP TABLE agent_runs; DROP TABLE agent_schedules;');
+      runMigrations(db);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
+      const names = db.prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'agent_%' ORDER BY name`).all().map((row) => row['name']);
+      expect(names).toEqual(['agent_run_steps', 'agent_runs', 'agent_runs_schedule', 'agent_schedules']);
+      expect(db.prepare('PRAGMA table_info(agent_runs)').all().map((column) => column['name'])).toContain('draft_text');
+    } finally {
+      db.close();
+    }
+  });
+
   describe('журнал шагов запуска', () => {
     const insertRun = (db: ReturnType<typeof workDb>, id: string): void => {
       db.prepare(`INSERT INTO agent_runs (id, agent, agent_hash, project_path, task, provider, trigger, state, max_minutes, created_at)
