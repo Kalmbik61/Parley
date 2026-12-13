@@ -127,7 +127,7 @@ describe('возможности запуска неизвестны — нич�
     const { origin, token, agent, tools } = await boot({ channel: true });
     expect(tools.launchOf(ref)).toBeUndefined();
     expect(await postPacket(origin, token)).toBe('{}');
-    expect(await reasons()).toEqual(['unknown-catalog']);
+    await expect.poll(reasons).toEqual(['unknown-catalog']);
 
     const remote = createRemoteToolRunner(agent, { skillNavigator: true, agentRevision: 'rev-1' });
     await remote.list();
@@ -142,7 +142,7 @@ describe('возможности запуска неизвестны — нич�
     await createRemoteToolRunner(agent, { skillNavigator: true, agentRevision: 'rev-1' }).list();
     const again = JSON.parse(await postPacket(origin, token)).hookSpecificOutput.additionalContext as string;
     expect(parsePacket(again)).toEqual(parsePacket(first));
-    expect(await reasons()).toEqual(['unknown-catalog', 'sent', 'unknown-catalog', 'sent']);
+    await expect.poll(reasons).toEqual(['unknown-catalog', 'sent', 'unknown-catalog', 'sent']);
   });
 
   it('пустой снимок {} известен: пакет собирается с каталогом по умолчанию, не пусто', async () => {
