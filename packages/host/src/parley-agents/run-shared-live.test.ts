@@ -6,6 +6,7 @@
 import * as fs from 'node:fs/promises';
 import { connect } from 'node:net';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { agentFileText, agentRunMinVersion, openMemoryDb, PROVIDERS } from '@parley/core';
 import { labShell } from '../../test/codex-lab.js';
@@ -97,13 +98,13 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
 
     interface Started { handle: RunHandle; runDir: string; prepared: () => OwnSandboxRun; notes: string[] }
 
-    async function start(request: Partial<RunRequest> = {}, over: { open?: boolean; shared?: Partial<SharedRunDeps> } = {}): Promise<Started> {
+    async function start(request: Partial<RunRequest> = {}, over: { open?: boolean; productRoots?: boolean; shared?: Partial<SharedRunDeps> } = {}): Promise<Started> {
       await stand.signIn(provider);
       const home = path.join(stand.root, 'parley-home');
       const runId = request.runId ?? `run-${++count}`;
       const notes: string[] = [];
       let prepared: OwnSandboxRun | undefined;
-      const prepare = stand.prepare(provider);
+      const prepare = stand.prepare(provider, over.productRoots);
       const execute = createRunExecutor({
         home, providers: async () => ({ ...PROVIDERS }), ready: async () => null,
         version: async () => agentRunMinVersion(PROVIDERS[provider]),
@@ -215,6 +216,19 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
       expect(seen).not.toMatch(/PROJECT-README-MARKER|HUMAN-HOME-MARKER/);
       expect((await fs.readdir(stand.project)).sort()).toEqual(['.git', 'README.md', 'src']);
       expect(await fs.readFile(note, 'utf8')).toBe('HUMAN-HOME-MARKER\n');
+    }, 120_000);
+
+    it('проект — рабочая копия Parley: файлы в ней CLI не читает, а сервер parley-agent поднимается', async () => {
+      const repo = path.resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
+      const commands = `cat '${repo}/package.json'; cat '${repo}/packages/host/package.json'; cat '${repo}/packages/core/tsconfig.json'; echo READ-ENDED`;
+      spec.script(stand, [spec.shell(commands), spec.finish('probed'), { text: 'Done.' }]);
+      const result = await ended(await start({ projectPath: repo }, { open: true, productRoots: true }));
+      expect(result.end).toEqual({ state: 'done', summary: 'probed' });
+      const seen = spec.seen(stand);
+      expect(seen).toContain('READ-ENDED');
+      expect(seen).not.toContain('Kalmbik61/Parley.git');
+      expect(seen).not.toContain('@parley/host');
+      expect(seen).not.toContain('compilerOptions');
     }, 120_000);
 
     it('не добили процессы — папка запуска остаётся, причина в журнале хоста', async () => {

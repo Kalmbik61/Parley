@@ -26,7 +26,7 @@ import { spawnPty, type ExitInfo } from '../pty/pty-process.js';
 import {
   OWN_CA_FILE, OWN_PREFLIGHT_LEAK, OWN_SANDBOX_DEFAULT_GATE, OWN_SANDBOX_PROBES_NOT_RUN, OWN_TOKEN_FILE, OWN_SANDBOX_PROFILE_FILE, findRealGitDir, ownSandboxProblem,
   ownSandboxProbesBlock, ownSandboxProbesReason, ownSandboxRunId,
-  parleyCodeRoots, prepareOwnSandboxRun, reapOwnCopies, secretLines, secretStrings,
+  parleyCodeRoots, parleyServerRoots, prepareOwnSandboxRun, reapOwnCopies, secretLines, secretStrings,
 } from './run.js';
 
 const exec = promisify(execFile);
@@ -125,6 +125,18 @@ describe('мелкие части запуска', () => {
     const roots = parleyCodeRoots();
     const repo = fileURLToPath(new URL('../../../../', import.meta.url));
     expect(roots).toContain(path.resolve(repo));
+  });
+  it('читающему запуску — без корня рабочей копии: зависимости и сборка двух пакетов; в установленном приложении корни прежние', () => {
+    const repo = path.resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
+    const roots = parleyServerRoots();
+    expect(roots).not.toContain(repo);
+    expect(roots).toContain(path.join(repo, 'packages', 'core', 'dist'));
+    expect(roots.filter(root => root.startsWith(`${repo}${path.sep}`)).map(root => path.relative(repo, root)).sort()).toEqual([
+      'node_modules', 'packages/core/dist', 'packages/core/node_modules', 'packages/core/package.json',
+      'packages/protocol/dist', 'packages/protocol/node_modules', 'packages/protocol/package.json',
+    ]);
+    const installed = '/Applications/Parley.app/Contents/Resources/core/dist/mcp/server.js';
+    expect(parleyServerRoots(installed, '/opt/node/bin/node')).toEqual(parleyCodeRoots(installed, '/opt/node/bin/node'));
   });
 });
 

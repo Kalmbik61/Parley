@@ -177,6 +177,17 @@ export function parleyCodeRoots(entry: string = MCP_SERVER_ENTRY, execPath: stri
 }
 
 /**
+ * Корни для читающего запуска (13.4). Проект может быть самой рабочей копией Parley, а разрешение её корня сняло бы запрет
+ * проекта; читающему CLI из неё нужно только то, что грузит сервер MCP: зависимости и сборка двух пакетов.
+ */
+export function parleyServerRoots(entry: string = MCP_SERVER_ENTRY, execPath: string = process.execPath): string[] {
+  const [node, root] = parleyCodeRoots(entry, execPath) as [string, string];
+  if (!existsSync(path.join(root, 'pnpm-workspace.yaml'))) return [node, root];
+  const packages = ['core', 'protocol'].flatMap(name => ['dist', 'node_modules', 'package.json'].map(part => path.join(root, 'packages', name, part)));
+  return [node, path.join(root, 'node_modules'), ...packages];
+}
+
+/**
  * `.env*` в корне проекта-источника (Р7). Проект и так закрыт целиком (`project` профиля), но белый список может открыть
  * его обратно — код Parley в разработке, когда проект и есть рабочая копия Parley; запретный список идёт последним.
  */

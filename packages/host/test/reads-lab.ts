@@ -94,8 +94,11 @@ export interface ReadsStand {
   logins: HeldLogins;
   /** Выдуманный вход человека, свежий. */
   signIn(provider: ReadsProvider): Promise<void>;
-  /** `prepareOwnSandboxRun` продукта с подменами пробы: дом человека, подставная служба, программа CLI. */
-  prepare(provider: ReadsProvider): typeof prepareOwnSandboxRun;
+  /**
+   * `prepareOwnSandboxRun` продукта с подменами пробы: дом человека, подставная служба, программа CLI. `productRoots` —
+   * корни кода Parley оставлены как у продукта.
+   */
+  prepare(provider: ReadsProvider, productRoots?: boolean): typeof prepareOwnSandboxRun;
   run(options: ReadsRunOptions): Promise<ReadsResult>;
   close(): Promise<void>;
 }
@@ -169,10 +172,11 @@ export async function startReadsStand(providers: readonly ReadsProvider[]): Prom
     else await fs.writeFile(path.join(userHome, '.kimi-code', 'credentials', 'kimi-code.json'), JSON.stringify(labs.kimi.issue()), { mode: 0o600 });
   }
 
-  const prepare = (provider: ReadsProvider): typeof prepareOwnSandboxRun => async (input) => {
+  const prepare = (provider: ReadsProvider, productRoots?: boolean): typeof prepareOwnSandboxRun => async (input) => {
     const caLab: { ca: string; startProxy: CodexLab['startProxy'] } = labs[provider];
     // Корни Parley целиком открыли бы и лишнее: только код сервера, node и программа CLI.
-    const extraRead = [path.dirname(path.dirname(process.execPath)), path.join(REPO, 'node_modules'), path.join(REPO, 'packages', 'core'), ...extra[provider]];
+    const code = productRoots === true ? input.extraRead ?? [] : [path.dirname(path.dirname(process.execPath)), path.join(REPO, 'node_modules'), path.join(REPO, 'packages', 'core')];
+    const extraRead = [...code, ...extra[provider]];
     const prepared = await prepareOwnSandboxRun({ ...input, home: userHome, startProxy: caLab.startProxy, extraCa: caLab.ca, extraRead });
     // «Дом человека» в пробе — папка теста, а настоящий дом профиль оставил бы открытым, поэтому он закрыт здесь, кроме
     // node, кода сервера MCP и программы CLI.

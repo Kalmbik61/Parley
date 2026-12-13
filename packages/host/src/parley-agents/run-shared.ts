@@ -24,7 +24,7 @@ import type { HeldLogins } from '../own-sandbox/held-login.js';
 import { watchKimiRun } from '../own-sandbox/kimi-run.js';
 import { qwenExitFault, qwenWaitFault } from '../own-sandbox/qwen-run.js';
 import { cliErrorLine, cliLine, OWN_OUTPUT_TAIL, type OwnRunFault } from '../own-sandbox/run-fault.js';
-import { parleyCodeRoots, prepareOwnSandboxRun } from '../own-sandbox/run.js';
+import { parleyServerRoots, prepareOwnSandboxRun } from '../own-sandbox/run.js';
 import { reapOwnSandbox } from '../pty/own-reaper.js';
 import { ownLoginProblemText } from './agent-modes.js';
 import type { RunFailure } from './run-executor.js';
@@ -111,7 +111,7 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
     inherited: input.env, planEnv: { TMPDIR: path.join(state, 'tmp') }, cli: input.binary, args: adapter.args, headless: true,
     ...(directTools === undefined ? {} : { directTools }),
     ...(deps.logins === undefined ? {} : { logins: deps.logins }),
-    extraRead: parleyCodeRoots(),
+    extraRead: parleyServerRoots(),
   }).catch((error: unknown) => {
     // Вход мог перестать годиться уже после допуска: текст тот же, что у `own`.
     throw error instanceof OwnLoginError ? new Error(ownLoginProblemText(input.entry, adapter, error.problem).in(deps.locale?.())) : error;
