@@ -99,6 +99,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   const familyCache = new Map<string, string | null>();
   // При перезапуске Reads прерывается. В пределах процесса храним снимок до конца единственного живого запуска таймера.
   const readRevisions = new Map<string, ReturnType<typeof scheduleRevision>>();
+  // Успешный запуск учитывается до конца всех пересёкшихся проверок, даже если очередь уже дописала его итог.
+  const scheduleStarts = new Map<string, { pending: number; accepted: number }>();
 
   const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
   const safeChanged = (): void => {
@@ -240,7 +242,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     return !stopped && fresh !== null && isDeepStrictEqual(scheduleRevision(fresh), scheduleRevision(listed)) ? fresh : null;
   }
 
-  function admit(listed: AgentSchedule, agent: ParleyAgent | null, blocked: PauseReason | null, runNow: boolean) {
+  function admit(listed: AgentSchedule, agent: ParleyAgent | null, blocked: PauseReason | null, runNow: boolean, startedWhileWaiting: boolean) {
     // alive() может дописать конец запуска и поставить таймер на паузу. Читаем расписание после обеих проверок живости.
     const alive = runs.alive(listed.id);
     const cardAlive = deps.cards.alive(listed.id);
@@ -252,7 +254,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     else if (schedule.workId === null ? card : workStatus !== 'active') blocked = 'target-unavailable';
     const at = now();
     const decision = tickDecision({
-      schedule, now: at, runNow, agentHash: agent?.hash ?? null, card, cardAlive, alive, blocked,
+      schedule, now: at, runNow, agentHash: agent?.hash ?? null, card, blocked,
+      cardAlive: cardAlive || (card && startedWhileWaiting),
+      alive: alive || (!card && startedWhileWaiting),
       spentMinutes: card ? 0 : runs.spentMinutes(at - RUN_SPENT_WINDOW_MS) + runs.reservedMinutes(),
       limits: deps.limits.get(schedule.provider),
       pressure: deps.pressure.current().level,
@@ -298,6 +302,18 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   }
 
   async function startSchedule(listed: AgentSchedule, start: 'now' | 'countdown'): Promise<Result<'agents.runNow'> | undefined> {
+    const starts = scheduleStarts.get(listed.id) ?? { pending: 0, accepted: 0 };
+    scheduleStarts.set(listed.id, starts);
+    starts.pending++;
+    try {
+      return await tryStartSchedule(listed, start, starts);
+    } finally {
+      if (--starts.pending === 0) scheduleStarts.delete(listed.id);
+    }
+  }
+
+  async function tryStartSchedule(listed: AgentSchedule, start: 'now' | 'countdown', starts: { accepted: number }): Promise<Result<'agents.runNow'> | undefined> {
+    const accepted = starts.accepted;
     const manual = start === 'now';
     const parsed = await deps.readAgent(listed.agent);
     if (stopped) return;
@@ -310,7 +326,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     await lookupFamily(listed.provider);
     if (stopped) return;
 
-    const admitted = admit(listed, agent, readiness?.reason ?? null, manual);
+    const admitted = admit(listed, agent, readiness?.reason ?? null, manual, starts.accepted !== accepted);
     if (admitted === null) return;
     const { schedule, when, at, decision } = admitted;
     if (decision.kind === 'wait') {
@@ -335,6 +351,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       readRevisions.set(schedule.id, scheduleRevision(schedule));
       try {
         const run = runs.submit(runInput(schedule));
+        starts.accepted++;
         safeChanged();
         return { kind: 'run', runId: run.id };
       } catch (error) {
@@ -347,7 +364,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     try {
       const result = await deps.cards.start({ ...schedule, mode: agent.mode }, agent.id, () => {
         // This also runs directly before the dispatch insert, with no await between the check and the write.
-        const fresh = admit(schedule, agent, null, true);
+        const fresh = admit(schedule, agent, null, true, starts.accepted !== accepted);
         if (fresh?.decision.kind === 'run') return;
         refused = true;
         if (fresh === null) throw new HostError('conflict', hostText('scheduleEdited'));
@@ -355,6 +372,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         if (!manual && fresh.decision.kind === 'skip') recordSkip(fresh.schedule, fresh.decision.reason);
         refuse(fresh.decision, fresh.schedule);
       }, start);
+      starts.accepted++;
       safeChanged();
       return result;
     } catch (error) {

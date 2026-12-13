@@ -295,6 +295,46 @@ describe('тик полной сессии', () => {
     expect(t.store.get(schedule.id)).toEqual(schedule);
   });
 
+  it.each([
+    ['click', 'tick'],
+    ['tick', 'click'],
+    ['click', 'click'],
+  ] as const)('Reads: %s ждёт, пока %s запускает и завершает единственный запуск', async (waiting, winner) => {
+    const t = setup();
+    const schedule = t.add();
+    const entered = gate();
+    const release = gate();
+    t.ready.mockImplementationOnce(async () => {
+      entered.open();
+      await release.promise;
+      return null;
+    });
+    const start = {
+      click: () => t.scheduler.runNow(schedule.id),
+      tick: () => t.scheduler.tick(),
+    };
+
+    const pending = start[waiting]();
+    await entered.promise;
+    await start[winner]();
+    await endRun(t, 0, doneRun());
+    expect(t.runs.alive(schedule.id)).toBe(false);
+    release.open();
+    const [outcome] = await Promise.allSettled([pending]);
+
+    expect(t.submitted).toEqual([schedule.id]);
+    expect(outcome).toMatchObject(waiting === 'click'
+      ? { status: 'rejected', reason: { code: 'conflict' } }
+      : { status: 'fulfilled' });
+    expect(runsOf(t).map(run => run.state)).toEqual(waiting === 'tick' ? ['skipped', 'done'] : ['done']);
+    const due = waiting === 'tick' || winner === 'tick' ? nextDue(schedule.when!, T0) : schedule.nextDueAt;
+    expect(t.store.get(schedule.id)?.nextDueAt).toBe(due);
+
+    await expect(t.scheduler.runNow(schedule.id)).resolves.toMatchObject({ kind: 'run' });
+    expect(t.submitted).toEqual([schedule.id, schedule.id]);
+    expect(t.store.get(schedule.id)?.nextDueAt).toBe(due);
+  });
+
   it.each(['session', 'own'] as const)('Run now у %s передаёт сохранённую цель и запускает карточку сразу', async mode => {
     const t = session(mode);
     t.store.update('sch-1', { task: 'Saved task', model: 'sonnet', nextDueAt: iso(T0 + HOUR) });
@@ -340,6 +380,29 @@ describe('тик полной сессии', () => {
     // Оба запроса прошли первоначальную проверку; запись разрешается только одному.
     const outcomes = await Promise.allSettled([t.scheduler.tick(), t.scheduler.runNow('sch-1')]);
     expect(outcomes[1]).toMatchObject({ status: 'rejected', reason: { code: 'conflict', message: expect.stringContaining('already active') } });
+    expect(inserted.mock.calls).toEqual([['countdown']]);
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(iso(T0 + 24 * HOUR));
+  });
+
+  it('отказывает ожидающему записи клику, если карточка тика уже закончилась', async () => {
+    const t = session();
+    const entered = gate();
+    const release = gate();
+    const inserted = vi.fn();
+    t.cards.start.mockImplementation(async (_schedule, _agent, beforeInsert, start) => {
+      if (start === 'now') {
+        entered.open();
+        await release.promise;
+      }
+      beforeInsert();
+      inserted(start);
+      return { kind: 'card', cardId: 'b-1', dispatchId: 'bd1' };
+    });
+    const pending = t.scheduler.runNow('sch-1');
+    await entered.promise;
+    await t.scheduler.tick();
+    release.open();
+    await expect(pending).rejects.toMatchObject({ code: 'conflict' });
     expect(inserted.mock.calls).toEqual([['countdown']]);
     expect(t.store.get('sch-1')?.nextDueAt).toBe(iso(T0 + 24 * HOUR));
   });
