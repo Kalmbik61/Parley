@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import type { AgentRunDetail } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -9,10 +9,10 @@ import { projectName } from '../lib/project-name.js';
 import { relativeTime } from '../lib/relative-time.js';
 import { useNow } from '../lib/use-now.js';
 import { useHostStore } from '../store/host.js';
-import { useProvidersStore } from '../store/providers.js';
 import { Button } from '../ui/button.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.js';
 import { AgentAvatar } from './AgentAvatar.js';
+import { AgentProvider } from './AgentProvider.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { RunSteps, type RunStep } from './RunSteps.js';
 import { RunStatus } from './RunStatus.js';
@@ -36,7 +36,6 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
   const D = R.details;
   const row = useParleyAgentsStore(s => stepsAvailable ? undefined : s.runs.find(run => run.id === runId));
   const agents = useParleyAgentsStore(s => s.agents);
-  const providers = useProvidersStore(s => s.providers);
   const connections = useHostStore(s => s.connections);
   const [run, setRun] = useState<AgentRunDetail | null | undefined>(undefined);
   const [failed, setFailed] = useState(false);
@@ -106,8 +105,6 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
   };
 
   const agent = agents.find(entry => entry.stem === run.agent) ?? { name: run.agent, color: 'slate' as const };
-  const providerLabel = providers.find(p => p.id === run.provider)?.label ?? run.provider;
-  const provider = run.model === null ? providerLabel : `${providerLabel} · ${run.model}`;
   const usage = run.usage;
   const active = runCancellable(run.state);
   const startedAt = run.startedAt === null ? null : isoMs(run.startedAt);
@@ -140,10 +137,10 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
         </Button>}
       </div>
       {stopError && <p role="alert" className="text-xs text-destructive">{D.stopFailed}</p>}
-      <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <span>{sourceLabel ?? R.activity.sources[run.trigger === 'schedule' ? 'schedule' : 'run']}</span>
         <span title={run.projectPath}>{projectName(run.projectPath)}</span>
-        <span>{provider}</span>
+        <AgentProvider provider={run.provider} model={run.model} />
       </p>
       <Tabs defaultValue={initialTab} className="flex min-h-0 flex-1 flex-col">
         <TabsList aria-label={D.title} className="shrink-0 justify-start">
@@ -169,7 +166,7 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
           <dl className="space-y-3">
             <Field label={D.task} value={run.task} />
             <Field label={D.project} value={run.projectPath} />
-            <Field label={D.provider} value={provider} />
+            <Field label={D.provider} value={<AgentProvider provider={run.provider} model={run.model} />} />
             <Field label={D.created} value={relativeTime(run.createdAt, now)} />
           </dl>
         </TabsContent>
@@ -179,7 +176,7 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
   );
 }
 
-function Field({ label, value }: { label: string; value: string }): JSX.Element {
+function Field({ label, value }: { label: string; value: ReactNode }): JSX.Element {
   return (
     <div className="min-w-0 space-y-0.5">
       <dt className="text-xs text-muted-foreground">{label}</dt>

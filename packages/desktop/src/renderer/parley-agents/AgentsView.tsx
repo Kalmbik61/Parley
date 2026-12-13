@@ -5,7 +5,6 @@ import type { AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { useHostStore } from '../store/host.js';
-import { useProvidersStore } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { hostMethods } from '../lib/capabilities.js';
 import type { AgentsSection } from '../../shared/ui-types.js';
@@ -50,7 +49,6 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
   const loadProposals = useParleyAgentsStore(s => s.loadProposals);
   const loadRuns = useParleyAgentsStore(s => s.loadRuns);
   const loadSchedules = useParleyAgentsStore(s => s.loadSchedules);
-  const providers = useProvidersStore(s => s.providers);
   const hostStatus = useHostStore(s => s.status);
   const methods = hostMethods(hostStatus);
   const canRun = methods.has('agents.runNow');
@@ -180,7 +178,6 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
               bridge={bridge}
               agents={agents}
               schedules={gallerySchedules}
-              providers={providers}
               canRun={canRun}
               canRunSchedule={canRunSchedule}
               onViewSchedules={() => setSection('schedules')}

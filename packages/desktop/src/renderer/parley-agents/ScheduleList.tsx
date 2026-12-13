@@ -13,6 +13,7 @@ import { relativeTime } from '../lib/relative-time.js';
 import { Button } from '../ui/button.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { Switch } from '../ui/switch.js';
+import { AgentProvider } from './AgentProvider.js';
 import { openBoard } from './open-board.js';
 import { ScheduleHistory } from './ScheduleHistory.js';
 import { useParleyAgentsStore } from './agents-store.js';
@@ -162,9 +163,12 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
         data-schedule-pause={schedule.pauseReason ?? ''} data-schedule-running={schedule.running ? 'true' : 'false'}>
         <th scope="row" className="px-2 py-2 text-left font-medium">
           <span className="block break-words" data-schedule-agent>{name}</span>
-          <span className="block break-words text-xs font-normal text-muted-foreground" title={schedule.task} data-schedule-task>
-            {schedule.name ? `${agentName} · ` : ''}{projectName(schedule.projectPath)}
-          </span>
+          <div className="flex flex-wrap items-center gap-x-1.5 text-xs font-normal text-muted-foreground">
+            <span className="min-w-0 break-words" title={schedule.task} data-schedule-task>
+              {schedule.name ? `${agentName} · ` : ''}{projectName(schedule.projectPath)}
+            </span>
+            <AgentProvider provider={schedule.provider} model={schedule.model} />
+          </div>
         </th>
         <td className="px-2 py-2" data-schedule-every>{when}</td>
         <td className={`px-2 py-2 text-xs ${waiting ? '' : 'text-muted-foreground'}`}>

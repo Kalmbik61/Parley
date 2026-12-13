@@ -5,11 +5,13 @@ import type { DispatchView, ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { workKey } from '../../shared/work-keys.js';
 import { useHostStore } from '../store/host.js';
+import { useProvidersStore } from '../store/providers.js';
 import { useBoardStore } from '../board/board-store.js';
 import { tabId } from '../layout/ids.js';
 import { useLayoutStore } from '../layout/store.js';
 import { findTab } from '../layout/tree.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { TooltipProvider } from '../ui/tooltip.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 import { BLOCK_BODY } from './block-style.js';
 import { makeRun, makeSchedule, SCHEDULE_NOW } from './fixtures.js';
@@ -34,7 +36,7 @@ function setup(schedules: ScheduleView[], patch: { can?: ScheduleCapabilities; r
   const onNew = vi.fn();
   const onEdit = vi.fn();
   const view = render(<ScheduleList bridge={bridge} schedules={schedules} budget={patch.budget === undefined ? BUDGET : patch.budget}
-    readFailed={patch.readFailed ?? false} can={patch.can ?? CAN} onNew={onNew} onEdit={onEdit} />);
+    readFailed={patch.readFailed ?? false} can={patch.can ?? CAN} onNew={onNew} onEdit={onEdit} />, { wrapper: TooltipProvider });
   return { bridge, onNew, onEdit, ...view };
 }
 const calls = (bridge: ReturnType<typeof createFakeBridge>, method: string) => bridge.calls.filter(call => call.method === method);
@@ -55,7 +57,21 @@ beforeEach(() => {
   useBoardStore.getState().setFilter({ kind: 'all' });
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: SCHEDULE_NOW });
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); useHostStore.setState({ status: { state: 'connecting' } }); });
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  useHostStore.setState({ status: { state: 'connecting' } });
+  useProvidersStore.setState({ providers: [] });
+});
+
+it('в строке расписания показаны значок сохранённого провайдера и модель', () => {
+  useProvidersStore.setState({ providers: [{ id: 'codex', label: 'Codex', available: true, version: null, limits: null }] });
+  setup([makeSchedule('s1', { provider: 'codex', model: 'gpt-model', lastRun: makeRun('r1', { provider: 'claude' }) })]);
+  const row = within(screen.getByRole('rowheader', { name: /Night Watch/ }));
+  expect(row.getByRole('img', { name: 'Codex' })).toBeTruthy();
+  expect(row.getByText('gpt-model')).toBeTruthy();
+  expect(row.queryByText('Codex')).toBeNull();
+});
 
 it('в заголовке блока — строка расхода из ответа хоста; без расхода строки нет', () => {
   setup([makeSchedule('s1')]);

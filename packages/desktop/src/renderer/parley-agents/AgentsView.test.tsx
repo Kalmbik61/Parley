@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderView, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import { PARLEY_AGENT_BUILDER_MODES, PARLEY_AGENT_BUILDER_TASK } from '@parley/core/parley-agent-templates';
@@ -8,6 +9,7 @@ import { collaborationStrings } from '../../shared/catalogs/collaboration.js';
 import { DEFAULT_UI } from '../../shared/ui-types.js';
 import { S } from '../../shared/strings.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { TooltipProvider } from '../ui/tooltip.js';
 import { AgentsView } from './AgentsView.js';
 import { AgentsSync } from './AgentsSync.js';
 import { useHostStore } from '../store/host.js';
@@ -33,6 +35,8 @@ vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: vi.fn().mockImplementation(()
 vi.stubGlobal('ResizeObserver', class { observe(): void {} unobserve(): void {} disconnect(): void {} });
 
 installRadixSelectPolyfills();
+
+const render = (ui: ReactElement) => renderView(ui, { wrapper: TooltipProvider });
 
 const agent = (stem: string, patch: Partial<AgentSummary> = {}): AgentSummary => ({
   stem, id: `parley:${stem}`, name: `Name ${stem}`, description: `Desc ${stem}`, tools: [], hash: 'h',
@@ -125,7 +129,7 @@ it('карточка агента: имя, описание, режим, про�
   expect(screen.getByText('Name a')).toBeTruthy();
   expect(screen.getByText('Desc a')).toBeTruthy();
   expect(screen.getByText(S.parleyAgents.modes.session)).toBeTruthy();
-  expect(screen.getByText('Claude')).toBeTruthy();
+  expect(screen.getByRole('img', { name: 'Claude' })).toBeTruthy();
   expect(screen.getByText(S.parleyAgents.schedules.every.hours(2))).toBeTruthy();
   expect(screen.getByRole('button', { name: `${S.parleyAgents.card.run}: Name a` })).toBeTruthy();
   expect(screen.getByRole('button', { name: `${S.parleyAgents.card.schedule}: Name a` })).toBeTruthy();
@@ -145,32 +149,33 @@ it('провайдер агента: найден — label, не найден �
   ] });
   useProvidersStore.setState({ providers: [provider('claude', 'Claude')] });
   render(<AgentsView bridge={createFakeBridge()} />);
-  expect(screen.getByText('Claude')).toBeTruthy();
-  expect(screen.getByText('unknown')).toBeTruthy();
-  expect(screen.getByText(S.parleyAgents.providerDefault)).toBeTruthy();
+  expect(screen.getByRole('img', { name: 'Claude' })).toBeTruthy();
+  expect(screen.getByRole('img', { name: 'unknown' }).textContent).toBe('U');
+  expect(screen.getByRole('img', { name: S.parleyAgents.providerDefault }).textContent).toBe('?');
 });
 
-it('провайдер по умолчанию: label первого подходящего по режиму; явный провайдер не заменяется', () => {
+it('провайдер по умолчанию: предпочтение окна учитывает режим, явный id не заменяется', () => {
   ready({
     agents: [
       agent('a', { mode: 'session', provider: undefined }),
-      agent('b', { mode: 'reads', provider: undefined }),
-      agent('c', { mode: 'session', provider: 'claude' }),
+      agent('b', { mode: 'reads', provider: '' }),
+      agent('c', { mode: 'reads', provider: 'claude' }),
     ],
   });
   useProvidersStore.setState({
     providers: [
-      { ...provider('kimi', 'Kimi'), agentModes: { reads: { ok: true }, session: { ok: false, reason: 'unsupported' }, own: { ok: false, reason: 'unsupported' } } },
       { ...provider('claude', 'Claude'), agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason: 'unsupported' } } },
+      { ...provider('kimi', 'Kimi'), agentModes: { reads: { ok: true }, session: { ok: false, reason: 'unsupported' }, own: { ok: false, reason: 'unsupported' } } },
     ],
   });
+  useUiStore.setState({ ui: { ...DEFAULT_UI, lastProvider: 'kimi' } });
   render(<AgentsView bridge={createFakeBridge()} />);
   const cardA = document.querySelector('[data-agent="a"]') as HTMLElement;
   const cardB = document.querySelector('[data-agent="b"]') as HTMLElement;
   const cardC = document.querySelector('[data-agent="c"]') as HTMLElement;
-  expect(cardA.textContent).toContain('Claude');
-  expect(cardB.textContent).toContain('Kimi');
-  expect(cardC.textContent).toContain('Claude');
+  expect(within(cardA).getByRole('img', { name: 'Claude' })).toBeTruthy();
+  expect(within(cardB).getByRole('img', { name: 'Kimi' })).toBeTruthy();
+  expect(within(cardC).getByRole('img', { name: 'Claude' })).toBeTruthy();
 });
 
 it('старый хост без agentModes: пустой провайдер берёт label по agentRuns для reads', () => {
@@ -182,8 +187,8 @@ it('старый хост без agentModes: пустой провайдер б�
     ],
   });
   render(<AgentsView bridge={createFakeBridge()} />);
-  expect(screen.getByText('Kimi')).toBeTruthy();
-  expect(screen.queryByText('Claude')).toBeNull();
+  expect(screen.getByRole('img', { name: 'Kimi' })).toBeTruthy();
+  expect(screen.queryByRole('img', { name: 'Claude' })).toBeNull();
 });
 
 it('карточка без расписания показывает нейтральную строку', () => {

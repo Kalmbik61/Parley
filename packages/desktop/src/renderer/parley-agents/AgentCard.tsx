@@ -8,13 +8,13 @@ import { useUiStore } from '../store/ui.js';
 import { Button } from '../ui/button.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { AgentAvatar } from './AgentAvatar.js';
+import { AgentProvider } from './AgentProvider.js';
 import { hostSentence } from './run-text.js';
 import { scheduleRunBlocked, scheduleWhenText } from './schedule-text.js';
 
 export interface AgentCardProps {
   agent: AgentSummary;
-  /** Подпись провайдера из providers.store; если нет — id или умолчание окна. */
-  providerLabel: string;
+  providerId: string | undefined;
   /** Текст расписания для подтверждённого списка. */
   scheduleText: string | null;
   activityState: AgentActivityItem['state'] | undefined;
@@ -37,7 +37,7 @@ function failureText(err: unknown, fallback: string): string {
   return message === '' ? fallback : message;
 }
 
-export function AgentCard({ agent, providerLabel, scheduleText, activityState, timers, now, runSchedule, onViewSchedules, canRun, canSchedule, onRun, onSchedule, onEdit, onDuplicate, onDelete }: AgentCardProps): JSX.Element {
+export function AgentCard({ agent, providerId, scheduleText, activityState, timers, now, runSchedule, onViewSchedules, canRun, canSchedule, onRun, onSchedule, onEdit, onDuplicate, onDelete }: AgentCardProps): JSX.Element {
   const A = S.parleyAgents;
   const L = A.schedules;
   const modeLabel = A.modes[agent.mode] ?? agent.mode;
@@ -109,9 +109,9 @@ export function AgentCard({ agent, providerLabel, scheduleText, activityState, t
         <AgentAvatar agent={agent} />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <h3 className="truncate font-medium" title={agent.name}>{agent.name}</h3>
-          <div className="flex min-w-0 flex-wrap gap-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
             <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{modeLabel}</span>
-            <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{providerLabel}</span>
+            <AgentProvider provider={providerId} />
           </div>
         </div>
       </div>

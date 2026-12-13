@@ -1,15 +1,17 @@
 import { Plus, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import type { AgentActivityItem, AgentMode, AgentSummary, ScheduleView } from '@parley/protocol';
+import type { AgentActivityItem, AgentSummary, ScheduleView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { useNow } from '../lib/use-now.js';
 import { useHostSupports } from '../lib/capabilities.js';
-import type { ProviderInfo } from '../store/providers.js';
+import { useProvidersStore } from '../store/providers.js';
+import { useUiStore } from '../store/ui.js';
 import { Input } from '../ui/input.js';
 import { AgentCard } from './AgentCard.js';
 import type { AgentInitialDraft } from './agent-draft.js';
 import { useParleyAgentsStore } from './agents-store.js';
+import { providerForMode } from './provider-for-mode.js';
 import { runSavedSchedule } from './ScheduleList.js';
 import { scheduleWhenText } from './schedule-text.js';
 
@@ -18,7 +20,6 @@ export interface AgentGalleryProps {
   agents: AgentSummary[];
   /** null, пока у галереи нет подтверждённого списка расписаний. */
   schedules: ScheduleView[] | null;
-  providers: ProviderInfo[];
   canRun: boolean;
   canRunSchedule?: boolean;
   onViewSchedules?: () => void;
@@ -35,27 +36,9 @@ type Filter = 'all' | 'scheduled' | 'running' | 'waits';
 const FILTER_BUTTON = 'shrink-0 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-accent';
 const FILTER_ON = 'shrink-0 rounded-md bg-card px-2 py-1 text-sm font-medium shadow-sm';
 
-function modeOk(provider: ProviderInfo, mode: AgentMode): boolean {
-  if (provider.agentModes !== undefined) {
-    return provider.agentModes[mode].ok;
-  }
-  // Old host without agentModes: only reads was supported, indicated by agentRuns.
-  if (mode === 'reads') {
-    return provider.agentRuns === true;
-  }
-  return false;
-}
-
-function providerLabel(providers: ProviderInfo[], agent: AgentSummary): string {
-  if (agent.provider !== undefined && agent.provider !== '') {
-    const found = providers.find((p) => p.id === agent.provider);
-    return found?.label ?? agent.provider;
-  }
-  const defaultProvider = providers.find((p) => modeOk(p, agent.mode));
-  return defaultProvider?.label ?? S.parleyAgents.providerDefault;
-}
-
-export function AgentGallery({ bridge, agents, schedules, providers, canRun, canRunSchedule = false, onViewSchedules, canSchedule, onNew, onRun, onSchedule, onEdit, onDuplicate }: AgentGalleryProps): JSX.Element {
+export function AgentGallery({ bridge, agents, schedules, canRun, canRunSchedule = false, onViewSchedules, canSchedule, onNew, onRun, onSchedule, onEdit, onDuplicate }: AgentGalleryProps): JSX.Element {
+  const providers = useProvidersStore(s => s.providers);
+  const lastProvider = useUiStore(s => s.ui.lastProvider);
   const [selectedFilter, setFilter] = useState<Filter>('all');
   const activitySupported = useHostSupports('agents.activity');
   const activity = useParleyAgentsStore(s => activitySupported ? s.activity : null);
@@ -160,7 +143,7 @@ export function AgentGallery({ bridge, agents, schedules, providers, canRun, can
             <AgentCard
               key={agent.id}
               agent={agent}
-              providerLabel={providerLabel(providers, agent)}
+              providerId={agent.provider || providerForMode(providers, agent.mode, undefined, lastProvider)}
               scheduleText={timing}
               activityState={latestActivity.get(agent.stem)}
               timers={schedules === null ? null : timers}

@@ -3,8 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentActivityItem, AgentColor, AgentMode, AgentSummary, ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { useHostStore } from '../store/host.js';
+import { useProvidersStore } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { TooltipProvider } from '../ui/tooltip.js';
 import { AgentGallery } from './AgentGallery.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 
@@ -35,7 +37,6 @@ const mount = (props: Partial<Parameters<typeof AgentGallery>[0]> = {}) => {
       bridge={bridge}
       agents={[agent('a'), agent('b'), agent('c')]}
       schedules={[schedule('s1', 'a'), schedule('s2', 'a'), schedule('s3', 'b')]}
-      providers={[]}
       canRun={false}
       canSchedule={false}
       onNew={onNew}
@@ -44,7 +45,8 @@ const mount = (props: Partial<Parameters<typeof AgentGallery>[0]> = {}) => {
       onEdit={onEdit}
       onDuplicate={onDuplicate}
       {...props}
-    />
+    />,
+    { wrapper: TooltipProvider },
   );
   return { bridge, onEdit, onRun, onSchedule, onNew, onDuplicate, ...view };
 };
@@ -56,7 +58,45 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useHostStore.setState({ status: { state: 'connecting' } });
+  useProvidersStore.setState({ providers: [] });
+  useUiStore.setState({ dark: false });
   useUiStore.getState().closeNewSessionDialog();
+});
+
+it('показывает значок Codex в обеих темах и подсказку по наведению и фокусу', async () => {
+  useProvidersStore.setState({ providers: [
+    { id: 'codex', label: 'Codex', available: true, version: null, limits: null },
+  ] });
+  mount({ agents: [agent('a', { provider: 'codex' })] });
+  const icon = screen.getByRole('img', { name: 'Codex' });
+  expect(icon.getAttribute('aria-label')).toBe('Codex');
+  expect(icon.tabIndex).toBe(0);
+  expect(icon.querySelector('img')?.getAttribute('src')).toMatch(/codex\.svg$/);
+  act(() => useUiStore.setState({ dark: true }));
+  expect(icon.querySelector('img')?.getAttribute('src')).toMatch(/codex-light\.svg$/);
+  expect(screen.queryByText('Codex')).toBeNull();
+
+  fireEvent.pointerMove(icon, { pointerType: 'mouse' });
+  expect((await screen.findByRole('tooltip')).textContent).toBe('Codex');
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('tooltip')).toBeNull();
+
+  act(() => icon.focus());
+  expect(document.activeElement).toBe(icon);
+  expect(screen.getByRole('tooltip').textContent).toBe('Codex');
+  act(() => screen.getByRole('button', { name: `${S.parleyAgents.edit}: Name a` }).focus());
+  expect(screen.queryByRole('tooltip')).toBeNull();
+});
+
+it('использует логотип пресета по id и название пользовательского провайдера в подписи', () => {
+  useProvidersStore.setState({ providers: [
+    { id: 'custom-office', label: 'Office gateway', available: true, version: null, limits: null,
+      custom: { kind: 'endpoint', preset: 'openrouter', baseUrl: 'https://example.test', auth: 'bearer',
+        models: {}, contextWindow: null, linkClaude: true, folder: '/test' } },
+  ] });
+  mount({ agents: [agent('a', { provider: 'custom-office' })] });
+  const icon = screen.getByRole('img', { name: 'Office gateway' });
+  expect(icon.querySelector('img')?.getAttribute('src')).toMatch(/openrouter\.svg$/);
 });
 
 it.each(['running', 'done'] as const)('ответ старого хоста: прежний Reads needs_human не скрывает более новый %s', (state) => {
