@@ -1,8 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
-import { PARLEY_AGENT_BUILDER_TASK } from '@parley/core/parley-agent-templates';
-import type { AgentColor, AgentMode, AgentSummary } from '@parley/protocol';
+import { PARLEY_AGENT_BUILDER_MODES, PARLEY_AGENT_BUILDER_TASK } from '@parley/core/parley-agent-templates';
+import type { WorkSession } from '@parley/core';
+import { KIMI_NATIVE_TERMINAL_FEATURE, refKey, type AgentColor, type AgentMode, type AgentSummary } from '@parley/protocol';
 import { collaborationStrings } from '../../shared/catalogs/collaboration.js';
 import { DEFAULT_UI } from '../../shared/ui-types.js';
 import { S } from '../../shared/strings.js';
@@ -12,10 +13,11 @@ import { useHostStore } from '../store/host.js';
 import { useProvidersStore, type ProviderInfo } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
-import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { activityMap, makeActivity, makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { useActivityStore } from '../store/activity.js';
 import { chooseOption, installRadixSelectPolyfills } from '../test-utils/radix-select.js';
 import { makeDetail, makeProposal, makeRun, makeSchedule } from './fixtures.js';
-import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
+import { builderHiddenKey, resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 import { workKey } from '../../shared/work-keys.js';
 import { useBoardStore } from '../board/board-store.js';
 import { tabId } from '../layout/ids.js';
@@ -23,6 +25,11 @@ import { useLayoutStore } from '../layout/store.js';
 import { findTab } from '../layout/tree.js';
 
 vi.mock('sonner', () => ({ toast: vi.fn() }));
+vi.mock('@xterm/xterm', async () => (await import('../test-utils/xterm-mock.js')).xtermModule);
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: vi.fn().mockImplementation(() => ({ fit: () => {} })) }));
+vi.mock('@xterm/addon-search', async () => (await import('../test-utils/xterm-mock.js')).searchModule);
+vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: vi.fn().mockImplementation(() => ({ onContextLoss: () => {}, dispose: () => {} })) }));
+vi.stubGlobal('ResizeObserver', class { observe(): void {} unobserve(): void {} disconnect(): void {} });
 
 installRadixSelectPolyfills();
 
@@ -641,94 +648,198 @@ it('Try it запускает текущий черновик и показыв�
 
 const BUILDER = S.parleyAgents.agentStart;
 const builderRef = { projectPath: '/tmp/proj', workId: 'w-1', sessionId: 's-7' };
+const listBuilder = (patch: Partial<WorkSession> = {}): void => {
+  useWorksStore.setState({ entries: [makeWork(builderRef.workId, { sessions: [makeSession(builderRef.sessionId, 'Agent builder', patch)] })] });
+};
 
-function setupBuilder(options: { closed?: boolean; newWorkspace?: boolean } = {}) {
+function setupBuilder(options: { newWorkspace?: boolean; provider?: string; features?: string[] } = {}) {
   connectRuns(['agents.list', 'agents.proposals', 'sessions.create', 'sessions.close']);
+  if (options.features !== undefined) {
+    useHostStore.setState(state => ({ status: { ...state.status, features: options.features! } as typeof state.status }));
+  }
   ready({});
-  useWorksStore.setState({ entries: options.newWorkspace
-    ? [makeWork('w-archived', { status: 'archived' })]
-    : [makeWork(builderRef.workId, { sessions: [makeSession(builderRef.sessionId, 'Agent builder', { lifecycle: options.closed ? 'closed' : 'active' })] })],
-  });
+  if (options.newWorkspace) useWorksStore.setState({ entries: [makeWork('w-archived', { status: 'archived' })] });
+  else listBuilder();
+  const provider = options.provider ?? 'codex';
   const bridge = createFakeBridge();
+  const state = { rows: [] as ReturnType<typeof makeProposal>[] };
   bridge.setHandler('providers.list', () => ({
     providers: [
       { id: 'old', label: 'Unavailable', available: false },
-      { id: 'codex', label: 'Codex', available: true, agentRuns: false, models: [{ id: 'default', label: 'Default' }] },
+      { id: provider, label: 'Builder CLI', available: true, agentRuns: false, models: [{ id: 'default', label: 'Default' }] },
     ],
   }));
   bridge.setHandler('works.create', () => ({ workId: builderRef.workId }));
   bridge.setHandler('sessions.create', () => ({ ref: builderRef }));
-  bridge.setHandler('sessions.close', () => ({ ok: true }));
+  bridge.setHandler('sessions.close', () => { listBuilder({ lifecycle: 'closed', result: 'done' }); return { ok: true as const }; });
+  bridge.setHandler('pty.attach', () => ({ snapshot: '', cols: 80, rows: 24 }));
+  bridge.setHandler('pty.detach', () => ({ ok: true }));
   bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
-  bridge.setHandler('agents.proposals', () => ({ proposals: options.closed ? [] : [makeProposal('builder')] }));
+  bridge.setHandler('agents.proposals', () => ({ proposals: state.rows }));
   bridge.setHandler('agents.acceptProposal', () => ({ status: 'saved', id: 'parley:stem-builder' }));
   bridge.setHandler('agents.dismissProposal', () => ({ ok: true }));
-  render(<AgentsView bridge={bridge} />);
+  const view = render(<AgentsView bridge={bridge} />);
   fireEvent.click(screen.getAllByRole('button', { name: S.parleyAgents.newAgent })[0]!);
-  return bridge;
+  return { bridge, state, view };
 }
 
-it('Describe it отправляет описание выбранному провайдеру обычной сессии и открывает форму предложения', async () => {
-  const bridge = setupBuilder();
-  const description = screen.getByLabelText(BUILDER.description);
-  const write = screen.getByRole('button', { name: BUILDER.write }) as HTMLButtonElement;
-  expect(description.getAttribute('maxlength')).toBe('2000');
-  await screen.findByRole('combobox', { name: S.parleyAgents.runs.form.provider });
-  expect(write.disabled).toBe(true);
-  expect(screen.queryByRole('combobox', { name: S.parleyAgents.runs.form.model })).toBeNull();
-  fireEvent.change(description, { target: { value: 'x'.repeat(2001) } });
-  expect(write.disabled).toBe(true);
-  fireEvent.change(description, { target: { value: 'Flag changes to deployment.' } });
-  expect(write.disabled).toBe(false);
-  fireEvent.click(write);
-  await screen.findByRole('heading', { name: S.parleyAgents.form.titleProposal });
-  expect(bridge.calls.filter(call => call.method === 'sessions.create')).toEqual([{
-    method: 'sessions.create',
-    params: {
-      projectPath: builderRef.projectPath, workId: builderRef.workId, provider: 'codex', label: 'Agent builder', parent: null,
-      task: PARLEY_AGENT_BUILDER_TASK + "\n\nHuman's description:\nFlag changes to deployment.",
-    },
-  }]);
-  expect((screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value).toBe('Proposal builder');
-  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.proposals.add }));
-  const confirm = await screen.findByRole('dialog', { name: BUILDER.closePrompt });
-  expect(bridge.calls.filter(call => call.method === 'agents.acceptProposal')).toEqual([
-    expect.objectContaining({ params: expect.objectContaining({ id: 'builder' }) }),
-  ]);
-  expect(bridge.calls.filter(call => call.method === 'sessions.close')).toHaveLength(0);
-  fireEvent.click(within(confirm).getByRole('button', { name: BUILDER.closeSession }));
-  await waitFor(() => expect(bridge.calls.filter(call => call.method === 'sessions.close')).toEqual([
-    { method: 'sessions.close', params: { ref: builderRef } },
-  ]));
-});
+const calls = (bridge: ReturnType<typeof createFakeBridge>, method: string) => bridge.calls.filter(call => call.method === method);
 
-it('Describe it создаёт Agents, если нет активной работы, и не закрывает сессию при отмене после Dismiss', async () => {
-  const bridge = setupBuilder({ newWorkspace: true });
+async function write(text = 'Flag changes to deployment.'): Promise<void> {
   await screen.findByRole('combobox', { name: S.parleyAgents.runs.form.provider });
-  fireEvent.change(screen.getByLabelText(BUILDER.description), { target: { value: 'Flag stale links.' } });
-  const write = screen.getByRole('button', { name: BUILDER.write }) as HTMLButtonElement;
-  expect(write.disabled).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.runs.form.newWorkspace }));
-  await waitFor(() => expect(write.disabled).toBe(false));
-  expect(bridge.calls.find(call => call.method === 'works.create')?.params).toEqual({
-    projectPath: builderRef.projectPath, title: 'Agents', goal: '',
-  });
-  fireEvent.click(write);
-  fireEvent.click(await screen.findByRole('button', { name: S.parleyAgents.proposals.dismiss }));
-  const confirm = await screen.findByRole('dialog', { name: BUILDER.closePrompt });
-  expect(bridge.calls.find(call => call.method === 'agents.dismissProposal')?.params).toEqual({ id: 'builder' });
-  expect(bridge.calls.find(call => call.method === 'sessions.create')?.params).toMatchObject({ workId: builderRef.workId });
-  fireEvent.click(within(confirm).getByRole('button', { name: S.common.cancel }));
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: BUILDER.closePrompt })).toBeNull());
-  expect(bridge.calls.filter(call => call.method === 'sessions.close')).toHaveLength(0);
-});
-
-it('закрытая сессия без предложения оставляет сообщение и кнопку Open session', async () => {
-  setupBuilder({ closed: true });
-  await screen.findByRole('combobox', { name: S.parleyAgents.runs.form.provider });
-  fireEvent.change(screen.getByLabelText(BUILDER.description), { target: { value: 'Flag stale links.' } });
+  fireEvent.change(screen.getByLabelText(BUILDER.description), { target: { value: text } });
   fireEvent.click(screen.getByRole('button', { name: BUILDER.write }));
-  expect(await screen.findByText(BUILDER.missing)).toBeTruthy();
-  expect(screen.getByRole('button', { name: BUILDER.openSession })).toBeTruthy();
-  expect(screen.queryByRole('heading', { name: S.parleyAgents.form.titleProposal })).toBeNull();
+}
+
+describe('Describe it: терминал под кнопкой', () => {
+  afterEach(() => { resetParleyAgents(); });
+
+  it('отправляет описание выбранному провайдеру и показывает состояние, терминал и Cancel вместо полей', async () => {
+    const { bridge } = setupBuilder();
+    const description = screen.getByLabelText(BUILDER.description);
+    const button = screen.getByRole('button', { name: BUILDER.write }) as HTMLButtonElement;
+    expect(description.getAttribute('maxlength')).toBe('2000');
+    await screen.findByRole('combobox', { name: S.parleyAgents.runs.form.provider });
+    expect(button.disabled).toBe(true);
+    expect(screen.queryByRole('combobox', { name: S.parleyAgents.runs.form.model })).toBeNull();
+    // Один готовый режим — выбирать нечего.
+    expect(screen.queryByRole('combobox', { name: S.parleyAgents.form.mode })).toBeNull();
+    fireEvent.change(description, { target: { value: 'x'.repeat(2001) } });
+    expect(button.disabled).toBe(true);
+    await write();
+    expect(await screen.findByText(BUILDER.writing)).toBeTruthy();
+    expect(screen.getByRole('group', { name: BUILDER.terminalLabel })).toBeTruthy();
+    expect(screen.getByRole('button', { name: S.common.cancel })).toBeTruthy();
+    expect(screen.queryByLabelText(BUILDER.description)).toBeNull();
+    expect(screen.queryByRole('button', { name: BUILDER.write })).toBeNull();
+    expect(screen.queryByRole('button', { name: BUILDER.openSession })).toBeNull();
+    await waitFor(() => expect(calls(bridge, 'pty.attach').map(call => call.params)).toEqual([{ ref: builderRef }]));
+    expect(calls(bridge, 'sessions.create')).toEqual([{
+      method: 'sessions.create',
+      params: {
+        projectPath: builderRef.projectPath, workId: builderRef.workId, provider: 'codex', label: 'Agent builder', parent: null,
+        task: `${PARLEY_AGENT_BUILDER_TASK}\n\n${PARLEY_AGENT_BUILDER_MODES.reads}\n\nHuman's description:\nFlag changes to deployment.`,
+      },
+    }]);
+  });
+
+  it('вопрос сессии — «Needs your answer»', async () => {
+    setupBuilder();
+    await write();
+    await screen.findByText(BUILDER.writing);
+    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(builderRef, 'blocked')]) }));
+    expect(screen.getByText(BUILDER.needsAnswer)).toBeTruthy();
+    act(() => useActivityStore.setState({ byRef: {} }));
+  });
+
+  it('готовый агент принимается сам, сессия закрывается, открыт список', async () => {
+    const { bridge, state } = setupBuilder();
+    await write();
+    await screen.findByText(BUILDER.writing);
+    state.rows = [makeProposal('builder')];
+    act(() => listBuilder({ result: 'done' }));
+    await waitFor(() => expect(calls(bridge, 'sessions.close')).toEqual([{ method: 'sessions.close', params: { ref: builderRef } }]));
+    expect(calls(bridge, 'agents.acceptProposal').map(call => call.params)).toEqual([{ id: 'builder', edit: { mode: 'reads' } }]);
+    await waitFor(() => expect(screen.queryByRole('heading', { name: BUILDER.describe })).toBeNull());
+    expect(screen.getByRole('heading', { name: S.parleyAgents.title })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: S.parleyAgents.form.titleProposal })).toBeNull();
+  });
+
+  it('Back и уход с вкладки не отменяют: в списке карточка, клик возвращает к терминалу, второго Write нет', async () => {
+    const { bridge, view } = setupBuilder();
+    await write();
+    await screen.findByText(BUILDER.writing);
+    fireEvent.click(screen.getByRole('button', { name: BUILDER.back }));
+    expect(screen.queryByText(S.parleyAgents.empty)).toBeNull();
+    const card = screen.getByRole('button', { name: new RegExp(BUILDER.writingCard) });
+    expect(card.textContent).toContain(BUILDER.writing);
+    view.unmount();
+    render(<AgentsView bridge={bridge} />);
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(BUILDER.writingCard) }));
+    expect(screen.getByRole('group', { name: BUILDER.terminalLabel })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: BUILDER.write })).toBeNull();
+    expect(calls(bridge, 'sessions.close')).toHaveLength(0);
+    expect(calls(bridge, 'sessions.create')).toHaveLength(1);
+  });
+
+  it('Cancel спрашивает и только потом закрывает сессию', async () => {
+    const { bridge } = setupBuilder();
+    await write();
+    await screen.findByText(BUILDER.writing);
+    fireEvent.click(screen.getByRole('button', { name: S.common.cancel }));
+    const dialog = await screen.findByRole('dialog', { name: BUILDER.cancelPrompt });
+    expect(calls(bridge, 'sessions.close')).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole('button', { name: BUILDER.cancelConfirm }));
+    await waitFor(() => expect(screen.getByRole('button', { name: BUILDER.write })).toBeTruthy());
+    expect(calls(bridge, 'sessions.close')).toHaveLength(1);
+  });
+
+  it('неудача: сообщение, терминал на месте, Try again возвращает форму с прежним текстом', async () => {
+    const { bridge } = setupBuilder();
+    await write('Flag stale links.');
+    await screen.findByText(BUILDER.writing);
+    act(() => listBuilder({ lifecycle: 'sleeping' }));
+    expect(await screen.findByText(BUILDER.notWritten)).toBeTruthy();
+    expect(screen.getByRole('group', { name: BUILDER.terminalLabel })).toBeTruthy();
+    expect(screen.getByRole('button', { name: BUILDER.closeSession })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: BUILDER.tryAgain }));
+    expect((screen.getByLabelText(BUILDER.description) as HTMLTextAreaElement).value).toBe('Flag stale links.');
+    expect(calls(bridge, 'sessions.close')).toHaveLength(0);
+  });
+
+  it('отказ принятия: ошибка видна, предложение остаётся на проверке', async () => {
+    const { bridge, state } = setupBuilder();
+    bridge.setHandler('agents.acceptProposal', () => { throw new Error('disk full'); });
+    await write();
+    await screen.findByText(BUILDER.writing);
+    state.rows = [makeProposal('builder')];
+    act(() => useParleyAgentsStore.setState({ proposals: state.rows }));
+    act(() => listBuilder({ result: 'done' }));
+    expect(await screen.findByText(BUILDER.proposalKept)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: BUILDER.back }));
+    expect(document.querySelector('[data-proposal="builder"]')).not.toBeNull();
+    expect(calls(bridge, 'sessions.close')).toHaveLength(0);
+  });
+
+  it('пока сессия работает, её предложения нет в «Proposed by agents»', async () => {
+    const { state } = setupBuilder();
+    await write();
+    await screen.findByText(BUILDER.writing);
+    state.rows = [makeProposal('builder')];
+    act(() => useParleyAgentsStore.setState({ proposals: state.rows }));
+    fireEvent.click(screen.getByRole('button', { name: BUILDER.back }));
+    expect(document.querySelector('[data-proposal="builder"]')).toBeNull();
+  });
+
+  it('в фоновой работе терминал отцеплен и сессия не считается видимой', async () => {
+    const { bridge, view } = setupBuilder();
+    await write();
+    await waitFor(() => expect(calls(bridge, 'pty.attach')).toHaveLength(1));
+    const key = refKey(builderRef);
+    expect(useUiStore.getState().visibleSessionRefs[key]).toBeTruthy();
+    view.rerender(<AgentsView bridge={bridge} active={false} />);
+    await waitFor(() => expect(calls(bridge, 'pty.detach')).toHaveLength(1));
+    expect(useUiStore.getState().visibleSessionRefs[key]).toBeFalsy();
+  });
+
+  it('провайдер без терминала: строка состояния и Open session, сессия не прячется', async () => {
+    setupBuilder({ provider: 'kimi', features: [KIMI_NATIVE_TERMINAL_FEATURE] });
+    await write();
+    expect(await screen.findByRole('button', { name: BUILDER.openSession })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: BUILDER.terminalLabel })).toBeNull();
+    expect(builderHiddenKey(useParleyAgentsStore.getState())).toBeNull();
+  });
+
+  it('создаёт работу Agents, если нет активной', async () => {
+    const { bridge } = setupBuilder({ newWorkspace: true });
+    await screen.findByRole('combobox', { name: S.parleyAgents.runs.form.provider });
+    fireEvent.change(screen.getByLabelText(BUILDER.description), { target: { value: 'Flag stale links.' } });
+    const button = screen.getByRole('button', { name: BUILDER.write }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.runs.form.newWorkspace }));
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(calls(bridge, 'works.create')[0]?.params).toEqual({ projectPath: builderRef.projectPath, title: 'Agents', goal: '' });
+    fireEvent.click(button);
+    await waitFor(() => expect(calls(bridge, 'sessions.create')[0]?.params).toMatchObject({ workId: builderRef.workId }));
+  });
 });

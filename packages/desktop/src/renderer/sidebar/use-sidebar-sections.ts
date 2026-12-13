@@ -14,8 +14,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { create } from 'zustand';
 import type { WindowWorkEntry } from '@parley/core';
+import { refKey } from '@parley/protocol';
 import { sameWorkAttention, workAttention, type WorkAttention } from '../attention/derive.js';
 import { workKey } from '../lib/tree-order.js';
+import { builderHiddenKey, useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { useActivityStore } from '../store/activity.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
@@ -49,6 +51,17 @@ export function useSidebarAttention(): Record<string, WorkAttention> {
   return useSidebarSectionsStore((state) => state.attention);
 }
 
+/** Работы без сессии `key`; у остальных работ объекты прежние — их карточки не перерисовываются. */
+function withoutSession(entries: WindowWorkEntry[], key: string | null): WindowWorkEntry[] {
+  if (key === null) return entries;
+  return entries.map((entry) => {
+    const sessions = entry.map.sessions.filter(
+      (session) => refKey({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }) !== key,
+    );
+    return sessions.length === entry.map.sessions.length ? entry : { ...entry, map: { ...entry.map, sessions } };
+  });
+}
+
 /**
  * Единственный писатель: buildSections из сторов работ, активности и зеркала ui.json,
  * затем useDeferredOrder по sidebarHovering. Зовётся один раз — в `SidebarSectionsWriter`
@@ -59,6 +72,9 @@ export function useSidebarAttention(): Record<string, WorkAttention> {
 export function useSidebarSectionsSync(): SidebarSection[] {
   const entries = useWorksStore((state) => state.entries);
   const byRef = useActivityStore((state) => state.byRef);
+  // Сессия, что пишет агента из «Describe it», своей строкой не показывается и в счётчики не входит.
+  const hiddenSession = useParleyAgentsStore(builderHiddenKey);
+  const listed = useMemo(() => withoutSession(entries, hiddenSession), [entries, hiddenSession]);
   const pinned = useUiStore((state) => state.ui.pinnedWorks);
   const collapsed = useUiStore((state) => state.ui.collapsedProjects);
   const showDone = useUiStore((state) => state.ui.showDoneWorks);
@@ -75,7 +91,7 @@ export function useSidebarSectionsSync(): SidebarSection[] {
     const prev = previous.current;
     let reused = 0;
     const next: Record<string, WorkAttention> = {};
-    for (const entry of entries) {
+    for (const entry of listed) {
       const key = workKey(entry.projectPath, entry.map.work.id);
       const fresh = workAttention(entry, byRef);
       const old = prev[key];
@@ -86,12 +102,12 @@ export function useSidebarSectionsSync(): SidebarSection[] {
         next[key] = fresh;
       }
     }
-    return reused === entries.length && reused === Object.keys(prev).length ? prev : next;
-  }, [entries, byRef]);
+    return reused === listed.length && reused === Object.keys(prev).length ? prev : next;
+  }, [listed, byRef]);
   previous.current = attention;
   const fresh = useMemo(
-    () => buildSections({ entries, attention, pinned, collapsed, showDone, showArchived, hidden, archivedShown }),
-    [entries, attention, pinned, collapsed, showDone, showArchived, hidden, archivedShown],
+    () => buildSections({ entries: listed, attention, pinned, collapsed, showDone, showArchived, hidden, archivedShown }),
+    [listed, attention, pinned, collapsed, showDone, showArchived, hidden, archivedShown],
   );
 
   // Убранный из списка проект возвращается, как только в нём появляется неархивная работа (спека архива, 6.3): новая из

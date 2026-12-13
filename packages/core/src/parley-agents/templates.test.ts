@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { agentFileText, parseAgentFile, type AgentToolGroup } from './file.js';
-import { PARLEY_AGENT_BUILDER_TASK, PARLEY_AGENT_TEMPLATES } from './templates.js';
+import { PARLEY_AGENT_BUILDER_MODES, PARLEY_AGENT_BUILDER_TASK, PARLEY_AGENT_TEMPLATES } from './templates.js';
 
 const CYRILLIC = /[Ѐ-ӿ]/;
 
@@ -84,4 +84,22 @@ it('задача builder на английском и описывает оди�
   expect(PARLEY_AGENT_BUILDER_TASK).toContain('at most one question');
   expect(PARLEY_AGENT_BUILDER_TASK).toContain('propose_agent exactly once');
   expect(PARLEY_AGENT_BUILDER_TASK).toContain('report(done)');
+  // Окно принимает предложение само: задание перекрывает слова скилла и ответа инструмента о проверке человеком.
+  expect(PARLEY_AGENT_BUILDER_TASK).toContain('nobody reviews or edits it first');
+  expect(PARLEY_AGENT_BUILDER_TASK).toContain('This overrides');
+  expect(PARLEY_AGENT_BUILDER_TASK).not.toContain('The human reviews');
+});
+
+it('у каждого режима своя строка задания builder, без кириллицы и переносов', () => {
+  const lines = Object.entries(PARLEY_AGENT_BUILDER_MODES);
+  expect(lines.map(([mode]) => mode)).toEqual(['reads', 'session', 'own']);
+  expect(new Set(lines.map(([, line]) => line)).size).toBe(3);
+  for (const [, line] of lines) {
+    expect(CYRILLIC.test(line)).toBe(false);
+    expect(line).not.toContain('\n');
+  }
+  // Смысл режимов — как в скилле parley-agent-builder и в правилах копии.
+  expect(PARLEY_AGENT_BUILDER_MODES.reads).toContain('no shell');
+  expect(PARLEY_AGENT_BUILDER_MODES.session).toContain('card on the board');
+  expect(PARLEY_AGENT_BUILDER_MODES.own).toContain('git commands that write');
 });

@@ -6,6 +6,10 @@ All notable changes to Parley are documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- **Describing an agent in words creates it.** After **Write the agent**, a small terminal of the session that writes it opens under the form, and you can answer its questions there. You can leave the tab: the list shows a **Writing an agent…** card. When the session reports done, the agent is saved and appears in the list and the session closes; before, a proposal opened in the form for you to check, and Parley stopped waiting after 10 minutes. Pick the mode of the new agent next to the provider.
+
 ### Fixed
 
 - **Workspaces load again after the update to 0.44.0 when the database had no agent tables.** On some installs the tables for agent runs and schedules were missing from `parley.db`. The update then stopped halfway, the window showed "Workspace updates are unavailable", and no work could be opened. Parley now creates the missing tables during the update; works and messages are not affected.

@@ -67,7 +67,7 @@ import { KimiTerminalControl } from './KimiTerminalControl.js';
 import { NotRunningCard } from './NotRunningCard.js';
 import { SearchBar } from './SearchBar.js';
 import { terminalSurfaces, type TerminalSurfaceHandle } from './surface-registry.js';
-import { dragHasFiles, pasteHasOnlyImage, pathsToInput } from './drop.js';
+import { dragHasFiles, pasteHasOnlyImage, pathsToInput, sanitizePaste } from './drop.js';
 import { canResume, resumeSession, sendWithToast, type SendWithToastDeps } from './send.js';
 import { TerminalContextMenu } from './TerminalContextMenu.js';
 import { useTerminal } from './use-terminal.js';
@@ -90,24 +90,6 @@ export interface TerminalSurfaceProps {
    * её ширину. Панели нет, она закрыта или стоит поверх вида (якоря нет) — терминал на всю ширину тела группы.
    */
   reserveAnchor?: string;
-}
-
-// ESC и управляющие байты в регулярках — ровно то, что вырезается из вставки.
-/* eslint-disable no-control-regex */
-const PASTE_CSI = /\x1b\[[0-?]*[ -/]*[@-~]/g;
-// C0 кроме \t, \n, \r (их xterm обработает сам) и DEL; остатки ESC — тоже здесь.
-const PASTE_CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
-/* eslint-enable no-control-regex */
-
-/**
- * Текст вставки без управляющих байтов (кусок 5.1, раунд исправлений 2). Хост
- * разбирает вставку по маркерам ESC[200~/ESC[201~ и не может отличить маркер от
- * таких же байтов в содержимом (скопированный сырой лог терминала): поддельный
- * конец вставки сделал бы её хвост «вводом человека», и его \r снял бы черновик.
- * CSI вырезается целиком, чтобы от маркера не оставался мусор «[201~».
- */
-function sanitizePaste(text: string): string {
-  return text.replace(PASTE_CSI, '').replace(PASTE_CONTROL, '');
 }
 
 /** Сессия из снимка работ — для «Resume» тоста отправки; null — её уже нет. */

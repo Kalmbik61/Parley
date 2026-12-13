@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentSummary } from '@parley/protocol';
+import { PARLEY_AGENT_BUILDER_MODES, PARLEY_AGENT_BUILDER_TASK } from '@parley/core/parley-agent-templates';
+import { refKey, type AgentSummary } from '@parley/protocol';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { useProvidersStore } from '../store/providers.js';
 import { useWorksStore } from '../store/works.js';
 import { makeActivity, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { makeProposal, makeRun, makeSchedule } from './fixtures.js';
-import { resetParleyAgents, useParleyAgentsStore, waitForBuilderProposal } from './agents-store.js';
+import { builderHiddenKey, resetParleyAgents, useParleyAgentsStore, waitForBuilderProposal } from './agents-store.js';
 
 const agent = (stem: string): AgentSummary => ({ stem, id: `parley:${stem}`, name: stem, description: `d ${stem}`, tools: ['files'], hash: 'h' });
 function deferred<T>() {
@@ -183,81 +185,230 @@ describe('agents-store: предложения', () => {
   });
 });
 
+const builderRef = { projectPath: '/tmp/proj', workId: 'w-1', sessionId: 's-7' };
+const builderSession = makeSession(builderRef.sessionId, 'Agent builder');
+const found = makeProposal('found');
+const listSession = (patch: Partial<typeof builderSession> = {}): void => {
+  useWorksStore.setState({ entries: [makeWork(builderRef.workId, { sessions: [{ ...builderSession, ...patch }] })] });
+};
+
 describe('waitForBuilderProposal', () => {
-  const ref = { projectPath: '/tmp/proj', workId: 'w-1', sessionId: 's-7' };
-  const active = makeSession(ref.sessionId, 'Agent builder');
-  const found = makeProposal('found');
+  const ref = builderRef;
   const proposalsCalls = (bridge: ReturnType<typeof createFakeBridge>) =>
     bridge.calls.filter(call => call.method === 'agents.proposals');
+  const start = (rows: ReturnType<typeof makeProposal>[] = []) => {
+    const bridge = createFakeBridge();
+    const state: { rows: ReturnType<typeof makeProposal>[]; result?: unknown } = { rows };
+    bridge.setHandler('agents.proposals', () => ({ proposals: state.rows }));
+    const waiting = waitForBuilderProposal(bridge, ref, new AbortController().signal).then(value => { state.result = value; return value; });
+    return { bridge, state, waiting };
+  };
 
-  beforeEach(() => {
-    vi.useFakeTimers();
-    useWorksStore.setState({ entries: [makeWork(ref.workId, { sessions: [active] })] });
-  });
+  beforeEach(() => { vi.useFakeTimers(); listSession(); });
   afterEach(() => { vi.useRealTimers(); useWorksStore.setState({ entries: [] }); });
 
-  it('перечитывает по активности builder и возвращает его предложение', async () => {
-    const bridge = createFakeBridge();
-    bridge.setHandler('agents.proposals', () => ({ proposals: [] }));
-    const waiting = waitForBuilderProposal(bridge, ref, new AbortController().signal);
+  it('готово, когда есть предложение этой сессии и её result стал done', async () => {
+    const { state, waiting } = start([found]);
     await vi.advanceTimersByTimeAsync(0);
-    bridge.setHandler('agents.proposals', () => ({ proposals: [found] }));
-    bridge.emit('activity.changed', makeActivity({ ...ref, sessionId: 's-8' }, 'idle'));
-    expect(proposalsCalls(bridge)).toHaveLength(1);
-    bridge.emit('activity.changed', makeActivity(ref, 'idle'));
+    expect(state.result).toBeUndefined();
+    listSession({ result: 'done' });
     await expect(waiting).resolves.toEqual(found);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(proposalsCalls(bridge)).toHaveLength(2);
   });
 
-  it('раз в 10 секунд перечитывает, а через 10 минут прекращает ждать', async () => {
-    const bridge = createFakeBridge();
-    bridge.setHandler('agents.proposals', () => ({ proposals: [] }));
-    const waiting = waitForBuilderProposal(bridge, ref, new AbortController().signal);
-    await vi.advanceTimersByTimeAsync(9_999);
-    expect(proposalsCalls(bridge)).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(proposalsCalls(bridge)).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(590_000);
-    await expect(waiting).resolves.toBeNull();
-    const total = proposalsCalls(bridge).length;
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(proposalsCalls(bridge)).toHaveLength(total);
-  });
-
-  it('после закрытия сессии проверяет предложения ещё раз и не ждёт таймаута', async () => {
-    const bridge = createFakeBridge();
-    bridge.setHandler('agents.proposals', () => ({ proposals: [] }));
-    const waiting = waitForBuilderProposal(bridge, ref, new AbortController().signal);
+  it('отчёт done раньше, чем окно увидело предложение: перечитывает ещё раз', async () => {
+    const { state, waiting } = start();
     await vi.advanceTimersByTimeAsync(0);
-    useWorksStore.setState({ entries: [makeWork(ref.workId, { sessions: [{ ...active, lifecycle: 'closed' }] })] });
+    state.rows = [found];
+    listSession({ result: 'done' });
+    await expect(waiting).resolves.toEqual(found);
+  });
+
+  it('отчёта нет 30 с после предложения — дальше не ждёт', async () => {
+    const { bridge, state, waiting } = start();
+    await vi.advanceTimersByTimeAsync(0);
+    state.rows = [found];
+    bridge.emit('activity.changed', makeActivity(ref, 'idle'));
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(state.result).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(waiting).resolves.toEqual(found);
+  });
+
+  it('предела по времени нет: без предложения ждёт и читает раз в 10 с', async () => {
+    const { bridge, state } = start();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(state.result).toBeUndefined();
+    expect(proposalsCalls(bridge).length).toBeGreaterThan(300);
+  });
+
+  it.each([
+    ['отчёт done без предложения', { result: 'done' as const }],
+    ['result failed', { result: 'failed' as const }],
+    ['процесс вышел', { lifecycle: 'sleeping' as const }],
+    ['сессия закрыта', { lifecycle: 'closed' as const }],
+  ])('%s — неудача', async (_name, patch) => {
+    const { waiting } = start();
+    await vi.advanceTimersByTimeAsync(0);
+    listSession(patch);
     await expect(waiting).resolves.toBeNull();
-    expect(proposalsCalls(bridge)).toHaveLength(2);
+  });
+
+  it('result failed не принимает предложение само', async () => {
+    const { waiting } = start([found]);
+    await vi.advanceTimersByTimeAsync(0);
+    listSession({ result: 'failed' });
+    await expect(waiting).resolves.toBeNull();
+  });
+
+  it('процесс вышел после предложения: отчёта уже не будет, берёт предложение', async () => {
+    const { waiting } = start([found]);
+    await vi.advanceTimersByTimeAsync(0);
+    listSession({ lifecycle: 'sleeping' });
+    await expect(waiting).resolves.toEqual(found);
+  });
+
+  it('сессия пропала из карты после того, как была в ней, — неудача', async () => {
+    const { waiting } = start();
+    await vi.advanceTimersByTimeAsync(0);
+    useWorksStore.setState({ entries: [makeWork(ref.workId, { sessions: [] })] });
+    await expect(waiting).resolves.toBeNull();
   });
 
   it('игнорирует предложения без автора, другой сессии и другого пространства', async () => {
-    const bridge = createFakeBridge();
     const other = [
       makeProposal('unknown', { by: null }),
       makeProposal('wrong-session', { by: { workId: ref.workId, sessionId: 's-8' } }),
       makeProposal('wrong-work', { by: { workId: 'w-2', sessionId: ref.sessionId } }),
     ];
-    bridge.setHandler('agents.proposals', () => ({ proposals: other }));
-    const waiting = waitForBuilderProposal(bridge, ref, new AbortController().signal);
+    const { state, waiting } = start(other);
     await vi.advanceTimersByTimeAsync(0);
-    bridge.setHandler('agents.proposals', () => ({ proposals: [...other, found] }));
-    await vi.advanceTimersByTimeAsync(10_000);
+    state.rows = [...other, found];
+    listSession({ result: 'done' });
     await expect(waiting).resolves.toEqual(found);
-    expect(proposalsCalls(bridge)).toHaveLength(2);
+  });
+});
+
+describe('agents-store: builder', () => {
+  const input = { words: 'Watch the deploys.', mode: 'reads' as const, provider: 'codex', terminal: true, projectPath: builderRef.projectPath, workId: builderRef.workId };
+  const calls = (bridge: ReturnType<typeof createFakeBridge>, method: string) => bridge.calls.filter(call => call.method === method);
+  function fake(options: { proposals?: ReturnType<typeof makeProposal>[] } = {}) {
+    const bridge = createFakeBridge();
+    const state = { rows: options.proposals ?? [found] };
+    bridge.setHandler('sessions.create', () => ({ ref: builderRef }));
+    bridge.setHandler('sessions.close', () => { listSession({ lifecycle: 'closed', result: 'done' }); return { ok: true as const }; });
+    bridge.setHandler('agents.proposals', () => ({ proposals: state.rows }));
+    bridge.setHandler('agents.acceptProposal', () => ({ status: 'saved' as const, id: 'parley:stem-found' }));
+    bridge.setHandler('agents.dismissProposal', () => ({ ok: true as const }));
+    bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [agent('stem-found')], invalid: [] }));
+    return { bridge, state };
+  }
+  const builder = () => useParleyAgentsStore.getState().builder;
+  const startBuilder = (bridge: ReturnType<typeof createFakeBridge>) => useParleyAgentsStore.getState().startBuilder(bridge, input);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    listSession();
+    useProvidersStore.setState({ providers: [{ id: 'claude', label: 'Claude', available: true, agentRuns: true }], loaded: true });
+  });
+  afterEach(() => { resetParleyAgents(); vi.useRealTimers(); useWorksStore.setState({ entries: [] }); useProvidersStore.setState({ providers: [], loaded: false }); });
+
+  it('после отчёта принимает один раз с режимом и провайдером, закрывает сессию и читает список', async () => {
+    const { bridge } = fake();
+    await startBuilder(bridge);
+    expect(calls(bridge, 'sessions.create')[0]?.params).toMatchObject({ provider: 'codex', label: 'Agent builder', parent: null });
+    await vi.advanceTimersByTimeAsync(0);
+    listSession({ result: 'done' });
+    bridge.emit('activity.changed', makeActivity(builderRef, 'idle'));
+    bridge.emit('activity.changed', makeActivity(builderRef, 'idle'));
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(calls(bridge, 'agents.acceptProposal').map(call => call.params)).toEqual([{ id: 'found', edit: { mode: 'reads', provider: 'claude' } }]);
+    expect(calls(bridge, 'sessions.close').map(call => call.params)).toEqual([{ ref: builderRef }]);
+    expect(useParleyAgentsStore.getState().agents.map(row => row.stem)).toEqual(['stem-found']);
+    expect(builder()).toBeNull();
   });
 
-  it('не принимает запоздавшее предложение после таймаута', async () => {
-    const bridge = createFakeBridge();
-    const pending = deferred<{ proposals: ReturnType<typeof makeProposal>[] }>();
-    bridge.setHandler('agents.proposals', () => pending.promise);
-    const waiting = waitForBuilderProposal(bridge, ref, new AbortController().signal);
-    await vi.advanceTimersByTimeAsync(600_000);
-    await expect(waiting).resolves.toBeNull();
-    pending.resolve({ proposals: [found] });
+  it.each(['reads', 'session', 'own'] as const)('задание режима %s несёт строку этого режима, слова человека — последними и дословно', async (mode) => {
+    const { bridge } = fake({ proposals: [] });
+    const words = 'Watch the "deploys".\n\n  Report only failures — nothing else.';
+    await useParleyAgentsStore.getState().startBuilder(bridge, { ...input, mode, words });
+    const { task } = calls(bridge, 'sessions.create')[0]?.params as { task: string };
+    expect(task).toBe(`${PARLEY_AGENT_BUILDER_TASK}\n\n${PARLEY_AGENT_BUILDER_MODES[mode]}\n\nHuman's description:\n${words}`);
+  });
+
+  it('второй Write, пока идёт первый, ничего не создаёт', async () => {
+    const { bridge } = fake({ proposals: [] });
+    await startBuilder(bridge);
+    await startBuilder(bridge);
+    expect(calls(bridge, 'sessions.create')).toHaveLength(1);
+  });
+
+  it('отказ принятия: предложение и сессия остаются, ошибка видна', async () => {
+    const { bridge } = fake();
+    bridge.setHandler('agents.acceptProposal', () => { throw new Error('disk full'); });
+    useParleyAgentsStore.setState({ proposals: [found] });
+    await startBuilder(bridge);
+    listSession({ result: 'done' });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(builder()?.status).toBe('failed');
+    expect(builder()?.error).toBeTruthy();
+    expect(calls(bridge, 'sessions.close')).toHaveLength(0);
+    expect(useParleyAgentsStore.getState().proposals).toEqual([found]);
+  });
+
+  it('сессия закрылась без предложения: failed, принятия нет; Close session убирает состояние', async () => {
+    const { bridge } = fake({ proposals: [] });
+    await startBuilder(bridge);
+    await vi.advanceTimersByTimeAsync(0);
+    listSession({ lifecycle: 'closed' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(builder()?.status).toBe('failed');
+    expect(builder()?.error).toBeUndefined();
+    expect(calls(bridge, 'agents.acceptProposal')).toHaveLength(0);
+    await useParleyAgentsStore.getState().closeBuilder(bridge);
+    expect(calls(bridge, 'sessions.close')).toHaveLength(0);
+    expect(builder()).toBeNull();
+  });
+
+  it('Cancel закрывает сессию и снимает успевшее предложение, не принимая его', async () => {
+    const { bridge } = fake();
+    await startBuilder(bridge);
+    await vi.advanceTimersByTimeAsync(0);
+    await useParleyAgentsStore.getState().cancelBuilder(bridge);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(calls(bridge, 'sessions.close').map(call => call.params)).toEqual([{ ref: builderRef }]);
+    expect(calls(bridge, 'agents.dismissProposal').map(call => call.params)).toEqual([{ id: 'found' }]);
+    expect(calls(bridge, 'agents.acceptProposal')).toHaveLength(0);
+    expect(builder()).toBeNull();
+  });
+
+  it('Cancel не удался: сессия остаётся под наблюдением', async () => {
+    const { bridge } = fake();
+    bridge.setHandler('sessions.close', () => { throw new Error('busy'); });
+    await startBuilder(bridge);
+    await vi.advanceTimersByTimeAsync(0);
+    await useParleyAgentsStore.getState().cancelBuilder(bridge);
+    expect(builder()?.status).toBe('working');
+    listSession({ result: 'done' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls(bridge, 'agents.acceptProposal')).toHaveLength(1);
+  });
+
+  it('сессия не запустилась: failed с текстом и без ref', async () => {
+    const { bridge } = fake();
+    bridge.setHandler('sessions.create', () => { throw new Error('no capacity'); });
+    await startBuilder(bridge);
+    expect(builder()).toMatchObject({ status: 'failed', ref: null, words: input.words });
+    expect(builder()?.error).toBeTruthy();
+  });
+
+  it('скрывает только сессию с терминалом, пока builder в сторе', async () => {
+    const { bridge } = fake({ proposals: [] });
+    expect(builderHiddenKey(useParleyAgentsStore.getState())).toBeNull();
+    await startBuilder(bridge);
+    expect(builderHiddenKey(useParleyAgentsStore.getState())).toBe(refKey(builderRef));
+    useParleyAgentsStore.getState().clearBuilder();
+    expect(builderHiddenKey(useParleyAgentsStore.getState())).toBeNull();
+    await useParleyAgentsStore.getState().startBuilder(bridge, { ...input, terminal: false });
+    expect(builderHiddenKey(useParleyAgentsStore.getState())).toBeNull();
   });
 });

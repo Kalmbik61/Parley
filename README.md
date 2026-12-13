@@ -84,6 +84,8 @@ or any credential file.
 
 You can save an agent (a name, instructions and a mode) in the **Agents** tab and let Parley start it. It can read and report,
 work in a normal session, or work on a copy of your project and hand you a branch.
+Any provider can work in a normal session; the other two modes
+[depend on the provider](guides/automatic-agents.md#which-providers-can-run-which-mode).
 
 - **On a timer:** run it every weekday at 9:00, every Monday, and so on, while Parley is open.
 - **From a board column:** dropping a card on **In progress** starts an agent. A rule on **Review** adds a reviewer that

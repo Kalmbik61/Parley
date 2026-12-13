@@ -14,15 +14,14 @@ import { Checkbox } from '../ui/checkbox.js';
 import { Input } from '../ui/input.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Textarea } from '../ui/textarea.js';
-import { defaultProvider } from '../lib/default-provider.js';
-import { useProvidersStore, type ProviderInfo } from '../store/providers.js';
+import { useProvidersStore } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { AGENT_DESCRIPTION_MAX, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_NAME_MAX, draftProblem, type AgentInitialDraft, type AgentProblem } from './agent-draft.js';
-import { hostSentence } from './run-text.js';
 import { TryPanel } from './TryPanel.js';
 import { AGENT_COLOR_VARS } from './AgentAvatar.js';
 import { OneTurnNote } from './OneTurnNote.js';
 import { useParleyAgentsStore } from './agents-store.js';
+import { okProviders, providerForMode } from './provider-for-mode.js';
 
 export interface AgentFormProps {
   bridge: ParleyBridge;
@@ -30,8 +29,6 @@ export interface AgentFormProps {
   stem: string | null;
   /** Предложение агента, которое человек правит перед добавлением; тогда `stem` — `null`. */
   proposal?: AgentProposalView | undefined;
-  /** Для предложения из Describe it показываем Add / Dismiss вместо Save / Back. */
-  builderProposal?: boolean;
   /** Начальное содержимое для нового агента: дубликат, пример или пустой черновик. */
   initial?: AgentInitialDraft | undefined;
   /** Форма закрыта: «Back», успешное сохранение или удаление. */
@@ -62,33 +59,7 @@ function failureText(err: unknown, action: string): string {
   return message === '' ? errorText(info.code, action) : message;
 }
 
-/** Старый хост без `agentModes` разрешал только `reads` через `agentRuns`. */
-function modeOk(provider: ProviderInfo, mode: AgentMode): boolean {
-  if (provider.agentModes !== undefined) return provider.agentModes[mode].ok;
-  if (mode === 'reads') return provider.agentRuns === true;
-  return false;
-}
-
-function okProviders(providers: ProviderInfo[], mode: AgentMode): ProviderInfo[] {
-  return providers.filter((provider) => modeOk(provider, mode));
-}
-
-/** Провайдер для выбранного режима: сохранённый, если подходит; иначе умолчание окна; иначе первый подходящий. */
-function providerForMode(
-  providers: ProviderInfo[],
-  mode: AgentMode,
-  savedProvider: string | undefined,
-  lastProvider: string | null,
-): string | undefined {
-  const ok = okProviders(providers, mode);
-  if (savedProvider !== undefined && ok.some((provider) => provider.id === savedProvider)) return savedProvider;
-  const optionOk = ok.map((provider) => ({ id: provider.id, label: provider.label, available: provider.available }));
-  const windowDefault = defaultProvider(optionOk, lastProvider);
-  if (windowDefault !== null) return windowDefault;
-  return ok[0]?.id;
-}
-
-export function AgentForm({ bridge, stem, proposal, builderProposal = false, initial, onClose, onOpenTryRun }: AgentFormProps): JSX.Element {
+export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryRun }: AgentFormProps): JSX.Element {
   const F = S.parleyAgents.form;
   const editing = stem !== null;
   const modesReady = useParleyAgentsStore((s) => s.modesReady);
@@ -208,24 +179,6 @@ export function AgentForm({ bridge, stem, proposal, builderProposal = false, ini
       if (current !== generation.current) return;
       console.warn(proposal === undefined ? (editing ? '[parley] agents.save' : '[parley] agents.create') : '[parley] agents.acceptProposal', err);
       setError(failureText(err, S.errors.actions.saveAgent));
-    } finally {
-      if (current === generation.current) setBusy(false);
-    }
-  };
-
-  const dismiss = async (): Promise<void> => {
-    if (busy || proposal === undefined) return;
-    const current = generation.current;
-    setBusy(true); setError(null);
-    try {
-      await bridge.call('agents.dismissProposal', { id: proposal.id });
-      if (current !== generation.current) return;
-      useParleyAgentsStore.getState().removeProposal(proposal.id);
-      onClose();
-    } catch (err: unknown) {
-      if (current !== generation.current) return;
-      console.warn('[parley] agents.dismissProposal', err);
-      setError(hostSentence(err, S.parleyAgents.proposals.dismissFailed));
     } finally {
       if (current === generation.current) setBusy(false);
     }
@@ -440,10 +393,8 @@ export function AgentForm({ bridge, stem, proposal, builderProposal = false, ini
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" disabled={busy || problem !== null} onClick={() => void save()}>{busy ? F.saving : builderProposal ? S.parleyAgents.proposals.add : F.save}</Button>
-            {builderProposal
-              ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void dismiss()}>{S.parleyAgents.proposals.dismiss}</Button>
-              : <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>{F.back}</Button>}
+            <Button type="button" size="sm" disabled={busy || problem !== null} onClick={() => void save()}>{busy ? F.saving : F.save}</Button>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>{F.back}</Button>
             {editing ? <Button type="button" size="sm" variant="outline" className="ms-auto" disabled={busy} onClick={() => setConfirmDelete(true)}>{F.deleteAgent}</Button> : null}
           </div>
         )}
