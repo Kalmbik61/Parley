@@ -22,6 +22,24 @@ Keep work that needs a conversation, a product decision or a risky change. An ag
 
 A run keeps no memory of earlier runs. Say in the task how far back to look.
 
+## Describe it: a session writes the agent for you
+
+Under **Agents → New agent → Describe it**, say what the agent should do, pick the project, provider and mode of the new agent,
+and click **Write the agent**.
+
+- A session starts and writes the agent. You see its terminal under the status line; there is no separate tab or sidebar row
+  for it. A provider without a terminal shows **Open session** instead.
+- When the status says **Needs your answer**, answer the question or the permission request right in that terminal. There is no
+  time limit.
+- You can go back or switch tabs. The list shows a **Writing an agent…** card; click it to return to the terminal. **Cancel**
+  stops the session and drops its proposal.
+- When the session reports done, Parley saves the agent, closes the session and shows the agent in the list. Nothing runs by
+  itself: open the card to check the instructions, then run or schedule it.
+- If you see **The session did not write an agent**, read the last output, then click **Try again** to get the form back with
+  your text, or **Close session**. If saving failed, the proposal stays under **Proposed by agents**.
+
+Proposals made by your other sessions still wait under **Proposed by agents** for **Review** and **Save**.
+
 ## Choose a mode
 
 | Mode | What it does | What you get | Time limit |

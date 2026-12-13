@@ -1,23 +1,26 @@
 /** Экран начала создания агента: описание, пример или пустой черновик. */
 import { useId, useState } from 'react';
 import { ArrowLeft, Sparkles } from 'lucide-react';
-import { toast } from 'sonner';
-import { PARLEY_AGENT_BUILDER_TASK, PARLEY_AGENT_TEMPLATES } from '@parley/core/parley-agent-templates';
+import { PARLEY_AGENT_TEMPLATES } from '@parley/core/parley-agent-templates';
+import { GROK_CHAT_FEATURE, GROK_SHARED_TERMINAL_FEATURE, KIMI_NATIVE_TERMINAL_FEATURE, KIMI_SHARED_TERMINAL_FEATURE, type AgentMode } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
-import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
+import { useHostStore } from '../store/host.js';
 import { Button } from '../ui/button.js';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Textarea } from '../ui/textarea.js';
 import type { AgentInitialDraft } from './agent-draft.js';
 import { AGENT_COLOR_VARS } from './AgentAvatar.js';
 import { useParleyAgentsStore } from './agents-store.js';
-import { RunTargetFields, useRunTarget } from './RunTargetFields.js';
+import { BuilderPanel } from './BuilderPanel.js';
+import { FIT_LIST, RunTargetFields, useRunTarget } from './RunTargetFields.js';
 import { useRunWorkspace } from './RunWorkspaceField.js';
-import { hostSentence } from './run-text.js';
 
 export interface AgentStartProps {
   /** Без методов создания сессии и чтения предложений показываем только остальные пути. */
   builderBridge?: ParleyBridge | undefined;
+  /** Экран виден человеку (работа активна). */
+  active?: boolean;
   onBack: () => void;
   onSelect: (initial: AgentInitialDraft) => void;
 }
@@ -44,7 +47,7 @@ function templateDraft(template: (typeof PARLEY_AGENT_TEMPLATES)[number]): Agent
 const BLANK_DRAFT: AgentInitialDraft = { name: '', description: '', tools: [], instructions: '' };
 const ICON_BUTTON = 'shrink-0 rounded-full p-1 text-muted-foreground outline-none transition-colors hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring';
 
-export function AgentStart({ builderBridge, onBack, onSelect }: AgentStartProps): JSX.Element {
+export function AgentStart({ builderBridge, active = true, onBack, onSelect }: AgentStartProps): JSX.Element {
   const modesReady = useParleyAgentsStore((s) => s.modesReady);
   const templates = PARLEY_AGENT_TEMPLATES.filter((template) => modesReady.includes(template.mode));
   const A = S.parleyAgents;
@@ -66,7 +69,7 @@ export function AgentStart({ builderBridge, onBack, onSelect }: AgentStartProps)
         <span className="min-w-0 text-sm text-muted-foreground">{A.agentStart.subtitle}</span>
       </div>
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
-        {builderBridge !== undefined && <DescribeAgent bridge={builderBridge} />}
+        {builderBridge !== undefined && <DescribeAgent bridge={builderBridge} active={active} />}
         <section className="flex min-w-0 flex-col gap-1.5">
           <h3 className="font-heading text-base">{A.agentStart.templatesTitle}</h3>
           <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
@@ -114,73 +117,75 @@ export function AgentStart({ builderBridge, onBack, onSelect }: AgentStartProps)
 }
 
 const DESCRIPTION_LIMIT = 2000;
+const MODES: AgentMode[] = ['reads', 'session', 'own'];
 
-function DescribeAgent({ bridge }: { bridge: ParleyBridge }): JSX.Element {
+/** Kimi и Grok на хосте без общего терминала ведут разговор без PTY: показывать вместо него нечего. */
+function hasTerminal(provider: string, features: readonly string[]): boolean {
+  if (provider === 'kimi') return features.includes(KIMI_SHARED_TERMINAL_FEATURE) || !features.includes(KIMI_NATIVE_TERMINAL_FEATURE);
+  if (provider === 'grok') return features.includes(GROK_SHARED_TERMINAL_FEATURE) || !features.includes(GROK_CHAT_FEATURE);
+  return true;
+}
+
+function DescribeAgent({ bridge, active }: { bridge: ParleyBridge; active: boolean }): JSX.Element {
   const A = S.parleyAgents.agentStart;
   const descriptionId = useId();
   const [description, setDescription] = useState('');
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [chosenMode, setMode] = useState<AgentMode>('reads');
+  const modesReady = useParleyAgentsStore(s => s.modesReady);
   const builder = useParleyAgentsStore(s => s.builder);
+  const hostStatus = useHostStore(s => s.status);
   const target = useRunTarget(bridge, undefined, { kind: 'builder' });
-  const { workspace, workspaceField, creating } = useRunWorkspace(bridge, target.project, pending);
-  const busy = creating || pending || builder?.status === 'waiting';
+  const { workspace, workspaceField, creating } = useRunWorkspace(bridge, target.project, builder !== null);
+  const mode = modesReady.includes(chosenMode) ? chosenMode : modesReady[0] ?? 'reads';
   const words = description.trim();
+  const blocked = creating || words === '' || description.length > DESCRIPTION_LIMIT || workspace === null || target.provider === null;
 
-  const start = async (): Promise<void> => {
-    if (busy || workspace === null || target.provider === null || words === '' || description.length > DESCRIPTION_LIMIT) return;
-    setPending(true); setError(null);
-    try {
-      const { ref } = await bridge.call('sessions.create', {
-        projectPath: workspace.projectPath,
-        workId: workspace.id,
-        provider: target.provider,
-        label: 'Agent builder',
-        task: `${PARLEY_AGENT_BUILDER_TASK}
-
-Human's description:
-${words}`,
-        parent: null,
-      });
-      useParleyAgentsStore.getState().watchBuilder(bridge, ref);
-    } catch (err: unknown) {
-      setError(hostSentence(err, A.startFailed));
-    } finally {
-      setPending(false);
-    }
+  const start = (): void => {
+    if (blocked || workspace === null || target.provider === null) return;
+    const features = hostStatus.state === 'connected' ? hostStatus.features ?? [] : [];
+    void useParleyAgentsStore.getState().startBuilder(bridge, {
+      words, mode, provider: target.provider, terminal: hasTerminal(target.provider, features),
+      projectPath: workspace.projectPath, workId: workspace.id,
+    });
   };
 
-  const openSession = (): void => {
-    if (builder !== null && !applyFocusTarget({ kind: 'session', ref: builder.ref }, buildFocusTargetDeps())) {
-      toast(S.notifications.targetGone);
-    }
+  /** Форма с тем, что человек уже написал; прежняя сессия становится обычной. */
+  const tryAgain = (): void => {
+    if (builder === null) return;
+    setDescription(builder.words);
+    setMode(builder.mode);
+    target.setProvider(builder.provider);
+    useParleyAgentsStore.getState().clearBuilder();
   };
 
   return (
     <section className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border bg-card p-3">
       <h3 className="flex items-center gap-1.5 font-heading text-base"><Sparkles aria-hidden size={16} />{A.describe}</h3>
-      <p className="text-sm text-muted-foreground">{A.describeHint}</p>
-      {builder?.status !== 'waiting' && (
+      {builder !== null ? <BuilderPanel bridge={bridge} builder={builder} visible={active} onTryAgain={tryAgain} /> : (
         <>
+          <p className="text-sm text-muted-foreground">{A.describeHint}</p>
           <label className="sr-only" htmlFor={descriptionId}>{A.description}</label>
           <Textarea id={descriptionId} className="min-h-[150px]" value={description} maxLength={DESCRIPTION_LIMIT}
-            disabled={busy} onChange={event => setDescription(event.target.value)} />
+            disabled={creating} onChange={event => setDescription(event.target.value)} />
           <div className="grid grid-cols-1 gap-2 min-[600px]:grid-cols-3">
-            <RunTargetFields target={target} workspace={workspaceField} busy={busy} />
+            <RunTargetFields target={target} workspace={workspaceField} busy={creating} />
+            {modesReady.length > 1 && (
+              <div className="flex min-w-0 flex-col gap-1 min-[600px]:col-span-2">
+                <span className="text-xs text-muted-foreground">{S.parleyAgents.form.mode}</span>
+                <Select value={mode} disabled={creating} onValueChange={value => setMode(value as AgentMode)}>
+                  <SelectTrigger aria-label={S.parleyAgents.form.mode} className="min-w-0 max-w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent className={FIT_LIST} collisionPadding={8}>
+                    {MODES.filter(item => modesReady.includes(item)).map(item => <SelectItem key={item} value={item}>{S.parleyAgents.modes[item]}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" disabled={busy || words === '' || description.length > DESCRIPTION_LIMIT || workspace === null || target.provider === null}
-              onClick={() => void start()}>{pending ? A.starting : A.write}</Button>
+            <Button type="button" size="sm" disabled={blocked} onClick={start}>{A.write}</Button>
             <span className="text-xs text-muted-foreground">{A.writeHint}</span>
           </div>
         </>
-      )}
-      {error !== null && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
-      {builder !== null && (
-        <div className="flex flex-wrap items-center gap-2">
-          <p role="status" className="text-sm">{builder.status === 'missing' ? A.missing : A.waiting}</p>
-          <Button type="button" size="sm" variant="outline" onClick={openSession}>{A.openSession}</Button>
-        </div>
       )}
     </section>
   );

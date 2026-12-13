@@ -4,6 +4,12 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Changed
+
+- **Describing an agent in words creates it.** After **Write the agent**, a small terminal of the session that writes it opens under the form, and you can answer its questions there. You can leave the tab: the list shows a **Writing an agent…** card. When the session reports done, the agent is saved and appears in the list and the session closes; before, a proposal opened in the form for you to check, and Parley stopped waiting after 10 minutes. Pick the mode of the new agent next to the provider.
+
 ## 0.44.0
 
 ### Added

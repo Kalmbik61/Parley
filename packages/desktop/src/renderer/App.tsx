@@ -20,7 +20,7 @@ import { ConsentPrompt } from './components/dialogs/ConsentPrompt.js';
 import { SettingsDialog } from './components/settings/SettingsDialog.js';
 import { useFeedStore } from './chat/store.js';
 import { useActivityStore } from './store/activity.js';
-import { useHostConfigStore } from './store/config.js';
+import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, useHostConfigStore } from './store/config.js';
 import { useCapacityStore } from './store/capacity.js';
 import { useConsentsStore } from './store/consents.js';
 import { useHostStore } from './store/host.js';
@@ -33,15 +33,6 @@ import { wireHostBuildNotice } from './update/host-build-notice.js';
 import { wireUpdateNotice } from './update/update-notice.js';
 import { wireDictation } from './voice/wire.js';
 import { toast } from 'sonner';
-
-/**
- * Запасные `fontFamily`/`fontSize` панели терминала до первого ответа
- * `settings.get` — копия значений по умолчанию `core/src/config.ts`
- * (кусок 1.3 плана окна, спека 4.3): рантайм `core` в песочницу рендерера не
- * собирается, импортировать саму константу нельзя, только типы.
- */
-const DEFAULT_FONT_FAMILY = "'SF Mono', Menlo, monospace";
-const DEFAULT_FONT_SIZE = 14;
 
 /**
  * Экраны связи с хостом и общие для всего окна диалоги (кусок 1.10 плана

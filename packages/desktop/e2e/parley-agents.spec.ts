@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, appendFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createToolRunner, proposeAgent } from '@parley/core';
+import { proposeAgent } from '@parley/core';
 import type { WorksSnapshot } from '@parley/protocol';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { stopApp } from './stop-app.js';
@@ -105,7 +105,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await rm(project, { recursive: true, force: true });
   });
 
-  async function openDraftStart(claudeBin: string): Promise<{ electronApp: ElectronApplication; window: Page; workId: string }> {
+  async function openDraftStart(claudeBin: string, probe = claudeBin === stubRun): Promise<{ electronApp: ElectronApplication; window: Page; workId: string }> {
     const env = {
       ...process.env,
       PARLEY_HOME: home,
@@ -117,8 +117,8 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
       PARLEY_OPENCODE_BIN: '',
       PARLEY_GROK_BIN: '',
       PARLEY_KIMI_BIN: '',
-      // Для пробы черновика нужна версия Claude. Остальные CLI отключены.
-      PARLEY_SKIP_VERSION_PROBE: claudeBin === stubRun ? '' : '1',
+      // Для пробы черновика и провайдера принятого агента нужна версия Claude. Остальные CLI отключены.
+      PARLEY_SKIP_VERSION_PROBE: probe ? '' : '1',
       STUB_AGENT_RUN_FORM: 'finish',
     };
     const electronApp = await electron.launch({ args: [mainEntry], env });
@@ -165,23 +165,53 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await snapAudit(electronApp, window, 'try-result');
   });
 
-  test('Describe it находит предложение созданного builder и открывает его форму', async () => {
-    test.setTimeout(180_000);
-    const { electronApp, window, workId } = await openDraftStart(stubAgent);
+  test('Describe it: терминал под кнопкой, агент создаётся сам, сессия закрывается', async () => {
+    test.setTimeout(240_000);
+    const { electronApp, window, workId } = await openDraftStart(stubAgent, true);
     const description = 'Write an agent that finds outdated instructions in the README.';
-    await window.getByLabel('What should the agent do?').fill(description);
-    await window.getByRole('button', { name: 'Write the agent', exact: true }).click({ timeout: 20_000 });
-    const waiting = window.getByRole('status').filter({ hasText: 'Waiting for the builder’s proposal…' });
-    await expect(waiting).toBeVisible({ timeout: 20_000 });
-    await waiting.scrollIntoViewIfNeeded();
-    await expect(waiting).toBeInViewport({ ratio: 1 });
-    await snapAudit(electronApp, window, 'builder-waiting');
+    const field = window.getByLabel('What should the agent do?');
+    const write = window.getByRole('button', { name: 'Write the agent', exact: true });
+    await field.fill(description);
+    await expect(write).toBeEnabled({ timeout: 20_000 });
+    await snapAudit(electronApp, window, 'builder-form');
+    await write.scrollIntoViewIfNeeded();
+    await snapAudit(electronApp, window, 'builder-form-bottom');
+    await write.click();
 
-    const { entries } = await call<WorksSnapshot>(window, 'works.list', {});
-    const builder = entries.find(entry => entry.projectPath === project && entry.map.work.id === workId)
-      ?.map.sessions.find(session => session.label === 'Agent builder' && session.task.includes(description));
+    const panel = window.locator('[data-builder]');
+    const terminal = panel.locator('[data-builder-terminal]');
+    await expect(panel.getByRole('status').filter({ hasText: 'Writing the agent…' })).toBeVisible({ timeout: 30_000 });
+    await expect(terminal.locator('.xterm-rows')).toContainText('stub-echo', { timeout: 30_000 });
+    await expect(terminal).toBeInViewport({ ratio: 1 });
+    await expect(panel.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport({ ratio: 1 });
+    await snapAudit(electronApp, window, 'builder-working');
+
+    const sessionsNow = async () => (await call<WorksSnapshot>(window, 'works.list', {})).entries
+      .find(entry => entry.projectPath === project && entry.map.work.id === workId)?.map.sessions ?? [];
+    const builder = (await sessionsNow()).find(session => session.label === 'Agent builder' && session.task.includes(description));
     if (builder === undefined) throw new Error('The window did not create an Agent builder session for this description.');
+    // Отдельной сессии человек не видит: ни строки в сайдбаре, ни вкладки.
+    const row = window.locator(`[data-session-id="${builder.id}"]`);
+    const tab = window.locator(`[role="tab"][data-tab-id="terminal:${builder.id}"]`);
+    await expect(row).toHaveCount(0);
+    await expect(tab).toHaveCount(0);
 
+    const events = path.join(project, '.parley', 'works', workId, 'events', `${builder.id}.jsonl`);
+    await appendFile(events, `${JSON.stringify({ hook_event_name: 'Notification', notification_type: 'permission_prompt' })}\n`);
+    await expect(panel.getByRole('status').filter({ hasText: 'Needs your answer' })).toBeVisible({ timeout: 20_000 });
+    await snapAudit(electronApp, window, 'builder-needs-answer');
+
+    // Back ничего не отменяет: в списке карточка, клик возвращает к терминалу.
+    await window.locator('[data-agent-start-back]').click();
+    const card = window.locator('[data-builder-card]');
+    await expect(card).toContainText('Writing an agent…');
+    await expect(window.getByText('No agents yet')).toHaveCount(0);
+    await snapAudit(electronApp, window, 'builder-card');
+    await card.click();
+    await expect(terminal).toBeVisible();
+    await expect(write).toHaveCount(0);
+
+    // Заглушка предлагает агента и отчитывается настоящими инструментами своей сессии; команды набраны в этом терминале.
     const draft = {
       stem: 'readme-checker',
       name: 'README checker',
@@ -190,17 +220,37 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
       instructions: 'Read the README and list instructions that no longer match the project.',
       why: 'The README needs a recurring check for outdated instructions.',
     };
-    // Инструмент выводит by из контекста этой сессии, а не из аргументов предложения.
-    const runner = createToolRunner({ projectPath: project, workId, workDir: path.join(project, '.parley', 'works', workId), sessionId: builder.id, channel: false });
-    const proposal = await runner.call('propose_agent', draft, undefined);
-    expect(proposal.content).toEqual([expect.objectContaining({ type: 'text', text: expect.stringContaining('proposed: ') })]);
+    await terminal.click();
+    await window.keyboard.type(`STUB_MCP propose_agent ${JSON.stringify(draft)}`);
+    await window.keyboard.press('Enter');
+    await expect(terminal.locator('.xterm-rows')).toContainText('mcp: propose_agent ->', { timeout: 30_000 });
+    await window.keyboard.type('STUB_MCP report {"status":"done","summary":"Proposed the agent."}');
+    await window.keyboard.press('Enter');
 
-    const form = window.locator('[data-agent-form="new"]');
-    await expect(form.getByRole('heading', { name: 'Proposed agent', exact: true })).toBeVisible({ timeout: 30_000 });
-    await expect(form.getByLabel('Name', { exact: true })).toHaveValue(draft.name);
-    await expect(form.getByLabel('Description (optional)')).toHaveValue(draft.description);
-    await expect(form.getByLabel('Instructions', { exact: true })).toHaveValue(draft.instructions);
-    expect(await exists(path.join(home, 'agents', `${draft.stem}.md`))).toBe(false);
+    await expect(window.locator(`[data-agent="${draft.stem}"]`)).toBeVisible({ timeout: 30_000 });
+    await expect(window.locator('[data-builder-card]')).toHaveCount(0);
+    await expect(window.locator(`[data-proposal]`)).toHaveCount(0);
+    const saved = await readFile(path.join(home, 'agents', `${draft.stem}.md`), 'utf8');
+    expect(saved).toContain('name: "README checker"');
+    // `reads` — режим по умолчанию: строки `mode` в файле нет; провайдера выбрало окно.
+    expect(saved).not.toContain('mode:');
+    expect(saved).toContain('provider: "claude"');
+    await expect.poll(async () => (await sessionsNow()).find(session => session.id === builder.id)?.lifecycle).toBe('closed');
+    await expect(tab).toHaveCount(0);
+
+    // Неудача: процесс вышел без предложения.
+    await window.locator('[data-new-agent]').click();
+    await field.fill('Write an agent that never arrives.');
+    await write.click();
+    await expect(terminal.locator('.xterm-rows')).toContainText('stub-echo', { timeout: 30_000 });
+    await terminal.click();
+    await window.keyboard.type('STUB_EXIT');
+    await window.keyboard.press('Enter');
+    await expect(panel.getByRole('alert').filter({ hasText: 'The session did not write an agent' })).toBeVisible({ timeout: 30_000 });
+    await expect(terminal.locator('.xterm-rows')).toContainText('STUB_EXIT');
+    await snapAudit(electronApp, window, 'builder-failed');
+    await panel.getByRole('button', { name: 'Try again', exact: true }).click();
+    await expect(field).toHaveValue('Write an agent that never arrives.');
   });
 
   test('список с неверным файлом, создание, правка и удаление агента через форму', async () => {

@@ -16,3 +16,12 @@ export const useHostConfigStore = create<HostConfigState>((set) => ({
   config: null,
   set: (config) => set({ config }),
 }));
+
+/**
+ * Запасные `fontFamily`/`fontSize` панели терминала до первого ответа
+ * `settings.get` — копия значений по умолчанию `core/src/config.ts`
+ * (кусок 1.3 плана окна, спека 4.3): рантайм `core` в песочницу рендерера не
+ * собирается, импортировать саму константу нельзя, только типы.
+ */
+export const DEFAULT_FONT_FAMILY = "'SF Mono', Menlo, monospace";
+export const DEFAULT_FONT_SIZE = 14;

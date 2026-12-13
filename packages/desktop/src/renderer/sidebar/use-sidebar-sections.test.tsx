@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { useState } from 'react';
 import { DEFAULT_UI } from '../../shared/ui-types.js';
+import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { workKey } from '../lib/tree-order.js';
 import { useActivityStore } from '../store/activity.js';
 import { useUiStore } from '../store/ui.js';
@@ -198,5 +199,35 @@ describe('hiddenProjects и ссылка «N archived» (спека архива
 
     act(() => useUiStore.getState().setProjectArchivedShown(gone, false));
     expect(section()?.works).toEqual([]);
+  });
+});
+
+describe('сессия, что пишет агента из «Describe it»', () => {
+  const ref = { projectPath: a.projectPath, workId: a.map.work.id, sessionId: 's-01' };
+  const builder = { ref, words: 'w', mode: 'reads' as const, provider: 'claude', terminal: true, status: 'working' as const };
+
+  afterEach(() => { useParleyAgentsStore.getState().clearBuilder(); });
+
+  it('пока builder в сторе, её нет ни в карточке, ни в счётчиках; после очистки она снова видна', () => {
+    blockA();
+    useParleyAgentsStore.setState({ builder });
+    const { result } = renderHook(() => { useSidebarSectionsSync(); return { sections: useSidebarSections(), attention: useSidebarAttention() }; });
+    const sessionsOfA = (): string[] => result.current.sections.flatMap((section) => section.works)
+      .find((entry) => entry.map.work.id === a.map.work.id)!.map.sessions.map((session) => session.id);
+    expect(sessionsOfA()).toEqual([]);
+    expect(result.current.attention[keyA]?.needsYou).toBe(0);
+    // Чужая работа та же по ссылке: её карточка не перерисовывается; снимок в сторе — прежний.
+    expect(result.current.sections.flatMap((section) => section.works)).toContain(b);
+    expect(useSidebarSectionsStore.getState().entries).toBe(useWorksStore.getState().entries);
+
+    act(() => useParleyAgentsStore.getState().clearBuilder());
+    expect(sessionsOfA()).toEqual(['s-01']);
+    expect(result.current.attention[keyA]?.needsYou).toBe(1);
+  });
+
+  it('провайдер без терминала: сессию не прячем', () => {
+    useParleyAgentsStore.setState({ builder: { ...builder, terminal: false } });
+    const { result } = renderHook(() => { useSidebarSectionsSync(); return useSidebarSections(); });
+    expect(result.current.flatMap((section) => section.works).find((entry) => entry.map.work.id === a.map.work.id)).toBe(a);
   });
 });
