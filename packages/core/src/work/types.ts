@@ -306,6 +306,8 @@ export interface WorkSession {
   summary: string | null;
   summarySource: SummarySource | null;
   artifacts: Artifact[];
+  /** Снимки явных сдач карточек с точным временем перехода в Review, от старых к новым. */
+  boardReports?: { cardIds: string[]; reviewAt: string; summary: string; artifacts: Artifact[] }[];
   /**
    * Имя агента Claude Code, ролью которого запущена сессия (`claude --agent`);
    * `null` — обычная сессия. На диске может отсутствовать (карты до 2026-09-08):

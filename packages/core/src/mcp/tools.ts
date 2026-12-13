@@ -1087,7 +1087,19 @@ async function report(
   if (status === 'done') {
     const takenBy = boardTakenBy(map, context.workId, sessionId);
     if (backlogIds.length > 0) {
-      board = await markBoardReview(context.projectPath, backlogIds, takenBy, planBacklogIds(map));
+      const { review, skipped, reviewAt } = await markBoardReview(context.projectPath, backlogIds, takenBy, planBacklogIds(map));
+      board = { review, skipped };
+      if (reviewAt !== undefined) {
+        try {
+          await updateMap(context.projectPath, context.workId, (current) => {
+            const author = requireSession(current, sessionId);
+            const snapshot = { cardIds: review, reviewAt, summary, artifacts };
+            author.boardReports = [...(author.boardReports ?? []), snapshot];
+          }, { touch: false });
+        } catch (error) {
+          process.stderr.write(`parley-mcp: board report snapshot of ${sessionId} not written: ${(error as Error).message}\n`);
+        }
+      }
     } else {
       backlogHint = await boardCardsHint(context.projectPath, takenBy);
     }

@@ -849,6 +849,11 @@ function migrateSession(session: Record<string, unknown>): void {
   // Worktree появился в куске 4.1: до него все сессии работали прямо в проекте.
   session['worktree'] ??= null;
   normalizeAgentFields(session);
+  if (session['boardReports'] !== undefined) {
+    const reports = normalizeBoardReports(session['boardReports']);
+    if (reports.length === 0) delete session['boardReports'];
+    else session['boardReports'] = reports;
+  }
   // Effort уходит в команду, у Codex — в кавычки TOML: значение, не прошедшее токен, не уходит никуда.
   // Ключ убирается из прочитанной карты, и следующая её запись его уже не несёт. `null` — явный
   // «Default» (снимает умолчание роли) — остаётся.
@@ -865,6 +870,39 @@ function migrateSession(session: Record<string, unknown>): void {
 const AGENT_REASONS = ['limit', 'sign-in', 'provider-missing', 'manual', 'model'];
 const nullableString = (value: unknown): value is string | null => value === null || typeof value === 'string';
 const nonEmptyString = (value: unknown): value is string => typeof value === 'string' && value !== '';
+
+const BOARD_REPORTS_MAX = 10;
+const BOARD_REPORTS_BYTES = 64 * 1024;
+
+/** Снимок либо хранится целиком, либо исключается. Старые и повреждённые карты остаются читаемыми. */
+function normalizeBoardReports(value: unknown): NonNullable<WorkSession['boardReports']> {
+  if (!Array.isArray(value)) return [];
+  type BoardReport = NonNullable<WorkSession['boardReports']>[number];
+  const reports: { report: BoardReport; at: number; bytes: number }[] = [];
+  for (const item of value as unknown[]) {
+    if (!isRecord(item)) continue;
+    const { cardIds, reviewAt, summary, artifacts } = item;
+    if (!Array.isArray(cardIds) || cardIds.length === 0 || cardIds.length > 30 ||
+      new Set(cardIds).size !== cardIds.length || cardIds.some(id => typeof id !== 'string' || !/^b-\d{3,}$/.test(id)) ||
+      !isIsoTime(reviewAt) || !nonEmptyString(summary) || !Array.isArray(artifacts) || !artifacts.every(isBoardReportArtifact)) continue;
+    const date = new Date(reviewAt);
+    if (date.toISOString() !== reviewAt) continue;
+    const report: BoardReport = { cardIds, reviewAt, summary, artifacts: artifacts.map(({ kind, path }) => ({ kind, path })) };
+    const bytes = Buffer.byteLength(JSON.stringify(report), 'utf8');
+    if (bytes + 2 <= BOARD_REPORTS_BYTES) reports.push({ report, at: date.getTime(), bytes });
+  }
+  const kept = reports.sort((a, b) => a.at - b.at).slice(-BOARD_REPORTS_MAX);
+  // Скобки массива и запятые между элементами входят в бюджет JSON.
+  let bytes = 1 + kept.reduce((total, entry) => total + entry.bytes + 1, 0);
+  while (bytes > BOARD_REPORTS_BYTES) bytes -= kept.shift()!.bytes + 1;
+  return kept.map(({ report }) => report);
+}
+
+function isBoardReportArtifact(value: unknown): value is WorkSession['artifacts'][number] {
+  if (!isRecord(value) || typeof value.kind !== 'string' || !nonEmptyString(value.path) || path.isAbsolute(value.path)) return false;
+  const relative = path.normalize(value.path);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`);
+}
 
 function normalizeQwenTranscript(value: unknown): NonNullable<WorkSession['qwenTranscript']> | null {
   return isRecord(value) && nonEmptyString(value.path) && nonEmptyString(value.cwd)
