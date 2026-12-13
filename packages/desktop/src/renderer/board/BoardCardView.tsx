@@ -16,7 +16,7 @@ import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-targe
 import { dndId, type DragSourceData } from '../layout/dnd.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
 import { moveCard, returnCard, startColumnRule } from './board-actions.js';
-import { cardKey, resolveTaken } from './board-model.js';
+import { cardKey, missingReviewReport, resolveTaken, reviewAuthor, reviewReport, reviewReportLabel } from './board-model.js';
 import type { BoardCard } from './board-model.js';
 import { useBoardStore } from './board-store.js';
 import type { BoardBridge } from './board-store.js';
@@ -94,6 +94,7 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
   const returnFailed = retryRow !== null && retryRow.reason === 'return-failed' && state === 'in-progress' ? retryRow : null;
   const assignAgent = dispatchRows?.some(row => row.cardId === item.id) !== true;
   const taken = resolveTaken(item.taken, project, entries);
+  const result = state === 'review' ? reviewReport(reviewAuthor(taken)) : null;
   // Цель пропала посреди Return…: поле уходит вместе с ней, Accept и Return… возвращаются на карточку.
   if (returning && taken === null) { setReturning(false); setNote(''); }
   const gone = target === null || target.gone;
@@ -204,9 +205,11 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
       )}
       {state === 'backlog' && alive === null && retryRow !== null && (
         <div className="flex flex-wrap gap-1.5">
-          <Button type="button" size="sm" data-card-action="dispatch-start-again" disabled={retryRow.attempts >= ATTEMPTS_MAX}
-            {...(retryRow.attempts >= ATTEMPTS_MAX ? { title: S.board.dispatch.attemptsUsed(ATTEMPTS_MAX) } : null)}
-            onClick={() => { void dispatchAction(bridge, 'board.dispatch.retry', retryRow, project.projectPath); }}>{S.board.dispatch.startAgain}</Button>
+          {retryRow.trigger === 'schedule'
+            ? <span className="basis-full text-xs text-muted-foreground">{S.board.dispatch.scheduledCardRetry}</span>
+            : <Button type="button" size="sm" data-card-action="dispatch-start-again" disabled={retryRow.attempts >= ATTEMPTS_MAX}
+              {...(retryRow.attempts >= ATTEMPTS_MAX ? { title: S.board.dispatch.attemptsUsed(ATTEMPTS_MAX) } : null)}
+              onClick={() => { void dispatchAction(bridge, 'board.dispatch.retry', retryRow, project.projectPath); }}>{S.board.dispatch.startAgain}</Button>}
           <Button type="button" size="sm" variant="outline" data-card-action="dispatch-clear" onClick={() => { void dispatchAction(bridge, 'board.dispatch.clear', retryRow, project.projectPath); }}>{S.board.dispatch.clear}</Button>
         </div>
       )}
@@ -229,6 +232,17 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
             <Button type="button" size="sm" data-card-action="dispatch-keep-waiting" onClick={() => { void dispatchAction(bridge, 'board.dispatch.keepWaiting', alive, project.projectPath); }}>{S.board.dispatch.keepWaiting}</Button>
           )}
           <Button type="button" size="sm" variant="outline" data-card-action="back-visible" onClick={toBacklog}>{S.board.backToBacklog}</Button>
+        </div>
+      )}
+      {state === 'review' && (
+        <div className="flex min-w-0 flex-col items-start gap-1 rounded-md bg-muted/50 px-2 py-1.5 text-xs">
+          {result !== null && <p className="max-w-full truncate text-muted-foreground">{reviewReportLabel(result, taken?.kind ?? 'session')}</p>}
+          <p className="line-clamp-3 whitespace-pre-line [overflow-wrap:anywhere]">
+            {result === null ? missingReviewReport(taken) : result.summary?.trim() || S.board.reviewResult.artifacts}
+          </p>
+          <button type="button" className="text-primary underline underline-offset-2" onClick={() => onOpen(card)}>
+            {S.board.reviewResult.open}
+          </button>
         </div>
       )}
       {state === 'review' && !returning && !capturing && (

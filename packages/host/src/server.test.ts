@@ -629,10 +629,16 @@ describe('роль remote: белый список этапа A (спека мо
     expect(remote.answer.methods).not.toContain('board.dispatch.list');
     remote.client.send({ id: 12, method: 'board.dispatch.list', params: { projectPath: '/p' } });
     expect((await remote.client.next()).error).toMatchObject({ code: 'unknown_method' });
+    expect(remote.answer.methods).not.toContain('board.dispatch.resultDiff');
+    remote.client.send({ id: 13, method: 'board.dispatch.resultDiff', params: { rowId: 'bd7' } });
+    expect((await remote.client.next()).error).toMatchObject({ code: 'unknown_method' });
 
     const desktop = await connectAs(home, token, 'desktop');
     expect(desktop.answer.methods).toEqual(protocolMethods());
     expect(desktop.answer.methods).toContain('board.dispatch.list');
+    expect(desktop.answer.methods).toContain('board.dispatch.resultDiff');
+    desktop.client.send({ id: 14, method: 'board.dispatch.resultDiff', params: { rowId: 'bd7' } });
+    expect((await desktop.client.next()).error).toMatchObject({ code: 'not_found' });
     expect(desktop.answer.features).toContain(BOARD_DISPATCH_FEATURE);
     expect(desktop.answer.features).toContain(REMOTE_POLICY_FEATURE);
     for (const { features } of [remote.answer, desktop.answer]) {

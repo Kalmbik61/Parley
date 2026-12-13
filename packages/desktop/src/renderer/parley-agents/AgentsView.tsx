@@ -60,7 +60,8 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
   const showProposals = methods.has('agents.proposals');
   const canBuild = showProposals && methods.has('sessions.create');
   const showSchedules = methods.has('agents.schedules');
-  const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRun, cancel: methods.has('agents.cancelRun'), history: methods.has('agents.scheduleHistory') };
+  const canRunSchedule = showSchedules && methods.has('agents.runScheduleNow');
+  const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRunSchedule, cancel: methods.has('agents.cancelRun'), history: methods.has('agents.scheduleHistory') };
 
   const agentsSection = useUiStore(s => s.ui.agentsSection);
   const patchUi = useUiStore(s => s.patchUi);
@@ -170,9 +171,11 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
             <AgentGallery
               bridge={bridge}
               agents={agents}
-              schedules={schedules}
+              schedules={showSchedules ? schedules : []}
               providers={providers}
               canRun={canRun}
+              canRunSchedule={canRunSchedule}
+              onViewSchedules={() => setSection('schedules')}
               canSchedule={showSchedules && scheduleCan.save}
               onNew={() => setStart(true)}
               onRun={setRunNow}

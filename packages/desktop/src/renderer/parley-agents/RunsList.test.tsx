@@ -99,9 +99,11 @@ it('показывает счётчики хоста, группирует по 
   });
   const items = [
     entry('Finished today', 'done', today.toISOString()),
+    entry('In queue', 'queued', new Date(Date.now() - 1000).toISOString()),
     entry('Still working', 'running', new Date(Date.now() - 5000).toISOString()),
     entry('Failed yesterday', 'failed', dayAgo(1).toISOString()),
     entry('Earlier result', 'nothing', dayAgo(4).toISOString()),
+    entry('Waiting for review', 'waits', dayAgo(5).toISOString()),
   ];
   bridge.setHandler('agents.activity', ({ state }) => ({
     items: items.filter(item => state === undefined || item.state === state),
@@ -109,15 +111,22 @@ it('показывает счётчики хоста, группирует по 
   }));
   render(<ActivityRuns bridge={bridge} stepsAvailable />);
   const A = R.activity;
-  await screen.findByRole('button', { name: `${A.filters.all} 4` });
+  await screen.findByRole('button', { name: /Finished today/ });
   expect(screen.getAllByRole('heading').map(heading => heading.textContent)).toEqual([
-    A.groups.now, A.groups.today, A.groups.yesterday, dayAgo(4).toLocaleDateString(displayLocale(), { dateStyle: 'medium' }),
+    A.groups.waits, A.groups.inProgress, A.groups.today, A.groups.yesterday, dayAgo(4).toLocaleDateString(displayLocale(), { dateStyle: 'medium' }),
   ]);
+  expect(screen.getByText(A.counterPeriod)).toBeTruthy();
   expect(screen.getByRole('button', { name: `${A.filters.running} 7` })).toBeTruthy();
   expect(screen.getByRole('button', { name: `${A.filters.waits} 1` })).toBeTruthy();
   const finished = within(screen.getByRole('button', { name: /Finished today/ }));
   expect(finished.getByText('(draft)')).toBeTruthy();
-  expect(finished.getByText('Morning check')).toBeTruthy();
+  expect(finished.getByText(`${A.sources.schedule} · Morning check`)).toBeTruthy();
+  expect(finished.getByText(R.states.done!)).toBeTruthy();
+  expect(finished.getByText(A.actions.result)).toBeTruthy();
+  const inProgress = screen.getByRole('heading', { name: A.groups.inProgress }).closest('section')!;
+  expect(within(inProgress).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual([
+    expect.stringContaining('Still working'), expect.stringContaining('In queue'),
+  ]);
   expect(finished.getByText(R.details.seconds(7))).toBeTruthy();
   expect(finished.getByTestId('agent-state-dot').getAttribute('data-state')).toBe('done');
 
@@ -172,7 +181,7 @@ it('запись карточки открывает карточку, исто�
     expect(details.getByText('Card description')).toBeTruthy();
     expect(details.getByRole('heading', { name: C.history })).toBeTruthy();
     expect(details.getByText(/Review session/)).toBeTruthy();
-    expect(details.getByText(/Review · running/)).toBeTruthy();
+    expect(details.getByText(/Rule · Review · running/)).toBeTruthy();
     fireEvent.click(details.getByRole('button', { name: C.openSession }));
     expect(focus).toHaveBeenCalledWith({ kind: 'session', ref }, expect.anything());
 
@@ -182,6 +191,7 @@ it('запись карточки открывает карточку, исто�
     expect(bridge.calls.some(call => call.method === 'agents.run' || call.method === 'agents.runSteps')).toBe(false);
     fireEvent.click(details.getByRole('button', { name: R.details.back }));
     expect(screen.queryByRole('article')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Review the change/ }));
   } finally {
     cleanup();
     focus.mockRestore();
@@ -222,4 +232,45 @@ it('own (11.5): у живой записи агента own в Runs нет Open 
   } finally {
     useDispatchStore.setState({ rows: oldDispatch });
   }
+});
+
+it('показывает задачу, причину и отчёт из activity без загруженной доски', () => {
+  const ref = { projectPath: '/other', workId: 'w-1', sessionId: 's-1' };
+  const item: AgentActivityItem = {
+    id: 'bd100', kind: 'card', title: 'Check summaries', cardId: 'b-100', agent: 'reviewer',
+    state: 'waits', source: { kind: 'schedule', name: 'Morning' }, startedAt: '2026-12-07T10:00:00.000Z',
+    reason: 'reported-failed', task: 'Check every summary\n\nInclude the older entries.',
+  };
+  const focus = vi.spyOn(focusTarget, 'applyFocusTarget').mockReturnValue(true);
+  try {
+    const { rerender } = render(<CardRunDetails item={item} agentName="Reviewer" sourceLabel="Morning" onClose={() => {}} />);
+    expect(screen.getByText('Check every summary Include the older entries.')).toBeTruthy();
+    expect(screen.getByText(S.board.dispatch.reason['reported-failed'])).toBeTruthy();
+    expect(screen.queryByText(R.details.summary)).toBeNull();
+    expect(screen.queryByRole('button', { name: R.activity.card.openSession })).toBeNull();
+
+    rerender(<CardRunDetails item={{ ...item, summary: 'Checked all entries.', sessionRef: ref }} agentName="Reviewer" sourceLabel="Morning" onClose={() => {}} />);
+    expect(screen.getByText('Checked all entries.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: R.activity.card.openSession }));
+    expect(focus).toHaveBeenCalledWith({ kind: 'session', ref }, expect.anything());
+  } finally {
+    focus.mockRestore();
+  }
+});
+
+it('различает загрузку, отсутствие запусков, пустой фильтр и ошибку', async () => {
+  const bridge = createFakeBridge();
+  let reject = false;
+  bridge.setHandler('agents.activity', () => {
+    if (reject) throw new Error('Offline');
+    return { items: [], counters: { running: 0, waits: 0, failed: 0 } };
+  });
+  render(<ActivityRuns bridge={bridge} stepsAvailable={false} />);
+  expect(screen.getByRole('status').textContent).toBe(R.activity.loading);
+  await screen.findByText(R.empty);
+  fireEvent.click(screen.getByRole('button', { name: `${R.activity.filters.failed} 0` }));
+  await screen.findByText(R.activity.noMatches);
+  reject = true;
+  act(() => bridge.emit('agents.changed', { what: 'runs' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(R.readFailed);
 });

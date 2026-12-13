@@ -30,6 +30,7 @@ import { BranchLine } from './BranchLine.js';
 import { useSecondTick } from './dispatch-tick.js';
 import { useDispatchProgressResult } from './use-dispatch-progress.js';
 import { CardActivity } from './CardActivity.js';
+import { CardReviewResult } from './CardReviewResult.js';
 import { DelegateDialog } from './DelegateDialog.js';
 import type { FocusTarget } from '../../shared/bridge.js';
 import type { BoardBridge } from './board-store.js';
@@ -129,6 +130,7 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
                 <DialogTitle>{item.title}</DialogTitle>
                 <DialogDescription>{card.project.title} · {item.by !== undefined ? S.board.byAgent(item.by) : S.board.byHuman}</DialogDescription>
               </header>
+              {card.state === 'review' && <CardReviewResult key={cardKey(card)} bridge={bridge} card={card} entries={entries} rows={rows ?? []} onClose={close} />}
               {editing !== null ? (
                 <div className="flex flex-col gap-2">
                   <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">{S.board.taskField}

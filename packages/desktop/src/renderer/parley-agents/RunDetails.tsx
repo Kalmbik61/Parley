@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import type { AgentRunDetail } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
@@ -80,15 +81,15 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
     return () => { ticket++; unsubscribe(); };
   }, [bridge, runId, connections, stepsAvailable]);
 
-  const back = <Button type="button" size="sm" variant="outline" className="self-start" onClick={onClose}>{D.back}</Button>;
+  const back = <Button type="button" size="sm" variant="ghost" className="self-start shrink-0" onClick={onClose}><ArrowLeft aria-hidden />{D.back}</Button>;
   if (run === undefined || run === null) {
     return (
       <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
+        {back}
         <h2 className="shrink-0 font-heading text-lg">{D.title}</h2>
         {run === null ? <p role="alert" className="text-sm text-destructive">{D.gone}</p>
           : failed ? <p role="alert" className="text-sm text-destructive">{D.error}</p>
-            : <p className="text-sm text-muted-foreground">{D.loading}</p>}
-        {back}
+            : <p role="status" className="text-sm text-muted-foreground">{D.loading}</p>}
       </div>
     );
   }
@@ -123,10 +124,11 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-3 p-(--space-3)" data-run-details={run.id} data-run-state={run.state}>
+      {back}
       <div className="flex min-w-0 shrink-0 items-start gap-2">
         <AgentAvatar agent={agent} size="sm" />
         <div className="min-w-0 flex-1">
-          <h2 className="truncate font-heading text-lg" title={agent.name}>{agent.name}</h2>
+          <h2 className="break-words font-heading text-lg">{agent.name}</h2>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5">
               <AgentStateDot state={runDot(run.state)} lifecycle="closed" />
@@ -176,7 +178,6 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
         </TabsContent>
       </Tabs>
       {failed && <p role="alert" className="text-xs text-destructive">{D.error}</p>}
-      {back}
     </div>
   );
 }

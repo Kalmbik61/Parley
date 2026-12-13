@@ -3,12 +3,14 @@ import { useMemo, useState } from 'react';
 import type { AgentActivityItem, AgentMode, AgentSummary, ScheduleView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
+import { useNow } from '../lib/use-now.js';
 import { useHostSupports } from '../lib/capabilities.js';
 import type { ProviderInfo } from '../store/providers.js';
 import { Input } from '../ui/input.js';
 import { AgentCard } from './AgentCard.js';
 import type { AgentInitialDraft } from './agent-draft.js';
 import { useParleyAgentsStore } from './agents-store.js';
+import { runSavedSchedule } from './ScheduleList.js';
 import { scheduleWhenText } from './schedule-text.js';
 
 export interface AgentGalleryProps {
@@ -17,6 +19,8 @@ export interface AgentGalleryProps {
   schedules: ScheduleView[];
   providers: ProviderInfo[];
   canRun: boolean;
+  canRunSchedule?: boolean;
+  onViewSchedules?: () => void;
   canSchedule: boolean;
   onNew: () => void;
   onRun: (stem: string) => void;
@@ -50,19 +54,14 @@ function providerLabel(providers: ProviderInfo[], agent: AgentSummary): string {
   return defaultProvider?.label ?? S.parleyAgents.providerDefault;
 }
 
-function scheduleText(schedules: ScheduleView[], stem: string): string {
-  const schedule = schedules.find((s) => s.agent === stem);
-  if (schedule === undefined) return S.parleyAgents.card.noSchedule;
-  return scheduleWhenText(schedule);
-}
-
-export function AgentGallery({ bridge, agents, schedules, providers, canRun, canSchedule, onNew, onRun, onSchedule, onEdit, onDuplicate }: AgentGalleryProps): JSX.Element {
+export function AgentGallery({ bridge, agents, schedules, providers, canRun, canRunSchedule = false, onViewSchedules, canSchedule, onNew, onRun, onSchedule, onEdit, onDuplicate }: AgentGalleryProps): JSX.Element {
   const [selectedFilter, setFilter] = useState<Filter>('all');
   const activitySupported = useHostSupports('agents.activity');
   const activity = useParleyAgentsStore(s => activitySupported ? s.activity : null);
   const filter = !activitySupported && (selectedFilter === 'running' || selectedFilter === 'waits') ? 'all' : selectedFilter;
   const [query, setQuery] = useState('');
   const A = S.parleyAgents;
+  const now = useNow(60_000).getTime();
 
   const scheduledStems = useMemo(() => {
     const set = new Set<string>();
@@ -145,22 +144,33 @@ export function AgentGallery({ bridge, agents, schedules, providers, canRun, can
         <p className="text-sm text-muted-foreground">{A.noResults}</p>
       )}
       <div className="grid grid-cols-1 min-[640px]:grid-cols-2 min-[900px]:grid-cols-3 gap-3">
-        {filtered.map((agent) => (
-          <AgentCard
-            key={agent.id}
-            agent={agent}
-            providerLabel={providerLabel(providers, agent)}
-            scheduleText={scheduleText(schedules, agent.stem)}
-            activityState={latestStates.get(agent.stem)}
-            canRun={canRun}
-            canSchedule={canSchedule}
-            onRun={() => onRun(agent.stem)}
-            onSchedule={() => onSchedule(agent.stem)}
-            onEdit={() => onEdit(agent.stem)}
-            onDuplicate={() => handleDuplicate(agent)}
-            onDelete={() => handleDelete(agent.stem)}
-          />
-        ))}
+        {filtered.map((agent) => {
+          const agentSchedules = schedules.filter(schedule => schedule.agent === agent.stem);
+          const timers = agentSchedules.filter(schedule => schedule.kind === 'timer');
+          const firstSchedule = timers[0] ?? agentSchedules[0];
+          const timing = timers.length > 1 ? A.card.scheduleCount(timers.length)
+            : firstSchedule === undefined ? A.card.noSchedule : scheduleWhenText(firstSchedule);
+          return (
+            <AgentCard
+              key={agent.id}
+              agent={agent}
+              providerLabel={providerLabel(providers, agent)}
+              scheduleText={timing}
+              activityState={latestStates.get(agent.stem)}
+              timers={timers}
+              now={now}
+              runSchedule={canRunSchedule ? schedule => runSavedSchedule(bridge, schedule) : undefined}
+              onViewSchedules={onViewSchedules}
+              canRun={canRun}
+              canSchedule={canSchedule}
+              onRun={() => onRun(agent.stem)}
+              onSchedule={() => onSchedule(agent.stem)}
+              onEdit={() => onEdit(agent.stem)}
+              onDuplicate={() => handleDuplicate(agent)}
+              onDelete={() => handleDelete(agent.stem)}
+            />
+          );
+        })}
         <button
           type="button"
           onClick={onNew}

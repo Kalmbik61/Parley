@@ -20,7 +20,7 @@ type Row = Result<'providers.list'>['providers'][number];
 const row = (patch: Record<string, unknown>): Row => ({ available: true, ...patch }) as unknown as Row;
 const PROVIDERS: Row[] = [
   row({ id: 'claude', label: 'Claude', agentRuns: false, agentModes: { reads: { ok: true }, session: { ok: false, reason: 'Unavailable' }, own: { ok: false, reason: 'Unavailable' } }, models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }] }),
-  row({ id: 'codex', label: 'Codex', agentRuns: true, agentModes: { reads: { ok: false, reason: 'Update Codex to 0.99 or newer.' }, session: { ok: true }, own: { ok: true } } }),
+  row({ id: 'codex', label: 'Codex', agentRuns: true, agentModes: { reads: { ok: false, reason: 'Update Codex to 0.99 or newer.' }, session: { ok: true }, own: { ok: true } }, scheduledSession: { ok: true }, models: [{ id: 'gpt', label: 'GPT' }] }),
 ];
 
 function setup(id: string | null = null, providers: Row[] = PROVIDERS) {
@@ -141,6 +141,9 @@ it('единицы пересчитываются в минуты: 1 час — 
   expect(save().disabled).toBe(true);
   expect(screen.getByRole('alert').textContent).toBe(L.problems.tooLong(7));
   every('7');
+  expect(save().disabled).toBe(true);
+  expect(screen.getByRole('alert').textContent).toMatch(/30 days/);
+  fireEvent.click(screen.getByRole('button', { name: L.daysCount(30) }));
   expect(save().disabled).toBe(false);
   fireEvent.click(save());
   await waitFor(() => expect(saveCalls(bridge)).toHaveLength(1));
@@ -321,29 +324,102 @@ function addSession(): void {
   useParleyAgentsStore.setState({ agents: [...agents, { ...agents[0]!, stem: 'reviewer', id: 'parley:reviewer', name: 'Reviewer', mode: 'session' }] });
 }
 
-it('Session не сохраняет часовой таймер или таймер без Start without me', async () => {
+it.each([
+  ['Reviewer', 'reviewer', 'other', 15],
+  ['Reviewer', 'reviewer', 'halfHour', 30],
+  ['Bug fixer', 'fixer', 'hourly', 60],
+] as const)('%s (%s) сохраняет таймер %s на %i минут без отдельного согласия', async (name, stem, interval, minutes) => {
   addSession();
+  addOwn();
   const { bridge } = setup();
   await ready();
+  await chooseOption(screen.getByRole('combobox', { name: L.agent }), name);
   task('Review');
-  fireEvent.click(preset('hourly'));
-  await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Reviewer');
-  expect((preset('hourly') as HTMLButtonElement).disabled).toBe(true);
-  expect(save().disabled).toBe(true);
-  const unattended = screen.getByRole('checkbox', { name: L.startWithoutMe });
-  fireEvent.click(unattended);
-  expect(save().disabled).toBe(true);
-  expect(screen.getByText(L.sessionTiming)).toBeTruthy();
-  fireEvent.click(preset('daily'));
-  fireEvent.click(unattended);
-  expect(save().disabled).toBe(true);
-  expect(saveCalls(bridge)).toHaveLength(0);
-  fireEvent.click(unattended);
+  if (interval === 'other') {
+    every('14');
+    expect(save().disabled).toBe(true);
+    expect(screen.getByRole('alert').textContent).toBe(L.problems.tooShort(15));
+    every(String(minutes));
+  } else {
+    fireEvent.click(preset(interval));
+  }
+  expect(screen.queryByRole('checkbox', { name: 'Start without me' })).toBeNull();
+  await chooseOption(screen.getByRole('combobox', { name: R.model }), 'GPT');
   fireEvent.click(save());
   await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
-    agent: 'reviewer', provider: 'codex', workId: 'w-1', startWithoutMe: true,
-    when: { at: '09:00', days: [1, 2, 3, 4, 5, 6, 7] },
+    agent: stem, provider: 'codex', model: 'gpt', workId: 'w-1', startWithoutMe: true, when: { every: minutes },
   }));
+});
+
+it('правка Session сохраняет модель после providers.changed и сообщает о недоступном провайдере', async () => {
+  addSession();
+  useParleyAgentsStore.setState({ schedules: [makeSchedule('s1', {
+    agent: 'reviewer', provider: 'codex', model: 'gpt', workId: 'w-1',
+  })] });
+  const { bridge } = setup('s1');
+  await ready();
+  const provider = screen.getByRole('combobox', { name: R.provider });
+  const model = screen.getByRole('combobox', { name: R.model });
+  expect(provider.textContent).toBe('Codex');
+  expect(model.textContent).toBe('GPT');
+  const blocked = 'Scheduled session is unavailable for this CLI.';
+  const list = (allowed: boolean) => PROVIDERS.map(entry => entry.id === 'codex'
+    ? { ...entry, scheduledSession: allowed ? { ok: true as const } : { ok: false as const, reason: blocked } }
+    : entry);
+  bridge.setHandler('providers.list', () => ({ providers: list(false) }));
+  act(() => bridge.emit('providers.changed', { provider: 'codex' }));
+  await screen.findByText(blocked);
+  expect(provider.textContent).toContain('Codex');
+  expect(model.textContent).toBe('GPT');
+  expect(save().disabled).toBe(true);
+  bridge.setHandler('providers.list', () => ({ providers: list(true) }));
+  act(() => bridge.emit('providers.changed', { provider: 'codex' }));
+  await waitFor(() => expect(save().disabled).toBe(false));
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({ id: 's1', provider: 'codex', model: 'gpt' }));
+});
+
+it('подсказка таймера Session описывает возможности выбранного семейства CLI', async () => {
+  addSession();
+  const codex = { ...PROVIDERS[1]!, family: 'codex' as const };
+  const claudeAccount = {
+    ...codex, id: 'claude-team', label: 'Claude account', family: 'claude' as const,
+  };
+  setup(null, [codex, claudeAccount]);
+  await ready();
+  await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Reviewer');
+  expect(screen.getByText(/Codex.*network.*working folder/i)).toBeTruthy();
+  await chooseOption(screen.getByRole('combobox', { name: R.provider }), 'Claude account');
+  expect(screen.getByText(/Claude.*Shell commands.*denied/i)).toBeTruthy();
+  expect(screen.queryByText(/Codex.*network.*working folder/i)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: L.column }));
+  expect(screen.queryByText(/Claude.*Shell commands.*denied/i)).toBeNull();
+});
+
+it('статус scheduledSession нужен только таймеру Session, правило колонки сохраняет прежнюю готовность', async () => {
+  addSession();
+  const providers = PROVIDERS.map(({ scheduledSession: _, ...entry }) => entry);
+  const { bridge } = setup(null, providers);
+  await ready();
+  await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Reviewer');
+  task('Review');
+  expect(screen.getByText(L.sessionProfileUnavailable)).toBeTruthy();
+  expect(save().disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: L.column }));
+  fireEvent.change(screen.getByLabelText(L.rulePrompt), { target: { value: 'Review' } });
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({ kind: 'column', provider: 'codex' }));
+});
+
+it('явный выбор нового провайдера сбрасывает сохранённую модель', async () => {
+  useParleyAgentsStore.setState({ schedules: [makeSchedule('s1', { provider: 'claude', model: 'opus' })] });
+  const codex = { ...PROVIDERS[1]!, agentModes: { ...PROVIDERS[1]!.agentModes!, reads: { ok: true as const } } };
+  const { bridge } = setup('s1', [PROVIDERS[0]!, codex]);
+  await ready();
+  await chooseOption(screen.getByRole('combobox', { name: R.provider }), 'Codex');
+  expect(screen.getByRole('combobox', { name: R.model }).textContent).toBe(R.modelDefault);
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({ provider: 'codex', model: null }));
 });
 
 it('правка правила колонки сохраняет выбранное рабочее пространство, колонку и текст правила', async () => {
@@ -358,7 +434,7 @@ it('правка правила колонки сохраняет выбранн
   const { bridge } = setup('rule');
   await ready();
   expect(screen.getByRole('combobox', { name: R.workspace }).textContent).toContain('Saved work');
-  expect(screen.queryByRole('checkbox', { name: L.startWithoutMe })).toBeNull();
+  expect(screen.queryByRole('checkbox', { name: 'Start without me' })).toBeNull();
   expect(screen.queryByRole('button', { name: L.presets.hourly })).toBeNull();
   await chooseOption(screen.getByRole('combobox', { name: L.columnKey }), S.board.columns.inProgress);
   fireEvent.change(screen.getByLabelText(L.rulePrompt), { target: { value: 'Check the card' } });

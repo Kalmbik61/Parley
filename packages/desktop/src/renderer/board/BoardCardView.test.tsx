@@ -46,6 +46,22 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('BoardCardView', () => {
+  it('shows the closed author’s latest report before Accept with the dispatch cache empty', () => {
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Author', {
+      lifecycle: 'closed', summarySource: 'agent', summary: 'Implemented the result.\nVerified the fix.',
+    })] })] });
+    const card = make('review', { taken: 'w-01/s-01', review: '2026-12-13T10:00:00Z' });
+    const open = vi.fn();
+    render(<ul><BoardCardView bridge={bridge} card={card} target={null} onOpen={open} /></ul>);
+
+    const excerpt = screen.getByText(/Implemented the result/);
+    const accept = screen.getByRole('button', { name: S.board.accept });
+    expect(excerpt.compareDocumentPosition(accept) & window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: S.board.reviewResult.open }));
+    expect(open).toHaveBeenCalledWith(card);
+    expect(bridge.call).not.toHaveBeenCalled();
+  });
+
   it('кнопки по колонкам', () => {
     render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
     expect(names()).toEqual(['accept', 'return']);
@@ -479,6 +495,13 @@ describe('BoardCardView · диспетчер', () => {
     render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
     expect(screen.getByText(/move it back by hand\.$/)).toBeTruthy();
     expect(names()).toEqual(['back-visible']);
+  });
+
+  it('directs a cancelled scheduled card to Run now and keeps Clear available', () => {
+    put([record({ trigger: 'schedule', state: 'cancelled', reason: 'start-failed' })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText(S.board.dispatch.scheduledCardRetry)).toBeTruthy();
+    expect(names()).toEqual(['dispatch-clear', 'send-to', 'delegate']);
   });
 
   it('отсчёт тикает раз в секунду только у ждущей записи', () => {

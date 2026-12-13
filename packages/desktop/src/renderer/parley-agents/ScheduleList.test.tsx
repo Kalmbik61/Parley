@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import type { DispatchView, ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { workKey } from '../../shared/work-keys.js';
+import { useHostStore } from '../store/host.js';
 import { useBoardStore } from '../board/board-store.js';
 import { tabId } from '../layout/ids.js';
 import { useLayoutStore } from '../layout/store.js';
@@ -28,7 +29,7 @@ function setup(schedules: ScheduleView[], patch: { can?: ScheduleCapabilities; r
   bridge.setHandler('agents.runs', () => ({ runs: [] }));
   bridge.setHandler('agents.setSchedule', () => ({ ok: true }));
   bridge.setHandler('agents.deleteSchedule', () => ({ ok: true }));
-  bridge.setHandler('agents.runNow', () => ({ kind: 'run', runId: 'run-1' }));
+  bridge.setHandler('agents.runScheduleNow', () => ({ kind: 'run', runId: 'run-1' }));
   bridge.setHandler('agents.cancelRun', () => ({ ok: true }));
   const onNew = vi.fn();
   const onEdit = vi.fn();
@@ -37,21 +38,24 @@ function setup(schedules: ScheduleView[], patch: { can?: ScheduleCapabilities; r
   return { bridge, onNew, onEdit, ...view };
 }
 const calls = (bridge: ReturnType<typeof createFakeBridge>, method: string) => bridge.calls.filter(call => call.method === method);
-const toggle = (name: string) => screen.getByRole('switch', { name: `${name}: Night Watch` });
+const pauseToggle = () => screen.getByRole<HTMLButtonElement>('switch', { name: `${L.pause}: Night Watch` });
+const resumeButton = () => screen.getByRole<HTMLButtonElement>('button', { name: `${L.resume}: Night Watch` });
 const openMenu = (name = 'Night Watch') => {
   fireEvent.keyDown(screen.getByRole('button', { name: `${L.menu}: ${name}` }), { key: 'ArrowDown' });
   return within(screen.getByRole('menu'));
 };
+const runButton = () => screen.getByRole<HTMLButtonElement>('button', { name: L.runNow });
 const selectAction = (name: string) => fireEvent.click(openMenu().getByRole('menuitem', { name }));
 
 beforeEach(() => {
   resetParleyAgents();
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods: ['agents.schedules', 'agents.runs', 'agents.runScheduleNow'] } });
   vi.mocked(toast).mockClear();
   useLayoutStore.setState({ activeWorkKey: null, layouts: {}, hydrated: {}, pending: {} });
   useBoardStore.getState().setFilter({ kind: 'all' });
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: SCHEDULE_NOW });
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); useHostStore.setState({ status: { state: 'connecting' } }); });
 
 it('в заголовке блока — строка расхода из ответа хоста; без расхода строки нет', () => {
   setup([makeSchedule('s1')]);
@@ -105,12 +109,12 @@ it('пауза на ходу: слова причины, «Resume» вместо
   expect(screen.getByText(scheduleStateText(paused, SCHEDULE_NOW))).toBeTruthy();
   expect(screen.queryByText(/next run in/)).toBeNull();
   expect(screen.queryByRole('switch', { name: `${L.pause}: Night Watch` })).toBeNull();
-  expect(toggle(L.resume)).toBeTruthy();
+  expect(resumeButton()).toBeTruthy();
 });
 
 it('Pause зовёт agents.setSchedule сразу, без вопроса, и перечитывает список', async () => {
   const { bridge } = setup([makeSchedule('s1')]);
-  fireEvent.click(toggle(L.pause));
+  fireEvent.click(pauseToggle());
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
   expect(calls(bridge, 'agents.setSchedule')[0]!.params).toEqual({ id: 's1', state: 'paused' });
   expect(document.querySelector('[data-schedule-confirm]')).toBeNull();
@@ -119,7 +123,7 @@ it('Pause зовёт agents.setSchedule сразу, без вопроса, и п
 
 it('Resume зовёт agents.setSchedule с active', async () => {
   const { bridge } = setup([makeSchedule('s1', { state: 'paused', pauseReason: 'failures' })]);
-  fireEvent.click(toggle(L.resume));
+  fireEvent.click(resumeButton());
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
   expect(calls(bridge, 'agents.setSchedule')[0]!.params).toEqual({ id: 's1', state: 'active' });
 });
@@ -151,32 +155,54 @@ it('подтверждённое удаление зовёт agents.deleteSchedu
   expect(calls(bridge, 'agents.deleteSchedule')[0]!.params).toEqual({ id: 's1' });
 });
 
-it('Run now на строке: агент, проект, задача, провайдер и модель расписания через agents.runNow', async () => {
+it('видимый Run now передаёт только id и блокирует повторный клик', async () => {
   const { bridge } = setup([makeSchedule('s1', { model: 'sonnet' })]);
-  selectAction(L.runNow);
-  await waitFor(() => expect(calls(bridge, 'agents.runNow')).toHaveLength(1));
-  expect(calls(bridge, 'agents.runNow')[0]!.params).toEqual({ stem: 'a', projectPath: '/tmp/proj', task: 'Look around', provider: 'claude', model: 'sonnet' });
-  expect(await screen.findByText(L.runStarted)).toBeTruthy();
-  expect(calls(bridge, 'agents.runs').length).toBeGreaterThan(0);
+  let finish!: () => void;
+  bridge.setHandler('agents.runScheduleNow', () => new Promise(resolve => {
+    finish = () => resolve({ kind: 'run', runId: 'run-1' });
+  }));
+  const button = runButton();
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(button.disabled).toBe(true);
+  expect(calls(bridge, 'agents.runScheduleNow').map(call => call.params)).toEqual([{ id: 's1' }]);
+  expect(calls(bridge, 'agents.runNow')).toHaveLength(0);
+  await act(async () => finish());
+  expect(screen.getByRole('status').textContent).toBe(L.runStarted);
 });
 
-it('без модели у расписания поле model не уходит', async () => {
-  const { bridge } = setup([makeSchedule('s1')]);
-  selectAction(L.runNow);
-  await waitFor(() => expect(calls(bridge, 'agents.runNow')).toHaveLength(1));
-  expect(calls(bridge, 'agents.runNow')[0]!.params).not.toHaveProperty('model');
+it.each([
+  { running: true },
+  { state: 'paused', pauseReason: 'agent-changed' },
+  { expiresAt: '2026-12-07T11:59:59.000Z' },
+] as const)('Run now недоступен для занятого, приостановленного или истёкшего таймера %j', patch => {
+  const { bridge } = setup([makeSchedule('s1', patch)]);
+  expect(runButton().disabled).toBe(true);
+  fireEvent.click(runButton());
+  expect(calls(bridge, 'agents.runScheduleNow')).toHaveLength(0);
+});
+
+it('Resume не посылает запрос, если первый запуск совпадает с окончанием срока', () => {
+  const { bridge } = setup([makeSchedule('s1', {
+    state: 'paused', pauseReason: 'expired', when: { every: 10_080 }, expiresDays: 7,
+  })]);
+  const button = resumeButton();
+  expect(button.disabled).toBe(true);
+  expect(screen.getByText(L.form.problems.afterExpiry)).toBeTruthy();
+  fireEvent.click(button);
+  expect(calls(bridge, 'agents.setSchedule')).toHaveLength(0);
 });
 
 it('отказ хоста при Run now, Pause, Resume и Delete — его слова в строке', async () => {
   const sentence = 'This agent already has a run in progress.';
   const host = () => { throw { code: 'conflict', message: sentence }; };
   const { bridge } = setup([makeSchedule('s1')]);
-  bridge.setHandler('agents.runNow', host);
+  bridge.setHandler('agents.runScheduleNow', host);
   bridge.setHandler('agents.setSchedule', host);
   bridge.setHandler('agents.deleteSchedule', host);
-  selectAction(L.runNow);
+  fireEvent.click(runButton());
   expect((await screen.findByRole('alert')).textContent).toBe(sentence);
-  fireEvent.click(toggle(L.pause));
+  fireEvent.click(pauseToggle());
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
   expect((await screen.findByRole('alert')).textContent).toBe(sentence);
   selectAction(L.delete);
@@ -184,19 +210,19 @@ it('отказ хоста при Run now, Pause, Resume и Delete — его с�
   await waitFor(() => expect(calls(bridge, 'agents.deleteSchedule')).toHaveLength(1));
   expect((await screen.findByRole('alert')).textContent).toBe(sentence);
   // Строка осталась и снова доступна.
-  expect((toggle(L.pause) as HTMLButtonElement).disabled).toBe(false);
+  expect(pauseToggle().disabled).toBe(false);
 });
 
 it('чужая ошибка без метки хоста — фраза каталога для действия', async () => {
   const { bridge } = setup([makeSchedule('s1')]);
   bridge.setHandler('agents.setSchedule', () => { throw new Error("Error invoking remote method 'x'"); });
-  fireEvent.click(toggle(L.pause));
+  fireEvent.click(pauseToggle());
   expect((await screen.findByRole('alert')).textContent).toBe(L.failed.pause);
 });
 
 it('два быстрых клика дают один запрос', async () => {
   const { bridge } = setup([makeSchedule('s1')]);
-  const pause = toggle(L.pause);
+  const pause = pauseToggle();
   fireEvent.click(pause);
   fireEvent.click(pause);
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
@@ -224,7 +250,7 @@ it('ответ запроса после ухода строки ничего н
   let release!: () => void;
   const { bridge, rerender } = setup([makeSchedule('s1')]);
   bridge.setHandler('agents.setSchedule', () => new Promise<{ ok: true }>(done => { release = () => done({ ok: true }); }));
-  fireEvent.click(toggle(L.pause));
+  fireEvent.click(pauseToggle());
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
   rerender(<ScheduleList bridge={bridge} schedules={[]} budget={BUDGET} readFailed={false} can={CAN} onNew={() => {}} onEdit={() => {}} />);
   const loads = calls(bridge, 'agents.schedules').length;
@@ -296,7 +322,7 @@ it('пауза с идущим запуском говорит об этом в 
   const paused = alive({ state: 'paused', pauseReason: 'human' });
   setup([paused]);
   expect(document.querySelector('[data-schedule-status]')?.textContent).toBe('paused · a run is still going');
-  expect(toggle(L.resume)).toBeTruthy();
+  expect(resumeButton()).toBeTruthy();
   expect(openMenu().getByRole('menuitem', { name: L.cancelRun })).toBeTruthy();
 });
 
@@ -310,24 +336,20 @@ it('«Delete» при живом запуске добавляет к вопро
   expect(document.querySelector('[data-schedule-confirm]')?.textContent).not.toContain(L.deleteRunning);
 });
 
-it('«Run now» в пути не выключает Pause, Delete и Cancel run, а себя — выключает; второй «Run now» не уходит', async () => {
+it('«Run now» в пути не выключает Pause и Delete', async () => {
   let release!: () => void;
-  const { bridge } = setup([alive()]);
-  bridge.setHandler('agents.runNow', () => new Promise<{ kind: 'run'; runId: string }>(done => { release = () => done({ kind: 'run', runId: 'run-2' }); }));
-  selectAction(L.runNow);
-  await waitFor(() => expect(calls(bridge, 'agents.runNow')).toHaveLength(1));
+  const { bridge } = setup([makeSchedule('s1')]);
+  bridge.setHandler('agents.runScheduleNow', () => new Promise(resolve => {
+    release = () => resolve({ kind: 'run', runId: 'run-2' });
+  }));
+  fireEvent.click(runButton());
+  expect(runButton().disabled).toBe(true);
   const menu = openMenu();
-  const runNow = menu.getByRole('menuitem', { name: L.runNow });
-  expect(runNow.getAttribute('aria-disabled')).toBe('true');
-  fireEvent.click(runNow);
-  expect(calls(bridge, 'agents.runNow')).toHaveLength(1);
   expect(menu.getByRole('menuitem', { name: L.delete }).getAttribute('aria-disabled')).not.toBe('true');
-  expect(menu.getByRole('menuitem', { name: L.cancelRun }).getAttribute('aria-disabled')).not.toBe('true');
   fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
-  expect((toggle(L.pause) as HTMLButtonElement).disabled).toBe(false);
-  fireEvent.click(toggle(L.pause));
+  fireEvent.click(pauseToggle());
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
-  await act(async () => { release(); await Promise.resolve(); });
+  await act(async () => release());
 });
 
 it('блок «On schedule»: заголовок без линии слева, бюджет и строки на линии', () => {
@@ -344,22 +366,20 @@ it('таблица имеет заголовки, выключатель и ме
   setup([makeSchedule('s1')], { can: { ...CAN, remove: false, run: false } });
   const table = screen.getByRole('table');
   expect(within(table).getAllByRole('columnheader').slice(0, 4).map(cell => cell.textContent)).toEqual(L.headings);
-  expect(toggle(L.pause).getAttribute('aria-checked')).toBe('true');
+  expect(pauseToggle().getAttribute('aria-checked')).toBe('true');
   expect(openMenu().getAllByRole('menuitem').map(item => item.textContent)).toEqual([L.edit, L.history]);
 });
 
-it('Run now таймера Session передаёт workId и открывает созданную карточку через уведомление', async () => {
+it('Run now таймера Session шлёт id и открывает созданную карточку через уведомление', async () => {
   useParleyAgentsStore.setState({ agents: [
     { stem: 'a', id: 'parley:a', name: 'Night Watch', description: 'd', tools: [], hash: 'h', mode: 'session', color: 'clay' },
   ] });
   const { bridge } = setup([makeSchedule('s1', { workId: 'w-2', startWithoutMe: true })]);
-  bridge.setHandler('agents.runNow', () => ({ kind: 'card', cardId: 'b-031', dispatchId: 'bd1' }));
-  selectAction(L.runNow);
+  bridge.setHandler('agents.runScheduleNow', () => ({ kind: 'card', cardId: 'b-031', dispatchId: 'bd1' }));
+  fireEvent.click(runButton());
   // Ветка карточки ничего не меняет в DOM, а `setInterval` подменён: `waitFor` из testing-library не перепроверил бы.
   await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
-  expect(calls(bridge, 'agents.runNow').map(call => call.params)).toEqual([{
-    stem: 'a', projectPath: '/tmp/proj', workId: 'w-2', task: 'Look around', provider: 'claude', accept: ['run', 'card'],
-  }]);
+  expect(calls(bridge, 'agents.runScheduleNow').map(call => call.params)).toEqual([{ id: 's1' }]);
   expect(calls(bridge, 'agents.runs')).toHaveLength(0);
   const [message, options] = vi.mocked(toast).mock.calls[0]!;
   const F = S.parleyAgents.runs.form;
@@ -367,7 +387,9 @@ it('Run now таймера Session передаёт workId и открывает
   expect(options?.action).toMatchObject({ label: F.openBoard });
   const key = workKey('/tmp/proj', 'w-2');
   useLayoutStore.getState().hydrate(key, null);
-  (options?.action as { onClick: () => void }).onClick();
+  const action = options?.action;
+  if (action == null || typeof action !== 'object' || !('onClick' in action)) throw new Error('Expected an Open board action');
+  action.onClick({} as Parameters<typeof action.onClick>[0]);
   expect(useLayoutStore.getState().activeWorkKey).toBe(key);
   expect(findTab(useLayoutStore.getState().layouts[key]!, tabId.board())).toBeTruthy();
   expect(useBoardStore.getState().cardToOpen).toEqual({ projectPath: '/tmp/proj', id: 'b-031' });
@@ -388,9 +410,9 @@ it('правило колонки показывает следующий три
   expect(screen.getByText(L.nextCard)).toBeTruthy();
   expect(screen.getByText(L.lastRun(L.dispatchStates.done, S.time.minutes(5)))).toBeTruthy();
   const menu = openMenu('Review rule');
-  expect(menu.queryByRole('menuitem', { name: L.runNow })).toBeNull();
+  expect(screen.queryByRole('button', { name: L.runNow })).toBeNull();
   expect(menu.getByRole('menuitem', { name: L.history })).toBeTruthy();
-  expect(calls(bridge, 'agents.runNow')).toHaveLength(0);
+  expect(calls(bridge, 'agents.runScheduleNow')).toHaveLength(0);
 });
 
 it('History объединяет записи Reads и диспетчера от новых к старым', async () => {

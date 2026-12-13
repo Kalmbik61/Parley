@@ -4,8 +4,10 @@
  */
 import type { Room, WindowWorkEntry, WorkSession } from '@parley/core';
 import { backlogState, parseTaken } from '@parley/core/board-card';
-import type { BacklogSnapshot, BacklogState } from '@parley/protocol';
+import type { BacklogSnapshot, BacklogState, DispatchView, SessionRef } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
+import { sessionRowLabel } from '../lib/participant.js';
+import { roomLiveLead } from '../lib/room-lead.js';
 import { folderName } from '../sidebar/sort.js';
 import type { BoardSlot } from './board-store.js';
 
@@ -139,6 +141,69 @@ export function resolveTaken(taken: string | undefined, project: BoardProject, e
   }
   const room = entry.map.rooms.find(row => row.id === ref.targetId);
   return room ? { kind: 'room', entry, room } : null;
+}
+
+export type ReviewChangesSource =
+  | { kind: 'capture'; rowId: string }
+  | { kind: 'worktree' | 'project'; ref: SessionRef };
+
+/** The map contains the latest report, without a durable link from a board submission to that report. */
+export function reviewReport(session: WorkSession | undefined): WorkSession | null {
+  return session?.summarySource === 'agent' && (session.summary?.trim() || session.artifacts.length > 0) ? session : null;
+}
+
+export function reviewAuthor(target: TakenTarget | null): WorkSession | undefined {
+  if (target === null) return undefined;
+  if (target.kind === 'session') return target.session;
+  const { entry: { map }, room } = target;
+  const lead = roomLiveLead(map, room) ?? room.lead ?? room.members[0];
+  return room.members.includes(lead ?? '') ? map.sessions.find(session => session.id === lead) : undefined;
+}
+
+export function reviewReportLabel(session: WorkSession, kind: 'session' | 'room' | 'reviewer'): string {
+  const text = S.board.reviewResult;
+  const name = sessionRowLabel(session.id, session.label);
+  return kind === 'reviewer' ? text.reviewer(name) : kind === 'room' ? text.roomLead(name) : text.author(name);
+}
+
+export function missingReviewReport(target: TakenTarget | null): string {
+  const text = S.board.reviewResult;
+  return target === null ? text.noTarget : target.kind === 'room' ? text.noRoomReport : text.noReport;
+}
+
+export function cardReviewResult(card: BoardCard, target: TakenTarget | null, entries: readonly WindowWorkEntry[], rows: readonly DispatchView[]) {
+  const matchesCard = (row: DispatchView): boolean => row.cardProjectPath === card.project.key && row.cardId === card.item.id;
+  const reviewAt = Date.parse(card.item.review ?? '');
+  const reviewers = rows.filter(row => matchesCard(row) && row.trigger === 'rule:review' && row.runRef !== card.item.taken
+    && Date.parse(row.createdAt) >= reviewAt);
+  let reviewer: WorkSession | null = null;
+  const row = reviewers.length === 1 ? reviewers[0] : undefined;
+  if (row !== undefined && row.runRef !== null) {
+    const ref = parseTaken(row.runRef);
+    const work = card.project.paths.includes(row.workProjectPath) || card.project.key === row.workProjectPath
+      ? entries.find(entry => entry.projectPath === row.workProjectPath && entry.map.work.id === row.workId) : undefined;
+    if (ref?.kind === 'session' && ref.workId === row.workId) {
+      const session = work?.map.sessions.find(session => session.id === ref.targetId);
+      if (session?.resultAt && Date.parse(session.resultAt) >= Date.parse(row.createdAt)) reviewer = reviewReport(session);
+    }
+  }
+
+  let source: ReviewChangesSource | null = null;
+  if (target?.kind === 'session') {
+    const { entry: { projectPath, map }, session } = target;
+    const ref = { projectPath, workId: map.work.id, sessionId: session.id };
+    const runs = rows.filter(row => matchesCard(row) && row.trigger !== 'rule:review'
+      && row.workProjectPath === projectPath && row.workId === ref.workId && row.runRef === card.item.taken);
+    const run = runs.length === 1 ? runs[0] : undefined;
+    const isCopy = runs.some(row => row.filesChanged != null || row.branch != null)
+      || session.workspace?.kind === 'clone';
+    if (isCopy) {
+      if (run?.state === 'done') source = { kind: 'capture', rowId: run.id };
+    } else if (session.workspace?.kind !== 'artifacts') {
+      source = { kind: session.worktree === null ? 'project' : 'worktree', ref };
+    }
+  }
+  return { author: reviewReport(reviewAuthor(target)), reviewer, source };
 }
 
 export function cardKey(card: Pick<BoardCard, 'project' | 'item' | 'index'>): string {
