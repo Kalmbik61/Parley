@@ -11,6 +11,7 @@
 import path from 'node:path';
 
 import { apiKeyApproval } from '../custom-provider-dir.js';
+import type { McpStdioServer } from './mcp-config.js';
 import type { McpConfigKind, ProviderEntry } from '../providers.js';
 import { ownCopyEnv, ownCopyKind, ownProviderHost } from '../providers.js';
 import { codexOwnAdapter } from './own-codex.js';
@@ -133,6 +134,20 @@ export interface OwnSeed {
   /** Файлы в папке попытки, рядом со `state`: для запуска они только на чтение. Имя — без папок. */
   fixed?: ReadonlyArray<{ name: string; text: string }>;
   secrets: readonly string[];
+}
+
+/** Что нужно «читающему» запуску Codex, Kimi и Qwen (этап 13): вариант адаптера строит по этому свои аргументы и засев. */
+export interface OwnReadRun {
+  /** Сервер `parley-agent`: команда и окружение с адресом и токеном. */
+  server: McpStdioServer;
+  /** Токен запуска: идёт только в файл настроек и в поиск секретов. */
+  token: string;
+  /** Текст запуска (`agentRunPrompt`) и сообщение задачи; ни один не начинается с `-`. */
+  system: string;
+  prompt: string;
+  model: string | null;
+  /** Настоящий путь `state` запуска. */
+  state: string;
 }
 
 export interface OwnCliAdapter {

@@ -9,7 +9,7 @@
  * Тексты отказов — для человека: каждый говорит, что сделать.
  */
 
-import { AGENT_RUN_MIN_VERSIONS, agentRunBlock } from '@parley/core';
+import { agentRunBlock, agentRunMinVersion } from '@parley/core';
 import type { AgentRunBlock, ProviderEntry } from '@parley/core';
 
 export interface AgentRunReadyDeps {
@@ -31,7 +31,7 @@ export function agentRunBlockText(entry: ProviderEntry, block: AgentRunBlock): s
     case 'version-unknown':
       return `Parley could not read the ${entry.label} CLI version. Check that "${entry.runner.command}" runs in a terminal, then try again.`;
     case 'version-old':
-      return `Update the ${entry.label} CLI to ${AGENT_RUN_MIN_VERSIONS[entry.runner.command] ?? 'the latest version'} or newer to run agents without a person.`;
+      return `Update the ${entry.label} CLI to ${agentRunMinVersion(entry) ?? 'the latest version'} or newer to run agents without a person.`;
   }
 }
 

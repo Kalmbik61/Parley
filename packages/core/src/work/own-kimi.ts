@@ -9,8 +9,9 @@
 import path from 'node:path';
 
 import { MCP_SERVER_NAME } from '../names.js';
+import { AGENT_RUN_MCP_NAME } from '../parley-agents/run-tools.js';
 import type { McpStdioServer } from './mcp-config.js';
-import type { OwnCliAdapter, OwnHeldToken, OwnLoginAccount } from './own-adapter.js';
+import type { OwnCliAdapter, OwnHeldToken, OwnLoginAccount, OwnReadRun } from './own-adapter.js';
 import { OwnLoginError } from './own-codex.js';
 
 /** Дом Kimi внутри `state`. */
@@ -105,23 +106,25 @@ export const OWN_KIMI_TOOLS_OFF: readonly string[] = [
  * серверы MCP проекта не поднимаются. Фоновых задач нет: `-p` ждал бы их после хода. Слежения за файлами нет: служба
  * FSEvents под профилем закрыта, и CLI падал бы на старте (`EMFILE`).
  */
-export const OWN_KIMI_CONFIG = [
+const kimiConfig = (disabled?: readonly string[]): string => [
   'telemetry = false',
   'builtin_product_skills = false',
   'merge_all_available_skills = false',
-  '', '[tools]', `disabled = [${OWN_KIMI_TOOLS_OFF.map(name => JSON.stringify(name)).join(', ')}]`,
+  ...(disabled === undefined ? [] : ['', '[tools]', `disabled = [${disabled.map(name => JSON.stringify(name)).join(', ')}]`]),
   '', '[task]', 'keep_alive_on_exit = false', 'bash_auto_background_on_timeout = false', 'print_background_mode = "exit"',
   '', '[watch]', 'enabled = false',
   '',
 ].join('\n');
 
+export const OWN_KIMI_CONFIG = kimiConfig(OWN_KIMI_TOOLS_OFF);
+
 /** Сколько Kimi ждёт запуск сервера MCP и ответ инструмента: `wait_for` длится до получаса. */
 const MCP_STARTUP_MS = 30_000;
 const MCP_TOOL_MS = (30 * 60 + 60) * 1000;
 
-/** `mcp.json` запуска: один сервер Parley. */
-export const ownKimiMcp = (server: McpStdioServer): string => `${JSON.stringify({
-  mcpServers: { [MCP_SERVER_NAME]: { command: server.command, args: server.args, env: server.env, deferred: false, startupTimeoutMs: MCP_STARTUP_MS, toolTimeoutMs: MCP_TOOL_MS } },
+/** `mcp.json` запуска: один сервер. */
+export const ownKimiMcp = (server: McpStdioServer, name: string = MCP_SERVER_NAME): string => `${JSON.stringify({
+  mcpServers: { [name]: { command: server.command, args: server.args, env: server.env, deferred: false, startupTimeoutMs: MCP_STARTUP_MS, toolTimeoutMs: MCP_TOOL_MS } },
 }, null, 2)}\n`;
 
 // ---- адаптер ----
@@ -164,3 +167,35 @@ export const kimiOwnAdapter: OwnCliAdapter = {
   readAllow: home => [path.join(home, '.kimi-code', 'bin')],
   secretEnv: [],
 };
+
+// ---- запуск чтения (этап 13) ----
+
+/**
+ * Файл агента запуска чтения: белый список инструментов — только сервер запуска. Тело CLI раскрывает как шаблон
+ * (`${base_prompt}`, `${cwd}`, …), поэтому оно постоянное, а текст запуска идёт сообщением `-p`, где остаётся как есть.
+ */
+const READ_AGENT = [
+  '---', 'name: parley-reads', 'description: Parley reads run', 'tools:', `  - mcp__${AGENT_RUN_MCP_NAME}__*`, '---',
+  'You are an unattended Parley agent. Your instructions and task are in the first message.', '',
+].join('\n');
+
+/** `kimi -p`: тот же вход, прелюдия и окружение, что у `own`; встроенные инструменты убирает белый список файла агента. */
+export function kimiReadAdapter(run: OwnReadRun): OwnCliAdapter {
+  const agentFile = path.join(KIMI_DIR, 'reads-agent.md');
+  return {
+    ...kimiOwnAdapter,
+    args: [
+      '-p', `${run.system}\n\n${run.prompt}`, '--output-format', 'stream-json', ...kimiOwnAdapter.args,
+      '--agent-file', path.join(run.state, agentFile), ...(run.model === null ? [] : ['-m', run.model]),
+    ],
+    seed: () => ({
+      folders: [path.join(KIMI_DIR, 'sessions')],
+      files: [
+        { to: path.join(KIMI_DIR, 'config.toml'), text: kimiConfig() },
+        { to: path.join(KIMI_DIR, 'mcp.json'), text: ownKimiMcp(run.server, AGENT_RUN_MCP_NAME) },
+        { to: agentFile, text: READ_AGENT },
+      ],
+      secrets: [run.token],
+    }),
+  };
+}

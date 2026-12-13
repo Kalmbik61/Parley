@@ -569,7 +569,7 @@ describe('providers.list: agentRuns — автономный запуск раз
     await withBinary({ providersJson: { claude: { command: 'my-claude-that-is-not-installed' } } });
     const providers = await rows(cli(MIN));
     const registry = await loadProviders();
-    for (const id of ['codex', 'qwen', 'grok']) {
+    for (const id of ['opencode', 'grok']) {
       expect(rowOf(providers, id), id).toMatchObject({ agentRuns: false, agentRunsReason: agentRunBlockText(registry[id]!, 'unsupported') });
     }
     expect(agentRunBlock(registry['claude']!, null)).toBe('custom-command');
@@ -753,7 +753,8 @@ describe('providers.list: agentModes — готовность режимов а�
       const entry = registry[id]!;
       const result = await agentModesFor(entry, { ready: async () => null, version: () => MIN, sandbox: async () => null });
       expect(result.session, id).toEqual({ ok: true });
-      expect(result.reads.ok, id).toBe(false); // reads остаётся unsupported
+      // Codex и Qwen читающих агентов запускают (этап 13), Grok и OpenCode — нет.
+      expect(result.reads.ok, id).toBe(id === 'codex' || id === 'qwen');
     }
     const kimi = registry['kimi']!;
     const kimiResult = await agentModesFor(kimi, { ready: async () => null, version: () => MIN, sandbox: async () => null });
