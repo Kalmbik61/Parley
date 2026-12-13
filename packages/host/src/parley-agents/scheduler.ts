@@ -301,19 +301,22 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     safeNotify({ ...schedule, ...patch }, reason, agentName);
   }
 
-  async function startSchedule(listed: AgentSchedule, start: 'now' | 'countdown'): Promise<Result<'agents.runNow'> | undefined> {
-    const starts = scheduleStarts.get(listed.id) ?? { pending: 0, accepted: 0 };
-    scheduleStarts.set(listed.id, starts);
+  function reserveStart(id: string) {
+    const starts = scheduleStarts.get(id) ?? { pending: 0, accepted: 0 };
+    scheduleStarts.set(id, starts);
     starts.pending++;
-    try {
-      return await tryStartSchedule(listed, start, starts);
-    } finally {
-      if (--starts.pending === 0) scheduleStarts.delete(listed.id);
-    }
+    return { id, starts, accepted: starts.accepted };
   }
 
-  async function tryStartSchedule(listed: AgentSchedule, start: 'now' | 'countdown', starts: { accepted: number }): Promise<Result<'agents.runNow'> | undefined> {
-    const accepted = starts.accepted;
+  type StartReservation = ReturnType<typeof reserveStart>;
+
+  function releaseStart({ id, starts }: StartReservation): void {
+    if (--starts.pending === 0) scheduleStarts.delete(id);
+  }
+
+  async function tryStartSchedule(
+    listed: AgentSchedule, start: 'now' | 'countdown', { starts, accepted }: StartReservation,
+  ): Promise<Result<'agents.runNow'> | undefined> {
     const manual = start === 'now';
     const parsed = await deps.readAgent(listed.agent);
     if (stopped) return;
@@ -388,16 +391,22 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     if (schedule === null) throw new HostError('not_found', hostText('scheduleNotFound'));
     if (schedule.kind !== 'timer') throw new HostError('bad_request', hostText('scheduleTimerOnly'));
     if (schedule.state !== 'active') throw new HostError('conflict', pauseText(schedule.pauseReason));
-    const result = await startSchedule(schedule, 'now');
-    if (result === undefined) throw new HostError('conflict', hostText('scheduleEdited'));
-    return result;
+    const reservation = reserveStart(id);
+    try {
+      const result = await tryStartSchedule(schedule, 'now', reservation);
+      if (result === undefined) throw new HostError('conflict', hostText('scheduleEdited'));
+      return result;
+    } finally {
+      releaseStart(reservation);
+    }
   }
 
-  async function step(id: string): Promise<void> {
+  async function step(reservation: StartReservation): Promise<void> {
+    const { id } = reservation;
     const listed = store.get(id);
     if (listed === null || listed.kind !== 'timer') return;
     try {
-      await startSchedule(listed, 'countdown');
+      await tryStartSchedule(listed, 'countdown', reservation);
     } catch (error) {
       log(`agent scheduler: schedule ${id} failed in the tick: ${message(error)}`);
       moveDue(listed);
@@ -408,6 +417,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   async function tick(): Promise<void> {
     if (ticking || stopped) return;
     ticking = true;
+    const reservations: StartReservation[] = [];
     try {
       const at = now();
       const due = store
@@ -415,13 +425,16 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         .filter((schedule) => schedule.state === 'active' && !pauseArchived(schedule)
           && schedule.kind === 'timer' && Date.parse(schedule.nextDueAt) <= at)
         .sort((a, b) => Date.parse(a.nextDueAt) - Date.parse(b.nextDueAt));
-      for (const schedule of due) {
+      // Клик по любому из этих таймеров может успеть запустить и завершить работу, пока тик ждёт первый.
+      for (const schedule of due) reservations.push(reserveStart(schedule.id));
+      for (const reservation of reservations) {
         if (stopped) break;
-        await step(schedule.id);
+        await step(reservation);
       }
     } catch (error) {
       log(`agent scheduler: the tick failed: ${message(error)}`);
     } finally {
+      for (const reservation of reservations) releaseStart(reservation);
       ticking = false;
       if (started && !stopped) arm(nextDelay());
     }

@@ -335,6 +335,33 @@ describe('тик полной сессии', () => {
     expect(t.store.get(schedule.id)?.nextDueAt).toBe(due);
   });
 
+  it('пропускает ожидающий таймер, если его ручной запуск успел завершиться', async () => {
+    const t = setup();
+    const first = t.add({ id: 'first', nextDueAt: iso(T0 - MINUTE) });
+    const second = t.add({ id: 'second' });
+    const entered = gate();
+    const release = gate();
+    t.ready.mockImplementationOnce(async () => {
+      entered.open();
+      await release.promise;
+      return null;
+    });
+
+    const tick = t.scheduler.tick();
+    await entered.promise;
+    await expect(t.scheduler.runNow(second.id)).resolves.toMatchObject({ kind: 'run' });
+    await endRun(t, 0, doneRun());
+    expect(t.runs.alive(second.id)).toBe(false);
+    release.open();
+    await tick;
+
+    expect(t.submitted).toEqual([second.id, first.id]);
+    expect(t.store.get(second.id)?.nextDueAt).toBe(nextDue({ every: 15 }, T0));
+    await expect(t.scheduler.runNow(second.id)).resolves.toMatchObject({ kind: 'run' });
+    expect(t.submitted).toEqual([second.id, first.id, second.id]);
+    expect(t.store.get(second.id)?.nextDueAt).toBe(nextDue({ every: 15 }, T0));
+  });
+
   it.each(['session', 'own'] as const)('Run now у %s передаёт сохранённую цель и запускает карточку сразу', async mode => {
     const t = session(mode);
     t.store.update('sch-1', { task: 'Saved task', model: 'sonnet', nextDueAt: iso(T0 + HOUR) });
@@ -1203,6 +1230,15 @@ describe('планировщик агентов: после stop()', () => {
     await running;
     expect(t.readAgent).toHaveBeenCalledOnce();
     expect(t.submitted).toEqual([]);
+
+    t.hold.readAgent = null;
+    t.scheduler.start();
+    try {
+      await t.scheduler.tick();
+      expect(t.submitted).toEqual(['one', 'two']);
+    } finally {
+      t.scheduler.stop();
+    }
   });
 
   it('конец запуска после stop() расписанию ничего не пишет: подписка снята', async () => {
