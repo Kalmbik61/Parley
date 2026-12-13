@@ -176,9 +176,6 @@ cannot run up your subscription while you are away.
 The **Review** rule starts by itself only when you move the card there yourself, with **Move to Review** in the card menu. In
 Review, the 2-minute countdown has no **Start now** button.
 
-For checks and retries that run without a click at each step, see
-[Autonomous rooms](#autonomous-the-engine-runs-the-plan).
-
 ### What the reviewer receives
 
 - The card's title and details, and your rule prompt.
@@ -227,60 +224,6 @@ Ways to start a recipe:
 
 **Your own recipe** is a Markdown file in `.parley/recipes/` of the project. The easiest way to make one: set up the roles and mode
 in **New session or room**, then click **Save as recipe…**.
-
-### Autonomous: the engine runs the plan
-
-**Autonomous** is the room mode that needs you the least. In a **Verified** room, the agents in the room do the items and check
-each other. In an **Autonomous** room, Parley starts new sessions for each item, checks the result, retries and merges. The lead
-writes the plan and does not write code.
-
-**How to turn it on.** In **New session or room**, add at least two agents, keep **Put them in a room** on, and set **Mode** to
-**Autonomous**. To keep the setup, click **Save as recipe…**. No built-in recipe is autonomous. You can also change the mode of
-an existing room in its plan panel.
-
-**What you do:**
-
-1. Give the lead the goal.
-2. Read the lead's plan and click **Accept** or **Return for rework**. The card lists the items and their acceptance criteria.
-   It does not list the check commands or the limits, so ask the lead to write them in the message.
-3. At the end, click **Accept** on the **Completion · waiting for you** card. Or click **Return for rework**, choose the **Item
-   to return** and say what to change.
-
-**What Parley does:**
-
-1. Starts a Codex worker for an item, in its own clone of the repository. An item waits for the items it depends on.
-2. Commits the worker's result and runs the plan's check commands on that commit, in a macOS sandbox.
-3. Starts a Claude Sonnet verifier for the criteria that the plan leaves to a verifier.
-4. Merges a result that passed into an integration branch, and checks again after the merge.
-5. Gives a failed item a new attempt. The new worker gets the earlier results.
-
-**What it needs:**
-
-- The project folder is the root of a Git repository. The work starts from the last commit of the branch that is checked out
-  when the lead sends the plan. Uncommitted changes are not included.
-- Both Codex and Claude Code, installed and signed in. Workers are always Codex and verifiers are always Claude Sonnet,
-  whatever agents you put in the room.
-- Parley running and the computer awake. The time limit of an attempt is counted by the clock.
-
-**Where it stops.** The room shows an **Execution stopped** card. It gives the reason:
-
-| Reason | Meaning |
-|---|---|
-| **budget** | A limit in the plan is used up, such as attempts, repair rounds, sessions or minutes. |
-| **no progress** | Two attempts in a row failed the same way. |
-| **stuck** | An attempt or a verifier ran past its time limit. |
-| **restart** | Parley's host restarted. |
-| **confinement** | A check or a verifier cannot run in the required confinement. |
-| no label | An error. The text of the card says what happened. |
-
-Click **Continue** to go on. It does not reset the limits. After a **budget** stop, first ask the lead for a plan with higher
-limits, accept it, then click **Continue**.
-
-There is no pause button. To stop for good, click **Cancel plan…** in the plan panel. Parley stops the sessions it started and
-deletes their clones. Results that are already merged stay in the integration branch.
-
-**Where the result is.** In your repository, in the branch `parley/<workspace id>/integration/<plan id>`. Parley does not check
-it out and does not merge it into your branch.
 
 ## Examples
 

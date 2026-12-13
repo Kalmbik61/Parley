@@ -19,7 +19,7 @@ All notable changes to Parley are documented in this file.
 - **A board card shows why its run failed.** When a session does not start, stops on a usage limit, or its changes cannot be collected, the card gives the reason in the language of the window, with the CLI's own error line as it was printed. Long reasons are shortened on the card; hover over it or open the card to read the rest.
 - **search_history finds earlier sessions by label and task.** It used to search only a session's report, so a session without one could not be found; closed sessions are included, and each session hit says its state.
 - **The app menu has a "Let agents use the browser" checkbox.** It sits in the Parley menu and is the same switch as the one in Settings → Browser, so you can use it while the main window is closed. Turning it off stops the browser operations agents are running right away.
-- **A guide to agents that start on their own.** It covers the modes, schedules, board pipelines, room recipes and Autonomous rooms, their limits, and what to check when an agent did not start: [agents that start on their own](https://github.com/Kalmbik61/Parley/blob/master/guides/automatic-agents.md).
+- **A guide to agents that start on their own.** It covers the modes, schedules, board pipelines and room recipes, their limits, and what to check when an agent did not start: [agents that start on their own](https://github.com/Kalmbik61/Parley/blob/master/guides/automatic-agents.md).
 
 ### Changed
 
