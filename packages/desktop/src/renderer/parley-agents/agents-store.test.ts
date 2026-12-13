@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PARLEY_AGENT_BUILDER_MODES, PARLEY_AGENT_BUILDER_TASK } from '@parley/core/parley-agent-templates';
 import { refKey, type AgentSummary } from '@parley/protocol';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { useProvidersStore } from '../store/providers.js';
@@ -324,6 +325,14 @@ describe('agents-store: builder', () => {
     expect(calls(bridge, 'sessions.close').map(call => call.params)).toEqual([{ ref: builderRef }]);
     expect(useParleyAgentsStore.getState().agents.map(row => row.stem)).toEqual(['stem-found']);
     expect(builder()).toBeNull();
+  });
+
+  it.each(['reads', 'session', 'own'] as const)('задание режима %s несёт строку этого режима, слова человека — последними и дословно', async (mode) => {
+    const { bridge } = fake({ proposals: [] });
+    const words = 'Watch the "deploys".\n\n  Report only failures — nothing else.';
+    await useParleyAgentsStore.getState().startBuilder(bridge, { ...input, mode, words });
+    const { task } = calls(bridge, 'sessions.create')[0]?.params as { task: string };
+    expect(task).toBe(`${PARLEY_AGENT_BUILDER_TASK}\n\n${PARLEY_AGENT_BUILDER_MODES[mode]}\n\nHuman's description:\n${words}`);
   });
 
   it('второй Write, пока идёт первый, ничего не создаёт', async () => {

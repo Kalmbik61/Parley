@@ -5,6 +5,13 @@ export type ParleyAgentTemplateMode = 'reads' | 'session' | 'own';
 export type ParleyAgentTemplateColor = 'clay' | 'olive' | 'slate' | 'plum' | 'ochre' | 'teal';
 export type ParleyAgentTemplateTool = 'files' | 'git';
 
+/** One line of the Describe it task: the mode chosen in the form and what it means for the instructions. */
+export const PARLEY_AGENT_BUILDER_MODES: Readonly<Record<ParleyAgentTemplateMode, string>> = {
+  reads: 'Chosen mode: Reads and reports. The agent has no terminal and no human to ask: it only reads, through the Parley tools of its tool groups, with no shell and no edits, and its result is a written report. Write the instructions for this mode.',
+  session: 'Chosen mode: Works in a session. The agent is an ordinary agent session started from a card on the board, where the human can answer it. Write the instructions for this mode.',
+  own: 'Chosen mode: Works on its own. The agent works in a separate copy of the project and cannot ask questions; Parley turns the copy into a branch after it reports, so the instructions must not use git commands that write. Write the instructions for this mode.',
+};
+
 export interface ParleyAgentTemplate {
   id: string;
   name: string;

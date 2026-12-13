@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
-import { PARLEY_AGENT_BUILDER_TASK } from '@parley/core/parley-agent-templates';
+import { PARLEY_AGENT_BUILDER_MODES, PARLEY_AGENT_BUILDER_TASK } from '@parley/core/parley-agent-templates';
 import type { WorkSession } from '@parley/core';
 import { KIMI_NATIVE_TERMINAL_FEATURE, refKey, type AgentColor, type AgentMode, type AgentSummary } from '@parley/protocol';
 import { collaborationStrings } from '../../shared/catalogs/collaboration.js';
@@ -718,7 +718,7 @@ describe('Describe it: терминал под кнопкой', () => {
       method: 'sessions.create',
       params: {
         projectPath: builderRef.projectPath, workId: builderRef.workId, provider: 'codex', label: 'Agent builder', parent: null,
-        task: PARLEY_AGENT_BUILDER_TASK + "\n\nHuman's description:\nFlag changes to deployment.",
+        task: `${PARLEY_AGENT_BUILDER_TASK}\n\n${PARLEY_AGENT_BUILDER_MODES.reads}\n\nHuman's description:\nFlag changes to deployment.`,
       },
     }]);
   });

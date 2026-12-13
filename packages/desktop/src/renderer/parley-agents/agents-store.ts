@@ -8,7 +8,7 @@ import type { UseBoundStore, StoreApi } from 'zustand';
 import { refKey, type SessionRef } from '@parley/protocol';
 import type { AgentMode, AgentProposalView, AgentRunView, AgentSummary, ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
 import type { WindowWorkEntry, WorkSession } from '@parley/core';
-import { PARLEY_AGENT_BUILDER_TASK } from '@parley/core/parley-agent-templates';
+import { PARLEY_AGENT_BUILDER_MODES, PARLEY_AGENT_BUILDER_TASK } from '@parley/core/parley-agent-templates';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { errorText, S } from '../../shared/strings.js';
 import { useProvidersStore } from '../store/providers.js';
@@ -121,7 +121,7 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
         workId,
         provider: input.provider,
         label: 'Agent builder',
-        task: `${PARLEY_AGENT_BUILDER_TASK}\n\nHuman's description:\n${input.words}`,
+        task: `${PARLEY_AGENT_BUILDER_TASK}\n\n${PARLEY_AGENT_BUILDER_MODES[input.mode]}\n\nHuman's description:\n${input.words}`,
         parent: null,
       });
       if (get().builder !== mine) return;
