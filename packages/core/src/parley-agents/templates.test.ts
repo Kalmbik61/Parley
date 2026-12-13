@@ -84,4 +84,8 @@ it('задача builder на английском и описывает оди�
   expect(PARLEY_AGENT_BUILDER_TASK).toContain('at most one question');
   expect(PARLEY_AGENT_BUILDER_TASK).toContain('propose_agent exactly once');
   expect(PARLEY_AGENT_BUILDER_TASK).toContain('report(done)');
+  // Окно принимает предложение само: задание перекрывает слова скилла и ответа инструмента о проверке человеком.
+  expect(PARLEY_AGENT_BUILDER_TASK).toContain('nobody reviews or edits it first');
+  expect(PARLEY_AGENT_BUILDER_TASK).toContain('This overrides');
+  expect(PARLEY_AGENT_BUILDER_TASK).not.toContain('The human reviews');
 });
