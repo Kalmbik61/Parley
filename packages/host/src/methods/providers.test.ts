@@ -623,7 +623,9 @@ describe('providers.list: agentModes — готовность режимов а�
 
   it('у каждой строки есть agentModes; reads совпадает с agentRuns', async () => {
     process.env['PARLEY_CLAUDE_BIN'] = process.execPath;
-    extraEnv.push('PARLEY_CLAUDE_BIN');
+    process.env['PARLEY_CODEX_BIN'] = process.execPath;
+    process.env['PARLEY_KIMI_BIN'] = process.execPath;
+    extraEnv.push('PARLEY_CLAUDE_BIN', 'PARLEY_CODEX_BIN', 'PARLEY_KIMI_BIN');
     await boot();
     const { providers } = await createProvidersList(cli(MIN))({}, {} as RequestInfo);
     for (const row of providers) {

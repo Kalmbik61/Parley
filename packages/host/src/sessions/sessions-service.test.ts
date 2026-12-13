@@ -4428,6 +4428,7 @@ describe('сессия доски для агента own (задача 11.2 п�
         }));
         const watch = vi.fn(() => () => {});
         const consents = { request: vi.fn() };
+        setEnv('PARLEY_CODEX_BIN', STUB);
         const t = await setup('0.177.1', {
           ...channel(register), codexHookCommand: async () => '/x/hook', consents: consents as never,
           ownSandbox: { ...(options.gate === undefined ? { gate: ready } : { gate: options.gate }), prepare, codexTools: { direct: async () => options.direct ?? true } },
