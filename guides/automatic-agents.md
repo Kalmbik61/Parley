@@ -328,7 +328,11 @@ its task, report or reason. When **Open session** is available, it selects the s
 it belongs to. That group also has a section for closed agent sessions.
 
 In **Review**, read the report preview on the card and click **View result** for the full report, author, time and artifact
-paths when available. If a review rule also produced a report, it appears under its own heading. Click **Show changes** to
+paths when available. **Submitted report** is saved when an agent's report moves that card to Review. It stays tied to that
+submission even if the same session later submits a different card. Older cards may show a session report with its source
+label when Parley can match it to the card. Some historical cards have no available report.
+
+If a review rule also produced a report, it appears under its own heading. Click **Show changes** to
 load the available diff. The panel names its source, such as the session's worktree or the saved result from an agent's copy.
 Changes in the shared project folder can include work by other people. You can close the panel and decide whether to
 **Accept** or **Return** the card later.

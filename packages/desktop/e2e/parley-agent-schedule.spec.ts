@@ -195,7 +195,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
   const stubStarts = async (): Promise<number> => (await readFile(stubLog, 'utf8')).split('\n').filter((line) => line !== '').length;
 
   test('будни в 09:00, частый таймер, Run now в сохранённой работе, Runs и результат Review', async () => {
-    // Правило Review ждёт двухминутный отсчёт и тик диспетчера. В лимите также есть запас на тик таймера и снимки.
+    // Правило Review ждёт двухминутный отсчёт и тик диспетчера. После сдачи ждём ещё один тик диспетчера и тик таймера.
     test.setTimeout(480_000);
     const agent = 'Release reviewer';
     const timerName = 'Release notes check';
@@ -355,51 +355,115 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     expect(reviewerId).not.toBe(ref.sessionId);
     await stubLaunched(reviewerId);
 
-    // Отчёт идёт через реальный MCP сервера сессии, а не через ручной backlog.move.
+    // Две явные сдачи через MCP одной сессии: вторая меняет последний отчёт, но не результат первого тикета.
+    const secondTitle = 'Check the deployment notes';
+    const second = await call<BacklogSnapshot>(window, 'backlog.add', { projectPath: project, title: secondTitle });
+    const secondId = second.items.find(item => item.title === secondTitle)?.id;
+    if (secondId == null) throw new Error('Second submission card has no id');
+    await call(window, 'backlog.take', { projectPath: project, id: secondId, version: second.version, target: ref });
+
+    const submit = async (cardId: string, summary: string, artifact: string): Promise<void> => {
+      const report = { status: 'done', summary, artifacts: [{ kind: 'doc', path: artifact }], backlog: [cardId] };
+      await window.evaluate(([target, data]) => {
+        (globalThis as unknown as { parley: { notify: (method: string, params: unknown) => void } })
+          .parley.notify('pty.input', { ref: target, data });
+      }, [ref, `STUB_MCP report ${JSON.stringify(report)}\r`] as const);
+      await expect.poll(async () => (await logs<{ session: string; tool: string; isError: boolean; text: string }>(mcpLog))
+        .filter(entry => entry.session === ref.sessionId && entry.tool === 'report').at(-1), { timeout: 30_000 })
+        .toMatchObject({ isError: false, text: expect.stringContaining(`"review":["${cardId}"]`) });
+    };
+
     const artifact = 'README.md';
-    const change = 'Review the migration checklist before publishing.';
+    const change = 'Check the migration checklist.';
     const worktree = await realpath(launch.cwd);
     expect(worktree.startsWith((await realpath(env.PARLEY_WORKTREE_ROOT!)) + path.sep)).toBe(true);
     await appendFile(path.join(worktree, artifact), `\n## Publishing\n\n${change}\n`);
-    const report = {
-      status: 'done',
-      summary: 'Checked the release notes.\nAdded a publishing reminder for the migration checklist.',
-      artifacts: [{ kind: 'doc', path: artifact }],
-      backlog: [run.cardId],
-    };
-    await window.evaluate(([target, data]) => {
-      (globalThis as unknown as { parley: { notify: (method: string, params: unknown) => void } })
-        .parley.notify('pty.input', { ref: target, data });
-    }, [ref, `STUB_MCP report ${JSON.stringify(report)}\r`] as const);
-    await expect.poll(async () => (await logs<{ session: string; tool: string; isError: boolean; text: string }>(mcpLog))
-      .find(entry => entry.session === ref.sessionId && entry.tool === 'report'), { timeout: 30_000 })
-      .toMatchObject({ isError: false, text: expect.stringContaining(`"review":["${run.cardId}"]`) });
-    const start = card('Review', run.cardId).getByRole('button', { name: `Start ${agent}`, exact: true });
+    const summary = 'Checked the release notes.\nAdded a publishing reminder.';
+    const secondSummary = 'Checked the deployment notes.';
+    const secondArtifact = 'deployment.md';
+    await writeFile(path.join(worktree, secondArtifact), '# Deployment\n');
+    await submit(run.cardId, summary, artifact);
+    await submit(secondId, secondSummary, secondArtifact);
+
+    const snapshot = await call<BacklogSnapshot>(window, 'backlog.get', { projectPath: project });
+    const reviewAt = snapshot.items.find(item => item.id === run.cardId)?.review;
+    if (reviewAt === undefined) throw new Error('The first submission has no Review timestamp');
+    const reviewCard = card('Review', run.cardId);
+    const start = reviewCard.getByRole('button', { name: `Start ${agent}`, exact: true });
     await expect(start).toBeEnabled({ timeout: 20_000 });
     expect((await dispatches()).filter(dispatch => dispatch.trigger === 'rule:review').map(dispatch => dispatch.cardId))
       .toEqual([manualId]);
     await chip.scrollIntoViewIfNeeded();
     await snapBoth(electronApp, window, 'board-review-rule', auditShots);
 
-    const reviewCard = card('Review', run.cardId);
-    await expect(reviewCard).toContainText('Checked the release notes.');
-    await reviewCard.getByRole('button', { name: 'View result', exact: true }).click();
+    const submitted = /^Submitted report · .+/;
+    const secondCard = card('Review', secondId);
+    await expect(secondCard.getByText(submitted)).toBeVisible();
+    await expect(secondCard).toContainText(secondSummary);
+    await expect(secondCard).not.toContainText('Checked the release notes.');
+    const manualCard = card('Review', manualId);
+    const manualView = manualCard.getByRole('button', { name: 'View result', exact: true });
+    await expect(manualView).toBeVisible();
+    await expect(manualCard).not.toContainText('Checked the release notes.');
+    await expect(manualCard).not.toContainText(secondSummary);
+    await manualView.click();
+    const manualTicket = window.getByRole('dialog', { name: manualTitle });
+    const manualResult = manualTicket.locator('[data-board-review-result]');
+    await expect(manualResult.getByRole('heading', { name: 'Work result', exact: true })).toBeVisible();
+    await expect(manualResult.getByRole('heading', { name: submitted })).toHaveCount(0);
+    await expect(manualResult).not.toContainText('Checked the release notes.');
+    await expect(manualResult).not.toContainText(secondSummary);
+    await manualTicket.press('Escape');
+    await expect(manualTicket).toHaveCount(0);
+
+    const viewResult = reviewCard.getByRole('button', { name: 'View result', exact: true });
+    const previewBody = reviewCard.getByText(summary, { exact: true });
+    await expect(reviewCard.getByText(submitted)).toBeVisible();
+    await expect(reviewCard).not.toContainText(secondSummary);
+    await viewResult.scrollIntoViewIfNeeded();
+    await expect(viewResult).toBeInViewport({ ratio: 1 });
+    await expect(previewBody).toBeInViewport({ ratio: 1 });
+    await snapBoth(electronApp, window, 'board-review-preview', auditShots);
+    await viewResult.click();
     const ticket = window.getByRole('dialog', { name: task });
     const result = ticket.locator('[data-board-review-result]');
     await expect(result.getByRole('heading', { name: 'Work result', exact: true })).toBeVisible();
-    await expect(result.getByRole('heading', { name: /^Latest session report · .+/ })).toBeVisible();
-    await expect(result.locator('time[datetime]')).toHaveCount(1);
-    const reportBody = result.getByText(report.summary, { exact: true });
+    await expect(result.getByRole('heading', { name: submitted })).toBeVisible();
+    await expect(result.locator('time[datetime]')).toHaveAttribute('datetime', reviewAt);
+    const reportBody = result.getByText(summary, { exact: true });
     await expect(reportBody).toBeVisible();
-    expect(await reportBody.textContent()).toBe(report.summary);
+    expect(await reportBody.textContent()).toBe(summary);
+    await expect(result).not.toContainText(secondSummary);
     await expect(result.getByText(artifact, { exact: true })).toBeVisible();
+    await expect(result.getByText(secondArtifact, { exact: true })).toHaveCount(0);
     await snapBoth(electronApp, window, 'board-review-result', auditShots);
     await result.getByRole('button', { name: 'Show changes', exact: true }).click();
-    await expect(result.locator('pre')).toContainText(`+${change}`);
+    const patch = result.locator('pre');
+    const addedLine = `+${change}`;
+    await expect(patch).toContainText(addedLine);
+    await patch.scrollIntoViewIfNeeded();
+    await expect(patch).toBeInViewport({ ratio: 1 });
+    // Проверяем саму строку: <pre> может быть в окне, пока часть патча скрыта его внутренней прокруткой.
+    expect(await patch.evaluate((element, line) => {
+      const node = element.firstChild;
+      const offset = node?.textContent?.indexOf(line) ?? -1;
+      if (node === null || offset === -1) return false;
+      const range = element.ownerDocument.createRange();
+      range.setStart(node, offset);
+      range.setEnd(node, offset + line.length);
+      const frame = element.getBoundingClientRect();
+      element.scrollTop += range.getBoundingClientRect().top - frame.top - element.clientHeight / 2;
+      const text = range.getBoundingClientRect();
+      return text.top >= frame.top && text.bottom <= frame.top + element.clientHeight
+        && text.left >= frame.left && text.right <= frame.left + element.clientWidth;
+    }, addedLine)).toBe(true);
+    await snapBoth(electronApp, window, 'board-review-changes', auditShots);
     await ticket.press('Escape');
     await expect(ticket).toHaveCount(0);
     await expect(reviewCard).toBeVisible();
 
+    // Хост отмечает сданную карточку как done при обходе диспетчера (60 с), отдельно от её перехода в Review.
+    await waitForDispatch(dispatch => dispatch.id === run.id && dispatch.state === 'done', TICK_WAIT_MS);
     // Открытие из Runs должно раскрыть группу в сохранённой работе, даже если выбрана другая.
     const groupToggle = workCard(saved.workId).locator('[data-agent-sessions]');
     if (await groupToggle.getAttribute('aria-expanded') === 'true') await groupToggle.click();

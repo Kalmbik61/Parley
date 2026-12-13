@@ -4,7 +4,7 @@
  * стора, который обновляет `AgentsSync` по `agents.changed`; здесь только вид. Время — относительное, раз в минуту.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronRight, Clock, Play, Square, Zap } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Clock, Play, Square, Zap } from 'lucide-react';
 import type { AgentActivityItem, AgentActivityState, AgentRunView, Result } from '@parley/protocol';
 import { displayLocale } from '../../shared/app-locale.js';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -13,6 +13,7 @@ import { AgentStateDot } from '../components/AgentStateDot.js';
 import { useNow } from '../lib/use-now.js';
 import { projectName } from '../lib/project-name.js';
 import { relativeTime } from '../lib/relative-time.js';
+import { Button } from '../ui/button.js';
 import { BLOCK, BLOCK_BODY, BLOCK_HEADING } from './block-style.js';
 import { useHostStore } from '../store/host.js';
 import { AgentAvatar } from './AgentAvatar.js';
@@ -79,7 +80,7 @@ const PRIORITY: Record<AgentActivityState, number> = {
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring';
 const SOURCE_ICON = { run: Play, schedule: Clock, card: Square, rule: Zap };
 
-const itemKey = (item: AgentActivityItem): string => `${item.kind}:${item.id}`;
+const itemKey = (item: Pick<AgentActivityItem, 'kind' | 'id'>): string => `${item.kind}:${item.id}`;
 
 function sourceLabel(source: AgentActivityItem['source']): string {
   const label = S.parleyAgents.runs.activity.sources[source.kind];
@@ -108,12 +109,15 @@ export function ActivityRuns({ bridge, stepsAvailable, refreshToken = 0 }: { bri
   const [filter, setFilter] = useState<Filter>('all');
   const [data, setData] = useState<{ all: Activity; visible: Activity; filter: Filter }>();
   const [failed, setFailed] = useState(false);
-  const [selected, setSelected] = useState<AgentActivityItem | null>(null);
+  const [selection, setSelection] = useState<Pick<AgentActivityItem, 'kind' | 'id' | 'source'> | null>(null);
   const details = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLElement>(null);
   const activeFilter = useRef<HTMLButtonElement>(null);
   const opener = useRef<string | null>(null);
-  const selectedKey = selected === null ? null : itemKey(selected);
+  const selectedKey = selection === null ? null : itemKey(selection);
+  const selected = selectedKey === null ? undefined
+    : data?.visible.items.find(item => itemKey(item) === selectedKey)
+      ?? data?.all.items.find(item => itemKey(item) === selectedKey);
 
   useLayoutEffect(() => {
     if (selectedKey !== null) {
@@ -136,9 +140,6 @@ export function ActivityRuns({ bridge, stepsAvailable, refreshToken = 0 }: { bri
         ([all, visible]) => {
           if (request !== ticket) return;
           setData({ all, visible, filter });
-          setSelected(previous => previous === null ? null
-            : visible.items.find(item => itemKey(item) === itemKey(previous))
-              ?? all.items.find(item => itemKey(item) === itemKey(previous)) ?? previous);
           setFailed(false);
         },
         () => { if (request === ticket) setFailed(true); },
@@ -164,13 +165,13 @@ export function ActivityRuns({ bridge, stepsAvailable, refreshToken = 0 }: { bri
     else group.items.push(item);
   }
   const agentOf = (stem: string) => agents.find(agent => agent.stem === stem) ?? { name: stem, color: 'slate' as const };
-  const close = (): void => { setSelected(null); };
+  const close = (): void => { setSelection(null); };
 
   return (
     <div className="@container/runs flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 gap-3">
         <section ref={list} aria-label={R.title}
-          className={`min-h-0 min-w-0 flex-1 flex-col gap-2 ${selected === null ? 'flex' : 'hidden @min-[690px]/runs:flex @min-[690px]/runs:basis-2/5'}`}>
+          className={`min-h-0 min-w-0 flex-1 flex-col gap-2 ${selection === null ? 'flex' : 'hidden @min-[690px]/runs:flex @min-[690px]/runs:basis-2/5'}`}>
           <div aria-label={R.title} role="group" className="flex shrink-0 flex-wrap items-center gap-1 rounded-md bg-muted p-1">
             {FILTERS.map(key => {
               const count = key === 'all' ? undefined : counts?.[key];
@@ -216,7 +217,7 @@ export function ActivityRuns({ bridge, stepsAvailable, refreshToken = 0 }: { bri
                       <li key={id} className="min-w-0" data-activity={id} data-run-state={item.state}>
                         <button type="button" aria-pressed={selectedKey === id} aria-label={A.openRow(action, agent.name, status ?? item.state, item.title)}
                           className={`flex w-full min-w-0 flex-col gap-0.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-left hover:bg-card-hover aria-pressed:border-ring aria-pressed:bg-accent ${FOCUS}`}
-                          onClick={() => { opener.current = id; setSelected(item); }}>
+                          onClick={() => { opener.current = id; setSelection({ kind: item.kind, id: item.id, source: item.source }); }}>
                           <span className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                             <span className="flex min-w-0 flex-1 basis-20 items-center gap-1.5">
                               <AgentAvatar agent={agent} size="xs" />
@@ -246,12 +247,17 @@ export function ActivityRuns({ bridge, stepsAvailable, refreshToken = 0 }: { bri
             ))}
           </div>
         </section>
-        {selected !== null && (
+        {selection !== null && (
           <div ref={details} tabIndex={-1} role="region" aria-label={R.details.title}
             className="min-h-0 min-w-0 flex-1 rounded-md border border-border bg-card outline-none @min-[690px]/runs:basis-3/5">
-            {selected.kind === 'run'
-              ? <RunDetails bridge={bridge} runId={selected.id} stepsAvailable={stepsAvailable} sourceLabel={sourceLabel(selected.source)} onClose={close} />
-              : <CardRunDetails key={selected.id} item={selected} agentName={agentOf(selected.agent).name} sourceLabel={sourceLabel(selected.source)} onClose={close} />}
+            {selection.kind === 'run'
+              ? <RunDetails bridge={bridge} runId={selection.id} stepsAvailable={stepsAvailable} sourceLabel={sourceLabel(selected?.source ?? selection.source)} onClose={close} />
+              : selected !== undefined
+                ? <CardRunDetails key={selected.id} item={selected} agentName={agentOf(selected.agent).name} sourceLabel={sourceLabel(selected.source)} onClose={close} />
+                : <div className="flex flex-col gap-2 p-(--space-3)">
+                    <Button type="button" size="sm" variant="ghost" className="self-start" onClick={close}><ArrowLeft aria-hidden />{R.details.back}</Button>
+                    <p role="status" className="text-sm text-muted-foreground">{R.details.gone}</p>
+                  </div>}
           </div>
         )}
       </div>

@@ -205,6 +205,41 @@ it('запись карточки открывает карточку, исто�
   }
 });
 
+it('убирает старые действия, когда выбранная карточка выпадает из обеих выдач после завершения', async () => {
+  const bridge = createFakeBridge();
+  let item: AgentActivityItem = {
+    kind: 'card', id: 'bd1', agent: 'reviewer', title: 'Review the old change',
+    source: { kind: 'rule' }, state: 'running', startedAt: '2026-12-07T10:00:00.000Z',
+    cardId: 'b-019', sessionRef: { projectPath: '/work', workId: 'w-1', sessionId: 's-2' },
+  };
+  const history = Array.from({ length: 200 }, (_, index): AgentActivityItem => ({
+    ...item, id: `history-${index}`, title: `Completed review ${index}`, state: 'done',
+    startedAt: '2026-12-08T10:00:00.000Z', endedAt: '2026-12-08T10:01:00.000Z',
+  }));
+  bridge.setHandler('agents.activity', ({ state, limit }) => {
+    const candidates = item.state === 'running' ? [item, ...history] : [...history, item];
+    return {
+      items: candidates.filter(row => state === undefined || row.state === state).slice(0, limit),
+      counters: { running: Number(item.state === 'running'), waits: 0, failed: 0 },
+    };
+  });
+
+  render(<ActivityRuns bridge={bridge} stepsAvailable />);
+  fireEvent.click(screen.getByRole('button', { name: R.activity.filters.running }));
+  fireEvent.click(await screen.findByRole('button', { name: /Review the old change/ }));
+  const details = within(screen.getByRole('region', { name: R.details.title }));
+  expect(details.getByRole('button', { name: R.activity.card.openSession })).toBeTruthy();
+
+  item = { ...item, state: 'done', endedAt: '2026-12-08T10:02:00.000Z', summary: 'Review complete.' };
+  act(() => bridge.emit('board.dispatch.changed', { projectPath: '/work' }));
+  expect((await details.findByRole('status')).textContent).toBe(R.details.gone);
+  expect(details.queryByRole('button', { name: R.activity.card.openSession })).toBeNull();
+
+  fireEvent.click(details.getByRole('button', { name: R.details.back }));
+  expect(screen.queryByRole('region', { name: R.details.title })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: `${R.activity.filters.running} 0` }));
+});
+
 it('own (11.5): у живой записи агента own в Runs нет Open session; законченная его показывает', () => {
   const ref = { projectPath: '/work', workId: 'w-1', sessionId: 's-2' };
   const startedAt = '2026-12-07T10:00:00.000Z';
