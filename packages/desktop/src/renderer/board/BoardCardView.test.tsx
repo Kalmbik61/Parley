@@ -46,11 +46,39 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('BoardCardView', () => {
-  it('shows the closed author’s latest report before Accept with the dispatch cache empty', () => {
+  it('previews only the snapshot for this card and visit to Review', () => {
+    const first = make('review', { taken: 'w-01/s-01', review: '2026-12-13T10:00:00Z' });
+    const second = make('review', { id: 'b-002', taken: first.item.taken, review: '2026-12-13T11:00:00Z' });
+    const manual = make('review', { id: 'b-003', taken: first.item.taken, review: second.item.review });
     useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Author', {
-      lifecycle: 'closed', summarySource: 'agent', summary: 'Implemented the result.\nVerified the fix.',
+      summarySource: 'agent', resultAt: second.item.review, summary: 'Second submission',
+      boardReports: [
+        { cardIds: ['b-001'], reviewAt: '2026-12-13T09:00:00Z', summary: 'Earlier visit', artifacts: [] },
+        { cardIds: ['b-001'], reviewAt: first.item.review!, summary: 'First submission', artifacts: [] },
+        { cardIds: ['b-002'], reviewAt: second.item.review!, summary: 'Second submission', artifacts: [] },
+      ],
     })] })] });
-    const card = make('review', { taken: 'w-01/s-01', review: '2026-12-13T10:00:00Z' });
+    render(<ul>{[first, second, manual].map(card => (
+      <BoardCardView key={card.item.id} bridge={bridge} card={card} target={null} onOpen={vi.fn()} />
+    ))}</ul>);
+
+    const [firstView, secondView, manualView] = screen.getAllByRole('listitem').map(element => within(element));
+    expect(firstView!.getByText(/Submitted report · .*Author/)).toBeTruthy();
+    expect(firstView!.getByText('First submission')).toBeTruthy();
+    expect(firstView!.queryByText('Earlier visit')).toBeNull();
+    expect(firstView!.queryByText('Second submission')).toBeNull();
+    expect(secondView!.getByText(/Submitted report · .*Author/)).toBeTruthy();
+    expect(secondView!.getByText('Second submission')).toBeTruthy();
+    expect(manualView!.queryByText(/submission/i)).toBeNull();
+    expect(manualView!.getByRole('button', { name: S.board.reviewResult.open })).toBeTruthy();
+  });
+
+  it('shows the closed author’s latest report before Accept with the dispatch cache empty', () => {
+    const review = '2026-12-13T10:00:00Z';
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Author', {
+      lifecycle: 'closed', resultAt: review, summarySource: 'agent', summary: 'Implemented the result.\nVerified the fix.',
+    })] })] });
+    const card = make('review', { taken: 'w-01/s-01', review });
     const open = vi.fn();
     render(<ul><BoardCardView bridge={bridge} card={card} target={null} onOpen={open} /></ul>);
 
@@ -226,15 +254,17 @@ describe('BoardCardView · диспетчер', () => {
   const mira = { stem: 'mira', name: 'Mira North', color: 'teal', mode: 'session' } as const;
 
   it.each(['active', 'archived'] as const)('uses the exact Review author dispatch when the linked work is %s', status => {
+    const reviewAt = '2026-12-13T10:00:00Z';
     const repo = makeWork('w-01', { projectPath: '/p', sessions: [
-      makeSession('s-01', 'Main', { summarySource: 'agent', summary: 'Main checkout report' }),
+      makeSession('s-01', 'Main', { boardReports: [{ cardIds: ['b-001'], reviewAt, summary: 'Main checkout report', artifacts: [] }] }),
     ] });
     const linked = makeWork('w-01', { projectPath: '/p/wt', status, sessions: [
-      makeSession('s-01', 'Author', { lifecycle: 'closed', summarySource: 'agent', summary: 'Linked checkout report' }),
+      makeSession('s-01', 'Author', { lifecycle: 'closed',
+        boardReports: [{ cardIds: ['b-001'], reviewAt, summary: 'Linked checkout report', artifacts: [] }] }),
     ] });
     useWorksStore.setState({ entries: [repo, linked] });
     const taken = 'w-01/s-01';
-    const card = make('review', { taken });
+    const card = make('review', { taken, review: reviewAt });
     if (status === 'active') card.project = { ...card.project, paths: ['/p', '/p/wt'] };
     useDispatchStore.setState({ supported: true });
     render(<ul><BoardCardView bridge={bridge} card={card} target={null} onOpen={vi.fn()} /></ul>);

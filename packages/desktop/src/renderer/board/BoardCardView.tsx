@@ -16,7 +16,7 @@ import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-targe
 import { dndId, type DragSourceData } from '../layout/dnd.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
 import { moveCard, returnCard, startColumnRule } from './board-actions.js';
-import { cardKey, cardReviewResult, missingReviewReport, resolveTaken, reviewReportLabel } from './board-model.js';
+import { cardKey, cardReviewResult, missingReviewReport, resolveTaken } from './board-model.js';
 import type { BoardCard } from './board-model.js';
 import { useBoardStore } from './board-store.js';
 import type { BoardBridge } from './board-store.js';
@@ -236,7 +236,7 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
       )}
       {review !== null && (
         <div className="flex min-w-0 flex-col items-start gap-1 rounded-md bg-muted/50 px-2 py-1.5 text-xs">
-          {review.author !== null && <p className="max-w-full truncate text-muted-foreground">{reviewReportLabel(review.author, review.target?.kind ?? 'session')}</p>}
+          {review.author !== null && <p className="max-w-full truncate text-muted-foreground">{review.author.label}</p>}
           <p className="line-clamp-3 whitespace-pre-line [overflow-wrap:anywhere]">
             {review.author === null ? missingReviewReport(review.target) : review.author.summary?.trim() || S.board.reviewResult.artifacts}
           </p>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { WindowWorkEntry, WorkSession } from '@parley/core';
+import type { WindowWorkEntry } from '@parley/core';
 import { HOST_ERROR_REASONS, type DispatchView, type SessionRef } from '@parley/protocol';
 import { displayLocale } from '../../shared/app-locale.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
@@ -11,29 +11,28 @@ import { openTab } from '../layout/tree.js';
 import { hostMethods, useHostSupports } from '../lib/capabilities.js';
 import { useHostStore } from '../store/host.js';
 import { Button } from '../ui/button.js';
-import { cardReviewResult, missingReviewReport, reviewReportLabel } from './board-model.js';
-import type { BoardCard, ReviewChangesSource } from './board-model.js';
+import { cardReviewResult, missingReviewReport } from './board-model.js';
+import type { BoardCard, ReviewChangesSource, ReviewReport } from './board-model.js';
 import type { BoardBridge } from './board-store.js';
 import { useDispatchStore } from './dispatch-store.js';
 
 const C = S.board.reviewResult;
 
-function Report({ session, kind }: { session: WorkSession; kind: 'session' | 'room' | 'reviewer' }): JSX.Element {
-  const at = session.resultAt;
+function Report({ report: { label, at, timeLabel, summary, artifacts } }: { report: ReviewReport }): JSX.Element {
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      <h4 className="text-sm font-medium [overflow-wrap:anywhere]">{reviewReportLabel(session, kind)}</h4>
+      <h4 className="text-sm font-medium [overflow-wrap:anywhere]">{label}</h4>
       {at !== null && Number.isFinite(Date.parse(at)) && (
-        <p className="text-xs text-muted-foreground">{C.outcomeTime}{' · '}
+        <p className="text-xs text-muted-foreground">{timeLabel}{' · '}
           <time dateTime={at}>{new Date(at).toLocaleString(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' })}</time>
         </p>
       )}
-      {session.summary?.trim() && <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{session.summary}</p>}
-      {session.artifacts.length > 0 && (
+      {summary?.trim() && <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{summary}</p>}
+      {artifacts.length > 0 && (
         <div className="text-xs">
           <p className="font-medium">{C.artifacts}</p>
           <ul className="mt-1 space-y-1">
-            {session.artifacts.map(({ path, kind: artifactKind }, index) => (
+            {artifacts.map(({ path, kind: artifactKind }, index) => (
               <li key={index} className="[overflow-wrap:anywhere]">{artifactKind}{' · '}<code>{path}</code></li>
             ))}
           </ul>
@@ -133,10 +132,10 @@ export function CardReviewResult({ bridge, card, entries, rows, onClose }: {
     <section className="flex min-w-0 flex-col gap-2.5 rounded-md border border-border bg-card p-3" data-board-review-result="">
       <h3 className="text-sm font-semibold">{C.title}</h3>
       {author === null ? <p className="text-sm text-muted-foreground">{missingReviewReport(target)}</p>
-        : <Report session={author} kind={target?.kind ?? 'session'} />}
-      {reviewer !== null && <div className="border-t border-border pt-2"><Report session={reviewer} kind="reviewer" /></div>}
+        : <Report report={author} />}
+      {reviewer !== null && <div className="border-t border-border pt-2"><Report report={reviewer} /></div>}
       {source === null ? <p className="border-t border-border pt-2 text-xs text-muted-foreground">{C.unavailable}</p>
-        : <Changes key={JSON.stringify([card.item.review, card.item.taken, source])} bridge={bridge} source={source} onClose={onClose} />}
+        : <Changes key={JSON.stringify([card.item.id, card.item.review, card.item.taken, source])} bridge={bridge} source={source} onClose={onClose} />}
     </section>
   );
 }

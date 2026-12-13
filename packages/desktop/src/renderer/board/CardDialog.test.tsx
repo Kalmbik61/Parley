@@ -178,6 +178,62 @@ describe('Result in Review', () => {
     expect(bridge.call).not.toHaveBeenCalled();
   });
 
+  it('shows each submission’s own text, time and artifacts and hides changes for a neighboring manual card', async () => {
+    const first = reviewCard();
+    const second = { ...first, item: { ...first.item, id: 'b-002', review: reviewerDone } };
+    const manual = { ...first, item: { ...first.item, id: 'b-003', review: reviewerDone } };
+    const later = {
+      ...author, resultAt: reviewerStart, summary: 'Second submission', artifacts: [{ kind: 'doc', path: 'second.md' }],
+      worktree: { path: '/p-wt', branch: 'work', base: 'main', createdAt: reviewAt },
+      boardReports: [
+        { cardIds: ['b-001'], reviewAt, summary: author.summary!, artifacts: author.artifacts },
+        { cardIds: ['b-002'], reviewAt: reviewerDone, summary: 'Second submission', artifacts: [{ kind: 'doc', path: 'second.md' }] },
+      ],
+    };
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [later] })] });
+    support('worktrees.diff');
+    bridge.call.mockResolvedValue({ files: [{ path: 'patch.ts' }], patch: '+live change' });
+    const view = render(<CardDialog bridge={bridge} card={first} target={null} onClose={vi.fn()} />);
+
+    let panel = within(resultPanel());
+    expect(panel.getByRole('heading', { name: /Submitted report · .*Author/ })).toBeTruthy();
+    expect(panel.getByText(/Implemented the fix/).textContent).toBe(author.summary);
+    expect(resultPanel().querySelector('time')?.dateTime).toBe(reviewAt);
+    expect(panel.getByText('checks/result.txt')).toBeTruthy();
+    expect(panel.queryByText('second.md')).toBeNull();
+    expect(panel.getByText(/^Current changes in the session’s worktree/)).toBeTruthy();
+    fireEvent.click(panel.getByRole('button', { name: C.loadChanges }));
+    expect(await panel.findByText('+live change')).toBeTruthy();
+
+    view.rerender(<CardDialog bridge={bridge} card={second} target={null} onClose={vi.fn()} />);
+    panel = within(resultPanel());
+    expect(panel.getByRole('heading', { name: /Submitted report · .*Author/ })).toBeTruthy();
+    expect(resultPanel().querySelector('time')?.dateTime).toBe(reviewerDone);
+    expect(panel.getByText('Second submission')).toBeTruthy();
+    expect(panel.getByText('second.md')).toBeTruthy();
+    expect(panel.queryByText('checks/result.txt')).toBeNull();
+    expect(panel.queryByText('+live change')).toBeNull();
+
+    view.rerender(<CardDialog bridge={bridge} card={manual} target={null} onClose={vi.fn()} />);
+    panel = within(resultPanel());
+    expect(panel.getByText(C.noReport)).toBeTruthy();
+    expect(panel.getByText(C.unavailable)).toBeTruthy();
+    expect(panel.queryByText('Second submission')).toBeNull();
+    expect(panel.queryByRole('button', { name: C.loadChanges })).toBeNull();
+  });
+
+  it('omits a later legacy report and unrelated live changes from a manual card', () => {
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [{ ...author, resultAt: reviewerDone }] })] });
+    support('changes.project');
+    render(<CardDialog bridge={bridge} card={reviewCard()} target={null} onClose={vi.fn()} />);
+
+    const panel = within(resultPanel());
+    expect(panel.getByText(C.noReport)).toBeTruthy();
+    expect(panel.getByText(C.unavailable)).toBeTruthy();
+    expect(panel.queryByText(/Implemented the fix/)).toBeNull();
+    expect(panel.queryByRole('button', { name: C.loadChanges })).toBeNull();
+  });
+
   it('distinguishes an unidentifiable target from an assigned session without an agent report', () => {
     useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [{ ...author, summarySource: 'auto' }] }),
       makeWork('w-01', { projectPath: '/q', sessions: [makeSession('s-02', 'Other project', { summarySource: 'agent', summary: 'Other report' })] })] });
@@ -200,6 +256,23 @@ describe('Result in Review', () => {
     expect(screen.queryByText('Report by another member')).toBeNull();
   });
 
+  it('credits the room member who submitted and hides an ambiguous submission', () => {
+    const room = { ...makeRoom('r-01', 'Work room'), lead: 's-01', members: ['s-01', 's-02'] };
+    const snapshot = { cardIds: ['b-001'], reviewAt, summary: 'Room member submission', artifacts: [] };
+    const member = makeSession('s-02', 'Member', { lifecycle: 'closed', boardReports: [snapshot] });
+    const workWith = (lead = author) => makeWork('w-01', { projectPath: '/p', sessions: [lead, member], rooms: [room] });
+    useWorksStore.setState({ entries: [workWith()] });
+    render(<CardDialog bridge={bridge} card={reviewCard('w-01/r-01')} target={null} onClose={vi.fn()} />);
+
+    const panel = within(resultPanel());
+    expect(panel.getByRole('heading', { name: /Submitted report · .*Member/ })).toBeTruthy();
+    expect(panel.getByText('Room member submission')).toBeTruthy();
+    act(() => useWorksStore.setState({ entries: [workWith({ ...author, boardReports: [snapshot] })] }));
+    expect(panel.getByText(C.noRoomReport)).toBeTruthy();
+    expect(panel.queryByText('Room member submission')).toBeNull();
+    expect(panel.queryByText(/Implemented the fix/)).toBeNull();
+  });
+
   it('shows the rule reviewer separately for this Review visit only', () => {
     const reviewer = makeSession('s-02', 'Reviewer', { lifecycle: 'closed', summarySource: 'agent',
       resultAt: reviewerDone, summary: 'The reviewer checked the diff.' });
@@ -217,12 +290,14 @@ describe('Result in Review', () => {
     act(() => putDispatch({ trigger: 'rule:review', state: 'done', createdAt: reviewerStart, runRef: 'w-01/s-02' }));
     view.rerender(<CardDialog bridge={bridge} card={{ ...next, item: { ...next.item, review: '2026-12-13T11:00:00Z' } }} target={null} onClose={vi.fn()} />);
     expect(panel.queryByText('The reviewer checked the diff.')).toBeNull();
-    expect(panel.getByText(/Implemented the fix/)).toBeTruthy();
+    expect(panel.queryByText(/Implemented the fix/)).toBeNull();
   });
 
   it('requests the finished own result by exact row ID, even with no agent metadata', async () => {
-    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [author] })] });
-    putDispatch({ state: 'done', runRef: 'w-01/s-01', filesChanged: 1, branch: 'agent/result', agent: null });
+    const resultAt = '2026-12-13T09:59:00Z';
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [{ ...author, resultAt }] })] });
+    putDispatch({ state: 'done', runRef: 'w-01/s-01', filesChanged: 1, branch: 'agent/result', agent: null,
+      createdAt: '2026-12-13T09:00:00Z', doneAt: reviewerDone });
     const rows = useDispatchStore.getState().rows.get('/p')!;
     useDispatchStore.setState({ rows: new Map([['/p', [
       { ...rows[0]!, id: 'bd10', cardProjectPath: '/q' }, { ...rows[0]!, id: 'bd11', runRef: 'w-01/s-99' }, ...rows,
@@ -232,11 +307,38 @@ describe('Result in Review', () => {
     render(<CardDialog bridge={bridge} card={reviewCard()} target={null} onClose={vi.fn()} />);
 
     expect(bridge.call).not.toHaveBeenCalled();
+    expect(within(resultPanel()).getByRole('heading', { name: /Latest session report.*Author/ })).toBeTruthy();
     fireEvent.click(within(resultPanel()).getByRole('button', { name: C.loadChanges }));
     expect(bridge.call.mock.calls).toEqual([['board.dispatch.resultDiff', { rowId: rows[0]!.id }]]);
     expect(await within(resultPanel()).findByText('src/fix.ts')).toBeTruthy();
     expect(within(resultPanel()).getByText('+fixed behavior')).toBeTruthy();
     expect(within(resultPanel()).getByText(C.truncated)).toBeTruthy();
+  });
+
+  it('does not use a legacy report that predates the exact dispatch', () => {
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [{ ...author, resultAt: '2026-12-13T08:00:00Z' }] })] });
+    putDispatch({ state: 'running', runRef: 'w-01/s-01', createdAt: '2026-12-13T09:00:00Z' });
+    support('changes.project');
+    render(<CardDialog bridge={bridge} card={reviewCard()} target={null} onClose={vi.fn()} />);
+
+    const panel = within(resultPanel());
+    expect(panel.getByText(C.noReport)).toBeTruthy();
+    expect(panel.queryByText(/Implemented the fix/)).toBeNull();
+    expect(panel.getByRole('button', { name: C.loadChanges })).toBeTruthy();
+  });
+
+  it('keeps an exact submission but withholds a saved own patch from an earlier Review visit', () => {
+    const snapshot = { cardIds: ['b-001'], reviewAt, summary: author.summary!, artifacts: author.artifacts };
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [{ ...author, boardReports: [snapshot] }] })] });
+    putDispatch({ state: 'done', runRef: 'w-01/s-01', filesChanged: 1, branch: 'agent/previous',
+      createdAt: '2026-12-13T08:00:00Z', doneAt: '2026-12-13T09:00:00Z' });
+    support('board.dispatch.resultDiff');
+    render(<CardDialog bridge={bridge} card={reviewCard()} target={null} onClose={vi.fn()} />);
+
+    const panel = within(resultPanel());
+    expect(panel.getByText(/Implemented the fix/)).toBeTruthy();
+    expect(panel.getByText(C.unavailable)).toBeTruthy();
+    expect(panel.queryByRole('button', { name: C.loadChanges })).toBeNull();
   });
 
   it('loads changes from the archived author’s exact project and clears them when that work disappears', async () => {
