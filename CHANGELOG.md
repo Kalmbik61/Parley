@@ -12,6 +12,7 @@ All notable changes to Parley are documented in this file.
 
 ### Fixed
 
+- **An agent can be saved without a description.** Saving a new agent, a saved one or a proposed one with **Description (optional)** left empty showed a raw validation error; Parley now takes the first line of the instructions.
 - **Workspaces load again after the update to 0.44.0 when the database had no agent tables.** On some installs the tables for agent runs and schedules were missing from `parley.db`. The update then stopped halfway, the window showed "Workspace updates are unavailable", and no work could be opened. Parley now creates the missing tables during the update; works and messages are not affected.
 
 ## 0.44.0

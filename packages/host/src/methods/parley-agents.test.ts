@@ -210,6 +210,19 @@ describe('agents.* хоста', () => {
     expect(got.agent?.description).toBe('First meaningful line.');
   });
 
+  it('пустое описание из формы принимают create, save и acceptProposal: берётся первая строка инструкций', async () => {
+    const description = async (stem: string) => (await call('agents.get', { stem })).agent?.description;
+    await call('agents.create', create({ description: '', instructions: 'Watch the log.\n' }));
+    expect(await description('commit-watcher')).toBe('Watch the log.');
+    // Очистить описание у сохранённого агента.
+    await call('agents.save', save({ description: 'Own words' }));
+    await call('agents.save', save({ description: '', replace: true }));
+    expect(await description('reviewer')).toBe('Read the diff.');
+    const { id } = await proposeAgent({ stem: 'helper', name: 'Helper', description: 'Helps', tools: ['files'], instructions: 'Help.\n', why: 'Seen often', by: { workId: 'w-1', sessionId: 's-1' } }, home);
+    await call('agents.acceptProposal', { id, edit: { description: '' } });
+    expect(await description('helper')).toBe('Help.');
+  });
+
   it('create сохраняет mode, color и provider', async () => {
     const explicitColor = AGENT_COLORS.find((c) => c !== agentColor('commit-watcher')) as AgentColor;
     await call('agents.create', create({ mode: 'session', color: explicitColor, provider: 'qwen' }));

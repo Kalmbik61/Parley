@@ -292,11 +292,10 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   const create: Handler<'agents.create'> = (params, request) =>
     serialized(async () => {
       const taken = await takenStems();
-      const description = params.description?.trim() ? params.description : descriptionFromInstructions(params.instructions);
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const stem = nextFreeStem(params.name, taken);
         const result = await writeAgent({
-          stem, name: params.name, description, tools: params.tools, instructions: params.instructions,
+          stem, name: params.name, description: params.description, tools: params.tools, instructions: params.instructions,
           mode: params.mode, color: params.color, provider: params.provider, replace: false,
         });
         if (result.status === 'saved') {
@@ -311,8 +310,9 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   /** Тело `agents.save` и `agents.acceptProposal`: проверка и запись через временный файл; событие шлёт вызывающий. Вызывать внутри `serialized`. */
   async function writeAgent(params: Params<'agents.save'>): Promise<Result<'agents.save'>> {
     const file = path.join(dir, `${params.stem}.md`);
+    const description = params.description?.trim() ? params.description : descriptionFromInstructions(params.instructions);
     const text = agentFileText({
-      stem: params.stem, name: params.name, description: params.description, tools: params.tools, instructions: params.instructions,
+      stem: params.stem, name: params.name, description, tools: params.tools, instructions: params.instructions,
       mode: params.mode, color: params.color, provider: params.provider,
     });
     // Файл должен пройти ту же проверку, что и при чтении каталога: иначе агент записался бы и не появился в списке.
