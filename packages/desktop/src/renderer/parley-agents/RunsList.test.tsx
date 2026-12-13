@@ -119,6 +119,7 @@ it('показывает счётчики хоста, группирует по 
   expect(screen.getByRole('button', { name: `${A.filters.running} 7` })).toBeTruthy();
   expect(screen.getByRole('button', { name: `${A.filters.waits} 1` })).toBeTruthy();
   const finished = within(screen.getByRole('button', { name: /Finished today/ }));
+  const waiting = screen.getByRole('button', { name: /Waiting for review/ });
   expect(finished.getByText('(draft)')).toBeTruthy();
   expect(finished.getByText(`${A.sources.schedule} · Morning check`)).toBeTruthy();
   expect(finished.getByText(R.states.done!)).toBeTruthy();
@@ -129,6 +130,9 @@ it('показывает счётчики хоста, группирует по 
   ]);
   expect(finished.getByText(R.details.seconds(7))).toBeTruthy();
   expect(finished.getByTestId('agent-state-dot').getAttribute('data-state')).toBe('done');
+  expect(waiting.className).toContain('border-border');
+  expect(within(waiting).getByText(R.states.waits!).parentElement?.className).toContain('bg-status-warning-background');
+  expect(finished.getByText(R.states.done!).parentElement?.className).toContain('bg-status-success-background');
 
   const failed = screen.getByRole('button', { name: `${A.filters.failed} 2` });
   fireEvent.click(failed);
@@ -181,7 +185,8 @@ it('запись карточки открывает карточку, исто�
     expect(details.getByText('Card description')).toBeTruthy();
     expect(details.getByRole('heading', { name: C.history })).toBeTruthy();
     expect(details.getByText(/Review session/)).toBeTruthy();
-    expect(details.getByText(/Rule · Review · running/)).toBeTruthy();
+    expect(details.getByText(/Rule · Review/)).toBeTruthy();
+    expect(details.getByText(R.states.running!)).toBeTruthy();
     fireEvent.click(details.getByRole('button', { name: C.openSession }));
     expect(focus).toHaveBeenCalledWith({ kind: 'session', ref }, expect.anything());
 

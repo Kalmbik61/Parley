@@ -744,7 +744,7 @@ async function plan(
       ? linkedSettingsRule(entry.runner.configDir, userClaudeConfigDir())
       : '';
     // Плейбук рецепта — только ведущему комнаты и только по карте: поля `options.layer` его не задают.
-    const recipeBlock = leadRecipeBlock(map, session.id);
+    const recipeBlock = scheduled ? null : leadRecipeBlock(map, session.id);
     const layer = buildSessionLayer({
       ...options.layer,
       playbook: recipeBlock ?? '',
@@ -761,7 +761,7 @@ async function plan(
       // Открытые задания комнаты — только по карте, как плейбук: читать письмо мало, а прочитанное при `resume` иначе
       // забылось бы. Несут их лишь раннеры с `{systemPrompt}`/`{developerInstructions}`; у остальных блока нет
       // (известное ограничение), и задание доходит письмом и чтением `plan_tasks`.
-      assignments: assignmentsBlock(map, session.id),
+      assignments: scheduled ? '' : assignmentsBlock(map, session.id),
       bridge: [entry.id === 'codex' && !scheduled && !workspace ? CODEX_APPROVAL_GUIDANCE : '', entry.id === 'codex' && !own && !scheduled ? CODEX_TOOL_EXAMPLES : '', sharedCodex && options.ownToolsDeferred === true ? OWN_CODEX_DEFERRED_TOOLS : '', opencode ? OPENCODE_TOOL_EXAMPLES : '', bridge].filter(Boolean).join('\n\n'),
       links,
       // Правило — только там, где у агента есть `browser_open`: канал выдан и сервер MCP доходит шаблоном с `{mcpConfig}`.
@@ -798,14 +798,15 @@ async function plan(
   if (resuming) {
     subs.providerSessionId = forkFrom ?? (session.providerSessionId as string);
     // Бриф возобновлённой сессии заново не посылается: разговор помнит старый. Изменился он с тех пор (задача,
-    // комнаты, роли, решения) — одна строка с новой ревизией и отсылкой к карте. Без изменений и без нового
-    // поручения указатель на письма уходит как был, и повторного подбора скилла ему не навязывают.
+    // комнаты, роли, решения) — одна строка с новой ревизией и отсылкой к карте. Сессия таймера вместо ссылки
+    // получает свежий бриф. Без изменений и без нового поручения указатель на письма уходит как был.
     let notice = '';
     if (!quiet && (template.includes('{prompt}') || kimi || grok)) {
       const loaded = await loadBrief(projectPath, workId, session.id, { create: false });
       if (loaded?.refreshed) {
         const what = loaded.changed?.length ? `${loaded.changed.join(', ')} changed` : 'the task, rooms, roles or decisions were amended';
-        notice = `Your brief changed (revision ${loaded.previous ?? 'none'} is outdated): ${what}. Call get_map for the current state before continuing.`;
+        const changed = `Your brief changed (revision ${loaded.previous ?? 'none'} is outdated): ${what}.`;
+        notice = scheduled ? `${changed}\n\n${loaded.text.trimEnd()}` : `${changed} Call get_map for the current state before continuing.`;
       }
     }
     const prompt = [notice, options.prompt ?? ''].filter((part) => part !== '').join('\n\n');

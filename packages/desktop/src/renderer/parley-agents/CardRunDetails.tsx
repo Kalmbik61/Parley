@@ -11,6 +11,7 @@ import { isoMs } from '../lib/iso-time.js';
 import { useNow } from '../lib/use-now.js';
 import { Button } from '../ui/button.js';
 import { useParleyAgentsStore } from './agents-store.js';
+import { RunStatus } from './RunStatus.js';
 import { activityReasonText } from './run-text.js';
 
 interface CardRunDetailsProps {
@@ -54,7 +55,7 @@ export function CardRunDetails({ item, agentName, sourceLabel, onClose }: CardRu
     <article className="flex h-full min-h-0 min-w-0 flex-col gap-2 p-(--space-3)" data-card-run-details={item.id}>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <Button type="button" size="sm" variant="ghost" onClick={onClose}><ArrowLeft aria-hidden />{R.details.back}</Button>
-        {sessionRef !== undefined && <Button type="button" size="sm" variant="outline" onClick={() => {
+        {sessionRef !== undefined && <Button type="button" size="sm" onClick={() => {
           if (!applyFocusTarget({ kind: 'session', ref: sessionRef }, buildFocusTargetDeps())) toast(S.notifications.targetGone);
         }}>{C.openSession}<ArrowUpRight aria-hidden /></Button>}
       </div>
@@ -62,22 +63,25 @@ export function CardRunDetails({ item, agentName, sourceLabel, onClose }: CardRu
         <header className="space-y-1">
           {item.cardId !== undefined && <p className="text-xs text-muted-foreground">{C.id(item.cardId)}</p>}
           <h2 className="whitespace-pre-wrap break-words font-heading text-lg">{item.title}</h2>
-          <p className="break-words text-xs text-muted-foreground">{agentName} · {sourceLabel} · {R.states[item.state]}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <RunStatus state={item.state} label={R.states[item.state] ?? item.state} />
+            <p className="min-w-0 [overflow-wrap:anywhere] text-xs text-muted-foreground">{agentName} · {sourceLabel}</p>
+          </div>
         </header>
-        {task && task !== item.title && <section className="space-y-1 border-t pt-3">
+        {task && task !== item.title && <section className="space-y-1 border-t border-border pt-3">
           <h3 className="font-medium">{R.details.task}</h3>
           <p className="whitespace-pre-wrap break-words">{task}</p>
         </section>}
-        {(reason !== undefined || detail !== undefined) && <section className="space-y-1 border-t pt-3">
+        {(reason !== undefined || detail !== undefined) && <section className="space-y-1 border-t border-border pt-3">
           <h3 className="font-medium">{R.details.reason}</h3>
           {reason !== undefined && <p className="break-words">{reason}</p>}
           {detail !== undefined && <p className="whitespace-pre-wrap break-words">{detail}</p>}
         </section>}
-        {item.summary && <section className="space-y-1 border-t pt-3">
+        {item.summary && <section className="space-y-1 border-t border-border pt-3">
           <h3 className="font-medium">{R.details.summary}</h3>
           <p className="whitespace-pre-wrap break-words">{item.summary}</p>
         </section>}
-        <section className="space-y-1 border-t pt-3">
+        <section className="space-y-1 border-t border-border pt-3">
           <h3 className="font-medium">{C.history}</h3>
           <ol className="space-y-1 break-words text-xs text-muted-foreground">
             <li>{started ? C.started : C.queued}: <time dateTime={item.startedAt}>{date(item.startedAt)}</time></li>

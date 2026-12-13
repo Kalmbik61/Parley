@@ -19,6 +19,7 @@ import { AgentAvatar } from './AgentAvatar.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { CardRunDetails } from './CardRunDetails.js';
 import { RunDetails } from './RunDetails.js';
+import { RunStatus } from './RunStatus.js';
 import { activityReasonText, runDot, runDurationText, runStateText } from './run-text.js';
 
 export interface RunsListProps {
@@ -47,7 +48,7 @@ export function RunsList({ runs, agentName, onOpen, readFailed = false }: RunsLi
             return (
               <li key={run.id} className="min-w-0" data-run={run.id} data-run-state={run.state}>
                 <button type="button" aria-label={`${R.open}: ${name}, ${state}`}
-                  className="flex w-full min-w-0 flex-col gap-0.5 rounded-lg bg-card px-2.5 py-1.5 text-left text-sm hover:bg-accent"
+                  className={`flex w-full min-w-0 flex-col gap-0.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-left text-sm hover:bg-card-hover ${FOCUS}`}
                   onClick={() => onOpen(run.id)}>
                   <span className="flex min-w-0 items-center gap-2">
                     <AgentStateDot state={runDot(run.state)} lifecycle="closed" />
@@ -76,10 +77,6 @@ const PRIORITY: Record<AgentActivityState, number> = {
   waits: 0, running: 1, queued: 2, done: 3, nothing: 3, failed: 3, cancelled: 3,
 };
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring';
-const ACTIVITY_DOTS = {
-  queued: 'pending', running: 'working', waits: 'blocked', done: 'done',
-  nothing: 'idle', failed: 'failed', cancelled: 'exited',
-} as const;
 const SOURCE_ICON = { run: Play, schedule: Clock, card: Square, rule: Zap };
 
 const itemKey = (item: AgentActivityItem): string => `${item.kind}:${item.id}`;
@@ -174,7 +171,7 @@ export function ActivityRuns({ bridge, stepsAvailable, refreshToken = 0 }: { bri
       <div className="flex min-h-0 min-w-0 flex-1 gap-3">
         <section ref={list} aria-label={R.title}
           className={`min-h-0 min-w-0 flex-1 flex-col gap-2 ${selected === null ? 'flex' : 'hidden @min-[690px]/runs:flex @min-[690px]/runs:basis-2/5'}`}>
-          <div aria-label={R.title} role="group" className="flex shrink-0 flex-wrap items-center gap-1 rounded-lg bg-muted p-1">
+          <div aria-label={R.title} role="group" className="flex shrink-0 flex-wrap items-center gap-1 rounded-md bg-muted p-1">
             {FILTERS.map(key => {
               const count = key === 'all' ? undefined : counts?.[key];
               return (
@@ -190,7 +187,7 @@ export function ActivityRuns({ bridge, stepsAvailable, refreshToken = 0 }: { bri
           {failed && <p role="alert" className="text-xs text-destructive">{R.readFailed}</p>}
           <div className="scrollbar-sleek min-h-0 flex-1 space-y-3 overflow-y-auto pb-3">
             {!failed && items.length === 0 && (
-              <p role="status" className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">
+              <p role="status" className="rounded-md border border-dashed border-border p-3 text-sm text-muted-foreground">
                 {data?.filter !== filter ? A.loading : filter === 'all' ? R.empty : A.noMatches}
               </p>
             )}
@@ -218,23 +215,20 @@ export function ActivityRuns({ bridge, stepsAvailable, refreshToken = 0 }: { bri
                     return (
                       <li key={id} className="min-w-0" data-activity={id} data-run-state={item.state}>
                         <button type="button" aria-pressed={selectedKey === id} aria-label={A.openRow(action, agent.name, status ?? item.state, item.title)}
-                          className={`flex w-full min-w-0 flex-col gap-1 rounded-lg border bg-card px-2.5 py-2 text-left hover:bg-accent aria-pressed:border-ring aria-pressed:bg-accent ${FOCUS}`}
+                          className={`flex w-full min-w-0 flex-col gap-0.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-left hover:bg-card-hover aria-pressed:border-ring aria-pressed:bg-accent ${FOCUS}`}
                           onClick={() => { opener.current = id; setSelected(item); }}>
                           <span className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                             <span className="flex min-w-0 flex-1 basis-20 items-center gap-1.5">
                               <AgentAvatar agent={agent} size="xs" />
                               <span className="truncate text-sm font-semibold" title={agent.name}>{agent.name}</span>
                             </span>
-                            <span className="inline-flex min-w-0 items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium text-foreground">
-                              <AgentStateDot state={ACTIVITY_DOTS[item.state]} lifecycle="closed" />
-                              {status}
-                            </span>
+                            <RunStatus state={item.state} label={status ?? item.state} />
                             <time className="shrink-0 text-xs tabular-nums text-muted-foreground" dateTime={item.endedAt ?? item.startedAt}
                               title={new Date(item.endedAt ?? item.startedAt).toLocaleString(displayLocale())}>{time}</time>
                           </span>
                           <span className="flex w-full min-w-0 items-center gap-2">
                             <span className="min-w-0 flex-1 truncate text-sm" title={item.title}>{item.title}</span>
-                            <span className="flex shrink-0 items-center gap-0.5 text-xs font-medium text-foreground">
+                            <span className={`inline-flex shrink-0 items-center gap-0.5 rounded-full px-2 py-0.5 text-xs font-semibold ${item.state === 'waits' ? 'bg-primary text-primary-foreground' : 'bg-primary/10 text-primary'}`}>
                               {action}<ChevronRight size={13} aria-hidden />
                             </span>
                           </span>
@@ -254,7 +248,7 @@ export function ActivityRuns({ bridge, stepsAvailable, refreshToken = 0 }: { bri
         </section>
         {selected !== null && (
           <div ref={details} tabIndex={-1} role="region" aria-label={R.details.title}
-            className="min-h-0 min-w-0 flex-1 rounded-lg border bg-card outline-none @min-[690px]/runs:basis-3/5">
+            className="min-h-0 min-w-0 flex-1 rounded-md border border-border bg-card outline-none @min-[690px]/runs:basis-3/5">
             {selected.kind === 'run'
               ? <RunDetails bridge={bridge} runId={selected.id} stepsAvailable={stepsAvailable} sourceLabel={sourceLabel(selected.source)} onClose={close} />
               : <CardRunDetails key={selected.id} item={selected} agentName={agentOf(selected.agent).name} sourceLabel={sourceLabel(selected.source)} onClose={close} />}

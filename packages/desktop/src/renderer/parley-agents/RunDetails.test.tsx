@@ -116,15 +116,14 @@ it('провайдер: известный показан названием, н
   await screen.findByText('mystery');
 });
 
-it('прокручиваемый список полей гасит нижний край маской, а запас внизу той же высоты', async () => {
+it('поля прокручиваются, нижний край остаётся читаемым', async () => {
   const bridge = createFakeBridge();
   bridge.setHandler('agents.run', () => ({ run: makeDetail('r1', { state: 'done' }) }));
   render(<RunDetails bridge={bridge} runId="r1" onClose={() => {}} />);
   await screen.findByRole('heading', { level: 2 });
   const list = screen.getByRole('tabpanel', { name: D.tabs.result });
   expect(list.className).toContain('overflow-y-auto');
-  expect(list.className).toContain('[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]');
-  expect(list.className).toContain('pb-6');
+  expect(list.className).not.toContain('mask-image');
 });
 
 it('новые шаги и завершение текущего обновляют журнал, не сворачивая раскрытую строку', async () => {

@@ -87,12 +87,12 @@ function Changes({ bridge, source, onClose }: { bridge: BoardBridge; source: Rev
   };
 
   return (
-    <div className="flex min-w-0 flex-col items-start gap-1.5 border-t pt-2 text-xs">
+    <div className="flex min-w-0 flex-col items-start gap-1.5 border-t border-border pt-2 text-xs">
       <h4 className="font-medium">{C.changes}</h4>
       <p className="text-muted-foreground">{C.sources[source.kind]}</p>
       {state.kind === 'ready' ? (
         <>
-          {state.diff.truncated && <p role="status">{C.truncated}</p>}
+          {state.diff.truncated && <p role="status" className="text-status-warning-text">{C.truncated}</p>}
           {state.diff.files.length > 0 && (
             <ul className="max-h-36 w-full overflow-auto rounded bg-muted p-2 font-mono [overflow-wrap:anywhere]">
               {state.diff.files.map(path => <li key={path}>{path}</li>)}
@@ -102,20 +102,20 @@ function Changes({ bridge, source, onClose }: { bridge: BoardBridge; source: Rev
           {state.diff.patch !== '' && (
             <details className="w-full" open>
               <summary className="cursor-pointer font-medium">{C.diff}</summary>
-              <pre className="mt-1 max-h-60 overflow-auto rounded bg-muted p-2" tabIndex={0} aria-label={C.diff}>{state.diff.patch}</pre>
+              <pre className="mt-1 max-h-60 overflow-auto rounded bg-muted p-2 focus-visible:outline-offset-[-2px]" tabIndex={0} aria-label={C.diff}>{state.diff.patch}</pre>
             </details>
           )}
           {source.kind === 'worktree' && supportsDiffTab && state.diff.files.length > 0 && (
-            <Button type="button" size="sm" variant="outline" onClick={() => openWorktreeDiff(source.ref, onClose)}>{C.openDiff}</Button>
+            <Button type="button" size="sm" variant="secondary" onClick={() => openWorktreeDiff(source.ref, onClose)}>{C.openDiff}</Button>
           )}
         </>
       ) : (
         <>
-          {(!supported || state.kind === 'unavailable') && <p role="status">{C.unavailable}</p>}
-          {state.kind === 'failed' && <p role="status">{C.failed}</p>}
-          {state.kind === 'loading' && <p role="status">{C.loading}</p>}
+          {(!supported || state.kind === 'unavailable') && <p role="status" className="text-muted-foreground">{C.unavailable}</p>}
+          {state.kind === 'failed' && <p role="status" className="text-destructive">{C.failed}</p>}
+          {state.kind === 'loading' && <p role="status" className="text-muted-foreground">{C.loading}</p>}
           {supported && state.kind !== 'loading' && (
-            <Button type="button" size="sm" variant="outline" onClick={() => { void load(); }}>{C.loadChanges}</Button>
+            <Button type="button" size="sm" variant="secondary" onClick={() => { void load(); }}>{C.loadChanges}</Button>
           )}
         </>
       )}
@@ -129,12 +129,12 @@ export function CardReviewResult({ bridge, card, entries, rows, onClose }: {
   const target = resolveTaken(card.item.taken, card.project, entries);
   const { author, reviewer, source } = cardReviewResult(card, target, entries, rows);
   return (
-    <section className="flex min-w-0 flex-col gap-2.5 rounded-lg border p-3" data-board-review-result="">
+    <section className="flex min-w-0 flex-col gap-2.5 rounded-md border border-border bg-card p-3" data-board-review-result="">
       <h3 className="text-sm font-semibold">{C.title}</h3>
       {author === null ? <p className="text-sm text-muted-foreground">{missingReviewReport(target)}</p>
         : <Report session={author} kind={target?.kind ?? 'session'} />}
-      {reviewer !== null && <div className="border-t pt-2"><Report session={reviewer} kind="reviewer" /></div>}
-      {source === null ? <p className="border-t pt-2 text-xs text-muted-foreground">{C.unavailable}</p>
+      {reviewer !== null && <div className="border-t border-border pt-2"><Report session={reviewer} kind="reviewer" /></div>}
+      {source === null ? <p className="border-t border-border pt-2 text-xs text-muted-foreground">{C.unavailable}</p>
         : <Changes key={JSON.stringify([card.item.review, card.item.taken, source])} bridge={bridge} source={source} onClose={onClose} />}
     </section>
   );

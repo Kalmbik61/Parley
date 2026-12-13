@@ -6,6 +6,7 @@ import { isOwnSession, OWN_BRIEF_RULES } from './own-session.js';
 import { describeSeed } from './worktree-seed.js';
 import { storeLetterReads, type LetterReads } from './letter-store.js';
 import { isMember, isRoomArchived, liveLead } from './rooms.js';
+import { SCHEDULED_SESSION_GUIDANCE } from './scheduled-session.js';
 import { ensureStateDir } from './state-dir.js';
 import { readMap, workPaths } from './store.js';
 import { agentDecisions, participantLabel, sessionMention } from './thread.js';
@@ -136,6 +137,7 @@ const SECTION_NAMES = new Map([
  */
 export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads): string {
   const session = sessionOf(map, sessionId);
+  if (session.scheduledAgent === true) return scheduledBrief(map, session);
   if (isOwnSession(session)) return ownBrief(map, session);
   const lines: string[] = [
     `# Workspace ${map.work.id} — ${field('title', map.work.title, CONTEXT_LIMITS.title, 'get_map {field: "title"}')}`,
@@ -290,6 +292,22 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
   }
 
   lines.push('## Rules', '', RULES, '');
+  return revisionedBrief(lines);
+}
+
+/** Сессия таймера получает задачу целиком, без ссылок на карту и инструкции для участников комнат. */
+function scheduledBrief(map: WorkMap, session: WorkSession): string {
+  const title = markedExcerpt(map.work.title, CONTEXT_LIMITS.title).text;
+  const label = markedExcerpt(session.label, CONTEXT_LIMITS.label).text;
+  const lines = [`# Workspace ${map.work.id} — ${title}`, ''];
+  if (map.work.goal !== '') lines.push(`Goal: ${map.work.goal}`, '');
+  lines.push(`## Your session: ${session.id} — ${label}`, '');
+  if (session.task !== '') lines.push(`Task: ${session.task}`, '');
+  lines.push('## Rules', '', SCHEDULED_SESSION_GUIDANCE, '');
+  return revisionedBrief(lines);
+}
+
+function revisionedBrief(lines: string[]): string {
   // Ревизия считается по всему тексту без своей строки и стоит сразу под заголовком.
   const revision = textHash(lines.join('\n'));
   const text = [lines[0] as string, `Brief revision: ${revision}`, ...lines.slice(1)].join('\n');
@@ -309,10 +327,7 @@ function ownBrief(map: WorkMap, session: WorkSession): string {
   if (session.task !== '') lines.push(`Task: ${cut(session.task, CONTEXT_LIMITS.task)}`, '');
   lines.push(`Copy: a separate copy of the project at ${session.workspace!.kind === 'clone' ? session.workspace!.sha : ''}; Parley captures this folder into a branch after report(done); do not commit, do not touch git, do not write outside this folder. Use .parley-tmp inside this copy as your only temporary directory; it and the root folders .omc, .omx, .claude, .codex and .agents are not captured. Folder: \`${session.workspace!.path}\`.`, '');
   lines.push('## Rules', '', OWN_BRIEF_RULES, '');
-  const revision = textHash(lines.join('\n'));
-  const text = [lines[0] as string, `Brief revision: ${revision}`, ...lines.slice(1)].join('\n');
-  assertWithinBudget('brief', text, BRIEF_MAX_BYTES);
-  return text;
+  return revisionedBrief(lines);
 }
 
 export interface BriefLoad {

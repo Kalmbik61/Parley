@@ -39,6 +39,7 @@ import { agentFileText } from '../parley-agents/file.js';
 import { agentsDir } from '../parley-agents/catalog.js';
 import { setResult } from './map.js';
 import { defaultSessionName } from './names.js';
+import { OWN_SESSION_TOOLS } from './own-session.js';
 import { submitPlanItem } from './plans.js';
 import { resolveProposal, setProposal } from './proposals.js';
 import { addRoom } from './rooms.js';
@@ -2019,6 +2020,58 @@ describe('открытые задания комнаты в слое сесси�
 });
 
 describe('scheduled session launch profile', () => {
+  it.each([
+    ['claude', 'launch'], ['claude', 'resume'], ['codex', 'launch'], ['codex', 'resume'],
+  ] as const)('uses only available Parley tools in the actual %s %s prompts', async (provider, mode) => {
+    const binary = provider.toUpperCase();
+    setEnv(`PARLEY_${binary}_BIN`, undefined);
+    setEnv(`HARNAS_${binary}_BIN`, undefined);
+    setEnv('HOME', home);
+    setEnv('CODEX_HOME', path.join(home, 'codex'));
+    const cwd = await realpath(project);
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    await mkdir(agentsDir(home), { recursive: true });
+    await writeFile(path.join(agentsDir(home), 'scheduled.md'), agentFileText({
+      name: 'Scheduled', description: 'Checks files', tools: [], mode: 'session', instructions: 'Inspect the requested files.',
+    }));
+    const { work } = await createWork(project, { title: 'Timers', goal: '' });
+    const originalTask = 'Check the original file.';
+    const sessionId = await createPendingSession(project, work.id, {
+      provider, label: 'Scheduled', task: originalTask,
+      origin: 'board', scheduledAgent: true, role: { source: 'parley', name: 'scheduled' },
+    });
+    const task = mode === 'launch' ? originalTask : 'Check the updated file.';
+    const nativeId = 'c0ffee00-1111-2222-3333-444455556666';
+    if (mode === 'resume') {
+      if (provider === 'claude') await claudeTranscript(nativeId);
+      await updateMap(project, work.id, map => {
+        const row = map.sessions.find(session => session.id === sessionId)!;
+        row.task = task;
+        row.providerSessionId = nativeId;
+      });
+    }
+
+    const planner = mode === 'launch' ? planLaunch : planResume;
+    const plan = await planner(project, work.id, await sessionOf(work.id, sessionId), {
+      trust: { project: cwd, cwd }, ...(mode === 'resume' ? { prompt: 'INBOX POINTER' } : {}),
+    });
+    const layer = provider === 'claude'
+      ? plan.args[plan.args.indexOf('--append-system-prompt') + 1]
+      : parseTomlAssignment(plan.args.find(arg => arg.startsWith('developer_instructions='))!).value;
+    const prompt = plan.args.at(-1);
+    const toolList = /Your Parley tools are ([^.]+)\./.exec(String(layer))?.[1];
+    expect(toolList?.split(/, | and /)).toEqual(OWN_SESSION_TOOLS);
+    expect(layer).not.toMatch(/get_map|publish_agent_plan|send_message|read_guide|plan_tasks/);
+    expect(prompt).not.toMatch(/get_map|publish_agent_plan|send_message|read_guide|plan_tasks/);
+    expect(prompt).toContain(`Task: ${task}`);
+    if (mode === 'resume') {
+      expect(plan.args).toContain(provider === 'claude' ? '--resume' : 'resume');
+      expect(prompt).toContain('Your brief changed');
+      expect(prompt).not.toContain(originalTask);
+      expect(prompt).toMatch(/\n\nINBOX POINTER$/);
+    }
+  });
+
   it.each([false, true])('delivers one isolated Codex profile on launch and resume (readOnly=%s)', async (readOnly) => {
     setEnv('PARLEY_CODEX_BIN', undefined);
     setEnv('HARNAS_CODEX_BIN', undefined);
