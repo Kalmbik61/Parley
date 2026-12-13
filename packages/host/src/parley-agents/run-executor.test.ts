@@ -173,6 +173,44 @@ it('собирает одну очищенную заметку между вы�
   expect(addNote.mock.calls).toEqual([['run-1', 'Read [redacted]'], ['run-1', 'Before HTTP'], ['run-1', 'Finished']]);
 });
 
+it('запуск под общей песочницей: токен отозван на выходе CLI, а не когда закрылись трубы', async () => {
+  const issued: string[] = [];
+  const real = createRunTokens(() => 7);
+  const tokens: RunTokens = { ...real, issue: (...args) => { const token = real.issue(...args); issued.push(token); return token; } };
+  let afterExit: unknown = 'not asked';
+  const execute = createRunExecutor({
+    home,
+    providers: async () => ({ qwen: PROVIDERS.qwen }),
+    ready: async () => null,
+    version: async () => '9.0.0',
+    launchEnv: async () => ({ PATH: '/usr/bin' }),
+    binary: async (command) => `/bin/${command}`,
+    tokens,
+    endpointUrl: () => 'http://127.0.0.1:9/agent-run',
+    shared: {
+      admit: async () => null,
+      reap: async () => ({ ok: true, killed: 0, left: 0 }),
+      prepare: async (input) => ({
+        command: '/usr/bin/sandbox-exec', args: [], env: {}, cwd: input.clonePath, runService: 'dev.parley.own.test', attempt: path.dirname(input.clonePath),
+        state: path.join(path.dirname(input.clonePath), 'state'), proxy: { port: 1, refusals: () => [], close: async () => {} }, finish: async () => null,
+      }),
+    },
+    // CLI вышел, а трубы ещё открыты: `done` не приходит, пока их держит потомок.
+    run: ((spec: TurnSpec): TurnHandle => ({
+      pid: 4242,
+      cancel: () => {},
+      done: Promise.resolve().then(() => {
+        spec.exit?.(0, null);
+        afterExit = tokens.admissionOf(issued[0]!);
+        return { ok: true } as TurnEnd;
+      }),
+    })) as unknown as NonNullable<RunExecutorDeps['run']>,
+  });
+  await execute(request({ provider: 'qwen' })).done;
+  expect(issued).toHaveLength(1);
+  expect(afterExit).toBeNull();
+});
+
 describe('вход вырезается раньше обрезки текста', () => {
   it('«последние слова»: хвост, начавшийся посередине токена, его остаток не оставляет', async () => {
     let token = '';

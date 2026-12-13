@@ -7,6 +7,7 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  AGENT_RUN_MCP_NAME,
   agentReadAdapter,
   OwnLoginError,
   parseAgentReadLine,
@@ -21,7 +22,7 @@ import type { AppLocale } from '@parley/core/i18n';
 import { hostText, type HostText } from '../host-text.js';
 import type { HeldLogins } from '../own-sandbox/held-login.js';
 import { watchKimiRun } from '../own-sandbox/kimi-run.js';
-import { qwenExitFault, qwenWaitFault } from '../own-sandbox/qwen-run.js';
+import { qwenExitFault, qwenToolsFault, qwenWaitFault } from '../own-sandbox/qwen-run.js';
 import { cliErrorLine, cliLine, OWN_OUTPUT_TAIL, type OwnRunFault } from '../own-sandbox/run-fault.js';
 import { parleyServerRoots, prepareOwnSandboxRun } from '../own-sandbox/run.js';
 import { reapOwnSandbox } from '../pty/own-reaper.js';
@@ -127,6 +128,7 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
   let usage: RunUsage | null = null;
   let stopped: OwnRunFault | null = null;
   let code: number | null = null;
+  let signal: NodeJS.Signals | null = null;
   let exit: () => void = () => {};
   const exited = new Promise<void>((resolve) => { exit = resolve; });
   let reaped: Promise<string | null> | undefined;
@@ -140,6 +142,7 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
     bound: async () => {},
     event: () => {},
     clean,
+    server: AGENT_RUN_MCP_NAME,
     row(row) {
       // Расход Kimi есть только в журнале: по записи на шаг.
       if (row.type !== 'usage.record' || row.usageScope !== 'turn') return;
@@ -166,7 +169,7 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
   const liveFault = (): OwnRunFault | null => {
     if (provider === 'kimi') stopped ??= kimi!.fault();
     // Qwen после отказа службы повторяет запрос без конца.
-    if (provider === 'qwen') stopped ??= qwenWaitFault(tail.replace(RETRY_NOTE, '')) ?? (signInRefused() ? { kind: 'sign-in' } : null);
+    if (provider === 'qwen') stopped ??= qwenToolsFault(tail) ?? qwenWaitFault(tail.replace(RETRY_NOTE, '')) ?? (signInRefused() ? { kind: 'sign-in' } : null);
     return stopped;
   };
 
@@ -176,7 +179,8 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
       if (said.kind === 'limit') return { kind: 'limit', line: cliLine(clean(said.message)) };
       return said.kind === 'sign-in' || signInRefused() ? { kind: 'sign-in' } : null;
     }
-    const journal = kimi?.fault() ?? null;
+    // Без инструментов агент не сдаст работу, даже если CLI закончил ход успехом.
+    const journal = kimi?.fault() ?? (provider === 'qwen' ? qwenToolsFault(tail) : null);
     if (journal !== null) return journal;
     if (done || code === null) return null;
     if (provider === 'qwen') return qwenExitFault(code, tail, signInRefused());
@@ -199,7 +203,9 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
     const failure = refused !== null ? { reason: 'start' as const, summary: refused }
       : known !== null ? { reason: known.reason, summary: known.text.in(deps.locale?.()) }
         : said !== null ? { reason: 'other' as const, summary: `The CLI reported an error: ${clean(said.message)}` }
-          : null;
+          // Свои остановки исполнитель называет сам раньше: сюда доходит только чужой сигнал.
+          : signal !== null && !done ? { reason: 'other' as const, summary: hostText('ownCliSignal', { signal }).in(deps.locale?.()) }
+            : null;
     return { usage, turnLimit, failure, survived };
   };
   let closing: Promise<SharedRunEnd> | undefined;
@@ -212,8 +218,9 @@ export async function startSharedRun(deps: SharedRunDeps, input: SharedRunInput)
         tail = clean(`${tail}${chunk}`).slice(-OWN_OUTPUT_TAIL);
         turnLimit ||= provider === 'qwen' && TURN_LIMIT.test(tail);
       },
-      exit(value) {
+      exit(value, killedBy) {
         code ??= value;
+        signal ??= killedBy ?? null;
         exit();
         // Потомок, переживший CLI, держал бы трубы открытыми до предела минут.
         void reap();

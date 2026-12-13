@@ -597,13 +597,15 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
     for (const name of names) {
       if (own.has(name)) continue;
       try {
+        const leftover = path.join(runsDir, name);
+        // Ссылка или файл вместо папки запуска: уборщику за ними ходить нельзя, удаляется сама запись.
         // Запуск в общей песочнице (Codex, Kimi, Qwen) мог оставить процессы: пока их не добили, папку не трогаем.
-        const survived = await reapOwnAttempt(path.join(runsDir, name));
+        const survived = (await lstat(leftover)).isDirectory() ? await reapOwnAttempt(leftover) : null;
         if (survived !== null) {
           deps.log?.(`agent runs: processes of ${name} outlived the previous host, the run folder is kept: ${survived}`);
           continue;
         }
-        await rm(path.join(runsDir, name), { recursive: true, force: true });
+        await rm(leftover, { recursive: true, force: true });
       } catch (error) {
         deps.log?.(`agent runs: could not remove the run folder ${name}: ${(error as Error).message}`);
       }

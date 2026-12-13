@@ -8,7 +8,7 @@ import { connect } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { agentFileText, agentRunMinVersion, openMemoryDb, PROVIDERS } from '@parley/core';
+import { agentFileText, agentRunMinVersion, MCP_SERVER_ENTRY, openMemoryDb, PROVIDERS, type OwnCliAdapter } from '@parley/core';
 import { labShell } from '../../test/codex-lab.js';
 import { kimiUnavailable } from '../../test/kimi-lab.js';
 import { qwenUnavailable } from '../../test/qwen-lab.js';
@@ -76,6 +76,18 @@ const SPECS: Record<ReadsProvider, Spec> = {
   },
 };
 
+/** Адаптер, у которого сервер MCP запуска указывает в пустоту. */
+function broken(adapter: OwnCliAdapter): OwnCliAdapter {
+  const lose = <T extends { text: string }>(files: T[] | undefined) => files?.map(file => ({ ...file, text: file.text.split(MCP_SERVER_ENTRY).join('/nonexistent/server.js') }));
+  return {
+    ...adapter,
+    seed: (input) => {
+      const seed = adapter.seed!(input);
+      return { ...seed, ...(seed.files === undefined ? {} : { files: lose(seed.files)! }), ...(seed.fixed === undefined ? {} : { fixed: lose(seed.fixed)! }) };
+    },
+  };
+}
+
 const portClosed = (port: number): Promise<boolean> => new Promise(resolve => {
   const socket = connect(port, '127.0.0.1');
   socket.once('connect', () => { socket.destroy(); resolve(false); });
@@ -103,7 +115,7 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
 
     interface Started { handle: RunHandle; runDir: string; prepared: () => OwnSandboxRun; notes: string[] }
 
-    async function start(request: Partial<RunRequest> = {}, over: { open?: boolean; productRoots?: boolean; shared?: Partial<SharedRunDeps> } = {}): Promise<Started> {
+    async function start(request: Partial<RunRequest> = {}, over: { open?: boolean; productRoots?: boolean; brokenServer?: boolean; shared?: Partial<SharedRunDeps> } = {}): Promise<Started> {
       await stand.signIn(provider);
       const home = path.join(stand.root, 'parley-home');
       const runId = request.runId ?? `run-${++count}`;
@@ -120,7 +132,8 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
           admit: async () => null, logins: stand.logins, directTools: async () => true,
           prepare: async (input) => {
             // Проба профиля: все встроенные инструменты CLI включены обратно.
-            const adapter = over.open === true ? opened(input.adapter) : input.adapter;
+            const picked = over.open === true ? opened(input.adapter) : input.adapter;
+            const adapter = over.brokenServer === true ? broken(picked) : picked;
             prepared = await prepare({ ...input, adapter, args: adapter.args });
             return prepared;
           },
@@ -194,6 +207,12 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
       expect(started.notes.join('')).toContain('[redacted]');
       expect(started.notes.join('')).not.toContain(fresh);
       expect(JSON.stringify(stand.journal.listSteps(runId))).not.toContain(fresh);
+    }, 120_000);
+
+    it.skipIf(provider === 'codex')('сервер parley-agent не поднялся, а CLI дошёл до конца хода — причина «инструменты не поднялись»', async () => {
+      spec.script(stand, [{ text: 'I have no tools.' }]);
+      const result = await ended(await start({}, { brokenServer: true }));
+      expect(result.end).toMatchObject({ state: 'failed', reason: 'other', summary: expect.stringContaining('the Parley tools did not start') });
     }, 120_000);
 
     it('выход без finish — no-result с последними словами', async () => {

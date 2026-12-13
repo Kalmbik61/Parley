@@ -21,8 +21,8 @@ export interface KimiRunWatch {
 }
 
 /** Причина, по которой продолжать запуск незачем. */
-export function kimiRowFault(row: WireRow, clean: (text: string) => string = text => text): OwnRunFault | null {
-  if (parleyCatalogChange(row) === null) return { kind: 'tools', line: cliLine(clean(typeof row.error === 'string' ? row.error : '')) };
+export function kimiRowFault(row: WireRow, clean: (text: string) => string = text => text, server?: string): OwnRunFault | null {
+  if (parleyCatalogChange(row, server) === null) return { kind: 'tools', line: cliLine(clean(typeof row.error === 'string' ? row.error : '')) };
   if (row.type !== 'turn.ended' || row.agentId !== 'main' || row.reason !== 'failed') return null;
   const error = record(row.error);
   const status = record(error?.details)?.statusCode;
@@ -41,6 +41,8 @@ export function watchKimiRun(input: {
   row?(row: WireRow): void;
   /** Вырезает вход из строки ошибки раньше, чем она обрезана. */
   clean?(text: string): string;
+  /** Имя сервера MCP, которым агент сдаёт работу; по умолчанию `parley`. */
+  server?: string;
 }): KimiRunWatch {
   const folder = path.join(input.home, 'sessions', workspaceKey(input.cwd));
   let wire: Awaited<ReturnType<typeof createKimiWire>> | undefined;
@@ -61,7 +63,7 @@ export function watchKimiRun(input: {
       const { rows, more, limitation } = await wire.read();
       blind ||= limitation !== undefined;
       for (const row of rows) {
-        fault ??= kimiRowFault(row, input.clean);
+        fault ??= kimiRowFault(row, input.clean, input.server);
         input.row?.(row);
         const event = projectKimiWire(row);
         if (event === undefined) continue;

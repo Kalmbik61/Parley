@@ -388,7 +388,14 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         halt();
         handle = run(sandboxed === null
           ? { command: binary, args: command!.args, env, cwd: workdir, parse, timeoutMs: limitMs }
-          : { ...sandboxed.spec, parse: parseShared, timeoutMs: limitMs }, onEvent);
+          : {
+            ...sandboxed.spec, parse: parseShared, timeoutMs: limitMs,
+            // CLI вышел, а трубы может держать его потомок: канал инструментов закрывается сразу, не дожидаясь их.
+            exit: (code, signal) => {
+              deps.tokens.revoke(request.runId);
+              sandboxed.spec.exit!(code, signal);
+            },
+          }, onEvent);
         // Тревога, пришедшая, пока `run` ещё не вернул ручку, или отмена в этот момент.
         if (stopNow() !== null) handle.cancel();
         // 7. pid — очереди, которая убьёт сироту после перезапуска хоста.
@@ -425,7 +432,8 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         if (stoppedBy?.kind === 'timeout') return failed('timeout', limitText, extra);
         if (seen.turnLimit || closed?.turnLimit === true) return failed('turn-limit', 'The run reached its turn limit without calling finish.', extra);
         const noResult = (): RunResult => failed('no-result', `The agent ended without calling finish.${tail === '' ? '' : ` Its last words: ${tail}`}`, extra);
-        if (end.ok) return noResult();
+        // Ход кончился без `finish`, но причина под песочницей бывает уже установлена (инструменты не поднялись).
+        if (end.ok) return closed?.failure ? failed(closed.failure.reason, closed.failure.summary, extra) : noResult();
         // Остановка по причине CLI (`provider`) отменой не считается: причину назовёт `run-shared.ts`.
         if (end.kind === 'cancelled' && stoppedBy?.kind !== 'provider') return { end: { state: 'interrupted', summary: 'The run was cancelled.' }, agentHash, ...extra };
         if (end.kind === 'timeout') return failed('timeout', limitText, extra);

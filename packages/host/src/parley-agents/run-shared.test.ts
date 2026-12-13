@@ -64,6 +64,12 @@ describe('читающий запуск: решения по потоку и в�
     expect(failure?.summary).not.toContain('fresh-access');
   });
 
+  it('CLI убит сигналом, не кончив ход, — причина называет сигнал', async () => {
+    const run = await start('qwen');
+    run.spec.exit!(null, 'SIGSEGV');
+    expect((await run.close(true)).failure).toMatchObject({ reason: 'other', summary: expect.stringContaining('SIGSEGV') });
+  });
+
   it('вход перестал годиться после допуска — тот же текст, что у own, на языке клиента', async () => {
     const refused = startSharedRun({
       admit: async () => null, locale: () => 'ru',

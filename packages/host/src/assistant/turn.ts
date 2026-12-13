@@ -21,8 +21,8 @@ export interface TurnSpec {
   /** Своя группа процессов: остановка шлёт сигнал всей группе, а не только CLI. */
   group?: boolean;
   stderr?(chunk: string): void;
-  /** Процесс CLI вышел (или не запустился); может прийти не один раз. */
-  exit?(code: number | null): void;
+  /** Процесс CLI вышел (или не запустился); может прийти не один раз. `signal` — вышел по сигналу. */
+  exit?(code: number | null, signal?: NodeJS.Signals | null): void;
 }
 
 export interface TurnHandle {
@@ -96,10 +96,10 @@ export function runTurn(spec: TurnSpec, onEvent: (event: AssistantStreamEvent) =
     stderr = (stderr + chunk).slice(-STDERR_TAIL);
     spec.stderr?.(chunk);
   });
-  child.on('exit', (code) => spec.exit?.(code));
+  child.on('exit', (code, signal) => spec.exit?.(code, signal));
   child.on('error', (error) => finish({ ok: false, kind: 'start', message: error.message }));
-  child.on('close', (code) => {
-    spec.exit?.(code);
+  child.on('close', (code, signal) => {
+    spec.exit?.(code, signal);
     if (stdout.trim() !== '') feed(stdout);
     stdout = '';
     const message = stderr.trim() === '' ? `the CLI exited with code ${code ?? -1}` : stderr.trim();
