@@ -86,7 +86,10 @@ export function createRunEndpoint(options: RunEndpointOptions): RunEndpoint {
 
   function handle(name: string, req: IncomingMessage, res: ServerResponse): void {
     // 1. Токена нет или он ничей.
-    const caller = authenticate(headerOf(req, 'authorization'));
+    const authorization = headerOf(req, 'authorization');
+    const caller = authenticate(authorization);
+    // Запуск мог кончиться, пока шёл запрос: его фильтр журнала уже снят, текст запроса и ответа писать нельзя.
+    const live = (): boolean => authenticate(authorization) !== null;
     if (caller === null) {
       refuse(req, res, 401, 'token');
       return;
@@ -114,7 +117,7 @@ export function createRunEndpoint(options: RunEndpointOptions): RunEndpoint {
       return options.journal?.beginTool(caller.runId, name, args);
     };
     const end = (seq: number | null | undefined, ok: boolean, output: string): void => {
-      if (seq != null) options.journal?.endTool(caller.runId, seq, ok, output);
+      if (seq != null) options.journal?.endTool(caller.runId, seq, ok, live() ? output : '');
     };
     const limit = (): void => {
       // Шаг «limit» пишется один на серию: иначе агент, повторяющий вызов, растил бы журнал без предела («step 215 of at most 200»).
@@ -165,6 +168,10 @@ export function createRunEndpoint(options: RunEndpointOptions): RunEndpoint {
       }
       if (!isRecord(args)) {
         refuse(req, res, 400, 'json', caller.runId);
+        return;
+      }
+      if (!live()) {
+        refuse(req, res, 401, 'token', caller.runId);
         return;
       }
       // 7. `finish` — на самом маршруте, исполнителю он не уходит.

@@ -179,6 +179,9 @@ export function parleyCodeRoots(entry: string = MCP_SERVER_ENTRY, execPath: stri
 /**
  * Корни для читающего запуска (13.4). Проект может быть самой рабочей копией Parley, а разрешение её корня сняло бы запрет
  * проекта; читающему CLI из неё нужно только то, что грузит сервер MCP: зависимости и сборка двух пакетов.
+ * Исключение, только в разработке: когда проект — сама эта копия, CLI всё же читает внутри проекта то, что здесь
+ * перечислено (`node_modules` корня; `dist`, `node_modules` и `package.json` пакетов `core` и `protocol`). У
+ * установленного приложения код Parley лежит вне проекта.
  */
 export function parleyServerRoots(entry: string = MCP_SERVER_ENTRY, execPath: string = process.execPath): string[] {
   const [node, root] = parleyCodeRoots(entry, execPath) as [string, string];
