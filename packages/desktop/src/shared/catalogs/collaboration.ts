@@ -551,7 +551,7 @@ const en = {
         permissions: {
           reads: 'Saving lets the agent read and report with its configured tools. Requests for additional access are denied.',
           session: 'Saving uses the scheduled session’s restricted permissions. Requests for additional access are denied.',
-          claude: 'Claude can read and make permitted edits in the working folder. Shell commands and requests for additional access are denied.',
+          claude: 'Claude can read and make permitted edits in the working folder. Without shell access, Claude cannot run git, gh, or tests. Requests for additional access are denied.',
           codex: 'Codex runs commands with the network disabled and writes confined to the working folder. Read-only roles stay read-only. Requests for additional access are denied.',
           own: 'Saving lets the agent work in an isolated copy. Requests for additional access stop the run.',
         },
@@ -1348,7 +1348,7 @@ const ru = {
         permissions: {
           reads: 'Сохранение разрешает агенту читать и отчитываться настроенными инструментами. Запросы на дополнительные права отклоняются.',
           session: 'Сессия по расписанию получает ограниченные права. Запросы на дополнительные права отклоняются.',
-          claude: 'Claude может читать и вносить разрешённые правки в рабочей папке. Команды оболочки и запросы на дополнительные права отклоняются.',
+          claude: 'Claude может читать и вносить разрешённые правки в рабочей папке. Без доступа к оболочке Claude не может запускать git, gh и тесты. Запросы на дополнительные права отклоняются.',
           codex: 'Codex выполняет команды без доступа к сети и пишет только в рабочую папку. Роли с доступом только на чтение сохраняют это ограничение. Запросы на дополнительные права отклоняются.',
           own: 'Сохранение разрешает агенту работать в изолированной копии. Запрос дополнительных прав останавливает запуск.',
         },

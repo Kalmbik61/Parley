@@ -379,21 +379,39 @@ it('правка Session сохраняет модель после providers.ch
   await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({ id: 's1', provider: 'codex', model: 'gpt' }));
 });
 
-it('подсказка таймера Session описывает возможности выбранного семейства CLI', async () => {
+it('подсказка таймера Session меняется с провайдером и видна над кнопками вне прокрутки', async () => {
   addSession();
+  addOwn();
   const codex = { ...PROVIDERS[1]!, family: 'codex' as const };
-  const claudeAccount = {
-    ...codex, id: 'claude-team', label: 'Claude account', family: 'claude' as const,
+  const claudeAccount: Row = {
+    ...codex, id: 'claude-team', label: 'Claude account', family: 'claude',
+    agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: true } },
   };
-  setup(null, [codex, claudeAccount]);
+  const { onClose } = setup(null, [codex, claudeAccount]);
   await ready();
-  await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Reviewer');
-  expect(screen.getByText(/Codex.*network.*working folder/i)).toBeTruthy();
+  expect(screen.getByText(L.permissions.reads)).toBeTruthy();
+  expect(screen.queryByText(L.permissions.claude)).toBeNull();
+  const agent = screen.getByRole('combobox', { name: L.agent });
+  await chooseOption(agent, 'Reviewer');
+  task('Review');
+  expect(screen.getByText(L.permissions.codex)).toBeTruthy();
   await chooseOption(screen.getByRole('combobox', { name: R.provider }), 'Claude account');
-  expect(screen.getByText(/Claude.*Shell commands.*denied/i)).toBeTruthy();
-  expect(screen.queryByText(/Codex.*network.*working folder/i)).toBeNull();
+  const warning = screen.getByText(L.permissions.claude);
+  expect(warning.closest('.overflow-y-auto')).toBeNull();
+  expect(warning.parentElement).toBe(save().closest('[data-dialog-footer]'));
+  expect(warning).toBe(warning.parentElement?.querySelector('[data-schedule-permissions]'));
+  expect(warning.compareDocumentPosition(save()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(warning.textContent).toContain('Without shell access, Claude cannot run git, gh, or tests.');
+  expect(screen.queryByText(L.permissions.codex)).toBeNull();
+  expect(save().disabled).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: L.column }));
-  expect(screen.queryByText(/Claude.*Shell commands.*denied/i)).toBeNull();
+  expect(screen.queryByText(L.permissions.claude)).toBeNull();
+  expect(screen.getByRole('dialog').querySelector('[data-schedule-permissions]')).toBeNull();
+  await chooseOption(agent, 'Bug fixer');
+  expect(screen.getByText(L.permissions.own)).toBeTruthy();
+  expect(screen.queryByText(L.permissions.claude)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: L.back }));
+  expect(onClose).toHaveBeenCalledOnce();
 });
 
 it('статус scheduledSession нужен только таймеру Session, правило колонки сохраняет прежнюю готовность', async () => {

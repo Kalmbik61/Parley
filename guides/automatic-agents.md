@@ -377,10 +377,10 @@ What an agent can see and do:
 - **Reads and reports** can read files that git tracks and the git log, as far as you ticked **Files** and **Git history**. It has
   no shell, cannot edit, and gets no other tools. Secrets committed to git are readable.
 - A **Works in a session** timer uses a restricted session, including when you click **Run now** on its row. Claude can read
-  and make permitted edits within the working folder. Codex confines writes to the working folder and runs commands with
-  networking disabled. Read-only roles keep their limits. Requests outside the profile are denied. When Parley receives an
-  approval request, it stops the run and records the reason in **Runs**. The CLI can also deny an operation directly and the
-  agent can describe that limit in its report.
+  and make permitted edits within the working folder. Without shell access, Claude cannot run `git`, `gh`, or tests.
+  Codex confines writes to the working folder and runs commands with networking disabled. Read-only roles keep their limits.
+  Requests outside the profile are denied. When Parley receives an approval request, it stops the run and records the reason
+  in **Runs**. The CLI can also deny an operation directly and the agent can describe that limit in its report.
 - **Run a different task**, **Assign an agent** and column rules use the CLI's ordinary session permissions in
   **Works in a session** mode, with the usual approval prompts.
 - **Works on its own** edits its copy without asking. Any question, approval request, sign-in prompt or usage limit stops it, and

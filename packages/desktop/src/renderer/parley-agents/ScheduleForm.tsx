@@ -206,7 +206,6 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
               <div className="space-y-1 text-xs text-muted-foreground sm:col-span-2">
                 {!card && budget !== null && <p>{L.budget(Math.round(budget.spentMinutes), budget.limitMinutes, Math.ceil(budget.reservedMinutes))}</p>}
                 <p>{F.limits} {card && F.boardLimits}</p>
-                <p>{F.permissions[permissionProfile]}</p>
               </div>
             </>
           ) : (
@@ -228,12 +227,15 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
             <TaskField value={task} disabled={busy} onChange={setTask} {...(kind === 'column' ? { label: F.rulePrompt, hint: F.columnHint } : {})} />
           </div>
         </div>
-        <DialogFooter className="sm:flex-col">
+        <DialogFooter className={kind === 'timer' ? 'flex-col sm:flex-col' : 'sm:flex-col'}>
           {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
           {problem !== null ? <p role="alert" className="text-xs text-destructive" data-schedule-problem>{problem}</p> : (
             <p className="text-xs text-muted-foreground" data-schedule-notes>
               {[F.whileOpen, ...(kind === 'timer' ? [F.expires(expiresDays), ...(id !== null ? [F.editResets] : [])] : [])].join(' ')}
             </p>
+          )}
+          {kind === 'timer' && (
+            <p className="text-xs text-muted-foreground" data-schedule-permissions>{F.permissions[permissionProfile]}</p>
           )}
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" disabled={!canSave} onClick={() => void save()}>{pending ? F.saving : F.save}</Button>
