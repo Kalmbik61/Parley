@@ -7,6 +7,7 @@ import type { Room, WindowWorkEntry } from '@parley/core';
 import { setAppLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { DEFAULT_UI } from '../../shared/ui-types.js';
+import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
 import { EMPTY_HISTORY } from '../layout/history.js';
 import { useLayoutStore } from '../layout/store.js';
 import { REQUIRED_METHODS } from '../lib/capabilities.js';
@@ -17,12 +18,13 @@ import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
 import { useHostStore } from '../store/host.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
-import { activityMap, makeActivity, makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { activityMap, makeActivity, makeRoom, makeSession, makeSwarm, makeWork } from '../test-utils/work-fixtures.js';
 import { useSidebarSectionsStore, useSidebarSectionsSync } from './use-sidebar-sections.js';
 import { emptySelection, selectionId, useMultiSelectionStore } from './selection.js';
 import { Palette } from '../palette/Palette.js';
 import { usePaletteStore } from '../palette/store.js';
 import { WorkSidebar, type WorkSidebarProps } from './WorkSidebar.js';
+import { useAgentGroups } from './agent-groups.js';
 
 /**
  * Отрисовки карточек (раунд исправлений 1 куска 3.3): Profiler ставится ВНУТРИ `memo`
@@ -100,10 +102,13 @@ beforeEach(() => {
     ui: DEFAULT_UI,
     sidebarHovering: false,
     sidebarHolds: {},
+    archivedShownProjects: [],
+    roomExpanded: {},
     dialogs: { newWork: { open: false, projectPath: null, title: '' }, newSession: { open: false, work: null, room: false }, settings: false, mergeRoom: null, restartHost: false },
   });
   useLayoutStore.setState({ activeWorkKey: null, layouts: {}, hydrated: {}, pending: {}, history: EMPTY_HISTORY, mru: {}, navigating: false });
   useSidebarSectionsStore.setState({ sections: [], attention: {} });
+  useAgentGroups.setState({ collapsed: {}, closedShown: {} });
 });
 
 afterEach(() => {
@@ -115,6 +120,91 @@ afterEach(() => {
 });
 
 describe('WorkSidebar — состав (тест 5)', () => {
+  it('группа Agents показывает только отдельные сессии Parley и сохраняет порядок клавиш', () => {
+    const role = { source: 'parley', name: 'reviewer' } as const;
+    const entry = makeWork('w-agents', {
+      rooms: [{ ...makeRoom('r-one', 'Room'), members: ['s-room'] }],
+      swarms: [makeSwarm('sw-one', 's-swarm')],
+      sessions: [
+        makeSession('s-human', 'reviewer'),
+        makeSession('s-agent', 'Agent', { role, parent: 's-human' }),
+        makeSession('s-child', 'Child', { parent: 's-agent' }),
+        makeSession('s-child-agent', 'Child agent', { role, parent: 's-agent' }),
+        makeSession('s-builtin', 'Builtin', { role: { source: 'builtin', name: 'reviewer' } }),
+        makeSession('s-room', 'Room agent', { role }),
+        makeSession('s-swarm', 'Swarm agent', { role }),
+        makeSession('s-own', 'Live own', {
+          role,
+          origin: 'board',
+          workspace: { kind: 'clone', path: '/tmp/example', branch: 'example', sha: 'abc' },
+        }),
+      ],
+    });
+    const key = keyOf(entry);
+    setWorks([entry]);
+    useUiStore.getState().setRoomExpanded(`${key}/r-one`, true);
+    useLayoutStore.setState({ activeWorkKey: key });
+    const onOpenSession = vi.fn();
+    render(<Harness onOpenSession={onOpenSession} />);
+
+    const card = list().querySelector<HTMLElement>('[data-work-key]')!;
+    const idsIn = (element: Element): string[] =>
+      [...element.querySelectorAll<HTMLElement>('[data-session-id]')].map((row) => row.dataset.sessionId!);
+    const group = card.querySelector('[data-agent-sessions-list]')!;
+    expect(idsIn(group)).toEqual(['s-agent', 's-child-agent']);
+    expect(idsIn(card)).toEqual(['s-human', 's-child', 's-builtin', 's-room', 's-agent', 's-child-agent']);
+    const swarm = card.querySelector<HTMLElement>('[data-swarm-row="sw-one"]')!;
+    fireEvent.click(swarm);
+    expect(swarm.querySelector('[data-swarm-member="s-swarm"]')).toBeTruthy();
+    expect(useMultiSelectionStore.getState().order.filter((row) => row.kind === 'session').map((row) => row.id)).toEqual(idsIn(card));
+    const ownRef = { projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: 's-own' };
+    expect(applyFocusTarget({ kind: 'session', ref: ownRef }, buildFocusTargetDeps())).toBe(false);
+    const room = card.querySelector<HTMLElement>('[data-session-id="s-room"]')!;
+    act(() => room.focus());
+    fireEvent.keyDown(room, { key: 'ArrowDown' });
+    expect(document.activeElement?.getAttribute('data-session-id')).toBe('s-agent');
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter' });
+    expect(onOpenSession).toHaveBeenCalledWith(key, 's-agent');
+  });
+
+  it.each(['active', 'archived', 'done'] as const)('Open session раскрывает проект, Agents и Closed по полному ref (%s)', (status) => {
+    const role = { source: 'parley', name: 'reviewer' } as const;
+    const one = makeWork('w-same', {
+      projectPath: '/tmp/one',
+      sessions: [makeSession('s-same', 'Other agent', { role })],
+    });
+    const two = makeWork('w-same', {
+      projectPath: '/tmp/two',
+      status,
+      sessions: [makeSession('s-same', 'Closed agent', { role, lifecycle: 'closed' })],
+    });
+    const key = keyOf(two);
+    setWorks([one, two]);
+    useUiStore.setState({
+      ui: {
+        ...DEFAULT_UI,
+        collapsedProjects: [two.projectPath],
+        hiddenProjects: status === 'archived' ? [two.projectPath] : [],
+        showDoneWorks: status !== 'done',
+      },
+    });
+    useAgentGroups.getState().showAgents(key, false);
+    render(<Harness />);
+    expect(screen.queryByText('Closed agent')).toBeNull();
+
+    act(() => {
+      const ref = { projectPath: two.projectPath, workId: two.map.work.id, sessionId: 's-same' };
+      expect(applyFocusTarget({ kind: 'session', ref }, { ...buildFocusTargetDeps(), whenShown: async () => false })).toBe(true);
+      useLayoutStore.getState().hydrate(key, null);
+    });
+
+    const card = list().querySelector(`[data-work-key="${key}"]`);
+    expect(card?.querySelector('[data-agent-sessions]')?.getAttribute('aria-expanded')).toBe('true');
+    expect(card?.querySelector('[data-closed-agent-sessions]')?.getAttribute('aria-expanded')).toBe('true');
+    expect(card?.querySelector('[data-closed-agent-sessions-list] [data-session-id="s-same"]')?.getAttribute('data-selected')).toBe('true');
+    expect(list().querySelector(`[data-work-key="${keyOf(one)}"] [data-session-id="s-same"]`)?.getAttribute('data-selected')).toBe('false');
+  });
+
   it.each([
     ['en', ['1 session', '2 sessions', '5 sessions', '11 sessions', '21 sessions', '22 sessions']],
     ['ru', ['1 сессия', '2 сессии', '5 сессий', '11 сессий', '21 сессия', '22 сессии']],

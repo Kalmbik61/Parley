@@ -38,9 +38,9 @@
  * `showArchivedRooms`), → и ← клавиатуры сайдбара раскрывают и сворачивают оба блока разом.
  */
 
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useRef, useState, type ReactNode } from 'react';
 import { create } from 'zustand';
-import { AtSign, ChevronDown, ChevronUp, Hash, Mail, Plus } from 'lucide-react';
+import { AtSign, Bot, ChevronDown, ChevronUp, Hash, Mail, Plus } from 'lucide-react';
 import type { SessionLifecycle, WindowWorkEntry } from '@parley/core';
 import { sessionDotStateWithNeed, type DotState } from '@parley/core/session-state';
 import { refKey } from '@parley/protocol';
@@ -67,7 +67,8 @@ import { RoomRow } from './RoomRow.js';
 import { RoomsMenu } from './RoomsMenu.js';
 import { SessionRow } from './SessionRow.js';
 import { SwarmRow } from './SwarmRow.js';
-import { archivedRows, cardRows, closedRows, NO_GUIDES, treeGuides, type CardRoomRow, type CardRow, type TreeGuide } from './sort.js';
+import { useAgentGroups } from './agent-groups.js';
+import { NO_GUIDES, treeGuides, workRows, type CardRoomRow, type CardRow, type TreeGuide } from './sort.js';
 import { useCursorStop } from './use-sidebar-keys.js';
 import { selectionReset } from './selection.js';
 
@@ -171,6 +172,8 @@ export const WorkCard = memo(function WorkCard({
   const key = workKey(projectPath, map.work.id);
   const expanded = useExpandedClosed((state) => state.keys[key] === true);
   const archivedShown = useExpandedArchived((state) => state.keys[key] === true);
+  const agentsShown = useAgentGroups((state) => state.collapsed[key] !== true);
+  const closedAgentsShown = useAgentGroups((state) => state.closedShown[key] === true);
   const [renaming, setRenaming] = useState(false);
   const stop = useCursorStop(key, null, active);
   // Без `works.rename` у хоста нет ни пункта меню, ни двойного клика (спека 3.2).
@@ -197,13 +200,10 @@ export const WorkCard = memo(function WorkCard({
 
   const tree = treeOrder(map.sessions);
   const closedCount = tree.filter(({ session }) => session.lifecycle === 'closed').length;
-  // Строки карточки: сессии и комнаты на месте своих участников; закрытые сессии — в блоке «Closed sessions».
-  const rows = cardRows(map);
-  // Линии дерева от родителя к дочерним сессиям — по основным строкам; у архивных комнат их нет.
-  const guides = treeGuides(rows);
-  // Блок закрытых и блок архивных комнат: число в заголовке — число строк блока, а в DOM строки только у раскрытого.
-  const closed = closedRows(map);
-  const archived = archivedRows(map);
+  const { main: rows, agents, closedAgents, closed, archived } = useMemo(() => workRows(map), [map]);
+  const guides = useMemo(() => treeGuides(rows), [rows]);
+  const agentGuides = useMemo(() => treeGuides(agents), [agents]);
+  const hasAgents = agents.length + closedAgents.length > 0;
   // «N сессий» — открытые, как в макете спеки 6.3: закрытые считает заголовок «Closed sessions».
   const openCount = tree.length - closedCount;
 
@@ -290,14 +290,14 @@ export const WorkCard = memo(function WorkCard({
     secondary,
   );
   const renderBlock = (
-    id: 'closed-sessions' | 'archived-rooms',
+    id: 'closed-sessions' | 'archived-rooms' | 'agent-sessions' | 'closed-agent-sessions',
     title: string,
     hideLabel: string,
     count: number,
     shown: boolean,
     after: boolean,
     toggle: (shown: boolean) => void,
-    blockRows: JSX.Element[],
+    blockRows: ReactNode,
   ): JSX.Element => (
     <>
       <button
@@ -311,11 +311,12 @@ export const WorkCard = memo(function WorkCard({
         className={cn(toggleClass, after ? 'mt-px' : 'mt-1.5')}
       >
         <ChevronDown className={cn('mr-1 size-[13px] shrink-0', !shown && '-rotate-90')} aria-hidden="true" />
+        {id === 'agent-sessions' ? <Bot className="mr-1 size-[13px] shrink-0 text-(--color-accent-2-700)" aria-hidden="true" /> : null}
         <span className="min-w-0 truncate">{title}</span>
         <span className="ml-1 shrink-0 tabular-nums">{count}</span>
       </button>
       {shown ? (
-        <div role="group" {...{ [`data-${id}-list`]: '' }} className="mt-px flex flex-col gap-px">
+        <div role="group" {...{ [`data-${id}-list`]: '' }} className={cn('mt-px flex flex-col gap-px', id === 'agent-sessions' && 'pl-2')}>
           {blockRows}
         </div>
       ) : null}
@@ -454,8 +455,14 @@ export const WorkCard = memo(function WorkCard({
           {rows.map((row, index) => renderRow(row, guides[index] ?? NO_GUIDES))}
         </div>
       ) : null}
-      {closed.length > 0 ? renderBlock('closed-sessions', S.sidebar.closedSessions, S.sidebar.hideClosed, closed.length, expanded, rows.length > 0, (shown) => showClosedSessions(key, shown), closed.map((row) => renderRow(row, NO_GUIDES))) : null}
-      {archived.length > 0 ? renderBlock('archived-rooms', S.sidebar.archivedRooms, S.sidebar.hideArchivedRooms, archived.length, archivedShown, rows.length > 0 || closed.length > 0, (shown) => showArchivedRooms(key, shown), archived.map((row) => renderRoomRow(row))) : null}
+      {hasAgents ? renderBlock('agent-sessions', S.sidebar.agentSessions, S.sidebar.hideAgents, agents.length + closedAgents.length, agentsShown, rows.length > 0, (shown) => useAgentGroups.getState().showAgents(key, shown), (
+        <>
+          {agents.map((row, index) => renderRow(row, agentGuides[index] ?? NO_GUIDES))}
+          {closedAgents.length > 0 ? renderBlock('closed-agent-sessions', S.sidebar.closedAgentSessions, S.sidebar.hideClosed, closedAgents.length, closedAgentsShown, agents.length > 0, (shown) => useAgentGroups.getState().showClosedAgents(key, shown), closedAgents.map((row) => renderRow(row, NO_GUIDES))) : null}
+        </>
+      )) : null}
+      {closed.length > 0 ? renderBlock('closed-sessions', S.sidebar.closedSessions, S.sidebar.hideClosed, closed.length, expanded, rows.length > 0 || hasAgents, (shown) => showClosedSessions(key, shown), closed.map((row) => renderRow(row, NO_GUIDES))) : null}
+      {archived.length > 0 ? renderBlock('archived-rooms', S.sidebar.archivedRooms, S.sidebar.hideArchivedRooms, archived.length, archivedShown, rows.length > 0 || hasAgents || closed.length > 0, (shown) => showArchivedRooms(key, shown), archived.map((row) => renderRoomRow(row))) : null}
       {active && map.work.status === 'active' ? (
         <button
           type="button"
@@ -467,7 +474,7 @@ export const WorkCard = memo(function WorkCard({
           className={cn(
             // Основной цвет на hover — явно, как у заголовков блоков выше: в приглушённом поддереве он равен вторичному.
             'flex h-6 w-full items-center gap-1.5 rounded-full pl-[26px] text-left text-[11px] hover:bg-foreground/6 hover:text-(--color-text)',
-            rows.length > 0 || closed.length > 0 || archived.length > 0 ? 'mt-px' : 'mt-1.5',
+            rows.length > 0 || hasAgents || closed.length > 0 || archived.length > 0 ? 'mt-px' : 'mt-1.5',
             secondary,
           )}
         >

@@ -41,6 +41,7 @@ import { useSidebarKeys } from './use-sidebar-keys.js';
 import { useSidebarAttention, useSidebarSections } from './use-sidebar-sections.js';
 import { AgentsNavItem } from './AgentsNavItem.js';
 import { BoardNavItem } from './BoardNavItem.js';
+import { useAgentGroups } from './agent-groups.js';
 import { showArchivedRooms, showClosedSessions, WorkCard, useExpandedArchived, useExpandedClosed } from './WorkCard.js';
 
 export interface WorkSidebarProps {
@@ -158,6 +159,7 @@ export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail,
   // и pruning набора. Порядок данных, а не DOM: виртуальный unmount карточки набор не роняет.
   const closedKeys = useExpandedClosed((state) => state.keys);
   const archivedKeys = useExpandedArchived((state) => state.keys);
+  const agentGroups = useAgentGroups();
   const roomExpanded = useUiStore((state) => state.roomExpanded);
   const selection = useMemo(
     () =>
@@ -171,8 +173,9 @@ export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail,
           const tab = activeWorkKey === key ? roomTabState(layouts[key], room.id, members.map((member) => member.id)) : null;
           return override ?? tab !== null;
         },
+        agentGroups,
       ),
-    [sections, closedKeys, archivedKeys, roomExpanded, layouts, activeWorkKey],
+    [sections, closedKeys, archivedKeys, roomExpanded, layouts, activeWorkKey, agentGroups],
   );
   useEffect(() => {
     selectionSyncOrder(selection);
@@ -226,6 +229,9 @@ export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail,
     onShowClosed: (key, shown) => {
       showClosedSessions(key, shown);
       showArchivedRooms(key, shown);
+      const { showAgents, showClosedAgents } = useAgentGroups.getState();
+      showAgents(key, shown);
+      if (shown) showClosedAgents(key, true);
     },
     // → и ← на строке комнаты — тот же ручной шеврон, что и клик по нему (правило 2.6 уступает).
     onExpandRoom: (key, roomId, expanded) => useUiStore.getState().setRoomExpanded(roomKey(key, roomId), expanded),

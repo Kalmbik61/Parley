@@ -444,12 +444,12 @@ function closedMs(session: WorkSession): number | null {
  * без своей строки в `cardRows` и не участники роя — плоско, глубина 0, свежие сверху (`closedMs`); без даты — в конце,
  * в порядке карты. Число в заголовке блока — число строк.
  */
-export function closedRows(map: WindowWorkMap): CardRow[] {
+export function closedRows(map: WindowWorkMap, mainRows = cardRows(map)): CardRow[] {
   const rows: CardRow[] = (map.swarms ?? [])
     .filter((swarm) => !isSwarmShown(swarm, false))
     .map((swarm) => ({ kind: 'swarm', swarm, depth: 0, parent: null, members: swarmMemberViews(swarm, map.sessions) }));
   const main = new Set<string>();
-  for (const row of cardRows(map)) if (row.kind === 'session') main.add(row.session.id);
+  for (const row of mainRows) if (row.kind === 'session') main.add(row.session.id);
   const swarmSessions = swarmMemberIds(map);
   const closed = map.sessions
     .map((session, index) => ({ session, index, ms: closedMs(session) }))
@@ -460,6 +460,65 @@ export function closedRows(map: WindowWorkMap): CardRow[] {
   });
   for (const { session } of closed) rows.push({ kind: 'session', session, depth: 0, parent: null });
   return rows;
+}
+
+/** Живой own запускается доской в копии. Клон автономной комнаты сюда не относится. */
+export function isLiveOwnSession(session: WorkSession): boolean {
+  return session.origin === 'board' && session.workspace?.kind === 'clone' &&
+    (session.lifecycle === 'active' || session.lifecycle === 'pending');
+}
+
+/** Общий порядок карточки для отрисовки, выбора и переходов. */
+export function workRows(map: WindowWorkMap): {
+  main: CardRow[];
+  agents: CardRow[];
+  closedAgents: CardRow[];
+  closed: CardRow[];
+  archived: CardRoomRow[];
+} {
+  const mainRows = cardRows(map);
+  const roomMembers = homeRooms(map);
+  const isAgent = (row: CardRow): row is CardSessionRow =>
+    row.kind === 'session' && row.session.role?.source === 'parley' && !roomMembers.has(row.session.id);
+  const main: CardRow[] = [];
+  const agents: CardRow[] = [];
+  const closedAgents: CardRow[] = [];
+  const closed: CardRow[] = [];
+
+  // После переноса строки её дети остаются видимы в своих блоках. Связь через границу
+  // блоков поднимается к ближайшему видимому предку в том же блоке.
+  interface Placement {
+    id: string;
+    block: CardRow[];
+    depth: number;
+    originalDepth: number;
+    parent: Placement | undefined;
+  }
+  const seen = new Map<string, Placement>();
+  for (const row of mainRows) {
+    const block = !isAgent(row) ? main : row.session.lifecycle === 'closed' ? closedAgents : agents;
+    const candidate = row.parent === null ? undefined : seen.get(row.parent);
+    const originalParent = candidate !== undefined && row.depth > candidate.originalDepth ? candidate : undefined;
+    let parent = originalParent;
+    while (parent !== undefined && parent.block !== block) parent = parent.parent;
+    let depth = row.depth;
+    if (parent !== undefined) {
+      depth = parent.depth + (parent === originalParent ? row.depth - parent.originalDepth : 1);
+    } else if (block !== main || originalParent !== undefined) {
+      depth = 0;
+    }
+    const parentId = parent?.id ?? (block === main && originalParent === undefined ? row.parent : null);
+    block.push(depth === row.depth && parentId === row.parent ? row : { ...row, depth, parent: parentId });
+    const id = row.kind === 'session' ? row.session.id : row.kind === 'room' ? row.room.id : row.swarm.id;
+    const placement = { id, block, depth, originalDepth: row.depth, parent: originalParent };
+    if (row.kind === 'room') for (const member of row.sessions) seen.set(member.id, placement);
+    seen.set(id, placement);
+  }
+
+  for (const row of closedRows(map, mainRows)) {
+    (isAgent(row) ? closedAgents : closed).push(row);
+  }
+  return { main, agents, closedAgents, closed, archived: archivedRows(map) };
 }
 
 /**
