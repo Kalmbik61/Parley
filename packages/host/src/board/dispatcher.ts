@@ -7,7 +7,7 @@
  *
  * Главное правило возврата (Р12): после взятия любой сбой СНАЧАЛА возвращает карточку (только если её `taken` — этот
  * запуск), потом закрывает сессию и лишь потом пишет итог. Не вышло вернуть — запись `returning` с `returnTo`; её
- * доводит тик (задача 1.7).
+ * доводит тик (задача 1.7). Отказ запуска по расписанию резервирует `returning` до уборки.
  *
  * Пределы (Д10): каждый повтор ссылается на константу из `board-dispatch.ts` —
  * повторы внутри попытки `BOARD_RETRIES_MAX`, попытки `BOARD_ATTEMPTS_MAX` (через `startDecision`), созданий за час
@@ -42,7 +42,7 @@ import { reapOwnCopies } from '../own-sandbox/run.js';
 import type { OwnRunFault } from '../own-sandbox/run-fault.js';
 import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
-import { hostText } from '../host-text.js';
+import { hostText, storedHostText } from '../host-text.js';
 import type { HostText } from '../host-text.js';
 import { ScheduledBoardStartRefused, type ScheduledBoardProfile, type SessionsService } from '../sessions/sessions-service.js';
 import type { takeCard } from '../backlog/take-card.js';
@@ -205,6 +205,12 @@ const WORKSPACE_UNREADABLE = 'workspace-unreadable';
 const DETAIL_MAX = 200;
 const isScheduledPromptRefusal = (row: DispatchRow | null): boolean =>
   row?.trigger === 'schedule' && (row.detailText?.key === 'boardScheduledApprovalDenied' || row.detailText?.key === 'boardScheduledQuestionDenied');
+const isScheduledStartRefusal = (row: DispatchRow | null): boolean =>
+  row?.trigger === 'schedule' && (
+    (row.state === 'returning' && row.returnTo?.state === 'failed' && row.returnTo.reason === 'start-failed') ||
+    (row.state === 'failed' && (row.reason === 'start-failed' || row.reason === 'return-failed'))
+  );
+const isScheduledRefusal = (row: DispatchRow | null): boolean => isScheduledPromptRefusal(row) || isScheduledStartRefusal(row);
 const TERMINAL: ReadonlySet<DispatchState> = new Set<DispatchState>(['done', 'failed', 'cancelled', 'expired']);
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -722,9 +728,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
    */
   async function settle(row: DispatchRow, release: Release, taken: boolean, input: Outcome, scheduledRefusal = false): Promise<void> {
     // A refusal can arrive before sessions.launch returns. Its path owns cleanup and the final reason.
-    if (row.trigger === 'schedule' && isScheduledPromptRefusal(store.get(row.id))) return;
+    if (row.trigger === 'schedule' && isScheduledRefusal(store.get(row.id))) return;
     const returned = taken ? await returnCard(row) : true;
-    if (row.trigger === 'schedule' && isScheduledPromptRefusal(store.get(row.id))) return;
+    if (row.trigger === 'schedule' && isScheduledRefusal(store.get(row.id))) return;
     let out = input;
     let clean = true;
     // Запись `own` этой попытки (путь копии пишется до создания сессии): сессия — с ожиданием выхода, потом копия.
@@ -1580,7 +1586,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       let ref = runRefOf(row);
       if (ref !== null) watchedKeys.add(refKey(ref));
       const seen = await reader.read(row);
-      if (seen === null || (row.trigger === 'schedule' && isScheduledPromptRefusal(store.get(row.id)))) continue;
+      if (seen === null || (row.trigger === 'schedule' && store.get(row.id)?.state !== row.state)) continue;
       // Решение 13: у комнаты признаки жизни — от любого участника; активность, согласие и отчёт ведущего — отдельно.
       let members: SessionRef[] = [];
       if (roomId !== null) {
@@ -1681,39 +1687,53 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   }
 
   /** `returning`: возврат на каждом тике; удался — `returnTo`; BOARD_RETURN_TRIES_MAX неудач — `failed: return-failed`. */
-  async function finishReturning(listed: DispatchRow): Promise<void> {
-    const refusal = isScheduledPromptRefusal(listed);
-    if (refusal && (refusing.has(listed.id) || store.get(listed.id)?.state !== 'returning')) return;
-    if (refusal) refusing.add(listed.id);
+  async function finishReturning(id: string): Promise<void> {
+    const row = store.get(id);
+    if (row?.state !== 'returning' || refusing.has(id)) return;
+    const promptRefusal = isScheduledPromptRefusal(row);
+    const startRefusal = isScheduledStartRefusal(row);
+    if (promptRefusal || startRefusal) refusing.add(id);
     try {
-      if (refusal && listed.returnTries === 0) {
+      if (promptRefusal && row.returnTries === 0) {
         // После перезапуска возвращаем карточку только после остановки её процесса.
-        if (!(await stopDispatchSession(listed))) return;
-        if (isOwnRow(listed)) await dropCopy(listed);
+        if (!(await stopDispatchSession(row))) return;
+        if (isOwnRow(row)) await dropCopy(row);
       }
-      const to = listed.returnTo ?? { state: 'cancelled' as const, reason: null };
-      if (await returnCard(listed)) {
-        write(listed.id, { state: to.state, reason: to.reason, returnTo: null }, { state: 'returning' });
-        return;
+      const returned = await returnCard(row);
+      const closeRefusedStart = startRefusal && row.returnTries === 0;
+      if (closeRefusedStart) {
+        // При отказе старта процесса нет: сначала возврат карточки, потом закрытие сессии.
+        const ref = runRefOf(row);
+        if (ref !== null) await closeQuiet(ref);
       }
-      const tries = listed.returnTries + 1;
-      if (tries >= BOARD_RETURN_TRIES_MAX) {
-        const wrote = write(listed.id, {
-          state: 'failed', reason: 'return-failed', ...(refusal ? {} : { detail: to.reason ?? '' }), returnTo: null, returnTries: tries,
+      const to = row.returnTo ?? { state: 'cancelled' as const, reason: null };
+      const tries = row.returnTries + 1;
+      const gaveUp = !returned && tries >= BOARD_RETURN_TRIES_MAX;
+      let wrote: DispatchRow | null;
+      if (returned) {
+        wrote = write(id, { state: to.state, reason: to.reason, returnTo: null }, { state: 'returning' });
+      } else if (gaveUp) {
+        wrote = write(id, {
+          state: 'failed', reason: 'return-failed', ...(promptRefusal || startRefusal ? {} : { detail: to.reason ?? '' }), returnTo: null, returnTries: tries,
         }, { state: 'returning' });
-        if (wrote !== null && !refusal) deps.notify({ cardId: listed.cardId, text: hostText('boardReturnFailed', { card: listed.cardId }) });
       } else {
-        write(listed.id, { returnTries: tries }, { state: 'returning' });
+        wrote = write(id, { returnTries: tries }, { state: 'returning' });
+      }
+      if (wrote !== null && closeRefusedStart) {
+        const problem = storedHostText(row.detailText) ?? plain(row.detail);
+        deps.notify({ cardId: row.cardId, text: stopText(row.cardId, startFailed(problem)) });
+      } else if (wrote !== null && gaveUp && !promptRefusal && !startRefusal) {
+        deps.notify({ cardId: row.cardId, text: hostText('boardReturnFailed', { card: row.cardId }) });
       }
     } finally {
-      if (refusal) refusing.delete(listed.id);
+      if (promptRefusal || startRefusal) refusing.delete(id);
     }
   }
 
   async function watchReturning(): Promise<void> {
     for (const listed of store.listByState(['returning'])) {
       if (stopped) break;
-      if (sane(listed, ['returning'])) await finishReturning(listed);
+      if (sane(listed, ['returning'])) await finishReturning(listed.id);
     }
   }
 
@@ -2090,10 +2110,13 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     scheduledStartAllowed,
     async cancelScheduledStart(ref, problem) {
       const row = store.scheduledForSession(ref);
+      if (isScheduledRefusal(row)) return;
       if (canLaunchScheduled(row) && problem !== undefined) {
-        await settle(row, ref, true, {
-          state: 'failed', reason: 'start-failed', detail: problem, notice: stopText(row.cardId, startFailed(problem)),
-        }, true);
+        const returning = write(row.id, {
+          state: 'returning', reason: 'start-failed', ...detailFields(problem),
+          returnTo: { state: 'failed', reason: 'start-failed' }, returnTries: 0,
+        }, { state: row.state });
+        if (returning !== null) await finishReturning(returning.id);
       } else if (canLaunchScheduled(row) || row?.state === 'cancelled') await settle(row, ref, true, staleTimer, true);
       else await closeQuiet(ref);
     },
@@ -2202,7 +2225,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       }, { state: row.state });
       if (returning !== null) {
         // Хук успевает отправить ответ до остановки процесса.
-        void Promise.resolve().then(() => finishReturning(returning)).catch((error: unknown) => {
+        void Promise.resolve().then(() => finishReturning(returning.id)).catch((error: unknown) => {
           log(`board dispatcher: could not finish refused schedule ${row.id}: ${message(error)}`);
         });
       }

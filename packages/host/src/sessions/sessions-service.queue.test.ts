@@ -169,7 +169,7 @@ async function scheduledRig(options: {
     }));
   await writeRole('Review the approved edits.');
   vi.stubEnv('HOME', home);
-  vi.stubEnv('CODEX_HOME', path.join(home, '.codex'));
+  vi.stubEnv('CODEX_HOME', path.join(process.env.PARLEY_HOME!, 'codex-home'));
   vi.stubEnv('PARLEY_CLAUDE_PROJECTS_DIR', path.join(home, '.claude', 'projects'));
   vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH ?? ''}`);
   vi.stubEnv(`PARLEY_${provider.toUpperCase()}_BIN`, undefined);

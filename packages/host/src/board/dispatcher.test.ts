@@ -8,7 +8,7 @@ import {
 import type { BoardItem, DispatchRow, ParsedAgent, ResourceLimits, WorkMap } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
-import type { HostText } from '../host-text.js';
+import { hostText, type HostText } from '../host-text.js';
 import type { AgentSchedule } from '../parley-agents/schedule-rules.js';
 import { createScheduleStore } from '../parley-agents/schedules.js';
 import type { SessionLive } from '../activity/activity-service.js';
@@ -311,6 +311,76 @@ it('refuses a scheduled own session without the session marker and waits for exi
 });
 
 describe('scheduled board cards', () => {
+  it('keeps a queue refusal while a tick runs between returning the card and closing the session', async () => {
+    const t = scheduledSetup();
+    const closing = deferred<void>();
+    const release = deferred<void>();
+    const close = t.sessions.close.getMockImplementation()!;
+    t.sessions.close.mockImplementationOnce(async (ref) => {
+      closing.resolve();
+      await release.promise;
+      await close(ref);
+    });
+    try {
+      t.hooks.launch = async () => 'queued';
+      const row = await t.enqueue();
+      t.advance(BOARD_START_DELAY_MS);
+      await t.dispatcher.tick();
+      expect(t.row(row.id).state).toBe('running');
+      const ref = t.sessions.launch.mock.calls[0]![0];
+      const problem = hostText('scheduledSessionTrust');
+      const refuse = () => t.dispatcher.cancelScheduledStart(ref, problem);
+      const refused = refuse();
+      let repeated: Promise<void> | undefined;
+      try {
+        await closing.promise;
+        expect(t.card()).toMatchObject({ state: 'backlog' });
+        expect(t.card().taken).toBeUndefined();
+        await t.dispatcher.tick();
+        repeated = refuse();
+      } finally {
+        release.resolve();
+        await refused;
+        await repeated;
+      }
+      expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'start-failed', detail: problem.english });
+      await refuse();
+      expect(t.sessions.close).toHaveBeenCalledTimes(1);
+      expect(t.returnCard).toHaveBeenCalledTimes(1);
+      expect(t.notices).toHaveLength(1);
+      expect(t.notices[0]?.text).toContain(problem.english);
+    } finally {
+      t.dispatcher.stop();
+      t.db.close();
+    }
+  });
+
+  it('retries returning a refused card without closing or notifying twice', async () => {
+    const t = scheduledSetup();
+    try {
+      t.hooks.launch = async () => 'queued';
+      const row = await t.enqueue();
+      t.advance(BOARD_START_DELAY_MS);
+      await t.dispatcher.tick();
+      const ref = t.sessions.launch.mock.calls[0]![0];
+      const problem = hostText('scheduledSessionTrust');
+      t.hooks.move = vi.fn(async () => {}).mockRejectedValueOnce(new Error('Board is busy'));
+
+      await t.dispatcher.cancelScheduledStart(ref, problem);
+      expect(t.row(row.id)).toMatchObject({ state: 'returning', returnTries: 1, detail: problem.english });
+      expect(t.card().taken).toBe(`${ref.workId}/${ref.sessionId}`);
+      await t.dispatcher.tick();
+
+      expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'start-failed', detail: problem.english });
+      expect(t.card().taken).toBeUndefined();
+      expect(t.sessions.close.mock.calls).toEqual([[ref]]);
+      expect(t.notices).toHaveLength(1);
+    } finally {
+      t.dispatcher.stop();
+      t.db.close();
+    }
+  });
+
   it('launches the saved task after tick bookkeeping changes and keeps the fingerprint out of the session', async () => {
     const t = scheduledSetup();
     const row = await t.enqueue();

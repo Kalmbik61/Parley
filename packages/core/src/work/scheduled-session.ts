@@ -125,12 +125,26 @@ async function absent(file: string): Promise<boolean> {
   }
 }
 
+async function canonicalCodexHome(home: string): Promise<string> {
+  // Codex can create its home on launch. Resolve any aliases in the existing path first.
+  let ancestor = home;
+  while (await absent(ancestor)) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) throw codexConfigError();
+    ancestor = parent;
+  }
+  try {
+    return path.join(await realpath(ancestor), path.relative(ancestor, home));
+  } catch {
+    throw codexConfigError();
+  }
+}
+
 /** Check disk layers that can add processes or grant exec-policy exceptions. */
 export async function scheduledCodexConfigArgs(cwd: string): Promise<string[]> {
-  const home = scheduledCodexHome(cwd);
+  const canonicalHome = await canonicalCodexHome(scheduledCodexHome(cwd));
   const canonicalCwd = await realpath(cwd);
-  const canonicalHome = await absent(home) ? path.resolve(home) : await realpath(home);
-  if (canonicalHome === canonicalCwd || canonicalHome.startsWith(canonicalCwd + path.sep)) throw codexConfigError();
+  if (canonicalHome === canonicalCwd || canonicalHome.startsWith(path.join(canonicalCwd, path.sep))) throw codexConfigError();
   const roots = new Set([canonicalHome, '/etc/codex']);
   for (let folder = canonicalCwd; ; folder = path.dirname(folder)) {
     roots.add(path.join(folder, '.codex'));
@@ -147,7 +161,7 @@ export async function scheduledCodexConfigArgs(cwd: string): Promise<string[]> {
     }
     if (root !== canonicalHome && !await absent(path.join(root, 'config.toml'))) throw codexConfigError();
   }
-  const file = path.join(home, 'config.toml');
+  const file = path.join(canonicalHome, 'config.toml');
   if (await absent(file)) return [];
   try {
     const source = await readFile(file, 'utf8');
