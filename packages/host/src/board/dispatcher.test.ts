@@ -3,7 +3,7 @@ import {
   BOARD_ATTEMPTS_MAX, BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_LEASE_IDLE_MS, BOARD_READ_FAILURES_MAX, BOARD_REPORT_GRACE_MS, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX,
   BOARD_START_DELAY_MS, BOARD_START_SPACING_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAKE_DELAY_MS,
   DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, RoleChoiceError, SharedStateError, addRoom, addSession, aliveRunsList, isRoomArchived, openMemoryDb,
-  transitionSession,
+  roleFromId, startText, transitionSession,
 } from '@parley/core';
 import type { BoardItem, DispatchRow, ParsedAgent, ResourceLimits, WorkMap } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
@@ -238,6 +238,14 @@ function scheduledSetup(overrides: Partial<AgentSchedule> = {}) {
   return { ...t, agent, schedule, enqueue };
 }
 
+function savedStart(t: ReturnType<typeof setup>, row: DispatchRow) {
+  if (row.target.kind !== 'role') throw new Error('Expected a session dispatch');
+  return {
+    provider: row.provider, label: 'Recovered session', origin: 'board' as const, role: roleFromId(row.target.role),
+    task: startText({ ...t.card(), project: 'app' }, 1, row.id, row.trigger),
+  };
+}
+
 it.each(['starting', 'running'] as const)('finishes a refused schedule in %s without losing the reason', async phase => {
   const t = scheduledSetup();
   try {
@@ -348,21 +356,100 @@ describe('scheduled board cards', () => {
     expect(t.row(row.id).state).toBe('cancelled');
   });
 
-  it('closes an unconfirmed pending start and retries returning its card after a write conflict', async () => {
+  it('closes the persisted legacy session and retries returning its card after a write conflict', async () => {
     const t = scheduledSetup();
     const row = await t.enqueue();
-    const session = addSession(t.work, { provider: 'claude', label: 'Review', task: `board record ${row.id}-1` });
-    t.store.update(row.id, { state: 'starting', attempts: 1, prompt: '' });
-    Object.assign(t.card(), { state: 'in-progress', taken: `${WORK}/${session.id}` });
+    const session = addSession(t.work, savedStart(t, row));
+    const runRef = `${WORK}/${session.id}`;
+    const human = addSession(t.work, { ...savedStart(t, row), origin: 'human' });
+    t.store.update(row.id, { state: 'starting', attempts: 1, runRef });
+    Object.assign(t.card(), { state: 'in-progress', taken: runRef });
     t.returnCard.mockRejectedValueOnce(new Error('Board changed'));
+    t.advance(Date.parse(t.schedule.expiresAt) - t.now());
     await t.dispatcher.recover();
     expect(t.sessions.launch).not.toHaveBeenCalled();
-    expect(t.sessions.close).toHaveBeenCalledOnce();
-    expect(t.row(row.id)).toMatchObject({ state: 'returning', runRef: `${WORK}/${session.id}` });
+    expect(t.closed).toEqual([{ projectPath: WORK_PROJECT, workId: WORK, sessionId: session.id }]);
+    expect(t.session(human.id).lifecycle).toBe('pending');
+    expect(t.row(row.id)).toMatchObject({ state: 'returning', runRef });
     await t.dispatcher.tick();
     expect(t.card()).toMatchObject({ state: 'backlog' });
     expect(t.row(row.id).state).toBe('cancelled');
   });
+
+  it.each(['human quote', 'legacy profile', 'wrong provider', 'wrong role', 'wrong model', 'ambiguous'] as const)(
+    'does not adopt or close an unbound scheduled start with %s', async kind => {
+      const t = scheduledSetup();
+      const row = await t.enqueue();
+      const init = { ...savedStart(t, row), scheduledAgent: true as const };
+      if (kind === 'human quote') addSession(t.work, { ...savedStart(t, row), origin: 'human' });
+      if (kind === 'legacy profile') addSession(t.work, savedStart(t, row));
+      if (kind === 'wrong provider') addSession(t.work, { ...init, provider: 'codex' });
+      if (kind === 'wrong role') addSession(t.work, { ...init, role: roleFromId('parley:other') });
+      if (kind === 'wrong model') addSession(t.work, { ...init, model: 'different-model' });
+      if (kind === 'ambiguous') {
+        addSession(t.work, init);
+        addSession(t.work, init);
+      }
+      t.store.update(row.id, { state: 'starting', attempts: 1 });
+      t.schedules.update(t.schedule.id, { task: 'Start a different task.' });
+      await t.dispatcher.recover();
+      expect(t.sessions.launch).not.toHaveBeenCalled();
+      expect(t.sessions.close).not.toHaveBeenCalled();
+      expect(t.row(row.id)).toMatchObject({ state: 'cancelled', runRef: null });
+    },
+  );
+
+  it.each(['launches', 'closes'] as const)('%s only the confirmed unbound board session', async action => {
+    const t = scheduledSetup();
+    const row = await t.enqueue();
+    const init = { ...savedStart(t, row), scheduledAgent: true as const };
+    const session = addSession(t.work, init);
+    addSession(t.work, { ...savedStart(t, row), origin: 'human' });
+    const other = savedStart(t, { ...row, id: 'bd99' });
+    addSession(t.work, { ...other, scheduledAgent: true, task: `${other.task}\n\n${init.task}` });
+    t.store.update(row.id, { state: 'starting', attempts: 1 });
+    if (action === 'closes') t.schedules.update(t.schedule.id, { task: 'Start a different task.' });
+    await t.dispatcher.recover();
+    const ref = { projectPath: WORK_PROJECT, workId: WORK, sessionId: session.id };
+    expect(t.sessions.create).not.toHaveBeenCalled();
+    if (action === 'closes') {
+      expect(t.closed).toEqual([ref]);
+      expect(t.sessions.launch).not.toHaveBeenCalled();
+    } else {
+      expect(t.sessions.close).not.toHaveBeenCalled();
+      expect(t.sessions.launch).toHaveBeenCalledOnce();
+      expect(t.sessions.launch).toHaveBeenCalledWith(ref, 'launch', { by: 'board' });
+    }
+    expect(t.row(row.id)).toMatchObject({
+      state: action === 'closes' ? 'cancelled' : 'running', runRef: `${WORK}/${session.id}`,
+    });
+  });
+
+  it.each(['unchanged', 'task edit', 'released ownership', 'review'] as const)(
+    'checks the card at launch after reading the agent with %s', async change => {
+      const t = scheduledSetup();
+      const row = await t.enqueue();
+      const session = addSession(t.work, { ...savedStart(t, row), scheduledAgent: true });
+      const ref = { projectPath: WORK_PROJECT, workId: WORK, sessionId: session.id };
+      const runRef = `${WORK}/${session.id}`;
+      t.store.update(row.id, { state: 'running', attempts: 1, runRef });
+      Object.assign(t.card(), { state: 'in-progress', taken: runRef });
+
+      const entered = deferred<void>();
+      const agentRead = deferred<ParsedAgent>();
+      t.readAgent.mockImplementationOnce(() => {
+        entered.resolve();
+        return agentRead.promise;
+      });
+      const allowed = t.dispatcher.scheduledStartAllowed(ref);
+      await entered.promise;
+      if (change === 'task edit') t.card().details = 'Different board task.';
+      if (change === 'released ownership') delete t.card().taken;
+      if (change === 'review') t.card().state = 'review';
+      agentRead.resolve({ status: 'valid', agent: { ...t.agent, tools: [] } });
+      await expect(allowed).resolves.toBe(change === 'unchanged');
+    },
+  );
 });
 
 describe('column review lifecycle', () => {
@@ -1202,7 +1289,7 @@ describe('board dispatcher: recover (1.7)', () => {
   it('starting с pending-сессией своей метки — без второго create: взятие, подъём, running', async () => {
     const t = setup();
     const id = await starting(t);
-    const session = addSession(t.work, { provider: 'claude', label: 'b-012 · Executor', task: `Started (attempt 1 of 3, board record ${id}-1).` });
+    const session = addSession(t.work, savedStart(t, t.row(id)));
     await t.dispatcher.recover();
     expect(t.sessions.create).not.toHaveBeenCalled();
     expect(t.events).toEqual(['take', `launch ${session.id}`]);
@@ -1212,7 +1299,7 @@ describe('board dispatcher: recover (1.7)', () => {
   it('pending-сессия уже взяла карточку — шаги 5–7 без второго взятия', async () => {
     const t = setup();
     const id = await starting(t);
-    const session = addSession(t.work, { provider: 'claude', label: 'x', task: `board record ${id}-1` });
+    const session = addSession(t.work, savedStart(t, t.row(id)));
     t.card().taken = `${WORK}/${session.id}`;
     t.card().state = 'in-progress';
     await t.dispatcher.recover();
@@ -1223,13 +1310,13 @@ describe('board dispatcher: recover (1.7)', () => {
   it('сессия прошлого Delegate (другая запись) не связывается; переименованная своя находится по задаче', async () => {
     const t = setup();
     const id = await starting(t);
-    addSession(t.work, { provider: 'claude', label: `b-012 · Executor · ${id}-1`, task: 'board record bd99-1' });
+    addSession(t.work, { ...savedStart(t, { ...t.row(id), id: 'bd99' }), label: `b-012 · Executor · ${id}-1` });
     await t.dispatcher.recover();
     expect(t.row(id)).toMatchObject({ state: 'waiting', attempts: 0 });
 
     const u = setup();
     const own = await starting(u);
-    const renamed = addSession(u.work, { provider: 'claude', label: 'my favourite session', task: `board record ${own}-1` });
+    const renamed = addSession(u.work, { ...savedStart(u, u.row(own)), label: 'my favourite session' });
     transitionSession(u.work, renamed.id, 'active');
     await u.dispatcher.recover();
     expect(u.sessions.create).not.toHaveBeenCalled();
@@ -1239,9 +1326,9 @@ describe('board dispatcher: recover (1.7)', () => {
   it('решение 2: закрытая сессия того же ключа не считается — найдена не закрытая', async () => {
     const t = setup();
     const id = await starting(t);
-    const old = addSession(t.work, { provider: 'claude', label: 'old', task: `board record ${id}-1` });
+    const old = addSession(t.work, savedStart(t, t.row(id)));
     transitionSession(t.work, old.id, 'closed');
-    const fresh = addSession(t.work, { provider: 'claude', label: 'new', task: `board record ${id}-1` });
+    const fresh = addSession(t.work, savedStart(t, t.row(id)));
     transitionSession(t.work, fresh.id, 'active');
     await t.dispatcher.recover();
     expect(t.row(id)).toMatchObject({ state: 'running', runRef: `${WORK}/${fresh.id}` });

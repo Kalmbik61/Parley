@@ -26,7 +26,7 @@ import {
   ALIVE_STATES, BOARD_ATTEMPTS_MAX, BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_START_DELAY_MS,
   BOARD_START_SPACING_MS, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS, catchUp, isRoomArchived, liveLead,
   recipeBrief, recipeKey, recordTag, runVerdict,
-  ResourceDeniedError, RoleChoiceError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, sessionLabel, startDecision,
+  ResourceDeniedError, RoleChoiceError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, roleId, sessionLabel, sessionRole, startDecision,
   boardCardMessage, isGitRepo, reviewTask, sharedProjectPaths, startText,
   OWN_COPY_MAX_MINUTES, OwnProjectFileError, ownBranch, ownCaptureDetail, ownNeedReason, workPaths,
 } from '@parley/core';
@@ -879,6 +879,19 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   const canLaunchScheduled = (row: DispatchRow | null): row is DispatchRow & { state: 'starting' | 'running' | 'needs-you' } =>
     row !== null && (row.state === 'starting' || row.state === 'running' || row.state === 'needs-you');
 
+  async function scheduledStartAllowed(ref: SessionRef): Promise<boolean> {
+    const row = store.scheduledForSession(ref);
+    if (!canLaunchScheduled(row)) return false;
+    const card = (await deps.readCards(row.cardProjectPath)).find(item => item.id === row.cardId);
+    if (await scheduledMode(row, card) === null) return false;
+
+    // The card can be edited or released while the agent file is being read.
+    const fresh = (await deps.readCards(row.cardProjectPath)).find(item => item.id === row.cardId);
+    const current = store.scheduledForSession(ref);
+    return canLaunchScheduled(current) && current.id === row.id && current.attempts === row.attempts
+      && fresh?.state === 'in-progress' && fresh.taken === current.runRef && currentTimer(current, fresh) !== null;
+  }
+
   // ---- старт ----
 
   /** Отказ до создания сессии: `bad_request` через две минуты не исправится — сразу `failed` с причиной, прочее — повтор. */
@@ -1082,9 +1095,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
     if (withRef.trigger === 'schedule') {
       try {
-        const card = (await deps.readCards(withRef.cardProjectPath)).find(item => item.id === withRef.cardId);
-        const mode = await scheduledMode(withRef, card);
-        if (mode === null || card?.taken !== withRef.runRef || currentTimer(withRef, card) === null) {
+        if (!(await scheduledStartAllowed(session))) {
           await settle(withRef, session, true, staleTimer);
           return;
         }
@@ -1707,7 +1718,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       row.workProjectPath === ref.projectPath && row.workId === ref.workId && runSessionId(row) === ref.sessionId);
   }
 
-  /** `starting` прошлого экземпляра: сессия ищется по `board record <id>-<попытка>` в задаче, не по метке. */
+  /** `starting` прошлого экземпляра: сохранённая ссылка или подтверждённая сессия доски до записи ссылки. */
   async function recoverStarting(row: DispatchRow): Promise<boolean> {
     let map: WorkMap;
     let cards: BoardItem[];
@@ -1719,29 +1730,52 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       return false;
     }
     if (row.target.kind === 'recipe') return recoverRecipe(row, map, cards, row.target.recipeId);
-    const tag = recordTag(row.id, row.attempts);
-    // Решение 2: после возвращённой попытки у той же записи может быть закрытая сессия с тем же ключом — берём не закрытую.
-    const found = map.sessions.filter((candidate) => candidate.task.includes(tag) && candidate.lifecycle !== 'closed').at(-1);
+    const live = map.sessions.filter(candidate => candidate.lifecycle !== 'closed');
+    const savedId = runSessionId(row);
+    let found = live.find(candidate => candidate.id === savedId);
+    if (row.runRef === null) {
+      const tag = recordTag(row.id, row.attempts);
+      const suffix = row.trigger === 'rule:review' || row.trigger === 'rule:in-progress'
+        ? `Started by a column rule (${tag}).`
+        : ` (attempt ${row.attempts} of ${BOARD_ATTEMPTS_MAX}, ${tag}).`;
+      const matches = live.filter(candidate => candidate.origin === 'board' && candidate.recipeStart === undefined
+        && candidate.task.split('\n', 1)[0]?.endsWith(suffix));
+      const [candidate] = matches;
+      if (matches.length === 1 && candidate !== undefined) {
+        const workspace = candidate.workspace;
+        const copyMatches = row.copyPath === null ? workspace == null
+          : workspace?.kind === 'clone' && workspace.path === row.copyPath && workspace.sha === row.copyBase;
+        const scheduled = row.trigger === 'schedule' && row.copyPath === null;
+        if (roleId(sessionRole(candidate)) === row.target.role && candidate.provider === row.provider
+          && (candidate.model ?? null) === row.model && copyMatches && (candidate.scheduledAgent === true) === scheduled) {
+          found = candidate;
+        }
+      }
+      if (found === undefined && matches.length > 0) {
+        // An unverified start cannot be attached to this attempt or automatically retried.
+        await settle(row, null, false, row.trigger === 'schedule' ? staleTimer
+          : { state: 'failed', reason: 'start-failed' });
+        return true;
+      }
+    }
+    const session: SessionRef | null = found === undefined ? null
+      : { projectPath: row.workProjectPath, workId: row.workId, sessionId: found.id };
+    const runRef = session === null ? row.runRef : refKey(session);
+    const withRef = row.runRef === runRef ? row : write(row.id, { runRef }, { state: 'starting' });
+    if (withRef === null) return true;
     if (row.trigger === 'schedule') {
       const card = cards.find(item => item.id === row.cardId);
       const mode = await scheduledMode(row, card);
       if (mode === null || currentTimer(row, card) === null) {
-        const session = found === undefined ? null : { projectPath: row.workProjectPath, workId: row.workId, sessionId: found.id };
-        const runRef = session === null ? row.runRef : `${row.workId}/${session.sessionId}`;
-        const withRef = row.runRef === runRef ? row : write(row.id, { runRef }, { state: 'starting' });
-        if (withRef !== null) await settle(withRef, session, runRef !== null, staleTimer);
+        await settle(withRef, session, runRef !== null, staleTimer);
         return true;
       }
     }
-    if (found === undefined) {
+    if (found === undefined || session === null) {
       // Не найдена или закрыта: карточка (если взята этим запуском) — назад, попытка возвращается.
       await settle(row, null, row.runRef !== null, { state: 'waiting', reason: null, patch: { attempts: Math.max(0, row.attempts - 1) } });
       return true;
     }
-    const session: SessionRef = { projectPath: row.workProjectPath, workId: row.workId, sessionId: found.id };
-    const runRef = `${row.workId}/${found.id}`;
-    const withRef = row.runRef === runRef ? row : write(row.id, { runRef }, { state: 'starting' });
-    if (withRef === null) return true;
     if (found.lifecycle === 'pending' && (found.queued ?? null) === null) {
       const takenByIt = cards.find((item) => item.id === row.cardId)?.taken === runRef;
       own.add(row.id);
@@ -2048,15 +2082,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         startAt: iso(at + BOARD_START_DELAY_MS), createdAt: iso(at), doneAt: null,
       }, { state: row.state });
     },
-    async scheduledStartAllowed(ref) {
-      const row = store.scheduledForSession(ref);
-      if (!canLaunchScheduled(row)) return false;
-      const card = (await deps.readCards(row.cardProjectPath)).find(item => item.id === row.cardId);
-      const mode = await scheduledMode(row, card);
-      const current = store.scheduledForSession(ref);
-      return mode !== null && canLaunchScheduled(current) && current.id === row.id
-        && card?.taken === current.runRef && currentTimer(current, card) !== null;
-    },
+    scheduledStartAllowed,
     async cancelScheduledStart(ref) {
       const row = store.scheduledForSession(ref);
       if (canLaunchScheduled(row) || row?.state === 'cancelled') await settle(row, ref, true, staleTimer, true);
