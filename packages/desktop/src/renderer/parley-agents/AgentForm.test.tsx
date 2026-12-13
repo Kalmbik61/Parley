@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { errorText, S } from '../../shared/strings.js';
 import { DEFAULT_UI } from '../../shared/ui-types.js';
@@ -154,6 +154,31 @@ it('own (11.5): сохранённый агент own остаётся выбр�
   expect(screen.getByText(F.noProvider)).toBeTruthy();
   expect(screen.getByText(F.providerReason('Claude', 'Update Claude Code.'))).toBeTruthy();
   expect(document.querySelector('[data-agent-own-reasons]')).toBeNull();
+});
+
+it('own (12.10): пока песочницу проверяют, провайдер агента не подменяется насовсем — после проверки он снова выбран', async () => {
+  const codex = (ok: boolean) => provider('codex', 'Codex', { agentModes: { reads: { ok: true }, session: { ok: true }, own: ok ? { ok } : { ok, reason: 'Still checking.' } } });
+  setupProviders([provider('claude', 'Claude'), codex(false)]);
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.get', () => agentGet('fixer', { mode: 'own', tools: [], provider: 'codex' }));
+  render(<AgentForm bridge={bridge} stem="fixer" onClose={() => {}} />);
+  expect(await screen.findByText(F.providerReason('Codex', 'Still checking.'))).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: F.runsOn }).textContent).toContain('Claude');
+  act(() => { setupProviders([provider('claude', 'Claude'), codex(true)]); });
+  expect(screen.getByRole('combobox', { name: F.runsOn }).textContent).toContain('Codex');
+  expect(screen.queryByText(F.providerReason('Codex', 'Still checking.'))).toBeNull();
+});
+
+it('own (12.10): строка об одном ходе — только у Kimi и Qwen и только в режиме own', async () => {
+  for (const [id, mode, shown] of [['kimi', 'own', true], ['qwen', 'own', true], ['codex', 'own', false], ['kimi', 'session', false]] as const) {
+    setupProviders([provider(id, id)]);
+    const bridge = createFakeBridge();
+    bridge.setHandler('agents.get', () => agentGet('fixer', { mode, tools: [], provider: id }));
+    const view = render(<AgentForm bridge={bridge} stem="fixer" onClose={() => {}} />);
+    await screen.findByRole('combobox', { name: F.runsOn });
+    expect(screen.queryByText(S.board.dispatch.ownOneTurn) !== null, `${id} ${mode}`).toBe(shown);
+    view.unmount();
+  }
 });
 
 it('RTL: поля следуют порядку макета v2: Name, Instructions, What it may read, Runs on, Description', () => {

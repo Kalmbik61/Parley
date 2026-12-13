@@ -16,6 +16,7 @@ import { providerIsConnected, useProvidersStore } from '../../store/providers.js
 import { useUiStore } from '../../store/ui.js';
 import { AgentIcon } from '../AgentIcon.js';
 import { radioGroupKeyDown } from '../dialogs/radio-keys.js';
+import { AgentTokenSection } from '../providers/AgentTokenSection.js';
 import { PILL } from '../providers/pill.js';
 import { CustomProviderPanel } from '../providers/CustomProviderPanel.js';
 import { accountOf } from '../providers/custom-provider-draft.js';
@@ -94,6 +95,7 @@ export function ProvidersSettings(): JSX.Element {
           onSaved={(id) => setSelected(id)}
           onDeleted={() => setSelected('claude')}
         />}
+      {current?.id === 'claude' ? <AgentTokenSection provider={current} onReload={reload} /> : null}
     </div>
   );
 }

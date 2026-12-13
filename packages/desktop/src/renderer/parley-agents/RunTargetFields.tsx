@@ -12,6 +12,7 @@ import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Textarea } from '../ui/textarea.js';
+import { OneTurnNote } from './OneTurnNote.js';
 
 type ProviderRow = Result<'providers.list'>['providers'][number];
 type TargetKind = AgentMode | 'legacy-reads' | 'builder';
@@ -77,14 +78,20 @@ export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, o
   const [model, setModel] = useState<string | null>(initial?.model ?? null);
 
   useEffect(() => {
-    let alive = true;
-    void bridge.call('providers.list', {}).then((result) => {
-      if (alive) setProviders(result.providers);
-    }).catch((err: unknown) => {
-      console.warn('[parley] providers.list', err);
-      if (alive) { setProviders([]); setProvidersFailed(true); }
-    });
-    return () => { alive = false; };
+    let generation = 0;
+    const load = (): void => {
+      const current = ++generation;
+      void bridge.call('providers.list', {}).then((result) => {
+        if (current === generation) { setProviders(result.providers); setProvidersFailed(false); }
+      }).catch((err: unknown) => {
+        console.warn('[parley] providers.list', err);
+        if (current === generation) { setProviders(rows => rows ?? []); setProvidersFailed(true); }
+      });
+    };
+    load();
+    // Готовность меняется и при открытой форме: вход, ключ, конец проверки песочницы (12.10).
+    const off = bridge.on('providers.changed', load);
+    return () => { generation = -1; off(); };
   }, [bridge]);
 
   const usable = (providers ?? []).filter(row => providerReady(row, kind));
@@ -159,6 +166,7 @@ export function RunTargetFields({ target, busy, workspace }: RunTargetFieldsProp
           </Select>
         )}
         {providersFailed && <p role="alert" className="text-xs text-destructive">{F.providersFailed}</p>}
+        {kind === 'own' && <OneTurnNote provider={target.provider} />}
         {providers !== null && !providersFailed && !hasProvider && <p className="text-xs text-muted-foreground">{noProvider}</p>}
       </div>
       {models.length > 0 && (

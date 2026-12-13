@@ -44,6 +44,9 @@ export interface BoardCardViewProps {
   rule?: { agent: string; projectPath: string } | undefined;
 }
 
+const reviewFailureText = (row: DispatchView): string =>
+  S.board.reviewRunFailed(row.detail || (row.reason === null ? S.board.failed : S.board.dispatch.reason[row.reason]));
+
 export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardViewProps): JSX.Element {
   const { item, project, state } = card;
   const showTarget = state === 'in-progress' || state === 'review';
@@ -252,8 +255,8 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
       )}
       {state === 'review' && item.review !== undefined && <div className="text-xs text-muted-foreground">{S.board.reported(relativeTimeAgo(item.review, now))}</div>}
       {reviewFailure !== null && (
-        <div className="min-w-0 text-xs text-destructive [overflow-wrap:anywhere]" data-board-review-failed="">
-          {S.board.reviewRunFailed(reviewFailure.detail || (reviewFailure.reason === null ? S.board.failed : S.board.dispatch.reason[reviewFailure.reason]))}
+        <div className="line-clamp-3 min-w-0 text-xs text-destructive [overflow-wrap:anywhere]" title={reviewFailureText(reviewFailure)} data-board-review-failed="">
+          {reviewFailureText(reviewFailure)}
         </div>
       )}
       {state === 'done' && item.done !== undefined && <div className="text-xs text-muted-foreground">{S.board.doneOn(item.done)}</div>}

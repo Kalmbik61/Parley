@@ -21,6 +21,7 @@ import { AGENT_DESCRIPTION_MAX, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_NAME_MAX, dr
 import { hostSentence } from './run-text.js';
 import { TryPanel } from './TryPanel.js';
 import { AGENT_COLOR_VARS } from './AgentAvatar.js';
+import { OneTurnNote } from './OneTurnNote.js';
 import { useParleyAgentsStore } from './agents-store.js';
 
 export interface AgentFormProps {
@@ -96,9 +97,13 @@ export function AgentForm({ bridge, stem, proposal, builderProposal = false, ini
   const lastProvider = useUiStore((s) => s.ui.lastProvider);
   const dir = useParleyAgentsStore((s) => s.dir);
 
+  /** Провайдер агента или выбор человека: пока он не готов, форма предлагает другой, а когда стал готов — возвращает его. */
+  const wantedProvider = useRef<string | undefined>(undefined);
+
   const normalize = (base: AgentInitialDraft): AgentInitialDraft => {
     const mode = base.mode ?? modesReady[0] ?? 'reads';
     const color = base.color ?? COLORS[0];
+    wantedProvider.current = base.provider;
     const provider = providerForMode(providers, mode, base.provider, lastProvider);
     return { ...base, mode, color, provider };
   };
@@ -147,7 +152,7 @@ export function AgentForm({ bridge, stem, proposal, builderProposal = false, ini
   useEffect(() => {
     setDraft((current) => {
       if (current.mode === undefined) return current;
-      const nextProvider = providerForMode(providers, current.mode, current.provider, lastProvider);
+      const nextProvider = providerForMode(providers, current.mode, wantedProvider.current ?? current.provider, lastProvider);
       if (nextProvider === current.provider) return current;
       return { ...current, provider: nextProvider };
     });
@@ -156,7 +161,7 @@ export function AgentForm({ bridge, stem, proposal, builderProposal = false, ini
   const patch = (next: Partial<AgentInitialDraft>): void => { setDraft((current) => ({ ...current, ...next })); };
 
   const setMode = (mode: AgentMode): void => {
-    patch({ mode, provider: providerForMode(providers, mode, draft.provider, lastProvider) });
+    patch({ mode, provider: providerForMode(providers, mode, wantedProvider.current ?? draft.provider, lastProvider) });
   };
 
   const problem = draftProblem(draft);
@@ -369,7 +374,7 @@ export function AgentForm({ bridge, stem, proposal, builderProposal = false, ini
               ) : (
                 <>
                   {okForMode.length > 0 ? (
-                    <Select {...(draft.provider !== undefined ? { value: draft.provider } : {})} onValueChange={(provider) => patch({ provider })} disabled={locked}>
+                    <Select {...(draft.provider !== undefined ? { value: draft.provider } : {})} onValueChange={(provider) => { wantedProvider.current = provider; patch({ provider }); }} disabled={locked}>
                       <SelectTrigger aria-label={F.runsOn}>
                         <SelectValue placeholder={F.providerDefault} />
                       </SelectTrigger>
@@ -382,6 +387,7 @@ export function AgentForm({ bridge, stem, proposal, builderProposal = false, ini
                   ) : (
                     <p className="text-xs text-muted-foreground">{F.noProvider}</p>
                   )}
+                  {draft.mode === 'own' && <OneTurnNote provider={draft.provider} />}
                   {unreadyForMode.length > 0 && (
                     <div className="space-y-1 text-xs text-muted-foreground">
                       {unreadyForMode.map((provider) => {

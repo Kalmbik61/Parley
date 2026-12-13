@@ -26,7 +26,7 @@ const recipes = (list: Array<[string, string, string[]]>): unknown => ({
     agents: statuses.map((status, index) => ({ choice: { role: index === 0 ? 'builtin:planner' : 'builtin:executor', worktree: false, lead: index === 0 }, status, resolved: null })),
   })),
 });
-const bridge = { call: vi.fn(), on: vi.fn() };
+const bridge = { call: vi.fn(), on: vi.fn<(event: string, listener: () => void) => () => void>(() => () => {}) };
 const answers: Record<string, unknown> = {};
 const card = (inbox = false, projectPath = '/p', patch: Partial<BacklogRow> = {}): BoardCard => {
   const item: BacklogRow = { id: 'b-001', title: 'Task', details: '', checked: false, section: null, ...patch };
@@ -147,6 +147,25 @@ describe('DelegateDialog', () => {
     expect(screen.getByText('Qwen: Qwen cannot work on its own.')).toBeTruthy();
     await go();
     expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'role', role: 'parley:isolated' }, provider: 'claude', worktree: false });
+  });
+
+  it('own (12.10): конец проверки песочницы обновляет открытую форму; у Kimi — строка об одном ходе', async () => {
+    customAgents();
+    answers['agents.list'] = { ...(answers['agents.list'] as object), modesReady: ['reads', 'session', 'own'] };
+    const ok = { ok: true } as const;
+    const kimi = (own: object) => ({ providers: [{ id: 'kimi', label: 'Kimi', available: true, agentModes: { reads: ok, session: ok, own } }] });
+    answers['providers.list'] = kimi({ ok: false, reason: 'Parley is still checking its sandbox.' });
+    bridge.on.mockClear();
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: /Isolated/ }));
+    expect(screen.getByText('Kimi: Parley is still checking its sandbox.')).toBeTruthy();
+    expect(screen.queryByText(S.board.dispatch.ownOneTurn)).toBeNull();
+    answers['providers.list'] = kimi(ok);
+    const listener = bridge.on.mock.calls.find(([event]) => event === 'providers.changed')![1];
+    await act(async () => { listener(); });
+    expect(screen.queryByText('Kimi: Parley is still checking its sandbox.')).toBeNull();
+    expect(screen.getByText(S.board.dispatch.ownOneTurn)).toBeTruthy();
+    expect((document.querySelector('[data-card-action="delegate-go"]') as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('own (11.5): без допущенного провайдера Delegate выключен, причины хоста видны', async () => {

@@ -22,7 +22,7 @@ vi.mock('./board-actions.js', () => actions);
 vi.mock('sonner', () => ({ toast: vi.fn() }));
 vi.mock('../attention/focus-target.js', () => ({ applyFocusTarget: vi.fn(), buildFocusTargetDeps: vi.fn(() => ({})) }));
 
-const bridge = { call: vi.fn(), on: vi.fn() };
+const bridge = { call: vi.fn(), on: vi.fn(() => () => {}) };
 const make = (state: BacklogState, patch: Partial<BacklogRow> = {}): BoardCard => {
   const item: BacklogRow = { id: 'b-001', title: 'Task', details: '', checked: state === 'done', section: null, ...patch };
   const snapshot = { projectPath: '/p', sharedProjectPath: '/p', version: 'v1', items: [item] } as unknown as BacklogSnapshot;
@@ -215,6 +215,17 @@ describe('BoardCardView · диспетчер', () => {
     render(<ul><BoardCardView bridge={bridge} card={make('review', { review })} target={null} onOpen={vi.fn()} rule={{ agent: 'Reviewer', projectPath: '/p' }} /></ul>);
     expect(screen.getByText('Review run failed: Provider unavailable')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Start Reviewer' })).toBeNull();
+  });
+
+  it('длинная причина от CLI (12.10): обрезана тремя строками, целиком — по наведению, разметка и ссылки — просто текст', () => {
+    const detail = `boom <img src=x> [link](https://example.invalid) ${'x'.repeat(180)}`;
+    put([record({ state: 'failed', reason: 'start-failed', detail, attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog', {})} target={null} onOpen={vi.fn()} /></ul>);
+    const line = document.querySelector<HTMLElement>('[data-board-dispatch="failed"]')!;
+    expect(line.textContent).toContain(detail);
+    expect(line.title).toBe(line.textContent);
+    expect(line.className).toContain('line-clamp-3');
+    expect(line.querySelector('a, img')).toBeNull();
   });
 
   it('не принимает запись исполнения или предыдущего визита в Review за текущий запуск проверки', () => {

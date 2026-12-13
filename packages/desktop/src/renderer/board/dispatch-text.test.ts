@@ -73,6 +73,12 @@ describe('dispatchLine', () => {
     expect(dispatchLine(row({ state: 'failed', reason: 'time-limit', attempts: 1 }), NOW, null)).toBe('Failed: the attempt ran out of its 60 minutes · attempt 1 of 3');
     expect(dispatchLine(row({ state: 'failed', reason: 'capture-failed', detail: 'fatal: bad object', attempts: 1 }), NOW, null))
       .toBe('Failed: the changes could not be collected: fatal: bad object · attempt 1 of 3');
+    // Причина хоста (12.10) — вместо общей фразы; нет её — общая фраза.
+    for (const reason of ['start-failed', 'limit'] as const) {
+      expect(dispatchLine(row({ state: 'failed', reason, detail: 'the CLI said: <b>no</b>', attempts: 1 }), NOW, null)).toBe('Failed: the CLI said: <b>no</b> · attempt 1 of 3');
+      expect(dispatchLine(row({ state: 'failed', reason, attempts: 1 }), NOW, null)).toContain(collaborationStrings.en.board.dispatch.reason[reason]);
+    }
+    expect(dispatchLine(row({ state: 'returning', reason: 'start-failed', detail: 'No commit.' }), NOW, null)).toBe('Failed: No commit. The card could not be returned; move it back by hand.');
     const ru = collaborationStrings.ru.board.dispatch;
     expect(ru.capturing).toBe('Собираю изменения…');
     for (const reason of ['asked-approval', 'asked-question', 'sign-in', 'limit', 'time-limit', 'capture-failed', 'branch-exists', 'interrupted'] as const) {
