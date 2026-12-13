@@ -16,6 +16,8 @@
  *
  * «Keep awake» — галочка у незакрытой сессии, когда хост знает `sessions.setKeepAwake`: человек запрещает хосту усыплять
  * сессию (спека сна агентов, 4.1). Галочка стоит по карте (`session.keepAwake`), клик шлёт обратное значение без подтверждения.
+ *
+ * У одной из нескольких выбранных строк вместо всех этих пунктов — меню выделения (`SelectionMenu`, `BatchActions.tsx`).
  */
 
 import { useRef, useState, type ReactNode } from 'react';
@@ -53,6 +55,7 @@ import {
   ContextMenuTrigger,
 } from '../ui/context-menu.js';
 import { DESTRUCTIVE_ITEM } from './CardMenu.js';
+import { SelectionMenu } from './BatchActions.js';
 import { useSidebarHold } from './use-sidebar-hold.js';
 import { focusSidebarItem, returnCursorFocus } from './use-sidebar-keys.js';
 
@@ -180,69 +183,71 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
             event.preventDefault();
           }}
         >
-          {canRename ? (
-            <ContextMenuItem
-              data-session-action="rename"
-              onSelect={() => {
-                renameChosen.current = true;
-                onRename();
-              }}
-            >
-              {S.sidebar.sessionMenu.rename}
+          <SelectionMenu item={{ workKey, kind: 'session', id: session.id }}>
+            {canRename ? (
+              <ContextMenuItem
+                data-session-action="rename"
+                onSelect={() => {
+                  renameChosen.current = true;
+                  onRename();
+                }}
+              >
+                {S.sidebar.sessionMenu.rename}
+              </ContextMenuItem>
+            ) : null}
+            <ContextMenuItem onSelect={onOpen}>{S.sidebar.sessionMenu.open}</ContextMenuItem>
+            <ContextMenuItem onSelect={openBeside}>{S.sidebar.sessionMenu.openBeside}</ContextMenuItem>
+            {/* Resume — по `canResume`: у закрытой хост `sessions.resume` отвергает, пункт ей не показываем. */}
+            {canResume(session) ? (
+              <ContextMenuItem onSelect={() => call('sessions.resume')}>{S.sidebar.sessionMenu.resume}</ContextMenuItem>
+            ) : null}
+            {STOPPABLE.has(status) ? (
+              <ContextMenuItem onSelect={() => setConfirm('stop')}>{S.sidebar.sessionMenu.stop}</ContextMenuItem>
+            ) : null}
+            {!closed ? (
+              <ContextMenuItem onSelect={() => setConfirm('close')}>{S.sidebar.sessionMenu.closeEllipsis}</ContextMenuItem>
+            ) : null}
+            {canKeepAwake && !closed ? (
+              <ContextMenuCheckboxItem checked={session.keepAwake === true} onCheckedChange={setKeepAwake}>
+                {S.sidebar.sessionMenu.keepAwake}
+              </ContextMenuCheckboxItem>
+            ) : null}
+            {room !== undefined && !room.lead && !closed && canSetLead ? (
+              <ContextMenuItem onSelect={() => makeLead(room.id)}>{S.sidebar.sessionMenu.makeLead}</ContextMenuItem>
+            ) : null}
+            {canContinueElsewhere ? (
+              <ContextMenuItem
+                data-session-action="continue-elsewhere"
+                data-highlight={needsSwitch ? 'true' : undefined}
+                className={cn(needsSwitch && 'font-medium text-ring')}
+                onSelect={() => openSwitchAgent(ref)}
+              >
+                {S.sidebar.sessionMenu.continueElsewhere}
+              </ContextMenuItem>
+            ) : null}
+            <ContextMenuItem onSelect={openChanges}>{S.sidebar.sessionMenu.changes}</ContextMenuItem>
+            {worktree !== null ? (
+              <ContextMenuItem
+                onSelect={() => {
+                  navigator.clipboard.writeText(worktree.path).catch((error: unknown) => console.warn('[parley] clipboard', error));
+                }}
+              >
+                {S.sidebar.sessionMenu.copyWorktreePath}
+              </ContextMenuItem>
+            ) : null}
+            {browser !== undefined && browser.pages > 0 ? (
+              <ContextMenuItem
+                data-session-action="pause-agents"
+                onSelect={() => pausePanel(workKey, { kind: 'session', sessionId: session.id }, !browser.paused)}
+              >
+                {browser.paused ? S.browser.panel.resumeAgents : S.browser.panel.pauseAgents}
+              </ContextMenuItem>
+            ) : null}
+            <ContextMenuSeparator />
+            <ContextMenuItem className={DESTRUCTIVE_ITEM} onSelect={() => setConfirm('delete')}>
+              {S.common.delete}
             </ContextMenuItem>
-          ) : null}
-          <ContextMenuItem onSelect={onOpen}>{S.sidebar.sessionMenu.open}</ContextMenuItem>
-          <ContextMenuItem onSelect={openBeside}>{S.sidebar.sessionMenu.openBeside}</ContextMenuItem>
-          {/* Resume — по `canResume`: у закрытой хост `sessions.resume` отвергает, пункт ей не показываем. */}
-          {canResume(session) ? (
-            <ContextMenuItem onSelect={() => call('sessions.resume')}>{S.sidebar.sessionMenu.resume}</ContextMenuItem>
-          ) : null}
-          {STOPPABLE.has(status) ? (
-            <ContextMenuItem onSelect={() => setConfirm('stop')}>{S.sidebar.sessionMenu.stop}</ContextMenuItem>
-          ) : null}
-          {!closed ? (
-            <ContextMenuItem onSelect={() => setConfirm('close')}>{S.sidebar.sessionMenu.closeEllipsis}</ContextMenuItem>
-          ) : null}
-          {canKeepAwake && !closed ? (
-            <ContextMenuCheckboxItem checked={session.keepAwake === true} onCheckedChange={setKeepAwake}>
-              {S.sidebar.sessionMenu.keepAwake}
-            </ContextMenuCheckboxItem>
-          ) : null}
-          {room !== undefined && !room.lead && !closed && canSetLead ? (
-            <ContextMenuItem onSelect={() => makeLead(room.id)}>{S.sidebar.sessionMenu.makeLead}</ContextMenuItem>
-          ) : null}
-          {canContinueElsewhere ? (
-            <ContextMenuItem
-              data-session-action="continue-elsewhere"
-              data-highlight={needsSwitch ? 'true' : undefined}
-              className={cn(needsSwitch && 'font-medium text-ring')}
-              onSelect={() => openSwitchAgent(ref)}
-            >
-              {S.sidebar.sessionMenu.continueElsewhere}
-            </ContextMenuItem>
-          ) : null}
-          <ContextMenuItem onSelect={openChanges}>{S.sidebar.sessionMenu.changes}</ContextMenuItem>
-          {worktree !== null ? (
-            <ContextMenuItem
-              onSelect={() => {
-                navigator.clipboard.writeText(worktree.path).catch((error: unknown) => console.warn('[parley] clipboard', error));
-              }}
-            >
-              {S.sidebar.sessionMenu.copyWorktreePath}
-            </ContextMenuItem>
-          ) : null}
-          {browser !== undefined && browser.pages > 0 ? (
-            <ContextMenuItem
-              data-session-action="pause-agents"
-              onSelect={() => pausePanel(workKey, { kind: 'session', sessionId: session.id }, !browser.paused)}
-            >
-              {browser.paused ? S.browser.panel.resumeAgents : S.browser.panel.pauseAgents}
-            </ContextMenuItem>
-          ) : null}
-          <ContextMenuSeparator />
-          <ContextMenuItem className={DESTRUCTIVE_ITEM} onSelect={() => setConfirm('delete')}>
-            {S.common.delete}
-          </ContextMenuItem>
+          </SelectionMenu>
         </ContextMenuContent>
       </ContextMenu>
 

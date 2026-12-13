@@ -1,7 +1,7 @@
 /**
  * Множественный выбор сайдбара (план 2026-11-30 «Discussion и массовые действия», §2.1, T7):
  * чистая модель набора, диапазонов и видимого порядка. Массовые действия (Sleep/Close/Archive)
- * — следующие задачи (T8–T9); здесь только выделение, его отметка и панель с составом и Clear.
+ * — в `BatchActions.tsx` (меню выделения); здесь только само выделение и его отметка.
  *
  * Модель: набор живёт в памяти окна, ограничен одной работой и состоит только из строк-сессий
  * и строк-комнат (карточка работы строкой выбора не является). Ключ строки — стабильный
@@ -36,7 +36,7 @@ export function selectionId(item: SelectionItem): string {
   return `${item.workKey}${SEP}${item.kind}${SEP}${item.id}`;
 }
 
-/** Разбор ключа набора — для подсчёта состава панели. */
+/** Разбор ключа набора — для подсчёта состава меню выделения. */
 export function selectionKindOf(id: string): SelectionKind | null {
   const parts = id.split(SEP);
   return parts.length === 3 && (parts[1] === 'session' || parts[1] === 'room') ? parts[1] : null;
@@ -133,7 +133,7 @@ export function selectPrune(state: MultiSelection, order: readonly SelectionItem
   return { workKey: ids.length === 0 ? null : state.workKey, anchor, ids };
 }
 
-/** Состав набора для панели: сколько сессий и сколько комнат. */
+/** Состав набора для меню выделения: сколько сессий и сколько комнат. */
 export function selectionCounts(ids: readonly string[]): { sessions: number; rooms: number } {
   let sessions = 0;
   let rooms = 0;

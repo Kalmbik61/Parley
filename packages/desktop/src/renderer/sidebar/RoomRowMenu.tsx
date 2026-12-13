@@ -1,8 +1,9 @@
 /**
  * Меню строки комнаты по правой кнопке. Открытая комната: «Rename», «Archive…», разделитель, «Delete…». Архивная
  * (спека архива комнат, 5.1): «Reopen», «Rename», разделитель, «Delete…». Пункты с методами, которых хост не знает,
- * спрятаны (`useHostSupports`); без единого пункта строка меню не заводит, и правая кнопка открывает меню карточки, как
- * раньше. Ошибка хоста — тост `errorText(код, действие)`, текст хоста — только в консоль (сквозное правило E.1).
+ * спрятаны (`useHostSupports`); без единого пункта меню строки отключено, и правая кнопка открывает меню карточки, как
+ * раньше. У комнаты в наборе из нескольких строк вместо этих пунктов — меню выделения (`SelectionMenu`).
+ * Ошибка хоста — тост `errorText(код, действие)`, текст хоста — только в консоль (сквозное правило E.1).
  *
  * «Rename» открывает поле на месте названия в строке (`RoomInlineRename`). «Archive…» спрашивает подтверждение с
  * флажком «Also stop its N agents that are in no other room», включённым по умолчанию: архивируют, когда работа
@@ -40,6 +41,8 @@ import { useHostSupports } from '../lib/capabilities.js';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from '../ui/context-menu.js';
 import { DESTRUCTIVE_ITEM } from './CardMenu.js';
 import type { CardRoomRow } from './sort.js';
+import { SelectionMenu } from './BatchActions.js';
+import { selectionId, useMultiSelectionStore, type SelectionItem } from './selection.js';
 import { useSidebarHold } from './use-sidebar-hold.js';
 import { focusSidebarItem, returnCursorFocus } from './use-sidebar-keys.js';
 
@@ -76,7 +79,11 @@ export function RoomRowMenu({ workKey, projectPath, workId, row, ownerSessions =
   const browser = useServicePages((state) => state.panels[workKey]?.[ownerKey({ kind: 'room', roomId: room.id })]);
   // Открытой комнате — «Archive…», архивной — «Reopen»: одно из двух, и только если хост умеет.
   const canSwitch = archived ? canReopen : canArchive;
-  if (!canRename && !canDelete && !canSwitch && !canSetOwner) return <>{children}</>;
+  const selectionItem: SelectionItem = { workKey, kind: 'room', id: room.id };
+  // Без своих пунктов меню есть только у строки в наборе из нескольких: действия выделения не должны зависеть от того,
+  // на какой из выбранных строк нажали. Отключённый триггер не перемонтирует строку и отдаёт нажатие карточке.
+  const inSelection = useMultiSelectionStore((state) => state.ids.length > 1 && state.ids.includes(selectionId(selectionItem)));
+  const hasMenu = canRename || canDelete || canSwitch || canSetOwner || inSelection;
 
   const title = room.title === '' ? S.rooms.fallbackTitle : room.title;
   const menu = S.sidebar.roomMenu;
@@ -125,7 +132,7 @@ export function RoomRowMenu({ workKey, projectPath, workId, row, ownerSessions =
     <>
       <ContextMenu onOpenChange={setOpen}>
         {/* `data-room-menu` ложится на узел строки: по нему Shift+F10 сайдбара знает, что у комнаты есть своё меню. */}
-        <ContextMenuTrigger asChild data-room-menu="">
+        <ContextMenuTrigger asChild disabled={!hasMenu} {...(hasMenu ? { 'data-room-menu': '' } : {})}>
           {children}
         </ContextMenuTrigger>
         <ContextMenuContent
@@ -138,63 +145,65 @@ export function RoomRowMenu({ workKey, projectPath, workId, row, ownerSessions =
             event.preventDefault();
           }}
         >
-          {archived && canReopen ? (
-            <ContextMenuItem data-room-action="reopen" onSelect={reopenRoom}>
-              {S.sidebar.roomMenu.reopen}
-            </ContextMenuItem>
-          ) : null}
-          {canSetOwner ? (
-            <ContextMenuSub>
-              <ContextMenuSubTrigger data-room-action="owner">
-                {room.ownerId ? menu.changeOwner : menu.assignOwner}
-              </ContextMenuSubTrigger>
-              <ContextMenuSubContent>
-                {ownerSessions.map((session) => {
-                  const name = session.label || session.id;
-                  return (
-                    <ContextMenuItem key={session.id} data-room-owner={session.id} onSelect={() => setRoomOwner(session.id)}>
-                      {room.ownerId === session.id ? menu.ownerLabel(name) : name}
+          <SelectionMenu item={selectionItem}>
+            {archived && canReopen ? (
+              <ContextMenuItem data-room-action="reopen" onSelect={reopenRoom}>
+                {S.sidebar.roomMenu.reopen}
+              </ContextMenuItem>
+            ) : null}
+            {canSetOwner ? (
+              <ContextMenuSub>
+                <ContextMenuSubTrigger data-room-action="owner">
+                  {room.ownerId ? menu.changeOwner : menu.assignOwner}
+                </ContextMenuSubTrigger>
+                <ContextMenuSubContent>
+                  {ownerSessions.map((session) => {
+                    const name = session.label || session.id;
+                    return (
+                      <ContextMenuItem key={session.id} data-room-owner={session.id} onSelect={() => setRoomOwner(session.id)}>
+                        {room.ownerId === session.id ? menu.ownerLabel(name) : name}
+                      </ContextMenuItem>
+                    );
+                  })}
+                  {room.ownerId ? (
+                    <ContextMenuItem data-room-owner="clear" onSelect={() => setRoomOwner(null)}>
+                      {menu.clearOwner}
                     </ContextMenuItem>
-                  );
-                })}
-                {room.ownerId ? (
-                  <ContextMenuItem data-room-owner="clear" onSelect={() => setRoomOwner(null)}>
-                    {menu.clearOwner}
-                  </ContextMenuItem>
-                ) : null}
-              </ContextMenuSubContent>
-            </ContextMenuSub>
-          ) : null}
-          {canRename ? (
-            <ContextMenuItem
-              data-room-action="rename"
-              onSelect={() => {
-                renameChosen.current = true;
-                onRename();
-              }}
-            >
-              {S.sidebar.roomMenu.rename}
-            </ContextMenuItem>
-          ) : null}
-          {!archived && canArchive ? (
-            <ContextMenuItem data-room-action="archive" onSelect={() => setConfirmArchive(true)}>
-              {S.sidebar.roomMenu.archiveEllipsis}
-            </ContextMenuItem>
-          ) : null}
-          {browser !== undefined && browser.pages > 0 ? (
-            <ContextMenuItem
-              data-room-action="pause-agents"
-              onSelect={() => pausePanel(workKey, { kind: 'room', roomId: room.id }, !browser.paused)}
-            >
-              {browser.paused ? S.browser.panel.resumeAgents : S.browser.panel.pauseAgents}
-            </ContextMenuItem>
-          ) : null}
-          {(canRename || canSwitch) && canDelete ? <ContextMenuSeparator /> : null}
-          {canDelete ? (
-            <ContextMenuItem data-room-action="delete" className={DESTRUCTIVE_ITEM} onSelect={() => setConfirm(true)}>
-              {S.sidebar.roomMenu.deleteEllipsis}
-            </ContextMenuItem>
-          ) : null}
+                  ) : null}
+                </ContextMenuSubContent>
+              </ContextMenuSub>
+            ) : null}
+            {canRename ? (
+              <ContextMenuItem
+                data-room-action="rename"
+                onSelect={() => {
+                  renameChosen.current = true;
+                  onRename();
+                }}
+              >
+                {S.sidebar.roomMenu.rename}
+              </ContextMenuItem>
+            ) : null}
+            {!archived && canArchive ? (
+              <ContextMenuItem data-room-action="archive" onSelect={() => setConfirmArchive(true)}>
+                {S.sidebar.roomMenu.archiveEllipsis}
+              </ContextMenuItem>
+            ) : null}
+            {browser !== undefined && browser.pages > 0 ? (
+              <ContextMenuItem
+                data-room-action="pause-agents"
+                onSelect={() => pausePanel(workKey, { kind: 'room', roomId: room.id }, !browser.paused)}
+              >
+                {browser.paused ? S.browser.panel.resumeAgents : S.browser.panel.pauseAgents}
+              </ContextMenuItem>
+            ) : null}
+            {(canRename || canSwitch) && canDelete ? <ContextMenuSeparator /> : null}
+            {canDelete ? (
+              <ContextMenuItem data-room-action="delete" className={DESTRUCTIVE_ITEM} onSelect={() => setConfirm(true)}>
+                {S.sidebar.roomMenu.deleteEllipsis}
+              </ContextMenuItem>
+            ) : null}
+          </SelectionMenu>
         </ContextMenuContent>
       </ContextMenu>
 
