@@ -4,6 +4,19 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Changed
+
+- **Saving a timer authorizes automatic starts.** Parley runs it at the scheduled time while the app is open.
+- **Set the frequency in any agent mode.** Choose an interval from 15 minutes to 7 days, including every 30 minutes or every hour, or use a calendar schedule. The form previews upcoming starts and lets you choose a 7- or 30-day period. If the previous run is still active, Parley skips that slot and shows the reason in Schedules.
+- **Run a saved schedule on demand.** Click **Run now** to reuse its task, project, provider, and model. The next scheduled time stays the same. If an agent has several timers, its **Run** button lets you choose one.
+- **See what needs attention in Runs.** Runs that need you appear first, followed by active and queued runs and recent outcomes. Open a run to see its full task, status, and any available report.
+- **Find agent sessions in the sidebar.** The **Agents** group brings together the workspace's agent sessions, including closed ones. **Open session** in Runs selects the matching session there.
+- **See a timer's permissions before saving.** Timed **Works in a session** runs, including **Run now** on a timer, use restricted permissions on supported Claude and Codex setups. If an approval request reaches Parley, it stops the run and records the reason in Runs. Timed Claude sessions have no shell access and cannot run `git`, `gh`, or tests. Timed Codex sessions limit writes to the working folder and run commands with networking disabled.
+- **Recognize providers by their icons.** Agent cards, Runs, and Schedules use the sidebar's provider icons. Hover over an icon or focus it with Tab to see the provider name. Model names still appear as text.
+- **Read the agent's submission before deciding on a Review card.** The card previews the report. Open **View result** to read the full report and artifact paths and load available file changes before you **Accept** or **Return** the card.
+
 ## 0.44.1
 
 ### Changed
