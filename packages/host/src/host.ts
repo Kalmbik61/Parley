@@ -1,4 +1,4 @@
-import { hostText } from './host-text.js';
+import { hostText, type HostText } from './host-text.js';
 import { hostLocaleReader } from './locale.js';
 import { AGENT_PROVIDERS_PATH, createProvidersEndpoint, providerRowsOf } from './agent/providers-endpoint.js';
 import { AGENT_SESSIONS_PATH, createSessionEndpoint } from './agent/session-endpoint.js';
@@ -135,6 +135,7 @@ import { createCliRun } from './providers/cli-run.js';
 import type { VersionProbe } from './providers/versions.js';
 import { createPtyManager } from './pty/pty-manager.js';
 import { createKimiNativeSession } from './kimi/native-session.js';
+import { kimiStartupDialog } from './kimi/native-screen.js';
 import { createKimiAuth } from './providers/kimi-auth.js';
 import { createProcessMonitor } from './pty/process-monitor.js';
 import { createSender } from './pty/send.js';
@@ -526,7 +527,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Активность живёт поверх работ: точка статуса и строка метрик окна (1.5).
   // `pty.attach`/`pty.input` (1.6) зовут её `markSeen`.
   const scheduledPromptDispatch: {
-    current?: Pick<BoardDispatcher, 'hasScheduledPromptDispatch' | 'refuseScheduledPrompt'>;
+    current?: Pick<BoardDispatcher, 'hasScheduledPromptDispatch' | 'refuseScheduledPrompt' | 'failScheduledStartup'>;
   } = {};
   const closingScheduled = new Set<string>();
   const promptSession = (ref: SessionRef) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find(session => session.id === ref.sessionId);
@@ -537,6 +538,14 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     return scheduledPromptDispatch.current?.hasScheduledPromptDispatch(ref) === true
       && dispatchStore.scheduledForSession(ref)?.copyPath === null;
   };
+  const closeScheduled = (ref: SessionRef): void => {
+    const key = refKey(ref);
+    if (ptyManager.get(ref) === undefined || closingScheduled.has(key)) return;
+    closingScheduled.add(key);
+    void Promise.resolve().then(() => sessionsService.close(ref)).catch((error: unknown) => {
+      log.warn('could not close a scheduled session after a startup failure or refused request', { ref, error: String(error) });
+    }).finally(() => closingScheduled.delete(key));
+  };
   const refuseScheduledPrompt = (ref: SessionRef, kind: 'approval' | 'question' | 'startup'): boolean => {
     const session = promptSession(ref);
     const scheduled = session?.origin === 'board' && session.scheduledAgent === true;
@@ -545,17 +554,27 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       && scheduledPromptDispatch.current?.refuseScheduledPrompt(ref, kind) === true) return true;
     if (!scheduled) return false;
     // The persisted profile survives removal of the schedule or dispatch history.
-    const key = refKey(ref);
-    if (session.lifecycle !== 'closed' && ptyManager.get(ref) !== undefined && !closingScheduled.has(key)) {
-      closingScheduled.add(key);
-      void Promise.resolve().then(() => sessionsService.close(ref)).catch((error: unknown) => {
-        log.warn('could not close a scheduled session after a refused request', { ref, error: String(error) });
-      }).finally(() => closingScheduled.delete(key));
-    }
+    if (session.lifecycle !== 'closed') closeScheduled(ref);
     return true;
+  };
+  const refuseStartupScreen = (ref: SessionRef): boolean => {
+    const provider = ptyManager.get(ref)?.provider;
+    if (provider !== 'codex' && provider !== 'kimi') return false;
+    const lines = ptyManager.screenText(ref);
+    if (lines === undefined) return false;
+    const prompt = provider === 'codex' ? recogniseCodexStartupPrompt(lines) !== null : kimiStartupDialog(lines) !== undefined;
+    return prompt && refuseScheduledPrompt(ref, 'startup');
+  };
+  const failScheduledStartup = (ref: SessionRef, problem: HostText): void => {
+    if (scheduledPromptDispatch.current?.failScheduledStartup(ref, problem) !== true) closeScheduled(ref);
   };
   const activityService = createActivityService(handle.context, worksService, {
     refuseScheduledPrompt,
+    isScheduledSession,
+    onScheduledStartupTimeout: (ref, waitMs) => {
+      if (refuseStartupScreen(ref)) return;
+      failScheduledStartup(ref, hostText('boardScheduledStartupTimeout', { seconds: waitMs / 1000 }));
+    },
     refuseScheduledStartupPrompt: (ref) => isScheduledSession(ref) && refuseScheduledPrompt(ref, 'startup'),
     suppressScheduledStartup: (ref) => {
       const session = promptSession(ref);
@@ -563,8 +582,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       if (!scheduled && ((session !== undefined && !isOwnSession(session))
         || scheduledPromptDispatch.current?.hasScheduledPromptDispatch(ref) !== true)) return false;
       // The startup timeout alone is not evidence of a prompt.
-      const lines = ptyManager.screenText(ref);
-      if (lines !== undefined && recogniseCodexStartupPrompt(lines) !== null) refuseScheduledPrompt(ref, 'startup');
+      refuseStartupScreen(ref);
       return true;
     },
     windowCounters,
@@ -644,6 +662,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // разбирает заголовок окна и уведомления, сервис активности выводит из них состояние.
   const unlinkTerminal = linkTerminalActivity(ptyManager, activityService);
   handle.context.onShutdown(async () => unlinkTerminal());
+  const unlinkScheduledStartup = ptyManager.on('output', (ref) => {
+    if (activityService.waitingForScheduledStartup(ref)) refuseStartupScreen(ref);
+  });
+  handle.context.onShutdown(async () => unlinkScheduledStartup());
   const codexForeground = linkCodexConversation({ pty: ptyManager, activity: activityService });
   handle.context.onShutdown(async () => codexForeground.stop());
 
@@ -875,6 +897,15 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // One hook handler chain: the HTTP hook receiver and the OpenCode event bridge (spec 2026-11-12, 4.4) both feed it.
   const dispatchHook = (request: HookRequest): void => {
       if (feedService.refuseScheduledHook(request)) return;
+      if (activityService.waitingForScheduledStartup(request.ref)) {
+        const provider = ptyManager.get(request.ref)?.provider;
+        const family = provider == null ? null : providerFamily(provider);
+        const event = request.body.hook_event_name;
+        if (((family === 'claude' || family === 'opencode') && event === 'SessionStart')
+          || (family === 'claude' && (event === 'UserPromptSubmit' || event === 'PreToolUse' || event === 'MessageDisplay'))) {
+          activityService.scheduledStartupReady(request.ref);
+        }
+      }
       if (request.body.client_type === 'kimi_code_cli') {
         if (!kimiNative.onHook(request.ref, request.body)) { request.respond({}); return; }
         if (request.body.hook_event_name !== 'UserPromptSubmit') { request.respond({}); return; }
@@ -1096,7 +1127,13 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     requests: feedService.kimiNativeRequests,
     refuseScheduledPrompt,
     activity: activityService.kimiActivity,
-    startupFailed: feedService.kimiNativeStartupFailed,
+    startupFailed: (ref, generation, message) => {
+      if (!isScheduledSession(ref)) {
+        feedService.kimiNativeStartupFailed(ref, generation, message);
+      } else if (activityService.waitingForScheduledStartup(ref)) {
+        failScheduledStartup(ref, hostText('boardScheduledKimiStartupFailed'));
+      }
+    },
     readyChanged: (ref) => wakeService.kimiReadyChanged(ref),
     fence: (ref) => { browserEndpoint.unregister(ref); toolsEndpoint.forget(ref); },
   });

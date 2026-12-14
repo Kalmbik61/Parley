@@ -65,7 +65,7 @@ import { CLAUDE_MCP_AUTO_BACKGROUND_MS, mcpConfig, mcpConfigValue, writeMcpConfi
 import { finishSession, linkProviderSession, type FinishOptions, type MetricsRoots } from './metrics.js';
 import { packetBridgeCommand, readClaudeSettings, writeSessionSettings, writeWorkSettings } from './settings-file.js';
 import { isOwnSession, OWN_GUIDANCE, ownDenyRules } from './own-session.js';
-import { assertScheduledPromptPosition, scheduledClaudeProjectTrusted, scheduledRunnerTemplate } from './scheduled-session.js';
+import { assertScheduledPromptPosition, scheduledClaudeProfile, scheduledClaudeProjectTrusted, scheduledRunnerTemplate } from './scheduled-session.js';
 import { OWN_SANDBOX_ENV } from './own-adapter.js';
 import { OWN_CODEX_DEFERRED_TOOLS } from './own-codex.js';
 import { ownKimiMcp } from './own-kimi.js';
@@ -336,6 +336,12 @@ function conversationRoots(entry: ProviderEntry): string[] {
  */
 type LaunchMode = 'launch' | 'resume' | 'new';
 
+function scheduledClaudeTrustError(): Error {
+  return Object.assign(new Error('Could not confirm trust for the project in the scheduled Claude Code profile.'), {
+    code: 'scheduled-claude-trust',
+  });
+}
+
 /** Общая часть запуска и возобновления: конфиг MCP, подстановки, команда. */
 async function plan(
   projectPath: string,
@@ -371,8 +377,8 @@ async function plan(
   const cwd = session.workspace?.path ?? session.worktree?.path ?? projectPath;
   const scheduledCodex = scheduled && entry.id === 'codex';
   const scheduledClaude = scheduled && isClaudeCode(entry);
-  if (scheduledClaude && !(await scheduledClaudeProjectTrusted(entry, projectPath, cwd))) {
-    throw new Error('Trust the project folder in Claude Code before starting a scheduled Claude session.');
+  if (scheduledClaude && !(await scheduledClaudeProjectTrusted(entry, projectPath, cwd, { allowParleyGrant: true }))) {
+    throw scheduledClaudeTrustError();
   }
   if (scheduledCodex && (options.trust?.project !== await realpath(projectPath) || options.trust?.cwd !== await realpath(cwd))) {
     throw new Error('Trust the project folder in Parley before starting a scheduled Codex session.');
@@ -510,12 +516,13 @@ async function plan(
   let disablePlugins: string[] = [];
   const claudeConfigDir = claudeConfigEnv ? path.resolve(cwd, claudeConfigEnv) : path.join(process.env.HOME ?? homedir(), '.claude');
   // Доверие к папке у Claude Code — отметкой в файле состояния профиля, флага у него нет (спека мобильного приложения,
-  // 4.2; у Codex — `{trust}` выше). Только папка проекта с записью в `trust.json`; сбой записи — строка в лог, не отказ.
-  if (!scheduled && isClaudeCode(entry) && !shared) {
-    const accepted = await syncClaudeTrust(projectPath, {
+  // 4.2; у Codex — `{trust}` выше). Сессии таймера продолжают запуск только при подтверждённом доверии профиля.
+  if (isClaudeCode(entry) && !shared) {
+    const accepted = await syncClaudeTrust(projectPath, scheduledClaude ? scheduledClaudeProfile(entry, cwd) : {
       configDir: claudeConfigEnv ? path.resolve(cwd, claudeConfigEnv) : undefined,
       home: process.env.HOME ?? homedir(),
     });
+    if (scheduledClaude && !(await scheduledClaudeProjectTrusted(entry, projectPath, cwd))) throw scheduledClaudeTrustError();
     warnings.push(...accepted.warnings);
   }
   if (skillNavigator && isClaudeCode(entry)) {

@@ -1,25 +1,74 @@
-import { readFile, realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { claudeConfigDirFor, type ProviderEntry } from '../providers.js';
 import type { ResolvedRoleChoice } from '../roles/catalog.js';
 import { assertRoleDelivery } from './agents.js';
-import { claudeStateFile } from './claude-trust.js';
+import { claudeStateFile, readClaudeTrustMarks, serialClaudeTrust } from './claude-trust.js';
 import { OPENCODE_AUTO_FLAG } from './opencode-role.js';
+import { resolveSharedProjectContext } from './project-context.js';
+import { parleyHome } from './store.js';
+import { readTrust } from './trust.js';
+import { checkoutGitDir } from './worktree.js';
 
-export function scheduledClaudeStateFile(entry: ProviderEntry, cwd: string): Promise<string> {
-  const configDir = claudeConfigDirFor(entry, process.env);
-  return claudeStateFile(configDir === undefined ? undefined : path.resolve(cwd, configDir), process.env.HOME ?? homedir());
+export function scheduledClaudeProfile(entry: ProviderEntry, cwd: string, env?: NodeJS.ProcessEnv) {
+  const launchEnv = env ?? { ...process.env, ...entry.runner.env };
+  const configDir = env === undefined
+    ? claudeConfigDirFor(entry, launchEnv)
+    : launchEnv.CLAUDE_CONFIG_DIR;
+  return {
+    configDir: configDir ? path.resolve(cwd, configDir) : undefined,
+    home: launchEnv.HOME ?? homedir(),
+  };
 }
 
-export async function scheduledClaudeProjectTrusted(entry: ProviderEntry, projectPath: string, cwd = projectPath): Promise<boolean> {
+export function scheduledClaudeStateFile(entry: ProviderEntry, cwd: string): Promise<string> {
+  const { configDir, home } = scheduledClaudeProfile(entry, cwd);
+  return claudeStateFile(configDir, home);
+}
+
+/** Only the read-only admission check may substitute exact Parley consent for a native mark. */
+export async function scheduledClaudeProjectTrusted(
+  entry: ProviderEntry, projectPath: string, cwd = projectPath,
+  options: { allowParleyGrant?: boolean; env?: NodeJS.ProcessEnv } = {},
+): Promise<boolean> {
   try {
-    const file = await scheduledClaudeStateFile(entry, cwd);
-    const data = JSON.parse(await readFile(file, 'utf8')) as { projects?: Record<string, { hasTrustDialogAccepted?: boolean }> };
-    for (let folder = await realpath(projectPath); ; folder = path.dirname(folder)) {
-      if (data.projects?.[folder]?.hasTrustDialogAccepted === true) return true;
-      if (folder === path.dirname(folder)) return false;
+    const project = await realpath(projectPath);
+    const checkout = await realpath(cwd);
+    const context = await resolveSharedProjectContext(project);
+    if (context.kind === 'unavailable') return false;
+    const root = context.kind === 'git' ? context.mainRoot : path.parse(project).root;
+    if (checkout !== project) {
+      if (context.kind !== 'git' || !(await lstat(cwd)).isDirectory()) return false;
+      const commonDir = path.join(root, '.git');
+      const gitDir = await checkoutGitDir(commonDir, checkout);
+      if (gitDir === null || gitDir === commonDir) return false;
     }
+
+    // Claude also accepts trust for its canonical Git root. Directory inheritance ends at the current checkout.
+    const boundary = context.kind === 'git' ? (checkout === project ? context.checkoutRoot : checkout) : root;
+    const keys = new Set([root]);
+    for (let folder = checkout; ; folder = path.dirname(folder)) {
+      keys.add(folder);
+      if (folder === boundary) break;
+    }
+    const { configDir, home } = scheduledClaudeProfile(entry, checkout, options.env);
+    return await serialClaudeTrust(async () => {
+      const parley = parleyHome();
+      const { folders } = await readTrust(parley);
+      if (options.allowParleyGrant && Object.hasOwn(folders, project)) return true;
+      const file = await claudeStateFile(configDir, home);
+      const data = JSON.parse(await readFile(file, 'utf8')) as { projects?: Record<string, { hasTrustDialogAccepted?: boolean }> };
+      const accepted = new Set([...keys].filter(folder => data?.projects?.[folder]?.hasTrustDialogAccepted === true));
+      if (accepted.size === 0) return false;
+      const target = await realpath(file);
+      // An outstanding withdrawal must not turn a Parley mark into independent Claude consent.
+      for (const mark of await readClaudeTrustMarks(parley)) {
+        if (accepted.has(mark.folder) && !Object.hasOwn(folders, mark.folder)
+          && (mark.file === file || await realpath(mark.file).catch(() => null) === target)) accepted.delete(mark.folder);
+      }
+      return accepted.size > 0;
+    });
   } catch {
     return false;
   }

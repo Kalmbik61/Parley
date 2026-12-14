@@ -8,7 +8,7 @@ import {
 import type { BoardItem, DispatchRow, ParsedAgent, ResourceLimits, WorkMap } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
-import { hostText, type HostText } from '../host-text.js';
+import { hostText, storedHostText, type HostText } from '../host-text.js';
 import type { AgentSchedule } from '../parley-agents/schedule-rules.js';
 import { scheduleFingerprint } from '../parley-agents/schedule-fingerprint.js';
 import { createScheduleStore } from '../parley-agents/schedules.js';
@@ -291,6 +291,56 @@ it.each(['starting', 'running'] as const)('finishes a refused schedule in %s wit
   }
 });
 
+it.each(['starting', 'running'] as const)('fails a timed-out Session in %s after the process exits', async phase => {
+  const t = scheduledSetup();
+  const entered = deferred<void>();
+  const launched = deferred<LaunchOutcome>();
+  const exited = deferred<void>();
+  try {
+    const queued = await t.enqueue();
+    if (phase === 'starting') t.hooks.launch = () => {
+      entered.resolve();
+      return launched.promise;
+    };
+    t.advance(BOARD_START_DELAY_MS);
+    const tick = t.dispatcher.tick();
+    if (phase === 'starting') await entered.promise;
+    else await tick;
+    const ref = t.sessions.launch.mock.calls[0]![0];
+    const close = t.sessions.close.getMockImplementation()!;
+    t.sessions.close.mockImplementationOnce(async (candidate) => {
+      await exited.promise;
+      await close(candidate);
+    });
+
+    const timeout = hostText('boardScheduledStartupTimeout', { seconds: 20 });
+    expect(t.dispatcher.failScheduledStartup({ ...ref, projectPath: '/projects/neighbor' }, timeout)).toBe(false);
+    expect(t.row(queued.id).state).toBe(phase);
+    expect(t.dispatcher.failScheduledStartup(ref, timeout)).toBe(true);
+    expect(t.dispatcher.refuseScheduledPrompt(ref, 'approval')).toBe(true);
+    await vi.waitFor(() => expect(t.sessions.close).toHaveBeenCalledTimes(1));
+    expect(t.card()).toMatchObject({ state: 'in-progress' });
+    expect(t.row(queued.id)).toMatchObject({ state: 'returning', reason: 'start-failed' });
+
+    launched.resolve('queued');
+    await tick;
+    exited.resolve();
+    await vi.waitFor(() => expect(t.row(queued.id)).toMatchObject({
+      state: 'failed', reason: 'start-failed',
+      detail: 'The scheduled session showed no sign of readiness or work within 20 seconds after launch.',
+    }));
+    expect(storedHostText(t.row(queued.id).detailText)?.in('ru')).toContain('за 20 с');
+    expect(t.sessions.close.mock.calls).toEqual([[ref]]);
+    expect(t.card()).toMatchObject({ state: 'backlog' });
+    expect(t.notices).toEqual([]);
+  } finally {
+    launched.resolve('queued');
+    exited.resolve();
+    t.dispatcher.stop();
+    t.db.close();
+  }
+});
+
 it('refuses a scheduled own session without the session marker and waits for exit before removing the copy', async () => {
   const remove = vi.fn(async () => undefined);
   const t = setup({ removeOwnCopy: remove });
@@ -303,6 +353,7 @@ it('refuses a scheduled own session without the session marker and waits for exi
     t.store.update(run.id, { copyPath: '/copies/own-test' });
     expect(t.dispatcher.refuseScheduledPrompt(ref, 'question')).toBe(false); // Ordinary own run.
     t.store.update(run.id, { trigger: 'schedule', scheduleId: 'removed-timer' });
+    expect(t.dispatcher.failScheduledStartup(ref, hostText('boardScheduledStartupTimeout', { seconds: 20 }))).toBe(false);
     t.sessions.close.mockImplementationOnce(() => exited.promise);
 
     expect(t.dispatcher.refuseScheduledPrompt(ref, 'question')).toBe(true);

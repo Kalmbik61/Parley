@@ -4,10 +4,10 @@
  * хуки Claude Code, и дальше — тем же путём: `activity.changed`, внимание окна, уведомления macOS.
  */
 
-import { appendFile, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addSession,
   createWork,
@@ -202,6 +202,136 @@ it('keeps an unattended Codex startup wait away from notifications', async () =>
   await waitFor(() => startupWaits.length > 0);
   expect(broadcasts.some(event => event.event === 'host.notice')).toBe(false);
   expect(changes(ref)).not.toContain('blocked');
+});
+
+describe('scheduled Session startup deadline', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([
+    { provider: 'claude', worktree: true }, { provider: 'claude', worktree: false },
+    { provider: 'glm', worktree: false }, { provider: 'codex', worktree: false },
+    { provider: 'qwen', worktree: false }, { provider: 'opencode', worktree: false },
+    { provider: 'kimi', worktree: false }, { provider: 'grok', worktree: false },
+  ])('ends a silent $provider startup (worktree=$worktree) without asking the human', async ({ provider, worktree }) => {
+    const { ref } = await codexSession({ provider });
+    if (worktree) {
+      await updateMap(project, ref.workId, (map) => {
+        map.sessions[0]!.worktree = {
+          path: path.join(project, 'worktree'), branch: 'test', base: 'main', createdAt: new Date().toISOString(),
+        };
+      });
+    }
+    const timedOut = vi.fn();
+    const service = activity(await works(), {
+      startupWaitMs: 20_000, isScheduledSession: () => true, onScheduledStartupTimeout: timedOut,
+    });
+    await service.start();
+    vi.useFakeTimers();
+    if (provider === 'codex') service.terminalStarted(ref);
+    else service.processStarted(ref);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(timedOut).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(timedOut.mock.calls).toEqual([[ref, 20_000]]);
+    expect(broadcasts.filter(event => event.event === 'host.notice')).toEqual([]);
+    expect(changes(ref)).not.toContain('blocked');
+  });
+
+  it('starts the deadline before the session appears in the snapshot and cancels it on readiness, exit, replacement and stop', async () => {
+    const timedOut = vi.fn();
+    const service = activity(await works(), {
+      startupWaitMs: 20, isScheduledSession: () => true, onScheduledStartupTimeout: timedOut,
+    });
+    await service.start();
+    const ref = { projectPath: project, workId: 'w-9999', sessionId: 's-01' };
+    vi.useFakeTimers();
+
+    service.processStarted(ref);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(timedOut.mock.calls).toEqual([[ref, 20]]);
+    timedOut.mockClear();
+
+    service.processStarted(ref);
+    service.scheduledStartupReady(ref);
+    await vi.advanceTimersByTimeAsync(20);
+    service.terminalStarted(ref);
+    service.terminalStopped(ref);
+    await vi.advanceTimersByTimeAsync(20);
+
+    service.terminalStarted(ref);
+    await vi.advanceTimersByTimeAsync(19);
+    service.terminalStarted(ref);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(timedOut).not.toHaveBeenCalled();
+    expect(service.waitingForScheduledStartup(ref)).toBe(true);
+    await service.stop();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(timedOut).not.toHaveBeenCalled();
+    expect(service.waitingForScheduledStartup(ref)).toBe(false);
+  });
+
+  it('gives native Kimi time for its bootstrap without treating a bootstrap error as a permission prompt', async () => {
+    const { ref } = await codexSession({ provider: 'kimi' });
+    const timedOut = vi.fn();
+    const refused = vi.fn();
+    const service = createActivityService(fakeHost(), await works(), {
+      silenceThresholdMs: 30_000, claudeRoot, codexRoot,
+      isScheduledSession: () => true, onScheduledStartupTimeout: timedOut, refuseScheduledPrompt: refused,
+    });
+    services.push(service);
+    await service.start();
+    vi.useFakeTimers();
+    service.processStarted(ref, Date.now(), 'kimi');
+    service.kimiActivity(ref, 'blocked');
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(timedOut).not.toHaveBeenCalled();
+    expect(refused).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(timedOut.mock.calls).toEqual([[ref, 60_000]]);
+  });
+
+  it.each([
+    { provider: 'codex', signal: (a: ActivityService, ref: SessionRef) => a.terminalSignal(ref, READY) },
+    { provider: 'qwen', signal: (a: ActivityService, ref: SessionRef) =>
+      a.qwenStatus(ref, { state: 'working', kind: null, msg: null }) },
+    { provider: 'kimi', signal: (a: ActivityService, ref: SessionRef) => a.kimiActivity(ref, 'working') },
+    { provider: 'grok', signal: (a: ActivityService, ref: SessionRef) => a.grokActivity(ref, 'ready') },
+  ])('does not limit the runtime of a responding $provider process', async ({ provider, signal }) => {
+    const { ref } = await codexSession({ provider });
+    const timedOut = vi.fn();
+    const service = activity(await works(), {
+      startupWaitMs: 20, isScheduledSession: () => true, onScheduledStartupTimeout: timedOut,
+    });
+    await service.start();
+    vi.useFakeTimers();
+    if (provider === 'codex') service.terminalStarted(ref);
+    else service.processStarted(ref);
+    signal(service, ref);
+    expect(service.waitingForScheduledStartup(ref)).toBe(false);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(timedOut).not.toHaveBeenCalled();
+  });
+
+  it.each(['claude', 'opencode'])('counts a fresh %s startup event and ignores an old event on resume', async (provider) => {
+    const { ref, workId } = await codexSession({ provider, eventsDir: true });
+    const file = path.join(workPaths(project, workId).events, `${ref.sessionId}.jsonl`);
+    const old = new Date(Date.now() - 60_000);
+    const startup = (at: Date) => JSON.stringify({ hook_event_name: 'SessionStart', timestamp: at.toISOString() }) + '\n';
+    await writeFile(file, startup(old));
+    await utimes(file, old, old);
+    const timedOut = vi.fn();
+    const service = activity(await works(), {
+      startupWaitMs: 4000, isScheduledSession: () => true, onScheduledStartupTimeout: timedOut,
+    });
+    await service.start();
+    await waitFor(() => service.get(ref)?.activity.lastEventAt != null);
+    service.processStarted(ref);
+    expect(service.waitingForScheduledStartup(ref)).toBe(true);
+    await appendFile(file, startup(new Date()));
+    await touchMap(workId);
+    await waitFor(() => !service.waitingForScheduledStartup(ref));
+    expect(timedOut).not.toHaveBeenCalled();
+  });
 });
 
 function changes(ref: SessionRef): string[] {

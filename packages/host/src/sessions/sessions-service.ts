@@ -1475,12 +1475,13 @@ export function createSessionsService(
 
       // Первым: отказ готовности провайдера не оставляет следа в карте, в том числе резерва бюджета.
       const entry = await timer.step('provider', () => readyProvider(session.provider, true));
+      const scheduledClaude = scheduled && isClaudeCode(entry);
       const worktreeRefused = () => new ScheduledBoardStartRefused(hostText('scheduledSessionWorktree'));
       const branch = session.worktree?.branch;
       const branchSuffix = `${ref.workId}/${ref.sessionId}`;
       if (scheduled && session.worktree !== null
         && branch !== `${BRANCH_PREFIX}${branchSuffix}` && branch !== `harnas/${branchSuffix}`) throw worktreeRefused();
-      const verifyScheduledTrust = async (cwd?: string) => {
+      const verifyScheduledTrust = async (cwd?: string, spawnEnv?: NodeJS.ProcessEnv) => {
         let trustPath = ref.projectPath;
         if (cwd !== undefined && (cwd !== ref.projectPath || session.worktree !== null)) {
           if (cwd !== session.worktree?.path || !(await lstat(cwd).then(info => info.isDirectory(), () => false))) throw worktreeRefused();
@@ -1491,10 +1492,10 @@ export function createSessionsService(
           if (gitDir === null || gitDir === commonDir) throw worktreeRefused();
           const head = await readFile(path.join(gitDir, 'HEAD'), 'utf8').catch(() => '');
           if (head.trim() !== `ref: refs/heads/${branch}`) throw worktreeRefused();
-          if (isClaudeCode(entry) || entry.family === 'grok') trustPath = project.mainRoot;
+          if (entry.family === 'grok') trustPath = project.mainRoot;
         }
         const kimiBinding = session.kimiNativeBinding ?? session.kimiTerminal ?? session.kimiChatCheckpoint;
-        const trust = await scheduledLaunchTrust(entry, trustPath, cwd ?? ref.projectPath, kimiBinding?.home);
+        const trust = await scheduledLaunchTrust(entry, trustPath, cwd ?? ref.projectPath, kimiBinding?.home, spawnEnv);
         if (trust.problem !== null) throw new ScheduledBoardStartRefused(trust.problem);
         return trust;
       };
@@ -1876,6 +1877,7 @@ export function createSessionsService(
       const directTools = sandboxAdapter?.signals === 'codex-bridge'
         ? await timer.step('codex-tools', async () => ownCodexTool.direct(await findRunnerBinary(entry.runner.command, process.env), await providerVersionOf(session.provider)))
         : undefined;
+      if (scheduledClaude) await verifyTimer();
       const plan = await timer.step('plan', () => planFn(ref.projectPath, ref.workId, session, {
         channel: false,
         ...(entry.family === 'grok' ? { grokAcp: true as const } : {}),
@@ -1895,6 +1897,11 @@ export function createSessionsService(
         ...(options.forkFrom === undefined ? {} : { forkFrom: options.forkFrom }),
         ...(options.model === undefined ? {} : { model: options.model }),
         ...(options.effort === undefined ? {} : { effort: options.effort }),
+      }).catch((error: unknown) => {
+        if (scheduledClaude && (error as NodeJS.ErrnoException).code === 'scheduled-claude-trust') {
+          throw new ScheduledBoardStartRefused(hostText('scheduledSessionClaudeTrustUnconfirmed'));
+        }
+        throw error;
       }));
       deliverWarnings(ref, plan);
 
@@ -2157,7 +2164,7 @@ export function createSessionsService(
       try {
         // The hook token and inherited host environment are now final. No PTY starts on guard failure.
         handle = await timer.step('spawn', async () => {
-          const launchTrust = scheduled ? await verifyScheduledTrust(plan.cwd) : undefined;
+          const launchTrust = scheduled && !scheduledClaude ? await verifyScheduledTrust(plan.cwd) : undefined;
           if (launchTrust?.qwenTrust !== undefined) {
             const dir = await mkdtemp(path.join(tmpdir(), 'parley-scheduled-trust-'));
             const unsubscribe = pty.on('exit', (exited) => {
@@ -2239,6 +2246,10 @@ export function createSessionsService(
               grokHomes.set(key, unixGrok);
               return track(terminal);
             }
+          }
+          if (scheduledClaude) {
+            await verifyScheduledTrust(plan.cwd, env);
+            await verifyTimer();
           }
           refuseShuttingDown();
           const spawned = pty.start(ref, {

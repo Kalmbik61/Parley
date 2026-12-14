@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { PROVIDERS } from '@parley/core';
+import { grantTrust, PROVIDERS } from '@parley/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { scheduledClaudeMcpServers, scheduledLaunchTrust, scheduledSessionProblem } from './scheduled-session.js';
 
@@ -16,6 +16,8 @@ beforeEach(async () => {
   worktree = path.join(home, 'worktree');
   await Promise.all([mkdir(project), mkdir(worktree)]);
   vi.stubEnv('HOME', home);
+  vi.stubEnv('PARLEY_HOME', path.join(home, 'parley'));
+  vi.stubEnv('CLAUDE_CONFIG_DIR', undefined);
   vi.stubEnv('QWEN_HOME', path.join(home, 'qwen'));
   vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', path.join(home, 'qwen-trust.json'));
   vi.stubEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', path.join(home, 'qwen-system.json'));
@@ -83,6 +85,22 @@ describe('scheduled provider trust', () => {
     }));
     expect(await scheduledSessionProblem(provider, project)).toBeNull();
     expect(await scheduledClaudeMcpServers(provider, project)).toEqual(['legacy-native']);
+  });
+
+  it('admits exact Parley consent without modifying Claude and requires the actual spawn profile', async () => {
+    const file = path.join(home, '.claude.json');
+    await grantTrust(home, 'window');
+    expect((await scheduledSessionProblem(PROVIDERS.claude, project))?.english).toContain('Trust the project folder');
+    await grantTrust(project, 'window');
+    expect(await scheduledSessionProblem(PROVIDERS.claude, project)).toBeNull();
+    await expect(readFile(file, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const native = JSON.stringify({ projects: { [home]: { hasTrustDialogAccepted: true } } });
+    await writeFile(file, native);
+    expect(await scheduledLaunchTrust(PROVIDERS.claude, project, project, undefined, { HOME: home })).toEqual({ problem: null });
+    const result = await scheduledLaunchTrust(PROVIDERS.claude, project, project, undefined, { HOME: worktree });
+    expect(result.problem?.english).toContain('could not confirm project folder trust');
+    expect(await readFile(file, 'utf8')).toBe(native);
   });
 
   it('requires a trusted Grok folder in its existing profile', async () => {

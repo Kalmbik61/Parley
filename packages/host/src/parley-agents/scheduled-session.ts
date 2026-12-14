@@ -96,12 +96,15 @@ export async function scheduledLaunchTrust(
   projectPath: string,
   cwd = projectPath,
   boundKimiHome?: string,
+  spawnEnv?: NodeJS.ProcessEnv,
 ): Promise<ScheduledLaunchTrust> {
   if (entry.family === 'codex') {
     return { problem: await isTrusted(projectPath) ? null : hostText('scheduledSessionTrust') };
   }
   if (isClaudeCode(entry)) {
-    return { problem: await scheduledClaudeProjectTrusted(entry, projectPath, cwd) ? null : hostText('scheduledSessionClaudeTrust') };
+    const trusted = await scheduledClaudeProjectTrusted(entry, projectPath, cwd,
+      spawnEnv === undefined ? { allowParleyGrant: true } : { env: spawnEnv });
+    return { problem: trusted ? null : hostText(spawnEnv === undefined ? 'scheduledSessionClaudeTrust' : 'scheduledSessionClaudeTrustUnconfirmed') };
   }
   if (entry.family === 'qwen' || entry.id === 'kimi' || entry.family === 'grok') {
     const problem = hostText('scheduledSessionNativeTrust', { provider: entry.label });

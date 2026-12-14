@@ -29,6 +29,7 @@ import {
   UNTITLED_WORK,
 } from './launch.js';
 import { buildBrief, writeBrief } from './brief.js';
+import { claudeTrustMarksFile } from './claude-trust.js';
 import { applyAgentSwitch } from './agent-switch.js';
 import { BROWSER_PRIORITY_RULE, stableGuidance } from './guidance.js';
 import { contextFromEnv } from '../mcp/context.js';
@@ -46,6 +47,7 @@ import { CLOSE_SESSION_PERMISSION, packetBridgeCommand, workSettingsJson } from 
 import { createWork, readMap, updateMap, workPaths, workVersion } from './store.js';
 import { createWorktree } from './worktree.js';
 import { grantTrust, revokeTrust } from './trust.js';
+import { scheduledClaudeProjectTrusted } from './scheduled-session.js';
 import { BRANCH_PREFIX } from '../names.js';
 
 const runGit = promisify(execFile);
@@ -2045,6 +2047,68 @@ describe('scheduled session launch', () => {
     expect((await sessionOf(workId, sessionId)).summary).toBe('Fixture report');
   }
 
+  it('syncs only the exact project for a scheduled Claude worktree on start and resume', async () => {
+    const { workId, session, cwd } = await timer('claude');
+    session.worktree = await sessionWorktree(workId, session.id, path.join(home, 'linked-checkout'));
+    const stateFile = path.join(home, '.claude.json');
+    const parent = path.dirname(cwd);
+    const initial = { projects: { [parent]: { hasTrustDialogAccepted: true, preserved: 'parent' } } };
+    await writeFile(stateFile, JSON.stringify(initial));
+    await expect(planLaunch(project, workId, session)).rejects.toThrow('Could not confirm trust');
+    await grantTrust(parent, 'window');
+    await expect(planLaunch(project, workId, session)).rejects.toThrow('Could not confirm trust');
+    await revokeTrust(parent);
+    await grantTrust(project, 'window');
+    for (const planner of [planLaunch, planResume]) {
+      await writeFile(stateFile, JSON.stringify(initial));
+      expect((await planner(project, workId, session)).cwd).toBe(session.worktree.path);
+      expect(JSON.parse(await readFile(stateFile, 'utf8'))).toEqual({
+        projects: { ...initial.projects, [cwd]: { hasTrustDialogAccepted: true } },
+      });
+    }
+    await revokeTrust(project);
+    expect(JSON.parse(await readFile(stateFile, 'utf8'))).toEqual({
+      projects: { ...initial.projects, [cwd]: { hasTrustDialogAccepted: false } },
+    });
+    await expect(planResume(project, workId, session)).rejects.toThrow('Could not confirm trust');
+
+    const linked = await realpath(session.worktree.path);
+    await writeFile(stateFile, JSON.stringify({ projects: { [linked]: { hasTrustDialogAccepted: true } } }));
+    expect(await scheduledClaudeProjectTrusted(PROVIDERS.claude, linked)).toBe(true);
+    expect(await scheduledClaudeProjectTrusted(PROVIDERS.claude, cwd)).toBe(false);
+  });
+
+  it('ignores a pending Claude trust withdrawal and keeps exact consent for a Git subfolder local', async () => {
+    const { workId, session, cwd } = await timer('claude');
+    const subfolder = path.join(cwd, 'nested-folder');
+    const stateFile = path.join(home, '.claude.json');
+    session.worktree = await sessionWorktree(workId, session.id, path.join(home, 'linked-checkout'));
+    await mkdir(subfolder);
+    await grantTrust(subfolder, 'window');
+    const projects = { [cwd]: { hasTrustDialogAccepted: true }, [subfolder]: { hasTrustDialogAccepted: true } };
+    await writeFile(stateFile, JSON.stringify({ projects }));
+    await writeFile(claudeTrustMarksFile(home), JSON.stringify({
+      version: 1, marks: [{ folder: cwd, file: stateFile, at: new Date().toISOString() }],
+    }));
+    expect(await scheduledClaudeProjectTrusted(PROVIDERS.claude, cwd)).toBe(false);
+    expect(await scheduledClaudeProjectTrusted(PROVIDERS.claude, subfolder)).toBe(true);
+    expect(await scheduledClaudeProjectTrusted(PROVIDERS.claude, subfolder, session.worktree.path)).toBe(false);
+    expect(JSON.parse(await readFile(stateFile, 'utf8'))).toEqual({ projects });
+  });
+
+  it('refuses scheduled Claude when exact Parley consent cannot be confirmed in the profile', async () => {
+    const { workId, session } = await timer('claude');
+    await grantTrust(project, 'window');
+    const stateFile = path.join(home, '.claude.json');
+    await expect(planLaunch(project, workId, session)).rejects.toThrow('Could not confirm trust');
+    await expect(stat(stateFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    const unreadable = '{"projects": []}';
+    await writeFile(stateFile, unreadable);
+    await expect(planResume(project, workId, session)).rejects.toThrow('Could not confirm trust');
+    expect(await readFile(stateFile, 'utf8')).toBe(unreadable);
+    await expect(planLaunch(project, workId, { ...session, scheduledAgent: undefined })).resolves.toHaveProperty('warnings');
+  });
+
   async function expectClaudeMcp(args: readonly string[], workId: string, sessionId: string) {
     const paths = workPaths(project, workId);
     const file = path.join(paths.mcp, `${sessionId}.json`);
@@ -2218,7 +2282,7 @@ describe('scheduled session launch', () => {
     'uses session-only settings for %s on start and resume', async (provider, record) => {
       if (typeof record !== 'string') await writeCustomProviders([record], customProvidersFile());
       const { workId, session, cwd } = await timer(provider);
-      await expect(planLaunch(project, workId, session)).rejects.toThrow('Trust the project folder in Claude Code');
+      await expect(planLaunch(project, workId, session)).rejects.toThrow('Could not confirm trust');
       const state = JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } });
       await writeFile(path.join(home, '.claude.json'), state);
       await claudeTranscript(nativeId);

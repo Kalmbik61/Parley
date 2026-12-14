@@ -99,6 +99,7 @@ export interface BoardDispatcher {
   watched(): SessionRef[];
   hasScheduledPromptDispatch(ref: SessionRef): boolean;
   refuseScheduledPrompt(ref: SessionRef, kind: 'approval' | 'question' | 'startup'): boolean;
+  failScheduledStartup(ref: SessionRef, problem: HostText): boolean;
   start(): void;
   stop(): void;
 }
@@ -203,14 +204,17 @@ const DONE_WITHOUT_CARD = 'Reported done without naming the card';
 /** Код в `detail` у `needs-you: silent`, когда работу не прочитать (R4): фразу окно берёт своё. */
 const WORKSPACE_UNREADABLE = 'workspace-unreadable';
 const DETAIL_MAX = 200;
-const isScheduledPromptRefusal = (row: DispatchRow | null): boolean =>
-  row?.trigger === 'schedule' && (row.detailText?.key === 'boardScheduledApprovalDenied' || row.detailText?.key === 'boardScheduledQuestionDenied');
+const isScheduledProcessRefusal = (row: DispatchRow | null): boolean =>
+  row?.trigger === 'schedule' && (
+    row.detailText?.key === 'boardScheduledApprovalDenied' || row.detailText?.key === 'boardScheduledQuestionDenied'
+    || row.detailText?.key === 'boardScheduledStartupTimeout' || row.detailText?.key === 'boardScheduledKimiStartupFailed'
+  );
 const isScheduledStartRefusal = (row: DispatchRow | null): boolean =>
   row?.trigger === 'schedule' && (
     (row.state === 'returning' && row.returnTo?.state === 'failed' && row.returnTo.reason === 'start-failed') ||
     (row.state === 'failed' && (row.reason === 'start-failed' || row.reason === 'return-failed'))
   );
-const isScheduledRefusal = (row: DispatchRow | null): boolean => isScheduledPromptRefusal(row) || isScheduledStartRefusal(row);
+const isScheduledRefusal = (row: DispatchRow | null): boolean => isScheduledProcessRefusal(row) || isScheduledStartRefusal(row);
 const TERMINAL: ReadonlySet<DispatchState> = new Set<DispatchState>(['done', 'failed', 'cancelled', 'expired']);
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -708,7 +712,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     for (const { root, workId, name } of found) {
       const row = store.get(name);
       if (row !== null && row.workId === workId
-        && (OWN_LIVE.has(row.state) || (row.state === 'returning' && isScheduledPromptRefusal(row)))) continue;
+        && (OWN_LIVE.has(row.state) || (row.state === 'returning' && isScheduledProcessRefusal(row)))) continue;
       try {
         if (row !== null && row.workId === workId) {
           await releaseOwn(row);
@@ -1711,11 +1715,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   async function finishReturning(id: string): Promise<void> {
     const row = store.get(id);
     if (row?.state !== 'returning' || refusing.has(id)) return;
-    const promptRefusal = isScheduledPromptRefusal(row);
-    const startRefusal = isScheduledStartRefusal(row);
-    if (promptRefusal || startRefusal) refusing.add(id);
+    const processRefusal = isScheduledProcessRefusal(row);
+    const startRefusal = !processRefusal && isScheduledStartRefusal(row);
+    if (processRefusal || startRefusal) refusing.add(id);
     try {
-      if (promptRefusal && row.returnTries === 0) {
+      if (processRefusal && row.returnTries === 0) {
         // После перезапуска возвращаем карточку только после остановки её процесса.
         if (!(await stopDispatchSession(row))) return;
         if (isOwnRow(row)) await dropCopy(row);
@@ -1735,7 +1739,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         wrote = write(id, { state: to.state, reason: to.reason, returnTo: null }, { state: 'returning' });
       } else if (gaveUp) {
         wrote = write(id, {
-          state: 'failed', reason: 'return-failed', ...(promptRefusal || startRefusal ? {} : { detail: to.reason ?? '' }), returnTo: null, returnTries: tries,
+          state: 'failed', reason: 'return-failed', ...(processRefusal || startRefusal ? {} : { detail: to.reason ?? '' }), returnTo: null, returnTries: tries,
         }, { state: 'returning' });
       } else {
         wrote = write(id, { returnTries: tries }, { state: 'returning' });
@@ -1743,11 +1747,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       if (wrote !== null && closeRefusedStart) {
         const problem = storedHostText(row.detailText) ?? plain(row.detail);
         deps.notify({ cardId: row.cardId, text: stopText(row.cardId, startFailed(problem)) });
-      } else if (wrote !== null && gaveUp && !promptRefusal && !startRefusal) {
+      } else if (wrote !== null && gaveUp && !processRefusal && !startRefusal) {
         deps.notify({ cardId: row.cardId, text: hostText('boardReturnFailed', { card: row.cardId }) });
       }
     } finally {
-      if (promptRefusal || startRefusal) refusing.delete(id);
+      if (processRefusal || startRefusal) refusing.delete(id);
     }
   }
 
@@ -1762,6 +1766,19 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     return store.listByState(['starting', 'running', 'needs-you', 'returning']).find((row) =>
       row.trigger === 'schedule' && row.target.kind === 'role' && row.target.role.startsWith('parley:') &&
       row.workProjectPath === ref.projectPath && row.workId === ref.workId && runSessionId(row) === ref.sessionId);
+  }
+
+  function failScheduledProcess(row: DispatchRow, reason: DispatchReason, detail: HostText): void {
+    if (row.state === 'returning') return;
+    const returning = write(row.id, {
+      state: 'returning', reason, ...detailFields(detail), returnTo: { state: 'failed', reason }, returnTries: 0,
+    }, { state: row.state });
+    if (returning !== null) {
+      // Хук успевает отправить ответ до остановки процесса.
+      void Promise.resolve().then(() => finishReturning(returning.id)).catch((error: unknown) => {
+        log(`board dispatcher: could not finish refused schedule ${row.id}: ${message(error)}`);
+      });
+    }
   }
 
   /** `starting` прошлого экземпляра: сохранённая ссылка или подтверждённая сессия доски до записи ссылки. */
@@ -2261,19 +2278,15 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     refuseScheduledPrompt(ref, kind) {
       const row = promptDispatch(ref);
       if (row === undefined) return false;
-      if (isScheduledPromptRefusal(row)) return true;
-      if (row.state === 'returning') return true;
       const reason = ownNeedReason(kind);
       const detail = hostText(kind === 'approval' ? 'boardScheduledApprovalDenied' : 'boardScheduledQuestionDenied');
-      const returning = write(row.id, {
-        state: 'returning', reason, ...detailFields(detail), returnTo: { state: 'failed', reason }, returnTries: 0,
-      }, { state: row.state });
-      if (returning !== null) {
-        // Хук успевает отправить ответ до остановки процесса.
-        void Promise.resolve().then(() => finishReturning(returning.id)).catch((error: unknown) => {
-          log(`board dispatcher: could not finish refused schedule ${row.id}: ${message(error)}`);
-        });
-      }
+      failScheduledProcess(row, reason, detail);
+      return true;
+    },
+    failScheduledStartup(ref, problem) {
+      const row = promptDispatch(ref);
+      if (row === undefined || isOwnRow(row)) return false;
+      failScheduledProcess(row, 'start-failed', problem);
       return true;
     },
     watched() {

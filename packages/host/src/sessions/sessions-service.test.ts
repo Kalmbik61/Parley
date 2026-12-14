@@ -24,6 +24,7 @@ import {
   NEW_LABEL,
   parleyHome,
   plannedWorktree,
+  querySpawnLimits,
   readMap,
   readTrialLedger,
   readStoredMap,
@@ -49,9 +50,10 @@ import type { ProviderVersions } from '../providers/versions.js';
 import { createGrokSessions } from '../grok/sessions.js';
 import { createPtyManager } from '../pty/pty-manager.js';
 import type { PtyManager } from '../pty/pty-manager.js';
+import * as scheduledTrust from '../parley-agents/scheduled-session.js';
 import { createWorksService } from '../works/works-service.js';
 import type { WorksService } from '../works/works-service.js';
-import { assistantSessionInput, atPrompt, busyError, createSessionsService, createSwitchLock, OWN_STARTS_STOP_MS } from './sessions-service.js';
+import { assistantSessionInput, atPrompt, busyError, createSessionsService, createSwitchLock, OWN_STARTS_STOP_MS, ScheduledBoardStartRefused } from './sessions-service.js';
 import { createWorktreesService } from '../worktrees/worktrees-service.js';
 import type { SessionsFeedOptions, SessionsService } from './sessions-service.js';
 import type { OwnSandboxRun, OwnSandboxRunInput } from '../own-sandbox/run.js';
@@ -221,8 +223,8 @@ describe('scheduled session host admission', () => {
   });
 
   it.each([
-    ['claude', false], ['codex', false], ['claude', true],
-  ] as const)('starts %s with the ordinary environment and no consent cards (worktree=%s)', async (provider, worktree) => {
+    ['claude', false, false], ['codex', false, false], ['claude', true, false], ['claude', false, true],
+  ] as const)('checks %s startup with no consent cards (worktree=%s, cancel during trust=%s)', async (provider, worktree, cancelDuringTrust) => {
     const override = `PARLEY_${provider.toUpperCase()}_BIN`;
     const legacyOverride = `HARNAS_${provider.toUpperCase()}_BIN`;
     const priorOverride = process.env[override];
@@ -257,12 +259,20 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(STUB)} "$@"
     const pty = createPtyManager(host);
     const spawn = vi.spyOn(pty, 'start');
     const register = vi.fn(() => 'test-agent-channel');
+    const stateFile = path.join(home, '.claude.json');
+    let loseTrustAtSpawn = false;
+    let timerAllowed = true;
+    const cancel = vi.fn();
     const service = createSessionsService(host, fakeWorks(), pty, fakeActivity(), {
       consents: { request, requestProjectMcp }, projectMcp: { inspect },
       agent: { url: () => 'http://127.0.0.1:12345/agent', register, unregister: vi.fn() },
+      spawnLimits: async () => {
+        if (loseTrustAtSpawn) await rm(stateFile);
+        return querySpawnLimits();
+      },
       scheduledBoardStart: {
-        allowed: async (_ref, profile) => profile?.agent === 'scheduled' && profile.provider === provider,
-        cancel: vi.fn(),
+        allowed: async (_ref, profile) => timerAllowed && profile?.agent === 'scheduled' && profile.provider === provider,
+        cancel,
       },
       providerVersions: {
         ready: Promise.resolve(), get: () => provider === 'claude' ? '2.1.345' : '0.177.1',
@@ -271,11 +281,12 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(STUB)} "$@"
     });
     try {
       const cwd = await realpath(project);
-      const profile = JSON.stringify({
-        projects: { [cwd]: { hasTrustDialogAccepted: true } },
+      const state = {
+        projects: { [worktree ? path.dirname(cwd) : cwd]: { hasTrustDialogAccepted: true } },
         mcpServers: { 'native-server': { command: 'stub-native-server' } },
-      });
-      await writeFile(path.join(home, '.claude.json'), profile);
+      };
+      const profile = JSON.stringify(state);
+      await writeFile(stateFile, profile);
       await mkdir(agentsDir(parleyHome()), { recursive: true });
       await writeFile(path.join(agentsDir(parleyHome()), 'scheduled.md'), agentFileText({
         name: 'Scheduled', description: 'Checks files', tools: [], instructions: 'Check the files.', mode: 'session',
@@ -294,9 +305,30 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(STUB)} "$@"
         expect((await readMap(project, work.id)).sessions).toEqual([]);
         await grantTrust(project, 'window');
       }
+      if (worktree) {
+        await expect(service.create(input)).rejects.toThrow('Trust the project folder in Parley or in this Claude Code profile');
+        expect((await readMap(project, work.id)).sessions).toEqual([]);
+        await grantTrust(project, 'window');
+      }
       const ref = await service.create(input);
       try {
         expect((await readMap(project, work.id)).sessions[0]).toMatchObject({ origin: 'board', scheduledAgent: true });
+        expect(await readFile(stateFile, 'utf8')).toBe(profile);
+        if (cancelDuringTrust) {
+          const checkTrust = scheduledTrust.scheduledLaunchTrust;
+          vi.spyOn(scheduledTrust, 'scheduledLaunchTrust').mockImplementation(async (...args) => {
+            const trust = await checkTrust(...args);
+            if (args[4] !== undefined) timerAllowed = false;
+            return trust;
+          });
+          spawn.mockImplementationOnce(() => { throw new Error('spawn after cancellation'); });
+          await expect(service.launch(ref, 'launch', { by: 'board' })).rejects.toBeInstanceOf(ScheduledBoardStartRefused);
+          expect(timerAllowed).toBe(false);
+          expect(cancel).toHaveBeenCalledWith(ref, undefined);
+          expect(spawn).not.toHaveBeenCalled();
+          expect(request).not.toHaveBeenCalled();
+          return;
+        }
         expect(await service.launch(ref, 'launch', { by: 'board' })).toBe('started');
         const args = await readArgs(argsFile);
         expect(spawn.mock.lastCall?.[1].env?.CODEX_HOME).toBe(process.env.CODEX_HOME);
@@ -318,10 +350,17 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(STUB)} "$@"
         }
         expect(requestProjectMcp).not.toHaveBeenCalled();
         expect(request).not.toHaveBeenCalled();
-        expect(await readFile(path.join(home, '.claude.json'), 'utf8')).toBe(profile);
         if (worktree) {
+          expect(JSON.parse(await readFile(stateFile, 'utf8'))).toEqual({
+            ...state, projects: { ...state.projects, [cwd]: { hasTrustDialogAccepted: true } },
+          });
           expect(args.cwd.startsWith(`${await realpath(treeRoot)}${path.sep}`)).toBe(true);
           await service.stop(ref);
+          loseTrustAtSpawn = true;
+          await expect(service.launch(ref, 'resume')).rejects.toThrow('could not confirm project folder trust');
+          expect(await readFile(stateFile, 'utf8').catch(() => null)).toBeNull();
+          loseTrustAtSpawn = false;
+          await writeFile(stateFile, profile);
           const sibling = path.join(treeRoot, 'sibling');
           await runGit('git', ['-C', project, 'worktree', 'add', '-b', 'other', sibling]);
           const redirect = path.join(treeRoot, 'redirect');
@@ -332,6 +371,8 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(STUB)} "$@"
           await expect(service.launch(ref, 'resume')).rejects.toThrow('could not be verified as a Git worktree');
           expect(spawn).toHaveBeenCalledOnce();
           expect(existsSync(path.join(sibling, '.claude', 'skills'))).toBe(false);
+        } else {
+          expect(await readFile(stateFile, 'utf8')).toBe(profile);
         }
       } finally {
         await service.stop(ref);
