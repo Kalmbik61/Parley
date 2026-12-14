@@ -1,6 +1,8 @@
 /**
- * Массовые Sleep/Close сессий и Archive комнат на панели множественного выбора (план 2026-11-30,
- * §2.2–2.3, T8–T9). Кнопки показывают фактическое число целей (eligible по lifecycle и архивности,
+ * Массовые Sleep/Close сессий и Archive комнат из меню выделения (план 2026-11-30, §2.2–2.3, T8–T9).
+ * Правая кнопка (или Shift+F10) на одной из нескольких выбранных строк открывает вместо одиночного
+ * меню меню выделения (`SelectionMenu`); `BatchActions` — один на сайдбар, держит подтверждение и
+ * серию, поэтому они переживают закрытие меню. Пункты показывают фактическое число целей (eligible по lifecycle и архивности,
  * см. `batch-actions.ts`) и прячутся, когда целей нет или хост не знает метода (`sessions.stop`/
  * `sessions.close`/`rooms.archive`). Каждое действие — одно подтверждение со списком целей (длинный
  * список прокручивается), Cancel не производит ни одного вызова. Подтверждение Archive обобщает
@@ -8,18 +10,18 @@
  * единственный флажок «Also stop N agents…», включённый по умолчанию и скрытый при N = 0; его
  * значение уходит каждому вызову неизменным. Подтверждение замораживает упорядоченный список refs:
  * строки, появившиеся позже, в серию не попадают. Серия идёт последовательно (`runBatch`) — для
- * Archive это обязательно: следующий вызов видит карту с уже архивированной комнатой; панель и
+ * Archive это обязательно: следующий вызов видит карту с уже архивированной комнатой; пункты меню и
  * повторный confirm на это время блокируются; в конце — один итог-тост, набор очищается,
- * автоматического retry нет. Одиночные меню строк (`SessionRowMenu`, `RoomRowMenu`) массового пути
- * не получают.
+ * автоматического retry нет.
  */
 
-import { useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
+import { ContextMenuItem, ContextMenuLabel, ContextMenuSeparator } from '../ui/context-menu.js';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '../ui/dialog.js';
 import { useHostSupports } from '../lib/capabilities.js';
 import { useWorksStore } from '../store/works.js';
@@ -34,12 +36,24 @@ import {
   type BatchSessionAction,
   type BatchTarget,
 } from './batch-actions.js';
-import { selectionClear, useMultiSelectionStore } from './selection.js';
+import { selectionClear, selectionCounts, selectionId, useMultiSelectionStore, type SelectionItem } from './selection.js';
 import { useSidebarHold } from './use-sidebar-hold.js';
+import { focusSidebarItem, type SidebarCursor } from './use-sidebar-keys.js';
 
 export interface BatchActionsProps {
   bridge: ParleyBridge;
+  /** Список сайдбара: меню его строк берут действия выделения отсюда. */
+  children: ReactNode;
 }
+
+/** Что меню строки может попросить у обработчика сайдбара. */
+interface BatchMenuApi {
+  running: boolean;
+  /** Открыть подтверждение по текущему набору; `origin` — строка меню, ей вернётся фокус. */
+  open(action: BatchSessionAction | 'archive', origin: SidebarCursor): void;
+}
+
+const BatchContext = createContext<BatchMenuApi | null>(null);
 
 /** Открытое подтверждение: действие и список целей, замороженный в момент нажатия кнопки. */
 interface PendingBatch {
@@ -53,40 +67,45 @@ interface PendingArchive {
   preview: BatchArchivePreview;
 }
 
-export function BatchActions({ bridge }: BatchActionsProps): JSX.Element | null {
-  const ids = useMultiSelectionStore((state) => state.ids);
-  const order = useMultiSelectionStore((state) => state.order);
-  const entries = useWorksStore((state) => state.entries);
-  const canSleep = useHostSupports('sessions.stop');
-  const canClose = useHostSupports('sessions.close');
-  const canArchive = useHostSupports('rooms.archive');
+export function BatchActions({ bridge, children }: BatchActionsProps): JSX.Element {
   const [pending, setPending] = useState<PendingBatch | null>(null);
   const [pendingArchive, setPendingArchive] = useState<PendingArchive | null>(null);
   // Флажок «Also stop N agents…»: включён при каждом открытии подтверждения, как в одиночном меню.
   const [stopAgents, setStopAgents] = useState(true);
   const [running, setRunning] = useState(false);
   // Повторный confirm и вторая серия во время выполнения не создают вызовов (§2.3): ref —
-  // синхронный барьер до перерисовки, `running` — отметка для кнопок.
+  // синхронный барьер до перерисовки, `running` — отметка для пунктов меню.
   const runningRef = useRef(false);
+  // Строка, чьё меню открыло подтверждение: пункта уже нет, фокус после диалога — ей.
+  const originRef = useRef<SidebarCursor | null>(null);
   // Открытое подтверждение и идущая серия держат порядок сайдбара, как одиночное меню строки.
   useSidebarHold('batch-actions', pending !== null || pendingArchive !== null || running);
 
-  const targets = useMemo(() => batchTargets(ids, order, entries), [ids, order, entries]);
-  const roomTargets = useMemo(() => batchRoomTargets(ids, order, entries), [ids, order, entries]);
-  const sleepTargets = eligibleTargets('sleep', targets);
-  const closeTargets = eligibleTargets('close', targets);
+  // Заморозка при выборе пункта: подтверждение показывает и исполняет именно этот список.
+  // Сторы читаются разом по требованию — сам обработчик на них не подписан.
+  const api = useMemo<BatchMenuApi>(
+    () => ({
+      running,
+      open: (action, origin) => {
+        if (runningRef.current) return;
+        originRef.current = origin;
+        const { ids, order } = useMultiSelectionStore.getState();
+        const { entries } = useWorksStore.getState();
+        if (action === 'archive') {
+          const targets = batchRoomTargets(ids, order, entries);
+          // Сводка (решения, планы, останавливаемые) замораживается вместе со списком комнат.
+          setStopAgents(true);
+          setPendingArchive({ targets, preview: archivePreview(entries, targets) });
+          return;
+        }
+        setPending({ action, targets: eligibleTargets(action, batchTargets(ids, order, entries)) });
+      },
+    }),
+    [running],
+  );
 
-  // Заморозка при нажатии: подтверждение показывает и исполняет именно этот список.
-  const openConfirm = (action: BatchSessionAction): void => {
-    if (runningRef.current) return;
-    setPending({ action, targets: action === 'sleep' ? sleepTargets : closeTargets });
-  };
-
-  // Сводка (решения, планы, останавливаемые) замораживается вместе со списком комнат.
-  const openArchiveConfirm = (): void => {
-    if (runningRef.current) return;
-    setStopAgents(true);
-    setPendingArchive({ targets: roomTargets, preview: archivePreview(entries, roomTargets) });
+  const focusOrigin = (event: Event): void => {
+    if (originRef.current !== null) focusSidebarItem(event, originRef.current);
   };
 
   const finish = (action: string, failedHint: string, outcome: { succeeded: unknown[]; failed: unknown[] }): void => {
@@ -130,46 +149,12 @@ export function BatchActions({ bridge }: BatchActionsProps): JSX.Element | null 
     });
   };
 
-  if (targets.length === 0 && roomTargets.length === 0) return null;
-
   return (
-    <>
-      {canSleep && sleepTargets.length > 0 ? (
-        <button
-          type="button"
-          data-batch-action="sleep"
-          disabled={running}
-          onClick={() => openConfirm('sleep')}
-          className="shrink-0 rounded-full px-2 py-0.5 font-medium text-work-sidebar-foreground hover:bg-foreground/10 disabled:pointer-events-none disabled:opacity-50"
-        >
-          {S.sidebar.batch.sleep(sleepTargets.length)}
-        </button>
-      ) : null}
-      {canClose && closeTargets.length > 0 ? (
-        <button
-          type="button"
-          data-batch-action="close"
-          disabled={running}
-          onClick={() => openConfirm('close')}
-          className="shrink-0 rounded-full px-2 py-0.5 font-medium text-work-sidebar-foreground hover:bg-foreground/10 disabled:pointer-events-none disabled:opacity-50"
-        >
-          {S.sidebar.batch.close(closeTargets.length)}
-        </button>
-      ) : null}
-      {canArchive && roomTargets.length > 0 ? (
-        <button
-          type="button"
-          data-batch-action="archive"
-          disabled={running}
-          onClick={openArchiveConfirm}
-          className="shrink-0 rounded-full px-2 py-0.5 font-medium text-work-sidebar-foreground hover:bg-foreground/10 disabled:pointer-events-none disabled:opacity-50"
-        >
-          {S.sidebar.batch.archive(roomTargets.length)}
-        </button>
-      ) : null}
+    <BatchContext.Provider value={api}>
+      {children}
 
       <Dialog open={pending !== null} onOpenChange={(open) => { if (!open) setPending(null); }}>
-        <DialogContent className="w-96 max-w-[calc(100vw-2rem)]">
+        <DialogContent className="w-96 max-w-[calc(100vw-2rem)]" onCloseAutoFocus={focusOrigin}>
           <DialogTitle>
             {pending === null
               ? null
@@ -202,7 +187,7 @@ export function BatchActions({ bridge }: BatchActionsProps): JSX.Element | null 
       </Dialog>
 
       <Dialog open={pendingArchive !== null} onOpenChange={(open) => { if (!open) setPendingArchive(null); }}>
-        <DialogContent className="w-96 max-w-[calc(100vw-2rem)]">
+        <DialogContent className="w-96 max-w-[calc(100vw-2rem)]" onCloseAutoFocus={focusOrigin}>
           <DialogTitle>{pendingArchive === null ? null : S.sidebar.batch.archiveConfirmTitle(pendingArchive.targets.length)}</DialogTitle>
           <DialogDescription>
             {S.sidebar.batch.archiveConfirmDescription}
@@ -237,6 +222,51 @@ export function BatchActions({ bridge }: BatchActionsProps): JSX.Element | null 
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </BatchContext.Provider>
+  );
+}
+
+/**
+ * Содержимое меню строки: у одной из нескольких выбранных строк — действия выделения, у остальных —
+ * её обычные пункты (`children`), так что массовое действие не заденет невыбранную строку. Живёт
+ * внутри `ContextMenuContent`, поэтому на сторы подписано только открытое меню.
+ */
+export function SelectionMenu({ item, children }: { item: SelectionItem; children: ReactNode }): JSX.Element {
+  const api = useContext(BatchContext);
+  const selected = useMultiSelectionStore((state) => state.ids.length > 1 && state.ids.includes(selectionId(item)));
+  return api !== null && selected ? <SelectionItems item={item} api={api} /> : <>{children}</>;
+}
+
+function SelectionItems({ item, api }: { item: SelectionItem; api: BatchMenuApi }): JSX.Element {
+  const ids = useMultiSelectionStore((state) => state.ids);
+  const order = useMultiSelectionStore((state) => state.order);
+  const entries = useWorksStore((state) => state.entries);
+  const canSleep = useHostSupports('sessions.stop');
+  const canClose = useHostSupports('sessions.close');
+  const canArchive = useHostSupports('rooms.archive');
+  const targets = batchTargets(ids, order, entries);
+  const sleep = canSleep ? eligibleTargets('sleep', targets).length : 0;
+  const close = canClose ? eligibleTargets('close', targets).length : 0;
+  const archive = canArchive ? batchRoomTargets(ids, order, entries).length : 0;
+  const counts = selectionCounts(ids);
+  const origin: SidebarCursor =
+    item.kind === 'room' ? { workKey: item.workKey, sessionId: null, roomId: item.id } : { workKey: item.workKey, sessionId: item.id };
+  const action = (name: BatchSessionAction | 'archive', label: string): JSX.Element => (
+    <ContextMenuItem data-batch-action={name} disabled={api.running} onSelect={() => api.open(name, origin)}>
+      {label}
+    </ContextMenuItem>
+  );
+
+  return (
+    <>
+      <ContextMenuLabel>{S.sidebar.selectionSummary(counts.sessions, counts.rooms)}</ContextMenuLabel>
+      {sleep > 0 ? action('sleep', S.sidebar.batch.sleep(sleep)) : null}
+      {close > 0 ? action('close', S.sidebar.batch.close(close)) : null}
+      {archive > 0 ? action('archive', S.sidebar.batch.archive(archive)) : null}
+      <ContextMenuSeparator />
+      <ContextMenuItem data-batch-action="clear" onSelect={() => selectionClear()}>
+        {S.sidebar.clearSelection}
+      </ContextMenuItem>
     </>
   );
 }

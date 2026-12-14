@@ -1,12 +1,12 @@
 /**
- * Панель и подтверждения массовых Sleep/Close и Archive (план 2026-11-30, §2.2–2.3, T8–T9): число
- * целей на кнопках, скрытие без целей и без метода хоста, одно подтверждение со списком, Cancel без
+ * Меню выделения и подтверждения массовых Sleep/Close и Archive (план 2026-11-30, §2.2–2.3, T8–T9): число
+ * целей в пунктах, скрытие без целей и без метода хоста, одно подтверждение со списком, Cancel без
  * вызовов, замороженные refs, последовательная серия, итог и очистка набора, блокировка повторов.
  * Archive: сводка решений и планов, единственный флажок остановки и union общей сессии.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { toast } from 'sonner';
 import type { WindowWorkEntry } from '@parley/core';
 import { S } from '../../shared/strings.js';
@@ -15,9 +15,10 @@ import { workKey } from '../lib/tree-order.js';
 import { useHostStore } from '../store/host.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '../ui/context-menu.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
 import { makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
-import { BatchActions } from './BatchActions.js';
+import { BatchActions, SelectionMenu } from './BatchActions.js';
 import { emptySelection, selectionId, useMultiSelectionStore, type SelectionItem } from './selection.js';
 
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
@@ -53,11 +54,36 @@ function select(entry: WindowWorkEntry, ids: string[], withRoom = false): void {
 
 function setup(entry: WindowWorkEntry = fixture()): void {
   useWorksStore.setState({ entries: [entry], branches: {}, loading: false, error: null });
-  render(<BatchActions bridge={bridge} />);
+  renderMenu();
 }
 
-const sleepButton = (): HTMLElement | null => screen.queryByRole('button', { name: /Sleep \d+…/ });
-const closeButton = (): HTMLElement | null => screen.queryByRole('button', { name: /Close \d+…/ });
+/** Строка с меню — первая выбранная, как её меню в сайдбаре. */
+function Row(): JSX.Element {
+  const { ids, order } = useMultiSelectionStore();
+  const item = order.find((candidate) => ids.includes(selectionId(candidate)));
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger>row</ContextMenuTrigger>
+      <ContextMenuContent>{item === undefined ? null : <SelectionMenu item={item}>single</SelectionMenu>}</ContextMenuContent>
+    </ContextMenu>
+  );
+}
+
+function renderMenu(): void {
+  render(
+    <BatchActions bridge={bridge}>
+      <Row />
+    </BatchActions>,
+  );
+}
+
+/** Пункт меню выделения; меню открывается правой кнопкой, если ещё закрыто. */
+function menuItem(action: 'sleep' | 'close' | 'archive'): HTMLElement | null {
+  if (screen.queryByRole('menu') === null) fireEvent.contextMenu(screen.getByText('row'));
+  return document.querySelector<HTMLElement>(`[data-batch-action="${action}"]`);
+}
+const sleepButton = (): HTMLElement | null => menuItem('sleep');
+const closeButton = (): HTMLElement | null => menuItem('close');
 const dialog = (): HTMLElement => screen.getByRole('dialog');
 /** Кнопка подтверждения диалога: у «Close» то же доступное имя, что у крестика диалога, — берём по data-атрибуту. */
 const confirmButton = (): HTMLElement => dialog().querySelector('[data-batch-confirm]') as HTMLElement;
@@ -76,8 +102,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('BatchActions — кнопки панели', () => {
-  it('число на кнопках — фактические цели, а не весь набор', () => {
+describe('BatchActions — пункты меню', () => {
+  it('число в пунктах — фактические цели, а не весь набор', () => {
     const entry = fixture();
     select(entry, ['s-01', 's-02', 's-03', 's-04']);
     setup(entry);
@@ -85,17 +111,17 @@ describe('BatchActions — кнопки панели', () => {
     expect(closeButton()?.textContent).toBe(S.sidebar.batch.close(3));
   });
 
-  it('без подходящих целей кнопка скрыта: sleeping — без Sleep, но с Close', () => {
+  it('без подходящих целей пункт скрыт: sleeping — без Sleep, но с Close', () => {
     const entry = fixture();
-    select(entry, ['s-03']);
+    select(entry, ['s-03', 's-04']);
     setup(entry);
     expect(sleepButton()).toBeNull();
     expect(closeButton()?.textContent).toBe(S.sidebar.batch.close(1));
   });
 
-  it('все закрыты — обеих кнопок нет', () => {
+  it('все закрыты — обоих пунктов нет', () => {
     const entry = fixture();
-    select(entry, ['s-04']);
+    select(entry, ['s-04'], true);
     setup(entry);
     expect(sleepButton()).toBeNull();
     expect(closeButton()).toBeNull();
@@ -120,7 +146,7 @@ describe('BatchActions — кнопки панели', () => {
     expect(closeButton()).toBeNull();
   });
 
-  it('выбранные комнаты целей не дают: кнопки считают только сессии', () => {
+  it('выбранные комнаты целей не дают: пункты считают только сессии', () => {
     const entry = fixture();
     select(entry, ['s-01'], true);
     setup(entry);
@@ -151,7 +177,7 @@ describe('BatchActions — подтверждение', () => {
 
   it('Close предупреждает, что сессии больше не получат письма', () => {
     const entry = fixture();
-    select(entry, ['s-01']);
+    select(entry, ['s-01', 's-02']);
     setup(entry);
     fireEvent.click(closeButton() as HTMLElement);
     expect(within(dialog()).getByText(S.sidebar.batch.closeConfirmDescription)).toBeTruthy();
@@ -160,11 +186,11 @@ describe('BatchActions — подтверждение', () => {
   it('refs заморожены при открытии: строка, добавленная в набор позже, в серию не попадает', async () => {
     const entry = fixture();
     bridge.setHandler('sessions.stop', () => ({ ok: true as const }));
-    select(entry, ['s-01']);
+    select(entry, ['s-01', 's-04']);
     setup(entry);
     fireEvent.click(sleepButton() as HTMLElement);
     // Пока диалог открыт, набор изменился — подтверждение исполняет замороженный список.
-    select(entry, ['s-01', 's-02']);
+    act(() => select(entry, ['s-01', 's-02', 's-04']));
     fireEvent.click(within(dialog()).getByRole('button', { name: S.sidebar.batch.sleepConfirm }));
     await waitFor(() => expect(bridge.calls).toHaveLength(1));
     expect(bridge.calls[0]?.params).toEqual({ ref: { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' } });
@@ -208,7 +234,7 @@ describe('BatchActions — исполнение серии', () => {
     expect(useMultiSelectionStore.getState().ids).toEqual([]);
   });
 
-  it('во время серии панель заблокирована: кнопки выключены, вторая операция не начинается', async () => {
+  it('во время серии меню заблокировано: пункты выключены, вторая операция не начинается', async () => {
     const entry = fixture();
     const releases: Array<() => void> = [];
     bridge.setHandler('sessions.stop', () => new Promise<{ ok: true }>((resolve) => releases.push(() => resolve({ ok: true }))));
@@ -219,9 +245,9 @@ describe('BatchActions — исполнение серии', () => {
     fireEvent.click(within(dialog()).getByRole('button', { name: S.sidebar.batch.sleepConfirm }));
     await waitFor(() => expect(bridge.calls).toHaveLength(1));
 
-    // Серия идёт: кнопки панели выключены, подтверждение не открывается.
-    expect((sleepButton() as HTMLButtonElement).disabled).toBe(true);
-    expect((closeButton() as HTMLButtonElement).disabled).toBe(true);
+    // Серия идёт: пункты меню выключены, подтверждение не открывается.
+    expect((sleepButton() as HTMLElement).hasAttribute('data-disabled')).toBe(true);
+    expect((closeButton() as HTMLElement).hasAttribute('data-disabled')).toBe(true);
     fireEvent.click(closeButton() as HTMLElement);
     expect(screen.queryByRole('dialog')).toBeNull();
 
@@ -322,13 +348,13 @@ describe('BatchActions — Archive комнат (T9)', () => {
   function setupArchive(entry: WindowWorkEntry = archiveFixture(), methods: string[] = ARCHIVE_METHODS): void {
     useHostStore.setState({ status: { state: 'connected', hostVersion: '0.0.0-test', methods } });
     useWorksStore.setState({ entries: [entry], branches: {}, loading: false, error: null });
-    render(<BatchActions bridge={bridge} />);
+    renderMenu();
   }
 
-  const archiveButton = (): HTMLElement | null => screen.queryByRole('button', { name: /Archive \d+…/ });
+  const archiveButton = (): HTMLElement | null => menuItem('archive');
   const stopCheckbox = (): HTMLElement | null => screen.queryByRole('checkbox');
 
-  it('кнопка считает только неархивные комнаты; без метода rooms.archive скрыта', () => {
+  it('пункт считает только неархивные комнаты; без метода rooms.archive скрыт', () => {
     const entry = archiveFixture();
     selectRooms(entry, ['r-01', 'r-02', 'r-04']);
     setupArchive(entry);
@@ -402,7 +428,8 @@ describe('BatchActions — Archive комнат (T9)', () => {
     const entry = archiveFixture();
     bridge.setHandler('rooms.archive', () => ({ ok: true as const }));
     // Только r-02: общая s-01 защищена открытой r-01, s-04 — открытой r-03, s-03 спит.
-    selectRooms(entry, ['r-02']);
+    // Вторая строка набора — сессия: у единственной выбранной строки меню одиночное.
+    selectRooms(entry, ['r-02'], true);
     setupArchive(entry);
     fireEvent.click(archiveButton() as HTMLElement);
 

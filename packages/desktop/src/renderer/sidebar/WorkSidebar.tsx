@@ -36,7 +36,7 @@ import { useWorksStore } from '../store/works.js';
 import { BatchActions } from './BatchActions.js';
 import { GroupRail, ProjectArchivedLink, ProjectGroup } from './ProjectGroup.js';
 import type { SidebarSection } from './sort.js';
-import { selectionClear, selectionCounts, selectionOrder, selectionSyncOrder, useMultiSelectionStore } from './selection.js';
+import { selectionOrder, selectionSyncOrder } from './selection.js';
 import { useSidebarKeys } from './use-sidebar-keys.js';
 import { useSidebarAttention, useSidebarSections } from './use-sidebar-sections.js';
 import { AgentsNavItem } from './AgentsNavItem.js';
@@ -177,8 +177,6 @@ export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail,
   useEffect(() => {
     selectionSyncOrder(selection);
   }, [selection]);
-  const multiIds = useMultiSelectionStore((state) => state.ids);
-  const multiCounts = selectionCounts(multiIds);
 
   // Порядок держат указатель над списком и открытые меню или переименование (кусок 3.4):
   // уход указателя в портал меню — не уход с сайдбара.
@@ -287,70 +285,56 @@ export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail,
         <BoardNavItem onOpen={() => onOpenBoard?.()} className={NAV_ROW} />
         <AgentsNavItem onOpen={() => onOpenAgents?.()} className={NAV_ROW} />
       </div>
-      {/* Панель множественного выбора (план 2026-11-30, §2.2): при непустом наборе над списком —
-          состав, массовые Sleep/Close сессий (T8, `BatchActions`) и Clear; Archive комнат — T9. */}
-      {multiIds.length > 0 ? (
-        <div data-multi-panel className="mx-2.5 mb-1 flex items-center gap-1.5 rounded-md bg-work-sidebar-accent px-2 py-1 text-[11px]">
-          <span className="min-w-0 flex-1 truncate text-work-sidebar-muted-foreground">
-            {S.sidebar.selectionSummary(multiCounts.sessions, multiCounts.rooms)}
-          </span>
-          <BatchActions bridge={bridge} />
-          <button
-            type="button"
-            onClick={() => selectionClear()}
-            className="shrink-0 rounded-full px-2 py-0.5 font-medium text-work-sidebar-foreground hover:bg-foreground/10"
-          >
-            {S.sidebar.clearSelection}
-          </button>
+      {/* Один обработчик действий выделения на сайдбар (план 2026-11-30, §2.2): их зовут меню строк. */}
+      <BatchActions bridge={bridge}>
+        {/* Один и тот же узел списка по обе стороны порога виртуализации: иначе при переходе
+            через 50 карточек под указателем старый узел пропадал без `pointerleave`, и флаг
+            `sidebarHovering` залипал (раунд исправлений 1 куска 3.3). */}
+        <div
+          ref={listRef}
+          data-sidebar-list
+          // Дерево WAI-ARIA: ↑↓ по карточкам и строкам, →/← — раскрыть и свернуть (спека 6.5).
+          // `aria-multiselectable`: массовый набор строк — `aria-selected` у treeitem (план 2026-11-30, §2.1).
+          role="tree"
+          aria-label={S.sidebar.workspaceList}
+          aria-multiselectable={true}
+          // Клик по пустому месту списка — фокус сайдбара (спека 6.5), курсор на активной карточке.
+          tabIndex={-1}
+          onFocus={keys.onFocus}
+          onKeyDown={keys.onKeyDown}
+          onPointerDown={keys.onPointerDown}
+          onPointerUp={keys.onPointerUp}
+          onPointerEnter={() => setPointerOver(true)}
+          onPointerLeave={() => setPointerOver(false)}
+          className="scrollbar-sleek min-h-0 flex-1 overflow-y-auto px-2.5 pb-3.5 outline-none"
+        >
+          {cardCount > VIRTUALIZE_ABOVE ? (
+            <VirtualList
+              scrollRef={listRef}
+              rows={rowsOf(sections)}
+              renderCard={renderCard}
+              onToggleCollapsed={toggleCollapsed}
+              onNewWork={openNewWorkDialog}
+              {...(onOpenBoard === undefined ? {} : { onOpenBoard })}
+            />
+          ) : (
+            // Между проектами 16 (спека 1.2); зазор между карточками — верхний отступ самой карточки.
+            <div data-projects className="flex flex-col gap-4">
+              {sections.map((section) => (
+                <ProjectGroup
+                  key={section.key}
+                  section={section}
+                  onToggleCollapsed={() => toggleCollapsed(section.key)}
+                  onNewWork={openNewWorkDialog}
+                  {...(onOpenBoard === undefined ? {} : { onOpenBoard })}
+                >
+                  {section.collapsed ? null : section.works.map(renderCard)}
+                </ProjectGroup>
+              ))}
+            </div>
+          )}
         </div>
-      ) : null}
-      {/* Один и тот же узел списка по обе стороны порога виртуализации: иначе при переходе
-          через 50 карточек под указателем старый узел пропадал без `pointerleave`, и флаг
-          `sidebarHovering` залипал (раунд исправлений 1 куска 3.3). */}
-      <div
-        ref={listRef}
-        data-sidebar-list
-        // Дерево WAI-ARIA: ↑↓ по карточкам и строкам, →/← — раскрыть и свернуть (спека 6.5).
-        // `aria-multiselectable`: массовый набор строк — `aria-selected` у treeitem (план 2026-11-30, §2.1).
-        role="tree"
-        aria-label={S.sidebar.workspaceList}
-        aria-multiselectable={true}
-        // Клик по пустому месту списка — фокус сайдбара (спека 6.5), курсор на активной карточке.
-        tabIndex={-1}
-        onFocus={keys.onFocus}
-        onKeyDown={keys.onKeyDown}
-        onPointerDown={keys.onPointerDown}
-        onPointerUp={keys.onPointerUp}
-        onPointerEnter={() => setPointerOver(true)}
-        onPointerLeave={() => setPointerOver(false)}
-        className="scrollbar-sleek min-h-0 flex-1 overflow-y-auto px-2.5 pb-3.5 outline-none"
-      >
-        {cardCount > VIRTUALIZE_ABOVE ? (
-          <VirtualList
-            scrollRef={listRef}
-            rows={rowsOf(sections)}
-            renderCard={renderCard}
-            onToggleCollapsed={toggleCollapsed}
-            onNewWork={openNewWorkDialog}
-            {...(onOpenBoard === undefined ? {} : { onOpenBoard })}
-          />
-        ) : (
-          // Между проектами 16 (спека 1.2); зазор между карточками — верхний отступ самой карточки.
-          <div data-projects className="flex flex-col gap-4">
-            {sections.map((section) => (
-              <ProjectGroup
-                key={section.key}
-                section={section}
-                onToggleCollapsed={() => toggleCollapsed(section.key)}
-                onNewWork={openNewWorkDialog}
-                {...(onOpenBoard === undefined ? {} : { onOpenBoard })}
-              >
-                {section.collapsed ? null : section.works.map(renderCard)}
-              </ProjectGroup>
-            ))}
-          </div>
-        )}
-      </div>
+      </BatchActions>
     </div>
   );
 }

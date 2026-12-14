@@ -169,7 +169,7 @@ const en = {
     sessionRenameField: 'Session name',
     /** aria-label списка карточек — дерево «работа → сессии» для клавиатуры (спека 6.5). */
     get workspaceList(): string { return pilotText('sidebar.workspaceList'); },
-    /** Панель множественного выбора: состав набора над списком. */
+    /** Меню выделения: состав набора первой строкой. */
     selectionSummary: (sessions: number, rooms: number): string => {
       const parts: string[] = [];
       if (sessions > 0) parts.push(sessions === 1 ? '1 session' : `${sessions} sessions`);

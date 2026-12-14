@@ -19,7 +19,7 @@ import { useHostStore } from '../store/host.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
 import { activityMap, makeActivity, makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { useSidebarSectionsStore, useSidebarSectionsSync } from './use-sidebar-sections.js';
-import { emptySelection, selectionId, useMultiSelectionStore } from './selection.js';
+import { emptySelection, selectionCounts, selectionId, useMultiSelectionStore } from './selection.js';
 import { Palette } from '../palette/Palette.js';
 import { usePaletteStore } from '../palette/store.js';
 import { WorkSidebar, type WorkSidebarProps } from './WorkSidebar.js';
@@ -998,7 +998,7 @@ describe('WorkSidebar — архивные работы под ссылкой п
 
 // ---------------------------------------------------------------------------
 // T7 плана 2026-11-30 (§2.1–2.2): множественный выбор в сайдбаре — Ctrl/Cmd и Shift,
-// keyboard, панель состава и Clear, одна работа, pruning при скрытии строк.
+// keyboard, меню выделения, одна работа, pruning при скрытии строк.
 // ---------------------------------------------------------------------------
 
 describe('WorkSidebar — множественный выбор (T7)', () => {
@@ -1014,7 +1014,19 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     document.querySelector<HTMLElement>(`[data-work-key="${keyOf(entry)}"] [data-session-id="${id}"]`) as HTMLElement;
   const roomOf = (entry: WindowWorkEntry): HTMLElement =>
     document.querySelector<HTMLElement>(`[data-work-key="${keyOf(entry)}"] [data-room-row]`) as HTMLElement;
-  const panel = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-multi-panel]');
+  const picked = (): { sessions: number; rooms: number } => selectionCounts(useMultiSelectionStore.getState().ids);
+  const menuActions = (): Array<string | null> =>
+    [...document.querySelectorAll('[role="menu"] [data-batch-action]')].map((element) => element.textContent);
+  const menuAction = (action: string): HTMLElement =>
+    document.querySelector<HTMLElement>(`[data-batch-action="${action}"]`) as HTMLElement;
+  const closeMenu = (): void => {
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  };
+  /** Методы хоста вместо тех, что отдал фейковый мост. */
+  async function hostWith(methods: string[]): Promise<void> {
+    await waitFor(() => expect(useHostStore.getState().status.state).toBe('connected'));
+    act(() => useHostStore.setState({ status: { state: 'connected', hostVersion: '0.0.0-test', methods } }));
+  }
 
   beforeEach(() => {
     useMultiSelectionStore.setState({ ...emptySelection(), order: [] });
@@ -1030,7 +1042,7 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     return { onOpenSession, onOpenRoom };
   }
 
-  it('Ctrl+клик переключает строки без открытия: aria-selected, data-multi-selected, панель считает', () => {
+  it('Ctrl+клик переключает строки без открытия: aria-selected, data-multi-selected, без полосы над списком', () => {
     const { onOpenSession } = setup();
     expect(list().getAttribute('aria-multiselectable')).toBe('true');
 
@@ -1041,19 +1053,20 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('true');
     expect(rowOf(a, 's-01').hasAttribute('data-multi-selected')).toBe(true);
     expect(rowOf(a, 's-01').getAttribute('data-selected')).toBe('false');
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(2, 0));
+    expect(picked()).toEqual({ sessions: 2, rooms: 0 });
+    expect(document.querySelector('[data-multi-panel]')).toBeNull();
 
     // Повторный Ctrl+клик снимает строку.
     fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
     expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('false');
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 0));
+    expect(picked()).toEqual({ sessions: 1, rooms: 0 });
   });
 
   it('Cmd+клик (macOS) — тот же переключатель', () => {
     setup();
     fireEvent.click(rowOf(a, 's-01'), { metaKey: true });
     expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('true');
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 0));
+    expect(picked()).toEqual({ sessions: 1, rooms: 0 });
   });
 
   it('Shift+клик — диапазон от anchor в экранном порядке, без открытия', () => {
@@ -1066,7 +1079,7 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     expect(onOpenSession).not.toHaveBeenCalled();
     expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('true');
     expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('true');
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(2, 0));
+    expect(picked()).toEqual({ sessions: 2, rooms: 0 });
   });
 
   it('Shift+клик по видимой закрытой сессии включает строки основного списка и блока Closed sessions', () => {
@@ -1079,7 +1092,7 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     fireEvent.click(cardOf(entry).querySelector('[data-closed-sessions]') as HTMLElement);
     fireEvent.click(rowOf(entry, 's-01'));
     fireEvent.click(rowOf(entry, 's-02'), { shiftKey: true });
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(2, 0));
+    expect(picked()).toEqual({ sessions: 2, rooms: 0 });
     expect(useMultiSelectionStore.getState().ids).toHaveLength(2);
   });
 
@@ -1087,7 +1100,7 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     setup();
     fireEvent.click(roomOf(a), { ctrlKey: true });
     fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 1));
+    expect(picked()).toEqual({ sessions: 1, rooms: 1 });
     // Участники комнаты (свёрнуты) в набор не попали.
     expect(useMultiSelectionStore.getState().ids).toHaveLength(2);
   });
@@ -1102,7 +1115,7 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     fireEvent.click(rowOf(a, 's-03'), { shiftKey: true });
     expect(onOpenRoom).not.toHaveBeenCalled();
     // s-01, s-02, строка комнаты r-01 и участник s-03 — всё между ними в экранном порядке.
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(3, 1));
+    expect(picked()).toEqual({ sessions: 3, rooms: 1 });
     expect(rowOf(a, 's-04').getAttribute('aria-selected')).toBe('false');
   });
 
@@ -1114,18 +1127,18 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('false');
     expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('false');
     expect(rowOf(b, 's-01').getAttribute('aria-selected')).toBe('true');
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 0));
+    expect(picked()).toEqual({ sessions: 1, rooms: 0 });
   });
 
   it('обычный клик открывает ровно одну строку и очищает набор', () => {
     const { onOpenSession } = setup();
     fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
     fireEvent.click(rowOf(a, 's-02'), { ctrlKey: true });
-    expect(panel()).not.toBeNull();
+    expect(useMultiSelectionStore.getState().ids).not.toEqual([]);
 
     fireEvent.click(rowOf(a, 's-01'));
     expect(onOpenSession).toHaveBeenCalledWith(keyOf(a), 's-01');
-    expect(panel()).toBeNull();
+    expect(useMultiSelectionStore.getState().ids).toEqual([]);
     expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('false');
   });
 
@@ -1133,21 +1146,117 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     const { onOpenSession } = setup();
     fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
     fireEvent.click(cardOf(b));
-    expect(panel()).toBeNull();
+    expect(useMultiSelectionStore.getState().ids).toEqual([]);
     expect(onOpenSession).not.toHaveBeenCalled();
     // После клика по карточке Shift+клик начинает диапазон с самой строки.
     fireEvent.click(rowOf(a, 's-01'));
     fireEvent.click(rowOf(a, 's-02'), { shiftKey: true });
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(2, 0));
+    expect(picked()).toEqual({ sessions: 2, rooms: 0 });
   });
 
-  it('кнопка Clear панели сбрасывает набор', () => {
+  it('правая кнопка на выбранной строке — меню выделения; Sleep доживает до подтверждения и серии', async () => {
+    bridge.setHandler('sessions.stop', () => ({ ok: true as const }));
     setup();
     fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
-    expect(panel()).not.toBeNull();
-    fireEvent.click(within(panel() as HTMLElement).getByRole('button', { name: S.sidebar.clearSelection }));
-    expect(panel()).toBeNull();
+    fireEvent.click(rowOf(a, 's-02'), { ctrlKey: true });
+    fireEvent.contextMenu(rowOf(a, 's-02'));
+
+    const menu = screen.getByRole('menu');
+    expect(within(menu).getByText(S.sidebar.selectionSummary(2, 0))).toBeTruthy();
+    expect(menuActions()).toEqual([S.sidebar.batch.sleep(2), S.sidebar.batch.close(2), S.sidebar.clearSelection]);
+    // Одиночных пунктов рядом с групповыми нет.
+    expect(within(menu).queryByText(S.sidebar.sessionMenu.open)).toBeNull();
+    expect(within(menu).queryByText(S.common.delete)).toBeNull();
+
+    fireEvent.click(menuAction('sleep'));
+    expect(screen.queryByRole('menu')).toBeNull();
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText(S.sidebar.batch.sleepConfirmTitle(2))).toBeTruthy();
+    expect(bridge.calls.filter((call) => call.method === 'sessions.stop')).toEqual([]);
+    fireEvent.click(within(dialog).getByRole('button', { name: S.sidebar.batch.sleepConfirm }));
+
+    await waitFor(() => expect(useMultiSelectionStore.getState().ids).toEqual([]));
+    expect(
+      bridge.calls.filter((call) => call.method === 'sessions.stop').map((call) => (call.params as { ref: { sessionId: string } }).ref.sessionId),
+    ).toEqual(['s-01', 's-02']);
+  });
+
+  it('отмена подтверждения — без вызовов, набор цел, фокус на строке меню', async () => {
+    setup();
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    fireEvent.click(rowOf(a, 's-02'), { ctrlKey: true });
+    fireEvent.contextMenu(rowOf(a, 's-02'));
+    fireEvent.click(menuAction('close'));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: S.common.cancel }));
+
+    await waitFor(() => expect(document.activeElement).toBe(rowOf(a, 's-02')));
+    expect(bridge.calls.filter((call) => call.method === 'sessions.close')).toEqual([]);
+    expect(picked()).toEqual({ sessions: 2, rooms: 0 });
+  });
+
+  it('вне набора и у единственной выбранной строки — прежнее одиночное меню', () => {
+    setup();
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    fireEvent.contextMenu(rowOf(a, 's-01'));
+    expect(within(screen.getByRole('menu')).getByText(S.sidebar.sessionMenu.open)).toBeTruthy();
+    expect(menuActions()).toEqual([]);
+    closeMenu();
+
+    fireEvent.click(rowOf(a, 's-02'), { ctrlKey: true });
+    fireEvent.contextMenu(rowOf(b, 's-01'));
+    expect(within(screen.getByRole('menu')).getByText(S.sidebar.sessionMenu.open)).toBeTruthy();
+    expect(menuActions()).toEqual([]);
+    expect(picked()).toEqual({ sessions: 2, rooms: 0 });
+  });
+
+  it('смешанный набор: на строке комнаты и на строке сессии одни и те же действия', async () => {
+    setup();
+    await hostWith([...REQUIRED_METHODS, 'rooms.archive']);
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    fireEvent.click(roomOf(a), { ctrlKey: true });
+    const expected = [S.sidebar.batch.sleep(1), S.sidebar.batch.close(1), S.sidebar.batch.archive(1), S.sidebar.clearSelection];
+
+    fireEvent.contextMenu(rowOf(a, 's-01'));
+    expect(menuActions()).toEqual(expected);
+    closeMenu();
+    expect(picked()).toEqual({ sessions: 1, rooms: 1 });
+
+    fireEvent.contextMenu(roomOf(a));
+    expect(menuActions()).toEqual(expected);
+    expect(within(screen.getByRole('menu')).queryByText(S.sidebar.roomMenu.deleteEllipsis)).toBeNull();
+    fireEvent.click(menuAction('archive'));
+    expect(within(screen.getByRole('dialog')).getByText(S.sidebar.batch.archiveConfirmTitle(1))).toBeTruthy();
+  });
+
+  it('хост без методов комнат: у выбранной комнаты меню выделения, у невыбранной — меню карточки', async () => {
+    setup();
+    await hostWith(REQUIRED_METHODS.filter((method) => !method.startsWith('rooms.')));
+    const row = roomOf(a);
+    fireEvent.contextMenu(row);
+    expect(menuActions()).toEqual([]);
+    expect(row.hasAttribute('data-room-menu')).toBe(false);
+    closeMenu();
+
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    fireEvent.click(row, { ctrlKey: true });
+    // Строка та же: появление меню её не перемонтирует.
+    expect(roomOf(a)).toBe(row);
+    fireEvent.contextMenu(row);
+    expect(menuActions()).toEqual([S.sidebar.batch.sleep(1), S.sidebar.batch.close(1), S.sidebar.clearSelection]);
+  });
+
+  it('Shift+F10 открывает меню выделения, «Clear» в нём снимает набор', () => {
+    setup();
+    act(() => cardOf(a).focus());
+    fireEvent.keyDown(cardOf(a), { key: 'ArrowDown' });
+    fireEvent.keyDown(rowOf(a, 's-01'), { key: ' ', ctrlKey: true });
+    fireEvent.keyDown(rowOf(a, 's-01'), { key: 'ArrowDown', shiftKey: true });
+    fireEvent.keyDown(rowOf(a, 's-02'), { key: 'F10', shiftKey: true });
+    expect(menuActions()).toContain(S.sidebar.batch.sleep(2));
+
+    fireEvent.click(menuAction('clear'));
     expect(useMultiSelectionStore.getState().ids).toEqual([]);
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 
   it('keyboard: Ctrl+Space переключает, Shift+↑↓ расширяет, Escape очищает', () => {
@@ -1158,15 +1267,15 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
 
     fireEvent.keyDown(rowOf(a, 's-01'), { key: ' ', ctrlKey: true });
     expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('true');
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 0));
+    expect(picked()).toEqual({ sessions: 1, rooms: 0 });
 
     fireEvent.keyDown(rowOf(a, 's-01'), { key: 'ArrowDown', shiftKey: true });
     expect(document.activeElement).toBe(rowOf(a, 's-02'));
     expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('true');
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(2, 0));
+    expect(picked()).toEqual({ sessions: 2, rooms: 0 });
 
     fireEvent.keyDown(rowOf(a, 's-02'), { key: 'Escape' });
-    expect(panel()).toBeNull();
+    expect(useMultiSelectionStore.getState().ids).toEqual([]);
     expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('false');
     expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('false');
   });
@@ -1174,9 +1283,9 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
   it('клик по пустому месту списка очищает набор', () => {
     setup();
     fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
-    expect(panel()).not.toBeNull();
+    expect(useMultiSelectionStore.getState().ids).not.toEqual([]);
     fireEvent.pointerDown(list());
-    expect(panel()).toBeNull();
+    expect(useMultiSelectionStore.getState().ids).toEqual([]);
   });
 
   it('сворачивание комнаты убирает её участников из набора (pruning), строка комнаты остаётся', () => {
@@ -1184,11 +1293,11 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     fireEvent.click(within(roomOf(a)).getByRole('button', { name: S.sidebar.showAgents }));
     fireEvent.click(rowOf(a, 's-03'), { ctrlKey: true });
     fireEvent.click(roomOf(a), { ctrlKey: true });
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 1));
+    expect(picked()).toEqual({ sessions: 1, rooms: 1 });
 
     // Сворачивание комнаты скрывает участника: pruning убирает его из набора.
     fireEvent.click(within(roomOf(a)).getByRole('button', { name: S.sidebar.hideAgents }));
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(0, 1));
+    expect(picked()).toEqual({ sessions: 0, rooms: 1 });
     expect(useMultiSelectionStore.getState().ids).toEqual([
       selectionId({ workKey: keyOf(a), kind: 'room', id: 'r-01' }),
     ]);
@@ -1200,7 +1309,7 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     fireEvent.click(rowOf(a, 's-02'), { ctrlKey: true });
     // Работа a ушла из снимка — обе её строки пропали из видимого порядка: набор пуст.
     act(() => setWorks([b]));
-    expect(panel()).toBeNull();
+    expect(useMultiSelectionStore.getState().ids).toEqual([]);
     expect(useMultiSelectionStore.getState().ids).toEqual([]);
   });
 
@@ -1225,31 +1334,6 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     expect(screen.getByRole('menu')).toBeTruthy();
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     // Набор после меню сохранился, строка одна.
-    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 0));
-  });
-
-  it('панель несёт массовые Sleep/Close с числом целей (T8); Cancel подтверждения не зовёт хост', () => {
-    setup();
-    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
-    fireEvent.click(rowOf(a, 's-02'), { ctrlKey: true });
-    const panelEl = panel() as HTMLElement;
-    expect(within(panelEl).getByRole('button', { name: S.sidebar.batch.sleep(2) })).toBeTruthy();
-    expect(within(panelEl).getByRole('button', { name: S.sidebar.batch.close(2) })).toBeTruthy();
-
-    fireEvent.click(within(panelEl).getByRole('button', { name: S.sidebar.batch.sleep(2) }));
-    const opened = screen.getByRole('dialog');
-    fireEvent.click(within(opened).getByRole('button', { name: S.common.cancel }));
-    expect(bridge.calls.filter((call) => call.method === 'sessions.stop' || call.method === 'sessions.close')).toEqual([]);
-    // Отмена набор не очищает.
-    expect(panel()).not.toBeNull();
-  });
-
-  it('смешанный набор: комната не даёт session-целей, кнопки считают только сессии (T8)', () => {
-    setup();
-    fireEvent.click(roomOf(a), { ctrlKey: true });
-    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
-    const panelEl = panel() as HTMLElement;
-    expect(within(panelEl).getByRole('button', { name: S.sidebar.batch.sleep(1) })).toBeTruthy();
-    expect(within(panelEl).getByRole('button', { name: S.sidebar.batch.close(1) })).toBeTruthy();
+    expect(picked()).toEqual({ sessions: 1, rooms: 0 });
   });
 });
