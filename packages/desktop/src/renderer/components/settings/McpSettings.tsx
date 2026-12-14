@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, LoaderCircle, MoreHorizontal } from 'lucide-react';
+import { Check, CircleAlert, LoaderCircle, MoreHorizontal } from 'lucide-react';
 import type {
   McpDiscoveryRow,
   McpDiscoverResult,
@@ -338,7 +338,11 @@ export function McpSettings({
             <span
               className={`flex items-center gap-2 ${notice.failed ? 'text-destructive' : 'text-status-success-text'}`}
             >
-              <Check aria-hidden="true" className="size-4 shrink-0" />
+              {notice.failed ? (
+                <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+              ) : (
+                <Check aria-hidden="true" className="size-4 shrink-0" />
+              )}
               <span>{notice.text}</span>
               {notice.show ? (
                 <Button
@@ -386,7 +390,7 @@ export function McpSettings({
     );
 
   return (
-    <div ref={top} className="flex min-w-0 flex-col gap-5 text-sm">
+    <div ref={top} className="flex min-w-0 flex-col gap-5 pr-3 text-sm">
       {footer ? createPortal(footerContent, footer) : null}
       {editor !== undefined ? (
         <>
