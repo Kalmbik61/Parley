@@ -45,7 +45,7 @@ Proposals made by your other sessions still wait under **Proposed by agents** fo
 | Mode | What it does | What you get | Time limit |
 |---|---|---|---|
 | **Reads and reports** | Reads tracked files and git history. Changes nothing. Creates no card. | A report in **Agents → Runs** | 10 minutes |
-| **Works in a session** | An agent session started through a board card, with restricted permissions when started from a timer | A live session and a card in Review | No fixed limit |
+| **Works in a session** | An ordinary agent session started through a board card | A live session and a card in Review | No fixed limit |
 | **Works on its own** | Works in a copy of the project made from its last commit. Asks no questions. | A branch `agent/<card>-<attempt>` and a card in Review | 60 minutes per attempt |
 
 **Works on its own** needs a git project with at least one commit.
@@ -58,8 +58,6 @@ Proposals made by your other sessions still wait under **Proposed by agents** fo
 | Codex, Qwen Code, Kimi Code | Yes | Yes | Yes |
 | OpenCode, Grok Build | Not yet | Yes | Not yet |
 
-- A **Works in a session** timer needs a provider that supports restricted permissions. The schedule form shows which
-  providers are available and why a provider is unavailable.
 - **Works on its own** needs macOS. The one exception is a Claude subscription without a connected token.
 - **Reads and reports** on Codex, Qwen Code and Kimi Code needs macOS too: the run goes in Parley's sandbox and uses your
   subscription sign-in in that CLI. Codex and Kimi Code have no turn limit; the 10-minute limit stops them.
@@ -124,6 +122,9 @@ Click **Schedule** on the agent's card, or **New schedule** in **Agents → Sche
 Saving a timer gives it permission to start while Parley is open. Click **Run now** in an active timer's row to use its saved
 task, project, workspace, provider and model. The run appears in the timer's **History**, and its next scheduled time stays the same.
 
+Older **Works in a session** timers stay paused until you open **Edit** and save them again. If your provider requires folder
+trust, confirm trust for the project folder before the timer can run.
+
 - **You closed the window.** Parley keeps running, and so do schedules.
 - **You quit Parley (⌘Q).** It asks first if sessions are live. Then it stops its host, with all sessions and runs. Nothing starts
   until you open it again.
@@ -151,7 +152,7 @@ at the next time.
 
 ### When a schedule pauses
 
-When Parley pauses a schedule, it shows a notice. Fix the cause, then click **Resume**.
+When Parley pauses a schedule, it shows a notice. For most pauses, fix the cause, then click **Resume**.
 
 | Status | Why |
 |---|---|
@@ -381,14 +382,14 @@ What an agent can see and do:
   - Codex, Qwen Code and Kimi Code run in Parley's sandbox: the CLI cannot read the project or your home folder, apart from
     developer tools and the run's own files, and reaches only the provider's addresses. Codex keeps its patch tool, which can
     write only inside the temporary folder of the run.
-- A **Works in a session** timer uses a restricted session, including when you click **Run now** on its row. Claude can read
-  and make permitted edits within the working folder. Without shell access, Claude cannot run `git`, `gh`, or tests.
-  Codex confines writes to the working folder and runs commands with networking disabled. Read-only roles keep their limits.
-  Requests outside the profile are denied. When Parley receives an approval request, it stops the run and records the reason
-  in **Runs**. The CLI can also deny an operation directly and the agent can describe that limit in its report.
+- A **Works in a session** timer uses your permissions, including when you click **Run now** on its row. The agent can run
+  shell commands, use the network, and read or edit files outside the project without waiting for approval. It uses the project's
+  settings and the usual Parley tools. Explicit denials in your provider settings and read-only roles still apply.
+  If a question or approval request reaches Parley, it stops the run and shows the reason in **Runs**.
 - **Run a different task**, **Assign an agent** and column rules use the CLI's ordinary session permissions in
   **Works in a session** mode, with the usual approval prompts.
-  The session uses the agent's instructions as its role. The **Files** and **Git history** boxes apply to **Reads and reports**.
+  Every **Works in a session** run uses the agent's instructions as its role. The **Files** and **Git history** boxes apply to
+  **Reads and reports**.
 - **Works on its own** edits its copy without asking. Any question, approval request, sign-in prompt or usage limit stops it, and
   the card returns to Backlog with the reason.
   - In Parley's sandbox (macOS) it writes only to its copy and a temporary folder, cannot read your home folder apart from
