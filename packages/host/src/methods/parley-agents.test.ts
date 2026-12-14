@@ -660,13 +660,13 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     for (const mode of ['session', 'own'] as const) {
       const agent = `agent-${mode}`;
       await seed(agent, agentFileText({ name: 'Full agent', description: 'Full agent', tools: [], instructions: 'Do it.', mode }));
-      const timing = { agent, everyMinutes: 15 };
+      const timing = { agent, everyMinutes: 15, ...(mode === 'session' && { sessionAccess: 'full' as const }) };
       await expect(t.run('agents.saveSchedule', sched(timing))).rejects.toMatchObject({ code: 'bad_request' });
       await expect(t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-2' }))).rejects.toMatchObject({ code: 'not_found' });
       const { id } = await t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-1' }));
       expect(t.store.get(id)).toMatchObject({ workId: 'w-1', startWithoutMe: true });
       for (const everyMinutes of [15, 30, 60]) {
-        await t.run('agents.saveSchedule', sched({ id, agent, workId: 'w-1', everyMinutes, startWithoutMe: false }));
+        await t.run('agents.saveSchedule', sched({ ...timing, id, workId: 'w-1', everyMinutes, startWithoutMe: false }));
         await t.run('agents.setSchedule', { id, state: 'paused' });
         t.store.update(id, { startWithoutMe: false });
         await t.run('agents.setSchedule', { id, state: 'active' });
@@ -730,7 +730,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     await t.run('agents.setSchedule', { id, state: 'active' });
     expect(t.store.get(id)).toMatchObject({ state: 'active', expiresAt: '', nextDueAt: '' });
     // Агент теперь session: таймер с частотой и согласием, годными для session, доходит до проверки предела.
-    await expect(t.run('agents.saveSchedule', sched({ everyMinutes: 1440, startWithoutMe: true, workId: 'w-1' })))
+    await expect(t.run('agents.saveSchedule', sched({ everyMinutes: 1440, startWithoutMe: true, workId: 'w-1', sessionAccess: 'full' })))
       .rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining(String(SCHEDULES_MAX)) });
     await seed();
     await expect(t.run('agents.saveSchedule', sched({ id }))).rejects.toMatchObject({ code: 'conflict' });
@@ -914,20 +914,60 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(t.scheduledProblem).not.toHaveBeenCalled();
   });
 
-  it('save и Resume таймера session требуют провайдера с правами для запуска без запросов', async () => {
+  it('таймер session требует новое согласие и сохраняет провайдера и модель после проверки доверия', async () => {
     const t = setup();
     t.addWork('w-1');
     await seed('reviewer', agentFileText({ name: 'Reviewer', description: 'Reviews', tools: [], instructions: 'Review.', mode: 'session' }));
     t.registry.qwen = PROVIDERS.qwen;
-    const target = sched({ workId: 'w-1', provider: 'qwen' });
-    await expect(t.run('agents.saveSchedule', target)).rejects.toThrow('without permission prompts');
+    const target = sched({ workId: 'w-1', provider: 'qwen', model: 'qwen3-coder-plus', startWithoutMe: true });
+    const resave = hostText('scheduleResaveRequired').english;
+    await expect(t.run('agents.saveSchedule', target)).rejects.toThrow(resave);
+    expect(t.store.list()).toEqual([]);
     const issue = hostText('scheduledSessionClaudeTrust');
     t.scheduledProblem.mockResolvedValueOnce(issue);
-    await expect(t.run('agents.saveSchedule', sched({ workId: 'w-1' }))).rejects.toThrow(issue.english);
-    const { id } = await t.run('agents.saveSchedule', sched({ workId: 'w-1' }));
-    t.store.update(id, { provider: 'qwen', state: 'paused', pauseReason: 'human' });
-    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow('without permission prompts');
-    expect(t.store.get(id)).toMatchObject({ state: 'paused', pauseReason: 'human' });
+    await expect(t.run('agents.saveSchedule', sched({ workId: 'w-1', sessionAccess: 'full' }))).rejects.toThrow(issue.english);
+    expect(t.scheduledProblem).toHaveBeenCalledWith(PROVIDERS.claude, PROJECT);
+    const { id } = await t.run('agents.saveSchedule', { ...target, sessionAccess: 'full' });
+    const saved = t.store.get(id);
+    expect(saved).toMatchObject({ sessionAccess: 'full', provider: target.provider, model: target.model });
+    await expect(t.run('agents.saveSchedule', { ...target, id, task: 'Old form edit' })).rejects.toThrow(resave);
+    expect(t.store.get(id)).toEqual(saved);
+    await t.run('agents.setSchedule', { id, state: 'paused' });
+    expect(t.store.get(id)).toMatchObject({ state: 'paused', sessionAccess: 'full' });
+    await t.run('agents.setSchedule', { id, state: 'active' });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', sessionAccess: 'full', provider: target.provider, model: target.model });
+
+    await t.run('agents.saveSchedule', sched({ id, kind: 'column', columnKey: 'review', workId: 'w-1' }));
+    expect(t.store.get(id)).toMatchObject({ state: 'active', kind: 'column' });
+    expect(t.store.get(id)).not.toHaveProperty('sessionAccess');
+  });
+
+  it('показывает старый таймер session на паузе до тика и снимает её только после повторного сохранения', async () => {
+    const t = setup();
+    t.addWork('w-1');
+    await seed();
+    await seed('other');
+    const { id } = await t.run('agents.saveSchedule', sched({ workId: 'w-1', startWithoutMe: true }));
+    const other = await t.run('agents.saveSchedule', sched({ agent: 'other', sessionAccess: 'full' }));
+    const before = t.store.get(id);
+    const sessionText = agentFileText({ name: 'Reviewer', description: 'Reviews', tools: [], instructions: 'Review.', mode: 'session' });
+    await seed('reviewer', sessionText);
+    const { schedules } = await t.run('agents.schedules', {});
+    expect(schedules.find(row => row.id === id)).toMatchObject({ state: 'paused', pauseReason: 'resave-required' });
+    expect(t.store.get(id)).toEqual(before);
+    expect(schedules.find(row => row.id === other.id)).toMatchObject({ state: 'active', pauseReason: null });
+    expect(t.store.get(other.id)).not.toHaveProperty('sessionAccess');
+    const message = hostText('scheduleResaveRequired').english;
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow(message);
+    expect(t.store.get(id)).toEqual(before);
+    await expect(t.run('agents.runScheduleNow', { id })).rejects.toThrow(message);
+    expect(t.store.get(id)).toMatchObject({ state: 'paused', pauseReason: 'resave-required' });
+    expect(t.store.get(id)).not.toHaveProperty('sessionAccess');
+    await seed();
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow(message);
+    await seed('reviewer', sessionText);
+    await expect(t.run('agents.saveSchedule', sched({ id, workId: 'w-1', sessionAccess: 'full' }))).resolves.toEqual({ id });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, sessionAccess: 'full', agentHash: await hashOf() });
   });
 
   it('saveSchedule пишет расписание: хеш файла, активно, первый срок через интервал, срок действия, предел минут; задание без пробелов по краям', async () => {
@@ -1193,7 +1233,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     const sessionText = (instructions: string, mode: 'session' | 'own' = 'session') =>
       agentFileText({ name: 'Releaser', description: 'Releases', tools: [], instructions, mode });
     await seed('releaser', sessionText('Prepare the release.\n'));
-    const { id } = await t.run('agents.saveSchedule', sched({ agent: 'releaser', everyMinutes: 1440, startWithoutMe: true, workId: 'w-1' }));
+    const { id } = await t.run('agents.saveSchedule', sched({ agent: 'releaser', everyMinutes: 1440, startWithoutMe: true, workId: 'w-1', sessionAccess: 'full' }));
     const pause = () => t.store.update(id, { state: 'paused', pauseReason: 'agent-changed' });
 
     await seed('releaser', sessionText('Prepare the release and the notes.\n'));
@@ -1206,12 +1246,13 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     pause();
     expect(await t.run('agents.setSchedule', { id, state: 'active' })).toEqual({ ok: true });
     expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, agentHash: await hashOf('releaser') });
+    expect(t.store.get(id)).not.toHaveProperty('sessionAccess');
     pause();
 
     await seed('releaser', sessionText('Prepare the release again.\n'));
     t.store.update(id, { everyMinutes: 30, when: { every: 30 } });
-    expect(await t.run('agents.setSchedule', { id, state: 'active' })).toEqual({ ok: true });
-    expect(t.store.get(id)).toMatchObject({ state: 'active', everyMinutes: 30, agentHash: await hashOf('releaser') });
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow(hostText('scheduleResaveRequired').english);
+    expect(t.store.get(id)).toMatchObject({ state: 'paused', everyMinutes: 30 });
   });
 
   it('возобновление перечитывает хеш, обнуляет счётчик, снимает причину, переносит срок и всегда продлевает срок действия: и неистёкший, и истёкший', async () => {

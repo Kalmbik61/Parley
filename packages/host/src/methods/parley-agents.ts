@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   RULE_PROMPT_MAX, ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
   SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
-  isOwnSession, listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readBoardItems, readParleyAgent, scheduledSessionAllowed, takeAgentProposal,
+  isOwnSession, listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
 } from '@parley/core';
 import type { AgentMode, DispatchRow, DispatchState, ParleyAgent, ProviderEntry, SessionActivity } from '@parley/core';
 import { sessionAttention } from '@parley/core/attention';
@@ -138,6 +138,7 @@ const PAUSE_SENTENCE: Record<PauseReason, string> = {
   'agent-missing': 'the agent file is missing or invalid',
   'session-unavailable': 'the provider configuration cannot run a scheduled session without permission prompts',
   'target-unavailable': 'its saved run target is unavailable',
+  'resave-required': 'it must be saved again to approve full access for unattended sessions',
   'tool-escape': "something outside the agent's tools ran during a run, so schedules on the same CLI are paused",
 };
 
@@ -519,7 +520,9 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
    * не принимает то, что «Run now» отказал бы. Процесс здесь не стартует и ничего не пишется.
    */
   async function checkRunTarget(
-    params: ({ stem: string } | { draftText: string }) & { projectPath: string; provider: string; model?: string | null | undefined; task: string },
+    params: ({ stem: string } | { draftText: string }) & {
+      projectPath: string; provider: string; model?: string | null | undefined; task: string; sessionAccess?: AgentSchedule['sessionAccess'];
+    },
     acceptedReplies?: readonly string[],
     scheduleKind?: AgentSchedule['kind'],
     columnKey?: AgentSchedule['columnKey'] | undefined,
@@ -542,15 +545,15 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       throw new HostError('bad_request', hostText('agentUpdateToRun'));
     }
     if ((scheduleKind === undefined || scheduleKind === 'timer') && !available) throw new HostError('bad_request', hostText('agentModeNotReady'));
+    if (scheduleKind === 'timer' && mode === 'session' && params.sessionAccess !== 'full') {
+      throw new HostError('bad_request', hostText('scheduleResaveRequired'));
+    }
     const entry = await providerEntry(params.provider);
     // Модель, которой у провайдера нет, отказывает здесь, а не падает позже внутри исполнителя; без модели — по умолчанию провайдера.
     const modelError = params.model === undefined || params.model === null ? null : modelChoiceError(entry, params.model);
     if (modelError !== null) throw new HostError('bad_request', modelError);
     if (sessionRun) {
       if (!methodDeps.session) throw new HostError('bad_request', hostText('agentModeNotReady'));
-      if (scheduleKind === 'timer' && mode === 'session' && !scheduledSessionAllowed(entry)) {
-        throw new HostError('bad_request', hostText('scheduleSessionUnavailable'));
-      }
       if (scheduleKind === 'timer' && mode === 'session') {
         const problem = await methodDeps.session.scheduledProblem?.(entry, params.projectPath);
         if (problem) throw new HostError('bad_request', problem);
@@ -661,16 +664,25 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   };
 
   const schedulesList: Handler<'agents.schedules'> = async (_params, request) => {
-    const names = new Map((await listParleyAgents(home)).agents.map((agent) => [agent.stem, agent.name]));
+    const agents = new Map((await listParleyAgents(home)).agents.map((agent) => [agent.stem, agent]));
     const aliveCards = new Map(dispatch?.listByState([...ALIVE_STATES]).map(row => [row.scheduleId, row.id] as const));
     const at = now();
-    const views = store.list().map((schedule): ScheduleView => {
+    const views = store.list().map(({ sessionAccess, ...schedule }): ScheduleView => {
+      const agent = agents.get(schedule.agent);
+      const needsResave = schedule.kind === 'timer' && agent?.mode === 'session' && sessionAccess !== 'full';
       const last = runs.list({ scheduleId: schedule.id, limit: 1 })[0];
       // Живой запуск — не обязательно последняя запись: за ним могла лечь строка `skipped` (`previous-run-alive`). `alive` сначала дописывает ненаписанные концы.
       const aliveRunId = runs.alive(schedule.id) ? (runs.list({ scheduleId: schedule.id, limit: 200 }).find((run) => run.state === 'queued' || run.state === 'running')?.id ?? null) : null;
       const card = dispatch?.listSchedule(schedule.id, 1)[0];
       const aliveDispatchId = aliveCards.get(schedule.id);
-      return { ...schedule, ...(card && { lastDispatch: dispatchViewOf(card, requestLocale(request)) }), ...(aliveDispatchId && { aliveDispatchId }), agentName: names.get(schedule.agent) ?? null, running: aliveRunId !== null || aliveDispatchId !== undefined, aliveRunId, lastRun: last === undefined ? null : runView(last, requestLocale(request)) };
+      return {
+        ...schedule,
+        ...(needsResave && { state: 'paused' as const, pauseReason: 'resave-required' as const }),
+        ...(card && { lastDispatch: dispatchViewOf(card, requestLocale(request)) }),
+        ...(aliveDispatchId && { aliveDispatchId }),
+        agentName: agent?.name ?? null, running: aliveRunId !== null || aliveDispatchId !== undefined,
+        aliveRunId, lastRun: last === undefined ? null : runView(last, requestLocale(request)),
+      };
     });
     // Потраченное и обещанное отдельно: их сумму видит планировщик, а потраченное само не падает, когда ждущий запуск кончается рано.
     return { schedules: views, budget: { spentMinutes: runs.spentMinutes(at - RUN_SPENT_WINDOW_MS), reservedMinutes: runs.reservedMinutes(), limitMinutes: RUN_MINUTES_PER_DAY } };
@@ -678,8 +690,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
 
   // Задание расписания идёт теми же проверками и в том же порядке, что `agents.runNow`; затем границы интервала, расписание для правки и предел числа.
   const saveSchedule: Handler<'agents.saveSchedule'> = async (params, request) => {
-    const { agent, task } = await checkRunTarget({ stem: params.agent, projectPath: params.projectPath, provider: params.provider, model: params.model, task: params.task }, undefined, params.kind ?? 'timer', params.columnKey);
     const kind = params.kind ?? 'timer';
+    const { agent, task } = await checkRunTarget({ ...params, stem: params.agent }, undefined, kind, params.columnKey);
     const when = kind === 'column' ? null : params.when ?? { every: params.everyMinutes ?? 0 };
     const everyMinutes = when === null ? 0 : 'every' in when ? when.every : 1440;
     if (!hasUsableNumbers(kind, everyMinutes, RUN_MINUTES_DEFAULT)) {
@@ -709,6 +721,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       provider: params.provider, model: params.model, everyMinutes, maxMinutes: RUN_MINUTES_DEFAULT,
       kind, when, name: params.name || null, columnKey: params.columnKey ?? null, workId,
       expiresDays, startWithoutMe: kind === 'timer' && agent.mode !== 'reads' ? true : params.startWithoutMe ?? false,
+      ...(kind === 'timer' && agent.mode === 'session' && params.sessionAccess === 'full' && { sessionAccess: params.sessionAccess }),
       state: pauseReason === null ? 'active' : 'paused', pauseReason,
       ...scheduleDates(when, expiresDays, at),
       failures: 0, createdAt: existing?.createdAt ?? iso(at), updatedAt: iso(at),
@@ -717,7 +730,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     else {
       // Ждущий запуск ушёл бы со старым заданием: правка отменяет его, как пауза и удаление. Идущий остаётся.
       cancelQueued(existing.id);
-      store.update(existing.id, schedule); // `id` хранилище при правке не меняет
+      store.update(existing.id, { ...schedule, sessionAccess: schedule.sessionAccess ?? null }); // `id` хранилище при правке не меняет
     }
     changed(request);
     return { id: schedule.id };
@@ -739,7 +752,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     }
     // Возобновление проходит те же проверки, что сохранение, по собственным полям расписания и в том же порядке: агент, проект, провайдер,
     // модель, готовность, задание. Отказ оставляет расписание на паузе как было.
-    const { agent } = await checkRunTarget({ stem: existing.agent, projectPath: existing.projectPath, provider: existing.provider, model: existing.model, task: existing.task }, undefined, existing.kind, existing.columnKey);
+    if (existing.pauseReason === 'resave-required') throw new HostError('conflict', hostText('scheduleResaveRequired'));
+    const { agent } = await checkRunTarget({ ...existing, stem: existing.agent }, undefined, existing.kind, existing.columnKey);
     // Дальше — без `await`; расписание могли удалить, пока ждали файл и провайдера.
     const fresh = store.get(id);
     if (fresh === null) throw new HostError('not_found', hostText('scheduleNotFound'));
@@ -754,6 +768,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       state: pauseReason === null ? 'active' : 'paused', pauseReason, failures: 0, agentHash: agent.hash,
       ...scheduleDates(fresh.when, fresh.expiresDays, at),
       ...(fresh.kind === 'timer' && agent.mode !== 'reads' && { startWithoutMe: true }),
+      ...(agent.mode !== 'session' && fresh.sessionAccess === 'full' && { sessionAccess: null }),
     });
     changed(request);
     return { ok: true as const };

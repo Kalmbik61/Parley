@@ -276,6 +276,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     switch (reason) {
       case 'workspace-archived': return hostText('scheduleArchived');
       case 'session-unavailable': return hostText('scheduleSessionUnavailable');
+      case 'resave-required': return hostText('scheduleResaveRequired');
       case 'target-unavailable': return hostText('scheduleTargetUnavailable');
       case 'agent-changed':
       case 'agent-missing': return hostText('scheduleEdited');
@@ -321,6 +322,15 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     const parsed = await deps.readAgent(listed.agent);
     if (stopped) return;
     const agent = parsed?.status === 'valid' ? parsed.agent : null;
+    // Смена режима файла на session тоже требует пересохранения, поэтому согласие проверяем до хеша и готовности провайдера.
+    if (agent?.mode === 'session' && listed.sessionAccess !== 'full') {
+      const schedule = current(listed);
+      if (schedule === null) return;
+      if (schedule.state === 'active') pause(schedule, 'resave-required', agent.name);
+      if (manual) throw new HostError('conflict', hostText('scheduleResaveRequired'));
+      return;
+    }
+    if (manual && listed.state !== 'active') throw new HostError('conflict', pauseText(listed.pauseReason));
     const readiness = !agent || agent.hash !== listed.agentHash ? null
       : !(AGENT_MODES_READY as readonly string[]).includes(agent.mode)
         ? { reason: 'target-unavailable' as const, text: hostText('agentModeNotReady') }
@@ -390,7 +400,6 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     const schedule = store.get(id);
     if (schedule === null) throw new HostError('not_found', hostText('scheduleNotFound'));
     if (schedule.kind !== 'timer') throw new HostError('bad_request', hostText('scheduleTimerOnly'));
-    if (schedule.state !== 'active') throw new HostError('conflict', pauseText(schedule.pauseReason));
     const reservation = reserveStart(id);
     try {
       const result = await tryStartSchedule(schedule, 'now', reservation);

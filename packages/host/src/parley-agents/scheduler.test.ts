@@ -217,7 +217,7 @@ describe('тик полной сессии', () => {
     t.agents.set('watcher', { ...parsed, agent: { ...parsed.agent, mode } });
     t.db.prepare(`INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json)
       VALUES ('/work/project', 'w-1', 'Work', 'active', ?, '{}', '{}')`).run(iso(T0));
-    t.add({ workId: 'w-1', everyMinutes: 1440, startWithoutMe: true });
+    t.add({ workId: 'w-1', everyMinutes: 1440, startWithoutMe: true, ...(mode === 'session' && { sessionAccess: 'full' }) });
     return t;
   }
 
@@ -278,12 +278,23 @@ describe('тик полной сессии', () => {
     expect(t.submitted).toEqual([]);
   });
 
-  it.each([15, 30, 60])('тикает с интервалом %i минут у старого session-таймера без галочки', async everyMinutes => {
+  it.each([15, 30, 60])('тикает с интервалом %i минут при полном согласии независимо от старой галочки', async everyMinutes => {
     const t = session();
     t.store.update('sch-1', { when: { every: everyMinutes }, everyMinutes, startWithoutMe: false });
     await t.scheduler.tick();
     expect(t.cards.start).toHaveBeenCalledOnce();
     expect(t.store.get('sch-1')).toMatchObject({ state: 'active', nextDueAt: iso(T0 + everyMinutes * MINUTE) });
+  });
+
+  it.each(['tick', 'runNow'] as const)('старый session-таймер блокирует %s до проверки провайдера, даже если изменился хеш агента', async start => {
+    const t = session();
+    t.store.update('sch-1', { sessionAccess: null, agentHash: 'old-read-hash' });
+    if (start === 'tick') await t.scheduler.tick();
+    else await expect(t.scheduler.runNow('sch-1')).rejects.toThrow('Save the schedule again');
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: 'resave-required', nextDueAt: iso(T0) });
+    expect(t.ready).not.toHaveBeenCalled();
+    expect(t.cards.start).not.toHaveBeenCalled();
+    expect(t.submitted).toEqual([]);
   });
 
   it('Run now ставит Reads в очередь по сохранённым полям и не переносит будущий срок', async () => {
@@ -371,7 +382,7 @@ describe('тик полной сессии', () => {
     expect(t.store.get('sch-1')).toEqual(before);
   });
 
-  it.each(['pause', 'edit', 'delete', 'archive'] as const)('Run now перепроверяет таймер перед записью карточки после %s', async action => {
+  it.each(['pause', 'edit', 'delete', 'archive', 'revoke access'] as const)('Run now перепроверяет таймер перед записью карточки после %s', async action => {
     const t = session();
     const inserted = vi.fn();
     t.cards.start.mockImplementationOnce(async (_schedule, _agent, beforeInsert) => {
@@ -379,6 +390,7 @@ describe('тик полной сессии', () => {
       if (action === 'edit') t.store.update('sch-1', { task: 'Edited task' });
       if (action === 'delete') t.store.delete('sch-1');
       if (action === 'archive') t.db.prepare("UPDATE works SET status = 'archived' WHERE id = 'w-1'").run();
+      if (action === 'revoke access') t.store.update('sch-1', { sessionAccess: null });
       beforeInsert();
       inserted();
       return { kind: 'card', cardId: 'b-1', dispatchId: 'bd1' };
