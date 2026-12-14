@@ -109,6 +109,24 @@ describe('CustomProviderPanel: новый провайдер', () => {
   });
 });
 
+describe('CustomProviderPanel: toolsUpFront', () => {
+  it('starts off, keeps its explanation visible and preserves the toggle when editing another field', async () => {
+    bridge.setHandler('providers.saveCustom', () => ({ id: 'custom-kimi' }));
+    const onSaved = vi.fn();
+    render(<CustomProviderPanel providerId="custom-kimi" onSaved={onSaved} onDeleted={vi.fn()} />);
+    const checkbox = screen.getByRole('checkbox', { name: 'Send tool descriptions up front' });
+    expect(checkbox.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByText(/Every request gets larger/)).toBeTruthy();
+    fireEvent.click(checkbox);
+    fireEvent.change(field(S.customProviders.nameField), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByRole('button', { name: S.customProviders.save }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(bridge.calls[0]).toMatchObject({ method: 'providers.saveCustom', params: { label: 'Renamed', toolsUpFront: true } });
+    fireEvent.click(checkbox);
+    expect(screen.getByText(/Every request gets larger/)).toBeTruthy();
+  });
+});
+
 describe('CustomProviderPanel: существующий провайдер', () => {
   it('показывает папку провайдера и ключ маской с Replace/Remove', () => {
     render(<CustomProviderPanel providerId="custom-kimi" onSaved={vi.fn()} onDeleted={vi.fn()} />);

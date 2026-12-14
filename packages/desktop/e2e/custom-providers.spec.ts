@@ -410,6 +410,11 @@ test.describe('свои провайдеры на изолированном Cla
       await dialog.locator('[data-vendor-tile="qwen"]').click(); // Самая широкая форма: выбор тарифа и длинный адрес.
       const form = dialog.locator('[data-custom-provider-form]');
       await expect(form).toBeVisible();
+      const toolsUpFront = form.getByRole('checkbox', { name: 'Send tool descriptions up front', exact: true });
+      await expect(toolsUpFront).not.toBeChecked();
+      await toolsUpFront.click();
+      await expect(toolsUpFront).toBeChecked();
+      await expect(form.getByText(/Every request gets larger/)).toBeVisible();
       await noHorizontalOverflow(dialog);
       await form.getByLabel('API key', { exact: true }).fill('e2e-fake-unused-key');
       await expect(form.getByRole('button', { name: 'Save', exact: true })).toBeVisible();

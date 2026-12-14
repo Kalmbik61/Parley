@@ -416,6 +416,16 @@ export function CustomProviderPanel({ providerId, onSaved, onDeleted }: CustomPr
           {S.customProviders.linkClaude}
         </label>
         {draft.linkClaude ? <p className="text-xs text-muted-foreground">{S.customProviders.linkClaudeNote}</p> : null}
+        <label className="flex items-center gap-1.5 text-xs">
+          <Checkbox
+            aria-label={S.customProviders.toolsUpFront}
+            checked={draft.toolsUpFront}
+            disabled={locked}
+            onCheckedChange={(on) => patch({ toolsUpFront: on === true })}
+          />
+          {S.customProviders.toolsUpFront}
+        </label>
+        <p className="text-xs text-muted-foreground">{S.customProviders.toolsUpFrontNote}</p>
         <p className="break-all text-xs text-muted-foreground">{folderText}</p>
       </div>
 

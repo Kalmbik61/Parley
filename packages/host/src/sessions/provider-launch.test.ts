@@ -272,6 +272,14 @@ describe('запуск своего провайдера', () => {
   });
   const customInput = (provider = 'custom-kimi') => ({ ...input(), provider });
 
+  it.each([true, false])('toolsUpFront %s reaches new and resumed sessions', async (toolsUpFront) => {
+    await writeCustomProviders([{ ...local, toolsUpFront }], customProvidersFile(home));
+    const sessions = service();
+    const ref = await sessions.create(customInput('custom-local'));
+    await sessions.launch(ref, 'resume');
+    expect(launches).toHaveLength(2);
+    for (const launch of launches) expect(launch.env.ENABLE_TOOL_SEARCH).toBe(toolsUpFront ? 'false' : undefined);
+  });
   it('ключ в процессе, папка и доверие подготовлены до pty.start; хуки с PARLEY_HOOK_CAPABILITY', async () => {
     await writeSecret('custom:custom-kimi', 'sk-kimi');
     await service().create(customInput());

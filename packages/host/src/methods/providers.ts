@@ -70,6 +70,7 @@ function customInfo(entry: ProviderEntry, signedIn: boolean | null, auth: Accoun
       models: { ...entry.custom.models },
       contextWindow: entry.custom.contextWindow,
       linkClaude: entry.custom.linkClaude,
+      ...(entry.custom.toolsUpFront === undefined ? {} : { toolsUpFront: entry.custom.toolsUpFront }),
       folder,
     };
   }

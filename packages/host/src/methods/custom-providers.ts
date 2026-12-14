@@ -80,6 +80,7 @@ function endpointRecordOf(params: Exclude<SaveParams, AccountParams>, id: string
     models: { ...params.models },
     contextWindow: params.contextWindow,
     linkClaude: params.linkClaude,
+    ...(params.toolsUpFront === undefined ? {} : { toolsUpFront: params.toolsUpFront }),
   };
 }
 
