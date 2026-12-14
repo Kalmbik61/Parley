@@ -1837,7 +1837,13 @@ export function createSessionsService(
       const launchCwd = session.workspace?.path ?? session.worktree?.path ?? ref.projectPath;
       // `.mcp.json` decisions go into Claude's `--settings` file; Qwen Code reads project MCP servers itself (its own
       // one-time approval, Q4), and Codex has no such file.
-      if (isClaudeCode(entry) && (scheduled || entry.runner.command === 'claude') && feed.projectMcp !== undefined) {
+      if (byFamily(entry, {
+        claude: scheduled || entry.runner.command === 'claude',
+        codex: false,
+        qwen: false,
+        opencode: false,
+        neutral: false,
+      }) && feed.projectMcp !== undefined) {
         const found = await timer.step('projectMcpFinal', () => feed.projectMcp!.inspect(launchCwd, {
           configDir: claudeConfigDirFor(entry, process.env),
           ...(scheduled ? { includeApproved: true } : {}),
