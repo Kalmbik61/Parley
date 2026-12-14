@@ -539,6 +539,7 @@ it('при нескольких таймерах Run показывает их �
   const schedules = [
     activeTimer('morning', { name: 'Morning', projectPath: '/tmp/north', when: { every: 60 } }),
     activeTimer('fast', { name: 'Fast', projectPath: '/tmp/south', when: { every: 15 } }),
+    activeTimer('old', { name: 'Old', state: 'paused', pauseReason: 'resave-required' }),
     activeTimer('rule', { name: 'Review rule', kind: 'column', columnKey: 'review', when: null }),
   ];
   ready({ agents: [agent('a')], schedules, budget: SCHEDULE_BUDGET });
@@ -552,9 +553,36 @@ it('при нескольких таймерах Run показывает их �
   const menu = within(await screen.findByRole('menu', { name: `${A.card.run}: Name a` }));
   expect(menu.getByRole('menuitem', { name: `Morning · north · ${A.schedules.every.hours(1)}` })).toBeTruthy();
   expect(menu.queryByText('Review rule')).toBeNull();
+  const old = menu.getByRole('menuitem', { name: /^Old ·/ });
+  expect(old.getAttribute('aria-disabled')).toBe('true');
+  expect(within(old).getByText(A.schedules.state.pause['resave-required']!)).toBeTruthy();
+  fireEvent.click(old);
+  expect(bridge.calls.some(call => call.method === 'agents.runScheduleNow')).toBe(false);
   fireEvent.click(menu.getByRole('menuitem', { name: `Fast · south · ${A.schedules.every.minutes(15)}` }));
   expect(await screen.findByText(A.schedules.runStarted)).toBeTruthy();
   expect(bridge.calls.filter(call => call.method === 'agents.runScheduleNow').map(call => call.params)).toEqual([{ id: 'fast' }]);
+});
+
+it('единственный старый таймер Session блокирует запуск с карточки и открывается на проверку через расписания', () => {
+  connectRuns(RUN_SCHEDULE_METHODS);
+  ready({
+    agents: [agent('a', { mode: 'session' })],
+    schedules: [activeTimer('old', { state: 'paused', pauseReason: 'resave-required' })],
+    budget: SCHEDULE_BUDGET,
+  });
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers: [] }));
+  render(<AgentsView bridge={bridge} />);
+  const A = S.parleyAgents;
+  const run = screen.getByRole<HTMLButtonElement>('button', { name: `${A.card.run}: Name a` });
+  expect(run.disabled).toBe(true);
+  fireEvent.click(run);
+  expect(screen.getByText(A.schedules.state.pause['resave-required']!)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: A.card.viewSchedules }));
+  fireEvent.click(screen.getByRole('button', { name: `${A.schedules.reviewSchedule}: Night Watch` }));
+  expect(screen.getByRole('heading', { name: A.schedules.form.titleEdit })).toBeTruthy();
+  expect(screen.getByText(A.schedules.form.permissions.session)).toBeTruthy();
+  expect(bridge.calls.some(call => call.method === 'agents.runScheduleNow' || call.method === 'agents.setSchedule')).toBe(false);
 });
 
 it('старый хост не получает запрос запуска таймера, ручной запуск остаётся отдельным действием', async () => {

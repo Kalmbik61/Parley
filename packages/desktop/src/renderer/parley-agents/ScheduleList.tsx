@@ -103,8 +103,9 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
   const expired = scheduleExpired(schedule, now.getTime());
   const expiry = timer ? isoMs(schedule.expiresAt) : null;
   const paused = schedule.state === 'paused' || expired;
+  const needsResave = schedule.pauseReason === 'resave-required';
   const whenForResume = timer ? schedule.when ?? { every: schedule.everyMinutes } : null;
-  const cannotResume = paused && whenForResume !== null
+  const cannotResume = paused && !needsResave && whenForResume !== null
     && (nextRuns(whenForResume, now.getTime())[0]?.getTime() ?? Infinity) >= scheduleExpiry(now.getTime(), schedule.expiresDays);
   const state = scheduleStateText(schedule, now.getTime());
   const runBlocked = timer ? scheduleRunBlocked(schedule, now.getTime()) : null;
@@ -177,7 +178,11 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
             {L.form.expiryDate(localScheduleDate(new Date(expiry)))}
           </time>}
           {cannotResume && <p className="text-muted-foreground">{L.form.problems.afterExpiry}</p>}
-          {paused && can.set && <Button type="button" size="xs" variant="outline" className="mt-1"
+          {needsResave && can.save && <Button type="button" size="xs" variant="outline" className="mt-1"
+            disabled={busy} aria-label={`${L.reviewSchedule}: ${name}`} onClick={() => onEdit(schedule.id)}>
+            {L.reviewSchedule}
+          </Button>}
+          {paused && !needsResave && can.set && <Button type="button" size="xs" variant="outline" className="mt-1"
             disabled={busy || cannotResume} aria-label={`${L.resume}: ${name}`} onClick={() => void setState('active')}>
             {L.resume}
           </Button>}

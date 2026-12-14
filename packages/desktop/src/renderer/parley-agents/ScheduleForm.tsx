@@ -60,6 +60,7 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
   // Правило колонки — у агентов `session` и `own`; у `own` только In progress (Р12).
   const columnAgent = mode === 'session' || mode === 'own';
   const kind = columnRule !== undefined ? 'column' : columnAgent ? kindChoice : 'timer';
+  const sessionTimer = kind === 'timer' && mode === 'session';
   const columns = mode === 'own' ? (['in-progress'] as const) : COLUMNS;
   const [name, setName] = useState(initial?.name ?? '');
   const [task, setTask] = useState(initial?.task ?? '');
@@ -82,13 +83,8 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
     project: projectPath, provider: initial?.provider ?? null, model: initial?.model ?? null,
   }, { kind: mode, preferredProvider: selectedAgent?.provider, scheduleTimer: kind === 'timer' });
   const target = columnRule === undefined ? runTarget : { ...runTarget, projects: [columnRule.projectPath] };
-  const providerFamily = target.providers?.find(provider => provider.id === target.provider)?.family;
-  let permissionProfile: keyof typeof F.permissions = mode;
-  if (mode === 'reads' && (target.provider === 'codex' || target.provider === 'qwen' || target.provider === 'kimi')) {
-    permissionProfile = 'sandboxedReads';
-  } else if (mode === 'session' && target.providerReady && (providerFamily === 'claude' || providerFamily === 'codex')) {
-    permissionProfile = providerFamily;
-  }
+  const permissionProfile = mode === 'reads' && (target.provider === 'codex' || target.provider === 'qwen' || target.provider === 'kimi')
+    ? 'sandboxedReads' : mode;
   const { workspace, workspaceField, creating } = useRunWorkspace(bridge, target.project, pending,
     initial?.workId == null ? undefined : { id: initial.workId, projectPath: initial.projectPath, title: initial.workId });
   const busy = pending || creating;
@@ -120,6 +116,7 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
         id, agent: selectedAgent.stem, name: name.trim() || null, kind, when, columnKey: kind === 'column' ? column : null,
         projectPath: workspace?.projectPath ?? target.project, workId: workspace?.id ?? null,
         task, provider: target.provider, model: target.model, expiresDays, startWithoutMe: kind === 'timer' && card,
+        ...(sessionTimer ? { sessionAccess: 'full' as const } : {}),
       });
       void useParleyAgentsStore.getState().loadSchedules(bridge);
       onClose();

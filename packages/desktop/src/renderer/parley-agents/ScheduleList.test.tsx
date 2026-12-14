@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import type { DispatchView, ScheduleView } from '@parley/protocol';
+import { setAppLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { workKey } from '../../shared/work-keys.js';
 import { useHostStore } from '../store/host.js';
@@ -59,6 +60,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setAppLocale('en');
   vi.useRealTimers();
   useHostStore.setState({ status: { state: 'connecting' } });
   useProvidersStore.setState({ providers: [] });
@@ -139,6 +141,25 @@ it('пауза на ходу: слова причины, «Resume» вместо
   expect(screen.queryByText(/next run in/)).toBeNull();
   expect(screen.queryByRole('switch', { name: `${L.pause}: Night Watch` })).toBeNull();
   expect(resumeButton()).toBeTruthy();
+});
+
+it.each([
+  ['en', 'paused · review this schedule and save it again', 'Review'],
+  ['ru', 'на паузе · проверьте расписание и сохраните его заново', 'Проверить'],
+] as const)('старый таймер Session (%s) предлагает пересохранение, запуск и Resume недоступны', (locale, reason, review) => {
+  setAppLocale(locale);
+  const labels = S.parleyAgents.schedules;
+  const { bridge, onEdit } = setup([makeSchedule('s1', { state: 'paused', pauseReason: 'resave-required' })]);
+  expect(screen.getByText(reason)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: `${labels.resume}: Night Watch` })).toBeNull();
+  const run = screen.getByRole<HTMLButtonElement>('button', { name: labels.runNow });
+  expect(run.disabled).toBe(true);
+  expect(run.title).toBe(reason);
+  fireEvent.click(run);
+  fireEvent.click(screen.getByRole('button', { name: `${review}: Night Watch` }));
+  expect(onEdit.mock.calls).toEqual([['s1']]);
+  expect(calls(bridge, 'agents.runScheduleNow')).toHaveLength(0);
+  expect(calls(bridge, 'agents.setSchedule')).toHaveLength(0);
 });
 
 it('Pause зовёт agents.setSchedule сразу, без вопроса, и перечитывает список', async () => {

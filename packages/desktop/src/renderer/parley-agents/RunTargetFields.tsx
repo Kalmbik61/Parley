@@ -15,7 +15,7 @@ import { Textarea } from '../ui/textarea.js';
 import { OneTurnNote } from './OneTurnNote.js';
 
 type ProviderRow = Result<'providers.list'>['providers'][number];
-type TargetKind = AgentMode | 'legacy-reads' | 'builder' | 'scheduled-session';
+type TargetKind = AgentMode | 'legacy-reads' | 'builder';
 
 /** Значение пункта «по умолчанию»: Radix требует непустое значение, а идентификатор модели не содержит пробелов. */
 const DEFAULT_MODEL = 'default model';
@@ -23,17 +23,13 @@ const DEFAULT_MODEL = 'default model';
 function providerReady(row: ProviderRow, kind: TargetKind): boolean {
   if (kind === 'builder') return row.available;
   if (kind === 'legacy-reads') return row.agentModes?.reads.ok ?? row.agentRuns === true;
-  if (kind === 'scheduled-session') return row.agentModes?.session?.ok === true && row.scheduledSession?.ok === true;
   return row.agentModes?.[kind]?.ok === true;
 }
 
 function providerReason(row: ProviderRow, kind: TargetKind): string | undefined {
   if (kind === 'builder') return S.parleyAgents.agentStart.providerUnavailable;
   if (kind === 'legacy-reads' && row.agentModes === undefined) return row.agentRunsReason;
-  if (kind === 'scheduled-session' && row.scheduledSession?.ok !== true) {
-    return row.scheduledSession?.reason ?? S.parleyAgents.schedules.form.sessionProfileUnavailable;
-  }
-  const mode = kind === 'scheduled-session' ? 'session' : kind === 'legacy-reads' ? 'reads' : kind;
+  const mode = kind === 'legacy-reads' ? 'reads' : kind;
   const status = row.agentModes?.[mode];
   return status?.ok === false ? status.reason : undefined;
 }
@@ -70,8 +66,7 @@ export interface RunTarget {
  * пока человек не выбрал. Проект правимого расписания остаётся в списке, даже если окну он больше не известен.
  */
 export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, options?: { preferredProvider?: string | undefined; kind?: AgentMode | 'builder'; scheduleTimer?: boolean }): RunTarget {
-  const mode = options === undefined ? 'legacy-reads' : (options.kind ?? 'session');
-  const kind = mode === 'session' && options?.scheduleTimer ? 'scheduled-session' : mode;
+  const kind = options === undefined ? 'legacy-reads' : (options.kind ?? 'session');
   const entries = useWorksStore(s => s.entries);
   const hidden = useUiStore(s => s.ui.hiddenProjects);
   const initialProject = initial?.project;
@@ -147,8 +142,7 @@ export function RunTargetFields({ target, busy, workspace }: RunTargetFieldsProp
   const selectedReason = selectedProvider === undefined || providerReady(selectedProvider, kind)
     ? null : providerReason(selectedProvider, kind) ?? F.providerUnavailable;
   const savedModel = target.model !== null && !models.some(item => item.id === target.model) ? target.model : null;
-  const noProvider = kind === 'builder' ? S.parleyAgents.agentStart.noProvider
-    : kind === 'scheduled-session' ? S.parleyAgents.schedules.form.sessionProfileUnavailable : F.noProviderCanRun;
+  const noProvider = kind === 'builder' ? S.parleyAgents.agentStart.noProvider : F.noProviderCanRun;
   return (
     <>
       <div className="flex min-w-0 flex-col gap-1">
