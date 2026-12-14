@@ -67,6 +67,8 @@ export interface HookRequest {
    * дописывает хост (`hook-journal.ts`).
    */
   journal?: true;
+  /** Хост ждёт инструменты перед первым ходом, без включения журнала own. */
+  holdFirstTurn?: true;
   /** Ответ хуку (200, JSON). Второй и следующие вызовы ничего не делают. */
   respond(json: HookResponse): void;
   /** Запрос уже отвечен кем-то (в том числе `{}` при закрытии сервера) или закрыт другой стороной: новый ответ ничего не отправит. */
@@ -133,7 +135,7 @@ export interface HookServer {
    * отзывается. `providerSessionId` — id сессии у Claude Code; `null` — сверять `session_id` не с чем,
    * первый принятый хук его запомнит. `provider` задаёт набор принимаемых событий (у Codex свой).
    */
-  register(ref: SessionRef, providerSessionId: string | null, provider?: string, agentRevision?: string, options?: { journal?: true }): string;
+  register(ref: SessionRef, providerSessionId: string | null, provider?: string, agentRevision?: string, options?: { journal?: true; holdFirstTurn?: true }): string;
   /** Отзывает токен сессии: её хуки дальше — 401. */
   unregister(ref: SessionRef): void;
   /** `{}` всем висящим запросам, затем закрывает сервер и все соединения. */
@@ -151,6 +153,8 @@ interface Registration {
   events: ReadonlySet<string>;
   agentRevision?: string;
   journal?: true;
+  /** Хост ждёт инструменты перед первым ходом, без включения журнала own. */
+  holdFirstTurn?: true;
 }
 
 /** Строка заголовка: у повторённого заголовка Node отдаёт массив — такой не принимаем. */
@@ -417,6 +421,7 @@ export function createHookServer(options: HookServerOptions): HookServer {
       body,
       ...(registration.agentRevision === undefined ? {} : { agentRevision: registration.agentRevision }),
       ...(registration.journal === true ? { journal: true as const } : {}),
+      ...(registration.holdFirstTurn === true ? { holdFirstTurn: true as const } : {}),
       respond,
       answered,
       onAbandon,
@@ -463,6 +468,7 @@ export function createHookServer(options: HookServerOptions): HookServer {
         events: provider === 'kimi' ? KIMI_EVENTS : byFamily(provider, { claude: FEED_EVENTS, codex: CODEX_EVENTS, qwen: QWEN_EVENTS, opencode: NO_EVENTS, neutral: NO_EVENTS }),
         ...(agentRevision === undefined ? {} : { agentRevision }),
         ...(options?.journal === true ? { journal: true as const } : {}),
+        ...(options?.holdFirstTurn === true ? { holdFirstTurn: true as const } : {}),
       });
       tokenOfSession.set(key, token);
       return token;

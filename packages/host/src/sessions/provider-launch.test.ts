@@ -150,6 +150,7 @@ describe('GLM launch boundaries', () => {
     const settings = JSON.parse(await readFile(file, 'utf8'));
     expect(settings.model).toBe('glm-5.3[1m]');
     expect(JSON.stringify(settings)).toContain('PARLEY_HOOK_CAPABILITY');
+    expect(((register.mock.calls[0] as unknown[])[4] as { holdFirstTurn?: true } | undefined)?.holdFirstTurn).toBeUndefined();
   });
   it.each(['0', '1'])('final env is authoritative and honors subprocess scrub=%s', async (scrub) => {
     await writeSecret('zai', 'fake-zai-key');
@@ -272,6 +273,18 @@ describe('запуск своего провайдера', () => {
   });
   const customInput = (provider = 'custom-kimi') => ({ ...input(), provider });
 
+  it.each([undefined, false, true])('toolsUpFront %s registers a hold without journal for new and resumed launches', async (toolsUpFront) => {
+    await writeCustomProviders([{ ...local, ...(toolsUpFront === undefined ? {} : { toolsUpFront }) }], customProvidersFile(home));
+    const sessions = service();
+    const ref = await sessions.create(customInput('custom-local'));
+    await sessions.launch(ref, 'resume');
+    expect(register).toHaveBeenCalledTimes(2);
+    for (const args of register.mock.calls as unknown[][]) {
+      const options = args[4] as { holdFirstTurn?: true; journal?: true } | undefined;
+      expect(options?.holdFirstTurn).toBe(toolsUpFront === true ? true : undefined);
+      expect(options?.journal).toBeUndefined();
+    }
+  });
   it.each([true, false])('toolsUpFront %s reaches new and resumed sessions', async (toolsUpFront) => {
     await writeCustomProviders([{ ...local, toolsUpFront }], customProvidersFile(home));
     const sessions = service();
@@ -352,6 +365,7 @@ describe('запуск своего провайдера', () => {
       Object.entries(env).filter(([name]) => name.startsWith('ANTHROPIC_') || name.startsWith('CLAUDE_')));
     expect(pick(launches[0]!.env)).toEqual(pick(launches[1]!.env));
     expect(launches[0]!.env.CLAUDE_CONFIG_DIR).toBe(userDir);
+    for (const args of register.mock.calls as unknown[][]) expect((args[4] as { holdFirstTurn?: true } | undefined)?.holdFirstTurn).toBeUndefined();
   });
   it('корень истории отдаётся индексу логов; сбой наблюдателя не отказывает запуск', async () => {
     await writeSecret('custom:custom-kimi', 'sk-kimi');
@@ -421,6 +435,7 @@ describe('запуск аккаунта подписки', () => {
     expect(await readFile(file, 'utf8')).toContain('PARLEY_HOOK_CAPABILITY');
     expect(roots).toEqual([path.join(accountDir(), 'projects')]);
     expect(secretReads.ids).toEqual([]);
+    expect(((register.mock.calls[0] as unknown[])[4] as { holdFirstTurn?: true } | undefined)?.holdFirstTurn).toBeUndefined();
     // Папка подготовлена тем же путём, что у своих провайдеров, но одобрять нечего: ключа у аккаунта нет.
     const seeded = JSON.parse(await readFile(path.join(accountDir(), '.claude.json'), 'utf8'));
     expect(seeded.hasCompletedOnboarding).toBe(true);

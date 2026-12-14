@@ -508,6 +508,26 @@ describe('другие пути сервера (спека браузера 3.7;
   });
 });
 
+describe('holdFirstTurn задаёт только регистрация хоста', () => {
+  it('признак доходит до запроса без journal и очистки тела; тело хука его не подделывает', async () => {
+    const { server, url, seen } = await boot();
+    const body = {
+      hook_event_name: 'PostToolUse', session_id: PROVIDER_SESSION,
+      transcript_path: '/test/transcript', agent_transcript_path: '/test/agent', cwd: '/test/project', client_type: 'test',
+      holdFirstTurn: true, journal: true,
+    };
+    const token = server.register(REF, PROVIDER_SESSION, 'claude', undefined, { holdFirstTurn: true });
+    expect((await post(url, body, { token })).status).toBe(200);
+    expect(seen[0]?.holdFirstTurn).toBe(true);
+    expect(seen[0]?.journal).toBeUndefined();
+    expect(seen[0]?.body).toEqual(body);
+    const ordinary = server.register(REF, PROVIDER_SESSION);
+    expect((await post(url, body, { token: ordinary })).status).toBe(200);
+    expect(seen[1]?.holdFirstTurn).toBeUndefined();
+    expect(seen[1]?.journal).toBeUndefined();
+  });
+});
+
 describe('защищённые пути (guarded): та же проверка, что у /hooks', () => {
   const GUARDED = '/hooks/probe';
 

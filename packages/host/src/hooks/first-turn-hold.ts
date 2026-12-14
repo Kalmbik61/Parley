@@ -1,6 +1,7 @@
 /**
- * Инструменты Parley — в первом запросе запуска общей песочницы (задача 12.5г). Claude Code шлёт первый запрос, не
- * дожидаясь сервера MCP, а агент за промежуточным адресом видит набор инструментов только этого запроса: без `report`
+ * Инструменты Parley — в первом запросе запуска общей песочницы (задача 12.5г) и своего провайдера с toolsUpFront.
+ * Claude Code шлёт первый запрос, не дожидаясь сервера MCP, а агент за промежуточным адресом видит набор инструментов
+ * только этого запроса: без `report`
  * он кончал ход молча. Поэтому хост придерживает ответ на первый `UserPromptSubmit` запуска, пока сервер MCP сессии не
  * получил `tools/list`, но не дольше `FIRST_TURN_LIMIT_MS`.
  *
@@ -62,7 +63,7 @@ export function createFirstTurnHold(deps: { log: Log; now?(): number; gate?(ref:
 
   return {
     wrap(request) {
-      if (stopped || request.journal !== true || request.body['hook_event_name'] !== 'UserPromptSubmit') return request;
+      if (stopped || (request.journal !== true && request.holdFirstTurn !== true) || request.body['hook_event_name'] !== 'UserPromptSubmit') return request;
       const launch = launchOf(request.ref);
       if (launch.passed || launch.held !== undefined) return request;
       const startedAt = now();

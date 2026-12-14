@@ -2,12 +2,13 @@
 
 import { request as httpRequest } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { McpContext } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { silentLog } from '../../test/feed-fakes.js';
 import type { HookResponse } from './decisions.js';
 import { createFirstTurnHold, FIRST_TURN_LIMIT_MS, FIRST_TURN_SETTLE_MS } from './first-turn-hold.js';
 import { createHookServer, type HookRequest } from './hook-server.js';
-import { hookWithInlineMail } from './inline-mail.js';
+import { createInlineMail, hookWithInlineMail } from './inline-mail.js';
 
 const ref: SessionRef = { projectPath: '/p', workId: 'w-01', sessionId: 's-01' };
 const REPLY: HookResponse = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'x' } };
@@ -187,8 +188,82 @@ describe('createFirstTurnHold', () => {
   });
 });
 
+describe('toolsUpFront без журнала own', () => {
+  const endpointHook = () => {
+    const probe = hook({ holdFirstTurn: true });
+    delete probe.request.journal;
+    return probe;
+  };
+
+  it('первый ответ ждёт tools/list и паузы; второй не ждёт; новый запуск ждёт снова', () => {
+    const { gate, warn } = make();
+    const first = send(gate, endpointHook());
+    expect(first.replies).toEqual([]);
+    expect(send(gate, endpointHook()).replies).toEqual([REPLY]);
+    gate.toolsListed(ref);
+    vi.advanceTimersByTime(FIRST_TURN_SETTLE_MS - 1);
+    expect(first.replies).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(first.replies).toEqual([REPLY]);
+    expect(warn).not.toHaveBeenCalled();
+    gate.forget(ref);
+    expect(send(gate, endpointHook()).replies).toEqual([]);
+    gate.stop();
+  });
+
+  it('инструменты уже получены — сразу, без таймера', () => {
+    const { gate } = make();
+    gate.toolsListed(ref);
+    vi.advanceTimersByTime(FIRST_TURN_SETTLE_MS);
+    expect(send(gate, endpointHook()).replies).toEqual([REPLY]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('нет инструментов 5 секунд — обычный ответ и предупреждение; следующее сообщение не ждёт', () => {
+    const { gate, warn } = make();
+    const first = send(gate, endpointHook());
+    vi.advanceTimersByTime(FIRST_TURN_LIMIT_MS - 1);
+    expect(first.replies).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(first.replies).toEqual([REPLY]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(send(gate, endpointHook()).replies).toEqual([REPLY]);
+  });
+
+  it('другое событие не ждёт даже с признаком', () => {
+    const { gate } = make();
+    const probe = endpointHook();
+    probe.request.body.hook_event_name = 'SessionStart';
+    expect(send(gate, probe).replies).toEqual([REPLY]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('лента и письма обрабатываются сразу, письма остаются в придержанном ответе', async () => {
+    const { gate } = make();
+    const probe = endpointHook();
+    probe.request.body.prompt = 'New messages (1). Call check_inbox.';
+    const take = vi.fn(() => ({ letters: 1, text: 'A test letter' }));
+    const delivered = vi.fn();
+    const inline = createInlineMail({
+      log: silentLog(), provider: () => 'custom-test', context: async () => ({} as McpContext),
+      take, journal: vi.fn(), delivered,
+    });
+    const feed = vi.fn((request: HookRequest) => request.respond({}));
+    hookWithInlineMail(inline, feed)(gate.wrap(probe.request));
+    expect(feed).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(take).toHaveBeenCalledTimes(1);
+    expect(delivered).toHaveBeenCalledTimes(1);
+    expect(probe.replies).toEqual([]);
+    gate.toolsListed(ref);
+    await vi.advanceTimersByTimeAsync(FIRST_TURN_SETTLE_MS);
+    expect(probe.replies).toEqual([{ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'A test letter' } }]);
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('на настоящем приёмнике хуков', () => {
-  it('CLI получает ответ только после инструментов', async () => {
+  it.each([{ journal: true }, { holdFirstTurn: true }] as const)('CLI получает ответ только после инструментов: %j', async (options) => {
     vi.useRealTimers();
     const gate = createFirstTurnHold({ log: silentLog() });
     const seen: string[] = [];
@@ -200,7 +275,7 @@ describe('на настоящем приёмнике хуков', () => {
       },
     });
     const url = await server.listen();
-    const token = server.register(ref, null, 'claude', undefined, { journal: true });
+    const token = server.register(ref, null, 'claude', undefined, options);
     try {
       const answer = new Promise<string>((resolve, reject) => {
         const req = httpRequest(url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'x-parley-session': ref.sessionId } }, (res) => {
