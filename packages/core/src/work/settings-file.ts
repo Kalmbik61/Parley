@@ -12,10 +12,9 @@
  * файле, а не в настройках человека.
  */
 
-import { scheduledClaudePermissions } from './scheduled-session.js';
 import { randomUUID } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
-import { lstat, mkdir, open, realpath, rename, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { BROWSER_TOOL_OPS } from '../mcp/browser-tools.js';
 import { ENV_PREFIX, LEGACY_ENV_PREFIX, MCP_SERVER_NAME } from '../names.js';
@@ -108,7 +107,7 @@ export interface SettingsFile {
    * Правила разрешений сессии: заранее разрешённые инструменты браузера (спека браузера, 5.1); у сессии `own` — ещё
    * запреты записи вне копии и общий запрет записи вне рабочего каталога (`WorkSettingsOptions.own`).
    */
-  permissions?: { allow: string[]; deny?: string[]; blockWritesOutsideWorkingDirectories?: true };
+  permissions?: { allow: string[]; deny?: string[]; defaultMode?: 'dontAsk'; blockWritesOutsideWorkingDirectories?: true };
   /** Решения человека о серверах MCP из `.mcp.json` (`WorkSettingsOptions.projectMcp`). */
   enabledMcpjsonServers?: string[];
   disabledMcpjsonServers?: string[];
@@ -171,8 +170,8 @@ const SESSION_ID_ENV = `${ENV_PREFIX}SESSION_ID`;
 export const OWN_PARLEY_TOOLS: readonly string[] = ['report', 'check_inbox', 'wait_for'].map(name => `mcp__${MCP_SERVER_NAME}__${name}`);
 
 export interface WorkSettingsOptions {
-  /** Settings for a scheduled session; all interactive grants are excluded. */
-  scheduled?: { readOnly: boolean };
+  /** Session-local automatic approval for an authorized Session timer. */
+  scheduled?: { readOnly: boolean; mcpServers?: readonly string[]; base?: Record<string, unknown> };
   autonomous?: boolean;
   /**
    * Сессия `own` (задача 11.2 плана agents v2): песочница, как у `autonomous`, плюс `blockWritesOutsideWorkingDirectories`,
@@ -309,34 +308,50 @@ export function workSettings({
     }
   }
   // Мост пакета — второй командный хук `SessionStart`, сразу после журнального `cat >>`; без регистрации хуков моста нет.
-  if (scheduled === undefined && packetBridge !== undefined && hookUrl !== undefined) {
+  if (packetBridge !== undefined && hookUrl !== undefined) {
     hooks['SessionStart']?.[0]?.hooks.splice(1, 0, { type: 'command', command: packetBridge, timeout: PACKET_BRIDGE_TIMEOUT_SEC });
-  }
-  if (scheduled !== undefined) {
-    return {
-      hooks,
-      ...(model === undefined ? {} : { model }),
-      permissions: scheduledClaudePermissions(scheduled.readOnly),
-      ...(disablePlugins.length === 0 ? {} : { enabledPlugins: Object.fromEntries(disablePlugins.map(id => [id, false as const])) }),
-    };
   }
   const allow = own !== undefined ? [...OWN_PARLEY_TOOLS] : [
     ...(autonomous ? [`mcp__${MCP_SERVER_NAME}`] : []),
     ...(allowBrowser ? [...BROWSER_PERMISSIONS, CLOSE_SESSION_PERMISSION] : []),
   ];
   const sandboxed = autonomous || own !== undefined;
+  const permissions = own !== undefined
+    ? { blockWritesOutsideWorkingDirectories: true as const, allow, deny: [...own.deny] }
+    : scheduled !== undefined ? scheduledPermissions(
+      scheduled.readOnly,
+      [...(scheduled.mcpServers ?? []), ...(projectMcp?.enabled ?? [])],
+      [...(projectMcp?.disabled ?? []), ...settingsArray(scheduled.base?.disabledMcpjsonServers)],
+    ) : allow.length > 0 ? { allow } : undefined;
   return {
     hooks,
     ...(sandboxed ? { sandbox: { enabled: true as const, failIfUnavailable: true as const, allowUnsandboxedCommands: false as const, autoAllowBashIfSandboxed: true as const } } : {}),
     statusLine: { type: 'command', command: statusLineCommand() },
     ...(model === undefined ? {} : { model }),
-    ...(own !== undefined
-      ? { permissions: { blockWritesOutsideWorkingDirectories: true as const, allow, deny: [...own.deny] } }
-      : allow.length > 0 ? { permissions: { allow } } : {}),
+    ...(permissions === undefined ? {} : { permissions }),
     ...(disablePlugins.length === 0 ? {} : { enabledPlugins: Object.fromEntries(disablePlugins.map((id) => [id, false as const])) }),
     ...(own !== undefined || projectMcp === undefined || (projectMcp.enabled.length === 0 && projectMcp.disabled.length === 0)
       ? {}
       : { enabledMcpjsonServers: [...new Set(projectMcp.enabled)], disabledMcpjsonServers: [...new Set(projectMcp.disabled)] }),
+  };
+}
+
+function scheduledPermissions(readOnly: boolean, servers: readonly string[], disabled: readonly unknown[]): NonNullable<SettingsFile['permissions']> {
+  if (readOnly) {
+    return {
+      defaultMode: 'dontAsk',
+      allow: ['Read', 'Glob', 'Grep', ...OWN_PARLEY_TOOLS],
+      deny: ['Bash', 'PowerShell', 'Edit', 'Write', 'NotebookEdit', 'Agent', 'Task'],
+    };
+  }
+  // Claude merges this allow list with the usual settings sources. Their deny rules still take precedence.
+  const allowedServers = new Set([MCP_SERVER_NAME, ...servers.filter(name => /^[A-Za-z0-9_-]+$/.test(name) && !disabled.includes(name))]);
+  return {
+    defaultMode: 'dontAsk',
+    allow: [
+      'Bash', 'PowerShell', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Skill', 'Agent', 'Task',
+      ...[...allowedServers].map(name => `mcp__${name}__*`),
+    ],
   };
 }
 
@@ -366,8 +381,57 @@ function sharedSandboxSettings({ hookUrl, hookEvents, hookTokenEnv, model, disab
  */
 export const JOURNAL_HOOK_EVENTS: readonly string[] = [...HOOK_EVENTS, ...GATED_JOURNAL_EVENTS];
 
+function settingsObject(value: unknown): Record<string, unknown> {
+  if (value === undefined) return {};
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid-claude-session-settings');
+  return value as Record<string, unknown>;
+}
+
+export async function readClaudeSettings(value: string, cwd: string): Promise<Record<string, unknown>> {
+  try {
+    return settingsObject(JSON.parse(value.trimStart().startsWith('{') ? value : await readFile(path.resolve(cwd, value), 'utf8')));
+  } catch {
+    throw new Error('Unable to load the saved Claude runner settings for this scheduled session.');
+  }
+}
+
+function settingsArray(value: unknown): unknown[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error('invalid-claude-session-settings');
+  return value;
+}
+
 export function workSettingsJson(options: WorkSettingsOptions = {}): string {
-  return `${JSON.stringify(workSettings(options), null, 2)}\n`;
+  const generated = workSettings(options);
+  const base = options.scheduled?.base;
+  if (base === undefined) return `${JSON.stringify(generated, null, 2)}\n`;
+
+  // Claude uses only the last --settings argument. Keep the runner's settings
+  // and explicit rules in the single generated session file.
+  const permissions = settingsObject(base.permissions);
+  const hooks = settingsObject(base.hooks);
+  const disabled = [...new Set([...settingsArray(base.disabledMcpjsonServers), ...(generated.disabledMcpjsonServers ?? [])])];
+  const combined = {
+    ...base,
+    ...generated,
+    ...(base.enabledPlugins === undefined && generated.enabledPlugins === undefined ? {} :
+      { enabledPlugins: { ...settingsObject(base.enabledPlugins), ...generated.enabledPlugins } }),
+    ...(base.disabledMcpjsonServers === undefined ? {} : {
+      disabledMcpjsonServers: disabled,
+      enabledMcpjsonServers: (generated.enabledMcpjsonServers ?? settingsArray(base.enabledMcpjsonServers))
+        .filter(name => !disabled.includes(name)),
+    }),
+    hooks: { ...hooks, ...Object.fromEntries(Object.entries(generated.hooks).map(([event, groups]) => [
+      event, [...groups, ...settingsArray(hooks[event])],
+    ])) },
+    permissions: {
+      ...permissions,
+      ...generated.permissions,
+      allow: [...new Set([...settingsArray(permissions.allow), ...(generated.permissions?.allow ?? [])])],
+      deny: [...new Set([...settingsArray(permissions.deny), ...(generated.permissions?.deny ?? [])])],
+    },
+  };
+  return `${JSON.stringify(combined, null, 2)}\n`;
 }
 
 /**

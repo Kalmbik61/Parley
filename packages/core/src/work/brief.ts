@@ -6,7 +6,6 @@ import { isOwnSession, OWN_BRIEF_RULES } from './own-session.js';
 import { describeSeed } from './worktree-seed.js';
 import { storeLetterReads, type LetterReads } from './letter-store.js';
 import { isMember, isRoomArchived, liveLead } from './rooms.js';
-import { SCHEDULED_SESSION_GUIDANCE } from './scheduled-session.js';
 import { ensureStateDir } from './state-dir.js';
 import { readMap, workPaths } from './store.js';
 import { agentDecisions, participantLabel, sessionMention } from './thread.js';
@@ -137,7 +136,6 @@ const SECTION_NAMES = new Map([
  */
 export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads): string {
   const session = sessionOf(map, sessionId);
-  if (session.scheduledAgent === true) return scheduledBrief(map, session);
   if (isOwnSession(session)) return ownBrief(map, session);
   const lines: string[] = [
     `# Workspace ${map.work.id} — ${field('title', map.work.title, CONTEXT_LIMITS.title, 'get_map {field: "title"}')}`,
@@ -148,7 +146,12 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
   lines.push(`## Your session: ${session.id} — ${field('label', session.label, CONTEXT_LIMITS.label, `get_map {session: "${session.id}"}`)}`, '');
   // Тихий старт: задачи нет, и пустая строка «Task:» только сбивала бы с
   // толку — её напишет пользователь первым сообщением (раздел B плана).
-  if (session.task !== '') lines.push(`Task: ${field('task', session.task, CONTEXT_LIMITS.task, `get_map {session: "${session.id}", field: "task"}`)}`, '');
+  if (session.task !== '') {
+    const task = session.scheduledAgent === true
+      ? session.task
+      : field('task', session.task, CONTEXT_LIMITS.task, `get_map {session: "${session.id}", field: "task"}`);
+    lines.push(`Task: ${task}`, '');
+  }
   // Без этой строки агент в worktree не знает, на какой он ветке и во что её
   // вольют, а правила (не переключать ветку, не пушить) лежат только в гиде.
   // Путь в плане есть всегда: `createdAt: null` значит лишь, что хост создаст
@@ -292,18 +295,9 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
   }
 
   lines.push('## Rules', '', RULES, '');
-  return revisionedBrief(lines);
-}
-
-/** Сессия таймера получает задачу целиком, без ссылок на карту и инструкции для участников комнат. */
-function scheduledBrief(map: WorkMap, session: WorkSession): string {
-  const title = markedExcerpt(map.work.title, CONTEXT_LIMITS.title).text;
-  const label = markedExcerpt(session.label, CONTEXT_LIMITS.label).text;
-  const lines = [`# Workspace ${map.work.id} — ${title}`, ''];
-  if (map.work.goal !== '') lines.push(`Goal: ${map.work.goal}`, '');
-  lines.push(`## Your session: ${session.id} — ${label}`, '');
-  if (session.task !== '') lines.push(`Task: ${session.task}`, '');
-  lines.push('## Rules', '', SCHEDULED_SESSION_GUIDANCE, '');
+  if (session.scheduledAgent === true) {
+    lines.push('Work without interactive approval. If a restriction blocks the task, report the blocker and end the turn.', '');
+  }
   return revisionedBrief(lines);
 }
 
@@ -410,9 +404,19 @@ export async function loadBrief(
   return loaded;
 }
 
+/** Таймер получает полное проверенное задание из карты. Файл брифа доступен для просмотра. */
+export async function loadScheduledBrief(projectPath: string, workId: string, checked: WorkSession): Promise<string> {
+  const map = await readMap(projectPath, workId);
+  const session = sessionOf(map, checked.id);
+  if (session.scheduledAgent !== true || session.task !== checked.task) {
+    throw new Error('The scheduled session could not be verified.');
+  }
+  return buildBrief(map, session.id, storeLetterReads(projectPath, workId));
+}
+
 /**
  * Сохраняет бриф в `briefs/<session-id>.md`. Файл можно прочитать и поправить
- * до запуска: `planLaunch` перечитывает его с диска, когда `pending` запускают.
+ * до обычного запуска: `planLaunch` перечитывает его с диска, когда `pending` запускают.
  */
 export async function writeBrief(
   projectPath: string,

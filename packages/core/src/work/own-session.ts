@@ -17,13 +17,8 @@ export function isOwnSession(session: Pick<WorkSession, 'origin' | 'workspace'>)
   return session.origin === 'board' && session.workspace?.kind === 'clone';
 }
 
-/** The tool profile also applies to Board sessions launched by a schedule. */
-export function hasRestrictedSessionTools(session: Pick<WorkSession, 'origin' | 'workspace' | 'scheduledAgent'>): boolean {
-  return isOwnSession(session) || (session.origin === 'board' && session.scheduledAgent === true);
-}
-
 /**
- * Инструменты Parley для сессий `own` и сессий по расписанию: сдать итог, прочесть почту, дождаться.
+ * Инструменты Parley для сессий `own`: сдать итог, прочесть почту, дождаться.
  * Исполнитель MCP и маршруты `/agent/*` проверяют запись сессии; профиль запуска `own` сужает объявляемый список.
  */
 export const OWN_SESSION_TOOLS: readonly string[] = ['report', 'check_inbox', 'wait_for'];

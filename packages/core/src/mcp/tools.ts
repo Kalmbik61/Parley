@@ -68,7 +68,7 @@ import type { MemoryKind } from '../work/project-memory.js';
 import { readProjectPreferences } from '../work/project-preferences.js';
 import { finishSession } from '../work/metrics.js';
 import { REPORT_UPDATE_WINDOW_MS, isReportLetterAbout, reportLetterText, reportRecipients, type ReportRecipient } from '../work/task-giver.js';
-import { hasRestrictedSessionTools, OWN_TOOL_REFUSED, ownToolAllowed } from '../work/own-session.js';
+import { isOwnSession, OWN_TOOL_REFUSED, ownToolAllowed } from '../work/own-session.js';
 import { PROPOSAL_TEXT_MAX } from '../work/proposals.js';
 import {
   assertMessageBudget,
@@ -1653,7 +1653,7 @@ export async function sessionRoomPacket(context: McpContext, at: string = new Da
   if (context.sessionId === null) return null;
   const map = await readMap(context.projectPath, context.workId);
   const caller = map.sessions.find((session) => session.id === context.sessionId);
-  if (caller === undefined || hasRestrictedSessionTools(caller)) return null;
+  if (caller === undefined || isOwnSession(caller)) return null;
   let target: PacketTarget;
   try {
     target = packetTarget(map, context.sessionId, undefined);
@@ -2448,7 +2448,7 @@ export function createToolRunner(context: McpContext): ToolRunner {
   return {
     async list() {
       const caller = await callerSession(context);
-      if (context.toolProfile === 'own' || (caller !== undefined && hasRestrictedSessionTools(caller))) {
+      if (context.toolProfile === 'own' || (caller !== undefined && isOwnSession(caller))) {
         return TOOLS.filter((tool) => ownToolAllowed(tool.name));
       }
       return [...TOOLS, ...(navigator ? [await navigator.list()] : [])];
@@ -2457,7 +2457,7 @@ export function createToolRunner(context: McpContext): ToolRunner {
       try {
         const caller = await callerSession(context);
         if (!AGENT_FENCE_FREE.has(name) && staleCaller(context, caller)) return { content: [{ type: 'text', text: STALE_AGENT }], isError: true };
-        if (!ownToolAllowed(name) && caller !== undefined && hasRestrictedSessionTools(caller)) {
+        if (!ownToolAllowed(name) && caller !== undefined && isOwnSession(caller)) {
           return { content: [{ type: 'text', text: OWN_TOOL_REFUSED }], isError: true };
         }
         if (name === 'find_skill' && (navigator === null || context.toolProfile === 'own')) {

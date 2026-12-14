@@ -525,15 +525,7 @@ export {
   UNTITLED_WORK,
 } from './work/launch.js';
 export type { LaunchOptions, LaunchPlan, NewSessionResult, ProviderMcpLaunchPlan, StartedProcess } from './work/launch.js';
-export {
-  scheduledSessionAllowed,
-  scheduledSessionMinVersion,
-  scheduledSessionVersionAllowed,
-  scheduledClaudeConfigAllowed,
-  scheduledClaudeProjectTrusted,
-  scheduledCodexConfigArgs,
-  scheduledCodexHome,
-} from './work/scheduled-session.js';
+export { scheduledClaudeProjectTrusted, scheduledClaudeStateFile } from './work/scheduled-session.js';
 export { querySpawnLimits, validateSpawnBudget, SpawnBudgetError } from './work/session-layer.js';
 export type { SpawnLimits } from './work/session-layer.js';
 export { grantTrust, isTrusted, listTrust, readTrust, revokeTrust, trustFilePath, trustKey } from './work/trust.js';
@@ -760,7 +752,7 @@ export {
   workSettingsJson,
   writeWorkSettings,
 } from './work/settings-file.js';
-export { hasRestrictedSessionTools, isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
+export { isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
 export {
   OWN_SANDBOX_PREFLIGHT_EXIT,
   OWN_SANDBOX_PROFILE_VERSION,
