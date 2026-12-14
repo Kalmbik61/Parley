@@ -312,8 +312,8 @@ describe('scheduled Session startup deadline', () => {
     expect(timedOut).not.toHaveBeenCalled();
   });
 
-  it.each(['claude', 'opencode'])('counts a fresh %s startup event and ignores an old event on resume', async (provider) => {
-    const { ref, workId } = await codexSession({ provider, eventsDir: true });
+  it('counts a fresh OpenCode startup event and ignores an old event on resume', async () => {
+    const { ref, workId } = await codexSession({ provider: 'opencode', eventsDir: true });
     const file = path.join(workPaths(project, workId).events, `${ref.sessionId}.jsonl`);
     const old = new Date(Date.now() - 60_000);
     const startup = (at: Date) => JSON.stringify({ hook_event_name: 'SessionStart', timestamp: at.toISOString() }) + '\n';
@@ -331,6 +331,61 @@ describe('scheduled Session startup deadline', () => {
     await touchMap(workId);
     await waitFor(() => !service.waitingForScheduledStartup(ref));
     expect(timedOut).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Claude startup deadline when the first journal read mixes an old SessionStart and a fresh Notification', async () => {
+    const { ref, workId } = await codexSession({ provider: 'claude', providerSessionId: 'claude-resume', eventsDir: true });
+    const file = path.join(workPaths(project, workId).events, `${ref.sessionId}.jsonl`);
+    const old = new Date(Date.now() - 60_000);
+    await writeFile(file, '{"hook_event_name":"SessionStart","source":"startup"}\n');
+    await utimes(file, old, old);
+    const timedOut = vi.fn();
+    const service = activity(await works(), {
+      startupWaitMs: 20_000, isScheduledSession: () => true, onScheduledStartupTimeout: timedOut,
+    });
+    vi.useFakeTimers();
+    service.processStarted(ref);
+    const fresh = new Date(Date.now() + 1000);
+    await appendFile(file, '{"hook_event_name":"Notification","notification_type":"idle_prompt"}\n');
+    await utimes(file, fresh, fresh);
+    await service.start();
+
+    await vi.waitFor(() => expect(service.get(ref)?.activity.lastEventAt).toBe(fresh.toISOString()));
+    expect(service.waitingForScheduledStartup(ref)).toBe(true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(timedOut.mock.calls).toEqual([[ref, 20_000]]);
+
+    service.processStarted(ref);
+    expect(service.waitingForScheduledStartup(ref)).toBe(true);
+    service.scheduledStartupReady(ref); // The host calls this on the current process's HTTP SessionStart.
+    expect(service.waitingForScheduledStartup(ref)).toBe(false);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(timedOut).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { type: 'system', fields: { subtype: 'stop_hook_summary' }, waiting: true },
+    { type: 'assistant', fields: { message: { role: 'assistant', content: 'current turn' } }, waiting: false },
+  ])('uses the Claude transcript work record time for scheduled startup ($type)', async ({ type, fields, waiting }) => {
+    const id = 'claude-resume';
+    const { ref } = await codexSession({ provider: 'claude', providerSessionId: id });
+    const dir = path.join(claudeRoot, '-project');
+    await mkdir(dir);
+    const file = path.join(dir, `${id}.jsonl`);
+    const spawnedAt = Date.now();
+    const old = new Date(spawnedAt - 60_000).toISOString();
+    const fresh = new Date(spawnedAt + 1000).toISOString();
+    const record = (type: string, timestamp: string, fields: Record<string, unknown>): string =>
+      `${JSON.stringify({ type, sessionId: id, timestamp, ...fields })}\n`;
+    await writeFile(file,
+      record('user', old, { message: { role: 'user', content: 'previous turn' } }) +
+      record(type, fresh, fields),
+    );
+    const service = activity(await works(), { isScheduledSession: () => true });
+    service.processStarted(ref, spawnedAt);
+    await service.start();
+    expect(await service.historyLog({ provider: 'claude', providerSessionId: id }, true)).toEqual({ file, root: claudeRoot });
+    expect(service.waitingForScheduledStartup(ref)).toBe(waiting);
   });
 });
 

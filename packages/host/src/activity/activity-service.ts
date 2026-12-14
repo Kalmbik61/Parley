@@ -805,8 +805,8 @@ export function createActivityService(
     let ready: boolean;
     switch (providerFamily(session.provider)) {
       case 'claude':
-        ready = fresh(log?.lastRecordAt) || journal?.some(event =>
-          event.name !== 'Notification' && event.name !== 'SessionEnd' && fresh(event.at)) === true;
+        // Live startup hooks acknowledge directly in host.ts. The journal's file mtime can make old hooks look fresh.
+        ready = fresh(log?.lastRecordAt);
         break;
       case 'codex':
         ready = fresh(logIndex.index(session)?.lastTurnEvent?.at);
