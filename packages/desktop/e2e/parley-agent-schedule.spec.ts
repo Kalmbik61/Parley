@@ -3,7 +3,7 @@ import { appendFile, mkdir, readdir, readFile, realpath, rm, symlink, writeFile 
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { closeWorkDb, workDb } from '@parley/core';
-import type { BacklogSnapshot, DispatchView, EventData, EventName, ParleyAgentsMethodResults } from '@parley/protocol';
+import type { BacklogSnapshot, ConsentMethodResults, DispatchView, EventData, EventName, ParleyAgentsMethodResults } from '@parley/protocol';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { expectReviewInView } from './review-visibility.js';
 import { stopApp } from './stop-app.js';
@@ -162,6 +162,7 @@ function readDue(home: string, id: string): string {
 
 test.describe('Расписания агентов Parley в окне 800×500 (сквозная приёмка)', () => {
   let home: string;
+  let projectParent: string;
   let project: string;
   let stubLog: string;
   let app: ElectronApplication | null = null;
@@ -169,7 +170,9 @@ test.describe('Расписания агентов Parley в окне 800×500 (
 
   test.beforeEach(async () => {
     home = await makeTempHome('parley-agent-schedule');
-    project = await makeTempProject('parley-agent-schedule');
+    projectParent = await makeTempProject('parley-agent-schedule');
+    project = path.join(projectParent, 'repository');
+    await mkdir(project);
     stubLog = path.join(home, 'stub-runs.log');
     homeBefore = process.env.PARLEY_HOME;
     process.env.PARLEY_HOME = home;
@@ -188,7 +191,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     app = null;
     await stopHost(home);
     await rm(home, { recursive: true, force: true });
-    await rm(project, { recursive: true, force: true });
+    await rm(projectParent, { recursive: true, force: true });
   });
 
   const runsDir = (): string => path.join(home, 'agents', 'runs');
@@ -222,15 +225,24 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     // Проверяем полный режим со штатным включённым Lean для доски.
     env.PARLEY_LEAN_AGENTS = '1';
     await mkdir(worktreeRoot);
+    // Согласие Claude к родителю не покрывает вложенный Git-репозиторий.
     const trusted = { hasTrustDialogAccepted: true };
-    await writeFile(path.join(home, '.claude.json'), JSON.stringify({
-      projects: { [project]: trusted, [await realpath(worktreeRoot)]: trusted },
-    }));
+    const claudeStateFile = path.join(home, '.claude.json');
+    const claudeState = {
+      projects: {
+        [projectParent]: trusted,
+        [path.join(projectParent, 'unrelated')]: { hasTrustDialogAccepted: false, lastCost: 1 },
+      },
+    };
+    const readClaudeState = async (): Promise<unknown> => JSON.parse(await readFile(claudeStateFile, 'utf8'));
+    await writeFile(claudeStateFile, JSON.stringify(claudeState));
     const electronApp = await electron.launch({ args: [mainEntry], env });
     app = electronApp;
     const window = await electronApp.firstWindow();
     await setWindow(electronApp, 800, 500);
     await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+    const granted = await call<ConsentMethodResults['trust.grant']>(window, 'trust.grant', { folder: project, by: 'window' });
+    expect(granted.folder).toMatchObject({ folder: project, by: 'window' });
 
     const createWork = (title: string) => call<{ workId: string }>(window, 'works.create', { projectPath: project, title, goal: '' });
     const saved = await createWork(savedTitle);
@@ -361,6 +373,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
       });
       return seen;
     });
+    expect(await readClaudeState()).toEqual(claudeState);
     await row(timerName).getByRole('button', { name: 'Run now', exact: true }).click();
     await expect(window.locator('[data-run-now-form]')).toHaveCount(0);
     await window.getByRole('button', { name: 'Open board', exact: true }).click({ timeout: 40_000 });
@@ -392,6 +405,10 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     const change = 'Check the migration checklist.';
     const worktree = await realpath(launch.cwd);
     expect(worktree.startsWith((await realpath(worktreeRoot)) + path.sep)).toBe(true);
+    // Полное сравнение исключает новые отметки у worktree и его родителей и проверяет сохранность других записей.
+    expect(await readClaudeState()).toEqual({
+      projects: { ...claudeState.projects, [project]: trusted },
+    });
     await expect.poll(() => readFile(path.join(worktree, artifact), 'utf8')).toContain(`\n## Publishing\n\n${change}\n`);
     expect(await readFile(path.join(project, artifact), 'utf8')).not.toContain(change);
 
