@@ -59,8 +59,10 @@ export function dispatchAgentCard(
     // «Один живой Run на агента» — только для Run из окна; тик расписания пропускает лишь свою живую запись (`previous-card-open`).
     if (source.trigger === 'run') dispatcher.checkAgentRun(workId, params.agentId);
     else dispatcher.checkWaiting(workId);
+    // Kimi хранит доверие к точной папке, поэтому Session-таймер запускается в папке проекта.
+    const kimiTimer = source.trigger === 'schedule' && params.mode === 'session' && params.provider === 'kimi';
     // Агент `own` работает в отдельной копии, которую назначит диспетчер, а не в worktree (задача 11.2 плана agents v2).
-    const worktree = params.mode === 'own' ? false : await isGitRepo(projectPath);
+    const worktree = params.mode !== 'own' && !kimiTimer && await isGitRepo(projectPath);
     if (source.trigger === 'schedule') source.beforeInsert();
     const card = await addBacklogItem(projectPath, { title: task.split(/[\r\n]/, 1)[0]!.slice(0, 120), details: task });
     try {

@@ -83,8 +83,9 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
     project: projectPath, provider: initial?.provider ?? null, model: initial?.model ?? null,
   }, { kind: mode, preferredProvider: selectedAgent?.provider, scheduleTimer: kind === 'timer' });
   const target = columnRule === undefined ? runTarget : { ...runTarget, projects: [columnRule.projectPath] };
-  const permissionProfile = mode === 'reads' && (target.provider === 'codex' || target.provider === 'qwen' || target.provider === 'kimi')
-    ? 'sandboxedReads' : mode;
+  const permissionProfile = sessionTimer && target.provider === 'kimi' ? 'kimiSession'
+    : mode === 'reads' && (target.provider === 'codex' || target.provider === 'qwen' || target.provider === 'kimi')
+      ? 'sandboxedReads' : mode;
   const { workspace, workspaceField, creating } = useRunWorkspace(bridge, target.project, pending,
     initial?.workId == null ? undefined : { id: initial.workId, projectPath: initial.projectPath, title: initial.workId });
   const busy = pending || creating;

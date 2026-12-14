@@ -340,8 +340,11 @@ load the available diff. The panel names its source, such as the session's workt
 Changes in the shared project folder can include work by other people. You can close the panel and decide whether to
 **Accept** or **Return** the card later.
 
-When a run in a session starts from **Run**, a schedule or a column rule in a git project, the session gets its own worktree. With
-**Assign an agent** it does so only if you tick **Own worktree**.
+When a run in a session starts from **Run**, a schedule or a column rule in a Git project, the session gets its own worktree by
+default. With **Assign an agent** it does so only if you tick **Own worktree**.
+
+A Kimi Code **Works in a session** timer, including **Run now** on its row, runs directly in the shared project folder even in a
+Git project. Kimi Code trusts only the exact folder you approved. Its edits can affect uncommitted changes in that folder.
 
 An agent that works on its own never touches your working tree, index, current branch or HEAD. Accepting the card does not merge
 anything. You merge the branch yourself:

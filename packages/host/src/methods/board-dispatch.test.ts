@@ -336,7 +336,7 @@ describe('board.dispatch methods', () => {
 });
 
 describe('agents.runNow session cards', () => {
-  async function sessionRun() {
+  async function sessionRun(provider: 'claude' | 'kimi' = 'claude') {
     const board = build();
     const home = process.env['PARLEY_HOME']!;
     const work = await createWork(project, { title: 'Work' });
@@ -348,11 +348,12 @@ describe('agents.runNow session cards', () => {
     const ready = vi.fn(async () => 'Reads unavailable');
     const handlers = createParleyAgentsHandlers(home, {
       runs: createAgentRuns({ db: openMemoryDb(), home, execute: vi.fn() }),
-      providers: async () => ({ claude: PROVIDERS.claude }), ready, projectKnown: p => p === project,
+      providers: async () => ({ [provider]: PROVIDERS[provider] }), ready, projectKnown: p => p === project,
       session: { readiness, dispatcher: board.dispatcher },
     });
     const params: Params<'agents.runNow'> = {
-      stem: 'reviewer', workId: work.work.id, projectPath: project, provider: 'claude', model: 'sonnet',
+      stem: 'reviewer', workId: work.work.id, projectPath: project, provider,
+      ...(provider === 'claude' ? { model: 'sonnet' } : {}),
       accept: ['run', 'card'], task: 'x'.repeat(125) + '\nReview the change.',
     };
     const run = (over: Partial<typeof params> = {}) => {
@@ -366,7 +367,7 @@ describe('agents.runNow session cards', () => {
       const at = new Date().toISOString();
       const timer: AgentSchedule & { mode: 'session' } = {
         id: 'daily', kind: 'timer', mode: 'session', columnKey: null, workId: work.work.id, projectPath: project,
-        agent: 'reviewer', agentHash: parsed.agent.hash, task: 'Scheduled review', provider: 'claude', model: null,
+        agent: 'reviewer', agentHash: parsed.agent.hash, task: 'Scheduled review', provider, model: null, sessionAccess: 'full',
         state: 'active', pauseReason: null, when: { every: 1440 }, name: null, nextDueAt: at,
         expiresAt: new Date(Date.now() + 86_400_000).toISOString(), expiresDays: 7, everyMinutes: 1440,
         startWithoutMe: false, maxMinutes: 10, failures: 0, createdAt: at, updatedAt: at,
@@ -446,6 +447,26 @@ describe('agents.runNow session cards', () => {
     expect(row).toMatchObject({ trigger: 'schedule', scheduleId: 'daily', provider: 'claude', model: null });
     expect(Date.parse(row!.startAt)).toBeGreaterThanOrEqual(before);
     expect(Date.parse(row!.startAt)).toBeLessThanOrEqual(Date.now());
+  });
+
+  it.each([
+    { provider: 'kimi', start: 'countdown', worktree: false },
+    { provider: 'kimi', start: 'now', worktree: false },
+    { provider: 'claude', start: 'countdown', worktree: true },
+  ] as const)('stores the Git worktree choice for a $provider timer ($start, worktree=$worktree)', async ({ provider, start, worktree }) => {
+    await promisify(execFile)('git', ['init', '-q', project]);
+    const t = await sessionRun(provider);
+    const dispatch = await t.schedule();
+    const card = await dispatch(undefined, start);
+    expect(t.store.get(card.dispatchId)).toMatchObject({ trigger: 'schedule', provider, workProjectPath: project, worktree });
+  });
+
+  it('keeps the worktree for a manual Kimi Session in Git', async () => {
+    await promisify(execFile)('git', ['init', '-q', project]);
+    const t = await sessionRun('kimi');
+    const card = await t.run();
+    if (card.kind !== 'card') throw new Error('Expected a card');
+    expect(t.store.get(card.dispatchId)).toMatchObject({ trigger: 'run', provider: 'kimi', worktree: true });
   });
 
   it('rolls back the generated card when the timer changes at delegation', async () => {

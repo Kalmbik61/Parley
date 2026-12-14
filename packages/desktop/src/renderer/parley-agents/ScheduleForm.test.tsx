@@ -446,6 +446,31 @@ it.each([
   expect(screen.queryByText(text)).toBeNull();
 });
 
+it.each([
+  ['en', 'On a timer or with Run now, the agent runs commands directly in the project folder with your permissions, including network access and access outside the project, without asking.'],
+  ['ru', 'По таймеру и кнопке «Запустить сейчас» агент выполняет команды прямо в папке проекта с вашими правами и без запросов, с доступом к сети и за пределами проекта.'],
+] as const)('подсказка о папке Kimi (%s) следует за выбором провайдера сессионного таймера', async (locale, text) => {
+  setAppLocale(locale);
+  const F = S.parleyAgents.schedules.form;
+  addSession();
+  setup(null, [row({ id: 'kimi', label: 'Kimi Code', agentModes: { session: { ok: true } } }), ...PROVIDERS]);
+  const provider = await screen.findByRole('combobox', { name: S.parleyAgents.runs.form.provider });
+  expect(provider.textContent).toBe('Claude');
+  await chooseOption(screen.getByRole('combobox', { name: F.agent }), 'Reviewer');
+  expect(provider.textContent).toBe('Kimi Code');
+
+  const footer = screen.getByRole('button', { name: F.save }).closest('[data-dialog-footer]');
+  const warning = footer?.querySelector('[data-schedule-permissions]');
+  expect(warning?.textContent).toBe(text);
+  expect(warning?.closest('.overflow-y-auto')).toBeNull();
+  await chooseOption(provider, 'Codex');
+  expect(warning?.textContent).toBe(F.permissions.session);
+  await chooseOption(provider, 'Kimi Code');
+  expect(warning?.textContent).toBe(text);
+  fireEvent.click(screen.getByRole('button', { name: F.column }));
+  expect(footer?.querySelector('[data-schedule-permissions]')).toBeNull();
+});
+
 it.each(['claude', 'claude-team', 'codex', 'qwen', 'kimi', 'opencode', 'grok'])(
   'новый таймер Session сохраняет права и модель провайдера %s с обычным agentModes.session', async (provider) => {
     addSession();
