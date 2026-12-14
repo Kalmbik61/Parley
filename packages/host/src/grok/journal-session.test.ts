@@ -166,8 +166,8 @@ describe('activity of a native Grok conversation', () => {
 
   it('names the waiting dialog and drops it with the end of the turn', async () => {
     const h = harness();
-    h.start();
     await h.write([call('execute', 'run_terminal_command')], [event('turn_started'), event('permission_requested', { tool_name: 'run_terminal_command' }, '2030-01-01T19:30:02.000Z')]);
+    h.start();
     await vi.waitFor(() => expect(h.activity.at(-1)).toBe('blocked'), { timeout: 3000 });
     expect(h.sessions.state(ref)).toEqual({ turnOpen: true, parley: false, dialog: {
       kind: 'permission', toolName: 'run_terminal_command', toolCallId: 'call-run_terminal_command', since: '2030-01-01T19:30:02.000Z',
@@ -175,7 +175,7 @@ describe('activity of a native Grok conversation', () => {
     await h.write([], [event('turn_ended', { outcome: 'cancelled' }, '2030-01-01T19:30:05.000Z')]);
     await vi.waitFor(() => expect(h.activity.at(-1)).toBe('ended'));
     expect(h.sessions.state(ref)).toEqual({ turnOpen: false, parley: false, dialog: undefined });
-    expect(h.activity).toEqual(['ready', 'working', 'blocked', 'ended']);
+    expect(h.activity).toEqual(['working', 'blocked', 'ended']);
   });
 
   it('does not take a call of a finished turn read after its end for a waiting dialog', async () => {
@@ -200,6 +200,39 @@ describe('activity of a native Grok conversation', () => {
     await pause(100);
     expect(h.activity).toEqual(['ready']);
     expect(h.sessions.state(ref)).toBeUndefined();
+  });
+
+  it.each([
+    { journal: 'old', events: [event('turn_started'), event('turn_ended')] },
+    { journal: 'empty', events: [] },
+  ])('waits for the resumed composer after reading an $journal journal', async ({ events }) => {
+    const h = harness(Date.parse('2030-01-01T19:45:00.000Z'));
+    await h.writeEvents(events);
+    h.terminal.screen = [];
+    h.start();
+
+    await vi.waitFor(() => expect(h.sessions.state(ref)).toBeDefined());
+    expect(h.activity).toEqual([]);
+    expect(h.sessions.ready(ref)).toBe(false);
+    expect(h.readyChanged).not.toHaveBeenCalled();
+
+    h.terminal.screen = screen('idle-after-turn');
+    await vi.waitFor(() => expect(h.readyChanged.mock.calls).toEqual([[ref]]));
+    expect(h.activity).toEqual(['ready']);
+    expect(h.sessions.ready(ref)).toBe(true);
+  });
+
+  it('publishes work from the resumed process before a composer appears', async () => {
+    const h = harness(Date.parse('2030-01-01T19:45:00.000Z'));
+    await h.writeEvents([event('turn_started'), event('turn_ended')]);
+    h.terminal.screen = [];
+    h.start();
+
+    await vi.waitFor(() => expect(h.sessions.state(ref)).toBeDefined());
+    await h.writeEvents([event('turn_started', {}, '2030-01-01T19:46:00.000Z')]);
+    await vi.waitFor(() => expect(h.activity).toContain('working'));
+    expect(h.activity).toEqual(['working']);
+    expect(h.sessions.ready(ref)).toBe(false);
   });
 });
 

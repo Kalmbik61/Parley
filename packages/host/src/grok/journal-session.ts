@@ -120,8 +120,6 @@ export function createGrokJournalSessions(options: Options) {
       live.activity = state;
       options.activity(live.ref, state);
     };
-    // The first sight of the journal.
-    if (live.activity === undefined) say('ready');
     steps.forEach(say);
     const { turnOpen } = live.conversation;
     if (dialog !== undefined) say('blocked');
@@ -246,7 +244,11 @@ export function createGrokJournalSessions(options: Options) {
 
   function signalReady(live: Live): void {
     const isReady = ready(live.ref);
-    if (isReady && live.wasReady !== true) options.readyChanged(live.ref);
+    if (isReady && live.wasReady !== true) {
+      // A resumed journal may exist before this PTY has drawn its composer.
+      if (live.activity === undefined) publish(live, ['ready']);
+      options.readyChanged(live.ref);
+    }
     live.wasReady = isReady;
   }
 
