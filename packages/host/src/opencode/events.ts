@@ -146,6 +146,7 @@ export function createOpencodeBridge(options: OpencodeBridgeOptions): OpencodeBr
       } catch (error) {
         options.log.warn('opencode journal record was not written', { ref: bridge.ref, event: record.hook_event_name, error: String(error) });
       }
+      if (bridge.detached) return;
       const request: HookRequest = {
         ref: bridge.ref,
         body: { ...record },

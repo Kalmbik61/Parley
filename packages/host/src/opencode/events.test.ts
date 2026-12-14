@@ -99,6 +99,35 @@ describe('OpenCode event bridge (O6)', () => {
     expect(parleyMcpStatus({})).toBeNull();
   });
 
+  it.each(['detach', 'replace'] as const)('drops SessionStart after %s during its journal write', async (invalidate) => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const journal = vi.fn(async (_ref: SessionRef, record: OpencodeJournalRecord) => {
+      if (record.source === 'startup') await pending;
+    });
+    const hook = vi.fn();
+    const fetchImpl: typeof fetch = async (input) => String(input).endsWith('/api/mcp')
+      ? Response.json({ data: [{ name: 'parley', status: { status: 'connected' } }] })
+      : new Response(null, { status: 503 });
+    bridge = createOpencodeBridge({ log: silent, hook, journal, fetchImpl });
+    const config = { url: 'http://stub.invalid', password: PASSWORD, sessionId: SES, tuiAlive: () => true };
+    bridge.attach(ref, { ...config, source: 'startup' });
+    await vi.waitFor(() => expect(journal).toHaveBeenCalledWith(ref, expect.objectContaining({
+      hook_event_name: 'SessionStart', source: 'startup',
+    })));
+
+    if (invalidate === 'detach') bridge.detach(ref);
+    else bridge.attach(ref, { ...config, source: 'resume' });
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(hook).not.toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({ source: 'startup' }) }));
+
+    if (invalidate === 'detach') bridge.attach(ref, { ...config, source: 'resume' });
+    await vi.waitFor(() => expect(hook.mock.calls).toEqual([[expect.objectContaining({
+      ref, body: expect.objectContaining({ hook_event_name: 'SessionStart', source: 'resume' }),
+    })]]));
+  });
+
   it('1. a turn gives the same activity sequence as a Qwen turn; every record also goes through the hook chain', async () => {
     const url = await startServer();
     attach(url);
