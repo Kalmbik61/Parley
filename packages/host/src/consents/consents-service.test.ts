@@ -266,6 +266,24 @@ describe('ConsentsService: карточка agent-switch', () => {
     requestedBy: { sessionId: 's-01', label: 'Lead' },
   };
 
+  it('refuses a scheduled caller’s switch before creating or reusing a consent card', () => {
+    const refuseScheduledPrompt = vi.fn((caller: SessionRef) => refKey(caller) === refKey(ref('s-01')));
+    const { service, switchAgent } = build({ refuseScheduledPrompt });
+    const manualAsk = { ...ask, requestedBy: { sessionId: 's-02', label: 'Manual lead' } };
+    const manualCard = service.requestSwitch(manualAsk);
+    const scheduledTarget = service.requestSwitch({ ...manualAsk, ref: ref('s-01') });
+    broadcasts.length = 0;
+
+    expect(() => service.requestSwitch(ask)).toThrow(expect.objectContaining({
+      code: 'conflict', message: expect.stringMatching(/scheduled agent.*permission request/i),
+    }));
+    expect(refuseScheduledPrompt).toHaveBeenLastCalledWith(ref('s-01'), 'approval');
+    expect(service.list()).toEqual([manualCard, scheduledTarget]);
+    expect(service.heldFor(ref('s-01'))).toBe(false);
+    expect(switchAgent).not.toHaveBeenCalled();
+    expect(broadcasts).toEqual([]);
+  });
+
   it('requestSwitch: карточка ждёт, ничего не меняет; повтор той же просьбы — та же карточка', () => {
     const { service, switchAgent } = build();
     const first = service.requestSwitch(ask);

@@ -159,7 +159,7 @@ describe('markBoardReview', () => {
     await addBacklogItem(project, { title: 'One' });
     await boardTake(project, 'b-001', WHO);
     vi.setSystemTime(new Date(LATER));
-    expect(await markBoardReview(project, ['b-001'], [WHO])).toEqual({ review: ['b-001'], skipped: [] });
+    expect(await markBoardReview(project, ['b-001'], [WHO])).toEqual({ review: ['b-001'], skipped: [], reviewAt: LATER });
     expect((await metaOf(project, 'b-001'))?.review).toBe(LATER);
   });
   it('пропускает чужую, несуществующую, с галочкой, исключённую; повтор — already', async () => {

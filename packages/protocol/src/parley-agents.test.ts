@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { METHODS } from './methods.js';
 import type { Params, Result } from './methods.js';
 import type { AgentColor, AgentDetail, AgentMode, AgentSummary } from './parley-agents.js';
+import { isRemoteForbidden } from './remote/allowlist.js';
 
 const baseSave = {
   stem: 'reviewer',
@@ -96,10 +97,29 @@ describe('agents schedule wire compatibility', () => {
   const target = { id: null, agent: 'reviewer', projectPath: '/project', task: 'Check', provider: 'claude', model: null };
   const save = METHODS['agents.saveSchedule'];
 
+  it('runs a saved timer by id only, on local clients, with the existing Run now result', () => {
+    const run = METHODS['agents.runScheduleNow'];
+    expect(run.parse({ id: 'schedule' })).toEqual({ id: 'schedule' });
+    expect(run.safeParse({ id: '' }).success).toBe(false);
+    expect(run.safeParse({ id: 'schedule', task: 'Override' }).success).toBe(false);
+    expect(isRemoteForbidden('agents.runScheduleNow')).toBe(true);
+    expectTypeOf<Result<'agents.runScheduleNow'>>().toEqualTypeOf<Result<'agents.runNow'>>();
+  });
+
   it('accepts a legacy interval, a local timer and a column rule', () => {
     expect(save.safeParse({ ...target, everyMinutes: 30 }).success).toBe(true);
     expect(save.safeParse({ ...target, when: { at: '00:00', days: [1, 7] }, expiresDays: 30, workId: 'w-1' }).success).toBe(true);
     expect(save.safeParse({ ...target, kind: 'column', columnKey: 'review', workId: 'w-1' }).success).toBe(true);
+  });
+
+  it('accepts explicit full session access only on timer saves', () => {
+    const timer = { ...target, when: { every: 30 } };
+    expect(save.parse(timer)).not.toHaveProperty('sessionAccess');
+    expect(save.parse({ ...timer, sessionAccess: 'full' })).toHaveProperty('sessionAccess', 'full');
+    for (const sessionAccess of [false, null, 'other']) {
+      expect(save.safeParse({ ...timer, sessionAccess }).success).toBe(false);
+    }
+    expect(save.safeParse({ ...target, kind: 'column', columnKey: 'review', sessionAccess: 'full' }).success).toBe(false);
   });
 
   it('rejects invalid local times, ISO days and inconsistent schedule inputs', () => {

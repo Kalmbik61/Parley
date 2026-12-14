@@ -99,6 +99,35 @@ describe('OpenCode event bridge (O6)', () => {
     expect(parleyMcpStatus({})).toBeNull();
   });
 
+  it.each(['detach', 'replace'] as const)('drops SessionStart after %s during its journal write', async (invalidate) => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const journal = vi.fn(async (_ref: SessionRef, record: OpencodeJournalRecord) => {
+      if (record.source === 'startup') await pending;
+    });
+    const hook = vi.fn();
+    const fetchImpl: typeof fetch = async (input) => String(input).endsWith('/api/mcp')
+      ? Response.json({ data: [{ name: 'parley', status: { status: 'connected' } }] })
+      : new Response(null, { status: 503 });
+    bridge = createOpencodeBridge({ log: silent, hook, journal, fetchImpl });
+    const config = { url: 'http://stub.invalid', password: PASSWORD, sessionId: SES, tuiAlive: () => true };
+    bridge.attach(ref, { ...config, source: 'startup' });
+    await vi.waitFor(() => expect(journal).toHaveBeenCalledWith(ref, expect.objectContaining({
+      hook_event_name: 'SessionStart', source: 'startup',
+    })));
+
+    if (invalidate === 'detach') bridge.detach(ref);
+    else bridge.attach(ref, { ...config, source: 'resume' });
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(hook).not.toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({ source: 'startup' }) }));
+
+    if (invalidate === 'detach') bridge.attach(ref, { ...config, source: 'resume' });
+    await vi.waitFor(() => expect(hook.mock.calls).toEqual([[expect.objectContaining({
+      ref, body: expect.objectContaining({ hook_event_name: 'SessionStart', source: 'resume' }),
+    })]]));
+  });
+
   it('1. a turn gives the same activity sequence as a Qwen turn; every record also goes through the hook chain', async () => {
     const url = await startServer();
     attach(url);
@@ -139,6 +168,120 @@ describe('OpenCode event bridge (O6)', () => {
     await push([more[2]!, more[3]!]);
     await vi.waitFor(() => expect(records.at(-1)?.hook_event_name).toBe('PostToolUseFailure'));
     expect(activityOf({ events: opencodeRecords(), now: now + 60_000 })).toMatchObject({ activity: 'working', need: null });
+  });
+
+  it.each([['permission.asked', 'approval'], ['form.created', 'question']])(
+    'refuses an unattended %s before the journal and Chat poll, even before readiness', async (type, kind) => {
+      const refuseScheduledPrompt = vi.fn(() => true);
+      const onSessionEvent = vi.fn();
+      const journal = vi.fn();
+      const hook = vi.fn();
+      const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+        if (String(input).endsWith('/api/mcp')) return Response.json({ data: [] });
+        const frame = (id: string, sessionID: string) => {
+          const data = type === 'form.created' ? { form: { id, sessionID } } : { sessionID, action: 'shell' };
+          return 'data: ' + JSON.stringify({ id, type, data }) + '\n\n';
+        };
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(frame('foreign', 'foreign') + frame('owner', SES)));
+            controller.close();
+          },
+        }));
+      });
+      bridge = createOpencodeBridge({ log: silent, hook, journal, fetchImpl, onSessionEvent, refuseScheduledPrompt });
+      bridge.attach(ref, { url: 'http://stub.invalid', password: PASSWORD, sessionId: SES, tuiAlive: () => false, source: 'startup' });
+
+      await vi.waitFor(() => expect(refuseScheduledPrompt.mock.calls).toEqual([[ref, kind]]));
+      expect(onSessionEvent).not.toHaveBeenCalled();
+      expect(journal).not.toHaveBeenCalled();
+      expect(hook).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['startup', 'resume'] as const)('refuses a pending permission on %s before ready without any SSE frames', async (source) => {
+    const refuseScheduledPrompt = vi.fn(() => true);
+    const journal = vi.fn();
+    const hook = vi.fn();
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith('/api/event')) return new Response(new ReadableStream());
+      if (url.endsWith(`/api/session/${SES}/permission`)) {
+        return Response.json({ data: [{ sessionID: 'foreign' }, { sessionID: SES, id: 'per_owner' }] });
+      }
+      return Response.json({ data: [] });
+    });
+    bridge = createOpencodeBridge({ log: silent, hook, journal, fetchImpl, isScheduledSession: () => true, refuseScheduledPrompt });
+    bridge.attach(ref, { url: 'http://stub.invalid', password: PASSWORD, sessionId: SES, tuiAlive: () => false, source });
+
+    await vi.waitFor(() => expect(refuseScheduledPrompt.mock.calls).toEqual([[ref, 'approval']]));
+    expect(bridge.connections(ref)).toBe(1);
+    expect(bridge.ready(ref)).toBe(false);
+    expect(journal).not.toHaveBeenCalled();
+    expect(hook).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('checks missed forms and permissions before ready on reconnect only for Session timers (%s)', async (scheduled) => {
+    const refused = vi.fn(() => true);
+    let connections = 0;
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith('/api/event')) {
+        connections += 1;
+        return new Response('data: {"id":"heartbeat"}\n\n');
+      }
+      if (url.endsWith('/api/mcp')) return Response.json({ data: [] });
+      if (url.endsWith('/form') || url.endsWith('/permission')) {
+        return Response.json({ data: [{ sessionID: connections > 1 ? SES : 'foreign' }] });
+      }
+      return Response.json({ data: [] });
+    });
+    bridge = createOpencodeBridge({
+      log: silent, hook: vi.fn(), journal: vi.fn(), fetchImpl, isScheduledSession: () => scheduled,
+      refuseScheduledPrompt: refused, backoffInitialMs: 20,
+    });
+    bridge.attach(ref, { url: 'http://stub.invalid', password: PASSWORD, sessionId: SES, tuiAlive: () => false, source: 'resume' });
+    await vi.waitFor(() => expect(bridge!.connections(ref)).toBeGreaterThan(1));
+    if (scheduled) {
+      await vi.waitFor(() => {
+        expect(refused).toHaveBeenCalledWith(ref, 'question');
+        expect(refused).toHaveBeenCalledWith(ref, 'approval');
+      });
+    }
+    else {
+      expect(fetchImpl.mock.calls.some(([url]) => /\/(form|permission)$/.test(String(url)))).toBe(false);
+      expect(refused).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['permission.replied', 'detach'] as const)('discards a late permission snapshot after %s', async (invalidate) => {
+    const refuseScheduledPrompt = vi.fn(() => true);
+    const onSessionEvent = vi.fn();
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { release = resolve; });
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith('/api/event')) return new Response(new ReadableStream({ start: controller => { stream = controller; } }));
+      if (url.endsWith('/permission')) return pending;
+      return Response.json({ data: [] });
+    });
+    bridge = createOpencodeBridge({ log: silent, hook: vi.fn(), journal: vi.fn(), fetchImpl, onSessionEvent,
+      isScheduledSession: () => true, refuseScheduledPrompt });
+    bridge.attach(ref, { url: 'http://stub.invalid', password: PASSWORD, sessionId: SES, tuiAlive: () => false, source: 'startup' });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledWith(expect.stringMatching(/\/permission$/), expect.anything()));
+
+    if (invalidate === 'detach') bridge.detach(ref);
+    else {
+      const event = { id: 'evt_reply', type: invalidate, data: { sessionID: SES, requestID: 'per_owner', reply: 'once' } };
+      stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+      await vi.waitFor(() => expect(onSessionEvent).toHaveBeenCalledWith(ref));
+    }
+    release(Response.json({ data: [{ id: 'per_owner', sessionID: SES }] }));
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    expect(refuseScheduledPrompt).not.toHaveBeenCalled();
+    stream.close();
   });
 
   it('3. a dropped stream reconnects and a server that replays gives no duplicate records', async () => {

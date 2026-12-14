@@ -4,6 +4,7 @@
  * `{}` по PostToolUse, по таймауту и при закрытии.
  */
 
+import { once } from 'node:events';
 import { request } from 'node:http';
 import { connect } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -143,6 +144,36 @@ describe('отказы приёмника — без тела и в лог', () 
     server.unregister(REF);
     expect(await post(url, preBash, { token })).toEqual({ status: 401, body: '' });
     expect(JSON.stringify(log.warn.mock.calls)).not.toContain(token);
+  });
+
+  it('отклоняет SessionStart, если токен отозван до конца чтения тела', async () => {
+    const { server, url, token, seen } = await boot();
+    const oldStart = JSON.stringify(event('SessionStart', { source: 'startup' }));
+    const headersReceived = once(server.http, 'request');
+    const stale = request(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Parley-Session': REF.sessionId,
+        'Content-Length': String(Buffer.byteLength(oldStart)),
+      },
+      agent: false,
+    });
+    const reply = once(stale, 'response');
+    stale.flushHeaders();
+    await headersReceived;
+    server.unregister(REF);
+    const freshToken = server.register(REF, PROVIDER_SESSION);
+    stale.end(oldStart);
+
+    const [response] = await reply;
+    response.resume();
+    expect(response.statusCode).toBe(401);
+    expect(seen).toHaveLength(0);
+
+    const freshStart = event('SessionStart', { source: 'resume' });
+    expect(await post(url, freshStart, { token: freshToken })).toEqual({ status: 200, body: '{}' });
+    expect(seen.map(({ body }) => body)).toEqual([freshStart]);
   });
 
   it('заголовок сессии не тот или нет его, чужой session_id тела — 404', async () => {

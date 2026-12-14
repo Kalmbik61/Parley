@@ -1,21 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import type { AgentRunDetail } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
-import { AgentStateDot } from '../components/AgentStateDot.js';
 import { isoMs } from '../lib/iso-time.js';
 import { formatTokens } from '../lib/metrics-line.js';
 import { projectName } from '../lib/project-name.js';
 import { relativeTime } from '../lib/relative-time.js';
 import { useNow } from '../lib/use-now.js';
 import { useHostStore } from '../store/host.js';
-import { useProvidersStore } from '../store/providers.js';
 import { Button } from '../ui/button.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.js';
 import { AgentAvatar } from './AgentAvatar.js';
+import { AgentProvider } from './AgentProvider.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { RunSteps, type RunStep } from './RunSteps.js';
-import { runCancellable, runDot, runDurationText, runReasonText, runStateText } from './run-text.js';
+import { RunStatus } from './RunStatus.js';
+import { runCancellable, runDurationText, runReasonText, runStateText } from './run-text.js';
 
 export interface RunDetailsProps {
   bridge: ParleyBridge;
@@ -35,7 +36,6 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
   const D = R.details;
   const row = useParleyAgentsStore(s => stepsAvailable ? undefined : s.runs.find(run => run.id === runId));
   const agents = useParleyAgentsStore(s => s.agents);
-  const providers = useProvidersStore(s => s.providers);
   const connections = useHostStore(s => s.connections);
   const [run, setRun] = useState<AgentRunDetail | null | undefined>(undefined);
   const [failed, setFailed] = useState(false);
@@ -80,15 +80,15 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
     return () => { ticket++; unsubscribe(); };
   }, [bridge, runId, connections, stepsAvailable]);
 
-  const back = <Button type="button" size="sm" variant="outline" className="self-start" onClick={onClose}>{D.back}</Button>;
+  const back = <Button type="button" size="sm" variant="ghost" className="self-start shrink-0" onClick={onClose}><ArrowLeft aria-hidden />{D.back}</Button>;
   if (run === undefined || run === null) {
     return (
-      <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
+      <div className="flex h-full min-h-0 flex-col gap-2 p-(--space-3)">
+        {back}
         <h2 className="shrink-0 font-heading text-lg">{D.title}</h2>
         {run === null ? <p role="alert" className="text-sm text-destructive">{D.gone}</p>
           : failed ? <p role="alert" className="text-sm text-destructive">{D.error}</p>
-            : <p className="text-sm text-muted-foreground">{D.loading}</p>}
-        {back}
+            : <p role="status" className="text-sm text-muted-foreground">{D.loading}</p>}
       </div>
     );
   }
@@ -105,8 +105,6 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
   };
 
   const agent = agents.find(entry => entry.stem === run.agent) ?? { name: run.agent, color: 'slate' as const };
-  const providerLabel = providers.find(p => p.id === run.provider)?.label ?? run.provider;
-  const provider = run.model === null ? providerLabel : `${providerLabel} · ${run.model}`;
   const usage = run.usage;
   const active = runCancellable(run.state);
   const startedAt = run.startedAt === null ? null : isoMs(run.startedAt);
@@ -119,32 +117,30 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
     seq, kind: 'tool', tool: ref.tool, ok: ref.ok, startedAt: ref.at, durationMs: null, input: null, output: null,
   }));
   const duration = runDurationText(run, now.getTime());
-  const scroll = 'scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 pb-6 text-sm [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]';
+  const scroll = 'scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1 text-sm';
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col gap-3 p-(--space-3)" data-run-details={run.id} data-run-state={run.state}>
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 p-(--space-3)" data-run-details={run.id} data-run-state={run.state}>
+      {back}
       <div className="flex min-w-0 shrink-0 items-start gap-2">
         <AgentAvatar agent={agent} size="sm" />
         <div className="min-w-0 flex-1">
-          <h2 className="truncate font-heading text-lg" title={agent.name}>{agent.name}</h2>
+          <h2 className="break-words font-heading text-lg">{agent.name}</h2>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5">
-              <AgentStateDot state={runDot(run.state)} lifecycle="closed" />
-              {runStateText(run)}
-              {startedAt !== null && <span>· {duration}</span>}
-            </span>
+            <RunStatus state={run.state} label={runStateText(run)} />
+            {startedAt !== null && <span className="tabular-nums">· {duration}</span>}
             <span>{D.progress(stepCount, Math.floor(elapsedMs / 60_000), run.maxMinutes)}</span>
           </div>
         </div>
-        {active && <Button type="button" size="sm" variant="outline" disabled={stopping} onClick={() => void stop()}>
+        {active && <Button type="button" size="sm" variant="outline" className="border-destructive/35 text-destructive" disabled={stopping} onClick={() => void stop()}>
           {stopping ? D.stopping : D.stop}
         </Button>}
       </div>
       {stopError && <p role="alert" className="text-xs text-destructive">{D.stopFailed}</p>}
-      <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <span>{sourceLabel ?? R.activity.sources[run.trigger === 'schedule' ? 'schedule' : 'run']}</span>
         <span title={run.projectPath}>{projectName(run.projectPath)}</span>
-        <span>{provider}</span>
+        <AgentProvider provider={run.provider} model={run.model} />
       </p>
       <Tabs defaultValue={initialTab} className="flex min-h-0 flex-1 flex-col">
         <TabsList aria-label={D.title} className="shrink-0 justify-start">
@@ -170,18 +166,17 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
           <dl className="space-y-3">
             <Field label={D.task} value={run.task} />
             <Field label={D.project} value={run.projectPath} />
-            <Field label={D.provider} value={provider} />
+            <Field label={D.provider} value={<AgentProvider provider={run.provider} model={run.model} />} />
             <Field label={D.created} value={relativeTime(run.createdAt, now)} />
           </dl>
         </TabsContent>
       </Tabs>
       {failed && <p role="alert" className="text-xs text-destructive">{D.error}</p>}
-      {back}
     </div>
   );
 }
 
-function Field({ label, value }: { label: string; value: string }): JSX.Element {
+function Field({ label, value }: { label: string; value: ReactNode }): JSX.Element {
   return (
     <div className="min-w-0 space-y-0.5">
       <dt className="text-xs text-muted-foreground">{label}</dt>

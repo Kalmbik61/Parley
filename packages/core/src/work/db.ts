@@ -334,11 +334,15 @@ const AGENT_SCHEDULE_COLUMNS = [
   ['start_without_me', 'INTEGER NOT NULL DEFAULT 0 CHECK (start_without_me IN (0, 1))'],
 ] as const;
 
-/** Таблица расписаний со всеми столбцами, повторяемо: её зовут шаг 22 и открытие хранилища расписаний. */
-export function ensureAgentScheduleSchema(db: DatabaseSync): void {
+function ensureAgentScheduleColumns(db: DatabaseSync, columns: ReadonlyArray<readonly [string, string]>): void {
   db.exec(SCHEMA_AGENT_RUNS);
   const have = new Set(db.prepare('PRAGMA table_info(agent_schedules)').all().map((column) => column['name']));
-  for (const [name, type] of AGENT_SCHEDULE_COLUMNS) if (!have.has(name)) db.exec(`ALTER TABLE agent_schedules ADD COLUMN ${name} ${type}`);
+  for (const [name, type] of columns) if (!have.has(name)) db.exec(`ALTER TABLE agent_schedules ADD COLUMN ${name} ${type}`);
+}
+
+/** Таблица расписаний со всеми столбцами, повторяемо: её зовут шаг 24 и открытие хранилища расписаний. */
+export function ensureAgentScheduleSchema(db: DatabaseSync): void {
+  ensureAgentScheduleColumns(db, [...AGENT_SCHEDULE_COLUMNS, ['session_access', 'TEXT']]);
 }
 
 /** Записи диспетчера доски (план доски, задача 1.2): состояния — перечисления в коде хоста, не CHECK. Экспортируется: хранилище выполняет её же при открытии (страховка от пропущенного шага). */
@@ -512,12 +516,14 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   {
     version: 22,
     up: (db) => {
-      ensureAgentScheduleSchema(db);
+      ensureAgentScheduleColumns(db, AGENT_SCHEDULE_COLUMNS);
       db.exec('CREATE INDEX IF NOT EXISTS board_dispatch_schedule ON board_dispatch (schedule_id, created_at)');
     },
   },
   // 23: копия агента `own` в записи диспетчера (Agents v2, задача 11.4): путь, `base`, начало захвата, ветка, число файлов.
   { version: 23, up: ensureBoardDispatchSchema },
+  // 24: явное согласие на полные права сессионного таймера; старым строкам остаётся NULL.
+  { version: 24, up: ensureAgentScheduleSchema },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

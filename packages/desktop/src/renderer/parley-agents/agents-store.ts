@@ -20,6 +20,25 @@ import { hostSentence } from './run-text.js';
 export type AgentsBridge = Pick<ParleyBridge, 'call' | 'on'>;
 export type AgentsStatus = 'idle' | 'loading' | 'ready' | 'error';
 
+/** Список Runs и счётчики зависят от очереди, согласий и вопросов, которые не меняют строку диспетчера. */
+export function subscribeRunSessionChanges(bridge: AgentsBridge, refresh: () => void): () => void {
+  const attention = new Map<string, boolean>();
+  const offActivity = bridge.on('activity.changed', ({ ref, activity }) => {
+    const key = refKey(ref);
+    const waiting = activity.activity === 'blocked' || activity.need != null;
+    if (attention.get(key) === waiting) return;
+    attention.set(key, waiting);
+    refresh();
+  });
+  const offWorks = useWorksStore.subscribe((next, previous) => {
+    if (next.entries === previous.entries) return;
+    if (next.entries.length !== previous.entries.length ||
+        next.entries.some((entry, index) => entry.map.sessions !== previous.entries[index]?.map.sessions)) refresh();
+  });
+  const offConsents = bridge.on('consents.changed', refresh);
+  return () => { offActivity(); offWorks(); offConsents(); };
+}
+
 /** Что человек отправил из Describe it. */
 export interface BuilderInput {
   words: string;
@@ -53,11 +72,11 @@ export interface ParleyAgentsState {
   runs: AgentRunView[];
   /** Последнее чтение запусков не удалось: список может быть устаревшим. */
   runsFailed: boolean;
-  /** Общая выдача активности, новые первыми, и независимые от её лимита счётчики. */
+  /** Общая выдача активности в порядке хоста и независимые от её лимита счётчики. */
   activity: ParleyAgentsMethodResults['agents.activity'] | null;
   loadActivity(bridge: AgentsBridge): Promise<void>;
   clearActivity(): void;
-  /** Расписания в порядке хоста и расход автономного времени за сутки; `budget` — `null`, пока ответа не было. */
+  /** Расписания в порядке хоста и расход за сутки. `budget` остаётся `null` до первого успешного чтения. */
   schedules: ScheduleView[];
   budget: ParleyAgentsMethodResults['agents.schedules']['budget'] | null;
   /** Последнее чтение расписаний не удалось: список может быть устаревшим. */

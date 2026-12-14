@@ -7,7 +7,7 @@ import { fakePty } from '../../test/fake-pty.js';
 import { workspaceKey } from './date-provenance.js';
 import { createKimiNativeSession } from './native-session.js';
 
-it('drives activity from only the current Kimi model step and honors block, end and interrupt', async () => {
+it.each([false, true])('drives current Kimi activity and handles an unattended request (%s)', async (unattended) => {
   const home = await mkdtemp(join(tmpdir(), 'parley-kimi-activity-'));
   const ref: SessionRef = { projectPath: home, workId: 'w-01', sessionId: 's-01' };
   const id = 'session_00000000-0000-4000-8000-000000000001';
@@ -27,9 +27,11 @@ it('drives activity from only the current Kimi model step and honors block, end 
   }) as typeof on;
   const activity = vi.fn();
   const event = vi.fn();
+  const requests = vi.fn();
+  const refuseScheduledPrompt = vi.fn(() => unattended);
   const native = createKimiNativeSession({
     pty: pty.manager, log: { warn: vi.fn() }, bind: vi.fn(), bootstrap: vi.fn(), event,
-    reset: vi.fn(), requests: vi.fn(), activity, startupFailed: vi.fn(), readyChanged: vi.fn(), fence: vi.fn(),
+    reset: vi.fn(), requests, activity, refuseScheduledPrompt, startupFailed: vi.fn(), readyChanged: vi.fn(), fence: vi.fn(),
   });
   const row = (type: string, time: number, data = {}, agentId = 'main') =>
     JSON.stringify({ type, agentId, time, ...data }) + '\n';
@@ -50,6 +52,12 @@ it('drives activity from only the current Kimi model step and honors block, end 
     await expect.poll(() => activity.mock.lastCall, poll).toEqual([ref, 'working']);
 
     await appendFile(file, row('interaction.request', Date.now(), { id: 'permission', kind: 'approval', request: {} }));
+    if (unattended) {
+      await expect.poll(() => refuseScheduledPrompt.mock.calls, poll).toEqual([[ref, 'approval']]);
+      expect(requests).not.toHaveBeenCalledWith(ref, expect.anything(), true);
+      expect(activity).not.toHaveBeenCalledWith(ref, 'blocked');
+      return;
+    }
     await expect.poll(() => activity.mock.lastCall, poll).toEqual([ref, 'blocked']);
     const beforeBlockedStep = activity.mock.calls.length;
     const duringBlock = Date.now();

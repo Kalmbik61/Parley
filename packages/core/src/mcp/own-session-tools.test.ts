@@ -10,7 +10,7 @@ import { contextFromEnv, type McpContext } from './context.js';
 import { addSession, transitionSession } from '../work/map.js';
 import { OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from '../work/own-session.js';
 import { createWork, readStoredMap, updateMap, workPaths } from '../work/store.js';
-import { createParleyServer, createToolRunner, type ToolRunner } from './tools.js';
+import { createParleyServer, createToolRunner, sessionRoomPacket, STALE_AGENT, takeInlineMail, type ToolRunner } from './tools.js';
 
 /**
  * Инструменты Parley для сессии `own` (задача 11.3 плана agents v2): граница — запись сессии (доска и копия), а не профиль
@@ -47,7 +47,11 @@ beforeEach(async () => {
     own.origin = 'board';
     own.workspace = { kind: 'clone', path: path.join(project, '.parley', 'copy'), branch: 'agent/b-001-1', sha: 'a'.repeat(40) };
     transitionSession(map, own.id, 'active');
-    transitionSession(map, addSession(map, { provider: 'claude', label: 'plain', task: 'Work as usual' }).id, 'active');
+    transitionSession(map, addSession(map, { provider: 'claude', label: 'manual Board session', task: 'Work as usual', origin: 'board' }).id, 'active');
+    transitionSession(map, addSession(map, {
+      provider: 'codex', label: 'scheduled', task: 'Report the result', origin: 'board', scheduledAgent: true,
+      role: { source: 'builtin', name: 'executor' },
+    }).id, 'active');
   });
 });
 
@@ -126,6 +130,85 @@ describe('сессия own: исполнитель инструментов', ()
   });
 });
 
+describe('права инструментов сессии по расписанию', () => {
+  it('предлагает тот же полный каталог и брокер MCP, что у ручной сессии доски', async () => {
+    let brokerCalls = 0;
+    const mcpBroker: McpContext['mcpBroker'] = async () => { brokerCalls += 1; return { content: [] }; };
+    const options = { skillNavigator: true, mcpBroker };
+    const manual = createToolRunner(contextOf('s-02', options));
+    const scheduled = createToolRunner(contextOf('s-03', options));
+    expect((await scheduled.list()).map((tool) => tool.name)).toEqual((await manual.list()).map((tool) => tool.name));
+    expect((await scheduled.call('get_map', {}, undefined)).isError).toBeFalsy();
+    expect((await scheduled.call('mcp_call', { server: 'github', tool: 'x', arguments: {} }, undefined)).isError).toBeFalsy();
+    expect(brokerCalls).toBe(1);
+  });
+
+  it('отказывает прежнему агенту таймера до вызова брокера MCP', async () => {
+    await updateMap(project, workId, (map) => {
+      map.sessions.find((session) => session.id === 's-03')!.agentRevision = 'new';
+    });
+    let brokerCalls = 0;
+    const mcpBroker: McpContext['mcpBroker'] = async () => { brokerCalls += 1; return { content: [] }; };
+    const runner = createToolRunner(contextOf('s-03', { agentRevision: 'old', mcpBroker }));
+    const result = await runner.call('mcp_call', { server: 'github', tool: 'x', arguments: {} }, undefined);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(STALE_AGENT);
+    expect(brokerCalls).toBe(0);
+  });
+
+  it('сохраняет почту, ожидание и сдачу карточки обычной сессии доски по расписанию', async () => {
+    await addBacklogItem(project, { title: 'Scheduled card' });
+    await boardTake(project, 'b-001', `${workId}/s-03`);
+    const runner = createToolRunner(contextOf('s-03'));
+    expect((await runner.call('check_inbox', {}, undefined)).isError).toBeFalsy();
+    expect((await runner.call('wait_for', { target: 's-02', timeoutSec: 0.05 }, undefined)).isError).toBeFalsy();
+    const done = await runner.call('report', { status: 'done', summary: 'fixed', backlog: ['b-001'] }, undefined);
+    expect(done.isError).toBeFalsy();
+    expect(JSON.parse(textOf(done)).backlog).toEqual({ review: ['b-001'], skipped: [] });
+    const session = readStoredMap(project, workId).sessions.find((row) => row.id === 's-03');
+    expect(session?.workspace).toBeUndefined();
+    expect(session?.boardReports).toEqual([
+      { cardIds: ['b-001'], reviewAt: expect.any(String), summary: 'fixed', artifacts: [] },
+    ]);
+  });
+
+  it.each([
+    ['нет записи сессии', () => contextOf('s-99'), 'session s-99 is not in the map'],
+    ['нет карты', () => contextOf('s-03', { workId: 'w-9999' }), 'workspace w-9999 does not exist'],
+    ['нет id сессии с узким профилем', () => contextOf('s-03', { sessionId: null, toolProfile: 'own' }), 'session record'],
+  ] as const)('не даёт прав, если %s', async (_case, context, error) => {
+    const runner = createToolRunner(context());
+    await expect(runner.list()).rejects.toThrow(error);
+    const result = await runner.call('get_map', {}, undefined);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain(error);
+  });
+
+  it('выдаёт пакет комнаты для её участника по расписанию, сохраняя запрет для Own', async () => {
+    const manual = createToolRunner(contextOf('s-02'));
+    const room = await manual.call('create_room', { title: 'Room', members: ['s-01', 's-02', 's-03'], lead: 's-02' }, undefined);
+    expect(room.isError).toBeFalsy();
+    expect(await sessionRoomPacket(contextOf('s-02'))).toMatchObject({ ok: true });
+    expect(await sessionRoomPacket(contextOf('s-03'))).toMatchObject({ ok: true });
+    expect(await sessionRoomPacket(contextOf('s-01'))).toBeNull();
+  });
+
+  it('доставляет письмо таймеру прямо в ходе с указателем', async () => {
+    const manual = createToolRunner(contextOf('s-02'));
+    const sent = await manual.call('send_message', { to: 's-03', text: 'Scheduled mail' }, undefined);
+    expect(sent.isError).toBeFalsy();
+    const context = contextOf('s-03');
+    expect(takeInlineMail(context, 's-03')?.text).toContain('Scheduled mail');
+    expect(takeInlineMail(context, 's-03')).toBeNull();
+  });
+
+  it('не меняет системные чтения MCP без привязки к сессии', async () => {
+    const runner = createToolRunner(contextOf('s-02', { sessionId: null }));
+    expect((await runner.list()).map((tool) => tool.name)).toContain('get_map');
+    expect((await runner.call('get_map', {}, undefined)).isError).toBeFalsy();
+  });
+});
+
 async function connect(context: McpContext): Promise<Client> {
   const server = createParleyServer(context);
   const client = new Client({ name: 'test', version: '0' });
@@ -138,6 +221,14 @@ async function connect(context: McpContext): Promise<Client> {
 const AGENT = { url: 'http://127.0.0.1:9/agent/browser', token: 'f'.repeat(64) };
 
 describe('сессия own: сервер MCP', () => {
+  it('сессия по расписанию объявляет те же инструменты канала, что у ручной сессии', async () => {
+    const manual = await connect(contextOf('s-02', { agent: AGENT }));
+    const scheduled = await connect(contextOf('s-03', { agent: AGENT }));
+    const names = (await scheduled.listTools()).tools.map((tool) => tool.name);
+    expect(names).toEqual((await manual.listTools()).tools.map((tool) => tool.name));
+    expect(names).toEqual(expect.arrayContaining(['browser_open', 'create_session', 'start_recipe']));
+  });
+
   it('профиль own из окружения разбирается и объявляет только report, check_inbox и wait_for — без браузера, канала и find_skill', async () => {
     const env = { PARLEY_WORK_DIR: workPaths(project, workId).dir, PARLEY_SESSION_ID: 's-01', PARLEY_TOOL_PROFILE: 'own', PARLEY_SKILL_NAVIGATOR: '1', PARLEY_AGENT_URL: AGENT.url, PARLEY_AGENT_TOKEN: AGENT.token };
     const context = contextFromEnv(env);

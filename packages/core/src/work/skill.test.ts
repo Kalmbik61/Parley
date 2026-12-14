@@ -1,10 +1,16 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createParleyServer } from '../mcp/tools.js';
 import { LEGACY_SKILL_NAME, MCP_SERVER_NAME, SKILL_NAME } from '../names.js';
+import { closeWorkDb } from './db.js';
 import { GUIDE_TOPICS } from './guide.js';
+import { addSession, transitionSession } from './map.js';
 import { SKILL_MD, skillStub } from './skill.js';
+import { createWork, updateMap, workPaths } from './store.js';
 
 /** Frontmatter и тело `SKILL.md`: между первой и второй строкой `---`. */
 function parts(text: string): { front: string[]; body: string } {
@@ -202,19 +208,36 @@ describe('заглушка и гид согласованы', () => {
     expect(names).toEqual(GUIDE_TOPICS.map((item) => item.topic));
   });
 
-  it('каждый инструмент, названный в заглушке, существует на MCP-сервере: выдуманного она не советует', async () => {
+  it('каждый инструмент, названный в заглушке, существует на MCP-сервере: выдуманного она не советует', async ({ onTestFinished }) => {
+    const projectPath = await mkdtemp(path.join(tmpdir(), 'parley-skill-tools-'));
+    onTestFinished(async () => {
+      try {
+        closeWorkDb();
+      } finally {
+        vi.unstubAllEnvs();
+        await rm(projectPath, { recursive: true, force: true });
+      }
+    });
+    vi.stubEnv('PARLEY_HOME', path.join(projectPath, 'home'));
+    const { work: { id: workId } } = await createWork(projectPath, { title: 'Skill tools' });
+    const { sessions: [session] } = await updateMap(projectPath, workId, (map) => {
+      const caller = addSession(map, { provider: 'codex', label: 'Test session', task: 'List tools' });
+      transitionSession(map, caller.id, 'active');
+    });
+    if (session === undefined) throw new Error('Missing test session');
+
     const server = createParleyServer({
-      projectPath: '/нет/такого/проекта',
-      workId: 'w-0001',
-      workDir: '/нет/такого/проекта/.parley/works/w-0001',
-      sessionId: 's-01',
+      projectPath,
+      workId,
+      workDir: workPaths(projectPath, workId).dir,
+      sessionId: session.id,
       channel: false,
       agent: { url: 'http://127.0.0.1:1/agent/browser', token: 'ab'.repeat(32) },
     });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'test', version: '0.0.0' });
-    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
     try {
+      await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
       const tools = new Set((await client.listTools()).tools.map((tool) => tool.name));
       // Слова в кавычках, которые не инструменты: аргументы (`topic` у read_guide, `to` у send_message), виды писем,
       // имя сервера, раздел карты `work` и темы гида.

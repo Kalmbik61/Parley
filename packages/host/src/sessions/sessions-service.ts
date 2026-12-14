@@ -12,10 +12,12 @@
  * ручной `resume`, а живой PTY закрытой в карте сессии хост гасит сам.
  */
 
-import { hostText } from '../host-text.js';
+import { hostText, type HostText } from '../host-text.js';
+import { scheduledClaudeMcpServers, scheduledLaunchTrust, scheduledSessionProblem } from '../parley-agents/scheduled-session.js';
 import { ownCopyBlockText, ownLoginProblemText, ownProjectFileText, ownSandboxText } from '../parley-agents/agent-modes.js';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
-import { realpath, stat } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { GrokJournalSessions } from '../grok/journal-session.js';
 import { grokProfilePath, prepareGrokTerminal, type NativeGrokTerminal } from '../grok/native-terminal.js';
@@ -24,6 +26,7 @@ import {
   addSystemMessage,
   appendAgentBinding,
   applyAgentSwitch,
+  BRANCH_PREFIX,
   currentSegmentUsage,
   attemptKindFor,
   collectHandover,
@@ -67,6 +70,7 @@ import {
   UNTITLED_WORK,
   createWorktree,
   checkProjectConnectivity,
+  checkoutGitDir,
   ensureParleyMd,
   deleteSession,
   DirtyWorktreeError,
@@ -86,6 +90,7 @@ import {
   isTrusted,
   loadConfig,
   loadProviders,
+  resolveSharedProjectContext,
   mcpConfig,
   byFamily,
   providerFamily,
@@ -221,6 +226,8 @@ export interface CreateSessionInput {
    * `origin: 'board'`. Вместе с `requestedBy` — отказ. Маршруты агента и метод окна поле не передают.
    */
   launchBy?: 'board';
+  /** Internal board dispatcher input. Public create routes never set this field. */
+  scheduledAgent?: true;
   /**
    * Сессия создаётся участником роя (спека роя v1, 4): королева нового роя или трутень/проверяющий в рой королевы-
    * вызывающего. Только путь роя (`/agent/swarms`, `swarms.create`) ставит поле, `/agent/sessions` его не принимает.
@@ -285,6 +292,20 @@ export type LaunchMode = 'launch' | 'resume' | 'new';
  * лежит в карте сессии, продолжит её сервис ёмкости.
  */
 export type LaunchOutcome = 'started' | 'held' | 'queued';
+
+/** Values from the snapshot that will actually be delivered to the CLI. */
+export interface ScheduledBoardProfile {
+  agent: string;
+  agentHash: string;
+  provider: string;
+  model: string | null;
+}
+
+export class ScheduledBoardStartRefused extends HostError {
+  constructor(readonly problem?: HostText) {
+    super('conflict', problem ?? hostText('boardScheduledCardStale'));
+  }
+}
 
 /**
  * Созданная сессия; `held` — её запуск ждёт согласия на папку, `queued` — слота машины (причина очереди); запись
@@ -543,6 +564,12 @@ export interface SessionsFeedOptions {
    * `project-mcp`, решение человека уходит в файл `--settings` сессии. Без сервиса (изолированные тесты) ключей нет.
    */
   projectMcp?: Pick<ProjectMcp, 'inspect'>;
+  /** Looks up pre-profile board timer sessions before a process can be restored. */
+  legacyScheduledSession?(ref: SessionRef, session: WorkSession): boolean;
+  scheduledBoardStart?: {
+    allowed(ref: SessionRef, profile?: ScheduledBoardProfile): Promise<boolean>;
+    cancel(ref: SessionRef, problem?: HostText): Promise<void>;
+  };
   /**
    * Канал агента к браузеру окна (спека браузера 2026-10-07, 3.7): адрес эндпоинта (`null` — не слушает) и токены на
    * запуск. Всем провайдерам, в отличие от хуков ленты; без него сессии запускаются без инструмента `browser_open`.
@@ -1328,7 +1355,13 @@ export function createSessionsService(
   }
 
   async function launch(ref: SessionRef, mode: LaunchMode, options: LaunchChoice = {}): Promise<LaunchOutcome> {
-    return (await launchDetailed(ref, mode, options)).outcome;
+    try {
+      return (await launchDetailed(ref, mode, options)).outcome;
+    } catch (error) {
+      // Закрытие сессии идёт после снятия блокировки запуска, включая запуск из очереди машины.
+      if (error instanceof ScheduledBoardStartRefused) await feed.scheduledBoardStart?.cancel(ref, error.problem);
+      throw error;
+    }
   }
 
   /**
@@ -1362,7 +1395,9 @@ export function createSessionsService(
     // Запуск прошёл сверх потолка машины: текст уведомления человеку готов, уходит после старта.
     let overLimit: string | null = null;
     let processStarted = false;
+    let scheduledFromQueue = false;
     let agentChannel: { url: string; token: string } | undefined;
+    let dropQwenTrust: (() => Promise<void>) | undefined;
     let ownStartEnded: (() => void) | undefined;
     try {
       refuseShuttingDown();
@@ -1372,6 +1407,33 @@ export function createSessionsService(
         throw new Error(`session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
       }
       loggedProvider = session.provider;
+      // Закрытая не поднимается ничем (спека 7.1): процесс без пути в `active` жил бы без записи в карте.
+      if (session.lifecycle === 'closed') {
+        throw new Error(`session ${ref.sessionId} is closed`);
+      }
+      const scheduled = session.scheduledAgent === true;
+      if (scheduled && (session.origin !== 'board' || session.workspace !== undefined)) throw new ScheduledBoardStartRefused();
+      scheduledFromQueue = scheduled && session.queued != null;
+      const legacyTimer = !scheduled && session.origin === 'board' && feed.legacyScheduledSession?.(ref, session) === true;
+      // The role checked against the card is the same file snapshot the launch plan receives.
+      const timerRole = scheduled ? sessionRole(session) : null;
+      const parsed = timerRole?.source === 'parley' ? await readParleyAgent(timerRole.name) : null;
+      const timerAgent = parsed?.status === 'valid' && parsed.agent.mode === 'session' ? parsed.agent : undefined;
+      if (scheduled && timerAgent === undefined) throw new ScheduledBoardStartRefused();
+      const profile = timerAgent === undefined ? undefined : {
+        agent: timerAgent.stem, agentHash: timerAgent.hash, provider: session.provider,
+        model: choice.model === undefined ? session.model ?? null : choice.model,
+      };
+      const timerStart = scheduled || (session.lifecycle === 'pending' && legacyTimer && feed.scheduledBoardStart !== undefined);
+      const verifyTimer = async (): Promise<void> => {
+        if (!(await feed.scheduledBoardStart?.allowed(ref, profile).catch(() => false)) || stoppedWhileStarting.has(key) || closing.has(key)) {
+          throw new ScheduledBoardStartRefused();
+        }
+      };
+      if (timerStart) await verifyTimer();
+      if (legacyTimer && !isOwnSession(session)) {
+        throw new HostError('bad_request', hostText('scheduledSessionLegacy'));
+      }
       if (session.kimiNativeBootstrap?.phase === 'rotating') {
         throw new HostError('conflict', KIMI_BOOTSTRAP_INTERRUPTED);
       }
@@ -1382,11 +1444,6 @@ export function createSessionsService(
         if (unsafeRecord || unverifiedRetry) {
           throw new HostError('conflict', 'Kimi startup is not ready. Stop any remaining process and resume this session yourself to retry.');
         }
-      }
-      // Закрытая не поднимается ничем (спека 7.1): процесс без пути в `active`
-      // жил бы без записи в карте.
-      if (session.lifecycle === 'closed') {
-        throw new Error(`session ${ref.sessionId} is closed`);
       }
       // Архив освобождает процессы агентов: до Reopen сессии работы не поднимает ни письмо, ни человек.
       if (map.work.status === 'archived') {
@@ -1416,9 +1473,33 @@ export function createSessionsService(
       }
       switchingId = session.switching?.id;
 
-      // Before planned worktree creation, settings, skills and hook registration; repeated every launch.
       // Первым: отказ готовности провайдера не оставляет следа в карте, в том числе резерва бюджета.
       const entry = await timer.step('provider', () => readyProvider(session.provider, true));
+      const scheduledClaude = scheduled && isClaudeCode(entry);
+      const worktreeRefused = () => new ScheduledBoardStartRefused(hostText('scheduledSessionWorktree'));
+      const branch = session.worktree?.branch;
+      const branchSuffix = `${ref.workId}/${ref.sessionId}`;
+      if (scheduled && session.worktree !== null
+        && branch !== `${BRANCH_PREFIX}${branchSuffix}` && branch !== `harnas/${branchSuffix}`) throw worktreeRefused();
+      const verifyScheduledTrust = async (cwd?: string, spawnEnv?: NodeJS.ProcessEnv) => {
+        let trustPath = ref.projectPath;
+        if (cwd !== undefined && (cwd !== ref.projectPath || session.worktree !== null)) {
+          if (cwd !== session.worktree?.path || !(await lstat(cwd).then(info => info.isDirectory(), () => false))) throw worktreeRefused();
+          const project = await resolveSharedProjectContext(ref.projectPath);
+          if (project.kind !== 'git') throw worktreeRefused();
+          const commonDir = path.join(project.mainRoot, '.git');
+          const gitDir = await checkoutGitDir(commonDir, cwd);
+          if (gitDir === null || gitDir === commonDir) throw worktreeRefused();
+          const head = await readFile(path.join(gitDir, 'HEAD'), 'utf8').catch(() => '');
+          if (head.trim() !== `ref: refs/heads/${branch}`) throw worktreeRefused();
+          if (entry.family === 'grok') trustPath = project.mainRoot;
+        }
+        const kimiBinding = session.kimiNativeBinding ?? session.kimiTerminal ?? session.kimiChatCheckpoint;
+        const trust = await scheduledLaunchTrust(entry, trustPath, cwd ?? ref.projectPath, kimiBinding?.home, spawnEnv);
+        if (trust.problem !== null) throw new ScheduledBoardStartRefused(trust.problem);
+        return trust;
+      };
+      if (scheduled) await verifyScheduledTrust();
       if (entry.family === 'grok' && feed.grok === undefined) {
         throw new HostError('conflict', 'The Grok ACP runtime is unavailable.');
       }
@@ -1491,6 +1572,7 @@ export function createSessionsService(
       // Codex под общей песочницей (12.7) доверяет только папке копии, из своего `config.toml`: спрашивать не о чем.
       if (sandboxAdapter === undefined && byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })) {
         trusted = await timer.step('trust', () => isTrusted(ref.projectPath));
+        if (!trusted && scheduled) throw new ScheduledBoardStartRefused(hostText('scheduledSessionTrust'));
         if (!trusted && feed.consents !== undefined) {
           const by = options.by ?? 'human';
           // Кто просил: подъём и ручной resume — `resume`, человек и доска — `launch`, агент (`create_session`, автозапуск) —
@@ -1522,7 +1604,7 @@ export function createSessionsService(
       // Серверы без решения — карточка и `held`, до бюджета, worktree и процесса, как у доверия к папке Codex. Папка —
       // worktree сессии, если он уже есть, иначе проект: решение хранится по репозиторию и от выбора не зависит.
       // Сессия `own` запускается с `--strict-mcp-config` и без `.mcp.json`: спрашивать о его серверах нечего.
-      if (entry.runner.command === 'claude' && !isOwnSession(session) && feed.projectMcp !== undefined && feed.consents?.requestProjectMcp !== undefined) {
+      if (!scheduled && entry.runner.command === 'claude' && !isOwnSession(session) && feed.projectMcp !== undefined && feed.consents?.requestProjectMcp !== undefined) {
         const found = await timer.step('projectMcp', () => feed.projectMcp!.inspect(session.workspace?.path ?? session.worktree?.path ?? ref.projectPath, { configDir: claudeConfigDirFor(entry, process.env) }));
         if (found.undecided.length > 0) {
           const by = options.by ?? 'human';
@@ -1610,7 +1692,14 @@ export function createSessionsService(
       let needsWorktree = false;
       if (planned !== null) {
         needsWorktree = planned.createdAt === null || Boolean(planned.removedAt);
-        if (!needsWorktree) {
+        if (scheduled) {
+          const exists = await lstat(planned.path).then(() => true, (error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return false;
+            throw worktreeRefused();
+          });
+          if (exists) await verifyScheduledTrust(planned.path);
+          needsWorktree = !exists;
+        } else if (!needsWorktree) {
           try {
             await stat(planned.path);
           } catch (error) {
@@ -1659,6 +1748,7 @@ export function createSessionsService(
             delete target.worktree.removedAt;
           }
         }));
+        if (scheduled) await verifyScheduledTrust(worktree.path);
 
         // Клон зависимостей из основной копии (сбой шага запуск не останавливает: `run` не бросает).
         const seed = await timer.step('deps', () => depsSeeder.run(ref, worktree));
@@ -1727,9 +1817,15 @@ export function createSessionsService(
           ? await feed.packetHook() : undefined;
         return { hookUrl: url, codexHookCommand: codexCommand, packetBridge: bridge };
       });
-      const roleCatalog = feed.roleCatalog
-        ? await timer.step('roles', () => feed.roleCatalog!(session.workspace?.path ?? session.worktree?.path ?? ref.projectPath))
-        : undefined;
+      const roleCatalog: RoleCatalog | undefined = timerAgent !== undefined
+        ? {
+            roles: [{
+              id: timerAgent.id, source: 'parley', name: timerAgent.name, description: timerAgent.description,
+              provider: 'claude', readOnly: false, prompt: timerAgent.instructions, tools: [...timerAgent.tools],
+            }],
+            diagnostics: [], partial: false,
+          }
+        : feed.roleCatalog ? await timer.step('roles', () => feed.roleCatalog!(roleCwd(ref, session))) : undefined;
       // Канал агента к браузеру (спека браузера 3.7): свой токен на каждый запуск, у всех провайдеров. Адрес и токен
       // уходят только в конфиг MCP-сервера, в окружение процесса — нет.
       const agentUrl = feed.agent?.url() ?? null;
@@ -1738,19 +1834,31 @@ export function createSessionsService(
       // всё остальное, чего человек не решал (файл в worktree отличается от проекта), — в `disabled`: ни один сервер без
       // решения не включается, а вопрос Claude из-за этого не возникает. Только Claude-семейство.
       let projectMcp: { enabled: string[]; disabled: string[] } | undefined;
+      let approvedClaudeMcpServers: string[] = [];
       const launchCwd = session.workspace?.path ?? session.worktree?.path ?? ref.projectPath;
       // `.mcp.json` decisions go into Claude's `--settings` file; Qwen Code reads project MCP servers itself (its own
       // one-time approval, Q4), and Codex has no such file.
-      if (byFamily(entry, { claude: entry.runner.command === 'claude', codex: false, qwen: false, opencode: false, neutral: false }) && feed.projectMcp !== undefined) {
+      if (byFamily(entry, {
+        claude: scheduled || entry.runner.command === 'claude',
+        codex: false,
+        qwen: false,
+        opencode: false,
+        neutral: false,
+      }) && feed.projectMcp !== undefined) {
         const found = await timer.step('projectMcpFinal', () => feed.projectMcp!.inspect(launchCwd, {
           configDir: claudeConfigDirFor(entry, process.env),
+          ...(scheduled ? { includeApproved: true } : {}),
         }));
         if (found.undecided.length > 0) {
           host.log.warn('project MCP: servers without a decision are disabled for this launch', { ref, servers: found.undecided.map((server) => server.name) });
         }
         const disabled = [...found.disabled, ...found.undecided.map((server) => server.name), ...found.unmanaged];
         if (found.enabled.length > 0 || disabled.length > 0) projectMcp = { enabled: found.enabled, disabled };
+        if (scheduled) approvedClaudeMcpServers = (found.approved ?? []).map(server => server.name);
       }
+      const claudeMcpServers = scheduled && isClaudeCode(entry)
+        ? [...approvedClaudeMcpServers, ...(await timer.step('claudeMcp', () => scheduledClaudeMcpServers(entry, launchCwd)))]
+        : undefined;
       // Реестр не отключает серверы провайдера: их находит поиск CLI, а не список схем на старте.
       const planFn = mode === 'resume' ? planResume : mode === 'new' ? planNew : planLaunch;
       // Политика одобрений и ключи доверия — только Codex. Ключи — realpath: cwd сессии (worktree) к этому месту уже
@@ -1763,18 +1871,20 @@ export function createSessionsService(
             cwd: await trustKey(session.workspace?.path ?? session.worktree?.path ?? ref.projectPath),
           }
         : undefined;
-      const codexApprovals = byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })
+      const codexApprovals = !scheduled && byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })
         ? await timer.step('approvals', () => codexApprovalsFor(ref, session.provider))
         : undefined;
       const directTools = sandboxAdapter?.signals === 'codex-bridge'
         ? await timer.step('codex-tools', async () => ownCodexTool.direct(await findRunnerBinary(entry.runner.command, process.env), await providerVersionOf(session.provider)))
         : undefined;
+      if (scheduledClaude) await verifyTimer();
       const plan = await timer.step('plan', () => planFn(ref.projectPath, ref.workId, session, {
         channel: false,
         ...(entry.family === 'grok' ? { grokAcp: true as const } : {}),
         ...(trust === undefined ? {} : { trust }),
         ...(codexApprovals === undefined ? {} : { codexWriteApprovals: codexApprovals }),
         ...(projectMcp === undefined ? {} : { projectMcp }),
+        ...(claudeMcpServers === undefined ? {} : { scheduledClaudeMcpServers: claudeMcpServers }),
         ...(roleCatalog === undefined ? {} : { roleCatalog }),
         ...(hookUrl === undefined ? {} : { hookUrl }),
         ...(sandboxAdapter === undefined ? {} : { ownSandbox: true as const }),
@@ -1787,6 +1897,11 @@ export function createSessionsService(
         ...(options.forkFrom === undefined ? {} : { forkFrom: options.forkFrom }),
         ...(options.model === undefined ? {} : { model: options.model }),
         ...(options.effort === undefined ? {} : { effort: options.effort }),
+      }).catch((error: unknown) => {
+        if (scheduledClaude && (error as NodeJS.ErrnoException).code === 'scheduled-claude-trust') {
+          throw new ScheduledBoardStartRefused(hostText('scheduledSessionClaudeTrustUnconfirmed'));
+        }
+        throw error;
       }));
       deliverWarnings(ref, plan);
 
@@ -1836,7 +1951,7 @@ export function createSessionsService(
               claudeConfigDir: userClaudeConfigDir(),
               warn: (text) => host.log.warn(text, { provider: record.id }),
             });
-            await mirrorProjectTrust(record.id, plan.cwd, { userClaudeJson: userClaudeJsonPath() });
+            if (!scheduled) await mirrorProjectTrust(record.id, plan.cwd, { userClaudeJson: userClaudeJsonPath() });
             // У аккаунта ключа нет, одобрять нечего. Иначе одобряется то, что реально уйдёт в `ANTHROPIC_API_KEY`:
             // и плейсхолдер loopback без ключа (К17).
             if (!isAccountRecord(record)) {
@@ -1949,9 +2064,14 @@ export function createSessionsService(
         if (opencode === undefined) throw new HostError('bad_request', 'OpenCode sessions need the host server supervisor');
         const serverEnv = plan.opencodeServer.env;
         try {
+          if (scheduled) {
+            await verifyScheduledTrust(plan.cwd);
+            await verifyTimer();
+          }
           server = await timer.step('opencode-server', () => opencode.start(ref, { binary: command, cwd: plan.cwd, env, serverEnv }));
         } catch (error) {
           if (hookUrl !== undefined) hooks?.unregister(ref);
+          if (error instanceof ScheduledBoardStartRefused) throw error;
           host.broadcast('host.notice', {
             kind: 'launch-failed', ref,
             text: `session ${ref.sessionId} failed to launch: ${(error as Error).message}`,
@@ -2047,7 +2167,22 @@ export function createSessionsService(
       try {
         // The hook token and inherited host environment are now final. No PTY starts on guard failure.
         handle = await timer.step('spawn', async () => {
+          const launchTrust = scheduled && !scheduledClaude ? await verifyScheduledTrust(plan.cwd) : undefined;
+          if (launchTrust?.qwenTrust !== undefined) {
+            const dir = await mkdtemp(path.join(tmpdir(), 'parley-scheduled-trust-'));
+            const unsubscribe = pty.on('exit', (exited) => {
+              if (refKey(exited) === key) void dropQwenTrust?.();
+            });
+            dropQwenTrust = async () => {
+              unsubscribe();
+              await rm(dir, { recursive: true, force: true }).catch(() => {});
+            };
+            const file = path.join(dir, 'trustedFolders.json');
+            await writeFile(file, JSON.stringify(launchTrust.qwenTrust), { mode: 0o600, flag: 'wx' });
+            env.QWEN_CODE_TRUSTED_FOLDERS_PATH = file;
+          }
           validateSpawnBudget(command, args, env, await spawnLimits());
+          if (timerStart) await verifyTimer();
           gitWriteGrants.set(key, Boolean(session.provider === 'codex' && !session.workspace && session.worktree &&
             plan.args.some(arg => arg.startsWith('sandbox_workspace_write.writable_roots='))));
           const track = (spawned: PtyHandle): PtyHandle => {
@@ -2114,6 +2249,10 @@ export function createSessionsService(
               grokHomes.set(key, unixGrok);
               return track(terminal);
             }
+          }
+          if (scheduledClaude) {
+            await verifyScheduledTrust(plan.cwd, env);
+            await verifyTimer();
           }
           refuseShuttingDown();
           const spawned = pty.start(ref, {
@@ -2241,10 +2380,15 @@ export function createSessionsService(
       // Новый агент поднят: замена окончена — `switching` снят, письма ждавшим (спека замены агента, 5.3 шаг 8).
       if (session.switching !== null && session.switching !== undefined) await finishSwitch(ref);
       return 'started';
-    } catch (error) {
+    } catch (cause) {
+      // The capacity pump drops terminal failures. Settle the dispatch before it drops this entry.
+      const queuedTerminalFailure = scheduledFromQueue && !processStarted && !(cause instanceof ScheduledBoardStartRefused)
+        && !(cause instanceof HostError && cause.data?.['code'] === 'resource-budget');
+      const error = queuedTerminalFailure ? new ScheduledBoardStartRefused(hostText('boardStartFailedNoCause')) : cause;
       // Отказ роли (спека 2026-11-12, 2.6) уже ушёл уведомлением `role-missing` со своим текстом: общий `launch-failed`
       // встал бы первым в строке статуса и спрятал его.
-      if (notify && error instanceof HostError && error.data?.['reason'] !== HOST_ERROR_REASONS.roleChange) host.broadcast('host.notice', {
+      if (notify && error instanceof HostError && !(error instanceof ScheduledBoardStartRefused)
+        && error.data?.['reason'] !== HOST_ERROR_REASONS.roleChange) host.broadcast('host.notice', {
         kind: 'launch-failed', ref,
         text: hostText('launchFailed', { sessionId: ref.sessionId, detail: error.displayMessage(host.locale?.()) }).in(host.locale?.()),
         at: new Date().toISOString(),
@@ -2257,6 +2401,7 @@ export function createSessionsService(
       ownStartEnded?.();
       // Процесс не стартовал — токен канала никому не нужен.
       if (agentChannel !== undefined && !processStarted) feed.agent?.unregister(ref);
+      if (!processStarted) await dropQwenTrust?.();
       // Отмена освобождает только свой ожидающий слот: резервы других сессий и прошлых поколений остаются.
       if (attemptId !== null && !processStarted) await settleLaunch(ref, attemptId, 'released');
       // Слот машины, не дошедший до процесса, возвращается сервису ёмкости — после резерва работы: насос, которого этот
@@ -2397,9 +2542,10 @@ export function createSessionsService(
     // Происхождение (спека запуска рецепта, 5.1): по нему хост решает, кто может запускать рецепты. Пишется на всех трёх
     // ветках ниже; нет поля — сессию завёл человек.
     const origin = board ? 'board' : input.origin ?? (input.swarm !== undefined ? 'swarm' : input.requestedBy === ENGINE ? 'engine' : input.requestedBy !== undefined ? 'agent' : undefined);
-    const source: Pick<WorkSession, 'origin' | 'recipeStart'> = {
+    const source: Pick<WorkSession, 'origin' | 'recipeStart' | 'scheduledAgent'> = {
       ...(origin === undefined ? {} : { origin }),
       ...(input.recipeStart === undefined ? {} : { recipeStart: input.recipeStart }),
+      ...(input.scheduledAgent === true ? { scheduledAgent: true as const } : {}),
     };
     if (parent !== null) throw new HostError('bad_request', hostText('childSessionsUnsupported'));
     // Secret-dependent GLM must refuse before every create branch. Other providers keep their
@@ -2424,6 +2570,14 @@ export function createSessionsService(
     // (`ownCopyBlock`: id, встроенные команда и аргументы, версия CLI). Копию доска даёт только такому агенту. Всё — до карты.
     const agentFile = board && role?.source === 'parley' ? await readParleyAgent(role.name) : null;
     const ownAgent = agentFile?.status === 'valid' && agentFile.agent.mode === 'own';
+    if (input.scheduledAgent !== undefined) {
+      if (input.scheduledAgent !== true || !board || input.deferLaunch !== true || input.workspace !== undefined
+        || agentFile?.status !== 'valid' || agentFile.agent.mode !== 'session') {
+        throw new HostError('bad_request', hostText('scheduledSessionInvalid'));
+      }
+      const problem = await scheduledSessionProblem(entry, projectPath);
+      if (problem !== null) throw new HostError('bad_request', problem);
+    }
     if (board && input.workspace !== undefined && (!ownAgent || input.workspace?.kind !== 'clone')) throw new HostError('bad_request', hostText('engineAssignWorkspace'));
     if (ownAgent) {
       if (!input.workspace) throw new HostError('bad_request', hostText('ownNeedsCopy'));
@@ -2756,6 +2910,9 @@ export function createSessionsService(
       if (next === undefined) throw new HostError('bad_request', hostText('providerNoModel', { id: entry.id }));
       // Та же модель — ни записи, ни перезапуска: меню отмечает её и так.
       if (next === session.model) return { model: next, effort: session.effort ?? null, restarted: false };
+      if (session.origin === 'board' && session.scheduledAgent === true) {
+        throw new HostError('conflict', hostText('scheduledSessionModel'));
+      }
       // Нет выбора effort — его нет и после смены (умолчание роли не вытесняется); выбор, которого у новой модели
       // нет, становится явным «Default» (`null`).
       const effort =
@@ -3069,6 +3226,9 @@ export function createSessionsService(
     const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
     if (session === undefined) {
       throw new HostError('not_found', `session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
+    }
+    if (session.scheduledAgent === true || (session.origin === 'board' && !isOwnSession(session) && feed.legacyScheduledSession?.(ref, session))) {
+      throw new HostError('bad_request', hostText('scheduledSessionSwitch'));
     }
     // Тот же запрос уже удержан согласием на папку Codex: ответ тот же, повторной замены нет. Тот же `requestId` к другому
     // провайдеру — другой запрос (критик A38a m3; сюда доходит, когда память ответов уже забыла запись).

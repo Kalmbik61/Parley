@@ -70,8 +70,7 @@ export function scheduleStateText(schedule: ScheduleView, now: number): string {
     const rest = text.startsWith(`${T.paused} · `) ? text.slice(T.paused.length + 3) : text === T.paused ? '' : text;
     return rest === '' ? T.pausedRunning : `${T.pausedRunning} · ${rest}`;
   }
-  const expires = isoMs(schedule.expiresAt);
-  if (expires !== null && now >= expires) return T.pause['expired'] ?? '';
+  if (scheduleExpired(schedule, now)) return T.pause['expired'] ?? '';
   if (schedule.running) {
     if (schedule.aliveDispatchId !== undefined && schedule.lastDispatch !== undefined) {
       return S.parleyAgents.schedules.dispatchStates[schedule.lastDispatch.state];
@@ -130,6 +129,24 @@ export function nextRuns(when: ScheduleWhen, now: number): Date[] {
     day.setUTCDate(day.getUTCDate() + 1);
   }
   return runs;
+}
+
+export function scheduleExpiry(now: number, days: number): number {
+  return now + days * MINUTES_PER_DAY * 60_000;
+}
+
+export function scheduleExpired(schedule: ScheduleView, now: number): boolean {
+  const expiry = isoMs(schedule.expiresAt);
+  return schedule.kind === 'timer' && expiry !== null && expiry <= now;
+}
+
+export function scheduleRunBlocked(schedule: ScheduleView, now: number): string | null {
+  return schedule.state === 'paused' || scheduleExpired(schedule, now) || schedule.running
+    ? scheduleStateText(schedule, now) : null;
+}
+
+export function localScheduleDate(date: Date): string {
+  return date.toLocaleString(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 export function localScheduleTime(date: Date): string {

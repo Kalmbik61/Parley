@@ -17,7 +17,7 @@
 import { create } from 'zustand';
 import type { Room, WorkSession } from '@parley/core';
 import { workKey } from '../lib/tree-order.js';
-import { archivedRows, cardRows, closedRows, type SidebarSection } from './sort.js';
+import { workRows, type CardRow, type SidebarSection } from './sort.js';
 
 /** Вид строки выбора: только сессии и комнаты — карточка работы в набор не входит. */
 export type SelectionKind = 'session' | 'room';
@@ -216,7 +216,7 @@ export function selectionSyncOrder(order: SelectionItem[]): void {
 
 /**
  * Видимый порядок строк выбора по секциям сайдбара — тот же порядок, что рисуют карточки
- * (`cardRows`/`closedRows`/`archivedRows` и участники развёрнутых комнат сразу под своей строкой), поэтому
+ * (`workRows` и участники развёрнутых комнат сразу под своей строкой), поэтому
  * диапазон по нему совпадает с экранным. Порядок данных, а не DOM: виртуализация строки не
  * убирает, и pruning по ней набор переживает прокрутку. Выбор комнаты участников не включает:
  * участник — самостоятельная строка и попадает в порядок только развёрнутой комнатой.
@@ -227,6 +227,7 @@ export function selectionOrder(
   isArchivedShown: (workKey: string) => boolean,
   /** Тот же признак развёрнутости, что у `RoomRow`: ручной шеврон поверх правила вкладок. */
   isRoomExpanded: (workKey: string, room: Room, members: readonly WorkSession[]) => boolean,
+  agents: { collapsed: Record<string, boolean>; closedShown: Record<string, boolean> } = { collapsed: {}, closedShown: {} },
 ): SelectionItem[] {
   const order: SelectionItem[] = [];
   for (const section of sections) {
@@ -240,19 +241,18 @@ export function selectionOrder(
           for (const member of room.members) order.push({ workKey: key, kind: 'session', id: member.id });
         }
       };
-      for (const row of cardRows(entry.map)) {
+      const pushRow = (row: CardRow): void => {
         if (row.kind === 'session') order.push({ workKey: key, kind: 'session', id: row.session.id });
         else if (row.kind === 'room') pushRoom(row);
+      };
+      const rows = workRows(entry.map);
+      rows.main.forEach(pushRow);
+      if (agents.collapsed[key] !== true) {
+        rows.agents.forEach(pushRow);
+        if (agents.closedShown[key] === true) rows.closedAgents.forEach(pushRow);
       }
-      if (closedShown) {
-        for (const row of closedRows(entry.map)) {
-          if (row.kind === 'session') order.push({ workKey: key, kind: 'session', id: row.session.id });
-          else if (row.kind === 'room') pushRoom(row);
-        }
-      }
-      if (isArchivedShown(key)) {
-        for (const row of archivedRows(entry.map)) pushRoom(row);
-      }
+      if (closedShown) rows.closed.forEach(pushRow);
+      if (isArchivedShown(key)) rows.archived.forEach(pushRoom);
     }
   }
   return order;

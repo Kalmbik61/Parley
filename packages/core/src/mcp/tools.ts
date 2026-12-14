@@ -1087,7 +1087,19 @@ async function report(
   if (status === 'done') {
     const takenBy = boardTakenBy(map, context.workId, sessionId);
     if (backlogIds.length > 0) {
-      board = await markBoardReview(context.projectPath, backlogIds, takenBy, planBacklogIds(map));
+      const { review, skipped, reviewAt } = await markBoardReview(context.projectPath, backlogIds, takenBy, planBacklogIds(map));
+      board = { review, skipped };
+      if (reviewAt !== undefined) {
+        try {
+          await updateMap(context.projectPath, context.workId, (current) => {
+            const author = requireSession(current, sessionId);
+            const snapshot = { cardIds: review, reviewAt, summary, artifacts };
+            author.boardReports = [...(author.boardReports ?? []), snapshot];
+          }, { touch: false });
+        } catch (error) {
+          process.stderr.write(`parley-mcp: board report snapshot of ${sessionId} not written: ${(error as Error).message}\n`);
+        }
+      }
     } else {
       backlogHint = await boardCardsHint(context.projectPath, takenBy);
     }
@@ -1640,6 +1652,8 @@ export function takeInlineMail(
 export async function sessionRoomPacket(context: McpContext, at: string = new Date().toISOString()): Promise<RoomPacketResult | null> {
   if (context.sessionId === null) return null;
   const map = await readMap(context.projectPath, context.workId);
+  const caller = map.sessions.find((session) => session.id === context.sessionId);
+  if (caller === undefined || isOwnSession(caller)) return null;
   let target: PacketTarget;
   try {
     target = packetTarget(map, context.sessionId, undefined);
@@ -2404,17 +2418,20 @@ export const STALE_AGENT = 'This session now continues with another agent: this 
 /**
  * Ограда записей прежнего агента (спека передачи сессии 6.1): у сессии, переведённой на другого агента, в карте
  * `agentRevision`, и процесс с другой ревизией (или без неё — запущен до замены) — осиротевший сервер прежнего агента.
- * Сессия без ревизии в карте не переводилась: ограды нет. Нет сессии в карте — решают сами инструменты.
+ * Сессия без ревизии в карте не переводилась: ограды нет.
  */
 export async function staleAgent(context: McpContext): Promise<boolean> {
   return staleCaller(context, await callerSession(context));
 }
 
-/** Запись вызывающей сессии в карте; нет id или записи — `undefined`. */
+/** Запись вызывающей сессии. Контекст без сессии используется для системных чтений. */
 async function callerSession(context: McpContext): Promise<WorkSession | undefined> {
-  if (context.sessionId === null) return undefined;
+  if (context.sessionId === null) {
+    if (context.toolProfile === 'own') throw new Error('Parley could not read this session record, so the request was not run.');
+    return undefined;
+  }
   const map = await readMap(context.projectPath, context.workId);
-  return map.sessions.find((session) => session.id === context.sessionId);
+  return requireSession(map, context.sessionId);
 }
 
 const staleCaller = (context: McpContext, caller: WorkSession | undefined): boolean => {
@@ -2422,38 +2439,32 @@ const staleCaller = (context: McpContext, caller: WorkSession | undefined): bool
   return current !== null && current !== context.agentRevision;
 };
 
-const toolDeclaredInProfile = (context: McpContext, tool: Tool): boolean =>
-  context.toolProfile !== 'own' || ownToolAllowed(tool.name);
-
 export function createToolRunner(context: McpContext): ToolRunner {
-  // Профиль `own` навигатор скиллов не объявляет: `find_skill` вне списка сессии `own` (задача 11.3).
-  const navigator = context.skillNavigator === true && context.toolProfile !== 'own' ? skillNavigator(context) : null;
-  // Профиль `own`: объявлены только `OWN_SESSION_TOOLS`; вызов скрытого имени отказывает запись сессии ниже.
-  const declaredInProfile = (tool: Tool): boolean => toolDeclaredInProfile(context, tool);
+  const navigator = context.skillNavigator === true ? skillNavigator(context) : null;
   // Тред Codex привязывается один раз за жизнь исполнителя — с первого вызова, где `_meta.threadId` есть.
   const revision = context.nativeContextRevision;
   const launchRevision = typeof revision === 'string' && THREAD_ID.test(revision) && revision === revision.toLowerCase() ? revision : null;
   const threadBinding: CodexBindingState = { rawBound: false, proofBound: launchRevision === null, root: null, launchRevision };
   return {
     async list() {
-      return [...TOOLS.filter(declaredInProfile), ...(navigator ? [await navigator.list()] : [])];
+      const caller = await callerSession(context);
+      if (context.toolProfile === 'own' || (caller !== undefined && isOwnSession(caller))) {
+        return TOOLS.filter((tool) => ownToolAllowed(tool.name));
+      }
+      return [...TOOLS, ...(navigator ? [await navigator.list()] : [])];
     },
     async call(name, args, meta, signal): Promise<CallToolResult> {
-      if (name === 'find_skill' && navigator === null)
-        return { content: [{ type: 'text', text: 'Skill navigator is disabled for this launch.' }], isError: true };
-      // До самого инструмента: `wait_for` может держать вызов до получаса, а привязка нужна сразу.
-      if (!threadBinding.rawBound || !threadBinding.proofBound) await bindCodexThread(context, meta, threadBinding);
       try {
-        // Ограда прежнего агента и граница сессии `own` (задача 11.3 плана agents v2) — по одной записи карты. Граница — запись
-        // (`isOwnSession`), а не профиль запуска: тот приходит из окружения процесса MCP и только прячет инструменты. Здесь
-        // же и брокер `mcp_*`: проверка стоит до него.
-        const fenced = !AGENT_FENCE_FREE.has(name);
-        const ownChecked = !ownToolAllowed(name);
-        if (fenced || ownChecked) {
-          const caller = await callerSession(context);
-          if (fenced && staleCaller(context, caller)) return { content: [{ type: 'text', text: STALE_AGENT }], isError: true };
-          if (ownChecked && caller !== undefined && isOwnSession(caller)) return { content: [{ type: 'text', text: OWN_TOOL_REFUSED }], isError: true };
+        const caller = await callerSession(context);
+        if (!AGENT_FENCE_FREE.has(name) && staleCaller(context, caller)) return { content: [{ type: 'text', text: STALE_AGENT }], isError: true };
+        if (!ownToolAllowed(name) && caller !== undefined && isOwnSession(caller)) {
+          return { content: [{ type: 'text', text: OWN_TOOL_REFUSED }], isError: true };
         }
+        if (name === 'find_skill' && (navigator === null || context.toolProfile === 'own')) {
+          return { content: [{ type: 'text', text: 'Skill navigator is disabled for this launch.' }], isError: true };
+        }
+        // Привязка следует за проверкой прав, перед исполнением (в том числе долгим `wait_for`).
+        if (!threadBinding.rawBound || !threadBinding.proofBound) await bindCodexThread(context, meta, threadBinding);
         if (MCP_REGISTRY_TOOL_NAMES.has(name)) {
           if (context.sessionId === null) throw new Error(NO_SESSION);
           if (context.mcpBroker === undefined) throw new Error('Registered MCP servers require a connection to the Parley host.');
@@ -2514,12 +2525,15 @@ export function createParleyServer(context: McpContext, runner?: ToolRunner): Se
   const tools = runner ?? createToolRunner(context);
   // Инструмент браузера окна (спека браузера 2026-10-07, 3.7) — только при канале агента в окружении сервера.
   const browser = context.agent === undefined ? null : createBrowserTools(context.agent, { clientName: () => server.getClientVersion()?.name });
-  // Профиль `own` не объявляет канал агента — ни браузер, ни создание сессий; отказывает им хост по записи сессии (задача 11.3).
+  // Прямые маршруты канала агента проверяют права по записи сессии на хосте.
   const ownProfile = context.toolProfile === 'own';
   const sessionAgent = sessionId === null || ownProfile ? undefined : context.agent;
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...await tools.list(), ...(ownProfile ? [] : agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined, context.recipeTool === 'off'))],
-  }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const listed = await tools.list();
+    // Пустой список и одни инструменты узкого профиля не дают доступа к каналу. У исполнителя может быть свой каталог.
+    const channelAllowed = !ownProfile && listed.some((tool) => !ownToolAllowed(tool.name));
+    return { tools: [...listed, ...(channelAllowed ? agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined, context.recipeTool === 'off') : [])] };
+  });
   server.setRequestHandler(
     CallToolRequestSchema,
     async (request, extra): Promise<CallToolResult> => {

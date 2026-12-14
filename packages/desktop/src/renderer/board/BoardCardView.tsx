@@ -16,7 +16,7 @@ import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-targe
 import { dndId, type DragSourceData } from '../layout/dnd.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
 import { moveCard, returnCard, startColumnRule } from './board-actions.js';
-import { cardKey, resolveTaken } from './board-model.js';
+import { cardKey, cardReviewResult, missingReviewReport } from './board-model.js';
 import type { BoardCard } from './board-model.js';
 import { useBoardStore } from './board-store.js';
 import type { BoardBridge } from './board-store.js';
@@ -28,7 +28,7 @@ import { BranchLine } from './BranchLine.js';
 import { useDispatchProgress } from './use-dispatch-progress.js';
 import { DelegateDialog } from './DelegateDialog.js';
 import { SendToMenu } from './SendToMenu.js';
-import type { ActivityByRef, TargetInfo } from './target-info.js';
+import { targetInfo, type ActivityByRef, type TargetInfo } from './target-info.js';
 import type { ConsentCard, DispatchView } from '@parley/protocol';
 
 const NO_ACTIVITY: ActivityByRef = {};
@@ -47,12 +47,12 @@ export interface BoardCardViewProps {
 const reviewFailureText = (row: DispatchView): string =>
   S.board.reviewRunFailed(row.detail || (row.reason === null ? S.board.failed : S.board.dispatch.reason[row.reason]));
 
-export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardViewProps): JSX.Element {
+export function BoardCardView({ bridge, card, target: otherTarget, onOpen, rule }: BoardCardViewProps): JSX.Element {
   const { item, project, state } = card;
   const showTarget = state === 'in-progress' || state === 'review';
   const entries = useWorksStore(s => s.entries);
   const sendingTo = useBoardStore(s => s.sending.get(cardKey(card)));
-  const [returning, setReturning] = useState(false);
+  const [returning, setReturning] = useState<string | null>(null);
   const [delegating, setDelegating] = useState(false);
   const [note, setNote] = useState('');
   // Диспетчер: без флага хоста записей нет и карточка такая же, как раньше.
@@ -72,7 +72,7 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
     : entries.find(entry => entry.map.work.id === dispatch.workId && entry.projectPath === dispatch.workProjectPath)?.map ?? null;
   // Живое состояние нужно работающим записям и агентам, которые уже ждут человека.
   const needsLive = alive?.state === 'running' || (agent != null && alive?.state === 'needs-you');
-  const activity = useActivityStore(s => needsLive ? s.byRef : NO_ACTIVITY);
+  const activity = useActivityStore(s => needsLive || state === 'review' ? s.byRef : NO_ACTIVITY);
   const consents = useConsentsStore(s => alive?.state === 'running' ? s.cards : NO_CONSENTS);
   const wait = runWait(alive, entries, activity, consents);
   const run = agentRun(alive, map, activity);
@@ -93,12 +93,16 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
   const retryRow = ended !== null && ended.state !== 'done' && (ended.state !== 'cancelled' || ended.reason !== null) ? ended : null;
   const returnFailed = retryRow !== null && retryRow.reason === 'return-failed' && state === 'in-progress' ? retryRow : null;
   const assignAgent = dispatchRows?.some(row => row.cardId === item.id) !== true;
-  const taken = resolveTaken(item.taken, project, entries);
-  // Цель пропала посреди Return…: поле уходит вместе с ней, Accept и Return… возвращаются на карточку.
-  if (returning && taken === null) { setReturning(false); setNote(''); }
+  const review = state === 'review' ? cardReviewResult(card, entries, dispatchSupported ? dispatchRows : []) : null;
+  const returnProjectPath = review?.target?.entry.projectPath;
+  const target = review === null ? otherTarget : targetInfo(review.target, activity, new Date());
   const gone = target === null || target.gone;
   const targetLost = showTarget && (target !== null || item.taken !== undefined) && gone;
-  const returnDisabled = taken === null || gone;
+  const returnKey = state === 'review' && target !== null && !target.gone && !ownCard && !capturing
+    ? JSON.stringify([cardKey(card), item.review, item.taken, target.focus]) : null;
+  // Черновик привязан к адресату и визиту карточки в Review.
+  if (returning !== null && returning !== returnKey) { setReturning(null); setNote(''); }
+  const showReturn = returning !== null && returning === returnKey;
   // Тянуть можно только карточки Backlog, не ждущие отправки; порог PointerSensor сохраняет обычный клик.
   const data: DragSourceData = { item: { kind: 'card', projectPath: project.projectPath, id: item.id ?? null, index: card.index, title: item.title } };
   const { setNodeRef, listeners } = useDraggable({ id: dndId.card(cardKey(card)), data, disabled: state !== 'backlog' || sendingTo !== undefined });
@@ -204,9 +208,11 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
       )}
       {state === 'backlog' && alive === null && retryRow !== null && (
         <div className="flex flex-wrap gap-1.5">
-          <Button type="button" size="sm" data-card-action="dispatch-start-again" disabled={retryRow.attempts >= ATTEMPTS_MAX}
-            {...(retryRow.attempts >= ATTEMPTS_MAX ? { title: S.board.dispatch.attemptsUsed(ATTEMPTS_MAX) } : null)}
-            onClick={() => { void dispatchAction(bridge, 'board.dispatch.retry', retryRow, project.projectPath); }}>{S.board.dispatch.startAgain}</Button>
+          {retryRow.trigger === 'schedule'
+            ? <span className="basis-full text-xs text-muted-foreground">{S.board.dispatch.scheduledCardRetry}</span>
+            : <Button type="button" size="sm" data-card-action="dispatch-start-again" disabled={retryRow.attempts >= ATTEMPTS_MAX}
+              {...(retryRow.attempts >= ATTEMPTS_MAX ? { title: S.board.dispatch.attemptsUsed(ATTEMPTS_MAX) } : null)}
+              onClick={() => { void dispatchAction(bridge, 'board.dispatch.retry', retryRow, project.projectPath); }}>{S.board.dispatch.startAgain}</Button>}
           <Button type="button" size="sm" variant="outline" data-card-action="dispatch-clear" onClick={() => { void dispatchAction(bridge, 'board.dispatch.clear', retryRow, project.projectPath); }}>{S.board.dispatch.clear}</Button>
         </div>
       )}
@@ -231,25 +237,36 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
           <Button type="button" size="sm" variant="outline" data-card-action="back-visible" onClick={toBacklog}>{S.board.backToBacklog}</Button>
         </div>
       )}
-      {state === 'review' && !returning && !capturing && (
+      {review !== null && (
+        <div className="flex min-w-0 flex-col items-start gap-1 rounded-md bg-muted/50 px-2 py-1.5 text-xs">
+          {review.author !== null && <p className="max-w-full truncate text-muted-foreground">{review.author.label}</p>}
+          <p className="line-clamp-3 whitespace-pre-line [overflow-wrap:anywhere]">
+            {review.author === null ? missingReviewReport(review.target) : review.author.summary?.trim() || S.board.reviewResult.artifacts}
+          </p>
+          <button type="button" className="text-primary underline underline-offset-2" onClick={() => onOpen(card)}>
+            {S.board.reviewResult.open}
+          </button>
+        </div>
+      )}
+      {state === 'review' && !showReturn && !capturing && (
         <div className="flex flex-wrap gap-1.5">
           {rule !== undefined && reviewRun === undefined && (
             <Button type="button" size="sm" variant="outline" data-card-action="start-rule" onClick={startRule}>{S.board.ruleStart(rule.agent)}</Button>
           )}
           <Button type="button" size="sm" data-card-action="accept" onClick={() => { void moveCard(bridge, card, 'done'); }}>{S.board.accept}</Button>
           {!ownCard && (
-            <Button type="button" size="sm" variant="outline" data-card-action="return" disabled={returnDisabled}
-              {...(returnDisabled ? { title: S.board.targetGone } : null)} onClick={() => setReturning(true)}>{S.board.return}</Button>
+            <Button type="button" size="sm" variant="outline" data-card-action="return" disabled={returnKey === null}
+              {...(returnKey === null ? { title: S.board.targetGone } : null)} onClick={() => setReturning(returnKey)}>{S.board.return}</Button>
           )}
         </div>
       )}
-      {state === 'review' && returning && taken !== null && (
+      {showReturn && returnProjectPath !== undefined && (
         <div className="flex min-w-0 flex-col gap-1.5">
           <Textarea value={note} rows={3} placeholder={S.board.returnNote} aria-label={S.board.returnNote} onChange={event => setNote(event.target.value)} />
           <div className="flex gap-1.5">
             <Button type="button" size="sm" data-card-action="return-send" disabled={note.trim() === ''}
-              onClick={() => { void returnCard(bridge, card, taken, note); }}>{S.board.returnSend}</Button>
-            <Button type="button" size="sm" variant="outline" data-card-action="return-cancel" onClick={() => { setReturning(false); setNote(''); }}>{S.board.cancel}</Button>
+              onClick={() => { void returnCard(bridge, card, returnProjectPath, note); }}>{S.board.returnSend}</Button>
+            <Button type="button" size="sm" variant="outline" data-card-action="return-cancel" onClick={() => { setReturning(null); setNote(''); }}>{S.board.cancel}</Button>
           </div>
         </div>
       )}

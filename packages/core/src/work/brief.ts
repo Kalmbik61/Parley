@@ -146,7 +146,12 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
   lines.push(`## Your session: ${session.id} — ${field('label', session.label, CONTEXT_LIMITS.label, `get_map {session: "${session.id}"}`)}`, '');
   // Тихий старт: задачи нет, и пустая строка «Task:» только сбивала бы с
   // толку — её напишет пользователь первым сообщением (раздел B плана).
-  if (session.task !== '') lines.push(`Task: ${field('task', session.task, CONTEXT_LIMITS.task, `get_map {session: "${session.id}", field: "task"}`)}`, '');
+  if (session.task !== '') {
+    const task = session.scheduledAgent === true
+      ? session.task
+      : field('task', session.task, CONTEXT_LIMITS.task, `get_map {session: "${session.id}", field: "task"}`);
+    lines.push(`Task: ${task}`, '');
+  }
   // Без этой строки агент в worktree не знает, на какой он ветке и во что её
   // вольют, а правила (не переключать ветку, не пушить) лежат только в гиде.
   // Путь в плане есть всегда: `createdAt: null` значит лишь, что хост создаст
@@ -290,6 +295,13 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
   }
 
   lines.push('## Rules', '', RULES, '');
+  if (session.scheduledAgent === true) {
+    lines.push('Work without interactive approval. If a restriction blocks the task, report the blocker and end the turn.', '');
+  }
+  return revisionedBrief(lines);
+}
+
+function revisionedBrief(lines: string[]): string {
   // Ревизия считается по всему тексту без своей строки и стоит сразу под заголовком.
   const revision = textHash(lines.join('\n'));
   const text = [lines[0] as string, `Brief revision: ${revision}`, ...lines.slice(1)].join('\n');
@@ -309,10 +321,7 @@ function ownBrief(map: WorkMap, session: WorkSession): string {
   if (session.task !== '') lines.push(`Task: ${cut(session.task, CONTEXT_LIMITS.task)}`, '');
   lines.push(`Copy: a separate copy of the project at ${session.workspace!.kind === 'clone' ? session.workspace!.sha : ''}; Parley captures this folder into a branch after report(done); do not commit, do not touch git, do not write outside this folder. Use .parley-tmp inside this copy as your only temporary directory; it and the root folders .omc, .omx, .claude, .codex and .agents are not captured. Folder: \`${session.workspace!.path}\`.`, '');
   lines.push('## Rules', '', OWN_BRIEF_RULES, '');
-  const revision = textHash(lines.join('\n'));
-  const text = [lines[0] as string, `Brief revision: ${revision}`, ...lines.slice(1)].join('\n');
-  assertWithinBudget('brief', text, BRIEF_MAX_BYTES);
-  return text;
+  return revisionedBrief(lines);
 }
 
 export interface BriefLoad {
@@ -395,9 +404,19 @@ export async function loadBrief(
   return loaded;
 }
 
+/** Таймер получает полное проверенное задание из карты. Файл брифа доступен для просмотра. */
+export async function loadScheduledBrief(projectPath: string, workId: string, checked: WorkSession): Promise<string> {
+  const map = await readMap(projectPath, workId);
+  const session = sessionOf(map, checked.id);
+  if (session.scheduledAgent !== true || session.task !== checked.task) {
+    throw new Error('The scheduled session could not be verified.');
+  }
+  return buildBrief(map, session.id, storeLetterReads(projectPath, workId));
+}
+
 /**
  * Сохраняет бриф в `briefs/<session-id>.md`. Файл можно прочитать и поправить
- * до запуска: `planLaunch` перечитывает его с диска, когда `pending` запускают.
+ * до обычного запуска: `planLaunch` перечитывает его с диска, когда `pending` запускают.
  */
 export async function writeBrief(
   projectPath: string,

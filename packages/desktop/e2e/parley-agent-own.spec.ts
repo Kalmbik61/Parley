@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DispatchView } from '@parley/protocol';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { expectReviewInView } from './review-visibility.js';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
@@ -17,7 +18,8 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * ворота открыты, заглушка пишет `agent-note.md` в копию и сдаёт `report(done)` → «Collecting the changes…», пока хост
  * останавливает сессию (заглушка переживает SIGHUP, SIGKILL через 3 с) → карточка в Review со строкой ветки и числом файлов.
  * Проверки git: ветка `agent/<карточка>-1` с файлом агента появилась в проекте, HEAD, текущая ветка и рабочее дерево проекта
- * не изменились, копия после захвата удалена. Снимки — в `test-results/parley-agent-own/` (не коммитятся), по две темы.
+ * не изменились, копия после захвата удалена. После удаления копии сохранённый патч виден в результате Review.
+ * Снимки — в `test-results/parley-agent-own/` (не коммитятся), по две темы.
  */
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -30,6 +32,7 @@ const AGENT_NAME = 'Note writer';
 const AGENT_FILE = `---\nname: ${AGENT_NAME}\ndescription: Writes a short note in its own copy of the project.\nmode: own\nprovider: claude\ncolor: olive\ntools: [files, git]\n---\nWrite a short note file and report.\n`;
 const TASK = 'Write a short note about the project';
 const NOTE = 'agent-note.md';
+const NOTE_LINE = 'Written by the own stub in its copy.';
 
 async function call<T>(window: Page, method: string, params: unknown): Promise<T> {
   return window.evaluate(
@@ -52,7 +55,7 @@ async function snapBoth(app: ElectronApplication, window: Page, name: string): P
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(app, window, theme);
     await expect(window.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 20_000 });
-    await window.screenshot({ path: path.join(shots, `${name}-${theme}.png`) });
+    await window.screenshot({ path: path.join(shots, `${name}-${theme}.png`), scale: 'css' });
   }
   await setTheme(app, window, 'light');
 }
@@ -198,7 +201,7 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(electronApp, window, theme, 100);
       if (!await collecting.isVisible()) break;
-      await window.screenshot({ path: path.join(shots, `own-collecting-${theme}.png`) });
+      await window.screenshot({ path: path.join(shots, `own-collecting-${theme}.png`), scale: 'css' });
       if (!await collecting.isVisible()) await rm(path.join(shots, `own-collecting-${theme}.png`), { force: true });
     }
     await setTheme(electronApp, window, 'light');
@@ -221,10 +224,27 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
 
     // ── 6. Git проекта: ветка есть, всё остальное как было, копии нет ──────────────────────────────────────────
     expect(git(project, 'branch', '--list', branch).trim()).toContain(branch);
-    expect(git(project, 'show', `${branch}:${NOTE}`)).toBe('Written by the own stub in its copy.\n');
+    expect(git(project, 'show', `${branch}:${NOTE}`)).toBe(`${NOTE_LINE}\n`);
     expect(git(project, 'diff', '--name-only', `${before.head}..${branch}`).trim()).toBe(NOTE);
     expect(projectState(project)).toEqual(before);
     expect(await exists(path.join(project, NOTE))).toBe(false);
     expect((await exists(copies)) ? await readdir(copies) : []).toEqual([]);
+
+    // ── 7. Review после удаления копии: сохранённый файл и его патч ──────────────────────────────────────────────
+    await reviewCard.getByRole('button', { name: 'View result', exact: true }).click();
+    const ticket = window.getByRole('dialog', { name: TASK, exact: true });
+    const result = ticket.locator('[data-board-review-result]');
+    const showChanges = result.getByRole('button', { name: 'Show changes', exact: true });
+    await showChanges.scrollIntoViewIfNeeded();
+    await expect(showChanges).toBeInViewport({ ratio: 1 });
+    await snapBoth(electronApp, window, 'own-review-result');
+    await showChanges.click();
+    await expect(result.getByRole('listitem')).toHaveText([NOTE]);
+    await expectReviewInView(result.locator('pre'), `+${NOTE_LINE}`);
+    await snapBoth(electronApp, window, 'own-review-changes');
+    await ticket.press('Escape');
+    await expect(ticket).toHaveCount(0);
+    await expect(reviewCard).toBeVisible();
+    expect(projectState(project)).toEqual(before);
   });
 });

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import type { AgentMode, Result } from '@parley/protocol';
@@ -91,6 +91,27 @@ it('первый доступный провайдер выбран; модел�
   fireEvent.click(start());
   await waitFor(() => expect(runNowCalls(bridge)).toHaveLength(1));
   expect(runNowCalls(bridge)[0]!.params).toEqual({ stem: 'a', projectPath: '/tmp/proj-a', task: 'Look', provider: 'claude', model: 'sonnet' });
+});
+
+it.each([
+  ['codex', 'Codex'],
+  ['qwen', 'Qwen Code'],
+  ['kimi', 'Kimi Code'],
+])('выбор модели Reads сохраняет провайдера %s при смене умолчания', async (provider, label) => {
+  const selected = row({
+    id: provider, label, agentModes: { reads: { ok: true } },
+    models: [{ id: 'selected-model', label: 'Selected model' }],
+  });
+  const claude = PROVIDERS[0]!;
+  const { bridge } = setup([selected, claude]);
+  await chooseOption(await screen.findByRole('combobox', { name: F.model }), 'Selected model');
+  bridge.setHandler('providers.list', () => ({ providers: [claude, selected] }));
+  await act(async () => bridge.emit('providers.changed', { provider: 'claude' }));
+  task('Look');
+  fireEvent.click(start());
+  await waitFor(() => expect(runNowCalls(bridge)[0]?.params).toMatchObject({
+    provider, model: 'selected-model',
+  }));
 });
 
 it('без выбора модели поле model не уходит; у провайдера без списка моделей контрола нет', async () => {

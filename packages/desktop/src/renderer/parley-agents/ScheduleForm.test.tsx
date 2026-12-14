@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Result } from '@parley/protocol';
+import { setAppLocale } from '../../shared/app-locale.js';
 import { DEFAULT_UI } from '../../shared/ui-types.js';
 import { S } from '../../shared/strings.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
@@ -20,7 +21,7 @@ type Row = Result<'providers.list'>['providers'][number];
 const row = (patch: Record<string, unknown>): Row => ({ available: true, ...patch }) as unknown as Row;
 const PROVIDERS: Row[] = [
   row({ id: 'claude', label: 'Claude', agentRuns: false, agentModes: { reads: { ok: true }, session: { ok: false, reason: 'Unavailable' }, own: { ok: false, reason: 'Unavailable' } }, models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }] }),
-  row({ id: 'codex', label: 'Codex', agentRuns: true, agentModes: { reads: { ok: false, reason: 'Update Codex to 0.99 or newer.' }, session: { ok: true }, own: { ok: true } } }),
+  row({ id: 'codex', label: 'Codex', agentRuns: true, agentModes: { reads: { ok: false, reason: 'Update Codex to 0.99 or newer.' }, session: { ok: true }, own: { ok: true } }, models: [{ id: 'gpt', label: 'GPT' }] }),
 ];
 
 function setup(id: string | null = null, providers: Row[] = PROVIDERS) {
@@ -53,7 +54,10 @@ beforeEach(() => {
   useWorksStore.setState({ entries: [makeWork('w-1', { projectPath: '/tmp/proj-a' }), makeWork('w-2', { projectPath: '/tmp/proj-b' })] });
   useUiStore.setState({ ui: DEFAULT_UI, uiLoaded: true });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setAppLocale('en');
+});
 
 it('поля: агент, проект, провайдер, модель, задача, интервал с единицей; строки о том, что расписание идёт, пока открыт Parley, и о сроке', async () => {
   setup();
@@ -141,6 +145,9 @@ it('единицы пересчитываются в минуты: 1 час — 
   expect(save().disabled).toBe(true);
   expect(screen.getByRole('alert').textContent).toBe(L.problems.tooLong(7));
   every('7');
+  expect(save().disabled).toBe(true);
+  expect(screen.getByRole('alert').textContent).toMatch(/30 days/);
+  fireEvent.click(screen.getByRole('button', { name: L.daysCount(30) }));
   expect(save().disabled).toBe(false);
   fireEvent.click(save());
   await waitFor(() => expect(saveCalls(bridge)).toHaveLength(1));
@@ -179,6 +186,34 @@ it('провайдеры без готовности agentModes.reads выклю
   const codex = await screen.findByRole('option', { name: /Codex/ });
   expect(codex.getAttribute('aria-disabled')).toBe('true');
   expect(within(codex).getByText('Update Codex to 0.99 or newer.')).toBeTruthy();
+});
+
+it.each([
+  ['codex', 'Codex'],
+  ['qwen', 'Qwen Code'],
+  ['kimi', 'Kimi Code'],
+])('таймер Reads сохраняет провайдера %s и модель с пояснением песочницы', async (provider, label) => {
+  const selected = row({
+    id: provider, label, family: provider === 'kimi' ? null : provider,
+    agentModes: { reads: { ok: true } },
+    models: [{ id: 'selected-model', label: 'Selected model' }],
+  });
+  const { bridge } = setup(null, [PROVIDERS[0]!, selected]);
+  await ready();
+  expect(screen.getByText(L.permissions.reads)).toBeTruthy();
+  await chooseOption(screen.getByRole('combobox', { name: R.provider }), label);
+  await chooseOption(screen.getByRole('combobox', { name: R.model }), 'Selected model');
+  task('Look');
+  const warning = screen.getByText(L.permissions.sandboxedReads);
+  expect(warning.parentElement).toBe(save().closest('[data-dialog-footer]'));
+  expect(warning.closest('.overflow-y-auto')).toBeNull();
+  expect(screen.queryByText(L.permissions.reads)).toBeNull();
+  expect(screen.queryByText(L.permissions.session)).toBeNull();
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
+    kind: 'timer', provider, model: 'selected-model',
+  }));
+  expect(saveCalls(bridge)[0]?.params).not.toHaveProperty('sessionAccess');
 });
 
 it('сохранение нового: saveSchedule с id null, агентом, проектом, задачей, провайдером, моделью и интервалом; список перечитан, форма закрыта', async () => {
@@ -321,29 +356,163 @@ function addSession(): void {
   useParleyAgentsStore.setState({ agents: [...agents, { ...agents[0]!, stem: 'reviewer', id: 'parley:reviewer', name: 'Reviewer', mode: 'session' }] });
 }
 
-it('Session не сохраняет часовой таймер или таймер без Start without me', async () => {
+it.each([
+  ['Reviewer', 'reviewer', 'other', 15],
+  ['Reviewer', 'reviewer', 'halfHour', 30],
+  ['Bug fixer', 'fixer', 'hourly', 60],
+] as const)('%s (%s) сохраняет таймер %s на %i минут', async (name, stem, interval, minutes) => {
   addSession();
+  addOwn();
   const { bridge } = setup();
   await ready();
+  await chooseOption(screen.getByRole('combobox', { name: L.agent }), name);
   task('Review');
-  fireEvent.click(preset('hourly'));
-  await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Reviewer');
-  expect((preset('hourly') as HTMLButtonElement).disabled).toBe(true);
-  expect(save().disabled).toBe(true);
-  const unattended = screen.getByRole('checkbox', { name: L.startWithoutMe });
-  fireEvent.click(unattended);
-  expect(save().disabled).toBe(true);
-  expect(screen.getByText(L.sessionTiming)).toBeTruthy();
-  fireEvent.click(preset('daily'));
-  fireEvent.click(unattended);
-  expect(save().disabled).toBe(true);
-  expect(saveCalls(bridge)).toHaveLength(0);
-  fireEvent.click(unattended);
+  if (interval === 'other') {
+    every('14');
+    expect(save().disabled).toBe(true);
+    expect(screen.getByRole('alert').textContent).toBe(L.problems.tooShort(15));
+    every(String(minutes));
+  } else {
+    fireEvent.click(preset(interval));
+  }
+  expect(screen.queryByRole('checkbox', { name: 'Start without me' })).toBeNull();
+  await chooseOption(screen.getByRole('combobox', { name: R.model }), 'GPT');
   fireEvent.click(save());
   await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
-    agent: 'reviewer', provider: 'codex', workId: 'w-1', startWithoutMe: true,
-    when: { at: '09:00', days: [1, 2, 3, 4, 5, 6, 7] },
+    agent: stem, provider: 'codex', model: 'gpt', workId: 'w-1', startWithoutMe: true, when: { every: minutes },
   }));
+  if (stem === 'reviewer') expect(saveCalls(bridge)[0]?.params).toHaveProperty('sessionAccess', 'full');
+  else expect(saveCalls(bridge)[0]?.params).not.toHaveProperty('sessionAccess');
+});
+
+it('пересохранение старого таймера Session подтверждает права и сохраняет выбор после providers.changed', async () => {
+  addSession();
+  useParleyAgentsStore.setState({ schedules: [makeSchedule('s1', {
+    agent: 'reviewer', provider: 'codex', model: 'gpt', workId: 'w-1',
+    state: 'paused', pauseReason: 'resave-required',
+  })] });
+  const { bridge } = setup('s1');
+  await ready();
+  const provider = screen.getByRole('combobox', { name: R.provider });
+  const model = screen.getByRole('combobox', { name: R.model });
+  expect(provider.textContent).toBe('Codex');
+  expect(model.textContent).toBe('GPT');
+  const blocked = 'Session is unavailable for this CLI.';
+  const list = (allowed: boolean) => PROVIDERS.map(entry => entry.id === 'codex'
+    ? { ...entry, agentModes: { ...entry.agentModes!, session: allowed ? { ok: true as const } : { ok: false as const, reason: blocked } } }
+    : entry);
+  bridge.setHandler('providers.list', () => ({ providers: list(false) }));
+  act(() => bridge.emit('providers.changed', { provider: 'codex' }));
+  await screen.findByText(blocked);
+  expect(provider.textContent).toContain('Codex');
+  expect(model.textContent).toBe('GPT');
+  expect(save().disabled).toBe(true);
+  expect(screen.getByText(L.permissions.session)).toBeTruthy();
+  expect(saveCalls(bridge)).toHaveLength(0);
+  bridge.setHandler('providers.list', () => ({ providers: list(true) }));
+  act(() => bridge.emit('providers.changed', { provider: 'codex' }));
+  await waitFor(() => expect(save().disabled).toBe(false));
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
+    id: 's1', provider: 'codex', model: 'gpt', sessionAccess: 'full',
+  }));
+});
+
+it.each([
+  ['en', 'On a timer or with Run now, the agent runs commands with your permissions, including network access and access outside the project, without asking.'],
+  ['ru', 'По таймеру и кнопке «Запустить сейчас» агент выполняет команды с вашими правами и без запросов, с доступом к сети и за пределами проекта.'],
+] as const)('подсказка таймера Session (%s) видна над кнопками вне прокрутки', async (locale, text) => {
+  setAppLocale(locale);
+  const F = S.parleyAgents.schedules.form;
+  addSession();
+  addOwn();
+  setup();
+  await screen.findByRole('combobox', { name: S.parleyAgents.runs.form.provider });
+  expect(screen.getByText(F.permissions.reads)).toBeTruthy();
+  expect(screen.queryByText(text)).toBeNull();
+  const agent = screen.getByRole('combobox', { name: F.agent });
+  await chooseOption(agent, 'Reviewer');
+  const warning = screen.getByText(text);
+  const saveButton = screen.getByRole('button', { name: F.save });
+  expect(warning.closest('.overflow-y-auto')).toBeNull();
+  expect(warning.parentElement).toBe(saveButton.closest('[data-dialog-footer]'));
+  expect(warning).toBe(warning.parentElement?.querySelector('[data-schedule-permissions]'));
+  expect(warning.compareDocumentPosition(saveButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: F.column }));
+  expect(screen.getByRole('dialog').querySelector('[data-schedule-permissions]')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: F.timer }));
+  await chooseOption(agent, 'Bug fixer');
+  expect(screen.getByText(F.permissions.own)).toBeTruthy();
+  expect(screen.queryByText(text)).toBeNull();
+});
+
+it.each([
+  ['en', 'On a timer or with Run now, the agent runs commands directly in the project folder with your permissions, including network access and access outside the project, without asking.'],
+  ['ru', 'По таймеру и кнопке «Запустить сейчас» агент выполняет команды прямо в папке проекта с вашими правами и без запросов, с доступом к сети и за пределами проекта.'],
+] as const)('подсказка о папке Kimi (%s) следует за выбором провайдера сессионного таймера', async (locale, text) => {
+  setAppLocale(locale);
+  const F = S.parleyAgents.schedules.form;
+  addSession();
+  setup(null, [row({ id: 'kimi', label: 'Kimi Code', agentModes: { session: { ok: true } } }), ...PROVIDERS]);
+  const provider = await screen.findByRole('combobox', { name: S.parleyAgents.runs.form.provider });
+  expect(provider.textContent).toBe('Claude');
+  await chooseOption(screen.getByRole('combobox', { name: F.agent }), 'Reviewer');
+  expect(provider.textContent).toBe('Kimi Code');
+
+  const footer = screen.getByRole('button', { name: F.save }).closest('[data-dialog-footer]');
+  const warning = footer?.querySelector('[data-schedule-permissions]');
+  expect(warning?.textContent).toBe(text);
+  expect(warning?.closest('.overflow-y-auto')).toBeNull();
+  await chooseOption(provider, 'Codex');
+  expect(warning?.textContent).toBe(F.permissions.session);
+  await chooseOption(provider, 'Kimi Code');
+  expect(warning?.textContent).toBe(text);
+  fireEvent.click(screen.getByRole('button', { name: F.column }));
+  expect(footer?.querySelector('[data-schedule-permissions]')).toBeNull();
+});
+
+it.each(['claude', 'claude-team', 'codex', 'qwen', 'kimi', 'opencode', 'grok'])(
+  'новый таймер Session сохраняет права и модель провайдера %s с обычным agentModes.session', async (provider) => {
+    addSession();
+    const { bridge } = setup(null, [row({
+      id: provider, label: provider, agentModes: { session: { ok: true } },
+      models: [{ id: 'selected-model', label: 'Selected model' }],
+    })]);
+    await ready();
+    await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Reviewer');
+    await chooseOption(screen.getByRole('combobox', { name: R.model }), 'Selected model');
+    task('Review');
+    fireEvent.click(save());
+    await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
+      id: null, kind: 'timer', provider, model: 'selected-model', sessionAccess: 'full',
+    }));
+  },
+);
+
+it('смена старого таймера Session на правило колонки не отправляет согласие', async () => {
+  addSession();
+  useParleyAgentsStore.setState({ schedules: [makeSchedule('s1', {
+    agent: 'reviewer', provider: 'codex', workId: 'w-1', state: 'paused', pauseReason: 'resave-required',
+  })] });
+  const { bridge } = setup('s1');
+  await ready();
+  expect(screen.getByText(L.permissions.session)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: L.column }));
+  fireEvent.change(screen.getByLabelText(L.rulePrompt), { target: { value: 'Review' } });
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({ id: 's1', kind: 'column', provider: 'codex' }));
+  expect(saveCalls(bridge)[0]?.params).not.toHaveProperty('sessionAccess');
+});
+
+it('явный выбор нового провайдера сбрасывает сохранённую модель', async () => {
+  useParleyAgentsStore.setState({ schedules: [makeSchedule('s1', { provider: 'claude', model: 'opus' })] });
+  const codex = { ...PROVIDERS[1]!, agentModes: { ...PROVIDERS[1]!.agentModes!, reads: { ok: true as const } } };
+  const { bridge } = setup('s1', [PROVIDERS[0]!, codex]);
+  await ready();
+  await chooseOption(screen.getByRole('combobox', { name: R.provider }), 'Codex');
+  expect(screen.getByRole('combobox', { name: R.model }).textContent).toBe(R.modelDefault);
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({ provider: 'codex', model: null }));
 });
 
 it('правка правила колонки сохраняет выбранное рабочее пространство, колонку и текст правила', async () => {
@@ -358,7 +527,7 @@ it('правка правила колонки сохраняет выбранн
   const { bridge } = setup('rule');
   await ready();
   expect(screen.getByRole('combobox', { name: R.workspace }).textContent).toContain('Saved work');
-  expect(screen.queryByRole('checkbox', { name: L.startWithoutMe })).toBeNull();
+  expect(screen.queryByRole('checkbox', { name: 'Start without me' })).toBeNull();
   expect(screen.queryByRole('button', { name: L.presets.hourly })).toBeNull();
   await chooseOption(screen.getByRole('combobox', { name: L.columnKey }), S.board.columns.inProgress);
   fireEvent.change(screen.getByLabelText(L.rulePrompt), { target: { value: 'Check the card' } });

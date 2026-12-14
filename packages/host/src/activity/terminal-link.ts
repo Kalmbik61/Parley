@@ -24,7 +24,7 @@ export function linkTerminalActivity(
       activity.setTerminalStatus(ref, null);
       const handle = pty.get(ref);
       if (handle?.provider === 'codex') activity.terminalStarted(ref);
-      else activity.processStarted(ref, handle?.startedAt);
+      else activity.processStarted(ref, handle?.startedAt, handle?.provider);
     }),
     pty.on('signal', (ref, signal) => activity.terminalSignal(ref, signal)),
     // Qwen Code readiness and startup screens (OSC 7501); the pty manager reports only the current process.

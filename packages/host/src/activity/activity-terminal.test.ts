@@ -4,10 +4,10 @@
  * хуки Claude Code, и дальше — тем же путём: `activity.changed`, внимание окна, уведомления macOS.
  */
 
-import { appendFile, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addSession,
   createWork,
@@ -138,6 +138,256 @@ const READY: CodexSignal = { kind: 'ready' };
 const ACTION: CodexSignal = { kind: 'needs-you', reason: 'action-required', detail: null };
 /** OSC 9 «Approval requested: ls -la» — то, что печатает `STUB_APPROVAL` перед заголовком Action Required. */
 const APPROVAL: CodexSignal = { kind: 'needs-you', reason: 'approval-requested', detail: 'ls -la' };
+
+it('keeps a scheduled Codex approval out of activity broadcasts and listeners', async () => {
+  const { ref } = await codexSession();
+  const { ref: manual } = await codexSession();
+  const work = await works();
+  const refused: string[] = [];
+  const service = activity(work, {
+    refuseScheduledPrompt: (candidate, kind) => {
+      if (candidate.workId !== ref.workId) return false;
+      refused.push(kind);
+      return true;
+    },
+  });
+  await service.start();
+  const needs: SessionRef[] = [];
+  service.onChange((candidate, live) => {
+    if (live.activity.need !== null) needs.push(candidate);
+  });
+  service.terminalStarted(ref);
+  service.terminalStarted(manual);
+  service.terminalSignal(ref, APPROVAL);
+  service.terminalSignal(manual, APPROVAL);
+  expect(refused).toEqual(['approval']);
+  expect(changes(ref)).not.toContain('blocked');
+  expect(changes(manual)).toContain('blocked');
+  expect(needs).toEqual([manual]);
+});
+
+it('consumes a scheduled Notification from the journal without publishing its text', async () => {
+  const { ref, workId } = await codexSession({ provider: 'claude', eventsDir: true });
+  const work = await works();
+  const kinds: string[] = [];
+  const service = activity(work, {
+    refuseScheduledPrompt: (candidate, kind) => {
+      if (candidate.workId !== workId) return false;
+      kinds.push(kind);
+      return true;
+    },
+  });
+  await service.start();
+  await writeFile(path.join(workPaths(project, workId).events, `${ref.sessionId}.jsonl`), JSON.stringify({
+    hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'private tool argument',
+  }) + '\n');
+  await waitFor(() => kinds.includes('approval'));
+  expect(changes(ref)).not.toContain('blocked');
+  expect(JSON.stringify(broadcasts)).not.toContain('private tool argument');
+});
+
+it('keeps an unattended Codex startup wait away from notifications', async () => {
+  const { ref } = await codexSession();
+  const work = await works();
+  const startupWaits: SessionRef[] = [];
+  const service = activity(work, {
+    startupWaitMs: 15,
+    suppressScheduledStartup: candidate => {
+      startupWaits.push(candidate);
+      return true;
+    },
+  });
+  await service.start();
+  service.terminalStarted(ref);
+  await waitFor(() => startupWaits.length > 0);
+  expect(broadcasts.some(event => event.event === 'host.notice')).toBe(false);
+  expect(changes(ref)).not.toContain('blocked');
+});
+
+describe('scheduled Session startup deadline', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([
+    { provider: 'claude', worktree: true }, { provider: 'claude', worktree: false },
+    { provider: 'glm', worktree: false }, { provider: 'codex', worktree: false },
+    { provider: 'qwen', worktree: false }, { provider: 'opencode', worktree: false },
+    { provider: 'kimi', worktree: false }, { provider: 'grok', worktree: false },
+  ])('ends a silent $provider startup (worktree=$worktree) without asking the human', async ({ provider, worktree }) => {
+    const { ref } = await codexSession({ provider });
+    if (worktree) {
+      await updateMap(project, ref.workId, (map) => {
+        map.sessions[0]!.worktree = {
+          path: path.join(project, 'worktree'), branch: 'test', base: 'main', createdAt: new Date().toISOString(),
+        };
+      });
+    }
+    const timedOut = vi.fn();
+    const service = activity(await works(), {
+      startupWaitMs: 20_000, isScheduledSession: () => true, onScheduledStartupTimeout: timedOut,
+    });
+    await service.start();
+    vi.useFakeTimers();
+    if (provider === 'codex') service.terminalStarted(ref);
+    else service.processStarted(ref);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(timedOut).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(timedOut.mock.calls).toEqual([[ref, 20_000]]);
+    expect(broadcasts.filter(event => event.event === 'host.notice')).toEqual([]);
+    expect(changes(ref)).not.toContain('blocked');
+  });
+
+  it('starts the deadline before the session appears in the snapshot and cancels it on readiness, exit, replacement and stop', async () => {
+    const timedOut = vi.fn();
+    const service = activity(await works(), {
+      startupWaitMs: 20, isScheduledSession: () => true, onScheduledStartupTimeout: timedOut,
+    });
+    await service.start();
+    const ref = { projectPath: project, workId: 'w-9999', sessionId: 's-01' };
+    vi.useFakeTimers();
+
+    service.processStarted(ref);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(timedOut.mock.calls).toEqual([[ref, 20]]);
+    timedOut.mockClear();
+
+    service.processStarted(ref);
+    service.scheduledStartupReady(ref);
+    await vi.advanceTimersByTimeAsync(20);
+    service.terminalStarted(ref);
+    service.terminalStopped(ref);
+    await vi.advanceTimersByTimeAsync(20);
+
+    service.terminalStarted(ref);
+    await vi.advanceTimersByTimeAsync(19);
+    service.terminalStarted(ref);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(timedOut).not.toHaveBeenCalled();
+    expect(service.waitingForScheduledStartup(ref)).toBe(true);
+    await service.stop();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(timedOut).not.toHaveBeenCalled();
+    expect(service.waitingForScheduledStartup(ref)).toBe(false);
+  });
+
+  it('gives native Kimi time for its bootstrap without treating a bootstrap error as a permission prompt', async () => {
+    const { ref } = await codexSession({ provider: 'kimi' });
+    const timedOut = vi.fn();
+    const refused = vi.fn();
+    const service = createActivityService(fakeHost(), await works(), {
+      silenceThresholdMs: 30_000, claudeRoot, codexRoot,
+      isScheduledSession: () => true, onScheduledStartupTimeout: timedOut, refuseScheduledPrompt: refused,
+    });
+    services.push(service);
+    await service.start();
+    vi.useFakeTimers();
+    service.processStarted(ref, Date.now(), 'kimi');
+    service.kimiActivity(ref, 'blocked');
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(timedOut).not.toHaveBeenCalled();
+    expect(refused).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(timedOut.mock.calls).toEqual([[ref, 60_000]]);
+  });
+
+  it.each([
+    { provider: 'codex', signal: (a: ActivityService, ref: SessionRef) => a.terminalSignal(ref, READY) },
+    { provider: 'qwen', signal: (a: ActivityService, ref: SessionRef) =>
+      a.qwenStatus(ref, { state: 'working', kind: null, msg: null }) },
+    { provider: 'kimi', signal: (a: ActivityService, ref: SessionRef) => a.kimiActivity(ref, 'working') },
+    { provider: 'grok', signal: (a: ActivityService, ref: SessionRef) => a.grokActivity(ref, 'ready') },
+  ])('does not limit the runtime of a responding $provider process', async ({ provider, signal }) => {
+    const { ref } = await codexSession({ provider });
+    const timedOut = vi.fn();
+    const service = activity(await works(), {
+      startupWaitMs: 20, isScheduledSession: () => true, onScheduledStartupTimeout: timedOut,
+    });
+    await service.start();
+    vi.useFakeTimers();
+    if (provider === 'codex') service.terminalStarted(ref);
+    else service.processStarted(ref);
+    signal(service, ref);
+    expect(service.waitingForScheduledStartup(ref)).toBe(false);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(timedOut).not.toHaveBeenCalled();
+  });
+
+  it('counts a fresh OpenCode startup event and ignores an old event on resume', async () => {
+    const { ref, workId } = await codexSession({ provider: 'opencode', eventsDir: true });
+    const file = path.join(workPaths(project, workId).events, `${ref.sessionId}.jsonl`);
+    const old = new Date(Date.now() - 60_000);
+    const startup = (at: Date) => JSON.stringify({ hook_event_name: 'SessionStart', timestamp: at.toISOString() }) + '\n';
+    await writeFile(file, startup(old));
+    await utimes(file, old, old);
+    const timedOut = vi.fn();
+    const service = activity(await works(), {
+      startupWaitMs: 4000, isScheduledSession: () => true, onScheduledStartupTimeout: timedOut,
+    });
+    await service.start();
+    await waitFor(() => service.get(ref)?.activity.lastEventAt != null);
+    service.processStarted(ref);
+    expect(service.waitingForScheduledStartup(ref)).toBe(true);
+    await appendFile(file, startup(new Date()));
+    await touchMap(workId);
+    await waitFor(() => !service.waitingForScheduledStartup(ref));
+    expect(timedOut).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Claude startup deadline when the first journal read mixes an old SessionStart and a fresh Notification', async () => {
+    const { ref, workId } = await codexSession({ provider: 'claude', providerSessionId: 'claude-resume', eventsDir: true });
+    const file = path.join(workPaths(project, workId).events, `${ref.sessionId}.jsonl`);
+    const old = new Date(Date.now() - 60_000);
+    await writeFile(file, '{"hook_event_name":"SessionStart","source":"startup"}\n');
+    await utimes(file, old, old);
+    const timedOut = vi.fn();
+    const service = activity(await works(), {
+      startupWaitMs: 20_000, isScheduledSession: () => true, onScheduledStartupTimeout: timedOut,
+    });
+    vi.useFakeTimers();
+    service.processStarted(ref);
+    const fresh = new Date(Date.now() + 1000);
+    await appendFile(file, '{"hook_event_name":"Notification","notification_type":"idle_prompt"}\n');
+    await utimes(file, fresh, fresh);
+    await service.start();
+
+    await vi.waitFor(() => expect(service.get(ref)?.activity.lastEventAt).toBe(fresh.toISOString()));
+    expect(service.waitingForScheduledStartup(ref)).toBe(true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(timedOut.mock.calls).toEqual([[ref, 20_000]]);
+
+    service.processStarted(ref);
+    expect(service.waitingForScheduledStartup(ref)).toBe(true);
+    service.scheduledStartupReady(ref); // The host calls this on the current process's HTTP SessionStart.
+    expect(service.waitingForScheduledStartup(ref)).toBe(false);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(timedOut).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { type: 'system', fields: { subtype: 'stop_hook_summary' }, waiting: true },
+    { type: 'assistant', fields: { message: { role: 'assistant', content: 'current turn' } }, waiting: false },
+  ])('uses the Claude transcript work record time for scheduled startup ($type)', async ({ type, fields, waiting }) => {
+    const id = 'claude-resume';
+    const { ref } = await codexSession({ provider: 'claude', providerSessionId: id });
+    const dir = path.join(claudeRoot, '-project');
+    await mkdir(dir);
+    const file = path.join(dir, `${id}.jsonl`);
+    const spawnedAt = Date.now();
+    const old = new Date(spawnedAt - 60_000).toISOString();
+    const fresh = new Date(spawnedAt + 1000).toISOString();
+    const record = (type: string, timestamp: string, fields: Record<string, unknown>): string =>
+      `${JSON.stringify({ type, sessionId: id, timestamp, ...fields })}\n`;
+    await writeFile(file,
+      record('user', old, { message: { role: 'user', content: 'previous turn' } }) +
+      record(type, fresh, fields),
+    );
+    const service = activity(await works(), { isScheduledSession: () => true });
+    service.processStarted(ref, spawnedAt);
+    await service.start();
+    expect(await service.historyLog({ provider: 'claude', providerSessionId: id }, true)).toEqual({ file, root: claudeRoot });
+    expect(service.waitingForScheduledStartup(ref)).toBe(waiting);
+  });
+});
 
 function changes(ref: SessionRef): string[] {
   return broadcasts

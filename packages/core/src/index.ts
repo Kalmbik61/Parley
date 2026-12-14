@@ -525,6 +525,7 @@ export {
   UNTITLED_WORK,
 } from './work/launch.js';
 export type { LaunchOptions, LaunchPlan, NewSessionResult, ProviderMcpLaunchPlan, StartedProcess } from './work/launch.js';
+export { scheduledClaudeProjectTrusted, scheduledClaudeStateFile } from './work/scheduled-session.js';
 export { querySpawnLimits, validateSpawnBudget, SpawnBudgetError } from './work/session-layer.js';
 export type { SpawnLimits } from './work/session-layer.js';
 export { grantTrust, isTrusted, listTrust, readTrust, revokeTrust, trustFilePath, trustKey } from './work/trust.js';

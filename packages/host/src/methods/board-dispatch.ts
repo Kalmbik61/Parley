@@ -9,13 +9,14 @@ import { requestLocale, type AnyHandler, type Handler, type RequestInfo } from '
 import { knownMap } from '../backlog/take-card.js';
 import { HostError } from '../errors.js';
 import { hostText, storedHostText } from '../host-text.js';
+import { readBoardResultDiff } from './board-result-diff.js';
 
 type LookupAgent = (stem: string) => NonNullable<DispatchView['agent']> | null;
 
 export interface BoardDispatchMethodDeps {
   lookupAgent?: LookupAgent;
   dispatcher: Pick<BoardDispatcher, 'delegate' | 'startRule' | 'cancel' | 'startNow' | 'retry' | 'keepWaiting' | 'clear' | 'list'>;
-  /** Запись по номеру: нужна только `retry`, чтобы отличить «попытки кончились» от «записи нет». */
+  /** Запись по номеру для повтора и чтения сохранённого результата. */
   get(rowId: string): DispatchRow | null;
   log?(line: string): void;
 }
@@ -39,7 +40,8 @@ function viewInput(row: DispatchRow, locale: AppLocale | undefined, lookupAgent?
   const prefix = 'parley:';
   return {
     id: row.id, cardProjectPath: row.cardProjectPath, workProjectPath: row.workProjectPath, cardId: row.cardId, workId: row.workId,
-    trigger: row.trigger, target: row.target, provider: row.provider, model: row.model, worktree: row.worktree, prompt: row.prompt,
+    trigger: row.trigger, target: row.target, provider: row.provider, model: row.model, worktree: row.worktree,
+    prompt: row.trigger === 'schedule' ? '' : row.prompt,
     state: row.state, reason: row.reason, detail: detailFor(row, locale), startAt: row.startAt, attempts: row.attempts, label: row.label,
     ...(role.startsWith(prefix) ? { agent: lookupAgent?.(role.slice(prefix.length)) ?? null } : {}),
     runRef: row.runRef, lastSeenAt: row.lastSeenAt, doneAt: row.doneAt, createdAt: row.createdAt, updatedAt: row.updatedAt,
@@ -122,5 +124,6 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
     'board.dispatch.retry': retry as AnyHandler,
     'board.dispatch.keepWaiting': (async ({ rowId }, request) => answer(dispatcher.keepWaiting(rowId), request)) as Handler<'board.dispatch.keepWaiting'> as AnyHandler,
     'board.dispatch.clear': (async ({ rowId }, request) => answer(dispatcher.clear(rowId), request)) as Handler<'board.dispatch.clear'> as AnyHandler,
+    'board.dispatch.resultDiff': (async ({ rowId }) => readBoardResultDiff(deps.get(rowId))) as Handler<'board.dispatch.resultDiff'> as AnyHandler,
   };
 }

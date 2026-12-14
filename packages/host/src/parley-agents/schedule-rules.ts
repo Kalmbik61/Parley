@@ -29,7 +29,7 @@ const MINUTE_MS = 60_000;
 export const SCHEDULE_STATES = ['active', 'paused'] as const;
 export type ScheduleState = (typeof SCHEDULE_STATES)[number];
 
-export const PAUSE_REASONS = ['human', 'failures', 'needs-human', 'expired', 'agent-changed', 'agent-missing', 'tool-escape', 'workspace-archived', 'dispatch-failed', 'needs-you'] as const;
+export const PAUSE_REASONS = ['human', 'failures', 'needs-human', 'expired', 'agent-changed', 'agent-missing', 'tool-escape', 'workspace-archived', 'dispatch-failed', 'needs-you', 'session-unavailable', 'target-unavailable', 'resave-required'] as const;
 export type PauseReason = (typeof PAUSE_REASONS)[number];
 
 export const SKIP_REASONS = ['previous-card-open', 'previous-run-alive', 'memory', 'daily-budget', 'limit-near'] as const;
@@ -53,6 +53,8 @@ export interface AgentSchedule {
   workId: string | null;
   expiresDays: ScheduleExpiryDays;
   startWithoutMe: boolean;
+  /** Явное согласие на полные права сессионного таймера. */
+  sessionAccess?: 'full';
   maxMinutes: number;
   state: ScheduleState;
   pauseReason: PauseReason | null;
@@ -71,19 +73,31 @@ export type TickDecision =
   | { kind: 'skip'; reason: SkipReason }
   | { kind: 'run' };
 
-export function sessionTimingAllowed(when: ScheduleWhen | null, startWithoutMe: boolean): boolean {
-  return startWithoutMe && when !== null && (!('every' in when) || when.every >= 1440);
+type ScheduleRevision = Omit<AgentSchedule, 'nextDueAt' | 'updatedAt' | 'state' | 'pauseReason' | 'failures'>;
+
+/** Поля запуска и срок согласия. Тик, пауза и результаты не меняют сохранённое задание. */
+export function scheduleRevision(schedule: AgentSchedule): ScheduleRevision {
+  const saved: ScheduleRevision & Partial<AgentSchedule> = { ...schedule };
+  delete saved.nextDueAt;
+  delete saved.updatedAt;
+  delete saved.state;
+  delete saved.pauseReason;
+  delete saved.failures;
+  return saved;
 }
 
 export interface TickInput {
   schedule: AgentSchedule;
   /** Настенные часы, мс. */
   now: number;
+  runNow?: boolean;
   /** Хеш файла агента сейчас; `null` — файла нет или он неверный. */
   agentHash: string | null;
   /** У расписания есть запуск `queued` или `running`. */
   alive: boolean;
-  card?: { eligible: boolean; alive: boolean };
+  card?: boolean;
+  cardAlive?: boolean;
+  blocked?: PauseReason | null;
   /** `runs.spentMinutes(now - RUN_SPENT_WINDOW_MS)`. */
   spentMinutes: number;
   /** Лимиты провайдера расписания (`LimitsService.get`); `null` — данных нет. */
@@ -101,15 +115,15 @@ export interface TickInput {
 export function tickDecision(input: TickInput): TickDecision {
   const { schedule, now } = input;
   // 1. не активно или срок не настал; сравнение с отрицанием, чтобы нечитаемая дата тоже давала `wait`
-  if (schedule.kind === 'column' || schedule.state !== 'active' || !(Date.parse(schedule.nextDueAt) <= now)) return { kind: 'wait' };
+  if (schedule.kind === 'column' || schedule.state !== 'active' || (!input.runNow && !(Date.parse(schedule.nextDueAt) <= now))) return { kind: 'wait' };
   // 2. срок действия вышел (отрицание: нечитаемая дата — тоже «вышел»); раньше пропусков, поэтому истёкшее расписание с живым запуском встаёт на паузу
   if (!(now < Date.parse(schedule.expiresAt))) return { kind: 'pause', reason: 'expired' };
   // 3. файл агента пропал или изменился
   if (input.agentHash === null || input.agentHash === '') return { kind: 'pause', reason: 'agent-missing' };
   if (input.agentHash !== schedule.agentHash) return { kind: 'pause', reason: 'agent-changed' };
   // 4. прошлый запуск ещё жив
-  if (input.card && !input.card.eligible) return { kind: 'pause', reason: 'dispatch-failed' };
-  if (input.card?.alive) return { kind: 'skip', reason: 'previous-card-open' };
+  if (input.blocked) return { kind: 'pause', reason: input.blocked };
+  if (input.cardAlive) return { kind: 'skip', reason: 'previous-card-open' };
   if (input.alive) return { kind: 'skip', reason: 'previous-run-alive' };
   // 5. память машины под давлением
   if (input.pressure === 'critical') return { kind: 'skip', reason: 'memory' };

@@ -11,7 +11,14 @@ import type { TabSpec } from '../../shared/layout-types.js';
 import { tabId } from '../layout/ids.js';
 import { useLayoutStore } from '../layout/store.js';
 import { groups, openTab, updateTab } from '../layout/tree.js';
+import { roomKey } from '../lib/room-view.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
+import { builderHiddenKey, useParleyAgentsStore } from '../parley-agents/agents-store.js';
+import { useAgentGroups } from '../sidebar/agent-groups.js';
+import { isLiveOwnSession, workRows, type CardRow } from '../sidebar/sort.js';
+import { showSwarm } from '../sidebar/SwarmRow.js';
+import { sidebarEntry } from '../sidebar/use-sidebar-sections.js';
+import { showArchivedRooms, showClosedSessions } from '../sidebar/WorkCard.js';
 import { terminalSurfaces, type TerminalSurfaceHandle } from '../terminal/surface-registry.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
@@ -29,6 +36,7 @@ export interface FocusTargetDeps {
   works: readonly WindowWorkEntry[];
   setActiveWork(workKey: string): void;
   openTab(workKey: string, tab: TabSpec): void; // apply(workKey, l => openTab(l, tab)); до hydrate — очередь (2.2)
+  revealSession?(entry: WindowWorkEntry, workKey: string, sessionId: string): void;
   /**
    * true, когда вкладка — активная в своей группе отрисованной раскладки активной работы, а у терминала
    * поверхность видима (visibleSessionRefs: inert уже снят) и есть в terminalSurfaces. Подписка на сторы,
@@ -40,7 +48,7 @@ export interface FocusTargetDeps {
 }
 
 /** Вкладка цели; null — работы, сессии или комнаты уже нет. */
-function targetTab(target: FocusTarget, works: readonly WindowWorkEntry[]): { workKey: string; tab: TabSpec } | null {
+function targetTab(target: FocusTarget, works: readonly WindowWorkEntry[]): { entry: WindowWorkEntry; workKey: string; tab: TabSpec } | null {
   const projectPath = target.kind === 'session' ? target.ref.projectPath : target.projectPath;
   const workId = target.kind === 'session' ? target.ref.workId : target.workId;
   const entry = works.find((item) => item.projectPath === projectPath && item.map.work.id === workId);
@@ -49,14 +57,15 @@ function targetTab(target: FocusTarget, works: readonly WindowWorkEntry[]): { wo
   switch (target.kind) {
     case 'session': {
       const { sessionId } = target.ref;
-      if (!entry.map.sessions.some((session) => session.id === sessionId)) return null;
-      return { workKey: key, tab: { kind: 'terminal', id: tabId.terminal(sessionId), sessionId, ...(target.view !== undefined ? { view: target.view } : {}) } };
+      const session = entry.map.sessions.find((session) => session.id === sessionId);
+      if (session === undefined || isLiveOwnSession(session)) return null;
+      return { entry, workKey: key, tab: { kind: 'terminal', id: tabId.terminal(sessionId), sessionId, ...(target.view !== undefined ? { view: target.view } : {}) } };
     }
     case 'mail':
-      return { workKey: key, tab: { kind: 'mail', id: tabId.mail() } };
+      return { entry, workKey: key, tab: { kind: 'mail', id: tabId.mail() } };
     case 'room':
       if (!entry.map.rooms.some((room) => room.id === target.roomId)) return null;
-      return { workKey: key, tab: { kind: 'room', id: tabId.room(target.roomId), roomId: target.roomId } };
+      return { entry, workKey: key, tab: { kind: 'room', id: tabId.room(target.roomId), roomId: target.roomId } };
   }
 }
 
@@ -65,6 +74,7 @@ export function applyFocusTarget(target: FocusTarget, deps: FocusTargetDeps): bo
   const found = targetTab(target, deps.works);
   if (found === null) return false;
   const { workKey, tab } = found;
+  if (target.kind === 'session') deps.revealSession?.(found.entry, workKey, target.ref.sessionId);
   deps.setActiveWork(workKey);
   // Работа ещё не показывалась — операция ждёт её `hydrate` в очереди (2.2).
   deps.openTab(workKey, tab);
@@ -79,6 +89,46 @@ export function applyFocusTarget(target: FocusTarget, deps: FocusTargetDeps): bo
     surface?.focus();
   });
   return true;
+}
+
+/** Раскрывает путь до строки Parley-агента, в том числе когда его строка находится в комнате или рое. */
+function revealAgentSession(entry: WindowWorkEntry, key: string, sessionId: string): void {
+  const listed = sidebarEntry(entry, builderHiddenKey(useParleyAgentsStore.getState()));
+  if (!listed.map.sessions.some((session) => session.id === sessionId && session.role?.source === 'parley')) return;
+  const { main, agents, closedAgents, closed, archived } = workRows(listed.map);
+  const contains = (row: CardRow): boolean => {
+    switch (row.kind) {
+      case 'session': return row.session.id === sessionId;
+      case 'room': return row.members.some((member) => member.id === sessionId);
+      case 'swarm': return row.members.some((member) => member.session?.id === sessionId);
+    }
+  };
+  const inClosedAgents = closedAgents.some(contains);
+  const inAgents = inClosedAgents || agents.some(contains);
+  const mainRow = main.find(contains);
+  const closedRow = mainRow === undefined && !inAgents ? closed.find(contains) : undefined;
+  const archivedRow = mainRow === undefined && !inAgents && closedRow === undefined ? archived.find(contains) : undefined;
+  const row = mainRow ?? closedRow ?? archivedRow;
+  if (!inAgents && row === undefined) return;
+
+  const { projectPath, map } = entry;
+  const { ui, patchUi, setProjectArchivedShown, setRoomExpanded } = useUiStore.getState();
+  if (ui.collapsedProjects.includes(projectPath)) {
+    patchUi({ collapsedProjects: ui.collapsedProjects.filter((project) => project !== projectPath) });
+  }
+  if (map.work.status === 'done' && !ui.showDoneWorks) patchUi({ showDoneWorks: true });
+  if (map.work.status === 'archived') {
+    if (ui.hiddenProjects.includes(projectPath)) {
+      patchUi({ hiddenProjects: ui.hiddenProjects.filter((project) => project !== projectPath) });
+    }
+    setProjectArchivedShown(projectPath, true);
+  }
+  if (inAgents) useAgentGroups.getState().showAgents(key, true);
+  if (inClosedAgents) useAgentGroups.getState().showClosedAgents(key, true);
+  if (closedRow !== undefined) showClosedSessions(key, true);
+  if (archivedRow !== undefined) showArchivedRooms(key, true);
+  if (row?.kind === 'room') setRoomExpanded(roomKey(key, row.room.id), true);
+  if (row?.kind === 'swarm') showSwarm(`${key}/${row.swarm.id}`, true);
 }
 
 function tabElement(workKey: string, id: string): HTMLElement | undefined {
@@ -147,6 +197,7 @@ export function whenShown(workKey: string, tab: TabSpec, signal?: AbortSignal): 
 export function buildFocusTargetDeps(signal?: AbortSignal): FocusTargetDeps {
   return {
     works: useWorksStore.getState().entries,
+    revealSession: revealAgentSession,
     setActiveWork: (key) => useLayoutStore.getState().setActiveWork(key),
     openTab: (key, tab) => {
       useLayoutStore.getState().apply(key, (layout) => {

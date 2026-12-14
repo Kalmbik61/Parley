@@ -91,7 +91,7 @@ export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
   const opened = openKey === null ? null : (all.find(card => cardKey(card) === openKey) ?? null);
 
   const infoFor = (card: BoardCard) =>
-    card.state === 'in-progress' || card.state === 'review' || opened === card
+    card.state !== 'review' && (card.state === 'in-progress' || opened === card)
       ? targetInfo(resolveTaken(card.item.taken, card.project, entries), activity, now)
       : null;
   const ruleFor = (card: BoardCard): ScheduleView | undefined => {

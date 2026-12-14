@@ -688,13 +688,14 @@ describe('providers.list: agentModes — готовность режимов а�
   it('у Codex agentRuns и reads говорят одно и то же и при закрытой песочнице', async () => {
     process.env['PARLEY_CODEX_BIN'] = process.execPath;
     extraEnv.push('PARLEY_CODEX_BIN');
-    await boot();
     const versions: ProviderVersions = { ready: Promise.resolve(), get: () => '9.0.0', fresh: async () => '9.0.0' };
     const sandbox = async (): Promise<OwnSandboxProblem> => ({ kind: 'failed', reason: 'probe write-home failed' });
     const { providers } = await createProvidersList(versions, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, sandbox)({}, {} as RequestInfo);
     const codex = providers.find(row => row.id === 'codex')!;
     expect(codex.agentRuns).toBe(false);
     expect(codex.agentRunsReason).toBe(codex.agentModes?.reads.ok === false ? codex.agentModes.reads.reason : undefined);
+    expect(codex.agentModes?.session).toBeDefined();
+    expect(codex).not.toHaveProperty('scheduledSession');
   });
 
   it('own у Claude с адресом (12.5): та же нижняя версия; адрес, который прокси не пропустит, — отказ раньше готовности', async () => {

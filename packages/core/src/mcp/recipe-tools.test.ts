@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createParleyServer, sessionMcpExtraToolNames } from './tools.js';
+import { createParleyServer, createToolRunner, sessionMcpExtraToolNames } from './tools.js';
 import { START_RECIPE_TOOL } from './recipe-tools.js';
 
 const TOKEN = 'ab'.repeat(32);
@@ -29,11 +29,13 @@ async function startEndpoint(): Promise<string> {
   return `http://127.0.0.1:${(endpoint.address() as AddressInfo).port}/agent/browser`;
 }
 
-async function connect(url?: string, sessionId: string | null = 's-01'): Promise<Client> {
-  const server = createParleyServer({
+async function connect(url?: string, sessionId: string | null = 's-01', recipeTool?: 'off'): Promise<Client> {
+  const context = {
     projectPath: '/fixture', workId: 'w-01', workDir: '/fixture/.parley/works/w-01', sessionId, channel: false,
     ...(url === undefined ? {} : { agent: { url, token: TOKEN } }),
-  });
+    ...(recipeTool === undefined ? {} : { recipeTool }),
+  };
+  const server = createParleyServer(context, createToolRunner({ ...context, sessionId: null }));
   const client = new Client({ name: 'test', version: '1' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -66,15 +68,7 @@ describe('start_recipe MCP', () => {
 
   it('recipeTool=off: start_recipe не в списке, а вызов по имени идёт на хост и возвращает его отказ', async () => {
     const url = await startEndpoint();
-    const server = createParleyServer({
-      projectPath: '/fixture', workId: 'w-01', workDir: '/fixture/.parley/works/w-01', sessionId: 's-01', channel: false,
-      agent: { url, token: TOKEN }, recipeTool: 'off',
-    });
-    const client = new Client({ name: 'test', version: '1' });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await server.connect(serverTransport);
-    await client.connect(clientTransport);
-    opened.push({ client, server });
+    const client = await connect(url, 's-01', 'off');
     const names = (await client.listTools()).tools.map(tool => tool.name);
     expect(names).not.toContain('start_recipe');
     expect(names).toContain('create_session');
@@ -85,15 +79,7 @@ describe('start_recipe MCP', () => {
 
   it('sessionMcpExtraToolNames({ recipeHidden }) — те же добавки, что объявляет сервер с recipeTool=off, без start_recipe', async () => {
     const url = await startEndpoint();
-    const server = createParleyServer({
-      projectPath: '/fixture', workId: 'w-01', workDir: '/fixture/.parley/works/w-01', sessionId: 's-01', channel: false,
-      agent: { url, token: TOKEN }, recipeTool: 'off',
-    });
-    const client = new Client({ name: 'test', version: '1' });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await server.connect(serverTransport);
-    await client.connect(clientTransport);
-    opened.push({ client, server });
+    const client = await connect(url, 's-01', 'off');
     const listed = (await client.listTools()).tools.map(tool => tool.name);
     const hidden = sessionMcpExtraToolNames({ recipeHidden: true });
     expect(hidden).not.toContain('start_recipe');

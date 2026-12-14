@@ -5,7 +5,6 @@ import type { AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { useHostStore } from '../store/host.js';
-import { useProvidersStore } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { hostMethods } from '../lib/capabilities.js';
 import type { AgentsSection } from '../../shared/ui-types.js';
@@ -14,7 +13,7 @@ import { AgentForm } from './AgentForm.js';
 import type { AgentInitialDraft } from './agent-draft.js';
 import { AgentGallery } from './AgentGallery.js';
 import { AgentStart } from './AgentStart.js';
-import { isBy, useParleyAgentsStore } from './agents-store.js';
+import { isBy, subscribeRunSessionChanges, useParleyAgentsStore } from './agents-store.js';
 import { BuilderCard } from './BuilderPanel.js';
 import { ProposalStrip } from './ProposalStrip.js';
 import { RunDetails } from './RunDetails.js';
@@ -50,7 +49,6 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
   const loadProposals = useParleyAgentsStore(s => s.loadProposals);
   const loadRuns = useParleyAgentsStore(s => s.loadRuns);
   const loadSchedules = useParleyAgentsStore(s => s.loadSchedules);
-  const providers = useProvidersStore(s => s.providers);
   const hostStatus = useHostStore(s => s.status);
   const methods = hostMethods(hostStatus);
   const canRun = methods.has('agents.runNow');
@@ -60,7 +58,9 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
   const showProposals = methods.has('agents.proposals');
   const canBuild = showProposals && methods.has('sessions.create');
   const showSchedules = methods.has('agents.schedules');
-  const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRun, cancel: methods.has('agents.cancelRun'), history: methods.has('agents.scheduleHistory') };
+  const gallerySchedules = !showSchedules ? [] : budget === null || schedulesFailed ? null : schedules;
+  const canRunSchedule = showSchedules && methods.has('agents.runScheduleNow');
+  const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRunSchedule, cancel: methods.has('agents.cancelRun'), history: methods.has('agents.scheduleHistory') };
 
   const agentsSection = useUiStore(s => s.ui.agentsSection);
   const patchUi = useUiStore(s => s.patchUi);
@@ -90,6 +90,10 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
   }, [builder]);
 
   const [activityRefresh, setActivityRefresh] = useState(0);
+  useEffect(() => {
+    if (!listOnScreen || !showActivity || section !== 'runs') return;
+    return subscribeRunSessionChanges(bridge, () => setActivityRefresh(value => value + 1));
+  }, [bridge, listOnScreen, section, showActivity]);
   const refresh = (): void => { void load(bridge); if (showProposals) void loadProposals(bridge); if (!showActivity && showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); };
   useEffect(() => {
     if (!listOnScreen) return;
@@ -167,12 +171,16 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
             )}
             {builder !== null && <BuilderCard builder={builder} onOpen={() => setStart(true)} />}
             <ProposalStrip bridge={bridge} proposals={toReview} onEdit={setProposalForm} />
+            {gallerySchedules === null && agents.length > 0 && (schedulesFailed
+              ? <p role="alert" className="text-sm text-destructive">{S.parleyAgents.schedules.readFailed}</p>
+              : <p role="status" className="text-sm text-muted-foreground">{S.parleyAgents.schedules.loading}</p>)}
             <AgentGallery
               bridge={bridge}
               agents={agents}
-              schedules={schedules}
-              providers={providers}
+              schedules={gallerySchedules}
               canRun={canRun}
+              canRunSchedule={canRunSchedule}
+              onViewSchedules={() => setSection('schedules')}
               canSchedule={showSchedules && scheduleCan.save}
               onNew={() => setStart(true)}
               onRun={setRunNow}

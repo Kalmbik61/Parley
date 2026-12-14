@@ -464,10 +464,11 @@ describe('_meta.threadId → providerSessionId', () => {
     expect(await providerSessionId('s-01')).toBeNull();
   });
 
-  it('сессии нет в карте — вызов инструмента не падает из-за привязки', async () => {
+  it('сессии нет в карте — инструмент отказывает до привязки', async () => {
     const client = await connect('s-77');
     const result = await call(client, { threadId: THREAD });
-    expect(result.isError).not.toBe(true);
+    expect(result.isError).toBe(true);
+    expect(await providerSessionId('s-01')).toBeNull();
   });
 
   it('привязка сделана — карта больше не переписывается (её читают наблюдатели окна)', async () => {

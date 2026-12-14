@@ -78,6 +78,7 @@ interface Options {
   transport?: (opts: GrokTransportOptions) => Transport;
   observeAuth?: (signedIn: boolean) => void;
   activity?: (ref: SessionRef, state: NativeActivity) => void;
+  refuseScheduledPrompt?(ref: SessionRef, kind: 'approval' | 'question'): boolean;
   onState?: (ref: SessionRef, state: GrokRuntimeState | null) => void;
 }
 
@@ -213,6 +214,8 @@ export function createGrokSessions(options: Options) {
           },
           onRequest(request) {
             if (!owns(run) || run.stopping) return;
+            const kind = request.method === '_x.ai/ask_user_question' ? 'question' : 'approval';
+            if (options.refuseScheduledPrompt?.(ref, kind) === true) return;
             run.pending.add(request.requestId);
             options.feed.grokRequest(ref, run.feedRun, request);
             options.activity?.(ref, 'blocked');

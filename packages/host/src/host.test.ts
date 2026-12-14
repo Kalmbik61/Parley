@@ -10,7 +10,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { connectRaw, hello, removeHome, tempHome, waitConnected } from '../test/helpers.js';
 import { agentColor, agentFileText, agentsDir, closeWorkDb, createRunStepsStore, processStartedAt, readGlobalParleyMd, workDb } from '@parley/core';
-import type { Params } from '@parley/protocol';
+import type { Params, SessionRef } from '@parley/protocol';
+import * as activityService from './activity/activity-service.js';
 import { createDispatchStore } from './board/dispatch-store.js';
 import { HostAlreadyRunning, SocketPathTooLong, startHost } from './host.js';
 import type { RunningHost } from './host.js';
@@ -197,6 +198,50 @@ describe('startHost', () => {
       expect(renamed[1]!.agent).toEqual({ ...metadata, stem: 'missing', name: 'New reviewer' });
     } finally {
       client.close();
+    }
+  });
+
+  it('refuses early Qwen sign-in only for the exact starting Session timer before the work snapshot arrives', async () => {
+    const activityFactory = vi.spyOn(activityService, 'createActivityService');
+    try {
+      const home = await tempTrackedHome();
+      const running = await startHost({ home });
+      hosts.push(running);
+      const activity = activityFactory.mock.results[0]!.value as activityService.ActivityService;
+      const store = createDispatchStore(workDb());
+      const ref = { projectPath: await realpath(home), workId: 'w-0001', sessionId: 's-01' };
+      const at = new Date().toISOString();
+      const insert = (sessionId: string, trigger: 'schedule' | 'run', copyPath: string | null) => store.insert({
+        cardProjectPath: ref.projectPath, workProjectPath: ref.projectPath, cardId: `b-${sessionId}`,
+        workId: ref.workId, runRef: `${ref.workId}/${sessionId}`, trigger, copyPath,
+        target: { kind: 'role', role: 'parley:reviewer' }, provider: 'qwen', model: null, worktree: false,
+        prompt: '', state: 'starting', reason: null, detail: '', startAt: at, attempts: 1, retries: 0,
+        returnTo: null, returnTries: 0, seenResult: null, seenSummaryHash: null, label: null,
+        lastSeenAt: null, ackAt: null, doneAt: null,
+      });
+      const scheduled = insert(ref.sessionId, 'schedule', null);
+      const manual = insert('s-02', 'run', null);
+      const own = insert('s-03', 'schedule', path.join(home, 'own-copy'));
+      const signIn = (candidate: SessionRef) => {
+        activity.processStarted(candidate);
+        activity.qwenStatus(candidate, { state: 'blocked', kind: 'auth', msg: 'Authentication required' });
+        return activity.qwenBlocked(candidate);
+      };
+
+      for (const candidate of [
+        { ...ref, projectPath: path.join(home, 'other-project') },
+        { ...ref, workId: 'w-0002' },
+        { ...ref, sessionId: 's-02' },
+        { ...ref, sessionId: 's-03' },
+      ]) expect(signIn(candidate)).toBe(true);
+      expect(store.get(manual.id)?.state).toBe('starting');
+      expect(store.get(own.id)?.state).toBe('starting');
+      expect(store.get(scheduled.id)?.state).toBe('starting');
+
+      expect(signIn(ref)).toBe(false);
+      expect(store.get(scheduled.id)).toMatchObject({ state: 'returning', reason: 'asked-question' });
+    } finally {
+      activityFactory.mockRestore();
     }
   });
 

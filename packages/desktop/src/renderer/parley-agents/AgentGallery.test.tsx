@@ -3,8 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentActivityItem, AgentColor, AgentMode, AgentSummary, ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { useHostStore } from '../store/host.js';
+import { useProvidersStore } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { TooltipProvider } from '../ui/tooltip.js';
 import { AgentGallery } from './AgentGallery.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 
@@ -35,7 +37,6 @@ const mount = (props: Partial<Parameters<typeof AgentGallery>[0]> = {}) => {
       bridge={bridge}
       agents={[agent('a'), agent('b'), agent('c')]}
       schedules={[schedule('s1', 'a'), schedule('s2', 'a'), schedule('s3', 'b')]}
-      providers={[]}
       canRun={false}
       canSchedule={false}
       onNew={onNew}
@@ -44,7 +45,8 @@ const mount = (props: Partial<Parameters<typeof AgentGallery>[0]> = {}) => {
       onEdit={onEdit}
       onDuplicate={onDuplicate}
       {...props}
-    />
+    />,
+    { wrapper: TooltipProvider },
   );
   return { bridge, onEdit, onRun, onSchedule, onNew, onDuplicate, ...view };
 };
@@ -56,7 +58,89 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useHostStore.setState({ status: { state: 'connecting' } });
+  useProvidersStore.setState({ providers: [] });
+  useUiStore.setState({ dark: false });
   useUiStore.getState().closeNewSessionDialog();
+});
+
+it('показывает значок Codex в обеих темах и подсказку по наведению и фокусу', async () => {
+  useProvidersStore.setState({ providers: [
+    { id: 'codex', label: 'Codex', available: true, version: null, limits: null },
+  ] });
+  mount({ agents: [agent('a', { provider: 'codex' })] });
+  const icon = screen.getByRole('img', { name: 'Codex' });
+  expect(icon.getAttribute('aria-label')).toBe('Codex');
+  expect(icon.tabIndex).toBe(0);
+  expect(icon.querySelector('img')?.getAttribute('src')).toMatch(/codex\.svg$/);
+  act(() => useUiStore.setState({ dark: true }));
+  expect(icon.querySelector('img')?.getAttribute('src')).toMatch(/codex-light\.svg$/);
+  expect(screen.queryByText('Codex')).toBeNull();
+
+  fireEvent.pointerMove(icon, { pointerType: 'mouse' });
+  expect((await screen.findByRole('tooltip')).textContent).toBe('Codex');
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('tooltip')).toBeNull();
+
+  act(() => icon.focus());
+  expect(document.activeElement).toBe(icon);
+  expect(screen.getByRole('tooltip').textContent).toBe('Codex');
+  act(() => screen.getByRole('button', { name: `${S.parleyAgents.edit}: Name a` }).focus());
+  expect(screen.queryByRole('tooltip')).toBeNull();
+});
+
+it('использует логотип пресета по id и название пользовательского провайдера в подписи', () => {
+  useProvidersStore.setState({ providers: [
+    { id: 'custom-office', label: 'Office gateway', available: true, version: null, limits: null,
+      custom: { kind: 'endpoint', preset: 'openrouter', baseUrl: 'https://example.test', auth: 'bearer',
+        models: {}, contextWindow: null, linkClaude: true, folder: '/test' } },
+  ] });
+  mount({ agents: [agent('a', { provider: 'custom-office' })] });
+  const icon = screen.getByRole('img', { name: 'Office gateway' });
+  expect(icon.querySelector('img')?.getAttribute('src')).toMatch(/openrouter\.svg$/);
+});
+
+it.each(['running', 'done'] as const)('ответ старого хоста: прежний Reads needs_human не скрывает более новый %s', (state) => {
+  const A = S.parleyAgents;
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods: ['agents.list', 'agents.activity'] } });
+  useParleyAgentsStore.setState({ activity: {
+    // agents.activity puts waits first, even when the Reads run has ended and the next run has started.
+    items: [
+      { kind: 'run', id: 'old', agent: 'a', title: 'Old task', source: { kind: 'schedule' }, state: 'waits',
+        startedAt: '2026-12-13T10:00:00.000Z', endedAt: '2026-12-13T10:01:00.000Z' },
+      { kind: 'run', id: 'new', agent: 'a', title: 'New task', source: { kind: 'schedule' }, state,
+        startedAt: '2026-12-13T11:00:00.000Z', ...(state === 'done' ? { endedAt: '2026-12-13T11:01:00.000Z' } : {}) },
+    ],
+    counters: { running: Number(state === 'running'), waits: 1, failed: 0 },
+  } });
+  mount({ agents: [agent('a')] });
+
+  const card = within(screen.getByRole('article'));
+  expect(card.queryByText(A.filterWaits)).toBeNull();
+  expect(card.getByText(state === 'running' ? A.filterWorking : A.runs.states.done!)).toBeTruthy();
+  expect(screen.getByRole('button', { name: `${A.filterWaits} (0)` })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: `${A.filterWorking} (${state === 'running' ? 1 : 0})` }));
+  expect(screen.queryAllByRole('article')).toHaveLength(state === 'running' ? 1 : 0);
+});
+
+it.each(['running', 'done'] as const)('показывает новое %s из сводки, когда в ленте осталась старая строка ожидания', state => {
+  const A = S.parleyAgents;
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods: ['agents.list', 'agents.activity'] } });
+  const activity = {
+    items: [{
+      kind: 'run', id: 'old', agent: 'a', title: 'Old task', source: { kind: 'run' }, state: 'waits',
+      startedAt: '2026-12-13T10:00:00.000Z',
+    } satisfies AgentActivityItem],
+    counters: { running: Number(state === 'running'), waits: 1, failed: 0 },
+    latestByAgent: { a: state },
+  };
+  useParleyAgentsStore.setState({ activity });
+  mount({ agents: [agent('a')] });
+
+  const card = within(screen.getByRole('article'));
+  expect(card.getByText(state === 'running' ? A.filterWorking : A.runs.states.done!)).toBeTruthy();
+  expect(card.queryByText(A.filterWaits)).toBeNull();
+  expect(screen.getByRole('button', { name: `${A.filterWaits} (0)` })).toBeTruthy();
+  expect(screen.getByRole('button', { name: `${A.filterWorking} (${state === 'running' ? 1 : 0})` })).toBeTruthy();
 });
 
 it('строка расписания на карточке — как в разделе Schedules: правило колонки и дни со временем', () => {
@@ -180,7 +264,7 @@ it('показывает только последнюю активность к
   const connect = (methods: string[]) => useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods } });
   connect(['agents.list', 'agents.activity']);
   useParleyAgentsStore.setState({ activity: {
-    items: [activity('a', 'running', 4), activity('b', 'waits', 3), activity('c', 'done', 2), activity('c', 'running', 1)],
+    items: [activity('b', 'waits', 3), activity('a', 'running', 4), activity('c', 'running', 1), activity('c', 'done', 2)],
     counters: { running: 2, waits: 1, failed: 0 },
   } });
   mount({ agents: [agent('a'), agent('b'), agent('c'), agent('d')] });

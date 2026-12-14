@@ -1,7 +1,8 @@
-import { useId, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ScheduleExpiryDays, ScheduleKind, ScheduleWhen } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
+import { useNow } from '../lib/use-now.js';
 import { Button } from '../ui/button.js';
 import { Dialog, DialogContent, DialogFooter, DialogTitle } from '../ui/dialog.js';
 import { Input } from '../ui/input.js';
@@ -11,7 +12,7 @@ import { hostSentence } from './run-text.js';
 import { FIT_LIST, RunTargetFields, TaskField, useRunTarget } from './RunTargetFields.js';
 import { useRunWorkspace } from './RunWorkspaceField.js';
 import {
-  localScheduleTime, nextRuns, runsPerDay, scheduleColumnText, SCHEDULE_DAYS, SCHEDULE_EVERY_MAX,
+  localScheduleDate, localScheduleTime, nextRuns, runsPerDay, scheduleColumnText, scheduleExpiry, SCHEDULE_DAYS, SCHEDULE_EVERY_MAX,
   SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULE_TASK_MAX, WORKDAYS,
 } from './schedule-text.js';
 
@@ -40,8 +41,9 @@ function initialPreset(when: ScheduleWhen | undefined): Preset {
 }
 
 export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onClose }: ScheduleFormProps): JSX.Element {
-  const F = S.parleyAgents.schedules.form;
-  const uid = useId();
+  const L = S.parleyAgents.schedules;
+  const F = L.form;
+  const now = useNow(60_000).getTime();
   const allAgents = useParleyAgentsStore(s => s.agents);
   // Р12: правило In progress — агенты `session` и `own`, правило Review — только `session`.
   const agents = columnRule === undefined ? allAgents
@@ -58,6 +60,7 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
   // Правило колонки — у агентов `session` и `own`; у `own` только In progress (Р12).
   const columnAgent = mode === 'session' || mode === 'own';
   const kind = columnRule !== undefined ? 'column' : columnAgent ? kindChoice : 'timer';
+  const sessionTimer = kind === 'timer' && mode === 'session';
   const columns = mode === 'own' ? (['in-progress'] as const) : COLUMNS;
   const [name, setName] = useState(initial?.name ?? '');
   const [task, setTask] = useState(initial?.task ?? '');
@@ -70,7 +73,6 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
   const [unit, setUnit] = useState<Unit>(() => initialMinutes % 1440 === 0 ? 'days' : initialMinutes % 60 === 0 ? 'hours' : 'minutes');
   const [every, setEvery] = useState(() => String(initialMinutes / UNIT_MINUTES[unit]));
   const [expiresDays, setExpiresDays] = useState<ScheduleExpiryDays>(initial?.expiresDays ?? SCHEDULE_EXPIRY_DAYS);
-  const [startWithoutMe, setStartWithoutMe] = useState(initial?.startWithoutMe ?? false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inflight = useRef(false);
@@ -78,9 +80,12 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
 
   const projectPath = columnRule?.projectPath ?? initial?.projectPath;
   const runTarget = useRunTarget(bridge, projectPath === undefined ? undefined : {
-    project: projectPath, provider: initial?.provider ?? '', model: initial?.model ?? null,
-  }, { kind: mode, preferredProvider: selectedAgent?.provider });
+    project: projectPath, provider: initial?.provider ?? null, model: initial?.model ?? null,
+  }, { kind: mode, preferredProvider: selectedAgent?.provider, scheduleTimer: kind === 'timer' });
   const target = columnRule === undefined ? runTarget : { ...runTarget, projects: [columnRule.projectPath] };
+  const permissionProfile = sessionTimer && target.provider === 'kimi' ? 'kimiSession'
+    : mode === 'reads' && (target.provider === 'codex' || target.provider === 'qwen' || target.provider === 'kimi')
+      ? 'sandboxedReads' : mode;
   const { workspace, workspaceField, creating } = useRunWorkspace(bridge, target.project, pending,
     initial?.workId == null ? undefined : { id: initial.workId, projectPath: initial.projectPath, title: initial.workId });
   const busy = pending || creating;
@@ -90,16 +95,18 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
   const intervalProblem = kind !== 'timer' || calendar || missingEvery ? null
     : !Number.isInteger(minutes) ? F.problems.whole
       : minutes < SCHEDULE_EVERY_MIN ? F.problems.tooShort(SCHEDULE_EVERY_MIN)
-        : minutes > SCHEDULE_EVERY_MAX ? F.problems.tooLong(SCHEDULE_EVERY_MAX / 1440)
-          : card && minutes < 1440 ? F.sessionTiming : null;
+        : minutes > SCHEDULE_EVERY_MAX ? F.problems.tooLong(SCHEDULE_EVERY_MAX / 1440) : null;
   const when: ScheduleWhen | null = kind === 'column' ? null : calendar
     ? (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(at) && days.length > 0 ? { at, days: [...days].sort((a, b) => a - b) } : null)
     : (intervalProblem === null && !missingEvery ? { every: minutes } : null);
+  const expiresAt = scheduleExpiry(now, expiresDays);
+  const preview = when === null ? [] : nextRuns(when, now).filter(date => date.getTime() < expiresAt);
   const trimmed = task.trim();
-  const problem = intervalProblem ?? (trimmed.length > SCHEDULE_TASK_MAX ? F.problems.taskTooLong(SCHEDULE_TASK_MAX) : null);
+  const problem = intervalProblem ?? (when !== null && preview.length === 0 ? F.problems.afterExpiry : null)
+    ?? (trimmed.length > SCHEDULE_TASK_MAX ? F.problems.taskTooLong(SCHEDULE_TASK_MAX) : null);
   const canSave = !busy && !gone && selectedAgent !== undefined && target.project !== null && target.providerReady
-    && (!card || workspace !== null) && trimmed !== '' && problem === null
-    && (kind === 'column' || (when !== null && (!card || startWithoutMe)));
+    && !target.modelUnavailable && (!card || workspace !== null) && trimmed !== '' && problem === null
+    && (kind === 'column' || when !== null);
 
   const save = async (): Promise<void> => {
     if (!canSave || inflight.current || selectedAgent === undefined || target.project === null || target.provider === null) return;
@@ -109,7 +116,8 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
       await bridge.call('agents.saveSchedule', {
         id, agent: selectedAgent.stem, name: name.trim() || null, kind, when, columnKey: kind === 'column' ? column : null,
         projectPath: workspace?.projectPath ?? target.project, workId: workspace?.id ?? null,
-        task, provider: target.provider, model: target.model, expiresDays, startWithoutMe: kind === 'timer' && card && startWithoutMe,
+        task, provider: target.provider, model: target.model, expiresDays, startWithoutMe: kind === 'timer' && card,
+        ...(sessionTimer ? { sessionAccess: 'full' as const } : {}),
       });
       void useParleyAgentsStore.getState().loadSchedules(bridge);
       onClose();
@@ -121,9 +129,9 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
       setPending(false);
     }
   };
-  const pill = (label: string, pressed: boolean, onClick: () => void, disabled = false): JSX.Element => (
+  const pill = (label: string, pressed: boolean, onClick: () => void): JSX.Element => (
     <Button key={label} type="button" size="sm" variant={pressed ? 'default' : 'outline'} aria-pressed={pressed}
-      disabled={busy || disabled} onClick={onClick}>{label}</Button>
+      disabled={busy} onClick={onClick}>{label}</Button>
   );
 
   return (
@@ -135,7 +143,7 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
           <div className="flex min-w-0 flex-col gap-1">
             <span className="text-xs text-muted-foreground">{F.agent}</span>
             {agents.length === 0 ? <p>{F.noAgents}</p> : (
-              <Select value={selectedAgent?.stem ?? ''} disabled={busy} onValueChange={value => { setAgent(value); setKind('timer'); setStartWithoutMe(false); }}>
+              <Select value={selectedAgent?.stem ?? ''} disabled={busy} onValueChange={value => { setAgent(value); setKind('timer'); }}>
                 <SelectTrigger aria-label={F.agent}><SelectValue /></SelectTrigger>
                 <SelectContent className={FIT_LIST} collisionPadding={8}>
                   {agents.map(row => <SelectItem key={row.stem} value={row.stem}>{row.name}</SelectItem>)}
@@ -160,7 +168,7 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
                 {PRESETS.map(key => pill(F.presets[key], key === preset, () => {
                   setPreset(key);
                   if (key === 'daily' || key === 'weekdays' || key === 'mondays') setDays(CALENDAR[key]);
-                }, card && (key === 'hourly' || key === 'halfHour')))}
+                }))}
               </fieldset>
               {calendar && <>
                 <label className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -189,16 +197,18 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
                   </Select>
                 </div>
               </>}
-              {when !== null && <p data-schedule-preview className="rounded-md bg-muted p-2 text-xs sm:col-span-2">
-                {F.nextRuns(nextRuns(when, Date.now()).map(localScheduleTime).join(' · '))}
+              {preview.length > 0 && <p data-schedule-preview className="rounded-md bg-muted p-2 text-xs sm:col-span-2">
+                {F.nextRuns(preview.map(localScheduleTime).join(' · '))}
               </p>}
-              {!card && when !== null && 'every' in when && (
-                <p data-schedule-per-day className="text-xs text-muted-foreground sm:col-span-2">{F.perDay(runsPerDay(when.every), budget?.limitMinutes)}</p>
+              {when !== null && (
+                <p data-schedule-per-day className="text-xs text-muted-foreground sm:col-span-2">
+                  {'every' in when ? F.perDay(runsPerDay(when.every), card ? undefined : budget?.limitMinutes) : F.calendarRate(when.days.length)}
+                </p>
               )}
-              {card && <label htmlFor={uid} className="flex items-center gap-2 sm:col-span-2">
-                <input id={uid} type="checkbox" checked={startWithoutMe} disabled={busy} onChange={event => setStartWithoutMe(event.target.checked)} />
-                {F.startWithoutMe}
-              </label>}
+              <div className="space-y-1 text-xs text-muted-foreground sm:col-span-2">
+                {!card && budget !== null && <p>{L.budget(Math.round(budget.spentMinutes), budget.limitMinutes, Math.ceil(budget.reservedMinutes))}</p>}
+                <p>{F.limits} {card && F.boardLimits}</p>
+              </div>
             </>
           ) : (
             <div className="flex flex-col gap-1 sm:col-span-2">
@@ -213,17 +223,21 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
           {kind === 'timer' && <fieldset className="flex flex-wrap gap-2">
             <legend className="mb-1 text-xs text-muted-foreground">{F.stopsAfter}</legend>
             {([7, 30] as const).map(value => pill(F.daysCount(value), expiresDays === value, () => setExpiresDays(value)))}
+            <p className="w-full text-xs text-muted-foreground">{F.expiryDate(localScheduleDate(new Date(expiresAt)))}</p>
           </fieldset>}
           <div className="sm:col-span-2">
             <TaskField value={task} disabled={busy} onChange={setTask} {...(kind === 'column' ? { label: F.rulePrompt, hint: F.columnHint } : {})} />
           </div>
         </div>
-        <DialogFooter className="sm:flex-col">
+        <DialogFooter className={kind === 'timer' ? 'flex-col sm:flex-col' : 'sm:flex-col'}>
           {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
           {problem !== null ? <p role="alert" className="text-xs text-destructive" data-schedule-problem>{problem}</p> : (
             <p className="text-xs text-muted-foreground" data-schedule-notes>
               {[F.whileOpen, ...(kind === 'timer' ? [F.expires(expiresDays), ...(id !== null ? [F.editResets] : [])] : [])].join(' ')}
             </p>
+          )}
+          {kind === 'timer' && (
+            <p className="text-xs text-muted-foreground" data-schedule-permissions>{F.permissions[permissionProfile]}</p>
           )}
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" disabled={!canSave} onClick={() => void save()}>{pending ? F.saving : F.save}</Button>
