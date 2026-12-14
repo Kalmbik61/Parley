@@ -81,7 +81,7 @@ export function McpSettings({
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [added, setAdded] = useState<Record<string, 'copy' | 'move'>>({});
   const [removed, setRemoved] = useState<Set<string>>(new Set());
-  const [notice, setNotice] = useState<string>();
+  const [notice, setNotice] = useState<{ text: string; show?: boolean; failed?: boolean }>();
   const [error, setError] = useState<string>();
   const [listError, setListError] = useState(false);
   const [discoveryError, setDiscoveryError] = useState(false);
@@ -208,13 +208,11 @@ export function McpSettings({
       const failed = new Set<string>();
       const highlights: Record<string, 'copy' | 'move'> = {};
       let index = 0;
-      const total = kind === 'copy' ? batches.size : wanted.length;
       for (const [fingerprint, sources] of batches) {
         let copied = false;
-        const failures: Record<string, string> = {};
+        const failures: Record<string, { message: string; differentValues: boolean }> = {};
         for (const { source, key } of sources) {
-          if (kind === 'copy' && copied) break;
-          setProgress({ current: kind === 'copy' ? index + 1 : ++index, total });
+          setProgress({ current: ++index, total: wanted.length });
           setActive(key);
           try {
             const origin = sourceRef(source);
@@ -228,38 +226,53 @@ export function McpSettings({
             successes.add(fingerprint);
             copied = true;
           } catch (cause) {
-            failures[key] =
-              decodeIpcError(cause).data?.reason === 'different-values'
+            const differentValues = decodeIpcError(cause).data?.reason === 'different-values';
+            failures[key] = {
+              differentValues,
+              message: differentValues
                 ? text.differentValues
                 : kind === 'copy'
                   ? text.copyError
-                  : text.moveError;
+                  : text.moveError,
+            };
           }
         }
-        if (kind === 'copy') index++;
-        if (Object.keys(failures).length) {
-          setRowErrors((current) => ({ ...current, ...failures }));
-          if (kind === 'move' || !copied) failed.add(fingerprint);
+        const remaining = Object.fromEntries(
+          Object.entries(failures)
+            .filter(([, failure]) => kind === 'move' || !copied || failure.differentValues)
+            .map(([key, failure]) => [key, failure.message]),
+        );
+        if (Object.keys(remaining).length) {
+          setRowErrors((current) => ({ ...current, ...remaining }));
+          failed.add(fingerprint);
         }
       }
       setSelected(new Set());
       setAdded(highlights);
-      setNotice(text.transferResult(kind, successes.size, failed.size));
+      setNotice({
+        text: text.transferResult(kind, successes.size, failed.size),
+        show: successes.size > 0,
+        failed: failed.size > 0,
+      });
       await refresh();
     }, text.copyError);
   const restore = (backup: McpMoveBackup): Promise<void> =>
     run(async () => {
       await bridge.call('mcp.return', { source: backup.source, backupId: backup.backupId });
       forgetMove(backup.backupId);
-      setNotice(text.restoredNotice);
+      setNotice({ text: text.restoredNotice });
       await refresh();
     }, text.restoreError);
   const saveRecord = (record: McpRecordDraft): Promise<void> =>
     run(async () => {
-      const result = await bridge.call('mcp.save', { record, create: editor === null });
+      const create = editor === null;
+      const result = await bridge.call('mcp.save', { record, create });
       setEditor(undefined);
-      setAdded({ [result.id]: 'copy' });
-      if (result.status === 'auth-required') setNotice(text.oauthHint);
+      if (create) setAdded({ [result.id]: 'copy' });
+      setNotice({
+        text: create && result.status === 'auth-required' ? text.oauthHint : text.saved,
+        show: create,
+      });
       await refresh();
     }, text.saveError);
   const signIn = (id: string, clientId?: string, clientSecret?: string): Promise<void> =>
@@ -270,12 +283,21 @@ export function McpSettings({
         ...(clientSecret ? { clientSecret } : {}),
       });
       await bridge.app.openExternal(authorizationUrl);
-      setNotice(text.signInOpened);
+      setNotice({ text: text.signInOpened });
       await refresh();
     }, text.signInError);
+  const workingStatus = (
+    <span className="flex items-center gap-2">
+      <LoaderCircle className="size-4 shrink-0 animate-spin" />
+      {editor !== undefined ? text.checking : text.working}
+    </span>
+  );
   const footerContent =
     editor !== undefined ? (
       <>
+        <div className="min-w-0 flex-1 text-xs text-muted-foreground" role="status">
+          {busy ? workingStatus : (notice?.text ?? text.beforeSaveHint)}
+        </div>
         <Button
           type="button"
           variant="outline"
@@ -299,6 +321,8 @@ export function McpSettings({
               <LoaderCircle className="size-4 shrink-0 animate-spin" />
               {text.adding(progress.current, progress.total)}
             </span>
+          ) : busy ? (
+            workingStatus
           ) : count ? (
             <>
               <strong>{text.selected(count)}</strong>
@@ -311,16 +335,23 @@ export function McpSettings({
               </p>
             </>
           ) : notice ? (
-            <span>
-              {notice}{' '}
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                onClick={() => top.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-              >
-                {text.show}
-              </Button>
+            <span
+              className={`flex items-center gap-2 ${notice.failed ? 'text-destructive' : 'text-status-success-text'}`}
+            >
+              <Check aria-hidden="true" className="size-4 shrink-0" />
+              <span>{notice.text}</span>
+              {notice.show ? (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  onClick={() =>
+                    top.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                  }
+                >
+                  {text.show}
+                </Button>
+              ) : null}
             </span>
           ) : null}
         </div>
@@ -418,12 +449,12 @@ export function McpSettings({
             ) : entries === undefined ? (
               <p>{text.loading}</p>
             ) : entries.length === 0 ? (
-              <p className="rounded-2xl bg-background p-3 text-xs text-muted-foreground">
+              <p className="rounded-2xl bg-card p-3 text-xs text-muted-foreground">
                 {text.emptyRegistry}
               </p>
             ) : null}
             {entries?.length ? (
-              <ul className="min-w-0 divide-y divide-border rounded-2xl bg-background">
+              <ul className="min-w-0 divide-y divide-border rounded-2xl bg-card">
                 {[...entries]
                   .sort((a, b) => Number(b.id in added) - Number(a.id in added))
                   .map((entry) => {
@@ -435,7 +466,7 @@ export function McpSettings({
                     return (
                       <li
                         key={id}
-                        className={`min-w-0 px-3 py-2 first:rounded-t-2xl last:rounded-b-2xl ${added[id] ? 'bg-primary/10' : ''}`}
+                        className={`min-w-0 px-3 py-2 first:rounded-t-2xl last:rounded-b-2xl ${added[id] ? 'bg-status-success-background' : ''}`}
                       >
                         {deleting === id ? (
                           <div className="grid gap-2">
@@ -457,7 +488,7 @@ export function McpSettings({
                                     await bridge.call('mcp.remove', { id });
                                     setDeleting(undefined);
                                     setRemoved(new Set(fingerprints));
-                                    setNotice(text.removed);
+                                    setNotice({ text: text.deleted(title) });
                                     await refresh();
                                   }, text.removeError);
                                 }}
@@ -483,7 +514,7 @@ export function McpSettings({
                                   {title}
                                 </span>
                                 {added[id] ? (
-                                  <span className="shrink-0 text-xs font-medium text-primary">
+                                  <span className="shrink-0 text-xs font-medium text-status-success-text">
                                     {added[id] === 'move' ? text.moved : text.added}
                                   </span>
                                 ) : null}
@@ -641,7 +672,7 @@ export function McpSettings({
                       </Button>
                     ) : null}
                   </div>
-                  <ul className="min-w-0 divide-y divide-border rounded-2xl bg-background">
+                  <ul className="min-w-0 divide-y divide-border rounded-2xl bg-card">
                     {rows.map((item) => {
                       const { row, source, key } = item;
                       const summary = connectionLabel(source.transport);
@@ -654,7 +685,10 @@ export function McpSettings({
                             {active === key ? (
                               <LoaderCircle className="size-4 shrink-0 animate-spin" />
                             ) : row.inRegistry ? (
-                              <Check aria-hidden="true" className="size-4 shrink-0 text-primary" />
+                              <Check
+                                aria-hidden="true"
+                                className="size-4 shrink-0 text-status-success-text"
+                              />
                             ) : (
                               <Checkbox
                                 aria-label={`${source.name} · ${label(source.provider)}`}
@@ -682,7 +716,7 @@ export function McpSettings({
                               </span>
                             </span>
                             {row.inRegistry ? (
-                              <span className="shrink-0 text-xs text-primary">
+                              <span className="shrink-0 text-xs text-status-success-text">
                                 {text.alreadyInParley}
                               </span>
                             ) : null}
