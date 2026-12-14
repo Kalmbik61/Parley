@@ -189,7 +189,7 @@ async function scheduledRig(options: {
   schedules.insert({
     id: 'daily', agent: 'reviewer', agentHash: parsed.agent.hash, projectPath: project, task: card.details,
     provider, model, kind: 'timer', state: 'active', workId: work.id, everyMinutes: 1440,
-    when: { every: 1440 }, name: null, columnKey: null, expiresDays: 7, startWithoutMe: false,
+    when: { every: 1440 }, name: null, columnKey: null, expiresDays: 7, startWithoutMe: false, sessionAccess: 'full',
     maxMinutes: 10, pauseReason: null, nextDueAt: at, expiresAt: new Date(now + 86_400_000).toISOString(),
     failures: 0, createdAt: at, updatedAt: at,
   });
@@ -207,10 +207,9 @@ async function scheduledRig(options: {
     retry: () => {}, sleep: () => undefined,
   });
   const version = provider === 'claude' ? '2.1.345' : '0.177.1';
-  const fresh = vi.fn((): Promise<string> => Promise.resolve(version));
   const sessions = createSessionsService(host, fakeWorks(), pty, fakeActivity(), {
     capacity: options.machine ? machine : fake.capacity,
-    providerVersions: { ready: Promise.resolve(), get: () => version, fresh },
+    providerVersions: { ready: Promise.resolve(), get: () => version, fresh: async () => version },
     scheduledBoardStart: {
       allowed: (...args) => dispatcher.scheduledStartAllowed(...args),
       cancel: (...args) => dispatcher.cancelScheduledStart(...args),
@@ -242,7 +241,7 @@ async function scheduledRig(options: {
     if (session === undefined) throw new Error(`Expected pending session: ${store.get(row.id)?.detail}`);
     return { projectPath: project, workId: work.id, sessionId: session.id };
   };
-  return { card, dispatcher, fake, fresh, machine, pty, readAgent, row, schedules, sessions, start, store, writeRole };
+  return { card, dispatcher, fake, machine, pty, readAgent, row, schedules, sessions, start, store, writeRole };
 }
 
 describe('scheduled board launch', () => {
@@ -261,7 +260,7 @@ describe('scheduled board launch', () => {
     expect(allowed).not.toHaveBeenCalled();
   });
 
-  it.each(['edit while queued', 'pause while queued', 'edit during first launch', 'change session model'] as const)(
+  it.each(['edit while queued', 'pause while queued', 'revoke access while queued', 'edit during first launch', 'change session model'] as const)(
     'cancels the card before any process can start (%s)', async change => {
       const initial = change === 'edit during first launch';
       const { card, dispatcher, fake, pty, row, schedules, sessions, start, store } = await scheduledRig({
@@ -283,6 +282,8 @@ describe('scheduled board launch', () => {
           // A queued record from an earlier host may already contain a changed model.
           await updateMap(project, ref.workId, map => { map.sessions[0]!.model = 'opus'; });
           expect(schedules.get('daily')?.model).toBe('sonnet');
+        } else if (change === 'revoke access while queued') {
+          schedules.update('daily', { sessionAccess: null });
         } else {
           schedules.update('daily', change === 'pause while queued' ? { state: 'paused' } : { task: 'Changed in the queue' });
         }
@@ -335,12 +336,8 @@ describe('scheduled board launch', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['trust revoked', 'Trust the project folder in Parley before scheduling this Codex session.'],
-    ['unsupported version', 'Scheduled sessions require Codex 0.177.1 or newer. Install or update the standard CLI.'],
-    ['probe error', 'the start failed'],
-  ] as const)('releases the card with a safe reason on capacity promotion (%s)', async (change, detail) => {
-    const { card, fresh, machine, pty, row, start, store } = await scheduledRig({ provider: 'codex', machine: true });
+  it('releases the card with a trust refusal on capacity promotion', async () => {
+    const { card, machine, pty, row, start, store } = await scheduledRig({ provider: 'codex', machine: true });
     const blocker = { projectPath: project, workId: row.workId, sessionId: 's-99' };
     expect(await machine.admit({ ref: blocker, launchClass: 'human' })).toMatchObject({ kind: 'start' });
     const spawn = vi.spyOn(pty, 'start').mockImplementation(() => { throw new Error('Unexpected process start'); });
@@ -349,12 +346,12 @@ describe('scheduled board launch', () => {
     expect(store.get(row.id)?.state).toBe('running');
     expect(card.taken).toBe(`${ref.workId}/${ref.sessionId}`);
 
-    if (change === 'trust revoked') await revokeTrust(project);
-    else if (change === 'unsupported version') fresh.mockResolvedValue('0.0.1');
-    else fresh.mockRejectedValue(new Error('private provider diagnostic'));
+    await revokeTrust(project);
     machine.start();
     machine.settle(blocker);
-    await vi.waitFor(() => expect(store.get(row.id)).toMatchObject({ state: 'failed', reason: 'start-failed', detail }));
+    await vi.waitFor(() => expect(store.get(row.id)).toMatchObject({ state: 'failed', reason: 'start-failed',
+      detail: 'Trust the project folder in Parley before scheduling this Codex session.',
+    }));
     expect(await sessionOf(ref)).toMatchObject({ lifecycle: 'closed' });
     expect(machine.queue()).toEqual([]);
     expect(card.state).toBe('backlog');

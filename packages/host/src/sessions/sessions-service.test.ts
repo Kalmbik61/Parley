@@ -220,7 +220,9 @@ describe('scheduled session host admission', () => {
     expect((await readMap(project, work.id)).sessions).toEqual([]);
   });
 
-  it.each(['claude', 'codex'] as const)('starts stock-named %s with the saved profile and skips consent cards', async provider => {
+  it.each([
+    ['claude', false], ['codex', false], ['claude', true],
+  ] as const)('starts %s with the ordinary environment and no consent cards (worktree=%s)', async (provider, worktree) => {
     const override = `PARLEY_${provider.toUpperCase()}_BIN`;
     const legacyOverride = `HARNAS_${provider.toUpperCase()}_BIN`;
     const priorOverride = process.env[override];
@@ -231,6 +233,7 @@ describe('scheduled session host admission', () => {
     const home = path.join(project, 'test-home');
     const originalHome = process.env.HOME;
     const originalCodexHome = process.env.CODEX_HOME;
+    const treeRoot = path.join(originalHome!, 'schedule-worktrees');
     const bin = path.join(project, 'bin');
     await mkdir(bin);
     await mkdir(home);
@@ -244,11 +247,19 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(STUB)} "$@"
     process.env.HOME = home;
     process.env.CODEX_HOME = path.join(originalHome!, 'scheduled-codex');
     const host = fakeHost();
-    const inspect = vi.fn();
+    const inspect = vi.fn<NonNullable<SessionsFeedOptions['projectMcp']>['inspect']>(async () => ({
+      repo: project, enabled: ['allowed'], disabled: ['denied'],
+      undecided: [{ name: 'new-server', command: 'stub', fingerprint: 'new' }], unmanaged: ['invalid'],
+      approved: [{ name: 'claude-approved', file: path.join(project, '.mcp.json'), config: { command: 'stub' } }],
+    }));
     const request = vi.fn();
     const requestProjectMcp = vi.fn();
-    const service = createSessionsService(host, fakeWorks(), createPtyManager(host), fakeActivity(), {
+    const pty = createPtyManager(host);
+    const spawn = vi.spyOn(pty, 'start');
+    const register = vi.fn(() => 'test-agent-channel');
+    const service = createSessionsService(host, fakeWorks(), pty, fakeActivity(), {
       consents: { request, requestProjectMcp }, projectMcp: { inspect },
+      agent: { url: () => 'http://127.0.0.1:12345/agent', register, unregister: vi.fn() },
       scheduledBoardStart: {
         allowed: async (_ref, profile) => profile?.agent === 'scheduled' && profile.provider === provider,
         cancel: vi.fn(),
@@ -260,16 +271,23 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(STUB)} "$@"
     });
     try {
       const cwd = await realpath(project);
-      const profile = JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } });
+      const profile = JSON.stringify({
+        projects: { [cwd]: { hasTrustDialogAccepted: true } },
+        mcpServers: { 'native-server': { command: 'stub-native-server' } },
+      });
       await writeFile(path.join(home, '.claude.json'), profile);
       await mkdir(agentsDir(parleyHome()), { recursive: true });
       await writeFile(path.join(agentsDir(parleyHome()), 'scheduled.md'), agentFileText({
         name: 'Scheduled', description: 'Checks files', tools: [], instructions: 'Check the files.', mode: 'session',
       }));
+      if (worktree) {
+        await initGitProject(project);
+        await saveConfig({ worktreeRoot: treeRoot });
+      }
       const { work } = await createWork(project, { title: 'Timers' });
       const input = {
         projectPath: project, workId: work.id, provider, label: 'Timer', task: 'Check the files', parent: null,
-        launchBy: 'board', deferLaunch: true, scheduledAgent: true, role: { source: 'parley', name: 'scheduled' },
+        launchBy: 'board', deferLaunch: true, scheduledAgent: true, worktree, role: { source: 'parley', name: 'scheduled' },
       } as const;
       if (provider === 'codex') {
         await expect(service.create(input)).rejects.toThrow('Trust the project folder in Parley');
@@ -281,17 +299,40 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(STUB)} "$@"
         expect((await readMap(project, work.id)).sessions[0]).toMatchObject({ origin: 'board', scheduledAgent: true });
         expect(await service.launch(ref, 'launch', { by: 'board' })).toBe('started');
         const args = await readArgs(argsFile);
+        expect(spawn.mock.lastCall?.[1].env?.CODEX_HOME).toBe(process.env.CODEX_HOME);
+        expect(register.mock.calls).toEqual([[ref]]);
         if (provider === 'claude') {
-          expect(args.argv).toContain('dontAsk');
-          expect(args.argv).toContain('--strict-mcp-config');
+          expect(inspect).toHaveBeenCalledOnce();
+          expect(inspect.mock.lastCall?.[1]).toEqual({ configDir: undefined, includeApproved: true });
+          expect(await realpath(inspect.mock.lastCall![0])).toBe(args.cwd);
+          const settingsFile = args.argv[args.argv.indexOf('--settings') + 1]!;
+          const settings = JSON.parse(await readFile(settingsFile, 'utf8'));
+          expect(settings).toMatchObject({
+            enabledMcpjsonServers: ['allowed'], disabledMcpjsonServers: ['denied', 'new-server', 'invalid'],
+            permissions: { allow: expect.arrayContaining(['mcp__native-server__*', 'mcp__allowed__*', 'mcp__claude-approved__*']) },
+          });
+          expect(settings.permissions.allow).not.toContain('mcp__new-server__*');
+          expect(settings.permissions.allow).not.toContain('mcp__denied__*');
         } else {
-          expect(args.argv).toContain('approval_policy="never"');
-          expect(args.argv).toContain('default_permissions="parley-scheduled"');
+          expect(inspect).not.toHaveBeenCalled();
         }
-        expect(inspect).not.toHaveBeenCalled();
         expect(requestProjectMcp).not.toHaveBeenCalled();
         expect(request).not.toHaveBeenCalled();
         expect(await readFile(path.join(home, '.claude.json'), 'utf8')).toBe(profile);
+        if (worktree) {
+          expect(args.cwd.startsWith(`${await realpath(treeRoot)}${path.sep}`)).toBe(true);
+          await service.stop(ref);
+          const sibling = path.join(treeRoot, 'sibling');
+          await runGit('git', ['-C', project, 'worktree', 'add', '-b', 'other', sibling]);
+          const redirect = path.join(treeRoot, 'redirect');
+          await symlink(sibling, redirect);
+          await updateMap(project, work.id, (map) => { map.sessions[0]!.worktree!.path = redirect; });
+          await expect(service.launch(ref, 'resume')).rejects.toThrow('could not be verified as a Git worktree');
+          await updateMap(project, work.id, (map) => { map.sessions[0]!.worktree!.path = sibling; });
+          await expect(service.launch(ref, 'resume')).rejects.toThrow('could not be verified as a Git worktree');
+          expect(spawn).toHaveBeenCalledOnce();
+          expect(existsSync(path.join(sibling, '.claude', 'skills'))).toBe(false);
+        }
       } finally {
         await service.stop(ref);
       }
@@ -304,6 +345,7 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(STUB)} "$@"
       else process.env.CODEX_HOME = originalCodexHome;
       if (priorOverride !== undefined) process.env[override] = priorOverride;
       if (priorLegacyOverride !== undefined) process.env[legacyOverride] = priorLegacyOverride;
+      if (worktree) await rm(treeRoot, { recursive: true, force: true });
     }
   });
 
@@ -318,7 +360,7 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(STUB)} "$@"
     const service = createSessionsService(host, fakeWorks(), createPtyManager(host), fakeActivity(), {
       consents: { request }, legacyScheduledSession: candidate => candidate.sessionId === sessionId,
     });
-    await expect(service.launch(ref, 'resume')).rejects.toThrow('no verified launch profile');
+    await expect(service.launch(ref, 'resume')).rejects.toThrow('no verified full-access consent');
     expect(request).not.toHaveBeenCalled();
   });
 });
