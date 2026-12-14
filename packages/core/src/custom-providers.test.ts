@@ -49,6 +49,24 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
+describe('toolsUpFront', () => {
+  it.each([undefined, false, true])('round-trips %s and changes env only when enabled', async (toolsUpFront) => {
+    const record = { ...kimi, ...(toolsUpFront === undefined ? {} : { toolsUpFront }) };
+    const file = path.join(home, 'tools.json');
+    await writeCustomProviders([record], file);
+    const records = await readCustomProviders(file);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject(toolsUpFront === undefined ? kimi : record);
+    expect(customProviderEntry(records[0] as CustomEndpointRecord, home).runner.env?.ENABLE_TOOL_SEARCH)
+      .toBe(toolsUpFront === true ? 'false' : undefined);
+  });
+  it.each([null, 1, 'true'])('rejects non-boolean %s', async (toolsUpFront) => {
+    const file = path.join(home, 'tools.json');
+    await writeFile(file, JSON.stringify({ providers: [{ ...kimi, toolsUpFront }] }));
+    expect(await readCustomProviders(file)).toEqual([]);
+  });
+});
+
 describe('customProviderEntry', () => {
   it('строится по раннеру GLM, со своей папкой и картой слотов (спека 5.1, 5.2)', () => {
     const entry = customProviderEntry(kimi, home);

@@ -13,6 +13,19 @@ describe('custom-presets', () => {
   });
 });
 
+describe('toolsUpFront', () => {
+  it('defaults off for own addresses and presets', () => {
+    expect(draftFromPreset(null, null).toolsUpFront).toBe(false);
+    expect(filled().toolsUpFront).toBe(false);
+  });
+  it.each([undefined, false, true])('loads %s, preserves it on rename and can disable it', (toolsUpFront) => {
+    const draft = draftFromProvider({ id: 'custom-x', label: 'X', custom: { ...endpointInfo, ...(toolsUpFront === undefined ? {} : { toolsUpFront }) } })!;
+    expect(draft.toolsUpFront).toBe(toolsUpFront ?? false);
+    expect(saveParams({ ...draft, label: 'Renamed' })).toMatchObject({ toolsUpFront: toolsUpFront ?? false });
+    expect(saveParams({ ...draft, toolsUpFront: false })).toMatchObject({ toolsUpFront: false });
+  });
+});
+
 describe('draftFromPreset', () => {
   it('подставляет адрес, модели, имя и включает «Bring from Claude Code» (К4)', () => {
     expect(draftFromPreset(kimi, kimi.endpoints[0]!)).toMatchObject({
@@ -59,7 +72,7 @@ describe('saveParams', () => {
     const draft = { ...filled(), oneModel: true, models: { opus: 'a', sonnet: 'm', haiku: 'b', subagent: 'c' } };
     expect(saveParams(draft)).toEqual({
       id: null, label: 'Kimi', preset: 'kimi', baseUrl: 'https://api.moonshot.ai/anthropic', auth: 'bearer',
-      models: { opus: 'm', sonnet: 'm', haiku: 'm', subagent: 'm' }, contextWindow: 1_000_000, linkClaude: true,
+      models: { opus: 'm', sonnet: 'm', haiku: 'm', subagent: 'm' }, contextWindow: 1_000_000, linkClaude: true, toolsUpFront: false,
     });
   });
   it('ключ в параметры не попадает; пробелы по краям срезаются', () => {

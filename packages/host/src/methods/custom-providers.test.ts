@@ -87,6 +87,19 @@ async function item(client: TestClient, id: string) {
 
 const exists = (file: string) => lstat(file).then(() => true, () => false);
 
+describe('toolsUpFront over RPC', () => {
+  it('survives save, file, list and toggling off', async () => {
+    const client = await boot();
+    await rpc(client, 'providers.saveCustom', { ...draft, toolsUpFront: true });
+    for (const toolsUpFront of [true, false]) {
+      await rpc(client, 'providers.saveCustom', { ...draft, id: 'custom-kimi', label: 'Renamed', toolsUpFront });
+      expect(await item(client, 'custom-kimi')).toMatchObject({ label: 'Renamed', custom: { toolsUpFront } });
+      const stored = JSON.parse(await readFile(path.join(home, 'custom-providers.json'), 'utf8'));
+      expect(stored.providers[0]).toMatchObject({ toolsUpFront });
+    }
+  });
+});
+
 describe('custom providers over RPC', () => {
   it('saveCustom без id создаёт custom-kimi, папку и запись; providers.list показывает его с needs key', async () => {
     const client = await boot();

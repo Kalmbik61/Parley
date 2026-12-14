@@ -54,6 +54,7 @@ export interface CustomEndpointRecord {
   models: { opus: string; sonnet: string; haiku: string; subagent: string };
   contextWindow: number | null;
   linkClaude: boolean;
+  toolsUpFront?: boolean;
 }
 
 /** Ещё один аккаунт Claude Code или Codex того же человека: ни адреса, ни ключа (спека подписок 5.1). */
@@ -166,13 +167,14 @@ function asAccountRecord(value: Record<string, unknown>, kind: CustomAccountReco
 function asEndpointRecord(value: Record<string, unknown>): CustomEndpointRecord | null {
   if (!isRecord(value['models'])) return null;
   const models = value['models'];
-  const { id, label, preset, baseUrl, auth, contextWindow, linkClaude } = value;
+  const { id, label, preset, baseUrl, auth, contextWindow, linkClaude, toolsUpFront } = value;
   if (!isText(id) || !isCustomProviderId(id) || !isValidCustomProviderId(id) || !isText(label) || !isText(baseUrl)) return null;
   if (label.trim() === '' || label.trim().length > 40 || baseUrlError(baseUrl) !== null) return null;
   if (preset !== null && typeof preset !== 'string') return null;
   if (auth !== 'bearer' && auth !== 'api-key') return null;
   if (contextWindow !== null && !(typeof contextWindow === 'number' && Number.isInteger(contextWindow) && contextWindow > 0)) return null;
   if (typeof linkClaude !== 'boolean') return null;
+  if (toolsUpFront !== undefined && typeof toolsUpFront !== 'boolean') return null;
   const { opus, sonnet, haiku, subagent } = models;
   if (!isModelSlot(opus) || !isModelSlot(sonnet) || !isModelSlot(haiku) || !isModelSlot(subagent)) return null;
   return {
@@ -185,6 +187,7 @@ function asEndpointRecord(value: Record<string, unknown>): CustomEndpointRecord 
     models: { opus, sonnet, haiku, subagent },
     contextWindow,
     linkClaude,
+    ...(toolsUpFront === undefined ? {} : { toolsUpFront }),
   };
 }
 
@@ -242,6 +245,7 @@ export function customProviderEntry(record: CustomEndpointRecord, home = parleyH
       // Как у GLM: чужой шлюз не даёт серверных проверок режима auto.
       CLAUDE_CODE_AUTO_MODE_SERVER: '0',
       API_TIMEOUT_MS: '3000000',
+      ...(record.toolsUpFront === true ? { ENABLE_TOOL_SEARCH: 'false' } : {}),
     },
     ...(isLoopbackUrl(record.baseUrl) ? { keyOptional: true as const } : {}),
     ...(glm.args === undefined ? {} : { args: [...glm.args] }),

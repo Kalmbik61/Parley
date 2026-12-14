@@ -252,6 +252,8 @@ const en = {
     slotSubagent: 'Subagents',
     oneModel: 'One model for all slots',
     oneModelField: 'Model',
+    toolsUpFront: 'Send tool descriptions up front',
+    toolsUpFrontNote: 'Turn this on if agents here find Parley tools but call them with missing arguments. Every request gets larger. Applies to new and restarted sessions.',
     linkClaude: 'Bring from Claude Code: CLAUDE.md, skills, agents',
     linkClaudeNote:
       'These are links: editing them in this provider changes the originals your Claude sessions use. To change something only here, ask the agent to make a copy first.',
@@ -1035,6 +1037,8 @@ const ru = {
     replace: 'Заменить', remove: 'Удалить', getKey: 'Получить ключ', modelsTitle: 'Модели',
     slotOpus: 'Вместо Opus', slotSonnet: 'Вместо Sonnet', slotHaiku: 'Вместо Haiku', slotSubagent: 'Субагенты',
     oneModel: 'Одна модель для всех назначений', oneModelField: 'Модель',
+    toolsUpFront: 'Отправлять описания инструментов сразу',
+    toolsUpFrontNote: 'Включите, если агенты находят инструменты Parley, но вызывают их без нужных аргументов. Каждый запрос станет больше. Действует для новых и перезапущенных сессий.',
     linkClaude: 'Подключить из Claude Code CLAUDE.md, навыки и агентов',
     linkClaudeNote: 'Здесь будут ссылки на оригиналы, которые используют сессии Claude. Чтобы изменить файл только для этого провайдера, сначала попросите агента сделать копию.',
     folderLine: (folder) => `Отдельные настройки Claude Code в ${folder}. Вход, история и память хранятся отдельно от Claude.`,

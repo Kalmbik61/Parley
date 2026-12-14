@@ -45,6 +45,7 @@ export interface CustomEndpointInfo {
   models: CustomProviderModels;
   contextWindow: number | null;
   linkClaude: boolean;
+  toolsUpFront?: boolean;
   /** Папка провайдера `~/.parley/providers/<id>` — для показа в окне. */
   folder: string;
 }
@@ -92,6 +93,7 @@ const endpointRecord = z.object({
   models: z.object({ opus: modelSlot, sonnet: modelSlot, haiku: modelSlot, subagent: modelSlot }),
   contextWindow: z.number().int().positive().max(10_000_000).nullable(),
   linkClaude: z.boolean(),
+  toolsUpFront: z.boolean().optional(),
 });
 
 // Аккаунт подписки (спека подписок 5.1): имя может быть пустым — тогда хост берёт стандартное (`Claude Code 2`).

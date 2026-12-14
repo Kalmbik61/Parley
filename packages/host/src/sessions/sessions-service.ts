@@ -2003,8 +2003,11 @@ export function createSessionsService(
           plan.providerSessionId ?? session.providerSessionId,
           session.provider,
           plan.env['PARLEY_AGENT_REVISION'],
-          // Общая песочница: журнал событий за процесс CLI пишет хост (`hook-journal.ts`).
-          ...(sandboxAdapter === undefined ? [] : [{ journal: true as const }]),
+          {
+            // Общая песочница: журнал событий за процесс CLI пишет хост (`hook-journal.ts`).
+            ...(sandboxAdapter === undefined ? {} : { journal: true as const }),
+            ...(entry.custom?.toolsUpFront === true ? { holdFirstTurn: true as const } : {}),
+          },
         );
       }
       let kimiBinding: KimiNativeBinding | undefined;

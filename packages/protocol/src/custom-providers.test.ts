@@ -16,6 +16,15 @@ const valid = {
   linkClaude: true,
 };
 
+describe('toolsUpFront', () => {
+  it.each([true, false])('preserves boolean %s', (toolsUpFront) => {
+    expect(METHODS['providers.saveCustom'].parse({ ...valid, toolsUpFront })).toMatchObject({ toolsUpFront });
+  });
+  it.each([null, 1, 'true'])('rejects non-boolean %s', (toolsUpFront) => {
+    expect(METHODS['providers.saveCustom'].safeParse({ ...valid, toolsUpFront }).success).toBe(false);
+  });
+});
+
 describe('схемы методов своих провайдеров (спека 5, 7)', () => {
   it('saveCustom: принимает запись и id null для нового', () => {
     expect(METHODS['providers.saveCustom'].safeParse(valid).success).toBe(true);

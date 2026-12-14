@@ -29,6 +29,7 @@ export interface CustomProviderDraft {
   oneModel: boolean;
   contextWindow: number | null;
   linkClaude: boolean;
+  toolsUpFront: boolean;
   /** Набранный ключ; сохранённый живёт на хосте. */
   key: string;
 }
@@ -50,6 +51,7 @@ export function draftFromPreset(preset: CustomPreset | null, endpoint: CustomPre
     oneModel: false,
     contextWindow: endpoint?.contextWindow ?? null,
     linkClaude: true,
+    toolsUpFront: false,
     key: '',
   };
 }
@@ -105,6 +107,7 @@ export function draftFromProvider(item: { id: string; label: string; custom: Cus
     oneModel: sonnet !== '' && opus === sonnet && haiku === sonnet && subagent === sonnet,
     contextWindow: custom.contextWindow,
     linkClaude: custom.linkClaude,
+    toolsUpFront: custom.toolsUpFront ?? false,
     key: '',
   };
 }
@@ -161,5 +164,6 @@ export function saveParams(draft: CustomProviderDraft): Params<'providers.saveCu
     models: effectiveModels(draft),
     contextWindow: draft.contextWindow,
     linkClaude: draft.linkClaude,
+    toolsUpFront: draft.toolsUpFront,
   };
 }
