@@ -125,6 +125,10 @@ task, project, workspace, provider and model. The run appears in the timer's **H
 Older **Works in a session** timers stay paused until you open **Edit** and save them again. If your provider requires folder
 trust, confirm trust for the project folder before the timer can run.
 
+If you've already granted trust to the exact project in Parley, a Claude timer uses that trust. At launch, Parley records
+it in the Claude profile it uses, just as it does for a regular session. A nested Git repository needs its own trust even
+if its parent folder is already trusted.
+
 - **You closed the window.** Parley keeps running, and so do schedules.
 - **You quit Parley (⌘Q).** It asks first if sessions are live. Then it stops its host, with all sessions and runs. Nothing starts
   until you open it again.
@@ -388,7 +392,8 @@ What an agent can see and do:
 - A **Works in a session** timer uses your permissions, including when you click **Run now** on its row. The agent can run
   shell commands, use the network, and read or edit files outside the project without waiting for approval. It uses the project's
   settings and the usual Parley tools. Explicit denials in your provider settings and read-only roles still apply.
-  If a question or approval request reaches Parley, it stops the run and shows the reason in **Runs**.
+  If startup fails or the session gives no sign of being ready before the startup deadline, Parley stops the run without
+  waiting for your response and shows the reason in **Runs**. The same happens if a question or approval request reaches Parley.
 - **Run a different task**, **Assign an agent** and column rules use the CLI's ordinary session permissions in
   **Works in a session** mode, with the usual approval prompts.
   Every **Works in a session** run uses the agent's instructions as its role. The **Files** and **Git history** boxes apply to
