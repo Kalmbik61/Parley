@@ -1,7 +1,7 @@
 import { chmod, mkdir, readdir, rm, symlink, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { activityOf, addBacklogItem, addSession, boardTake, createWork, markBoardReview, updateMap, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, BOARD_START_DELAY_MS, BOARD_WAIT_MAX_MS, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
+import { activityOf, addBacklogItem, addSession, boardTake, createWork, markBoardReview, updateMap, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, AGENTS_MAX, BOARD_START_DELAY_MS, BOARD_WAIT_MAX_MS, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
 import type { AgentColor, DispatchRow } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
 import { METHODS, parleyAgentsMethodSchemas, refKey } from '@parley/protocol';
@@ -968,6 +968,45 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     await seed('reviewer', sessionText);
     await expect(t.run('agents.saveSchedule', sched({ id, workId: 'w-1', sessionAccess: 'full' }))).resolves.toEqual({ id });
     expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, sessionAccess: 'full', agentHash: await hashOf() });
+  });
+
+  it('показывает паузу старого таймера Session до первого тика, если файл агента за пределом каталога', async () => {
+    const t = setup();
+    t.addWork('w-1');
+    await seed('z-session', agentFileText({ name: 'Reviewer', description: 'Reviews diffs', tools: [], instructions: 'Review.', mode: 'session' }));
+    await seed('z-own', agentFileText({ name: 'Builder', description: 'Builds changes', tools: [], instructions: 'Build.', mode: 'own' }));
+    await seed('z-reads');
+    const target = sched({ agent: 'z-session', workId: 'w-1', sessionAccess: 'full' });
+    const { id: legacy } = await t.run('agents.saveSchedule', target);
+    t.store.update(legacy, { sessionAccess: null });
+    const { id: approved } = await t.run('agents.saveSchedule', target);
+    const { id: reads } = await t.run('agents.saveSchedule', sched({ agent: 'z-reads' }));
+    const { id: own } = await t.run('agents.saveSchedule', sched({ agent: 'z-own', workId: 'w-1' }));
+    for (const stem of ['z-missing', 'z-invalid']) {
+      await seed(stem);
+      const { id } = await t.run('agents.saveSchedule', sched({ agent: stem }));
+      t.store.update(id, { state: 'paused', pauseReason: 'agent-missing' });
+    }
+    await rm(path.join(dir(), 'z-missing.md'));
+    await seed('z-invalid', 'no frontmatter');
+    for (let i = 0; i < AGENTS_MAX; i += 1) await seed(`a-${i}`);
+    const catalog = await call('agents.list', {});
+    expect(catalog.invalid).toContainEqual({ file: '', code: 'discovery-limit' });
+    expect(catalog.agents.map(({ stem }) => stem)).not.toContain('z-session');
+
+    const before = t.store.list();
+    const { schedules } = await t.run('agents.schedules', {});
+    expect(schedules[0]).toMatchObject({ id: legacy, state: 'paused', pauseReason: 'resave-required', agentName: 'Reviewer' });
+    expect(schedules.slice(1, 4).map(({ id, state, pauseReason }) => ({ id, state, pauseReason }))).toEqual([
+      { id: approved, state: 'active', pauseReason: null },
+      { id: reads, state: 'active', pauseReason: null },
+      { id: own, state: 'active', pauseReason: null },
+    ]);
+    expect(schedules.slice(4).map(({ agent, state, pauseReason }) => ({ agent, state, pauseReason }))).toEqual([
+      { agent: 'z-missing', state: 'paused', pauseReason: 'agent-missing' },
+      { agent: 'z-invalid', state: 'paused', pauseReason: 'agent-missing' },
+    ]);
+    expect(t.store.list()).toEqual(before);
   });
 
   it('saveSchedule пишет расписание: хеш файла, активно, первый срок через интервал, срок действия, предел минут; задание без пробелов по краям', async () => {

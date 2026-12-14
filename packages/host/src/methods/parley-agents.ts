@@ -665,9 +665,18 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
 
   const schedulesList: Handler<'agents.schedules'> = async (_params, request) => {
     const agents = new Map((await listParleyAgents(home)).agents.map((agent) => [agent.stem, agent]));
+    const schedules = store.list();
+    // Каталог видит не все файлы. Дочитываем только агентов старых таймеров (до SCHEDULES_MAX таймеров).
+    const checked = new Set<string>();
+    for (const { agent: stem, kind, sessionAccess } of schedules) {
+      if (kind !== 'timer' || sessionAccess === 'full' || agents.has(stem) || checked.has(stem)) continue;
+      checked.add(stem);
+      const parsed = await readParleyAgent(stem, home);
+      if (parsed?.status === 'valid' && parsed.agent.mode === 'session') agents.set(stem, parsed.agent);
+    }
     const aliveCards = new Map(dispatch?.listByState([...ALIVE_STATES]).map(row => [row.scheduleId, row.id] as const));
     const at = now();
-    const views = store.list().map(({ sessionAccess, ...schedule }): ScheduleView => {
+    const views = schedules.map(({ sessionAccess, ...schedule }): ScheduleView => {
       const agent = agents.get(schedule.agent);
       const needsResave = schedule.kind === 'timer' && agent?.mode === 'session' && sessionAccess !== 'full';
       const last = runs.list({ scheduleId: schedule.id, limit: 1 })[0];
