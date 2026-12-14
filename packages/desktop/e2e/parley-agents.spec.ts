@@ -58,10 +58,11 @@ async function snapBoth(app: ElectronApplication, window: Page, name: string): P
 }
 
 /** Аудит-снимок в отдельной папке, которую beforeEach второго теста не чистит. */
-async function snapAudit(app: ElectronApplication, window: Page, name: string): Promise<void> {
+async function snapAudit(app: ElectronApplication, window: Page, name: string, check?: () => Promise<void>): Promise<void> {
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(app, window, theme);
     await expect(window.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 20_000 });
+    await check?.();
     await window.screenshot({ path: path.join(auditShots, `${name}-${theme}.png`), scale: 'css' });
   }
   await setTheme(app, window, 'light');
@@ -73,7 +74,7 @@ async function setWindow(app: ElectronApplication, width: number, height: number
   await expect.poll(() => window.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height]);
 }
 
-/** Штатное имя CLI в тестовом PATH: таймер Session не допускает переопределение бинаря. */
+/** Штатное имя CLI в изолированном тестовом PATH. */
 async function claudeStubEnvironment(home: string): Promise<Record<string, string>> {
   const bin = path.join(home, 'bin');
   await mkdir(bin);
@@ -496,19 +497,22 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(form.getByRole('combobox', { name: 'Agent', exact: true })).toHaveText('Release helper');
     await expect(form.getByRole('button', { name: 'On a timer', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await expect(form.getByRole('combobox', { name: 'Provider', exact: true })).toHaveText('Claude', { timeout: 20_000 });
-    await expect(permissions).toContainText(/cannot run git, gh, or tests/i);
-    await expect.poll(scrollTop).toBe(0);
-    await expect(permissions).toBeInViewport({ ratio: 0.99 });
-    await expect(save).toBeInViewport({ ratio: 0.99 });
-    await expect(back).toBeInViewport({ ratio: 0.99 });
-    await snapAudit(electronApp, window, 'claude-timer-permissions');
+    const expectFooter = async (): Promise<void> => {
+      await expect(permissions).toHaveText('On a timer or with Run now, the agent runs commands with your permissions, including network access and access outside the project, without asking.');
+      await expect(permissions).toBeInViewport({ ratio: 0.99 });
+      await expect(save).toBeInViewport({ ratio: 0.99 });
+      await expect(back).toBeInViewport({ ratio: 0.99 });
+    };
+    await snapAudit(electronApp, window, 'claude-timer-permissions', async () => {
+      await expect.poll(scrollTop).toBe(0);
+      await expectFooter();
+    });
 
     await form.getByLabel('Task', { exact: true }).scrollIntoViewIfNeeded();
-    await expect.poll(scrollTop).toBeGreaterThan(0);
-    await expect(permissions).toBeInViewport({ ratio: 0.99 });
-    await expect(save).toBeInViewport({ ratio: 0.99 });
-    await expect(back).toBeInViewport({ ratio: 0.99 });
-    await snapAudit(electronApp, window, 'claude-timer-permissions-scrolled');
+    await snapAudit(electronApp, window, 'claude-timer-permissions-scrolled', async () => {
+      await expect.poll(scrollTop).toBeGreaterThan(0);
+      await expectFooter();
+    });
 
     await back.click();
     await expect(form).toBeHidden();
