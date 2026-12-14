@@ -3,7 +3,7 @@ import { appendFile, mkdir, readdir, readFile, realpath, rm, symlink, writeFile 
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { closeWorkDb, workDb } from '@parley/core';
-import type { BacklogSnapshot, ConsentMethodResults, DispatchView, EventData, EventName, ParleyAgentsMethodResults } from '@parley/protocol';
+import type { BacklogSnapshot, ConsentMethodResults, DispatchView, EventData, EventName, ParleyAgentsMethodResults, Result } from '@parley/protocol';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { expectReviewInView } from './review-visibility.js';
 import { stopApp } from './stop-app.js';
@@ -579,6 +579,100 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(window.getByRole('dialog', { name: `History · ${timerName}` }).getByRole('listitem')
       .filter({ hasText: `Card ${scheduled.cardId} ·` }))
       .toContainText(`Card ${scheduled.cardId} ·`, { timeout: 20_000 });
+  });
+
+  test('молчащая сессия по Run now завершается с причиной в Runs', async ({}, testInfo) => {
+    test.setTimeout(120_000);
+    const agent = 'Quiet reviewer';
+    const reason = 'The scheduled session showed no sign of readiness or work within 20 seconds after launch.';
+    const claudeStateFile = path.join(home, '.claude.json');
+    await writeFile(claudeStateFile, JSON.stringify({ projects: {} }));
+    await writeFile(path.join(project, 'PARLEY.md'), 'E2E project rules.\n');
+    const env = await stubEnvironment(home, stubSession, { STUB_NO_HOOKS: '1' });
+    // Режим задаёт обёртка. Не наследуем режимы заглушки из окружения запуска Playwright.
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('STUB_')) delete env[key];
+    }
+    const electronApp = await electron.launch({ args: [mainEntry], env });
+    app = electronApp;
+    const window = await electronApp.firstWindow();
+    await setWindow(electronApp, 800, 500);
+    await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+
+    const { folder } = await call<Result<'trust.grant'>>(window, 'trust.grant', { folder: project, by: 'window' });
+    expect(folder).toMatchObject({ folder: project, by: 'window' });
+    const { workId } = await call<Result<'works.create'>>(window, 'works.create', {
+      projectPath: project, title: 'Scheduled startup', goal: '',
+    });
+    const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
+    await expect(workCard).toHaveCount(1, { timeout: 20_000 });
+    const { stem } = await call<Result<'agents.create'>>(window, 'agents.create', {
+      name: agent, mode: 'session', provider: 'claude', tools: [], instructions: TASK,
+    });
+    await expect.poll(async () => {
+      const { agents } = await call<Result<'agents.list'>>(window, 'agents.list', {});
+      return agents.find(entry => entry.stem === stem)?.name;
+    }).toBe(agent);
+    const { id } = await call<Result<'agents.saveSchedule'>>(window, 'agents.saveSchedule', {
+      id: null, agent: stem, projectPath: project, workId, task: TASK, provider: 'claude', model: null,
+      when: { every: EVERY_MINUTES }, sessionAccess: 'full',
+    });
+    expect(JSON.parse(await readFile(claudeStateFile, 'utf8')).projects[project]).toBeUndefined();
+
+    const invitations = await window.evaluateHandle(() => {
+      const { parley } = globalThis as unknown as {
+        parley: { on<E extends EventName>(event: E, listener: (data: EventData<E>) => void): () => void };
+      };
+      const seen: string[] = [];
+      parley.on('host.notice', ({ kind }) => {
+        if (kind === 'trust-wait' || kind === 'startup-wait' || kind === 'board-start-failed') seen.push(kind);
+      });
+      parley.on('activity.changed', ({ activity, terminalStatus }) => {
+        if (activity.activity === 'blocked' || activity.need != null || terminalStatus?.state === 'blocked') {
+          seen.push(activity.need?.kind ?? 'blocked');
+        }
+      });
+      parley.on('consents.changed', ({ upsert }) => {
+        for (const card of upsert) if (card.state === 'pending') seen.push(card.kind);
+      });
+      return seen;
+    });
+
+    const run = await call<Result<'agents.runScheduleNow'>>(window, 'agents.runScheduleNow', { id });
+    if (run.kind !== 'card') throw new Error('Session timer did not dispatch a board card');
+    const dispatch = async () =>
+      (await call<DispatchView[]>(window, 'board.dispatch.list', { projectPath: project })).find(row => row.id === run.dispatchId);
+    await expect.poll(dispatch, { timeout: TICK_WAIT_MS }).toMatchObject({
+      trigger: 'schedule', state: 'running', cardId: run.cardId, workId, worktree: true,
+    });
+    const sessionId = (await dispatch())?.runRef?.match(/^w-\d+\/(s-\d+)$/)?.[1];
+    if (sessionId === undefined) throw new Error('Scheduled startup has no session reference');
+    const ref = { projectPath: project, workId, sessionId };
+    const screen = () => call<Result<'pty.screenText'>>(window, 'pty.screenText', { ref });
+    await expect.poll(async () => (await screen()).lines.join('\n')).toContain('stub-echo готов');
+
+    const nav = window.locator('[data-sidebar-nav]');
+    await nav.getByRole('button', { name: /^Agents/ }).click();
+    await window.getByRole('button', { name: 'Runs', exact: true }).click();
+    const row = window.getByRole('region', { name: 'Runs', exact: true }).locator(`[data-activity="card:${run.dispatchId}"]`);
+    await expect(row).toHaveAttribute('data-run-state', 'failed', { timeout: 30_000 });
+    await expect(dispatch()).resolves.toMatchObject({ state: 'failed', reason: 'start-failed', detail: reason });
+    await expect(row).toContainText(agent);
+    await row.getByRole('button').click();
+    const explanation = window.locator(`[data-card-run-details="${run.dispatchId}"]`).getByText(reason, { exact: true });
+    await explanation.scrollIntoViewIfNeeded();
+    await expect(explanation).toBeInViewport();
+
+    const board = await call<BacklogSnapshot>(window, 'backlog.get', { projectPath: project });
+    expect(board.items.find(card => card.id === run.cardId)).toMatchObject({ state: 'backlog' });
+    await expect.poll(async () => {
+      const works = await call<Result<'works.list'>>(window, 'works.list', {});
+      const work = works.entries.find(entry => entry.projectPath === project && entry.map.work.id === workId);
+      return work?.map.sessions.find(session => session.id === sessionId)?.lifecycle;
+    }).toBe('closed');
+    expect((await screen()).lines).toEqual([]);
+    expect(await invitations.jsonValue()).toEqual([]);
+    await snapBoth(electronApp, window, 'scheduled-start-failed', testInfo.outputDir);
   });
 
   test('расписание: форма, запуск по сроку сам, пауза «agent file changed», «Resume», «Pause», «Delete»', async () => {
