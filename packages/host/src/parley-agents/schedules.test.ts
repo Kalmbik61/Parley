@@ -153,9 +153,11 @@ describe('createScheduleStore', () => {
       .update(JSON.stringify([agentHash, agent, task, projectPath, provider, model, workId, expiresAt, when]))
       .digest('hex');
     expect(scheduleFingerprint(before)).toBe(legacy);
+    expect(scheduleFingerprint({ ...before, name: 'Renamed' })).toBe(legacy);
 
     const saved = schedule({ sessionAccess: 'full' });
     expect(scheduleFingerprint(saved)).not.toBe(legacy);
+    expect(scheduleFingerprint({ ...saved, name: 'Renamed' })).not.toBe(scheduleFingerprint(saved));
     expect(scheduleRevision(saved)).toHaveProperty('sessionAccess', 'full');
   });
 

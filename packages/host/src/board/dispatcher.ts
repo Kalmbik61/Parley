@@ -885,19 +885,15 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     return timer === null ? null : timerMode(timer);
   }
 
-  function matchesScheduledSession(row: DispatchRow, session: WorkSession): boolean {
-    const first = session.task.split('\n', 1)[0];
-    return row.target.kind === 'role' && row.copyPath === null && session.origin === 'board'
-      && session.recipeStart === undefined && session.workspace == null && roleId(sessionRole(session)) === row.target.role
-      && session.provider === row.provider && (session.model ?? null) === row.model
-      && first?.startsWith('Started by the schedule ') === true
-      && first.endsWith(` (attempt ${row.attempts} of ${BOARD_ATTEMPTS_MAX}, ${recordTag(row.id, row.attempts)}).`);
+  function cardStartText(row: DispatchRow, card: BoardItem, timer: AgentSchedule | null): string {
+    const scheduleName = timer === null ? undefined : timer.name?.trim() || timer.id;
+    return startText(cardText(row, card), row.attempts, row.id, row.trigger, scheduleName);
   }
 
-  function matchesScheduledTask(row: DispatchRow, session: WorkSession, card: BoardItem): boolean {
-    // The header may contain the name the timer had at dispatch time.
-    const firstBreak = session.task.indexOf('\n\n');
-    return firstBreak !== -1 && session.task.slice(firstBreak + 2) === boardCardMessage(cardText(row, card));
+  function matchesScheduledSession(row: DispatchRow, session: WorkSession): boolean {
+    return row.target.kind === 'role' && row.copyPath === null && session.origin === 'board'
+      && session.recipeStart === undefined && session.workspace == null && roleId(sessionRole(session)) === row.target.role
+      && session.provider === row.provider && (session.model ?? null) === row.model;
   }
 
   const canLaunchScheduled = (row: DispatchRow | null): row is DispatchRow & { state: 'starting' | 'running' | 'needs-you' } =>
@@ -921,7 +917,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (timer === null) return false;
     if (mode === 'own') return profile === undefined;
     return timer.sessionAccess === 'full' && session?.scheduledAgent === true && session.lifecycle !== 'closed'
-      && matchesScheduledSession(current, session) && matchesScheduledTask(current, session, fresh)
+      && matchesScheduledSession(current, session) && session.task === cardStartText(current, fresh, timer)
       && (profile === undefined || (timer.agent === profile.agent && timer.agentHash === profile.agentHash
         && timer.provider === profile.provider && timer.model === profile.model));
   }
@@ -977,12 +973,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     let sessionId: string;
     try {
       const lean = await deps.leanAgents();
-      if (row.trigger === 'schedule' && currentTimer(row, card) === null) {
+      const timer = row.trigger === 'schedule' ? currentTimer(row, card) : null;
+      if (row.trigger === 'schedule' && timer === null) {
         await settle(row, null, false, staleTimer);
         return;
       }
-      const scheduleName = row.trigger === 'schedule' && row.scheduleId != null
-        ? store.scheduleName(row.scheduleId) ?? row.scheduleId : undefined;
       const sessionRole = roleFromId(role);
       const created = await sessions.create({
         projectPath: row.workProjectPath,
@@ -991,7 +986,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         label: row.label ?? '',
         task: row.trigger === 'rule:review' || row.trigger === 'rule:in-progress'
           ? `Started by a column rule (${recordTag(row.id, attempt)}).\n\n${row.prompt}`
-          : startText(cardText(row, card), attempt, row.id, row.trigger, scheduleName),
+          : cardStartText(row, card, timer),
         parent: null,
         launchBy: 'board',
         deferLaunch: true,
@@ -1786,11 +1781,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const live = map.sessions.filter(candidate => candidate.lifecycle !== 'closed');
     const savedId = runSessionId(row);
     let found = live.find(candidate => candidate.id === savedId);
+    const tag = recordTag(row.id, row.attempts);
+    const suffix = row.trigger === 'rule:review' || row.trigger === 'rule:in-progress'
+      ? `Started by a column rule (${tag}).`
+      : ` (attempt ${row.attempts} of ${BOARD_ATTEMPTS_MAX}, ${tag}).`;
     if (row.runRef === null) {
-      const tag = recordTag(row.id, row.attempts);
-      const suffix = row.trigger === 'rule:review' || row.trigger === 'rule:in-progress'
-        ? `Started by a column rule (${tag}).`
-        : ` (attempt ${row.attempts} of ${BOARD_ATTEMPTS_MAX}, ${tag}).`;
       const matches = live.filter(candidate => candidate.origin === 'board' && candidate.recipeStart === undefined
         && candidate.task.split('\n', 1)[0]?.endsWith(suffix));
       const [candidate] = matches;
@@ -1812,21 +1807,21 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       }
     }
     const card = cards.find(item => item.id === row.cardId);
-    if (row.trigger === 'schedule' && row.copyPath === null && found !== undefined
-      && !matchesScheduledSession(row, found)) {
-      await settle(row, null, row.runRef !== null, staleTimer);
-      return true;
-    }
     const session: SessionRef | null = found === undefined ? null
       : { projectPath: row.workProjectPath, workId: row.workId, sessionId: found.id };
     const runRef = session === null ? row.runRef : refKey(session);
     if (row.trigger === 'schedule') {
       const mode = await scheduledMode(row, card);
       const timer = currentTimer(row, card);
-      if (mode === 'session' && timer !== null && found !== undefined && card !== undefined
-        && !matchesScheduledTask(row, found, card)) {
-        await settle(row, null, row.runRef !== null, staleTimer);
-        return true;
+      if (found !== undefined && (mode === 'session' || row.copyPath === null)) {
+        // The attempt header identifies sessions for cleanup when the saved timer has gone stale.
+        const taskMatches = mode === 'session' && timer !== null && card !== undefined
+          ? found.task === cardStartText(row, card, timer)
+          : found.task.startsWith('Started by the schedule ') && found.task.split('\n', 1)[0]?.endsWith(suffix) === true;
+        if (!matchesScheduledSession(row, found) || !taskMatches) {
+          await settle(row, null, row.runRef !== null, staleTimer);
+          return true;
+        }
       }
       if (mode === null || timer === null || (mode === 'session' && found !== undefined && found.scheduledAgent !== true)) {
         // Keep the reference for cleanup without publishing it as a launchable dispatch.
@@ -1884,10 +1879,14 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       if (await recoverStarting(row)) {
         orphans.delete(id);
       } else if (tries + 1 >= BOARD_READ_FAILURES_MAX) {
-        // Работа так и не читается: запуск не продолжить; карточка (если взята им) — назад, попытка возвращается.
         orphans.delete(id);
-        // S2: сессия этого запуска закрывается вместе с возвратом, иначе следующий старт завёл бы вторую.
-        await settle(row, releaseOf(row), row.runRef !== null, { state: 'waiting', reason: null, patch: { attempts: Math.max(0, row.attempts - 1) } });
+        if (row.trigger === 'schedule' && !isOwnRow(row)) {
+          // Чтение так и не удалось. Одна ссылка не подтверждает, что сессия создана этим таймером.
+          await settle(row, null, row.runRef !== null, staleTimer);
+        } else {
+          // S2: закрываем сессию и возвращаем карточку и попытку, чтобы не завести вторую сессию.
+          await settle(row, releaseOf(row), row.runRef !== null, { state: 'waiting', reason: null, patch: { attempts: Math.max(0, row.attempts - 1) } });
+        }
       } else {
         orphans.set(id, tries + 1);
       }
