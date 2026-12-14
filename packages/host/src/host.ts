@@ -532,7 +532,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const promptSession = (ref: SessionRef) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find(session => session.id === ref.sessionId);
   const isScheduledSession = (ref: SessionRef): boolean => {
     const session = promptSession(ref);
-    return session?.origin === 'board' && session.scheduledAgent === true;
+    if (session !== undefined) return session.origin === 'board' && session.scheduledAgent === true;
+    // The dispatcher can have the exact launch ref before the works snapshot sees it. Own has a copy recorded before launch.
+    return scheduledPromptDispatch.current?.hasScheduledPromptDispatch(ref) === true
+      && dispatchStore.scheduledForSession(ref)?.copyPath === null;
   };
   const refuseScheduledPrompt = (ref: SessionRef, kind: 'approval' | 'question' | 'startup'): boolean => {
     const session = promptSession(ref);

@@ -10,6 +10,7 @@
  * - **Catch-up after a reconnect** (O6b). Events of the gap are lost, so after each reconnect the bridge asks the server
  *   once: a turn the journal still shows open while `GET /api/session/active` no longer lists the session gets one `Stop`
  *   (`source: "reconnect-catch-up"`), and a pending `GET /api/session/{id}/permission` request gets its `Notification`.
+ *   Scheduled sessions check for pending permissions and forms on every connection, before readiness.
  * - **Readiness.** `/api/info` answered (the supervisor's start), the `parley` MCP server is `connected`
  *   (`GET /api/mcp`, read again on each `mcp.status.changed`) and the TUI is alive. Only then the bridge writes the
  *   session's `SessionStart`: before it the session shows no hook of this process, so nothing is typed into it.
@@ -89,6 +90,8 @@ interface Bridge {
   last: OpencodeJournalRecord | null;
   /** Events of this session applied so far: a catch-up whose snapshot is older than the newest event is dropped. */
   generation: number;
+  /** Invalidates a permission snapshot when a newer permission event arrives while it is loading. */
+  permissionGeneration: number;
   /** Invalidates a form snapshot when a newer form event arrives while it is loading. */
   formGeneration: number;
   /** Journal writes of this session, in order. */
@@ -220,31 +223,45 @@ export function createOpencodeBridge(options: OpencodeBridgeOptions): OpencodeBr
     return response.json();
   }
 
-  /**
-   * After a reconnect: the state the lost events would have written. `active` = `{data: {<id>: {type: "running"}}}`
-   * while a turn runs, `{data: {}}` otherwise; `permission` = `{data: [{id, action, …}]}` (both observed on 2.2.7).
-   */
-  async function catchUp(bridge: Bridge): Promise<void> {
-    if (!bridge.ready || bridge.detached) return;
+  async function pendingRequests(bridge: Bridge, route: 'permission' | 'form'): Promise<Record<string, unknown>[]> {
     const id = bridge.attach.sessionId;
-    // The server state is read across awaits; an event of the session applied meanwhile is newer than that state.
+    const body = await getJson(bridge, `/api/session/${encodeURIComponent(id)}/${route}`);
+    return isRecord(body) && Array.isArray(body['data'])
+      ? body['data'].filter((item): item is Record<string, unknown> => isRecord(item) && item['sessionID'] === id)
+      : [];
+  }
+
+  /** Refuse a missed scheduled permission independently of the readiness and active-turn checks. */
+  async function catchUp(bridge: Bridge, scheduled: boolean): Promise<void> {
+    const connection = bridge.connections;
+    const reconcile = connection > 1 && bridge.ready;
+    if (bridge.detached || (!reconcile && !scheduled)) return;
     const generation = bridge.generation;
+    const permissionGeneration = bridge.permissionGeneration;
     try {
-      const [active, permissions] = await Promise.all([
+      const permissions = pendingRequests(bridge, 'permission').then(pending => {
+        const refused = scheduled && !bridge.detached && bridge.connections === connection
+          && bridge.permissionGeneration === permissionGeneration && pending.length > 0
+          && options.refuseScheduledPrompt?.(bridge.ref, 'approval') === true;
+        return { pending, refused };
+      });
+      if (!reconcile) {
+        await permissions;
+        return;
+      }
+      const [active, { pending, refused }] = await Promise.all([
         getJson(bridge, '/api/session/active'),
-        getJson(bridge, `/api/session/${encodeURIComponent(id)}/permission`),
+        permissions,
       ]);
-      if (bridge.detached || bridge.generation !== generation) return;
+      if (bridge.detached || bridge.generation !== generation || refused || (scheduled && bridge.connections !== connection)) return;
+      const id = bridge.attach.sessionId;
       const running = isRecord(active) && isRecord(active['data']) && active['data'][id] !== undefined;
-      const pending = isRecord(permissions) && Array.isArray(permissions['data'])
-        ? permissions['data'].filter((item): item is Record<string, unknown> => isRecord(item) && item['sessionID'] === id)
-        : [];
       const last = bridge.last;
       const timestamp = new Date().toISOString();
       const base = { session_id: id, timestamp, source: 'reconnect-catch-up' };
       const waiting = last?.hook_event_name === 'Notification' && last.notification_type === 'permission_prompt';
       if (pending.length > 0) {
-        if (options.refuseScheduledPrompt?.(bridge.ref, 'approval') === true) return;
+        if (!scheduled && options.refuseScheduledPrompt?.(bridge.ref, 'approval') === true) return;
         if (!waiting) {
           const action = typeof pending[0]!['action'] === 'string' ? pending[0]!['action'] : 'permission';
           emit(bridge, { ...base, hook_event_name: 'Notification', notification_type: 'permission_prompt', message: action, tool_name: action });
@@ -253,18 +270,19 @@ export function createOpencodeBridge(options: OpencodeBridgeOptions): OpencodeBr
         emit(bridge, { ...base, hook_event_name: 'Stop' });
       }
     } catch (error) {
-      options.log.warn('opencode catch-up after reconnect failed', { ref: bridge.ref, error: String(error) });
+      if (reconcile && !bridge.detached) {
+        options.log.warn('opencode catch-up after reconnect failed', { ref: bridge.ref, error: String(error) });
+      }
     }
   }
 
   async function checkPendingForms(bridge: Bridge): Promise<void> {
-    const id = bridge.attach.sessionId;
+    const connection = bridge.connections;
     const generation = bridge.formGeneration;
     try {
-      const forms = await getJson(bridge, `/api/session/${encodeURIComponent(id)}/form`);
-      if (bridge.detached || bridge.formGeneration !== generation) return;
-      if (isRecord(forms) && Array.isArray(forms['data']) &&
-        forms['data'].some(form => isRecord(form) && form['sessionID'] === id)) {
+      const forms = await pendingRequests(bridge, 'form');
+      if (bridge.detached || bridge.connections !== connection || bridge.formGeneration !== generation) return;
+      if (forms.length > 0) {
         options.refuseScheduledPrompt?.(bridge.ref, 'question');
       }
     } catch {
@@ -295,6 +313,7 @@ export function createOpencodeBridge(options: OpencodeBridgeOptions): OpencodeBr
     }
     if (isRecord(data) && data['sessionID'] === bridge.attach.sessionId) {
       bridge.generation += 1;
+      if (type === 'permission.asked' || type === 'permission.replied') bridge.permissionGeneration += 1;
       if (type === 'permission.asked' && options.refuseScheduledPrompt?.(bridge.ref, 'approval') === true) return;
       try {
         options.onSessionEvent?.(bridge.ref);
@@ -323,8 +342,9 @@ export function createOpencodeBridge(options: OpencodeBridgeOptions): OpencodeBr
       return false;
     }
     bridge.connections += 1;
-    if (options.isScheduledSession?.(bridge.ref) === true) void checkPendingForms(bridge);
-    if (bridge.connections > 1) void catchUp(bridge);
+    const scheduled = options.isScheduledSession?.(bridge.ref) === true;
+    if (scheduled) void checkPendingForms(bridge);
+    void catchUp(bridge, scheduled);
     // A reconnect may have missed a `mcp.status.changed`: read the status again.
     void checkReady(bridge);
     const decoder = new TextDecoder();
@@ -390,6 +410,7 @@ export function createOpencodeBridge(options: OpencodeBridgeOptions): OpencodeBr
         connections: 0,
         last: null,
         generation: 0,
+        permissionGeneration: 0,
         formGeneration: 0,
         writes: Promise.resolve(),
         pollTimer: undefined,
