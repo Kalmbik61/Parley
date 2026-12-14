@@ -15,6 +15,7 @@ import { toast } from 'sonner';
 import { createFakeBridge } from '../../test-utils/fake-bridge.js';
 import { S } from '../../../shared/strings.js';
 import { DEFAULT_UI } from '../../../shared/ui-types.js';
+import { useProvidersStore } from '../../store/providers.js';
 import { useUiStore } from '../../store/ui.js';
 import { playCue } from '../../island/sound/synth.js';
 import { SettingsDialog } from './SettingsDialog.js';
@@ -1161,21 +1162,29 @@ describe('SettingsDialog — «Let agents use the browser» (спека брау
   });
 });
 
-describe('SettingsDialog — провайдер MCP sampling', () => {
-  it('читает mcpSamplingProvider и сохраняет выбранный id через settings.set', async () => {
+describe('SettingsDialog — MCP footer', () => {
+  it('uses the dialog footer, clears selection on leaving, and replaces Done for the form', async () => {
     const bridge = createFakeBridge();
     bridge.setHandler('mcp.list', () => ({ records: [] }));
-    bridge.setHandler('mcp.discover', () => ({ rows: [], diagnostics: [] }));
-    bridge.setHandler('providers.list', () => ({ providers: [{ id: 'glm', label: 'GLM', available: true, family: 'claude' }] }));
-    bridge.setHandler('settings.set', () => ({ config: { ...CONFIG, mcpSamplingProvider: 'glm' } }));
-    openSettings(bridge, {}, { ...CONFIG, mcpSamplingProvider: 'claude' });
+    bridge.setHandler('mcp.discover', () => ({ rows: [{ title: 'demo', fingerprint: 'a'.repeat(64), transport: { kind: 'stdio', command: 'npx', args: ['@example/server'], env: {} }, inRegistry: null, sources: [{ provider: 'claude', file: '/fixture/config.json', name: 'demo', scope: 'user', auth: 'none', fingerprint: 'a'.repeat(64), transport: { kind: 'stdio', command: 'npx', args: ['@example/server'], env: {} }, envKeys: [], headerKeys: [] }] }], diagnostics: [] }));
+    useProvidersStore.setState({ providers: [{ id: 'claude', label: 'Claude Code', available: true, version: null, limits: null }] });
+    openSettings(bridge);
     switchTo('MCP');
-    const select = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Sampling provider' });
-    await waitFor(() => expect(select.value).toBe('claude'));
-    await screen.findByRole('option', { name: 'GLM' });
-    fireEvent.change(select, { target: { value: 'glm' } });
-    await waitFor(() => expect(select.value).toBe('glm'));
-    expect(bridge.calls).toContainEqual({ method: 'settings.set', params: { key: 'mcpSamplingProvider', value: 'glm' } });
+    fireEvent.click(await screen.findByRole('checkbox', { name: /demo/ }));
+    const copy = screen.getByRole('button', { name: 'Copy to Parley' });
+    expect(copy.closest('[data-dialog-footer]')).toBeTruthy();
+    expect(copy.closest('[data-testid="settings-pane"]')).toBeNull();
+    switchTo('Appearance');
+    expect(screen.queryByRole('button', { name: 'Copy to Parley' })).toBeNull();
+    switchTo('MCP');
+    await screen.findByRole('checkbox', { name: /demo/ });
+    expect(screen.queryByRole('button', { name: 'Copy to Parley' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Add manually' }));
+    expect(screen.queryByRole('button', { name: 'Done', exact: true })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save server' }).getAttribute('form')).toBe('mcp-record-form');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel', exact: true }));
+    expect(screen.getByRole('button', { name: 'Done', exact: true })).toBeTruthy();
+    expect(screen.queryByLabelText('Sampling provider')).toBeNull();
   });
 });
 

@@ -34,6 +34,7 @@ export interface BacklogTakeContext {
 
 /** Возвраты доступны после переключения вкладок, но не после перезапуска окна. */
 export interface McpMoveBackup {
+  id: string;
   source: import('@parley/protocol').McpOriginParams;
   backupId: string;
 }

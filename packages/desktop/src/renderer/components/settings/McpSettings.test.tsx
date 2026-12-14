@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { McpDiscoveryRow, McpRegistryEntry } from '@parley/protocol';
 import { createFakeBridge } from '../../test-utils/fake-bridge.js';
+import { useProvidersStore } from '../../store/providers.js';
 import { useUiStore } from '../../store/ui.js';
 import { McpSettings } from './McpSettings.js';
 
@@ -33,11 +35,20 @@ function setup(rows = [row], records: McpRegistryEntry[] = []) {
     { id: 'glm', label: 'GLM', available: true, family: 'claude' },
     { id: 'codex', label: 'Codex', available: true, family: 'codex' },
   ] }));
-  const save = vi.fn(async () => {});
+  useProvidersStore.setState({ providers: ['claude', 'kimi', 'grok'].map((id) => ({ id, label: id, available: true, version: null, limits: null, grokAuth: id === 'grok' ? { signedIn: true, signingIn: false } : undefined })) });
+  function Harness() {
+    const [footer, setFooter] = useState<HTMLDivElement | null>(null);
+    return <><McpSettings bridge={bridge} samplingProvider="claude" footer={footer} onFooterModeChange={() => {}} /><div data-testid="footer" ref={setFooter} /></>;
+  }
   const renderSettings = () => render(
-    <McpSettings bridge={bridge} samplingProvider="claude" saveSamplingProvider={save} />,
+    <Harness />,
   );
-  return { bridge, save, renderSettings };
+  return { bridge, renderSettings };
+}
+
+async function menu(name: string) {
+  fireEvent.keyDown(await screen.findByRole('button', { name: /More actions/ }), { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('menuitem', { name }));
 }
 
 describe('Settings → MCP', () => {
@@ -54,25 +65,26 @@ describe('Settings → MCP', () => {
     });
     renderSettings();
 
-    expect(await screen.findByText(source.file)).toBeTruthy();
+    await screen.findByRole('checkbox', { name: /fixture/ });
     fireEvent.click(screen.getByRole('checkbox', { name: /fixture/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Move to Parley' }));
-    expect(await screen.findByText('1 tool')).toBeTruthy();
+    expect(await screen.findByText(/1 tool/)).toBeTruthy();
     expect(bridge.calls).toContainEqual({ method: 'mcp.move', params: { source } });
-    fireEvent.click(screen.getByRole('button', { name: 'Return to provider' }));
-    expect(await screen.findByText('Already in Parley')).toBeTruthy();
+    await menu('Return to Claude Code');
+    expect(await screen.findByText('In Parley')).toBeTruthy();
     expect(bridge.calls).toContainEqual({ method: 'mcp.return', params: { source, backupId } });
   });
 
-  it('копирует не перемещаемую запись и предупреждает о двух копиях', async () => {
-    const { bridge, renderSettings } = setup([{ ...row, sources: [{ ...row.sources[0]!, launchDisable: false }] }]);
+  it('Grok can be copied but disables Move', async () => {
+    const { bridge, renderSettings } = setup([{ ...row, sources: [{ ...row.sources[0]!, provider: 'grok', launchDisable: false }] }]);
     bridge.setHandler('mcp.import', () => checked);
     renderSettings();
 
     fireEvent.click(await screen.findByRole('checkbox', { name: /fixture/ }));
-    expect(screen.getByText(/Both copies may run/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Move to Parley' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/Grok/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Copy to Parley' }));
-    await waitFor(() => expect(bridge.calls).toContainEqual({ method: 'mcp.import', params: { source } }));
+    await waitFor(() => expect(bridge.calls).toContainEqual({ method: 'mcp.import', params: { source: { ...source, provider: 'grok' } } }));
     expect(bridge.calls.some(({ method }) => method === 'mcp.move')).toBe(false);
   });
 
@@ -85,19 +97,112 @@ describe('Settings → MCP', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Move to Parley' }));
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(document.body.textContent).not.toContain('fixture-secret-should-not-appear');
-    expect((screen.getByRole('checkbox', { name: /fixture/ }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole('checkbox', { name: /fixture/ }).getAttribute('aria-checked')).toBe('false');
   });
 
-  it('сохраняет выбор провайдера для sampling и показывает недоступный Codex', async () => {
-    const { save, renderSettings } = setup();
+  it('hides disconnected providers and the sampling picker', async () => {
+    const { renderSettings } = setup();
+    useProvidersStore.setState({ providers: [] });
     renderSettings();
+    await screen.findByText('No MCP servers found in connected providers.');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByLabelText('Sampling provider')).toBeNull();
+  });
 
-    const select = screen.getByRole('combobox', { name: 'Sampling provider' });
-    const codex = await screen.findByRole('option', { name: 'Codex' });
-    expect((codex as HTMLOptionElement).disabled).toBe(true);
-    expect(screen.getByText(/Codex cannot run sampling/)).toBeTruthy();
-    fireEvent.change(select, { target: { value: 'glm' } });
-    expect(save).toHaveBeenCalledWith('glm');
+  it('ticks duplicate sources but copies once and clears footer actions', async () => {
+    const duplicate = { ...row, sources: [row.sources[0]!, { ...row.sources[0]!, provider: 'kimi', file: '/fixture/mcp.json' }] };
+    const { bridge, renderSettings } = setup([duplicate]);
+    bridge.setHandler('mcp.import', () => checked);
+    renderSettings();
+    await screen.findAllByRole('checkbox');
+    expect(screen.queryByRole('button', { name: 'Copy to Parley' })).toBeNull();
+    for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box);
+    expect(screen.getByText(/same server is added once/)).toBeTruthy();
+    expect(screen.getByTestId('footer').contains(screen.getByRole('button', { name: 'Copy to Parley' }))).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy to Parley' }));
+    await screen.findByText('1 copied to Parley');
+    expect(bridge.calls.filter(({ method }) => method === 'mcp.import')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Copy to Parley' })).toBeNull();
+  });
+
+  it('continues after a failure, unticks it and hides host errors', async () => {
+    const second = { ...row, title: 'second', fingerprint: 'b'.repeat(64), sources: [{ ...row.sources[0]!, name: 'second' }] };
+    const { bridge, renderSettings } = setup([row, second]);
+    bridge.setHandler('mcp.import', ({ source }) => {
+      if (source.name === 'fixture') throw { code: 'conflict', message: 'synthetic-secret-error', data: { reason: 'different-values' } };
+      return { ...checked, id: 'second' };
+    });
+    renderSettings();
+    await screen.findAllByRole('checkbox');
+    for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy to Parley' }));
+    await screen.findByText('1 copied to Parley · 1 not added');
+    expect(screen.getByText('Parley already has this server with other keys.')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('synthetic-secret-error');
+    expect(bridge.calls.filter(({ method }) => method === 'mcp.import')).toHaveLength(2);
+    expect(screen.getByRole('checkbox', { name: /fixture/ }).getAttribute('aria-checked')).toBe('false');
+  });
+
+});
+
+describe('MCP transfer edge cases', () => {
+  const duplicate = { ...row, sources: [row.sources[0]!, { ...row.sources[0]!, provider: 'kimi', file: '/fixture/mcp.json' }] };
+  it('tries the next ticked source when the first copy fails', async () => {
+    const { bridge, renderSettings } = setup([duplicate]);
+    bridge.setHandler('mcp.import', ({ source }) => { if (source.provider === 'claude') throw new Error('synthetic-error'); return checked; });
+    renderSettings();
+    await screen.findAllByRole('checkbox');
+    for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy to Parley' }));
+    await screen.findByText('1 copied to Parley');
+    expect(bridge.calls.filter(({ method }) => method === 'mcp.import')).toHaveLength(2);
+    expect(screen.getByRole('alert').textContent).toBe('Could not copy the selected server.');
+  });
+
+  it('moves every ticked source and remembers both backups for one record', async () => {
+    const { bridge, renderSettings } = setup([duplicate]);
+    bridge.setHandler('mcp.move', ({ source }) => ({ ...checked, status: source.provider === 'claude' ? 'ok' : 'existing', backupId: source.provider === 'claude' ? backupId : 'second-synthetic-backup' }));
+    renderSettings();
+    await screen.findAllByRole('checkbox');
+    for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box);
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Parley' }));
+    await screen.findByText('1 moved to Parley');
+    expect(bridge.calls.filter(({ method }) => method === 'mcp.move')).toHaveLength(2);
+    expect(useUiStore.getState().mcpMoveBackups).toMatchObject([{ id: 'fixture', source: { provider: 'kimi' } }, { id: 'fixture', source: { provider: 'claude' }, backupId }]);
+  });
+
+  it('keeps secret arguments and URL queries out of list text and tooltips', async () => {
+    const command = { ...transport, command: 'npx', args: ['-y', '@example/server', '--token', 'synthetic-arg-secret'] };
+    const remote = { kind: 'http' as const, url: 'https://example.invalid/mcp?token=synthetic-query-secret', headers: {} };
+    const rows = [{ ...row, transport: command, sources: [{ ...row.sources[0]!, transport: command }] }, { ...row, fingerprint: 'b'.repeat(64), transport: remote, sources: [{ ...row.sources[0]!, name: 'remote', transport: remote }] }];
+    const { renderSettings } = setup(rows);
+    renderSettings();
+    await screen.findAllByRole('checkbox');
+    expect(screen.getByText('npx @example/server').getAttribute('title')).toBe('npx @example/server');
+    expect(document.body.innerHTML).not.toContain('synthetic-arg-secret');
+    expect(document.body.innerHTML).not.toContain('synthetic-query-secret');
+  });
+
+  it('select all skips names taken by a different connection in Parley', async () => {
+    const { renderSettings } = setup([row, { ...row, fingerprint: 'b'.repeat(64), sources: [{ ...row.sources[0]!, name: 'other' }] }], [{ ...entry, title: 'fixture' }]);
+    renderSettings();
+    await screen.findAllByRole('checkbox');
+    expect(screen.getByText('Same name, different connection')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    expect(screen.getByRole('checkbox', { name: /fixture/ }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByRole('checkbox', { name: /other/ }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('can close during transfer without cancelling the provider operation', async () => {
+    const { bridge, renderSettings } = setup();
+    let finish!: () => void;
+    bridge.setHandler('mcp.import', () => new Promise((resolve) => { finish = () => resolve(checked); }));
+    const view = renderSettings();
+    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy to Parley' }));
+    view.unmount();
+    finish();
+    await waitFor(() => expect(bridge.calls.filter(({ method }) => method === 'mcp.list')).toHaveLength(2));
   });
 });
 
@@ -106,10 +211,9 @@ describe('запись MCP', () => {
     const { bridge, renderSettings } = setup([]);
     bridge.setHandler('mcp.save', () => checked);
     renderSettings();
-    fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
-    fireEvent.change(screen.getByLabelText('Server ID'), { target: { value: 'fixture' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Add manually' }));
     fireEvent.change(screen.getByLabelText('Name', { exact: true }), { target: { value: 'Manual fixture' } });
-    fireEvent.change(screen.getByLabelText('Transport', { exact: true }), { target: { value: 'http' } });
+    fireEvent.change(screen.getByLabelText('Connection', { exact: true }), { target: { value: 'http' } });
     fireEvent.change(screen.getByLabelText('Server URL'), { target: { value: 'https://mcp.example.invalid/' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add secret' }));
     fireEvent.change(screen.getByLabelText('Key'), { target: { value: 'Authorization' } });
@@ -120,7 +224,7 @@ describe('запись MCP', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save server' }));
     await waitFor(() => expect(bridge.calls).toContainEqual({
       method: 'mcp.save', params: { create: true, record: {
-        id: 'fixture', title: 'Manual fixture',
+        id: 'manual-fixture', title: 'Manual fixture',
         transport: { kind: 'http', url: 'https://mcp.example.invalid/', headers: { Authorization: 'fixture-written-secret' } },
         auth: 'none', scope: 'shared', projects: [], policy: 'ask', sampling: 'ask', timeoutSec: 600,
       } },
@@ -133,9 +237,9 @@ describe('запись MCP', () => {
     const { bridge, renderSettings } = setup([], [entry]);
     bridge.setHandler('mcp.save', () => checked);
     renderSettings();
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await menu('Edit');
     expect(screen.queryByLabelText('Allowed tools, one per line')).toBeNull();
-    fireEvent.change(screen.getByLabelText('Tool policy'), { target: { value: 'list-ask' } });
+    fireEvent.change(screen.getByLabelText('Before a tool runs'), { target: { value: 'list-ask' } });
     fireEvent.change(screen.getByLabelText('Allowed tools, one per line'), { target: { value: 'a\nb' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save server' }));
     await waitFor(() => expect(bridge.calls).toContainEqual({
@@ -148,8 +252,8 @@ describe('запись MCP', () => {
     const { bridge, renderSettings } = setup([], [{ ...entry, policy: { allow: ['a'], others: 'ask' } }]);
     bridge.setHandler('mcp.save', () => checked);
     renderSettings();
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
-    expect((screen.getByLabelText('Tool policy') as HTMLSelectElement).value).toBe('list-ask');
+    await menu('Edit');
+    expect((screen.getByLabelText('Before a tool runs') as HTMLSelectElement).value).toBe('list-ask');
     expect((screen.getByLabelText('Allowed tools, one per line') as HTMLTextAreaElement).value).toBe('a');
     fireEvent.click(screen.getByRole('button', { name: 'Save server' }));
     await waitFor(() => expect(bridge.calls).toContainEqual({
@@ -161,15 +265,15 @@ describe('запись MCP', () => {
   it('открывает список без others как «разрешать по списку»', async () => {
     const { renderSettings } = setup([], [{ ...entry, policy: { allow: ['a'] } }]);
     renderSettings();
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
-    expect((screen.getByLabelText('Tool policy') as HTMLSelectElement).value).toBe('list');
+    await menu('Edit');
+    expect((screen.getByLabelText('Before a tool runs') as HTMLSelectElement).value).toBe('list');
   });
 
   it('не заполняет сохранённый секрет и отправляет пустую строку для сохранения прежнего', async () => {
     const { bridge, renderSettings } = setup([], [entry]);
     bridge.setHandler('mcp.save', () => checked);
     renderSettings();
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await menu('Edit');
     expect((screen.getByLabelText('Secret', { exact: true }) as HTMLInputElement).value).toBe('');
     fireEvent.click(screen.getByRole('button', { name: 'Save server' }));
     await waitFor(() => expect(bridge.calls).toContainEqual({
@@ -190,27 +294,57 @@ describe('запись MCP', () => {
       return { ok: true };
     });
     renderSettings();
-    fireEvent.click(await screen.findByRole('button', { name: 'Check' }));
+    await menu('Check connection');
     await waitFor(() => expect(bridge.calls).toContainEqual({ method: 'mcp.probe', params: { id: 'fixture' } }));
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Disable' }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
-    await screen.findByRole('button', { name: 'Enable' });
+    await waitFor(() => expect((screen.getByRole('switch') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('switch'));
+    await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false'));
     expect(bridge.calls).toContainEqual({ method: 'mcp.setEnabled', params: { id: 'fixture', enabled: false } });
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await menu('Delete from Parley');
     expect(bridge.calls.some(({ method }) => method === 'mcp.remove')).toBe(false);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' }).at(-1)!);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete from Parley' }).at(-1)!);
     await screen.findByText('No MCP servers in Parley.');
     expect(bridge.calls).toContainEqual({ method: 'mcp.remove', params: { id: 'fixture' } });
   });
 
   it('открывает URL авторизации для OAuth-записи', async () => {
     const { bridge, renderSettings } = setup([], [{
-      ...entry, auth: 'oauth', transport: { kind: 'http', url: 'https://mcp.example.invalid/', headers: {} },
+      ...entry, check: { status: 'auth-required' }, auth: 'oauth', transport: { kind: 'http', url: 'https://mcp.example.invalid/', headers: {} },
     }]);
     bridge.setHandler('mcp.signIn', () => ({ authorizationUrl: 'https://auth.example.invalid/' }));
     const open = vi.spyOn(bridge.app, 'openExternal');
     renderSettings();
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(open).toHaveBeenCalledWith('https://auth.example.invalid/'));
+  });
+});
+
+describe('MCP form details', () => {
+  it('opens Advanced when a hidden field is invalid and generates a unique slug', async () => {
+    const { bridge, renderSettings } = setup([], [{ ...entry, id: 'manual-fixture' }]);
+    bridge.setHandler('mcp.save', () => checked);
+    renderSettings();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add manually' }));
+    const timeout = screen.getByLabelText('Timeout (seconds)');
+    expect(timeout.closest('details')?.open).toBe(false);
+    fireEvent.invalid(timeout);
+    expect(timeout.closest('details')?.open).toBe(true);
+    fireEvent.change(screen.getByLabelText('Name', { exact: true }), { target: { value: 'Manual fixture' } });
+    fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'npx' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save server' }));
+    await waitFor(() => expect(bridge.calls).toContainEqual({ method: 'mcp.save', params: expect.objectContaining({ record: expect.objectContaining({ id: 'manual-fixture-2' }) }) }));
+  });
+
+  it('keeps own OAuth client sign-in reachable under Advanced', async () => {
+    const { bridge, renderSettings } = setup([], [{ ...entry, auth: 'oauth', transport: { kind: 'http', url: 'https://example.invalid/mcp', headers: {} } }]);
+    bridge.setHandler('mcp.signIn', () => ({ authorizationUrl: 'https://auth.example.invalid/' }));
+    renderSettings();
+    expect(screen.queryByRole('button', { name: 'Sign in', exact: true })).toBeNull();
+    await menu('Edit');
+    fireEvent.change(screen.getByLabelText('Client ID'), { target: { value: 'synthetic-client' } });
+    fireEvent.change(screen.getByLabelText('Client secret'), { target: { value: 'synthetic-client-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with this client' }));
+    await waitFor(() => expect(bridge.calls).toContainEqual({ method: 'mcp.signIn', params: { id: entry.id, clientId: 'synthetic-client', clientSecret: 'synthetic-client-secret' } }));
+    expect((screen.getByLabelText('Client secret') as HTMLInputElement).value).toBe('');
   });
 });

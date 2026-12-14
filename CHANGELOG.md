@@ -13,6 +13,8 @@ All notable changes to Parley are documented in this file.
 
 ### Changed
 
+- **Choose MCP servers from connected providers.** Copy or move selected servers from the settings footer, see the result, and manage connections in a simpler list. The same server from multiple providers now has one entry in Parley.
+
 - **Saving a timer authorizes automatic starts.** Parley runs it at the scheduled time while the app is open.
 - **Set the frequency in any agent mode.** Choose an interval from 15 minutes to 7 days, including every 30 minutes or every hour, or use a calendar schedule. The form previews upcoming starts and lets you choose a 7- or 30-day period. If the previous run is still active, Parley skips that slot and shows the reason in Schedules.
 - **Run a saved schedule on demand.** Click **Run now** to reuse its task, project, provider, and model. The next scheduled time stays the same. If an agent has several timers, its **Run** button lets you choose one.

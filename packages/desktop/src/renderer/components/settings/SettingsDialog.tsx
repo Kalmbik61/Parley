@@ -48,7 +48,7 @@ import { hostMethods } from '../../lib/capabilities.js';
 import { useHostStore } from '../../store/host.js';
 import { AboutSettings } from './AboutSettings.js';
 import { AssistantSettings } from './AssistantSettings.js';
-import { McpSettings } from './McpSettings.js';
+import { McpSettings, type McpFooterMode } from './McpSettings.js';
 import { ProjectsSettings } from './ProjectsSettings.js';
 import { ProvidersSettings } from './ProvidersSettings.js';
 import { RemoteSettings } from './RemoteSettings.js';
@@ -164,6 +164,8 @@ function NotificationRow({
 }
 
 export function SettingsDialog({ open, bridge, onOpenChange, onConfigChange }: SettingsDialogProps): JSX.Element {
+  const [mcpFooter, setMcpFooter] = useState<HTMLDivElement | null>(null);
+  const [mcpFooterMode, setMcpFooterMode] = useState<McpFooterMode>('idle');
   const [section, setSection] = useState<SettingsSection>('appearance');
   const [config, setConfig] = useState<ParleyConfig | null>(null);
   const [locked, setLocked] = useState<Record<string, string>>({});
@@ -773,9 +775,8 @@ export function SettingsDialog({ open, bridge, onOpenChange, onConfigChange }: S
             <McpSettings
               bridge={bridge}
               samplingProvider={config?.mcpSamplingProvider}
-              samplingLocked={locked.mcpSamplingProvider}
-              samplingError={errors.mcpSamplingProvider}
-              saveSamplingProvider={(value) => save('mcpSamplingProvider', value)}
+              footer={mcpFooter}
+              onFooterModeChange={setMcpFooterMode}
             />
           </TabsContent>
 
@@ -793,10 +794,11 @@ export function SettingsDialog({ open, bridge, onOpenChange, onConfigChange }: S
           </div>
         </Tabs>
 
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button type="button">{S.common.done}</Button>
-          </DialogClose>
+        <DialogFooter className={section === 'mcp' ? 'items-center' : undefined}>
+          {section === 'mcp' ? <div className="contents" ref={setMcpFooter} /> : null}
+          {section !== 'mcp' || mcpFooterMode !== 'form' ? <DialogClose asChild>
+            <Button type="button" size={section === 'mcp' ? 'sm' : 'default'} variant={section === 'mcp' && mcpFooterMode === 'selection' ? 'outline' : 'default'}>{S.common.done}</Button>
+          </DialogClose> : null}
         </DialogFooter>
       </DialogContent>
     </Dialog>
