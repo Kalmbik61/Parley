@@ -581,7 +581,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
       .toContainText(`Card ${scheduled.cardId} ·`, { timeout: 20_000 });
   });
 
-  test('молчащая сессия по Run now завершается с причиной в Runs', async ({}, testInfo) => {
+  test('молчащая сессия по Run now завершается с причиной в Runs', async () => {
     test.setTimeout(120_000);
     const agent = 'Quiet reviewer';
     const reason = 'The scheduled session showed no sign of readiness or work within 20 seconds after launch.';
@@ -672,7 +672,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     }).toBe('closed');
     expect((await screen()).lines).toEqual([]);
     expect(await invitations.jsonValue()).toEqual([]);
-    await snapBoth(electronApp, window, 'scheduled-start-failed', testInfo.outputDir);
+    await snapBoth(electronApp, window, 'scheduled-start-failed', test.info().outputDir);
   });
 
   test('расписание: форма, запуск по сроку сам, пауза «agent file changed», «Resume», «Pause», «Delete»', async () => {
