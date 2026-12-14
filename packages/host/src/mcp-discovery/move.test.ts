@@ -1,11 +1,17 @@
+import { renameSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listMcpSecretIds, readRegistry } from '@parley/core';
+import { listMcpSecretIds, readRegistry, registryPath } from '@parley/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HostError } from '../errors.js';
 import { createMcpHandlers } from '../methods/mcp.js';
+
+vi.mock('node:fs', async (original) => {
+  const actual = await original<typeof import('node:fs')>();
+  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+});
 
 const fixture = fileURLToPath(new URL('../../test/fixtures/mcp/stdio-server.mjs', import.meta.url));
 const secret = 'fake-secret-for-move-tests';
@@ -79,6 +85,51 @@ describe('mcp.move и mcp.return: правка конфигов провайде
 
     expect(await handlers.mcpReturn({ source, backupId: result.backupId }, request)).toEqual({ restored: true });
     expect(await readFile(file)).toEqual(Buffer.from(original));
+  });
+
+  it.each(['copy', 'move'] as const)('same server from two providers has one record: %s', async (action) => {
+    const files = [path.join(home, '.claude.json'), path.join(home, 'mcp.json')];
+    const original = JSON.stringify({ mcpServers: { demo: JSON.parse(claudeEntry) } });
+    for (const file of files) await writeFile(file, original);
+    const results = [];
+    for (const [index, provider] of ['claude', 'kimi'].entries()) {
+      const params = { source: { provider, file: files[index]!, name: 'demo' } };
+      results.push(action === 'copy' ? await handlers.mcpImport(params, request) : await handlers.mcpMove(params, request));
+    }
+    expect(results).toMatchObject([{ id: 'demo', status: 'ok' }, { id: 'demo', status: 'existing' }]);
+    expect(await readRegistry()).toHaveLength(1);
+    expect((await handlers.mcpList({}, request)).records[0]?.check).toMatchObject({ status: 'ok', tools: 1 });
+    for (const file of files) {
+      expect(await readFile(file, 'utf8')).toBe(action === 'copy' ? original : '{"mcpServers":{}}');
+    }
+    expect((await readdir(home)).filter((file) => file.includes('.parley-bak-'))).toHaveLength(action === 'move' ? 2 : 0);
+  });
+
+  it('different values conflict without changing the registry or provider config', async () => {
+    const file = path.join(home, 'mcp.json');
+    const source = { provider: 'kimi', file, name: 'demo' };
+    await writeFile(file, JSON.stringify({ mcpServers: { demo: JSON.parse(claudeEntry) } }));
+    await handlers.mcpImport({ source }, request);
+    const before = await readFile(registryPath());
+    const changed = JSON.stringify({ mcpServers: { demo: { ...JSON.parse(claudeEntry), env: { TOKEN: 'another-synthetic-token' } } } });
+    await writeFile(file, changed);
+    await expect(handlers.mcpMove({ source }, request)).rejects.toMatchObject({ code: 'conflict', data: { reason: 'different-values' } });
+    expect(await readFile(registryPath())).toEqual(before);
+    expect(await readFile(file, 'utf8')).toBe(changed);
+  });
+
+  it('failed config replacement never removes a pre-existing record or its secrets', async () => {
+    const file = path.join(home, 'mcp.json');
+    const source = { provider: 'kimi', file, name: 'demo' };
+    const original = JSON.stringify({ mcpServers: { demo: JSON.parse(claudeEntry) } });
+    await writeFile(file, original);
+    await handlers.mcpImport({ source }, request);
+    const before = await readFile(registryPath());
+    vi.mocked(renameSync).mockImplementationOnce(() => { throw new Error('synthetic replace failure'); });
+    await expect(handlers.mcpMove({ source }, request)).rejects.toMatchObject({ code: 'conflict' });
+    expect(await readFile(registryPath())).toEqual(before);
+    expect(await listMcpSecretIds()).toEqual(['mcp:demo:TOKEN']);
+    expect(await readFile(file, 'utf8')).toBe(original);
   });
 
   it('не перезаписывает изменения, сделанные после чтения и до записи', async () => {

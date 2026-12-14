@@ -26,6 +26,7 @@ import {
   fingerprint,
   recordDefaults,
   readRegistry,
+  readMcpSecret,
   removeRecordSecrets,
   updateRegistry,
   writeRecordSecret,
@@ -45,6 +46,7 @@ import { readEntryValues as readGrokEntry } from './grok.js';
 import { readEntryValues as readKimiEntry } from './kimi.js';
 import { readEntryValues as readOpenCodeEntry } from './opencode.js';
 import { readEntryValues as readQwenEntry } from './qwen.js';
+import { registryIndexes } from './index.js';
 import type { EntryOptions, EntryReader, EntryValues } from './types.js';
 
 /** Длина `id`-slug (§4.1): суффикс уникальности учитывается в этих пределах. */
@@ -340,7 +342,29 @@ export async function importServer(options: ImportServerOptions): Promise<McpImp
     throw new McpImportError('not_found', `MCP server "${source.name}" was not found in ${source.file}`);
 
   const env = options.env ?? process.env;
-  const transport = await absolutize(expandTransport(entry.transport, env, options.userHome), env);
+  const expanded = expandTransport(entry.transport, env, options.userHome);
+  const transport = await absolutize(expanded, env);
+  const records = await readRegistry();
+  const { byFingerprint } = registryIndexes(records);
+  const existingId = byFingerprint.get(fingerprint(transport, { userHome: options.userHome }))
+    ?? byFingerprint.get(fingerprint(expanded, { userHome: options.userHome }));
+  const existing = records.find((record) => record.id === existingId);
+  if (existing !== undefined) {
+    const previous = existing.transport;
+    const stored = previous.kind === 'stdio' ? previous.env : previous.headers;
+    const incoming = transport.kind === 'stdio' ? transport.env : transport.headers;
+    let equal = Object.keys(stored).length === Object.keys(incoming).length;
+    for (const [key, value] of Object.entries(stored)) {
+      const secretId = `mcp:${existing.id}:${key}` as const;
+      const resolved = typeof value === 'string' ? value : value.secret === secretId ? await readMcpSecret(secretId) : null;
+      if (resolved === null || resolved !== incoming[key]) equal = false;
+    }
+    if (previous.kind !== 'stdio' && transport.kind !== 'stdio' &&
+        new URL(previous.url).search !== new URL(transport.url).search) equal = false;
+    if (!equal) throw new McpImportError('conflict', 'MCP server already exists with different values.', { reason: 'different-values' });
+    options.beforeSave?.();
+    return { id: existing.id, status: 'existing' };
+  }
 
   const id = await reserveImportId(options.id ?? slugFromName(source.name));
   try {
