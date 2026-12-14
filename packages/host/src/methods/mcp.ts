@@ -152,7 +152,7 @@ export function createMcpHandlers(deps: McpMethodDeps = {}): McpHandlers {
       try {
         const result = await importServer(importOptions(params));
         const { id, ...check } = result;
-        checks.set(id, check);
+        if (check.status !== 'existing') checks.set(id, check);
         return result;
       } catch (error) {
         if (error instanceof McpImportError) throw new HostError(error.code, error.message, error.data);
@@ -164,7 +164,7 @@ export function createMcpHandlers(deps: McpMethodDeps = {}): McpHandlers {
       const result = await moveServer(importOptions(params));
       // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the key is destructured only to drop it from the copy
       const { id, backupId: _backup, ...check } = result;
-      checks.set(id, check);
+      if (check.status !== 'existing') checks.set(id, check);
       return result;
     },
     mcpReturn: (params) => returnServer(params),

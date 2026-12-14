@@ -123,7 +123,7 @@ export async function moveServer(options: ImportServerOptions): Promise<McpMoveR
     if (error instanceof HostError) throw error;
     // Проверяемый процесс/HTTP-сервер может отразить секреты в stderr или в ответе.
     if (error instanceof McpImportError)
-      throw new HostError(error.code, 'MCP server could not be copied from the provider config.');
+      throw new HostError(error.code, 'MCP server could not be copied from the provider config.', error.data?.reason === 'different-values' ? { reason: 'different-values' } : undefined);
     throw new HostError('internal', 'MCP server could not be copied from the provider config.');
   }
 
@@ -132,7 +132,7 @@ export async function moveServer(options: ImportServerOptions): Promise<McpMoveR
     await replaceConfig(file, before, next, `${file}.parley-bak-${backupId}`);
   } catch (error) {
     try {
-      await removeRecord(copied.id);
+      if (copied.status !== 'existing') await removeRecord(copied.id);
     } catch {
       throw new HostError('internal', 'Provider config was not updated and the Parley copy could not be rolled back.');
     }

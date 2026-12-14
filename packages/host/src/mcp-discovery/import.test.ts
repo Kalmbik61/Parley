@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { listMcpSecretIds, readMcpSecret, readRegistry, registryPath, updateRegistry } from '@parley/core';
+import { fingerprint, writeRecordSecret, listMcpSecretIds, readMcpSecret, readRegistry, registryPath, updateRegistry } from '@parley/core';
 import { recordDefaults } from '@parley/core';
 import type { McpServerRecord } from '@parley/core';
 import { HostError } from '../errors.js';
@@ -329,8 +329,33 @@ describe('mcp.import: отказы по §4.6 и §4.7', () => {
   });
 });
 
+describe('mcp.import: existing HTTP connections', () => {
+  it.each(['same', 'header', 'query'] as const)('compares resolved headers and query before probing: %s', async (change) => {
+    const url = 'https://server.example.invalid/mcp?key=synthetic-query';
+    const transport = { kind: 'http' as const, url, headers: { Authorization: await writeRecordSecret('demo', 'Authorization', SECRET) } };
+    await updateRegistry(() => [{ id: 'demo', title: 'Demo', transport, auth: 'headers', ...recordDefaults(transport), fingerprint: fingerprint(transport) }]);
+    const before = await registryFile();
+    const file = path.join(home, 'mcp.json');
+    await writeFile(file, JSON.stringify({ mcpServers: { demo: {
+      type: 'http', url: change === 'query' ? url + '-changed' : url,
+      headers: { Authorization: change === 'header' ? 'different-synthetic-token' : SECRET },
+    } } }));
+    let checks = 0;
+    const result = importServer({ source: { provider: 'kimi', file, name: 'demo' }, userHome: home, env: hostEnv, beforeSave: () => { checks++; } });
+    if (change === 'same') {
+      await expect(result).resolves.toEqual({ id: 'demo', status: 'existing' });
+      expect(checks).toBe(1);
+    } else {
+      await expect(result).rejects.toMatchObject({ code: 'conflict', data: { reason: 'different-values' } });
+      expect(checks).toBe(0);
+    }
+    expect(await registryFile()).toBe(before);
+    expect(await listMcpSecretIds()).toEqual(['mcp:demo:Authorization']);
+  });
+});
+
 describe('mcp.import: id записи (§4.1)', () => {
-  it('конфликт id — суффикс -2, затем -3', async () => {
+  it('конфликт id — суффикс -2, повтор использует запись', async () => {
     const file = await writeCodexConfig(
       ['[mcp_servers.dup]', 'command = "node"', `args = ["${STDIO_FIXTURE}"]`, `env = { TOKEN = "${SECRET}" }`, ''].join('\n'),
     );
@@ -350,14 +375,13 @@ describe('mcp.import: id записи (§4.1)', () => {
       status: 'ok',
     });
     expect(await importServer({ source: codexSource(file, 'dup'), userHome: home, env: hostEnv })).toMatchObject({
-      id: 'dup-3',
-      status: 'ok',
+      id: 'dup-2',
+      status: 'existing',
     });
-    expect((await readRegistry()).map((record) => record.id)).toEqual(['dup', 'dup-2', 'dup-3']);
+    expect((await readRegistry()).map((record) => record.id)).toEqual(['dup', 'dup-2']);
     // Секреты каждой копии лежат под своим id; чужая запись не тронута.
     expect((await listMcpSecretIds()).sort()).toEqual([
       'mcp:dup-2:TOKEN',
-      'mcp:dup-3:TOKEN',
     ]);
   });
 

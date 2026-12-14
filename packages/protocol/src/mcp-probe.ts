@@ -134,7 +134,8 @@ export type McpProbeResult =
  */
 export type McpImportResult =
   | { id: string; status: 'ok'; tools: number; resources: number; prompts: number }
-  | { id: string; status: 'auth-required' };
+  | { id: string; status: 'auth-required' }
+  | { id: string; status: 'existing' };
 
 export type McpRecordDraft = z.infer<typeof mcpRecordDraftSchema>;
 export type McpProbeParams = z.infer<typeof mcpProbeRequest>;
