@@ -41,6 +41,7 @@ import {
   ownsHookToken,
   resumeCommand,
   startCommand,
+  substituteArgs,
   type EffortLevel,
   type ProviderEntry,
   type RunnerSubstitutions,
@@ -64,7 +65,7 @@ import { CLAUDE_MCP_AUTO_BACKGROUND_MS, mcpConfig, mcpConfigValue, writeMcpConfi
 import { finishSession, linkProviderSession, type FinishOptions, type MetricsRoots } from './metrics.js';
 import { packetBridgeCommand, readClaudeSettings, writeSessionSettings, writeWorkSettings } from './settings-file.js';
 import { isOwnSession, OWN_GUIDANCE, ownDenyRules } from './own-session.js';
-import { scheduledClaudeProjectTrusted, scheduledRunnerTemplate } from './scheduled-session.js';
+import { assertScheduledPromptPosition, scheduledClaudeProjectTrusted, scheduledRunnerTemplate } from './scheduled-session.js';
 import { OWN_SANDBOX_ENV } from './own-adapter.js';
 import { OWN_CODEX_DEFERRED_TOOLS } from './own-codex.js';
 import { ownKimiMcp } from './own-kimi.js';
@@ -414,6 +415,8 @@ async function plan(
   }
   if (workspace && role.nativeAgent !== null) throw new Error('confinement-unavailable: autonomous roles must be delivered as text');
 
+  const scheduledPositionalPrompt = scheduledCodex || scheduledClaude;
+  if (scheduledPositionalPrompt) assertScheduledPromptPosition(entry, role);
   const scheduledKind = scheduledCodex ? 'codex' : scheduledClaude ? 'claude'
     : scheduled && entry.runner.mcpConfig === 'qwen-system-settings' ? 'qwen'
     : scheduled && entry.runner.mcpConfig === 'opencode-server' ? 'opencode' : undefined;
@@ -446,6 +449,10 @@ async function plan(
 
   // Navigator launches isolate the generated settings file per session; off keeps the work path.
   const template = (resuming ? entry.runner.resumeArgs : entry.runner.args) ?? [];
+  const scheduledRunner = resuming ? scheduledResume : scheduledStart;
+  if (scheduledCodex && !resuming && template[0] === 'resume') {
+    throw new Error('The scheduled Codex start template must start a new conversation.');
+  }
 
   // Звонок доходит только туда, куда уехал флаг канала: без `{channel}` в
   // шаблоне ставить `PARLEY_CHANNEL` некому и незачем.
@@ -623,7 +630,7 @@ async function plan(
     if (lean && isClaudeCode(entry) && !shared) {
       disablePlugins = [...new Set([...disablePlugins, ...(await readUserPluginIds(cwd, claudeConfigDir))])];
     }
-    const customSettings = (resuming ? scheduledResume : scheduledStart)?.settings;
+    const customSettings = scheduledRunner?.settings;
     subs.settingsFile = await writeWorkSettings(projectPath, workId, {
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
       // Файл с мостом пакета — свой у сессии: общий файл работы отдал бы мост сессиям, которым он не положен.
@@ -909,6 +916,25 @@ async function plan(
   // `own`: только настройки Parley (ни пользовательских, ни проектных), один сервер MCP и явный список встроенных инструментов.
   if (own && !sharedOwn) args.unshift('--setting-sources', '', '--tools', OWN_CLAUDE_TOOLS.join(','), ...(args.includes('--strict-mcp-config') ? [] : ['--strict-mcp-config']));
   if (scheduledClaude) args.unshift('--permission-mode', 'dontAsk');
+  if (scheduledPositionalPrompt) {
+    const mcpIndex = mcp === undefined ? -1 : args.indexOf(mcp);
+    if (mcpIndex < 1 || args[mcpIndex - 1] !== (scheduledCodex ? '-c' : '--mcp-config')) {
+      throw new Error('The scheduled runner could not receive the Parley MCP configuration.');
+    }
+    // Claude takes all explicit configs as values of one variadic option.
+    if (scheduledRunner?.claudeMcpConfigs !== undefined) {
+      args.splice(mcpIndex, 0, ...substituteArgs(scheduledRunner.claudeMcpConfigs, subs));
+    }
+    const prompt = subs.prompt;
+    if (prompt === undefined) {
+      if (!resuming) throw new Error('The scheduled runner could not receive the verified task.');
+    } else {
+      if (!template.includes('{prompt}')) args.push(prompt);
+      if (args.at(-1) !== prompt) throw new Error('The scheduled runner could not receive the verified task as its final positional argument.');
+      // Claude has variadic options, including literal --disallowedTools in custom templates.
+      if (scheduledClaude && args.at(-2) !== '--') args.splice(-1, 0, '--');
+    }
+  }
   validateLayerArguments(args, blockBytes, subs.systemPrompt);
   if (skillNavigator && skillList === undefined && (!nativeVerified || codexListUnread)) {
     warnings.push('Skill navigator availability is unverified for this launch; the full native skill list remains enabled.');

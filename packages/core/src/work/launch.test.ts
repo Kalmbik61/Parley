@@ -2038,6 +2038,35 @@ describe('scheduled session launch', () => {
     return { workId: work.id, session, cwd: await realpath(project) };
   }
 
+  async function expectScheduledReport(env: Record<string, string>, workId: string, sessionId: string) {
+    const runner = createToolRunner(contextFromEnv(env));
+    const result = await runner.call('report', { status: 'progress', summary: 'Fixture report' }, undefined);
+    expect(result.isError).toBeFalsy();
+    expect((await sessionOf(workId, sessionId)).summary).toBe('Fixture report');
+  }
+
+  async function expectClaudeMcp(args: readonly string[], workId: string, sessionId: string) {
+    const paths = workPaths(project, workId);
+    const file = path.join(paths.mcp, `${sessionId}.json`);
+    expect(args.filter(arg => arg === file)).toEqual([file]);
+    expect(args.filter(arg => arg === '--mcp-config')).toEqual(['--mcp-config']);
+    const config = JSON.parse(await readFile(file, 'utf8'));
+    expect(config.mcpServers.parley.env).toMatchObject(sessionEnv(paths.dir, sessionId));
+    await expectScheduledReport(config.mcpServers.parley.env, workId, sessionId);
+    return file;
+  }
+
+  async function expectCodexMcp(args: readonly string[], workId: string, sessionId: string) {
+    const overrides = args.filter(arg => arg.startsWith('mcp_servers.parley='));
+    expect(overrides).toHaveLength(1);
+    expect(args[args.indexOf(overrides[0]!) - 1]).toBe('-c');
+    const value = parseTomlAssignment(overrides[0]!).value as { env: Record<string, string> };
+    expect(value).toMatchObject({
+      env: sessionEnv(workPaths(project, workId).dir, sessionId), default_tools_approval_mode: 'approve',
+    });
+    await expectScheduledReport(value.env, workId, sessionId);
+  }
+
   it.each(['stale', 'missing'])('uses the checked timer task when the edited brief has a %s revision', async revision => {
     const { workId, session, cwd } = await timer('claude');
     await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
@@ -2073,6 +2102,108 @@ describe('scheduled session launch', () => {
     });
 
     await expect(planLaunch(project, workId, session)).rejects.toThrow('The scheduled session could not be verified.');
+  });
+
+  it.each(['claude', 'codex'] as const)('delivers the checked brief once with a custom %s runner without a prompt slot', async provider => {
+    const { workId, session, cwd } = await timer(provider);
+    const manual = await timer(provider, false);
+    const { args, resumeArgs } = PROVIDERS[provider].runner;
+    const withoutPrompt = (template: readonly string[]) => template.filter(arg => arg !== '--' && arg !== '{prompt}');
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
+      [provider]: { args: withoutPrompt(args!), resumeArgs: withoutPrompt(resumeArgs!) },
+    }));
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+
+    const file = path.join(workPaths(project, workId).briefs, `${session.id}.md`);
+    const brief = await readFile(file, 'utf8');
+    await writeFile(file, brief.replace(session.task, 'Run a different task.'));
+    const options = { trust: { project: cwd, cwd }, requiredPermissions: { readOnly: true } };
+    const pointer = 'New messages (1). Call check_inbox.';
+    const launch = await planLaunch(project, workId, session, options);
+    const recovery = await planResume(project, workId, provider === 'codex' ? { ...session, providerSessionId: null } : session, { ...options, prompt: pointer });
+    for (const [plan, prompt] of [[launch, brief], [recovery, `${brief}\n\n${pointer}`]] as const) {
+      expect(plan.args.at(-1)).toBe(prompt);
+      expect(plan.args.filter(arg => arg.includes(`Task: ${session.task}`))).toEqual([prompt]);
+      expect(plan.deferredPrompt).toBeUndefined();
+      if (provider === 'claude') {
+        expect(plan.args.slice(-4)).toEqual(['--disallowedTools', 'Edit,Write,NotebookEdit', '--', prompt]);
+        await expectClaudeMcp(plan.args, workId, session.id);
+      } else {
+        expect(plan.args).toContain('sandbox_mode="read-only"');
+        await expectCodexMcp(plan.args, workId, session.id);
+      }
+    }
+
+    const ordinary = await planLaunch(project, manual.workId, { ...manual.session, origin: 'user' });
+    expect(ordinary.args.some(arg => arg.includes(`Task: ${session.task}`))).toBe(false);
+    expect(ordinary.deferredPrompt).toBeUndefined();
+    await expect(planNew(project, workId, session, options)).rejects.toThrow('could not receive the verified task');
+  });
+
+  it.each(['claude', 'codex'] as const)('rejects a %s prompt slot used as a flag value', async provider => {
+    const { workId, session, cwd } = await timer(provider);
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    const layer = provider === 'claude' ? ['--append-system-prompt', '{systemPrompt}'] : ['-c', '{developerInstructions}'];
+    const resume = provider === 'claude' ? ['--resume', '{providerSessionId}'] : ['resume', '{providerSessionId}'];
+    const options = { trust: { project: cwd, cwd }, prompt: 'New messages (1). Call check_inbox.' };
+    await claudeTranscript(nativeId);
+    for (const extra of [[], ['{prompt}']]) {
+      const args = [...layer, '--model', '{prompt}', ...extra];
+      await writeFile(path.join(home, 'providers.json'), JSON.stringify({ [provider]: { args } }));
+      await expect(planLaunch(project, workId, session, options)).rejects.toThrow(/scheduled.*\{prompt\}.*positional/i);
+      await writeFile(path.join(home, 'providers.json'), JSON.stringify({ [provider]: { resumeArgs: [...resume, ...args] } }));
+      await expect(planResume(project, workId, session, options)).rejects.toThrow(/scheduled.*\{prompt\}.*positional/i);
+    }
+  });
+
+  it('keeps a custom Claude positional prompt separate from literal tool restrictions', async () => {
+    const { workId, session, cwd } = await timer('claude');
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
+      claude: { args: ['--append-system-prompt', '{systemPrompt}', '--disallowedTools', 'Write', '{prompt}'] },
+    }));
+    const brief = await readFile(path.join(workPaths(project, workId).briefs, `${session.id}.md`), 'utf8');
+    const plan = await planLaunch(project, workId, session);
+    expect(plan.args.slice(-4)).toEqual(['--disallowedTools', 'Write', '--', brief]);
+    expect(plan.args.filter(arg => arg === brief)).toHaveLength(1);
+    expect(plan.deferredPrompt).toBeUndefined();
+  });
+
+  it('supplies one Claude MCP option with the custom config and the session config', async () => {
+    const { workId, session, cwd } = await timer('claude');
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    const custom = JSON.stringify({ mcpServers: { fixture: { command: 'fixture-mcp' } } });
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
+      claude: { args: [
+        '--mcp-config', custom, '--mcp-config', '{mcpConfig}',
+        '--append-system-prompt', '{systemPrompt}', '--mcp-config', '{mcpConfig}', '{prompt}',
+      ] },
+    }));
+    const plan = await planLaunch(project, workId, session);
+    const file = await expectClaudeMcp(plan.args, workId, session.id);
+    const flag = plan.args.indexOf('--mcp-config');
+    expect(plan.args.slice(flag + 1, flag + 3)).toEqual([custom, file]);
+  });
+
+  it.each(['claude', 'codex'] as const)('rejects an invalid %s MCP slot before launch', async provider => {
+    const { workId, session, cwd } = await timer(provider);
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    const layer = provider === 'claude' ? ['--append-system-prompt', '{systemPrompt}'] : ['-c', '{developerInstructions}'];
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
+      [provider]: { args: [...layer, '--model', '{mcpConfig}', '{prompt}'] },
+    }));
+    await expect(planLaunch(project, workId, session, { trust: { project: cwd, cwd } })).rejects.toThrow('must pass {mcpConfig} through its native MCP configuration option');
+  });
+
+  it('refuses a Codex start template whose first positional argument would be a conversation id', async () => {
+    const { workId, session, cwd } = await timer('codex');
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
+      codex: { args: ['resume', '{providerSessionId}', '-c', '{developerInstructions}'] },
+    }));
+    const options = { trust: { project: cwd, cwd } };
+    const error = 'The scheduled Codex start template must start a new conversation.';
+    await expect(planLaunch(project, workId, session, options)).rejects.toThrow(error);
+    await expect(planResume(project, workId, { ...session, providerSessionId: null }, options)).rejects.toThrow(error);
   });
 
   const claudeProviders = [
@@ -2145,6 +2276,7 @@ describe('scheduled session launch', () => {
 
   it('merges explicit Claude runner settings into the session file without dropping deny rules', async () => {
     const { workId, session, cwd } = await timer('claude');
+    const manual = await timer('claude', false);
     await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
     await claudeTranscript(nativeId);
     const override = {
@@ -2165,6 +2297,7 @@ describe('scheduled session launch', () => {
     for (const planner of [planLaunch, planResume]) {
       const plan = await planner(project, workId, session, { scheduledClaudeMcpServers: ['fixture-server'] });
       expect(plan.args.slice(0, 2)).toEqual(['--permission-mode', 'dontAsk']);
+      await expectClaudeMcp(plan.args, workId, session.id);
       expect(plan.args.filter(arg => arg === '--settings')).toHaveLength(1);
       const generated = JSON.parse(await readFile(plan.args[plan.args.indexOf('--settings') + 1]!, 'utf8'));
       expect(generated.permissions).toMatchObject({ ...override.permissions, defaultMode: 'dontAsk' });
@@ -2172,6 +2305,7 @@ describe('scheduled session launch', () => {
       expect(generated.disabledMcpjsonServers).toEqual(['fixture-server']);
       expect(generated.hooks.Stop[1]).toEqual(override.hooks.Stop[0]);
     }
+    expect((await planLaunch(project, manual.workId, manual.session)).args).not.toContain('--mcp-config');
     expect(await readFile(file, 'utf8')).toBe(json);
   });
 
@@ -2220,6 +2354,7 @@ describe('scheduled session launch', () => {
 
   it('replaces literal Codex policies in an accepted custom runner on launch and resume', async () => {
     const { workId, session, cwd } = await timer('codex');
+    const manual = await timer('codex', false);
     const layer = ['-c', '{developerInstructions}', '--model', 'fixture-model', '{prompt}'];
     await writeFile(path.join(home, 'providers.json'), JSON.stringify({
       codex: {
@@ -2232,11 +2367,14 @@ describe('scheduled session launch', () => {
       const plan = await planner(project, workId, session, { trust: { project: cwd, cwd } });
       expect(plan.command).toBe('fixture-codex');
       expect(plan.args).toEqual(expect.arrayContaining(['--model', 'fixture-model']));
+      await expectCodexMcp(plan.args, workId, session.id);
       expect(plan.args.filter(arg => arg.startsWith('sandbox_mode='))).toEqual(['sandbox_mode="danger-full-access"']);
       expect(plan.args.filter(arg => arg.startsWith('approval_policy='))).toEqual(['approval_policy="never"']);
       expect(plan.args).not.toContain('on-request');
       expect(plan.args).not.toContain('approvals_reviewer="auto_review"');
     }
+    const ordinary = await planLaunch(project, manual.workId, manual.session);
+    expect(ordinary.args.some(arg => arg.startsWith('mcp_servers.parley='))).toBe(false);
   });
 
   it('leaves unscheduled board and ordinary sessions on the standard settings', async () => {
