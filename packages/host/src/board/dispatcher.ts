@@ -32,7 +32,7 @@ import {
 } from '@parley/core';
 import type {
   ParsedAgent, BoardItem, CloneWorkspace, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, NeedKind,
-  ResourceLimits, RunObservation, RunVerdict, WorkMap,
+  ResourceLimits, RunObservation, RunVerdict, WorkMap, WorkSession,
 } from '@parley/core';
 import { readdir } from 'node:fs/promises';
 import {
@@ -873,13 +873,31 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     return timer !== null && scheduleFingerprint(timer) === row.prompt ? timer : null;
   }
 
-  async function scheduledMode(row: DispatchRow, card: BoardItem | undefined): Promise<'session' | 'own' | null> {
-    const timer = currentTimer(row, card);
-    if (timer === null) return null;
+  async function timerMode(timer: AgentSchedule): Promise<'session' | 'own' | null> {
     const parsed = await deps.rules?.readAgent(timer.agent);
     if (parsed?.status !== 'valid' || parsed.agent.hash !== timer.agentHash) return null;
     const mode = parsed.agent.mode;
-    return mode === 'session' || mode === 'own' ? mode : null;
+    return mode === 'own' || (mode === 'session' && timer.sessionAccess === 'full') ? mode : null;
+  }
+
+  async function scheduledMode(row: DispatchRow, card: BoardItem | undefined): Promise<'session' | 'own' | null> {
+    const timer = currentTimer(row, card);
+    return timer === null ? null : timerMode(timer);
+  }
+
+  function matchesScheduledSession(row: DispatchRow, session: WorkSession): boolean {
+    const first = session.task.split('\n', 1)[0];
+    return row.target.kind === 'role' && row.copyPath === null && session.origin === 'board'
+      && session.recipeStart === undefined && session.workspace == null && roleId(sessionRole(session)) === row.target.role
+      && session.provider === row.provider && (session.model ?? null) === row.model
+      && first?.startsWith('Started by the schedule ') === true
+      && first.endsWith(` (attempt ${row.attempts} of ${BOARD_ATTEMPTS_MAX}, ${recordTag(row.id, row.attempts)}).`);
+  }
+
+  function matchesScheduledTask(row: DispatchRow, session: WorkSession, card: BoardItem): boolean {
+    // The header may contain the name the timer had at dispatch time.
+    const firstBreak = session.task.indexOf('\n\n');
+    return firstBreak !== -1 && session.task.slice(firstBreak + 2) === boardCardMessage(cardText(row, card));
   }
 
   const canLaunchScheduled = (row: DispatchRow | null): row is DispatchRow & { state: 'starting' | 'running' | 'needs-you' } =>
@@ -891,16 +909,21 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const card = (await deps.readCards(row.cardProjectPath)).find(item => item.id === row.cardId);
     const mode = await scheduledMode(row, card);
     if (mode === null) return false;
+    const session = mode === 'session'
+      ? (await deps.readMap(ref.projectPath, ref.workId)).sessions.find(item => item.id === ref.sessionId) : undefined;
 
     // The card can be edited or released while the agent file is being read.
     const fresh = (await deps.readCards(row.cardProjectPath)).find(item => item.id === row.cardId);
     const current = store.scheduledForSession(ref);
-    if (!canLaunchScheduled(current) || current.id !== row.id || current.attempts !== row.attempts
+    if (!canLaunchScheduled(current) || current.id !== row.id || current.attempts !== row.attempts || current.prompt !== row.prompt
       || fresh?.state !== 'in-progress' || fresh.taken !== current.runRef) return false;
     const timer = currentTimer(current, fresh);
-    return timer !== null && (profile === undefined || (mode === 'session'
-      && timer.agent === profile.agent && timer.agentHash === profile.agentHash
-      && timer.provider === profile.provider && timer.model === profile.model));
+    if (timer === null) return false;
+    if (mode === 'own') return profile === undefined;
+    return timer.sessionAccess === 'full' && session?.scheduledAgent === true && session.lifecycle !== 'closed'
+      && matchesScheduledSession(current, session) && matchesScheduledTask(current, session, fresh)
+      && (profile === undefined || (timer.agent === profile.agent && timer.agentHash === profile.agentHash
+        && timer.provider === profile.provider && timer.model === profile.model));
   }
 
   // ---- старт ----
@@ -920,15 +943,16 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
 
     // 1a. Агент `own` (задача 11.4): копия проекта и запись её пути и `base` — до создания сессии.
     let workspace: CloneWorkspace | undefined;
+    let timerRunMode: 'session' | 'own' | null = null;
     let own: boolean;
     try {
       if (row.trigger === 'schedule') {
-        const mode = await scheduledMode(row, card);
-        if (mode === null || currentTimer(row, card) === null) {
+        timerRunMode = await scheduledMode(row, card);
+        if (timerRunMode === null || currentTimer(row, card) === null) {
           await settle(row, null, false, staleTimer);
           return;
         }
-        own = mode === 'own';
+        own = timerRunMode === 'own';
       } else {
         own = (await deps.ownAgent?.(role)) === true;
       }
@@ -972,7 +996,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         launchBy: 'board',
         deferLaunch: true,
         role: sessionRole,
-        ...(row.trigger === 'schedule' && !own && sessionRole.source === 'parley'
+        ...(timerRunMode === 'session' && sessionRole.source === 'parley'
           ? { scheduledAgent: true as const } : {}),
         // Копия вместо worktree: сессия `own` работает только в ней (Р10, «Запуск»).
         ...(workspace === undefined ? { worktree: row.worktree } : { worktree: false, workspace }),
@@ -1754,7 +1778,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       log(`board dispatcher: could not read the workspace to recover ${row.id}: ${message(error)}`);
       return false;
     }
-    if (row.target.kind === 'recipe') return recoverRecipe(row, map, cards, row.target.recipeId);
+    if (row.target.kind === 'recipe') {
+      if (row.trigger !== 'schedule') return recoverRecipe(row, map, cards, row.target.recipeId);
+      await settle(row, null, false, staleTimer);
+      return true;
+    }
     const live = map.sessions.filter(candidate => candidate.lifecycle !== 'closed');
     const savedId = runSessionId(row);
     let found = live.find(candidate => candidate.id === savedId);
@@ -1783,26 +1811,38 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         return true;
       }
     }
+    const card = cards.find(item => item.id === row.cardId);
+    if (row.trigger === 'schedule' && row.copyPath === null && found !== undefined
+      && !matchesScheduledSession(row, found)) {
+      await settle(row, null, row.runRef !== null, staleTimer);
+      return true;
+    }
     const session: SessionRef | null = found === undefined ? null
       : { projectPath: row.workProjectPath, workId: row.workId, sessionId: found.id };
     const runRef = session === null ? row.runRef : refKey(session);
-    const withRef = row.runRef === runRef ? row : write(row.id, { runRef }, { state: 'starting' });
-    if (withRef === null) return true;
     if (row.trigger === 'schedule') {
-      const card = cards.find(item => item.id === row.cardId);
       const mode = await scheduledMode(row, card);
-      if (mode === null || currentTimer(row, card) === null) {
-        await settle(withRef, session, runRef !== null, staleTimer);
+      const timer = currentTimer(row, card);
+      if (mode === 'session' && timer !== null && found !== undefined && card !== undefined
+        && !matchesScheduledTask(row, found, card)) {
+        await settle(row, null, row.runRef !== null, staleTimer);
+        return true;
+      }
+      if (mode === null || timer === null || (mode === 'session' && found !== undefined && found.scheduledAgent !== true)) {
+        // Keep the reference for cleanup without publishing it as a launchable dispatch.
+        await settle({ ...row, runRef }, session, runRef !== null, { ...staleTimer, patch: { runRef } });
         return true;
       }
     }
+    const withRef = row.runRef === runRef ? row : write(row.id, { runRef }, { state: 'starting' });
+    if (withRef === null) return true;
     if (found === undefined || session === null) {
       // Не найдена или закрыта: карточка (если взята этим запуском) — назад, попытка возвращается.
       await settle(row, null, row.runRef !== null, { state: 'waiting', reason: null, patch: { attempts: Math.max(0, row.attempts - 1) } });
       return true;
     }
     if (found.lifecycle === 'pending' && (found.queued ?? null) === null) {
-      const takenByIt = cards.find((item) => item.id === row.cardId)?.taken === runRef;
+      const takenByIt = card?.taken === runRef;
       own.add(row.id);
       await afterCreate(withRef, session, takenByIt);
     } else {
@@ -2055,15 +2095,19 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       if ((trigger === 'rule:review' || trigger === 'rule:in-progress') && store.capturing(input.cardProjectPath, input.cardId)) {
         throw new HostError('conflict', hostText('boardCardBusy'));
       }
+      let prompt = input.prompt ?? '';
+      if (trigger === 'schedule') {
+        const timer = timerForCard(input, card);
+        if (timer === null || await timerMode(timer) === null) throw new HostError('conflict', hostText('scheduleEdited'));
+        prompt = scheduleFingerprint(timer);
+      }
       if (store.aliveFor(input.cardProjectPath, input.cardId, trigger) !== null) throw new HostError('conflict', hostText('boardCardBusy'));
       if (trigger === 'run' && target.kind === 'role') checkAgentRun(input.workId, target.role);
       else checkWaiting(input.workId);
       input.beforeInsert?.();
-      let prompt = input.prompt ?? '';
       if (trigger === 'schedule') {
         const timer = timerForCard(input, card);
-        if (timer === null) throw new HostError('conflict', hostText('scheduleEdited'));
-        prompt = scheduleFingerprint(timer);
+        if (timer === null || scheduleFingerprint(timer) !== prompt) throw new HostError('conflict', hostText('scheduleEdited'));
       }
       const row = store.insert({
         cardProjectPath: input.cardProjectPath, workProjectPath: input.workProjectPath, cardId: input.cardId, workId: input.workId,

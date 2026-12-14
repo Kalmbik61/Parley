@@ -10,6 +10,7 @@ import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import { hostText, type HostText } from '../host-text.js';
 import type { AgentSchedule } from '../parley-agents/schedule-rules.js';
+import { scheduleFingerprint } from '../parley-agents/schedule-fingerprint.js';
 import { createScheduleStore } from '../parley-agents/schedules.js';
 import type { SessionLive } from '../activity/activity-service.js';
 import type { CreateSessionInput, CreatedSession, LaunchOutcome } from '../sessions/sessions-service.js';
@@ -34,7 +35,8 @@ const deferred = <T,>(): Deferred<T> => {
 };
 
 function setup(options: {
-  limits?: Partial<ResourceLimits>; scheduling?: boolean; removeOwnCopy?: import('./dispatcher.js').OwnCopyIo['remove'];
+  limits?: Partial<ResourceLimits>; scheduling?: boolean; lean?: boolean;
+  removeOwnCopy?: import('./dispatcher.js').OwnCopyIo['remove'];
 } = {}) {
   let clock = T0;
   const db = openMemoryDb();
@@ -79,7 +81,13 @@ function setup(options: {
       events.push('create');
       created.push(input);
       await hooks.create(input);
-      const session = addSession(work, { provider: input.provider, label: input.label, task: input.task });
+      const session = addSession(work, {
+        provider: input.provider, label: input.label, task: input.task, origin: 'board',
+        ...(input.role === undefined ? {} : { role: input.role }),
+        ...(input.model === undefined ? {} : { model: input.model }),
+        ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
+        ...(input.scheduledAgent === undefined ? {} : { scheduledAgent: input.scheduledAgent }),
+      });
       session.id = `s-${next++}`;
       return { projectPath: input.projectPath, workId: input.workId!, sessionId: session.id };
     }),
@@ -188,7 +196,7 @@ function setup(options: {
     startRecipe,
     recipeName: async (_path, recipeId) => (recipeId === 'builtin:plan-build' ? 'Plan and build' : recipeId === 'project:long' ? 'L'.repeat(200) : null),
     archiveRoom,
-    leanAgents: async () => false,
+    leanAgents: async () => options.lean ?? false,
     markReview,
     activityOf: (ref) => activity.get(ref.sessionId),
     lastLetterFrom: (ref) => letters.get(ref.sessionId) ?? null,
@@ -215,8 +223,8 @@ function setup(options: {
   };
 }
 
-function scheduledSetup(overrides: Partial<AgentSchedule> = {}) {
-  const t = setup({ scheduling: true });
+function scheduledSetup(overrides: Partial<AgentSchedule> = {}, options: { legacy?: boolean; lean?: boolean } = {}) {
+  const t = setup({ ...options, scheduling: true });
   const agent = {
     stem: 'reviewer', id: 'parley:reviewer', name: 'Reviewer', description: 'Reviews changes', tools: [],
     instructions: 'Review.', mode: 'session', color: 'slate', hash: 'saved-hash',
@@ -227,7 +235,8 @@ function scheduledSetup(overrides: Partial<AgentSchedule> = {}) {
     task: 'Fix the types.\r\nThen review the changes.', provider: 'claude', model: null, workId: WORK,
     kind: 'timer', columnKey: null, everyMinutes: 1440, when: { every: 1440 }, expiresDays: 7,
     state: 'active', pauseReason: null, startWithoutMe: false, maxMinutes: 10, failures: 0,
-    nextDueAt: at, expiresAt: new Date(T0 + 86_400_000).toISOString(), createdAt: at, updatedAt: at, ...overrides,
+    nextDueAt: at, expiresAt: new Date(T0 + 86_400_000).toISOString(), createdAt: at, updatedAt: at,
+    ...(options.legacy ? {} : { sessionAccess: 'full' }), ...overrides,
   };
   t.readAgent.mockResolvedValue({ status: 'valid', agent: { ...agent, tools: [] } });
   t.schedules.insert(schedule);
@@ -311,6 +320,86 @@ it('refuses a scheduled own session without the session marker and waits for exi
 });
 
 describe('scheduled board cards', () => {
+  it('rejects a Session timer without saved consent even if startWithoutMe was enabled', async () => {
+    const t = scheduledSetup({ startWithoutMe: true }, { legacy: true });
+    await expect(t.enqueue()).rejects.toMatchObject({ code: 'conflict' });
+    expect(t.store.listByState(['waiting'])).toEqual([]);
+  });
+
+  it('still accepts an Own timer without Session consent', async () => {
+    const t = scheduledSetup({}, { legacy: true });
+    t.readAgent.mockResolvedValue({ status: 'valid', agent: { ...t.agent, mode: 'own', tools: [] } });
+    await expect(t.enqueue()).resolves.toMatchObject({ state: 'waiting' });
+  });
+
+  it.each(['waiting', 'retry', 'queued', 'starting', 'unbound'] as const)(
+    'rejects a legacy %s dispatch with or without later consent', async (phase) => {
+      for (const resaved of [false, true]) {
+        const t = scheduledSetup();
+        const row = await t.enqueue();
+        t.schedules.update(t.schedule.id, { sessionAccess: null });
+        const prompt = scheduleFingerprint(t.schedules.get(t.schedule.id)!);
+        if (resaved) t.schedules.update(t.schedule.id, { sessionAccess: 'full' });
+        const attempts = phase === 'waiting' ? 0 : 1;
+        if (phase === 'waiting' || phase === 'retry') {
+          t.store.update(row.id, { prompt, attempts, retries: attempts });
+          t.advance(BOARD_START_DELAY_MS);
+          await t.dispatcher.tick();
+          await expect(t.dispatcher.retry(row.id)).rejects.toThrow('Use Run now');
+        } else {
+          const session = addSession(t.work, { ...savedStart(t, row), scheduledAgent: true });
+          const ref = { projectPath: WORK_PROJECT, workId: WORK, sessionId: session.id };
+          const runRef = `${WORK}/${session.id}`;
+          t.store.update(row.id, {
+            prompt, attempts, state: phase === 'queued' ? 'running' : 'starting', runRef: phase === 'unbound' ? null : runRef,
+          });
+          Object.assign(t.card(), { state: 'in-progress', taken: runRef });
+          if (phase === 'queued') {
+            await expect(t.dispatcher.scheduledStartAllowed(ref, {
+              agent: t.agent.stem, agentHash: t.agent.hash, provider: row.provider, model: row.model,
+            })).resolves.toBe(false);
+            await t.dispatcher.cancelScheduledStart(ref);
+          } else {
+            await t.dispatcher.recover();
+          }
+          expect(t.closed).toEqual([ref]);
+        }
+        expect(t.row(row.id)).toMatchObject({ state: 'cancelled', reason: 'start-failed' });
+        expect(t.sessions.create).not.toHaveBeenCalled();
+        expect(t.sessions.launch).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('does not launch or close a human session even if a saved timer row links to it', async () => {
+    const t = scheduledSetup();
+    const row = await t.enqueue();
+    const session = addSession(t.work, { ...savedStart(t, row), origin: 'human' });
+    const ref = { projectPath: WORK_PROJECT, workId: WORK, sessionId: session.id };
+    const runRef = `${WORK}/${session.id}`;
+    t.store.update(row.id, { state: 'starting', attempts: 1, runRef });
+    Object.assign(t.card(), { state: 'in-progress', taken: runRef });
+
+    await expect(t.dispatcher.scheduledStartAllowed(ref)).resolves.toBe(false);
+    await t.dispatcher.recover();
+    expect(t.sessions.launch).not.toHaveBeenCalled();
+    expect(t.sessions.close).not.toHaveBeenCalled();
+    expect(t.row(row.id).state).toBe('cancelled');
+  });
+
+  it('keeps an ordinary Run of the same Parley role outside the saved timer consent', async () => {
+    const t = scheduledSetup({}, { lean: true });
+    const row = await t.delegate({ trigger: 'run', target: { kind: 'role', role: t.agent.id } });
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+
+    expect(t.row(row.id).state).toBe('running');
+    expect(t.created[0]).toMatchObject({ lean: true });
+    expect(t.created[0]).not.toHaveProperty('scheduledAgent');
+    const ref = t.sessions.launch.mock.calls[0]![0];
+    await expect(t.dispatcher.scheduledStartAllowed(ref)).resolves.toBe(false);
+  });
+
   it('keeps a queue refusal while a tick runs between returning the card and closing the session', async () => {
     const t = scheduledSetup();
     const closing = deferred<void>();
@@ -381,8 +470,8 @@ describe('scheduled board cards', () => {
     }
   });
 
-  it('launches the saved task after tick bookkeeping changes and keeps the fingerprint out of the session', async () => {
-    const t = scheduledSetup();
+  it.each([false, true])('launches the saved task after bookkeeping changes with lean = %s', async (lean) => {
+    const t = scheduledSetup({}, { lean });
     const row = await t.enqueue();
     expect(row.prompt).not.toBe('');
     t.advance(BOARD_START_DELAY_MS);
@@ -390,6 +479,7 @@ describe('scheduled board cards', () => {
     await t.dispatcher.tick();
     expect(t.row(row.id).state).toBe('running');
     expect(t.created[0]!.task).toContain('Started by the schedule Daily review');
+    expect(t.created[0]).toMatchObject({ scheduledAgent: true, lean });
     expect(t.created[0]!.task).toContain(t.card().details);
     expect(t.created[0]!.task).not.toContain(row.prompt);
   });
@@ -495,7 +585,7 @@ describe('scheduled board cards', () => {
     });
   });
 
-  it.each(['unchanged', 'task edit', 'released ownership', 'review'] as const)(
+  it.each(['unchanged', 'task edit', 'session task edit', 'released ownership', 'review'] as const)(
     'checks the card at launch after reading the agent with %s', async change => {
       const t = scheduledSetup();
       const row = await t.enqueue();
@@ -514,6 +604,7 @@ describe('scheduled board cards', () => {
       const allowed = t.dispatcher.scheduledStartAllowed(ref);
       await entered.promise;
       if (change === 'task edit') t.card().details = 'Different board task.';
+      if (change === 'session task edit') t.session(session.id).task += '\nUnapproved instructions.';
       if (change === 'released ownership') delete t.card().taken;
       if (change === 'review') t.card().state = 'review';
       agentRead.resolve({ status: 'valid', agent: { ...t.agent, tools: [] } });
