@@ -42,7 +42,8 @@ if (process.env.STUB_ARGV_LOG !== undefined && process.env.STUB_ARGV_LOG !== '')
 // Сессионный таймер в parley-agent-schedule.spec.ts выполняет одну фиксированную shell-команду в своей копии.
 const releaseWorktreeRoot = process.env.STUB_RELEASE_WORKTREE_ROOT;
 const permissionModeFlag = process.argv.indexOf('--permission-mode', 2);
-if (releaseWorktreeRoot && permissionModeFlag !== -1 && process.argv[permissionModeFlag + 1] === 'dontAsk') {
+const releaseRun = Boolean(releaseWorktreeRoot) && permissionModeFlag !== -1 && process.argv[permissionModeFlag + 1] === 'dontAsk';
+if (releaseRun) {
   const cwd = realpathSync(process.cwd());
   const root = realpathSync(releaseWorktreeRoot);
   if (!cwd.startsWith(root + path.sep) || !lstatSync(path.join(cwd, 'README.md')).isFile()) {
@@ -177,6 +178,10 @@ function postHook(text) {
   );
   request.on('error', (error) => reportHook(event, 0, { error: error.message }));
   request.end(payload);
+}
+
+if (releaseRun && httpHook !== null && process.env.STUB_NO_HOOKS !== '1') {
+  postHook(JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }));
 }
 
 // Настоящий MCP-сервер харнесса (кусок 8 «Organic»): строка `STUB_MCP <инструмент> <json-аргументы>` в терминале —
