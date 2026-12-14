@@ -8,9 +8,8 @@ All notable changes to Parley are documented in this file.
 
 ### Added
 
-- Add an optional custom endpoint setting to send tool descriptions up front in new and restarted Claude Code sessions.
-
 - **Reading agents run on Codex, Qwen Code and Kimi Code too.** On macOS, an agent in the **Reads and reports** mode can now use Codex 0.177.1, Kimi Code 2.8.1 or Qwen Code 0.29.6 or newer with your subscription sign-in in that CLI. Parley runs the CLI in its own sandbox: the agent reads the project only through the Files and Git history tools you ticked, the CLI cannot read your home folder apart from developer tools and the run's own files, and it reaches only the provider's addresses. Codex and Kimi Code have no turn limit, so the 10-minute limit of a run stops them.
+- **Custom providers can send tool descriptions up front.** If agents on your own address find Parley tools but call them with missing arguments, turn on **Send tool descriptions up front** in that provider's settings. Every request gets larger; the setting applies to new and restarted sessions.
 
 ### Fixed
 
