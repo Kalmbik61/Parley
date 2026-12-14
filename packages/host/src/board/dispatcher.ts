@@ -891,8 +891,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   }
 
   function matchesScheduledSession(row: DispatchRow, session: WorkSession): boolean {
+    // План worktree записывается при создании сессии, каталог появляется при launch.
     return row.target.kind === 'role' && row.copyPath === null && session.origin === 'board'
       && session.recipeStart === undefined && session.workspace == null && roleId(sessionRole(session)) === row.target.role
+      && row.worktree === (session.worktree != null)
       && session.provider === row.provider && (session.model ?? null) === row.model;
   }
 
@@ -972,13 +974,14 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     // 2. create — сессия pending, без резерва запуска.
     let sessionId: string;
     try {
-      const lean = await deps.leanAgents();
+      const leanAgents = await deps.leanAgents();
       const timer = row.trigger === 'schedule' ? currentTimer(row, card) : null;
       if (row.trigger === 'schedule' && timer === null) {
         await settle(row, null, false, staleTimer);
         return;
       }
       const sessionRole = roleFromId(role);
+      const scheduledAgent = timerRunMode === 'session' && sessionRole.source === 'parley';
       const created = await sessions.create({
         projectPath: row.workProjectPath,
         workId: row.workId,
@@ -991,11 +994,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         launchBy: 'board',
         deferLaunch: true,
         role: sessionRole,
-        ...(timerRunMode === 'session' && sessionRole.source === 'parley'
-          ? { scheduledAgent: true as const } : {}),
+        ...(scheduledAgent ? { scheduledAgent: true as const } : {}),
         // Копия вместо worktree: сессия `own` работает только в ней (Р10, «Запуск»).
         ...(workspace === undefined ? { worktree: row.worktree } : { worktree: false, workspace }),
-        lean,
+        lean: scheduledAgent ? false : leanAgents,
         ...(row.model ? { model: row.model } : {}),
       });
       sessionId = created.sessionId;

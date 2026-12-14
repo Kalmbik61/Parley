@@ -3,7 +3,7 @@ import {
   BOARD_ATTEMPTS_MAX, BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_LEASE_IDLE_MS, BOARD_READ_FAILURES_MAX, BOARD_REPORT_GRACE_MS, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX,
   BOARD_START_DELAY_MS, BOARD_START_SPACING_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAKE_DELAY_MS,
   DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, RoleChoiceError, SharedStateError, addRoom, addSession, aliveRunsList, isRoomArchived, openMemoryDb,
-  roleFromId, startText, transitionSession,
+  plannedWorktree, roleFromId, startText, transitionSession,
 } from '@parley/core';
 import type { BoardItem, DispatchRow, ParsedAgent, ResourceLimits, WorkMap } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
@@ -241,8 +241,8 @@ function scheduledSetup(overrides: Partial<AgentSchedule> = {}, options: { legac
   t.readAgent.mockResolvedValue({ status: 'valid', agent: { ...agent, tools: [] } });
   t.schedules.insert(schedule);
   Object.assign(t.card(), { title: 'Fix the types.', details: 'Fix the types.\nThen review the changes.' });
-  const enqueue = () => t.delegate({
-    trigger: 'schedule', scheduleId: schedule.id, target: { kind: 'role', role: agent.id }, start: 'countdown',
+  const enqueue = (worktree = false) => t.delegate({
+    trigger: 'schedule', scheduleId: schedule.id, target: { kind: 'role', role: agent.id }, start: 'countdown', worktree,
   });
   return { ...t, agent, schedule, enqueue };
 }
@@ -472,11 +472,11 @@ describe('scheduled board cards', () => {
   });
 
   it.each([
-    { lean: false, name: 'Daily review', header: 'Daily review' },
-    { lean: true, name: null, header: 'sc-1' },
-    { lean: true, name: '  ', header: 'sc-1' },
-  ])('launches after bookkeeping changes with schedule name $name', async ({ lean, name, header }) => {
-    const t = scheduledSetup({ name }, { lean });
+    { leanAgents: false, name: 'Daily review', header: 'Daily review' },
+    { leanAgents: true, name: null, header: 'sc-1' },
+    { leanAgents: true, name: '  ', header: 'sc-1' },
+  ])('launches a full session after bookkeeping changes (name $name, leanAgents $leanAgents)', async ({ leanAgents, name, header }) => {
+    const t = scheduledSetup({ name }, { lean: leanAgents });
     const row = await t.enqueue();
     expect(row.prompt).not.toBe('');
     t.advance(BOARD_START_DELAY_MS);
@@ -484,7 +484,7 @@ describe('scheduled board cards', () => {
     await t.dispatcher.tick();
     expect(t.row(row.id).state).toBe('running');
     expect(t.created[0]!.task).toBe(startText({ ...t.card(), project: 'app' }, 1, row.id, 'schedule', header));
-    expect(t.created[0]).toMatchObject({ scheduledAgent: true, lean });
+    expect(t.created[0]).toMatchObject({ scheduledAgent: true, lean: false });
     expect(t.created[0]!.task).toContain(t.card().details);
     expect(t.created[0]!.task).not.toContain(row.prompt);
   });
@@ -615,6 +615,36 @@ describe('scheduled board cards', () => {
         await t.dispatcher.recover();
         expect(t.row(row.id)).toMatchObject({ state: 'cancelled', runRef });
         expect(t.sessions.launch).not.toHaveBeenCalled();
+        expect(t.sessions.close).not.toHaveBeenCalled();
+      }
+    });
+  });
+
+  describe.each(['queue', 'bound recovery', 'unbound recovery'] as const)('scheduled worktree validation at %s', phase => {
+    it.each([
+      { name: 'allows a worktree plan before the directory exists', worktree: true, saved: 'plan', allowed: true },
+      { name: 'allows the project directory when selected', worktree: false, saved: 'null', allowed: true },
+      { name: 'rejects a deleted worktree field', worktree: true, saved: 'missing', allowed: false },
+      { name: 'rejects a worktree replaced with null', worktree: true, saved: 'null', allowed: false },
+      { name: 'rejects a worktree added to a project-directory run', worktree: false, saved: 'plan', allowed: false },
+    ])('$name', async ({ worktree, saved, allowed }) => {
+      const t = scheduledSetup();
+      const row = await t.enqueue(worktree);
+      const session = addSession(t.work, { ...savedStart(t, row), scheduledAgent: true });
+      if (saved === 'plan') session.worktree = plannedWorktree(WORK_PROJECT, WORK, session.id, 'main', '/worktrees');
+      if (saved === 'missing') Reflect.deleteProperty(session, 'worktree');
+      const ref = { projectPath: WORK_PROJECT, workId: WORK, sessionId: session.id };
+      const sessionKey = `${WORK}/${session.id}`;
+      const runRef = phase === 'unbound recovery' ? null : sessionKey;
+      t.store.update(row.id, { state: phase === 'queue' ? 'running' : 'starting', attempts: 1, runRef });
+      if (runRef !== null) Object.assign(t.card(), { state: 'in-progress', taken: runRef });
+
+      if (phase === 'queue') {
+        await expect(t.dispatcher.scheduledStartAllowed(ref)).resolves.toBe(allowed);
+      } else {
+        await t.dispatcher.recover();
+        expect(t.row(row.id)).toMatchObject({ state: allowed ? 'running' : 'cancelled', runRef: allowed ? sessionKey : runRef });
+        expect(t.sessions.launch).toHaveBeenCalledTimes(allowed ? 1 : 0);
         expect(t.sessions.close).not.toHaveBeenCalled();
       }
     });

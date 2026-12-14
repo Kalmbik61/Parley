@@ -219,8 +219,8 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     const env = await stubEnvironment(home, stubSession, {
       STUB_ARGV_LOG: argvLog, STUB_MCP_LOG: mcpLog, STUB_RELEASE_WORKTREE_ROOT: worktreeRoot,
     });
-    // Проверяем полный режим при обычном запуске доски с выключенным Lean.
-    env.PARLEY_LEAN_AGENTS = '0';
+    // Проверяем полный режим со штатным включённым Lean для доски.
+    env.PARLEY_LEAN_AGENTS = '1';
     await mkdir(worktreeRoot);
     const trusted = { hasTrustDialogAccepted: true };
     await writeFile(path.join(home, '.claude.json'), JSON.stringify({
