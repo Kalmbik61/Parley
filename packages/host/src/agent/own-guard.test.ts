@@ -24,7 +24,7 @@ import type { SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hostText } from '../host-text.js';
 import { createBrowserEndpoint } from './browser-endpoint.js';
-import { hasRestrictedSessionToolsRef, refuseRestrictedSessions } from './own-guard.js';
+import { isOwnSessionRef, refuseOwnSessions } from './own-guard.js';
 import { AGENT_SESSIONS_PATH, createSessionEndpoint } from './session-endpoint.js';
 import { AGENT_BROWSER_PATH } from './browser-endpoint.js';
 import { hostToolContext } from './tool-context.js';
@@ -71,10 +71,10 @@ async function boot() {
       hostToolContext(ref, launch, { providerRows: async () => [], onWorksChange: () => () => {} }),
     log,
   });
-  const guard = { authenticate: (req: Parameters<typeof registry.authenticate>[0]) => registry.authenticate(req), hasRestrictedTools: hasRestrictedSessionToolsRef };
+  const guard = { authenticate: (req: Parameters<typeof registry.authenticate>[0]) => registry.authenticate(req), isOwn: isOwnSessionRef };
   const routes: Record<string, (req: Parameters<typeof registry.handle>[0], res: Parameters<typeof registry.handle>[1]) => void> = {
-    [AGENT_SESSIONS_PATH]: refuseRestrictedSessions((req, res) => sessions.handle(req, res), guard),
-    [AGENT_BROWSER_PATH]: refuseRestrictedSessions((req, res) => registry.handle(req, res), guard),
+    [AGENT_SESSIONS_PATH]: refuseOwnSessions((req, res) => sessions.handle(req, res), guard),
+    [AGENT_BROWSER_PATH]: refuseOwnSessions((req, res) => registry.handle(req, res), guard),
     [AGENT_TOOLS_PATH]: (req, res) => tools.handle(req, res),
   };
   const server = createServer((req, res) => routes[req.url ?? '']!(req, res));

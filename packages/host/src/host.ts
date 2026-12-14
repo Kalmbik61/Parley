@@ -8,7 +8,7 @@ import { createRecipeStarter } from './recipes/start-recipe.js';
 import { AGENT_SWARMS_PATH, createSwarmEndpoint } from './agent/swarm-endpoint.js';
 import { AGENT_ATTEMPTS_PATH, createAttemptsEndpoint } from './agent/attempts-endpoint.js';
 import { hostToolContext, mapChangeSignal, turnBoundarySource } from './agent/tool-context.js';
-import { hasRestrictedSessionToolsRef, refuseRestrictedSessions } from './agent/own-guard.js';
+import { isOwnSessionRef, refuseOwnSessions } from './agent/own-guard.js';
 import type { IncomingMessage } from 'node:http';
 import { createToolsEndpoint } from './agent/tools-endpoint.js';
 import { randomBytes } from 'node:crypto';
@@ -530,6 +530,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   } = {};
   const closingScheduled = new Set<string>();
   const promptSession = (ref: SessionRef) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find(session => session.id === ref.sessionId);
+  const isScheduledSession = (ref: SessionRef): boolean => {
+    const session = promptSession(ref);
+    return session?.origin === 'board' && session.scheduledAgent === true;
+  };
   const refuseScheduledPrompt = (ref: SessionRef, kind: 'approval' | 'question' | 'startup'): boolean => {
     const session = promptSession(ref);
     const scheduled = session?.origin === 'board' && session.scheduledAgent === true;
@@ -549,6 +553,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   };
   const activityService = createActivityService(handle.context, worksService, {
     refuseScheduledPrompt,
+    refuseScheduledStartupPrompt: (ref) => isScheduledSession(ref) && refuseScheduledPrompt(ref, 'startup'),
     suppressScheduledStartup: (ref) => {
       const session = promptSession(ref);
       const scheduled = session?.origin === 'board' && session.scheduledAgent === true;
@@ -915,21 +920,21 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     onSignedIn: (serverId) => toolsEndpoint.mcpServerChanged(serverId),
   });
   // Прямые маршруты канала проверяют запись сессии. В `/agent/tools` это делает исполнитель инструментов.
-  const toolGuard = { authenticate: (req: IncomingMessage) => browserEndpoint.authenticate(req), hasRestrictedTools: hasRestrictedSessionToolsRef };
+  const ownGuard = { authenticate: (req: IncomingMessage) => browserEndpoint.authenticate(req), isOwn: isOwnSessionRef };
   const hookServer = createHookServer({
     log,
     onHook: dispatchHook,
     guarded: { [PACKET_PATH]: (request) => packetEndpoint.handle(request) },
     getRoutes: { [MCP_OAUTH_CALLBACK_PATH]: (req, res) => mcpOAuth.handleCallback(req, res) },
     routes: {
-      [AGENT_ATTEMPTS_PATH]: refuseRestrictedSessions((req, res) => attemptsEndpoint.handle(req, res), toolGuard),
-      [AGENT_SESSIONS_PATH]: refuseRestrictedSessions((req, res) => sessionEndpoint.handle(req, res), toolGuard),
-      [AGENT_SWITCH_PATH]: refuseRestrictedSessions((req, res) => switchEndpoint.handle(req, res), toolGuard),
-      [AGENT_SWARMS_PATH]: refuseRestrictedSessions((req, res) => swarmEndpoint.handle(req, res), toolGuard),
-      [AGENT_RECIPES_PATH]: refuseRestrictedSessions((req, res) => recipeEndpoint.handle(req, res), toolGuard),
-      [AGENT_PROVIDERS_PATH]: refuseRestrictedSessions((req, res) => providersEndpoint.handle(req, res), toolGuard),
+      [AGENT_ATTEMPTS_PATH]: refuseOwnSessions((req, res) => attemptsEndpoint.handle(req, res), ownGuard),
+      [AGENT_SESSIONS_PATH]: refuseOwnSessions((req, res) => sessionEndpoint.handle(req, res), ownGuard),
+      [AGENT_SWITCH_PATH]: refuseOwnSessions((req, res) => switchEndpoint.handle(req, res), ownGuard),
+      [AGENT_SWARMS_PATH]: refuseOwnSessions((req, res) => swarmEndpoint.handle(req, res), ownGuard),
+      [AGENT_RECIPES_PATH]: refuseOwnSessions((req, res) => recipeEndpoint.handle(req, res), ownGuard),
+      [AGENT_PROVIDERS_PATH]: refuseOwnSessions((req, res) => providersEndpoint.handle(req, res), ownGuard),
       [AGENT_TOOLS_PATH]: (req, res) => toolsEndpoint.handle(req, res),
-      [AGENT_BROWSER_PATH]: refuseRestrictedSessions((req, res) => browserEndpoint.handle(req, res), toolGuard),
+      [AGENT_BROWSER_PATH]: refuseOwnSessions((req, res) => browserEndpoint.handle(req, res), ownGuard),
       ...assistantEndpoint.routes(),
       ...agentRunEndpoint.routes(),
     },
@@ -1000,6 +1005,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const consentsService = createConsentsService({
     home: parleyHome(),
     host: handle.context,
+    refuseScheduledPrompt,
     trust: { grant: (folder, by) => grantTrust(folder, by) },
     projectMcp: projectMcp.store,
     ...createHeldLaunchActions({
@@ -1069,6 +1075,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const opencodeEvents = createOpencodeBridge({
     log,
     hook: dispatchHook,
+    isScheduledSession,
+    refuseScheduledPrompt,
     // An event of the session makes the Chat feed poll its server now (spec 4.11).
     onSessionEvent: (ref) => void feedService.opencodePoll(ref).catch(() => {}),
   });
@@ -1083,6 +1091,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     turnEnd: (ref, binding, id, poison) => sessionsService.kimiUnloadTurnEnd(ref, binding, id, poison),
     reset: feedService.kimiNativeReset,
     requests: feedService.kimiNativeRequests,
+    refuseScheduledPrompt,
     activity: activityService.kimiActivity,
     startupFailed: feedService.kimiNativeStartupFailed,
     readyChanged: (ref) => wakeService.kimiReadyChanged(ref),
@@ -1097,6 +1106,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     ended: feedService.grokJournalEnd,
     abandoned: feedService.grokJournalAbandon,
     card: feedService.grokJournalCard,
+    refuseScheduledPrompt,
     cardDone: feedService.grokJournalCardDone,
     activity: activityService.grokActivity,
     readyChanged: (ref) => wakeService.grokReadyChanged(ref),
@@ -1107,6 +1117,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     feed: feedService,
     observeAuth: authService.observeGrokAuth,
     activity: activityService.grokActivity,
+    refuseScheduledPrompt,
     onState: (ref, state) => {
       handle.context.broadcast('grok.stateChanged', { ref, state: grokSessionState(state) });
       if (state?.owner === 'chat' && !state.busy) wakeService.grokReadyChanged(ref);
@@ -1554,7 +1565,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     locale: handle.context.locale?.(),
   }))[mode];
   const sessionScheduleProblem = (entry: ProviderEntry, projectPath: string) =>
-    scheduledSessionProblem(entry, projectPath, providerVersions.fresh);
+    scheduledSessionProblem(entry, projectPath);
   agentScheduler = createScheduler({
     store: agentSchedules,
     runs: agentRuns,

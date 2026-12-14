@@ -13,7 +13,7 @@ import { abandonGrokTurn, applyGrokBatch, grokDialog, newGrokConversation, type 
   type GrokPermission } from './journal-state.js';
 import { createGrokJournal, readGrokPlan, type GrokJournal, type GrokJournalBatch, type GrokJournalSource,
   type GrokPlanFile } from './journal.js';
-import { grokComposer, grokTurnRunning } from './native-screen.js';
+import { grokComposer, grokMenu, grokTurnRunning } from './native-screen.js';
 
 const POLL_MS = 120;
 /** The gap between a submit and the repaint of the TUI or the first record of its turn. */
@@ -55,6 +55,7 @@ interface Options {
   abandoned(ref: SessionRef, reading: object): void;
   /** Called on every poll while a dialog waits. `answerable` — a key of the window can answer it now. */
   card(ref: SessionRef, reading: object, card: FeedCard, answerable: boolean): void;
+  refuseScheduledPrompt?(ref: SessionRef, kind: 'approval' | 'question' | 'startup'): boolean;
   /** The dialog of a card is gone; `decision` — the journal says how a permission was resolved. */
   cardDone(ref: SessionRef, reading: object, cardId: string, decision?: FeedDecision): void;
   confirmMs?: number;
@@ -113,7 +114,7 @@ export function createGrokJournalSessions(options: Options) {
     live.delivered = false;
   };
 
-  function publish(live: Live, steps: readonly Activity[]): void {
+  function publish(live: Live, steps: readonly Activity[], dialog?: GrokDialog): void {
     const say = (state: Activity) => {
       if (live.activity === state) return;
       live.activity = state;
@@ -123,7 +124,7 @@ export function createGrokJournalSessions(options: Options) {
     if (live.activity === undefined) say('ready');
     steps.forEach(say);
     const { turnOpen } = live.conversation;
-    if (grokDialog(live.conversation, Date.now()) !== undefined) say('blocked');
+    if (dialog !== undefined) say('blocked');
     else if (turnOpen) say('working');
     else if (live.activity === 'working' || live.activity === 'blocked') say('ended');
   }
@@ -151,8 +152,7 @@ export function createGrokJournalSessions(options: Options) {
       ...(behavior === 'allow' && live.sent.get(shown.key)?.always ? { always: true as const } : {}) });
   }
 
-  async function present(live: Live, reading: object): Promise<void> {
-    const waiting = grokDialog(live.conversation, Date.now());
+  async function present(live: Live, reading: object, waiting: GrokDialog | undefined): Promise<void> {
     if (live.shown !== undefined && (waiting === undefined || live.shown.key !== dialogKey(waiting))) closeCard(live, reading);
     if (waiting === undefined) return;
     // The call of a dialog does not change once it is known: the card keeps its id.
@@ -265,15 +265,19 @@ export function createGrokJournalSessions(options: Options) {
         delete live.shown;
       }
       const { parley } = live.conversation;
-      const steps = applyGrokBatch(live.conversation, batch, Date.now());
+      const now = Date.now();
+      const steps = applyGrokBatch(live.conversation, batch, now);
       if (live.conversation.parley && !parley) live.wasReady = false;
       settleResolved(live, journal);
       const kept = options.feed(live.ref, { reading: journal, sessionId: live.source.sessionId, reset, batch });
       // A process that exited has no activity: the last read only completes the feed. A rebuilt reading replays the turns
       // of the process, so only where it ends counts.
-      if (running(live)) publish(live, reset && live.activity !== undefined ? [] : steps);
+      const dialog = running(live) ? grokDialog(live.conversation, now) : undefined;
+      const refused = dialog !== undefined &&
+        options.refuseScheduledPrompt?.(live.ref, dialog.kind === 'question' ? 'question' : 'approval') === true;
+      if (!refused && running(live)) publish(live, reset && live.activity !== undefined ? [] : steps, dialog);
       if (!kept) return restart(live);
-      if (running(live)) await present(live, journal);
+      if (!refused && running(live)) await present(live, journal, dialog);
     }).catch((error: unknown) => {
       // A batch lost halfway cannot be appended to: the next poll reads from zero. One warning per process.
       restart(live);
@@ -286,6 +290,13 @@ export function createGrokJournalSessions(options: Options) {
 
   function tick(live: Live): void {
     if (!running(live)) return;
+    if (options.refuseScheduledPrompt !== undefined) {
+      const menu = grokMenu(pty.screenText(live.ref) ?? []);
+      if (menu !== undefined && (menu.kind !== 'trust' || live.conversation.turns === 0)) {
+        const kind = menu.kind === 'trust' ? 'startup' : menu.kind === 'question' ? 'question' : 'approval';
+        if (options.refuseScheduledPrompt(live.ref, kind)) return;
+      }
+    }
     void read(live).then(() => {
       if (!running(live)) return;
       live.timer = setTimeout(() => tick(live), POLL_MS);

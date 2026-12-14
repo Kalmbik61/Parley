@@ -141,6 +141,63 @@ describe('OpenCode event bridge (O6)', () => {
     expect(activityOf({ events: opencodeRecords(), now: now + 60_000 })).toMatchObject({ activity: 'working', need: null });
   });
 
+  it.each([['permission.asked', 'approval'], ['form.created', 'question']])(
+    'refuses an unattended %s before the journal and Chat poll, even before readiness', async (type, kind) => {
+      const refuseScheduledPrompt = vi.fn(() => true);
+      const onSessionEvent = vi.fn();
+      const journal = vi.fn();
+      const hook = vi.fn();
+      const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+        if (String(input).endsWith('/api/mcp')) return Response.json({ data: [] });
+        const frame = (id: string, sessionID: string) => {
+          const data = type === 'form.created' ? { form: { id, sessionID } } : { sessionID, action: 'shell' };
+          return 'data: ' + JSON.stringify({ id, type, data }) + '\n\n';
+        };
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(frame('foreign', 'foreign') + frame('owner', SES)));
+            controller.close();
+          },
+        }));
+      });
+      bridge = createOpencodeBridge({ log: silent, hook, journal, fetchImpl, onSessionEvent, refuseScheduledPrompt });
+      bridge.attach(ref, { url: 'http://stub.invalid', password: PASSWORD, sessionId: SES, tuiAlive: () => false, source: 'startup' });
+
+      await vi.waitFor(() => expect(refuseScheduledPrompt.mock.calls).toEqual([[ref, kind]]));
+      expect(onSessionEvent).not.toHaveBeenCalled();
+      expect(journal).not.toHaveBeenCalled();
+      expect(hook).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])('checks for missed OpenCode forms only for Session timers (%s)', async (scheduled) => {
+    const refused = vi.fn(() => true);
+    let connections = 0;
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith('/api/event')) {
+        connections += 1;
+        return new Response('data: {"id":"heartbeat"}\n\n');
+      }
+      if (url.endsWith('/api/mcp')) return Response.json({ data: [] });
+      if (url.endsWith('/form')) {
+        return Response.json({ data: connections > 1 ? [{ id: 'frm_owner', sessionID: SES }] : [] });
+      }
+      return Response.json({ data: [] });
+    });
+    bridge = createOpencodeBridge({
+      log: silent, hook: vi.fn(), journal: vi.fn(), fetchImpl, isScheduledSession: () => scheduled,
+      refuseScheduledPrompt: refused, backoffInitialMs: 20,
+    });
+    bridge.attach(ref, { url: 'http://stub.invalid', password: PASSWORD, sessionId: SES, tuiAlive: () => false, source: 'resume' });
+    await vi.waitFor(() => expect(bridge!.connections(ref)).toBeGreaterThan(1));
+    if (scheduled) await vi.waitFor(() => expect(refused).toHaveBeenCalledWith(ref, 'question'));
+    else {
+      expect(fetchImpl.mock.calls.some(([url]) => String(url).endsWith('/form'))).toBe(false);
+      expect(refused).not.toHaveBeenCalled();
+    }
+  });
+
   it('3. a dropped stream reconnects and a server that replays gives no duplicate records', async () => {
     // The turn is still running on the server, so the reconnect catch-up writes nothing.
     const active = path.join(dir, 'active.txt');

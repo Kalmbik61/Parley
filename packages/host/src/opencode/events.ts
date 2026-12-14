@@ -48,6 +48,8 @@ export interface OpencodeBridgeOptions {
   log: Log;
   /** The host's hook handler chain (the same one the hook server calls). */
   hook: (request: HookRequest) => void;
+  isScheduledSession?(ref: SessionRef): boolean;
+  refuseScheduledPrompt?(ref: SessionRef, kind: 'approval' | 'question'): boolean;
   /** Appends one journal record; default: a line in `events/<session>.jsonl` of the work. */
   journal?: (ref: SessionRef, record: OpencodeJournalRecord) => Promise<void>;
   onUsage?: (ref: SessionRef, usage: OpencodeUsageFact) => void;
@@ -87,6 +89,8 @@ interface Bridge {
   last: OpencodeJournalRecord | null;
   /** Events of this session applied so far: a catch-up whose snapshot is older than the newest event is dropped. */
   generation: number;
+  /** Invalidates a form snapshot when a newer form event arrives while it is loading. */
+  formGeneration: number;
   /** Journal writes of this session, in order. */
   writes: Promise<void>;
   pollTimer: NodeJS.Timeout | undefined;
@@ -240,6 +244,7 @@ export function createOpencodeBridge(options: OpencodeBridgeOptions): OpencodeBr
       const base = { session_id: id, timestamp, source: 'reconnect-catch-up' };
       const waiting = last?.hook_event_name === 'Notification' && last.notification_type === 'permission_prompt';
       if (pending.length > 0) {
+        if (options.refuseScheduledPrompt?.(bridge.ref, 'approval') === true) return;
         if (!waiting) {
           const action = typeof pending[0]!['action'] === 'string' ? pending[0]!['action'] : 'permission';
           emit(bridge, { ...base, hook_event_name: 'Notification', notification_type: 'permission_prompt', message: action, tool_name: action });
@@ -252,19 +257,45 @@ export function createOpencodeBridge(options: OpencodeBridgeOptions): OpencodeBr
     }
   }
 
+  async function checkPendingForms(bridge: Bridge): Promise<void> {
+    const id = bridge.attach.sessionId;
+    const generation = bridge.formGeneration;
+    try {
+      const forms = await getJson(bridge, `/api/session/${encodeURIComponent(id)}/form`);
+      if (bridge.detached || bridge.formGeneration !== generation) return;
+      if (isRecord(forms) && Array.isArray(forms['data']) &&
+        forms['data'].some(form => isRecord(form) && form['sessionID'] === id)) {
+        options.refuseScheduledPrompt?.(bridge.ref, 'question');
+      }
+    } catch {
+      // A server without the list endpoint can still report live forms.
+    }
+  }
+
   function onEvent(bridge: Bridge, raw: unknown): void {
-    if (!isRecord(raw)) return;
+    if (bridge.detached || !isRecord(raw)) return;
     const id = typeof raw['id'] === 'string' ? raw['id'] : null;
     if (id !== null) {
       if (bridge.seen.has(id)) return;
       bridge.seen.add(id);
       if (bridge.seen.size > SEEN_LIMIT) bridge.seen.delete(bridge.seen.values().next().value as string);
     }
-    if (raw['type'] === 'mcp.status.changed' && isRecord(raw['data']) && raw['data']['server'] === 'parley') {
+    const type = raw['type'];
+    const data = raw['data'];
+    if (type === 'mcp.status.changed' && isRecord(data) && data['server'] === 'parley') {
       void checkReady(bridge);
     }
-    if (isRecord(raw['data']) && raw['data']['sessionID'] === bridge.attach.sessionId) {
+    if (isRecord(data)) {
+      const form = type === 'form.created' ? data['form'] : data;
+      if ((type === 'form.created' || type === 'form.replied' || type === 'form.cancelled') &&
+        isRecord(form) && form['sessionID'] === bridge.attach.sessionId) {
+        bridge.formGeneration += 1;
+        if (type === 'form.created' && options.refuseScheduledPrompt?.(bridge.ref, 'question') === true) return;
+      }
+    }
+    if (isRecord(data) && data['sessionID'] === bridge.attach.sessionId) {
       bridge.generation += 1;
+      if (type === 'permission.asked' && options.refuseScheduledPrompt?.(bridge.ref, 'approval') === true) return;
       try {
         options.onSessionEvent?.(bridge.ref);
       } catch (error) {
@@ -292,6 +323,7 @@ export function createOpencodeBridge(options: OpencodeBridgeOptions): OpencodeBr
       return false;
     }
     bridge.connections += 1;
+    if (options.isScheduledSession?.(bridge.ref) === true) void checkPendingForms(bridge);
     if (bridge.connections > 1) void catchUp(bridge);
     // A reconnect may have missed a `mcp.status.changed`: read the status again.
     void checkReady(bridge);
@@ -343,7 +375,7 @@ export function createOpencodeBridge(options: OpencodeBridgeOptions): OpencodeBr
   return {
     attach(ref, attach) {
       const key = refKey(ref);
-      bridges.get(key)?.abort.abort();
+      this.detach(ref);
       const bridge: Bridge = {
         ref,
         attach,
@@ -358,6 +390,7 @@ export function createOpencodeBridge(options: OpencodeBridgeOptions): OpencodeBr
         connections: 0,
         last: null,
         generation: 0,
+        formGeneration: 0,
         writes: Promise.resolve(),
         pollTimer: undefined,
         polling: false,

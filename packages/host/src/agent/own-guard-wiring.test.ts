@@ -1,5 +1,5 @@
 /**
- * Подключение `refuseRestrictedSessions` в настоящем хосте. `own-guard.test.ts` проверяет обёртку
+ * Подключение `refuseOwnSessions` в настоящем хосте. `own-guard.test.ts` проверяет обёртку
  * на отдельном сервере, а здесь — что `startHost` обернул ею каждый маршрут канала агента, кроме `/agent/tools`: сессию
  * запускает настоящий хост (вместо claude — заглушка), токен и адрес — из конфига MCP этой сессии. Без обёртки маршрут
  * ответил бы сам, и этот тест — единственный, который это заметит.
@@ -52,7 +52,7 @@ async function responseTo(client: TestClient, id: number): Promise<RawMessage> {
 }
 
 describe('хост: маршруты канала агента проверяют запись сессии', () => {
-  it('сессии own и session по расписанию получают 403 на прямых маршрутах; у ручной сессии доски прежние права', async () => {
+  it('ограничивает только Own, а таймеру даёт те же инструменты и маршруты, что ручной сессии доски', async () => {
     const home = await tempHome();
     homes.push(home);
     const running = await startHost({ home });
@@ -95,14 +95,22 @@ describe('хост: маршруты канала агента проверяю�
       await updateMap(project, map.work.id, (work) => {
         work.sessions.find((candidate) => candidate.id === ref.sessionId)!.origin = 'board';
       });
+      const plainStatuses = new Map<string, number>();
       for (const route of GUARDED) {
         const plain = await post(route);
         expect(plain.status, route).not.toBe(404);
         expect(plain.json, route).not.toEqual(REFUSED);
+        plainStatuses.set(route, plain.status);
       }
       const launch = { skillNavigator: true, toolProfile: 'short' };
-      const list = () => post(AGENT_TOOLS_PATH, { op: 'list', launch });
-      expect((await list()).json).toMatchObject({ ok: true, result: { tools: expect.arrayContaining([expect.objectContaining({ name: 'get_map' })]) } });
+      const list = async () => {
+        const reply = await post(AGENT_TOOLS_PATH, { op: 'list', launch });
+        const envelope = reply.json as { ok: boolean; result: { tools: { name: string }[] } };
+        expect(envelope.ok).toBe(true);
+        return envelope.result.tools.map((tool) => tool.name).sort();
+      };
+      const plainTools = await list();
+      expect(plainTools).toEqual(expect.arrayContaining(['get_map', 'mcp_call', 'find_skill', 'report']));
 
       // Запись сессии в карте становится `own` (сессия доски с копией) — граница по записи, а не по окружению.
       await updateMap(project, map.work.id, (work) => {
@@ -114,19 +122,26 @@ describe('хост: маршруты канала агента проверяю�
         const own = await post(route);
         expect(own, route).toEqual({ status: 403, json: REFUSED });
       }
+      expect(await list()).toEqual(['check_inbox', 'report', 'wait_for']);
+      const spoofed = await post(AGENT_TOOLS_PATH, {
+        op: 'call', launch: { ...launch, scheduledAgent: true, sessionId: 's-99' }, callId: 'spoofed', name: 'get_map', args: {},
+      });
+      expect(spoofed.json).toMatchObject({ ok: true, result: { isError: true } });
+
       await updateMap(project, map.work.id, (work) => {
         const session = work.sessions.find((candidate) => candidate.id === ref.sessionId)!;
         delete session.workspace;
         session.scheduledAgent = true;
       });
       for (const route of GUARDED) {
-        expect((await post(route)).status, route).toBe(403);
+        expect((await post(route)).status, route).toBe(plainStatuses.get(route));
       }
-      const scheduledList = (await list()).json as { ok: boolean; result: { tools: { name: string }[] } };
-      expect(scheduledList.ok).toBe(true);
-      expect(scheduledList.result.tools.map((tool) => tool.name).sort()).toEqual(['check_inbox', 'report', 'wait_for']);
-      expect((await post(AGENT_TOOLS_PATH, { op: 'call', launch, callId: 'blocked', name: 'get_map', args: {} })).json)
-        .toMatchObject({ ok: true, result: { isError: true } });
+      expect(await list()).toEqual(plainTools);
+      const getMap = await post(AGENT_TOOLS_PATH, { op: 'call', launch, callId: 'scheduled-map', name: 'get_map', args: {} });
+      expect(getMap.json).toMatchObject({ ok: true });
+      const { result } = getMap.json as { result: { isError?: boolean; content: { text: string }[] } };
+      expect(result.isError).toBeFalsy();
+      expect(JSON.parse(result.content[0]!.text)).toMatchObject({ sessionId: ref.sessionId });
 
       client.send({ id: 902, method: 'sessions.stop', params: { ref } });
       await responseTo(client, 902);

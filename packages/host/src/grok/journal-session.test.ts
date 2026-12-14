@@ -25,7 +25,7 @@ afterEach(async () => {
 });
 
 // Some tests stamp the events with the real clock and others with 2030, so the conversation starts before both.
-function harness(startedAt = Date.parse('2020-01-01T00:00:00.000Z')) {
+function harness(startedAt = Date.parse('2020-01-01T00:00:00.000Z'), refuseScheduledPrompt = vi.fn(() => false)) {
   const listeners = new Map<string, Array<(ref: SessionRef) => void>>();
   const emit = (event: string) => { for (const listener of listeners.get(event) ?? []) listener(ref); };
   const terminal = { pid: 7, provider: 'grok', grokTerminal: true as const, startedAt, draft: false, submitted: 0,
@@ -53,17 +53,18 @@ function harness(startedAt = Date.parse('2020-01-01T00:00:00.000Z')) {
   const activity: string[] = [];
   const readyChanged = vi.fn();
   const abandoned = vi.fn();
+  const card = vi.fn();
   const consumed = { events: 0 };
   const sessions = createGrokJournalSessions({
     pty, log: { warn: vi.fn() }, feed: (_ref, { batch }) => { consumed.events += batch.events.length; return true; }, ended: vi.fn(),
-    card: vi.fn(), cardDone: vi.fn(), abandoned,
+    card, cardDone: vi.fn(), abandoned, refuseScheduledPrompt,
     activity: (_ref, state) => { activity.push(state); }, readyChanged,
   });
   const dir = path.join(home, 'sessions', encodeURIComponent(cwd), ID);
   const exit = () => { if (!terminal.alive) return; terminal.alive = false; emit('exit'); };
   exits.push(exit);
   return {
-    pty, sessions, terminal, activity, readyChanged, abandoned, exit, emit, consumed,
+    pty, sessions, terminal, activity, readyChanged, abandoned, exit, emit, consumed, card,
     start() { sessions.prepare(ref, { home, cwd, sessionId: ID }); terminal.alive = true; emit('start'); },
     /** The files of a conversation as Grok 1.0.97 starts it: `events.jsonl` only, `updates.jsonl` comes with the first turn. */
     async writeEvents(events: string[]) {
@@ -136,6 +137,32 @@ describe('activity of a native Grok conversation', () => {
     expect(h.activity).toEqual(['ready', 'working', 'ended', 'working', 'blocked', 'working', 'ended',
       'working', 'blocked', 'working', 'ended', 'working', 'blocked', 'working', 'ended']);
   }, 20_000);
+
+  it('refuses an unattended Grok question before publishing a card or blocked activity', async () => {
+    const refuse = vi.fn(() => true);
+    const h = harness(undefined, refuse);
+    h.start();
+    await h.write([call('ask_user', 'ask_user_question')], [event('turn_started')]);
+    await vi.waitFor(() => expect(refuse).toHaveBeenCalledWith(ref, 'question'));
+    expect(h.card).not.toHaveBeenCalled();
+    expect(h.activity).not.toContain('blocked');
+    expect(h.terminal.writes).toEqual([]);
+  });
+
+  it.each([
+    ['folder-trust', 'startup'],
+    ['mcp-permission-dialog', 'approval'],
+    ['question-dialog', 'question'],
+    ['plan-approval', 'approval'],
+  ] as const)('refuses a Grok %s screen before there is a journal', async (frame, kind) => {
+    const refuse = vi.fn(() => true);
+    const h = harness(undefined, refuse);
+    h.terminal.screen = screen(frame);
+    h.start();
+    await vi.waitFor(() => expect(refuse).toHaveBeenCalledWith(ref, kind));
+    expect(h.card).not.toHaveBeenCalled();
+    expect(h.terminal.writes).toEqual([]);
+  });
 
   it('names the waiting dialog and drops it with the end of the turn', async () => {
     const h = harness();

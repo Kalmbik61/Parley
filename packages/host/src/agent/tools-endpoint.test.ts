@@ -106,6 +106,7 @@ async function boot(
     onMcpCall?: (ref: SessionRef, item: FeedTool) => void;
     openElicitationUrl?: (url: string, signal: AbortSignal) => Promise<void>;
     generationOf?: (ref: SessionRef) => number | null;
+    refuseScheduledPrompt?: (ref: SessionRef, kind: 'approval' | 'question') => boolean;
   } = {},
 ) {
   const registry = createBrowserEndpoint({ log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, clients: () => [], roomsOf: () => [] });
@@ -144,6 +145,7 @@ async function boot(
     home, host: { broadcast, log }, trust: { grant: noop },
     continueLaunch: noop, refuseLaunch: noop, switchAgent: noop, tellRequester: noop,
     noticeFailure: vi.fn(), isLive: async () => false,
+    ...(options.refuseScheduledPrompt === undefined ? {} : { refuseScheduledPrompt: options.refuseScheduledPrompt }),
   });
   const endpoint = createToolsEndpoint({
     requestMcpElicitation: (...args) => consents.requestMcpElicitation(...args),
@@ -439,6 +441,52 @@ describe('MCP реестр в инструментах сессии', () => {
   const elicitationRecord = (overrides: Partial<McpServerRecord> = {}) => serverRecord({
     transport: { ...fixtureTransport, args: [fileURLToPath(new URL('../../test/fixtures/mcp/elicitation-server.mjs', import.meta.url))] },
     ...overrides,
+  });
+
+  it('honours MCP tool policies when a scheduled session cannot wait for consent', async () => {
+    const refuseScheduledPrompt = vi.fn(() => true);
+    const { endpoint, ref, post, consents, broadcast } = await boot({ refuseScheduledPrompt });
+    try {
+      await updateRegistry(() => [serverRecord({ policy: { allow: ['big_text'] } })]);
+      expect(textOf(await post(askCall()))).toBe('xx');
+      expect((await post(askCall('blob'))).result).toMatchObject({
+        isError: true, content: [{ type: 'text', text: expect.stringMatching(/not allowed by the policy/i) }],
+      });
+      expect(refuseScheduledPrompt).not.toHaveBeenCalled();
+
+      await updateRegistry(() => [serverRecord({ policy: 'ask', timeoutSec: 1 })]);
+      expect((await post(askCall())).result).toMatchObject({
+        isError: true, content: [{ type: 'text', text: expect.stringMatching(/scheduled agent.*permission request/i) }],
+      });
+      expect(refuseScheduledPrompt.mock.calls).toEqual([[ref, 'approval']]);
+      expect(consents.list()).toEqual([]);
+      expect(consents.heldFor(ref)).toBe(false);
+      expect(broadcast).not.toHaveBeenCalled();
+      expect((await readRegistry())[0]?.policy).toBe('ask');
+    } finally {
+      consents.stop();
+      endpoint.forget(ref);
+    }
+  });
+
+  it.each([{}, { url: 'https://example.test/' }])('declines scheduled MCP elicitation without a card (%j)', async (args) => {
+    const refuseScheduledPrompt = vi.fn(() => true);
+    const openElicitationUrl = vi.fn(async () => {});
+    const { endpoint, ref, post, consents, broadcast } = await boot({ refuseScheduledPrompt, openElicitationUrl });
+    await updateRegistry(() => [elicitationRecord({ timeoutSec: 1 })]);
+    try {
+      expect((await post(askCall('elicit', args))).result).toMatchObject({
+        structuredContent: { result: { action: 'decline' } },
+      });
+      expect(refuseScheduledPrompt.mock.calls).toEqual([[ref, 'question']]);
+      expect(consents.list()).toEqual([]);
+      expect(consents.heldFor(ref)).toBe(false);
+      expect(broadcast).not.toHaveBeenCalled();
+      expect(openElicitationUrl).not.toHaveBeenCalled();
+    } finally {
+      consents.stop();
+      endpoint.forget(ref);
+    }
   });
 
   it('показывает форму во время вызова и передаёт все типы полей в MCP', async () => {

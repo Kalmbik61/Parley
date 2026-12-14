@@ -144,6 +144,8 @@ export interface ActivityServiceOptions extends MetricsRoots {
   limits?: Pick<LimitsService, 'get' | 'refresh'>;
   /** Consume an unattended request before activity reaches window or Telegram listeners. */
   refuseScheduledPrompt?: (ref: SessionRef, kind: 'approval' | 'question') => boolean;
+  /** Consume a Qwen sign-in picker for a Session timer. */
+  refuseScheduledStartupPrompt?: (ref: SessionRef) => boolean;
   /** Consume an unattended startup wait. The host may avoid a refusal if no prompt is visible. */
   suppressScheduledStartup?: (ref: SessionRef) => boolean;
   now?: () => number;
@@ -2094,6 +2096,8 @@ export function createActivityService(
       const current = qwenProcesses.get(key);
       // Reports before `processStarted` of this generation have no process to belong to.
       if (current === undefined) return;
+      const auth = status.state === 'blocked' && status.kind === 'auth';
+      if (auth && options.refuseScheduledStartupPrompt?.(ref) === true) return;
       current.statusSeen = true;
       if (status.state === 'idle') current.idleSeen = true;
       current.blocked = status.state === 'blocked';
@@ -2106,7 +2110,6 @@ export function createActivityService(
       } else {
         delete current.promptNeed;
       }
-      const auth = status.state === 'blocked' && status.kind === 'auth';
       // The picker is left once Qwen reports any other state.
       current.authAt = auth ? (current.authAt ?? nowFn()) : null;
       recompute(ref);

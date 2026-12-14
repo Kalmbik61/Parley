@@ -162,6 +162,16 @@ describe('qwen readiness', () => {
     expect(a.get(ref)?.activity.activity).not.toBe('blocked');
   });
 
+  it('stops an unattended Qwen sign-in prompt without publishing it', async () => {
+    const refused: SessionRef[] = [];
+    const { ref, a } = await started({
+      refuseScheduledStartupPrompt: (candidate) => { refused.push(candidate); return true; },
+    });
+    a.qwenStatus(ref, AUTH);
+    expect(refused).toEqual([ref]);
+    expect(a.get(ref)?.activity.need).toBeNull();
+  });
+
   it('past the grace with status but not ready: attention with the sign-in-or-dialog text', async () => {
     const { ref, a, clock, launched } = await started();
     a.qwenStatus(ref, WORKING);

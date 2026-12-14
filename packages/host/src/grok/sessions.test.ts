@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionRef } from '@parley/protocol';
 import { createGrokSessions } from './sessions.js';
-import { GrokAcpError, type GrokTransportOptions, type GrokPromptResult } from './transport.js';
+import { GrokAcpError, type GrokTransportOptions, type GrokPromptResult, type GrokRequest } from './transport.js';
 
 const ref: SessionRef = { projectPath: '/project', workId: 'w-01', sessionId: 's-01' };
 const binary = '/usr/local/bin/grok';
 const input = { command: binary, cwd: '/project', env: {}, mcpServers: [], savedId: null };
 
-function rig(options: { fail?: GrokAcpError } = {}) {
+function rig(options: { fail?: GrokAcpError; refuseScheduledPrompt?: (ref: SessionRef, kind: 'approval' | 'question') => boolean } = {}) {
   let hooks!: GrokTransportOptions;
   let end!: (value: GrokPromptResult) => void;
   const feed = {
@@ -30,8 +30,11 @@ function rig(options: { fail?: GrokAcpError } = {}) {
       close: vi.fn(async () => hooks.onExit?.({ exitCode: 0, signal: null, error: new GrokAcpError('closed', 'disconnected') })),
     };
   });
-  const runtime = createGrokSessions({ feed, transport: factory, observeAuth: auth });
-  return { runtime, feed, factory, prompt, cancel, auth, complete: () => end({ stopReason: 'end_turn' }), wire: () => hooks };
+  const activity = vi.fn();
+  const runtime = createGrokSessions({ feed, transport: factory, observeAuth: auth, activity,
+    ...(options.refuseScheduledPrompt === undefined ? {} : { refuseScheduledPrompt: options.refuseScheduledPrompt }),
+  });
+  return { runtime, feed, factory, prompt, cancel, auth, activity, complete: () => end({ stopReason: 'end_turn' }), wire: () => hooks };
 }
 
 describe('host-owned Grok ACP sessions', () => {
@@ -55,6 +58,30 @@ describe('host-owned Grok ACP sessions', () => {
     expect(feed.grokTurnEnd.mock.calls).toEqual([[ref, expect.any(String), { stopReason: 'end_turn' }]]);
     await runtime.close(ref);
     expect(runtime.state(ref)).toBeNull();
+  });
+
+  it.each([false, true])('routes Grok ACP requests before blocked activity (unattended: %s)', async (unattended) => {
+    const refuseScheduledPrompt = vi.fn(() => unattended);
+    const { runtime, feed, activity, complete, wire } = rig({ refuseScheduledPrompt });
+    const opened = await runtime.open(ref, input);
+    runtime.activate(ref, opened.generation);
+    runtime.submit(ref, 'first');
+    const respond = vi.fn(() => true);
+    const identity = { sessionId: opened.sessionId, requestId: 'request', rpcId: 1, respond };
+    const requests = [
+      { ...identity, method: 'session/request_permission', permission: { toolCall: { toolCallId: 'tool' },
+        options: [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }] } },
+      { ...identity, method: '_x.ai/ask_user_question', toolCallId: 'question', questions: [], mode: 'default' },
+      { ...identity, method: '_x.ai/exit_plan_mode', toolCallId: 'plan', planContent: null },
+    ] satisfies GrokRequest[];
+    for (const request of requests) wire().onRequest?.(request);
+
+    expect(refuseScheduledPrompt.mock.calls).toEqual([[ref, 'approval'], [ref, 'question'], [ref, 'approval']]);
+    expect(feed.grokRequest).toHaveBeenCalledTimes(unattended ? 0 : requests.length);
+    expect(activity.mock.calls.filter(([, state]) => state === 'blocked')).toHaveLength(unattended ? 0 : requests.length);
+    expect(respond).not.toHaveBeenCalled();
+    complete();
+    await runtime.close(ref);
   });
 
   it('passes a saved provider ID back with replay and does not auto-submit a turn', async () => {
