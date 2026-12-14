@@ -1,8 +1,10 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { useHostStore } from '../store/host.js';
+import { useWorksStore } from '../store/works.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import type { FakeBridge } from '../test-utils/fake-bridge.js';
+import { makeActivity, makeWork } from '../test-utils/work-fixtures.js';
 import { AgentsSync } from './AgentsSync.js';
 import { makeRun, makeSchedule } from './fixtures.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
@@ -239,5 +241,37 @@ describe('agents.activity', () => {
     act(() => bridge.emit('board.dispatch.changed', { projectPath: '/p' }));
     expect(useParleyAgentsStore.getState().activity).toBeNull();
     expect(bridge.calls.filter(c => c.method === 'agents.activity')).toHaveLength(1);
+  });
+
+  it('освежает счётчики без открытой вкладки по вопросу, очереди и согласию', async () => {
+    connect(['agents.list', 'agents.activity']);
+    const bridge = fixture();
+    let waits = 0;
+    bridge.setHandler('agents.activity', () => ({ items: [], counters: { running: 0, waits, failed: 0 } }));
+    const { unmount } = render(<AgentsSync bridge={bridge} />);
+    const count = () => useParleyAgentsStore.getState().activity?.counters.waits;
+    const calls = () => bridge.calls.filter(call => call.method === 'agents.activity').length;
+    await waitFor(() => expect(count()).toBe(0));
+
+    const ref = { projectPath: '/p', workId: 'w-1', sessionId: 's-1' };
+    waits = 1;
+    act(() => bridge.emit('activity.changed', makeActivity(ref, 'blocked')));
+    await waitFor(() => expect(count()).toBe(1));
+    const afterQuestion = calls();
+    act(() => bridge.emit('activity.changed', makeActivity(ref, 'blocked', { lastEventAt: '2026-12-13T12:01:00.000Z' })));
+    expect(calls()).toBe(afterQuestion);
+
+    const entries = useWorksStore.getState().entries;
+    try {
+      waits = 2;
+      act(() => useWorksStore.setState({ entries: [...entries, makeWork(ref.workId, { projectPath: ref.projectPath })] }));
+      await waitFor(() => expect(count()).toBe(2));
+      waits = 3;
+      act(() => bridge.emit('consents.changed', { upsert: [], removed: ['c-1'] }));
+      await waitFor(() => expect(count()).toBe(3));
+    } finally {
+      unmount();
+      useWorksStore.setState({ entries });
+    }
   });
 });

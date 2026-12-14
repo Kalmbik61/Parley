@@ -114,7 +114,7 @@ import { createFeedHistory } from './feed-history.js';
 import { readMailJournal } from './mail-journal.js';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
-import { EMPTY_HOOK_RESPONSE, hookDecisionResponse } from '../hooks/decisions.js';
+import { EMPTY_HOOK_RESPONSE, scheduledHookDenial, hookDecisionResponse } from '../hooks/decisions.js';
 import type { HookRequest } from '../hooks/hook-server.js';
 import { createPendingHooks, PENDING_TIMEOUT_MS } from '../hooks/pending.js';
 import type { PendingHooks } from '../hooks/pending.js';
@@ -271,6 +271,7 @@ export interface FeedServiceOptions {
   imagesDir?: string;
   /** Сроки карточек по вопросу терминала Codex; по умолчанию `TERMINAL_PROMPT_*`, тесты ставят короткие. */
   terminalPrompt?: { findMs?: number; findStepMs?: number; watchMs?: number; confirmMs?: number };
+  refuseScheduledPrompt?: (ref: SessionRef, kind: 'approval' | 'question' | 'startup') => boolean;
 }
 
 export type FeedSnapshot = Result<'feed.snapshot'>;
@@ -340,6 +341,8 @@ export interface FeedService {
   delivered(ref: SessionRef, text: string, at: string): void;
   mcpCall(ref: SessionRef, item: FeedTool): void;
   /** Событие хука от приёмника: ответ — сразу или после решения человека. */
+  /** Consume a scheduled request before it reaches the journal, feed and held hooks. */
+  refuseScheduledHook(request: HookRequest): boolean;
   onHook(request: HookRequest): void;
   /** Снимок ленты сессии или, с `agentId`, ленты субагента из его журнала. */
   /**
@@ -1208,6 +1211,8 @@ export function createFeedService(
     if (!terminalEligible.has(key) || terminalBusy.has(key) || terminalPrompts.has(key) || feed.state.items.some(item => isPendingCard(item) && !isCodexFollowUp(item))) return;
     const pid = deps.pty.get(feed.ref)?.pid;
     if (prompt.kind === 'startup-choice' && pid === undefined) return;
+    if (options.refuseScheduledPrompt?.(feed.ref,
+      prompt.kind === 'startup-choice' ? 'startup' : prompt.kind === 'question' ? 'question' : 'approval') === true) return;
     const update = applyCodexTerminalPrompt(feed.state, prompt, at(), prompt.kind === 'startup-choice' ? 'codex-startup:' + randomUUID() : undefined);
     const card = update.changes.find((item): item is FeedCard => isPendingCard(item));
     if (card === undefined) return;
@@ -1544,6 +1549,29 @@ export function createFeedService(
     request.onAbandon(() => {
       if (feedCurrent(feed) && pending.drop(feed.ref, cardId)) settle(feed.ref, 'elsewhere', [cardId]);
     });
+  }
+
+  function refuseScheduledHook(request: HookRequest): boolean {
+    const { ref, body } = request;
+    const event = body['hook_event_name'];
+    const tool = body['tool_name'];
+    let kind: 'approval' | 'question';
+    if (event === 'PermissionRequest') {
+      kind = 'approval';
+    } else if (event === 'PreToolUse' && (tool === QUESTION_TOOL || tool === PLAN_TOOL)) {
+      kind = tool === QUESTION_TOOL ? 'question' : 'approval';
+    } else if (event === 'Notification') {
+      switch (body['notification_type']) {
+        case 'permission_prompt': kind = 'approval'; break;
+        case 'agent_needs_input': case 'elicitation_dialog': case 'elicitation_url_dialog': kind = 'question'; break;
+        default: return false;
+      }
+    } else {
+      return false;
+    }
+    if (options.refuseScheduledPrompt?.(ref, kind) !== true) return false;
+    request.respond(event === 'Notification' ? EMPTY_HOOK_RESPONSE : scheduledHookDenial(event));
+    return true;
   }
 
   function onHook(request: HookRequest): void {
@@ -2125,6 +2153,7 @@ export function createFeedService(
       if (feed) endQwenWait(feed, 'elsewhere');
       return;
     }
+    if (options.refuseScheduledPrompt?.(ref, kind === 'permission' ? 'approval' : 'question') === true) return;
     const feed = feedOf(ref, 'qwen');
     const pid = deps.pty.get(ref)?.pid;
     if (pid === undefined || feed.provider === undefined || !byFamily(feed.provider, { claude: false, codex: false, qwen: true, opencode: false, neutral: false })) return;
@@ -3389,6 +3418,7 @@ export function createFeedService(
   }
 
   return {
+    refuseScheduledHook,
     onHook,
     mcpCall(ref, item) {
       if (stopped) return;
@@ -3508,6 +3538,7 @@ export function createFeedService(
       if (feed.grok.pending.has(id) || feed.state.items.some(item => item.id === id)) return;
       const time = at();
       const card = grokCard(feed.state, feed.grok, request, time);
+      if (options.refuseScheduledPrompt?.(ref, card?.kind === 'question' ? 'question' : 'approval') === true) return;
       if (card === undefined) {
         commit(feed, putGrokItems(feed.state, {
           kind: 'error', id, at: time, error: 'grok-interaction-limit',
@@ -3588,7 +3619,7 @@ export function createFeedService(
 
     grokJournalCard(ref, reading, card, answerable) {
       const found = grokJournalFeed(ref, reading);
-      if (found === undefined) return;
+      if (found === undefined || options.refuseScheduledPrompt?.(ref, card.kind === 'question' ? 'question' : 'approval') === true) return;
       const { feed, journal } = found;
       const previous = feed.state.items.find(item => item.id === card.id);
       if (previous !== undefined && !isPendingCard(previous)) return;
@@ -3795,6 +3826,9 @@ export function createFeedService(
     },
     kimiNativeRequests(ref, requests, unresolved) {
       if (stopped) return;
+      const request = requests[0];
+      if ((request !== undefined || unresolved) && options.refuseScheduledPrompt?.(ref,
+        request?.kind === 'permission' ? 'approval' : 'question') === true) return;
       const feed = unresolved || requests.length ? feedOf(ref, 'kimi') : feeds.get(refKey(ref));
       if (feed?.provider !== 'kimi') return;
       setDecisions(feed, requests.length > 0 ? 'window' : 'terminal');

@@ -29,6 +29,7 @@ import {
   UNTITLED_WORK,
 } from './launch.js';
 import { buildBrief, writeBrief } from './brief.js';
+import { claudeTrustMarksFile } from './claude-trust.js';
 import { applyAgentSwitch } from './agent-switch.js';
 import { BROWSER_PRIORITY_RULE, stableGuidance } from './guidance.js';
 import { contextFromEnv } from '../mcp/context.js';
@@ -46,6 +47,7 @@ import { CLOSE_SESSION_PERMISSION, packetBridgeCommand, workSettingsJson } from 
 import { createWork, readMap, updateMap, workPaths, workVersion } from './store.js';
 import { createWorktree } from './worktree.js';
 import { grantTrust, revokeTrust } from './trust.js';
+import { scheduledClaudeProjectTrusted } from './scheduled-session.js';
 import { BRANCH_PREFIX } from '../names.js';
 
 const runGit = promisify(execFile);
@@ -2015,6 +2017,444 @@ describe('открытые задания комнаты в слое сесси�
     // без них задание до агента дойдёт только письмом и чтением `plan_tasks`.
     expect(JSON.stringify((await planLaunch(project, workId, session)).args)).not.toContain('Open room assignments');
     expect(JSON.stringify((await planResume(project, workId, session)).args)).not.toContain('Open room assignments');
+  });
+});
+
+describe('scheduled session launch', () => {
+  const nativeId = 'c0ffee00-1111-2222-3333-444455556666';
+
+  async function timer(provider: string, scheduled = true, lean = false) {
+    setEnv('HOME', home);
+    setEnv('CODEX_HOME', path.join(home, '.codex'));
+    setEnv('CLAUDE_CONFIG_DIR', undefined);
+    await mkdir(agentsDir(home), { recursive: true });
+    await writeFile(path.join(agentsDir(home), 'scheduled.md'), agentFileText({
+      name: 'Scheduled', description: 'Checks files', tools: [], mode: 'session', instructions: 'Inspect the requested files.',
+    }));
+    const { work } = await createWork(project, { title: 'Timers' });
+    const sessionId = await createPendingSession(project, work.id, {
+      provider, label: 'Scheduled', task: 'Check the original file.', origin: 'board', lean,
+      ...(scheduled ? { scheduledAgent: true as const } : {}), role: { source: 'parley', name: 'scheduled' },
+    });
+    const session = { ...await sessionOf(work.id, sessionId), providerSessionId: nativeId };
+    return { workId: work.id, session, cwd: await realpath(project) };
+  }
+
+  async function expectScheduledReport(env: Record<string, string>, workId: string, sessionId: string) {
+    const runner = createToolRunner(contextFromEnv(env));
+    const result = await runner.call('report', { status: 'progress', summary: 'Fixture report' }, undefined);
+    expect(result.isError).toBeFalsy();
+    expect((await sessionOf(workId, sessionId)).summary).toBe('Fixture report');
+  }
+
+  it('syncs only the exact project for a scheduled Claude worktree on start and resume', async () => {
+    const { workId, session, cwd } = await timer('claude');
+    session.worktree = await sessionWorktree(workId, session.id, path.join(home, 'linked-checkout'));
+    const stateFile = path.join(home, '.claude.json');
+    const parent = path.dirname(cwd);
+    const initial = { projects: { [parent]: { hasTrustDialogAccepted: true, preserved: 'parent' } } };
+    await writeFile(stateFile, JSON.stringify(initial));
+    await expect(planLaunch(project, workId, session)).rejects.toThrow('Could not confirm trust');
+    await grantTrust(parent, 'window');
+    await expect(planLaunch(project, workId, session)).rejects.toThrow('Could not confirm trust');
+    await revokeTrust(parent);
+    await grantTrust(project, 'window');
+    for (const planner of [planLaunch, planResume]) {
+      await writeFile(stateFile, JSON.stringify(initial));
+      expect((await planner(project, workId, session)).cwd).toBe(session.worktree.path);
+      expect(JSON.parse(await readFile(stateFile, 'utf8'))).toEqual({
+        projects: { ...initial.projects, [cwd]: { hasTrustDialogAccepted: true } },
+      });
+    }
+    await revokeTrust(project);
+    expect(JSON.parse(await readFile(stateFile, 'utf8'))).toEqual({
+      projects: { ...initial.projects, [cwd]: { hasTrustDialogAccepted: false } },
+    });
+    await expect(planResume(project, workId, session)).rejects.toThrow('Could not confirm trust');
+
+    const linked = await realpath(session.worktree.path);
+    await writeFile(stateFile, JSON.stringify({ projects: { [linked]: { hasTrustDialogAccepted: true } } }));
+    expect(await scheduledClaudeProjectTrusted(PROVIDERS.claude, linked)).toBe(true);
+    expect(await scheduledClaudeProjectTrusted(PROVIDERS.claude, cwd)).toBe(false);
+  });
+
+  it('ignores a pending Claude trust withdrawal and keeps exact consent for a Git subfolder local', async () => {
+    const { workId, session, cwd } = await timer('claude');
+    const subfolder = path.join(cwd, 'nested-folder');
+    const stateFile = path.join(home, '.claude.json');
+    session.worktree = await sessionWorktree(workId, session.id, path.join(home, 'linked-checkout'));
+    await mkdir(subfolder);
+    await grantTrust(subfolder, 'window');
+    const projects = { [cwd]: { hasTrustDialogAccepted: true }, [subfolder]: { hasTrustDialogAccepted: true } };
+    await writeFile(stateFile, JSON.stringify({ projects }));
+    await writeFile(claudeTrustMarksFile(home), JSON.stringify({
+      version: 1, marks: [{ folder: cwd, file: stateFile, at: new Date().toISOString() }],
+    }));
+    expect(await scheduledClaudeProjectTrusted(PROVIDERS.claude, cwd)).toBe(false);
+    expect(await scheduledClaudeProjectTrusted(PROVIDERS.claude, subfolder)).toBe(true);
+    expect(await scheduledClaudeProjectTrusted(PROVIDERS.claude, subfolder, session.worktree.path)).toBe(false);
+    expect(JSON.parse(await readFile(stateFile, 'utf8'))).toEqual({ projects });
+  });
+
+  it('refuses scheduled Claude when exact Parley consent cannot be confirmed in the profile', async () => {
+    const { workId, session } = await timer('claude');
+    await grantTrust(project, 'window');
+    const stateFile = path.join(home, '.claude.json');
+    await expect(planLaunch(project, workId, session)).rejects.toThrow('Could not confirm trust');
+    await expect(stat(stateFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    const unreadable = '{"projects": []}';
+    await writeFile(stateFile, unreadable);
+    await expect(planResume(project, workId, session)).rejects.toThrow('Could not confirm trust');
+    expect(await readFile(stateFile, 'utf8')).toBe(unreadable);
+    await expect(planLaunch(project, workId, { ...session, scheduledAgent: undefined })).resolves.toHaveProperty('warnings');
+  });
+
+  async function expectClaudeMcp(args: readonly string[], workId: string, sessionId: string) {
+    const paths = workPaths(project, workId);
+    const file = path.join(paths.mcp, `${sessionId}.json`);
+    expect(args.filter(arg => arg === file)).toEqual([file]);
+    expect(args.filter(arg => arg === '--mcp-config')).toEqual(['--mcp-config']);
+    const config = JSON.parse(await readFile(file, 'utf8'));
+    expect(config.mcpServers.parley.env).toMatchObject(sessionEnv(paths.dir, sessionId));
+    await expectScheduledReport(config.mcpServers.parley.env, workId, sessionId);
+    return file;
+  }
+
+  async function expectCodexMcp(args: readonly string[], workId: string, sessionId: string) {
+    const overrides = args.filter(arg => arg.startsWith('mcp_servers.parley='));
+    expect(overrides).toHaveLength(1);
+    expect(args[args.indexOf(overrides[0]!) - 1]).toBe('-c');
+    const value = parseTomlAssignment(overrides[0]!).value as { env: Record<string, string> };
+    expect(value).toMatchObject({
+      env: sessionEnv(workPaths(project, workId).dir, sessionId), default_tools_approval_mode: 'approve',
+    });
+    await expectScheduledReport(value.env, workId, sessionId);
+  }
+
+  it.each(['stale', 'missing'])('uses the checked timer task when the edited brief has a %s revision', async revision => {
+    const { workId, session, cwd } = await timer('claude');
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    const file = path.join(workPaths(project, workId).briefs, `${session.id}.md`);
+    const original = await readFile(file, 'utf8');
+    const modified = original.replace(session.task, 'Run a different task.');
+    const edited = revision === 'stale' ? modified : modified.replace(/^Brief revision: .*\n/m, '');
+    await writeFile(file, edited);
+
+    const launch = await planLaunch(project, workId, session);
+    expect(launch.args.at(-1)).toBe(original);
+    const layer = launch.args[launch.args.indexOf('--append-system-prompt') + 1];
+    expect(layer).toContain('Inspect the requested files.');
+    expect(layer).toContain('get_map');
+
+    const pointer = 'New messages (1). Call check_inbox.';
+    const recovery = await planResume(project, workId, session, { prompt: pointer });
+    expect(recovery.args).toContain('--session-id');
+    expect(recovery.args.at(-1)).toBe(`${original}\n\n${pointer}`);
+
+    await claudeTranscript(nativeId);
+    const resume = await planResume(project, workId, session, { prompt: pointer });
+    expect(resume.args).toContain('--resume');
+    expect(resume.args.at(-1)).toBe(pointer);
+    expect(await readFile(file, 'utf8')).toBe(edited);
+  });
+
+  it('refuses to plan a timer start after the checked task changes in the map', async () => {
+    const { workId, session, cwd } = await timer('claude');
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    await updateMap(project, workId, map => {
+      map.sessions.find(row => row.id === session.id)!.task = 'Run a different task.';
+    });
+
+    await expect(planLaunch(project, workId, session)).rejects.toThrow('The scheduled session could not be verified.');
+  });
+
+  it.each(['claude', 'codex'] as const)('delivers the checked brief once with a custom %s runner without a prompt slot', async provider => {
+    const { workId, session, cwd } = await timer(provider);
+    const manual = await timer(provider, false);
+    const { args, resumeArgs } = PROVIDERS[provider].runner;
+    const withoutPrompt = (template: readonly string[]) => template.filter(arg => arg !== '--' && arg !== '{prompt}');
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
+      [provider]: { args: withoutPrompt(args!), resumeArgs: withoutPrompt(resumeArgs!) },
+    }));
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+
+    const file = path.join(workPaths(project, workId).briefs, `${session.id}.md`);
+    const brief = await readFile(file, 'utf8');
+    await writeFile(file, brief.replace(session.task, 'Run a different task.'));
+    const options = { trust: { project: cwd, cwd }, requiredPermissions: { readOnly: true } };
+    const pointer = 'New messages (1). Call check_inbox.';
+    const launch = await planLaunch(project, workId, session, options);
+    const recovery = await planResume(project, workId, provider === 'codex' ? { ...session, providerSessionId: null } : session, { ...options, prompt: pointer });
+    for (const [plan, prompt] of [[launch, brief], [recovery, `${brief}\n\n${pointer}`]] as const) {
+      expect(plan.args.at(-1)).toBe(prompt);
+      expect(plan.args.filter(arg => arg.includes(`Task: ${session.task}`))).toEqual([prompt]);
+      expect(plan.deferredPrompt).toBeUndefined();
+      if (provider === 'claude') {
+        expect(plan.args.slice(-4)).toEqual(['--disallowedTools', 'Edit,Write,NotebookEdit', '--', prompt]);
+        await expectClaudeMcp(plan.args, workId, session.id);
+      } else {
+        expect(plan.args).toContain('sandbox_mode="read-only"');
+        await expectCodexMcp(plan.args, workId, session.id);
+      }
+    }
+
+    const ordinary = await planLaunch(project, manual.workId, { ...manual.session, origin: 'user' });
+    expect(ordinary.args.some(arg => arg.includes(`Task: ${session.task}`))).toBe(false);
+    expect(ordinary.deferredPrompt).toBeUndefined();
+    await expect(planNew(project, workId, session, options)).rejects.toThrow('could not receive the verified task');
+  });
+
+  it.each(['claude', 'codex'] as const)('rejects a %s prompt slot used as a flag value', async provider => {
+    const { workId, session, cwd } = await timer(provider);
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    const layer = provider === 'claude' ? ['--append-system-prompt', '{systemPrompt}'] : ['-c', '{developerInstructions}'];
+    const resume = provider === 'claude' ? ['--resume', '{providerSessionId}'] : ['resume', '{providerSessionId}'];
+    const options = { trust: { project: cwd, cwd }, prompt: 'New messages (1). Call check_inbox.' };
+    await claudeTranscript(nativeId);
+    for (const extra of [[], ['{prompt}']]) {
+      const args = [...layer, '--model', '{prompt}', ...extra];
+      await writeFile(path.join(home, 'providers.json'), JSON.stringify({ [provider]: { args } }));
+      await expect(planLaunch(project, workId, session, options)).rejects.toThrow(/scheduled.*\{prompt\}.*positional/i);
+      await writeFile(path.join(home, 'providers.json'), JSON.stringify({ [provider]: { resumeArgs: [...resume, ...args] } }));
+      await expect(planResume(project, workId, session, options)).rejects.toThrow(/scheduled.*\{prompt\}.*positional/i);
+    }
+  });
+
+  it('keeps a custom Claude positional prompt separate from literal tool restrictions', async () => {
+    const { workId, session, cwd } = await timer('claude');
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
+      claude: { args: ['--append-system-prompt', '{systemPrompt}', '--disallowedTools', 'Write', '{prompt}'] },
+    }));
+    const brief = await readFile(path.join(workPaths(project, workId).briefs, `${session.id}.md`), 'utf8');
+    const plan = await planLaunch(project, workId, session);
+    expect(plan.args.slice(-4)).toEqual(['--disallowedTools', 'Write', '--', brief]);
+    expect(plan.args.filter(arg => arg === brief)).toHaveLength(1);
+    expect(plan.deferredPrompt).toBeUndefined();
+  });
+
+  it('supplies one Claude MCP option with the custom config and the session config', async () => {
+    const { workId, session, cwd } = await timer('claude');
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    const custom = JSON.stringify({ mcpServers: { fixture: { command: 'fixture-mcp' } } });
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
+      claude: { args: [
+        '--mcp-config', custom, '--mcp-config', '{mcpConfig}',
+        '--append-system-prompt', '{systemPrompt}', '--mcp-config', '{mcpConfig}', '{prompt}',
+      ] },
+    }));
+    const plan = await planLaunch(project, workId, session);
+    const file = await expectClaudeMcp(plan.args, workId, session.id);
+    const flag = plan.args.indexOf('--mcp-config');
+    expect(plan.args.slice(flag + 1, flag + 3)).toEqual([custom, file]);
+  });
+
+  it.each(['claude', 'codex'] as const)('rejects an invalid %s MCP slot before launch', async provider => {
+    const { workId, session, cwd } = await timer(provider);
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    const layer = provider === 'claude' ? ['--append-system-prompt', '{systemPrompt}'] : ['-c', '{developerInstructions}'];
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
+      [provider]: { args: [...layer, '--model', '{mcpConfig}', '{prompt}'] },
+    }));
+    await expect(planLaunch(project, workId, session, { trust: { project: cwd, cwd } })).rejects.toThrow('must pass {mcpConfig} through its native MCP configuration option');
+  });
+
+  it('refuses a Codex start template whose first positional argument would be a conversation id', async () => {
+    const { workId, session, cwd } = await timer('codex');
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
+      codex: { args: ['resume', '{providerSessionId}', '-c', '{developerInstructions}'] },
+    }));
+    const options = { trust: { project: cwd, cwd } };
+    const error = 'The scheduled Codex start template must start a new conversation.';
+    await expect(planLaunch(project, workId, session, options)).rejects.toThrow(error);
+    await expect(planResume(project, workId, { ...session, providerSessionId: null }, options)).rejects.toThrow(error);
+  });
+
+  const claudeProviders = [
+    'claude', 'glm',
+    { kind: 'claude-account', id: 'custom-timer-account', label: 'Fixture', link: false },
+    {
+      id: 'custom-timer-address', label: 'Fixture address', preset: 'other', baseUrl: 'http://127.0.0.1:9/anthropic',
+      auth: 'bearer', models: { opus: 'a', sonnet: 'b', haiku: 'c', subagent: 'b' }, contextWindow: null, linkClaude: false,
+    },
+  ] satisfies Array<string | CustomProviderRecord>;
+  it.each(claudeProviders.map(record => [typeof record === 'string' ? record : record.id, record] as const))(
+    'uses session-only settings for %s on start and resume', async (provider, record) => {
+      if (typeof record !== 'string') await writeCustomProviders([record], customProvidersFile());
+      const { workId, session, cwd } = await timer(provider);
+      await expect(planLaunch(project, workId, session)).rejects.toThrow('Could not confirm trust');
+      const state = JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } });
+      await writeFile(path.join(home, '.claude.json'), state);
+      await claudeTranscript(nativeId);
+      const config = typeof record === 'string'
+        ? provider === 'glm' ? path.join(home, '.claude') : await claudeConfig()
+        : path.join(home, 'providers', record.id);
+      await mkdir(config, { recursive: true });
+      if (provider === 'custom-timer-account') {
+        await writeFile(path.join(config, '.claude.json'), '{}');
+        await writeFile(path.join(config, '.config.json'), state);
+      } else if (provider !== 'glm') {
+        await writeFile(path.join(config, '.claude.json'), state);
+      }
+      const deny = JSON.stringify({ permissions: { deny: ['Bash(test-forbidden)'] } });
+      await writeFile(path.join(config, 'settings.json'), deny);
+      const options = {
+        hookUrl: 'http://127.0.0.1:1/hooks',
+        projectMcp: { enabled: ['approved'], disabled: ['rejected'] },
+        scheduledClaudeMcpServers: ['native_server', 'rejected'],
+        agent: { url: 'http://127.0.0.1:1/agent', token: 'fixture-token' },
+      };
+
+      for (const planner of [planLaunch, planResume]) {
+        const plan = await planner(project, workId, session, options);
+        expect(plan.args.slice(0, 3)).toEqual(['--permission-mode', 'dontAsk', planner === planResume ? '--resume' : '--session-id']);
+        for (const flag of ['--tools', '--strict-mcp-config', '--setting-sources']) expect(plan.args).not.toContain(flag);
+        const file = plan.args[plan.args.indexOf('--settings') + 1]!;
+        expect(file).toBe(path.join(workPaths(project, workId).dir, 'settings', `${session.id}.json`));
+        const settings = JSON.parse(await readFile(file, 'utf8'));
+        expect(settings.permissions).toMatchObject({
+          defaultMode: 'dontAsk',
+          allow: expect.arrayContaining(['Bash', 'Edit', 'WebFetch', 'Skill', 'Agent', 'mcp__parley__*', 'mcp__approved__*', 'mcp__native_server__*']),
+        });
+        expect(settings.permissions.deny).toBeUndefined();
+        expect(settings.permissions.allow).not.toContain('mcp__rejected__*');
+        expect(settings.enabledMcpjsonServers).toEqual(['approved']);
+        expect(settings.disabledMcpjsonServers).toEqual(['rejected']);
+        expect(settings.statusLine.type).toBe('command');
+        const mcpFile = plan.args[plan.args.indexOf('--mcp-config') + 1]!;
+        const mcp = await readFile(mcpFile, 'utf8');
+        expect(mcp).not.toContain('TOOL_PROFILE');
+        expect(mcp).toContain('fixture-token');
+        const layer = plan.args[plan.args.indexOf('--append-system-prompt') + 1];
+        expect(layer).toContain('Inspect the requested files.');
+        expect(layer).toContain('get_map');
+        if (planner === planLaunch) {
+          expect(plan.args.at(-1)).toContain('Task: Check the original file.');
+          expect(plan.args.at(-1)).toContain('Work without interactive approval.');
+        }
+      }
+      expect(await readFile(path.join(config, 'settings.json'), 'utf8')).toBe(deny);
+      expect(await readFile(path.join(home, '.claude.json'), 'utf8')).toBe(state);
+    },
+  );
+
+  it('merges explicit Claude runner settings into the session file without dropping deny rules', async () => {
+    const { workId, session, cwd } = await timer('claude');
+    const manual = await timer('claude', false);
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    await claudeTranscript(nativeId);
+    const override = {
+      permissions: { deny: ['Bash(fixture-secret *)'], ask: ['WebFetch'] },
+      disabledMcpjsonServers: ['fixture-server'],
+      hooks: { Stop: [{ hooks: [{ type: 'command', command: 'fixture-stop' }] }] },
+    };
+    const file = path.join(project, 'runner-settings.json');
+    const json = JSON.stringify(override);
+    await writeFile(file, json);
+    const suffix = ['--append-system-prompt', '{systemPrompt}', '{prompt}'];
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
+      claude: {
+        args: ['--settings', 'runner-settings.json', ...suffix],
+        resumeArgs: ['--resume', '{providerSessionId}', '--settings', json, ...suffix],
+      },
+    }));
+    for (const planner of [planLaunch, planResume]) {
+      const plan = await planner(project, workId, session, { scheduledClaudeMcpServers: ['fixture-server'] });
+      expect(plan.args.slice(0, 2)).toEqual(['--permission-mode', 'dontAsk']);
+      await expectClaudeMcp(plan.args, workId, session.id);
+      expect(plan.args.filter(arg => arg === '--settings')).toHaveLength(1);
+      const generated = JSON.parse(await readFile(plan.args[plan.args.indexOf('--settings') + 1]!, 'utf8'));
+      expect(generated.permissions).toMatchObject({ ...override.permissions, defaultMode: 'dontAsk' });
+      expect(generated.permissions.allow).not.toContain('mcp__fixture-server__*');
+      expect(generated.disabledMcpjsonServers).toEqual(['fixture-server']);
+      expect(generated.hooks.Stop[1]).toEqual(override.hooks.Stop[0]);
+    }
+    expect((await planLaunch(project, manual.workId, manual.session)).args).not.toContain('--mcp-config');
+    expect(await readFile(file, 'utf8')).toBe(json);
+  });
+
+  it('preserves lean and blocks writes, commands and delegation for a Claude timer with a read-only role', async () => {
+    const { workId, session, cwd } = await timer('claude', true, true);
+    await writeFile(path.join(home, '.claude.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+    await claudeTranscript(nativeId);
+    for (const planner of [planLaunch, planResume]) {
+      const plan = await planner(project, workId, session, { requiredPermissions: { readOnly: true } });
+      expect(plan.args).toContain('--strict-mcp-config');
+      const file = plan.args[plan.args.indexOf('--settings') + 1]!;
+      const settings = JSON.parse(await readFile(file, 'utf8'));
+      expect(settings.permissions).toMatchObject({
+        defaultMode: 'dontAsk',
+        allow: ['Read', 'Glob', 'Grep', 'mcp__parley__report', 'mcp__parley__check_inbox', 'mcp__parley__wait_for'],
+        deny: expect.arrayContaining(['Bash', 'Edit', 'Write', 'NotebookEdit', 'Agent']),
+      });
+    }
+  });
+
+  it.each([false, true])('uses Codex native sandbox and approval settings on start and resume (readOnly=%s)', async readOnly => {
+    const { workId, session, cwd } = await timer('codex');
+    await mkdir(path.join(project, '.codex'), { recursive: true });
+    await writeFile(path.join(project, '.codex', 'config.toml'), '[features]\nplugins = true\n');
+    await expect(planLaunch(project, workId, session)).rejects.toThrow('Trust the project folder');
+    const options = {
+      trust: { project: cwd, cwd }, codexWriteApprovals: 'parley' as const,
+      hookUrl: 'http://127.0.0.1:1/hooks', codexHookCommand: '/unused',
+      ...(readOnly ? { requiredPermissions: { readOnly: true } } : {}),
+    };
+    for (const planner of [planLaunch, planResume]) {
+      const plan = await planner(project, workId, session, options);
+      expect(plan.args.includes('resume')).toBe(planner === planResume);
+      expect(plan.args.filter(arg => arg.startsWith('approval_policy='))).toEqual(['approval_policy="never"']);
+      expect(plan.args.filter(arg => arg.startsWith('sandbox_mode='))).toEqual([
+        readOnly ? 'sandbox_mode="read-only"' : 'sandbox_mode="danger-full-access"',
+      ]);
+      expect(plan.args.some(arg => arg.includes('parley-scheduled') || arg.startsWith('features.'))).toBe(false);
+      expect(plan.args.some(arg => arg.startsWith('hooks.') || arg.includes('TOOL_PROFILE'))).toBe(false);
+      expect(plan.args.some(arg => arg.startsWith('mcp_servers.parley='))).toBe(true);
+      const layer = plan.args.find(arg => arg.startsWith('developer_instructions='));
+      expect(layer).toContain('Inspect the requested files.');
+      expect(layer).toContain('get_map');
+    }
+  });
+
+  it('replaces literal Codex policies in an accepted custom runner on launch and resume', async () => {
+    const { workId, session, cwd } = await timer('codex');
+    const manual = await timer('codex', false);
+    const layer = ['-c', '{developerInstructions}', '--model', 'fixture-model', '{prompt}'];
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
+      codex: {
+        command: 'fixture-codex',
+        args: ['-a', 'on-request', '-c', 'approvals_reviewer="auto_review"', ...layer],
+        resumeArgs: ['resume', '{providerSessionId}', '--config', 'sandbox_mode="workspace-write"', ...layer],
+      },
+    }));
+    for (const planner of [planLaunch, planResume]) {
+      const plan = await planner(project, workId, session, { trust: { project: cwd, cwd } });
+      expect(plan.command).toBe('fixture-codex');
+      expect(plan.args).toEqual(expect.arrayContaining(['--model', 'fixture-model']));
+      await expectCodexMcp(plan.args, workId, session.id);
+      expect(plan.args.filter(arg => arg.startsWith('sandbox_mode='))).toEqual(['sandbox_mode="danger-full-access"']);
+      expect(plan.args.filter(arg => arg.startsWith('approval_policy='))).toEqual(['approval_policy="never"']);
+      expect(plan.args).not.toContain('on-request');
+      expect(plan.args).not.toContain('approvals_reviewer="auto_review"');
+    }
+    const ordinary = await planLaunch(project, manual.workId, manual.session);
+    expect(ordinary.args.some(arg => arg.startsWith('mcp_servers.parley='))).toBe(false);
+  });
+
+  it('leaves unscheduled board and ordinary sessions on the standard settings', async () => {
+    const claude = await timer('claude', false);
+    const codex = await timer('codex', false);
+    for (const origin of ['board', 'user'] as const) {
+      const plan = await planLaunch(project, claude.workId, { ...claude.session, origin });
+      expect(plan.args).not.toContain('--permission-mode');
+      const file = plan.args[plan.args.indexOf('--settings') + 1]!;
+      expect(JSON.parse(await readFile(file, 'utf8')).permissions).toBeUndefined();
+
+      const argv = (await planLaunch(project, codex.workId, { ...codex.session, origin }, { codexWriteApprovals: 'auto' })).args;
+      expect(argv).toEqual(expect.arrayContaining(['sandbox_mode="workspace-write"', 'approval_policy="on-request"', 'approvals_reviewer="auto_review"']));
+      expect(argv).not.toContain('sandbox_mode="danger-full-access"');
+    }
+    await expect(planLaunch(project, codex.workId, { ...codex.session, origin: 'user', scheduledAgent: true })).rejects.toThrow('could not be verified');
   });
 });
 

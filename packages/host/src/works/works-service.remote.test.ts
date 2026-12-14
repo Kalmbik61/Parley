@@ -134,6 +134,23 @@ const needsYou = (snapshot: WorksSnapshot) =>
   needsYouItems(snapshot.entries.map((entry) => needsYouWorkOfMap(entry.projectPath, entry.map)), () => null);
 
 describe('снимок для моста телефона (b-024)', () => {
+  it('снимок сдачи карточки доступен окну и исключён из снимка моста', async () => {
+    const map = await createWork(project, { title: 'Review' });
+    const boardReports = [{ cardIds: ['b-001'], reviewAt: AT, summary: 'Результат сдачи', artifacts: [{ kind: 'report', path: 'report.txt' }] }];
+    await updateMap(project, map.work.id, (current) => {
+      const author = addSession(current, { provider: 'claude', label: 'Автор', task: '' }, AT);
+      author.boardReports = boardReports;
+    });
+    const s = service();
+    await s.start();
+
+    const local = s.mailSnapshot()?.entries[0]?.map.sessions[0];
+    const remote = s.remoteSnapshot()?.entries[0]?.map.sessions[0];
+    expect(local?.boardReports).toEqual(boardReports);
+    expect(remote?.id).toBe(local?.id);
+    expect(remote).not.toHaveProperty('boardReports');
+  });
+
   it('большая карта: телефон видит то же, что из снимка без писем, а кадр в разы меньше', async () => {
     for (const title of ['А', 'Б', 'В', 'Г']) await seedHeavyWork(title, 12);
     const s = service();

@@ -1,5 +1,6 @@
 /** Слова о запуске агента: состояние, причина по коду и значок состояния. Тексты — из каталога строк. */
-import type { AgentRunState, AgentRunView } from '@parley/protocol';
+import type { DispatchReason } from '@parley/core';
+import type { AgentActivityItem, AgentRunState, AgentRunView } from '@parley/protocol';
 import type { DotState } from '@parley/core/session-state';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
@@ -9,6 +10,11 @@ import { formatDuration } from '../lib/metrics-line.js';
 /** Причина словами; код, которого нет в каталоге, показывается как есть. */
 export function runReasonText(reason: string): string {
   return S.parleyAgents.runs.reasons[reason] ?? reason;
+}
+
+export function activityReasonText(item: AgentActivityItem): string | undefined {
+  if (!item.reason) return undefined;
+  return item.kind === 'run' ? runReasonText(item.reason) : S.board.dispatch.reason[item.reason as DispatchReason] ?? item.reason;
 }
 
 /** «done», «failed · no result», «skipped · previous run still going». Неизвестное состояние — как есть. */

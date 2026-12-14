@@ -93,6 +93,8 @@ export interface ConsentsService {
 export interface ConsentsDeps {
   home: string;
   host: Pick<HostContext, 'broadcast' | 'log'>;
+  /** Завершает запуск по расписанию, если инструменту потребовалось решение человека. */
+  refuseScheduledPrompt?(ref: SessionRef, kind: 'approval' | 'question'): boolean;
   trust: { grant(folder: string, by: TrustRecord['by']): Promise<unknown> };
   /** Решения о серверах MCP (`mcp-consent.json`): сюда решение `project-mcp` записывается перед продолжением запуска. */
   projectMcp?: Pick<McpConsentStore, 'record' | 'lookup'>;
@@ -377,6 +379,12 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
     });
   }
 
+  function refuseScheduledApproval(ref: SessionRef): void {
+    if (deps.refuseScheduledPrompt?.(ref, 'approval') === true) {
+      throw new HostError('conflict', hostText('boardScheduledApprovalDenied'));
+    }
+  }
+
   return {
     heldFor: (ref) => pending().some((card) => (state.holds[card.id] ?? []).some((hold) => refKey(hold.ref) === refKey(ref))),
     list: () => [...pending(), ...[...liveMcp.values()].map(({ card }) => card)].map((card) => ({ ...card })),
@@ -411,6 +419,8 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
     },
 
     requestSwitch(input) {
+      // requestedBy comes from the authenticated caller; input.ref is the target of the switch.
+      refuseScheduledApproval({ ...input.ref, sessionId: input.requestedBy.sessionId });
       const existing = pending().find(
         (card) =>
           card.kind === 'agent-switch' &&
@@ -479,6 +489,8 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
     },
 
     async requestMcpCall(input, signal, persistAllow) {
+      signal.throwIfAborted();
+      refuseScheduledApproval(input.ref);
       const card: McpCallCard = {
         ...input, id: `mcp-call-${randomUUID()}`, kind: 'mcp-call', projectPath: input.ref.projectPath,
         at: new Date().toISOString(), state: 'pending',
@@ -505,6 +517,8 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
     },
 
     async requestMcpElicitation(input, signal) {
+      signal.throwIfAborted();
+      if (deps.refuseScheduledPrompt?.(input.ref, 'question') === true) return { action: 'decline' };
       const card: McpElicitationCard = {
         ...input, id: `${MCP_ELICITATION_CONSENT_PREFIX}${randomUUID()}`, kind: 'mcp-elicitation',
         projectPath: input.ref.projectPath, at: new Date().toISOString(), state: 'pending',

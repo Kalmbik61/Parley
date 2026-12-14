@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { S } from '../../shared/strings.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { TooltipProvider } from '../ui/tooltip.js';
 import { AgentsView } from './AgentsView.js';
 import { ProposalStrip } from './ProposalStrip.js';
 import { makeProposal } from './fixtures.js';
@@ -80,7 +81,7 @@ it('в виде блок стоит над галереей агентов', () 
     proposals: [makeProposal('p1')],
     agents: [{ stem: 'a', id: 'parley:a', name: 'Name a', description: 'd', tools: [], mode: 'reads', color: 'clay', hash: 'h' }],
   });
-  render(<AgentsView bridge={createFakeBridge()} />);
+  render(<AgentsView bridge={createFakeBridge()} />, { wrapper: TooltipProvider });
   const block = screen.getByRole('heading', { name: P.title });
   const gallery = document.querySelector('[data-new-agent]');
   expect(gallery).not.toBeNull();

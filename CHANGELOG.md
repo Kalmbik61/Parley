@@ -10,6 +10,17 @@ All notable changes to Parley are documented in this file.
 
 - **Reading agents run on Codex, Qwen Code and Kimi Code too.** On macOS, an agent in the **Reads and reports** mode can now use Codex 0.177.1, Kimi Code 2.8.1 or Qwen Code 0.29.6 or newer with your subscription sign-in in that CLI. Parley runs the CLI in its own sandbox: the agent reads the project only through the Files and Git history tools you ticked, the CLI cannot read your home folder apart from developer tools and the run's own files, and it reaches only the provider's addresses. Codex and Kimi Code have no turn limit, so the 10-minute limit of a run stops them.
 
+### Changed
+
+- **Saving a timer authorizes automatic starts.** Parley runs it at the scheduled time while the app is open.
+- **Set the frequency in any agent mode.** Choose an interval from 15 minutes to 7 days, including every 30 minutes or every hour, or use a calendar schedule. The form previews upcoming starts and lets you choose a 7- or 30-day period. If the previous run is still active, Parley skips that slot and shows the reason in Schedules.
+- **Run a saved schedule on demand.** Click **Run now** to reuse its task, project, provider, and model. The next scheduled time stays the same. If an agent has several timers, its **Run** button lets you choose one.
+- **See what needs attention in Runs.** Runs that need you appear first, followed by active and queued runs and recent outcomes. Open a run to see its full task, status, and any available report.
+- **Find agent sessions in the sidebar.** The **Agents** group brings together the workspace's agent sessions, including closed ones. **Open session** in Runs selects the matching session there.
+- **Run session timers with your permissions.** A **Works in a session** timer can run shell commands, use the network, and read or edit files with your permissions without waiting for approval. This also applies to **Run now**. Older session timers stay paused until you edit and save them again. Trust the project folder if your provider requires it. Explicit denials and read-only roles still apply. If a question or approval request reaches Parley, it stops the run and shows the reason in **Runs**.
+- **Recognize providers by their icons.** Agent cards, Runs, and Schedules use the sidebar's provider icons. Hover over an icon or focus it with Tab to see the provider name. Model names still appear as text.
+- **Read the agent's submission before deciding on a Review card.** The card previews the report. Open **View result** to read the full report and artifact paths and load available file changes before you **Accept** or **Return** the card.
+
 ### Fixed
 
 - **An agent can be saved without a description.** Saving a new agent, a saved one or a proposed one with **Description (optional)** left empty showed a raw validation error; Parley now takes the first line of the instructions.

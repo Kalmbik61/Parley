@@ -21,7 +21,7 @@ import { builderHiddenKey, useParleyAgentsStore } from '../parley-agents/agents-
 import { useActivityStore } from '../store/activity.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
-import { buildSections, type SidebarSection } from './sort.js';
+import { buildSections, isLiveOwnSession, type SidebarSection } from './sort.js';
 import { useDeferredOrder } from './use-deferred-order.js';
 
 /** Сколько пересортировка ждёт под указателем (спека 6.2). */
@@ -51,15 +51,13 @@ export function useSidebarAttention(): Record<string, WorkAttention> {
   return useSidebarSectionsStore((state) => state.attention);
 }
 
-/** Работы без сессии `key`; у остальных работ объекты прежние — их карточки не перерисовываются. */
-function withoutSession(entries: WindowWorkEntry[], key: string | null): WindowWorkEntry[] {
-  if (key === null) return entries;
-  return entries.map((entry) => {
-    const sessions = entry.map.sessions.filter(
-      (session) => refKey({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }) !== key,
-    );
-    return sessions.length === entry.map.sessions.length ? entry : { ...entry, map: { ...entry.map, sessions } };
-  });
+/** Скрытые сессии не попадают в строки и счётчики. */
+export function sidebarEntry(entry: WindowWorkEntry, hiddenSession: string | null): WindowWorkEntry {
+  const sessions = entry.map.sessions.filter((session) =>
+    !isLiveOwnSession(session) &&
+    (hiddenSession === null || refKey({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }) !== hiddenSession),
+  );
+  return sessions.length === entry.map.sessions.length ? entry : { ...entry, map: { ...entry.map, sessions } };
 }
 
 /**
@@ -74,7 +72,7 @@ export function useSidebarSectionsSync(): SidebarSection[] {
   const byRef = useActivityStore((state) => state.byRef);
   // Сессия, что пишет агента из «Describe it», своей строкой не показывается и в счётчики не входит.
   const hiddenSession = useParleyAgentsStore(builderHiddenKey);
-  const listed = useMemo(() => withoutSession(entries, hiddenSession), [entries, hiddenSession]);
+  const listed = useMemo(() => entries.map((entry) => sidebarEntry(entry, hiddenSession)), [entries, hiddenSession]);
   const pinned = useUiStore((state) => state.ui.pinnedWorks);
   const collapsed = useUiStore((state) => state.ui.collapsedProjects);
   const showDone = useUiStore((state) => state.ui.showDoneWorks);

@@ -18,17 +18,15 @@ export function isOwnSession(session: Pick<WorkSession, 'origin' | 'workspace'>)
 }
 
 /**
- * Инструменты Parley, которые сессия `own` может звать (Р10, задача 11.3 плана agents v2): сдать итог (`report`, он же
- * ход работы со статусом `progress`), прочесть почту, дождаться. Граница — запись сессии (`isOwnSession`), а не профиль
- * в окружении: остальное ей отказывают исполнитель инструментов (`createToolRunner`, в хосте и в процессе MCP) и маршруты
- * `/agent/*` хоста. Профиль `own` (`mcp-config.ts`) только прячет остальное из списка.
+ * Инструменты Parley для сессий `own`: сдать итог, прочесть почту, дождаться.
+ * Исполнитель MCP и маршруты `/agent/*` проверяют запись сессии; профиль запуска `own` сужает объявляемый список.
  */
 export const OWN_SESSION_TOOLS: readonly string[] = ['report', 'check_inbox', 'wait_for'];
 
 export const ownToolAllowed = (name: string): boolean => OWN_SESSION_TOOLS.includes(name);
 
-/** Отказ сессии `own` в инструменте вне списка — его видит агент. */
-export const OWN_TOOL_REFUSED = 'This session works in its own copy of the project: it may only use report, check_inbox and wait_for.';
+/** Отказ в инструменте вне узкого профиля — его видит агент. */
+export const OWN_TOOL_REFUSED = 'This session may only use report, check_inbox and wait_for.';
 
 /**
  * Системная вставка сессии `own` вместо общей (`systemGuidance`, задача 11.4 плана agents v2): общая велит звать

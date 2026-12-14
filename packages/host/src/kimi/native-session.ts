@@ -80,6 +80,7 @@ interface Options {
   turnEnd?(ref: SessionRef, binding: KimiNativeBinding, id: string, poison?: { tool: string }): void;
   reset(ref: SessionRef, sameId: boolean): void;
   requests(ref: SessionRef, requests: KimiRequest[], unresolved: boolean): void;
+  refuseScheduledPrompt?(ref: SessionRef, kind: 'approval' | 'question' | 'startup'): boolean;
   activity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended'): void;
   startupFailed(ref: SessionRef, generation: string, message?: string): void;
   readyChanged(ref: SessionRef): void;
@@ -146,13 +147,17 @@ export function createKimiNativeSession(options: Options) {
     return menu;
   }
 
-  function publishRequests(live: Live): void {
-    if (!matches(live) || live.pty?.generation === undefined) return;
+  function publishRequests(live: Live): boolean {
+    if (!matches(live) || live.pty?.generation === undefined) return false;
     const screen = view(live);
-    const rawRevision = pty.get(live.ref)?.inputRevision?.() ?? 0;
-    const cards: KimiRequest[] = [];
     if (live.busy || live.pending.size || kimiComposer(screen)) live.pastStartup = true;
     const menu = trustMenu(live, screen);
+    const cache = cacheMenu(live, screen);
+    const first = live.pending.values().next().value;
+    const kind = menu !== undefined ? 'startup' : first?.interaction ?? (cache === undefined ? undefined : 'question');
+    if (kind !== undefined && options.refuseScheduledPrompt?.(live.ref, kind) === true) return true;
+    const rawRevision = pty.get(live.ref)?.inputRevision?.() ?? 0;
+    const cards: KimiRequest[] = [];
     if (!menu) delete live.trust;
     else {
       const revision = pty.get(live.ref)?.rawInputRevision?.() ?? 0;
@@ -163,7 +168,6 @@ export function createKimiNativeSession(options: Options) {
         type: 'object', required: ['answer'], properties: { answer: { type: 'string', title: menu.title, enum: menu.options } },
       } });
     }
-    const cache = cacheMenu(live, screen);
     const revision = pty.get(live.ref)?.rawInputRevision?.();
     const inputRevision = pty.get(live.ref)?.inputRevision?.();
     if (!cache || revision === undefined || inputRevision === undefined) delete live.cacheHint;
@@ -213,6 +217,7 @@ export function createKimiNativeSession(options: Options) {
       options.requests(live.ref, cards, unresolved);
     }
     if (unresolved) kActivity(live, 'blocked');
+    return false;
   }
 
   function sendTarget(ref: SessionRef, draft: boolean, steer: boolean): KimiSendTarget | undefined {
@@ -480,10 +485,9 @@ export function createKimiNativeSession(options: Options) {
   function tick(live: Live): void {
     if (!matches(live)) return;
     void read(live).finally(() => {
-      if (!matches(live)) return;
+      if (!matches(live) || publishRequests(live)) return;
       live.timer = setTimeout(() => tick(live), POLL_MS);
       live.timer.unref();
-      publishRequests(live);
       bootstrapFresh(live);
       bootstrapManual(live);
       const isReady = ready(live.ref);

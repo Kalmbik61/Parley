@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderView, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import { PARLEY_AGENT_BUILDER_MODES, PARLEY_AGENT_BUILDER_TASK } from '@parley/core/parley-agent-templates';
@@ -8,7 +9,9 @@ import { collaborationStrings } from '../../shared/catalogs/collaboration.js';
 import { DEFAULT_UI } from '../../shared/ui-types.js';
 import { S } from '../../shared/strings.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { TooltipProvider } from '../ui/tooltip.js';
 import { AgentsView } from './AgentsView.js';
+import { AgentsSync } from './AgentsSync.js';
 import { useHostStore } from '../store/host.js';
 import { useProvidersStore, type ProviderInfo } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
@@ -33,6 +36,8 @@ vi.stubGlobal('ResizeObserver', class { observe(): void {} unobserve(): void {} 
 
 installRadixSelectPolyfills();
 
+const render = (ui: ReactElement) => renderView(ui, { wrapper: TooltipProvider });
+
 const agent = (stem: string, patch: Partial<AgentSummary> = {}): AgentSummary => ({
   stem, id: `parley:${stem}`, name: `Name ${stem}`, description: `Desc ${stem}`, tools: [], hash: 'h',
   mode: 'reads' as AgentMode, color: 'clay' as AgentColor, ...patch,
@@ -43,6 +48,7 @@ const ready = (patch: Partial<ReturnType<typeof useParleyAgentsStore.getState>>)
 };
 
 const provider = (id: string, label: string): ProviderInfo => ({ id, label, available: true, version: null, limits: null });
+const SCHEDULE_BUDGET = { spentMinutes: 0, reservedMinutes: 0, limitMinutes: 180 };
 
 beforeEach(() => {
   resetParleyAgents();
@@ -115,6 +121,7 @@ it('карточка агента: имя, описание, режим, про�
   ready({
     agents: [agent('a', { mode: 'session', provider: 'claude', color: 'teal' })],
     schedules: [makeSchedule('s1', { agent: 'a', everyMinutes: 120, when: { every: 120 } })],
+    budget: SCHEDULE_BUDGET,
   });
   render(<AgentsView bridge={createFakeBridge()} />);
   const card = document.querySelector('[data-agent="a"]') as HTMLElement;
@@ -122,7 +129,7 @@ it('карточка агента: имя, описание, режим, про�
   expect(screen.getByText('Name a')).toBeTruthy();
   expect(screen.getByText('Desc a')).toBeTruthy();
   expect(screen.getByText(S.parleyAgents.modes.session)).toBeTruthy();
-  expect(screen.getByText('Claude')).toBeTruthy();
+  expect(screen.getByRole('img', { name: 'Claude' })).toBeTruthy();
   expect(screen.getByText(S.parleyAgents.schedules.every.hours(2))).toBeTruthy();
   expect(screen.getByRole('button', { name: `${S.parleyAgents.card.run}: Name a` })).toBeTruthy();
   expect(screen.getByRole('button', { name: `${S.parleyAgents.card.schedule}: Name a` })).toBeTruthy();
@@ -142,32 +149,33 @@ it('провайдер агента: найден — label, не найден �
   ] });
   useProvidersStore.setState({ providers: [provider('claude', 'Claude')] });
   render(<AgentsView bridge={createFakeBridge()} />);
-  expect(screen.getByText('Claude')).toBeTruthy();
-  expect(screen.getByText('unknown')).toBeTruthy();
-  expect(screen.getByText(S.parleyAgents.providerDefault)).toBeTruthy();
+  expect(screen.getByRole('img', { name: 'Claude' })).toBeTruthy();
+  expect(screen.getByRole('img', { name: 'unknown' }).textContent).toBe('U');
+  expect(screen.getByRole('img', { name: S.parleyAgents.providerDefault }).textContent).toBe('?');
 });
 
-it('провайдер по умолчанию: label первого подходящего по режиму; явный провайдер не заменяется', () => {
+it('провайдер по умолчанию: предпочтение окна учитывает режим, явный id не заменяется', () => {
   ready({
     agents: [
       agent('a', { mode: 'session', provider: undefined }),
-      agent('b', { mode: 'reads', provider: undefined }),
-      agent('c', { mode: 'session', provider: 'claude' }),
+      agent('b', { mode: 'reads', provider: '' }),
+      agent('c', { mode: 'reads', provider: 'claude' }),
     ],
   });
   useProvidersStore.setState({
     providers: [
-      { ...provider('kimi', 'Kimi'), agentModes: { reads: { ok: true }, session: { ok: false, reason: 'unsupported' }, own: { ok: false, reason: 'unsupported' } } },
       { ...provider('claude', 'Claude'), agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason: 'unsupported' } } },
+      { ...provider('kimi', 'Kimi'), agentModes: { reads: { ok: true }, session: { ok: false, reason: 'unsupported' }, own: { ok: false, reason: 'unsupported' } } },
     ],
   });
+  useUiStore.setState({ ui: { ...DEFAULT_UI, lastProvider: 'kimi' } });
   render(<AgentsView bridge={createFakeBridge()} />);
   const cardA = document.querySelector('[data-agent="a"]') as HTMLElement;
   const cardB = document.querySelector('[data-agent="b"]') as HTMLElement;
   const cardC = document.querySelector('[data-agent="c"]') as HTMLElement;
-  expect(cardA.textContent).toContain('Claude');
-  expect(cardB.textContent).toContain('Kimi');
-  expect(cardC.textContent).toContain('Claude');
+  expect(within(cardA).getByRole('img', { name: 'Claude' })).toBeTruthy();
+  expect(within(cardB).getByRole('img', { name: 'Kimi' })).toBeTruthy();
+  expect(within(cardC).getByRole('img', { name: 'Claude' })).toBeTruthy();
 });
 
 it('старый хост без agentModes: пустой провайдер берёт label по agentRuns для reads', () => {
@@ -179,8 +187,8 @@ it('старый хост без agentModes: пустой провайдер б�
     ],
   });
   render(<AgentsView bridge={createFakeBridge()} />);
-  expect(screen.getByText('Kimi')).toBeTruthy();
-  expect(screen.queryByText('Claude')).toBeNull();
+  expect(screen.getByRole('img', { name: 'Kimi' })).toBeTruthy();
+  expect(screen.queryByRole('img', { name: 'Claude' })).toBeNull();
 });
 
 it('карточка без расписания показывает нейтральную строку', () => {
@@ -377,6 +385,7 @@ it('раздел Runs показывает список запусков; стр
   await screen.findByText('Found nothing odd');
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.runs.details.back }));
   expect(screen.getByRole('heading', { name: S.parleyAgents.title })).toBeTruthy();
+  expect(bridge.calls.some(call => call.method === 'agents.activity')).toBe(false);
 });
 
 it('при наличии agents.activity раздел Runs открывает объединённый список и детали reads', async () => {
@@ -394,10 +403,39 @@ it('при наличии agents.activity раздел Runs открывает �
   render(<AgentsView bridge={bridge} />);
 
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.sections.runs }));
-  fireEvent.click(await screen.findByRole('button', { name: `${R.open}: ${run.task}, Name a, ${R.states.done}` }));
+  fireEvent.click(await screen.findByRole('button', { name: R.activity.openRow(R.activity.actions.result, 'Name a', R.states.done!, run.task) }));
   expect(await screen.findByText(run.summary)).toBeTruthy();
   expect(bridge.calls).toContainEqual({ method: 'agents.activity', params: { limit: 200 } });
   expect(bridge.calls.some(call => call.method === 'agents.runs')).toBe(false);
+});
+
+it('Runs обновляет статус при вопросе сессии, её продолжении и завершении диспетчером', async () => {
+  connectRuns(['agents.list', 'agents.activity']);
+  ready({ agents: [agent('a')] });
+  const bridge = createFakeBridge();
+  const ref = { projectPath: '/tmp/project', workId: 'w-1', sessionId: 's-1' };
+  let state: 'running' | 'waits' | 'done' = 'running';
+  bridge.setHandler('agents.activity', () => ({
+    items: [{ kind: 'card', id: 'bd1', agent: 'a', title: 'Review card', source: { kind: 'card' },
+      state, startedAt: '2026-12-13T12:00:00.000Z', sessionRef: ref, cardId: 'b-1' }],
+    counters: { running: Number(state === 'running'), waits: Number(state === 'waits'), failed: 0 },
+  }));
+  const { container } = render(<AgentsView bridge={bridge} />);
+  const row = () => container.querySelector('[data-activity="card:bd1"]');
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.sections.runs }));
+  await waitFor(() => expect(row()?.getAttribute('data-run-state')).toBe('running'));
+
+  state = 'waits';
+  act(() => bridge.emit('activity.changed', makeActivity(ref, 'blocked')));
+  await waitFor(() => expect(row()?.getAttribute('data-run-state')).toBe('waits'));
+
+  state = 'running';
+  act(() => bridge.emit('activity.changed', makeActivity(ref, 'working')));
+  await waitFor(() => expect(row()?.getAttribute('data-run-state')).toBe('running'));
+
+  state = 'done';
+  act(() => bridge.emit('board.dispatch.changed', { projectPath: ref.projectPath }));
+  await waitFor(() => expect(row()?.getAttribute('data-run-state')).toBe('done'));
 });
 
 it('чтение запусков не удалось: в разделе запусков строка из каталога', () => {
@@ -409,6 +447,170 @@ it('чтение запусков не удалось: в разделе зап�
 });
 
 const SCHEDULE_METHODS = ['agents.list', 'agents.runNow', 'agents.runs', 'agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule'];
+
+const RUN_SCHEDULE_METHODS = [...SCHEDULE_METHODS, 'agents.runScheduleNow'];
+const activeTimer = (id: string, patch: Parameters<typeof makeSchedule>[1] = {}) => makeSchedule(id, {
+  expiresAt: new Date(Date.now() + 3_600_000).toISOString(), ...patch,
+});
+
+it.each(['timer', 'empty'] as const)('основной Run ждёт успешного чтения расписаний (%s)', async (result) => {
+  connectRuns(RUN_SCHEDULE_METHODS);
+  const bridge = createFakeBridge();
+  const response = {
+    schedules: result === 'timer' ? [activeTimer('one')] : [],
+    budget: SCHEDULE_BUDGET,
+  };
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [agent('a')], invalid: [] }));
+  bridge.setHandler('agents.runs', () => ({ runs: [] }));
+  bridge.setHandler('providers.list', () => ({ providers: [] }));
+  bridge.setHandler('agents.runScheduleNow', () => ({ kind: 'run', runId: 'run-1' }));
+  let finish!: () => void;
+  bridge.setHandler('agents.schedules', () => {
+    bridge.setHandler('agents.schedules', () => response);
+    return new Promise((resolve, reject) => {
+      finish = result === 'timer' ? () => resolve(response) : () => reject(new Error('unavailable'));
+    });
+  });
+  render(<><AgentsSync bridge={bridge} /><AgentsView bridge={bridge} /></>);
+
+  const A = S.parleyAgents;
+  const runName = { name: `${A.card.run}: Name a` };
+  const primary = await screen.findByRole<HTMLButtonElement>('button', runName);
+  expect(primary.disabled).toBe(true);
+  expect(screen.getByRole('status').textContent).toBe(A.schedules.loading);
+  expect(screen.queryByText(A.card.noSchedule)).toBeNull();
+  expect(screen.queryByRole('button', { name: `${A.filterScheduled} (0)` })).toBeNull();
+  fireEvent.click(primary);
+  expect(screen.queryByLabelText(A.runs.form.task)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: `${A.card.manualRun}: Name a` }));
+  expect(await screen.findByLabelText(A.runs.form.task)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: A.runs.form.back }));
+
+  await act(async () => finish());
+  if (result === 'empty') {
+    expect(screen.getByRole('alert').textContent).toBe(A.schedules.readFailed);
+    expect(screen.getByRole<HTMLButtonElement>('button', runName).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: `${A.card.manualRun}: Name a` }).disabled).toBe(false);
+    expect(screen.queryByText(A.card.noSchedule)).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: A.refresh }));
+    expect(await screen.findByText(A.card.noSchedule)).toBeTruthy();
+  }
+
+  const readyRun = screen.getByRole<HTMLButtonElement>('button', runName);
+  expect(readyRun.disabled).toBe(false);
+  fireEvent.click(readyRun);
+  if (result === 'timer') {
+    expect(await screen.findByText(A.schedules.runStarted)).toBeTruthy();
+    expect(bridge.calls.filter(call => call.method === 'agents.runScheduleNow').map(call => call.params)).toEqual([{ id: 'one' }]);
+  } else {
+    expect(await screen.findByLabelText(A.runs.form.task)).toBeTruthy();
+    expect(bridge.calls.some(call => call.method === 'agents.runScheduleNow')).toBe(false);
+  }
+});
+
+it('основной Run запускает единственный таймер по id, даже если нажать повторно из Schedules', async () => {
+  connectRuns(RUN_SCHEDULE_METHODS);
+  const schedules = [activeTimer('one', { model: 'sonnet' })];
+  ready({ agents: [agent('a')], schedules, budget: SCHEDULE_BUDGET });
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.runs', () => ({ runs: [] }));
+  bridge.setHandler('agents.schedules', () => ({ schedules, budget: { spentMinutes: 0, reservedMinutes: 0, limitMinutes: 180 } }));
+  let finish!: () => void;
+  bridge.setHandler('agents.runScheduleNow', () => new Promise(resolve => {
+    finish = () => resolve({ kind: 'run', runId: 'run-1' });
+  }));
+  render(<AgentsView bridge={bridge} />);
+  const A = S.parleyAgents;
+  const primary = screen.getByRole<HTMLButtonElement>('button', { name: `${A.card.run}: Name a` });
+  fireEvent.click(primary);
+  expect(primary.disabled).toBe(true);
+  expect(screen.getByRole('button', { name: `${A.card.manualRun}: Name a` })).toBeTruthy();
+  expect(screen.queryByLabelText(A.runs.form.task)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: A.sections.schedules }));
+  fireEvent.click(screen.getByRole('button', { name: A.schedules.runNow }));
+  expect(bridge.calls.filter(call => call.method === 'agents.runScheduleNow').map(call => call.params)).toEqual([{ id: 'one' }]);
+  expect(bridge.calls.some(call => call.method === 'agents.runNow')).toBe(false);
+  await act(async () => finish());
+});
+
+it('при нескольких таймерах Run показывает их названия, проекты и частоту, без правил колонок', async () => {
+  connectRuns(RUN_SCHEDULE_METHODS);
+  const schedules = [
+    activeTimer('morning', { name: 'Morning', projectPath: '/tmp/north', when: { every: 60 } }),
+    activeTimer('fast', { name: 'Fast', projectPath: '/tmp/south', when: { every: 15 } }),
+    activeTimer('old', { name: 'Old', state: 'paused', pauseReason: 'resave-required' }),
+    activeTimer('rule', { name: 'Review rule', kind: 'column', columnKey: 'review', when: null }),
+  ];
+  ready({ agents: [agent('a')], schedules, budget: SCHEDULE_BUDGET });
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.runs', () => ({ runs: [] }));
+  bridge.setHandler('agents.schedules', () => ({ schedules, budget: { spentMinutes: 0, reservedMinutes: 0, limitMinutes: 180 } }));
+  bridge.setHandler('agents.runScheduleNow', () => ({ kind: 'run', runId: 'run-1' }));
+  render(<AgentsView bridge={bridge} />);
+  const A = S.parleyAgents;
+  fireEvent.keyDown(screen.getByRole('button', { name: `${A.card.run}: Name a` }), { key: 'ArrowDown' });
+  const menu = within(await screen.findByRole('menu', { name: `${A.card.run}: Name a` }));
+  expect(menu.getByRole('menuitem', { name: `Morning · north · ${A.schedules.every.hours(1)}` })).toBeTruthy();
+  expect(menu.queryByText('Review rule')).toBeNull();
+  const old = menu.getByRole('menuitem', { name: /^Old ·/ });
+  expect(old.getAttribute('aria-disabled')).toBe('true');
+  expect(within(old).getByText(A.schedules.state.pause['resave-required']!)).toBeTruthy();
+  fireEvent.click(old);
+  expect(bridge.calls.some(call => call.method === 'agents.runScheduleNow')).toBe(false);
+  fireEvent.click(menu.getByRole('menuitem', { name: `Fast · south · ${A.schedules.every.minutes(15)}` }));
+  expect(await screen.findByText(A.schedules.runStarted)).toBeTruthy();
+  expect(bridge.calls.filter(call => call.method === 'agents.runScheduleNow').map(call => call.params)).toEqual([{ id: 'fast' }]);
+});
+
+it('единственный старый таймер Session блокирует запуск с карточки и открывается на проверку через расписания', () => {
+  connectRuns(RUN_SCHEDULE_METHODS);
+  ready({
+    agents: [agent('a', { mode: 'session' })],
+    schedules: [activeTimer('old', { state: 'paused', pauseReason: 'resave-required' })],
+    budget: SCHEDULE_BUDGET,
+  });
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers: [] }));
+  render(<AgentsView bridge={bridge} />);
+  const A = S.parleyAgents;
+  const run = screen.getByRole<HTMLButtonElement>('button', { name: `${A.card.run}: Name a` });
+  expect(run.disabled).toBe(true);
+  fireEvent.click(run);
+  expect(screen.getByText(A.schedules.state.pause['resave-required']!)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: A.card.viewSchedules }));
+  fireEvent.click(screen.getByRole('button', { name: `${A.schedules.reviewSchedule}: Night Watch` }));
+  expect(screen.getByRole('heading', { name: A.schedules.form.titleEdit })).toBeTruthy();
+  expect(screen.getByText(A.schedules.form.permissions.session)).toBeTruthy();
+  expect(bridge.calls.some(call => call.method === 'agents.runScheduleNow' || call.method === 'agents.setSchedule')).toBe(false);
+});
+
+it('старый хост не получает запрос запуска таймера, ручной запуск остаётся отдельным действием', async () => {
+  connectRuns(SCHEDULE_METHODS);
+  ready({ agents: [agent('a')], schedules: [activeTimer('one')], budget: SCHEDULE_BUDGET });
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers: [] }));
+  render(<AgentsView bridge={bridge} />);
+  const A = S.parleyAgents;
+  const run = screen.getByRole<HTMLButtonElement>('button', { name: `${A.card.run}: Name a` });
+  expect(run.disabled).toBe(true);
+  expect(screen.getByText(A.schedules.runUnavailable)).toBeTruthy();
+  fireEvent.click(run);
+  fireEvent.click(screen.getByRole('button', { name: `${A.card.manualRun}: Name a` }));
+  expect(await screen.findByLabelText(A.runs.form.task)).toBeTruthy();
+  expect(bridge.calls.some(call => call.method === 'agents.runScheduleNow' || call.method === 'agents.runNow')).toBe(false);
+});
+
+it('если есть только правило колонки, Run открывает прежнюю форму', async () => {
+  connectRuns(RUN_SCHEDULE_METHODS);
+  ready({ agents: [agent('a')], schedules: [activeTimer('rule', { kind: 'column', columnKey: 'review', when: null })], budget: SCHEDULE_BUDGET });
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers: [] }));
+  render(<AgentsView bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.card.run}: Name a` }));
+  expect(await screen.findByLabelText(S.parleyAgents.runs.form.task)).toBeTruthy();
+  expect(bridge.calls.some(call => call.method === 'agents.runScheduleNow')).toBe(false);
+});
 
 it('хост с agents.schedules: раздел Schedules показывает блок с бюджетом', () => {
   connectRuns(SCHEDULE_METHODS);
@@ -425,6 +627,17 @@ it('хост без agents.schedules: раздела Schedules нет, даже 
   render(<AgentsView bridge={createFakeBridge()} />);
   expect(screen.queryByRole('button', { name: S.parleyAgents.sections.schedules })).toBeNull();
   expect(screen.queryByText(S.parleyAgents.schedules.title)).toBeNull();
+});
+
+it('хост без agents.schedules сохраняет обычный Run', async () => {
+  connectRuns(['agents.list', 'agents.runNow']);
+  ready({ agents: [agent('a')], schedules: [activeTimer('one')] });
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers: [] }));
+  render(<AgentsView bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.card.run}: Name a` }));
+  expect(await screen.findByLabelText(S.parleyAgents.runs.form.task)).toBeTruthy();
+  expect(bridge.calls.some(call => call.method === 'agents.schedules' || call.method === 'agents.runScheduleNow')).toBe(false);
 });
 
 it('New schedule открывает форму расписания, Back возвращает к разделу; Edit открывает форму правки', async () => {

@@ -178,6 +178,28 @@ describe('linkTerminalActivity', () => {
     expect(known(activity, ref)).toBe(true);
   }, 30_000);
 
+  it('stops the silent scheduled startup through the PTY without publishing a human prompt', async () => {
+    const onScheduledStartupTimeout = vi.fn((candidate: SessionRef) => {
+      void pty.stop(candidate);
+    });
+    const { ref, pty, activity, launch } = await rig('codex', { STUB_CODEX_NO_TITLE: '1' }, 300, {
+      isScheduledSession: () => true, onScheduledStartupTimeout,
+    });
+    const exited = vi.fn();
+    const unlink = pty.on('exit', exited);
+    try {
+      pty.start(ref, launch());
+      expect(pty.get(ref)).toBeDefined();
+      await waitFor(() => exited.mock.calls.length > 0);
+      expect(onScheduledStartupTimeout.mock.calls).toEqual([[ref, 300]]);
+      expect(pty.get(ref)).toBeUndefined();
+      expect(activity.get(ref)?.activity.need).toBeNull();
+      expect(broadcasts.some(entry => entry.event === 'host.notice')).toBe(false);
+    } finally {
+      unlink();
+    }
+  }, 30_000);
+
   it('процесс вышел — состояние по терминалу забыто', async () => {
     const { ref, pty, activity, launch } = await rig('codex');
     pty.start(ref, launch());

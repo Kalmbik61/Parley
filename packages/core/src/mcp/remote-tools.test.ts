@@ -6,7 +6,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentChannel } from '../work/mcp-config.js';
-import { createWork, deleteWorkFiles, workPaths } from '../work/store.js';
+import { addSession } from '../work/map.js';
+import { createWork, deleteWorkFiles, updateMap, workPaths } from '../work/store.js';
 import {
   AGENT_TOOLS_REQUEST_BYTES,
   ARGUMENTS_TOO_LARGE,
@@ -623,6 +624,9 @@ describe('запасной исполнитель читает базу напр
 
   it('работа в базе есть: запасной исполнитель отвечает картой из базы', async () => {
     const created = await createWork(project, { title: 'Работа', goal: 'цель' });
+    await updateMap(project, created.work.id, (map) => {
+      addSession(map, { provider: 'claude', label: 'Legacy session', task: 'Read the map' });
+    });
     const { agent } = await hostWithoutRoute();
     const runner = createRemoteToolRunner(agent, {}, { fallback: createToolRunner(contextFor(created.work.id)) });
 

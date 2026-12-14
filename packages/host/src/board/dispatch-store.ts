@@ -11,6 +11,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { ALIVE_STATES, BOARD_FINISHED_PER_CARD, ensureBoardDispatchSchema } from '@parley/core';
 import type { DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchText, DispatchTrigger } from '@parley/core';
+import type { SessionRef } from '@parley/protocol';
 
 /** Поля копии агента `own` (задача 11.4): новая запись их не знает, пишет их старт и захват. */
 type CopyFields = 'copyPath' | 'copyBase' | 'captureAt' | 'branch' | 'filesChanged';
@@ -20,6 +21,7 @@ export interface DispatchStore {
   /** `null` — строки нет или её состояние уже другое (при `expect`): тогда ничего не записано. */
   update(id: string, patch: Partial<DispatchRow>, expect?: { state: DispatchState }): DispatchRow | null;
   get(id: string): DispatchRow | null;
+  scheduledForSession(ref: SessionRef): DispatchRow | null;
   capturing(projectPath: string, cardId: string): boolean;
   scheduleName(id: string): string | null;
   aliveFor(cardProjectPath: string, cardId: string, trigger: DispatchTrigger): DispatchRow | null;
@@ -229,6 +231,11 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
       return result.changes === 0 ? null : get(id);
     },
     get,
+    scheduledForSession({ projectPath, workId, sessionId }) {
+      return many(`SELECT * FROM board_dispatch
+        WHERE work_project_path = ? AND work_id = ? AND run_ref = ? AND trigger = 'schedule'
+        ORDER BY rowid DESC LIMIT 1`, projectPath, workId, `${workId}/${sessionId}`)[0] ?? null;
+    },
     capturing(projectPath, cardId) {
       return db.prepare("SELECT 1 FROM board_dispatch WHERE card_project_path = ? AND card_id = ? AND state = 'capturing' LIMIT 1").get(projectPath, cardId) !== undefined;
     },

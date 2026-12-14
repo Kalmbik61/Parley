@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createParleyServer } from './tools.js';
+import { createParleyServer, createToolRunner } from './tools.js';
 
 const TOKEN = 'ab'.repeat(32);
 const opened: Array<{ client: Client; server: ReturnType<typeof createParleyServer> }> = [];
@@ -28,10 +28,11 @@ async function startEndpoint(): Promise<string> {
 }
 
 async function connect(url?: string, sessionId: string | null = 's-01'): Promise<Client> {
-  const server = createParleyServer({
+  const context = {
     projectPath: '/fixture', workId: 'w-01', workDir: '/fixture/.parley/works/w-01', sessionId, channel: false,
     ...(url === undefined ? {} : { agent: { url, token: TOKEN } }),
-  });
+  };
+  const server = createParleyServer(context, createToolRunner({ ...context, sessionId: null }));
   const client = new Client({ name: 'test', version: '1' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);

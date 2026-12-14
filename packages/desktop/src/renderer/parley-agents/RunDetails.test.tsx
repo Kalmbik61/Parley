@@ -1,8 +1,10 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderView, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { S } from '../../shared/strings.js';
 import { useProvidersStore } from '../store/providers.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { TooltipProvider } from '../ui/tooltip.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 import { makeDetail, makeRun } from './fixtures.js';
 import { RunDetails } from './RunDetails.js';
@@ -10,6 +12,7 @@ import type { RunStep } from './RunSteps.js';
 import { runStateText } from './run-text.js';
 
 const D = S.parleyAgents.runs.details;
+const render = (ui: ReactElement) => renderView(ui, { wrapper: TooltipProvider });
 beforeEach(() => { resetParleyAgents(); useProvidersStore.setState({ providers: [] }); });
 afterEach(cleanup);
 
@@ -103,28 +106,31 @@ it('запуск без старта: длительность — тире', as
   expect(within(field).getByText(D.notStarted)).toBeTruthy();
 });
 
-it('провайдер: известный показан названием, неизвестный — id; модель рядом', async () => {
+it('провайдер: значок подписан названием, неизвестный — id; модель рядом', async () => {
   useProvidersStore.setState({ providers: [{ id: 'claude', label: 'Claude Code' } as never] });
   setup(makeDetail('r1', { provider: 'claude', model: 'opus' }));
-  await screen.findByText('Claude Code · opus');
+  const icon = await screen.findByRole('img', { name: 'Claude Code' });
+  expect(icon.querySelector('img')?.getAttribute('src')).toMatch(/claude\.svg$/);
+  expect(screen.getByText('opus')).toBeTruthy();
   fireEvent.mouseDown(screen.getByRole('tab', { name: D.tabs.task }), { button: 0 });
   const task = within(screen.getByRole('tabpanel', { name: D.tabs.task }));
-  expect(task.getByText('Claude Code · opus')).toBeTruthy();
+  expect(task.getByRole('img', { name: 'Claude Code' })).toBeTruthy();
+  expect(task.getByText('opus')).toBeTruthy();
   expect(task.getByText('Look around')).toBeTruthy();
   cleanup();
   setup(makeDetail('r1', { provider: 'mystery', model: null }));
-  await screen.findByText('mystery');
+  const fallback = await screen.findByRole('img', { name: 'mystery' });
+  expect(fallback.textContent).toBe('M');
 });
 
-it('прокручиваемый список полей гасит нижний край маской, а запас внизу той же высоты', async () => {
+it('поля прокручиваются, нижний край остаётся читаемым', async () => {
   const bridge = createFakeBridge();
   bridge.setHandler('agents.run', () => ({ run: makeDetail('r1', { state: 'done' }) }));
   render(<RunDetails bridge={bridge} runId="r1" onClose={() => {}} />);
   await screen.findByRole('heading', { level: 2 });
   const list = screen.getByRole('tabpanel', { name: D.tabs.result });
   expect(list.className).toContain('overflow-y-auto');
-  expect(list.className).toContain('[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]');
-  expect(list.className).toContain('pb-6');
+  expect(list.className).not.toContain('mask-image');
 });
 
 it('новые шаги и завершение текущего обновляют журнал, не сворачивая раскрытую строку', async () => {

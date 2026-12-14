@@ -142,6 +142,15 @@ export interface ActivityServiceOptions extends MetricsRoots {
    * 3.4), а у GLM без окна квоту перечитывает `refresh(true)`. Без неё — только текст ошибки.
    */
   limits?: Pick<LimitsService, 'get' | 'refresh'>;
+  /** Consume an unattended request before activity reaches window or Telegram listeners. */
+  refuseScheduledPrompt?: (ref: SessionRef, kind: 'approval' | 'question') => boolean;
+  /** Consume a Qwen sign-in picker for a Session timer. */
+  refuseScheduledStartupPrompt?: (ref: SessionRef) => boolean;
+  /** Session timers have a process deadline even if the work snapshot has not caught up. */
+  isScheduledSession?: (ref: SessionRef) => boolean;
+  onScheduledStartupTimeout?: (ref: SessionRef, waitMs: number) => void;
+  /** Consume an unattended startup wait. The host may avoid a refusal if no prompt is visible. */
+  suppressScheduledStartup?: (ref: SessionRef) => boolean;
   now?: () => number;
 }
 
@@ -184,6 +193,8 @@ export interface ActivityService {
   current(): Array<EventData<'activity.changed'>>;
   /** Display-only native terminal evidence, kept out of SessionLive and onChange. */
   setTerminalStatus(ref: SessionRef, status: TerminalStatus | null): void;
+  waitingForScheduledStartup(ref: SessionRef): boolean;
+  scheduledStartupReady(ref: SessionRef): void;
   /**
    * Состояние сессии codex по его терминалу, а не по хукам (спека комнат, 3.6): хуков Codex харнесс не
    * включает. Запущен процесс — прежние сигналы забыты и идёт срок экранов старта.
@@ -201,7 +212,7 @@ export interface ActivityService {
    * и «новые» строки журнала (спека «Застрявшие сессии», 3.2). У возобновлённой сессии журнал прошлого запуска не пуст, и
    * экран старта ловится по тому, что с запуска нынешнего процесса ничего не прибавилось.
    */
-  processStarted(ref: SessionRef, spawnedAt?: number): void;
+  processStarted(ref: SessionRef, spawnedAt?: number, provider?: string | null): void;
   /** Lifecycle and turn boundaries delivered by the current native Kimi process. */
   grokActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended'): void;
   kimiActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string): void;
@@ -319,6 +330,8 @@ const DEFAULT_TRUST_WAIT_MS = 20_000;
  * взгляда в терминал, а не тревога — сессии, которая молча ждёт входа.
  */
 const DEFAULT_STARTUP_WAIT_MS = 20_000;
+/** The first native Kimi conversation runs several bounded bootstrap steps before it signals readiness. */
+const KIMI_SCHEDULED_STARTUP_WAIT_MS = 60_000;
 /**
  * Запас сверх заявленного ожидания вызова code mode Codex (`exec`/`wait`): вызов без вывода дольше
  * `yield_time_ms` плюс этот запас вызывает диагностическое уведомление, не меняя состояние сессии.
@@ -634,6 +647,7 @@ export function createActivityService(
   const trustWaitNotified = new Set<string>();
   /** Срок экрана старта у Claude и GLM (`startupEventOf`): по таймеру на сессию, чтобы пересчитать её на сроке. */
   const startupTimers = new Map<string, NodeJS.Timeout>();
+  const scheduledStartups = new Map<string, { timer: NodeJS.Timeout; startedAt: number }>();
   /** What the current Qwen process has shown since its start: OSC 7501 reports and the Parley MCP tool list. */
   const qwenProcesses = new Map<string, QwenProcess>();
   /** Process generations by session key (`processStarted`); they only grow, so a stale one never matches again. */
@@ -721,6 +735,28 @@ export function createActivityService(
     startupTimers.delete(key);
   }
 
+  function clearScheduledStartup(key: string): void {
+    const startup = scheduledStartups.get(key);
+    if (startup === undefined) return;
+    clearTimeout(startup.timer);
+    scheduledStartups.delete(key);
+  }
+
+  function startScheduledStartup(ref: SessionRef, startedAt: number, waitMs: number): boolean {
+    const key = refKey(ref);
+    clearScheduledStartup(key);
+    if (options.isScheduledSession?.(ref) !== true) return false;
+    clearStartupTimer(key);
+    clearTrustWaitTimer(key);
+    const timer = setTimeout(() => {
+      if (stopped || scheduledStartups.get(key)?.timer !== timer) return;
+      clearScheduledStartup(key);
+      options.onScheduledStartupTimeout?.(ref, waitMs);
+    }, waitMs);
+    scheduledStartups.set(key, { timer, startedAt });
+    return true;
+  }
+
   /** Забывает состояние терминала сессии и срок экранов старта. */
   function clearTerminal(key: string): void {
     const state = terminals.get(key);
@@ -759,6 +795,33 @@ export function createActivityService(
     return journal.some(
       (event) => isQwenReadiness(event) && event.atFromPayload === true && Date.parse(event.at) >= current.spawnedAt,
     );
+  }
+
+  function acknowledgeScheduledStartup(session: WorkSession, key: string, log: ActivityLog | null): void {
+    const startup = scheduledStartups.get(key);
+    if (startup === undefined) return;
+    const fresh = (at: string | null | undefined): boolean => Date.parse(at ?? '') >= startup.startedAt;
+    const journal = journals.get(key);
+    let ready: boolean;
+    switch (providerFamily(session.provider)) {
+      case 'claude':
+        // Live startup hooks acknowledge directly in host.ts. The journal's file mtime can make old hooks look fresh.
+        ready = fresh(log?.lastRecordAt);
+        break;
+      case 'codex':
+        ready = fresh(logIndex.index(session)?.lastTurnEvent?.at);
+        break;
+      case 'qwen':
+        ready = qwenReady(key);
+        break;
+      case 'opencode':
+        ready = journal?.some(event =>
+          event.name === 'SessionStart' && event.atFromPayload === true && fresh(event.at)) === true;
+        break;
+      default:
+        return; // Native Kimi and Grok signal directly.
+    }
+    if (ready) clearScheduledStartup(key);
   }
 
   /**
@@ -1342,12 +1405,14 @@ export function createActivityService(
       ...bareEvent(at, 'Notification'),
       notificationType: PARLEY_STARTUP_NOTIFICATION,
     };
-    host.broadcast('host.notice', {
-      kind: 'startup-wait',
-      ref,
-      text: hostText('codexStartupWaiting', { session: sessionTag(ref.sessionId) }).in(host.locale?.()),
-      at,
-    });
+    if (options.suppressScheduledStartup?.(ref) !== true) {
+      host.broadcast('host.notice', {
+        kind: 'startup-wait',
+        ref,
+        text: hostText('codexStartupWaiting', { session: sessionTag(ref.sessionId) }).in(host.locale?.()),
+        at,
+      });
+    }
     recompute(ref);
   }
 
@@ -1391,9 +1456,11 @@ export function createActivityService(
     // Native Kimi has explicit turn and PTY boundaries even when thinking produces no records.
     const nativeDriven = (session.provider === 'kimi' || session.provider === 'grok') && kimiEvents.has(key);
     const log = driven ? null : logIndex.log(session);
+    acknowledgeScheduledStartup(session, key, log);
+    const scheduled = options.isScheduledSession?.(ref) === true;
     // Экран старта Claude и GLM — событие свёртки, а не журнала: настоящих строк с запуска процесса ещё нет, а работы в
     // транскрипте — тоже.
-    const startup = startupEventOf(session, key, now, log);
+    const startup = scheduled ? null : startupEventOf(session, key, now, log);
     const events = startup === null ? journalEvents : [...(journalEvents ?? []), startup];
     // Порог тишины у такой сессии не действует: заголовок Codex пишет не весь ход (личный
     // `tui.animations=false`, долгий инструмент), а ложный конец хода — это «finished» в macOS и Enter
@@ -1505,7 +1572,10 @@ export function createActivityService(
     if (nativeNeed) {
       waiting = { ...waiting, activity: 'blocked', need: nativeNeed };
     }
+    const kind = waiting.need?.kind;
+    if ((kind === 'approval' || kind === 'question') && options.refuseScheduledPrompt?.(ref, kind) === true) return;
     const need = publishedNeed(key, session, waiting.need, now);
+    if (need?.kind === 'startup' && options.suppressScheduledStartup?.(ref) === true) return;
     const published: SessionActivity = need === waiting.need ? waiting : { ...waiting, need };
     const value: SessionLive = { activity: published, metrics };
 
@@ -1527,9 +1597,11 @@ export function createActivityService(
     maybeAutoTitle(ref, key, session, entry.map.work.title);
     maybeLink(ref, key, session);
     // Журнал настоящий, без границы и экрана старта: они не должны прятать отсутствие хуков.
-    maybeHooksMissing(ref, key, session, journals.get(key) ?? null);
-    maybeTrustWait(ref, key, session);
-    maybeStartupWait(ref, key, session);
+    if (!scheduled) {
+      maybeHooksMissing(ref, key, session, journals.get(key) ?? null);
+      maybeTrustWait(ref, key, session);
+      maybeStartupWait(ref, key, session);
+    }
     maybeRefreshQuota(ref, key, session, need, now);
   }
 
@@ -1923,6 +1995,7 @@ export function createActivityService(
   function nativeActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string): void {
     if (stopped) return;
     const key = refKey(ref);
+    if (state === 'ready' || state === 'working') clearScheduledStartup(key);
     const at = new Date(nowFn()).toISOString();
     const events = kimiEvents.get(key) ?? [];
     const event = state === 'ready' ? bareEvent(at, 'SessionStart')
@@ -2073,11 +2146,17 @@ export function createActivityService(
         startedAt: nowFn(),
         journalLength: journals.get(key)?.length ?? 0,
       };
-      state.startupTimer = setTimeout(() => startupExpired(ref, key, state), startupWaitMs);
+      if (!startScheduledStartup(ref, state.startedAt, startupWaitMs)) {
+        state.startupTimer = setTimeout(() => startupExpired(ref, key, state), startupWaitMs);
+      }
       terminals.set(key, state);
       recomputeOnStart(ref);
     },
-    kimiActivity: nativeActivity,
+    kimiActivity(ref, state, detail) {
+      // Kimi's bootstrap error first publishes 'blocked', then calls startupFailed with the actual outcome.
+      if (state === 'blocked' && scheduledStartups.has(refKey(ref))) return;
+      nativeActivity(ref, state, detail);
+    },
     grokActivity: nativeActivity,
     qwenStatus(ref, status) {
       if (stopped) return;
@@ -2085,6 +2164,9 @@ export function createActivityService(
       const current = qwenProcesses.get(key);
       // Reports before `processStarted` of this generation have no process to belong to.
       if (current === undefined) return;
+      const auth = status.state === 'blocked' && status.kind === 'auth';
+      if (auth && options.refuseScheduledStartupPrompt?.(ref) === true) return;
+      if (status.state === 'working' || (status.state === 'idle' && current.mcpListed)) clearScheduledStartup(key);
       current.statusSeen = true;
       if (status.state === 'idle') current.idleSeen = true;
       current.blocked = status.state === 'blocked';
@@ -2097,7 +2179,6 @@ export function createActivityService(
       } else {
         delete current.promptNeed;
       }
-      const auth = status.state === 'blocked' && status.kind === 'auth';
       // The picker is left once Qwen reports any other state.
       current.authAt = auth ? (current.authAt ?? nowFn()) : null;
       recompute(ref);
@@ -2114,9 +2195,10 @@ export function createActivityService(
       // The list was asked by another (replaced) process, or before any process of this host: not this process's tools.
       if (current === undefined || generation === null || current.generation !== generation || current.mcpListed) return;
       current.mcpListed = true;
+      if (current.idleSeen) clearScheduledStartup(refKey(ref));
       recompute(ref);
     },
-    processStarted(ref, spawnedAt) {
+    processStarted(ref, spawnedAt, provider) {
       if (stopped) return;
       const key = refKey(ref);
       kimiEvents.delete(key);
@@ -2135,6 +2217,8 @@ export function createActivityService(
       launches.set(key, { at: nowFn(), journalLength: journals.get(key)?.length ?? 0 });
       // Срок и счёт новых строк начинаются заново: таймер прежнего запуска (Resume) к этому процессу не относится.
       clearStartupTimer(key);
+      const scheduledWaitMs = options.startupWaitMs ?? (provider === 'kimi' ? KIMI_SCHEDULED_STARTUP_WAIT_MS : trustWaitMs);
+      startScheduledStartup(ref, spawnedAt ?? nowFn(), scheduledWaitMs);
       recomputeOnStart(ref);
     },
     terminalSignal(ref, signal) {
@@ -2142,12 +2226,15 @@ export function createActivityService(
       const key = refKey(ref);
       const state = terminals.get(key);
       if (state === undefined) return;
+      if (signal.kind === 'needs-you' && options.refuseScheduledPrompt?.(ref,
+        signal.reason === 'approval-requested' ? 'approval' : 'question') === true) return;
       // Неизвестное состояния не меняет и «работает» не значит (спека комнат, 3.6).
       // Время обновляется на каждом сигнале, даже повторном: он новее любого `Stop` от notify, который
       // журнал успел принять между кадрами, — так следующий кадр спиннера ставит терминальное событие
       // после него.
       const event = eventOfSignal(signal, state.turnSeen, new Date(nowFn()).toISOString());
       if (event === null) return;
+      if (signal.kind !== 'needs-you') clearScheduledStartup(key);
       if (signal.kind !== 'ready') state.turnSeen = true;
       const previous = state.last;
       state.last = event;
@@ -2170,6 +2257,7 @@ export function createActivityService(
     },
     terminalStopped(ref) {
       const key = refKey(ref);
+      clearScheduledStartup(key);
       // Запись о запуске относится к процессу: у Claude и GLM состояния терминала нет, и выход иначе её не снимал бы.
       launches.delete(key);
       if (kimiEvents.delete(key)) recompute(ref);
@@ -2182,6 +2270,8 @@ export function createActivityService(
       seenAt.set(refKey(ref), at);
       recompute(ref);
     },
+    waitingForScheduledStartup: (ref) => scheduledStartups.has(refKey(ref)),
+    scheduledStartupReady: (ref) => clearScheduledStartup(refKey(ref)),
     onChange(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -2237,6 +2327,7 @@ export function createActivityService(
       terminalStatuses.clear();
       for (const timer of startupTimers.values()) clearTimeout(timer);
       startupTimers.clear();
+      for (const key of scheduledStartups.keys()) clearScheduledStartup(key);
       for (const key of Array.from(terminals.keys())) clearTerminal(key);
       for (const watch of workWatches.values()) watch.watcher?.close();
       workWatches.clear();

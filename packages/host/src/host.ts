@@ -1,4 +1,4 @@
-import { hostText } from './host-text.js';
+import { hostText, type HostText } from './host-text.js';
 import { hostLocaleReader } from './locale.js';
 import { AGENT_PROVIDERS_PATH, createProvidersEndpoint, providerRowsOf } from './agent/providers-endpoint.js';
 import { AGENT_SESSIONS_PATH, createSessionEndpoint } from './agent/session-endpoint.js';
@@ -34,6 +34,7 @@ import {
   ownCopyBlock,
   grantTrust,
   isMember,
+  isOwnSession,
   isTrusted,
   isRoomArchived,
   isStaleHostLock,
@@ -42,10 +43,12 @@ import {
   loadConfig,
   markBoardReview,
   loadProviders,
+  modelChoiceError,
   PARLEY,
   providerFamily,
   providerLabel,
   readParleyAgent,
+  recogniseCodexStartupPrompt,
   updateMap,
   defaultQwenRoot,
   userClaudeConfigDir,
@@ -90,7 +93,7 @@ import { createWindowCounters } from './health/window-counters.js';
 import { createProfiler } from './diagnostics/profiler.js';
 import { hostPaths, MAX_SOCKET_PATH_BYTES } from './paths.js';
 import type { HostPaths } from './paths.js';
-import { ASSISTANT_ACTIONS_FEATURE, HOST_ERROR_REASONS } from '@parley/protocol';
+import { ASSISTANT_ACTIONS_FEATURE, HOST_ERROR_REASONS, refKey } from '@parley/protocol';
 import type { EventData, HostNotice, Result, SessionRef } from '@parley/protocol';
 import { projectPhoneJob } from '@parley/protocol/remote';
 import { createHostHandlers } from './methods/index.js';
@@ -132,6 +135,7 @@ import { createCliRun } from './providers/cli-run.js';
 import type { VersionProbe } from './providers/versions.js';
 import { createPtyManager } from './pty/pty-manager.js';
 import { createKimiNativeSession } from './kimi/native-session.js';
+import { kimiStartupDialog } from './kimi/native-screen.js';
 import { createKimiAuth } from './providers/kimi-auth.js';
 import { createProcessMonitor } from './pty/process-monitor.js';
 import { createSender } from './pty/send.js';
@@ -153,10 +157,11 @@ import { agentModesFor, assertOwnProvider, ownCopyBlockText, ownSandboxText } fr
 import { createCodexToolsProbe } from './own-sandbox/codex-tools.js';
 import { createHeldLogins, type HeldLoginsOptions } from './own-sandbox/held-login.js';
 import { createAgentRunReady } from './parley-agents/run-ready.js';
+import { scheduledSessionProblem } from './parley-agents/scheduled-session.js';
 import { createAgentRuns, createRunJournal, type RunJournal } from './parley-agents/runs.js';
 import type { AgentRuns } from './parley-agents/runs.js';
-import { dispatchAgentCard, scheduleNotice } from './methods/parley-agents.js';
-import { createBoardDispatcher } from './board/dispatcher.js';
+import { AGENT_RUN_TASK_MAX, agentRunTaskHasNul, dispatchAgentCard, scheduleNotice } from './methods/parley-agents.js';
+import { createBoardDispatcher, type BoardDispatcher } from './board/dispatcher.js';
 import { createDispatchStore } from './board/dispatch-store.js';
 import { lastLetterFrom, wireSigns } from './board/signs.js';
 import { returnTakenCard, takeCard } from './backlog/take-card.js';
@@ -521,7 +526,65 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
 
   // Активность живёт поверх работ: точка статуса и строка метрик окна (1.5).
   // `pty.attach`/`pty.input` (1.6) зовут её `markSeen`.
+  const scheduledPromptDispatch: {
+    current?: Pick<BoardDispatcher, 'hasScheduledPromptDispatch' | 'refuseScheduledPrompt' | 'failScheduledStartup'>;
+  } = {};
+  const closingScheduled = new Set<string>();
+  const promptSession = (ref: SessionRef) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find(session => session.id === ref.sessionId);
+  const isScheduledSession = (ref: SessionRef): boolean => {
+    const session = promptSession(ref);
+    if (session !== undefined) return session.origin === 'board' && session.scheduledAgent === true;
+    // The dispatcher can have the exact launch ref before the works snapshot sees it. Own has a copy recorded before launch.
+    return scheduledPromptDispatch.current?.hasScheduledPromptDispatch(ref) === true
+      && dispatchStore.scheduledForSession(ref)?.copyPath === null;
+  };
+  const closeScheduled = (ref: SessionRef): void => {
+    const key = refKey(ref);
+    if (ptyManager.get(ref) === undefined || closingScheduled.has(key)) return;
+    closingScheduled.add(key);
+    void Promise.resolve().then(() => sessionsService.close(ref)).catch((error: unknown) => {
+      log.warn('could not close a scheduled session after a startup failure or refused request', { ref, error: String(error) });
+    }).finally(() => closingScheduled.delete(key));
+  };
+  const refuseScheduledPrompt = (ref: SessionRef, kind: 'approval' | 'question' | 'startup'): boolean => {
+    const session = promptSession(ref);
+    const scheduled = session?.origin === 'board' && session.scheduledAgent === true;
+    // Starting can reach an authenticated hook or terminal before the works snapshot refreshes.
+    if ((session === undefined || scheduled || isOwnSession(session))
+      && scheduledPromptDispatch.current?.refuseScheduledPrompt(ref, kind) === true) return true;
+    if (!scheduled) return false;
+    // The persisted profile survives removal of the schedule or dispatch history.
+    if (session.lifecycle !== 'closed') closeScheduled(ref);
+    return true;
+  };
+  const refuseStartupScreen = (ref: SessionRef): boolean => {
+    const provider = ptyManager.get(ref)?.provider;
+    if (provider !== 'codex' && provider !== 'kimi') return false;
+    const lines = ptyManager.screenText(ref);
+    if (lines === undefined) return false;
+    const prompt = provider === 'codex' ? recogniseCodexStartupPrompt(lines) !== null : kimiStartupDialog(lines) !== undefined;
+    return prompt && refuseScheduledPrompt(ref, 'startup');
+  };
+  const failScheduledStartup = (ref: SessionRef, problem: HostText): void => {
+    if (scheduledPromptDispatch.current?.failScheduledStartup(ref, problem) !== true) closeScheduled(ref);
+  };
   const activityService = createActivityService(handle.context, worksService, {
+    refuseScheduledPrompt,
+    isScheduledSession,
+    onScheduledStartupTimeout: (ref, waitMs) => {
+      if (refuseStartupScreen(ref)) return;
+      failScheduledStartup(ref, hostText('boardScheduledStartupTimeout', { seconds: waitMs / 1000 }));
+    },
+    refuseScheduledStartupPrompt: (ref) => isScheduledSession(ref) && refuseScheduledPrompt(ref, 'startup'),
+    suppressScheduledStartup: (ref) => {
+      const session = promptSession(ref);
+      const scheduled = session?.origin === 'board' && session.scheduledAgent === true;
+      if (!scheduled && ((session !== undefined && !isOwnSession(session))
+        || scheduledPromptDispatch.current?.hasScheduledPromptDispatch(ref) !== true)) return false;
+      // The startup timeout alone is not evidence of a prompt.
+      refuseStartupScreen(ref);
+      return true;
+    },
     windowCounters,
     ...(options.startupWaitMs === undefined ? {} : { startupWaitMs: options.startupWaitMs }),
     limits: limitsService,
@@ -599,6 +662,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // разбирает заголовок окна и уведомления, сервис активности выводит из них состояние.
   const unlinkTerminal = linkTerminalActivity(ptyManager, activityService);
   handle.context.onShutdown(async () => unlinkTerminal());
+  const unlinkScheduledStartup = ptyManager.on('output', (ref) => {
+    if (activityService.waitingForScheduledStartup(ref)) refuseStartupScreen(ref);
+  });
+  handle.context.onShutdown(async () => unlinkScheduledStartup());
   const codexForeground = linkCodexConversation({ pty: ptyManager, activity: activityService });
   handle.context.onShutdown(async () => codexForeground.stop());
 
@@ -620,6 +687,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     kimiNativeDecide: (ref, requestId, decision) => kimiNative.decide(ref, requestId, decision),
     kimiBlocksChat: (ref) => sessionsService.kimiBlocksChat(ref),
     ownRoots: () => activityService.ownRoots(),
+    refuseScheduledPrompt,
     grokInterrupt: (ref) => grokJournal.interrupt(ref),
     grokDecide: (ref, cardId, decision) => grokJournal.decide(ref, cardId, decision),
   });
@@ -752,10 +820,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Строки провайдеров для `get_map {field: "providers"}` — те же, что у `/agent/providers`: ходить к себе по HTTP
   // незачем; `wait_for` будит изменение работ службы, а не `fs.watch`; `list_roles` берёт общий кэш каталога. Токен
   // тот же, что у остальных маршрутов агента.
-  // Сессия `own` (задача 11.3 плана agents v2): профиль `own` по её записи, а не по снимку запуска из окружения процесса MCP.
-  // Отказывает ей исполнитель инструментов по той же записи; профиль здесь только сужает список, который видит хост.
-  const toolContextFor = async (ref: SessionRef, launch: ToolLaunch): Promise<McpContext> =>
-    hostToolContext(ref, await isOwnSessionRef(ref) ? { ...launch, toolProfile: 'own' } : launch, {
+  const toolContextFor = (ref: SessionRef, launch: ToolLaunch): Promise<McpContext> =>
+    hostToolContext(ref, launch, {
       // Канал агента — по регистрации хоста: от него зависят имена инструментов канала, которые пакет комнаты называет сессии.
       agentChannel: (agentRef) => browserEndpoint.isRegistered(agentRef),
       providerRows: listProviderRows,
@@ -830,6 +896,16 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   );
   // One hook handler chain: the HTTP hook receiver and the OpenCode event bridge (spec 2026-11-12, 4.4) both feed it.
   const dispatchHook = (request: HookRequest): void => {
+      if (feedService.refuseScheduledHook(request)) return;
+      if (activityService.waitingForScheduledStartup(request.ref)) {
+        const provider = ptyManager.get(request.ref)?.provider;
+        const family = provider == null ? null : providerFamily(provider);
+        const event = request.body.hook_event_name;
+        if (((family === 'claude' || family === 'opencode') && event === 'SessionStart')
+          || (family === 'claude' && (event === 'UserPromptSubmit' || event === 'PreToolUse' || event === 'MessageDisplay'))) {
+          activityService.scheduledStartupReady(request.ref);
+        }
+      }
       if (request.body.client_type === 'kimi_code_cli') {
         if (!kimiNative.onHook(request.ref, request.body)) { request.respond({}); return; }
         if (request.body.hook_event_name !== 'UserPromptSubmit') { request.respond({}); return; }
@@ -851,7 +927,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         return;
       }
       // Запуск общей песочницы `own`: журнал за процесс CLI пишет хост — до разбора лентой, строки по порядку прихода.
-      if (request.journal === true) void hookJournal.append(request.ref, request.body);
+      if (request.journal === true || (request.body.hook_event_name === 'Notification'
+        && promptSession(request.ref)?.scheduledAgent === true)) void hookJournal.append(request.ref, request.body);
       void qwenBinding.onHook(request);
       readyJournal.onHook(request.ref);
       try {
@@ -876,8 +953,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     origin: () => hookServer.origin(),
     onSignedIn: (serverId) => toolsEndpoint.mcpServerChanged(serverId),
   });
-  // Маршруты канала агента, кроме `/agent/tools`, сессии `own` закрыты по её записи (задача 11.3): `/agent/tools` несёт
-  // нужные ей `report`, `check_inbox` и `wait_for`, а остальное там отказывает исполнитель инструментов по той же записи.
+  // Прямые маршруты канала проверяют запись сессии. В `/agent/tools` это делает исполнитель инструментов.
   const ownGuard = { authenticate: (req: IncomingMessage) => browserEndpoint.authenticate(req), isOwn: isOwnSessionRef };
   const hookServer = createHookServer({
     log,
@@ -963,6 +1039,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const consentsService = createConsentsService({
     home: parleyHome(),
     host: handle.context,
+    refuseScheduledPrompt,
     trust: { grant: (folder, by) => grantTrust(folder, by) },
     projectMcp: projectMcp.store,
     ...createHeldLaunchActions({
@@ -1032,6 +1109,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const opencodeEvents = createOpencodeBridge({
     log,
     hook: dispatchHook,
+    isScheduledSession,
+    refuseScheduledPrompt,
     // An event of the session makes the Chat feed poll its server now (spec 4.11).
     onSessionEvent: (ref) => void feedService.opencodePoll(ref).catch(() => {}),
   });
@@ -1046,8 +1125,15 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     turnEnd: (ref, binding, id, poison) => sessionsService.kimiUnloadTurnEnd(ref, binding, id, poison),
     reset: feedService.kimiNativeReset,
     requests: feedService.kimiNativeRequests,
+    refuseScheduledPrompt,
     activity: activityService.kimiActivity,
-    startupFailed: feedService.kimiNativeStartupFailed,
+    startupFailed: (ref, generation, message) => {
+      if (!isScheduledSession(ref)) {
+        feedService.kimiNativeStartupFailed(ref, generation, message);
+      } else if (activityService.waitingForScheduledStartup(ref)) {
+        failScheduledStartup(ref, hostText('boardScheduledKimiStartupFailed'));
+      }
+    },
     readyChanged: (ref) => wakeService.kimiReadyChanged(ref),
     fence: (ref) => { browserEndpoint.unregister(ref); toolsEndpoint.forget(ref); },
   });
@@ -1060,6 +1146,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     ended: feedService.grokJournalEnd,
     abandoned: feedService.grokJournalAbandon,
     card: feedService.grokJournalCard,
+    refuseScheduledPrompt,
     cardDone: feedService.grokJournalCardDone,
     activity: activityService.grokActivity,
     readyChanged: (ref) => wakeService.grokReadyChanged(ref),
@@ -1070,6 +1157,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     feed: feedService,
     observeAuth: authService.observeGrokAuth,
     activity: activityService.grokActivity,
+    refuseScheduledPrompt,
     onState: (ref, state) => {
       handle.context.broadcast('grok.stateChanged', { ref, state: grokSessionState(state) });
       if (state?.owner === 'chat' && !state.busy) wakeService.grokReadyChanged(ref);
@@ -1102,6 +1190,21 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       capacity: capacityService,
       consents: consentsService,
       projectMcp,
+      scheduledBoardStart: {
+        allowed: (ref, profile) => boardDispatcher.scheduledStartAllowed(ref, profile),
+        cancel: (ref, problem) => boardDispatcher.cancelScheduledStart(ref, problem),
+      },
+      legacyScheduledSession: (ref, session) => {
+        const runRef = `${ref.workId}/${ref.sessionId}`;
+        const row = sideDb.prepare(`
+          SELECT 1 FROM board_dispatch
+          WHERE work_project_path = ? AND work_id = ? AND run_ref = ? AND trigger = 'schedule'
+          LIMIT 1
+        `).get(ref.projectPath, ref.workId, runRef);
+        // A crash before runRef was saved, or pruning, can leave only the old timer brief.
+        // Its prefix may stop a launch; it never confers a launch profile.
+        return row !== undefined || /^Started by the schedule(?: |\()/u.test(session.task);
+      },
       hooks: hookServer,
       opencode: opencodeSupervisor,
       opencodeEvents,
@@ -1495,25 +1598,48 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       }),
     log: (line) => log.info(line),
   });
+  scheduledPromptDispatch.current = boardDispatcher;
   const sessionModeReady = async (entry: ProviderEntry, mode: 'session' | 'own' = 'session') => (await agentModesFor(entry, {
     ready: sessionReady, version: command => providerVersions.get(command), sandbox: () => ownSandboxProblem(ownSandboxGate),
     // Причина уходит в отказ `agents.runNow` и расписаний, а их зовёт окно.
     locale: handle.context.locale?.(),
   }))[mode];
+  const sessionScheduleProblem = (entry: ProviderEntry, projectPath: string) =>
+    scheduledSessionProblem(entry, projectPath);
   agentScheduler = createScheduler({
     store: agentSchedules,
     runs: agentRuns,
     cards: {
-      ready: async (provider, mode) => {
-        // Срок настал, пока песочницу ещё проверяют: отказ поставил бы расписание на паузу.
-        if (mode === 'own') await ownSandboxCheck?.done;
-        const registry = await loadProviders();
-        return Object.hasOwn(registry, provider) && (await sessionModeReady(registry[provider]!, mode)).ok;
-      },
       alive: id => dispatchStore.listByState([...ALIVE_STATES]).some(row => row.scheduleId === id),
-      start: (schedule, agentId, beforeInsert) => dispatchAgentCard(boardDispatcher, { ...schedule, agentId }, {
-        trigger: 'schedule', start: 'countdown', scheduleId: schedule.id, beforeInsert,
+      last: id => dispatchStore.listSchedule(id, 1)[0],
+      start: (schedule, agentId, beforeInsert, start) => dispatchAgentCard(boardDispatcher, { ...schedule, agentId }, {
+        trigger: 'schedule', start, scheduleId: schedule.id, beforeInsert,
       }),
+    },
+    ready: async (schedule, mode) => {
+      if (!worksService.snapshot().entries.some(entry => entry.projectPath === schedule.projectPath)) {
+        return { reason: 'target-unavailable', text: hostText('agentRunProjectUnknown') };
+      }
+      if (!schedule.task.trim() || schedule.task.length > AGENT_RUN_TASK_MAX || agentRunTaskHasNul(schedule.task)) {
+        return { reason: 'target-unavailable', text: hostText('scheduleTargetUnavailable') };
+      }
+      const registry = await loadProviders();
+      const entry = Object.hasOwn(registry, schedule.provider) ? registry[schedule.provider] : undefined;
+      if (entry === undefined) return { reason: 'target-unavailable', text: hostText('agentRunProviderUnknown', { provider: schedule.provider }) };
+      const modelError = schedule.model === null ? null : modelChoiceError(entry, schedule.model);
+      if (modelError !== null) return { reason: 'target-unavailable', text: modelError };
+      if (mode === 'session') {
+        const problem = await sessionScheduleProblem(entry, schedule.projectPath);
+        if (problem !== null) return { reason: 'session-unavailable', text: problem };
+      }
+      if (mode === 'reads') {
+        const reason = await agentRunReady(entry);
+        return reason === null ? null : { reason: 'target-unavailable', text: reason };
+      }
+      // Срок настал, пока песочницу ещё проверяют: отказ поставил бы расписание на паузу.
+      if (mode === 'own') await ownSandboxCheck?.done;
+      const status = await sessionModeReady(entry, mode);
+      return status.ok ? null : { reason: 'dispatch-failed', text: status.reason };
     },
     readAgent: (stem) => readParleyAgent(stem, agentRunsHome),
     // Семейство CLI провайдера из реестра: аккаунты и свои endpoint делят один бинарь, тревога `tool-escape` касается их всех.
@@ -1767,12 +1893,18 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       runs: agentRuns,
       providers: () => loadProviders(),
       ready: agentRunReady,
-      activity: { db: sideDb, dispatch: dispatchStore },
+      activity: {
+        db: sideDb,
+        dispatch: dispatchStore,
+        activityOf: ref => activityService.get(ref)?.activity ?? null,
+        heldFor: ref => consentsService.heldFor(ref),
+      },
       session: {
         dispatcher: boardDispatcher,
         readiness: sessionModeReady,
+        scheduledProblem: sessionScheduleProblem,
       },
-      schedules: { store: agentSchedules, rearm: () => agentScheduler?.rearm() },
+      schedules: { store: agentSchedules, rearm: agentScheduler.rearm, runNow: agentScheduler.runNow },
     },
     onMcpServerChanged: (id) => toolsEndpoint.mcpServerChanged(id),
     voice: {

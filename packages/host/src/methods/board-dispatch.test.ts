@@ -15,6 +15,7 @@ import { createBoardDispatcher } from '../board/dispatcher.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import { createParleyAgentsHandlers, dispatchAgentCard } from './parley-agents.js';
 import { agentModesFor, type AgentModeStatus } from '../parley-agents/agent-modes.js';
+import type { AgentSchedule } from '../parley-agents/schedule-rules.js';
 import { createScheduleStore } from '../parley-agents/schedules.js';
 import { createAgentRuns } from '../parley-agents/runs.js';
 import { createBacklogHandlers } from './backlog.js';
@@ -335,7 +336,7 @@ describe('board.dispatch methods', () => {
 });
 
 describe('agents.runNow session cards', () => {
-  async function sessionRun() {
+  async function sessionRun(provider: 'claude' | 'kimi' = 'claude') {
     const board = build();
     const home = process.env['PARLEY_HOME']!;
     const work = await createWork(project, { title: 'Work' });
@@ -347,11 +348,12 @@ describe('agents.runNow session cards', () => {
     const ready = vi.fn(async () => 'Reads unavailable');
     const handlers = createParleyAgentsHandlers(home, {
       runs: createAgentRuns({ db: openMemoryDb(), home, execute: vi.fn() }),
-      providers: async () => ({ claude: PROVIDERS.claude }), ready, projectKnown: p => p === project,
+      providers: async () => ({ [provider]: PROVIDERS[provider] }), ready, projectKnown: p => p === project,
       session: { readiness, dispatcher: board.dispatcher },
     });
     const params: Params<'agents.runNow'> = {
-      stem: 'reviewer', workId: work.work.id, projectPath: project, provider: 'claude', model: 'sonnet',
+      stem: 'reviewer', workId: work.work.id, projectPath: project, provider,
+      ...(provider === 'claude' ? { model: 'sonnet' } : {}),
       accept: ['run', 'card'], task: 'x'.repeat(125) + '\nReview the change.',
     };
     const run = (over: Partial<typeof params> = {}) => {
@@ -359,7 +361,23 @@ describe('agents.runNow session cards', () => {
       return (handlers['agents.runNow'] as unknown as (p: Params<'agents.runNow'>) => Promise<Result<'agents.runNow'>>)(input);
     };
     const snapshot = () => board.backlog['backlog.get']({ projectPath: project });
-    return { ...board, params, ready, readiness, run, snapshot };
+    const schedule = async () => {
+      const parsed = await readParleyAgent('reviewer', home);
+      if (parsed?.status !== 'valid') throw new Error('Expected a valid reviewer');
+      const at = new Date().toISOString();
+      const timer: AgentSchedule & { mode: 'session' } = {
+        id: 'daily', kind: 'timer', mode: 'session', columnKey: null, workId: work.work.id, projectPath: project,
+        agent: 'reviewer', agentHash: parsed.agent.hash, task: 'Scheduled review', provider, model: null, sessionAccess: 'full',
+        state: 'active', pauseReason: null, when: { every: 1440 }, name: null, nextDueAt: at,
+        expiresAt: new Date(Date.now() + 86_400_000).toISOString(), expiresDays: 7, everyMinutes: 1440,
+        startWithoutMe: false, maxMinutes: 10, failures: 0, createdAt: at, updatedAt: at,
+      };
+      board.schedules.insert(timer);
+      return (beforeInsert: () => void = () => {}, start: 'countdown' | 'now' = 'countdown') => dispatchAgentCard(board.dispatcher, { ...timer, agentId: 'parley:reviewer' }, {
+        trigger: 'schedule', scheduleId: timer.id, start, beforeInsert,
+      });
+    };
+    return { ...board, params, ready, readiness, run, snapshot, schedule };
   }
 
   it('creates the first New task file and only one dispatch for simultaneous requests', async () => {
@@ -389,14 +407,16 @@ describe('agents.runNow session cards', () => {
 
   it('creates a scheduled card in the saved workspace with the full countdown', async () => {
     const t = await sessionRun();
+    const dispatch = await t.schedule();
     const before = Date.now();
-    const card = await dispatchAgentCard(t.dispatcher, {
-      projectPath: project, workId: t.params.workId, agentId: 'parley:reviewer', task: 'Scheduled review', provider: 'claude',
-    }, { trigger: 'schedule', scheduleId: 'daily', start: 'countdown', beforeInsert: () => {} });
+    const card = await dispatch();
     const row = t.store.get(card.dispatchId);
     expect(row).toMatchObject({ trigger: 'schedule', scheduleId: 'daily', workId: t.params.workId, state: 'waiting', cardId: card.cardId });
     expect(Date.parse(row!.startAt)).toBeGreaterThanOrEqual(before + BOARD_START_DELAY_MS);
     expect((await t.snapshot()).items).toMatchObject([{ id: card.cardId, state: 'backlog', details: 'Scheduled review' }]);
+    expect(await t.methods['board.dispatch.list']({ projectPath: project })).toMatchObject([{ prompt: '' }]);
+    t.dispatcher.cancel(card.dispatchId);
+    await expect(t.methods['board.dispatch.retry']({ rowId: card.dispatchId })).rejects.toThrow('Use Run now');
   });
 
   it('a live manual Run of the same agent does not refuse its scheduled card', async () => {
@@ -404,20 +424,60 @@ describe('agents.runNow session cards', () => {
     const manual = await t.run();
     if (manual.kind !== 'card') throw new Error('Expected a card');
     await expect(t.run()).rejects.toMatchObject({ code: 'conflict' });
-    const scheduled = await dispatchAgentCard(t.dispatcher, {
-      projectPath: project, workId: t.params.workId, agentId: 'parley:reviewer', task: 'Scheduled review', provider: 'claude',
-    }, { trigger: 'schedule', scheduleId: 'daily', start: 'countdown', beforeInsert: () => {} });
+    const dispatch = await t.schedule();
+    const scheduled = await dispatch();
     expect(t.store.get(scheduled.dispatchId)).toMatchObject({ trigger: 'schedule', scheduleId: 'daily', state: 'waiting' });
     expect(t.store.get(manual.dispatchId)).toMatchObject({ trigger: 'run', state: 'waiting' });
   });
 
   it('a scheduled card checks the waiting limit before creating a file', async () => {
     const t = await sessionRun();
+    const dispatch = await t.schedule();
     vi.spyOn(t.store, 'waiting').mockReturnValue(BOARD_WAITING_MAX);
-    await expect(dispatchAgentCard(t.dispatcher, {
-      projectPath: project, workId: t.params.workId, agentId: 'parley:reviewer', task: 'Scheduled review', provider: 'claude',
-    }, { trigger: 'schedule', scheduleId: 'daily', start: 'countdown', beforeInsert: () => {} })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(dispatch()).rejects.toMatchObject({ code: 'conflict' });
     expect((await t.snapshot()).file.exists).toBe(false);
+  });
+
+  it('a requested scheduled run has no countdown', async () => {
+    const t = await sessionRun();
+    const dispatch = await t.schedule();
+    const before = Date.now();
+    const card = await dispatch(undefined, 'now');
+    const row = t.store.get(card.dispatchId);
+    expect(row).toMatchObject({ trigger: 'schedule', scheduleId: 'daily', provider: 'claude', model: null });
+    expect(Date.parse(row!.startAt)).toBeGreaterThanOrEqual(before);
+    expect(Date.parse(row!.startAt)).toBeLessThanOrEqual(Date.now());
+  });
+
+  it.each([
+    { provider: 'kimi', start: 'countdown', worktree: false },
+    { provider: 'kimi', start: 'now', worktree: false },
+    { provider: 'claude', start: 'countdown', worktree: true },
+  ] as const)('stores the Git worktree choice for a $provider timer ($start, worktree=$worktree)', async ({ provider, start, worktree }) => {
+    await promisify(execFile)('git', ['init', '-q', project]);
+    const t = await sessionRun(provider);
+    const dispatch = await t.schedule();
+    const card = await dispatch(undefined, start);
+    expect(t.store.get(card.dispatchId)).toMatchObject({ trigger: 'schedule', provider, workProjectPath: project, worktree });
+  });
+
+  it('keeps the worktree for a manual Kimi Session in Git', async () => {
+    await promisify(execFile)('git', ['init', '-q', project]);
+    const t = await sessionRun('kimi');
+    const card = await t.run();
+    if (card.kind !== 'card') throw new Error('Expected a card');
+    expect(t.store.get(card.dispatchId)).toMatchObject({ trigger: 'run', provider: 'kimi', worktree: true });
+  });
+
+  it('rolls back the generated card when the timer changes at delegation', async () => {
+    const t = await sessionRun();
+    const dispatch = await t.schedule();
+    const beforeInsert = vi.fn(() => {});
+    beforeInsert.mockImplementationOnce(() => {}).mockImplementationOnce(() => { t.schedules.update('daily', { task: 'Edited task' }); });
+    await expect(dispatch(beforeInsert)).rejects.toMatchObject({ code: 'conflict' });
+    expect(beforeInsert).toHaveBeenCalledTimes(2);
+    expect((await t.snapshot()).items).toEqual([]);
+    expect(t.store.listProject(project)).toEqual([]);
   });
 
   it('checks the reply capability, session readiness, active workspace and queue before creating a file', async () => {

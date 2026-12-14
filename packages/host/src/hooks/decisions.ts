@@ -2,8 +2,7 @@
  * Ответ удержанному хуку на решение человека из окна (план 2026-10-01, решение 4; формы проверены на
  * настоящем Claude Code). Чистая функция: ни часов, ни состояния.
  *
- * Рамка (Review Focus 5): `allow`/`deny` рождается только здесь и только из `FeedDecision`, который
- * пришёл запросом `feed.decide`. Всё, что хост отвечает хуку сам, — пустой `{}` (`EMPTY_HOOK_RESPONSE`).
+ * Ручной хук ждёт `feed.decide`. Для запланированного запуска хост может только отказать.
  */
 
 import type { FeedDecision } from '@parley/core';
@@ -30,6 +29,12 @@ const ACCEPT_EDITS = { type: 'setMode', mode: 'acceptEdits', destination: 'sessi
 
 function permissionOutput(decision: Record<string, unknown>): HookResponse {
   return { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } };
+}
+
+/** Отказ запланированному запуску возвращает только решение, без исходных аргументов. */
+export function scheduledHookDenial(event: HeldHookEvent): HookResponse {
+  return event === 'PermissionRequest' ? permissionOutput({ behavior: 'deny' })
+    : { hookSpecificOutput: { hookEventName: event, permissionDecision: 'deny' } };
 }
 
 /**

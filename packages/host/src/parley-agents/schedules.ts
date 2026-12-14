@@ -19,6 +19,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { RUN_MINUTES_MAX } from './runs.js';
 import { PAUSE_REASONS, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_STATES, type AgentSchedule, type PauseReason, type ScheduleState } from './schedule-rules.js';
 
+type SchedulePatch = Partial<Omit<AgentSchedule, 'sessionAccess'>> & { sessionAccess?: 'full' | null };
+
 export interface ScheduleStore {
   /** Все расписания по порядку создания. */
   list(): AgentSchedule[];
@@ -27,8 +29,8 @@ export interface ScheduleStore {
   workStatus(projectPath: string, workId: string): string | null;
   /** Бросает, если расписание с таким `id` уже есть. */
   insert(schedule: AgentSchedule): void;
-  /** Меняет только названные поля (кроме `id`); `updatedAt` без явного значения ставится по часам хранилища. Расписания нет — ничего не делает. */
-  update(id: string, patch: Partial<AgentSchedule>): void;
+  /** Меняет только названные поля (кроме `id`); `sessionAccess: null` сбрасывает согласие. `updatedAt` по умолчанию берётся из часов хранилища. */
+  update(id: string, patch: SchedulePatch): void;
   /** Удаляет только строку расписания; запуски остаются. */
   delete(id: string): void;
 }
@@ -49,6 +51,7 @@ interface Raw {
   work_id: string | null;
   expires_days: ScheduleExpiryDays;
   start_without_me: number;
+  session_access: string | null;
   max_minutes: number;
   state: string;
   pause_reason: string | null;
@@ -75,6 +78,7 @@ const COLUMNS = {
   workId: 'work_id',
   expiresDays: 'expires_days',
   startWithoutMe: 'start_without_me',
+  sessionAccess: 'session_access',
   maxMinutes: 'max_minutes',
   state: 'state',
   pauseReason: 'pause_reason',
@@ -129,6 +133,7 @@ function fromRaw(row: Raw): AgentSchedule {
     workId: row.work_id,
     expiresDays: row.expires_days,
     startWithoutMe: row.start_without_me === 1,
+    ...(row.kind === 'timer' && row.session_access === 'full' ? { sessionAccess: 'full' } : {}),
     maxMinutes: row.max_minutes,
     // неизвестное значение или числа, негодные правилам, — расписание на паузе, а не падение хоста
     state: knownState && knownReason && usableNumbers && usableTiming ? (row.state as ScheduleState) : 'paused',
@@ -160,7 +165,7 @@ export function createScheduleStore(db: DatabaseSync, now: () => number = Date.n
     },
     insert(schedule) {
       db.prepare(
-        `INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, model, every_minutes, max_minutes, state, pause_reason, next_due_at, expires_at, failures, created_at, updated_at, when_json, name, kind, column_key, work_id, expires_days, start_without_me) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, model, every_minutes, max_minutes, state, pause_reason, next_due_at, expires_at, failures, created_at, updated_at, when_json, name, kind, column_key, work_id, expires_days, start_without_me, session_access) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         schedule.id,
         schedule.agent,
@@ -185,6 +190,7 @@ export function createScheduleStore(db: DatabaseSync, now: () => number = Date.n
         schedule.workId,
         schedule.expiresDays,
         Number(schedule.startWithoutMe),
+        schedule.sessionAccess ?? null,
       );
     },
     update(id, patch) {

@@ -498,20 +498,22 @@ function totalsOf(stats: Record<string, { total: number; latestId: string | null
  */
 function windowMapBase(map: WorkMap, textMax: number, cuts: CutRecord[], omitted: Record<string, number>): WorkMap {
   const sessions = map.sessions.map((session) => {
-    let next: WorkSession = { ...session };
+    const { boardReports, ...next } = session;
     delete next.codexThreadBinding;
     delete next.codexHistoryThreadId;
     delete next.previousConversations;
     delete next.qwenTranscript;
     if (session.history.length > WINDOW_LIST_MAX) {
       omitted[`sessions.${session.id}.history`] = session.history.length - WINDOW_LIST_MAX;
-      next = { ...next, history: session.history.slice(-WINDOW_LIST_MAX) };
+      next.history = session.history.slice(-WINDOW_LIST_MAX);
     }
     if (session.artifacts.length > WINDOW_LIST_MAX) {
       omitted[`sessions.${session.id}.artifacts`] = session.artifacts.length - WINDOW_LIST_MAX;
-      next = { ...next, artifacts: session.artifacts.slice(0, WINDOW_LIST_MAX) };
+      next.artifacts = session.artifacts.slice(0, WINDOW_LIST_MAX);
     }
-    return capStrings(next, textMax, `sessions.${session.id}`, cuts);
+    const projected = capStrings(next, textMax, `sessions.${session.id}`, cuts);
+    // Снимки уже ограничены при хранении и идут в окно целиком.
+    return boardReports === undefined ? projected : { ...projected, boardReports };
   });
 
   const { decisionExports, planExports, ...base } = map;
@@ -813,7 +815,7 @@ export function projectWindowMail(map: WorkMap, captured: CapturedWindowMail, op
     const copy = <T>(value: T, max: number, path: string) => copyWindowSteps(value, max, path, cuts);
     const sessions: WorkSession[] = [];
     for (const session of map.sessions) {
-      const next = { ...session };
+      const { boardReports, ...next } = session;
       delete next.codexThreadBinding;
       delete next.codexHistoryThreadId;
       delete next.previousConversations;
@@ -826,7 +828,11 @@ export function projectWindowMail(map: WorkMap, captured: CapturedWindowMail, op
         omitted[`sessions.${session.id}.artifacts`] = session.artifacts.length - WINDOW_LIST_MAX;
         next.artifacts = session.artifacts.slice(0, WINDOW_LIST_MAX);
       }
-      sessions.push(yield* copy(next, textMax, `sessions.${session.id}`));
+      const sessionPath = `sessions.${session.id}`;
+      const projected = yield* copy(next, textMax, sessionPath);
+      sessions.push(boardReports === undefined ? projected : Object.freeze({
+        ...projected, boardReports: yield* copy(boardReports, Infinity, `${sessionPath}.boardReports`),
+      }));
     }
     if (map.decisionExports !== undefined && map.decisionExports.length > 0) omitted.decisionExports = map.decisionExports.length;
     const projectedWork = yield* copy(map.work, textMax, 'work');

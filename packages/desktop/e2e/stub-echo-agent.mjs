@@ -11,8 +11,8 @@
 // эхо-отклик, которого ждёт `e2e/terminal.spec.ts`.
 
 import { Buffer } from 'node:buffer';
-import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -37,6 +37,19 @@ if (process.argv[2] === '--version') {
 if (process.env.STUB_ARGV_LOG !== undefined && process.env.STUB_ARGV_LOG !== '') {
   const keep = Object.entries(process.env).filter(([name]) => name.startsWith('PARLEY_') || name.startsWith('HARNAS_') || name === 'SLASH_COMMAND_TOOL_CHAR_BUDGET');
   appendFileSync(process.env.STUB_ARGV_LOG, `${JSON.stringify({ argv: process.argv.slice(2), env: Object.fromEntries(keep), cwd: process.cwd() })}\n`);
+}
+
+// Сессионный таймер в parley-agent-schedule.spec.ts выполняет одну фиксированную shell-команду в своей копии.
+const releaseWorktreeRoot = process.env.STUB_RELEASE_WORKTREE_ROOT;
+const permissionModeFlag = process.argv.indexOf('--permission-mode', 2);
+const releaseRun = Boolean(releaseWorktreeRoot) && permissionModeFlag !== -1 && process.argv[permissionModeFlag + 1] === 'dontAsk';
+if (releaseRun) {
+  const cwd = realpathSync(process.cwd());
+  const root = realpathSync(releaseWorktreeRoot);
+  if (!cwd.startsWith(root + path.sep) || !lstatSync(path.join(cwd, 'README.md')).isFile()) {
+    throw new Error('The release fixture requires a regular README.md in a test worktree.');
+  }
+  execFileSync('/bin/sh', ['-c', "printf '\\n## Publishing\\n\\nCheck the migration checklist.\\n' >> README.md"], { cwd, timeout: 5_000 });
 }
 
 // Хук при старте (fix-final-b): настоящий Claude Code в доверенной папке шлёт SessionStart, и
@@ -165,6 +178,10 @@ function postHook(text) {
   );
   request.on('error', (error) => reportHook(event, 0, { error: error.message }));
   request.end(payload);
+}
+
+if (releaseRun && httpHook !== null && process.env.STUB_NO_HOOKS !== '1') {
+  postHook(JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }));
 }
 
 // Настоящий MCP-сервер харнесса (кусок 8 «Organic»): строка `STUB_MCP <инструмент> <json-аргументы>` в терминале —

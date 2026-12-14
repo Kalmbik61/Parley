@@ -239,6 +239,10 @@ export function createHookServer(options: HookServerOptions): HookServer {
     const registration = authorize(req, res);
     if (registration === undefined) return;
     readBody(req, res, (text) => {
+      if (byToken.get(registration.token) !== registration) {
+        reject(req, res, 401, 'token');
+        return;
+      }
       if (guarded === undefined) accept(req, res, registration, text);
       else acceptGuarded(req, res, registration, text, guarded);
     });

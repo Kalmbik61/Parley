@@ -12,7 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BROWSER_TOOL_HINTS, BROWSER_TOOL_LIMITS, BROWSER_TOOL_OPS, BROWSER_TOOLS, BROWSER_UNAVAILABLE, createBrowserTools, fence, PAGE_DATA_NOTE, pageData } from './browser-tools.js';
-import { createParleyServer } from './tools.js';
+import { createParleyServer, createToolRunner } from './tools.js';
 
 const TOKEN = 'ab'.repeat(32);
 const PAGE = 'http://localhost:5173/form';
@@ -49,14 +49,15 @@ afterEach(async () => {
 
 /** Клиент MCP к настоящему серверу Parley — с каналом агента (`url`) или без него (`null`). */
 async function connect(url: string | null): Promise<Client> {
-  const parley = createParleyServer({
+  const context = {
     projectPath: '/no/such/project',
     workId: 'w-0001',
     workDir: '/no/such/project/.parley/works/w-0001',
     sessionId: 's-01',
     channel: false,
     ...(url === null ? {} : { agent: { url, token: TOKEN } }),
-  });
+  };
+  const parley = createParleyServer(context, createToolRunner({ ...context, sessionId: null }));
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test', version: '0.0.0' });
   await Promise.all([client.connect(clientTransport), parley.connect(serverTransport)]);

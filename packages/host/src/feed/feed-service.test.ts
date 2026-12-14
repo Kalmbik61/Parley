@@ -141,6 +141,45 @@ function send(body: Record<string, unknown>) {
   return request;
 }
 
+describe('scheduled prompt refusal', () => {
+  it.each(['claude', 'codex'])('denies a %s hook immediately and leaves a manual neighbor interactive', async provider => {
+    const manual = { ...REF, sessionId: 's-999' };
+    fakes = fakeFeedDeps([{ ref: REF, provider }, { ref: manual, provider }]);
+    const refuse = vi.fn<(ref: SessionRef, kind: string) => boolean>(ref => ref.sessionId === REF.sessionId);
+    start({ refuseScheduledPrompt: refuse });
+    const body = permission('Bash', { command: 'private tool argument' });
+    const scheduled = hookRequest(body);
+    expect(service.refuseScheduledHook(scheduled)).toBe(true);
+    expect(scheduled.responses).toEqual([{
+      hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny' } },
+    }]);
+    expect(refuse.mock.calls).toEqual([[REF, 'approval']]);
+    expect(service.peekAttention(REF)).toEqual([]);
+
+    const human = hookRequest(body, manual);
+    expect(service.refuseScheduledHook(human)).toBe(false);
+    service.onHook(human);
+    expect(human.responses).toEqual([]);
+    expect((await service.snapshot(manual)).items).toContainEqual(expect.objectContaining({ kind: 'permission', state: 'pending' }));
+  });
+
+  it.each([
+    { body: pre('q', 'AskUserQuestion', { questions: QUESTIONS }), kind: 'question', reply: {
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+    } },
+    { body: { hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'private tool argument' }, kind: 'approval', reply: {} },
+    { body: { hook_event_name: 'Notification', notification_type: 'elicitation_dialog' }, kind: 'question', reply: {} },
+  ] as const)('consumes $body.hook_event_name before a card or notification', ({ body, kind, reply }) => {
+    const refuse = vi.fn<(ref: SessionRef, kind: string) => boolean>(() => true);
+    start({ refuseScheduledPrompt: refuse });
+    const request = hookRequest(body);
+    expect(service.refuseScheduledHook(request)).toBe(true);
+    expect(request.responses).toEqual([reply]);
+    expect(refuse.mock.calls).toEqual([[REF, kind]]);
+    expect(service.peekAttention(REF)).toEqual([]);
+  });
+});
+
 const feedChanged = (client: ReturnType<typeof fakeClient>): Array<EventData<'feed.changed'>> =>
   client.sent
     .filter((message) => 'event' in message && message.event === 'feed.changed')

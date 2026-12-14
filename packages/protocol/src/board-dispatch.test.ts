@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BOARD_DISPATCH_FEATURE, boardDispatchMethodSchemas, dispatchView } from './board-dispatch.js';
 import { METHODS } from './methods.js';
-import { REMOTE_METHODS } from './remote/allowlist.js';
+import { isRemoteForbidden, REMOTE_METHODS } from './remote/allowlist.js';
 
 const delegate = {
   projectPath: '/p', workProjectPath: '/p', cardId: 'b-001', workId: 'w-0001',
@@ -38,6 +38,15 @@ describe('board.dispatch schemas', () => {
   });
   it('is registered in METHODS', () => {
     for (const name of Object.keys(s)) expect(METHODS).toHaveProperty(name);
+  });
+  it('resultDiff is local and accepts only a dispatch row ID', () => {
+    const method = 'board.dispatch.resultDiff';
+    expect(METHODS[method].safeParse({ rowId: 'bd7' }).success).toBe(true);
+    for (const extra of [{ projectPath: '/p' }, { ref: 'HEAD' }, { path: 'README.md' }]) {
+      expect(METHODS[method].safeParse({ rowId: 'bd7', ...extra }).success).toBe(false);
+    }
+    expect(METHODS[method].safeParse({ rowId: 'HEAD' }).success).toBe(false);
+    expect(isRemoteForbidden(method)).toBe(true);
   });
 });
 

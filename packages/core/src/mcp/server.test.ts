@@ -18,17 +18,19 @@ import {
   transitionSession,
 } from '../work/map.js';
 import { activityOf } from '../work/activity.js';
+import { boardMetaPath } from '../work/board-meta.js';
+import { compactWorkMap, mailWorkMap, mailWorkMapCooperative } from '../work/context-pages.js';
 import { openEvents } from '../work/events.js';
 import { planLaunch } from '../work/launch.js';
 import { reservePlanEffects } from '../work/plan-effects.js';
 import { PROPOSAL_TEXT_MAX, resolveProposal, setProposal } from '../work/proposals.js';
 import { addRoom, archiveRoom } from '../work/rooms.js';
 import type { SessionNeed } from '../work/stuck.js';
-import { createWork, readMap, readStoredMap, replaceStoredMap, updateMap, workPaths, workVersion } from '../work/store.js';
+import { createWork, readMap, readStoredMap, replaceStoredMap, sharedProjectPaths, updateMap, workPaths, workVersion } from '../work/store.js';
 import { decisionsOf, participantLabel, threadOf } from '../work/thread.js';
 import { HUMAN, type PlanDraft, type RoomPlan, type WindowWorkMap, type WorkMap } from '../work/types.js';
 import { addBacklogItem, readBacklog } from '../work/backlog.js';
-import { boardTake, readBoardItems } from '../work/board.js';
+import { boardMove, boardTake, readBoardItems } from '../work/board.js';
 import { listBacklogSuggestions } from '../work/backlog-suggestions.js';
 import { acceptMemorySuggestion, listMemorySuggestions, listUndoableMemory } from '../work/memory-suggestions.js';
 import { undoProjectMemory } from '../work/project-memory.js';
@@ -46,7 +48,7 @@ import {
   waitTimeoutMs,
   type ToolRunner,
 } from './tools.js';
-import { storeLetterReads, writeLetters, type NewLetter } from '../work/letter-store.js';
+import { mapLetterReader, storeLetterReads, writeLetters, type NewLetter } from '../work/letter-store.js';
 import { workDb } from '../work/db.js';
 import { AGENT_PROPOSALS_MAX, listAgentProposals } from '../parley-agents/proposals.js';
 import { agentFileText } from '../parley-agents/file.js';
@@ -3795,6 +3797,107 @@ describe('карточки доски в MCP', () => {
     expect(await stateOf('b-001')).toBe('review');
   });
 
+  it('снимок сдачи переживает отчёт по другой карточке и повторный Review', async () => {
+    const client = await connect('s-01');
+    for (const title of ['First', 'Second', 'Third', 'Foreign']) await addBacklogItem(project, { title });
+    for (const id of ['b-001', 'b-002', 'b-003']) await boardTake(project, id, `${workId}/s-01`);
+    await boardTake(project, 'b-004', `${workId}/s-02`);
+    const summary = `Первая сдача\n${'я'.repeat(18_000)}`;
+    const artifacts = [{ kind: 'log', path: 'logs/first.txt' }];
+    const first = await callOk(client, 'report', { status: 'done', summary, artifacts, backlog: ['b-001', 'b-003', 'b-004', 'b-099'] });
+    expect(first.backlog).toEqual({ review: ['b-001', 'b-003'], skipped: [{ id: 'b-004', reason: 'not-yours' }, { id: 'b-099', reason: 'missing' }] });
+    const rows = (await readBoardItems(project)).items;
+    const firstReview = rows[0]?.review;
+    expect(firstReview).toEqual(expect.any(String));
+    expect(rows[2]?.review).toBe(firstReview);
+    const next = await callOk(client, 'report', { status: 'done', summary: 'Вторая сдача', backlog: ['b-001', 'b-002'] });
+    expect(next.backlog).toEqual({ review: ['b-002'], skipped: [{ id: 'b-001', reason: 'already' }] });
+    const secondReview = (await readBoardItems(project)).items[1]?.review;
+    expect(secondReview).toEqual(expect.any(String));
+    const retry = await callOk(client, 'report', { status: 'done', summary: 'Повторный вызов', backlog: ['b-001'] });
+    expect(retry.backlog).toEqual({ review: [], skipped: [{ id: 'b-001', reason: 'already' }] });
+    await boardMove(project, 'b-001', 'in-progress');
+    await callOk(client, 'report', { status: 'done', summary: 'После возврата', backlog: ['b-001'] });
+    const newReview = (await readBoardItems(project)).items[0]?.review;
+    expect(newReview).toEqual(expect.any(String));
+    expect(newReview).not.toBe(firstReview);
+
+    const expected = [
+      { cardIds: ['b-001', 'b-003'], reviewAt: firstReview, summary, artifacts },
+      { cardIds: ['b-002'], reviewAt: secondReview, summary: 'Вторая сдача', artifacts: [] },
+      { cardIds: ['b-001'], reviewAt: newReview, summary: 'После возврата', artifacts: [] },
+    ];
+    const row = workDb().prepare("SELECT json FROM entries WHERE project_path = ? AND work_id = ? AND kind = 'session' AND key = 's-01'").get(project, workId);
+    expect(JSON.parse(String(row?.json)).boardReports).toEqual(expected);
+    const stored = readStoredMap(project, workId);
+    expect(session(stored, 's-01').boardReports).toEqual(expected);
+    const letters = mapLetterReader(stored);
+    for (const window of [compactWorkMap(stored, { messageBytes: 0 }, letters), mailWorkMap(stored, letters), await mailWorkMapCooperative(stored, letters)]) {
+      expect(session(window, 's-01').boardReports).toEqual(expected);
+    }
+    expect((await readFile(boardMetaPath(await sharedProjectPaths(project)), 'utf8'))).not.toContain('Первая сдача');
+    expect(JSON.stringify(await callOk(client, 'get_map', { field: 'sessions' }))).not.toContain('boardReports');
+    expect(JSON.stringify(await callOk(client, 'get_map', { session: 's-01' }))).not.toContain('boardReports');
+  });
+
+  it('снимок сдачи ограничен числом и байтами без обрезки текста', async () => {
+    const client = await connect('s-01');
+    await addBacklogItem(project, { title: 'Card' });
+    await boardTake(project, 'b-001', `${workId}/s-01`);
+    const older = Array.from({ length: 10 }, (_, i) => ({
+      cardIds: ['b-002'], reviewAt: new Date(Date.parse(AT) + i).toISOString(), summary: `Отчёт ${i}`, artifacts: [],
+    }));
+    await updateMap(project, workId, map => { session(map, 's-01').boardReports = older; });
+    await callOk(client, 'report', { status: 'done', summary: 'Новая сдача', backlog: ['b-001'] });
+    const kept = session(readStoredMap(project, workId), 's-01').boardReports!;
+    expect(kept).toHaveLength(10);
+    expect(kept.slice(0, 9)).toEqual(older.slice(1));
+    expect(kept[9]?.summary).toBe('Новая сдача');
+
+    await boardMove(project, 'b-001', 'in-progress');
+    const summary = 'я'.repeat(32_670);
+    await callOk(client, 'report', { status: 'done', summary, backlog: ['b-001'] });
+    const withinBudget = session(readStoredMap(project, workId), 's-01').boardReports!;
+    expect(withinBudget.length).toBeLessThan(kept.length);
+    expect(Buffer.byteLength(JSON.stringify(withinBudget), 'utf8')).toBeLessThanOrEqual(64 * 1024);
+    expect(withinBudget.at(-1)?.summary).toBe(summary);
+
+    await boardMove(project, 'b-001', 'in-progress');
+    const oversize = 'я'.repeat(32_768);
+    const reply = await callOk(client, 'report', { status: 'done', summary: oversize, backlog: ['b-001'] });
+    expect(reply.backlog).toEqual({ review: ['b-001'], skipped: [] });
+    const stored = session(readStoredMap(project, workId), 's-01');
+    expect(stored.summary).toBe(oversize);
+    expect(stored.boardReports).toEqual(withinBudget);
+  });
+
+  it('ошибка записи снимка сдачи сохраняет успешный отчёт и переход в Review', async () => {
+    await addBacklogItem(project, { title: 'Card' });
+    await boardTake(project, 'b-001', `${workId}/s-01`);
+    workDb().exec(`CREATE TRIGGER reject_board_reports BEFORE INSERT ON entries
+      WHEN json_type(NEW.json, '$.boardReports') IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'snapshot unavailable'); END`);
+    const reply = await callOk(await connect('s-01'), 'report', { status: 'done', summary: 'Готово', backlog: ['b-001'] });
+    expect(reply).toMatchObject({ status: 'done', summary: 'Готово', backlog: { review: ['b-001'], skipped: [] } });
+    expect(await stateOf('b-001')).toBe('review');
+    expect(session(readStoredMap(project, workId), 's-01')).toMatchObject({ result: 'done', summary: 'Готово' });
+    expect(session(readStoredMap(project, workId), 's-01').boardReports).toBeUndefined();
+  });
+
+  it('старые карты и непригодные снимки сдачи читаются без ложных совпадений', () => {
+    const map = readStoredMap(project, workId);
+    const author = session(map, 's-01');
+    expect(author).not.toHaveProperty('boardReports');
+    const valid = { cardIds: ['b-001'], reviewAt: AT, summary: 'Принято', artifacts: [] };
+    Object.assign(author, { boardReports: [valid, { ...valid, cardIds: ['b-002'], summary: 'В тот же момент' },
+      { ...valid, cardIds: ['b-001', 'b-001'] }, { ...valid, cardIds: ['not-a-card'] }, { ...valid, reviewAt: 'yesterday' },
+      { ...valid, artifacts: [{ kind: 'log', path: '../outside.txt' }] }, { ...valid, summary: null }, null] });
+    replaceStoredMap(project, workId, map);
+    expect(session(readStoredMap(project, workId), 's-01').boardReports).toEqual([
+      valid, { ...valid, cardIds: ['b-002'], summary: 'В тот же момент' },
+    ]);
+  });
+
   it('report done от участника комнаты, взявшей карточку, тоже переводит её', async () => {
     await updateMap(project, workId, current => {
       addSession(current, { provider: 'claude', label: 'второй', task: 'делать' });
@@ -3805,6 +3908,9 @@ describe('карточки доски в MCP', () => {
     const reply = await callOk(await connect('s-02'), 'report', { status: 'done', summary: 'готово', backlog: ['b-001'] });
     expect(reply.backlog).toEqual({ review: ['b-001'], skipped: [] });
     expect(await stateOf('b-001')).toBe('review');
+    const map = readStoredMap(project, workId);
+    expect(session(map, 's-01').boardReports).toBeUndefined();
+    expect(session(map, 's-02').boardReports).toEqual([expect.objectContaining({ cardIds: ['b-001'], summary: 'готово' })]);
   });
 
   it('report done от участника архивной комнаты карточку не двигает', async () => {

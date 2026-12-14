@@ -41,6 +41,7 @@ import {
   ownsHookToken,
   resumeCommand,
   startCommand,
+  substituteArgs,
   type EffortLevel,
   type ProviderEntry,
   type RunnerSubstitutions,
@@ -49,7 +50,7 @@ import { prepareSessionRole, sessionRole, roleId, assertRoleDelivery, projectSki
 import type { RoleCatalog } from '../roles/types.js';
 import type { RequiredRolePermissions } from '../roles/catalog.js';
 import { CHANNEL_VALUE, NO_CHANNEL_WARNING } from './channel.js';
-import { loadBrief, writeBrief } from './brief.js';
+import { loadBrief, loadScheduledBrief, writeBrief } from './brief.js';
 import { BROWSER_PRIORITY_RULE, CODEX_APPROVAL_GUIDANCE, CODEX_TOOL_EXAMPLES, OPENCODE_TOOL_EXAMPLES, linkedSettingsRule, systemGuidance } from './guidance.js';
 import { assignmentsBlock } from './plan-tasks.js';
 import { readGlobalParleyMd, readParleyMd } from './parley-md.js';
@@ -62,8 +63,9 @@ import { confirmedCodexConversationId, rememberConfirmedCodexConversation } from
 import { NEW_LABEL } from './names.js';
 import { CLAUDE_MCP_AUTO_BACKGROUND_MS, mcpConfig, mcpConfigValue, writeMcpConfig, type AgentChannel } from './mcp-config.js';
 import { finishSession, linkProviderSession, type FinishOptions, type MetricsRoots } from './metrics.js';
-import { packetBridgeCommand, writeSessionSettings, writeWorkSettings } from './settings-file.js';
+import { packetBridgeCommand, readClaudeSettings, writeSessionSettings, writeWorkSettings } from './settings-file.js';
 import { isOwnSession, OWN_GUIDANCE, ownDenyRules } from './own-session.js';
+import { assertScheduledPromptPosition, scheduledClaudeProfile, scheduledClaudeProjectTrusted, scheduledRunnerTemplate } from './scheduled-session.js';
 import { OWN_SANDBOX_ENV } from './own-adapter.js';
 import { OWN_CODEX_DEFERRED_TOOLS } from './own-codex.js';
 import { ownKimiMcp } from './own-kimi.js';
@@ -161,6 +163,8 @@ export interface LaunchOptions {
    * `enabledMcpjsonServers` и `disabledMcpjsonServers`. Файл тогда всегда свой у сессии. Нет поля или пусто — ключей нет.
    */
   projectMcp?: { enabled: readonly string[]; disabled: readonly string[] };
+  /** Names of native Claude MCP servers already configured for this launch by the user. */
+  scheduledClaudeMcpServers?: readonly string[];
   /**
    * Режим одобрений пишущих ролей Codex, который хост выбрал после пробы версии (`auto` ниже `CODEX_AUTO_MIN_VERSION`
    * идёт как `terminal`). Нет поля — режим из настроек запуска (`codexWriteApprovals`).
@@ -332,6 +336,12 @@ function conversationRoots(entry: ProviderEntry): string[] {
  */
 type LaunchMode = 'launch' | 'resume' | 'new';
 
+function scheduledClaudeTrustError(): Error {
+  return Object.assign(new Error('Could not confirm trust for the project in the scheduled Claude Code profile.'), {
+    code: 'scheduled-claude-trust',
+  });
+}
+
 /** Общая часть запуска и возобновления: конфиг MCP, подстановки, команда. */
 async function plan(
   projectPath: string,
@@ -346,6 +356,10 @@ async function plan(
   // Ревизия агента — из карты, не на каждый запуск: меняет её только замена агента (спека передачи сессии 6.1).
   const agentRevision = session.agentRevision ?? undefined;
   let entry = await entryOf(session.provider);
+  const scheduled = session.scheduledAgent === true;
+  if (scheduled && (session.origin !== 'board' || session.workspace !== undefined)) {
+    throw new Error('The scheduled session could not be verified.');
+  }
   // Общая песочница (задача 12.5): дом CLI новый и пустой. Настройки, навыки, плагины и доверие человека этому запуску не
   // нужны и не читаются, навигатор скиллов — тоже: инструмента `Skill` и `find_skill` у сессии `own` нет.
   const shared = isOwnSession(session) && options.ownSandbox === true;
@@ -361,6 +375,14 @@ async function plan(
   if (incompatibility !== null) throw new Error(incompatibility);
   const paths = workPaths(projectPath, workId);
   const cwd = session.workspace?.path ?? session.worktree?.path ?? projectPath;
+  const scheduledCodex = scheduled && entry.id === 'codex';
+  const scheduledClaude = scheduled && isClaudeCode(entry);
+  if (scheduledClaude && !(await scheduledClaudeProjectTrusted(entry, projectPath, cwd, { allowParleyGrant: true }))) {
+    throw scheduledClaudeTrustError();
+  }
+  if (scheduledCodex && (options.trust?.project !== await realpath(projectPath) || options.trust?.cwd !== await realpath(cwd))) {
+    throw new Error('Trust the project folder in Parley before starting a scheduled Codex session.');
+  }
   // Read-only Codex ограничивает запись, но не чтение вне cwd; чтение только артефактов — правило брифа, не граница изоляции чтения.
   const workspace = session.workspace;
   // Claude с адресом (GLM, свой провайдер) — только `own` и только под общей песочницей: на границе этапа 11 он не проверялся.
@@ -391,12 +413,29 @@ async function plan(
   if (grok && options.grokAcp !== true) throw new Error('Grok Build sessions require the Parley host ACP runtime.');
   if (grok && role.readOnly) throw new Error('Grok Build does not support read-only roles.');
   if (grok && role.warnings.some(warning => warning.code === 'role-missing')) throw new Error('The saved Grok role could not be verified.');
+  if (scheduled && (
+    sessionRole(session)?.source !== 'parley' || role.role?.source !== 'parley' ||
+    role.role.prompt.trim() === '' || options.forkFrom !== undefined
+  )) {
+    throw new Error('The scheduled Parley role can no longer be verified.');
+  }
   if (workspace && role.nativeAgent !== null) throw new Error('confinement-unavailable: autonomous roles must be delivered as text');
+
+  const scheduledPositionalPrompt = scheduledCodex || scheduledClaude;
+  if (scheduledPositionalPrompt) assertScheduledPromptPosition(entry, role);
+  const scheduledKind = scheduledCodex ? 'codex' : scheduledClaude ? 'claude'
+    : scheduled && entry.runner.mcpConfig === 'qwen-system-settings' ? 'qwen'
+    : scheduled && entry.runner.mcpConfig === 'opencode-server' ? 'opencode' : undefined;
+  const scheduledStart = scheduledKind === undefined ? undefined : scheduledRunnerTemplate(entry.runner.args ?? [], scheduledKind);
+  const scheduledResume = scheduledKind === undefined ? undefined : scheduledRunnerTemplate(entry.runner.resumeArgs ?? [], scheduledKind);
+  if (scheduledStart !== undefined && scheduledResume !== undefined) {
+    entry = { ...entry, runner: { ...entry.runner, args: scheduledStart.args, resumeArgs: scheduledResume.args } };
+  }
 
   // Тихий старт: задачи у сессии нет — бриф уходит контекстом в системный
   // промпт, а не первым сообщением, и агент ждёт запроса пользователя
   // (план от 2026-09-06, раздел B).
-  const quiet = session.task === '';
+  const quiet = !scheduled && session.task === '';
 
   // Продолжать нечего, пока id сессии у провайдера неизвестен: такой запуск —
   // новый процесс по тому же брифу, запись в карте остаётся прежней. Id Claude Code харнесс выдаёт
@@ -416,6 +455,10 @@ async function plan(
 
   // Navigator launches isolate the generated settings file per session; off keeps the work path.
   const template = (resuming ? entry.runner.resumeArgs : entry.runner.args) ?? [];
+  const scheduledRunner = resuming ? scheduledResume : scheduledStart;
+  if (scheduledCodex && !resuming && template[0] === 'resume') {
+    throw new Error('The scheduled Codex start template must start a new conversation.');
+  }
 
   // Звонок доходит только туда, куда уехал флаг канала: без `{channel}` в
   // шаблоне ставить `PARLEY_CHANNEL` некому и незачем.
@@ -473,12 +516,13 @@ async function plan(
   let disablePlugins: string[] = [];
   const claudeConfigDir = claudeConfigEnv ? path.resolve(cwd, claudeConfigEnv) : path.join(process.env.HOME ?? homedir(), '.claude');
   // Доверие к папке у Claude Code — отметкой в файле состояния профиля, флага у него нет (спека мобильного приложения,
-  // 4.2; у Codex — `{trust}` выше). Только папка проекта с записью в `trust.json`; сбой записи — строка в лог, не отказ.
+  // 4.2; у Codex — `{trust}` выше). Сессии таймера продолжают запуск только при подтверждённом доверии профиля.
   if (isClaudeCode(entry) && !shared) {
-    const accepted = await syncClaudeTrust(projectPath, {
+    const accepted = await syncClaudeTrust(projectPath, scheduledClaude ? scheduledClaudeProfile(entry, cwd) : {
       configDir: claudeConfigEnv ? path.resolve(cwd, claudeConfigEnv) : undefined,
       home: process.env.HOME ?? homedir(),
     });
+    if (scheduledClaude && !(await scheduledClaudeProjectTrusted(entry, projectPath, cwd))) throw scheduledClaudeTrustError();
     warnings.push(...accepted.warnings);
   }
   if (skillNavigator && isClaudeCode(entry)) {
@@ -570,16 +614,18 @@ async function plan(
   if (role.nativeAgent !== null) subs.agent = role.nativeAgent;
   // Под общей песочницей родной песочницы Codex нет: режим целиком задаёт аргумент адаптера.
   if (!sharedCodex && (workspace || role.sandboxMode !== null)) subs.sandbox = `sandbox_mode=${JSON.stringify(workspace ? workspace.kind === 'clone' ? 'workspace-write' : 'read-only' : role.sandboxMode)}`;
+  if (scheduledCodex) subs.sandbox = `sandbox_mode=${JSON.stringify(role.readOnly ? 'read-only' : 'danger-full-access')}`;
   // Политика одобрений Codex — по роли и режиму, одинаково при запуске и `resume` (спека 2026-10-21, 5.1); доверие — как выдал хост.
   if (entry.id === 'codex' && !sharedCodex) {
-    subs.approvals = workspace ? ['-c', 'approval_policy="never"', ...(workspace.kind === 'clone'
+    subs.approvals = scheduledCodex ? ['-c', 'approval_policy="never"']
+      : workspace ? ['-c', 'approval_policy="never"', ...(workspace.kind === 'clone'
       ? ['-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true'] : [])]
       : codexPolicyArgs(role, writeApprovals);
     if (trust !== undefined) subs.trust = trust;
   }
   if ((workspace ? workspace.kind === 'artifacts' : role.readOnly) && isClaudeCode(entry)) subs.disallowedTools = workspace?.kind === 'artifacts' ? 'Edit,Write,NotebookEdit,Bash' : 'Edit,Write,NotebookEdit';
   assertRoleDelivery(entry, role, [template]);
-  if (entry.id === 'codex' && !workspace && !role.readOnly && role.sandboxMode === 'workspace-write' && session.worktree && template.includes('{approvals}')) {
+  if (entry.id === 'codex' && !scheduledCodex && !workspace && !role.readOnly && role.sandboxMode === 'workspace-write' && session.worktree && template.includes('{approvals}')) {
     const roots = await prepareWorktreeGitWrites(projectPath, workId, session.id, session.worktree);
     subs.approvals = [...(subs.approvals ?? []), '-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`];
   }
@@ -591,15 +637,21 @@ async function plan(
     if (lean && isClaudeCode(entry) && !shared) {
       disablePlugins = [...new Set([...disablePlugins, ...(await readUserPluginIds(cwd, claudeConfigDir))])];
     }
+    const customSettings = scheduledRunner?.settings;
     subs.settingsFile = await writeWorkSettings(projectPath, workId, {
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
       // Файл с мостом пакета — свой у сессии: общий файл работы отдал бы мост сессиям, которым он не положен.
-      ...(skillNavigator || lean || workspace || hasProjectMcp || packetBridge !== undefined ? { sessionId: session.id } : {}),
+      ...(skillNavigator || lean || scheduledClaude || workspace || hasProjectMcp || packetBridge !== undefined ? { sessionId: session.id } : {}),
       // Сессия `own` не берёт серверы `.mcp.json`: у неё один сервер Parley и `--strict-mcp-config`.
       ...(hasProjectMcp && !own ? { projectMcp: options.projectMcp } : {}),
       // Только провайдер `claude`: GLM и прочие аккаунты на том же CLI срез не затрагивает.
       ...(packetBridge === undefined ? {} : { packetBridge: packetBridgeCommand(packetBridge.launcher, packetBridge.url, 'PARLEY_HOOK_TOKEN') }),
       ...(workspace ? { autonomous: true } : {}),
+      ...(scheduledClaude ? { scheduled: {
+        readOnly: role.readOnly,
+        ...(options.scheduledClaudeMcpServers === undefined ? {} : { mcpServers: options.scheduledClaudeMcpServers }),
+        ...(customSettings === undefined ? {} : { base: await readClaudeSettings(customSettings, cwd) }),
+      } } : {}),
       ...(own ? { own: { deny: await ownDenyRules(workspace!.path) } } : {}),
       ...(shared ? { sharedSandbox: true } : {}),
       ...(disablePlugins.length > 0 ? { disablePlugins } : {}),
@@ -617,9 +669,8 @@ async function plan(
         : { model: options.model ?? session.model ?? entry.runner.settingsModel }),
     });
   }
-  // Qwen Code: сервер `parley` и хуки — в системном файле настроек сессии (спека 2026-11-11, 3.3). Режим одобрений —
-  // стартовый `auto` у каждой сессии, новой и продолженной (решение DA1, спека 2026-11-12, 9.2); `--yolo` — никогда. Режим,
-  // переключённый внутри TUI, Parley не запоминает: следующий запуск снова стартует с `auto`.
+  // Qwen Code: сервер `parley` и хуки — в системном файле настроек сессии (спека 2026-11-11, 3.3). Обычная сессия
+  // начинает с `auto`; пишущая сессия по расписанию использует `yolo` при старте и продолжении.
   let qwenSettingsFile: string | undefined;
   if (sharedQwen) {
     // Файл запуска встал бы на место настроек администратора, а читать их профиль не даёт: молча их не теряем.
@@ -638,14 +689,14 @@ async function plan(
     if (written.kept.length > 0) {
       warnings.push(`The Qwen system settings file sets ${written.kept.join(', ')}; Parley keeps the administrator's value instead of its default.`);
     }
-    subs.approvalMode = 'auto';
+    subs.approvalMode = scheduled && !role.readOnly ? 'yolo' : 'auto';
   }
   if (skillList === 'removed') subs.skillCatalog = CODEX_SKILL_CATALOG_OVERRIDE;
   // Хуки Codex — только в режиме `parley` настройки `codexWriteApprovals` (спека 2026-10-21, 5.2): без доверия в `/hooks`
   // Codex остановил бы старт экраном ревью, а в `auto` хук `PermissionRequest` шёл бы раньше авторевьюера.
   if (
     entry.id === 'codex' &&
-    !workspace && writeApprovals === 'parley' &&
+    !scheduled && !workspace && writeApprovals === 'parley' &&
     options.hookUrl !== undefined &&
     options.codexHookCommand !== undefined
   ) {
@@ -731,7 +782,7 @@ async function plan(
       // забылось бы. Несут их лишь раннеры с `{systemPrompt}`/`{developerInstructions}`; у остальных блока нет
       // (известное ограничение), и задание доходит письмом и чтением `plan_tasks`.
       assignments: assignmentsBlock(map, session.id),
-      bridge: [entry.id === 'codex' && !workspace ? CODEX_APPROVAL_GUIDANCE : '', entry.id === 'codex' && !own ? CODEX_TOOL_EXAMPLES : '', sharedCodex && options.ownToolsDeferred === true ? OWN_CODEX_DEFERRED_TOOLS : '', opencode ? OPENCODE_TOOL_EXAMPLES : '', bridge].filter(Boolean).join('\n\n'),
+      bridge: [entry.id === 'codex' && !scheduledCodex && !workspace ? CODEX_APPROVAL_GUIDANCE : '', entry.id === 'codex' && !own ? CODEX_TOOL_EXAMPLES : '', sharedCodex && options.ownToolsDeferred === true ? OWN_CODEX_DEFERRED_TOOLS : '', opencode ? OPENCODE_TOOL_EXAMPLES : '', bridge].filter(Boolean).join('\n\n'),
       links,
       // Правило — только там, где у агента есть `browser_open`: канал выдан и сервер MCP доходит шаблоном с `{mcpConfig}`.
       ...(options.agent !== undefined && mcpRoute && !own ? { browser: BROWSER_PRIORITY_RULE } : {}),
@@ -770,7 +821,7 @@ async function plan(
     // комнаты, роли, решения) — одна строка с новой ревизией и отсылкой к карте. Без изменений и без нового
     // поручения указатель на письма уходит как был, и повторного подбора скилла ему не навязывают.
     let notice = '';
-    if (!quiet && (template.includes('{prompt}') || kimi || grok)) {
+    if (!scheduled && !quiet && (template.includes('{prompt}') || kimi || grok)) {
       const loaded = await loadBrief(projectPath, workId, session.id, { create: false });
       if (loaded?.refreshed) {
         const what = loaded.changed?.length ? `${loaded.changed.join(', ')} changed` : 'the task, rooms, roles or decisions were amended';
@@ -783,7 +834,12 @@ async function plan(
     // Быстрая сессия стартует без промпта: карту и правила агент получает
     // через MCP, бриф ей не пишется (5.1). Тихая — тоже: её бриф уже уехал
     // системным промптом.
-    const brief = mode !== 'new' && !quiet ? await readBrief(projectPath, workId, session.id) : '';
+    let brief = '';
+    if (mode !== 'new' && !quiet) {
+      brief = scheduled
+        ? await loadScheduledBrief(projectPath, workId, session)
+        : await readBrief(projectPath, workId, session.id);
+    }
     // Сессию без разговора, поднятую письмом, указатель догоняет её первым сообщением: будильник уже
     // счёл письма указанными (`{prompt}` в `resumeArgs`) и второй раз их не напечатает.
     const pointer = mode === 'resume' ? (options.prompt ?? '') : '';
@@ -815,8 +871,10 @@ async function plan(
   }
 
   const kimiInstructions = kimi ? buildSessionLayer({ guidance: sharedKimi ? OWN_GUIDANCE : '', role: role.roleText, ...fileRules }).text : '';
+  const scheduledKimi = kimi && scheduled && !role.readOnly;
+  const kimiPermissionMode = scheduledKimi ? 'auto' : resuming ? undefined : session.kimiPermissionMode;
   const kimiNative: LaunchPlan['kimiNative'] = kimi && !sharedKimi ? {
-    ...(!resuming && session.kimiPermissionMode !== undefined ? { permissionMode: session.kimiPermissionMode } : {}),
+    ...(kimiPermissionMode === undefined ? {} : { permissionMode: kimiPermissionMode }),
     mcpEnv: mcpConfig(params).mcpServers[MCP_SERVER_NAME]?.env ?? {},
     ...(kimiInstructions === '' ? {} : { instructions: kimiInstructions }),
   } : undefined;
@@ -833,13 +891,17 @@ async function plan(
     ...(grokContext === undefined ? {} : { firstContext: grokContext }),
     ...(grokRules === undefined ? {} : { rules: grokRules }),
   } : undefined;
-  const { command, args } = grok ? { command: entry.runner.command, args: [...GROK_ACP_ARGS] }
+  const { command, args: runnerArgs } = grok ? { command: entry.runner.command, args: [...GROK_ACP_ARGS] }
     : resuming ? resumeCommand(entry, subs) : startCommand(entry, subs);
+  // Kimi rejects --auto with --yolo or its aliases. A custom runner may already set a mode.
+  const args = scheduledKimi
+    ? runnerArgs.filter(arg => !['--auto', '--yolo', '-y', '--yes', '--auto-approve'].includes(arg))
+    : runnerArgs;
   if (kimi) {
+    if (kimiNative?.permissionMode === 'yolo') args.push('--yolo');
+    if (kimiNative?.permissionMode === 'auto') args.push('--auto');
     if (resuming) providerSessionId = subs.providerSessionId ?? null;
     else {
-      if (kimiNative?.permissionMode === 'yolo') args.push('--yolo');
-      if (kimiNative?.permissionMode === 'auto') args.push('--auto');
       if (subs.model !== undefined) args.push('--model', subs.model);
       // `own` — один ход без окна (12.8): слой сессии и бриф одним сообщением, режим «без вопросов» у `-p` свой.
       if (sharedKimi) args.push('--prompt', [kimiInstructions, subs.prompt ?? ''].filter(part => part !== '').join('\n\n'));
@@ -860,6 +922,26 @@ async function plan(
   if (workspace && entry.id === 'claude' && !shared) args.unshift('--permission-mode', 'auto');
   // `own`: только настройки Parley (ни пользовательских, ни проектных), один сервер MCP и явный список встроенных инструментов.
   if (own && !sharedOwn) args.unshift('--setting-sources', '', '--tools', OWN_CLAUDE_TOOLS.join(','), ...(args.includes('--strict-mcp-config') ? [] : ['--strict-mcp-config']));
+  if (scheduledClaude) args.unshift('--permission-mode', 'dontAsk');
+  if (scheduledPositionalPrompt) {
+    const mcpIndex = mcp === undefined ? -1 : args.indexOf(mcp);
+    if (mcpIndex < 1 || args[mcpIndex - 1] !== (scheduledCodex ? '-c' : '--mcp-config')) {
+      throw new Error('The scheduled runner could not receive the Parley MCP configuration.');
+    }
+    // Claude takes all explicit configs as values of one variadic option.
+    if (scheduledRunner?.claudeMcpConfigs !== undefined) {
+      args.splice(mcpIndex, 0, ...substituteArgs(scheduledRunner.claudeMcpConfigs, subs));
+    }
+    const prompt = subs.prompt;
+    if (prompt === undefined) {
+      if (!resuming) throw new Error('The scheduled runner could not receive the verified task.');
+    } else {
+      if (!template.includes('{prompt}')) args.push(prompt);
+      if (args.at(-1) !== prompt) throw new Error('The scheduled runner could not receive the verified task as its final positional argument.');
+      // Claude has variadic options, including literal --disallowedTools in custom templates.
+      if (scheduledClaude && args.at(-2) !== '--') args.splice(-1, 0, '--');
+    }
+  }
   validateLayerArguments(args, blockBytes, subs.systemPrompt);
   if (skillNavigator && skillList === undefined && (!nativeVerified || codexListUnread)) {
     warnings.push('Skill navigator availability is unverified for this launch; the full native skill list remains enabled.');

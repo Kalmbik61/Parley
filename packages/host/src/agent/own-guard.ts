@@ -5,18 +5,16 @@ import { hostText } from '../host-text.js';
 
 type Route = (req: IncomingMessage, res: ServerResponse) => void;
 
-/** Сессия `own` по записи в карте (`isOwnSession`: доска и копия), а не по окружению процесса MCP (задача 11.3 плана agents v2). */
+/** Проверка прав по записи, на которую указывает токен канала агента. */
 export async function isOwnSessionRef(ref: SessionRef): Promise<boolean> {
   const session = (await readMap(ref.projectPath, ref.workId)).sessions.find((candidate) => candidate.id === ref.sessionId);
-  return session !== undefined && isOwnSession(session);
+  if (session === undefined) throw new Error(hostText('ownSessionCheckFailed').english);
+  return isOwnSession(session);
 }
 
 /**
- * Отказ сессии `own` на маршрутах канала агента (задача 11.3 плана agents v2, Р10). Граница — запись сессии в карте
- * (`isOwn` по токену), а не профиль инструментов в окружении процесса MCP: его агент мог бы подменить. Из всего канала
- * сессии `own` нужны только `report`, `check_inbox` и `wait_for`; они идут маршрутом `/agent/tools`, который этим
- * отказом не оборачивается — там запись проверяет сам исполнитель инструментов (`createToolRunner`). Остальные маршруты
- * (браузер, создание сессий и роя, рецепты, замена агента, попытки, строки провайдеров) получают 403 до чтения тела.
+ * Сессии `own` используют `/agent/tools` для отчёта и почты; там запись проверяет сам исполнитель.
+ * Остальные маршруты канала получают 403 до чтения тела. Неизвестные права прерывают вызов.
  * Без токена или с чужим — маршрут отвечает сам (401), как прежде.
  */
 export function refuseOwnSessions(

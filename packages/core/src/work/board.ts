@@ -112,7 +112,7 @@ export async function boardMove(projectPath: string, id: string, to: BacklogStat
 export type BoardSkipReason = 'missing' | 'done' | 'not-yours' | 'already' | 'plan';
 
 export async function markBoardReview(projectPath: string, ids: readonly string[], takenBy: readonly string[], excluded?: ReadonlySet<string>):
-  Promise<{ review: string[]; skipped: { id: string; reason: BoardSkipReason }[] }> {
+  Promise<{ review: string[]; skipped: { id: string; reason: BoardSkipReason }[]; reviewAt?: string }> {
   const paths = await sharedProjectPaths(projectPath);
   return withSharedProjectLock(paths, async () => {
     const document = await readBacklog(projectPath);
@@ -130,11 +130,10 @@ export async function markBoardReview(projectPath: string, ids: readonly string[
       if (reason) skipped.push({ id, reason });
       else review.push(id);
     }
-    if (review.length > 0) {
-      const now = new Date().toISOString();
-      await updateBoardMeta(paths, next => { for (const id of review) next.items[id] = { ...next.items[id], review: now }; });
-    }
-    return { review, skipped };
+    if (review.length === 0) return { review, skipped };
+    const reviewAt = new Date().toISOString();
+    await updateBoardMeta(paths, next => { for (const id of review) next.items[id] = { ...next.items[id], review: reviewAt }; });
+    return { review, skipped, reviewAt };
   });
 }
 

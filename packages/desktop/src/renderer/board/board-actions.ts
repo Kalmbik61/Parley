@@ -3,13 +3,16 @@
  * Всё идёт через `backlog.*` и `rooms.send`; снимки из ответов кладутся в стор, ошибки показываются тостом.
  */
 import { toast } from 'sonner';
-import { boardReturnMessage } from '@parley/core/board-card';
+import { backlogState, boardReturnMessage } from '@parley/core/board-card';
 import type { BacklogMethodParams, BacklogSnapshot, BacklogState } from '@parley/protocol';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
-import type { BoardCard, TakenTarget } from './board-model.js';
+import { useWorksStore } from '../store/works.js';
+import { boardProjects, cardReviewResult, type BoardCard } from './board-model.js';
 import { useBoardStore } from './board-store.js';
 import type { BoardBridge } from './board-store.js';
+import { useDispatchStore } from './dispatch-store.js';
+import { targetInfo } from './target-info.js';
 
 /** Версия свежего снимка проекта карточки: стор обновляется ответами и `backlog.changed`. */
 function freshVersion(card: BoardCard): string {
@@ -67,15 +70,38 @@ export async function moveCard(bridge: BoardBridge, card: BoardCard, to: Backlog
   });
 }
 
+function currentReviewReturn(card: BoardCard, id = card.item.id) {
+  const { slots, inboxPath } = useBoardStore.getState();
+  const project = boardProjects(slots, inboxPath).find(row => row.projectPath === card.project.projectPath);
+  if (project === undefined) return null;
+  const index = id == null ? card.index : project.snapshot.items.findIndex(row => row.id === id);
+  const item = project.snapshot.items[index];
+  if (item === undefined || item.taken !== card.item.taken || item.review !== card.item.review
+    || (id == null && (item.id != null || item.title !== card.item.title))) return null;
+  const state = item.state ?? backlogState(item, { review: item.review });
+  if (state !== 'review') return null;
+
+  const { supported, rows } = useDispatchStore.getState();
+  const { target } = cardReviewResult({ project, item, state, index }, useWorksStore.getState().entries,
+    supported ? rows.get(project.projectPath) : []);
+  if (target === null || targetInfo(target, {}, new Date())?.gone) return null;
+  return { target, version: project.snapshot.version };
+}
+
 /** Возврат из Review: письмо цели, и только после него карточка уходит в In progress. */
-export async function returnCard(bridge: BoardBridge, card: BoardCard, target: TakenTarget, note: string): Promise<void> {
+export async function returnCard(bridge: BoardBridge, card: BoardCard, projectPath: string, note: string): Promise<void> {
   await guard(bridge, card, async () => {
-    const { id } = await ensureId(bridge, card);
+    const before = currentReviewReturn(card);
+    if (before?.target.entry.projectPath !== projectPath) return;
+    const id = card.item.id ?? (await ensureId(bridge, card)).id;
+    const current = card.item.id == null ? currentReviewReturn(card, id) : before;
+    if (current?.target.entry.projectPath !== projectPath) return;
+    const { target, version } = current;
     const text = boardReturnMessage({ id, title: card.item.title }, note);
     const base = { projectPath: target.entry.projectPath, workId: target.entry.map.work.id, text, kind: 'note' as const };
     if (target.kind === 'session') await bridge.call('rooms.send', { ...base, roomId: null, to: [target.session.id] });
     else await bridge.call('rooms.send', { ...base, roomId: target.room.id, to: [] });
-    await applyCall(bridge, 'backlog.move', { projectPath: card.project.projectPath, id, version: freshVersion(card), to: 'in-progress' });
+    await applyCall(bridge, 'backlog.move', { projectPath: card.project.projectPath, id, version, to: 'in-progress' });
   });
 }
 

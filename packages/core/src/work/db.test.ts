@@ -72,9 +72,9 @@ describe('workDb', () => {
     expect(modes.every(([, mode]) => mode === 0o600)).toBe(true);
   });
 
-  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 23', () => {
+  it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(23);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(24);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -673,7 +673,25 @@ describe('реестр миграций', () => {
     }
   });
 
-  it('база 0.43 (схема 18) поднимается до последней: строки запусков, расписаний и доски целы; повтор шагов 19–23 не падает', () => {
+  it('шаг 24 не выдаёт согласие старому расписанию со start_without_me', () => {
+    const db = open(':memory:');
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 23));
+      db.exec(`
+        INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at, start_without_me)
+        VALUES ('legacy', 'reviewer', 'hash', '/project', 'Check', 'claude', 45, 10, 'active', '', '', '', '', 1)
+      `);
+      expect(db.prepare('PRAGMA table_info(agent_schedules)').all()).not.toContainEqual(expect.objectContaining({ name: 'session_access' }));
+      runMigrations(db);
+      expect(version(db)).toBe(24);
+      expect(db.prepare('SELECT start_without_me, session_access FROM agent_schedules').get())
+        .toEqual({ start_without_me: 1, session_access: null });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('база 0.43 (схема 18) поднимается до последней: строки запусков, расписаний и доски целы; повтор шагов 19–24 не падает', () => {
     const db = open(':memory:');
     try {
       runMigrations(db, MIGRATIONS.slice(0, 18));
@@ -697,7 +715,7 @@ describe('реестр миграций', () => {
         .toEqual([{ id: 'r1', task: 'task', state: 'done', draft_text: null }]);
       expect(db.prepare('SELECT id, task, kind, work_id, every_minutes FROM agent_schedules').all())
         .toEqual([{ id: 's1', task: 'Check', kind: 'timer', work_id: null, every_minutes: 45 }]);
-      for (const step of MIGRATIONS.slice(18, 23)) expect(() => step.up(db), `шаг ${step.version}`).not.toThrow();
+      for (const step of MIGRATIONS.slice(18)) expect(() => step.up(db), `шаг ${step.version}`).not.toThrow();
     } finally {
       db.close();
     }
