@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { openMemoryDb } from '@parley/core';
+import { createHash } from 'node:crypto';
 import { createScheduleStore } from './schedules.js';
 import { RUN_MINUTES_MAX } from './runs.js';
-import { SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN } from './schedule-rules.js';
+import { SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, scheduleRevision } from './schedule-rules.js';
 import type { AgentSchedule } from './schedule-rules.js';
+import { scheduleFingerprint } from './schedule-fingerprint.js';
 
 const T0 = Date.UTC(2026, 11, 7, 10, 0, 0);
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -60,14 +62,16 @@ describe('createScheduleStore', () => {
       INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at)
       VALUES ('old', 'watcher', 'hash', '/work/project', 'Check', 'claude', 60, 10, 'active', ?, ?, ?, ?)
     `).run(iso(T0), iso(T0), iso(T0), iso(T0));
-    expect(store.get('old')).toMatchObject({
+    const old = store.get('old');
+    expect(old).toMatchObject({
       everyMinutes: 60, when: { every: 60 }, workId: null, kind: 'timer', name: null, expiresDays: 7, startWithoutMe: false,
     });
+    expect(old).not.toHaveProperty('sessionAccess');
   });
 
-  it('открытие досоздаёт столбцы шага 22 в базе, где версия поднята без них', () => {
+  it('открытие досоздаёт столбцы расписания в базе, где версия поднята без них', () => {
     const db = openMemoryDb();
-    const added = ['when_json', 'name', 'kind', 'column_key', 'work_id', 'expires_days', 'start_without_me'];
+    const added = ['when_json', 'name', 'kind', 'column_key', 'work_id', 'expires_days', 'start_without_me', 'session_access'];
     for (const column of added) db.exec(`ALTER TABLE agent_schedules DROP COLUMN ${column}`);
     db.prepare(`
       INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at)
@@ -77,8 +81,8 @@ describe('createScheduleStore', () => {
     const store = createScheduleStore(db);
 
     expect(store.get('old')).toMatchObject({ state: 'active', kind: 'timer', workId: null, everyMinutes: 60 });
-    store.insert(schedule({ name: 'Nightly' }));
-    expect(store.get('sch-1')).toMatchObject({ name: 'Nightly' });
+    store.insert(schedule({ name: 'Nightly', sessionAccess: 'full' }));
+    expect(store.get('sch-1')).toMatchObject({ name: 'Nightly', sessionAccess: 'full' });
     expect(() => createScheduleStore(db)).not.toThrow();
   });
 
@@ -121,6 +125,38 @@ describe('createScheduleStore', () => {
     store.insert(schedule({ state: 'paused', pauseReason: 'human' }));
     store.update('sch-1', { state: 'active', pauseReason: null, model: null, updatedAt: iso(T0 + 42) });
     expect(store.get('sch-1')).toEqual(schedule({ state: 'active', pauseReason: null, model: null, updatedAt: iso(T0 + 42) }));
+  });
+
+  it('явное согласие переживает паузу и сбрасывается полной перезаписью', () => {
+    const { db, store } = setup();
+    const before = schedule({ startWithoutMe: true });
+    store.insert(before);
+    expect(store.get(before.id)).not.toHaveProperty('sessionAccess');
+
+    const saved = { ...before, sessionAccess: 'full' } as const;
+    store.update(before.id, saved);
+    expect(store.get(before.id)).toStrictEqual(saved);
+    store.update(before.id, { state: 'paused', pauseReason: 'human' });
+    expect(store.get(before.id)).toMatchObject({ state: 'paused', pauseReason: 'human', sessionAccess: 'full' });
+
+    store.update(before.id, { ...before, sessionAccess: null });
+    expect(store.get(before.id)).toStrictEqual(before);
+    expect(db.prepare('SELECT session_access FROM agent_schedules').get()).toEqual({ session_access: null });
+    store.update(before.id, { state: 'paused', pauseReason: 'resave-required' });
+    expect(store.get(before.id)?.pauseReason).toBe('resave-required');
+  });
+
+  it('сохраняет прежний отпечаток и меняет его вместе с явным согласием', () => {
+    const before = schedule();
+    const { agentHash, agent, task, projectPath, provider, model, workId, expiresAt, when } = before;
+    const legacy = createHash('sha256')
+      .update(JSON.stringify([agentHash, agent, task, projectPath, provider, model, workId, expiresAt, when]))
+      .digest('hex');
+    expect(scheduleFingerprint(before)).toBe(legacy);
+
+    const saved = schedule({ sessionAccess: 'full' });
+    expect(scheduleFingerprint(saved)).not.toBe(legacy);
+    expect(scheduleRevision(saved)).toHaveProperty('sessionAccess', 'full');
   });
 
   it('update не меняет id и не создаёт расписание, которого нет', () => {

@@ -29,7 +29,7 @@ const MINUTE_MS = 60_000;
 export const SCHEDULE_STATES = ['active', 'paused'] as const;
 export type ScheduleState = (typeof SCHEDULE_STATES)[number];
 
-export const PAUSE_REASONS = ['human', 'failures', 'needs-human', 'expired', 'agent-changed', 'agent-missing', 'tool-escape', 'workspace-archived', 'dispatch-failed', 'needs-you', 'session-unavailable', 'target-unavailable'] as const;
+export const PAUSE_REASONS = ['human', 'failures', 'needs-human', 'expired', 'agent-changed', 'agent-missing', 'tool-escape', 'workspace-archived', 'dispatch-failed', 'needs-you', 'session-unavailable', 'target-unavailable', 'resave-required'] as const;
 export type PauseReason = (typeof PAUSE_REASONS)[number];
 
 export const SKIP_REASONS = ['previous-card-open', 'previous-run-alive', 'memory', 'daily-budget', 'limit-near'] as const;
@@ -53,6 +53,8 @@ export interface AgentSchedule {
   workId: string | null;
   expiresDays: ScheduleExpiryDays;
   startWithoutMe: boolean;
+  /** Явное согласие на полные права сессионного таймера. */
+  sessionAccess?: 'full';
   maxMinutes: number;
   state: ScheduleState;
   pauseReason: PauseReason | null;

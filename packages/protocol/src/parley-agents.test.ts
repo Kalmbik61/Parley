@@ -112,6 +112,16 @@ describe('agents schedule wire compatibility', () => {
     expect(save.safeParse({ ...target, kind: 'column', columnKey: 'review', workId: 'w-1' }).success).toBe(true);
   });
 
+  it('accepts explicit full session access only on timer saves', () => {
+    const timer = { ...target, when: { every: 30 } };
+    expect(save.parse(timer)).not.toHaveProperty('sessionAccess');
+    expect(save.parse({ ...timer, sessionAccess: 'full' })).toHaveProperty('sessionAccess', 'full');
+    for (const sessionAccess of [false, null, 'other']) {
+      expect(save.safeParse({ ...timer, sessionAccess }).success).toBe(false);
+    }
+    expect(save.safeParse({ ...target, kind: 'column', columnKey: 'review', sessionAccess: 'full' }).success).toBe(false);
+  });
+
   it('rejects invalid local times, ISO days and inconsistent schedule inputs', () => {
     for (const when of [{ at: '24:00', days: [1] }, { at: '09:60', days: [1] }, { at: '09:00', days: [0] }, { at: '09:00', days: [] }]) {
       expect(save.safeParse({ ...target, when }).success).toBe(false);

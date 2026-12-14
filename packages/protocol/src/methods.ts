@@ -558,8 +558,6 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
       agentRuns?: boolean;
       /** Почему `agentRuns` ложно: предложение для человека, что сделать. Есть ровно тогда, когда `agentRuns` равно `false`. */
       agentRunsReason?: string;
-      /** Availability of the closed launch profile for session timers. */
-      scheduledSession?: { ok: true } | { ok: false; reason: string };
       /**
        * Готовность провайдера к режимам агента: `reads`, `session`, `own`. Новое поле выдаётся всегда; старый хост его не знает,
        * и окно тогда считает готовым только `reads`.

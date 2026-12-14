@@ -109,8 +109,9 @@ export const parleyAgentsMethodSchemas = {
     workId: z.string().regex(/^w-\d+$/).max(128).nullable().optional(),
     expiresDays: z.union([z.literal(7), z.literal(30)]).optional(),
     startWithoutMe: z.boolean().optional(),
+    sessionAccess: z.literal('full').optional(),
   }).refine((params) => params.kind === 'column'
-    ? params.columnKey != null && params.when == null
+    ? params.columnKey != null && params.when == null && params.sessionAccess === undefined
     : params.columnKey == null && (params.when != null || params.everyMinutes !== undefined)),
   'agents.setSchedule': z.object({ id: z.string().min(1), state: z.enum(['active', 'paused']) }),
   'agents.deleteSchedule': z.object({ id: z.string().min(1) }),
@@ -206,7 +207,7 @@ export interface AgentRunDetail extends AgentRunView {
 }
 
 /** Причина паузы расписания; копия `PAUSE_REASONS` хоста, совпадение сверяет тест хоста. */
-export type SchedulePauseReason = 'human' | 'failures' | 'needs-human' | 'expired' | 'agent-changed' | 'agent-missing' | 'tool-escape' | 'workspace-archived' | 'dispatch-failed' | 'needs-you' | 'session-unavailable' | 'target-unavailable';
+export type SchedulePauseReason = 'human' | 'failures' | 'needs-human' | 'expired' | 'agent-changed' | 'agent-missing' | 'tool-escape' | 'workspace-archived' | 'dispatch-failed' | 'needs-you' | 'session-unavailable' | 'target-unavailable' | 'resave-required';
 
 /** Расписание автономных запусков агента и то, что окну нужно рядом с ним. */
 export interface ScheduleView {
