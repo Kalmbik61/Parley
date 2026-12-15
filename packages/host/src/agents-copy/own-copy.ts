@@ -122,6 +122,21 @@ async function assertNoHardlinks(dir: string, top = dir): Promise<void> {
   }
 }
 
+/** Read-only preflight shared by guest availability and copy creation. */
+export async function checkCopySource(input: { projectPath: string; root: string }, run: GitRunner = runGit): Promise<string> {
+  return copyBase(hostGit(path.join(input.root, AGENT_COPIES_DIR, 'preflight', 'engine.git'), run), input.projectPath);
+}
+async function copyBase(git: HostGit, projectPath: string): Promise<string> {
+  await requireProjectRoot(git, projectPath);
+  let base: string;
+  try { base = text(await git(['-C', projectPath, 'rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'])); }
+  catch { throw new OwnCopyError('no-commit', hostText('ownCopyNoCommit', { project: projectPath })); }
+  if ((await git(['-C', projectPath, 'ls-tree', base, '--', TEMP_DIR])).length) {
+    throw new OwnCopyError('reserved-path', hostText('ownCopyReserved', { path: TEMP_DIR }));
+  }
+  return base;
+}
+
 /** Голое `engine.git` с коммитом HEAD проекта и клон из него без жёстких ссылок, отсоединённый на этом коммите. */
 export async function makeCopy(
   input: { projectPath: string; root: string; recordId: string; attempt: number }, run: GitRunner = runGit,
@@ -129,13 +144,7 @@ export async function makeCopy(
   checkIds(input.recordId, input.attempt);
   const { gitDir, attemptDir, clonePath } = copyPaths(input.root, input.recordId, input.attempt);
   const git = hostGit(gitDir, run);
-  await requireProjectRoot(git, input.projectPath);
-  let base: string;
-  try { base = text(await git(['-C', input.projectPath, 'rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'])); }
-  catch { throw new OwnCopyError('no-commit', hostText('ownCopyNoCommit', { project: input.projectPath })); }
-  if ((await git(['-C', input.projectPath, 'ls-tree', base, '--', TEMP_DIR])).length) {
-    throw new OwnCopyError('reserved-path', hostText('ownCopyReserved', { path: TEMP_DIR }));
-  }
+  const base = await copyBase(git, input.projectPath);
   if (await exists(attemptDir)) throw new OwnCopyError('copy-exists', `The copy already exists: ${attemptDir}`);
   await fs.mkdir(path.dirname(gitDir), { recursive: true });
   if (!await exists(gitDir)) {

@@ -24,6 +24,7 @@ import { grokProfilePath, prepareGrokTerminal, type NativeGrokTerminal } from '.
 import type { GrokRuntimeState, GrokSessions } from '../grok/sessions.js';
 import {
   addSystemMessage,
+  findGuestSession,
   appendAgentBinding,
   applyAgentSwitch,
   BRANCH_PREFIX,
@@ -202,6 +203,8 @@ import { admitSwarmSession, swarmBudgetRefusal, swarmMemberRefusal } from '../sw
 import type { SwarmSpawn } from '../swarms/spawn.js';
 import { createSkillInstaller } from './agent-skills.js';
 import { findInterrupted } from './interrupted.js';
+import { createGuestSession, guestAvailability, guestRole, guestUnavailable, verifyGuestSession, type GuestSessionRuntime } from '../guest/session.js';
+import type { GuestSessionChoice, GuestSessionCreate, GuestSessionAvailability } from '@parley/protocol';
 import { resolveModelChoice } from './model-choice.js';
 import { LOOPBACK_KEY_PLACEHOLDER, providerLaunchEnv } from './provider-env.js';
 import { copyTranscript, discardCopy, hasConversation, isClaudeAccount, removeForkCopy, type CarriedTranscript } from './transcript-carry.js';
@@ -402,6 +405,9 @@ export interface SessionsService {
   /** Проверка после удаления worktree, включая сессии без живого процесса. */
   checkWorktreeGit(ref: SessionRef): Promise<void>;
   create(input: CreateSessionInput): Promise<CreatedSession>;
+  guestAvailability(input: GuestSessionChoice): Promise<GuestSessionAvailability>;
+  createGuest(input: GuestSessionCreate): Promise<SessionRef>;
+  verifyGuest(ref: SessionRef): Promise<void>;
   /**
    * `prompt` — указатель первым ходом `resume`; `model` и `effort` перекрывают выбор из карты. `held` — запуск Codex
    * остановлен до согласия на папку (карточка заведена, бюджет не занят, ничего не создано); `queued` — машине тесно:
@@ -512,6 +518,7 @@ export interface SessionsTakeoverOptions {
  * необязательны — без них сессии запускаются как до ленты: файл настроек без HTTP-хуков, токена нет.
  */
 export interface SessionsFeedOptions {
+  guestRuntime?: GuestSessionRuntime;
   freezeHistoryForSwitch?: (ref: SessionRef, outgoing: WorkSession, endedAt: string) => Promise<void>;
   /**
    * Общая песочница `own` (задача 12.4 плана этапа 12): реестр адаптеров CLI (по умолчанию пустой — `OWN_SANDBOX_ADAPTERS`),
@@ -1411,6 +1418,8 @@ export function createSessionsService(
       if (session.lifecycle === 'closed') {
         throw new Error(`session ${ref.sessionId} is closed`);
       }
+      const guest = session.guest !== undefined || session.guestLaunch !== undefined || findGuestSession(ref) !== null;
+      if (guest) await verifyGuestSession(ref, guestChecks, 'launch', !guestCreating.has(key));
       const scheduled = session.scheduledAgent === true;
       if (scheduled && (session.origin !== 'board' || session.workspace !== undefined)) throw new ScheduledBoardStartRefused();
       scheduledFromQueue = scheduled && session.queued != null;
@@ -1887,7 +1896,7 @@ export function createSessionsService(
         ...(claudeMcpServers === undefined ? {} : { scheduledClaudeMcpServers: claudeMcpServers }),
         ...(roleCatalog === undefined ? {} : { roleCatalog }),
         ...(hookUrl === undefined ? {} : { hookUrl }),
-        ...(sandboxAdapter === undefined ? {} : { ownSandbox: true as const }),
+        ...(sandboxAdapter === undefined && !guest ? {} : { ownSandbox: true as const }),
         ...(directTools === false ? { ownToolsDeferred: true as const } : {}),
         ...(codexHookCommand === undefined ? {} : { codexHookCommand }),
         ...(packetBridge === undefined ? {} : { packetBridge }),
@@ -2167,6 +2176,16 @@ export function createSessionsService(
       try {
         // The hook token and inherited host environment are now final. No PTY starts on guard failure.
         handle = await timer.step('spawn', async () => {
+          if (guest) {
+            await verifyGuestSession(ref, guestChecks, 'launch', !guestCreating.has(key));
+            if (hookUrl === undefined) throw guestUnavailable('Guest Chat needs its authenticated hook receiver');
+            sandboxRun = await feed.guestRuntime!.prepareLaunch({ ref, session, mode, command, args, env, hookUrl });
+            ownSandboxRuns.set(key, sandboxRun);
+            await verifyGuestSession(ref, guestChecks, 'launch', !guestCreating.has(key));
+            command = sandboxRun.command;
+            args = sandboxRun.args;
+            env = sandboxRun.env;
+          }
           const launchTrust = scheduled && !scheduledClaude ? await verifyScheduledTrust(plan.cwd) : undefined;
           if (launchTrust?.qwenTrust !== undefined) {
             const dir = await mkdtemp(path.join(tmpdir(), 'parley-scheduled-trust-'));
@@ -2259,12 +2278,12 @@ export function createSessionsService(
             ...(grokOpened === undefined ? {} : { process: grokOpened.process }),
             ...(kimiBinding === undefined ? {} : { kimiNative: true }),
             // Сессия `own`: остановка — всей группой процессов (`PtyLaunch.killGroup`).
-            ...(isOwnSession(session) ? { killGroup: true as const } : {}),
+            ...(isOwnSession(session) || guest ? { killGroup: true as const } : {}),
             // Общая песочница: после группы хост добивает процессы этого запуска по его метке (Р9, `own-reaper.ts`).
             ...(sandboxRun === undefined ? {} : { ownSandboxRunService: sandboxRun.runService }),
             command,
             args,
-            cwd: kimiBinding?.cwd ?? plan.cwd,
+            cwd: guest ? sandboxRun!.cwd : kimiBinding?.cwd ?? plan.cwd,
             env,
             provider: session.provider,
           });
@@ -2503,6 +2522,28 @@ export function createSessionsService(
     const planned = updated.sessions.some((candidate) => candidate.id === ref.sessionId);
     if (brief && planned) await writeBrief(ref.projectPath, updated, ref.sessionId);
   }
+
+  const guestCreating = new Set<string>();
+  const guestChecks = {
+    live: (ref: SessionRef) => pty.get(ref) !== undefined,
+    ready: (ref: SessionRef) => feed.guestRuntime?.isReady(ref) === true,
+    async check(choice: GuestSessionChoice, phase: 'create' | 'launch' | 'invite') {
+      refuseShuttingDown();
+      const entry = await readyProvider(choice.provider, true);
+      if (!isClaudeCode(entry)) throw guestUnavailable('This provider has no verified interactive guest adapter');
+      const cliVersion = feed.providerVersions === undefined ? null : await feed.providerVersions.fresh(entry.runner.command);
+      if (cliVersion === null || await feedHookUrl(choice.provider) === undefined) throw guestUnavailable('Chat is unavailable for this provider version');
+      const role = await prepareSessionRole(choice.projectPath, entry, {
+        roleId: roleId(guestRole(choice)), provider: choice.provider, mode: 'create',
+        ...(choice.model === undefined ? {} : { model: choice.model }),
+        ...(choice.effort === undefined ? {} : { effort: choice.effort }),
+      }, feed.roleCatalog ? await feed.roleCatalog(choice.projectPath) : undefined);
+      await resolveModelChoice(choice.provider, role.model ?? undefined, role.effort ?? undefined);
+      if (!feed.guestRuntime) throw guestUnavailable('The isolated interactive guest adapter is not ready');
+      const readiness = await feed.guestRuntime.check({ choice, phase, entry, cliVersion, role });
+      if (!readiness.available) throw guestUnavailable(readiness.reason);
+    },
+  };
 
   async function create(input: CreateSessionInput): Promise<CreatedSession> {
     const timer = createStepTimer();
@@ -3708,6 +3749,16 @@ export function createSessionsService(
   }
 
   return {
+    guestAvailability: input => guestAvailability(input, guestChecks),
+    createGuest: input => createGuestSession(input, {
+      ...guestChecks, stop, waitUntilReady: ref => feed.guestRuntime!.waitUntilReady(ref), reapFailure: ref => ownReapFailures.get(refKey(ref)) ?? null,
+      launch: async (ref, mode) => {
+        const key = refKey(ref);
+        guestCreating.add(key);
+        try { return await launch(ref, mode); } finally { guestCreating.delete(key); }
+      },
+    }),
+    verifyGuest: async ref => { await verifyGuestSession(ref, guestChecks); },
     grokSetOwner,
     checkWorktreeGit,
     ownReapFailure: (ref) => ownReapFailures.get(refKey(ref)) ?? null,

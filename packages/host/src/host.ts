@@ -222,6 +222,9 @@ import { createRouter } from './notifications/router.js';
 import { createNotificationStore } from './notifications/store.js';
 
 export interface HostOptions {
+  guestRuntime?: SessionsFeedOptions['guestRuntime'];
+  /** Synthetic G07 transport fixture only; never supplied by RPC or user configuration. */
+  guestPreparedFixture?: { verify(ref: import('@parley/protocol').SessionRef): void | Promise<void> };
   home?: string;
   idleMs?: number;
   helloTimeoutMs?: number;
@@ -1221,6 +1224,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       deferFirst: (ref, pid, text) => wakeService.deferFirst(ref, pid, text),
       providerVersions,
       ownSandbox: { ...options.ownSandbox, gate: ownSandboxGate },
+      ...(options.guestRuntime === undefined ? {} : { guestRuntime: options.guestRuntime }),
       signedIn: accountSignedIn,
       codexHookCommand: codexHookCommandOnce,
       packetHook: packetHookOnce,
@@ -2013,7 +2017,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   }
   health.start();
   handle.context.onShutdown(async () => health.stop());
-  const guestAccess = createGuestAccess({ home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) });
+  const guestAccess = createGuestAccess({ sessions: sessionsService, ...(options.guestPreparedFixture === undefined ? {} : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) });
   handle.context.onShutdown(async () => guestAccess.stop());
   const server = createHostServer({
     guestAccess,

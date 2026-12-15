@@ -13,6 +13,7 @@ import type { GuestBridgeMethodName, GuestOwnerMethodName, SessionRef } from '@p
 import type { Client } from '../client.js';
 import { HostError } from '../errors.js';
 
+import type { SessionsService } from '../sessions/sessions-service.js';
 type Store = ReturnType<typeof createGuestStore>;
 type Route = { registration?: { requestId: string; client: Client; epoch: number }; confirmed?: boolean; ref: GuestSessionRef; admission: GuestAdmission; store: Store };
 type Pending = { route: Route; epoch: number; client: Client; resolve: (url: string) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
@@ -20,7 +21,12 @@ const unavailable = () => new HostError('conflict', 'Guest access unavailable', 
 const routeFields = (a: GuestAdmission) => ({ admissionId: a.admissionId, generation: a.generation, routeId: a.routeId, expiresAt: a.expiresAt, webOrigin: a.webOrigin });
 
 /** Host authority; neither invitation URLs nor PSKs are retained here. */
-export function createGuestAccess(options: { home?: string; timeoutMs?: number; audit?: (outcome: string, admissionId: string) => void } = {}) {
+export function createGuestAccess(options: { home?: string; timeoutMs?: number; sessions?: Pick<SessionsService, 'guestAvailability' | 'createGuest' | 'verifyGuest'>; verifyPreparedFixture?: (ref: SessionRef) => void | Promise<void>; audit?: (outcome: string, admissionId: string) => void } = {}) {
+  const verify = (ref: SessionRef) => {
+    if (options.verifyPreparedFixture) return options.verifyPreparedFixture(ref);
+    if (!options.sessions) throw unavailable();
+    return options.sessions.verifyGuest(ref);
+  };
   const settings = (): string | null => {
     try {
       const value: unknown = JSON.parse(readFileSync(desktopUiPath(options.home ?? parleyHome()), 'utf8'));
@@ -121,7 +127,7 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
     detach(previous: Client) { if (client === previous) { invalidate(); client = undefined; } },
     stop() { clearInterval(watch); invalidate(); for (const timer of expiries.values()) clearTimeout(timer); expiries.clear(); client?.close(); client = undefined; },
     /** Promise settlement is not delivery: a later frame in the same chunk may already have revoked it. */
-    validateDelivery(method: string, raw: unknown, value: unknown, sender: Client) {
+    async validateDelivery(method: string, raw: unknown, value: unknown, sender: Client) {
       if (sender.role === 'guest' && sender !== client) throw unavailable();
       const result = value as { ok?: boolean; admissionId?: string; generation?: number; routes?: Array<{ admissionId: string; generation: number; guestKey: string }> };
       const validate = (id: string, generation: number, guestKey?: string) => {
@@ -132,6 +138,14 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         if (guestKey) route.store.resume(route.admission, guestKey);
         if (settings() !== route.admission.accessEpoch || route.admission.expiresAt <= Date.now()) throw unavailable();
       };
+      const ids = method === 'guest.bridge.status' ? (result.routes ?? []).map(route => route.admissionId)
+        : method === 'guest.invite.create' || method === 'guest.invite.replace' ? [result.admissionId!]
+        : method === 'guest.route.registered' || ['guest.admission.bind', 'guest.admission.check'].includes(method) && result.ok ? [(raw as { admissionId: string }).admissionId] : [];
+      for (const id of ids) {
+        const route = routes.get(id);
+        if (!route) throw unavailable();
+        const checked = verify(route.ref); if (checked) await checked;
+      }
       if (method === 'guest.invite.create' || method === 'guest.invite.replace') validate(result.admissionId!, result.generation!);
       if ((method === 'guest.admission.bind' || method === 'guest.admission.check') && result.ok) {
         const proof = raw as { admissionId: string; generation: number; guestKey: string };
@@ -148,7 +162,15 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
       const schema = guestOwnerMethodSchemas[method];
       const parsed = schema.safeParse(raw);
       if (!parsed.success) throw new HostError('bad_request', 'Invalid guest request');
-      const params = parsed.data;
+      if (method === 'guest.sessions.availability') {
+        if (!options.sessions) return { available: false, reason: 'The isolated interactive guest adapter is not ready' };
+        return options.sessions.guestAvailability(guestOwnerMethodSchemas[method].parse(raw));
+      }
+      if (method === 'guest.sessions.create') {
+        if (!options.sessions) throw unavailable();
+        return { ref: await options.sessions.createGuest(guestOwnerMethodSchemas[method].parse(raw)) };
+      }
+      const params = parsed.data as { ref: SessionRef };
       const prepared = findGuestSession(params.ref);
       if (method === 'guest.invite.status') {
         if (!prepared) return { state: 'none' };
@@ -165,6 +187,7 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         if (a) { remove({ ...target, admission: a }); audit('revoked', a.admissionId); }
         return { ok: true };
       }
+      const checked = verify(params.ref); if (checked) await checked;
       const accessEpoch = settings();
       if (unsupported) throw new HostError('conflict', 'Guest Relay unsupported', { reason: 'unsupported_version' });
       if (!client || !ready || accessEpoch === null) throw unavailable();
@@ -183,6 +206,7 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         pending.set(requestId, { route, epoch: currentEpoch, client: sender, resolve: resolveUrl, reject, timer });
         if (!sender.send({ event: 'guest.route.register', data: { requestId, ...routeFields(admission) } } as never)) { remove(route); settle(requestId, unavailable()); }
       });
+      const deliveryCheck = verify(params.ref); if (deliveryCheck) await deliveryCheck;
       const current = target.store.currentAdmission();
       if (currentEpoch !== epoch || client !== sender || !ready || !routes.has(admission.admissionId) || current?.admissionId !== admission.admissionId || current.state !== 'issued' || current.expiresAt <= Date.now() || settings() !== admission.accessEpoch) throw unavailable();
       audit('issued', admission.admissionId);
@@ -203,7 +227,7 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         const restored = [];
         for (const item of listBoundGuestRoutes()) {
           const store = createGuestStore(item.ref);
-          try { if (item.admission.accessEpoch !== settings()) { store.revoke(); continue; } store.resume(item.admission, item.admission.guestKey!); track({ ...item, store, confirmed: true }); restored.push({ ...routeFields(item.admission), guestKey: item.admission.guestKey! }); } catch { /* A candidate is not authority. */ }
+          try { const checked = verify(item.ref); if (checked) await checked; if (item.admission.accessEpoch !== settings()) { store.revoke(); continue; } store.resume(item.admission, item.admission.guestKey!); track({ ...item, store, confirmed: true }); restored.push({ ...routeFields(item.admission), guestKey: item.admission.guestKey! }); } catch { /* A candidate is not authority. */ }
         }
         return { routes: restored };
       }
@@ -211,6 +235,7 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         const ack = parsed.data as { requestId: string; admissionId: string; generation: number; routeId: string; url: string };
         const p = pending.get(ack.requestId);
         const a = p?.route.admission;
+        if (p) { try { const checked = verify(p.route.ref); if (checked) await checked; } catch { settle(ack.requestId, unavailable()); remove(p.route); throw unavailable(); } }
         if (!p || !a || p.client !== sender || p.epoch !== epoch || ack.admissionId !== a.admissionId || ack.generation !== a.generation || ack.routeId !== a.routeId || new URL(ack.url).origin !== a.webOrigin || a.expiresAt <= Date.now() || settings() !== a.accessEpoch || p.route.store.currentAdmission()?.admissionId !== a.admissionId) {
           if (p) { settle(ack.requestId, unavailable()); remove(p.route); }
           throw unavailable();
@@ -247,6 +272,8 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
       const current = findGuestAdmission(proof.admissionId, proof.generation);
       if (!current || current.ref.instanceId !== route.ref.instanceId) return { ok: false, code: 'unavailable' };
       try {
+        const checked = verify(route.ref); if (checked) await checked;
+        if (!ready || routes.get(proof.admissionId) !== route) throw unavailable();
         route.store.gate(route.admission, proof.guestKey);
         const a = method === 'guest.admission.bind' ? route.store.bind(route.admission, proof.guestKey) : { ...route.store.resume(route.admission, proof.guestKey), firstBinding: false };
         if (settings() !== route.admission.accessEpoch) { route.store.revoke(); remove(route); return { ok: false, code: 'unavailable' }; }

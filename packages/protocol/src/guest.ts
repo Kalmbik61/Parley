@@ -30,15 +30,37 @@ const binding = z.union([
   failure,
 ]);
 
+const sessionChoice = {
+  projectPath: z.string().min(1).max(4096), workId: guestOpaqueIdSchema,
+  provider: z.string().min(1).max(128),
+  role: z.strictObject({ source: z.enum(['builtin', 'claude', 'codex', 'parley']), name: z.string().min(1).max(4096) }).nullable().optional(),
+  agent: z.string().min(1).max(4096).optional(),
+  model: z.string().max(256).regex(/^(?!-)[^\s]*$/).nullable().optional(),
+  effort: z.string().max(128).regex(/^[a-zA-Z0-9_-]*$/).nullable().optional(),
+};
+export const guestSessionChoiceSchema = z.strictObject(sessionChoice);
+export const guestSessionCreateSchema = z.strictObject({ ...sessionChoice, label: z.string().max(256), prompt: z.string().max(16384).refine(value => new TextEncoder().encode(value).length <= 16384, 'The preparation prompt exceeds 16 KiB') });
+export const guestSessionAvailabilitySchema = z.union([
+  z.strictObject({ available: z.literal(true) }),
+  z.strictObject({ available: z.literal(false), reason: z.string().min(1).max(4096) }),
+]);
+export type GuestSessionChoice = z.infer<typeof guestSessionChoiceSchema>;
+export type GuestSessionCreate = z.infer<typeof guestSessionCreateSchema>;
+export type GuestSessionAvailability = z.infer<typeof guestSessionAvailabilitySchema>;
+
 /** Owner only. A prepared local guest record must exist; create/replace await the matching registration ack.
  * The returned URL is ephemeral and must not be broadcast, logged or persisted. Replace is pre-bind only. */
 export const guestOwnerMethodSchemas = {
+  'guest.sessions.availability': guestSessionChoiceSchema,
+  'guest.sessions.create': guestSessionCreateSchema,
   'guest.invite.create': prepare,
   'guest.invite.replace': prepare,
   'guest.invite.status': z.strictObject({ ref }),
   'guest.invite.revoke': z.strictObject({ ref }),
 } as const;
 export const guestOwnerResultSchemas = {
+  'guest.sessions.availability': guestSessionAvailabilitySchema,
+  'guest.sessions.create': z.strictObject({ ref }),
   'guest.invite.create': issued,
   'guest.invite.replace': issued,
   'guest.invite.status': z.union([

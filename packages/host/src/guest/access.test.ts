@@ -26,7 +26,7 @@ beforeEach(async () => {
   registerPreparedGuestSession(ref);
   events = [];
   bridge = { id: 'bridge', name: 'guest', role: 'guest', features: new Set(), send: message => { events.push(message as never); return true; }, close: vi.fn(), writableLength: () => 0 };
-  access = createGuestAccess({ timeoutMs: 30 });
+  access = createGuestAccess({ timeoutMs: 30, verifyPreparedFixture: () => {} });
   access.attach(bridge);
   await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge);
 });
@@ -89,7 +89,7 @@ it('rejects the old key after disable and reenable with Bridge offline and Host 
   const file = path.join(root, 'home', 'desktop', 'ui.json');
   await writeFile(file, JSON.stringify({ remoteAccess: false, remoteAccessEpoch: 'new-epoch' }));
   await writeFile(file, JSON.stringify({ remoteAccess: true, remoteAccessEpoch: 'new-epoch' }));
-  access = createGuestAccess();
+  access = createGuestAccess({ verifyPreparedFixture: () => {} });
   access.attach(bridge);
   expect(await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge)).toEqual({ routes: [] });
   expect(await access.bridge('guest.admission.check', proof, bridge)).toMatchObject({ ok: false });
@@ -199,4 +199,14 @@ it('does not apply an old registration failure to a bound route restored on a ne
     await expect(access.bridge('guest.route.failed', { requestId: registration.requestId, code: 'unavailable' }, sender)).rejects.toThrow();
   }
   expect(await access.bridge('guest.admission.check', proof, next)).toMatchObject({ ok: true });
+});
+
+it('does not publish a manually registered session without the isolated session verifier', async () => {
+  access.stop();
+  access = createGuestAccess({ timeoutMs: 30 });
+  access.attach(bridge);
+  await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge);
+  events.length = 0;
+  await expect(access.owner('guest.invite.create', invite())).rejects.toThrow();
+  expect(events).toEqual([]);
 });

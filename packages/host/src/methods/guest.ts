@@ -21,9 +21,9 @@ export function handleGuestMessage(raw: unknown, client: Client, access: GuestAc
   const failed = (error: unknown) => {
     if (!closed()) client.send({ id, error: { code: error instanceof HostError ? error.code : 'conflict', message: 'Guest request failed', ...(error instanceof HostError && error.data ? { data: error.data } : {}) } });
   };
-  void result.then(value => {
+  void result.then(async value => {
     if (closed()) return;
-    try { access.validateDelivery(method, frame?.params, value, client); client.send({ id, result: value }); }
+    try { await access.validateDelivery(method, frame?.params, value, client); if (closed()) return; client.send({ id, result: value }); }
     catch (error) { failed(error); }
   }, failed);
   return true;

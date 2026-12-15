@@ -245,7 +245,15 @@ export interface DamagedTrial { damaged: true }
 export const isDamagedTrial = (value: SessionTrial | DamagedTrial | undefined): value is DamagedTrial =>
   value !== undefined && 'damaged' in value;
 
+export interface GuestLaunch {
+  version: 1;
+  copyId: string;
+  base: string;
+}
+
 export interface WorkSession {
+  /** Host-assigned copy identity; no login data or invitation credentials. */
+  guestLaunch?: GuestLaunch;
   /** Safe guest state only; admission and history live outside the map. */
   guest?: { state: 'prepared' | 'issued' | 'pending' | 'shared' | 'revoked' | 'closed' };
   id: string;

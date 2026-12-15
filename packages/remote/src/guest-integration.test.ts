@@ -140,7 +140,8 @@ beforeEach(async () => {
   const address = relay.server.address();
   if (!address || typeof address === 'string') throw new Error('Missing loopback listener');
   await writeFile(path.join(home, 'remote/remote.json'), JSON.stringify({ v: 1, relay: `127.0.0.1:${address.port}` }));
-  host = await startHost({ home, limits: { codexRoot: path.join(root, 'codex/sessions') }, ownSandbox: { userHome: root } });
+  // G07 verifies transport only; this synthetic row does not prove a G09 agent profile.
+  host = await startHost({ home, guestPreparedFixture: { verify: () => {} }, limits: { codexRoot: path.join(root, 'codex/sessions') }, ownSandbox: { userHome: root } });
   const projectPath = path.join(root, 'project');
   await mkdir(projectPath);
   const work = await createWork(projectPath, { title: 'Synthetic guest integration' });
@@ -254,7 +255,8 @@ it('restores only the bound key after a Host-only restart on the same Relay cont
   owner!.destroy(); owner = undefined;
   await host!.context.shutdown('test-host-restart'); host = undefined;
   await expect(channel.receive(2000)).rejects.toThrow('guest');
-  host = await startHost({ home, limits: { codexRoot: path.join(root, 'codex/sessions') }, ownSandbox: { userHome: root } });
+  // G07 verifies transport only; this synthetic row does not prove a G09 agent profile.
+  host = await startHost({ home, guestPreparedFixture: { verify: () => {} }, limits: { codexRoot: path.join(root, 'codex/sessions') }, ownSandbox: { userHome: root } });
   await connectOwner();
   await vi.waitFor(() => {
     const route = relay!.registry.guest(record.routeId, Date.now());
@@ -268,4 +270,14 @@ it('restores only the bound key after a Host-only restart on the same Relay cont
   channels.push(resumed);
   await capabilities(resumed);
   expect(await rpc('guest.invite.status', { ref: sessionRef() })).toMatchObject({ state: 'pending', admissionId: record.admissionId, generation: record.generation });
+}, 20000);
+
+it('production Host refuses the manually prepared G07 row without the explicit transport fixture', async () => {
+  owner!.destroy(); owner = undefined;
+  await host!.context.shutdown('test-production-gate'); host = undefined;
+  host = await startHost({ home, limits: { codexRoot: path.join(root, 'codex/sessions') }, ownSandbox: { userHome: root } });
+  await connectOwner();
+  await expect(rpc('guest.invite.create', { ref: sessionRef(), guestName: 'Guest', expiresAt: Date.now() + 60000, webOrigin: origin })).rejects.toThrow('conflict');
+  expect(createGuestStore(ref).currentAdmission()).toBeNull();
+  expect(await rpc('guest.sessions.availability', { projectPath: ref.projectPath, workId: ref.workId, provider: 'codex' })).toMatchObject({ available: false });
 }, 20000);
