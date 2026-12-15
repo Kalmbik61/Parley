@@ -1,7 +1,7 @@
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createParleyMd, sharedProjectPaths } from '@parley/core';
-import { AGENT_LIMITS, DECISION_FILE_NAME, METHODS, NOTIFICATIONS, SHARED_FILE_PATH, progressResult, FEED_PROGRESS_RETRY_AFTER_MAX_MS, WORKS_SYNC_PAGE_BYTES } from '@parley/protocol';
+import { guestOwnerMethodSchemas, AGENT_LIMITS, DECISION_FILE_NAME, METHODS, NOTIFICATIONS, SHARED_FILE_PATH, progressResult, FEED_PROGRESS_RETRY_AFTER_MAX_MS, WORKS_SYNC_PAGE_BYTES } from '@parley/protocol';
 import type { MethodName, NotificationName, Result } from '@parley/protocol';
 import type { BrowserWindow, IpcMain, NativeTheme, Session, WebContents } from 'electron';
 import { clampNoteText } from '../shared/app-note.js';
@@ -275,6 +275,8 @@ export interface RegisterIpcOptions {
   isDark: () => boolean;
   /** Окно острова (спека 2026-10-12): от него `host:call` пропускает только `ISLAND_METHODS`. */
   isIslandSender?: (sender: unknown) => boolean;
+  /** Current owner window, independent of the browser service mode. */
+  mainWindow?: () => WebContents | null;
   /** Есть ли живое окно острова — для `notify.ts` главного окна (`app:island-active`). */
   islandActive?: () => boolean;
   /** Отчёт окна: callback проверяет текущие main webContents/main frame и форму данных. */
@@ -571,6 +573,25 @@ export function registerIpc(options: RegisterIpcOptions): void {
     browser,
     tts,
   } = options;
+
+  const guestMethods = {
+    availability: 'guest.sessions.availability', create: 'guest.sessions.create',
+    status: 'guest.sessions.status', finish: 'guest.sessions.finish',
+    invite: 'guest.invite.create', replace: 'guest.invite.replace',
+    inviteStatus: 'guest.invite.status', revoke: 'guest.invite.revoke', request: 'guest.chat.request',
+  } as const;
+  for (const [name, method] of Object.entries(guestMethods)) {
+    ipcMain.handle(`guest:${name}`, withIpcError(async (rawEvent, params, ...extra) => {
+      const event = rawEvent as { sender?: WebContents; senderFrame?: unknown };
+      const owner = options.mainWindow?.();
+      if (!owner || owner.isDestroyed() || event.sender !== owner || event.senderFrame !== owner.mainFrame) {
+        throw new HostError('bad_request', 'Guest owner methods require the main Desktop frame');
+      }
+      const parsed = guestOwnerMethodSchemas[method].safeParse(params);
+      if (extra.length || !parsed.success) throw new HostError('bad_request', 'Invalid guest request');
+      return connection.callGuest(method, parsed.data);
+    }));
+  }
 
   const progressSent = new WeakMap<object, number>();
   const mailPending = new Set<object>();

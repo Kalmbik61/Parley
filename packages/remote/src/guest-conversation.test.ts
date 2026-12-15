@@ -166,7 +166,7 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     bridge = await startBridge({ home, host: { socketPath: host.paths.socket, tokenPath: host.paths.token }, allowLoopbackRelay: true });
     await vi.waitFor(() => expect(relay!.registry.hostCount()).toBe(1), { timeout: 5000 });
     const choice = { projectPath, workId: work.work.id, provider: 'claude', role: { source: 'builtin', name: 'debugger' }, model: 'sonnet', effort: 'medium' };
-    expect(await rpc('guest.sessions.availability', choice)).toEqual({ available: true });
+    expect(await rpc('guest.sessions.availability', choice)).toEqual({ available: true, baseCommit: ownerBefore.head.trim() });
     const { ref } = await rpc('guest.sessions.create', { ...choice, label: 'Synthetic guest agent', prompt: PRIVATE_PROMPT }) as { ref: SessionRef };
     expect(runs).toHaveLength(1);
     const session = (await readMap(projectPath, ref.workId)).sessions.find(item => item.id === ref.sessionId)!;

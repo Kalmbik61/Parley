@@ -42,6 +42,15 @@ function turn(store: ReturnType<typeof createGuestStore>, proof: GuestAdmission,
   return item;
 }
 
+it('owner status exposes the durable conversation boundaries without inventing presence', () => {
+  const { store, lifecycle } = fixture();
+  const shared = store.state();
+  expect(lifecycle.status(ownerRef())).toMatchObject({ sharedSeq: shared.sharedSeq, closedSeq: null });
+  lifecycle.revoke(ref);
+  expect(lifecycle.status(ownerRef())).toMatchObject({ sharedSeq: shared.sharedSeq, closedSeq: store.state().closedSeq });
+  expect(lifecycle.status(ownerRef())).not.toHaveProperty('presence');
+});
+
 it('blocks old admission and cancels queued guest work before cleanup and interrupt', async () => {
   const { store, proof, deps, lifecycle } = fixture();
   const active = turn(store, proof, 'guest');

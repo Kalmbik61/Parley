@@ -1,0 +1,320 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setAppLocale } from '../../../shared/app-locale.js';
+import { encodeIpcError } from '../../../shared/ipc-error.js';
+import { useWorksStore } from '../../store/works.js';
+import { useHostStore } from '../../store/host.js';
+import { useUiStore } from '../../store/ui.js';
+import { installRadixSelectPolyfills, chooseOption } from '../../test-utils/radix-select.js';
+import { createFakeBridge } from '../../test-utils/fake-bridge.js';
+import { makeSession, makeWork } from '../../test-utils/work-fixtures.js';
+import { GuestAccessBar, GuestCreateDialog } from './GuestAccess.js';
+
+installRadixSelectPolyfills();
+
+const ref = { projectPath: '/tmp/synthetic-project', workId: 'w-test', sessionId: 's-test' };
+const issued = { admissionId: 'a-test', generation: 1, expiresAt: Date.now() + 3600000, url: 'https://guest.example.test/#synthetic-secret' };
+const status = { state: 'prepared' as const, result: { state: 'none' as const }, continuation: { available: true } };
+const remoteReady = { enabled: true, process: 'running' as const, error: null, status: { running: true, host: 'online' as const, relay: 'connected' as const, relayUrl: 'relay.example.test', devices: 0, version: 'test' } };
+let guest: ReturnType<typeof guestApi>;
+function guestApi() {
+  return {
+    availability: vi.fn().mockResolvedValue({ available: true }),
+    create: vi.fn().mockResolvedValue({ ref }),
+    status: vi.fn().mockResolvedValue(status),
+    finish: vi.fn().mockResolvedValue({ ...status, state: 'closed', result: { state: 'published', branch: 'guest/synthetic-result' } }),
+    invite: vi.fn().mockResolvedValue(issued), replace: vi.fn().mockResolvedValue({ ...issued, generation: 2 }),
+    inviteStatus: vi.fn().mockResolvedValue({ state: 'none' }),
+    revoke: vi.fn().mockResolvedValue({ ok: true }), request: vi.fn(),
+  };
+}
+beforeEach(() => {
+  setAppLocale('en');
+  guest = guestApi();
+  const bridge = Object.assign(createFakeBridge(), { guest });
+  bridge.setRemoteHandler('state', () => remoteReady);
+  window.parley = bridge;
+  useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: [] }, connections: 1 });
+  useWorksStore.setState({ entries: [makeWork(ref.workId, { projectPath: ref.projectPath, sessions: [makeSession(ref.sessionId, 'Synthetic guest', { guest: { state: 'prepared' }, guestLaunch: { version: 1, copyId: 'copy-test', base: 'a'.repeat(40) }, role: { source: 'builtin', name: 'executor' } })] })] });
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); setAppLocale('en'); });
+
+it('issues through the private API and forgets the URL when the copy window closes', async () => {
+  const persist = vi.fn();
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: persist });
+  vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: persist });
+  const copy = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic guest' } });
+  fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://guest.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ ref, guestName: 'Synthetic guest', webOrigin: 'https://guest.example.test', expiresAt: expect.any(Number) })));
+  expect(screen.getByLabelText('Invitation link')).toHaveProperty('value', issued.url);
+  fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
+  await waitFor(() => expect(copy).toHaveBeenCalledWith(issued.url));
+  fireEvent.click(screen.getByRole('button', { name: 'Forget link' }));
+  await waitFor(() => expect(screen.queryByDisplayValue(issued.url)).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Issue invitation' })));
+  expect(persist).not.toHaveBeenCalled();
+  vi.unstubAllGlobals();
+});
+
+it('keeps result and privacy visible after access is revoked, without closing the agent', async () => {
+  guest.status.mockResolvedValue({ ...status, state: 'shared' });
+  guest.inviteStatus.mockResolvedValue({ ...issued, url: undefined, routeId: 'r-test', webOrigin: 'https://guest.example.test', guestName: 'Synthetic guest', state: 'active' });
+  render(<GuestAccessBar sessionRef={ref} />);
+  expect(await screen.findByText('Shared conversation')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Replace unused link' })).toBeNull();
+  guest.status.mockResolvedValue({ ...status, state: 'revoked' });
+  guest.inviteStatus.mockResolvedValue({ state: 'none' });
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access' }));
+  await waitFor(() => expect(guest.revoke).toHaveBeenCalledWith({ ref }));
+  expect(await screen.findByText('Access closed')).toBeTruthy();
+  expect(screen.getByText('The conversation is private again. Shared history stays on this Mac.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Get result' }));
+  expect(await screen.findByText('guest/synthetic-result')).toBeTruthy();
+  expect(guest.finish).toHaveBeenCalledWith({ ref });
+});
+
+it('does not display or log raw errors containing invitation credentials', async () => {
+  guest.status.mockRejectedValue(encodeIpcError({ code: 'unavailable', message: issued.url }));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  render(<GuestAccessBar sessionRef={ref} />);
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(document.body.textContent).not.toContain('synthetic-secret');
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it('localizes the controls and supports keyboard dismissal without retaining a late URL', async () => {
+  setAppLocale('ru');
+  let complete!: (value: typeof issued) => void;
+  guest.invite.mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Выдать приглашение' }));
+  fireEvent.change(screen.getByLabelText('Имя гостя'), { target: { value: 'Гость' } });
+  fireEvent.change(screen.getByLabelText('Доверенный источник гостевого клиента (HTTPS)'), { target: { value: 'https://guest.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Выдать ссылку' }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalled());
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape', code: 'Escape' });
+  await act(async () => { complete(issued); });
+  expect(screen.queryByDisplayValue(issued.url)).toBeNull();
+});
+
+it('distinguishes a connected guest from shared access and a disconnected guest', async () => {
+  guest.status.mockResolvedValue({ ...status, state: 'shared', presence: 'connected' });
+  const { rerender } = render(<GuestAccessBar sessionRef={ref} />);
+  expect(await screen.findByText('Connected')).toBeTruthy();
+  guest.status.mockResolvedValue({ ...status, state: 'shared', presence: 'disconnected' });
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
+  expect(await screen.findByText('Connection lost')).toBeTruthy();
+  guest.status.mockResolvedValue({ ...status, state: 'shared' });
+  rerender(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
+  expect(await screen.findByText('Shared conversation')).toBeTruthy();
+  expect(screen.queryByText('Connected')).toBeNull();
+});
+
+it('does not claim a live guest connection after a status read fails', async () => {
+  guest.status.mockResolvedValue({ ...status, state: 'shared', presence: 'connected' });
+  render(<GuestAccessBar sessionRef={ref} />);
+  expect(await screen.findByText('Connected')).toBeTruthy();
+  guest.status.mockRejectedValue(new Error('synthetic offline'));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(screen.queryByText('Connected')).toBeNull();
+});
+
+it('uses one standard agent row, the actual copy base, and rechecks availability before creating', async () => {
+  const bridge = Object.assign(createFakeBridge(), { guest });
+  window.parley = bridge;
+  bridge.setRemoteHandler('state', () => remoteReady);
+  bridge.setHandler('providers.list', () => ({ providers: [{ id: 'claude', label: 'Claude', available: true }] }));
+  bridge.setHandler('roles.list', () => ({ roles: [{ id: 'builtin:executor', name: 'Executor', description: 'Synthetic role', source: 'builtin', provider: 'claude', model: null, effort: null, readOnly: false }], partial: false, diagnostics: [] }));
+  guest.availability.mockResolvedValue({ available: true, baseCommit: 'b'.repeat(40) });
+  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={() => {}} />);
+  expect(await screen.findByText('b'.repeat(40))).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Add agent' })).toBeNull();
+  await chooseOption(screen.getByRole('combobox', { name: 'Role' }), /^Executor/);
+  fireEvent.change(screen.getByLabelText('Private preparation prompt'), { target: { value: 'Synthetic preparation' } });
+  guest.availability.mockResolvedValue({ available: false, reason: 'Synthetic adapter unavailable' });
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare session' }));
+  expect(await screen.findByText('Synthetic adapter unavailable')).toBeTruthy();
+  expect(guest.create).not.toHaveBeenCalled();
+  guest.availability.mockResolvedValue({ available: true, baseCommit: 'b'.repeat(40) });
+  fireEvent(window, new Event('focus'));
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare session' }));
+  await waitFor(() => expect(guest.create).toHaveBeenCalledWith({ projectPath: ref.projectPath, workId: ref.workId, provider: 'claude', role: { source: 'builtin', name: 'executor' }, label: '', prompt: 'Synthetic preparation' }));
+});
+
+it('keeps browser support gated by Host methods and separates site origins from the guest client origin', async () => {
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  expect((screen.getByRole('checkbox', { name: 'Open an isolated browser for the guest' }) as HTMLInputElement).disabled).toBe(true);
+  act(() => useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: ['guest.browser.verify'] } }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Open an isolated browser for the guest' }));
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://guest.example.test:8443' } });
+  fireEvent.change(screen.getByLabelText('Starting site URL (HTTPS, port 443)'), { target: { value: 'https://site.example.test/path' } });
+  fireEvent.change(screen.getByLabelText('Additional allowed site origins (one per line)'), { target: { value: 'https://assets.example.test\nhttps://site.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ webOrigin: 'https://guest.example.test:8443', browser: { startUrl: 'https://site.example.test/path', allowedOrigins: ['https://site.example.test', 'https://assets.example.test'] } })));
+});
+
+it('replaces only an unused link and rejects an invalid client origin before IPC', async () => {
+  guest.status.mockResolvedValue({ ...status, state: 'issued' });
+  guest.inviteStatus.mockResolvedValue({ admissionId: 'a-test', generation: 1, routeId: 'r-test', expiresAt: issued.expiresAt, webOrigin: 'https://guest.example.test', guestName: 'Synthetic', state: 'replacement_required' });
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Replace unused link' }));
+  fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'http://guest.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Replace link' }));
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(guest.replace).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://guest.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Replace link' }));
+  await waitFor(() => expect(guest.replace).toHaveBeenCalledWith(expect.objectContaining({ ref, guestName: 'Synthetic' })));
+  expect(guest.invite).not.toHaveBeenCalled();
+});
+
+it('does not issue duplicate invitations from repeated keyboard submission', async () => {
+  guest.invite.mockImplementation(() => new Promise(() => {}));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  const name = screen.getByLabelText('Guest name');
+  name.focus();
+  expect(document.activeElement).toBe(name);
+  fireEvent.change(name, { target: { value: 'Synthetic' } });
+  fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://guest.example.test' } });
+  const form = screen.getByRole('button', { name: 'Issue link' }).closest('form')!;
+  act(() => { fireEvent.submit(form); fireEvent.submit(form); });
+  expect(guest.invite).toHaveBeenCalledTimes(1);
+});
+
+it('does not create after the preparation dialog is cancelled during availability recheck', async () => {
+  const bridge = Object.assign(createFakeBridge(), { guest });
+  window.parley = bridge;
+  bridge.setRemoteHandler('state', () => remoteReady);
+  bridge.setHandler('providers.list', () => ({ providers: [{ id: 'claude', label: 'Claude', available: true }] }));
+  bridge.setHandler('roles.list', () => ({ roles: [], partial: false, diagnostics: [] }));
+  const close = vi.fn();
+  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={close} />);
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement).disabled).toBe(false));
+  let complete!: (value: { available: boolean }) => void;
+  guest.availability.mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare session' }));
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape', code: 'Escape' });
+  await act(async () => { complete({ available: true }); });
+  expect(close).toHaveBeenCalledWith(false);
+  expect(guest.create).not.toHaveBeenCalled();
+});
+
+
+it.each(['en', 'ru'] as const)('explains disabled Remote before preparation and opens existing settings (%s)', async locale => {
+  setAppLocale(locale);
+  const bridge = Object.assign(createFakeBridge(), { guest });
+  bridge.setRemoteHandler('state', () => ({ enabled: false, process: 'off', error: null, status: null }));
+  bridge.setHandler('providers.list', () => ({ providers: [{ id: 'claude', label: 'Claude', available: true }] }));
+  bridge.setHandler('roles.list', () => ({ roles: [], partial: false, diagnostics: [] }));
+  window.parley = bridge;
+  const close = vi.fn();
+  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={close} />);
+  expect(await screen.findByText(locale === 'en'
+    ? 'Remote access is off. You can prepare locally; enable it in settings before issuing an invitation.'
+    : 'Удалённый доступ выключен. Можно подготовить сессию локально; перед выдачей приглашения включите его в настройках.')).toBeTruthy();
+  expect(guest.create).not.toHaveBeenCalled();
+  await waitFor(() => expect((screen.getByRole('button', { name: locale === 'en' ? 'Prepare session' : 'Подготовить сессию' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: locale === 'en' ? 'Remote access settings' : 'Настройки удалённого доступа' }));
+  expect(close).toHaveBeenCalledWith(false);
+  expect(useUiStore.getState().settingsSection).toBe('remote');
+  expect(useUiStore.getState().dialogs.settings).toBe(true);
+  expect(bridge.remoteCalls).toEqual([{ name: 'state', params: {} }]);
+});
+
+it('blocks invitation while Remote is off and recovers from state events without polling', async () => {
+  const bridge = Object.assign(createFakeBridge(), { guest });
+  bridge.setRemoteHandler('state', () => ({ enabled: false, process: 'off', error: null, status: null }));
+  window.parley = bridge;
+  render(<GuestAccessBar sessionRef={ref} />);
+  const issue = await screen.findByRole('button', { name: 'Issue invitation' });
+  expect((issue as HTMLButtonElement).disabled).toBe(true);
+  act(() => bridge.emitRemote({ event: 'state', data: remoteReady }));
+  await waitFor(() => expect((issue as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(issue);
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://guest.example.test' } });
+  act(() => bridge.emitRemote({ event: 'state', data: { ...remoteReady, process: 'error', status: null, error: issued.url } }));
+  expect((screen.getByRole('button', { name: 'Issue link' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.submit(screen.getByRole('button', { name: 'Issue link' }).closest('form')!);
+  expect(guest.invite).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain('synthetic-secret');
+  expect(bridge.remoteCalls).toEqual([{ name: 'state', params: {} }]);
+});
+
+it.each(['en', 'ru'] as const)('explains a legacy Relay refusal without leaking its raw error (%s)', async locale => {
+  setAppLocale(locale);
+  guest.invite.mockRejectedValue(encodeIpcError({ code: 'conflict', message: issued.url, data: { reason: 'unsupported_version' } }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: locale === 'en' ? 'Issue invitation' : 'Выдать приглашение' }));
+  fireEvent.change(screen.getByLabelText(locale === 'en' ? 'Guest name' : 'Имя гостя'), { target: { value: 'Synthetic' } });
+  fireEvent.change(screen.getByLabelText(locale === 'en' ? 'Trusted guest client origin (HTTPS)' : 'Доверенный источник гостевого клиента (HTTPS)'), { target: { value: 'https://guest.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: locale === 'en' ? 'Issue link' : 'Выдать ссылку' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(locale === 'en'
+    ? 'This Relay does not support guest invitations. Update Relay before issuing a link. Local preparation remains available.'
+    : 'Этот Relay не поддерживает гостевые приглашения. Обновите Relay перед выдачей ссылки. Локальная подготовка остаётся доступна.');
+  expect(document.body.textContent).not.toContain('synthetic-secret');
+  expect(screen.queryByDisplayValue(issued.url)).toBeNull();
+});
+
+it('explains an unavailable Remote connection and an incompatible Host', async () => {
+  const bridge = Object.assign(createFakeBridge(), { guest });
+  bridge.setRemoteHandler('state', () => { throw new Error(issued.url); });
+  window.parley = bridge;
+  render(<GuestAccessBar sessionRef={ref} />);
+  expect(await screen.findByText('The Remote connection is unavailable. Check Bridge, Host and Relay in settings before issuing an invitation. Local preparation remains available.')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Issue invitation' }) as HTMLButtonElement).disabled).toBe(true);
+  act(() => bridge.emitRemote({ event: 'state', data: { ...remoteReady, status: { ...remoteReady.status, host: 'incompatible' } } }));
+  expect(await screen.findByText('Host does not support this Remote connection. Update Host before issuing an invitation.')).toBeTruthy();
+  expect(document.body.textContent).not.toContain('synthetic-secret');
+});
+
+
+it('prepares locally with Remote disabled and keeps invitation issuance disabled afterward', async () => {
+  const bridge = Object.assign(createFakeBridge(), { guest });
+  bridge.setRemoteHandler('state', () => ({ enabled: false, process: 'off', error: null, status: null }));
+  bridge.setHandler('providers.list', () => ({ providers: [{ id: 'claude', label: 'Claude', available: true }] }));
+  bridge.setHandler('roles.list', () => ({ roles: [], partial: false, diagnostics: [] }));
+  window.parley = bridge;
+  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={() => {}} />);
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare session' }));
+  await waitFor(() => expect(guest.create).toHaveBeenCalledTimes(1));
+  expect((await screen.findByRole('button', { name: 'Issue invitation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(guest.invite).not.toHaveBeenCalled();
+  expect(bridge.remoteCalls.every(call => call.name === 'state')).toBe(true);
+});
+
+it('keeps a newer disabled event when an earlier Remote state read completes late', async () => {
+  const bridge = Object.assign(createFakeBridge(), { guest });
+  let complete!: (value: typeof remoteReady) => void;
+  bridge.setRemoteHandler('state', () => new Promise(resolve => { complete = resolve; }));
+  window.parley = bridge;
+  render(<GuestAccessBar sessionRef={ref} />);
+  act(() => bridge.emitRemote({ event: 'state', data: { enabled: false, process: 'off', error: null, status: null } }));
+  await act(async () => { complete(remoteReady); });
+  expect((await screen.findByRole('button', { name: 'Issue invitation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText('Remote access is off. You can prepare locally; enable it in settings before issuing an invitation.')).toBeTruthy();
+});
+
+it('keeps a Host connection refusal authoritative even when Remote looks connected', async () => {
+  guest.invite.mockRejectedValue(encodeIpcError({ code: 'conflict', message: issued.url, data: { reason: 'unavailable' } }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://guest.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('The Remote connection is unavailable. Check Bridge, Host and Relay in settings before issuing an invitation. Local preparation remains available.');
+  expect(screen.queryByDisplayValue(issued.url)).toBeNull();
+  expect(document.body.textContent).not.toContain('synthetic-secret');
+});

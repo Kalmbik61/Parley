@@ -105,6 +105,8 @@ export interface AgentRowsEditorProps {
   groupLocked: boolean;
   /** Ниже скольки строк удалять нельзя. */
   minRows: number;
+  /** Один агент в гостевой сессии. Остальные диалоги число не ограничивают. */
+  maxRows?: number;
   /** Открытая карточка провайдера (в диалоге: Escape закрывает сначала её). */
   providerCard: { row: number; provider: string } | null;
   onProviderCard(card: { row: number; provider: string } | null): void;
@@ -119,7 +121,7 @@ export interface AgentRowsEditorProps {
 
 export function AgentRowsEditor({
   agents, env, results, lead, showRowWorktree, worktreeAvailable, worktree, busy, groupLocked, minRows, providerCard,
-  onProviderCard, reloadProviders, onLead, onUpdate, onRemove, onAdd, onClearError,
+  onProviderCard, reloadProviders, onLead, onUpdate, onRemove, onAdd, onClearError, maxRows,
 }: AgentRowsEditorProps): JSX.Element {
   const text = S.dialogs.newSession;
   const { kimiPermission } = S;
@@ -375,10 +377,10 @@ export function AgentRowsEditor({
             </div>
           );
         })}
-        <Button type="button" variant="outline" disabled={groupLocked} onClick={onAdd} className="self-start">
+        {maxRows === undefined || agents.length < maxRows ? <Button type="button" variant="outline" disabled={groupLocked} onClick={onAdd} className="self-start">
           <Plus className="size-[13px]" aria-hidden="true" />
           {text.addAgent}
-        </Button>
+        </Button> : null}
       </div>
     </div>
   );

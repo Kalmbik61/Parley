@@ -303,6 +303,17 @@ function createWorksSyncBridge(ipc: Pick<IpcRenderer, 'on' | 'send'>): WorksSync
 
 const bridge = {
   worksSync: createWorksSyncBridge(ipcRenderer),
+  guest: {
+    availability: (params: Parameters<ParleyBridge['guest']['availability']>[0]) => ipcRenderer.invoke('guest:availability', params),
+    create: (params: Parameters<ParleyBridge['guest']['create']>[0]) => ipcRenderer.invoke('guest:create', params),
+    status: (params: Parameters<ParleyBridge['guest']['status']>[0]) => ipcRenderer.invoke('guest:status', params),
+    finish: (params: Parameters<ParleyBridge['guest']['finish']>[0]) => ipcRenderer.invoke('guest:finish', params),
+    invite: (params: Parameters<ParleyBridge['guest']['invite']>[0]) => ipcRenderer.invoke('guest:invite', params),
+    replace: (params: Parameters<ParleyBridge['guest']['replace']>[0]) => ipcRenderer.invoke('guest:replace', params),
+    inviteStatus: (params: Parameters<ParleyBridge['guest']['inviteStatus']>[0]) => ipcRenderer.invoke('guest:inviteStatus', params),
+    revoke: (params: Parameters<ParleyBridge['guest']['revoke']>[0]) => ipcRenderer.invoke('guest:revoke', params),
+    request: (params: Parameters<ParleyBridge['guest']['request']>[0]) => ipcRenderer.invoke('guest:request', params),
+  },
   locale: (): unknown => ipcRenderer.sendSync('app:locale'),
   call: (method: MethodName, params: unknown) => ipcRenderer.invoke('host:call', method, params),
   notify: (method: NotificationName, params: unknown) => {

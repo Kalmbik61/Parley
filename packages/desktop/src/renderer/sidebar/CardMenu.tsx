@@ -20,6 +20,7 @@ import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { errorText, S } from '../../shared/strings.js';
 import { ConfirmDialog } from '../components/dialogs/ConfirmDialog.js';
+import { GuestCreateDialog } from '../components/dialogs/GuestAccess.js';
 import { fileTabIds } from '../files/close-guard.js';
 import { useLayoutStore } from '../layout/store.js';
 import { useHostSupports } from '../lib/capabilities.js';
@@ -39,7 +40,7 @@ import { useSidebarHold } from './use-sidebar-hold.js';
 import { focusSidebarItem, returnCursorFocus } from './use-sidebar-keys.js';
 
 /** Пункты спеки 6.4 — они же `data-card-action` пунктов. */
-export type CardAction = 'pin' | 'unpin' | 'new-session' | 'new-room' | 'open-mail' | 'rename'
+export type CardAction = 'pin' | 'unpin' | 'new-session' | 'new-room' | 'new-guest' | 'open-mail' | 'rename'
   | 'reveal' | 'copy-path' | 'finish' | 'reopen' | 'archive' | 'delete';
 
 /** Действия без внешнего состояния меню делает само (сторы, мост); наружу — то, что у карточки. */
@@ -75,11 +76,12 @@ export function CardMenu({ entry, pinned, bridge, onRename, onOpenMail, children
   const workId = map.work.id;
   const key = workKey(projectPath, workId);
   const [open, setOpen] = useState(false);
+  const [guestOpen, setGuestOpen] = useState(false);
   const [confirm, setConfirm] = useState<'archive' | 'delete' | null>(null);
   // «Rename» открывает поле на месте заголовка; закрытое меню вернуло бы фокус на карточку
   // уже после того, как поле его взяло, — поле потеряло бы фокус и закрылось.
   const renameChosen = useRef(false);
-  useSidebarHold(`card-menu ${key}`, open || confirm !== null);
+  useSidebarHold(`card-menu ${key}`, open || guestOpen || confirm !== null);
 
   const canRename = useHostSupports('works.rename');
   const canSetStatus = useHostSupports('works.setStatus');
@@ -158,6 +160,7 @@ export function CardMenu({ entry, pinned, bridge, onRename, onOpenMail, children
               {S.cardMenu.newRoom}
             </ContextMenuItem>
           ) : null}
+          {status === 'active' ? <ContextMenuItem data-card-action="new-guest" onSelect={() => setGuestOpen(true)}>{S.guestAccess.create}</ContextMenuItem> : null}
           <ContextMenuItem data-card-action="open-mail" onSelect={onOpenMail}>
             {S.cardMenu.openMail}
           </ContextMenuItem>
@@ -231,6 +234,8 @@ export function CardMenu({ entry, pinned, bridge, onRename, onOpenMail, children
           ) : null}
         </ContextMenuContent>
       </ContextMenu>
+
+      {guestOpen ? <GuestCreateDialog bridge={bridge} work={{ projectPath, workId }} onOpenChange={setGuestOpen} onCloseAutoFocus={focusCard} /> : null}
 
       <ConfirmDialog
         open={confirm === 'archive'}

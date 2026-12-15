@@ -22,7 +22,21 @@ const inviteUrl = z.string().max(8192).refine(value => {
   try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password && url.hash.length > 1 && !url.search; }
   catch { return false; }
 }, 'invitation credentials belong in the HTTPS URL fragment');
-const prepare = z.strictObject({ ref, guestName, expiresAt: guestExpirySchema, webOrigin: guestWebOriginSchema });
+export const guestBrowserPolicySchema = z.strictObject({
+  startUrl: z.string().min(1).max(8192),
+  allowedOrigins: z.array(guestWebOriginSchema.refine(value => { try { return new URL(value).port === ''; } catch { return false; } }, 'expected HTTPS port 443')).min(1).max(32),
+}).refine(({ startUrl, allowedOrigins }) => {
+  try {
+    const url = new URL(startUrl);
+    return startUrl === startUrl.trim() && url.protocol === 'https:' && !url.username && !url.password && !url.port && allowedOrigins.includes(url.origin);
+  } catch { return false; }
+}, 'start URL must belong to an allowed HTTPS origin');
+export type GuestBrowserPolicy = z.infer<typeof guestBrowserPolicySchema>;
+export const guestBrowserGrantSchema = z.strictObject({
+  ...admission, channelId: guestOpaqueIdSchema, grantId: guestOpaqueIdSchema, expiresAt: guestExpirySchema,
+});
+export type GuestBrowserGrant = z.infer<typeof guestBrowserGrantSchema>;
+const prepare = z.strictObject({ ref, guestName, expiresAt: guestExpirySchema, webOrigin: guestWebOriginSchema, browser: guestBrowserPolicySchema.optional() });
 const issued = z.strictObject({ ...admission, expiresAt: guestExpirySchema, url: inviteUrl });
 const acknowledgement = z.strictObject({ ok: z.literal(true) });
 const failure = z.strictObject({ ok: z.literal(false), code: guestErrorCodeSchema });
@@ -42,7 +56,7 @@ const sessionChoice = {
 export const guestSessionChoiceSchema = z.strictObject(sessionChoice);
 export const guestSessionCreateSchema = z.strictObject({ ...sessionChoice, label: z.string().max(256), prompt: z.string().max(16384).refine(value => new TextEncoder().encode(value).length <= 16384, 'The preparation prompt exceeds 16 KiB') });
 export const guestSessionAvailabilitySchema = z.union([
-  z.strictObject({ available: z.literal(true) }),
+  z.strictObject({ available: z.literal(true), baseCommit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/).optional() }),
   z.strictObject({ available: z.literal(false), reason: z.string().min(1).max(4096) }),
 ]);
 export type GuestSessionChoice = z.infer<typeof guestSessionChoiceSchema>;
@@ -51,6 +65,9 @@ export type GuestSessionAvailability = z.infer<typeof guestSessionAvailabilitySc
 
 export const guestSessionStatusSchema = z.strictObject({
   state: z.enum(['prepared', 'issued', 'pending', 'shared', 'revoked', 'closed']),
+  sharedSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
+  closedSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
+  presence: z.enum(['connected', 'disconnected']).optional(),
   result: z.strictObject({ state: z.enum(['none', 'capturing', 'recoverable', 'published', 'empty']),
     branch: z.string().min(1).max(256).optional(), error: z.string().min(1).max(256).optional(), cleanup: z.enum(['pending', 'done']).optional() }),
   continuation: z.strictObject({ available: z.boolean(), reason: z.string().min(1).max(4096).optional() }),

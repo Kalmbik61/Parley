@@ -95,7 +95,8 @@ const copies = () => readdir(path.join(workPaths(input.projectPath, input.workId
 it('owner creation follows sessions-service, snapshots HEAD once, preserves choice and registers G04 after isolated PTY start', async () => {
   await writeFile(path.join(input.projectPath, 'tracked.txt'), 'owner uncommitted\n');
   await writeFile(path.join(input.projectPath, 'untracked.txt'), 'owner untracked\n');
-  expect(await access.owner('guest.sessions.availability', choice())).toEqual({ available: true });
+  const baseCommit = (await exec('git', ['-C', input.projectPath, 'rev-parse', 'HEAD'])).stdout.trim();
+  expect(await access.owner('guest.sessions.availability', choice())).toEqual({ available: true, baseCommit });
   const { ref } = await access.owner('guest.sessions.create', input) as { ref: SessionRef };
   const session = (await readMap(input.projectPath, input.workId)).sessions.find(s => s.id === ref.sessionId)!;
   expect(session).toMatchObject({ provider: 'claude', role: input.role, model: 'sonnet', effort: 'high', task: input.prompt, lifecycle: 'active', guest: { state: 'prepared' }, guestLaunch: { version: 1 } });

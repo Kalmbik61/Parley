@@ -4,13 +4,14 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { HostPaths } from '@parley/host';
-import { ASSISTANT_ACTIONS_FEATURE, BROWSER_AGENT_CANCEL_FEATURE, BROWSER_AGENT_FEATURE, BROWSER_AGENT_OP_FEATURE, BROWSER_AGENT_OPS, COMPACT_WORKS_FEATURE, encodeLine, LineDecoder, PROTOCOL_VERSION, ROOMS_MAIL_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE } from '@parley/protocol';
+import { ASSISTANT_ACTIONS_FEATURE, BROWSER_AGENT_CANCEL_FEATURE, BROWSER_AGENT_FEATURE, BROWSER_AGENT_OP_FEATURE, BROWSER_AGENT_OPS, COMPACT_WORKS_FEATURE, GUEST_FEATURE, guestOwnerMethodSchemas, encodeLine, LineDecoder, PROTOCOL_VERSION, ROOMS_MAIL_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { S } from '../shared/strings.js';
 import { answerBrowserAgentOps, HostConnection, realProcesses } from './host-connection.js';
 
 interface FakeServerOptions {
   hostVersion?: string;
+  guestReply?: { result: unknown } | { error: { code: string; message: string } };
   protocolOk?: boolean;
   liveSessions?: number;
   /** Список методов в ответе `hello`; не задан — поля нет, как у хоста до этапа 3. */
@@ -106,6 +107,9 @@ function startFakeServer(paths: HostPaths, options: FakeServerOptions = {}): Pro
                 },
               }),
             );
+          }
+          if (message.method?.startsWith('guest.') && typeof message.id === 'number') {
+            socket.write(encodeLine({ id: message.id, ...options.guestReply }));
           }
           if (message.method === 'sessions.create' && typeof message.id === 'number') {
             socket.write(encodeLine({ id: message.id, result: { ref: { projectPath: '/p', workId: 'w-1', sessionId: 's-01' } } }));
@@ -218,6 +222,45 @@ describe('HostConnection', () => {
     expect(statuses.at(-1)).toEqual({ state: 'mismatch', hostVersion: '9.9.9', liveSessions: 2 });
     connection.close();
     server.close();
+  });
+
+  it.each([
+    { features: undefined, methods: undefined },
+    { features: [GUEST_FEATURE], methods: ['guest.bridge.status'] },
+    { features: [], methods: ['guest.sessions.availability'] },
+  ])('guest owner RPC requires both the live feature and owner method: %j', async ({ features, methods }) => {
+    await writeToken(paths);
+    const received: unknown[] = [];
+    const server = await startFakeServer(paths, { features, methods, received });
+    const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn() });
+    try {
+      await connection.connect();
+      await expect(connection.callGuest('guest.sessions.availability', { projectPath: '/synthetic', workId: 'w-1', provider: 'claude' }))
+        .rejects.toMatchObject({ code: 'unknown_method' });
+      expect(received).not.toContainEqual(expect.objectContaining({ method: 'guest.sessions.availability' }));
+    } finally { connection.close(); server.close(); }
+  });
+
+  it.each([
+    { reply: { result: { available: true, baseCommit: 'a'.repeat(40) } }, expected: { available: true, baseCommit: 'a'.repeat(40) } },
+    { reply: { result: { available: false, reason: 'Unsupported role' } }, expected: { available: false, reason: 'Unsupported role' } },
+    { reply: { result: { available: true, secret: 'synthetic' } }, error: 'failed' },
+    { reply: { error: { code: 'conflict', message: 'Synthetic conflict' } }, error: 'conflict' },
+  ])('guest owner RPC validates replies and preserves errors: %j', async ({ reply, expected, error }) => {
+    await writeToken(paths);
+    const received: unknown[] = [];
+    const server = await startFakeServer(paths, { features: [GUEST_FEATURE], methods: Object.keys(guestOwnerMethodSchemas), received, guestReply: reply });
+    const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn() });
+    try {
+      await connection.connect();
+      const params = { projectPath: '/synthetic', workId: 'w-1', provider: 'claude', role: { source: 'builtin' as const, name: 'planner' } };
+      await expect(connection.callGuest('guest.sessions.availability', { ...params, token: 'synthetic' } as never)).rejects.toMatchObject({ code: 'bad_request' });
+      expect(received).not.toContainEqual(expect.objectContaining({ method: 'guest.sessions.availability' }));
+      const result = connection.callGuest('guest.sessions.availability', params);
+      if (error) await expect(result).rejects.toMatchObject({ code: error });
+      else await expect(result).resolves.toEqual(expected);
+      expect(received).toContainEqual(expect.objectContaining({ method: 'guest.sessions.availability', params }));
+    } finally { connection.close(); server.close(); }
   });
 
   it('ответ hello без methods — methods: null, с methods — массив', async () => {
@@ -745,7 +788,7 @@ describe('операции агента над браузером (этап B2, 
     const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn(), connectTimeoutMs: 1000 });
     await connection.connect();
     const hello = received.find((message) => (message as { method?: string }).method === 'hello') as { params: { features: string[] } };
-    expect(hello.params.features).toEqual([COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE, BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE), BROWSER_AGENT_CANCEL_FEATURE, ASSISTANT_ACTIONS_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE]);
+    expect(hello.params.features).toEqual([GUEST_FEATURE, COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE, BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE), BROWSER_AGENT_CANCEL_FEATURE, ASSISTANT_ACTIONS_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE]);
     connection.close();
     server.close();
   });

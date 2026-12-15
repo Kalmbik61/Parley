@@ -77,6 +77,17 @@ describe('рукопожатие', () => {
     client.close();
   });
 
+  it('local Desktop negotiates the guest feature with owner methods', async () => {
+    const { home, token } = await boot();
+    const client = connectRaw(hostPaths(home).socket);
+    await waitConnected(client.socket);
+    try {
+      const response = await hello(client, token, { client: 'desktop', features: ['guest-sessions-v1'] });
+      expect(response.result).toMatchObject({ features: expect.arrayContaining(['guest-sessions-v1']),
+        methods: expect.arrayContaining(Object.keys(guestOwnerMethodSchemas)) });
+    } finally { client.close(); }
+  });
+
   it('hello.features contains feed-opencode (the OpenCode Chat gate)', async () => {
     const { home, token } = await boot();
     const client = connectRaw(hostPaths(home).socket);

@@ -1280,6 +1280,7 @@ if (!gotLock) {
     // Same reason: disposing on `before-quit` would leave a window that survives a cancelled exit without remote updates.
     app.on('quit', () => remoteService.dispose());
     registerIpc({
+      mainWindow: mainContents,
       ipcMain,
       connection,
       ...(worksBinding === null ? {} : { worksSync: worksBinding }),

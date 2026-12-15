@@ -155,9 +155,9 @@ export async function guestAvailability(raw: GuestSessionChoice, checks: GuestSe
     guestRole(choice);
     const map = await readMap(choice.projectPath, choice.workId);
     if (map.work.status === 'archived') throw guestUnavailable('The workspace is archived');
-    await checkCopySource({ projectPath: choice.projectPath, root: workPaths(choice.projectPath, choice.workId).dir });
+    const baseCommit = await checkCopySource({ projectPath: choice.projectPath, root: workPaths(choice.projectPath, choice.workId).dir });
     await checks.check(choice, 'create');
-    return { available: true };
+    return { available: true, baseCommit };
   } catch (error) {
     const reason = error instanceof HostError && typeof error.data?.reason === 'string' ? error.data.reason : error instanceof Error ? error.message : 'The guest profile is unavailable';
     return { available: false, reason };

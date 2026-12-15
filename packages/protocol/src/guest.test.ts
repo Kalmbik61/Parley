@@ -99,3 +99,21 @@ it('requires the route allocated by Host in addressed registration', () => {
   const missingRoute = { requestId: 'r1', ...admission, expiresAt: 1000, webOrigin: invitation.webOrigin };
   expect(protocol.guestBridgeEventSchemas['guest.route.register'].safeParse(missingRoute).success).toBe(false);
 });
+
+
+it('owner availability and lifecycle results accept only validated commit and conversation metadata', () => {
+  const availability = protocol.guestOwnerResultSchemas['guest.sessions.availability'];
+  expect(availability.parse({ available: true })).toEqual({ available: true });
+  const success = { available: true, baseCommit: 'a'.repeat(40) };
+  expect(availability.parse(success)).toEqual(success);
+  expect(availability.safeParse({ ...success, baseCommit: 'HEAD' }).success).toBe(false);
+  expect(availability.safeParse({ available: false, reason: 'Unsupported', baseCommit: 'a'.repeat(40) }).success).toBe(false);
+  for (const name of ['guest.sessions.status', 'guest.sessions.finish'] as const) {
+    const schema = protocol.guestOwnerResultSchemas[name];
+    const status = { state: 'shared', result: { state: 'none' }, continuation: { available: true }, sharedSeq: 1, closedSeq: null, presence: 'disconnected' };
+    expect(schema.parse(status)).toEqual(status);
+    for (const extra of [{ sharedSeq: -1 }, { closedSeq: 1.5 }, { sharedSeq: Number.MAX_SAFE_INTEGER + 1 }, { presence: 'online' }]) {
+      expect(schema.safeParse({ ...status, ...extra }).success).toBe(false);
+    }
+  }
+});

@@ -65,7 +65,7 @@ export function createGuestLifecycle(options: {
     status(target: SessionRef) {
       const ref = resolve(target);
       const store = createGuestStore(ref);
-      const { state, result } = store.state();
+      const { state, result, sharedSeq, closedSeq } = store.state();
       const turns = store.turns();
       const uncertain = turns.some(t => t.outcome === 'unknown' || ['sending', 'submitted'].includes(t.outcome) && requests.get(t.id) === 'unknown'
         || state === 'revoked' && t.author.kind === 'guest' && ['sending', 'submitted'].includes(t.outcome) && t.promptId === null);
@@ -77,7 +77,7 @@ export function createGuestLifecycle(options: {
       if (state === 'closed') reason = 'The guest session has ended; its history and result remain available';
       else if (uncertain) reason = 'The last delivery or terminal draft is uncertain; its history and result remain available';
       else if (interrupting) reason = 'The guest interruption is awaiting a confirmed outcome; its history and result remain available';
-      return { state,
+      return { state, sharedSeq, closedSeq,
         result: { state: result.state, ...(result.branch === undefined ? {} : { branch: result.branch }),
           ...(result.error === undefined ? {} : { error: result.error }), ...(result.cleanup === undefined ? {} : { cleanup: result.cleanup }) },
         continuation: available ? { available: true as const } : { available: false as const, reason },

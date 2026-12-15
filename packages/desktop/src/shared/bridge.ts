@@ -1,4 +1,6 @@
 import type {
+  GuestOwnerParams,
+  GuestOwnerResults,
   EventData,
   EventName,
   HostNotice,
@@ -168,6 +170,18 @@ export interface ParleyBridge {
   worksSync: WorksSyncBridge;
   /** Resolved interface language for this launch, available before the first render. */
   locale(): import('@parley/core/i18n').AppLocale;
+  /** Local owner RPC only; every method takes the protocol's single request object. */
+  guest: {
+    availability(params: GuestOwnerParams<'guest.sessions.availability'>): Promise<GuestOwnerResults['guest.sessions.availability']>;
+    create(params: GuestOwnerParams<'guest.sessions.create'>): Promise<GuestOwnerResults['guest.sessions.create']>;
+    status(params: GuestOwnerParams<'guest.sessions.status'>): Promise<GuestOwnerResults['guest.sessions.status']>;
+    finish(params: GuestOwnerParams<'guest.sessions.finish'>): Promise<GuestOwnerResults['guest.sessions.finish']>;
+    invite(params: GuestOwnerParams<'guest.invite.create'>): Promise<GuestOwnerResults['guest.invite.create']>;
+    replace(params: GuestOwnerParams<'guest.invite.replace'>): Promise<GuestOwnerResults['guest.invite.replace']>;
+    inviteStatus(params: GuestOwnerParams<'guest.invite.status'>): Promise<GuestOwnerResults['guest.invite.status']>;
+    revoke(params: GuestOwnerParams<'guest.invite.revoke'>): Promise<GuestOwnerResults['guest.invite.revoke']>;
+    request(params: GuestOwnerParams<'guest.chat.request'>): Promise<GuestOwnerResults['guest.chat.request']>;
+  };
   call<M extends MethodName>(method: M, params: Params<M>): Promise<Result<M>>;
   notify<N extends NotificationName>(method: N, params: Params<N>): void;
   on<E extends EventName>(event: E, listener: (data: EventData<E>) => void): () => void;

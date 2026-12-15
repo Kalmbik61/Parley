@@ -102,6 +102,10 @@ beforeEach(() => useNoticesStore.setState({ notices: [] }));
 afterEach(cleanup);
 
 describe('SessionRow — девять состояний таблицы 4.2 (тест 4)', () => {
+  it('keeps a visible guest marker after access closes', () => {
+    renderRow(makeSession('s-01', 'guest', { guest: { state: 'revoked' } }));
+    expect(screen.getByLabelText('Guest session')).toBeTruthy();
+  });
   const cases: Array<{ name: string; session: WorkSession; activity: Activity | null; state: string; lifecycle?: string; word: string }> = [
     { name: 'работает', session: makeSession('s-01', 'a'), activity: 'working', state: 'working', word: S.states.working },
     { name: 'ждёт тебя', session: makeSession('s-01', 'a'), activity: 'blocked', state: 'blocked', word: S.states.blocked },

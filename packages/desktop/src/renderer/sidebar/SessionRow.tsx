@@ -394,6 +394,7 @@ export const SessionRow = memo(function SessionRow({
             <span className={cn('min-w-[5ch] flex-1 truncate', selected && 'font-bold')}>{label}</span>
           )}
           <RoleChip cwd={session.worktree?.path ?? projectPath} role={session.role} sessionRef={{ projectPath, workId, sessionId: session.id }} bridge={bridge} />
+          {session.guest !== undefined || session.guestLaunch !== undefined ? <span aria-label={S.guestAccess.title} title={S.guestAccess.title} className="shrink-0 text-[10px]">{S.guestAccess.badge}</span> : null}
           {lead ? (
             <span data-lead title={S.sidebar.lead} className="shrink-0 text-[11px] text-accent-700">
               ★

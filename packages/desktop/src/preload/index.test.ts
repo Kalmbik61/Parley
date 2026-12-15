@@ -51,6 +51,19 @@ function emit(channel: string, ...args: unknown[]): void {
 
 const CONNECTED: HostStatus = { state: 'connected', hostVersion: '0.1.1', methods: null };
 
+it('guest exposes only named owner methods, each taking one object', async () => {
+  const bridge = await loadPreload();
+  const { ipcRenderer } = await import('electron');
+  const invoke = vi.mocked(ipcRenderer.invoke).mockResolvedValue({ ok: true });
+  const names = ['availability', 'create', 'status', 'finish', 'invite', 'replace', 'inviteStatus', 'revoke', 'request'];
+  expect(Object.keys(bridge.guest).sort()).toEqual([...names].sort());
+  for (const name of names) {
+    const params = { synthetic: name };
+    await expect((bridge.guest as unknown as Record<string, (params: unknown) => Promise<unknown>>)[name]!(params)).resolves.toEqual({ ok: true });
+    expect(invoke).toHaveBeenLastCalledWith(`guest:${name}`, params);
+  }
+});
+
 it('works sync preload acknowledges only after its consumer completes', async () => {
   const bridge = await loadPreload();
   const { ipcRenderer } = await import('electron');

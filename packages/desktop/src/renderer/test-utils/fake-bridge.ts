@@ -473,7 +473,13 @@ export function createFakeBridge(): FakeBridge {
   const setupListeners = new Set<(event: RelaySetupEvent) => void>();
   const relaySetupCalls: Array<{ name: RelaySetupCallName; params: unknown }> = [];
   let setupSeq = 0;
+  const guestUnavailable = async (): Promise<never> => { throw new Error('No guest handler'); };
   const bridge: FakeBridge = {
+    guest: {
+      availability: guestUnavailable, create: guestUnavailable, status: guestUnavailable,
+      finish: guestUnavailable, invite: guestUnavailable, replace: guestUnavailable,
+      inviteStatus: guestUnavailable, revoke: guestUnavailable, request: guestUnavailable,
+    },
     // P4a: типизированный мост доступен, но fake не запускает renderer sync до P6.
     worksSync: { subscribe: () => () => {}, retry: () => {} },
     setRelaySetupHandler: (name, handler) => {

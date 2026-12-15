@@ -33,6 +33,7 @@ import { errorText, S, startErrorText } from '../../shared/strings.js';
 import { pausePanel } from '../browser/panel/actions.js';
 import { useServicePages } from '../browser/panel/service-feed.js';
 import { ConfirmDialog } from '../components/dialogs/ConfirmDialog.js';
+import { GuestAccessDialog } from '../components/dialogs/GuestAccess.js';
 import { fileTabIds } from '../files/close-guard.js';
 import { tabId } from '../layout/ids.js';
 import { measureGroupSizes } from '../layout/measure.js';
@@ -79,11 +80,12 @@ export interface SessionRowMenuProps {
 
 export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, onOpen, onRename, room, children }: SessionRowMenuProps): JSX.Element {
   const [open, setOpen] = useState(false);
+  const [guestOpen, setGuestOpen] = useState(false);
   const [confirm, setConfirm] = useState<'stop' | 'close' | 'delete' | null>(null);
   // «Rename» открывает поле на месте ярлыка; закрытое меню вернуло бы фокус строке уже после того, как поле его
   // взяло, — поле потеряло бы фокус и закрылось (тот же приём, что у `RoomRowMenu`).
   const renameChosen = useRef(false);
-  useSidebarHold(`session-menu ${workKey} ${session.id}`, open || confirm !== null);
+  useSidebarHold(`session-menu ${workKey} ${session.id}`, open || guestOpen || confirm !== null);
 
   const canRename = useHostSupports('sessions.rename');
   const canSetLead = useHostSupports('rooms.setLead');
@@ -184,6 +186,7 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
           }}
         >
           <SelectionMenu item={{ workKey, kind: 'session', id: session.id }}>
+            {session.guest !== undefined || session.guestLaunch !== undefined ? <ContextMenuItem data-session-action="guest-access" onSelect={() => setGuestOpen(true)}>{S.guestAccess.manage}</ContextMenuItem> : null}
             {canRename ? (
               <ContextMenuItem
                 data-session-action="rename"
@@ -250,6 +253,8 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
           </SelectionMenu>
         </ContextMenuContent>
       </ContextMenu>
+
+      {guestOpen ? <GuestAccessDialog sessionRef={ref} onOpenChange={setGuestOpen} onCloseAutoFocus={focusRow} /> : null}
 
       <ConfirmDialog
         open={confirm === 'stop'}

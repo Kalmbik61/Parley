@@ -397,6 +397,7 @@ function handleHello(
         : [...methods, ...(options.guestAccess ? Object.keys(guestOwnerMethodSchemas) : [])].sort(),
       features: remote ? [...HOST_FEATURES, ...(options.guestAccess ? [GUEST_FEATURE] : [])] : [
         ...HOST_FEATURES,
+        ...(options.guestAccess ? [GUEST_FEATURE] : []),
         ...(options.methodHandlers['works.sync'] === undefined ? [] : [WORKS_SYNC_FEATURE]),
         ...(options.methodHandlers['grok.getState'] === undefined ? [] : [GROK_CHAT_FEATURE]),
         // Только локальное окно: удалённый `hello` флага не получает, `board.dispatch.*` для него закрыты.

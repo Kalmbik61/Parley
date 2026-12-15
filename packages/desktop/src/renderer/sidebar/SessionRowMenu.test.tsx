@@ -60,6 +60,13 @@ afterEach(() => {
 });
 
 describe('SessionRowMenu — пункты', () => {
+  it('shows guest access only for a guest session, including a closed one', () => {
+    renderMenu(makeSession('s-01', 'guest', { guest: { state: 'closed' }, lifecycle: 'closed' }));
+    expect(screen.getByText('Guest access…')).toBeTruthy();
+    cleanup();
+    renderMenu(makeSession('s-02', 'ordinary'));
+    expect(screen.queryByText('Guest access…')).toBeNull();
+  });
   it('Copy worktree path — только у сессии со своим worktree, в буфер путь worktree', () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });

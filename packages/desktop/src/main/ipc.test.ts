@@ -179,6 +179,7 @@ function fakeServicePages() {
 function setup(
   overrides: {
     worksSync?: RegisterIpcOptions['worksSync'];
+    mainWindow?: () => WebContents | null;
     uiStore?: UiStore;
     layoutStore?: LayoutStore;
     notesStore?: NotesStore;
@@ -224,6 +225,7 @@ function setup(
   const ipcMain = new FakeIpcMain();
   const connection = {
     call: vi.fn().mockResolvedValue({ ok: true }),
+    callGuest: vi.fn().mockResolvedValue({ available: true }),
     notify: vi.fn(),
     restartHost: vi.fn(),
     onEvent: vi.fn(),
@@ -289,6 +291,7 @@ function setup(
     } satisfies RootsRegistry);
 
   registerIpc({
+    ...(overrides.mainWindow === undefined ? {} : { mainWindow: overrides.mainWindow }),
     ipcMain: ipcMain as unknown as IpcMain,
     connection,
     ...(overrides.worksSync === undefined ? {} : { worksSync: overrides.worksSync }),
@@ -3052,5 +3055,44 @@ describe('страницы сервиса: гость моста и раскла
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+
+describe('guest owner IPC', () => {
+  const ref = { projectPath: '/synthetic', workId: 'w-1', sessionId: 's-1' };
+  const owner = { isDestroyed: () => false, mainFrame: {} } as WebContents;
+  const event = { sender: owner, senderFrame: owner.mainFrame };
+  const entries = [
+    ['availability', 'guest.sessions.availability', { projectPath: '/synthetic', workId: 'w-1', provider: 'claude', role: { source: 'builtin', name: 'planner' } }],
+    ['create', 'guest.sessions.create', { projectPath: '/synthetic', workId: 'w-1', provider: 'claude', label: 'Synthetic', prompt: '' }],
+    ['status', 'guest.sessions.status', { ref }],
+    ['finish', 'guest.sessions.finish', { ref }],
+    ['invite', 'guest.invite.create', { ref, guestName: 'Synthetic', expiresAt: 1800000000000, webOrigin: 'https://guest.example.test' }],
+    ['replace', 'guest.invite.replace', { ref, guestName: 'Synthetic', expiresAt: 1800000000000, webOrigin: 'https://guest.example.test' }],
+    ['inviteStatus', 'guest.invite.status', { ref }],
+    ['revoke', 'guest.invite.revoke', { ref }],
+    ['request', 'guest.chat.request', { ref, message: { type: 'guest.hello', protocol: 1 } }],
+  ] as const;
+  it.each(entries)('%s forwards exactly one validated object to %s', async (name, method, params) => {
+    const { ipcMain, connection } = setup({ mainWindow: () => owner });
+    await expect(ipcMain.invokeWithEvent(`guest:${name}`, event, params)).resolves.toEqual({ available: true });
+    expect(connection.callGuest).toHaveBeenCalledWith(method, params);
+    expect(connection.call).not.toHaveBeenCalled();
+    for (const args of [[{ ...params, token: 'synthetic' }], [params, {}]]) {
+      const error = await Promise.resolve().then(() => ipcMain.invokeWithEvent(`guest:${name}`, event, ...args)).catch(error => error);
+      expect(decodeIpcError(error).code).toBe('bad_request');
+    }
+    expect(connection.callGuest).toHaveBeenCalledTimes(1);
+  });
+  it('denies webviews, subframes and island senders, and does not open generic guest RPC', async () => {
+    const { ipcMain, connection } = setup({ mainWindow: () => owner });
+    for (const sender of [{}, { sender: {}, senderFrame: owner.mainFrame }, { sender: owner, senderFrame: {} }]) {
+      const error = await Promise.resolve().then(() => ipcMain.invokeWithEvent('guest:status', sender, { ref })).catch(error => error);
+      expect(decodeIpcError(error).code).toBe('bad_request');
+    }
+    await expect(ipcMain.invoke('host:call', 'guest.sessions.status', { ref })).rejects.toThrow('unknown method');
+    expect(connection.callGuest).not.toHaveBeenCalled();
+    expect(connection.call).not.toHaveBeenCalled();
   });
 });
