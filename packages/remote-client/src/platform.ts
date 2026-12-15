@@ -57,3 +57,10 @@ export interface Platform {
    */
   allowLocalRelay: boolean;
 }
+
+/** sessionStorage-compatible adapter; guest keys stay in the trusted browser tab. */
+export interface GuestStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}

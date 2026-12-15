@@ -27,7 +27,8 @@ export class RelayError extends Error {
 
 export type RelayHello =
   | { v: 1; t: 'connect'; route: string; device: string; token: string }
-  | { v: 1; t: 'pair'; lookup: string };
+  | { v: 1; t: 'pair'; lookup: string }
+  | { v: 1; t: 'guest.connect'; route: string };
 
 interface Waiter {
   resolve(bytes: Uint8Array): void;
@@ -53,6 +54,8 @@ export class RelayLink {
   #ws: WebSocketLike | null = null;
   #phase: 'opening' | 'ready' | 'closed' = 'opening';
   #queue: Uint8Array[] = [];
+  #guest = false;
+  #queuedBytes = 0;
   #waiter: Waiter | null = null;
   #onMessage: ((bytes: Uint8Array) => void) | null = null;
   #onClose: (() => void) | null = null;
@@ -77,7 +80,8 @@ export class RelayLink {
     readyTimeoutMs = RELAY_READY_TIMEOUT_MS,
   ): RelayLink {
     const link = new RelayLink(platform);
-    link.#start(`${baseUrl}/v1/connect`, hello, readyTimeoutMs);
+    link.#guest = hello.t === 'guest.connect';
+    link.#start(`${baseUrl}/v1/${hello.t === 'guest.connect' ? 'guest' : 'connect'}`, hello, readyTimeoutMs);
     return link;
   }
 
@@ -93,7 +97,7 @@ export class RelayLink {
   /** Следующий бинарный кадр (рукопожатие). Таймаут или закрытие — `RelayError`. */
   receive(timeoutMs: number): Promise<Uint8Array> {
     const queued = this.#queue.shift();
-    if (queued !== undefined) return Promise.resolve(queued);
+    if (queued !== undefined) { this.#queuedBytes -= queued.length; return Promise.resolve(queued); }
     if (this.#phase === 'closed') return Promise.reject(new RelayError('closed'));
     if (this.#waiter !== null) return Promise.reject(new RelayError('protocol'));
     return new Promise<Uint8Array>((resolve, reject) => {
@@ -109,7 +113,9 @@ export class RelayLink {
   onMessage(handler: (bytes: Uint8Array) => void): void {
     this.#onMessage = handler;
     while (this.#queue.length > 0 && this.#onMessage === handler && this.#phase !== 'closed') {
-      handler(this.#queue.shift()!);
+      const bytes = this.#queue.shift()!;
+      this.#queuedBytes -= bytes.length;
+      handler(bytes);
     }
   }
 
@@ -173,6 +179,7 @@ export class RelayLink {
         true,
       );
     }
+    if (this.#guest && ((data instanceof ArrayBuffer || ArrayBuffer.isView(data)) && data.byteLength > 65535)) return this.#finish(new RelayError('protocol'), true);
     const bytes = toBytes(data);
     if (bytes === null || this.#phase !== 'ready')
       return this.#finish(new RelayError('protocol'), true);
@@ -184,6 +191,8 @@ export class RelayLink {
     } else if (this.#onMessage !== null) {
       this.#onMessage(bytes);
     } else {
+      if (this.#guest && (this.#queue.length >= 16 || this.#queuedBytes + bytes.length > 1024 * 1024)) return this.#finish(new RelayError('protocol'), true);
+      this.#queuedBytes += bytes.length;
       this.#queue.push(bytes);
     }
   }
@@ -195,6 +204,7 @@ export class RelayLink {
     this.#phase = 'closed';
     this.#platform.clearTimeout(this.#readyTimer);
     this.#queue = [];
+    this.#queuedBytes = 0;
     const ws = this.#ws;
     if (ws !== null) {
       ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;

@@ -16,11 +16,13 @@ import {
 } from './keys.js';
 import type { BridgeLog } from './log.js';
 import { Pairing, type PairingTiming } from './pairing.js';
-import { createRelayLink, type RelayLink, type RelayState } from './relay-link.js';
+import { createRelayLink, type RelayLink, type RelayState, type RelayGuestSupport, type RelayGuestRoute } from './relay-link.js';
 import type { PhoneSessions, SessionHandler } from './session-contract.js';
 import { PendingAccepts, SessionManager, type SessionTiming } from './sessions.js';
 
 export interface RemoteAccessOptions {
+  onGuestIncoming?(incoming: { stream: string; route: string }): void;
+  onRelayState?(state: RelayState): void;
   keysFile: string;
   devicesFile: string;
   /** Relay address `host[:port]` (spec §6.6); null — not configured, no relay link and no pairing. */
@@ -44,6 +46,10 @@ export interface RemoteAccess {
   setSessionHandler(handler: SessionHandler): void;
   readonly devices: DeviceStore;
   readonly relayState: RelayState;
+  readonly guestSupport: RelayGuestSupport;
+  registerGuest(route: RelayGuestRoute): Promise<boolean>;
+  unregisterGuest(route: string): Promise<boolean>;
+  acceptGuest(stream: string): import('ws').WebSocket;
   /** Адрес relay сейчас (`host[:port]`); `null` — не настроен. */
   readonly relay: string | null;
   /** Новый адрес relay без перезапуска: ожидающий паринг прерывается, связь со старым закрывается, с новым — открывается. */
@@ -209,6 +215,8 @@ export async function openRemoteAccess(options: RemoteAccessOptions): Promise<Re
             : sessions.handleIncoming(incoming);
         run.catch((error: unknown) => log.error('relay.incoming-failed', { error }));
       },
+      onGuestIncoming: incoming => options.onGuestIncoming?.(incoming),
+      onState: state => options.onRelayState?.(state),
       log,
       ...(options.relayBackoff ? { backoff: options.relayBackoff } : {}),
     });
@@ -217,6 +225,10 @@ export async function openRemoteAccess(options: RemoteAccessOptions): Promise<Re
 
   return {
     handlers,
+    get guestSupport() { return link?.guestSupport ?? 'unknown'; },
+    registerGuest: route => link?.registerGuest(route) ?? Promise.resolve(false),
+    unregisterGuest: route => link?.unregisterGuest(route) ?? Promise.resolve(false),
+    acceptGuest(stream) { if (!link || link.state !== 'connected' || link.guestSupport !== 'supported') throw new Error('guest unavailable'); return link.accept(stream); },
     sessions,
     setSessionHandler: (handler) => sessions.setHandler(handler),
     devices,

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import net from 'node:net';
 import {
   COMPACT_WORKS_FEATURE,
+  GUEST_FEATURE,
   LineDecoder,
   PROTOCOL_VERSION,
   ROOMS_MAIL_FEATURE,
@@ -42,6 +43,8 @@ export class HostCallError extends Error {
 }
 
 export interface HostLinkOptions {
+  /** Only after the ordinary remote connection advertises GUEST_FEATURE. */
+  guestRole?: boolean;
   socketPath: string;
   tokenPath: string;
   log: BridgeLog;
@@ -55,6 +58,7 @@ export interface HostLinkOptions {
 
 /** Внешний интерфейс для A8 (проекция) и A9 (ретрансляция вызовов). */
 export interface HostLink {
+  readonly guestSupported?: boolean;
   start(): void;
   stop(): Promise<void>;
   readonly status: HostLinkStatus;
@@ -92,6 +96,7 @@ export function createHostLink(options: HostLinkOptions): HostLink {
   let epochCounter = 0;
   let epoch: string | null = null;
   let hostMethods: string[] | null = null;
+  let hostFeatures: unknown[] = [];
   let failure: HostLinkFailure | null = null;
   let snapshot: WorksSnapshot | null = null;
   let activity = new Map<string, ActivityEntry>();
@@ -237,6 +242,7 @@ export function createHostLink(options: HostLinkOptions): HostLink {
         snapshot = null;
         activity = new Map();
         hostMethods = null;
+        hostFeatures = [];
         if (status !== 'incompatible') setStatus('offline');
         scheduleReconnect();
       }
@@ -256,6 +262,7 @@ export function createHostLink(options: HostLinkOptions): HostLink {
       snapshot = null;
       activity = new Map();
       hostMethods = null;
+      hostFeatures = [];
       socket = sock;
       emit({ type: 'status', status, epoch });
       sendHello(sock, token, onHelloReply);
@@ -272,9 +279,9 @@ export function createHostLink(options: HostLinkOptions): HostLink {
         sock.destroy();
         return;
       }
-      const reply = result as { features?: unknown; methods?: unknown } | null;
+      const reply = result as { protocol?: unknown; features?: unknown; methods?: unknown } | null;
       const features = reply?.features;
-      if (!Array.isArray(features) || !features.includes(REMOTE_POLICY_FEATURE)) {
+      if (!Array.isArray(features) || !features.includes(options.guestRole ? GUEST_FEATURE : REMOTE_POLICY_FEATURE) || (options.guestRole && reply?.protocol !== PROTOCOL_VERSION)) {
         // Fail closed: хост без политики — ни одного вызова и ни одного события.
         log.warn('host.incompatible');
         setStatus('incompatible');
@@ -282,10 +289,11 @@ export function createHostLink(options: HostLinkOptions): HostLink {
         return;
       }
       verified = true;
+      hostFeatures = features;
       hostMethods = Array.isArray(reply?.methods) ? reply.methods.filter((m): m is string => typeof m === 'string') : [];
       log.info('host.connected', { epoch });
-      setStatus('starting');
-      void loadWorks(sock);
+      if (options.guestRole) { retryDelay = backoff.initialMs; setStatus('online'); }
+      else { setStatus('starting'); void loadWorks(sock); }
     }
 
     sock.on('data', (chunk: Buffer) => {
@@ -332,7 +340,7 @@ export function createHostLink(options: HostLinkOptions): HostLink {
       `${JSON.stringify({
         id,
         method: 'hello',
-        params: { token, protocol: PROTOCOL_VERSION, client: 'remote', features: [COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE] },
+        params: { token, protocol: PROTOCOL_VERSION, client: options.guestRole ? 'guest' : 'remote', features: options.guestRole ? [GUEST_FEATURE] : [COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE] },
       })}\n`,
     );
   }
@@ -358,6 +366,7 @@ export function createHostLink(options: HostLinkOptions): HostLink {
       inPath?.destroy();
       snapshot = null;
       hostMethods = null;
+      hostFeatures = [];
       activity = new Map();
       setStatus('offline');
     },
@@ -367,6 +376,7 @@ export function createHostLink(options: HostLinkOptions): HostLink {
     get epoch() {
       return epoch;
     },
+    get guestSupported() { return hostFeatures.includes(GUEST_FEATURE); },
     get methods() {
       return hostMethods;
     },

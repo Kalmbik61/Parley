@@ -483,6 +483,9 @@ importers:
         specifier: ^4.5.4
         version: 4.5.4
     devDependencies:
+      '@parley/host':
+        specifier: workspace:*
+        version: link:../host
       '@parley/relay':
         specifier: workspace:*
         version: link:../relay
