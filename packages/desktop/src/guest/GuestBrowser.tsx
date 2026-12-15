@@ -1,0 +1,386 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { ArrowRight, Keyboard, Plus, Search, X } from 'lucide-react';
+import type { GuestBrowserCommand, GuestBrowserEvent, GuestErrorCode } from '@parley/protocol/remote';
+import type { GuestBrowserSlotProps } from './GuestPage.js';
+import type { GuestFramePayload } from './platform.js';
+import { GuestContext } from './GuestContext.js';
+import { BROWSER_PANEL_STRIP, BROWSER_TAB_LIST, BROWSER_VIEWPORT_BUTTON, BrowserAddressInput, BrowserChromeRow, BrowserFindBar, BrowserIconButton, BrowserMoreButton, BrowserPageTab, BrowserViewportLabel } from '../renderer/browser/BrowserChromeParts.js';
+import { Popover, PopoverContent, PopoverTrigger } from '../renderer/ui/popover.js';
+import './GuestBrowser.css';
+
+type BrowserState = Extract<GuestBrowserEvent, { type: 'browser.state' }>;
+type Input = Extract<GuestBrowserCommand, { type: 'browser.input' }>['action'];
+export interface GuestBrowserContextSlotProps extends Pick<GuestBrowserSlotProps, 'adapter' | 'language' | 'onDraftAttachments'> {
+  page: Pick<BrowserState['pages'][number], 'pageId' | 'geometryId'> | null;
+  frame: GuestFramePayload | null;
+  visible: boolean;
+  selecting: boolean;
+  onSelectingChange(selecting: boolean): void;
+}
+export interface GuestBrowserProps extends GuestBrowserSlotProps {
+  renderContext?: (props: GuestBrowserContextSlotProps) => ReactNode;
+}
+const empty: BrowserState = { type: 'browser.state', pages: [], activePageId: null };
+const defaults = { zoom: '1', viewport: 'fit', width: 1280, height: 800 };
+const mutations = new Set(['browser.open', 'browser.navigate', 'browser.close', 'browser.select', 'browser.back', 'browser.forward', 'browser.reload', 'browser.zoom', 'browser.resize', 'browser.emulate']);
+const keys = new Set(['Backspace', 'Delete', 'Enter', 'Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
+const words = {
+  en: {
+    more: 'More browser actions', closeFind: 'Close search', address: 'Address', go: 'Go', back: 'Back', forward: 'Forward', reload: 'Reload', newTab: 'New tab', close: 'Close tab', tabs: 'Browser tabs', untitled: 'Untitled',
+    find: 'Find on page', previous: 'Previous match', next: 'Next match', zoom: 'Zoom', viewport: 'Viewport', fit: 'Fit panel', desktop: 'Desktop', tablet: 'Tablet', mobile: 'Mobile', custom: 'Custom', width: 'Width', height: 'Height', resize: 'Resize',
+    page: 'Remote page', keyboard: 'Page keyboard', focus: 'Control page', hint: 'Tab moves within the remote page. Escape or Shift+Tab returns to the controls. Paste text using your browser.',
+    unavailable: 'Browser access is unavailable in this session. You can continue in chat.', waiting: 'Waiting for the remote page…', noPages: 'No open tabs. Enter an address to open a page.',
+    failed: 'The page could not be displayed. Try Reload.', invalid: 'Enter an HTTP or HTTPS address without a username or password.',
+    changed: 'The page changed. Wait for a fresh image and try again.', limited: 'Too many requests. Wait and try again.', denied: 'Browser access is unavailable. You can continue in chat.',
+  },
+  ru: {
+    more: 'Ещё действия браузера', closeFind: 'Закрыть поиск', address: 'Адрес', go: 'Перейти', back: 'Назад', forward: 'Вперёд', reload: 'Обновить', newTab: 'Новая вкладка', close: 'Закрыть вкладку', tabs: 'Вкладки браузера', untitled: 'Без названия',
+    find: 'Найти на странице', previous: 'Предыдущее совпадение', next: 'Следующее совпадение', zoom: 'Масштаб', viewport: 'Размер экрана', fit: 'По панели', desktop: 'Компьютер', tablet: 'Планшет', mobile: 'Телефон', custom: 'Свой размер', width: 'Ширина', height: 'Высота', resize: 'Изменить размер',
+    page: 'Удалённая страница', keyboard: 'Клавиатура страницы', focus: 'Управлять страницей', hint: 'Tab перемещает фокус на удалённой странице. Escape или Shift+Tab возвращает к управлению. Вставляйте текст средствами браузера.',
+    unavailable: 'Браузер недоступен в этой сессии. Вы можете продолжить разговор в чате.', waiting: 'Ожидаем изображение страницы…', noPages: 'Нет открытых вкладок. Введите адрес, чтобы открыть страницу.',
+    failed: 'Не удалось показать страницу. Нажмите «Обновить».', invalid: 'Введите адрес HTTP или HTTPS без имени пользователя и пароля.',
+    changed: 'Страница изменилась. Дождитесь нового изображения и повторите действие.', limited: 'Слишком много запросов. Подождите и повторите действие.', denied: 'Доступ к браузеру недоступен. Вы можете продолжить разговор в чате.',
+  },
+};
+const same = (a: { pageId: string; geometryId: string } | null, b: { pageId: string; geometryId: string } | null) => !!a && !!b && a.pageId === b.pageId && a.geometryId === b.geometryId;
+const dimension = (n: number) => Math.max(1, Math.min(4096, Math.round(n)));
+
+/** Guest input uses the displayed CSS geometry; Desktop's Mac window shortcuts stay in MirrorPage. */
+export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
+  const { adapter, language, visible } = props;
+  const copy = words[language];
+  const connection = useSyncExternalStore(adapter.subscribeState, adapter.getState);
+  const available = connection.status === 'connected' && connection.browser;
+  const shown = available && visible;
+  const [browser, setBrowser] = useState(empty);
+  const page = browser.pages.find(p => p.pageId === browser.activePageId) ?? null;
+  const [address, setAddress] = useState('');
+  const [find, setFind] = useState('');
+  const [findOpen, setFindOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const findButton = useRef<HTMLButtonElement>(null);
+  const activeTab = useRef<HTMLDivElement>(null);
+  const [preferences, setPreferences] = useState<Record<string, typeof defaults>>({});
+  const { zoom, viewport, width, height } = preferences[page?.pageId ?? ''] ?? defaults;
+  const updateSettings = (patch: Partial<typeof defaults>) => {
+    if (page) setPreferences(previous => ({ ...previous, [page.pageId]: { ...(previous[page.pageId] ?? defaults), ...patch } }));
+  };
+  const [error, setError] = useState<GuestErrorCode | 'decode' | 'url' | null>(null);
+  const [displayed, setDisplayed] = useState<GuestFramePayload | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [geometryChanging, setGeometryChanging] = useState(false);
+  const pendingGeometry = useRef<{ pageId: string; geometryId: string } | null>(null);
+  const controlsReady = shown && !geometryChanging;
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const keyboard = useRef<HTMLTextAreaElement>(null);
+  const focusButton = useRef<HTMLButtonElement>(null);
+  const composing = useRef(false);
+  const compositionEnd = useRef<string | null>(null);
+  const touches = useRef(new Map<number, { id: number; x: number; y: number }>());
+  const pointers = useRef(new Map<number, { pageId: string; geometryId: string }>());
+  const heldKeys = useRef(new Set<string>());
+  const announcedPage = useRef<BrowserState['pages'][number] | null>(null);
+  const pendingFrame = useRef<GuestFramePayload | null>(null);
+  const live = useRef({ shown, page, displayed, viewport, selecting });
+  live.current = { shown, page, displayed, viewport, selecting };
+  const send = (message: GuestBrowserCommand) => {
+    if (mutations.has(message.type)) {
+      if (pendingGeometry.current) return;
+      pendingGeometry.current = live.current.page ?? { pageId: '', geometryId: '' }; setGeometryChanging(true);
+    }
+    try { adapter.send(message); } catch { pendingGeometry.current = null; setGeometryChanging(false); setError('unavailable'); }
+  };
+  const ready = () => live.current.shown && !pendingGeometry.current && same(live.current.page, live.current.displayed?.frame ?? null);
+  const input = (action: Input) => {
+    const current = live.current.page;
+    if (current && ready() && (!live.current.selecting || action.kind === 'reset')) send({ type: 'browser.input', pageId: current.pageId, geometryId: current.geometryId, action });
+  };
+  const reset = () => {
+    input({ kind: 'reset' }); touches.current.clear(); pointers.current.clear(); heldKeys.current.clear();
+    composing.current = false; compositionEnd.current = null;
+    if (keyboard.current) keyboard.current.value = '';
+  };
+  const onSelectingChange = useCallback((value: boolean) => { reset(); setSelecting(value && ready()); }, [adapter]);
+  const command = (type: 'browser.back' | 'browser.forward' | 'browser.reload' | 'browser.close') => {
+    if (page && shown) {
+      reset(); setError(null); send({ type, pageId: page.pageId, geometryId: page.geometryId });
+      if (error === 'decode') send({ type: 'browser.visibility', visible: true });
+    }
+  };
+  useEffect(() => adapter.subscribe(message => {
+    if (message.type === 'browser.state') {
+      announcedPage.current = message.pages.find(p => p.pageId === message.activePageId) ?? null;
+      if (!announcedPage.current) { pendingGeometry.current = null; setGeometryChanging(false); }
+      setBrowser(message);
+    }
+    if (message.type === 'browser.error') { pendingGeometry.current = null; setGeometryChanging(false); setError(message.code); if (message.code === 'stale_page') setSelecting(false); }
+  }), [adapter]);
+  useEffect(() => {
+    if (!available) { announcedPage.current = null; pendingFrame.current = null; setBrowser(empty); setDisplayed(null); setPreferences({}); }
+  }, [available, connection.connectionId]);
+  useEffect(() => { activeTab.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }, [page?.pageId, browser.pages.length]);
+  useEffect(() => { setAddress(page?.url === 'about:blank' ? '' : page?.url ?? ''); }, [page?.pageId, page?.url]);
+  useEffect(() => { setFind(''); }, [page?.pageId]);
+
+  // The listener precedes visibility=true: main may immediately produce its first frame.
+  useEffect(() => {
+    let active = true;
+    let latest = -1;
+    let ticket = 0;
+    const scheduled = new Set<number>();
+    const bitmaps = new Set<ImageBitmap>();
+    const close = (bitmap: ImageBitmap) => { bitmaps.delete(bitmap); bitmap.close(); };
+    const failed = () => {
+      ticket++; pendingGeometry.current = null; setGeometryChanging(false);
+      live.current.displayed = null; setDisplayed(null); setError('decode'); send({ type: 'browser.visibility', visible: false });
+    };
+    setDisplayed(null); live.current.displayed = null;
+    const nextPaint = (fn: () => void) => {
+      const id = requestAnimationFrame(() => { scheduled.delete(id); if (active) fn(); }); scheduled.add(id);
+    };
+    if (!shown) pendingFrame.current = null;
+    const receive = (value: GuestFramePayload) => {
+      const { frame, payload } = value;
+      if (!active || !shown) return;
+      // State and JPEG can arrive before React commits the new canvas geometry.
+      if (!same(page, frame)) { if (same(announcedPage.current, frame)) pendingFrame.current = value; return; }
+      if (!same(announcedPage.current, frame) || frame.seq <= latest) return;
+      latest = frame.seq; const current = ++ticket;
+      const blob = new Blob([payload as BlobPart], { type: 'image/jpeg' });
+      if (typeof createImageBitmap !== 'function') { failed(); return; }
+      void createImageBitmap(blob).then(bitmap => {
+        if (!active || current !== ticket || !live.current.shown || !same(live.current.page, frame) || !same(announcedPage.current, frame)) { bitmap.close(); return; }
+        bitmaps.add(bitmap);
+        nextPaint(() => {
+          const target = canvas.current; const context = target?.getContext('2d');
+          if (current !== ticket || !same(live.current.page, frame) || !same(announcedPage.current, frame)) { close(bitmap); return; }
+          if (!target || !context) { close(bitmap); failed(); return; }
+          target.width = bitmap.width; target.height = bitmap.height;
+          try { context.drawImage(bitmap, 0, 0); } catch { close(bitmap); failed(); return; }
+          close(bitmap); setError(null);
+          if (pendingGeometry.current && !same(pendingGeometry.current, frame)) { pendingGeometry.current = null; setGeometryChanging(false); }
+          live.current.displayed = value; setDisplayed(value);
+          nextPaint(() => {
+            if (current === ticket && live.current.shown && same(live.current.page, frame) && same(announcedPage.current, frame)) send({ type: 'browser.ack', pageId: frame.pageId, geometryId: frame.geometryId, seq: frame.seq });
+          });
+        });
+      }).catch(() => {
+        if (active && current === ticket) failed();
+      });
+    };
+    const unsubscribe = adapter.subscribeFrame(receive);
+    const pending = pendingFrame.current; pendingFrame.current = null;
+    if (pending && same(page, pending.frame)) receive(pending);
+    return () => { active = false; ticket++; scheduled.forEach(cancelAnimationFrame); bitmaps.forEach(bitmap => bitmap.close()); bitmaps.clear(); unsubscribe(); };
+  }, [adapter, shown, page?.pageId, page?.geometryId, connection.connectionId]);
+  useEffect(() => {
+    if (!shown) { pendingGeometry.current = null; setGeometryChanging(false); }
+    if (available) send({ type: 'browser.visibility', visible: shown });
+    return () => {
+      if (available) {
+        if (page) send({ type: 'browser.input', pageId: page.pageId, geometryId: page.geometryId, action: { kind: 'reset' } });
+        send({ type: 'browser.visibility', visible: false });
+      }
+      touches.current.clear(); pointers.current.clear(); heldKeys.current.clear();
+    };
+  }, [adapter, available, shown, connection.connectionId]);
+  useEffect(() => {
+    setSelecting(false);
+    touches.current.clear(); pointers.current.clear(); heldKeys.current.clear(); composing.current = false; compositionEnd.current = null;
+    if (keyboard.current) keyboard.current.value = '';
+  }, [shown, page?.pageId, page?.geometryId]);
+  useEffect(() => {
+    const blur = () => reset(); window.addEventListener('blur', blur);
+    return () => window.removeEventListener('blur', blur);
+  });
+  const lastResize = useRef('');
+  useEffect(() => {
+    const target = stage.current;
+    if (!shown || !target || typeof ResizeObserver === 'undefined') return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new ResizeObserver(entries => {
+      const rect = entries.at(-1)?.contentRect;
+      if (!rect || rect.width < 1 || rect.height < 1) return;
+      const next = { width: dimension(rect.width), height: dimension(rect.height) }; setSize(next);
+      // Opening the dock scales the canvas without invalidating page geometry or captured material.
+      const dock = target.parentElement?.querySelector('[data-guest-browser-dock]');
+      const viewportSize = { width: next.width, height: dimension(rect.height + (dock?.getBoundingClientRect().height ?? 0)) };
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const current = live.current.page;
+        const key = `${current?.pageId}:${viewportSize.width}:${viewportSize.height}`;
+        // visibility=true replaces geometryId; Fit waits for the first painted frame of the new surface.
+        if (current && ready() && live.current.viewport === 'fit' && lastResize.current !== key) {
+          lastResize.current = key; send({ type: 'browser.resize', pageId: current.pageId, geometryId: current.geometryId, ...viewportSize });
+        }
+      }, 100);
+    });
+    observer.observe(target);
+    return () => { observer.disconnect(); clearTimeout(timer); };
+  }, [adapter, shown, page?.pageId, viewport, geometryChanging, displayed?.frame.geometryId]);
+
+  const point = (event: { clientX: number; clientY: number }) => {
+    const rect = canvas.current?.getBoundingClientRect(); const frame = live.current.displayed?.frame;
+    if (!ready() || !rect || !frame || rect.width <= 0 || rect.height <= 0) return null;
+    return { x: Math.max(0, Math.min(frame.width - .001, (event.clientX - rect.left) / rect.width * frame.width)), y: Math.max(0, Math.min(frame.height - .001, (event.clientY - rect.top) / rect.height * frame.height)) };
+  };
+  useEffect(() => {
+    const target = canvas.current;
+    if (!target) return;
+    const wheel = (event: WheelEvent) => {
+      const position = point(event); if (!position || event.ctrlKey || event.metaKey || event.altKey) return;
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? live.current.displayed!.frame.height : 1;
+      const delta = (value: number) => Math.max(-4096, Math.min(4096, value * unit));
+      input({ kind: 'wheel', ...position, deltaX: delta(event.deltaX), deltaY: delta(event.deltaY) });
+    };
+    target.addEventListener('wheel', wheel, { passive: false });
+    return () => target.removeEventListener('wheel', wheel);
+  }, [adapter, available]);
+  useEffect(() => {
+    const target = keyboard.current; if (!target) return;
+    const beforeInput = (event: InputEvent) => {
+      if (event.isComposing || composing.current || !ready()) return;
+      const key = event.inputType === 'deleteContentBackward' ? 'Backspace' : event.inputType === 'deleteContentForward' ? 'Delete'
+        : ['insertLineBreak', 'insertParagraph'].includes(event.inputType) ? 'Enter' : null;
+      if (key) { event.preventDefault(); input({ kind: 'key', phase: 'down', key }); input({ kind: 'key', phase: 'up', key }); }
+    };
+    target.addEventListener('beforeinput', beforeInput);
+    return () => target.removeEventListener('beforeinput', beforeInput);
+  }, [adapter, available]);
+  const pointer = (event: PointerEvent<HTMLCanvasElement>, phase: 'down' | 'move' | 'up' | 'cancel') => {
+    const position = point(event); if (!position) return;
+    event.preventDefault();
+    if (live.current.selecting) {
+      if (phase === 'down' && event.isPrimary !== false && live.current.page) {
+        send({ type: 'browser.pick', pageId: live.current.page.pageId, geometryId: live.current.page.geometryId, ...position });
+      }
+      return;
+    }
+    if (phase !== 'down' && (phase !== 'move' || event.buttons > 0) && !same(pointers.current.get(event.pointerId) ?? null, live.current.page)) return;
+    if (phase === 'down' && live.current.page) pointers.current.set(event.pointerId, live.current.page);
+    if (phase === 'up' || phase === 'cancel') pointers.current.delete(event.pointerId);
+    if (phase === 'down') { keyboard.current?.focus({ preventScroll: true }); event.currentTarget.setPointerCapture?.(event.pointerId); }
+    if (event.pointerType === 'touch') {
+      if (phase === 'cancel') { touches.current.clear(); pointers.current.clear(); input({ kind: 'touch', phase: 'cancel', points: [] }); return; }
+      if (phase === 'down') {
+        const used = new Set([...touches.current.values()].map(p => p.id));
+        const id = Array.from({ length: 10 }, (_, n) => n).find(n => !used.has(n));
+        if (id === undefined) return; touches.current.set(event.pointerId, { id, ...position });
+      } else if (phase === 'move') {
+        const previous = touches.current.get(event.pointerId); if (!previous) return;
+        touches.current.set(event.pointerId, { ...previous, ...position });
+      } else touches.current.delete(event.pointerId);
+      input({ kind: 'touch', phase: phase === 'down' ? 'start' : phase === 'up' ? 'end' : phase, points: [...touches.current.values()] });
+    } else if (phase === 'cancel') reset();
+    else if (event.button >= 0 && event.button <= 2 || phase === 'move') input({ kind: 'pointer', phase, ...position, button: phase === 'move' ? 0 : event.button });
+  };
+  const text = (value: string) => {
+    // 4096 Unicode code points fit the protocol's 16 KiB UTF-8 text limit.
+    let chunk = ''; let count = 0;
+    for (const character of value) {
+      if (count === 4096) { input({ kind: 'text', text: chunk }); chunk = ''; count = 0; }
+      chunk += character; count++;
+    }
+    if (chunk) input({ kind: 'text', text: chunk });
+  };
+  const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || composing.current) return;
+    if (event.key === 'Escape' || event.key === 'Tab' && event.shiftKey) { event.preventDefault(); reset(); setSelecting(false); focusButton.current?.focus(); return; }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (keys.has(event.key)) { event.preventDefault(); heldKeys.current.add(event.key); input({ kind: 'key', phase: 'down', key: event.key }); }
+  };
+  const navigate = (newTab = false) => {
+    if (!shown) return;
+    let url: URL;
+    try { url = new URL(address.includes('://') ? address : `https://${address}`); if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.href.length > 4096) throw new Error(); }
+    catch { setError('url'); return; }
+    setError(null); reset();
+    if (!page || newTab) send({ type: 'browser.open', url: url.href });
+    else send({ type: 'browser.navigate', pageId: page.pageId, geometryId: page.geometryId, url: url.href });
+  };
+  const changeViewport = (value: string) => {
+    updateSettings({ viewport: value }); if (!page || !shown) return;
+    if (value === 'custom') { setMoreOpen(true); return; }
+    const dimensions = value === 'mobile' ? { width: 390, height: 844 } : value === 'tablet' ? { width: 768, height: 1024 } : value === 'desktop' ? { width: 1280, height: 800 } : { width: dimension(size.width || 800), height: dimension(size.height || 600) };
+    updateSettings(dimensions);
+    reset(); send({ type: 'browser.emulate', pageId: page.pageId, geometryId: page.geometryId, mobile: value === 'mobile', ...dimensions });
+  };
+  const findMatch = (forward: boolean) => { if (page && shown) send({ type: 'browser.find', pageId: page.pageId, geometryId: page.geometryId, text: find, forward }); };
+  const closeFind = () => {
+    setFindOpen(false);
+    if (page && controlsReady) send({ type: 'browser.find', pageId: page.pageId, geometryId: page.geometryId, text: '', forward: true });
+    findButton.current?.focus();
+  };
+  const selectTab = (tab: BrowserState['pages'][number]) => {
+    if (shown) { reset(); send({ type: 'browser.select', pageId: tab.pageId, geometryId: tab.geometryId }); }
+  };
+  const errorText = error === 'url' ? copy.invalid : error === 'decode' ? copy.failed : error === 'stale_page' ? copy.changed : error === 'rate_limited' ? copy.limited : error ? copy.denied : null;
+  const currentFrame = same(page, displayed?.frame ?? null) ? displayed?.frame : null;
+  const scale = currentFrame && size.width && size.height ? Math.min(1, size.width / currentFrame.width, size.height / currentFrame.height) : 1;
+  const contextProps: GuestBrowserContextSlotProps = { adapter, language, page: page ? { pageId: page.pageId, geometryId: page.geometryId } : null, frame: controlsReady && currentFrame ? displayed : null, visible: controlsReady, selecting, onSelectingChange, onDraftAttachments: props.onDraftAttachments };
+  const renderChrome = (tools?: ReactNode) => <BrowserChromeRow loading={false} live={controlsReady} canGoBack={!!page} canGoForward={!!page}
+    labels={{ back: copy.back, forward: copy.forward, reload: copy.reload, stop: copy.reload }}
+    onBack={() => command('browser.back')} onForward={() => command('browser.forward')} onReload={() => command('browser.reload')} onStop={() => command('browser.reload')}
+    address={<form className="relative min-w-0 flex-1" onSubmit={event => { event.preventDefault(); navigate(); }}>
+      <BrowserAddressInput inputMode="url" aria-label={copy.address} placeholder="https://example.com" autoCapitalize="none" autoCorrect="off" value={address} title={address} className="pr-6" onChange={event => setAddress(event.target.value)} />
+      <button type="submit" aria-label={copy.go} title={copy.go} disabled={!controlsReady || !address.trim()} className="absolute right-0 top-0 flex size-6 items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-40"><ArrowRight className="size-3.5" aria-hidden="true" /></button>
+    </form>}
+    viewport={wide => <label className={`relative focus-within:ring-1 focus-within:ring-ring ${BROWSER_VIEWPORT_BUTTON}${!page || !controlsReady ? ' opacity-40' : ''}`} title={copy[viewport as 'fit' | 'desktop' | 'tablet' | 'mobile' | 'custom']}>
+      <BrowserViewportLabel name={copy[viewport as 'fit' | 'desktop' | 'tablet' | 'mobile' | 'custom']} showName={wide} />
+      <select className="absolute inset-0 w-full cursor-pointer opacity-0 disabled:cursor-default" aria-label={copy.viewport} disabled={!page || !controlsReady} value={viewport} onChange={event => changeViewport(event.target.value)}>
+        {(['fit', 'desktop', 'tablet', 'mobile', 'custom'] as const).map(value => <option key={value} value={value}>{copy[value]}</option>)}
+      </select>
+    </label>}>
+    {tools}
+    <Popover open={moreOpen} onOpenChange={setMoreOpen}>
+      <PopoverTrigger asChild><BrowserMoreButton label={copy.more} disabled={!controlsReady} /></PopoverTrigger>
+      <PopoverContent align="end" aria-label={copy.more} className="w-auto p-1">
+      <div className="guest-browser-settings">
+        <label>{copy.zoom}<select aria-label={copy.zoom} disabled={!page || !controlsReady} value={zoom} onChange={event => { updateSettings({ zoom: event.target.value }); if (page) { reset(); send({ type: 'browser.zoom', pageId: page.pageId, geometryId: page.geometryId, factor: Number(event.target.value) }); } }}>
+          {[.25, .5, .75, 1, 1.25, 1.5, 2, 3, 4, 5].map(n => <option key={n} value={n}>{n * 100}%</option>)}
+        </select></label>
+        {viewport === 'custom' && <form onSubmit={event => { event.preventDefault(); if (page) { reset(); send({ type: 'browser.resize', pageId: page.pageId, geometryId: page.geometryId, width: dimension(width), height: dimension(height) }); setMoreOpen(false); } }}>
+          <label>{copy.width}<input aria-label={copy.width} type="number" min={1} max={4096} required value={width} onChange={event => updateSettings({ width: Number(event.target.value) })} /></label>
+          <label>{copy.height}<input aria-label={copy.height} type="number" min={1} max={4096} required value={height} onChange={event => updateSettings({ height: Number(event.target.value) })} /></label>
+          <button type="submit" disabled={!page || !controlsReady}>{copy.resize}</button>
+        </form>}
+      </div>
+    </PopoverContent>
+    </Popover>
+  </BrowserChromeRow>;
+  if (!available) return <p className="guest-browser-empty" role="status">{copy.unavailable}</p>;
+  return <div className="guest-browser-view">
+    <div className={BROWSER_PANEL_STRIP}>
+      <div role="tablist" aria-label={copy.tabs} className={BROWSER_TAB_LIST}>
+        {browser.pages.map((tab, index) => <BrowserPageTab active={tab.pageId === page?.pageId} ref={tab.pageId === page?.pageId ? activeTab : null} key={tab.pageId} title={tab.url}>
+          <button className="min-w-0 flex-1 truncate px-2 text-left" type="button" role="tab" aria-selected={tab.pageId === page?.pageId} aria-controls="guest-browser-page" tabIndex={tab.pageId === page?.pageId ? 0 : -1} disabled={!controlsReady} onClick={() => selectTab(tab)} onKeyDown={event => {
+            const next = event.key === 'ArrowRight' ? (index + 1) % browser.pages.length : event.key === 'ArrowLeft' ? (index + browser.pages.length - 1) % browser.pages.length : event.key === 'Home' ? 0 : event.key === 'End' ? browser.pages.length - 1 : -1;
+            if (next < 0) return; event.preventDefault();
+            selectTab(browser.pages[next]!); event.currentTarget.closest('[role="tablist"]')?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+          }}>{tab.title || tab.url || copy.untitled}</button>
+          {tab.pageId === page?.pageId && <button className="mr-0.5 flex size-4 shrink-0 items-center justify-center rounded hover:bg-foreground/10" type="button" aria-label={`${copy.close}: ${tab.title || copy.untitled}`} title={`${copy.close}: ${tab.title || copy.untitled}`} disabled={!controlsReady} onClick={() => command('browser.close')}><X className="size-3" aria-hidden="true" /></button>}
+        </BrowserPageTab>)}
+      </div>
+      <BrowserIconButton label={copy.newTab} disabled={!controlsReady} onClick={() => navigate(true)}><Plus className="size-3.5" aria-hidden="true" /></BrowserIconButton>
+      <BrowserIconButton ref={findButton} label={copy.find} disabled={!page || !controlsReady} onClick={() => { if (findOpen) closeFind(); else setFindOpen(true); }}><Search className="size-3.5" aria-hidden="true" /></BrowserIconButton>
+      <BrowserIconButton ref={focusButton} label={copy.focus} disabled={!controlsReady || !currentFrame} onClick={() => keyboard.current?.focus()}><Keyboard className="size-3.5" aria-hidden="true" /></BrowserIconButton>
+    </div>
+    {props.renderContext ? <>{renderChrome()}{props.renderContext(contextProps)}</> : <GuestContext {...contextProps} onPickModeChange={onSelectingChange} renderChrome={tools => renderChrome(tools)} />}
+    {(errorText || page?.error) && <p className="guest-browser-error" role="alert">{errorText || page?.error}{error && !['url', 'decode'].includes(error) && <small> ({error})</small>}</p>}
+    <div className="guest-browser-stage" id="guest-browser-page" role="tabpanel" aria-label={page?.title || copy.page} ref={stage} data-selecting={selecting}>
+      {findOpen && <BrowserFindBar query={find} onChange={setFind} onStep={findMatch} onClose={closeFind} disabled={!page || !controlsReady}
+        labels={{ find: copy.find, placeholder: copy.find, previous: copy.previous, next: copy.next, close: copy.closeFind }} />}
+      <canvas ref={canvas} role="img" aria-label={copy.page} style={{ width: currentFrame ? currentFrame.width * scale : 0, height: currentFrame ? currentFrame.height * scale : 0 }} onPointerDown={event => pointer(event, 'down')} onPointerMove={event => pointer(event, 'move')} onPointerUp={event => pointer(event, 'up')} onPointerCancel={event => pointer(event, 'cancel')} onLostPointerCapture={event => { if (pointers.current.has(event.pointerId)) reset(); }} onContextMenu={event => event.preventDefault()} />
+      {!currentFrame && <p role="status">{page ? copy.waiting : copy.noPages}</p>}
+      <textarea ref={keyboard} className="guest-browser-keyboard" aria-label={copy.keyboard} aria-describedby="guest-browser-keyboard-help" disabled={!controlsReady || !currentFrame || selecting} autoCapitalize="none" autoCorrect="off" spellCheck={false}
+        onKeyDown={keyDown} onKeyUp={event => { if (heldKeys.current.delete(event.key)) { event.preventDefault(); input({ kind: 'key', phase: 'up', key: event.key }); } }}
+        onBlur={reset} onCompositionStart={() => { composing.current = true; compositionEnd.current = null; }} onCompositionEnd={event => { if (composing.current) text(event.data); composing.current = false; compositionEnd.current = event.data; event.currentTarget.value = ''; }}
+        onInput={event => { const native = event.nativeEvent as InputEvent; if (composing.current || native.isComposing) return; const value = event.currentTarget.value; const committed = ['insertFromComposition', 'insertCompositionText'].includes(native.inputType) && value === compositionEnd.current; if (value && !committed) text(value); compositionEnd.current = null; event.currentTarget.value = ''; }}
+        onPaste={event => { event.preventDefault(); text(event.clipboardData.getData('text/plain')); event.currentTarget.value = ''; }} />
+    </div>
+    <p id="guest-browser-keyboard-help" className="guest-browser-help">{copy.hint}</p>
+  </div>;
+}

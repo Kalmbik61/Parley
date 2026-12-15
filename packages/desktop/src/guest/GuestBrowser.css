@@ -1,0 +1,15 @@
+.guest-browser-view { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; color: var(--foreground); }
+/* Только дополнительные веб-настройки; видимая панель использует компоненты Desktop. */
+.guest-browser-settings { display: grid; gap: 8px; min-width: 200px; padding: 8px; color: var(--popover-foreground); }
+.guest-browser-settings form { display: grid; gap: 8px; }
+.guest-browser-settings label { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
+.guest-browser-settings input, .guest-browser-settings select { min-width: 0; width: 100px; height: 28px; padding: 2px 6px; border: 1px solid var(--input); border-radius: 6px; background: var(--background); color: var(--foreground); font-size: 12px; }
+.guest-browser-settings button { height: 28px; border-radius: 6px; background: var(--accent); color: var(--accent-foreground); font-size: 12px; }
+.guest-browser-stage { position: relative; display: flex; flex: 1; min-height: 120px; min-width: 0; align-items: center; justify-content: center; overflow: hidden; background: var(--background); border-block: 1px solid var(--border); }
+.guest-browser-stage canvas { display: block; flex: none; max-width: 100%; max-height: 100%; touch-action: none; }
+.guest-browser-stage[data-selecting="true"] canvas { cursor: crosshair; }
+.guest-browser-stage > p { position: absolute; padding: 20px; color: var(--muted-foreground); font-size: 13px; text-align: center; }
+.guest-browser-keyboard { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: .01; padding: 0; border: 0; resize: none; font-size: 16px; }
+.guest-browser-stage:focus-within { outline: 2px solid var(--ring); outline-offset: -2px; }
+.guest-browser-help { flex: none; margin: 0; padding: 6px 10px; font-size: 11px; line-height: 1.45; color: var(--muted-foreground); }
+.guest-browser-error { flex: none; margin: 0; padding: 8px 10px; font-size: 12px; border-block: 1px solid var(--border); color: var(--ring); overflow-wrap: anywhere; }

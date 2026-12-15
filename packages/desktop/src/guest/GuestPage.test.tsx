@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { GuestAdapter, GuestConnectionState } from './platform.js';
 import { GuestPage, type GuestBrowserSlotProps } from './GuestPage.js';
@@ -32,6 +32,41 @@ it.each(['en', 'ru'] as const)('discloses the computer owner can see unsent brow
     : 'Владелец компьютера технически может видеть вашу работу в браузере, включая материалы, ещё не отправленные в чат.')).toBeTruthy();
   expect(f.adapter.connect).not.toHaveBeenCalled();
 });
+it.each(['en', 'ru'] as const)('uses the compact session header before entry and forgets the invitation in %s', language => {
+  const f = fixture(); render(<GuestPage adapter={f.adapter} language={language} />);
+  const header = screen.getByRole('banner');
+  expect(header.contains(screen.getByRole('status'))).toBe(true);
+  const summary = within(header).getByText(language === 'en' ? 'Session details' : 'О сессии').closest('summary')!;
+  const details = summary.closest('details')!;
+  expect(details.open).toBe(false);
+  const warnings = language === 'en' ? [
+    'The browser runs on the Workspace owner’s computer.',
+    'The computer owner can technically see your browser activity, including material you have not sent to the chat.',
+    'The Workspace owner and their agent will see the messages, files and browser materials you send.',
+  ] : [
+    'Браузер работает на компьютере владельца Workspace.',
+    'Владелец компьютера технически может видеть вашу работу в браузере, включая материалы, ещё не отправленные в чат.',
+    'Отправленные сообщения, файлы и материалы браузера увидят владелец Workspace и его агент.',
+  ];
+  const main = screen.getByRole('main');
+  for (const warning of warnings) {
+    expect(within(main).getByText(warning)).toBeTruthy();
+    expect(screen.getAllByText(warning)).toHaveLength(1);
+  }
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: language === 'en' ? 'Enter' : 'Войти' }));
+  fireEvent.click(summary);
+  expect(details.open).toBe(true);
+  expect(within(details).getByLabelText(language === 'en' ? 'Language' : 'Язык')).toBeTruthy();
+  const theme = within(details).getByLabelText(language === 'en' ? 'Theme' : 'Тема');
+  fireEvent.keyDown(theme, { key: 'Escape' });
+  expect(details.open).toBe(false);
+  expect(document.activeElement).toBe(summary);
+  fireEvent.click(summary);
+  expect(screen.queryByRole('button', { name: language === 'en' ? 'Leave and clear this tab' : 'Выйти и очистить эту вкладку' })).toBeNull();
+  fireEvent.click(within(details).getByRole('button', { name: language === 'en' ? 'Forget invitation' : 'Забыть приглашение' }));
+  expect(f.adapter.leave).toHaveBeenCalledOnce();
+  expect(f.adapter.connect).not.toHaveBeenCalled();
+});
 it('keeps the draft mounted across panel switches and reconnects, then removes it on revocation', () => {
   const f = fixture(); render(<GuestPage adapter={f.adapter} language="en" />);
   f.update({ status: 'connected', browser: true });
@@ -58,6 +93,45 @@ it('provides both languages and explicit light and dark themes', () => {
   expect(screen.getByText('Гостевая сессия')).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Тема'), { target: { value: 'dark' } });
   expect(document.querySelector('.guest-page')?.getAttribute('data-theme')).toBe('dark');
+  expect(document.documentElement.classList.contains('dark')).toBe(true);
+  expect(document.documentElement.lang).toBe('ru');
+  fireEvent.change(screen.getByLabelText('Тема'), { target: { value: 'light' } });
+  expect(document.documentElement.classList.contains('dark')).toBe(false);
+});
+
+it('uses the bundled Desktop mark and keeps icon-only details accessible', () => {
+  const f = fixture(); const { container } = render(<GuestPage adapter={f.adapter} language="en" />);
+  const mark = container.querySelector<HTMLImageElement>('.guest-mark');
+  expect(mark?.tagName).toBe('IMG');
+  expect(mark?.getAttribute('src')).toContain('/assets/providers/parley.svg');
+  expect(mark?.getAttribute('alt')).toBe('');
+  f.update({ status: 'connected', browser: true });
+  const summary = screen.getByText('Session details').closest('summary')!;
+  expect(summary.getAttribute('title')).toBe('Session details');
+  expect(summary.querySelector('svg')).toBeTruthy();
+});
+
+it('uses the Desktop divider on wide screens without remounting the draft', () => {
+  const media = Object.assign(new EventTarget(), { matches: true });
+  vi.stubGlobal('matchMedia', () => media);
+  vi.stubGlobal('innerWidth', 1280);
+  const f = fixture(); render(<GuestPage adapter={f.adapter} language="en" />);
+  f.update({ status: 'connected', browser: true });
+  const draft = screen.getByLabelText('Draft');
+  const divider = screen.getByRole('separator');
+  expect(divider.getAttribute('aria-orientation')).toBe('vertical');
+  fireEvent.pointerDown(divider, { clientX: 400 });
+  expect(screen.getByTestId('resize-overlay')).toBeTruthy();
+  fireEvent.pointerMove(divider, { clientX: 2000 });
+  fireEvent.pointerUp(divider);
+  expect(screen.queryByTestId('resize-overlay')).toBeNull();
+  expect(screen.getByRole('region', { name: 'Chat' }).style.width).toBe('880px');
+  vi.stubGlobal('innerWidth', 800);
+  fireEvent.resize(window);
+  expect(screen.getByRole('region', { name: 'Chat' }).style.width).toBe('400px');
+  act(() => { media.matches = false; media.dispatchEvent(new Event('change')); });
+  expect(screen.queryByRole('separator')).toBeNull();
+  expect(screen.getByLabelText('Draft')).toBe(draft);
 });
 
 it('offers local erasure during a network outage', () => {
@@ -74,7 +148,7 @@ it('keeps active status in the compact header and puts preferences and visibilit
   const header = screen.getByRole('banner');
   expect(header.contains(screen.getByRole('status'))).toBe(true);
   expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
-  const summary = screen.getByText('Session details');
+  const summary = screen.getByText('Session details').closest('summary')!;
   const details = summary.closest('details')!;
   expect(details.open).toBe(false);
   fireEvent.click(summary);
