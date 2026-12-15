@@ -9,7 +9,7 @@ import { boardTake, readBoardItems } from '../work/board.js';
 import { contextFromEnv, type McpContext } from './context.js';
 import { addSession, transitionSession } from '../work/map.js';
 import { OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from '../work/own-session.js';
-import { createWork, readStoredMap, updateMap, workPaths } from '../work/store.js';
+import { createWork, readStoredMap, replaceStoredMap, updateMap, workPaths } from '../work/store.js';
 import { createParleyServer, createToolRunner, sessionRoomPacket, STALE_AGENT, takeInlineMail, type ToolRunner } from './tools.js';
 
 /**
@@ -219,6 +219,57 @@ async function connect(context: McpContext): Promise<Client> {
 }
 
 const AGENT = { url: 'http://127.0.0.1:9/agent/browser', token: 'f'.repeat(64) };
+
+describe('гостевая сессия: инструменты недоступны по записи', () => {
+  it.each([
+    { guestLaunch: { version: 1, copyId: 'copy-test', base: 'a'.repeat(40) } },
+    { guest: { state: 'prepared' } },
+    { guestLaunch: null },
+    { guest: { state: 'invalid' } },
+    { guest: false },
+  ])('скрывает список и запрещает прямые методы при метке %j и подмене профиля', async (marker) => {
+    const map = readStoredMap(project, workId);
+    Object.assign(map.sessions.find((session) => session.id === 's-02')!, marker);
+    replaceStoredMap(project, workId, map);
+    let brokerCalls = 0;
+    for (const toolProfile of [undefined, 'short', 'own'] as const) {
+      const runner = createToolRunner(contextOf('s-02', {
+        skillNavigator: true, toolProfile,
+        mcpBroker: async () => { brokerCalls += 1; return { content: [] }; },
+      }));
+      expect(await runner.list()).toEqual([]);
+      for (const [name, args] of [...REFUSED_CALLS, ['search_history', {}], ['check_inbox', {}], ['wait_for', { target: 's-01', timeoutSec: 0.01 }], ['report', { status: 'done', summary: 'forbidden' }]] as Array<[string, Record<string, unknown>]>) {
+        const result = await runner.call(name, args, undefined);
+        expect(result.isError, name).toBe(true);
+        expect(textOf(result), name).toContain('guest');
+      }
+    }
+    expect(brokerCalls).toBe(0);
+    expect(readStoredMap(project, workId).sessions.find((session) => session.id === 's-02')!.result).toBeNull();
+  });
+
+  it('прямой вызов инструментов канала в MCP запрещён без списка и без профиля', async () => {
+    await updateMap(project, workId, (map) => {
+      map.sessions.find((session) => session.id === 's-02')!.guest = { state: 'shared' };
+    });
+    const client = await connect(contextOf('s-02', { agent: AGENT }));
+    for (const name of ['browser_open', 'browser_snapshot', 'create_session', 'create_swarm', 'start_recipe', 'request_agent_switch']) {
+      const result = await client.callTool({ name, arguments: {} });
+      expect(result.isError, name).toBe(true);
+      expect((result.content as { text: string }[])[0]!.text, name).toContain('guest');
+    }
+    expect((await client.listTools()).tools).toEqual([]);
+  });
+
+  it('не отдаёт пакет комнаты гостю, даже если тот указан участником', async () => {
+    const manual = createToolRunner(contextOf('s-02'));
+    expect((await manual.call('create_room', { title: 'Room', members: ['s-02', 's-03'], lead: 's-02' }, undefined)).isError).toBeFalsy();
+    await updateMap(project, workId, (map) => {
+      map.sessions.find((session) => session.id === 's-02')!.guest = { state: 'shared' };
+    });
+    expect(await sessionRoomPacket(contextOf('s-02'))).toBeNull();
+  });
+});
 
 describe('сессия own: сервер MCP', () => {
   it('сессия по расписанию объявляет те же инструменты канала, что у ручной сессии', async () => {

@@ -16,6 +16,8 @@ import { userInfo } from 'node:os';
 import path from 'node:path';
 
 export interface OwnSandboxInput {
+  /** Гостевой профиль: копия роли только для чтения или для правок, state всегда отдельный. */
+  guest?: { readOnly: boolean };
   /** Копия проекта: запись разрешена. Внутри `attempt`. */
   copy: string;
   /** Папка состояния запуска (дом и вход CLI): запись разрешена. Внутри `attempt`, рядом с копией. */
@@ -55,6 +57,7 @@ export interface OwnSandboxInput {
   /**
    * Файл, который обёртка открывает CLI дескриптором `OWN_SANDBOX_INPUT_FD` и сразу удаляет (Claude по подписке, 12.11): вход,
    * которому нельзя быть ни в окружении, ни в аргументах, ни в файле. Лежит в папке попытки, вне `copy` и `state`.
+   * Guest допускает ту же обёртку дескриптора без терминала для stream-json CLI.
    */
   inputFile?: string;
   /** Куда будет записан профиль: внутри `attempt`, вне `copy` и `state`. */
@@ -170,6 +173,20 @@ const PREFLIGHT = [
   `if [ ! -f "$c" ] || ! /bin/rm "$c"; then echo 'parley own sandbox: preflight failed: a write into the copy was refused' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
 ].join('\n');
 
+function guestPreflight(readOnly: boolean): string {
+  return [
+    'm=$1 c=$2 s=$3; shift 3',
+    '(: >"$m") 2>/dev/null',
+    `if [ -e "$m" ]; then echo 'parley guest sandbox: preflight failed: a write outside the copy was allowed' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
+    '(: >"$s") 2>/dev/null',
+    `if [ ! -f "$s" ] || ! /bin/rm "$s"; then echo 'parley guest sandbox: preflight failed: a write into state was refused' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
+    ...readOnly ? [
+      '(: >"$c") 2>/dev/null',
+      `if [ -e "$c" ]; then echo 'parley guest sandbox: preflight failed: a write into the read-only copy was allowed' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
+    ] : PREFLIGHT.split('\n').slice(3),
+  ].join('\n');
+}
+
 const inside = (parent: string, child: string): boolean => {
   const rel = path.relative(parent, child);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
@@ -211,6 +228,7 @@ function port(name: string, value: number): string {
 
 /** Чего в профиле сколько: текст зависит только от этого, не от значений путей и портов. */
 interface ProfileShape {
+  guest?: { readOnly: boolean };
   allow: number;
   deny: number;
   /** Пути белого списка внутри папки состояния Parley (`READ_INNER_<i>`): открываются обратно после её закрытия. */
@@ -244,7 +262,7 @@ function profileText(shape: ProfileShape): string {
 ; Inside this sandbox too: the CLI got its sign-in or key in the starting environment, and a command of the agent would
 ; read it from there (kern.procargs2). Every process sees only itself.
 (deny process-info-pidinfo (require-not (target self)))
-
+${shape.guest === undefined ? `
 ; --- read (R7): the system yes; home, shared temporary folders, /Users/Shared, /Volumes no ---
 (allow file-read*)
 (deny file-read*
@@ -284,10 +302,36 @@ function profileText(shape: ProfileShape): string {
   innerCount ? `\n(allow file-read*                       ; allow-list paths inside it: this session's settings and MCP config${params('subpath', 'READ_INNER', innerCount)})` : ''
 }${
   denyCount ? `\n(deny file-read*                        ; explicit deny list: last, so it wins over the allow list${params('subpath', 'READ_DENY', denyCount)})` : ''
-}
+}` : `
+; --- guest read: only runtime files, the copy, safe state and incoming materials ---
+(allow file-read*
+  (literal "/")                         ; libSystem initialization opens the root directory
+  (subpath "/bin") (subpath "/sbin")
+  (subpath "/usr/bin") (subpath "/usr/sbin") (subpath "/usr/lib") (subpath "/usr/share")
+  (subpath "/System/Library") (subpath "/System/Volumes/Preboot/Cryptexes/OS")
+  (subpath "/Library/Apple/System/Library") (subpath "/Library/Developer/CommandLineTools")
+  (subpath "/private/var/db/timezone")
+  (literal "/private/etc/localtime") (literal "/private/etc/passwd") (literal "/private/etc/group")
+  (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf")
+  (literal "/private/var/select/sh")
+  (literal "/private/var/db/xcode_select_link") (literal "/Library/Preferences/com.apple.dt.Xcode.plist")
+  (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom")
+  (literal "/dev/tty") (subpath "/dev/fd"))
+(deny iokit-get-properties)
+${allowCount ? `(allow file-read*${params('subpath', 'READ_ALLOW', allowCount)})
+(allow file-read-metadata${params('path-ancestors', 'READ_ALLOW', allowCount)})` : ''}
+${shape.project ? '(deny file-read* (subpath (param "PROJECT")))' : ''}
+${shape.parleyState ? '(deny file-read* (subpath (param "PARLEY_STATE")))' : ''}
+(deny file-read* (regex #"/\\.(parley|harnas)/(works|history|local)(/|$)"))
+(allow file-read-metadata
+  (path-ancestors (param "COPY")) (path-ancestors (param "STATE"))
+  (path-ancestors (param "GUEST_INPUT")) (literal (param "PREFLIGHT_MARKER")))
+(allow file-read* (subpath (param "COPY")) (subpath (param "STATE")) (subpath (param "GUEST_INPUT")))
+${denyCount ? `(deny file-read*${params('subpath', 'READ_DENY', denyCount)})` : ''}
+`}
 
 ; --- write (R3): only the copy and state ---
-(allow file-write* (subpath (param "COPY")) (subpath (param "STATE")))
+${shape.guest?.readOnly === true ? '(allow file-write* (subpath (param "STATE")))' : '(allow file-write* (subpath (param "COPY")) (subpath (param "STATE")))'}
 ; Not the roots themselves: a copy renamed away and replaced by a link would make the host capture files from outside.
 ; A literal deny below the subpath allow wins for the root only (same operation, the last matching rule).
 (deny file-write* (literal (param "COPY")) (literal (param "STATE")))
@@ -329,11 +373,17 @@ export const OWN_SANDBOX_PROFILE_VERSION = createHash('sha256')
  * Ничего не пишет: профиль записывает `writeOwnSandboxProfile`.
  */
 export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSandbox> {
+  if (input.guest !== undefined && typeof input.guest.readOnly !== 'boolean') throw new Error('own sandbox: guest readOnly must be boolean');
   const attempt = await required('attempt', input.attempt);
   const copy = await required('copy', input.copy);
   const state = await required('state', input.state);
   if (!strictlyInside(attempt, copy) || !strictlyInside(attempt, state) || inside(copy, state) || inside(state, copy)) {
     throw new Error('own sandbox: copy and state must be separate folders inside the attempt folder');
+  }
+  const guestInput = input.guest === undefined ? undefined : await loose(path.join(attempt, 'guest-input'));
+  if (guestInput !== undefined && (guestInput !== path.join(attempt, 'guest-input') ||
+    [copy, state].some(folder => inside(folder, guestInput) || inside(guestInput, folder)))) {
+    throw new Error('own sandbox: guest-input must be separate from copy and state, without links');
   }
   const profileFile = await profilePath(input.profileFile);
   if (!strictlyInside(attempt, profileFile) || inside(copy, profileFile) || inside(state, profileFile)) {
@@ -343,7 +393,7 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
   const wrapper = input.tty === OWN_SANDBOX_TTY_FROM_WRAPPER;
   if (input.tty !== undefined && !wrapper && !TTY.test(input.tty)) throw new Error(`own sandbox: bad tty ${JSON.stringify(input.tty)}`);
   const inputFile = input.inputFile === undefined ? undefined : await required('input file', input.inputFile);
-  if (inputFile !== undefined && (!wrapper || !strictlyInside(attempt, inputFile) || inside(copy, inputFile) || inside(state, inputFile))) {
+  if (inputFile !== undefined && ((!wrapper && input.guest === undefined) || !strictlyInside(attempt, inputFile) || inside(copy, inputFile) || inside(state, inputFile))) {
     throw new Error('own sandbox: the input file needs the terminal wrapper and must lie in the attempt folder, outside the copy and state');
   }
   const home = await required('home', input.home ?? userInfo().homedir);
@@ -370,6 +420,13 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
   };
   const project = await closed('project', input.project);
   const parleyState = await closed('parleyState', input.parleyState);
+  if (input.guest !== undefined) {
+    for (const entry of readAllow) {
+      if ([home, attempt, project, parleyState].some(folder => folder !== undefined && inside(entry, folder))) {
+        throw new Error('own sandbox: guest readAllow must not cover home, attempt, project or Parley state');
+      }
+    }
+  }
   const inner = parleyState === undefined ? [] : readAllow.filter(entry => strictlyInside(parleyState, entry));
 
   const defines: Array<[string, string]> = [
@@ -377,6 +434,10 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
     ['ATTEMPT', attempt],
     ['COPY', copy],
     ['STATE', state],
+    ...(input.guest === undefined ? [] : [
+      ['GUEST_INPUT', guestInput!] as [string, string],
+      ['PREFLIGHT_MARKER', path.join(attempt, marker)] as [string, string],
+    ]),
     ['RUN_SERVICE', input.runService],
     ['HOST_PORT', port('hostPort', input.hostPort)],
     ['PROXY_PORT', port('proxyPort', input.proxyPort)],
@@ -394,14 +455,17 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
   const sandboxArgs = [
     '-f', profileFile,
     ...defines.flatMap(([key, value]) => ['-D', `${key}=${value}`]),
-    '/bin/sh', '-c', `${PREFLIGHT}${prelude} && exec "$@"`, 'sh',
+    '/bin/sh', '-c', `${input.guest === undefined ? PREFLIGHT : guestPreflight(input.guest.readOnly)}${prelude} && exec "$@"`, 'sh',
     path.join(attempt, marker), path.join(copy, marker),
+    ...(input.guest === undefined ? [] : [path.join(state, marker)]),
     input.cli, ...input.args,
   ];
-  const argv = !wrapper ? [SANDBOX_EXEC, ...sandboxArgs]
+  const argv = !wrapper ? inputFile === undefined ? [SANDBOX_EXEC, ...sandboxArgs]
+    : ['/bin/sh', '-c', `${INPUT_FILE_STEP}\nexec ${SANDBOX_EXEC} "$@"`, 'sh', inputFile, ...sandboxArgs]
     : inputFile === undefined ? ['/bin/sh', '-c', OWN_SANDBOX_TTY_WRAPPER, 'sh', ...sandboxArgs]
       : ['/bin/sh', '-c', `${INPUT_FILE_STEP}\n${OWN_SANDBOX_TTY_WRAPPER}`, 'sh', inputFile, ...sandboxArgs];
   const text = profileText({
+    ...(input.guest === undefined ? {} : { guest: input.guest }),
     allow: readAllow.length, deny: readDeny.length, inner: inner.length, providerPort: input.providerPort !== undefined,
     tty: input.tty !== undefined, project: project !== undefined, parleyState: parleyState !== undefined,
   });

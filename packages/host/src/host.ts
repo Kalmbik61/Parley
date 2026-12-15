@@ -8,7 +8,7 @@ import { createRecipeStarter } from './recipes/start-recipe.js';
 import { AGENT_SWARMS_PATH, createSwarmEndpoint } from './agent/swarm-endpoint.js';
 import { AGENT_ATTEMPTS_PATH, createAttemptsEndpoint } from './agent/attempts-endpoint.js';
 import { hostToolContext, mapChangeSignal, turnBoundarySource } from './agent/tool-context.js';
-import { isOwnSessionRef, refuseOwnSessions } from './agent/own-guard.js';
+import { isRestrictedSessionRef, refuseOwnSessions } from './agent/own-guard.js';
 import type { IncomingMessage } from 'node:http';
 import { createToolsEndpoint } from './agent/tools-endpoint.js';
 import { randomBytes } from 'node:crypto';
@@ -116,6 +116,7 @@ import { createGlmCheckService } from './limits/glm-check.js';
 import type { GlmCheckOptions } from './limits/glm-check.js';
 import { startOwnSandboxCheck, type OwnSandboxCheckOptions } from './own-sandbox/check.js';
 import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxGate } from './own-sandbox/run.js';
+import { createGuestInteractiveRuntime } from './guest/interactive.js';
 import { createAuthService } from './providers/auth-service.js';
 import type { AuthServiceOptions } from './providers/auth-service.js';
 import { createCustomCheckService } from './providers/custom-check.js';
@@ -900,6 +901,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   );
   // One hook handler chain: the HTTP hook receiver and the OpenCode event bridge (spec 2026-11-12, 4.4) both feed it.
   const dispatchHook = (request: HookRequest): void => {
+      guestRuntime.onHook?.(request.ref, request.body);
       if (feedService.refuseScheduledHook(request)) return;
       if (activityService.waitingForScheduledStartup(request.ref)) {
         const provider = ptyManager.get(request.ref)?.provider;
@@ -933,6 +935,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       // Запуск общей песочницы `own`: журнал за процесс CLI пишет хост — до разбора лентой, строки по порядку прихода.
       if (request.journal === true || (request.body.hook_event_name === 'Notification'
         && promptSession(request.ref)?.scheduledAgent === true)) void hookJournal.append(request.ref, request.body);
+      if (guestRuntime.hasRun?.(request.ref) === true) {
+        feedService.onHook(request);
+        return;
+      }
       void qwenBinding.onHook(request);
       readyJournal.onHook(request.ref);
       try {
@@ -958,7 +964,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     onSignedIn: (serverId) => toolsEndpoint.mcpServerChanged(serverId),
   });
   // Прямые маршруты канала проверяют запись сессии. В `/agent/tools` это делает исполнитель инструментов.
-  const ownGuard = { authenticate: (req: IncomingMessage) => browserEndpoint.authenticate(req), isOwn: isOwnSessionRef };
+  const ownGuard = { authenticate: (req: IncomingMessage) => browserEndpoint.authenticate(req), isOwn: isRestrictedSessionRef };
   const hookServer = createHookServer({
     log,
     onHook: dispatchHook,
@@ -1174,6 +1180,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // провайдеров: событие общее, провайдер в нём — любой из тех, кто под песочницей.
   let ownSandboxChecking = ownSandboxCheck !== undefined;
   const ownSandboxGate: OwnSandboxGate = { ...OWN_SANDBOX_DEFAULT_GATE, ...options.ownSandbox?.gate, checking: () => ownSandboxChecking };
+  const guestRuntime = options.guestRuntime ?? createGuestInteractiveRuntime({ gate: ownSandboxGate,
+    ...(options.ownSandbox?.userHome === undefined ? {} : { home: options.ownSandbox.userHome }),
+    ...(options.ownSandbox?.prepare === undefined ? {} : { prepare: options.ownSandbox.prepare }),
+  });
   void ownSandboxCheck?.done.then(() => {
     ownSandboxChecking = false;
     handle.context.broadcast('providers.changed', { provider: 'codex' });
@@ -1224,7 +1234,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       deferFirst: (ref, pid, text) => wakeService.deferFirst(ref, pid, text),
       providerVersions,
       ownSandbox: { ...options.ownSandbox, gate: ownSandboxGate },
-      ...(options.guestRuntime === undefined ? {} : { guestRuntime: options.guestRuntime }),
+      guestRuntime,
       signedIn: accountSignedIn,
       codexHookCommand: codexHookCommandOnce,
       packetHook: packetHookOnce,

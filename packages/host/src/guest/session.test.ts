@@ -29,6 +29,7 @@ let runtime: GuestSessionRuntime;
 let feed: SessionsFeedOptions;
 let pty: ReturnType<typeof createPtyManager>;
 let access: ReturnType<typeof createGuestAccess>;
+let unwatch: ReturnType<typeof vi.fn>;
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'guest-session-'));
   const projectPath = path.join(root, 'project');
@@ -67,6 +68,7 @@ beforeEach(async () => {
   });
   // Synthetic profile tests G08 wiring only. No actual CLI or sandbox evidence is claimed.
   runtime = {
+    containsSecret: () => false,
     isReady: () => readiness,
     waitUntilReady: async () => {},
     check: vi.fn(async () => readiness ? { available: true } : { available: false, reason: 'Synthetic isolated profile unavailable' }),
@@ -77,7 +79,8 @@ beforeEach(async () => {
   };
   feed = { guestRuntime: runtime, hooks: { url: () => 'http://127.0.0.1:12345/hooks', register: () => 'synthetic-hook', unregister: vi.fn() }, providerVersions: { ready: Promise.resolve(), get: () => '2.1.345', fresh: async () => '2.1.345' } };
   const works = { snapshot: () => ({ entries: [], branches: {} }), onChange: () => () => {} } as unknown as WorksService;
-  const activity = { markSeen: vi.fn(), get: () => undefined, onChange: () => () => {} } as unknown as ActivityService;
+  unwatch = vi.fn();
+  const activity = { markSeen: vi.fn(), get: () => undefined, onChange: () => () => {}, watchOwnRoot: vi.fn(() => unwatch) } as unknown as ActivityService;
   service = createSessionsService(host, works, pty, activity, feed);
   access = createGuestAccess({ sessions: service });
 });
@@ -135,6 +138,9 @@ it.each(['prepare', 'spawn'] as const)('cleans only this attempt after %s failur
   await writeFile(path.join(rootCopies, 'unrelated', 'keep'), 'keep');
   failure = stage;
   await expect(service.createGuest(input)).rejects.toThrow('Synthetic');
+  if (stage === 'spawn') expect(unwatch).toHaveBeenCalledOnce();
+  const preparedRef = vi.mocked(runtime.prepareLaunch).mock.calls[0]?.[0].ref;
+  if (preparedRef) expect(service.ownTokenRun(preparedRef)).toBe(false);
   expect((await readMap(input.projectPath, input.workId)).sessions).toEqual([]);
   expect(await copies()).toEqual(['unrelated']);
   expect(await readFile(path.join(rootCopies, 'unrelated', 'keep'), 'utf8')).toBe('keep');
@@ -186,6 +192,30 @@ it('rechecks readiness after profile preparation before the shared PTY can start
   expect(pty.start).not.toHaveBeenCalled();
   expect((await readMap(input.projectPath, input.workId)).sessions).toEqual([]);
   expect(await copies()).toEqual([]);
+  expect(unwatch).toHaveBeenCalledOnce();
+});
+it('waits for sandbox finish and releases its feed observer on stop', async () => {
+  const prepare = runtime.prepareLaunch;
+  let release = () => {};
+  const finished = new Promise<null>(resolve => { release = () => resolve(null); });
+  const finish = vi.fn(() => finished);
+  runtime.prepareLaunch = async args => ({ ...await prepare(args), finish });
+  const ref = await service.createGuest(input);
+  let stopped = false;
+  const stopping = service.stop(ref).then(() => { stopped = true; });
+  await vi.waitFor(() => expect(finish).toHaveBeenCalledOnce());
+  expect(stopped).toBe(false);
+  release();
+  await stopping;
+  expect(unwatch).toHaveBeenCalledOnce();
+});
+it('stops a guest that is still being prepared before any PTY starts', async () => {
+  const prepare = runtime.prepareLaunch;
+  runtime.prepareLaunch = async args => { const run = await prepare(args); await service.stop(args.ref); return run; };
+  await expect(service.createGuest(input)).rejects.toMatchObject({ data: { reason: 'Guest startup was stopped' } });
+  expect(pty.start).not.toHaveBeenCalled();
+  expect(await copies()).toEqual([]);
+  expect(unwatch).toHaveBeenCalledOnce();
 });
 it('detects closure while the asynchronous invitation check is running', async () => {
   const ref = await service.createGuest(input);

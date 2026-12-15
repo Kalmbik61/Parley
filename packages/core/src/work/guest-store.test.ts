@@ -362,7 +362,7 @@ it('rolls back a guest message if admission expires before commit and interrupts
 it('keeps only a recognized string in the guest map marker', async () => {
   for (const state of [['shared'], 'unknown', 1, null]) {
     await updateMap(project, ref.workId, map => { Object.assign(map.sessions[0]!, { guest: { state } }); });
-    expect((await readMap(project, ref.workId)).sessions[0]!.guest).toBeUndefined();
+    expect((await readMap(project, ref.workId)).sessions[0]!.guest).toEqual({ state: 'closed' });
   }
   await updateMap(project, ref.workId, map => { map.sessions[0]!.guest = { state: 'shared' }; });
   expect((await readMap(project, ref.workId)).sessions[0]!.guest).toEqual({ state: 'shared' });

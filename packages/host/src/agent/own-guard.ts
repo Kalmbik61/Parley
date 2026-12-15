@@ -7,14 +7,33 @@ type Route = (req: IncomingMessage, res: ServerResponse) => void;
 
 /** Проверка прав по записи, на которую указывает токен канала агента. */
 export async function isOwnSessionRef(ref: SessionRef): Promise<boolean> {
+  return isOwnSession(await sessionOf(ref));
+}
+
+async function sessionOf(ref: SessionRef) {
   const session = (await readMap(ref.projectPath, ref.workId)).sessions.find((candidate) => candidate.id === ref.sessionId);
   if (session === undefined) throw new Error(hostText('ownSessionCheckFailed').english);
-  return isOwnSession(session);
+  return session;
+}
+
+const isGuest = (session: Awaited<ReturnType<typeof sessionOf>>): boolean =>
+  Object.hasOwn(session, 'guestLaunch') || Object.hasOwn(session, 'guest');
+
+export const GUEST_TOOL_REFUSED = 'Parley tools are unavailable to guest sessions.';
+
+export async function isGuestSessionRef(ref: SessionRef): Promise<boolean> {
+  return isGuest(await sessionOf(ref));
+}
+
+/** Прямые маршруты недоступны гостю и штатному own; неизвестные права дают отказ. */
+export async function isRestrictedSessionRef(ref: SessionRef): Promise<boolean> {
+  const session = await sessionOf(ref);
+  return isGuest(session) || isOwnSession(session);
 }
 
 /**
  * Сессии `own` используют `/agent/tools` для отчёта и почты; там запись проверяет сам исполнитель.
- * Остальные маршруты канала получают 403 до чтения тела. Неизвестные права прерывают вызов.
+ * Остальные маршруты канала получают 403 до чтения тела, в том числе для гостя. Неизвестные права прерывают вызов.
  * Без токена или с чужим — маршрут отвечает сам (401), как прежде.
  */
 export function refuseOwnSessions(

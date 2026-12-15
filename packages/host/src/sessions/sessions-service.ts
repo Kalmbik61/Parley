@@ -16,7 +16,7 @@ import { hostText, type HostText } from '../host-text.js';
 import { scheduledClaudeMcpServers, scheduledLaunchTrust, scheduledSessionProblem } from '../parley-agents/scheduled-session.js';
 import { ownCopyBlockText, ownLoginProblemText, ownProjectFileText, ownSandboxText } from '../parley-agents/agent-modes.js';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
-import { lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { GrokJournalSessions } from '../grok/journal-session.js';
@@ -115,6 +115,8 @@ import {
   readSecret,
   readParleyAgent,
   isOwnSession,
+  isGuestSession,
+  claudeTokenAdapter,
   ownCopyBlock,
   ownCopyKind,
   ownCopyEnv,
@@ -1148,16 +1150,17 @@ export function createSessionsService(
     if (exit.reap !== undefined && !exit.reap.ok) ownReapFailures.set(key, exit.reap.error);
     if (sandboxRun !== undefined) {
       ownSandboxRuns.delete(key);
-      void sandboxRun.finish(exit).then((reason) => {
+    }
+    const sandboxFinished = sandboxRun?.finish(exit).then((reason) => {
         if (reason === null) return;
         host.log.warn('own sandbox run refused', { ref, reason });
         host.broadcast('host.notice', {
           kind: 'launch-failed', ref, text: `session ${ref.sessionId}: ${reason}`, at: new Date().toISOString(),
         });
       }, (error: unknown) => host.log.warn('own sandbox run did not finish cleanly', { ref, error: String(error) }));
-    }
     const done = (starting.get(key) ?? Promise.resolve())
       .then(async () => {
+        await sandboxFinished;
         // OpenCode: the server goes with its TUI (spec 4.2, Stop) — the last poll, then the group; never left behind.
         opencodeEvents?.detach(ref);
         await opencode?.stop(ref).catch((error: unknown) => {
@@ -1794,17 +1797,19 @@ export function createSessionsService(
 
       // Скилл ставится после worktree: его корень к этому моменту уже на диске. Сбой установки запуск не
       // останавливает — `installSkill` его не бросает.
-      await timer.step('skill', () => installSkill(ref, session.worktree?.path ?? null));
+      if (!guest) await timer.step('skill', () => installSkill(ref, session.worktree?.path ?? null));
       try {
-        const result = await timer.step('parleyMd', () => ensureParleyMd(ref.projectPath));
-        if (result.receiptError && !creationWarnings.has(ref.projectPath)) {
-          creationWarnings.add(ref.projectPath);
-          host.log.warn('PARLEY.md accounting could not be completed; automatic recreation is suppressed', { projectPath: ref.projectPath });
+        if (!guest) {
+          const result = await timer.step('parleyMd', () => ensureParleyMd(ref.projectPath));
+          if (result.receiptError && !creationWarnings.has(ref.projectPath)) {
+            creationWarnings.add(ref.projectPath);
+            host.log.warn('PARLEY.md accounting could not be completed; automatic recreation is suppressed', { projectPath: ref.projectPath });
+          }
+          if (result.created) host.broadcast('host.notice', {
+            kind: 'parley-md-created', ref,
+            text: hostText('teamRulesAdded').in(host.locale?.()), at: new Date().toISOString(),
+          });
         }
-        if (result.created) host.broadcast('host.notice', {
-          kind: 'parley-md-created', ref,
-          text: hostText('teamRulesAdded').in(host.locale?.()), at: new Date().toISOString(),
-        });
       } catch {
         if (!creationWarnings.has(ref.projectPath)) {
           creationWarnings.add(ref.projectPath);
@@ -1821,7 +1826,7 @@ export function createSessionsService(
           ? await feed.codexHookCommand?.() : undefined;
         // Мост пакета — только провайдер `claude` и только при действующей регистрации хуков (есть адрес приёмника).
         // Опыт: плечо «контроль» моста не получает никогда, сессия без плеча — только пока опыт не идёт (`packetGate`).
-        const bridge = url !== undefined && session.provider === 'claude' && feed.packetHook !== undefined &&
+        const bridge = !guest && url !== undefined && session.provider === 'claude' && feed.packetHook !== undefined &&
           packetGate(session, (await loadConfig()).config.roomPacketTrial).ok
           ? await feed.packetHook() : undefined;
         return { hookUrl: url, codexHookCommand: codexCommand, packetBridge: bridge };
@@ -1838,7 +1843,7 @@ export function createSessionsService(
       // Канал агента к браузеру (спека браузера 3.7): свой токен на каждый запуск, у всех провайдеров. Адрес и токен
       // уходят только в конфиг MCP-сервера, в окружение процесса — нет.
       const agentUrl = feed.agent?.url() ?? null;
-      if (agentUrl !== null && feed.agent !== undefined) agentChannel = { url: agentUrl, token: feed.agent.register(ref) };
+      if (!guest && agentUrl !== null && feed.agent !== undefined) agentChannel = { url: agentUrl, token: feed.agent.register(ref) };
       // Решения о серверах MCP — уже по настоящей папке сессии (worktree создан). Включённые человеком идут в `enabled`;
       // всё остальное, чего человек не решал (файл в worktree отличается от проекта), — в `disabled`: ни один сервер без
       // решения не включается, а вопрос Claude из-за этого не возникает. Только Claude-семейство.
@@ -1847,7 +1852,7 @@ export function createSessionsService(
       const launchCwd = session.workspace?.path ?? session.worktree?.path ?? ref.projectPath;
       // `.mcp.json` decisions go into Claude's `--settings` file; Qwen Code reads project MCP servers itself (its own
       // one-time approval, Q4), and Codex has no such file.
-      if (byFamily(entry, {
+      if (!guest && byFamily(entry, {
         claude: scheduled || entry.runner.command === 'claude',
         codex: false,
         qwen: false,
@@ -1947,7 +1952,7 @@ export function createSessionsService(
       // провайдеров 6.2, К17–К18; спека подписок 5.3): посев, ссылки, доверие к cwd сессии и, только у провайдера с
       // адресом, подтверждение ключа. Сбой — отказ запуска, не падение хоста.
       // Под общей песочницей дом CLI — в `state` (засев адаптера), папка провайдера не нужна и не трогается (12.5).
-      const record = sandboxAdapter === undefined ? managedRecord(entry) : undefined;
+      const record = !guest && sandboxAdapter === undefined ? managedRecord(entry) : undefined;
       if (record !== undefined) {
         try {
           // Шаги своих провайдеров идут по одному: два запуска одного провайдера не пишут его файл состояния
@@ -1980,7 +1985,7 @@ export function createSessionsService(
       }
       // История своего провайдера и аккаунта пишется в `<папка>/projects` (создана `prepareCustomProviderDir`): индекс
       // логов встаёт на неё наблюдателем до старта процесса (спека 5.6). Сбой наблюдателя запуск не отказывает.
-      if (sandboxAdapter === undefined && isManagedEntry(entry) && entry.runner.configDir !== undefined) {
+      if (!guest && sandboxAdapter === undefined && isManagedEntry(entry) && entry.runner.configDir !== undefined) {
         try {
           activity.watchClaudeRoot(path.join(entry.runner.configDir, 'projects'));
         } catch (error) {
@@ -2002,6 +2007,7 @@ export function createSessionsService(
       // Свой токен приёмника на каждый запуск (решение А): с ним HTTP-хуки из файла настроек находят
       // сессию. Только при `hookUrl` — без него в файле настроек HTTP-хуков нет, и токен не нужен.
       if (hookUrl !== undefined && hooks !== undefined) {
+        if (guest) await mkdir(workPaths(ref.projectPath, ref.workId).events, { recursive: true });
         // Тот же признак, что у `launch.ts` в файле настроек: имя переменной в файле и в окружении не разойдутся (К13).
         const name = ownsHookToken(entry) ? 'PARLEY_HOOK_CAPABILITY' : 'PARLEY_HOOK_TOKEN';
         // Мост хука Codex (`codex-hook-bin`) читает адрес и токен из окружения процесса — у Claude они в файле настроек.
@@ -2014,7 +2020,7 @@ export function createSessionsService(
           plan.env['PARLEY_AGENT_REVISION'],
           {
             // Общая песочница: журнал событий за процесс CLI пишет хост (`hook-journal.ts`).
-            ...(sandboxAdapter === undefined ? {} : { journal: true as const }),
+            ...(sandboxAdapter === undefined && !guest ? {} : { journal: true as const }),
             ...(entry.custom?.toolsUpFront === true ? { holdFirstTurn: true as const } : {}),
           },
         );
@@ -2179,9 +2185,16 @@ export function createSessionsService(
           if (guest) {
             await verifyGuestSession(ref, guestChecks, 'launch', !guestCreating.has(key));
             if (hookUrl === undefined) throw guestUnavailable('Guest Chat needs its authenticated hook receiver');
+            const preparing = new Promise<void>(resolve => { ownStartEnded = resolve; });
+            ownStarts.add(preparing);
+            void preparing.then(() => ownStarts.delete(preparing));
             sandboxRun = await feed.guestRuntime!.prepareLaunch({ ref, session, mode, command, args, env, hookUrl });
             ownSandboxRuns.set(key, sandboxRun);
+            const root = claudeTokenAdapter.feedRoot({ state: sandboxRun.state, home: path.join(sandboxRun.state, STATE_HOME_DIR) });
+            ownFeeds.set(key, { root, unwatch: activity.watchOwnRoot(root) });
+            ownTokenRuns.add(key);
             await verifyGuestSession(ref, guestChecks, 'launch', !guestCreating.has(key));
+            if (stoppedWhileStarting.has(key) || closing.has(key)) throw guestUnavailable('Guest startup was stopped');
             command = sandboxRun.command;
             args = sandboxRun.args;
             env = sandboxRun.env;
@@ -2279,6 +2292,7 @@ export function createSessionsService(
             ...(kimiBinding === undefined ? {} : { kimiNative: true }),
             // Сессия `own`: остановка — всей группой процессов (`PtyLaunch.killGroup`).
             ...(isOwnSession(session) || guest ? { killGroup: true as const } : {}),
+            ...(guest ? { guest: true as const } : {}),
             // Общая песочница: после группы хост добивает процессы этого запуска по его метке (Р9, `own-reaper.ts`).
             ...(sandboxRun === undefined ? {} : { ownSandboxRunService: sandboxRun.runService }),
             command,
@@ -2300,6 +2314,7 @@ export function createSessionsService(
         if (kimiBinding !== undefined) { feed.kimiNative?.abort(ref); kimiClaims.delete(key); }
         if (sandboxRun !== undefined) {
           ownSandboxRuns.delete(key);
+          ownTokenRuns.delete(key);
           void ownRuns.get(key)?.kimi?.finish();
           ownRuns.delete(key);
           releaseOwnFeed(key);
@@ -2766,6 +2781,7 @@ export function createSessionsService(
   }
 
   async function stop(ref: SessionRef, cause?: 'human', preserveTransfer = false): Promise<void> {
+    if (guestCreating.has(refKey(ref)) && launching.has(refKey(ref))) stoppedWhileStarting.add(refKey(ref));
     if (!preserveTransfer) {
       const transfer = grokTransfers.get(refKey(ref));
       if (transfer !== undefined) transfer.cancelled = true;
@@ -2942,6 +2958,7 @@ export function createSessionsService(
       if (session === undefined) {
         throw new HostError('not_found', hostText('sessionNotInWorkspace', { sessionId: ref.sessionId, workId: ref.workId }));
       }
+      if (isGuestSession(session)) throw guestUnavailable('The guest agent model and effort cannot change; create a new guest session');
       const entry = (await loadProviders())[session.provider];
       if (entry === undefined || !isClaudeCode(entry)) {
         throw new HostError('bad_request', hostText('modelChangeClaudeOnly'));
@@ -3268,6 +3285,7 @@ export function createSessionsService(
     if (session === undefined) {
       throw new HostError('not_found', `session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
     }
+    if (isGuestSession(session)) throw guestUnavailable('The guest agent cannot switch provider or role; create a new guest session');
     if (session.scheduledAgent === true || (session.origin === 'board' && !isOwnSession(session) && feed.legacyScheduledSession?.(ref, session))) {
       throw new HostError('bad_request', hostText('scheduledSessionSwitch'));
     }

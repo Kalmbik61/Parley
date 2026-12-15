@@ -98,6 +98,15 @@ describe('sessions.create: облегчённый запуск (lean, часть
 
 describe('sessions.setMode (план 2026-10-01, решение 4)', () => {
   const footer = '  ⏸ plan mode on (shift+tab to cycle) · ← for agents';
+  let project: string;
+  let ref: SessionRef;
+  beforeEach(async () => {
+    project = await mkdtemp(path.join(tmpdir(), 'parley-mode-'));
+    const work = await createWork(project, { title: 'Synthetic' });
+    const sessionId = await createPendingSession(project, work.work.id, { provider: 'claude', label: '', task: '' });
+    ref = { projectPath: project, workId: work.work.id, sessionId };
+  });
+  afterEach(async () => { await rm(project, { recursive: true, force: true }); });
 
   function setup(live: boolean, withFeed = true) {
     const noteMode = vi.fn();
@@ -146,6 +155,13 @@ describe('sessions.setMode (план 2026-10-01, решение 4)', () => {
     await expect(sessionsSetMode({ ref, mode: 'plan' }, request)).rejects.toMatchObject({
       code: 'not_found',
     });
+    expect(noteMode).not.toHaveBeenCalled();
+  });
+  it('гостю запрещена смена режима до любых клавиш', async () => {
+    await updateMap(project, ref.workId, map => { map.sessions[0]!.guest = { state: 'prepared' }; });
+    const { sessionsSetMode, noteMode, write } = setup(true);
+    await expect(sessionsSetMode({ ref, mode: 'plan' }, request)).rejects.toMatchObject({ code: 'conflict' });
+    expect(write).not.toHaveBeenCalled();
     expect(noteMode).not.toHaveBeenCalled();
   });
 });
@@ -210,6 +226,16 @@ describe('sessions.setEffort (спека нормалайзера, 5.7)', () => 
   const fakeClock = (): void => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   };
+
+  it('гостю запрещена смена effort до любых клавиш и записи выбора', async () => {
+    const ref = await sessionOf('claude', 'opus');
+    await updateMap(project, ref.workId, map => { map.sessions[0]!.guest = { state: 'prepared' }; });
+    const screen = fakeEffortScreen('medium');
+    const { sessionsSetEffort, setChoice } = setup(screen);
+    await expect(sessionsSetEffort({ ref, effort: 'high' }, request)).rejects.toMatchObject({ code: 'conflict' });
+    expect(screen.writes).toEqual([]);
+    expect(setChoice).not.toHaveBeenCalled();
+  });
 
   /**
    * Ответ обработчика под фальшивыми часами: карта и реестр читаются с настоящего диска, поэтому часы крутятся

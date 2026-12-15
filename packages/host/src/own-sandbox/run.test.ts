@@ -26,10 +26,28 @@ import { spawnPty, type ExitInfo } from '../pty/pty-process.js';
 import {
   OWN_CA_FILE, OWN_PREFLIGHT_LEAK, OWN_SANDBOX_DEFAULT_GATE, OWN_SANDBOX_PROBES_NOT_RUN, OWN_TOKEN_FILE, OWN_SANDBOX_PROFILE_FILE, findRealGitDir, ownSandboxProblem,
   ownSandboxProbesBlock, ownSandboxProbesReason, ownSandboxRunId,
-  parleyCodeRoots, parleyServerRoots, prepareOwnSandboxRun, reapOwnCopies, secretLines, secretStrings,
+  guestSandboxProblem, parleyCodeRoots, parleyServerRoots, prepareOwnSandboxRun, reapOwnCopies, secretLines, secretStrings,
 } from './run.js';
 
 const exec = promisify(execFile);
+
+describe('отдельный допуск guest', () => {
+  it('непроверенный адаптер и неизвестный CLI отказывают; подготовка не создаёт state и прокси', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'guest-refused-'));
+    const startProxy = vi.fn();
+    try {
+      const adapter = { ...claudeTokenAdapter };
+      expect(await guestSandboxProblem({ adapter, cli: '/bin/sh' })).not.toBeNull();
+      expect(await guestSandboxProblem({ adapter: claudeTokenAdapter, cli: path.join(root, 'missing-cli') })).not.toBeNull();
+      await expect(prepareOwnSandboxRun({
+        guest: { readOnly: true }, adapter, clonePath: path.join(root, 'clone'), projectPath: root,
+        hostPort: 1, inherited: {}, planEnv: {}, cli: '/bin/sh', args: [], startProxy,
+      })).rejects.toThrow(/guest sandbox/);
+      expect(startProxy).not.toHaveBeenCalled();
+      expect(await fs.readdir(root)).toEqual([]);
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
+  });
+});
 
 describe('допуск общего пути (12.2 и 12.6)', () => {
   const MACOS = '27.2.1 (27C101)';

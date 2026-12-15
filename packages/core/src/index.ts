@@ -753,6 +753,7 @@ export {
   writeWorkSettings,
 } from './work/settings-file.js';
 export { isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
+export { isGuestSession, guestProviderProblem, guestRoleProblem } from './work/guest-session.js';
 export {
   OWN_SANDBOX_PREFLIGHT_EXIT,
   OWN_SANDBOX_PROFILE_VERSION,

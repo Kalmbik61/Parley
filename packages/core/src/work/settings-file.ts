@@ -95,6 +95,7 @@ export interface StatusLineSetting {
 }
 
 export interface SettingsFile {
+  autoMemoryEnabled?: false;
   /** `enabled: false` — только у запуска общей песочницы (`WorkSettingsOptions.sharedSandbox`). */
   sandbox?: { enabled: true; failIfUnavailable: true; allowUnsandboxedCommands: false; autoAllowBashIfSandboxed: true } | { enabled: false };
   model?: string;
@@ -170,6 +171,8 @@ const SESSION_ID_ENV = `${ENV_PREFIX}SESSION_ID`;
 export const OWN_PARLEY_TOOLS: readonly string[] = ['report', 'check_inbox', 'wait_for'].map(name => `mcp__${MCP_SERVER_NAME}__${name}`);
 
 export interface WorkSettingsOptions {
+  /** Guest Chat keeps native local permissions and questions, with no inherited configuration or MCP. */
+  guest?: { readOnly: boolean };
   /** Session-local automatic approval for an authorized Session timer. */
   scheduled?: { readOnly: boolean; mcpServers?: readonly string[]; base?: Record<string, unknown> };
   autonomous?: boolean;
@@ -281,7 +284,13 @@ export function workSettings({
   packetBridge,
   sharedSandbox = false,
   scheduled,
+  guest,
 }: WorkSettingsOptions = {}): SettingsFile {
+  if (guest !== undefined) {
+    const settings = sharedSandboxSettings({ hookUrl, hookEvents, hookTokenEnv, model, disablePlugins: [], own: undefined });
+    return { ...settings, autoMemoryEnabled: false,
+      permissions: { allow: [], deny: guest.readOnly ? ['Edit', 'Write', 'NotebookEdit'] : [], blockWritesOutsideWorkingDirectories: true } };
+  }
   if (sharedSandbox) return sharedSandboxSettings({ hookUrl, hookEvents, hookTokenEnv, model, disablePlugins, own });
   const hooks: Record<string, HookMatcher[]> = {};
   for (const event of HOOK_EVENTS) {

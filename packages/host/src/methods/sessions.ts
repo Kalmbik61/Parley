@@ -9,6 +9,7 @@ import {
   effortsFor,
   hookedSince,
   isClaudeCode,
+  isGuestSession,
   loadProviders,
   readMap,
   renameSession,
@@ -25,6 +26,8 @@ import { switchEffort } from '../pty/effort-switch.js';
 import { switchMode } from '../pty/mode-switch.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { atPrompt, busyError } from '../sessions/sessions-service.js';
+import { isGuestSessionRef } from '../agent/own-guard.js';
+import { guestUnavailable } from '../guest/session.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import type { SwarmsService } from '../swarms/swarms-service.js';
 import type { WakeService } from '../wake/wake-service.js';
@@ -156,6 +159,7 @@ export function createSessionHandlers(deps: SessionMethodDeps): SessionHandlers 
 
     // Нажатия Shift+Tab — печать хоста по явному действию человека; ответов хукам тут нет.
     sessionsSetMode: async (params) => {
+      if (await isGuestSessionRef(params.ref)) throw guestUnavailable('The guest agent permission mode cannot change');
       if (deps.sessions.kimiBlocksChat?.(params.ref)) throw new HostError('conflict', 'Kimi Chat is read-only while Terminal has control');
       const result = await switchMode({ pty: deps.pty }, params.ref, params.mode);
       if (result.mode !== null) deps.feed?.noteMode(params.ref, result.mode);
@@ -176,6 +180,7 @@ export function createSessionHandlers(deps: SessionMethodDeps): SessionHandlers 
         if (session === undefined) {
           throw new HostError('not_found', hostText('sessionNotInWorkspace', { sessionId: ref.sessionId, workId: ref.workId }));
         }
+        if (isGuestSession(session)) throw guestUnavailable('The guest agent effort cannot change');
         const entry = (await loadProviders())[session.provider];
         if (entry === undefined || !isClaudeCode(entry)) {
           throw new HostError('bad_request', hostText('effortChangeClaudeOnly'));

@@ -23,6 +23,10 @@ export interface GuestRuntimeCheck {
 }
 /** G09 supplies both methods after verifying this provider/role/profile on the real CLI. */
 export interface GuestSessionRuntime {
+  /** Called synchronously at the authenticated receiver, before feed handling and PTY output. */
+  onHook?(ref: SessionRef, body: Record<string, unknown>): void;
+  hasRun?(ref: SessionRef): boolean;
+  containsSecret(ref: SessionRef, bytes: Uint8Array): boolean;
   check(input: GuestRuntimeCheck): Promise<GuestSessionAvailability>;
   isReady(ref: SessionRef): boolean;
   waitUntilReady(ref: SessionRef): Promise<void>;

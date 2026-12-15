@@ -11,6 +11,8 @@ import { reapOwnSandbox } from './own-reaper.js';
 import type { OwnReapResult } from './own-reaper.js';
 
 export interface PtyLaunch {
+  /** Host-owned process boundary: input only through the conversation or local permission writer. */
+  guest?: true;
   /** Interactive stock Kimi shared by the host sender and native Terminal. */
   kimiNative?: boolean;
   /** Native Grok TUI, only after the host has released its ACP owner. */

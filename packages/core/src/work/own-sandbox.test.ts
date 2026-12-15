@@ -47,6 +47,60 @@ describe('ownSandboxProfile: сборка (без sandbox-exec)', () => {
   beforeEach(async () => { root = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-own-sb-'))); });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
+  it('guest: закрытое чтение, только state и копия роли, без открытия всей попытки', async () => {
+    const dirs = await layout(root);
+    const planner = await ownSandboxProfile(input(dirs, { guest: { readOnly: true } }));
+    const debuggerRun = await ownSandboxProfile(input(dirs, { guest: { readOnly: false } }));
+    for (const sandbox of [planner, debuggerRun]) {
+      expect(sandbox.text).not.toMatch(/^\(allow file-read\*\)$/m);
+      expect(sandbox.text).not.toContain('(subpath (param "ATTEMPT"))');
+      expect(sandbox.text).toContain('(subpath (param "GUEST_INPUT"))');
+      expect(sandbox.argv).toContain(`GUEST_INPUT=${path.join(dirs.attempt, 'guest-input')}`);
+      expect(sandbox.argv.join('\n')).toContain('a write into state was refused');
+    }
+    expect(planner.text).not.toContain('(allow file-write* (subpath (param "COPY"))');
+    expect(debuggerRun.text).toContain('(allow file-write* (subpath (param "COPY"))');
+    expect(planner.argv.join('\n')).toContain('a write into the read-only copy was allowed');
+    expect(debuggerRun.argv.join('\n')).toContain('a write into the copy was refused');
+  });
+
+  it('guest: широкий allow не открывает дом, попытку или проект; формат роли проверяется', async () => {
+    const dirs = await layout(root);
+    const project = path.join(root, 'project');
+    await mkdir(project);
+    for (const entry of ['/', root, dirs.attempt, project]) {
+      await expect(ownSandboxProfile(input(dirs, { home: root, project, readAllow: [entry], guest: { readOnly: true } })))
+        .rejects.toThrow(/guest.*readAllow/);
+    }
+    await expect(ownSandboxProfile(input(dirs, { guest: { readOnly: undefined as unknown as boolean } })))
+      .rejects.toThrow(/guest.*readOnly/);
+  });
+
+  it('guest: токен дескриптором работает в трубах без терминала; штатный own требует pty', async () => {
+    const dirs = await layout(root);
+    const inputFile = path.join(dirs.attempt, 'token');
+    await writeFile(inputFile, 'synthetic-token');
+    const sandbox = await ownSandboxProfile(input(dirs, { guest: { readOnly: true }, inputFile }));
+    expect(sandbox.argv.slice(0, 2)).toEqual(['/bin/sh', '-c']);
+    expect(sandbox.argv[2]).toContain('exec /usr/bin/sandbox-exec "$@"');
+    expect(sandbox.argv[2]).not.toContain('/usr/bin/tty');
+    expect(sandbox.argv[4]).toBe(inputFile);
+    await expect(ownSandboxProfile(input(dirs, { inputFile }))).rejects.toThrow(/terminal wrapper/);
+  });
+
+  it('guest: профиль и самопроверка не зависят от временного корня; guest-input не может быть ссылкой', async () => {
+    const a = await layout(root, 'a');
+    const b = await layout(root, 'b');
+    for (const readOnly of [true, false]) {
+      const first = await ownSandboxProfile(input(a, { guest: { readOnly } }));
+      const second = await ownSandboxProfile(input(b, { guest: { readOnly } }));
+      expect(first.text).toBe(second.text);
+      expect(first.argv[first.argv.indexOf('-c') + 1]).toBe(second.argv[second.argv.indexOf('-c') + 1]);
+    }
+    await symlink(root, path.join(a.attempt, 'guest-input'));
+    await expect(ownSandboxProfile(input(a, { guest: { readOnly: true } }))).rejects.toThrow(/guest-input/);
+  });
+
   it('текст профиля не зависит от путей: они уходят только в -D, отдельными элементами argv', async () => {
     const a = await layout(root, 'a');
     const b = await layout(root, 'b b\'")\nb', 'co py\'")\nx');

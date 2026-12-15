@@ -15,6 +15,7 @@ import { refKey, type SessionRef } from '@parley/protocol';
 import type { ConsentsService } from '../consents/consents-service.js';
 import type { Log } from '../log.js';
 import { createSessionMcpBroker } from '../mcp-broker/session-tools.js';
+import { GUEST_TOOL_REFUSED, isGuestSessionRef } from './own-guard.js';
 import type { WorksService } from '../works/works-service.js';
 
 /**
@@ -315,6 +316,19 @@ export function createToolsEndpoint(options: {
           try {
             if (options.authenticate(req) === undefined) return refuse(401, 'the session token was revoked before the body was read');
             const request = parseRequest(Buffer.concat(chunks, size).toString('utf8'));
+            // Проверка записи предшествует даже воспроизведению сохранённого ответа.
+            let guest: boolean;
+            try {
+              guest = await isGuestSessionRef(ref);
+            } catch (error) {
+              if (request.op === 'list') throw error;
+              reply({ ok: true, result: toolFailure(error) });
+              return;
+            }
+            if (guest) {
+              reply({ ok: true, result: request.op === 'list' ? { tools: [] } : toolFailure(GUEST_TOOL_REFUSED) });
+              return;
+            }
             const tools = toolsOf(ref, request.launch);
             const runner = await tools.runner;
             // Клиент ушёл, пока собирался исполнитель: начинать вызов, ответ на который некому прочесть, незачем.
