@@ -195,6 +195,45 @@ it('does not claim a live guest connection after a status read fails', async () 
   expect(screen.queryByText('Connected')).toBeNull();
 });
 
+it.each([false, true])('wraps guest provider choices, keeps rights visible and actions outside the scrolling form (readOnly=%s)', async readOnly => {
+  const bridge = Object.assign(createFakeBridge(), { guest });
+  window.parley = bridge;
+  bridge.setRemoteHandler('state', () => remoteReady);
+  const providers = ['claude', 'codex', 'glm', 'qwen', 'opencode', 'grok', 'kimi'];
+  bridge.setHandler('providers.list', () => ({ providers: providers.map(id => ({ id, label: `Synthetic ${id}`, available: true })) }));
+  const roleName = 'Synthetic role with a long name for a narrow guest dialog';
+  bridge.setHandler('roles.list', () => ({ roles: [{ id: 'parley:long-role', name: roleName, description: '', source: 'parley', provider: 'claude', model: null, effort: null, readOnly }], partial: false, diagnostics: [] }));
+  guest.availability.mockResolvedValue({ available: true, baseCommit: 'b'.repeat(40) });
+  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={() => {}} />);
+  await screen.findByText('b'.repeat(40));
+  const group = screen.getByRole('radiogroup');
+  expect(within(group).getAllByRole('radio')).toHaveLength(providers.length);
+  // JSDOM has no layout: guard wrapping rules and the scroll/action boundary.
+  expect(group.classList.contains('flex-wrap')).toBe(true);
+  expect(group.classList.contains('min-w-0')).toBe(true);
+  const role = screen.getByRole('combobox', { name: 'Role' });
+  expect(role.classList.contains('max-w-full')).toBe(true);
+  expect(role.classList.contains('[&>span]:whitespace-normal')).toBe(true);
+  await chooseOption(screen.getByRole('combobox', { name: 'Role' }), new RegExp(roleName));
+  expect(screen.getByRole('combobox', { name: 'Role' }).textContent).toContain(roleName);
+  const details = (await screen.findByText('b'.repeat(40))).closest('details')!;
+  expect(details).not.toBeNull();
+  expect(details.open).toBe(false);
+  const rights = screen.getByText(/Effective role:/);
+  expect(rights.closest('details')).toBeNull();
+  expect(rights.textContent).toContain(roleName);
+  expect(rights.textContent).toContain(readOnly ? 'Read only' : 'Edits follow the selected role');
+  fireEvent.click(within(details).getByText('Session details'));
+  expect(details.open).toBe(true);
+  expect(details.textContent).not.toContain(roleName);
+  const form = screen.getByLabelText('Session name').closest('form')!;
+  const prepare = screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement;
+  expect(form.classList.contains('min-w-0')).toBe(true);
+  expect(prepare.closest('form')).toBeNull();
+  expect(prepare.form).toBe(form);
+  expect(screen.getByRole('button', { name: 'Cancel' }).closest('form')).toBeNull();
+});
+
 it('uses one standard agent row, the actual copy base, and rechecks availability before creating', async () => {
   const bridge = Object.assign(createFakeBridge(), { guest });
   window.parley = bridge;
@@ -363,6 +402,12 @@ it('prepares locally with Remote disabled and keeps invitation issuance disabled
   expect((await screen.findByRole('button', { name: 'Issue invitation' }) as HTMLButtonElement).disabled).toBe(true);
   expect(guest.invite).not.toHaveBeenCalled();
   expect(bridge.remoteCalls.every(call => call.name === 'state')).toBe(true);
+  const bar = screen.getByRole('region', { name: 'Guest session' });
+  const body = bar.parentElement!;
+  expect(body.classList.contains('overflow-y-auto')).toBe(true);
+  expect(body.classList.contains('min-h-0')).toBe(true);
+  expect(body.parentElement).toBe(screen.getByRole('dialog'));
+  expect(body.contains(screen.getByRole('button', { name: 'Open conversation' }))).toBe(false);
 });
 
 it('keeps a newer disabled event when an earlier Remote state read completes late', async () => {

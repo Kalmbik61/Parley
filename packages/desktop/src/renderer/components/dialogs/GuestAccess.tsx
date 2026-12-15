@@ -337,20 +337,25 @@ export function GuestCreateDialog({ bridge, work, onOpenChange, onCloseAutoFocus
     } catch (error) { if (live.current) setError(failureText(error)); }
     finally { submitting.current = false; if (live.current) setBusy(false); }
   };
-  return <Dialog open onOpenChange={open => { if (!open) close(); }}><DialogContent onCloseAutoFocus={onCloseAutoFocus} className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+  return <Dialog open onOpenChange={open => { if (!open) close(); }}><DialogContent onCloseAutoFocus={onCloseAutoFocus} className="max-h-[85vh] sm:max-w-2xl">
     <DialogTitle className="flex items-center gap-2 pr-6"><Lock className="size-5 shrink-0" aria-hidden="true" />{text.title}</DialogTitle><DialogDescription>{text.privacy}</DialogDescription>
     {created ? <>
-      <GuestAccessBar sessionRef={created} onOpenSettings={close} />
+      <div className="min-h-0 min-w-0 overflow-y-auto"><GuestAccessBar sessionRef={created} onOpenSettings={close} /></div>
       <DialogFooter><Button onClick={() => { openWhenListed(created.projectPath, created.workId, { kind: 'session', sessionId: created.sessionId }, pending.current); onOpenChange(false); }}><MessageSquare className="size-4" aria-hidden="true" />{text.openChat}</Button></DialogFooter>
-    </> : <form className="flex min-h-0 flex-col gap-3 overflow-y-auto" onSubmit={event => { event.preventDefault(); void submit(); }}>
+    </> : <><form id={`${id}-create`} className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto" onSubmit={event => { event.preventDefault(); void submit(); }}>
       <RemoteAccessNotice reason={remoteReason} onOpenSettings={close} />
-      <TooltipProvider><AgentRowsEditor agents={agents} env={env} results={{}} lead={null} showRowWorktree={false} worktreeAvailable={false} worktree={false} busy={busy} groupLocked={busy} minRows={1} maxRows={1} providerCard={providerCard} onProviderCard={setProviderCard} reloadProviders={reloadProviders} onLead={() => {}} onUpdate={updateAgent} onRemove={removeAgent} onAdd={addAgent} onClearError={() => setError(null)} /></TooltipProvider>
-      <p className="break-words text-xs">{text.role}: {role?.name ?? text.defaultRole} · {role?.readOnly ? text.readOnly : text.writable}<br />{text.base}: <span className="break-all">{availability?.available ? availability.baseCommit ?? text.head : text.head}</span></p>
+      <TooltipProvider><AgentRowsEditor guestLayout agents={agents} env={env} results={{}} lead={null} showRowWorktree={false} worktreeAvailable={false} worktree={false} busy={busy} groupLocked={busy} minRows={1} maxRows={1} providerCard={providerCard} onProviderCard={setProviderCard} reloadProviders={reloadProviders} onLead={() => {}} onUpdate={updateAgent} onRemove={removeAgent} onAdd={addAgent} onClearError={() => setError(null)} /></TooltipProvider>
+      <p className="break-all text-xs">{text.role}: {role?.name ?? text.defaultRole} · {role?.readOnly ? text.readOnly : text.writable}</p>
+      <details className="group min-w-0 text-xs">
+        <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden"><ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />{text.details}</summary>
+        <p className="break-all py-2">{text.base}: <span>{availability?.available ? availability.baseCommit ?? text.head : text.head}</span></p>
+      </details>
       <label htmlFor={`${id}-label`}>{text.label}<Input id={`${id}-label`} value={label} maxLength={256} disabled={busy} onChange={event => setLabel(event.target.value)} /></label>
       <label htmlFor={`${id}-prompt`}>{text.prompt}<Textarea id={`${id}-prompt`} value={prompt} maxLength={16384} disabled={busy} onChange={event => setPrompt(event.target.value)} /></label>
       <p role="status" className="break-words text-xs">{availability === null ? text.checking : availability.available ? text.preparation : availability.reason ?? text.unsupported}</p>
       {error || providersError ? <p role="alert">{error ?? providersError}</p> : null}
-      <DialogFooter><Button type="button" variant="outline" onClick={close}>{S.common.cancel}</Button><Button type="submit" disabled={busy || providersLoading || providers === null || providersError !== null || info?.available !== true || row.roleMissing !== null || availability?.available !== true}><Lock className="size-4" aria-hidden="true" />{busy ? text.preparing : text.prepare}</Button></DialogFooter>
-    </form>}
+    </form>
+      <DialogFooter><Button type="button" variant="outline" onClick={close}>{S.common.cancel}</Button><Button type="submit" form={`${id}-create`} disabled={busy || providersLoading || providers === null || providersError !== null || info?.available !== true || row.roleMissing !== null || availability?.available !== true}><Lock className="size-4" aria-hidden="true" />{busy ? text.preparing : text.prepare}</Button></DialogFooter>
+    </>}
   </DialogContent></Dialog>;
 }
