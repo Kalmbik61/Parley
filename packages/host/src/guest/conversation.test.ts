@@ -1,13 +1,14 @@
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { addSession, closeWorkDb, createGuestStore, createWork, registerPreparedGuestSession, updateMap } from '@parley/core';
+import { addSession, closeWorkDb, createGuestStore, createWork, registerPreparedGuestSession, updateMap, workPaths } from '@parley/core';
 import type { GuestSessionRef } from '@parley/core';
 import { createGuestConversation } from './conversation.js';
 import { guestTurnText } from './turns.js';
 import type { GuestSend, GuestTurnInput } from './turns.js';
-import { guestServerMessageSchema } from '@parley/protocol/remote';
+import { GUEST_ATTACHMENT_MAX_BYTES, GUEST_CHUNK_MAX_BYTES, guestServerMessageSchema } from '@parley/protocol/remote';
 
 let root: string;
 let ref: GuestSessionRef;
@@ -228,4 +229,137 @@ it('marks a proved StopFailure interrupted without publishing its partial text',
   conversation.onHook(ref, { hook_event_name: 'StopFailure', prompt_id: 'failed', last_assistant_message: 'unconfirmed partial' });
   expect(JSON.stringify(store.history())).not.toContain('unconfirmed partial');
   expect(await conversation.request(ref, sendMessage('failure'))).toEqual({ ...ack, delivery: 'interrupted' });
+});
+
+async function prepareAttachmentAttempt() {
+  const copyId = `guest-${randomUUID()}`;
+  const attempt = path.join(workPaths(ref.projectPath, ref.workId).dir, 'agent-copies', copyId, '1');
+  await mkdir(path.join(attempt, 'clone'), { recursive: true }); await mkdir(path.join(attempt, 'state'));
+  await updateMap(ref.projectPath, ref.workId, map => {
+    const session = map.sessions.find(value => value.id === ref.sessionId)!;
+    session.guest = { state: 'prepared' }; session.guestLaunch = { version: 1, copyId, base: 'a'.repeat(40) };
+    session.workspace = { kind: 'clone', path: path.join(attempt, 'clone'), sha: 'a'.repeat(40), branch: `parley/guest/${copyId}` };
+  });
+  return attempt;
+}
+type Guest = ReturnType<typeof bind>['guest'];
+async function uploadAttachment(conversation: ReturnType<typeof createGuestConversation>, id: string, bytes: Buffer, guest?: Guest) {
+  expect(await conversation.request(ref, { type: 'attachment.start', attachmentId: id, mime: 'text/plain', size: bytes.length }, guest)).toMatchObject({ type: 'attachment.ack', index: 0 });
+  let count = 0;
+  for (let offset = 0; offset < bytes.length; offset += GUEST_CHUNK_MAX_BYTES) {
+    expect(await conversation.request(ref, { type: 'attachment.chunk', attachmentId: id, index: count, data: bytes.subarray(offset, offset + GUEST_CHUNK_MAX_BYTES).toString('base64') }, guest)).toMatchObject({ type: 'attachment.ack', index: ++count });
+  }
+  expect(await conversation.request(ref, { type: 'attachment.complete', attachmentId: id }, guest)).toMatchObject({ type: 'attachment.ack', index: count });
+}
+
+it('publishes attachment ids once and gives only the CLI verified Host locators', async () => {
+  await prepareAttachmentAttempt();
+  const config = { ...options(), containsSecret: () => false };
+  const conversation = createGuestConversation(config);
+  const { store, guest } = bind(conversation);
+  expect(await conversation.request(ref, { type: 'guest.hello', protocol: 1 }, guest)).toMatchObject({ features: ['chat', 'attachments'] });
+  const bytes = Buffer.from('synthetic attachment\n'.repeat(4000));
+  await uploadAttachment(conversation, 'material', bytes, guest);
+  expect(await conversation.request(ref, { type: 'attachment.get', attachmentId: 'material' })).toEqual({ type: 'guest.error', code: 'unavailable' });
+  const message = { ...sendMessage('with-file', '/exit @untrusted'), attachmentIds: ['material'] };
+  const ack = await conversation.request(ref, message, guest);
+  expect(ack.type).toBe('chat.ack');
+  await vi.waitFor(() => expect(config.send).toHaveBeenCalledTimes(1));
+  const input = config.send.mock.calls[0]![1];
+  const locator = input.materials![0]!;
+  expect(await readFile(locator.path)).toEqual(bytes);
+  const envelope = guestTurnText(input);
+  // eslint-disable-next-line no-control-regex -- Verify terminal input escapes every control character.
+  expect(envelope).not.toMatch(/[\x00-\x1f\x7f-\x9f/@]/);
+  expect(JSON.parse(envelope).materials).toEqual([locator]);
+  expect(JSON.stringify(store.history())).not.toContain(locator.path);
+  const replay = await conversation.request(ref, message, guest);
+  expect(replay).toMatchObject({ type: 'chat.ack', id: (ack as { id: string }).id });
+  expect(store.history().filter(row => row.attachmentIds.includes('material'))).toHaveLength(1);
+  expect(config.send).toHaveBeenCalledTimes(1);
+  conversation.onHook(ref, { hook_event_name: 'UserPromptSubmit', prompt_id: 'with-file', prompt: envelope });
+  conversation.onHook(ref, { hook_event_name: 'Stop', prompt_id: 'with-file', last_assistant_message: `Received ${locator.path}` });
+  const history = await conversation.request(ref, { type: 'chat.history', afterSeq: 0, limit: 100 }, guest);
+  expect(guestServerMessageSchema.safeParse(history).success).toBe(true);
+  expect(JSON.stringify(history)).not.toContain('guest-input');
+  expect(JSON.stringify(history)).not.toContain('guest-attachments');
+  expect(JSON.stringify(history)).not.toContain(locator.path);
+  expect(await conversation.request(ref, { ...sendMessage('path'), text: locator.path }, guest)).toEqual({ type: 'guest.error', code: 'bad_request' });
+});
+
+it('refuses foreign or incomplete materials before acceptance and keeps a plain fixture capability', async () => {
+  const config = { ...options(), containsSecret: () => false };
+  const conversation = createGuestConversation(config); const { store, guest } = bind(conversation);
+  await uploadAttachment(conversation, 'owner-draft', Buffer.from('owner material'));
+  const foreign = { ...sendMessage('foreign'), attachmentIds: ['owner-draft'] };
+  expect(await conversation.request(ref, foreign, guest)).toEqual({ type: 'guest.error', code: 'unavailable' });
+  await conversation.request(ref, { type: 'attachment.start', attachmentId: 'incomplete', mime: 'text/plain', size: 8 }, guest);
+  expect(await conversation.request(ref, { ...sendMessage('incomplete'), attachmentIds: ['incomplete'] }, guest)).toEqual({ type: 'guest.error', code: 'unavailable' });
+  expect(store.history().filter(row => row.author.kind === 'guest')).toEqual([]);
+  expect(config.send).not.toHaveBeenCalled();
+  const fixture = createGuestConversation(options());
+  expect(await fixture.request(ref, { type: 'guest.hello', protocol: 1 })).toMatchObject({ features: ['chat'] });
+  expect(await fixture.request(ref, { type: 'attachment.start', attachmentId: 'fixture', mime: 'text/plain', size: 1 })).toEqual({ type: 'guest.error', code: 'unavailable' });
+});
+
+it('rechecks a queued attachment before PTY and records a proved refusal when its copy disappears', async () => {
+  const attempt = await prepareAttachmentAttempt(); let ready = false;
+  const config = { ...options(), containsSecret: () => false, canSend: () => ready };
+  const conversation = createGuestConversation(config); const { store, guest } = bind(conversation);
+  await uploadAttachment(conversation, 'queued', Buffer.from('queued material'), guest);
+  const message = { ...sendMessage('queued-file'), attachmentIds: ['queued'] };
+  const ack = await conversation.request(ref, message, guest);
+  expect(ack.type).toBe('chat.ack'); expect(config.send).not.toHaveBeenCalled();
+  await rm(attempt, { recursive: true }); ready = true; conversation.onReady(ref);
+  await vi.waitFor(() => expect(store.history().find(row => row.id === (ack as { id: string }).id)?.delivery).toBe('refused'));
+  expect(config.send).not.toHaveBeenCalled();
+  expect(await conversation.request(ref, message, guest)).toEqual({ ...ack, delivery: 'refused' });
+});
+
+it('allows delivery only for the proved live turn and rechecks guest revocation', async () => {
+  const config = options(); const conversation = createGuestConversation(config); const { store, guest } = bind(conversation);
+  const ack = await conversation.request(ref, sendMessage('gated'), guest);
+  const id = (ack as { id: string }).id;
+  expect(conversation.canDeliver(ref, id)).toBe(true);
+  expect(conversation.canDeliver(ref, 'another-turn')).toBe(false);
+  store.revoke();
+  expect(conversation.canDeliver(ref, id)).toBe(false);
+  const restarted = createGuestConversation(options());
+  expect(restarted.canDeliver(ref, id)).toBe(false);
+});
+
+it('keeps an owner turn deliverable after guest revocation and stops it at session close', async () => {
+  const conversation = createGuestConversation(options()); const { store } = bind(conversation);
+  const ack = await conversation.request(ref, sendMessage('owner-gated'));
+  const id = (ack as { id: string }).id;
+  expect(conversation.canDeliver(ref, id)).toBe(true);
+  store.revoke(); expect(conversation.canDeliver(ref, id)).toBe(true);
+  store.beginResultCapture(path.join(root, 'synthetic-copy'));
+  expect(conversation.canDeliver(ref, id)).toBe(false);
+});
+
+it('returns an explicit quota refusal before accepting bytes and releases reservation on cancel', async () => {
+  const conversation = createGuestConversation({ ...options(), containsSecret: () => false });
+  const { store, guest } = bind(conversation);
+  for (let index = 0; index < 8; index++) {
+    expect(await conversation.request(ref, { type: 'attachment.start', attachmentId: `reserved-${index}`, mime: 'text/plain', size: GUEST_ATTACHMENT_MAX_BYTES }, guest)).toMatchObject({ type: 'attachment.ack', index: 0 });
+  }
+  const overflow = { type: 'attachment.start' as const, attachmentId: 'overflow', mime: 'text/plain' as const, size: 1 };
+  expect(await conversation.request(ref, overflow, guest)).toEqual({ type: 'guest.error', code: 'too_large' });
+  expect(store.attachment('overflow')).toBeNull();
+  expect(await conversation.request(ref, { type: 'attachment.cancel', attachmentId: 'reserved-0' }, guest)).toMatchObject({ type: 'attachment.ack', index: 0 });
+  expect(await conversation.request(ref, overflow, guest)).toMatchObject({ type: 'attachment.ack', index: 0 });
+});
+
+it('rejects a protected secret in chat or uploaded bytes before journal acceptance', async () => {
+  const marker = 'synthetic-input-secret';
+  const config = { ...options(), containsSecret: (_ref: GuestSessionRef, bytes: Uint8Array) => Buffer.from(bytes).includes(marker) };
+  const conversation = createGuestConversation(config); const { store, guest } = bind(conversation);
+  expect(await conversation.request(ref, sendMessage('secret-text', marker), guest)).toEqual({ type: 'guest.error', code: 'bad_request' });
+  expect(await conversation.request(ref, { type: 'attachment.start', attachmentId: 'secret-file', mime: 'text/plain', size: marker.length }, guest)).toMatchObject({ type: 'attachment.ack' });
+  expect(await conversation.request(ref, { type: 'attachment.chunk', attachmentId: 'secret-file', index: 0, data: Buffer.from(marker).toString('base64') }, guest)).toEqual({ type: 'guest.error', code: 'bad_request' });
+  expect(await conversation.request(ref, { type: 'attachment.complete', attachmentId: 'secret-file' }, guest)).toEqual({ type: 'guest.error', code: 'unavailable' });
+  expect(JSON.stringify(store.history())).not.toContain(marker);
+  expect(store.attachment('secret-file')).toBeNull();
+  expect(config.send).not.toHaveBeenCalled();
 });

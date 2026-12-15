@@ -1,13 +1,15 @@
 import { createGuestStore } from '@parley/core';
 import type { GuestAuthor, GuestSessionRef } from '@parley/core';
+import type { GuestAttachmentLocator } from './attachments.js';
 
-export interface GuestTurnInput { id: string; author: GuestAuthor; text: string; attachmentIds: string[] }
+export interface GuestTurnInput { id: string; author: GuestAuthor; text: string; attachmentIds: string[]; materials?: GuestAttachmentLocator[] }
 export type GuestSendOutcome = 'submitted' | 'refused' | 'unknown';
 export type GuestSend = (ref: GuestSessionRef, input: GuestTurnInput) => Promise<GuestSendOutcome>;
 
 export function guestTurnText(input: GuestTurnInput): string {
-  return JSON.stringify({ type: 'parley.guest.turn', id: input.id, author: input.author, text: input.text, attachmentIds: input.attachmentIds })
-    .replace(/[/@\x7f-\x9f]/g, value => `\\u${value.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return JSON.stringify({ type: 'parley.guest.turn', id: input.id, author: input.author, text: input.text, attachmentIds: input.attachmentIds,
+    ...(input.materials === undefined ? {} : { materials: input.materials }) })
+    .replace(/ {2,}|[/@\x7f-\x9f]/g, value => [...value].map(character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''));
 }
 
 export function guestTurnId(text: string): string | null {
@@ -37,7 +39,8 @@ export function guestFinalText(text: string): string {
   return text.slice(0, cut) + marker;
 }
 
-export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSend; agentName: () => string; changed: () => void; containsSecret?: (bytes: Uint8Array) => boolean; canSend?: () => boolean; failed: (error: unknown) => void }) {
+export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSend; agentName: () => string; changed: () => void; containsSecret?: (bytes: Uint8Array) => boolean; canSend?: () => boolean; failed: (error: unknown) => void;
+  materialize?: (input: GuestTurnInput) => Promise<GuestAttachmentLocator[]>; redact?: (text: string) => string }) {
   const store = createGuestStore(ref);
   let sending = false;
   let starting = store.preparationPending();
@@ -46,6 +49,18 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
   for (const turn of store.turns()) if (turn.outcome === 'sending' || turn.outcome === 'submitted') store.setTurnOutcome(turn.id, 'unknown', true);
   for (const item of store.queue()) if (item.queueState === 'queued') store.setQueue(item.seq, 'queued', 'cancelled');
   const current = () => store.turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome)) ?? null;
+  const canDeliver = (id: string): boolean => {
+    try {
+      const turn = current();
+      if (turn?.id !== id || !['sending', 'submitted'].includes(turn.outcome) || store.state().state === 'closed') return false;
+      if (turn.author.kind === 'guest') {
+        const admission = store.currentAdmission();
+        if (!admission?.guestKey || store.state().state !== 'shared') return false;
+        store.resume(admission, admission.guestKey);
+      }
+      return true;
+    } catch { return false; }
+  };
   const drain = async (): Promise<void> => {
     if (!queued || sending || starting || current() || options.canSend?.() === false) return;
     const waiting = store.queue().filter(item => item.queueState === 'queued');
@@ -63,7 +78,17 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
         outcome = 'refused';
       }
       if (item) {
-        try { outcome = await options.send(ref, item); } catch { outcome = 'unknown'; }
+        let input: GuestTurnInput | undefined = item;
+        if (item.attachmentIds.length > 0) {
+          try {
+            if (!options.materialize) throw new Error('guest-attachments-unavailable');
+            input = { id: item.id, author: item.author, text: item.text, attachmentIds: item.attachmentIds, materials: await options.materialize(item) };
+          } catch { input = undefined; outcome = 'refused'; }
+        }
+        if (input) {
+          if (!canDeliver(item.id)) outcome = 'refused';
+          else { try { outcome = await options.send(ref, input); } catch { outcome = 'unknown'; } }
+        }
         store.setTurnOutcome(item.id, outcome);
       }
     } finally {
@@ -77,6 +102,7 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
     drain: resume,
     enqueue() { queued = true; resume(); },
     current,
+    canDeliver,
     busy: () => starting || current() !== null,
     interrupt() {
       const turn = current();
@@ -106,7 +132,7 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
           options.changed(); resume(); return;
         }
         const raw = typeof body.last_assistant_message === 'string' ? body.last_assistant_message : '';
-        const text = options.containsSecret?.(Buffer.from(raw)) === true ? 'The agent response was withheld because it contained protected data.' : raw;
+        const text = options.containsSecret?.(Buffer.from(raw)) === true ? 'The agent response was withheld because it contained protected data.' : options.redact?.(raw) ?? raw;
         store.finishTurn(promptId, guestFinalText(text), options.agentName());
         options.changed();
         resume();

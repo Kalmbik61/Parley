@@ -1,6 +1,6 @@
 /** Настоящий Claude Code и полный локальный стек; только синтетические данные и loopback API. */
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createConnection, type Socket } from 'node:net';
@@ -10,9 +10,9 @@ import { promisify } from 'node:util';
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports -- Full-stack fixture uses the real temporary SQLite store.
 import { closeWorkDb, createGuestStore, createWork, findGuestSession, findRunnerBinary, readMap, workPaths } from '@parley/core';
 import { startHost, type RunningHost } from '@parley/host';
-import { PROTOCOL_VERSION, type EventData, type GuestOwnerResults, type SessionRef, type WorksSnapshot } from '@parley/protocol';
-import { guestServerMessageSchema, type GuestClientMessage, type GuestServerMessage } from '@parley/protocol/remote';
-import { connectGuest, consumeGuestInvitation, type GuestChannel, type GuestKeyStore, type GuestRecord, type Platform, type WebSocketLike } from '@parley/remote-client';
+import { PROTOCOL_VERSION, type GuestOwnerResults, type Results, type SessionRef, type WorksSnapshot } from '@parley/protocol';
+import { GUEST_CHUNK_MAX_BYTES, GUEST_PAYLOAD_MAX_BYTES, guestServerMessageSchema, type GuestClientMessage, type GuestServerMessage } from '@parley/protocol/remote';
+import { connectGuest, consumeGuestInvitation, createGuestAttachments, type GuestChannel, type GuestKeyStore, type GuestRecord, type Platform, type WebSocketLike } from '@parley/remote-client';
 import { createRelay, type Relay } from '@parley/relay/dist/server.js';
 import { Store } from '@parley/relay/dist/store.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,14 +21,14 @@ import { WebSocket } from 'ws';
 import { Receiver } from 'ws';
 import { prepareOwnSandboxRun, type OwnSandboxRun } from '../../host/src/own-sandbox/run.js';
 import { probeCliVersion } from '../../host/src/providers/versions.js';
-import { FAKE_TOKEN, claudeTools, startClaudeLab, type ClaudeLab } from '../../host/test/claude-lab.js';
+import { FAKE_TOKEN, claudeOutputs, claudeShell, claudeTools, startClaudeLab, type ClaudeLab } from '../../host/test/claude-lab.js';
 import { startBridge, type RunningBridge } from './bridge.js';
 
 const exec = promisify(execFile);
 const origin = 'https://guest.example.test';
 const PRIVATE_PROMPT = 'SYNTHETIC_PRIVATE_OWNER_PROMPT';
 const PRIVATE_REPLY = 'SYNTHETIC_PRIVATE_AGENT_REPLY';
-const SHARED_TEXT = 'SYNTHETIC_SHARED: check the same text, "quote", \\ slash, Кириллица\nsecond line';
+const SHARED_TEXT = 'SYNTHETIC_SHARED: check the same text, "quote  spaces", \\ slash, Кириллица\n    second line';
 const still = <T>(value: T) => ({ get: () => value, subscribe: () => () => {} });
 
 describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation through real Claude, Host, Bridge, Relay and Noise', () => {
@@ -100,7 +100,20 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     lab = await startClaudeLab(path.join(root, 'lab'));
     const privatePending = new Promise<void>(resolve => { releasePrivate = resolve; });
     const finals = ['SYNTHETIC_FIRST_SHARED_FINAL', 'SYNTHETIC_SECOND_SHARED_FINAL'];
-    lab.script([async () => { await privatePending; return { text: PRIVATE_REPLY }; }, ...finals.map(text => ({ text }))]);
+    const material = Buffer.from('SYNTHETIC_GUEST_MATERIAL\n'.repeat(3000) + 'SYNTHETIC_MATERIAL_END\n');
+    const digest = createHash('sha256').update(material).digest('hex');
+    const attachmentId = 'synthetic-guest-material';
+    const attachmentText = 'SYNTHETIC_ATTACHMENT_TURN';
+    const attachmentFinal = 'SYNTHETIC_ATTACHMENT_VERIFIED';
+    let materialPath: string | undefined;
+    lab.script([async () => { await privatePending; return { text: PRIVATE_REPLY }; }, ...finals.map(text => ({ text })), async () => {
+      const prompt = (await hookEvents()).filter(event => event.hook_event_name === 'UserPromptSubmit').at(-1)!;
+      const frame = JSON.parse(prompt.prompt as string) as { materials: Array<{ path: string }> };
+      materialPath = frame.materials[0]!.path;
+      expect(path.dirname(materialPath)).toBe(path.join(runs[0]!.attempt, 'guest-input'));
+      expect(path.basename(materialPath)).toMatch(/^[A-Za-z0-9_-]{32}\.txt$/);
+      return claudeShell(`/usr/bin/wc -c < '${materialPath}' && /usr/bin/shasum -a 256 < '${materialPath}'`);
+    }, { text: attachmentFinal }]);
     host = await startHost({ home, limits: { codexRoot: path.join(userHome, '.codex/sessions') },
       probeVersion: async command => command === 'claude' ? probeCliVersion(command) : null,
       ownSandbox: { userHome, gate: { reaperReady: async () => true, probesBlock: async () => null },
@@ -115,11 +128,9 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     owner = createConnection(host.paths.socket);
     const lines = createInterface({ input: owner });
     const waiting = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
-    let latestActivity: EventData<'activity.changed'> | undefined;
     let id = 0;
     lines.on('line', line => {
       const message = JSON.parse(line) as { id?: number; result?: unknown; error?: unknown; event?: string; data?: unknown };
-      if (message.event === 'activity.changed') latestActivity = message.data as EventData<'activity.changed'>;
       const pending = message.id === undefined ? undefined : waiting.get(message.id);
       if (!pending) return;
       waiting.delete(message.id!);
@@ -159,16 +170,28 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     };
     channel = await connectGuest(platform, keys, invitation, origin);
     const guestBytes: string[] = [];
+    const guestRequests: GuestClientMessage[] = [];
     const guest = async (message: GuestClientMessage): Promise<GuestServerMessage> => {
-      channel!.send(new TextEncoder().encode(JSON.stringify(message)));
+      const outgoing = JSON.stringify(message);
+      expect(Buffer.byteLength(outgoing)).toBeLessThanOrEqual(GUEST_PAYLOAD_MAX_BYTES);
+      guestRequests.push(message);
+      guestBytes.push(outgoing);
+      channel!.send(new TextEncoder().encode(outgoing));
       const text = new TextDecoder().decode(await channel!.receive(10_000));
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(GUEST_PAYLOAD_MAX_BYTES);
       guestBytes.push(text);
       return guestServerMessageSchema.parse(JSON.parse(text));
     };
-    expect(await guest({ type: 'guest.hello', protocol: 1 })).toMatchObject({ type: 'guest.capabilities', features: ['chat'] });
+    expect(await guest({ type: 'guest.hello', protocol: 1 })).toMatchObject({ type: 'guest.capabilities', features: ['chat', 'attachments'] });
     expect(await guest({ type: 'guest.enter' })).toMatchObject({ state: 'pending' });
     expect(await guest({ type: 'chat.history', afterSeq: 0, limit: 100 })).toMatchObject({ type: 'chat.history', messages: [] });
-    const ownerChat = async (message: GuestClientMessage) => guestServerMessageSchema.parse(await rpc('guest.chat.request', { ref, message }));
+    const ownerChatBytes: string[] = [];
+    const ownerChat = async (message: GuestClientMessage) => {
+      const response = await rpc('guest.chat.request', { ref, message });
+      ownerChatBytes.push(JSON.stringify(response));
+      expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThanOrEqual(GUEST_PAYLOAD_MAX_BYTES);
+      return guestServerMessageSchema.parse(response);
+    };
     const historyRequest = { type: 'chat.history', afterSeq: 0, limit: 100 } as const;
     const history = async (request: (message: GuestClientMessage) => Promise<GuestServerMessage>) => {
       const response = await request(historyRequest);
@@ -202,15 +225,9 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     const guestReceipt = { type: 'chat.ack', clientMsgId: message.clientMsgId, id: guestAck.id, seq: guestAck.seq };
     expect(await ownerChat({ ...message, attachmentIds: [] })).toMatchObject(ownerReceipt);
     expect(await guest({ ...message, attachmentIds: [] })).toMatchObject(guestReceipt);
-    try {
-      await vi.waitFor(async () => {
-        expect((await history(guest)).filter(item => item.author.kind === 'agent').map(item => item.text)).toEqual(finals);
-      }, { timeout: 45_000, interval: 100 });
-    } catch (cause) {
-      throw new Error(`Shared CLI delivery: ${JSON.stringify({ turns: store.turns(), queue: store.queue().map(item => ({ seq: item.seq, state: item.queueState })),
-        apiRequests: lab.requests.length, activity: latestActivity?.activity,
-        hooks: (await hookEvents()).map(event => ({ event: event.hook_event_name, promptId: event.prompt_id, prompt: event.prompt })) })}`, { cause });
-    }
+    await vi.waitFor(async () => {
+      expect((await history(guest)).filter(item => item.author.kind === 'agent').map(item => item.text)).toEqual(finals);
+    }, { timeout: 45_000, interval: 100 });
     const shared = await history(guest);
     expect(shared).toHaveLength(5);
     const ownerHistory = await history(ownerChat);
@@ -250,6 +267,74 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
       expect(JSON.stringify(lab.requests[index + 1])).toContain(turn.id);
       expect(stops[index + 1]!.last_assistant_message).toBe(finals[index]);
     }
+    // G11: тот же клиент загружает и получает материал больше одного кадра.
+    expect(material.length).toBeGreaterThan(GUEST_PAYLOAD_MAX_BYTES);
+    const attachments = createGuestAttachments(guest);
+    expect(await attachments.upload({ attachmentId, mime: 'text/plain', data: material })).toBe(attachmentId);
+    expect(await ownerChat({ type: 'attachment.get', attachmentId, index: 0 })).toEqual({ type: 'guest.error', code: 'unavailable' });
+    const downloaded = await attachments.get(attachmentId);
+    expect(downloaded).toMatchObject({ attachmentId, mime: 'text/plain' });
+    expect(Buffer.from(downloaded.data)).toEqual(material);
+    expect(createHash('sha256').update(downloaded.data).digest('hex')).toBe(digest);
+    const chunks = guestRequests.filter(item => item.type === 'attachment.chunk');
+    expect(chunks.map(item => item.index)).toEqual([0, 1, 2]);
+    expect(chunks.map(item => Buffer.from(item.data, 'base64').length)).toEqual([
+      GUEST_CHUNK_MAX_BYTES, GUEST_CHUNK_MAX_BYTES, material.length - 2 * GUEST_CHUNK_MAX_BYTES,
+    ]);
+    expect(guestRequests.filter(item => item.type === 'attachment.get').map(item => item.index)).toEqual([0, 1, 2]);
+    const attachmentAck = await guest({ type: 'chat.send', clientMsgId: 'synthetic-attachment-turn', text: attachmentText, attachmentIds: [attachmentId] });
+    expect(attachmentAck).toMatchObject({ type: 'chat.ack' });
+    if (attachmentAck.type !== 'chat.ack') throw new Error('Attachment publication must be acknowledged');
+    const ownerMaterial = await createGuestAttachments(ownerChat).get(attachmentId);
+    expect(ownerMaterial).toMatchObject({ attachmentId, mime: 'text/plain' });
+    expect(Buffer.from(ownerMaterial.data)).toEqual(material);
+    expect(createHash('sha256').update(ownerMaterial.data).digest('hex')).toBe(digest);
+    await vi.waitFor(async () => {
+      const snapshot = await rpc('feed.snapshot', { ref }) as Results['feed.snapshot'];
+      const pending = snapshot.items.filter(item => item.kind === 'permission' && item.state === 'pending');
+      if (pending.length) {
+        expect(pending).toHaveLength(1);
+        expect(materialPath).toBeTruthy();
+        const permission = pending[0]!;
+        expect(permission).toMatchObject({ toolName: 'Bash', toolInput: {
+          command: `/usr/bin/wc -c < '${materialPath}' && /usr/bin/shasum -a 256 < '${materialPath}'`,
+        } });
+        if (permission.kind !== 'permission') throw new Error('Expected a permission card');
+        expect(await rpc('feed.decide', { ref, cardId: permission.cardId, decision: { kind: 'permission', behavior: 'allow' } }))
+          .toMatchObject({ applied: true });
+      }
+      expect((await history(guest)).filter(item => item.replyTo === attachmentAck.id)).toEqual([
+        expect.objectContaining({ author: expect.objectContaining({ kind: 'agent' }), text: attachmentFinal }),
+      ]);
+    }, { timeout: 30_000, interval: 100 });
+    const withMaterial = await history(guest);
+    expect(withMaterial).toHaveLength(7);
+    expect(withMaterial.slice(0, shared.length)).toEqual(shared);
+    expect(withMaterial.find(item => item.id === attachmentAck.id)).toMatchObject({
+      seq: attachmentAck.seq, author: { kind: 'guest', name: 'Synthetic guest' }, text: attachmentText, attachmentIds: [attachmentId], delivery: 'done',
+    });
+    expect((await history(ownerChat)).filter(item => item.seq >= boundary[0]!.seq)).toEqual(withMaterial);
+    const attachmentTurn = store.turns().find(turn => turn.seq === attachmentAck.seq)!;
+    expect(attachmentTurn).toMatchObject({ outcome: 'done' });
+    await vi.waitFor(async () => expect((await hookEvents()).filter(event => event.hook_event_name === 'Stop')).toHaveLength(4), { timeout: 5000 });
+    const attachmentEvents = await hookEvents();
+    const attachmentPrompt = attachmentEvents.find(event => event.hook_event_name === 'UserPromptSubmit' && event.prompt_id === attachmentTurn.promptId)!;
+    expect(JSON.parse(attachmentPrompt.prompt as string)).toEqual({
+      type: 'parley.guest.turn', id: attachmentTurn.id, author: { kind: 'guest', name: 'Synthetic guest' }, text: attachmentText, attachmentIds: [attachmentId],
+      materials: [{ attachmentId, mime: 'text/plain', size: material.length, path: materialPath }],
+    });
+    expect(materialPath).toBeTruthy();
+    expect(await readFile(materialPath!)).toEqual(material);
+    expect(lab.requests).toHaveLength(5);
+    expect(JSON.stringify(lab.requests[3])).toContain(attachmentTurn.id);
+    const agentRead = claudeOutputs(lab.requests.slice(3));
+    expect(agentRead).toMatch(new RegExp(`\\b${material.length}\\b`));
+    expect(agentRead).toContain(digest);
+    expect(attachmentEvents.find(event => event.hook_event_name === 'Stop' && event.prompt_id === attachmentTurn.promptId)?.last_assistant_message).toBe(attachmentFinal);
+    for (const localPath of [root, materialPath!, runs[0]!.attempt]) {
+      expect(guestBytes.join('\n')).not.toContain(localPath);
+      expect(ownerChatBytes.join('\n')).not.toContain(localPath);
+    }
     expect(lab.requests.every(request => claudeTools(request).every(tool => !tool.startsWith('mcp__')))).toBe(true);
     expect(new Set(lab.hits.map(hit => hit.authorization).filter(Boolean))).toEqual(new Set([`Bearer ${FAKE_TOKEN}`]));
     const hostKeys = JSON.parse(await readFile(path.join(home, 'remote/keys.json'), 'utf8')) as { hsPriv: string };
@@ -261,7 +346,7 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     for (const secret of secrets) { expect(secret).toBeTruthy(); expect(guestPayloads).not.toContain(secret); }
     const relayPayloads = Buffer.concat(observed);
     expect(observed.some(bytes => bytes.includes(Buffer.from('guest.register')))).toBe(true);
-    for (const secret of [...secrets, SHARED_TEXT, ...finals]) expect(relayPayloads.includes(Buffer.from(secret))).toBe(false);
+    for (const secret of [...secrets, SHARED_TEXT, ...finals, attachmentText, attachmentFinal, materialPath!, digest, ...chunks.map(item => item.data)]) expect(relayPayloads.includes(Buffer.from(secret))).toBe(false);
     for (const secret of [hostKeys.hsPriv, invitation.psk, record.privateKey]) expect(relayPayloads.includes(Buffer.from(secret, 'base64url'))).toBe(false);
     expect(await rpc('guest.invite.revoke', { ref })).toEqual({ ok: true });
     await expect(channel.receive(2000)).rejects.toThrow('guest');

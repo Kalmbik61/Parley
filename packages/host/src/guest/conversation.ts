@@ -6,9 +6,10 @@ import { guestClientMessageSchema, GUEST_PAYLOAD_MAX_BYTES } from '@parley/proto
 import type { GuestChatMessage, GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
 import { createGuestTurns, guestFinalText, type GuestSend } from './turns.js';
 import type { GuestConversation } from './access.js';
+import { createGuestAttachmentStore } from './attachments.js';
 
 type Guest = { proof: GuestAdmissionProof; guestKey: string };
-type State = { ref: GuestSessionRef; store: ReturnType<typeof createGuestStore>; turns: ReturnType<typeof createGuestTurns>; guest?: Guest };
+type State = { ref: GuestSessionRef; store: ReturnType<typeof createGuestStore>; turns: ReturnType<typeof createGuestTurns>; attachments?: ReturnType<typeof createGuestAttachmentStore>; guest?: Guest };
 const wire = ({ seq, id, author, text, attachmentIds, replyTo, delivery }: GuestMessage): GuestChatMessage => ({
   type: 'chat.message', seq, id, author, text, attachmentIds,
   ...(replyTo === undefined ? {} : { replyTo }), ...(delivery === undefined ? {} : { delivery }),
@@ -28,10 +29,12 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
     let state = states.get(ref.instanceId);
     if (state) return state;
     const store = createGuestStore(ref);
+    const attachments = options.containsSecret ? createGuestAttachmentStore(ref, { containsSecret: options.containsSecret }) : undefined;
     const turns = createGuestTurns(ref, { send: options.send, agentName: () => options.agentName(ref), containsSecret: bytes => options.containsSecret?.(ref, bytes) === true,
+      ...(attachments === undefined ? {} : { materialize: input => attachments.materialize(input), redact: attachments.redact }),
       canSend: () => options.canSend?.(ref) !== false, failed: error => options.onError?.(ref, error),
       changed: () => { const current = states.get(ref.instanceId); if (current) open(current); } });
-    state = { ref, store, turns };
+    state = { ref, store, turns, ...(attachments === undefined ? {} : { attachments }) };
     states.set(ref.instanceId, state);
     byRef.set(refKey(ref), state);
     const buffered = early.get(refKey(ref)); early.delete(refKey(ref));
@@ -54,12 +57,15 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
         if (guest) { store.resume(guest.proof, guest.guestKey); state.guest = guest; }
         let response: GuestServerMessage;
         if (message.type === 'chat.send') {
+          if (state.attachments && state.attachments.redact(message.text) !== message.text || options.containsSecret?.(ref, Buffer.from(message.text)) === true) return { type: 'guest.error', code: 'bad_request' };
           const author = { kind: guest ? 'guest' as const : 'owner' as const, name: guest ? store.resume(guest.proof, guest.guestKey).guestName : options.ownerName(ref) };
           const preview = { type: 'chat.history', messages: [{ ...message, type: 'chat.message', clientMsgId: undefined, author, id: 'x'.repeat(36), seq: Number.MAX_SAFE_INTEGER, delivery: 'interrupted' }], nextSeq: Number.MAX_SAFE_INTEGER, hasMore: false };
           if (Buffer.byteLength(JSON.stringify(preview)) > GUEST_PAYLOAD_MAX_BYTES) return { type: 'guest.error', code: 'too_large' };
-          const accepted = store.append({ author,
+          const append = () => store.append({ author,
             clientMsgId: message.clientMsgId, text: message.text, attachmentIds: message.attachmentIds, queued: true,
             ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }) }, guest?.proof, guest?.guestKey);
+          if (message.attachmentIds.length > 0 && !state.attachments) return unavailable();
+          const accepted = message.attachmentIds.length > 0 ? await state.attachments!.publish(message.attachmentIds, append, guest) : append();
           response = { type: 'chat.ack', clientMsgId: message.clientMsgId, id: accepted.id, seq: accepted.seq, ...(accepted.delivery === undefined ? {} : { delivery: accepted.delivery }) };
           if (accepted.queueState === 'queued') state.turns.enqueue();
         } else if (message.type === 'chat.history' || message.type === 'guest.resume') {
@@ -76,7 +82,10 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
           page.hasMore = rows.length > page.messages.length || (guest ? store.guestHistory(guest.proof, guest.guestKey, page.nextSeq, 1) : store.history(page.nextSeq, 1)).length > 0;
           response = page;
         } else if (message.type === 'guest.hello') {
-          response = { type: 'guest.capabilities', protocol: 1, features: ['chat'] };
+          response = { type: 'guest.capabilities', protocol: 1, features: state.attachments ? ['chat', 'attachments'] : ['chat'] };
+        } else if (message.type.startsWith('attachment.')) {
+          if (!state.attachments) return unavailable();
+          response = await state.attachments.request(message, guest);
         } else if (message.type === 'guest.enter') {
           if (!guest) return unavailable();
           response = { type: 'guest.bound', admissionId: guest.proof.admissionId, generation: guest.proof.generation, state: store.state().state === 'shared' ? 'active' : 'pending' };
@@ -85,6 +94,8 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
         return response;
       } catch (error) {
         if (raw.type === 'chat.send' && error instanceof Error && error.message === 'guest-queue-full') return { type: 'chat.rejected', clientMsgId: raw.clientMsgId, code: 'queue_full', accepted: false, retry: 'same_clientMsgId' };
+        if (error instanceof Error && error.message === 'guest-attachment-quota') return { type: 'guest.error', code: 'too_large' };
+        if (error instanceof Error && error.message === 'guest-attachment-secret') return { type: 'guest.error', code: 'bad_request' };
         return unavailable();
       }
     },
@@ -104,7 +115,13 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
       events.push(event); early.set(key, events);
     },
     currentTurn(ref: GuestSessionRef) { return stateFor(ref).turns.current(); },
+    canDeliver(ref: GuestSessionRef, id: string): boolean {
+      try { return stateFor(ref).turns.canDeliver(id); } catch { return false; }
+    },
     interrupt(ref: GuestSessionRef) { return stateFor(ref).turns.interrupt(); },
+    cleanupAttachments(ref: GuestSessionRef, input: { allDrafts?: boolean } = {}): void {
+      if (options.containsSecret) createGuestAttachmentStore(ref, { containsSecret: options.containsSecret }).cleanup(input);
+    },
     onReady(ref: SessionRef): void {
       byRef.get(refKey(ref))?.turns.drain();
     },

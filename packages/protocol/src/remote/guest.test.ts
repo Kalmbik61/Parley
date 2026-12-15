@@ -4,6 +4,42 @@ import * as remote from './index.js';
 const send = { type: 'chat.send', clientMsgId: 'm1', text: 'При самовывозе ошибка', attachmentIds: ['a1'] };
 const message = { type: 'chat.message', seq: 3, id: 'msg3', author: { kind: 'guest', name: 'Александр' }, text: send.text, attachmentIds: ['a1'] };
 
+it('defines cancellation, indexed retrieval and the Markdown screenshot reference', () => {
+  for (const value of [
+    { type: 'attachment.cancel', attachmentId: 'a1' },
+    { type: 'attachment.get', attachmentId: 'a1', index: 2 },
+    { type: 'attachment.start', attachmentId: 'md1', mime: 'text/plain', size: 32, screenshotId: 'png1' },
+  ]) expect(remote.guestClientMessageSchema.safeParse(value).success).toBe(true);
+  expect(remote.guestServerMessageSchema.safeParse({ type: 'attachment.chunk', attachmentId: 'a1', index: 0, data: 'AQID', mime: 'image/png', size: 3 }).success).toBe(true);
+});
+
+it('rejects attachment authority, invalid metadata and noncanonical base64', () => {
+  for (const value of [
+    { type: 'attachment.start', attachmentId: 'md1', mime: 'image/png', size: 3, screenshotId: 'png1' },
+    { type: 'attachment.start', attachmentId: 'md1', mime: 'text/plain', size: 3, screenshotId: 'md1' },
+    { type: 'attachment.start', attachmentId: 'a1', mime: 'text/plain', size: 3, storageKey: 'other' },
+    { type: 'attachment.get', attachmentId: 'a1', index: -1 },
+    { type: 'attachment.cancel', attachmentId: 'a1', path: '/synthetic/file' },
+    { type: 'attachment.chunk', attachmentId: 'a1', index: 0, data: 'YR==' },
+  ]) expect(remote.guestClientMessageSchema.safeParse(value).success).toBe(false);
+  for (const patch of [{ size: 0 }, { size: remote.GUEST_ATTACHMENT_MAX_BYTES + 1 }, { mime: 'image/gif' }, { data: 'YR==' }, { path: '/synthetic/file' }]) {
+    expect(remote.guestServerMessageSchema.safeParse({ type: 'attachment.chunk', attachmentId: 'a1', index: 0, data: 'YQ==', mime: 'text/plain', size: 1, ...patch }).success).toBe(false);
+  }
+});
+
+it('preserves an opaque screenshot reference on a Markdown download chunk', () => {
+  const chunk = { type: 'attachment.chunk', attachmentId: 'md1', index: 0, data: 'YQ==', mime: 'text/plain', size: 1, screenshotId: 'png_1-opaque' };
+  expect(remote.guestServerMessageSchema.parse(chunk)).toEqual(chunk);
+});
+
+it.each([
+  { screenshotId: '' }, { screenshotId: '../png1' }, { screenshotId: 'a'.repeat(129) },
+  { screenshotId: 1 }, { screenshotId: null }, { screenshotId: {} }, { screenshotId: 'md1' },
+  { mime: 'image/png' }, { mime: 'image/jpeg' }, { mime: 'application/json' },
+])('rejects invalid screenshot references on download chunks', patch => {
+  expect(remote.guestServerMessageSchema.safeParse({ type: 'attachment.chunk', attachmentId: 'md1', index: 0, data: 'YQ==', mime: 'text/plain', size: 1, screenshotId: 'png1', ...patch }).success).toBe(false);
+});
+
 it('bounds actual JSON bytes including escaping for requests and history pages', () => {
   expect(remote.guestClientMessageSchema.safeParse({ ...send, text: '\u0000'.repeat(10000) }).success).toBe(false);
   const large = { ...message, text: '\u0000'.repeat(8000) };

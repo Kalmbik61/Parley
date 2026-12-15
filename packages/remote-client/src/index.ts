@@ -60,3 +60,4 @@ export * from './live.js';
 export * from './client.js';
 export * from './push-target.js';
 export * from './guest-client.js';
+export * from './guest-attachments.js';

@@ -30,7 +30,7 @@ const text = z.string().max(GUEST_TEXT_MAX_BYTES)
 const delivery = z.enum(['queued', 'sending', 'submitted', 'done', 'cancelled', 'interrupted', 'unknown', 'refused']);
 const ids = z.array(guestOpaqueIdSchema).max(16);
 const base64 = (bytes: number) => z.string().min(4).max(4 * Math.ceil(bytes / 3))
-  .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/)
+  .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/)
   .refine(value => value.length / 4 * 3 - (value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0) <= bytes);
 const webUrl = z.string().max(4096).refine(value => {
   try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password; }
@@ -56,10 +56,12 @@ export const guestClientMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('guest.resume'), afterSeq: seq }),
   z.strictObject({ type: z.literal('chat.history'), afterSeq: seq, limit: z.number().int().min(1).max(100) }),
   z.strictObject({ type: z.literal('chat.send'), clientMsgId: guestOpaqueIdSchema, text, attachmentIds: ids, replyTo: guestOpaqueIdSchema.optional() }).refine(value => value.text.length > 0 || value.attachmentIds.length > 0, 'message requires text or attachments'),
-  z.strictObject({ type: z.literal('attachment.start'), ...attachment, mime, size: z.number().int().min(1).max(GUEST_ATTACHMENT_MAX_BYTES) }),
+  z.strictObject({ type: z.literal('attachment.start'), ...attachment, mime, size: z.number().int().min(1).max(GUEST_ATTACHMENT_MAX_BYTES), screenshotId: guestOpaqueIdSchema.optional() })
+    .refine(value => value.screenshotId === undefined || (value.mime === 'text/plain' && value.screenshotId !== value.attachmentId), 'screenshot requires a separate PNG reference in Markdown'),
   z.strictObject({ type: z.literal('attachment.chunk'), ...attachment, index: seq, data: base64(GUEST_CHUNK_MAX_BYTES) }),
   z.strictObject({ type: z.literal('attachment.complete'), ...attachment }),
-  z.strictObject({ type: z.literal('attachment.get'), ...attachment }),
+  z.strictObject({ type: z.literal('attachment.cancel'), ...attachment }),
+  z.strictObject({ type: z.literal('attachment.get'), ...attachment, index: seq.optional() }),
   z.strictObject({ type: z.literal('browser.open'), url: webUrl }),
   z.strictObject({ type: z.literal('browser.navigate'), ...page, url: webUrl }),
   z.strictObject({ type: z.literal('browser.close'), ...page }),
@@ -96,7 +98,8 @@ export const guestServerMessageSchema = z.discriminatedUnion('type', [
   // Only a durable acceptance gets chat.ack; overload is rejected before acceptance and retried with the same id.
   z.strictObject({ type: z.literal('chat.rejected'), clientMsgId: guestOpaqueIdSchema, code: z.literal('queue_full'), accepted: z.literal(false), retry: z.literal('same_clientMsgId') }),
   z.strictObject({ type: z.literal('attachment.ack'), ...attachment, index: seq }),
-  z.strictObject({ type: z.literal('attachment.chunk'), ...attachment, index: seq, data: base64(GUEST_CHUNK_MAX_BYTES) }),
+  z.strictObject({ type: z.literal('attachment.chunk'), ...attachment, index: seq, data: base64(GUEST_CHUNK_MAX_BYTES), mime, size: z.number().int().min(1).max(GUEST_ATTACHMENT_MAX_BYTES), screenshotId: guestOpaqueIdSchema.optional() })
+    .refine(value => value.screenshotId === undefined || (value.mime === 'text/plain' && value.screenshotId !== value.attachmentId), 'screenshot requires a separate PNG reference in Markdown'),
   guestBrowserFrameSchema,
 ]).refine(fitsPayload, 'Guest JSON payload exceeds 60000 bytes');
 export type GuestClientMessage = z.infer<typeof guestClientMessageSchema>;
