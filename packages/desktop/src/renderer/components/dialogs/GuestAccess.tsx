@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, Copy, GitBranch, Link, Lock, MessageSquare, RefreshCw, Settings, Users, UserX, X } from 'lucide-react';
 import { guestOwnerMethodSchemas, type GuestOwnerResults, type GuestSessionAvailability, type GuestSessionChoice, type SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
@@ -63,7 +64,7 @@ function RemoteAccessNotice({ reason, onOpenSettings }: { reason: string | null;
   if (reason === null) return null;
   return <div className="flex min-w-0 flex-col gap-2">
     <p role="status" className="break-words text-xs">{reason}</p>
-    {reason !== S.guestAccess.remoteChecking ? <Button type="button" variant="outline" size="sm" className="h-auto min-h-8 self-start whitespace-normal" onClick={() => { onOpenSettings?.(); useUiStore.getState().openSettingsDialog('remote'); }}>{S.guestAccess.remoteSettings}</Button> : null}
+    {reason !== S.guestAccess.remoteChecking ? <Button type="button" variant="outline" size="icon-xs" className="self-start" aria-label={S.guestAccess.remoteSettings} title={S.guestAccess.remoteSettings} onClick={() => { onOpenSettings?.(); useUiStore.getState().openSettingsDialog('remote'); }}><Settings className="size-3.5" aria-hidden="true" /></Button> : null}
   </div>;
 }
 
@@ -131,7 +132,7 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, onOpenSett
   };
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <DialogContent onCloseAutoFocus={onCloseAutoFocus} className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
-      <DialogTitle>{url === null ? replace ? text.replace : text.issue : text.copyTitle}</DialogTitle>
+      <DialogTitle className="flex items-center gap-2 pr-6"><Link className="size-5 shrink-0" aria-hidden="true" />{url === null ? replace ? text.replace : text.issue : text.copyTitle}</DialogTitle>
       <DialogDescription>{url === null ? replace ? text.replaceWarning : text.preparation : text.ephemeral}</DialogDescription>
       {url === null ? <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (!busy) void submit(); }}>
         <RemoteAccessNotice reason={remoteReason} onOpenSettings={() => { close(); onOpenSettings?.(); }} />
@@ -145,25 +146,39 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, onOpenSett
           <label htmlFor={`${id}-origins`}>{text.allowedOrigins}<Textarea id={`${id}-origins`} value={allowedOrigins} disabled={busy || !browserAvailable} onChange={event => setAllowedOrigins(event.target.value)} /></label>
         </> : null}
         {error === null ? null : <p role="alert">{error}</p>}
-        <DialogFooter><Button variant="outline" type="button" onClick={close}>{S.common.cancel}</Button><Button type="submit" disabled={busy || remoteReason !== null || (browser && !browserAvailable)}>{replace ? text.replaceLink : text.issueLink}</Button></DialogFooter>
+        <DialogFooter><Button variant="outline" type="button" onClick={close}>{S.common.cancel}</Button><Button type="submit" disabled={busy || remoteReason !== null || (browser && !browserAvailable)}><Link className="size-4" aria-hidden="true" />{replace ? text.replaceLink : text.issueLink}</Button></DialogFooter>
       </form> : <>
-        <label htmlFor={`${id}-url`}>{text.link}<Input id={`${id}-url`} readOnly value={url} onFocus={event => event.target.select()} /></label>
+        <div className="space-y-1.5">
+          <label htmlFor={`${id}-url`} className="text-sm">{text.link}</label>
+          <div className="flex min-w-0 items-center gap-2">
+            <Input id={`${id}-url`} className="min-w-0" readOnly value={url} onFocus={event => event.target.select()} />
+            <Button size="icon-xs" className="shrink-0" onClick={() => void copy()} aria-label={text.copy} title={text.copy}>{copied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}</Button>
+          </div>
+        </div>
         {error === null ? null : <p role="alert">{error}</p>}
         {copied ? <p role="status">{text.copied}</p> : null}
-        <DialogFooter><Button onClick={() => void copy()}>{text.copy}</Button><Button variant="outline" onClick={close}>{text.forget}</Button></DialogFooter>
+        <DialogFooter><Button variant="outline" onClick={close}><X className="size-4" aria-hidden="true" />{text.forget}</Button></DialogFooter>
       </>}
     </DialogContent>
   </Dialog>;
 }
 
 /** Owner controls; G14 inserts this bar without giving the guest a Desktop bridge. */
-export function GuestAccessBar({ sessionRef, onOpenSettings }: { sessionRef: SessionRef; onOpenSettings?: (() => void) | undefined }): JSX.Element {
+export function GuestAccessBar({ sessionRef, onOpenSettings, ownerStatus, onStatusChange }: {
+  sessionRef: SessionRef; onOpenSettings?: (() => void) | undefined;
+  ownerStatus?: Status | null; onStatusChange?(status: Status): void;
+}): JSX.Element {
   const text = S.guestAccess;
+  const finishWarningId = useId();
   const remoteReason = useRemoteAccessReason();
   const session = useGuestSession(sessionRef);
   const connections = useHostStore(state => state.connections);
   const ref = useMemo(() => sessionRef, [sessionRef.projectPath, sessionRef.workId, sessionRef.sessionId]);
-  const [status, setStatus] = useState<Status | null>(null);
+  const [localStatus, setStatus] = useState<Status | null>(null);
+  const controlled = ownerStatus !== undefined;
+  const status = controlled ? ownerStatus : localStatus;
+  const source = useRef({ ownerStatus, onStatusChange });
+  source.current = { ownerStatus, onStatusChange };
   const [invitation, setInvitation] = useState<InviteStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -172,24 +187,29 @@ export function GuestAccessBar({ sessionRef, onOpenSettings }: { sessionRef: Ses
   const mutating = useRef(false);
   const invitationButton = useRef<HTMLButtonElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
-  const refresh = useCallback(async (force = false): Promise<void> => {
+  const refresh = useCallback(async (force = false, readStatus = true): Promise<void> => {
     if (mutating.current && !force) return;
     const current = ++epoch.current;
+    const observed = source.current.ownerStatus;
     try {
       if (!window.parley.guest) throw new Error();
-      const [next, invite] = await Promise.all([window.parley.guest.status({ ref }), window.parley.guest.inviteStatus({ ref })]);
+      const [next, invite] = await Promise.all([readStatus ? window.parley.guest.status({ ref }) : null, window.parley.guest.inviteStatus({ ref })]);
       if (current !== epoch.current) return;
-      setStatus(next); setInvitation(invite); setError(null);
-    } catch { if (current === epoch.current) setError(S.guestAccess.statusFailed); }
+      if (next !== null && observed === source.current.ownerStatus) {
+        setStatus(next); source.current.onStatusChange?.(next);
+      }
+      setInvitation(invite); setError(null);
+    } catch { if (current === epoch.current && (!readStatus || observed === source.current.ownerStatus)) setError(S.guestAccess.statusFailed); }
   }, [ref]);
   useEffect(() => {
     setStatus(null); setInvitation(null); setError(null); setDialog(null);
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
-    const focus = (): void => { void refresh(); };
+    const poll = (): void => { void refresh(false, !controlled); };
+    poll();
+    const timer = window.setInterval(poll, 5000);
+    const focus = poll;
     window.addEventListener('focus', focus);
     return () => { ++epoch.current; window.clearInterval(timer); window.removeEventListener('focus', focus); };
-  }, [refresh, connections]);
+  }, [refresh, connections, controlled]);
   const act = async (action: 'revoke' | 'finish'): Promise<void> => {
     if (mutating.current) return;
     mutating.current = true;
@@ -199,7 +219,7 @@ export function GuestAccessBar({ sessionRef, onOpenSettings }: { sessionRef: Ses
     try {
       if (action === 'finish') {
         const next = await window.parley.guest.finish({ ref });
-        if (current === epoch.current) setStatus(next);
+        if (current === epoch.current) { setStatus(next); source.current.onStatusChange?.(next); }
       } else {
         await window.parley.guest.revoke({ ref });
         await refresh(true);
@@ -210,36 +230,43 @@ export function GuestAccessBar({ sessionRef, onOpenSettings }: { sessionRef: Ses
   const closed = status?.state === 'closed' || status?.state === 'revoked' || invitation?.state === 'expired' || invitation?.state === 'revoked';
   const shared = status?.state === 'shared';
   const state = error ? text.statusUnknown : closed ? text.closed : shared ? status.presence === 'connected' ? text.connected : status.presence === 'disconnected' ? text.disconnected : text.shared : status?.state === 'issued' ? text.issued : status?.state === 'pending' ? text.pending : status?.state === 'prepared' ? text.prepared : text.unknown;
-  const canReplace = invitation?.state === 'invited' || invitation?.state === 'replacement_required';
-  return <section aria-label={text.title} className="flex min-w-0 flex-col gap-2 rounded border p-3 text-sm">
-    <p role="status" className="font-medium">{state}</p>
-    <p className="text-xs text-muted-foreground">{closed ? text.private : shared ? text.privacy : text.preparation}</p>
-    <dl className="flex min-w-0 flex-col gap-1 break-words text-xs">
-      <div><dt className="inline">{text.role}: </dt><dd className="inline">{session?.role ? `${session.role.source}:${session.role.name}` : text.defaultRole}</dd></div>
-      <div><dt className="inline">{text.base}: </dt><dd className="inline break-all">{session?.guestLaunch?.base ?? text.head}</dd></div>
-      {invitation && invitation.state !== 'none' ? <div><dt className="inline">{text.expiryLabel}: </dt><dd className="inline">{new Date(invitation.expiresAt).toLocaleString()}</dd></div> : null}
-      {status ? <div><dt className="inline">{text.result}: </dt><dd className="inline">{text.results[status.result.state]}{status.result.branch ? <> · <code className="break-all">{status.result.branch}</code></> : null}</dd></div> : null}
-    </dl>
+  const canReplace = !shared && (invitation?.state === 'invited' || invitation?.state === 'replacement_required');
+  const offeringLink = !closed && (canReplace || (status?.state === 'prepared' && invitation?.state === 'none'));
+  return <section aria-label={text.title} className="flex min-w-0 shrink-0 flex-col gap-1.5 border-b border-border px-2 py-1.5 text-xs">
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <p role="status" className="flex min-w-0 flex-1 items-center gap-1.5 font-medium">
+        {!closed && shared ? <Users className="size-3.5 shrink-0" aria-hidden="true" /> : <Lock className="size-3.5 shrink-0" aria-hidden="true" />}{state}
+      </p>
+      {!closed && status?.state === 'prepared' && invitation?.state === 'none' ? <Button ref={invitationButton} size="xs" title={text.issue} disabled={busy || error !== null || remoteReason !== null} onClick={() => setDialog('issue')}><Link className="size-3.5" aria-hidden="true" />{text.issue}</Button> : null}
+      {!closed && canReplace ? <Button ref={invitationButton} size="xs" aria-label={text.replace} title={text.replace} disabled={busy || status === null || error !== null || remoteReason !== null} onClick={() => setDialog('replace')}><Link className="size-3.5" aria-hidden="true" />{text.replaceLink}</Button> : null}
+      {status && status.result.state !== 'published' && status.result.state !== 'empty' ? <Button size={offeringLink ? 'icon-xs' : 'xs'} variant={offeringLink ? 'outline' : 'default'} aria-label={text.finish} aria-describedby={finishWarningId} title={`${text.finish}. ${text.finishWarning}`} disabled={busy || status.result.state === 'capturing' || error !== null} onClick={() => void act('finish')}><GitBranch className="size-3.5" aria-hidden="true" />{offeringLink ? null : text.finish}</Button> : null}
+      {!closed && status ? <Button size="icon-xs" variant="ghost" aria-label={text.revoke} title={text.revoke} disabled={busy || error !== null} onClick={() => void act('revoke')}><UserX className="size-3.5" aria-hidden="true" /></Button> : null}
+      <Button ref={refreshButton} size="icon-xs" variant="ghost" aria-label={text.refresh} title={text.refresh} disabled={busy} onClick={() => void refresh()}><RefreshCw className="size-3.5" aria-hidden="true" /></Button>
+    </div>
+    <p className="text-muted-foreground">{closed ? text.private : shared ? text.privacy : text.preparation}</p>
+    <details className="group min-w-0">
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden"><ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />{text.details}</summary>
+      <dl className="flex min-w-0 flex-col gap-1 break-words py-2">
+        <div><dt className="inline">{text.role}: </dt><dd className="inline">{session?.role ? `${session.role.source}:${session.role.name}` : text.defaultRole}</dd></div>
+        <div><dt className="inline">{text.base}: </dt><dd className="inline break-all">{session?.guestLaunch?.base ?? text.head}</dd></div>
+        {invitation && invitation.state !== 'none' ? <div><dt className="inline">{text.expiryLabel}: </dt><dd className="inline">{new Date(invitation.expiresAt).toLocaleString()}</dd></div> : null}
+        {status?.result.state === 'none' ? <div><dt className="inline">{text.result}: </dt><dd className="inline">{text.results.none}</dd></div> : null}
+      </dl>
+      {status && status.result.state !== 'published' && status.result.state !== 'empty' ? <p id={finishWarningId} className="pb-2 text-muted-foreground">{text.finishWarning}</p> : null}
+    </details>
+    {status && status.result.state !== 'none' ? <p role="status" className="flex flex-wrap items-center gap-1.5"><GitBranch className="size-3.5 shrink-0" aria-hidden="true" />{text.results[status.result.state]}{status.result.branch ? <code className="break-all">{status.result.branch}</code> : null}</p> : null}
     {status?.result.error ? <p role="alert">{text.failed}</p> : null}
     {status?.result.cleanup === 'pending' ? <p role="status">{text.cleanupPending}</p> : null}
     {status && !status.continuation.available ? <p role="status">{text.continuationUnavailable}</p> : null}
     {error ? <p role="alert">{error}</p> : null}
     {!closed ? <RemoteAccessNotice reason={remoteReason} onOpenSettings={onOpenSettings} /> : null}
-    <div className="flex flex-wrap gap-2">
-      {!closed && status?.state === 'prepared' && invitation?.state === 'none' ? <Button ref={invitationButton} className="h-auto min-h-8 whitespace-normal" size="sm" disabled={busy || error !== null || remoteReason !== null} onClick={() => setDialog('issue')}>{text.issue}</Button> : null}
-      {!closed && canReplace ? <Button ref={invitationButton} className="h-auto min-h-8 whitespace-normal" size="sm" disabled={busy || error !== null || remoteReason !== null} onClick={() => setDialog('replace')}>{text.replace}</Button> : null}
-      {!closed && status ? <Button className="h-auto min-h-8 whitespace-normal" size="sm" variant="outline" disabled={busy || error !== null} onClick={() => void act('revoke')}>{text.revoke}</Button> : null}
-      {status && status.result.state !== 'published' && status.result.state !== 'empty' ? <Button className="h-auto min-h-8 whitespace-normal" size="sm" variant="outline" disabled={busy || status.result.state === 'capturing' || error !== null} onClick={() => void act('finish')}>{text.finish}</Button> : null}
-      <Button ref={refreshButton} className="h-auto min-h-8 whitespace-normal" size="sm" variant="outline" disabled={busy} onClick={() => void refresh()}>{text.refresh}</Button>
-    </div>
-    {status && status.result.state !== 'published' && status.result.state !== 'empty' ? <p className="text-xs text-muted-foreground">{text.finishWarning}</p> : null}
     {dialog === null ? null : <InvitationDialog key={`${ref.sessionId}-${dialog}`} sessionRef={ref} replace={dialog === 'replace'} prior={invitation} remoteReason={remoteReason} onOpenSettings={onOpenSettings} onClose={() => { setDialog(null); void refresh(); }} onCloseAutoFocus={event => { event.preventDefault(); (invitationButton.current ?? refreshButton.current)?.focus(); }} />}
   </section>;
 }
 
 export function GuestAccessDialog({ sessionRef, onOpenChange, onCloseAutoFocus }: { sessionRef: SessionRef; onOpenChange(open: boolean): void; onCloseAutoFocus?(event: Event): void }): JSX.Element {
   return <Dialog open onOpenChange={onOpenChange}><DialogContent onCloseAutoFocus={onCloseAutoFocus} className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
-    <DialogTitle>{S.guestAccess.title}</DialogTitle><DialogDescription>{S.guestAccess.privacy}</DialogDescription>
+    <DialogTitle className="flex items-center gap-2 pr-6"><Users className="size-5 shrink-0" aria-hidden="true" />{S.guestAccess.title}</DialogTitle><DialogDescription>{S.guestAccess.privacy}</DialogDescription>
     <GuestAccessBar sessionRef={sessionRef} onOpenSettings={() => onOpenChange(false)} />
     <DialogFooter><DialogClose asChild><Button variant="outline">{S.common.close}</Button></DialogClose></DialogFooter>
   </DialogContent></Dialog>;
@@ -311,20 +338,19 @@ export function GuestCreateDialog({ bridge, work, onOpenChange, onCloseAutoFocus
     finally { submitting.current = false; if (live.current) setBusy(false); }
   };
   return <Dialog open onOpenChange={open => { if (!open) close(); }}><DialogContent onCloseAutoFocus={onCloseAutoFocus} className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-    <DialogTitle>{text.title}</DialogTitle><DialogDescription>{text.privacy}</DialogDescription>
+    <DialogTitle className="flex items-center gap-2 pr-6"><Lock className="size-5 shrink-0" aria-hidden="true" />{text.title}</DialogTitle><DialogDescription>{text.privacy}</DialogDescription>
     {created ? <>
       <GuestAccessBar sessionRef={created} onOpenSettings={close} />
-      <DialogFooter><Button onClick={() => { openWhenListed(created.projectPath, created.workId, { kind: 'session', sessionId: created.sessionId }, pending.current); onOpenChange(false); }}>{text.openChat}</Button></DialogFooter>
+      <DialogFooter><Button onClick={() => { openWhenListed(created.projectPath, created.workId, { kind: 'session', sessionId: created.sessionId }, pending.current); onOpenChange(false); }}><MessageSquare className="size-4" aria-hidden="true" />{text.openChat}</Button></DialogFooter>
     </> : <form className="flex min-h-0 flex-col gap-3 overflow-y-auto" onSubmit={event => { event.preventDefault(); void submit(); }}>
       <RemoteAccessNotice reason={remoteReason} onOpenSettings={close} />
       <TooltipProvider><AgentRowsEditor agents={agents} env={env} results={{}} lead={null} showRowWorktree={false} worktreeAvailable={false} worktree={false} busy={busy} groupLocked={busy} minRows={1} maxRows={1} providerCard={providerCard} onProviderCard={setProviderCard} reloadProviders={reloadProviders} onLead={() => {}} onUpdate={updateAgent} onRemove={removeAgent} onAdd={addAgent} onClearError={() => setError(null)} /></TooltipProvider>
       <p className="break-words text-xs">{text.role}: {role?.name ?? text.defaultRole} · {role?.readOnly ? text.readOnly : text.writable}<br />{text.base}: <span className="break-all">{availability?.available ? availability.baseCommit ?? text.head : text.head}</span></p>
       <label htmlFor={`${id}-label`}>{text.label}<Input id={`${id}-label`} value={label} maxLength={256} disabled={busy} onChange={event => setLabel(event.target.value)} /></label>
       <label htmlFor={`${id}-prompt`}>{text.prompt}<Textarea id={`${id}-prompt`} value={prompt} maxLength={16384} disabled={busy} onChange={event => setPrompt(event.target.value)} /></label>
-      <p className="text-xs">{text.browserHelp}</p>
       <p role="status" className="break-words text-xs">{availability === null ? text.checking : availability.available ? text.preparation : availability.reason ?? text.unsupported}</p>
       {error || providersError ? <p role="alert">{error ?? providersError}</p> : null}
-      <DialogFooter><Button type="button" variant="outline" onClick={close}>{S.common.cancel}</Button><Button type="submit" disabled={busy || providersLoading || providers === null || providersError !== null || info?.available !== true || row.roleMissing !== null || availability?.available !== true}>{busy ? text.preparing : text.prepare}</Button></DialogFooter>
+      <DialogFooter><Button type="button" variant="outline" onClick={close}>{S.common.cancel}</Button><Button type="submit" disabled={busy || providersLoading || providers === null || providersError !== null || info?.available !== true || row.roleMissing !== null || availability?.available !== true}><Lock className="size-4" aria-hidden="true" />{busy ? text.preparing : text.prepare}</Button></DialogFooter>
     </form>}
   </DialogContent></Dialog>;
 }

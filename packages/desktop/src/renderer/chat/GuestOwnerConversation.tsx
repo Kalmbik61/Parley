@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChevronDown, Lock } from 'lucide-react';
 import { refKey, type SessionRef } from '@parley/protocol';
 import type { GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -33,7 +34,7 @@ const unavailable = (): GuestServerMessage => ({ type: 'guest.error', code: 'una
 /** The owner reads the full G10 journal; raw tools and approval controls stay local. */
 export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provider, visible, live }: Props): JSX.Element {
   const key = refKey(sessionRef);
-  const scope = useMemo(() => ({ ref: sessionRef, status: null as Status | null, ready: false, live, generation: 0 }), [bridge, key]);
+  const scope = useMemo(() => ({ ref: sessionRef, status: null as Status | null, ready: false, live, generation: 0, statusEpoch: 0 }), [bridge, key]);
   scope.live = live;
   const [transportRevision, setTransportRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<{ scope: typeof scope; status: Status | null; error: boolean }>();
@@ -46,6 +47,12 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
   const localItems = useMemo(() => (feed?.items ?? NO_ITEMS).filter(item => item.kind !== 'prompt' && item.kind !== 'text' && item.kind !== 'turn'), [feed?.items]);
   const env = useMemo<ChatEnv>(() => ({ bridge, sessionRef: scope.ref, provider, workKey, tabId: tab.id,
     readOnly: !live, cardsInTerminal: feed?.decisions === 'terminal' }), [bridge, scope, provider, workKey, tab.id, live, feed?.decisions]);
+  const acceptStatus = useCallback((next: Status): void => {
+    ++scope.statusEpoch;
+    scope.status = next;
+    scope.ready = next.sharedSeq !== undefined && next.closedSeq !== undefined;
+    setSnapshot({ scope, status: next, error: !scope.ready });
+  }, [scope]);
 
   useEffect(() => {
     useUiStore.getState().setSessionVisible(key, visible);
@@ -59,15 +66,16 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
     const load = async () => {
       if (loading || cancelled) return;
       loading = true;
+      const current = ++scope.statusEpoch;
       clearTimeout(timer);
       try {
         const next = await bridge.guest.status({ ref: scope.ref });
-        if (cancelled) return;
+        if (cancelled || current !== scope.statusEpoch) return;
         scope.status = next;
         scope.ready = next.sharedSeq !== undefined && next.closedSeq !== undefined;
         setSnapshot({ scope, status: next, error: !scope.ready });
       } catch {
-        if (!cancelled) {
+        if (!cancelled && current === scope.statusEpoch) {
           scope.ready = false;
           setSnapshot({ scope, status: scope.status, error: true });
         }
@@ -83,8 +91,10 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
   }, [bridge, scope, visible]);
 
   const recoverTransport = useMemo(() => async (): Promise<void> => {
+    const current = ++scope.statusEpoch;
     try {
       const next = await bridge.guest.status({ ref: scope.ref });
+      if (current !== scope.statusEpoch) throw new Error('conversation recovery superseded');
       scope.status = next;
       scope.ready = next.sharedSeq !== undefined && next.closedSeq !== undefined;
       setSnapshot({ scope, status: next, error: !scope.ready });
@@ -94,8 +104,10 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
       scope.generation++;
       setTransportRevision(value => value + 1);
     } catch (error) {
-      scope.ready = false;
-      setSnapshot({ scope, status: scope.status, error: true });
+      if (current === scope.statusEpoch) {
+        scope.ready = false;
+        setSnapshot({ scope, status: scope.status, error: true });
+      }
       throw error;
     }
   }, [bridge, scope, phase]);
@@ -115,7 +127,7 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
   return (
     <div data-testid="guest-owner-chat" className="flex h-full min-h-0 min-w-0 flex-col">
       <ChatToolbar workKey={workKey} tabId={tab.id} view="chat" available provider={provider} />
-      <GuestAccessBar sessionRef={scope.ref} />
+      <GuestAccessBar sessionRef={scope.ref} ownerStatus={failed ? null : status} onStatusChange={acceptStatus} />
       {failed ? <p role="alert" className="px-3 py-2 text-sm">{ru ? 'Не удалось проверить границы и доступность чата. Отправка приостановлена.' : 'Could not verify chat boundaries and availability. Sending is paused.'}</p> : null}
       {status === null && !failed ? <p role="status">{ru ? 'Загрузка гостевого чата…' : 'Loading guest conversation…'}</p> : null}
       <div className="flex min-h-0 flex-1 flex-col">
@@ -126,8 +138,8 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
           </div>
         ) : null}
         <ChatEnvContext.Provider value={env}>
-          <details open={localItems.some(item => (item.kind === 'permission' || item.kind === 'question' || item.kind === 'plan') && item.state === 'pending')} data-testid="guest-owner-local-feed" className="max-h-[45%] shrink-0 overflow-y-auto border-t border-border">
-            <summary className="cursor-pointer px-3 py-2 text-sm">{ru ? 'Локальные инструменты и разрешения · только владелец' : 'Local tools and permissions · owner only'}</summary>
+          <details open={localItems.some(item => (item.kind === 'permission' || item.kind === 'question' || item.kind === 'plan') && item.state === 'pending')} data-testid="guest-owner-local-feed" className="group mx-2 mb-2 max-h-[45%] shrink-0 overflow-y-auto rounded-lg border border-dashed border-border">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden"><Lock className="size-3.5 shrink-0" aria-hidden="true" /><span>{ru ? 'Локальные инструменты и разрешения · только владелец' : 'Local tools and permissions · owner only'}</span><ChevronDown className="ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" /></summary>
             <div className="flex h-72 min-h-0 flex-col">
               <ImagePreviewHost bridge={bridge} sessionKey={key} visible={visible}>
                 <FeedList items={localItems} queued={[]} note={feed?.status === 'error' ? (ru ? 'Не удалось загрузить локальную ленту' : 'Could not load local feed') : null}

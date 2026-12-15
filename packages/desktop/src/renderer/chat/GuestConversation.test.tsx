@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { GuestChatMessage, GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
 import { GuestConversation, type GuestDraftAttachment } from './GuestConversation.js';
 
@@ -51,6 +51,221 @@ function send(text: string) {
 const sends = (calls: GuestClientMessage[]) => calls.filter((item): item is Extract<GuestClientMessage, { type: 'chat.send' }> => item.type === 'chat.send');
 
 describe('GuestConversation — portable common journal', () => {
+  it.each(['en', 'ru'] as const)('marks every private reply, including agent files, at the exact Core boundaries (%s)', async language => {
+    const data = server([
+      row(1, 'Preparation', 'owner'), { ...row(2, 'Private answer'), attachmentIds: ['synthetic_file'] },
+      row(3, 'Joined', 'system'), row(4, 'Common owner', 'owner'), row(5, 'Common guest', 'guest'),
+      row(6, 'Access ended', 'system'), row(7, 'Continuation', 'owner'), row(8, 'Private follow-up'),
+    ]);
+    const view = render(<GuestConversation exchange={data.exchange} language={language} author="owner" sharedSeq={3} closedSeq={7} />);
+    await screen.findByText('Private follow-up');
+    const privateLabel = language === 'ru' ? 'Только вам и агенту' : 'Only you and the agent';
+    for (const [index, article] of screen.getAllByRole('article').entries()) {
+      const privateMessage = index < 2 || index >= 6;
+      expect(article.className.includes('border-dashed')).toBe(privateMessage);
+      expect(within(article).queryByLabelText(privateLabel) !== null).toBe(privateMessage);
+      if (privateMessage) {
+        expect(article.className).toContain('bg-muted/');
+        expect(within(article).getByLabelText(privateLabel).querySelector('svg.lucide-lock-keyhole')).not.toBeNull();
+      }
+    }
+    expect(screen.getAllByRole('separator')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: language === 'ru' ? 'Обновить историю' : 'Refresh history' }));
+    await waitFor(() => expect(data.calls.filter(item => item.type === 'chat.history').length).toBeGreaterThan(1));
+    view.unmount();
+    render(<GuestConversation exchange={data.exchange} language={language} author="owner" sharedSeq={3} closedSeq={7} />);
+    await screen.findByText('Private follow-up');
+    expect(screen.getAllByLabelText(privateLabel)).toHaveLength(4);
+  });
+
+  it('keeps phase separators when search hides the boundary rows and when continuation is empty', async () => {
+    const data = server([row(1, 'Preparation'), row(2, 'Joined', 'system'), row(3, 'Matching shared reply'), row(4, 'Access ended', 'system')]);
+    render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={2} closedSeq={5} />);
+    await screen.findByText('Matching shared reply');
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'f', ctrlKey: true });
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Matching' } });
+    expect(screen.getAllByRole('article')).toHaveLength(1);
+    expect(screen.getAllByRole('separator').map(item => item.textContent)).toEqual(['Shared conversation started', 'Private conversation resumed']);
+    expect(screen.queryByLabelText('Only you and the agent')).toBeNull();
+  });
+
+  it.each([null, 2] as const)('marks the private preparation queue before any history exists (sharedSeq %s)', async sharedSeq => {
+    const data = server();
+    const exchange = vi.fn(async (message: GuestClientMessage) => {
+      if (message.type === 'chat.send') throw new Error('synthetic offline');
+      return data.exchange(message);
+    });
+    render(<GuestConversation exchange={exchange} language="en" author="owner" sharedSeq={sharedSeq} closedSeq={sharedSeq === 2 ? 3 : null} />);
+    expect(screen.queryByRole('article')).toBeNull();
+    send('Pending private prompt');
+    await screen.findByRole('button', { name: 'Retry' });
+    const queued = screen.getByRole('button', { name: 'Retry' }).parentElement!;
+    expect(queued.className).toContain('border-dashed');
+    expect(within(queued as HTMLElement).getByLabelText('Only you and the agent')).toBeTruthy();
+  });
+
+  it('keeps guest shared history unmarked while the browser panel hides the conversation', async () => {
+    const data = server([row(3, 'Joined', 'system'), row(4, 'Common reply'), row(5, 'Common file', 'guest')]);
+    render(<GuestConversation exchange={data.exchange} language="en" author="guest" sharedSeq={3} closedSeq={6} visible={false} />);
+    await screen.findByText('Common reply');
+    expect(screen.queryByLabelText('Only you and the agent')).toBeNull();
+    expect(screen.queryByRole('separator')).toBeNull();
+    expect(screen.getAllByRole('article').every(item => !item.className.includes('border-dashed'))).toBe(true);
+  });
+
+  it('uses compact attributed prompts, icon actions and the native composer arrangement', async () => {
+    const data = server([{ ...row(1, 'Owner prompt', 'owner'), author: { kind: 'owner', name: 'Owner' } }, row(2, 'Answer')]);
+    render(<GuestConversation exchange={data.exchange} language="en" author="guest" />);
+    await screen.findByText('Answer');
+    const prompt = screen.getByText('Owner prompt').closest('article')!;
+    expect(within(prompt).getAllByText('Owner')).toHaveLength(1);
+    for (const label of ['Copy message', 'Reply', 'Refresh history', 'Send']) {
+      const button = screen.getAllByRole('button', { name: label })[0]!;
+      expect(button.querySelector('svg')).not.toBeNull();
+      expect(button.title).toBe(label);
+    }
+    const actions = screen.getAllByRole('button', { name: 'Reply' })[0]!.parentElement!;
+    expect(actions.className).toContain('group-focus-within:opacity-100');
+    expect(actions.className).toContain('[@media(hover:none)]:opacity-100');
+    const field = screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+    expect(field.rows).toBe(1);
+    expect(screen.getByRole('button', { name: 'Attach files' }).parentElement).toBe(field.parentElement);
+    expect(screen.queryByText('Shared conversation')).toBeNull();
+  });
+
+  it('keeps private reply actions in metadata with one visible contour and no empty action row', async () => {
+    const data = server([row(1, 'Private prompt', 'owner'), row(2, 'Private answer')]);
+    render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={null} closedSeq={null} />);
+    await screen.findByText('Private answer');
+    for (const article of screen.getAllByRole('article')) {
+      const actions = within(article).getByRole('button', { name: 'Copy message' }).parentElement!;
+      expect(article.children).toHaveLength(1);
+      expect(actions.parentElement?.parentElement).toBe(article.firstElementChild);
+      expect(actions.parentElement?.contains(within(article).getByLabelText('Only you and the agent'))).toBe(true);
+      expect(article.className).toContain('border-muted-foreground/60');
+      expect(article.querySelector('.bg-secondary')).toBeNull();
+      expect(article.querySelector('div.rounded-md')).toBeNull();
+    }
+  });
+
+  it.each([
+    ['ru', 'Visitor присоединился к переписке', 'Гостевой доступ завершён'],
+    ['en', 'Visitor joined the conversation', 'Guest access ended'],
+  ] as const)('renders authoritative G10 events compactly in %s without changing ids or source text', async (language, joined, ended) => {
+    const data = server([row(1, 'Private preparation', 'owner'),
+      { ...row(2, 'Visitor joined', 'system'), author: { kind: 'system', name: 'Parley' } },
+      row(3, 'Public answer'), { ...row(4, 'Guest access ended', 'system'), author: { kind: 'system', name: 'Parley' } },
+      row(5, 'Private continuation', 'owner')]);
+    const view = render(<GuestConversation exchange={data.exchange} language={language} author="owner" sharedSeq={2} closedSeq={5} />);
+    await screen.findByText('Private continuation');
+    for (const [seq, text] of [[2, joined], [4, ended]] as const) {
+      const event = view.container.querySelector(`article[data-message-id="server_${seq}"]`)!;
+      expect(event.textContent).toBe(text);
+      expect(event.getAttribute('data-author')).toBe('system');
+      expect(within(event as HTMLElement).queryByRole('button')).toBeNull();
+      expect(event.className).toContain('text-xs');
+    }
+    expect(screen.getAllByRole('separator')).toHaveLength(2);
+    expect(data.rows[1]?.text).toBe('Visitor joined');
+    expect(data.rows[3]?.text).toBe('Guest access ended');
+    fireEvent.keyDown(screen.getByRole('textbox', { name: language === 'ru' ? 'Сообщение' : 'Message' }), { key: 'f', ctrlKey: true });
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: joined } });
+    expect(screen.getAllByRole('article')).toHaveLength(1);
+    expect(screen.getByRole('article').getAttribute('data-message-id')).toBe('server_2');
+    fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' });
+    fireEvent.click(screen.getByRole('button', { name: language === 'ru' ? 'Обновить историю' : 'Refresh history' }));
+    await waitFor(() => expect(data.calls.filter(item => item.type === 'chat.history').length).toBeGreaterThan(1));
+    expect(screen.getAllByRole('article')).toHaveLength(5);
+    expect(screen.getByText(joined)).toBeTruthy();
+  });
+
+  it.each(['owner', 'guest', 'agent'] as const)('does not localize lookalike G10 text from %s', async kind => {
+    const data = server([row(1, 'Visitor joined', kind), row(2, 'Guest access ended', kind)]);
+    render(<GuestConversation exchange={data.exchange} language="ru" author="owner" sharedSeq={1} closedSeq={null} />);
+    await screen.findByText('Guest access ended');
+    expect(screen.getByText('Visitor joined')).toBeTruthy();
+    expect(screen.queryByText('Visitor присоединился к переписке')).toBeNull();
+    expect(screen.queryByText('Гостевой доступ завершён')).toBeNull();
+    for (const article of screen.getAllByRole('article')) {
+      expect(within(article).getByRole('button', { name: 'Копировать сообщение' })).toBeTruthy();
+    }
+  });
+
+  it('keeps private preparation copyable but excludes Reply and Send again during shared exchange', async () => {
+    const data = server([
+      { ...row(1, 'Private owner prompt', 'owner'), attachmentIds: ['private_file'] },
+      row(2, 'Private agent answer'), row(3, 'Joined', 'system'),
+      { ...row(4, 'Shared owner prompt', 'owner'), attachmentIds: ['shared_file'] }, row(5, 'Shared agent answer'),
+    ]);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={3} closedSeq={null} />);
+    await screen.findByText('Shared agent answer');
+    for (const text of ['Private owner prompt', 'Private agent answer']) {
+      const privateMessage = within(screen.getByText(text).closest('article')!);
+      expect(privateMessage.queryByRole('button', { name: 'Reply' })).toBeNull();
+      expect(privateMessage.queryByRole('button', { name: 'Send again' })).toBeNull();
+      fireEvent.click(privateMessage.getByRole('button', { name: 'Copy message' }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(text));
+    }
+    const publicOwner = within(screen.getByText('Shared owner prompt').closest('article')!);
+    expect(publicOwner.getByRole('button', { name: 'Reply' })).toBeTruthy();
+    fireEvent.click(publicOwner.getByRole('button', { name: 'Send again' }));
+    await waitFor(() => expect(sends(data.calls)).toHaveLength(1));
+    expect(sends(data.calls)[0]).toMatchObject({ text: 'Shared owner prompt', attachmentIds: ['shared_file'] });
+    const publicAgent = within(screen.getByText('Shared agent answer').closest('article')!);
+    fireEvent.click(publicAgent.getByRole('button', { name: 'Reply' }));
+    send('Public reply');
+    await waitFor(() => expect(sends(data.calls)).toHaveLength(2));
+    expect(sends(data.calls)[1]).toMatchObject({ replyTo: 'server_5', text: '> Shared agent answer\n\nPublic reply', attachmentIds: [] });
+  });
+
+  it('stops ArrowUp at the shared boundary without recalling private preparation files', async () => {
+    const data = server([{ ...row(1, 'Private preparation', 'owner'), attachmentIds: ['private_file'] }, row(2, 'Joined', 'system'), row(3, 'Shared prompt', 'owner')]);
+    render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={2} closedSeq={null} />);
+    await screen.findByText('Shared prompt');
+    const field = screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+    fireEvent.keyDown(field, { key: 'ArrowUp' });
+    expect(field.value).toBe('Shared prompt');
+    fireEvent.keyDown(field, { key: 'ArrowUp' });
+    expect(field.value).toBe('Shared prompt');
+    expect(screen.queryByRole('button', { name: 'Remove Attachment private_file' })).toBeNull();
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(sends(data.calls)).toHaveLength(1));
+    expect(sends(data.calls)[0]).toMatchObject({ text: 'Shared prompt', attachmentIds: [] });
+  });
+
+  it('leaves shared input empty when ArrowUp has only private owner history', async () => {
+    const data = server([{ ...row(1, 'Private preparation', 'owner'), attachmentIds: ['private_file'] }, row(2, 'Joined', 'system')]);
+    render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={2} closedSeq={null} />);
+    await screen.findByText('Joined');
+    const field = screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+    fireEvent.keyDown(field, { key: 'ArrowUp' });
+    expect(field.value).toBe('');
+    expect(screen.queryByRole('button', { name: 'Remove Attachment private_file' })).toBeNull();
+    send('New shared prompt');
+    await waitFor(() => expect(sends(data.calls)).toHaveLength(1));
+    expect(sends(data.calls)[0]).toMatchObject({ text: 'New shared prompt', attachmentIds: [] });
+  });
+
+  it.each([[null, null], [3, 5]] as const)('preserves private reuse in its own phase at boundaries %s/%s', async (sharedSeq, closedSeq) => {
+    const data = server([{ ...row(1, 'Private prompt', 'owner'), attachmentIds: ['private_file'] }, row(2, 'Private answer')]);
+    render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={sharedSeq} closedSeq={closedSeq} />);
+    await screen.findByText('Private answer');
+    const prompt = within(screen.getByText('Private prompt').closest('article')!);
+    expect(prompt.getByRole('button', { name: 'Reply' })).toBeTruthy();
+    expect(prompt.getByRole('button', { name: 'Send again' })).toBeTruthy();
+    expect(within(screen.getByText('Private answer').closest('article')!).getByRole('button', { name: 'Reply' })).toBeTruthy();
+    const field = screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+    fireEvent.keyDown(field, { key: 'ArrowUp' });
+    expect(field.value).toBe('Private prompt');
+    expect(screen.getByRole('button', { name: 'Remove Attachment private_file' })).toBeTruthy();
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    fireEvent.click(prompt.getByRole('button', { name: 'Send again' }));
+    await waitFor(() => expect(sends(data.calls)).toHaveLength(1));
+    expect(sends(data.calls)[0]).toMatchObject({ text: 'Private prompt', attachmentIds: ['private_file'] });
+  });
+
   it('rejects a browser draft that became stale before submit and keeps ordinary files', async () => {
     const data = server(); let current = true;
     const attachments = [

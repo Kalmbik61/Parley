@@ -4,8 +4,10 @@ import {
   type GuestChatMessage, type GuestClientMessage, type GuestServerMessage,
 } from '@parley/protocol/remote';
 import { createGuestAttachments } from '@parley/remote-client/guest';
+import { ArrowUp, Check, Copy, FileText, LockKeyhole, Paperclip, RefreshCw, Reply, RotateCcw, Search, X } from 'lucide-react';
+import { Button } from '../ui/button.js';
 import { PortableMarkdown } from '../components/rooms/PortableMarkdown.js';
-import { replyQuote, selectedTextIn, withQuote } from './reply.js';
+import { replyQuote, selectedTextIn, splitQuote, withQuote } from './reply.js';
 
 export interface GuestDraftAttachment {
   name: string;
@@ -32,13 +34,13 @@ type Send = Extract<GuestClientMessage, { type: 'chat.send' }>;
 type Upload = Parameters<ReturnType<typeof createGuestAttachments>['upload']>[0];
 type Outgoing = { message: Send; attachments: Draft[]; state: 'waiting' | 'sending' | 'failed' | 'stale' | 'accepted'; serverId?: string; delivery?: GuestChatMessage['delivery'] };
 const COPY = {
-  en: { started: 'Shared conversation started', resumed: 'Private conversation resumed', private: 'Private conversation', search: 'Search loaded messages', closeSearch: 'Close search', again: 'Send again', code: 'Copy code', invalidMessage: 'The message is too long or invalid (up to 16 KiB of UTF-8 text).', title: 'Shared conversation', message: 'Message', send: 'Send', files: 'Attach files', reply: 'Reply', copy: 'Copy message', copied: 'Copied',
+  en: { joined: (name: string) => `${name} joined the conversation`, ended: 'Guest access ended', started: 'Shared conversation started', resumed: 'Private conversation resumed', private: 'Private conversation', privateMessage: 'Only you and the agent', search: 'Search loaded messages', closeSearch: 'Close search', again: 'Send again', code: 'Copy code', invalidMessage: 'The message is too long or invalid (up to 16 KiB of UTF-8 text).', title: 'Shared conversation', message: 'Message', send: 'Send', files: 'Attach files', reply: 'Reply', copy: 'Copy message', copied: 'Copied',
     clearQuote: 'Remove quote', preview: 'Preview', remove: 'Remove', retry: 'Retry', refresh: 'Refresh history', more: 'Load more',
     error: 'Could not complete the request. Check the connection and retry.', stale: 'Browser material is out of date. Remove it or select it again.', invalid: 'Use PNG, JPEG, plain text or JSON files, up to 8 MiB each and 16 attachments per message.',
     queued: 'Waiting to send', sending: 'Sending', failed: 'Send not confirmed', accepted: 'Accepted', removeQueued: 'Remove queued message',
     owner: 'Owner', guest: 'Guest', agent: 'Agent', system: 'System', close: 'Close preview', attachment: 'Attachment', loading: 'Loading history',
     delivery: { queued: 'Queued', sending: 'Sending to agent', submitted: 'Submitted', done: 'Done', cancelled: 'Cancelled', interrupted: 'Interrupted', unknown: 'Delivery unknown', refused: 'Refused' } },
-  ru: { started: 'Началась общая переписка', resumed: 'Продолжение приватной переписки', private: 'Приватная переписка', search: 'Поиск по загруженным сообщениям', closeSearch: 'Закрыть поиск', again: 'Отправить снова', code: 'Копировать код', invalidMessage: 'Сообщение слишком длинное или некорректно (до 16 КиБ текста UTF-8).', title: 'Общая переписка', message: 'Сообщение', send: 'Отправить', files: 'Прикрепить файлы', reply: 'Ответить', copy: 'Копировать сообщение', copied: 'Скопировано',
+  ru: { joined: (name: string) => `${name} присоединился к переписке`, ended: 'Гостевой доступ завершён', started: 'Началась общая переписка', resumed: 'Продолжение приватной переписки', private: 'Приватная переписка', privateMessage: 'Только вам и агенту', search: 'Поиск по загруженным сообщениям', closeSearch: 'Закрыть поиск', again: 'Отправить снова', code: 'Копировать код', invalidMessage: 'Сообщение слишком длинное или некорректно (до 16 КиБ текста UTF-8).', title: 'Общая переписка', message: 'Сообщение', send: 'Отправить', files: 'Прикрепить файлы', reply: 'Ответить', copy: 'Копировать сообщение', copied: 'Скопировано',
     clearQuote: 'Убрать цитату', preview: 'Предпросмотр', remove: 'Убрать', retry: 'Повторить', refresh: 'Обновить историю', more: 'Загрузить ещё',
     error: 'Не удалось выполнить запрос. Проверьте связь и повторите.', stale: 'Материал браузера устарел. Уберите его или выберите повторно.', invalid: 'Допустимы PNG, JPEG, обычный текст и JSON: до 8 МиБ на файл и 16 вложений на сообщение.',
     queued: 'Ожидает отправки', sending: 'Отправка', failed: 'Отправка не подтверждена', accepted: 'Принято', removeQueued: 'Убрать из очереди',
@@ -46,8 +48,7 @@ const COPY = {
     delivery: { queued: 'В очереди', sending: 'Передаётся агенту', submitted: 'Передано', done: 'Завершено', cancelled: 'Отменено', interrupted: 'Прервано', unknown: 'Доставка неизвестна', refused: 'Отклонено' } },
 } as const;
 type Labels = (typeof COPY)[keyof typeof COPY];
-const BUTTON = 'rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
-const PILL = 'inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs';
+const PILL = 'inline-flex min-w-0 max-w-[min(16rem,100%)] items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground';
 const MIME = new Set(['image/png', 'image/jpeg', 'text/plain', 'application/json']);
 const NO_DRAFTS: readonly GuestDraftAttachment[] = [];
 const pendingDelivery = (value: GuestChatMessage['delivery']): boolean => value !== undefined && ['queued', 'sending', 'submitted', 'unknown'].includes(value);
@@ -80,14 +81,18 @@ function AttachmentPreview({ value, labels, onClose }: { value: GuestDraftAttach
   return <div role="dialog" aria-label={`${labels.preview} ${value.name}`} className="max-h-80 overflow-auto rounded-md border border-border bg-background p-3" onKeyDown={event => {
     if (event.key === 'Escape') { event.stopPropagation(); onClose(); }
   }}>
-    <div className="flex items-center justify-between gap-2"><span className="truncate text-sm">{value.name}</span><button autoFocus type="button" className={BUTTON} onClick={onClose}>{labels.close}</button></div>
+    <div className="flex items-center justify-between gap-2"><span className="truncate text-sm">{value.name}</span><Button autoFocus type="button" size="icon-xs" variant="ghost" aria-label={labels.close} title={labels.close} onClick={onClose}><X className="size-3.5" aria-hidden="true" /></Button></div>
     {value.mime.startsWith('image/') ? <PreviewImage value={value} />
       : <pre className="whitespace-pre-wrap break-words text-xs">{new TextDecoder().decode(value.data.subarray(0, 16384))}{value.data.length > 16384 ? '…' : ''}</pre>}
     {value.screenshot && <PreviewImage value={value.screenshot} />}
   </div>;
 }
 
-/** Только общий журнал G10. Приватные фазы и разрешения остаются в обвязке владельца. */
+function PrivateLabel({ label }: { label: string }): JSX.Element {
+  return <span aria-label={label} className="inline-flex items-center gap-1 text-xs text-muted-foreground"><LockKeyhole className="size-3.5 shrink-0" aria-hidden="true" />{label}</span>;
+}
+
+/** Журнал G10; сервер ограничивает гостевую выдачу, обвязка владельца задаёт фазу. */
 export function GuestConversation({ exchange, recoverTransport, language, author, disabled = false, visible = true, draftAttachments = NO_DRAFTS, onDraftConsumed, sharedSeq, closedSeq }: GuestConversationProps): JSX.Element {
   const labels = COPY[language];
   const [messages, setMessages] = useState<GuestChatMessage[]>([]);
@@ -107,6 +112,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const [hasMore, setHasMore] = useState(false);
   const history = useRef({ rows: new Map<string, GuestChatMessage>(), pendingPages: new Set<number>(), nextSeq: 0, initialized: false });
   const input = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const alive = useRef(true);
@@ -316,8 +322,13 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   };
 
   const matches = (value: string): boolean => !search || value.toLocaleLowerCase(language).includes(search.toLocaleLowerCase(language));
-  const ownHistory = [...messages].reverse().filter(message => message.author.kind === author);
-  const title = author === 'owner' && (sharedSeq == null || closedSeq != null) ? labels.private : labels.title;
+  // Reusing preparation in the shared phase would publish its text and attachments.
+  const canReuse = (message: GuestChatMessage): boolean => author !== 'owner' || sharedSeq == null || closedSeq != null || message.seq >= sharedSeq;
+  const ownHistory = [...messages].reverse().filter(message => message.author.kind === author && canReuse(message));
+  const privatePhase = author === 'owner' && (sharedSeq == null || closedSeq != null);
+  const title = privatePhase ? labels.private : labels.title;
+  const sharedStart = sharedSeq == null ? undefined : messages.find(message => message.seq >= sharedSeq)?.id;
+  const privateStart = closedSeq == null ? undefined : messages.find(message => message.seq >= closedSeq)?.id;
   return <section onKeyDown={event => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
       event.preventDefault(); setSearch(current => current ?? ''); window.setTimeout(() => searchInput.current?.focus(), 0);
@@ -325,83 +336,109 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   }} onDragOver={event => { if (!disabled && event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => {
     if (disabled || !event.dataTransfer.files.length) return; event.preventDefault(); void pickFiles([...event.dataTransfer.files]);
   }} aria-label={title} className="flex h-full min-h-0 min-w-0 flex-col bg-background text-foreground">
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2 text-xs text-muted-foreground">
-      <span>{title}</span><button type="button" className={BUTTON} disabled={historyBusy} onClick={() => void refresh()}>{labels.refresh}</button>
+    <div className="flex shrink-0 items-center justify-end gap-1 px-3 pt-1">
+      <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.search} title={labels.search} onClick={() => { setSearch(current => current ?? ''); window.setTimeout(() => searchInput.current?.focus(), 0); }}><Search className="size-3.5" aria-hidden="true" /></Button>
+      <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.refresh} title={labels.refresh} disabled={historyBusy} onClick={() => void refresh()}><RefreshCw className="size-3.5" aria-hidden="true" /></Button>
     </div>
     {search !== undefined && <div className="flex items-center gap-2 px-3 py-1">
       <input autoFocus ref={searchInput} type="search" aria-label={labels.search} value={search} className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm" onChange={event => setSearch(event.target.value)} onKeyDown={event => {
         if (event.key === 'Escape') { event.stopPropagation(); setSearch(undefined); input.current?.focus(); }
       }} />
-      <button type="button" className={BUTTON} onClick={() => { setSearch(undefined); input.current?.focus(); }}>{labels.closeSearch}</button>
+      <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.closeSearch} title={labels.closeSearch} onClick={() => { setSearch(undefined); input.current?.focus(); }}><X className="size-3.5" aria-hidden="true" /></Button>
     </div>}
     <div ref={feed} role="log" aria-label={title} aria-live="polite" aria-busy={historyBusy} className="min-h-0 flex-1 overflow-y-auto px-3 py-2" onScroll={() => {
       const node = feed.current; if (node) atBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
     }}>
-      {messages.filter(message => matches(message.text)).map(message => <Fragment key={message.id}>
-        {author === 'owner' && sharedSeq != null && message.seq >= sharedSeq && !messages.some(previous => previous.seq >= sharedSeq && previous.seq < message.seq) && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.started}</div>}
-        {author === 'owner' && closedSeq != null && message.seq >= closedSeq && !messages.some(previous => previous.seq >= closedSeq && previous.seq < message.seq) && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.resumed}</div>}
-        <article data-author={message.author.kind} data-message-id={message.id} className={`group mb-3 min-w-0 rounded-md p-2 ${['owner', 'guest'].includes(message.author.kind) ? 'border border-border bg-muted/40' : ''}`}>
-        <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>{labels[message.author.kind]}</span><span className="max-w-full truncate">{message.author.name}</span>{message.delivery && <span role="status">{labels.delivery[message.delivery]}</span>}</div>
-        <PortableMarkdown text={message.text} copyLabel={labels.code} onCopy={value => void copy(value)} />
-        <div className="flex flex-wrap gap-1">{message.attachmentIds.map(id => <button type="button" key={id} className={PILL} onClick={event => void openAttachment(id, event.currentTarget)}>{labels.attachment} {id}</button>)}</div>
-        <div className="mt-1 flex gap-1">
-          <button type="button" className={BUTTON} onClick={() => {
-            void copy(message.text, message.id);
-          }}>{copied === message.id ? labels.copied : labels.copy}</button>
-          <button type="button" className={BUTTON} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={event => {
-            setQuote({ id: message.id, text: replyQuote(message.text, selectedTextIn(event.currentTarget.closest('article'))) }); input.current?.focus();
-          }}>{labels.reply}</button>
-          {message.author.kind === author && <button type="button" className={BUTTON} disabled={disabled} onClick={() => {
-            setOutbox(current => [...current, { message: { type: 'chat.send', clientMsgId: crypto.randomUUID(), text: message.text, attachmentIds: [...message.attachmentIds], ...(message.replyTo ? { replyTo: message.replyTo } : {}) }, attachments: [], state: 'waiting' }]);
-          }}>{labels.again}</button>}
-        </div>
-      </article></Fragment>)}
-      {outbox.filter(item => matches(item.message.text) && !messages.some(message => message.id === item.serverId)).map(item => <div key={item.message.clientMsgId} className="mb-3 rounded-md border border-border bg-muted/40 p-2">
-        <span className="text-xs text-muted-foreground">{labels[author]}</span><PortableMarkdown text={item.message.text} />
+      {messages.map(message => {
+        const human = message.author.kind === 'owner' || message.author.kind === 'guest';
+        // Core's shared interval is [sharedSeq, closedSeq); the closing notice is still shared.
+        const privateMessage = author === 'owner' && (sharedSeq == null || message.seq < sharedSeq || (closedSeq != null && message.seq >= closedSeq));
+        const prompt = human ? splitQuote(message.text) : undefined;
+        const name = message.author.name.trim();
+        const showRole = name !== '' && name.toLocaleLowerCase(language) !== message.author.kind && name.toLocaleLowerCase(language) !== labels[message.author.kind].toLocaleLowerCase(language);
+        const systemEvent = message.author.kind !== 'system' ? null : message.text === 'Guest access ended' ? labels.ended
+          : message.text.endsWith(' joined') && message.text.length > 7 ? labels.joined(message.text.slice(0, -7)) : null;
+        return <Fragment key={message.id}>
+          {author === 'owner' && message.id === sharedStart && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.started}</div>}
+          {author === 'owner' && message.id === privateStart && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.resumed}</div>}
+          {(matches(message.text) || (systemEvent !== null && matches(systemEvent))) && <article data-author={message.author.kind} data-message-id={message.id} className={`${systemEvent === null ? `group mb-3 min-w-0 text-sm [overflow-wrap:anywhere] ${human ? 'ml-auto w-fit max-w-[85%]' : ''}` : 'my-1 flex min-w-0 flex-wrap items-center justify-center gap-2 py-1 text-center text-xs text-muted-foreground [overflow-wrap:anywhere]'} ${privateMessage ? 'rounded-md border border-dashed border-muted-foreground/60 bg-muted/20 px-3 py-2' : ''}`}>
+            {systemEvent !== null ? <>{privateMessage && <PrivateLabel label={labels.privateMessage} />}<span>{systemEvent}</span></> : <div className={`flex min-w-0 flex-col gap-1 ${human && !privateMessage ? 'rounded-md bg-secondary px-3 py-2 text-secondary-foreground' : ''}`}>
+              <div className="flex min-w-0 items-start gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                  <span className="min-w-0 truncate" title={name || labels[message.author.kind]}>{showRole ? <>{name}<span className="ml-1 opacity-75">· {labels[message.author.kind]}</span></> : labels[message.author.kind]}</span>
+                  {message.delivery && <span role="status">{labels.delivery[message.delivery]}</span>}
+                  {privateMessage && <PrivateLabel label={labels.privateMessage} />}
+                </div>
+                <div className="ml-auto flex h-6 shrink-0 items-center gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 motion-reduce:transition-none">
+                  <Button type="button" size="icon-xs" variant="ghost" aria-label={copied === message.id ? labels.copied : labels.copy} title={copied === message.id ? labels.copied : labels.copy} onClick={() => void copy(message.text, message.id)}>
+                    {copied === message.id ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+                  </Button>
+                  {canReuse(message) && <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.reply} title={labels.reply} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={event => {
+                    setQuote({ id: message.id, text: replyQuote(message.text, selectedTextIn(event.currentTarget.closest('article'))) }); input.current?.focus();
+                  }}><Reply className="size-3.5" aria-hidden="true" /></Button>}
+                  {message.author.kind === author && canReuse(message) && <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.again} title={labels.again} disabled={disabled} onClick={() => {
+                    setOutbox(current => [...current, { message: { type: 'chat.send', clientMsgId: crypto.randomUUID(), text: message.text, attachmentIds: [...message.attachmentIds], ...(message.replyTo ? { replyTo: message.replyTo } : {}) }, attachments: [], state: 'waiting' }]);
+                  }}><RotateCcw className="size-3.5" aria-hidden="true" /></Button>}
+                </div>
+              </div>
+              {message.attachmentIds.length > 0 && <div className="flex flex-wrap gap-1">{message.attachmentIds.map(id => <button type="button" key={id} className={PILL} title={`${labels.attachment} ${id}`} onClick={event => void openAttachment(id, event.currentTarget)}><FileText className="size-3.5 shrink-0" aria-hidden="true" /><span className="min-w-0 truncate">{labels.attachment} {id}</span></button>)}</div>}
+              {prompt ? <>
+                {prompt.quote !== null && <span title={prompt.quote} className="line-clamp-3 whitespace-pre-wrap border-l-[3px] border-muted-foreground/50 pl-2 text-xs opacity-75 [overflow-wrap:anywhere]">{prompt.quote}</span>}
+                {prompt.text !== '' && <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{prompt.text}</span>}
+              </> : <PortableMarkdown text={message.text} copyLabel={labels.code} onCopy={value => void copy(value)} />}
+            </div>}
+          </article>}
+      </Fragment>;
+      })}
+      {author === 'owner' && sharedSeq != null && sharedStart === undefined && !hasMore && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.started}</div>}
+      {author === 'owner' && closedSeq != null && privateStart === undefined && !hasMore && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.resumed}</div>}
+      {outbox.filter(item => matches(item.message.text) && !messages.some(message => message.id === item.serverId)).map(item => <div key={item.message.clientMsgId} data-state={item.state} className={`mb-3 ml-auto w-fit min-w-0 max-w-[85%] rounded-md border border-dashed bg-muted/20 px-3 py-2 text-sm text-muted-foreground ${privatePhase ? 'border-muted-foreground/60' : 'border-border'}`}>
+        <div className="mb-1 flex flex-wrap items-center gap-2 text-xs"><span>{labels[author]}</span>{privatePhase && <PrivateLabel label={labels.privateMessage} />}</div><span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.message.text}</span>
         <div className="flex flex-wrap gap-1">{item.attachments.map(value => <button type="button" className={PILL} key={value.attachmentId} onClick={() => { const screenshot = item.attachments.find(candidate => candidate.attachmentId === value.screenshotId); setPreview({ ...value, ...(screenshot ? { screenshot } : {}) }); }}>{value.name}</button>)}</div>
         <span role="status" className="text-xs text-muted-foreground">{item.state === 'accepted' ? item.delivery ? labels.delivery[item.delivery] : labels.accepted : item.state === 'waiting' ? labels.queued : item.state === 'sending' ? labels.sending : labels.failed}</span>
-        {item.state === 'failed' && <button type="button" className={BUTTON} disabled={disabled} onClick={() => void retry(item)}>{labels.retry}</button>}
-        {(item.state === 'waiting' || item.state === 'stale') && <button type="button" className={BUTTON} onClick={() => { transport.uploads.delete(item.message.clientMsgId); setOutbox(current => current.filter(value => value !== item)); }}>{labels.removeQueued}</button>}
+        {item.state === 'failed' && <Button type="button" size="xs" variant="outline" disabled={disabled} onClick={() => void retry(item)}>{labels.retry}</Button>}
+        {(item.state === 'waiting' || item.state === 'stale') && <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.removeQueued} title={labels.removeQueued} onClick={() => { transport.uploads.delete(item.message.clientMsgId); setOutbox(current => current.filter(value => value !== item)); }}><X className="size-3.5" aria-hidden="true" /></Button>}
       </div>)}
-      {hasMore && <button type="button" className={BUTTON} disabled={historyBusy} onClick={() => void refresh(true)}>{labels.more}</button>}
+      {hasMore && <Button type="button" size="xs" variant="outline" disabled={historyBusy} onClick={() => void refresh(true)}>{labels.more}</Button>}
       {historyBusy && messages.length === 0 && <span role="status" className="text-xs text-muted-foreground">{labels.loading}</span>}
     </div>
     <div className="border-t border-border p-3">
       {error && <div role="alert" className="mb-2 text-sm text-destructive">{error === 'attachment' ? labels.invalid : error === 'message' ? labels.invalidMessage : error === 'stale' ? labels.stale : labels.error}</div>}
-      {quote && <div className="mb-2 flex items-start gap-2 border-l-[3px] border-border pl-2 text-xs text-muted-foreground"><span className="line-clamp-3 flex-1 whitespace-pre-wrap">{quote.text}</span><button type="button" className={BUTTON} onClick={() => { setQuote(undefined); input.current?.focus(); }}>{labels.clearQuote}</button></div>}
+      {quote && <div className="mb-2 flex items-start gap-2 border-l-[3px] border-border pl-2 text-xs text-muted-foreground"><span className="line-clamp-3 flex-1 whitespace-pre-wrap">{quote.text}</span><Button type="button" size="icon-xs" variant="ghost" aria-label={labels.clearQuote} title={labels.clearQuote} onClick={() => { setQuote(undefined); input.current?.focus(); }}><X className="size-3.5" aria-hidden="true" /></Button></div>}
       {preview && <AttachmentPreview value={preview} labels={labels} onClose={() => { setPreview(undefined); input.current?.focus(); }} />}
       <div className="mb-2 flex flex-wrap gap-2">{existingIds.map(id => <div key={id} className={PILL}>
-        <button type="button" onClick={event => void openAttachment(id, event.currentTarget)}>{labels.attachment} {id}</button>
-        <button type="button" className={BUTTON} aria-label={`${labels.remove} ${labels.attachment} ${id}`} onClick={() => setExistingIds(current => current.filter(value => value !== id))}>×</button>
+        <FileText className="size-3.5 shrink-0" aria-hidden="true" /><button type="button" className="min-w-0 truncate" onClick={event => void openAttachment(id, event.currentTarget)}>{labels.attachment} {id}</button>
+        <Button type="button" size="icon-xs" variant="ghost" aria-label={`${labels.remove} ${labels.attachment} ${id}`} title={`${labels.remove} ${labels.attachment} ${id}`} onClick={() => setExistingIds(current => current.filter(value => value !== id))}><X className="size-3" aria-hidden="true" /></Button>
       </div>)}{attachments.map(value => <div key={value.attachmentId} className={PILL}>
-        <button type="button" className="min-w-0 truncate" aria-label={`${labels.preview} ${value.name}`} onClick={() => { const screenshot = attachments.find(candidate => candidate.attachmentId === value.screenshotId); setPreview({ ...value, ...(screenshot ? { screenshot } : {}) }); }}>{value.name}</button>
-        <button type="button" className={BUTTON} aria-label={`${labels.remove} ${value.name}`} onClick={() => removeAttachment(value.attachmentId)}>×</button>
+        <FileText className="size-3.5 shrink-0" aria-hidden="true" /><button type="button" className="min-w-0 truncate" aria-label={`${labels.preview} ${value.name}`} onClick={() => { const screenshot = attachments.find(candidate => candidate.attachmentId === value.screenshotId); setPreview({ ...value, ...(screenshot ? { screenshot } : {}) }); }}>{value.name}</button>
+        <Button type="button" size="icon-xs" variant="ghost" aria-label={`${labels.remove} ${value.name}`} title={`${labels.remove} ${value.name}`} onClick={() => removeAttachment(value.attachmentId)}><X className="size-3" aria-hidden="true" /></Button>
       </div>)}</div>
-      <textarea ref={input} aria-label={labels.message} disabled={disabled} value={text} rows={3} className="w-full resize-y rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" onChange={event => { setText(event.target.value); setHistoryAt(undefined); }} onKeyDown={event => {
-        if (event.nativeEvent.isComposing) return;
-        const plainArrow = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
-        if (plainArrow && event.key === 'ArrowUp' && (text === '' || historyAt !== undefined)) {
-          const next = historyAt === undefined ? 0 : historyAt + 1;
-          if (historyAt === undefined) savedDraft.current = { text, attachments, existingIds, quote };
-          if (ownHistory[next]) { event.preventDefault(); setHistoryAt(next); setText(ownHistory[next].text); setAttachments([]); setExistingIds(ownHistory[next].attachmentIds); setQuote(undefined); }
-          return;
-        }
-        if (plainArrow && event.key === 'ArrowDown' && historyAt !== undefined) {
-          event.preventDefault(); const next = historyAt - 1; setHistoryAt(next < 0 ? undefined : next);
-          setText(next < 0 ? savedDraft.current.text : ownHistory[next]?.text ?? '');
-          setAttachments(next < 0 ? savedDraft.current.attachments : []);
-          setExistingIds(next < 0 ? savedDraft.current.existingIds : ownHistory[next]?.attachmentIds ?? []);
-          setQuote(next < 0 ? savedDraft.current.quote : undefined); return;
-        }
-        if (event.key === 'Escape' && preview) { event.preventDefault(); setPreview(undefined); }
-        else if (event.key === 'Escape' && quote) { event.preventDefault(); setQuote(undefined); }
-        else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); submit(); }
-      }} onPaste={event => {
-        const files = [...event.clipboardData.files]; if (files.length) { event.preventDefault(); void pickFiles(files); }
-      }} />
-      <div className="mt-2 flex items-center justify-between gap-2">
-        <label className={BUTTON}>{labels.files}<input type="file" multiple aria-label={labels.files} accept="image/png,image/jpeg,text/plain,application/json,.md,.txt" className="sr-only" disabled={disabled} onChange={event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; void pickFiles(files); }} /></label>
-        <button type="button" className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50" disabled={disabled || (text.trim() === '' && attachments.length === 0 && existingIds.length === 0)} onClick={submit}>{labels.send}</button>
+      <div className="flex items-end gap-2">
+        <Button type="button" variant="outline" title={labels.files} disabled={disabled} className="size-[38px] shrink-0 rounded-full px-0" onClick={() => fileInput.current?.click()}><Paperclip className="size-4" aria-hidden="true" /><span className="sr-only">{labels.files}</span></Button>
+        <input ref={fileInput} type="file" multiple aria-label={labels.files} accept="image/png,image/jpeg,text/plain,application/json,.md,.txt" hidden tabIndex={-1} disabled={disabled} onChange={event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; void pickFiles(files); }} />
+        <textarea ref={input} aria-label={labels.message} placeholder={labels.message} disabled={disabled} value={text} rows={1} className="box-border max-h-[180px] min-h-[38px] min-w-0 flex-1 resize-none overflow-y-auto rounded-[19px] border border-input bg-transparent px-4 py-2 text-sm leading-5 caret-ring [field-sizing:content] [overflow-wrap:anywhere] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-offset-0 disabled:opacity-50" onChange={event => { setText(event.target.value); setHistoryAt(undefined); }} onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return;
+          const plainArrow = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
+          if (plainArrow && event.key === 'ArrowUp' && (text === '' || historyAt !== undefined)) {
+            const next = historyAt === undefined ? 0 : historyAt + 1;
+            if (historyAt === undefined) savedDraft.current = { text, attachments, existingIds, quote };
+            if (ownHistory[next]) { event.preventDefault(); setHistoryAt(next); setText(ownHistory[next].text); setAttachments([]); setExistingIds(ownHistory[next].attachmentIds); setQuote(undefined); }
+            return;
+          }
+          if (plainArrow && event.key === 'ArrowDown' && historyAt !== undefined) {
+            event.preventDefault(); const next = historyAt - 1; setHistoryAt(next < 0 ? undefined : next);
+            setText(next < 0 ? savedDraft.current.text : ownHistory[next]?.text ?? '');
+            setAttachments(next < 0 ? savedDraft.current.attachments : []);
+            setExistingIds(next < 0 ? savedDraft.current.existingIds : ownHistory[next]?.attachmentIds ?? []);
+            setQuote(next < 0 ? savedDraft.current.quote : undefined); return;
+          }
+          if (event.key === 'Escape' && preview) { event.preventDefault(); setPreview(undefined); }
+          else if (event.key === 'Escape' && quote) { event.preventDefault(); setQuote(undefined); }
+          else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); submit(); }
+        }} onPaste={event => {
+          const files = [...event.clipboardData.files]; if (files.length) { event.preventDefault(); void pickFiles(files); }
+        }} />
+        <Button type="button" aria-label={labels.send} title={labels.send} className="size-[38px] shrink-0 rounded-full px-0" disabled={disabled || (text.trim() === '' && attachments.length === 0 && existingIds.length === 0)} onClick={submit}><ArrowUp className="size-4" aria-hidden="true" /></Button>
       </div>
     </div>
   </section>;

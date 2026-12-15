@@ -14,6 +14,10 @@ const conversation = vi.hoisted(() => ({ real: false, props: null as null | {
   exchange: (message: GuestClientMessage) => Promise<GuestServerMessage>;
   disabled: boolean; sharedSeq: number | null; closedSeq: number | null; recoverTransport: () => Promise<void>;
 } }));
+const accessBar = vi.hoisted(() => ({ props: null as null | {
+  ownerStatus: Awaited<ReturnType<ParleyBridge['guest']['status']>> | null;
+  onStatusChange: (status: Awaited<ReturnType<ParleyBridge['guest']['status']>>) => void;
+} }));
 vi.mock('./GuestConversation.js', async () => {
   const actual = await vi.importActual<typeof import('./GuestConversation.js')>('./GuestConversation.js');
   return {
@@ -24,7 +28,7 @@ vi.mock('./GuestConversation.js', async () => {
     },
   };
 });
-vi.mock('../components/dialogs/GuestAccess.js', () => ({ GuestAccessBar: () => <div data-testid="guest-access-bar" /> }));
+vi.mock('../components/dialogs/GuestAccess.js', () => ({ GuestAccessBar: (props: NonNullable<typeof accessBar.props>) => { accessBar.props = props; return <div data-testid="guest-access-bar" />; } }));
 
 const REF: SessionRef = { projectPath: '/tmp/synthetic', workId: 'w-test', sessionId: 's-test' };
 const row = (seq: number, text: string): GuestChatMessage => ({ type: 'chat.message', id: `row_${seq}`, seq, text, author: { kind: 'agent', name: 'Agent' }, attachmentIds: [] });
@@ -35,6 +39,7 @@ const view = () => <GuestOwnerConversation sessionRef={{ ...REF }} workKey="synt
 
 beforeEach(() => {
   conversation.props = null;
+  accessBar.props = null;
   conversation.real = false;
   resetFeedStoreForTests();
   setAppLocale('en');
@@ -51,6 +56,46 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); resetFeedStoreForTests(); });
 
 describe('Guest owner phases', () => {
+  it('shares each verified phase with the access bar immediately', async () => {
+    render(view());
+    await screen.findByTestId('owner-conversation');
+    expect(accessBar.props?.ownerStatus).toBe(status);
+    status = { ...status, state: 'shared', sharedSeq: 2 };
+    fireEvent.focus(window);
+    await waitFor(() => expect(conversation.props?.sharedSeq).toBe(2));
+    expect(accessBar.props?.ownerStatus).toBe(status);
+  });
+
+  it.each(['resolve', 'reject'])('keeps a result returned by the bar when an older status read completes late (%s)', async outcome => {
+    render(view());
+    await screen.findByTestId('owner-conversation');
+    let complete!: (value: typeof status) => void;
+    let fail!: (error: Error) => void;
+    vi.mocked(bridge.guest.status).mockImplementationOnce(() => new Promise((resolve, reject) => { complete = resolve; fail = reject; }));
+    fireEvent.focus(window);
+    const finished: typeof status = { ...status, state: 'closed', result: { state: 'published', branch: 'guest/synthetic-result' }, continuation: { available: false } };
+    act(() => accessBar.props!.onStatusChange(finished));
+    await act(async () => { if (outcome === 'resolve') complete(status); else fail(new Error('synthetic stale read')); });
+    expect(accessBar.props?.ownerStatus).toBe(finished);
+    expect(conversation.props?.disabled).toBe(true);
+  });
+
+  it('keeps the latest bar result when an older transport recovery returns', async () => {
+    render(view());
+    await screen.findByTestId('owner-conversation');
+    let complete!: (value: typeof status) => void;
+    vi.mocked(bridge.guest.status).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    const recovery = conversation.props!.recoverTransport();
+    const finished: typeof status = { ...status, state: 'closed', result: { state: 'empty' } };
+    act(() => accessBar.props!.onStatusChange(finished));
+    await act(async () => {
+      complete(status);
+      await expect(recovery).rejects.toThrow('superseded');
+    });
+    expect(accessBar.props?.ownerStatus).toBe(finished);
+    expect(conversation.props?.disabled).toBe(true);
+  });
+
   it('marks the local feed visible for resynchronization and releases visibility on unmount', () => {
     const rendered = render(view());
     expect(useUiStore.getState().visibleSessionRefs[refKey(REF)]).toBe(true);
@@ -108,7 +153,8 @@ describe('Guest owner phases', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it('keeps permission decisions local and excludes tool data from the shared transport', async () => {
+  it.each(['en', 'ru'] as const)('keeps %s permission decisions visibly private and out of the shared transport', async locale => {
+    setAppLocale(locale);
     status = { ...status, state: 'shared', sharedSeq: 2 };
     const decide = vi.spyOn(useFeedStore.getState(), 'decide').mockResolvedValue();
     act(() => useFeedStore.setState({ feeds: { [refKey(REF)]: { revision: 1, mode: null, decisions: 'window', status: 'ready', items: [{
@@ -117,7 +163,12 @@ describe('Guest owner phases', () => {
     }] } } }));
     render(view());
     await screen.findByTestId('owner-conversation');
-    fireEvent.click(within(screen.getByTestId('guest-owner-local-feed')).getByRole('button', { name: 'Allow' }));
+    const local = screen.getByTestId('guest-owner-local-feed');
+    expect(local).toHaveProperty('open', true);
+    expect(local.querySelector('summary')?.textContent).toContain(locale === 'ru' ? 'только владелец' : 'owner only');
+    expect(local.querySelector('summary svg.lucide-lock')).not.toBeNull();
+    expect(local.classList.contains('border-dashed')).toBe(true);
+    fireEvent.click(within(local).getByRole('button', { name: locale === 'ru' ? 'Разрешить' : 'Allow' }));
     expect(decide).toHaveBeenCalledWith(REF, 'permission', { kind: 'permission', behavior: 'allow' }, undefined);
     expect(request).not.toHaveBeenCalled();
   });
@@ -164,7 +215,7 @@ describe('Guest owner phases', () => {
     await screen.findByRole('textbox', { name: 'Message' });
     const file = new File(['ABC'], 'Synthetic.txt', { type: 'text/plain' });
     Object.defineProperty(file, 'arrayBuffer', { value: async () => new Uint8Array([65, 66, 67]).buffer });
-    fireEvent.change(screen.getByLabelText('Attach files'), { target: { files: [file] } });
+    fireEvent.change(screen.getByLabelText('Attach files', { selector: 'input[type="file"]' }), { target: { files: [file] } });
     await screen.findByRole('button', { name: 'Preview Synthetic.txt' });
     fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Synthetic owner retry' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));

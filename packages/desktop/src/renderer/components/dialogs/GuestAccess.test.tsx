@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setAppLocale } from '../../../shared/app-locale.js';
 import { encodeIpcError } from '../../../shared/ipc-error.js';
@@ -37,7 +37,74 @@ beforeEach(() => {
   useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: [] }, connections: 1 });
   useWorksStore.setState({ entries: [makeWork(ref.workId, { projectPath: ref.projectPath, sessions: [makeSession(ref.sessionId, 'Synthetic guest', { guest: { state: 'prepared' }, guestLaunch: { version: 1, copyId: 'copy-test', base: 'a'.repeat(40) }, role: { source: 'builtin', name: 'executor' } })] })] });
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); setAppLocale('en'); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); setAppLocale('en'); });
+
+it('uses the owner status immediately without a second status polling loop', async () => {
+  vi.useFakeTimers();
+  const onStatusChange = vi.fn();
+  const rendered = render(<GuestAccessBar sessionRef={ref} ownerStatus={status} onStatusChange={onStatusChange} />);
+  await act(async () => {});
+  expect(screen.getByRole('button', { name: 'Issue invitation' })).toBeTruthy();
+  expect(guest.status).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(guest.status).not.toHaveBeenCalled();
+  expect(guest.inviteStatus).toHaveBeenCalledTimes(2);
+  rendered.rerender(<GuestAccessBar sessionRef={ref} ownerStatus={{ ...status, state: 'shared', presence: 'connected' }} onStatusChange={onStatusChange} />);
+  expect(screen.getByText('Connected')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Issue invitation' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Get result' }));
+  await act(async () => {});
+  expect(onStatusChange).toHaveBeenCalledWith(expect.objectContaining({ state: 'closed', result: { state: 'published', branch: 'guest/synthetic-result' } }));
+});
+
+it.each(['resolve', 'reject'])('does not send a late manual status read back over a newer owner phase (%s)', async outcome => {
+  const onStatusChange = vi.fn();
+  const rendered = render(<GuestAccessBar sessionRef={ref} ownerStatus={status} onStatusChange={onStatusChange} />);
+  await screen.findByRole('button', { name: 'Issue invitation' });
+  let complete!: (value: typeof status) => void;
+  let fail!: (error: Error) => void;
+  guest.status.mockImplementationOnce(() => new Promise((resolve, reject) => { complete = resolve; fail = reject; }));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
+  rendered.rerender(<GuestAccessBar sessionRef={ref} ownerStatus={{ ...status, state: 'shared', presence: 'connected' }} onStatusChange={onStatusChange} />);
+  await act(async () => { if (outcome === 'resolve') complete(status); else fail(new Error('synthetic stale read')); });
+  expect(screen.getByText('Connected')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Issue invitation' })).toBeNull();
+  expect(onStatusChange).not.toHaveBeenCalled();
+});
+
+it('hides unused-link replacement as soon as the owner phase is shared', async () => {
+  guest.inviteStatus.mockResolvedValue({ ...issued, routeId: 'r-test', webOrigin: 'https://guest.example.test', guestName: 'Synthetic', state: 'invited' });
+  const onStatusChange = vi.fn();
+  const rendered = render(<GuestAccessBar sessionRef={ref} ownerStatus={{ ...status, state: 'issued' }} onStatusChange={onStatusChange} />);
+  await screen.findByRole('button', { name: 'Replace unused link' });
+  rendered.rerender(<GuestAccessBar sessionRef={ref} ownerStatus={{ ...status, state: 'shared', presence: 'connected' }} onStatusChange={onStatusChange} />);
+  expect(screen.queryByRole('button', { name: 'Replace unused link' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Get result' }).textContent).toBe('Get result');
+});
+
+it.each(['en', 'ru'] as const)('keeps %s access controls compact with optional details and visible warnings', async locale => {
+  setAppLocale(locale);
+  const ru = locale === 'ru';
+  render(<GuestAccessBar sessionRef={ref} />);
+  const bar = screen.getByRole('region', { name: ru ? 'Гостевая сессия' : 'Guest session' });
+  await within(bar).findByText(ru ? 'Подготовка' : 'Preparation');
+  const details = within(bar).getByText(ru ? 'Подробности сессии' : 'Session details').closest('details')!;
+  expect(details).not.toBeNull();
+  expect(details.open).toBe(false);
+  expect(details.textContent).toContain('builtin:executor');
+  expect(details.textContent).toContain('a'.repeat(40));
+  expect(within(bar).getByText(ru ? 'Подготовка приватна. Общая переписка начинается после входа гостя.' : 'Preparation is private. The shared conversation begins when the guest enters.').closest('details')).toBeNull();
+  expect(within(bar).getByText(/Getting the result closes|Получение результата сначала/).closest('details')).toBe(details);
+  expect(within(bar).getByRole('button', { name: ru ? 'Получить результат' : 'Get result', description: /Getting the result closes|Получение результата сначала/ })).toBeTruthy();
+  for (const name of ru ? ['Отозвать доступ', 'Обновить статус'] : ['Revoke access', 'Refresh status']) {
+    const button = within(bar).getByRole('button', { name });
+    expect(button.title).toBe(name);
+    expect(button.querySelector('svg')).not.toBeNull();
+    expect(button.textContent).toBe('');
+  }
+  fireEvent.click(details.querySelector('summary')!);
+  expect(within(bar).getByRole('button', { name: ru ? 'Выдать приглашение' : 'Issue invitation' })).toBeTruthy();
+});
 
 it('issues through the private API and forgets the URL when the copy window closes', async () => {
   const persist = vi.fn();
@@ -52,6 +119,8 @@ it('issues through the private API and forgets the URL when the copy window clos
   fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
   await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ ref, guestName: 'Synthetic guest', webOrigin: 'https://guest.example.test', expiresAt: expect.any(Number) })));
   expect(screen.getByLabelText('Invitation link')).toHaveProperty('value', issued.url);
+  expect(screen.getByRole('button', { name: 'Copy link' }).textContent).toBe('');
+  expect(screen.getByRole('button', { name: 'Copy link' }).title).toBe('Copy link');
   fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
   await waitFor(() => expect(copy).toHaveBeenCalledWith(issued.url));
   fireEvent.click(screen.getByRole('button', { name: 'Forget link' }));
@@ -74,7 +143,7 @@ it('keeps result and privacy visible after access is revoked, without closing th
   expect(await screen.findByText('Access closed')).toBeTruthy();
   expect(screen.getByText('The conversation is private again. Shared history stays on this Mac.')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Get result' }));
-  expect(await screen.findByText('guest/synthetic-result')).toBeTruthy();
+  expect((await screen.findByText('guest/synthetic-result')).closest('details')).toBeNull();
   expect(guest.finish).toHaveBeenCalledWith({ ref });
 });
 
@@ -135,6 +204,7 @@ it('uses one standard agent row, the actual copy base, and rechecks availability
   guest.availability.mockResolvedValue({ available: true, baseCommit: 'b'.repeat(40) });
   render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={() => {}} />);
   expect(await screen.findByText('b'.repeat(40))).toBeTruthy();
+  expect(screen.queryByText(/^The starting origin is included automatically/)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Add agent' })).toBeNull();
   await chooseOption(screen.getByRole('combobox', { name: 'Role' }), /^Executor/);
   fireEvent.change(screen.getByLabelText('Private preparation prompt'), { target: { value: 'Synthetic preparation' } });
