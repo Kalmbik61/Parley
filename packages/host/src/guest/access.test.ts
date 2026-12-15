@@ -33,6 +33,77 @@ beforeEach(async () => {
 afterEach(async () => { access.stop(); closeWorkDb(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 const invite = () => ({ ref, guestName: 'Guest', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
 const key = Buffer.alloc(32, 1).toString('base64url');
+
+it('keeps owner history readable after close without a live or restorable CLI', async () => {
+  access.stop();
+  const verifyGuest = vi.fn(async () => { throw new Error('CLI unavailable'); });
+  access = createGuestAccess({ sessions: { verifyGuest, guestAvailability: vi.fn(), createGuest: vi.fn() }, conversation: { onBound: vi.fn(), request: async () => ({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false }) } });
+  createGuestStore(findGuestSession(ref)!).beginResultCapture(path.join(root, 'clone'));
+  expect(await access.owner('guest.chat.request', { ref, message: { type: 'chat.history', afterSeq: 0, limit: 100 } })).toMatchObject({ type: 'chat.history' });
+  expect(verifyGuest).not.toHaveBeenCalled();
+});
+
+it('does not restore a route while Host lifecycle recovery is still pending', async () => {
+  const proof = await issue();
+  await access.bridge('guest.admission.bind', proof, bridge);
+  access.stop();
+  access = createGuestAccess({ verifyPreparedFixture: () => {}, recoveryReady: () => false });
+  access.attach(bridge);
+  expect(await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge)).toEqual({ routes: [] });
+  await expect(access.owner('guest.invite.create', invite())).rejects.toMatchObject({ code: 'conflict' });
+});
+
+it('defers owner finish during startup recovery and permits salvage after recovery failure', async () => {
+  access.stop();
+  let pending = true;
+  const status = { state: 'closed' as const, result: { state: 'recoverable' as const }, continuation: { available: false as const, reason: 'History remains available' } };
+  const finish = vi.fn(async () => status);
+  access = createGuestAccess({ recoveryReady: () => false, recoveryPending: () => pending, lifecycle: { revoke: vi.fn(), status: () => status, finish } });
+  await expect(access.owner('guest.sessions.finish', { ref })).rejects.toMatchObject({ code: 'conflict' });
+  expect(finish).not.toHaveBeenCalled();
+  pending = false;
+  expect(await access.owner('guest.sessions.finish', { ref })).toEqual(status);
+  expect(finish).toHaveBeenCalledOnce();
+});
+
+it('runs lifecycle cleanup for manual revoke while offline, but not disconnect', async () => {
+  access.stop();
+  const revoke = vi.fn((target) => { createGuestStore(target).revoke(); });
+  access = createGuestAccess({ timeoutMs: 30, verifyPreparedFixture: () => {}, lifecycle: { revoke, status: vi.fn(), finish: vi.fn() } });
+  access.attach(bridge);
+  await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge);
+  await issue();
+  access.detach(bridge);
+  expect(revoke).not.toHaveBeenCalled();
+  await access.owner('guest.invite.revoke', { ref });
+  expect(revoke).toHaveBeenCalledWith(findGuestSession(ref));
+});
+
+it.each(['settings', 'terminal', 'expiry'] as const)('runs lifecycle cleanup on %s while blocking the old admission first', async mode => {
+  access.stop();
+  const revoke = vi.fn(target => { createGuestStore(target).revoke(); });
+  access = createGuestAccess({ timeoutMs: 30, verifyPreparedFixture: () => {}, lifecycle: { revoke, status: vi.fn(), finish: vi.fn() } });
+  access.attach(bridge);
+  await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge);
+  await issue();
+  if (mode === 'terminal') await access.bridge('guest.bridge.status', { available: false, relaySupported: false }, bridge);
+  else if (mode === 'settings') {
+    access.detach(bridge);
+    await writeFile(path.join(root, 'home', 'desktop', 'ui.json'), JSON.stringify({ remoteAccess: false }));
+    await access.owner('guest.invite.status', { ref });
+  } else {
+    vi.useFakeTimers();
+    // Recreate expiry tracking with the bound durable admission and a disconnected Bridge.
+    const store = createGuestStore(findGuestSession(ref)!); const proof = store.currentAdmission()!;
+    store.bind(proof, key);
+    access.stop();
+    access = createGuestAccess({ verifyPreparedFixture: () => {}, lifecycle: { revoke, status: vi.fn(), finish: vi.fn() } });
+    await vi.advanceTimersByTimeAsync(60001);
+    vi.useRealTimers();
+  }
+  expect(revoke).toHaveBeenCalledWith(findGuestSession(ref));
+  expect(createGuestStore(findGuestSession(ref)!).state().state).toBe('revoked');
+});
 async function issue() {
   const pending = access.owner('guest.invite.create', invite());
   const data = events.at(-1)!.data;
@@ -234,6 +305,19 @@ it('rechecks authority at actual RPC reply delivery after coalesced bind and sto
   await Promise.resolve();
   const replies = events.slice(before) as unknown as Array<{ id?: number; result?: unknown; error?: unknown }>;
   expect(replies.find(value => value.id === 17)).toMatchObject({ error: { code: 'conflict' } });
+});
+it('drops a prepared chat reply revoked between async validation and the socket write', async () => {
+  const { handleGuestMessage } = await import('../methods/guest.js');
+  await withConversation({ onBound: vi.fn(), request: async () => ({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false }) });
+  const proof = await issue();
+  await access.bridge('guest.admission.bind', proof, bridge);
+  const validate = access.validateDelivery.bind(access);
+  vi.spyOn(access, 'validateDelivery').mockImplementationOnce(async (...args) => {
+    await validate(...args);
+    queueMicrotask(() => { void access.owner('guest.invite.revoke', { ref }); });
+  });
+  handleGuestMessage({ id: 81, method: 'guest.chat.request', params: { ...proof, message: { type: 'chat.history', afterSeq: 0, limit: 100 } } }, bridge, access, () => false);
+  await vi.waitFor(() => expect((events as unknown as Array<{ id?: number; error?: unknown }>).find(event => event.id === 81)).toMatchObject({ error: { code: 'conflict' } }));
 });
 it('invalidates an issued unbound route if Bridge loses the registration ACK reply', async () => {
   const proof = await issue();

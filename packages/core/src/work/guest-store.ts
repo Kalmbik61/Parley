@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { SQLInputValue } from 'node:sqlite';
 import { workDb } from './db.js';
 import { readTransaction } from './store.js';
+import type { WorkSession } from './types.js';
 
 export interface GuestSessionTarget { projectPath: string; workId: string; sessionId: string }
 export interface GuestSessionRef extends GuestSessionTarget { instanceId: string }
@@ -19,7 +20,11 @@ export interface GuestMessage extends Omit<GuestMessageInput, 'queued' | 'client
 type TurnOutcome = 'sending' | 'submitted' | 'refused' | 'unknown' | 'done' | 'interrupted';
 interface TurnRow { id: string; message_seq: number; prompt_id: string | null; outcome: TurnOutcome }
 export interface GuestAttachment { id: string; mime: string; size: number; storageKey: string }
-export type GuestResult = { state: 'none' | 'capturing' | 'recoverable' | 'published' | 'empty'; copyPath?: string; branch?: string; error?: string };
+export type GuestResult = {
+  state: 'none' | 'capturing' | 'recoverable' | 'published' | 'empty'; copyPath?: string; branch?: string; error?: string;
+  captureAt?: string; commit?: string | null; cleanup?: 'pending' | 'done';
+  preparedRecovery?: true;
+};
 interface SessionRow { state: 'prepared' | 'issued' | 'pending' | 'shared' | 'revoked' | 'closed'; next_seq: number; shared_seq: number | null; closed_seq: number | null; result_json: string }
 interface AdmissionRow { admission_id: string; generation: number; route_id: string; guest_name: string; expires_at: number; web_origin: string; access_epoch: string; guest_key: string | null; state: GuestAdmission['state'] }
 interface MessageRow { seq: number; id: string; author_json: string; text: string | Uint8Array; attachment_ids: string; reply_to: string | null; queue_state: GuestQueueState; is_public: number; turn_outcome?: TurnOutcome | null }
@@ -42,16 +47,28 @@ const messageSelect = `SELECT m.*, CAST(m.text AS BLOB) AS text, t.outcome AS tu
   LEFT JOIN guest_turns t ON t.instance_id = m.instance_id AND t.message_seq = m.seq`;
 
 /** G08 calls this only after preparing its isolated session. A map flag alone never grants admission. */
-export function registerPreparedGuestSession(target: GuestSessionTarget): GuestSessionRef {
+export function registerPreparedGuestSession(target: GuestSessionTarget, recovery?: { instanceId: string; session: WorkSession }): GuestSessionRef {
   const db = workDb();
   db.exec('BEGIN IMMEDIATE');
   try {
-    const exists = db.prepare("SELECT 1 FROM entries WHERE project_path = ? AND work_id = ? AND kind = 'session' AND key = ?")
+    const exists = db.prepare("SELECT json FROM entries WHERE project_path = ? AND work_id = ? AND kind = 'session' AND key = ?")
       .get(target.projectPath, target.workId, target.sessionId);
     if (!exists) fail('session-missing');
-    const instanceId = randomUUID();
-    db.prepare('INSERT INTO guest_sessions(instance_id, project_path, work_id, session_id) VALUES (?, ?, ?, ?)')
-      .run(instanceId, target.projectPath, target.workId, target.sessionId);
+    if (recovery) {
+      const current = JSON.parse(String(exists['json'])) as WorkSession;
+      if (!current.guest || !current.guestLaunch || ['provider', 'role', 'agent', 'model', 'effort', 'task', 'guestLaunch', 'workspace', 'worktree', 'guest', 'lifecycle'].some(
+        key => JSON.stringify(current[key as keyof WorkSession]) !== JSON.stringify(recovery.session[key as keyof WorkSession]),
+      )) fail('preparation-changed');
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(recovery.instanceId)) fail('invalid-instance');
+      const duplicate = db.prepare(`SELECT 1 FROM entries WHERE kind = 'session' AND json_extract(json, '$.guestLaunch.copyId') = ?
+        AND NOT (project_path = ? AND work_id = ? AND key = ?) LIMIT 1`)
+        .get(current.guestLaunch.copyId, target.projectPath, target.workId, target.sessionId);
+      if (duplicate) fail('copy-conflict');
+    }
+    const instanceId = recovery?.instanceId ?? randomUUID();
+    const result: GuestResult = recovery ? { state: 'none', preparedRecovery: true } : { state: 'none' };
+    db.prepare('INSERT INTO guest_sessions(instance_id, project_path, work_id, session_id, state, result_json) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(instanceId, target.projectPath, target.workId, target.sessionId, recovery ? 'closed' : 'prepared', JSON.stringify(result));
     db.exec('COMMIT');
     return { ...target, instanceId };
   } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -341,12 +358,28 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     beginResultCapture(copyPath: string): GuestResult {
       return atomic(() => {
         const old = JSON.parse(session().result_json) as GuestResult;
-        if (old.state !== 'none') return old;
+        if (old.state !== 'none') {
+          if (['capturing', 'recoverable'].includes(old.state) && old.captureAt === undefined) {
+            old.captureAt = new Date(now()).toISOString();
+            run('UPDATE guest_sessions SET result_json = ? WHERE instance_id = ?', JSON.stringify(old), ref.instanceId);
+          }
+          return old;
+        }
         if (!nonempty(copyPath)) fail('invalid-copy');
         close('closed');
-        const result: GuestResult = { state: 'capturing', copyPath };
+        const result: GuestResult = { ...old, state: 'capturing', copyPath, captureAt: new Date(now()).toISOString() };
         run('UPDATE guest_sessions SET result_json = ? WHERE instance_id = ?', JSON.stringify(result), ref.instanceId);
         return result;
+      });
+    },
+    saveResultCapture(commit: string | null): GuestResult {
+      return atomic(() => {
+        const old = JSON.parse(session().result_json) as GuestResult;
+        if (!['capturing', 'recoverable'].includes(old.state) || commit !== null && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) fail('invalid-result');
+        if (old.commit !== undefined && old.commit !== commit) fail('capture-conflict');
+        const saved = { ...old, commit };
+        run('UPDATE guest_sessions SET result_json = ? WHERE instance_id = ?', JSON.stringify(saved), ref.instanceId);
+        return saved;
       });
     },
     saveResult(result: GuestResult): GuestResult {
@@ -355,7 +388,22 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
         if (old.state === 'published' || old.state === 'empty') return old;
         if (!['capturing', 'recoverable'].includes(old.state) || !['recoverable', 'published', 'empty'].includes(result.state) ||
             (result.state === 'published' && !nonempty(result.branch ?? '')) || result.copyPath !== old.copyPath) fail('invalid-result');
-        const saved: GuestResult = { state: result.state, ...(old.copyPath === undefined ? {} : { copyPath: old.copyPath }), ...(result.branch === undefined ? {} : { branch: result.branch }), ...(result.error === undefined ? {} : { error: result.error }) };
+        const saved: GuestResult = { ...old, state: result.state, ...(result.branch === undefined ? {} : { branch: result.branch }) };
+        delete saved.error;
+        if (result.error !== undefined) saved.error = result.error;
+        if (result.state === 'published' || result.state === 'empty') saved.cleanup = 'pending';
+        run('UPDATE guest_sessions SET result_json = ? WHERE instance_id = ?', JSON.stringify(saved), ref.instanceId);
+        return saved;
+      });
+    },
+    saveResultCleanup(cleanup: 'pending' | 'done'): GuestResult {
+      return atomic(() => {
+        const old = JSON.parse(session().result_json) as GuestResult;
+        if (!['published', 'empty'].includes(old.state) || !['pending', 'done'].includes(cleanup)) fail('invalid-result');
+        if (old.cleanup === 'done') return old;
+        const saved = { ...old, cleanup };
+        delete saved.error;
+        if (cleanup === 'pending') saved.error = 'cleanup-incomplete';
         run('UPDATE guest_sessions SET result_json = ? WHERE instance_id = ?', JSON.stringify(saved), ref.instanceId);
         return saved;
       });

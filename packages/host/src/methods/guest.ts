@@ -23,7 +23,12 @@ export function handleGuestMessage(raw: unknown, client: Client, access: GuestAc
   };
   void result.then(async value => {
     if (closed()) return;
-    try { await access.validateDelivery(method, frame?.params, value, client); if (closed()) return; client.send({ id, result: value }); }
+    try {
+      await access.validateDelivery(method, frame?.params, value, client);
+      if (closed()) return;
+      access.validateDeliveryNow(method, frame?.params, value, client);
+      client.send({ id, result: value });
+    }
     catch (error) { failed(error); }
   }, failed);
   return true;

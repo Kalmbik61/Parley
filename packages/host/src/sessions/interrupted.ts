@@ -5,7 +5,7 @@
  * всех» — поднимать без согласия человека нельзя.
  */
 
-import { PERMISSION_ANSWERED_EVENT, activityOf, type EventRecord, type WorkEntry } from '@parley/core';
+import { PERMISSION_ANSWERED_EVENT, activityOf, isGuestSession, type EventRecord, type WorkEntry } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 
 /** Хуки, которыми ход (или сама сессия) закончился штатно. */
@@ -59,6 +59,7 @@ export async function findInterrupted(
     // Архивную работу хост не поднимает до Reopen — предлагать её сессии некому.
     if (entry.map.work.status === 'archived') continue;
     for (const session of entry.map.sessions) {
+      if (isGuestSession(session)) continue;
       // Живые и закрытые не прерваны; `pending` ещё не начинала.
       if (session.lifecycle !== 'sleeping') continue;
       // Усыпил хост (спека сна агентов 4.1): процесс остановлен намеренно, пусть и посреди ожидания в wait_for, — это не

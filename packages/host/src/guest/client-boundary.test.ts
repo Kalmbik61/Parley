@@ -71,7 +71,7 @@ it('negotiates support on remote without exposing private methods and keeps gues
   const { client, hello } = await connect('guest', [GUEST_FEATURE]);
   expect(hello.error).toBeUndefined();
   expect(registered).toHaveLength(1);
-  for (const method of ['works.list', 'works.sync', 'feed.subscribe', 'pty.attach', 'permissions.resolve', 'guest.invite.create', 'guest.sessions.availability', 'guest.sessions.create', 'hello', 'unknown']) {
+  for (const method of ['works.list', 'works.sync', 'feed.subscribe', 'pty.attach', 'permissions.resolve', 'guest.invite.create', 'guest.sessions.availability', 'guest.sessions.create', 'guest.sessions.status', 'guest.sessions.finish', 'hello', 'unknown']) {
     client.send({ id: 2, method, params: { malformed: true } });
     expect(await client.next()).toMatchObject({ id: 2, error: { code: 'unknown_method' } });
   }
@@ -103,7 +103,7 @@ it('rejects unsupported or malformed guest hello rather than granting owner acce
 it('never exposes owner creation and availability to the phone role', async () => {
   const { connect } = await boot();
   const { client } = await connect('remote');
-  for (const [index, method] of ['guest.sessions.availability', 'guest.sessions.create', 'guest.chat.request'].entries()) {
+  for (const [index, method] of ['guest.sessions.availability', 'guest.sessions.create', 'guest.sessions.status', 'guest.sessions.finish', 'guest.chat.request'].entries()) {
     client.send({ id: index + 2, method, params: { projectPath: '/synthetic', workId: 'w-01', provider: 'claude' } });
     expect(await client.next()).toMatchObject({ id: index + 2, error: { code: 'unknown_method' } });
   }

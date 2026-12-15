@@ -9,6 +9,21 @@ const routeId = b64urlEncode(new Uint8Array(16).fill(3));
 const admission = { admissionId: 'a1', generation: 1 };
 const invitation = { ...admission, routeId, expiresAt: 1000, webOrigin: 'https://guest.example.test' };
 
+it('restricts guest lifecycle status and finish to strict owner refs with no local copy paths', () => {
+  for (const name of ['guest.sessions.status', 'guest.sessions.finish'] as const) {
+    const schema = protocol.guestOwnerMethodSchemas[name];
+    expect(schema).toBeDefined();
+    expect(schema.parse({ ref })).toEqual({ ref });
+    expect(schema.safeParse({ ref, branch: 'chosen-by-client' }).success).toBe(false);
+    expect(protocol.guestBridgeMethodSchemas).not.toHaveProperty(name);
+    expect(METHODS).not.toHaveProperty(name);
+    for (const stage of Object.values(REMOTE_STAGES)) expect(stage.methods).not.toContain(name);
+    const result = { state: 'closed', result: { state: 'recoverable', error: 'writers-not-stopped' }, continuation: { available: false, reason: 'History and result remain available' } };
+    expect(protocol.guestOwnerResultSchemas[name].parse(result)).toEqual(result);
+    expect(protocol.guestOwnerResultSchemas[name].safeParse({ ...result, result: { ...result.result, copyPath: '/private/clone' } }).success).toBe(false);
+  }
+});
+
 it('keeps owner and authenticated bridge chat requests in separate strict dictionaries', () => {
   const message = { type: 'chat.send', clientMsgId: 'retry1', text: 'Synthetic', attachmentIds: [] };
   const owner = protocol.guestOwnerMethodSchemas['guest.chat.request'];

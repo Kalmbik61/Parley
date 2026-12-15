@@ -8,13 +8,17 @@ const event = (name: string, notificationType: string | null = null): EventRecor
   notificationType,
 });
 
-const entryOf = (sessions: Array<{ id: string; lifecycle: string; autoSleep?: object | null; queued?: object | null }>): WorkEntry =>
+const entryOf = (sessions: Array<{ id: string; lifecycle: string; autoSleep?: object | null; queued?: object | null; guest?: object; guestLaunch?: object }>): WorkEntry =>
   ({
     projectPath: '/tmp/p',
     map: { work: { id: 'w-01' }, sessions },
   }) as unknown as WorkEntry;
 
 describe('findInterrupted', () => {
+  it('keeps a guest with an unrecoverable CLI out of the ordinary resume list', async () => {
+    const entry = entryOf([{ id: 's-guest', lifecycle: 'sleeping', guest: { state: 'revoked' } }, { id: 's-owner', lifecycle: 'sleeping' }]);
+    expect(await findInterrupted([entry], async () => [event('UserPromptSubmit')])).toEqual([{ projectPath: '/tmp/p', workId: 'w-01', sessionId: 's-owner' }]);
+  });
   it('9: журнал обрывается на UserPromptSubmit — в списке; на Stop — нет', async () => {
     const journals: Record<string, readonly EventRecord[] | null> = {
       // Прервана посреди хода.

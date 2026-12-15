@@ -49,12 +49,22 @@ export type GuestSessionChoice = z.infer<typeof guestSessionChoiceSchema>;
 export type GuestSessionCreate = z.infer<typeof guestSessionCreateSchema>;
 export type GuestSessionAvailability = z.infer<typeof guestSessionAvailabilitySchema>;
 
+export const guestSessionStatusSchema = z.strictObject({
+  state: z.enum(['prepared', 'issued', 'pending', 'shared', 'revoked', 'closed']),
+  result: z.strictObject({ state: z.enum(['none', 'capturing', 'recoverable', 'published', 'empty']),
+    branch: z.string().min(1).max(256).optional(), error: z.string().min(1).max(256).optional(), cleanup: z.enum(['pending', 'done']).optional() }),
+  continuation: z.strictObject({ available: z.boolean(), reason: z.string().min(1).max(4096).optional() }),
+  interruption: z.strictObject({ turnId: guestOpaqueIdSchema, outcome: z.enum(['sending', 'submitted', 'refused', 'unknown', 'done', 'interrupted', 'requested', 'not-active']) }).optional(),
+});
+
 /** Owner only. A prepared local guest record must exist; create/replace await the matching registration ack.
  * The returned URL is ephemeral and must not be broadcast, logged or persisted. Replace is pre-bind only. */
 export const guestOwnerMethodSchemas = {
   'guest.chat.request': z.strictObject({ ref, message: guestClientMessageSchema }),
   'guest.sessions.availability': guestSessionChoiceSchema,
   'guest.sessions.create': guestSessionCreateSchema,
+  'guest.sessions.status': z.strictObject({ ref }),
+  'guest.sessions.finish': z.strictObject({ ref }),
   'guest.invite.create': prepare,
   'guest.invite.replace': prepare,
   'guest.invite.status': z.strictObject({ ref }),
@@ -64,6 +74,8 @@ export const guestOwnerResultSchemas = {
   'guest.chat.request': guestServerMessageSchema,
   'guest.sessions.availability': guestSessionAvailabilitySchema,
   'guest.sessions.create': z.strictObject({ ref }),
+  'guest.sessions.status': guestSessionStatusSchema,
+  'guest.sessions.finish': guestSessionStatusSchema,
   'guest.invite.create': issued,
   'guest.invite.replace': issued,
   'guest.invite.status': z.union([

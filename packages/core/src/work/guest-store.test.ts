@@ -1,5 +1,6 @@
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { closeWorkDb, workDb, WORK_DB_FILE } from './db.js';
 import { addSession } from './map.js';
-import { createWork, readMap, updateMap, insertMigratedMap, deleteWorkFiles } from './store.js';
+import { createWork, readMap, updateMap, insertMigratedMap, deleteWorkFiles, workPaths } from './store.js';
+import { deleteSession } from './launch.js';
 import { createGuestStore, registerPreparedGuestSession, findGuestSession, findGuestAdmission, listBoundGuestRoutes } from './guest-store.js';
 
 const { DatabaseSync: Database } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
@@ -39,6 +41,7 @@ it('requires explicit preparation on a real session and preserves it through map
   await updateMap(project, ref.workId, map => { map.sessions[0]!.label = 'Renamed'; });
   expect(store.history()).toHaveLength(1);
   expect((await readMap(project, ref.workId)).sessions[0]!.guest).toEqual({ state: 'prepared' });
+  completeEmptyResult(store);
   await updateMap(project, ref.workId, map => { map.sessions = []; });
   expect(() => store.history()).toThrow();
   expect(workDb().prepare('SELECT * FROM guest_messages').all()).toEqual([]);
@@ -53,6 +56,86 @@ const setup = () => {
   const store = createGuestStore(prepared);
   return { prepared, store };
 };
+function completeEmptyResult(store: ReturnType<typeof createGuestStore>) {
+  store.beginResultCapture('synthetic-copy');
+  store.saveResult({ ...store.saveResultCapture(null), state: 'empty' });
+  store.saveResultCleanup('done');
+}
+
+it.each(['session', 'workspace', 'map'] as const)('refuses direct %s deletion until the guest result and cleanup are durable', async target => {
+  const { prepared } = setup();
+  const marker = path.join(workPaths(project, ref.workId).dir, 'synthetic-retained-result');
+  await writeFile(marker, 'synthetic result');
+  const remove = () => target === 'session' ? deleteSession(project, ref.workId, ref.sessionId)
+    : target === 'workspace' ? deleteWorkFiles(project, ref.workId)
+      : updateMap(project, ref.workId, map => { map.sessions = []; });
+  await expect(remove()).rejects.toThrow('guest-result-pending');
+  expect(findGuestSession(ref)).toEqual(prepared);
+  closeWorkDb();
+  const reopened = createGuestStore(prepared);
+  const captured = reopened.beginResultCapture('synthetic-copy');
+  const empty = reopened.saveResultCapture(null);
+  reopened.saveResult({ ...captured, ...empty, state: 'empty' });
+  await expect(remove()).rejects.toThrow('guest-result-pending');
+  expect((await lstat(marker)).isFile()).toBe(true);
+  reopened.saveResultCleanup('done');
+  await remove();
+  expect(findGuestSession(ref)).toBeNull();
+});
+
+it('allows normal session deletion and failed G08 creation before preparation', async () => {
+  await updateMap(project, ref.workId, map => { map.sessions[0]!.guest = { state: 'prepared' }; });
+  await deleteSession(project, ref.workId, ref.sessionId);
+  expect((await readMap(project, ref.workId)).sessions).toEqual([]);
+  await deleteWorkFiles(project, ref.workId);
+});
+
+it.each(['session', 'workspace', 'map'] as const)('retains an unregistered Host attempt on direct %s deletion', async target => {
+  await updateMap(project, ref.workId, map => {
+    map.sessions[0]!.guest = { state: 'closed' };
+    map.sessions[0]!.guestLaunch = { version: 1, copyId: 'guest-00000000-0000-4000-8000-000000000000', base: 'a'.repeat(40) };
+  });
+  const remove = () => target === 'session' ? deleteSession(project, ref.workId, ref.sessionId)
+    : target === 'workspace' ? deleteWorkFiles(project, ref.workId)
+      : updateMap(project, ref.workId, map => { map.sessions = []; });
+  await expect(remove()).rejects.toThrow('guest-result-pending');
+});
+
+it('registers recovery closed atomically and rejects a changed preparation or a duplicate copy', async () => {
+  const copyId = `guest-${randomUUID()}`;
+  await updateMap(project, ref.workId, map => {
+    map.sessions[0]!.guest = { state: 'prepared' };
+    map.sessions[0]!.guestLaunch = { version: 1, copyId, base: 'a'.repeat(40) };
+  });
+  const session = (await readMap(project, ref.workId)).sessions[0]!;
+  const recovery = { instanceId: randomUUID(), session };
+  await updateMap(project, ref.workId, map => { map.sessions[0]!.task = 'changed'; });
+  expect(() => registerPreparedGuestSession(ref, recovery)).toThrow('preparation-changed');
+  await updateMap(project, ref.workId, map => {
+    map.sessions[0]!.task = session.task;
+    const duplicate = addSession(map, { provider: 'codex', label: '', task: '' });
+    duplicate.guestLaunch = session.guestLaunch;
+  });
+  expect(() => registerPreparedGuestSession(ref, recovery)).toThrow('copy-conflict');
+  await updateMap(project, ref.workId, map => { delete map.sessions[1]!.guestLaunch; });
+  const prepared = registerPreparedGuestSession(ref, recovery);
+  expect(prepared.instanceId).toBe(recovery.instanceId);
+  const store = createGuestStore(prepared);
+  expect(store.state()).toMatchObject({ state: 'closed', result: { state: 'none', preparedRecovery: true } });
+  expect(() => store.issue(invitation())).toThrow();
+});
+
+it('reopens the transaction handle after a database close while workspace deletion waits for a lock', async () => {
+  const { prepared } = setup();
+  const other = new Database(path.join(root, 'home', WORK_DB_FILE));
+  other.exec('BEGIN IMMEDIATE');
+  const pending = deleteWorkFiles(project, ref.workId, { lockTimeoutMs: 1000 });
+  closeWorkDb();
+  other.exec('ROLLBACK');
+  other.close();
+  await expect(pending).rejects.toThrow('guest-result-pending');
+  expect(findGuestSession(ref)).toEqual(prepared);
+});
 
 it('persists turn identity, refuses prompt collisions and keeps late private replies private', () => {
   const { prepared, store } = setup();
@@ -255,6 +338,24 @@ it('scopes attachments to sender and published history; never accepts a filesyst
   expect(() => store.append({ ...ownerMessage('missing'), attachmentIds: ['missing'] })).toThrow('attachment-missing');
 });
 
+it('checkpoints the capture date, commit and cleanup independently across restart', () => {
+  const { prepared, store } = setup();
+  const start = store.beginResultCapture('synthetic-copy');
+  expect(start.captureAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+  const captured = store.saveResultCapture('a'.repeat(40));
+  expect(captured).toMatchObject({ captureAt: start.captureAt, commit: 'a'.repeat(40) });
+  expect(() => store.saveResultCapture('b'.repeat(40))).toThrow('capture-conflict');
+  closeWorkDb();
+  const resumed = createGuestStore(prepared);
+  expect(resumed.recover()).toMatchObject({ state: 'recoverable', commit: captured.commit, captureAt: start.captureAt });
+  expect(resumed.saveResult({ ...captured, state: 'published', branch: 'guest/synthetic-result' })).toMatchObject({ cleanup: 'pending' });
+  expect(resumed.saveResultCleanup('pending')).toMatchObject({ error: 'cleanup-incomplete', cleanup: 'pending' });
+  expect(resumed.saveResultCleanup('done')).toMatchObject({ state: 'published', commit: captured.commit, cleanup: 'done' });
+  expect(resumed.saveResultCleanup('done').error).toBeUndefined();
+  closeWorkDb();
+  expect(createGuestStore(prepared).state().result.cleanup).toBe('done');
+});
+
 it('survives restart, exposes only bound route candidates and recovers result without replay or a second publication', () => {
   const { prepared, store } = setup();
   const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
@@ -271,7 +372,7 @@ it('survives restart, exposes only bound route candidates and recovers result wi
   expect(recovered.recover().state).toBe('recoverable');
   expect(recovered.queue()).toEqual([]);
   expect(recovered.history()[1]!.queueState).toBe('interrupted');
-  const published = { state: 'published' as const, copyPath: path.join(root, 'synthetic-copy'), branch: 'guest/synthetic-result' };
+  const published = { ...recovered.state().result, state: 'published' as const, branch: 'guest/synthetic-result', cleanup: 'pending' as const };
   expect(recovered.saveResult(published)).toEqual(published);
   expect(recovered.saveResult({ ...published, branch: 'guest/second' })).toEqual(published);
   expect(recovered.beginResultCapture('another-copy')).toEqual(published);
@@ -288,6 +389,7 @@ it('isolates equal short ids across projects and workspaces, deletes the exact i
   expect(otherMap.work.id).toBe(ref.workId);
   expect(() => createGuestStore({ ...prepared, projectPath: otherProject }).history()).toThrow('session-missing');
   const old = (await readMap(project, ref.workId)).sessions[0]!;
+  completeEmptyResult(store);
   await updateMap(project, ref.workId, map => { map.sessions = []; });
   await updateMap(project, ref.workId, map => { map.sessions.push(old); });
   const fresh = registerPreparedGuestSession(ref);
@@ -419,6 +521,7 @@ it('isolates sessions in a second workspace and invalidates all old references a
   const secondStore = createGuestStore(secondRef); secondStore.append(ownerMessage('second-workspace'));
   expect(() => createGuestStore({ ...prepared, workId: second.work.id }).history()).toThrow('session-missing');
   const originalMap = { ...await readMap(project, ref.workId), messages: [] };
+  completeEmptyResult(store);
   await deleteWorkFiles(project, ref.workId);
   expect(findGuestAdmission(a.admissionId, a.generation)).toBeNull();
   expect(() => store.resume(a, key)).toThrow('session-missing');

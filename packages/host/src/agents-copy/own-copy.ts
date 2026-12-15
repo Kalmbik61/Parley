@@ -318,10 +318,19 @@ export async function changedFiles(input: { gitDir: string; base: string; commit
  * секрет в них положил не этот запуск. Строки идут файлом, а не аргументами: в списке процессов их не видно. Файла нет или он пуст —
  * искать нечего. Файл секретов — только обычный файл без ссылок: его пишет хост в папку попытки, куда агенту писать нельзя.
  */
-async function secretFiles(git: HostGit, gitDir: string, commit: string, secretsFile: string | undefined): Promise<string[]> {
-  if (secretsFile === undefined) return [];
+async function secretFiles(git: HostGit, gitDir: string, commit: string, secretsFile: string | undefined, required = false): Promise<string[]> {
+  if (secretsFile === undefined) {
+    if (required) throw new OwnCopyError('bad-input', 'The secrets file of this run is required.');
+    return [];
+  }
   let stat;
-  try { stat = await fs.lstat(secretsFile); } catch (error) { if (errnoCode(error) === 'ENOENT') return []; throw error; }
+  try { stat = await fs.lstat(secretsFile); } catch (error) {
+    if (errnoCode(error) === 'ENOENT') {
+      if (required) throw new OwnCopyError('bad-input', 'The secrets file of this run is missing.');
+      return [];
+    }
+    throw error;
+  }
   if (!stat.isFile() || stat.nlink !== 1) throw new OwnCopyError('bad-input', 'The secrets file of this run is not a regular file.');
   const secrets = (await fs.readFile(secretsFile, 'utf8')).split('\n').filter(Boolean);
   if (secrets.length === 0) return [];
@@ -371,7 +380,7 @@ async function secretFiles(git: HostGit, gitDir: string, commit: string, secrets
 const SECRET_GREP_BATCH = 200;
 
 export async function publishBranch(
-  input: { projectPath: string; gitDir: string; commit: string; branch: string; recordId: string; attempt: number; secretsFile?: string },
+  input: { projectPath: string; gitDir: string; commit: string; branch: string; recordId: string; attempt: number; secretsFile?: string; requireSecretsFile?: boolean },
   run: GitRunner = runGit,
 ): Promise<PublishResult> {
   checkIds(input.recordId, input.attempt);
@@ -383,7 +392,7 @@ export async function publishBranch(
     await git(['check-ref-format', branchRef]);
   } catch { throw new OwnCopyError('bad-input', `Invalid branch name: ${JSON.stringify(input.branch)}`); }
   await requireProjectRoot(git, input.projectPath);
-  const leaked = await secretFiles(git, input.gitDir, input.commit, input.secretsFile);
+  const leaked = await secretFiles(git, input.gitDir, input.commit, input.secretsFile, input.requireSecretsFile);
   if (leaked.length > 0) {
     const files = leaked.slice(0, 3).join(', ');
     throw new OwnCopyError('secret', leaked.length > 3 ? hostText('ownCopySecretMore', { files, more: leaked.length - 3 }) : hostText('ownCopySecret', { files }));

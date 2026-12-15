@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { closeWorkDb, createGuestStore, createPendingSession, createWork, findGuestSession, readMap, updateMap, workPaths } from '@parley/core';
+import { closeWorkDb, createGuestStore, createPendingSession, createWork, findGuestSession, readMap, updateMap, workDb, workPaths } from '@parley/core';
 import { guestOwnerMethodSchemas, METHODS } from '@parley/protocol';
 import type { GuestSessionCreate, SessionRef } from '@parley/protocol';
 import type { HostContext } from '../context.js';
@@ -15,6 +15,7 @@ import { createPtyManager } from '../pty/pty-manager.js';
 import { createSessionsService, type SessionsFeedOptions } from '../sessions/sessions-service.js';
 import { createGuestAccess } from './access.js';
 import type { GuestSessionRuntime } from './session.js';
+import * as guestSessions from './session.js';
 
 const exec = promisify(execFile);
 let root: string;
@@ -31,7 +32,7 @@ let pty: ReturnType<typeof createPtyManager>;
 let access: ReturnType<typeof createGuestAccess>;
 let unwatch: ReturnType<typeof vi.fn>;
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'guest-session-'));
+  root = await realpath(await mkdtemp(path.join(tmpdir(), 'guest-session-')));
   const projectPath = path.join(root, 'project');
   await mkdir(projectPath);
   vi.stubEnv('PARLEY_HOME', path.join(root, 'home'));
@@ -145,6 +146,22 @@ it.each(['prepare', 'spawn'] as const)('cleans only this attempt after %s failur
   expect(await copies()).toEqual(['unrelated']);
   expect(await readFile(path.join(rootCopies, 'unrelated', 'keep'), 'utf8')).toBe('keep');
 });
+it.each([false, true])('rolls back only its prepared instance after a journal failure when reap failure is %s', async reapFailure => {
+  workDb().exec(`CREATE TRIGGER synthetic_preparation_failure BEFORE INSERT ON guest_messages
+    BEGIN SELECT RAISE(ABORT, 'synthetic preparation write failure'); END`);
+  failReap = reapFailure;
+  if (reapFailure) {
+    await expect(service.createGuest(input)).rejects.toMatchObject({ data: { reason: 'cleanup_incomplete' } });
+    const session = (await readMap(input.projectPath, input.workId)).sessions[0]!;
+    expect(findGuestSession({ ...input, sessionId: session.id })).not.toBeNull();
+    expect(await copies()).toEqual([session.guestLaunch!.copyId]);
+  } else {
+    await expect(service.createGuest(input)).rejects.toThrow('synthetic preparation write failure');
+    expect((await readMap(input.projectPath, input.workId)).sessions).toEqual([]);
+    expect(await copies()).toEqual([]);
+    expect(workDb().prepare('SELECT 1 FROM guest_sessions').all()).toEqual([]);
+  }
+});
 it('rejects unavailable combinations and archived projects before creating resources', async () => {
   readiness = false;
   expect(await service.guestAvailability(choice())).toEqual({ available: false, reason: 'Synthetic isolated profile unavailable' });
@@ -239,7 +256,7 @@ it('retains the failed creation record and copy when resolved stop reports reap.
   const ref = { projectPath: input.projectPath, workId: input.workId, sessionId: sessions[0]!.id };
   expect(service.ownReapFailure(ref)).toBe('Synthetic reap failure');
   expect(await copies()).toEqual([sessions[0]!.guestLaunch!.copyId]);
-  expect(findGuestSession(ref)).toBeNull();
+  expect(createGuestStore(findGuestSession(ref)!).state().state).toBe('closed');
   expect(sessions[0]!.guest?.state).toBe('closed');
   readiness = true;
   await expect(service.launch(ref, 'resume')).rejects.toThrow();
@@ -250,6 +267,23 @@ it('does not publish a live PTY whose Chat readiness was not confirmed', async (
   await expect(service.createGuest(input)).rejects.toThrow();
   expect((await readMap(input.projectPath, input.workId)).sessions).toEqual([]);
   expect(await copies()).toEqual([]);
+});
+it('retains a failed creation before G04 as an owner-only closed instance', async () => {
+  failReap = true;
+  invalidateOnStart = true;
+  await expect(service.createGuest(input)).rejects.toMatchObject({ data: { reason: 'cleanup_incomplete' } });
+  const map = await readMap(input.projectPath, input.workId);
+  const ref = { projectPath: input.projectPath, workId: input.workId, sessionId: map.sessions[0]!.id };
+  const receipt = await readFile(path.join(path.dirname(path.dirname(map.sessions[0]!.workspace!.path)), 'guest-preparation.json'), 'utf8');
+  expect(receipt).not.toContain(input.prompt);
+  await guestSessions.recoverPreparedGuestSessions([{ projectPath: input.projectPath, map }]);
+  const recovered = findGuestSession(ref)!;
+  expect(recovered).not.toBeNull();
+  expect(createGuestStore(recovered).state().state).toBe('closed');
+  expect(() => createGuestStore(recovered).issue({ guestName: 'Guest', expiresAt: Date.now() + 10000, webOrigin: 'https://guest.example.test' })).toThrow();
+  await expect(service.launch(ref, 'resume')).rejects.toThrow();
+  await guestSessions.recoverPreparedGuestSessions([{ projectPath: input.projectPath, map }]);
+  expect(findGuestSession(ref)).toEqual(recovered);
 });
 it('public launch cannot activate a valid pending guest marker without G04 registration', async () => {
   const original = await service.createGuest(input);

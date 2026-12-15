@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { addRoom, addSession, createWork, readMap, readWorksIndex, transitionSession, updateMap, workPaths } from '@parley/core';
+import { addRoom, addSession, createGuestStore, createWork, readMap, readWorksIndex, registerPreparedGuestSession, transitionSession, updateMap, workPaths } from '@parley/core';
 import { COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE } from '@parley/protocol';
 import { connectRaw, hello, holdDatabase, removeHome, tempHome, waitConnected } from '../../test/helpers.js';
 import type { RawMessage, TestClient } from '../../test/helpers.js';
@@ -44,6 +44,42 @@ afterEach(async () => {
 });
 
 describe('works.create / works.delete', () => {
+  it('keeps ordinary owner methods available when an unfinished guest copy is invalid at startup', async () => {
+    const home = await tempHome(); homes.push(home);
+    const dir = await project();
+    const previousHome = process.env['PARLEY_HOME'];
+    process.env['PARLEY_HOME'] = home;
+    let workId = '';
+    let sessionId = '';
+    let registeredId = '';
+    try {
+      const map = await createWork(dir, { title: 'Synthetic retained guest' }); workId = map.work.id;
+      await updateMap(dir, workId, current => {
+        const session = addSession(current, { provider: 'claude', label: 'Guest', task: '' }); sessionId = session.id;
+        session.guest = { state: 'prepared' };
+        session.guestLaunch = { version: 1, copyId: 'guest-11111111-1111-1111-1111-111111111111', base: 'a'.repeat(40) };
+        session.workspace = { kind: 'clone', path: path.join(dir, 'invalid-copy'), sha: 'a'.repeat(40), branch: 'invalid-copy' };
+        registeredId = addSession(current, { provider: 'claude', label: 'Registered guest', task: '' }).id;
+      });
+      const registered = registerPreparedGuestSession({ projectPath: dir, workId, sessionId: registeredId });
+      createGuestStore(registered).issue({ guestName: 'Guest', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
+    } finally {
+      if (previousHome === undefined) delete process.env['PARLEY_HOME']; else process.env['PARLEY_HOME'] = previousHome;
+    }
+    const running = await startHost({ home }); hosts.push(running);
+    const client = connectRaw(hostPaths(home).socket);
+    try {
+      await waitConnected(client.socket);
+      await hello(client, await readFile(hostPaths(home).token, 'utf8'));
+      client.send({ id: 1, method: 'guest.invite.create', params: { ref: { projectPath: dir, workId, sessionId }, guestName: 'Guest', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' } });
+      expect((await reply(client, 1)).error).toBeDefined();
+      client.send({ id: 3, method: 'guest.invite.status', params: { ref: { projectPath: dir, workId, sessionId: registeredId } } });
+      expect(await reply(client, 3)).toMatchObject({ result: { state: 'revoked' } });
+      client.send({ id: 2, method: 'works.list', params: {} });
+      expect(await reply(client, 2)).toMatchObject({ id: 2, result: { entries: expect.any(Array) } });
+    } finally { client.close(); }
+  });
+
   it('works.create заводит каталог и строку работы в базе', async () => {
     const { home, token } = await boot();
     const dir = await project();

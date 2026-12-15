@@ -84,7 +84,10 @@ import { createHostContext } from './context.js';
 import type { Handler, HostContext, RequestInfo } from './context.js';
 import { createGuestAccess } from './guest/access.js';
 import { createGuestConversation } from './guest/conversation.js';
-import { findGuestSession, isGuestSession } from '@parley/core';
+import { createGuestLifecycle, guestCopyPath } from './guest/lifecycle.js';
+import { recoverPreparedGuestSessions } from './guest/session.js';
+import { createGuestStore, findGuestSession, isGuestSession } from '@parley/core';
+import { guestPtyWriter } from './pty/pty-manager.js';
 import { createHostServer } from './server.js';
 import { HostError } from './errors.js';
 import { createLog } from './log.js';
@@ -939,6 +942,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         && promptSession(request.ref)?.scheduledAgent === true)) void hookJournal.append(request.ref, request.body);
       if (guestRuntime.hasRun?.(request.ref) === true) {
         guestConversation.onHook(request.ref, request.body);
+        if (findGuestSession(request.ref)) guestLifecycle.onTurnChanged(request.ref);
         feedService.onHook(request);
         return;
       }
@@ -1360,6 +1364,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     return ptyManager.get(ref)?.guest === true || (session !== undefined && isGuestSession(session));
   };
   const guestSender = createGuestSender({ pty: ptyManager, activity: activityService, wake: wakeService, isGuest,
+    canDeliver: (ref, input) => { guestAccessRef.current?.refresh(); return guestConversation.canDeliver(ref, input.id); },
     switching: ref => sessionsService.exclusive.held(ref) });
   const guestConversation = createGuestConversation({
     send: guestSender,
@@ -1369,11 +1374,43 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     containsSecret: (ref, bytes) => guestRuntime.containsSecret?.(ref, bytes) === true,
     onError: (ref, error) => log.warn('Guest conversation queue failed', { ref, error: String(error) }),
   });
+  // Settings validation can revoke persisted routes during access construction.
+  const guestAccessRef: { current?: ReturnType<typeof createGuestAccess> } = {};
+  let guestRecoveryReady = options.guestPreparedFixture !== undefined;
+  let guestRecoveryPending = !guestRecoveryReady;
+  const guestLifecycle = createGuestLifecycle({
+    refs: () => worksService.snapshot().entries.flatMap(entry => entry.map.sessions.flatMap(session => {
+      const ref = findGuestSession({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id });
+      return ref ? [ref] : [];
+    })),
+    copyPath: guestCopyPath,
+    cleanup(ref) {
+      guestAccessRef.current?.closeRoutes(ref);
+      guestConversation.cleanupAttachments(ref, { allDrafts: true });
+    },
+    stopWriters: ref => sessionsService.stopGuestWriters(ref),
+    canContinue(ref) {
+      const handle = ptyManager.get(ref);
+      const turn = createGuestStore(ref).turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome));
+      const ownerDraft = turn?.author.kind === 'owner' && ['sending', 'submitted'].includes(turn.outcome);
+      return handle?.guest === true && (!handle.hasDraft() || ownerDraft) && guestRuntime.hasRun?.(ref) === true && guestRuntime.isReady(ref);
+    },
+    interrupt(ref, id) {
+      const turn = guestConversation.currentTurn(ref);
+      if (turn?.id !== id || turn.author.kind !== 'guest' || turn.promptId === null || turn.outcome !== 'submitted'
+        || ptyManager.get(ref)?.guest !== true || guestRuntime.hasRun?.(ref) !== true) return 'not-active';
+      guestPtyWriter(ptyManager)(ref, '\x03');
+      return 'requested';
+    },
+  });
   activityService.onChange(ref => { if (isGuest(ref)) guestConversation.onReady(ref); });
   ptyManager.on('output', ref => { if (isGuest(ref)) guestConversation.onReady(ref); });
   const guestSend: Handler<'pty.send'> = async (params, request) => {
     if (request.client.role !== undefined || !params.submit || params.intent !== undefined) throw new HostError('conflict', 'Guest Chat requires an ordinary local message');
-    await sessionsService.verifyGuest(params.ref);
+    if (findGuestSession(params.ref) && createGuestStore(findGuestSession(params.ref)!).state().state === 'revoked') {
+      const continuation = guestLifecycle.status(params.ref).continuation;
+      if (!continuation.available) throw new HostError('conflict', continuation.reason ?? 'This CLI cannot be continued safely');
+    } else await sessionsService.verifyGuest(params.ref);
     const ref = findGuestSession(params.ref);
     if (!ref) throw new HostError('conflict', 'Guest Chat is unavailable');
     const result = await guestConversation.request(ref, { type: 'chat.send', clientMsgId: randomUUID(), text: params.text, attachmentIds: [] });
@@ -2058,7 +2095,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   }
   health.start();
   handle.context.onShutdown(async () => health.stop());
-  const guestAccess = createGuestAccess({ sessions: sessionsService, ...(options.guestPreparedFixture === undefined ? { conversation: guestConversation } : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) });
+  const guestAccess = createGuestAccess({ sessions: sessionsService, lifecycle: guestLifecycle, recoveryReady: () => guestRecoveryReady, recoveryPending: () => guestRecoveryPending, ...(options.guestPreparedFixture === undefined ? { conversation: guestConversation } : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) });
+  guestAccessRef.current = guestAccess;
   handle.context.onShutdown(async () => guestAccess.stop());
   const server = createHostServer({
     guestAccess,
@@ -2194,6 +2232,21 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // пустая таблица иначе сошла бы за «работ нет» и окно не показало бы причину (`works-unreadable`).
   const worksFailure = migration.unreadable ?? startFailure;
   if (worksFailure === null) {
+    if (options.guestPreparedFixture === undefined) {
+      let recovered = true;
+      try { await recoverPreparedGuestSessions(worksService.snapshot().entries); }
+      catch (error) {
+        recovered = false;
+        log.error('guest preparation recovery incomplete; copies retained', { error: String(error) });
+      }
+      try { await guestLifecycle.recover(); }
+      catch (error) {
+        recovered = false;
+        log.error('guest recovery incomplete; access remains closed', { error: String(error) });
+      }
+      guestRecoveryReady = recovered;
+      guestRecoveryPending = false;
+    }
     // Журналы хуков спящих и закрытых сессий сжимаются здесь: сверка живости прошла, а читателей журнала (список
     // прерванных ниже, служба активности и будильник позже) ещё нет — позиции их массивов события не сдвинутся. Срок
     // ограничен `JOURNAL_ROTATE_BUDGET_MS`, остаток доберётся следующий старт.
@@ -2232,6 +2285,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       log.warn('board dispatcher: start failed', { error: String(error) });
     }
   } else {
+    guestRecoveryPending = false;
     // Первое чтение отказало (битый works-index.json — спека 10, «Карта повреждена»): сбой не
     // фатален — хост остаётся, отказывается от снимка и показывает ошибку, а не падает в цикл
     // перезапусков окна. Снимок замораживается пустым (наблюдатели закрыты): ответ методов снимка

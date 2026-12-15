@@ -372,6 +372,21 @@ export const UPSERT_ENTRY = `INSERT INTO entries (project_path, work_id, kind, k
   ON CONFLICT (project_path, work_id, kind, key) DO UPDATE SET ord = excluded.ord, json = excluded.json`;
 export const DELETE_ENTRY =
   'DELETE FROM entries WHERE project_path = ? AND work_id = ? AND kind = ? AND key = ?';
+
+/** Проверка на том же соединении и под тем же замком, что и каскадное удаление. */
+function requireSavedGuestResults(db: DatabaseSync, projectPath: string, workId: string, sessionId?: string): void {
+  const pending = sql(db, `SELECT 1 FROM guest_sessions WHERE project_path = ? AND work_id = ?
+    AND (? IS NULL OR session_id = ?)
+    AND (COALESCE(json_extract(result_json, '$.state'), '') NOT IN ('published', 'empty')
+      OR COALESCE(json_extract(result_json, '$.cleanup'), '') != 'done') LIMIT 1`)
+    .get(projectPath, workId, sessionId ?? null, sessionId ?? null);
+  if (pending) throw new Error('guest-result-pending');
+  const unregistered = sql(db, `SELECT 1 FROM entries e WHERE e.project_path = ? AND e.work_id = ? AND e.kind = 'session'
+    AND (? IS NULL OR e.key = ?) AND json_type(e.json, '$.guest') IS NOT NULL AND json_type(e.json, '$.guestLaunch') IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM guest_sessions g WHERE g.project_path = e.project_path AND g.work_id = e.work_id AND g.session_id = e.key) LIMIT 1`)
+    .get(projectPath, workId, sessionId ?? null, sessionId ?? null);
+  if (unregistered) throw new Error('guest-result-pending');
+}
 const INSERT_WORK = `INSERT INTO works (project_path, id, title, status, updated_at, version, work_json, extra_json)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
 /** Запись только писем: от них зависят `updated_at` и `work_json` (`updatedAt`, `messageSeq`); название, статус и `extra` те же. */
@@ -810,12 +825,15 @@ export async function deleteWorkFiles(
   workId: string,
   { lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS }: WriteOptions = {},
 ): Promise<void> {
-  const db = storeDb();
-  const version = await retryLocked(lockTimeoutMs, (sliceMs) => writeTransaction(db, lockTimeoutMs, () => {
-    const last = versionOf(db, projectPath, workId);
-    sql(db, 'DELETE FROM works WHERE project_path = ? AND id = ?').run(projectPath, workId);
-    return last;
-  }, sliceMs));
+  const version = await retryLocked(lockTimeoutMs, (sliceMs) => {
+    const db = storeDb();
+    return writeTransaction(db, lockTimeoutMs, () => {
+      requireSavedGuestResults(db, projectPath, workId);
+      const last = versionOf(db, projectPath, workId);
+      sql(db, 'DELETE FROM works WHERE project_path = ? AND id = ?').run(projectPath, workId);
+      return last;
+    }, sliceMs);
+  });
   mapCache.delete(cacheKey(projectPath, workId));
   // Снятие — тоже запись базы: без события хост этого процесса не узнал бы об удалении (файлов, за которыми он следил, нет).
   if (version !== undefined) emitMapWritten({ projectPath, workId, version, removed: true });
@@ -1233,6 +1251,9 @@ export function applyMapUpdate(
     // Сдвиг `updatedAt` — после проверки на пустоту: пустая запись его не трогает (спека хранилища 6.2).
     const next = mapToRows(current, previous.index);
     const diff = diffRows(previous, next);
+    for (const gone of diff.deletes) {
+      if (gone.kind === 'session') requireSavedGuestResults(db, projectPath, workId, gone.key);
+    }
     // Строки карты изменились — до проверки на пустоту и до `touch`: сдвиг `updatedAt` запись структурной не делает.
     const structural = diff.upserts.length > 0 || diff.deletes.length > 0 || diff.workChanged;
     if (!structural && !wrote()) {

@@ -25,6 +25,8 @@ import type { GrokRuntimeState, GrokSessions } from '../grok/sessions.js';
 import {
   addSystemMessage,
   findGuestSession,
+  createGuestStore,
+  ownSandboxRunService,
   appendAgentBinding,
   applyAgentSwitch,
   BRANCH_PREFIX,
@@ -176,7 +178,7 @@ import { serialized } from '../methods/custom-providers.js';
 import { createCodexToolsProbe, type CodexToolsProbe } from '../own-sandbox/codex-tools.js';
 import { cliErrorLine, OWN_FIRST_TURN_MS, OWN_OUTPUT_TAIL, type OwnRunFault } from '../own-sandbox/run-fault.js';
 import {
-  dropPreparedRun, OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, parleyCodeRoots, prepareOwnSandboxRun,
+  dropPreparedRun, OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, ownSandboxRunId, parleyCodeRoots, prepareOwnSandboxRun,
   type OwnSandboxGate, type OwnSandboxRun, type OwnSandboxRunInput,
 } from '../own-sandbox/run.js';
 import { STATE_HOME_DIR } from '../agents-copy/own-copy.js';
@@ -206,6 +208,9 @@ import type { SwarmSpawn } from '../swarms/spawn.js';
 import { createSkillInstaller } from './agent-skills.js';
 import { findInterrupted } from './interrupted.js';
 import { createGuestSession, guestAvailability, guestRole, guestUnavailable, verifyGuestSession, type GuestSessionRuntime } from '../guest/session.js';
+import { guestCopyPath } from '../guest/lifecycle.js';
+import { reapOwnSandbox } from '../pty/own-reaper.js';
+import type { GuestSessionRef } from '@parley/core';
 import type { GuestSessionChoice, GuestSessionCreate, GuestSessionAvailability } from '@parley/protocol';
 import { resolveModelChoice } from './model-choice.js';
 import { LOOPBACK_KEY_PLACEHOLDER, providerLaunchEnv } from './provider-env.js';
@@ -410,6 +415,8 @@ export interface SessionsService {
   guestAvailability(input: GuestSessionChoice): Promise<GuestSessionAvailability>;
   createGuest(input: GuestSessionCreate): Promise<SessionRef>;
   verifyGuest(ref: SessionRef): Promise<void>;
+  /** Fail closed unless the current and previous Host's sandbox writers are proved absent. */
+  stopGuestWriters(ref: GuestSessionRef): Promise<void>;
   /**
    * `prompt` — указатель первым ходом `resume`; `model` и `effort` перекрывают выбор из карты. `held` — запуск Codex
    * остановлен до согласия на папку (карточка заведена, бюджет не занят, ничего не создано); `queued` — машине тесно:
@@ -1346,6 +1353,8 @@ export function createSessionsService(
   ): Promise<{ outcome: LaunchOutcome; heldKind?: 'folder-trust' | 'project-mcp' }> {
     const key = refKey(ref);
     await afterSweep(ref);
+    const preparedGuest = findGuestSession(ref);
+    if (preparedGuest && createGuestStore(preparedGuest).state().state === 'closed') throw guestUnavailable('Finish has closed this guest session');
     if (launching.has(key) || closing.has(key) || grokTransfers.has(key)) return { outcome: 'started' };
     const live = pty.get(ref);
     if (live !== undefined) {
@@ -2214,6 +2223,8 @@ export function createSessionsService(
             env.QWEN_CODE_TRUSTED_FOLDERS_PATH = file;
           }
           validateSpawnBudget(command, args, env, await spawnLimits());
+          if (guest && (stoppedWhileStarting.has(key) || closing.has(key)
+            || findGuestSession(ref) && createGuestStore(findGuestSession(ref)!).state().state === 'closed')) throw guestUnavailable('Guest startup was stopped');
           if (timerStart) await verifyTimer();
           gitWriteGrants.set(key, Boolean(session.provider === 'codex' && !session.workspace && session.worktree &&
             plan.args.some(arg => arg.startsWith('sandbox_workspace_write.writable_roots='))));
@@ -3680,6 +3691,8 @@ export function createSessionsService(
   }
 
   async function close(ref: SessionRef, by?: 'human'): Promise<void> {
+    const current = (await readMap(ref.projectPath, ref.workId)).sessions.find(s => s.id === ref.sessionId);
+    if (findGuestSession(ref) || current && isGuestSession(current)) throw guestUnavailable('Use guest.sessions.finish to preserve the guest history and result');
     const key = refKey(ref);
     closing.add(key);
     try {
@@ -3701,6 +3714,13 @@ export function createSessionsService(
   }
 
   async function del(ref: SessionRef, force = false): Promise<void> {
+    const guest = findGuestSession(ref);
+    const current = (await readMap(ref.projectPath, ref.workId)).sessions.find(s => s.id === ref.sessionId);
+    if (!guest && current && isGuestSession(current)) throw guestUnavailable('The guest result must remain available for recovery');
+    if (guest) {
+      const result = createGuestStore(guest).state().result;
+      if (!['published', 'empty'].includes(result.state) || result.cleanup !== 'done') throw guestUnavailable('Finish and preserve the guest result before deleting the session');
+    }
     await afterSweep(ref);
     await stop(ref);
     // Worktree — рабочая копия на диске, а не только запись в карте: грязную
@@ -3721,7 +3741,10 @@ export function createSessionsService(
         throw error;
       }
     }
-    await deleteSession(ref.projectPath, ref.workId, ref.sessionId);
+    await deleteSession(ref.projectPath, ref.workId, ref.sessionId).catch(error => {
+      if (error instanceof Error && error.message === 'guest-result-pending') throw guestUnavailable('Finish and preserve the guest result before deleting the session');
+      throw error;
+    });
     kimiClaims.delete(refKey(ref));
     if (check) await checkGit(ref);
     gitWriteGrants.delete(refKey(ref));
@@ -3777,6 +3800,29 @@ export function createSessionsService(
       },
     }),
     verifyGuest: async ref => { await verifyGuestSession(ref, guestChecks); },
+    async stopGuestWriters(ref) {
+      const key = refKey(ref);
+      const copy = guestCopyPath(ref);
+      if (createGuestStore(ref).state().state !== 'closed') throw guestUnavailable('The guest write gate is still open');
+      closing.add(key);
+      try {
+        stoppedWhileStarting.add(key);
+        await stop(ref);
+        if (launching.has(key) || pty.get(ref) !== undefined || ownSandboxRuns.has(key) || feed.guestRuntime?.hasRun?.(ref) === true) throw guestUnavailable('Guest writers are still active');
+        // Derive the same run label even when a previous capture already removed the attempt.
+        const root = await realpath(workPaths(ref.projectPath, ref.workId).dir);
+        const attempt = path.join(root, path.relative(workPaths(ref.projectPath, ref.workId).dir, path.dirname(copy)));
+        const reaped = await reapOwnSandbox(ownSandboxRunService(ownSandboxRunId(attempt)));
+        if (!reaped.ok) { ownReapFailures.set(key, reaped.error); throw guestUnavailable('Guest writers could not be reaped'); }
+        ownReapFailures.delete(key);
+        if (launching.has(key) || pty.get(ref) !== undefined || feed.guestRuntime?.hasRun?.(ref) === true) throw guestUnavailable('Guest writers are still active');
+        await updateMap(ref.projectPath, ref.workId, map => {
+          const session = map.sessions.find(s => s.id === ref.sessionId);
+          if (!session || findGuestSession(ref)?.instanceId !== ref.instanceId) throw guestUnavailable('The guest instance changed during stop');
+          if (session.lifecycle !== 'closed') transitionSession(map, ref.sessionId, 'closed');
+        });
+      } finally { closing.delete(key); }
+    },
     grokSetOwner,
     checkWorktreeGit,
     ownReapFailure: (ref) => ownReapFailures.get(refKey(ref)) ?? null,

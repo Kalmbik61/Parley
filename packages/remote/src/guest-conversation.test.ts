@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createConnection, type Socket } from 'node:net';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -56,7 +56,7 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     await relay?.close(); relay = undefined;
   });
 
-  it('creates the selected guest agent, keeps preparation private, delivers both authors and revokes', async () => {
+  it('creates the selected agent, shares verified material and edits, then revokes and returns one local branch', async () => {
     expect(process.platform).toBe('darwin');
     const cli = await realpath(await findRunnerBinary('claude'));
     root = await realpath(await mkdtemp('/tmp/guest-c-'));
@@ -77,6 +77,17 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     await git('add', 'tracked.txt', '.gitignore');
     await git('commit', '-q', '-m', 'Synthetic fixture');
     await writeFile(path.join(projectPath, 'untracked-private.txt'), 'SYNTHETIC_UNCOMMITTED_OWNER_FILE');
+    await writeFile(path.join(projectPath, 'tracked.txt'), 'SYNTHETIC_OWNER_DIRTY\n');
+    const ownerState = async () => ({
+      head: (await git('rev-parse', 'HEAD')).stdout,
+      branch: (await git('symbolic-ref', 'HEAD')).stdout,
+      status: (await git('status', '--porcelain=v1', '--untracked-files=all')).stdout,
+      tracked: await readFile(path.join(projectPath, 'tracked.txt'), 'utf8'),
+      untracked: await readFile(path.join(projectPath, 'untracked-private.txt'), 'utf8'),
+      ignore: await readFile(path.join(projectPath, '.gitignore'), 'utf8'),
+    });
+    const ownerBefore = await ownerState();
+    expect((await git('for-each-ref', '--format=%(refname)', 'refs/heads/guest/')).stdout).toBe('');
     const work = await createWork(projectPath, { title: 'Synthetic guest conversation' });
     await mkdir(path.join(home, 'desktop'), { recursive: true });
     await mkdir(path.join(home, 'remote'), { recursive: true });
@@ -105,6 +116,12 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     const attachmentId = 'synthetic-guest-material';
     const attachmentText = 'SYNTHETIC_ATTACHMENT_TURN';
     const attachmentFinal = 'SYNTHETIC_ATTACHMENT_VERIFIED';
+    const editText = 'Add the comment # SYNTHETIC_GUEST_FIX to tracked.txt in your isolated copy.';
+    const editCommand = "printf '# SYNTHETIC_GUEST_FIX\\n' >> tracked.txt";
+    const editFinal = 'SYNTHETIC_GUEST_EDIT_DONE';
+    const privateText = 'SYNTHETIC_PRIVATE_CONTINUATION';
+    const privateFinal = 'SYNTHETIC_PRIVATE_CONTINUATION_REPLY';
+    const fixed = 'initial\n# SYNTHETIC_GUEST_FIX\n';
     let materialPath: string | undefined;
     lab.script([async () => { await privatePending; return { text: PRIVATE_REPLY }; }, ...finals.map(text => ({ text })), async () => {
       const prompt = (await hookEvents()).filter(event => event.hook_event_name === 'UserPromptSubmit').at(-1)!;
@@ -113,7 +130,7 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
       expect(path.dirname(materialPath)).toBe(path.join(runs[0]!.attempt, 'guest-input'));
       expect(path.basename(materialPath)).toMatch(/^[A-Za-z0-9_-]{32}\.txt$/);
       return claudeShell(`/usr/bin/wc -c < '${materialPath}' && /usr/bin/shasum -a 256 < '${materialPath}'`);
-    }, { text: attachmentFinal }]);
+    }, { text: attachmentFinal }, claudeShell(editCommand), { text: editFinal }, { text: privateFinal }]);
     host = await startHost({ home, limits: { codexRoot: path.join(userHome, '.codex/sessions') },
       probeVersion: async command => command === 'claude' ? probeCliVersion(command) : null,
       ownSandbox: { userHome, gate: { reaperReady: async () => true, probesBlock: async () => null },
@@ -155,6 +172,7 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     const session = (await readMap(projectPath, ref.workId)).sessions.find(item => item.id === ref.sessionId)!;
     expect(session).toMatchObject({ provider: 'claude', role: choice.role, model: 'sonnet', effort: 'medium', task: PRIVATE_PROMPT, guest: { state: 'prepared' } });
     await expect(readFile(path.join(runs[0]!.cwd, 'untracked-private.txt'))).rejects.toThrow();
+    expect(await readFile(path.join(runs[0]!.cwd, 'tracked.txt'), 'utf8')).toBe('initial\n');
     await expect.poll(() => lab!.requests.length, { timeout: 30_000 }).toBe(1);
     expect(JSON.stringify(lab.requests[0])).toContain('You are the debugger.');
     expect(JSON.stringify(lab.requests[0])).toContain(PRIVATE_PROMPT);
@@ -205,6 +223,17 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     const store = createGuestStore(prepared);
     const hookEvents = async () => (await readFile(path.join(workPaths(projectPath, ref.workId).events, `${ref.sessionId}.jsonl`), 'utf8'))
       .trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
+    const allowPendingCommand = async (command: string) => {
+      const snapshot = await rpc('feed.snapshot', { ref }) as Results['feed.snapshot'];
+      const pending = snapshot.items.filter(item => item.kind === 'permission' && item.state === 'pending');
+      if (!pending.length) return;
+      expect(pending).toHaveLength(1);
+      const permission = pending[0]!;
+      expect(permission).toMatchObject({ toolName: 'Bash', toolInput: { command } });
+      if (permission.kind !== 'permission') throw new Error('Expected a permission card');
+      expect(await rpc('feed.decide', { ref, cardId: permission.cardId, decision: { kind: 'permission', behavior: 'allow' } }))
+        .toMatchObject({ applied: true });
+    };
     expect(store.state().sharedSeq).toBeNull();
     expect(JSON.stringify(await history(ownerChat))).toContain(PRIVATE_PROMPT);
     releasePrivate!();
@@ -290,19 +319,8 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     expect(Buffer.from(ownerMaterial.data)).toEqual(material);
     expect(createHash('sha256').update(ownerMaterial.data).digest('hex')).toBe(digest);
     await vi.waitFor(async () => {
-      const snapshot = await rpc('feed.snapshot', { ref }) as Results['feed.snapshot'];
-      const pending = snapshot.items.filter(item => item.kind === 'permission' && item.state === 'pending');
-      if (pending.length) {
-        expect(pending).toHaveLength(1);
-        expect(materialPath).toBeTruthy();
-        const permission = pending[0]!;
-        expect(permission).toMatchObject({ toolName: 'Bash', toolInput: {
-          command: `/usr/bin/wc -c < '${materialPath}' && /usr/bin/shasum -a 256 < '${materialPath}'`,
-        } });
-        if (permission.kind !== 'permission') throw new Error('Expected a permission card');
-        expect(await rpc('feed.decide', { ref, cardId: permission.cardId, decision: { kind: 'permission', behavior: 'allow' } }))
-          .toMatchObject({ applied: true });
-      }
+      expect(materialPath).toBeTruthy();
+      await allowPendingCommand(`/usr/bin/wc -c < '${materialPath}' && /usr/bin/shasum -a 256 < '${materialPath}'`);
       expect((await history(guest)).filter(item => item.replyTo === attachmentAck.id)).toEqual([
         expect.objectContaining({ author: expect.objectContaining({ kind: 'agent' }), text: attachmentFinal }),
       ]);
@@ -331,27 +349,115 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     expect(agentRead).toMatch(new RegExp(`\\b${material.length}\\b`));
     expect(agentRead).toContain(digest);
     expect(attachmentEvents.find(event => event.hook_event_name === 'Stop' && event.prompt_id === attachmentTurn.promptId)?.last_assistant_message).toBe(attachmentFinal);
+
+    // G12: правка настоящим CLI по гостевому ходу, затем приватное продолжение и возврат результата.
+    const editAck = await guest({ type: 'chat.send', clientMsgId: 'synthetic-edit-turn', text: editText, attachmentIds: [] });
+    expect(editAck).toMatchObject({ type: 'chat.ack' });
+    if (editAck.type !== 'chat.ack') throw new Error('Guest edit must be acknowledged');
+    await vi.waitFor(async () => {
+      await allowPendingCommand(editCommand);
+      expect((await history(guest)).filter(item => item.replyTo === editAck.id)).toEqual([
+        expect.objectContaining({ author: expect.objectContaining({ kind: 'agent' }), text: editFinal }),
+      ]);
+    }, { timeout: 30_000, interval: 100 });
+    expect(await readFile(path.join(runs[0]!.cwd, 'tracked.txt'), 'utf8')).toBe(fixed);
+    expect(await ownerState()).toEqual(ownerBefore);
+    const withEdit = await history(guest);
+    expect(withEdit).toHaveLength(9);
+    expect(withEdit.slice(0, withMaterial.length)).toEqual(withMaterial);
+    expect(withEdit.find(item => item.id === editAck.id)).toMatchObject({ author: { kind: 'guest', name: 'Synthetic guest' }, text: editText, delivery: 'done' });
+    expect((await history(ownerChat)).filter(item => item.seq >= boundary[0]!.seq)).toEqual(withEdit);
+    const editTurn = store.turns().find(turn => turn.seq === editAck.seq)!;
+    expect(editTurn).toMatchObject({ outcome: 'done' });
+    expect(JSON.stringify(lab.requests[5])).toContain(editTurn.id);
+    expect(lab.requests).toHaveLength(7);
+
+    const record = records.get(invitation.routeId)!;
+    expect(record).not.toHaveProperty('psk');
+    expect(await rpc('guest.invite.revoke', { ref })).toEqual({ ok: true });
+    await expect(channel.receive(2000)).rejects.toThrow('guest');
+    await expect(guest(historyRequest)).rejects.toThrow('guest');
+    await expect(connectGuest(platform, keys, record, origin)).rejects.toThrow('guest');
+    expect(await rpc('guest.invite.status', { ref })).toMatchObject({ state: 'revoked' });
+    expect(await rpc('guest.sessions.status', { ref })).toMatchObject({ state: 'revoked', continuation: { available: true }, result: { state: 'none' } });
+    const privateAck = await ownerChat({ type: 'chat.send', clientMsgId: 'synthetic-private-turn', text: privateText, attachmentIds: [] });
+    expect(privateAck).toMatchObject({ type: 'chat.ack' });
+    if (privateAck.type !== 'chat.ack') throw new Error('Private owner turn must be acknowledged');
+    await vi.waitFor(async () => {
+      expect((await history(ownerChat)).filter(item => item.replyTo === privateAck.id)).toEqual([
+        expect.objectContaining({ author: expect.objectContaining({ kind: 'agent' }), text: privateFinal }),
+      ]);
+    }, { timeout: 30_000, interval: 100 });
+    const privateHistory = await history(ownerChat);
+    expect(privateHistory.find(item => item.id === privateAck.id)).toMatchObject({ author: { kind: 'owner' }, text: privateText, delivery: 'done' });
+    expect(runs).toHaveLength(1);
+    expect(lab.requests).toHaveLength(8);
+    const privateTurn = store.turns().find(turn => turn.seq === privateAck.seq)!;
+    expect(privateTurn).toMatchObject({ outcome: 'done' });
+    expect(JSON.stringify(lab.requests[7])).toContain(privateTurn.id);
+    await vi.waitFor(async () => expect((await hookEvents()).filter(event => event.hook_event_name === 'Stop')).toHaveLength(6), { timeout: 5000 });
+    const completedEvents = await hookEvents();
+    const completedPrompts = completedEvents.filter(event => event.hook_event_name === 'UserPromptSubmit');
+    expect(completedPrompts).toHaveLength(6);
+    expect(completedPrompts.every(event => typeof event.session_id === 'string' && event.session_id.length > 0)).toBe(true);
+    expect(new Set(completedPrompts.map(event => event.session_id)).size).toBe(1);
+    for (const [turn, text] of [[editTurn, editFinal], [privateTurn, privateFinal]] as const) {
+      expect(completedEvents.find(event => event.hook_event_name === 'Stop' && event.prompt_id === turn.promptId)?.last_assistant_message).toBe(text);
+    }
+
+    const finished = await rpc('guest.sessions.finish', { ref }) as GuestOwnerResults['guest.sessions.finish'];
+    const branch = `guest/${session.guestLaunch!.copyId.slice('guest-'.length)}`;
+    expect(finished).toMatchObject({ state: 'closed', result: { state: 'published', branch, cleanup: 'done' }, continuation: { available: false } });
+    expect(await rpc('guest.sessions.status', { ref })).toEqual(finished);
+    expect((await readMap(projectPath, ref.workId)).sessions.find(item => item.id === ref.sessionId)?.lifecycle).toBe('closed');
+    const branches = (await git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/guest/')).stdout;
+    const commit = (await git('rev-parse', branch)).stdout.trim();
+    expect(branches).toBe(`refs/heads/${branch} ${commit}\n`);
+    expect((await git('rev-list', '--count', `${ownerBefore.head.trim()}..${branch}`)).stdout.trim()).toBe('1');
+    expect((await git('rev-parse', `${branch}^`)).stdout).toBe(ownerBefore.head);
+    expect((await git('ls-tree', '-r', '--name-only', branch)).stdout).toBe('.gitignore\ntracked.txt\n');
+    expect((await git('show', `${branch}:tracked.txt`)).stdout).toBe(fixed);
+    const resultPatch = (await git('diff', ownerBefore.head.trim(), branch)).stdout;
+    expect(resultPatch).toContain('+# SYNTHETIC_GUEST_FIX');
+    expect(resultPatch).not.toContain('SYNTHETIC_OWNER_DIRTY');
+    expect(resultPatch).not.toContain('SYNTHETIC_UNCOMMITTED_OWNER_FILE');
+    expect(resultPatch).not.toContain(material.toString());
+    for (const removed of [runs[0]!.attempt, runs[0]!.cwd, runs[0]!.state, materialPath!]) {
+      await expect(lstat(removed)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    expect(await ownerState()).toEqual(ownerBefore);
+    expect(await rpc('guest.sessions.finish', { ref })).toEqual(finished);
+    expect((await git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/guest/')).stdout).toBe(branches);
+    expect((await git('rev-parse', branch)).stdout.trim()).toBe(commit);
+    expect(await ownerState()).toEqual(ownerBefore);
+    expect(await history(ownerChat)).toEqual(privateHistory);
+    const retainedMaterial = await createGuestAttachments(ownerChat).get(attachmentId);
+    expect(Buffer.from(retainedMaterial.data)).toEqual(material);
+    expect(createHash('sha256').update(retainedMaterial.data).digest('hex')).toBe(digest);
+    await expect(connectGuest(platform, keys, record, origin)).rejects.toThrow('guest');
+    expect(lab.requests).toHaveLength(8);
     for (const localPath of [root, materialPath!, runs[0]!.attempt]) {
       expect(guestBytes.join('\n')).not.toContain(localPath);
       expect(ownerChatBytes.join('\n')).not.toContain(localPath);
+      expect(JSON.stringify(finished)).not.toContain(localPath);
+      expect(resultPatch).not.toContain(localPath);
     }
     expect(lab.requests.every(request => claudeTools(request).every(tool => !tool.startsWith('mcp__')))).toBe(true);
     expect(new Set(lab.hits.map(hit => hit.authorization).filter(Boolean))).toEqual(new Set([`Bearer ${FAKE_TOKEN}`]));
     const hostKeys = JSON.parse(await readFile(path.join(home, 'remote/keys.json'), 'utf8')) as { hsPriv: string };
-    const record = records.get(invitation.routeId)!;
-    expect(record).not.toHaveProperty('psk');
     const guestPayloads = guestBytes.join('\n');
-    const secrets = [PRIVATE_PROMPT, PRIVATE_REPLY, FAKE_TOKEN, hostKeys.hsPriv, invitation.psk, record.privateKey,
+    const secrets = [PRIVATE_PROMPT, PRIVATE_REPLY, privateText, privateFinal, FAKE_TOKEN, hostKeys.hsPriv, invitation.psk, record.privateKey,
       await readFile(host.paths.token, 'utf8'), runs[0]!.env.PARLEY_HOOK_TOKEN!, projectPath, userHome, runs[0]!.state];
-    for (const secret of secrets) { expect(secret).toBeTruthy(); expect(guestPayloads).not.toContain(secret); }
+    for (const secret of secrets) {
+      expect(secret).toBeTruthy();
+      expect(guestPayloads).not.toContain(secret);
+      expect(JSON.stringify(finished)).not.toContain(secret);
+      expect(resultPatch).not.toContain(secret);
+    }
     const relayPayloads = Buffer.concat(observed);
     expect(observed.some(bytes => bytes.includes(Buffer.from('guest.register')))).toBe(true);
-    for (const secret of [...secrets, SHARED_TEXT, ...finals, attachmentText, attachmentFinal, materialPath!, digest, ...chunks.map(item => item.data)]) expect(relayPayloads.includes(Buffer.from(secret))).toBe(false);
+    for (const secret of [...secrets, SHARED_TEXT, ...finals, attachmentText, attachmentFinal, editText, editFinal, materialPath!, digest, ...chunks.map(item => item.data)]) expect(relayPayloads.includes(Buffer.from(secret))).toBe(false);
     for (const secret of [hostKeys.hsPriv, invitation.psk, record.privateKey]) expect(relayPayloads.includes(Buffer.from(secret, 'base64url'))).toBe(false);
-    expect(await rpc('guest.invite.revoke', { ref })).toEqual({ ok: true });
-    await expect(channel.receive(2000)).rejects.toThrow('guest');
-    await expect(connectGuest(platform, keys, record, origin)).rejects.toThrow('guest');
-    expect(await rpc('guest.invite.status', { ref })).toMatchObject({ state: 'revoked' });
     expect(await readFile(path.join(home, 'remote/devices.json'), 'utf8')).toBe('{"v":1,"devices":[]}\n');
   }, 120_000);
 });

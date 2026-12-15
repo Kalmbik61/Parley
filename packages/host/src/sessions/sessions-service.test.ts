@@ -17,6 +17,8 @@ import {
   codexModelsFile,
   createPendingSession,
   createWork,
+  createGuestStore,
+  registerPreparedGuestSession,
   createWorktree,
   ownDenyRules,
   grantTrust,
@@ -59,6 +61,7 @@ import type { SessionsFeedOptions, SessionsService } from './sessions-service.js
 import type { OwnSandboxRun, OwnSandboxRunInput } from '../own-sandbox/run.js';
 import { OWN_FIRST_TURN_MS } from '../own-sandbox/run-fault.js';
 import { makeCopy } from '../agents-copy/own-copy.js';
+import * as guestReaper from '../pty/own-reaper.js';
 
 const STUB = fileURLToPath(new URL('../../test/stub-agent.mjs', import.meta.url));
 const QWEN_STUB = fileURLToPath(new URL('../../test/stub-qwen-agent.mjs', import.meta.url));
@@ -179,6 +182,43 @@ afterEach(async () => {
   worksServices = [];
   // Процессы стаба после выхода ещё дописывают карту и журнал; повторы убирают гонку «каталог не пуст».
   await rm(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+it.each([true, false])('preserves an unfinished guest result on ordinary close and forced delete (registered: %s)', async registered => {
+  const map = await createWork(project, { title: 'Synthetic guest' });
+  let sessionId = '';
+  await updateMap(project, map.work.id, current => { const session = addSession(current, { provider: 'claude', label: 'Guest', task: '' }); sessionId = session.id; session.guest = { state: 'prepared' }; });
+  const target = { projectPath: project, workId: map.work.id, sessionId };
+  const ref = registered ? registerPreparedGuestSession(target) : target;
+  const pty = createPtyManager(fakeHost());
+  const sessions = createSessionsService(fakeHost(), fakeWorks(), pty, fakeActivity());
+  await expect(sessions.close(ref)).rejects.toMatchObject({ code: 'conflict' });
+  await expect(sessions.delete(ref, true)).rejects.toMatchObject({ code: 'conflict' });
+  if ('instanceId' in ref) expect(createGuestStore(ref).state().result.state).toBe('none');
+  expect((await readMap(project, map.work.id)).sessions.find(s => s.id === sessionId)?.lifecycle).not.toBe('closed');
+});
+
+it('requires a successful fresh guest reaper after a closed checkpoint, even with no live PTY', async () => {
+  const map = await createWork(project, { title: 'Synthetic guest' });
+  const copyId = 'guest-11111111-1111-1111-1111-111111111111';
+  const clone = path.join(workPaths(project, map.work.id).dir, 'agent-copies', copyId, '1', 'clone');
+  let sessionId = '';
+  await updateMap(project, map.work.id, current => {
+    const session = addSession(current, { provider: 'claude', label: 'Guest', task: '' }); sessionId = session.id;
+    session.guest = { state: 'prepared' }; session.guestLaunch = { version: 1, copyId, base: 'a'.repeat(40) };
+    session.workspace = { kind: 'clone', path: clone, sha: 'a'.repeat(40), branch: `parley/guest/${copyId}` };
+  });
+  const ref = registerPreparedGuestSession({ projectPath: project, workId: map.work.id, sessionId });
+  createGuestStore(ref).beginResultCapture(clone);
+  const reaper = vi.spyOn(guestReaper, 'reapOwnSandbox').mockResolvedValue({ ok: false, error: 'Synthetic reap failure' });
+  const sessions = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+  await expect(sessions.stopGuestWriters(ref)).rejects.toMatchObject({ code: 'conflict' });
+  expect(sessions.ownReapFailure(ref)).toBe('Synthetic reap failure');
+  reaper.mockResolvedValue({ ok: true, killed: 0, left: 0 });
+  await expect(sessions.stopGuestWriters(ref)).resolves.toBeUndefined();
+  expect(reaper).toHaveBeenCalledTimes(2);
+  expect(sessions.ownReapFailure(ref)).toBeNull();
+  expect((await readMap(project, map.work.id)).sessions.find(s => s.id === sessionId)?.lifecycle).toBe('closed');
 });
 
 async function tempArgsFile(): Promise<string> {

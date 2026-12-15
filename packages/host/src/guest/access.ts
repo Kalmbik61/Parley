@@ -15,6 +15,7 @@ import type { Client } from '../client.js';
 import { HostError } from '../errors.js';
 
 import type { SessionsService } from '../sessions/sessions-service.js';
+import type { GuestLifecycle } from './lifecycle.js';
 type Store = ReturnType<typeof createGuestStore>;
 type Route = { registration?: { requestId: string; client: Client; epoch: number }; confirmed?: boolean; ref: GuestSessionRef; admission: GuestAdmission; store: Store };
 type Pending = { route: Route; epoch: number; client: Client; resolve: (url: string) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
@@ -35,8 +36,9 @@ const conversationReply = (raw: unknown): GuestServerMessage => {
 };
 
 /** Host authority; neither invitation URLs nor PSKs are retained here. */
-export function createGuestAccess(options: { home?: string; timeoutMs?: number; sessions?: Pick<SessionsService, 'guestAvailability' | 'createGuest' | 'verifyGuest'>; conversation?: GuestConversation; verifyPreparedFixture?: (ref: SessionRef) => void | Promise<void>; audit?: (outcome: string, admissionId: string) => void } = {}) {
+export function createGuestAccess(options: { home?: string; timeoutMs?: number; sessions?: Pick<SessionsService, 'guestAvailability' | 'createGuest' | 'verifyGuest'>; conversation?: GuestConversation; lifecycle?: Pick<GuestLifecycle, 'revoke' | 'status' | 'finish'>; recoveryReady?: () => boolean; recoveryPending?: () => boolean; verifyPreparedFixture?: (ref: SessionRef) => void | Promise<void>; audit?: (outcome: string, admissionId: string) => void } = {}) {
   const verify = (ref: SessionRef) => {
+    if (options.recoveryReady?.() === false) throw unavailable();
     if (options.verifyPreparedFixture) return options.verifyPreparedFixture(ref);
     if (!options.sessions) throw unavailable();
     return options.sessions.verifyGuest(ref);
@@ -89,6 +91,14 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
       client.send({ event: 'guest.route.remove', data: { requestId, admissionId: route.admission.admissionId, generation: route.admission.generation, routeId: route.admission.routeId } } as never);
     }
   };
+  const revoke = (target: { ref: GuestSessionRef; store: Store }) => {
+    try {
+      if (options.lifecycle) options.lifecycle.revoke(target.ref);
+      else target.store.revoke();
+    } finally {
+      for (const route of [...tracked.values()]) if (route.ref.instanceId === target.ref.instanceId) remove(route);
+    }
+  };
   const track = (route: Route, authorized = true) => {
     const oldTimer = expiries.get(route.admission.admissionId);
     if (oldTimer) clearTimeout(oldTimer);
@@ -97,7 +107,7 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
     const expire = () => {
       const remaining = route.admission.expiresAt - Date.now();
       if (remaining > 0) { expiries.set(route.admission.admissionId, setTimeout(expire, Math.min(remaining, 2147483647))); return; }
-      try { if (route.store.currentAdmission()?.admissionId === route.admission.admissionId) route.store.revoke(); audit('expired', route.admission.admissionId); } catch { /* Store failure never permits admission. */ } finally { remove(route); }
+      try { if (route.store.currentAdmission()?.admissionId === route.admission.admissionId) revoke(route); audit('expired', route.admission.admissionId); } catch { audit('cleanup-incomplete', route.admission.admissionId); } finally { remove(route); }
     };
     const timer = setTimeout(expire, Math.min(Math.max(1, route.admission.expiresAt - Date.now()), 2147483647));
     timer.unref();
@@ -115,14 +125,14 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
     const all = new Map([...tracked].map(([id, r]) => [id, r]));
     invalidate();
     for (const item of listBoundGuestRoutes(0)) all.set(item.admission.admissionId, { ...item, store: createGuestStore(item.ref) });
-    for (const route of all.values()) { route.store.revoke(); remove(route); audit('revoked', route.admission.admissionId); }
+    for (const route of all.values()) { try { revoke(route); } catch { audit('cleanup-incomplete', route.admission.admissionId); } finally { remove(route); } audit('revoked', route.admission.admissionId); }
   };
   const checkSettings = () => {
     if (tracked.size === 0 && pending.size === 0) return;
     const current = settings();
     for (const route of tracked.values()) {
       if (current !== null && route.admission.accessEpoch === current) continue;
-      try { if (route.store.currentAdmission()?.admissionId === route.admission.admissionId) route.store.revoke(); audit('revoked', route.admission.admissionId); } catch { /* Admission checks remain closed. */ }
+      try { if (route.store.currentAdmission()?.admissionId === route.admission.admissionId) revoke(route); audit('revoked', route.admission.admissionId); } catch { audit('cleanup-incomplete', route.admission.admissionId); }
       remove(route);
     }
     if (current === null && ready) invalidate();
@@ -131,7 +141,32 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
   checkSettings();
   const watch = setInterval(checkSettings, 250);
   watch.unref();
+  const validateDeliveryNow = (method: string, raw: unknown, value: unknown, sender: Client) => {
+    if (sender.role === 'guest' && sender !== client) throw unavailable();
+    const result = value as { ok?: boolean; admissionId?: string; generation?: number; routes?: Array<{ admissionId: string; generation: number; guestKey: string }> };
+    const validate = (id: string, generation: number, guestKey?: string) => {
+      const route = routes.get(id);
+      if (!ready || !route?.confirmed || route.admission.generation !== generation || route.admission.expiresAt <= Date.now() || settings() !== route.admission.accessEpoch) throw unavailable();
+      const current = route.store.currentAdmission();
+      if (current?.admissionId !== id || !['issued', 'bound'].includes(current.state)) throw unavailable();
+      if (guestKey) route.store.resume(route.admission, guestKey);
+      if (settings() !== route.admission.accessEpoch || route.admission.expiresAt <= Date.now()) throw unavailable();
+    };
+    if (method === 'guest.invite.create' || method === 'guest.invite.replace') validate(result.admissionId!, result.generation!);
+    if ((method === 'guest.admission.bind' || method === 'guest.admission.check') && result.ok || method === 'guest.chat.request' && sender.role === 'guest') {
+      const proof = raw as { admissionId: string; generation: number; guestKey: string };
+      validate(proof.admissionId, proof.generation, proof.guestKey);
+    }
+    if (method === 'guest.route.registered') {
+      const proof = raw as { admissionId: string; generation: number };
+      validate(proof.admissionId, proof.generation);
+    }
+    if (method === 'guest.bridge.status') for (const route of result.routes ?? []) validate(route.admissionId, route.generation, route.guestKey);
+  };
   return {
+    validateDeliveryNow,
+    refresh: checkSettings,
+    closeRoutes(ref: GuestSessionRef) { for (const route of [...tracked.values()]) if (route.ref.instanceId === ref.instanceId) remove(route); },
     attach(next: Client) {
       if (client && client !== next) { const previous = client; invalidate(); previous.close(); }
       client = next;
@@ -144,32 +179,16 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
     async validateDelivery(method: string, raw: unknown, value: unknown, sender: Client) {
       if (sender.role === 'guest' && sender !== client) throw unavailable();
       const result = value as { ok?: boolean; admissionId?: string; generation?: number; routes?: Array<{ admissionId: string; generation: number; guestKey: string }> };
-      const validate = (id: string, generation: number, guestKey?: string) => {
-        const route = routes.get(id);
-        if (!ready || !route?.confirmed || route.admission.generation !== generation || route.admission.expiresAt <= Date.now() || settings() !== route.admission.accessEpoch) throw unavailable();
-        const current = route.store.currentAdmission();
-        if (current?.admissionId !== id || !['issued', 'bound'].includes(current.state)) throw unavailable();
-        if (guestKey) route.store.resume(route.admission, guestKey);
-        if (settings() !== route.admission.accessEpoch || route.admission.expiresAt <= Date.now()) throw unavailable();
-      };
       const ids = method === 'guest.bridge.status' ? (result.routes ?? []).map(route => route.admissionId)
         : method === 'guest.invite.create' || method === 'guest.invite.replace' ? [result.admissionId!]
-        : method === 'guest.route.registered' || ['guest.admission.bind', 'guest.admission.check'].includes(method) && result.ok ? [(raw as { admissionId: string }).admissionId] : [];
+        : method === 'guest.route.registered' || ['guest.admission.bind', 'guest.admission.check'].includes(method) && result.ok
+          || method === 'guest.chat.request' && sender.role === 'guest' ? [(raw as { admissionId: string }).admissionId] : [];
       for (const id of ids) {
         const route = routes.get(id);
         if (!route) throw unavailable();
         const checked = verify(route.ref); if (checked) await checked;
       }
-      if (method === 'guest.invite.create' || method === 'guest.invite.replace') validate(result.admissionId!, result.generation!);
-      if ((method === 'guest.admission.bind' || method === 'guest.admission.check') && result.ok) {
-        const proof = raw as { admissionId: string; generation: number; guestKey: string };
-        validate(proof.admissionId, proof.generation, proof.guestKey);
-      }
-      if (method === 'guest.route.registered') {
-        const proof = raw as { admissionId: string; generation: number };
-        validate(proof.admissionId, proof.generation);
-      }
-      if (method === 'guest.bridge.status') for (const route of result.routes ?? []) validate(route.admissionId, route.generation, route.guestKey);
+      validateDeliveryNow(method, raw, value, sender);
     },
     async owner(method: GuestOwnerMethodName, raw: unknown): Promise<unknown> {
       checkSettings();
@@ -177,19 +196,32 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
       const parsed = schema.safeParse(raw);
       if (!parsed.success) throw new HostError('bad_request', 'Invalid guest request');
       if (method === 'guest.sessions.availability') {
+        if (options.recoveryReady?.() === false) return { available: false, reason: 'Guest lifecycle recovery is still pending' };
         if (!options.sessions) return { available: false, reason: 'The isolated interactive guest adapter is not ready' };
         return options.sessions.guestAvailability(guestOwnerMethodSchemas[method].parse(raw));
       }
       if (method === 'guest.sessions.create') {
+        if (options.recoveryReady?.() === false) throw unavailable();
         if (!options.sessions) throw unavailable();
         return { ref: await options.sessions.createGuest(guestOwnerMethodSchemas[method].parse(raw)) };
+      }
+      if (method === 'guest.sessions.status' || method === 'guest.sessions.finish') {
+        if (!options.lifecycle) throw unavailable();
+        if (method === 'guest.sessions.finish' && options.recoveryPending?.() === true) throw new HostError('conflict', 'Guest lifecycle recovery is still pending');
+        const { ref } = guestOwnerMethodSchemas[method].parse(raw);
+        return method === 'guest.sessions.status' ? options.lifecycle.status(ref) : options.lifecycle.finish(ref);
       }
       if (method === 'guest.chat.request') {
         const { ref, message } = guestOwnerMethodSchemas[method].parse(raw);
         const target = resolve(ref);
-        const checked = verify(ref); if (checked) await checked;
+        const history = message.type === 'chat.history' || message.type === 'guest.resume' || message.type === 'attachment.get';
+        const revoked = target.store.state().state === 'revoked';
+        const continuation = !history && revoked ? options.lifecycle?.status(ref).continuation : undefined;
+        if (continuation?.available === false) throw new HostError('conflict', continuation.reason ?? 'This CLI cannot be continued safely');
+        const privateContinuation = continuation?.available === true;
+        if (!history && !privateContinuation) { const checked = verify(ref); if (checked) await checked; }
         const result = options.conversation ? await options.conversation.request(target.ref, message) : fixtureReply(message);
-        const deliveryCheck = verify(ref); if (deliveryCheck) await deliveryCheck;
+        if (!history && !privateContinuation) { const deliveryCheck = verify(ref); if (deliveryCheck) await deliveryCheck; }
         if (findGuestSession(ref)?.instanceId !== target.ref.instanceId) throw unavailable();
         return conversationReply(result);
       }
@@ -206,7 +238,7 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
       const target = resolve(params.ref);
       if (method === 'guest.invite.revoke') {
         const a = target.store.currentAdmission();
-        target.store.revoke();
+        revoke(target);
         if (a) { remove({ ...target, admission: a }); audit('revoked', a.admissionId); }
         return { ok: true };
       }
@@ -244,13 +276,14 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         unsupported = status.available && !status.relaySupported;
         if (!status.available && !status.relaySupported) { revokeAll(); return { routes: [] }; }
         invalidate();
+        if (options.recoveryReady?.() === false) return { routes: [] };
         if (!status.available || !status.relaySupported) return { routes: [] };
         if (settings() === null) return { routes: [] };
         ready = true;
         const restored = [];
         for (const item of listBoundGuestRoutes()) {
           const store = createGuestStore(item.ref);
-          try { const checked = verify(item.ref); if (checked) await checked; if (item.admission.accessEpoch !== settings()) { store.revoke(); continue; } store.resume(item.admission, item.admission.guestKey!); track({ ...item, store, confirmed: true }); restored.push({ ...routeFields(item.admission), guestKey: item.admission.guestKey! }); } catch { /* A candidate is not authority. */ }
+          try { const checked = verify(item.ref); if (checked) await checked; if (item.admission.accessEpoch !== settings()) { revoke({ ...item, store }); continue; } store.resume(item.admission, item.admission.guestKey!); track({ ...item, store, confirmed: true }); restored.push({ ...routeFields(item.admission), guestKey: item.admission.guestKey! }); } catch { /* A candidate is not authority. */ }
         }
         return { routes: restored };
       }
@@ -323,7 +356,7 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         route.store.gate(route.admission, proof.guestKey);
         const a = method === 'guest.admission.bind' ? route.store.bind(route.admission, proof.guestKey) : { ...route.store.resume(route.admission, proof.guestKey), firstBinding: false };
         options.conversation?.onBound(route.ref, routeFields(route.admission), proof.guestKey);
-        if (settings() !== route.admission.accessEpoch) { route.store.revoke(); remove(route); return { ok: false, code: 'unavailable' }; }
+        if (settings() !== route.admission.accessEpoch) { revoke(route); remove(route); return { ok: false, code: 'unavailable' }; }
         requireBridge(sender);
         if (routes.get(proof.admissionId) !== route) throw unavailable();
         route.store.resume(route.admission, proof.guestKey);
