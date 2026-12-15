@@ -15,6 +15,102 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('отложенная диагностика временного профиля', () => {
+  it('выключает сбор, очищает журнал и позднее тело; Page остаётся доступен', async () => {
+    const t = setup(); await t.inspector.ready(7);
+    t.dbg.emit('message', {}, 'Runtime.consoleAPICalled', log('synthetic private'));
+    let answer!: (value: unknown) => void;
+    t.dbg.sendCommand.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const body = t.inspector.responseBody(7, 'request', 1000);
+    const stopped = t.inspector.stopCapture(7);
+    expect(t.inspector.snapshot(7)).toBeNull();
+    answer({ body: 'synthetic late response' });
+    await expect(body).resolves.toBeNull(); await stopped;
+    expect(t.dbg.sendCommand.mock.calls.map(([method]) => method)).toEqual(expect.arrayContaining(['Runtime.disable', 'Log.disable', 'Network.disable']));
+    expect(t.dbg.sendCommand).not.toHaveBeenCalledWith('Page.disable', undefined);
+    const frame = vi.fn(); t.inspector.onEvent(7, 'Page.screencastFrame', frame);
+    t.dbg.emit('message', {}, 'Page.screencastFrame', {}); expect(frame).toHaveBeenCalledTimes(1);
+    t.dbg.emit('message', {}, 'Runtime.consoleAPICalled', log('after disable'));
+    await t.inspector.startCapture(7);
+    expect(t.inspector.snapshot(7)?.console).toEqual([]);
+    t.contents.emit('destroyed');
+  });
+
+  it.each(['Runtime.discardConsoleEntries', 'Network.enable'])('stopCapture отменяет незавершённый startCapture в %s; новый сбор работает', async method => {
+    const guest = fakeGuest(17);
+    const inspector = createInspector({ fromId: () => guest.contents as unknown as WebContents, capture: false });
+    inspector.attach(guest.contents as unknown as WebContents); await inspector.ready(17);
+    let answer!: (value: unknown) => void; let reached!: () => void;
+    const waiting = new Promise<void>(r => { reached = r; });
+    guest.dbg.sendCommand.mockImplementation((name) => name === method ? new Promise(resolve => { answer = resolve; reached(); }) : Promise.resolve({}));
+    const start = inspector.startCapture(17); await waiting;
+    await inspector.stopCapture(17); answer({}); await start;
+    expect(inspector.snapshot(17)).toBeNull();
+    guest.dbg.sendCommand.mockImplementation(async () => ({}));
+    await inspector.startCapture(17);
+    guest.dbg.emit('message', {}, 'Runtime.consoleAPICalled', log('fresh'));
+    expect(inspector.snapshot(17)?.console.map(e => e.text)).toEqual(['fresh']);
+    guest.contents.emit('destroyed');
+  });
+
+  it('Input.dispatchTouchEvent разрешён, произвольные команды по-прежнему закрыты', async () => {
+    const t = setup(); await t.inspector.ready(7);
+    await expect(t.inspector.send(7, 'Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })).resolves.toEqual({});
+    expect(cdpCallAllowed('Runtime.evaluate')).toBe(false);
+    t.contents.emit('destroyed');
+  });
+
+  it('не выдаёт позднее тело ответа после уничтожения страницы', async () => {
+    const t = setup();
+    await t.inspector.ready(7);
+    let answer: (value: unknown) => void = () => {};
+    t.dbg.sendCommand.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const body = t.inspector.responseBody(7, 'synthetic', 1000);
+    t.contents.emit('destroyed');
+    answer({ body: 'synthetic private response', base64Encoded: false });
+    await expect(body).resolves.toBeNull();
+  });
+
+  it('не отдаёт диагностические события подписчикам до согласия, но передаёт кадры Page', async () => {
+    const guest = fakeGuest(17);
+    const inspector = createInspector({ fromId: () => guest.contents as unknown as WebContents, capture: false });
+    inspector.attach(guest.contents as unknown as WebContents);
+    const network = vi.fn(); const frame = vi.fn();
+    inspector.onEvent(17, 'Network.requestWillBeSent', network);
+    inspector.onEvent(17, 'Page.screencastFrame', frame);
+    guest.dbg.emit('message', {}, 'Network.requestWillBeSent', request('before', APP));
+    guest.dbg.emit('message', {}, 'Page.screencastFrame', {});
+    expect(network).not.toHaveBeenCalled();
+    expect(frame).toHaveBeenCalledTimes(1);
+    guest.contents.emit('destroyed');
+  });
+
+  it('до явного действия включает только Page, не хранит события; после действия видит только свой журнал', async () => {
+    const guest = fakeGuest(17, 'https://site.example/');
+    const other = fakeGuest(18);
+    const inspector = createInspector({ fromId: (id) => id === 17 ? guest.contents as unknown as WebContents : null, capture: false });
+    inspector.attach(guest.contents as unknown as WebContents);
+    await inspector.ready(17);
+    expect(guest.dbg.sendCommand.mock.calls).toEqual([['Page.enable', undefined]]);
+    guest.dbg.emit('message', {}, 'Runtime.consoleAPICalled', log('before'));
+    guest.dbg.emit('message', {}, 'Network.requestWillBeSent', request('before', APP));
+    expect(inspector.snapshot(17)).toBeNull();
+    await expect(inspector.startCapture(other.contents.id)).rejects.toThrow();
+    await inspector.startCapture(17);
+    expect(guest.dbg.sendCommand.mock.calls.slice(1, 3)).toEqual([['Runtime.discardConsoleEntries', undefined], ['Log.clear', undefined]]);
+    guest.dbg.emit('message', {}, 'Runtime.consoleAPICalled', log('after'));
+    expect(inspector.snapshot(17)?.console.map((entry) => entry.text)).toEqual(['after']);
+    expect(inspector.snapshot(17)?.network).toEqual([]);
+    const commandCount = guest.dbg.sendCommand.mock.calls.length;
+    await inspector.startCapture(17);
+    expect(guest.dbg.sendCommand.mock.calls).toHaveLength(commandCount);
+    guest.contents.emit('destroyed');
+    expect(inspector.snapshot(17)).toBeNull();
+    expect(guest.dbg.listenerCount('message')).toBe(0);
+    expect(guest.dbg.listenerCount('detach')).toBe(0);
+  });
+});
+
 /** Часы теста: пачки и тайм-ауты команд идут по ним, без настоящего времени. */
 function fakeClock() {
   let time = 0;
@@ -757,6 +853,7 @@ describe('команды CDP (спека 3.3)', () => {
         'Emulation.setDeviceMetricsOverride',
         'Emulation.setTouchEmulationEnabled',
         'Emulation.setUserAgentOverride',
+        'Input.dispatchTouchEvent',
         'Log.disable',
         'Log.enable',
         'Network.disable',

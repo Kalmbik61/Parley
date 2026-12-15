@@ -18,3 +18,4 @@ export {
   saveMcpOAuthClient,
 } from './mcp-broker/oauth.js';
 export type { McpOAuthOptions, McpOAuthService } from './mcp-broker/oauth.js';
+export { startOwnProxy } from './own-sandbox/proxy.js';

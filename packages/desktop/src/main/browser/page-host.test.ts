@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { WebContents, WebPreferences } from 'electron';
+import type { Session, WebContents, WebPreferences } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { BROWSER_PARTITION } from '../../shared/browser-types.js';
 import { sanitizeWebviewAttach } from './guard.js';
@@ -44,6 +44,7 @@ function fakeGuest(id: number, log: string[]) {
   const emitter = new EventEmitter();
   const guest = Object.assign(emitter, {
     id,
+    debugger: Object.assign(new EventEmitter(), { sendCommand: vi.fn<(method: string) => Promise<object>>(async () => ({})) }),
     setWindowOpenHandler: vi.fn((handler: (details: { url: string }) => { action: string }) => {
       log.push('windowOpenHandler');
       openHandler = handler;
@@ -79,7 +80,7 @@ function fakeGuest(id: number, log: string[]) {
   return guest;
 }
 
-function setup(options: { createMs?: number } = {}) {
+function setup(options: { createMs?: number; guest?: PageHostDeps['guest'] } = {}) {
   const log: string[] = [];
   const guest = fakeGuest(7, log);
   const setBounds = vi.fn();
@@ -134,6 +135,7 @@ function setup(options: { createMs?: number } = {}) {
     clientCert,
     fetchFavicon,
     fileChooser,
+    ...(options.guest === undefined ? {} : { guest: options.guest }),
     ...(options.createMs === undefined ? {} : { createMs: options.createMs }),
   });
   const popup = vi.fn();
@@ -147,6 +149,51 @@ afterEach(() => {
 });
 
 describe('клетка страницы сервиса', () => {
+  it.each(['Page.addScriptToEvaluateOnNewDocument', 'Target.setAutoAttach'])('отказ обязательного %s не открывает гостевую страницу', async (method) => {
+    const t = setup({ guest: { session: {} as Session, navigationAllowed: () => true } });
+    Object.assign(t.guest, { setIgnoreMenuShortcuts: vi.fn() });
+    t.guest.debugger.sendCommand.mockImplementation(async (name) => {
+      if (name === method) throw new Error('synthetic protection failure');
+      return {};
+    });
+    await expect(t.create()).rejects.toThrow('synthetic protection failure');
+    expect(t.guest.isDestroyed()).toBe(true);
+    expect(t.host.isServicePage(t.guest.id)).toBe(false);
+  });
+
+  it('обычная страница не получает гостевые скрипты и остаётся живой при detach', async () => {
+    const t = setup(); await t.create();
+    expect(t.guest.debugger.sendCommand).not.toHaveBeenCalled();
+    t.guest.debugger.emit('detach', {}, 'synthetic detach');
+    expect(t.guest.isDestroyed()).toBe(false);
+  });
+
+  it('временный профиль задаётся только main; обычный webview не получает право подменить partition', async () => {
+    const session = {} as Session;
+    const t = setup({ guest: { session, navigationAllowed: (url) => url === 'about:blank' || url.startsWith('https://site.example/') } });
+    Object.assign(t.guest, { setIgnoreMenuShortcuts: vi.fn() });
+    await t.create();
+    const [prefs] = t.shell.mock.calls[0]!;
+    expect(prefs.session).toBe(session);
+    expect(prefs.partition).toBeUndefined();
+    expect(prefs.disableDialogs).toBe(true);
+    expect(prefs.navigateOnDragDrop).toBe(false);
+    expect(t.basicAuth.attach).not.toHaveBeenCalled();
+    expect(t.clientCert.attach).not.toHaveBeenCalled();
+    expect(sanitizeWebviewAttach({}, { partition: 'guest:forged', src: 'https://site.example/' })).toBe(false);
+    t.guest.openHandler('https://other.example/');
+    expect(t.popup).not.toHaveBeenCalled();
+    t.guest.openHandler('https://site.example/popup');
+    expect(t.popup).toHaveBeenCalledWith('https://site.example/popup');
+    t.emitCdp(7, CHOOSER, {});
+    expect(t.fileChooser).not.toHaveBeenCalled();
+    const event = fakeEvent({ url: 'https://other.example/', isMainFrame: true });
+    t.guest.emit('will-redirect', event);
+    expect(event.defaultPrevented).toBe(true);
+    const key = fakeEvent({});
+    t.guest.emit('before-input-event', key, { key: 'v', meta: true });
+    expect(key.defaultPrevented).toBe(true);
+  });
   it('запрет окон и четыре обработчика навигации стоят до первого loadURL', async () => {
     const t = setup();
     await t.create();
@@ -216,6 +263,15 @@ describe('клетка страницы сервиса', () => {
 });
 
 describe('создание страницы сервиса', () => {
+  it('закрытие прерывает зависшую подготовку без ожидания общего срока', async () => {
+    const t = setup();
+    t.guest.loadURL.mockImplementation(() => new Promise<void>(() => {}));
+    const pending = t.create();
+    const refused = expect(pending).rejects.toThrow('The browser page was closed while it was being created.');
+    t.guest.die();
+    await refused;
+    expect(t.destroyWindow).toHaveBeenCalledTimes(1);
+  });
   it('порядок: about:blank → inspector.attach → inspector.ready → basic-auth и сертификат → эмуляция фокуса → перехват выбора файла', async () => {
     const t = setup();
     const page = await t.create();
@@ -392,6 +448,22 @@ describe('создание страницы сервиса', () => {
 });
 
 describe('жизнь страницы сервиса', () => {
+  it('native destroyed не читает debugger у уже уничтоженного гостя', async () => {
+    const t = setup({ guest: { session: {} as Session, navigationAllowed: () => true } });
+    Object.assign(t.guest, { setIgnoreMenuShortcuts: vi.fn() });
+    await t.create();
+    const debuggerHandle = t.guest.debugger;
+    Object.defineProperty(t.guest, 'debugger', { get() { throw new Error('Object has been destroyed'); } });
+    expect(() => t.guest.die()).not.toThrow();
+    expect(debuggerHandle.listenerCount('detach')).toBe(0);
+    expect(t.destroyWindow).toHaveBeenCalledTimes(1);
+  });
+  it('сбой close не оставляет скрытое окно', async () => {
+    const t = setup(); const page = await t.create();
+    t.guest.close.mockImplementationOnce(() => { throw new Error('close failure'); });
+    expect(() => page.destroy()).toThrow('close failure');
+    expect(t.destroyWindow).toHaveBeenCalledTimes(1);
+  });
   it('destroy: contents.close() раньше destroy() окна; повторный вызов ничего не делает', async () => {
     const t = setup();
     const page = await t.create();

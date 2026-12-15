@@ -1,15 +1,40 @@
 import { EventEmitter } from 'node:events';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, WebContents, WebPreferences } from 'electron';
 import { BROWSER_PARTITION } from '../../shared/browser-types.js';
 import {
   guardPage,
+  guestInputAllowed,
   guardWebviewAttach,
   installBrowserGuard,
   navigationVerdict,
   promptDownload,
+  protectGuestDocuments,
   sanitizeWebviewAttach,
 } from './guard.js';
+
+describe('ввод временного профиля', () => {
+  it('блокирует буфер, файлы, печать, меню и системные клавиши до пересылки CDP', () => {
+    for (const modifiers of [1, 2, 4, 3, 6, 12]) {
+      for (const key of ['c', 'v', 'x', 'o', 's', 'p', 'q', 'Tab', 'ArrowLeft']) {
+        expect(guestInputAllowed({ key, modifiers }), `${key}/${modifiers}`).toBe(false);
+      }
+    }
+    for (const key of ['Insert', 'F1', 'F12', 'Copy', 'Paste', 'Cut', 'ContextMenu', 'Meta', 'Control', 'Alt']) {
+      expect(guestInputAllowed({ key, modifiers: 0 }), key).toBe(false);
+    }
+    expect(guestInputAllowed({ key: 'v', meta: true })).toBe(false);
+    expect(guestInputAllowed({ key: 'o', control: true })).toBe(false);
+    expect(guestInputAllowed({ key: 'Delete', modifiers: 8 })).toBe(false);
+    expect(guestInputAllowed({ key: 'Delete', shift: true })).toBe(false);
+    expect(guestInputAllowed({ key: 'PrintScreen', modifiers: 0 })).toBe(false);
+    expect(guestInputAllowed({ key: 'v', modifiers: ['meta'] })).toBe(false);
+    expect(guestInputAllowed({ key: 'ArrowLeft', modifiers: ['shift'] })).toBe(true);
+    expect(guestInputAllowed({ key: 'я', modifiers: 0 })).toBe(true);
+    expect(guestInputAllowed({ key: 'ArrowLeft', modifiers: 8 })).toBe(true);
+  });
+});
 
 describe('navigationVerdict (тест 2)', () => {
   it('http(s) и about:blank — везде; about:srcdoc, data:, blob: — только подфрейм; прочее — deny', () => {
@@ -417,6 +442,16 @@ describe('installBrowserGuard (тест 4)', () => {
     expect(callback).not.toHaveBeenCalled();
   });
 
+  it('select-client-certificate уже обработанного временного профиля повторно не отвечает', () => {
+    const clientCert = { select: vi.fn(), attach: vi.fn() };
+    const guard = setupGuard(undefined, undefined, clientCert);
+    const event = fakeEvent(); event.preventDefault();
+    const callback = vi.fn();
+    guard.app.emit('select-client-certificate', event, null, 'https://site.example/', [], callback);
+    expect(callback).not.toHaveBeenCalled();
+    expect(clientCert.select).not.toHaveBeenCalled();
+  });
+
   it('select-client-certificate без модуля сертификата — preventDefault и callback() без сертификата', () => {
     const guard = setupGuard();
     const event = fakeEvent();
@@ -749,5 +784,90 @@ describe('guardPage — общая часть клетки гостя и стр�
     expect(fetchFavicon).toHaveBeenCalledWith('http://127.0.0.1:5173/favicon.ico', 'http://127.0.0.1:5173/page');
     page.emit('focus');
     expect(page.hostWebContents.send).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('обязательные барьеры гостевых документов', () => {
+  function target() {
+    const debuggerApi = Object.assign(new EventEmitter(), {
+      sendCommand: vi.fn<(method: string, params: Record<string, unknown>, sessionId?: string) => Promise<object>>(async () => ({})),
+    });
+    const contents = Object.assign(new EventEmitter(), { debugger: debuggerApi, isDestroyed: () => false });
+    let active = true;
+    const deactivate = () => { active = false; };
+    const destroy = vi.fn(() => { deactivate(); contents.emit('destroyed'); });
+    return { contents, debuggerApi, destroy, deactivate, install: () => protectGuestDocuments(contents as unknown as WebContents, destroy, 50, () => active) };
+  }
+
+  it('очистка не обращается к getter debugger уже уничтоженного WebContents', async () => {
+    const t = target(); await t.install();
+    Object.defineProperty(t.contents, 'debugger', { get() { throw new Error('Object has been destroyed'); } });
+    expect(() => t.destroy()).not.toThrow();
+    expect(t.debuggerApi.listenerCount('message')).toBe(0);
+  });
+
+  it('неизменяемый legacy-барьер блокирует команды до native и сохраняет остальные команды', async () => {
+    const t = target(); await t.install();
+    const source = t.debuggerApi.sendCommand.mock.calls[0]![1].source as string;
+    const native = vi.fn(() => true);
+    class Document { execCommand = native; }
+    Object.defineProperty(Document.prototype, 'execCommand', { value: native, configurable: true, writable: true });
+    runInNewContext(source, { Document });
+    const doc = Object.create(Document.prototype) as { execCommand(command: unknown): boolean };
+    for (const command of ['copy', 'CuT', 'PASTE']) expect(doc.execCommand(command)).toBe(false);
+    expect(native).not.toHaveBeenCalled();
+    expect(() => Object.defineProperty(Document.prototype, 'execCommand', { value: native })).toThrow();
+    let calls = 0;
+    expect(doc.execCommand({ toString: () => ++calls === 1 ? 'selectAll' : 'copy' })).toBe(true);
+    expect(calls).toBe(1);
+    expect(native).toHaveBeenCalledWith('selectAll');
+    t.destroy();
+  });
+
+  it('OOPIF остаётся остановленным до clipboard, рекурсивного autoattach и перехвата файлов', async () => {
+    const t = target(); await t.install();
+    expect(t.debuggerApi.sendCommand.mock.calls[1]![1]).toMatchObject({ autoAttach:true, waitForDebuggerOnStart:true, flatten:true });
+    t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'child' });
+    await vi.waitFor(() => expect(t.debuggerApi.sendCommand).toHaveBeenCalledWith('Runtime.runIfWaitingForDebugger', {}, 'child'));
+    expect(t.debuggerApi.sendCommand.mock.calls.filter(call => call[2] === 'child').map(call => call[0])).toEqual([
+      'Page.addScriptToEvaluateOnNewDocument', 'Target.setAutoAttach', 'Page.enable', 'Page.setInterceptFileChooserDialog', 'Runtime.runIfWaitingForDebugger',
+    ]);
+    t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' });
+    expect(t.destroy).toHaveBeenCalledTimes(1);
+    expect(t.debuggerApi.listenerCount('message')).toBe(0);
+  });
+
+  it('ошибка обязательного барьера OOPIF закрывает страницу без возобновления фрейма', async () => {
+    const t = target(); await t.install();
+    t.debuggerApi.sendCommand.mockRejectedValueOnce(new Error('synthetic child failure'));
+    t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'child' });
+    await vi.waitFor(() => expect(t.destroy).toHaveBeenCalledTimes(1));
+    expect(t.debuggerApi.sendCommand).not.toHaveBeenCalledWith('Runtime.runIfWaitingForDebugger', {}, 'child');
+  });
+
+  it('закрытие хозяина не позволяет запоздалому барьеру возобновить OOPIF до destroyed', async () => {
+    const t = target(); await t.install();
+    let resume: (value: object) => void = () => {};
+    t.debuggerApi.sendCommand.mockImplementationOnce(() => new Promise(resolve => { resume = resolve; }));
+    t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'child' });
+    t.deactivate();
+    resume({});
+    await vi.waitFor(() => expect(t.destroy).toHaveBeenCalled());
+    expect(t.debuggerApi.sendCommand).not.toHaveBeenCalledWith('Runtime.runIfWaitingForDebugger', {}, 'child');
+  });
+
+  it('тайм-аут барьера OOPIF закрывает страницу и снимает подписку', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = target(); await t.install();
+      t.debuggerApi.sendCommand.mockImplementationOnce(() => new Promise(() => {}));
+      t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'child' });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(t.destroy).toHaveBeenCalled();
+      expect(t.debuggerApi.listenerCount('message')).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(t.debuggerApi.sendCommand).not.toHaveBeenCalledWith('Runtime.runIfWaitingForDebugger', {}, 'child');
+    } finally { vi.useRealTimers(); }
   });
 });

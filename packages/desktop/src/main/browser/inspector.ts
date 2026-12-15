@@ -90,6 +90,7 @@ export const CDP_ALLOWED: ReadonlySet<CdpMethod> = new Set<CdpMethod>([
   'DOM.focus',
   'DOM.setFileInputFiles',
   'Input.dispatchMouseEvent',
+  'Input.dispatchTouchEvent',
   'Input.dispatchKeyEvent',
   'Input.insertText',
   'Page.setInterceptFileChooserDialog',
@@ -136,6 +137,10 @@ export const AGENT_SCRIPT_COMMAND_MS = AGENT_LIMITS.evalMs + 5_000;
 
 export interface Inspector {
   attach(contents: WebContents): void;
+  /** Явное действие человека: включает диагностику только этой страницы отложенного инспектора. */
+  startCapture(id: number): Promise<void>;
+  /** Отзыв согласия: сразу очищает журнал и отменяет незавершённое включение, сохраняя Page. */
+  stopCapture(id: number): Promise<void>;
   /**
    * Подключение закончено: все `enable` ответили, отказали или вышли по `CDP_COMMAND_MS` (спайк 0.1, вариант D).
    * Окно открывает адрес вкладки после этого. Журнала нет или гость уничтожен — готово сразу; не бросает.
@@ -164,6 +169,10 @@ interface NetRecord {
 interface Journal {
   id: number;
   attached: boolean;
+  captureEnabled: boolean;
+  starting: Promise<void> | null;
+  stopping: Promise<void>;
+  captureVersion: number;
   /** Номер попытки подключения: запоздалый отказ прежней попытки новую не трогает. */
   attempt: number;
   /** Все `enable` последнего подключения отработали; до подключения и после его отказа — уже готово. */
@@ -246,6 +255,8 @@ function respond(record: NetRecord, data: Record<string, unknown>): void {
 
 export function createInspector(deps: {
   fromId(id: number): WebContents | null;
+  /** false — только Page для зеркала и запрета файлов; Console/Network включаются через startCapture. */
+  capture?: boolean;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => () => void;
 }): Inspector {
@@ -325,6 +336,7 @@ export function createInspector(deps: {
   }
 
   function schedule(journal: Journal): void {
+    if (!journal.captureEnabled) return;
     journal.dirty = true;
     if (journal.cancelFlush !== null) return;
     journal.cancelFlush = setTimer(() => flush(journal), DEVTOOLS_LIMITS.batchMs);
@@ -479,7 +491,9 @@ export function createInspector(deps: {
   }
 
   function receive(journal: Journal, method: string, params: unknown): void {
-    guarded(method, () => record(journal, method, fields(params)));
+    if (!journals.has(journal.id)) return;
+    if (!journal.captureEnabled && !method.startsWith('Page.')) return;
+    if (journal.captureEnabled) guarded(method, () => record(journal, method, fields(params)));
     // Слушатели этапов B и D получают событие, даже если журнал его не разобрал; сбой одного не трогает соседей.
     const listeners = eventListeners.get(journal.id)?.get(method);
     if (listeners !== undefined) for (const listener of listeners) guarded(`${method} listener`, () => listener(params));
@@ -510,6 +524,7 @@ export function createInspector(deps: {
     journal.attached = true;
     journal.attempt += 1;
     const attempt = journal.attempt;
+    const captureVersion = journal.captureVersion;
     // Первое подключение — к пустому гостю (адрес '' или about:blank): страница ещё не грузилась. Повторное — к
     // живой странице: её запросы до этого прошли мимо.
     const url = contents.getURL();
@@ -518,11 +533,11 @@ export function createInspector(deps: {
     if (journal.capture !== 'unavailable') setCapture(journal, target);
     // Отказ и тайм-аут `enable` не бросают, а отцепляют отладчик и ставят `unavailable`: ready не держит страницу вкладки.
     journal.ready = Promise.all(
-      ENABLE.map(([method, params]) =>
+      ENABLE.filter(([method]) => journal.captureEnabled || method === 'Page.enable').map(([method, params]) =>
         command(contents, method, params).then(
           () => true,
           (error: unknown) => {
-            enableFailed(journal, contents, attempt, method, error);
+            if (method === 'Page.enable' || journal.captureVersion === captureVersion) enableFailed(journal, contents, attempt, method, error);
             return false;
           },
         ),
@@ -539,6 +554,10 @@ export function createInspector(deps: {
     const journal: Journal = {
       id: contents.id,
       attached: false,
+      captureEnabled: deps.capture !== false,
+      starting: null,
+      stopping: Promise.resolve(),
+      captureVersion: 0,
       attempt: 0,
       ready: Promise.resolve(),
       epoch: 0,
@@ -553,18 +572,30 @@ export function createInspector(deps: {
       cancelFlush: null,
     };
     journals.set(contents.id, journal);
-    contents.debugger.on('message', (_event, method: string, params: unknown) => receive(journal, method, params));
-    contents.debugger.on('detach', (_event, reason: string) => {
+    const debuggerHandle = contents.debugger;
+    const message = (_event: unknown, method: string, params: unknown): void => receive(journal, method, params);
+    const detached = (_event: unknown, reason: string): void => {
       journal.attached = false;
       console.warn('[parley] devtools detached', reason);
       setCapture(journal, 'unavailable');
-    });
+    };
+    debuggerHandle.on('message', message);
+    debuggerHandle.on('detach', detached);
     // Не подключился или отцепился — новая попытка на следующей навигации главного фрейма (спека 3.3).
-    contents.on('did-start-navigation', (details) => {
+    const navigation = (details: { isMainFrame: boolean; isSameDocument: boolean }): void => {
       if (details.isMainFrame && !details.isSameDocument && !journal.attached && !contents.isDestroyed()) connect(journal, contents);
-    });
+    };
+    contents.on('did-start-navigation', navigation);
     contents.once('destroyed', () => {
       journal.cancelFlush?.();
+      debuggerHandle.removeListener('message', message);
+      debuggerHandle.removeListener('detach', detached);
+      contents.removeListener('did-start-navigation', navigation);
+      journal.attempt += 1;
+      journal.attached = false;
+      journal.console = [];
+      journal.network.clear();
+      journal.pending.clear();
       journals.delete(journal.id);
       eventListeners.delete(journal.id);
       for (const listener of destroyedListeners) guarded('destroyed listener', () => listener(journal.id));
@@ -579,12 +610,68 @@ export function createInspector(deps: {
 
   return {
     attach,
+    async startCapture(id) {
+      const journal = journals.get(id);
+      const contents = live(id);
+      if (journal === undefined || contents === null) throw new Error(`no browser guest: ${id}`);
+      if (journal.starting !== null) return journal.starting;
+      const version = journal.captureVersion;
+      const current = () => journals.get(id) === journal && journal.captureVersion === version && !contents.isDestroyed();
+      const starting = (async () => {
+        await journal.stopping;
+        if (!current()) return;
+        await journal.ready;
+        if (!current()) return;
+        if (!journal.attached) throw new Error(`capture unavailable: ${id}`);
+        if (journal.captureEnabled) return;
+        // Runtime/Log могут отдать накопленные до согласия сообщения при enable — сначала удаляем их у Chromium.
+        for (const method of ['Runtime.discardConsoleEntries', 'Log.clear']) {
+          await command(contents, method, undefined, { allowed: true, timeoutMs: CDP_COMMAND_MS });
+          if (!current()) return;
+        }
+        journal.captureEnabled = true;
+        journal.capture = 'late';
+        const attempt = journal.attempt;
+        journal.ready = Promise.all(ENABLE.filter(([method]) => method !== 'Page.enable').map(async ([method, params]) => {
+          try {
+            await command(contents, method, params);
+          } catch (error) {
+            if (current()) enableFailed(journal, contents, attempt, method, error);
+          }
+        })).then(() => {});
+        await journal.ready;
+        if (!current()) return;
+        if (!journal.attached || !journals.has(id)) throw new Error(`capture unavailable: ${id}`);
+      })();
+      journal.starting = starting;
+      try {
+        await starting;
+      } finally {
+        if (journal.starting === starting) journal.starting = null;
+      }
+    },
+    stopCapture(id) {
+      const journal = journals.get(id);
+      if (!journal) return Promise.resolve();
+      journal.captureVersion += 1;
+      journal.captureEnabled = false;
+      journal.starting = null;
+      journal.cancelFlush?.(); journal.cancelFlush = null;
+      journal.console = []; journal.network.clear(); journal.pending.clear();
+      journal.dirty = false; journal.reset = true;
+      journal.stopping = journal.stopping.then(async () => {
+        const contents = live(id);
+        if (!contents || journals.get(id) !== journal || !journal.attached) return;
+        await Promise.all(['Runtime.disable', 'Log.disable', 'Network.disable'].map(method => command(contents, method).catch(() => {})));
+      });
+      return journal.stopping;
+    },
     async ready(id) {
       await journals.get(id)?.ready;
     },
     snapshot(id) {
       const journal = journals.get(id);
-      if (journal === undefined) return null;
+      if (journal === undefined || !journal.captureEnabled) return null;
       return {
         epoch: journal.epoch,
         capture: journal.capture,
@@ -603,9 +690,13 @@ export function createInspector(deps: {
     },
     async responseBody(id, requestId, limit) {
       const contents = live(id);
-      if (contents === null || journals.get(id)?.attached !== true) return null;
+      const journal = journals.get(id);
+      if (contents === null || journal?.attached !== true) return null;
+      const version = journal.captureVersion;
+      const epoch = journal.epoch;
       try {
         const result = fields(await command(contents, 'Network.getResponseBody', { requestId }));
+        if (journals.get(id) !== journal || !journal.attached || journal.captureVersion !== version || journal.epoch !== epoch || contents.isDestroyed()) return null;
         if (typeof result.body !== 'string') return null;
         const base64 = result.base64Encoded === true;
         // Предел — в байтах тела: у base64 четыре знака на три байта.
