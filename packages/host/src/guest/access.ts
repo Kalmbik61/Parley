@@ -1,0 +1,259 @@
+import { readFileSync } from 'node:fs';
+import { desktopUiPath } from '@parley/core/desktop-locale';
+import { parleyHome } from '@parley/core';
+import { randomUUID } from 'node:crypto';
+import {
+  createGuestStore, findGuestAdmission, findGuestSession, listBoundGuestRoutes,
+} from '@parley/core';
+import type { GuestAdmission, GuestSessionRef } from '@parley/core';
+import {
+  guestOwnerMethodSchemas, guestBridgeMethodSchemas,
+} from '@parley/protocol';
+import type { GuestBridgeMethodName, GuestOwnerMethodName, SessionRef } from '@parley/protocol';
+import type { Client } from '../client.js';
+import { HostError } from '../errors.js';
+
+type Store = ReturnType<typeof createGuestStore>;
+type Route = { registration?: { requestId: string; client: Client; epoch: number }; confirmed?: boolean; ref: GuestSessionRef; admission: GuestAdmission; store: Store };
+type Pending = { route: Route; epoch: number; client: Client; resolve: (url: string) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
+const unavailable = () => new HostError('conflict', 'Guest access unavailable', { reason: 'unavailable' });
+const routeFields = (a: GuestAdmission) => ({ admissionId: a.admissionId, generation: a.generation, routeId: a.routeId, expiresAt: a.expiresAt, webOrigin: a.webOrigin });
+
+/** Host authority; neither invitation URLs nor PSKs are retained here. */
+export function createGuestAccess(options: { home?: string; timeoutMs?: number; audit?: (outcome: string, admissionId: string) => void } = {}) {
+  const settings = (): string | null => {
+    try {
+      const value: unknown = JSON.parse(readFileSync(desktopUiPath(options.home ?? parleyHome()), 'utf8'));
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      const state = value as { remoteAccess?: unknown; remoteAccessEpoch?: unknown };
+      if (state.remoteAccess !== true) return null;
+      if (state.remoteAccessEpoch === undefined) return '';
+      return typeof state.remoteAccessEpoch === 'string' && state.remoteAccessEpoch.length <= 128 ? state.remoteAccessEpoch : null;
+    } catch { return null; }
+  };
+  let client: Client | undefined;
+  let ready = false;
+  let unsupported = false;
+  let epoch = 0;
+  const routes = new Map<string, Route>();
+  const tracked = new Map<string, Route>();
+  const removals = new Map<string, { client: Client; epoch: number }>();
+  const pending = new Map<string, Pending>();
+  const expiries = new Map<string, NodeJS.Timeout>();
+  const audit = (outcome: string, id: string) => options.audit?.(outcome, id);
+  const settle = (id: string, error?: Error, url?: string) => {
+    const p = pending.get(id);
+    if (!p) return;
+    clearTimeout(p.timer);
+    pending.delete(id);
+    if (error) p.reject(error); else p.resolve(url!);
+  };
+  const invalidate = () => {
+    ready = false;
+    epoch++;
+    for (const id of pending.keys()) settle(id, unavailable());
+    routes.clear();
+    removals.clear();
+  };
+  const remove = (route: Route) => {
+    routes.delete(route.admission.admissionId);
+    tracked.delete(route.admission.admissionId);
+    const timer = expiries.get(route.admission.admissionId);
+    if (timer) clearTimeout(timer);
+    expiries.delete(route.admission.admissionId);
+    for (const [id, p] of pending) if (p.route.admission.admissionId === route.admission.admissionId) settle(id, unavailable());
+    if (client) {
+      const requestId = randomUUID();
+      if (removals.size >= 256) removals.delete(removals.keys().next().value!);
+      removals.set(requestId, { client, epoch });
+      client.send({ event: 'guest.route.remove', data: { requestId, admissionId: route.admission.admissionId, generation: route.admission.generation, routeId: route.admission.routeId } } as never);
+    }
+  };
+  const track = (route: Route, authorized = true) => {
+    const oldTimer = expiries.get(route.admission.admissionId);
+    if (oldTimer) clearTimeout(oldTimer);
+    tracked.set(route.admission.admissionId, route);
+    if (authorized) routes.set(route.admission.admissionId, route);
+    const expire = () => {
+      const remaining = route.admission.expiresAt - Date.now();
+      if (remaining > 0) { expiries.set(route.admission.admissionId, setTimeout(expire, Math.min(remaining, 2147483647))); return; }
+      try { if (route.store.currentAdmission()?.admissionId === route.admission.admissionId) route.store.revoke(); audit('expired', route.admission.admissionId); } catch { /* Store failure never permits admission. */ } finally { remove(route); }
+    };
+    const timer = setTimeout(expire, Math.min(Math.max(1, route.admission.expiresAt - Date.now()), 2147483647));
+    timer.unref();
+    expiries.set(route.admission.admissionId, timer);
+  };
+  const requireBridge = (sender: Client, status = true) => {
+    if (sender !== client || (status && (!ready || settings() === null))) throw unavailable();
+  };
+  const resolve = (ref: SessionRef): { ref: GuestSessionRef; store: Store } => {
+    const prepared = findGuestSession(ref);
+    if (!prepared) throw new HostError('not_found', 'Guest session not found');
+    return { ref: prepared, store: createGuestStore(prepared) };
+  };
+  const revokeAll = () => {
+    const all = new Map([...tracked].map(([id, r]) => [id, r]));
+    invalidate();
+    for (const item of listBoundGuestRoutes(0)) all.set(item.admission.admissionId, { ...item, store: createGuestStore(item.ref) });
+    for (const route of all.values()) { route.store.revoke(); remove(route); audit('revoked', route.admission.admissionId); }
+  };
+  const checkSettings = () => {
+    if (tracked.size === 0 && pending.size === 0) return;
+    const current = settings();
+    for (const route of tracked.values()) {
+      if (current !== null && route.admission.accessEpoch === current) continue;
+      try { if (route.store.currentAdmission()?.admissionId === route.admission.admissionId) route.store.revoke(); audit('revoked', route.admission.admissionId); } catch { /* Admission checks remain closed. */ }
+      remove(route);
+    }
+    if (current === null && ready) invalidate();
+  };
+  for (const item of listBoundGuestRoutes(0)) track({ ...item, store: createGuestStore(item.ref), confirmed: true }, false);
+  checkSettings();
+  const watch = setInterval(checkSettings, 250);
+  watch.unref();
+  return {
+    attach(next: Client) {
+      if (client && client !== next) { const previous = client; invalidate(); previous.close(); }
+      client = next;
+      ready = false;
+      unsupported = false;
+    },
+    detach(previous: Client) { if (client === previous) { invalidate(); client = undefined; } },
+    stop() { clearInterval(watch); invalidate(); for (const timer of expiries.values()) clearTimeout(timer); expiries.clear(); client?.close(); client = undefined; },
+    /** Promise settlement is not delivery: a later frame in the same chunk may already have revoked it. */
+    validateDelivery(method: string, raw: unknown, value: unknown, sender: Client) {
+      if (sender.role === 'guest' && sender !== client) throw unavailable();
+      const result = value as { ok?: boolean; admissionId?: string; generation?: number; routes?: Array<{ admissionId: string; generation: number; guestKey: string }> };
+      const validate = (id: string, generation: number, guestKey?: string) => {
+        const route = routes.get(id);
+        if (!ready || !route?.confirmed || route.admission.generation !== generation || route.admission.expiresAt <= Date.now() || settings() !== route.admission.accessEpoch) throw unavailable();
+        const current = route.store.currentAdmission();
+        if (current?.admissionId !== id || !['issued', 'bound'].includes(current.state)) throw unavailable();
+        if (guestKey) route.store.resume(route.admission, guestKey);
+        if (settings() !== route.admission.accessEpoch || route.admission.expiresAt <= Date.now()) throw unavailable();
+      };
+      if (method === 'guest.invite.create' || method === 'guest.invite.replace') validate(result.admissionId!, result.generation!);
+      if ((method === 'guest.admission.bind' || method === 'guest.admission.check') && result.ok) {
+        const proof = raw as { admissionId: string; generation: number; guestKey: string };
+        validate(proof.admissionId, proof.generation, proof.guestKey);
+      }
+      if (method === 'guest.route.registered') {
+        const proof = raw as { admissionId: string; generation: number };
+        validate(proof.admissionId, proof.generation);
+      }
+      if (method === 'guest.bridge.status') for (const route of result.routes ?? []) validate(route.admissionId, route.generation, route.guestKey);
+    },
+    async owner(method: GuestOwnerMethodName, raw: unknown): Promise<unknown> {
+      checkSettings();
+      const schema = guestOwnerMethodSchemas[method];
+      const parsed = schema.safeParse(raw);
+      if (!parsed.success) throw new HostError('bad_request', 'Invalid guest request');
+      const params = parsed.data;
+      const prepared = findGuestSession(params.ref);
+      if (method === 'guest.invite.status') {
+        if (!prepared) return { state: 'none' };
+        const store = createGuestStore(prepared);
+        const a = store.currentAdmission();
+        if (!a) return { state: 'none' };
+        const state = a.expiresAt <= Date.now() ? 'expired' : a.state === 'revoked' ? 'revoked' : a.guestKey ? store.state().state === 'shared' ? 'active' : 'pending' : routes.get(a.admissionId)?.confirmed ? 'invited' : 'replacement_required';
+        return { ...routeFields(a), state, guestName: a.guestName };
+      }
+      const target = resolve(params.ref);
+      if (method === 'guest.invite.revoke') {
+        const a = target.store.currentAdmission();
+        target.store.revoke();
+        if (a) { remove({ ...target, admission: a }); audit('revoked', a.admissionId); }
+        return { ok: true };
+      }
+      const accessEpoch = settings();
+      if (unsupported) throw new HostError('conflict', 'Guest Relay unsupported', { reason: 'unsupported_version' });
+      if (!client || !ready || accessEpoch === null) throw unavailable();
+      const sender = client;
+      const currentEpoch = epoch;
+      const before = target.store.currentAdmission();
+      if (tracked.size >= 256 && !before) throw unavailable();
+      const { guestName, expiresAt, webOrigin } = guestOwnerMethodSchemas['guest.invite.create'].parse(raw);
+      const admission = target.store.issue({ guestName, expiresAt, webOrigin, accessEpoch }, method === 'guest.invite.create' ? 'create' : 'replace');
+      if (before) remove({ ...target, admission: before });
+      const requestId = randomUUID();
+      const route = { ...target, admission, registration: { requestId, client: sender, epoch: currentEpoch } };
+      track(route);
+      const url = await new Promise<string>((resolveUrl, reject) => {
+        const timer = setTimeout(() => { remove(route); settle(requestId, unavailable()); }, options.timeoutMs ?? 10000);
+        pending.set(requestId, { route, epoch: currentEpoch, client: sender, resolve: resolveUrl, reject, timer });
+        if (!sender.send({ event: 'guest.route.register', data: { requestId, ...routeFields(admission) } } as never)) { remove(route); settle(requestId, unavailable()); }
+      });
+      const current = target.store.currentAdmission();
+      if (currentEpoch !== epoch || client !== sender || !ready || !routes.has(admission.admissionId) || current?.admissionId !== admission.admissionId || current.state !== 'issued' || current.expiresAt <= Date.now() || settings() !== admission.accessEpoch) throw unavailable();
+      audit('issued', admission.admissionId);
+      return { admissionId: admission.admissionId, generation: admission.generation, expiresAt: admission.expiresAt, url };
+    },
+    async bridge(method: GuestBridgeMethodName, raw: unknown, sender: Client): Promise<unknown> {
+      requireBridge(sender, method !== 'guest.bridge.status' && method !== 'guest.route.removed');
+      const parsed = guestBridgeMethodSchemas[method].safeParse(raw);
+      if (!parsed.success) throw new HostError('bad_request', 'Invalid guest request');
+      if (method === 'guest.bridge.status') {
+        const status = parsed.data as { available: boolean; relaySupported: boolean };
+        unsupported = status.available && !status.relaySupported;
+        if (!status.available && !status.relaySupported) { revokeAll(); return { routes: [] }; }
+        invalidate();
+        if (!status.available || !status.relaySupported) return { routes: [] };
+        if (settings() === null) return { routes: [] };
+        ready = true;
+        const restored = [];
+        for (const item of listBoundGuestRoutes()) {
+          const store = createGuestStore(item.ref);
+          try { if (item.admission.accessEpoch !== settings()) { store.revoke(); continue; } store.resume(item.admission, item.admission.guestKey!); track({ ...item, store, confirmed: true }); restored.push({ ...routeFields(item.admission), guestKey: item.admission.guestKey! }); } catch { /* A candidate is not authority. */ }
+        }
+        return { routes: restored };
+      }
+      if (method === 'guest.route.registered') {
+        const ack = parsed.data as { requestId: string; admissionId: string; generation: number; routeId: string; url: string };
+        const p = pending.get(ack.requestId);
+        const a = p?.route.admission;
+        if (!p || !a || p.client !== sender || p.epoch !== epoch || ack.admissionId !== a.admissionId || ack.generation !== a.generation || ack.routeId !== a.routeId || new URL(ack.url).origin !== a.webOrigin || a.expiresAt <= Date.now() || settings() !== a.accessEpoch || p.route.store.currentAdmission()?.admissionId !== a.admissionId) {
+          if (p) { settle(ack.requestId, unavailable()); remove(p.route); }
+          throw unavailable();
+        }
+        p.route.confirmed = true;
+        settle(ack.requestId, undefined, ack.url);
+        return { ok: true };
+      }
+      if (method === 'guest.route.failed') {
+        const { requestId } = parsed.data as { requestId: string };
+        const p = pending.get(requestId);
+        if (p) {
+          if (p.client !== sender || p.epoch !== epoch) throw unavailable();
+          settle(requestId, unavailable()); remove(p.route);
+          return { ok: true };
+        }
+        const route = [...routes.values()].find(route => route.confirmed && route.registration?.requestId === requestId && route.registration.client === sender && route.registration.epoch === epoch);
+        const current = route?.store.currentAdmission();
+        if (!route || current?.admissionId !== route.admission.admissionId || current.generation !== route.admission.generation || current.state !== 'issued' || current.guestKey !== null || current.expiresAt <= Date.now() || settings() !== current.accessEpoch) throw unavailable();
+        remove(route);
+        audit('route-failed', current.admissionId);
+        return { ok: true };
+      }
+      if (method === 'guest.route.removed') {
+        const { requestId } = parsed.data as { requestId: string };
+        const removal = removals.get(requestId);
+        if (!removal || removal.client !== sender || removal.epoch !== epoch) throw unavailable();
+        removals.delete(requestId);
+        return { ok: true };
+      }
+      const proof = parsed.data as { admissionId: string; generation: number; guestKey: string };
+      const route = routes.get(proof.admissionId);
+      if (!route || !route.confirmed || route.admission.generation !== proof.generation || settings() !== route.admission.accessEpoch) return { ok: false, code: 'unavailable' };
+      const current = findGuestAdmission(proof.admissionId, proof.generation);
+      if (!current || current.ref.instanceId !== route.ref.instanceId) return { ok: false, code: 'unavailable' };
+      try {
+        route.store.gate(route.admission, proof.guestKey);
+        const a = method === 'guest.admission.bind' ? route.store.bind(route.admission, proof.guestKey) : { ...route.store.resume(route.admission, proof.guestKey), firstBinding: false };
+        if (settings() !== route.admission.accessEpoch) { route.store.revoke(); remove(route); return { ok: false, code: 'unavailable' }; }
+        audit(method === 'guest.admission.bind' ? 'bound' : 'resumed', proof.admissionId);
+        return { ok: true, ...proof, state: route.store.state().state === 'shared' ? 'active' : 'pending', firstBinding: a.firstBinding };
+      } catch { audit('denied', proof.admissionId); return { ok: false, code: 'unavailable' }; }
+    },
+  };
+}
+export type GuestAccess = ReturnType<typeof createGuestAccess>;

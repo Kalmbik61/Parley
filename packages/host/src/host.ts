@@ -82,6 +82,7 @@ import {
 import { createTelegramService } from './telegram/service.js';
 import { createHostContext } from './context.js';
 import type { Handler, HostContext, RequestInfo } from './context.js';
+import { createGuestAccess } from './guest/access.js';
 import { createHostServer } from './server.js';
 import { HostError } from './errors.js';
 import { createLog } from './log.js';
@@ -2012,7 +2013,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   }
   health.start();
   handle.context.onShutdown(async () => health.stop());
+  const guestAccess = createGuestAccess({ home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) });
+  handle.context.onShutdown(async () => guestAccess.stop());
   const server = createHostServer({
+    guestAccess,
     context: handle.context,
     token,
     helloTimeoutMs,

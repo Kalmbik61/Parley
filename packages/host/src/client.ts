@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
-import { encodeLine } from '@parley/protocol';
+import { guestBridgeEventSchemas, encodeLine } from '@parley/protocol';
 import type { EventMessage, ResponseMessage } from '@parley/protocol';
 import { REMOTE_EVENTS } from '@parley/protocol/remote';
 
@@ -11,7 +11,7 @@ const HIGH_WATER_MARK = 4 * 1024 * 1024;
 export const CLIENT_HARD_CAP_BYTES = 64 * 1024 * 1024;
 
 /** `remote` — мост телефонов (спека мобильного приложения 4.1): только белый список этапа. */
-export type ClientRole = 'remote';
+export type ClientRole = 'remote' | 'guest';
 
 export interface Client {
   id: string;
@@ -57,6 +57,18 @@ function remoteMayReceiveLine(line: string): boolean {
   }
 }
 
+/** Guest Bridge receives only validated private route events and RPC replies. */
+function guestMayReceive(frame: unknown): boolean {
+  if (typeof frame !== 'object' || frame === null || Array.isArray(frame)) return false;
+  const fields = frame as Record<string, unknown>;
+  if (fields.event !== undefined) {
+    if (typeof fields.event !== 'string' || !Object.hasOwn(guestBridgeEventSchemas, fields.event)) return false;
+    const schema = guestBridgeEventSchemas[fields.event as keyof typeof guestBridgeEventSchemas];
+    return schema.safeParse(fields.data).success && fields.method === undefined && fields.id === undefined;
+  }
+  return remoteMayReceive(frame);
+}
+
 export function createClient(
   socket: Socket,
   name: string,
@@ -82,17 +94,21 @@ export function createClient(
   };
   // Отброшенный кадр — не переполнение буфера: `true`, чтобы вызывающая сторона не сочла клиента медленным.
   const remote = role === 'remote';
-  const sendLine = remote
-    ? (line: string): boolean => (remoteMayReceiveLine(line) ? writeLine(line) : true)
-    : writeLine;
+  const mayReceive = role === 'guest' ? guestMayReceive : remoteMayReceive;
+  const sendLine = role === 'guest'
+    ? (line: string): boolean => {
+      if (line.indexOf('\n') !== line.length - 1) return true;
+      try { return guestMayReceive(JSON.parse(line)) ? writeLine(line) : true; } catch { return true; }
+    }
+    : remote ? (line: string): boolean => (remoteMayReceiveLine(line) ? writeLine(line) : true) : writeLine;
   return {
     id: randomUUID(),
     name,
     features: new Set(features),
-    ...(remote ? { role } : {}),
+    ...(role === undefined ? {} : { role }),
     send(message) {
       if (socket.destroyed) return false;
-      if (remote && !remoteMayReceive(message)) return true;
+      if (role !== undefined && !mayReceive(message)) return true;
       return writeLine(encodeLine(message));
     },
     sendLine,

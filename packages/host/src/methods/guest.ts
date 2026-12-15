@@ -1,0 +1,30 @@
+import { guestBridgeMethodSchemas, guestOwnerMethodSchemas } from '@parley/protocol';
+import type { Client } from '../client.js';
+import type { GuestAccess } from '../guest/access.js';
+import { HostError } from '../errors.js';
+
+/** Private dictionaries are deliberately separate from the ordinary and phone methods. */
+export function handleGuestMessage(raw: unknown, client: Client, access: GuestAccess | undefined, closed: () => boolean): boolean {
+  const frame = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined;
+  const method = frame?.method;
+  if (client.role !== 'guest' && !(typeof method === 'string' && method.startsWith('guest.'))) return false;
+  const id = frame?.id;
+  if (typeof id !== 'number' || !Number.isSafeInteger(id)) return true;
+  const schemas = client.role === 'guest' ? guestBridgeMethodSchemas : client.role === undefined ? guestOwnerMethodSchemas : {};
+  if (!access || typeof method !== 'string' || !Object.hasOwn(schemas, method)) {
+    client.send({ id, error: { code: 'unknown_method', message: 'Unknown method' } });
+    return true;
+  }
+  const result = client.role === 'guest'
+    ? access.bridge(method as keyof typeof guestBridgeMethodSchemas, frame?.params, client)
+    : access.owner(method as keyof typeof guestOwnerMethodSchemas, frame?.params);
+  const failed = (error: unknown) => {
+    if (!closed()) client.send({ id, error: { code: error instanceof HostError ? error.code : 'conflict', message: 'Guest request failed', ...(error instanceof HostError && error.data ? { data: error.data } : {}) } });
+  };
+  void result.then(value => {
+    if (closed()) return;
+    try { access.validateDelivery(method, frame?.params, value, client); client.send({ id, result: value }); }
+    catch (error) { failed(error); }
+  }, failed);
+  return true;
+}

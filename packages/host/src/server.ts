@@ -3,6 +3,10 @@ import { performance } from 'node:perf_hooks';
 import type { Server, Socket } from 'node:net';
 import { RoleChoiceError, startsShellLine } from '@parley/core';
 import {
+  GUEST_FEATURE,
+  guestBridgeHelloSchema,
+  guestBridgeMethodSchemas,
+  guestOwnerMethodSchemas,
   COMPACT_WORKS_FEATURE,
   FEED_CODEX_FEATURE,
   FEED_OPENCODE_FEATURE,
@@ -30,6 +34,8 @@ import {
 import { createClient } from './client.js';
 import type { Client } from './client.js';
 import type { AnyHandler, AnyNotificationHandler, HostContext, RequestInfo } from './context.js';
+import { handleGuestMessage } from './methods/guest.js';
+import type { GuestAccess } from './guest/access.js';
 import { HostError } from './errors.js';
 import { resolvePreparedWorksSyncReply } from './works/works-sync.js';
 
@@ -42,6 +48,7 @@ const ROLE_CHOICE_MESSAGES: Record<RoleChoiceError['code'], string> = {
 
 export interface ServerOptions {
   context: HostContext;
+  guestAccess?: GuestAccess;
   token: string;
   helloTimeoutMs: number;
   methodHandlers: Partial<Record<MethodName, AnyHandler>>;
@@ -303,7 +310,8 @@ function handleConnection(socket: Socket, options: ServerOptions): void {
     clearTimeout(helloTimer);
     if (client) {
       closedClients.add(client);
-      options.unregisterClient(client);
+      if (client.role === 'guest') options.guestAccess?.detach(client);
+      else options.unregisterClient(client);
     }
   });
 
@@ -318,6 +326,22 @@ function handleHello(
   options: ServerOptions,
   helloTimer: NodeJS.Timeout,
 ): Client | null {
+  // The private guest role never passes through ordinary hello parsing.
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+    const frame = raw as { id?: unknown; method?: unknown; params?: { client?: unknown } };
+    if (frame.method === 'hello' && frame.params?.client === 'guest') {
+      clearTimeout(helloTimer);
+      const result = guestBridgeHelloSchema.safeParse(frame.params);
+      if (typeof frame.id !== 'number' || !Number.isSafeInteger(frame.id) || socket.remoteAddress !== undefined || !result.success || !options.guestAccess || result.data.token !== options.token || result.data.protocol !== PROTOCOL_VERSION) {
+        if (typeof frame.id === 'number') writeRaw(socket, { id: frame.id, error: { code: 'unauthorized', message: 'Guest Bridge unavailable' } });
+        socket.end(); return null;
+      }
+      const registered = createClient(socket, 'guest', [], 'guest');
+      options.guestAccess.attach(registered);
+      writeRaw(socket, { id: frame.id, result: { hostVersion: options.context.version, protocol: PROTOCOL_VERSION, pid: process.pid, methods: Object.keys(guestBridgeMethodSchemas), features: [GUEST_FEATURE] } });
+      return registered;
+    }
+  }
   const parsed = parseIncoming(raw);
 
   if (parsed.kind !== 'request' || parsed.message.method !== 'hello') {
@@ -370,8 +394,8 @@ function handleHello(
       pid: process.pid,
       methods: remote
         ? methods.filter((name) => name === 'hello' || remoteMethodOpen(name, options) || REMOTE_NOTIFICATION_SET.has(name))
-        : methods,
-      features: remote ? HOST_FEATURES : [
+        : [...methods, ...(options.guestAccess ? Object.keys(guestOwnerMethodSchemas) : [])].sort(),
+      features: remote ? [...HOST_FEATURES, ...(options.guestAccess ? [GUEST_FEATURE] : [])] : [
         ...HOST_FEATURES,
         ...(options.methodHandlers['works.sync'] === undefined ? [] : [WORKS_SYNC_FEATURE]),
         ...(options.methodHandlers['grok.getState'] === undefined ? [] : [GROK_CHAT_FEATURE]),
@@ -481,6 +505,7 @@ function remoteRoomAutonomous(params: unknown, options: ServerOptions): boolean 
 }
 
 function handleMessage(raw: unknown, client: Client, options: ServerOptions): void {
+  if (handleGuestMessage(raw, client, options.guestAccess, () => closedClients.has(client))) return;
   if (client.role === 'remote' && rejectedForRemote(raw, client, options)) return;
   const parsed = parseIncoming(raw);
   const request: RequestInfo = { client, host: options.context };
