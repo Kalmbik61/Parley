@@ -819,6 +819,10 @@ function migrateSession(session: Record<string, unknown>): void {
   session['pid'] ??= null;
   session['startedAtProcess'] ??= null;
   session['launchedBy'] ??= null;
+  const guest = session['guest'];
+  if (isRecord(guest) && typeof guest['state'] === 'string' && ['prepared', 'issued', 'pending', 'shared', 'revoked', 'closed'].includes(guest['state'])) {
+    session['guest'] = { state: guest['state'] };
+  } else delete session['guest'];
   if (session['provider'] !== 'codex' || !isCodexThreadBinding(session['codexThreadBinding'])) delete session['codexThreadBinding'];
   if (session['provider'] !== 'codex' || !isCodexThreadId(session['codexHistoryThreadId']) ||
     session['codexHistoryThreadId'] !== session['providerSessionId']) delete session['codexHistoryThreadId'];

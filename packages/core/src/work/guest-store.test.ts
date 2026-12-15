@@ -1,0 +1,370 @@
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { closeWorkDb, workDb, WORK_DB_FILE } from './db.js';
+import { addSession } from './map.js';
+import { createWork, readMap, updateMap, insertMigratedMap, deleteWorkFiles } from './store.js';
+import { createGuestStore, registerPreparedGuestSession, findGuestSession, findGuestAdmission, listBoundGuestRoutes } from './guest-store.js';
+
+const { DatabaseSync: Database } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+let root: string;
+let project: string;
+let ref: { projectPath: string; workId: string; sessionId: string };
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'parley-guest-store-'));
+  vi.stubEnv('PARLEY_HOME', path.join(root, 'home'));
+  project = path.join(root, 'project');
+  await mkdir(project);
+  const map = await createWork(project, { title: 'Synthetic guest' });
+  let sessionId = '';
+  await updateMap(project, map.work.id, current => {
+    sessionId = addSession(current, { provider: 'codex', label: 'Synthetic', task: '' }).id;
+  });
+  ref = { projectPath: project, workId: map.work.id, sessionId };
+});
+afterEach(async () => {
+  closeWorkDb();
+  vi.unstubAllEnvs();
+  await rm(root, { recursive: true, force: true });
+});
+it('requires explicit preparation on a real session and preserves it through map upserts', async () => {
+  expect(() => createGuestStore({ ...ref, instanceId: 'invented' }).issue({ guestName: 'Guest', expiresAt: Date.now() + 10000, webOrigin: 'https://guest.example.test' })).toThrow();
+  const prepared = registerPreparedGuestSession(ref);
+  const store = createGuestStore(prepared);
+  store.append({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: 'private-1', text: 'Private', attachmentIds: [] });
+  await updateMap(project, ref.workId, map => { map.sessions[0]!.label = 'Renamed'; });
+  expect(store.history()).toHaveLength(1);
+  expect((await readMap(project, ref.workId)).sessions[0]!.guest).toEqual({ state: 'prepared' });
+  await updateMap(project, ref.workId, map => { map.sessions = []; });
+  expect(() => store.history()).toThrow();
+  expect(workDb().prepare('SELECT * FROM guest_messages').all()).toEqual([]);
+});
+
+const key = Buffer.alloc(32, 1).toString('base64url');
+const otherKey = Buffer.alloc(32, 2).toString('base64url');
+const invitation = () => ({ guestName: 'Synthetic guest', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
+const ownerMessage = (clientMsgId: string, queued = false) => ({ author: { kind: 'owner' as const, name: 'Owner' }, clientMsgId, text: clientMsgId, attachmentIds: [], queued });
+const setup = () => {
+  const prepared = registerPreparedGuestSession(ref);
+  const store = createGuestStore(prepared);
+  return { prepared, store };
+};
+
+it('separates create and replacement, rejects ordinary forged map flags and validates metadata', async () => {
+  await updateMap(project, ref.workId, map => { Object.assign(map.sessions[0]!, { guest: { state: 'prepared', url: 'synthetic-private-url', admissionId: 'private-admission' } }); });
+  expect((await readMap(project, ref.workId)).sessions[0]!.guest).toEqual({ state: 'prepared' });
+  expect(findGuestSession(ref)).toBeNull();
+  const { store } = setup();
+  expect(() => registerPreparedGuestSession(ref)).toThrow();
+  expect(() => registerPreparedGuestSession({ ...ref, sessionId: 'missing' })).toThrow('session-missing');
+  expect(() => store.issue(invitation(), 'replace')).toThrow('invitation-conflict');
+  for (const webOrigin of ['http://guest.example.test', 'https://guest.example.test/', 'https://user:pass@guest.example.test', 'https://*.example.test']) {
+    expect(() => store.issue({ ...invitation(), webOrigin })).toThrow('invalid-origin');
+  }
+  const first = store.issue(invitation());
+  expect(() => store.issue(invitation())).toThrow('invitation-conflict');
+  const second = store.issue(invitation(), 'replace');
+  expect(second.generation).toBe(2);
+  expect(second.routeId).not.toBe(first.routeId);
+  expect(findGuestAdmission(first.admissionId, 1)!.admission.state).toBe('replaced');
+  expect(() => store.bind(first, key)).toThrow('admission-denied');
+  expect(store.bind(second, key).firstBinding).toBe(true);
+  expect(store.bind(second, key).firstBinding).toBe(false);
+  expect(() => store.issue(invitation(), 'replace')).toThrow();
+  expect(() => store.bind(second, otherKey)).toThrow('key-denied');
+});
+
+it('checks all admission fields, key encoding, revoke and expiration at commit; rolls bind back', () => {
+  const { prepared, store } = setup();
+  const a = store.issue(invitation());
+  for (const proof of [{ ...a, generation: 2 }, { ...a, routeId: 'wrong' }, { ...a, expiresAt: a.expiresAt + 1 }, { ...a, webOrigin: 'https://other.example.test' }]) {
+    expect(() => store.gate(proof, key)).toThrow('admission-denied');
+  }
+  expect(() => store.bind(a, key.slice(0, -1) + 'B')).toThrow('invalid-key');
+  let ticks = 0;
+  const expiring = createGuestStore(prepared, { now: () => ++ticks === 1 ? a.expiresAt - 1 : a.expiresAt });
+  expect(() => expiring.bind(a, key)).toThrow('admission-denied');
+  expect(store.currentAdmission()!.guestKey).toBeNull();
+  expect(store.state().state).toBe('issued');
+  expect(listBoundGuestRoutes()).toEqual([]);
+  store.revoke();
+  expect(() => store.bind(a, key)).toThrow('revoked');
+  expect(() => store.issue(invitation(), 'replace')).toThrow('cannot-issue');
+});
+
+it('binds once through independent DB handles and serializes against revocation', () => {
+  const { prepared, store } = setup();
+  const a = store.issue(invitation());
+  const db2 = new Database(path.join(root, 'home', WORK_DB_FILE));
+  db2.exec('PRAGMA foreign_keys = ON');
+  try {
+    store.bind(a, key);
+    expect(db2.prepare('SELECT guest_key FROM guest_admissions WHERE admission_id = ?').get(a.admissionId)!.guest_key).toBe(key);
+    expect(() => createGuestStore(prepared).bind(a, otherKey)).toThrow('key-denied');
+    db2.prepare("UPDATE guest_admissions SET state = 'revoked' WHERE admission_id = ?").run(a.admissionId);
+    expect(() => store.resume(a, key)).toThrow('admission-denied');
+  } finally { db2.close(); }
+});
+
+it('opens one boundary after the private queue, paginates, and preserves preparation after final revoke', () => {
+  const { store } = setup();
+  const privateMessage = store.append(ownerMessage('private', true));
+  const a = store.issue(invitation());
+  store.bind(a, key);
+  expect(store.history(0, 100, 'guest')).toEqual([]);
+  expect(() => store.openShared(a, key)).toThrow('private-queue-pending');
+  store.setQueue(privateMessage.seq, 'queued', 'running');
+  expect(() => store.openShared(a, key)).toThrow('private-queue-pending');
+  store.setQueue(privateMessage.seq, 'running', 'done');
+  expect(store.openShared(a, key)).toBe(2);
+  expect(store.openShared(a, key)).toBe(2);
+  const first = store.append(ownerMessage('shared-1'));
+  store.append({ ...ownerMessage('guest-1'), author: { kind: 'guest', name: 'Forged owner' } }, a, key);
+  expect(store.history(0, 1, 'guest')[0]!.seq).toBe(2);
+  expect(store.history(first.seq, 100, 'guest')[0]!.author).toEqual({ kind: 'guest', name: a.guestName });
+  store.revoke();
+  const closed = store.state().closedSeq;
+  store.revoke();
+  store.append(ownerMessage('private-after'));
+  expect(store.state().closedSeq).toBe(closed);
+  expect(store.history(0, 100, 'guest').map(m => m.text)).toEqual([`${a.guestName} joined`, 'shared-1', 'guest-1', 'Guest access ended']);
+  expect(store.history().map(m => m.text)).toContain('private');
+  expect(() => store.resume(a, key)).toThrow('revoked');
+});
+
+it('allocates sequence and message atomically, detects conflicting retries and rejects overload before acceptance', () => {
+  const { prepared, store } = setup();
+  const bounded = createGuestStore(prepared, { maxQueued: 1 });
+  const first = bounded.append(ownerMessage('one', true));
+  expect(bounded.append(ownerMessage('one', true))).toEqual(first);
+  expect(() => bounded.append({ ...ownerMessage('one'), text: 'different' })).toThrow('idempotency-conflict');
+  expect(() => bounded.append(ownerMessage('two', true))).toThrow('queue-full');
+  workDb().exec("CREATE TEMP TRIGGER fail_message AFTER INSERT ON guest_messages BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END");
+  expect(() => store.append(ownerMessage('failure'))).toThrow('synthetic failure');
+  workDb().exec('DROP TRIGGER fail_message');
+  expect(store.append(ownerMessage('after-failure')).seq).toBe(2);
+  expect(store.history()).toHaveLength(2);
+  expect(() => store.history(-1)).toThrow('invalid-page');
+  expect(() => store.history(0, 101)).toThrow('invalid-page');
+});
+
+it('scopes attachments to sender and published history; never accepts a filesystem path as a storage key', () => {
+  const { store } = setup();
+  const privateFile = { id: 'private-file', mime: 'text/plain', size: 3, storageKey: 'synthetic_private' };
+  store.putAttachment(privateFile, 'owner');
+  store.append({ ...ownerMessage('private'), attachmentIds: [privateFile.id] });
+  const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
+  expect(store.attachment(privateFile.id, 'guest')).toBeNull();
+  expect(() => store.putAttachment({ ...privateFile, storageKey: '/tmp/private' }, 'owner')).toThrow('invalid-attachment');
+  const guestFile = { ...privateFile, id: 'guest-file', storageKey: 'synthetic_guest' };
+  store.putAttachment(guestFile, 'guest', a, key);
+  expect(() => store.append({ ...ownerMessage('wrong-owner'), attachmentIds: [guestFile.id] })).toThrow('attachment-missing');
+  expect(store.attachment(guestFile.id, 'guest')).toBeNull();
+  store.append({ ...ownerMessage('guest'), author: { kind: 'guest', name: 'Guest' }, attachmentIds: [guestFile.id] }, a, key);
+  expect(store.attachment(guestFile.id, 'guest')).toEqual(guestFile);
+  expect(() => store.putAttachment({ ...guestFile, size: 4 }, 'guest', a, key)).toThrow('attachment-conflict');
+  expect(() => store.append({ ...ownerMessage('missing'), attachmentIds: ['missing'] })).toThrow('attachment-missing');
+});
+
+it('survives restart, exposes only bound route candidates and recovers result without replay or a second publication', () => {
+  const { prepared, store } = setup();
+  const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
+  const queued = store.append(ownerMessage('queued', true)); store.setQueue(queued.seq, 'queued', 'running');
+  expect(listBoundGuestRoutes()[0]!.ref).toEqual(prepared);
+  closeWorkDb();
+  const reopened = createGuestStore(prepared);
+  expect(reopened.resume(a, key).guestKey).toBe(key);
+  expect(reopened.history()).toHaveLength(2);
+  reopened.beginResultCapture(path.join(root, 'synthetic-copy'));
+  expect(listBoundGuestRoutes()).toEqual([]);
+  closeWorkDb();
+  const recovered = createGuestStore(prepared);
+  expect(recovered.recover().state).toBe('recoverable');
+  expect(recovered.queue()).toEqual([]);
+  expect(recovered.history()[1]!.queueState).toBe('interrupted');
+  const published = { state: 'published' as const, copyPath: path.join(root, 'synthetic-copy'), branch: 'guest/synthetic-result' };
+  expect(recovered.saveResult(published)).toEqual(published);
+  expect(recovered.saveResult({ ...published, branch: 'guest/second' })).toEqual(published);
+  expect(recovered.beginResultCapture('another-copy')).toEqual(published);
+});
+
+it('isolates equal short ids across projects and workspaces, deletes the exact instance and refuses stale refs after recreation', async () => {
+  const { prepared, store } = setup();
+  store.append(ownerMessage('one'));
+  const otherProject = path.join(root, 'other'); await mkdir(otherProject);
+  const otherMap = { ...await readMap(project, ref.workId), messages: [] };
+  insertMigratedMap(otherProject, otherMap.work.id, otherMap, () => {});
+  const otherRef = registerPreparedGuestSession({ projectPath: otherProject, workId: otherMap.work.id, sessionId: ref.sessionId });
+  const otherStore = createGuestStore(otherRef); otherStore.append(ownerMessage('other'));
+  expect(otherMap.work.id).toBe(ref.workId);
+  expect(() => createGuestStore({ ...prepared, projectPath: otherProject }).history()).toThrow('session-missing');
+  const old = (await readMap(project, ref.workId)).sessions[0]!;
+  await updateMap(project, ref.workId, map => { map.sessions = []; });
+  await updateMap(project, ref.workId, map => { map.sessions.push(old); });
+  const fresh = registerPreparedGuestSession(ref);
+  expect(fresh.instanceId).not.toBe(prepared.instanceId);
+  expect(() => store.history()).toThrow('session-missing');
+  expect(createGuestStore(fresh).history()).toEqual([]);
+  expect(otherStore.history()[0]!.text).toBe('other');
+  otherStore.delete();
+  expect(findGuestSession(otherRef)).toBeNull();
+  expect((await readMap(otherProject, otherMap.work.id)).sessions[0]!.guest).toBeUndefined();
+});
+
+it('revoke stops only guest work; close stops all work, refuses writes and cannot be blocked by system retry ids', () => {
+  const { store } = setup();
+  const privateOwner = store.append(ownerMessage('private-owner', true));
+  store.setQueue(privateOwner.seq, 'queued', 'running'); store.setQueue(privateOwner.seq, 'running', 'done');
+  const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
+  const owner = store.append(ownerMessage('owner-running', true)); store.setQueue(owner.seq, 'queued', 'running');
+  const guest = store.append({ ...ownerMessage('guest-queued', true), author: { kind: 'guest', name: 'Guest' } }, a, key);
+  store.append({ ...ownerMessage('guest-close'), author: { kind: 'system', name: 'Parley' } });
+  store.revoke();
+  expect(store.queue().map(m => m.seq)).toEqual([owner.seq]);
+  expect(store.history().find(m => m.seq === guest.seq)!.queueState).toBe('cancelled');
+  expect(store.append(ownerMessage('owner-private')).seq).toBeGreaterThanOrEqual(store.state().closedSeq!);
+  store.beginResultCapture('synthetic-copy');
+  expect(store.queue()).toEqual([]);
+  expect(() => store.append(ownerMessage('closed'))).toThrow('closed');
+});
+
+it('guest proofs cannot claim trusted authors and replies cannot reveal preparation or cross sessions', () => {
+  const { store } = setup();
+  const privateMsg = store.append(ownerMessage('private'));
+  const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
+  for (const kind of ['owner', 'agent', 'system'] as const) {
+    expect(() => store.append({ ...ownerMessage('forged'), author: { kind, name: 'Forged' } }, a, key)).toThrow('author-denied');
+  }
+  expect(() => store.append({ ...ownerMessage('reply-private'), replyTo: privateMsg.id })).toThrow('reply-missing');
+  const shared = store.append(ownerMessage('shared'));
+  const input = { ...ownerMessage('reply'), replyTo: shared.id, author: { kind: 'guest' as const, name: 'Guest' } };
+  const reply = store.append(input, a, key);
+  expect(store.append(input, a, key)).toEqual(reply);
+  expect(() => store.append({ ...input, replyTo: store.history(0, 100, 'guest')[0]!.id }, a, key)).toThrow('idempotency-conflict');
+  expect(store.guestHistory(a, key).find(m => m.id === reply.id)!.replyTo).toBe(shared.id);
+  expect(() => store.append({ ...ownerMessage('empty'), text: '' })).toThrow('invalid-message');
+  store.putAttachment({ id: 'picture', mime: 'image/png', size: 1, storageKey: 'synthetic_picture' }, 'guest', a, key);
+  const picture = store.append({ ...ownerMessage('picture-only'), author: { kind: 'guest', name: 'Guest' }, text: '', attachmentIds: ['picture'] }, a, key);
+  expect(picture.text).toBe('');
+  expect(store.guestAttachment(a, key, 'picture')!.id).toBe('picture');
+  store.revoke();
+  expect(() => store.guestHistory(a, key)).toThrow('revoked');
+  expect(() => store.guestAttachment(a, key, 'picture')).toThrow('revoked');
+});
+
+it('rolls back the opening boundary and retries it exactly once after a failed message write', () => {
+  const { store } = setup();
+  store.append(ownerMessage('private'));
+  const a = store.issue(invitation()); store.bind(a, key);
+  workDb().exec("CREATE TEMP TRIGGER fail_boundary AFTER INSERT ON guest_messages BEGIN SELECT RAISE(ABORT, 'boundary failure'); END");
+  expect(() => store.openShared(a, key)).toThrow('boundary failure');
+  expect(store.state()).toMatchObject({ state: 'pending', sharedSeq: null });
+  expect(store.history()).toHaveLength(1);
+  workDb().exec('DROP TRIGGER fail_boundary');
+  expect(store.openShared(a, key)).toBe(2);
+  expect(store.history(0, 100, 'guest')).toHaveLength(1);
+});
+
+it('commits exactly one of two simultaneous Host key bindings in separate processes', async () => {
+  const { prepared, store } = setup();
+  const a = store.issue(invitation());
+  const modulePath = fileURLToPath(new URL('./guest-store.ts', import.meta.url));
+  const racers = [key, otherKey].map(guestKey => {
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import { createGuestStore } from ${JSON.stringify(modulePath)};
+      const store = createGuestStore(${JSON.stringify(prepared)});
+      process.send('ready');
+      process.on('message', () => {
+        try { const result = store.bind(${JSON.stringify(a)}, ${JSON.stringify(guestKey)}); process.send({ ok: true, firstBinding: result.firstBinding }); }
+        catch (error) { process.send({ ok: false, error: error.message }); }
+        process.disconnect();
+      });
+    `], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += String(chunk); });
+    const ready = new Promise<void>((resolve, reject) => {
+      child.once('message', () => resolve());
+      child.once('error', reject);
+      child.once('exit', code => { if (code) reject(new Error(stderr)); });
+    });
+    const result = new Promise<{ ok: boolean; firstBinding?: boolean; error?: string }>((resolve, reject) => {
+      child.on('message', message => { if (typeof message === 'object' && message !== null) resolve(message as { ok: boolean }); });
+      child.once('error', reject);
+      child.once('exit', code => { if (code) reject(new Error(stderr)); });
+    });
+    const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+    return { child, ready, result, exited };
+  });
+  try {
+    await Promise.all(racers.map(racer => racer.ready));
+    racers.forEach(racer => racer.child.send('bind'));
+    const results = await Promise.all(racers.map(racer => racer.result));
+    expect(results.filter(result => result.ok)).toEqual([{ ok: true, firstBinding: true }]);
+    expect(results.filter(result => !result.ok)).toEqual([{ ok: false, error: 'guest-key-denied' }]);
+    expect([key, otherKey]).toContain(store.currentAdmission()!.guestKey);
+  } finally {
+    racers.forEach(racer => racer.child.kill());
+    await Promise.all(racers.map(racer => racer.exited));
+  }
+}, 10000);
+
+it('persists the internal access epoch separately from the public admission proof and ordinary map', async () => {
+  const { prepared, store } = setup();
+  expect(store.issue(invitation()).accessEpoch).toBe('');
+  const a = store.issue({ ...invitation(), accessEpoch: 'synthetic-remote-generation-2' }, 'replace');
+  closeWorkDb();
+  expect(createGuestStore(prepared).currentAdmission()!.accessEpoch).toBe('synthetic-remote-generation-2');
+  expect(findGuestAdmission(a.admissionId, a.generation)!.admission.accessEpoch).toBe('synthetic-remote-generation-2');
+  const map = await readMap(project, ref.workId);
+  expect(map.sessions[0]!.guest).toEqual({ state: 'issued' });
+  expect(JSON.stringify(map)).not.toContain('synthetic-remote-generation-2');
+});
+
+it('isolates sessions in a second workspace and invalidates all old references after workspace deletion/recreation', async () => {
+  const { prepared, store } = setup();
+  const a = store.issue(invitation()); store.bind(a, key);
+  store.append(ownerMessage('first-workspace'));
+  const second = await createWork(project, { title: 'Second workspace' });
+  await updateMap(project, second.work.id, map => { addSession(map, { provider: 'codex', label: '', task: '' }); });
+  const secondRef = registerPreparedGuestSession({ ...ref, workId: second.work.id });
+  const secondStore = createGuestStore(secondRef); secondStore.append(ownerMessage('second-workspace'));
+  expect(() => createGuestStore({ ...prepared, workId: second.work.id }).history()).toThrow('session-missing');
+  const originalMap = { ...await readMap(project, ref.workId), messages: [] };
+  await deleteWorkFiles(project, ref.workId);
+  expect(findGuestAdmission(a.admissionId, a.generation)).toBeNull();
+  expect(() => store.resume(a, key)).toThrow('session-missing');
+  insertMigratedMap(project, ref.workId, originalMap, () => {});
+  expect(findGuestSession(ref)).toBeNull();
+  const fresh = registerPreparedGuestSession(ref);
+  expect(fresh.instanceId).not.toBe(prepared.instanceId);
+  expect(createGuestStore(fresh).history()).toEqual([]);
+  expect(secondStore.history()[0]!.text).toBe('second-workspace');
+});
+
+it('rolls back a guest message if admission expires before commit and interrupts pending work during recovery', () => {
+  const { prepared, store } = setup();
+  const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
+  let reads = 0;
+  const expiring = createGuestStore(prepared, { now: () => ++reads === 1 ? a.expiresAt - 1 : a.expiresAt });
+  expect(() => expiring.append({ ...ownerMessage('expired-at-commit'), author: { kind: 'guest', name: 'Guest' } }, a, key)).toThrow('admission-denied');
+  expect(store.history()).toHaveLength(1);
+  expect(store.append(ownerMessage('after')).seq).toBe(2);
+  store.append(ownerMessage('pending', true));
+  store.recover();
+  expect(store.queue()).toEqual([]);
+  expect(store.history()[2]!.queueState).toBe('interrupted');
+});
+
+it('keeps only a recognized string in the guest map marker', async () => {
+  for (const state of [['shared'], 'unknown', 1, null]) {
+    await updateMap(project, ref.workId, map => { Object.assign(map.sessions[0]!, { guest: { state } }); });
+    expect((await readMap(project, ref.workId)).sessions[0]!.guest).toBeUndefined();
+  }
+  await updateMap(project, ref.workId, map => { map.sessions[0]!.guest = { state: 'shared' }; });
+  expect((await readMap(project, ref.workId)).sessions[0]!.guest).toEqual({ state: 'shared' });
+  expect(findGuestSession(ref)).toBeNull();
+});

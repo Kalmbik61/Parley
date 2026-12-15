@@ -1199,3 +1199,6 @@ export {
 export type {
   CardText, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchText, DispatchTrigger, RunObservation, RunVerdict, StartGate,
 } from './work/board-dispatch.js';
+
+export { createGuestStore, registerPreparedGuestSession, findGuestSession, findGuestAdmission, listBoundGuestRoutes } from './work/guest-store.js';
+export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissionProof, GuestAuthor, GuestMessageInput, GuestMessage, GuestQueueState, GuestAttachment, GuestResult } from './work/guest-store.js';

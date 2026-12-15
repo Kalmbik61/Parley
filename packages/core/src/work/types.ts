@@ -246,6 +246,8 @@ export const isDamagedTrial = (value: SessionTrial | DamagedTrial | undefined): 
   value !== undefined && 'damaged' in value;
 
 export interface WorkSession {
+  /** Safe guest state only; admission and history live outside the map. */
+  guest?: { state: 'prepared' | 'issued' | 'pending' | 'shared' | 'revoked' | 'closed' };
   id: string;
   /** Explicit personal steps, published by this session; separate from accepted room assignments. */
   agentPlan?: AgentPlanState;

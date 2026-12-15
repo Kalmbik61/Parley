@@ -74,7 +74,7 @@ describe('workDb', () => {
 
   it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(24);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(25);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -683,7 +683,7 @@ describe('реестр миграций', () => {
       `);
       expect(db.prepare('PRAGMA table_info(agent_schedules)').all()).not.toContainEqual(expect.objectContaining({ name: 'session_access' }));
       runMigrations(db);
-      expect(version(db)).toBe(24);
+      expect(version(db)).toBe(25);
       expect(db.prepare('SELECT start_without_me, session_access FROM agent_schedules').get())
         .toEqual({ start_without_me: 1, session_access: null });
     } finally {
@@ -1028,4 +1028,25 @@ describe('реестр миграций', () => {
       child.kill();
     }
   });
+});
+
+it('шаг 25 обновляет настоящую схему 24 без потери карт и связывает гостя с entries/session', () => {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('PRAGMA foreign_keys = ON');
+    runMigrations(db, MIGRATIONS.filter(step => step.version <= 24));
+    db.exec(`INSERT INTO works(project_path,id,title,status,updated_at,work_json,extra_json) VALUES('/synthetic','w-01','Test','active','','{}','{}');
+      INSERT INTO entries VALUES('/synthetic','w-01','session','s-01',0,'{}');`);
+    runMigrations(db);
+    db.exec(`INSERT INTO guest_sessions(instance_id,project_path,work_id,session_id) VALUES('instance','/synthetic','w-01','s-01');`);
+    expect(db.prepare('SELECT json FROM entries').get()!['json']).toBe('{"guest":{"state":"prepared"}}');
+    expect(db.prepare('SELECT title FROM works').get()!['title']).toBe('Test');
+    db.exec(`UPDATE entries SET ord = 1 WHERE key = 's-01'`);
+    expect(db.prepare('SELECT count(*) n FROM guest_sessions').get()!['n']).toBe(1);
+    db.exec(`DELETE FROM entries WHERE key = 's-01'`);
+    expect(db.prepare('SELECT count(*) n FROM guest_sessions').get()!['n']).toBe(0);
+    runMigrations(db);
+    expect(db.prepare('PRAGMA user_version').get()!['user_version']).toBe(25);
+  } finally { db.close(); }
 });
