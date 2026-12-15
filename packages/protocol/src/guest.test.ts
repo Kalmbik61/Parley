@@ -117,3 +117,49 @@ it('owner availability and lifecycle results accept only validated commit and co
     }
   }
 });
+
+it('validates an optional working-site policy separately from the guest client origin', () => {
+  const browser = { startUrl: 'https://site.example.test/path', allowedOrigins: ['https://site.example.test'] };
+  const params = { ref, guestName: 'Guest', expiresAt: 1000, webOrigin: invitation.webOrigin, browser };
+  for (const name of ['guest.invite.create', 'guest.invite.replace'] as const) {
+    const schema = protocol.guestOwnerMethodSchemas[name];
+    expect(schema.parse(params)).toEqual(params);
+    for (const origin of ['http://site.example.test', 'https://*.example.test', 'https://site.example.test:8443', 'https://user:pass@site.example.test', 'https://site.example.test/path', 'https://site.example.test/', 'malformed']) {
+      expect(schema.safeParse({ ...params, browser: { ...browser, allowedOrigins: [origin] } }).success).toBe(false);
+    }
+    for (const startUrl of ['http://site.example.test/path', 'https://other.example.test', 'https://user@site.example.test/path', 'https://site.example.test:8443/path']) {
+      expect(schema.safeParse({ ...params, browser: { ...browser, startUrl } }).success).toBe(false);
+    }
+    expect(schema.safeParse({ ...params, browser: { ...browser, allowedOrigins: [] } }).success).toBe(false);
+  }
+});
+
+it('keeps channel presence and browser authority in the private bridge and local owner dictionaries', () => {
+  const proof = { ...admission, guestKey, channelId: 'channel-1' };
+  expect(protocol.guestBridgeMethodSchemas['guest.peer.state']).toBeDefined();
+  const peer = protocol.guestBridgeMethodSchemas['guest.peer.state'];
+  expect(peer.parse({ ...proof, connected: true })).toEqual({ ...proof, connected: true });
+  expect(peer.safeParse({ ...proof, connected: true, browser: {} }).success).toBe(false);
+  expect(peer.safeParse({ ...proof, connected: true, channelId: '' }).success).toBe(false);
+  const grant = { ...admission, channelId: 'channel-1', grantId: 'grant-1', expiresAt: 1000 };
+  const verify = protocol.guestOwnerMethodSchemas['guest.browser.verify'];
+  expect(verify.parse({ grant, pageId: 'page-1' })).toEqual({ grant, pageId: 'page-1' });
+  expect(verify.safeParse({ grant: { ...grant, guestKey } }).success).toBe(false);
+  expect(protocol.guestBridgeMethodSchemas).not.toHaveProperty('guest.browser.verify');
+  expect(protocol.guestOwnerMethodSchemas).not.toHaveProperty('guest.browser.grant');
+  expect(protocol.guestOwnerMethodSchemas).not.toHaveProperty('guest.peer.state');
+  for (const name of ['guest.browser.verify', 'guest.browser.grant', 'guest.peer.state']) {
+    expect(METHODS).not.toHaveProperty(name);
+    for (const stage of Object.values(REMOTE_STAGES)) expect(stage.methods).not.toContain(name);
+  }
+});
+
+
+it('keeps owner expectedPhase outside the strict shared chat message', () => {
+  const message = { type: 'chat.send', clientMsgId: 'retry1', text: 'Synthetic', attachmentIds: [] };
+  const schema = protocol.guestOwnerMethodSchemas['guest.chat.request'];
+  for (const expectedPhase of ['preparation', 'shared', 'continuation']) expect(schema.parse({ ref, message, expectedPhase })).toEqual({ ref, message, expectedPhase });
+  expect(schema.safeParse({ ref, message, expectedPhase: 'unknown' }).success).toBe(false);
+  expect(protocol.guestBridgeMethodSchemas['guest.chat.request'].safeParse({ ...admission, guestKey, message, expectedPhase: 'shared' }).success).toBe(false);
+  expect(schema.safeParse({ ref, message: { ...message, expectedPhase: 'shared' } }).success).toBe(false);
+});

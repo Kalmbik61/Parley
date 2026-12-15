@@ -1,0 +1,225 @@
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import net from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createGuestBrowserWire, guestBrowserLocalPaths, type GuestBrowserGrant } from '@parley/protocol';
+import { createGuestBrowserBus } from '../../../remote/src/guest-browser.js';
+import { createGuestBrowserLink } from './guest-browser-link.js';
+
+let dir: string;
+let bus: ReturnType<typeof createGuestBrowserBus>;
+const links: ReturnType<typeof createGuestBrowserLink>[] = [];
+const grant = (): GuestBrowserGrant => ({ admissionId: 'admission-1', generation: 1, channelId: 'channel-1', grantId: 'grant-1', expiresAt: Date.now() + 60_000 });
+const policy = { startUrl: 'https://site.example/', allowedOrigins: ['https://site.example'] };
+const sink = () => ({ event: vi.fn(), frame: vi.fn(), closed: vi.fn() });
+const presenter = () => ({ command: vi.fn(), dispose: vi.fn() });
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'gbl-'));
+  bus = createGuestBrowserBus(dir);
+  await bus.start();
+});
+afterEach(async () => {
+  for (const link of links.splice(0)) link.dispose();
+  await bus.stop();
+  await rm(dir, { recursive: true, force: true });
+});
+async function connect(options: Partial<Parameters<typeof createGuestBrowserLink>[0]> = {}) {
+  const link = createGuestBrowserLink({ dir, verify: async () => ({ ok: true, browser: policy }), createPresenter: async () => presenter(), ...options });
+  links.push(link);
+  link.setEnabled(true);
+  await vi.waitFor(() => expect(bus.available()).toBe(true));
+  return link;
+}
+
+it('authenticates a single main endpoint with private filesystem permissions', async () => {
+  const paths = guestBrowserLocalPaths(dir);
+  expect((await stat(dir)).mode & 0o777).toBe(0o700);
+  expect((await stat(paths.socketPath)).mode & 0o777).toBe(0o600);
+  expect((await stat(paths.tokenPath)).mode & 0o777).toBe(0o600);
+  const socket = net.createConnection(paths.socketPath);
+  const closed = new Promise(resolve => socket.once('close', resolve));
+  const wire = createGuestBrowserWire(socket, () => { throw new Error('unauthenticated delivery'); });
+  socket.once('connect', () => wire.send({ type: 'hello', token: '0'.repeat(64) }));
+  await closed;
+  expect(bus.available()).toBe(false);
+  await connect();
+});
+
+it('rejects expired and Host-stale grants before creating a profile', async () => {
+  const factory = vi.fn(async () => presenter());
+  await connect({ verify: async () => ({ ok: false, code: 'unavailable' }), createPresenter: factory });
+  const expired = sink();
+  bus.attach({ ...grant(), expiresAt: Date.now() - 1 }, expired);
+  const stale = sink();
+  bus.attach(grant(), stale);
+  await vi.waitFor(() => expect(stale.closed).toHaveBeenCalledOnce());
+  expect(expired.closed).toHaveBeenCalledOnce();
+  expect(factory).not.toHaveBeenCalled();
+});
+
+it('verifies input and output, delivers only this grant, and closes both sides on revoke', async () => {
+  let allowed = true;
+  const page = presenter();
+  let callbacks!: Parameters<NonNullable<Parameters<typeof createGuestBrowserLink>[0]['createPresenter']>>[0];
+  const verify = vi.fn(async () => allowed ? { ok: true as const, browser: policy } : { ok: false as const, code: 'unavailable' as const });
+  await connect({ verify, createPresenter: async options => { callbacks = options; return page; } });
+  const receiver = sink();
+  const channel = bus.attach(grant(), receiver);
+  await vi.waitFor(() => expect(callbacks).toBeDefined());
+  channel.command({ type: 'browser.visibility', visible: true });
+  await vi.waitFor(() => expect(page.command).toHaveBeenCalledOnce());
+  callbacks.frame({ type: 'browser.frame', pageId: 'page-1', geometryId: 'geo-1', seq: 1, width: 1, height: 1, mime: 'image/jpeg', byteLength: 2 }, new Uint8Array([1, 2]));
+  await vi.waitFor(() => expect(receiver.frame).toHaveBeenCalledOnce());
+  expect(verify).toHaveBeenLastCalledWith(expect.objectContaining({ grantId: 'grant-1' }), 'page-1');
+  allowed = false;
+  channel.command({ type: 'browser.visibility', visible: false });
+  await vi.waitFor(() => expect(receiver.closed).toHaveBeenCalledOnce());
+  expect(page.command).toHaveBeenCalledOnce();
+  expect(page.dispose).toHaveBeenCalledOnce();
+  callbacks.frame({ type: 'browser.frame', pageId: 'page-1', geometryId: 'geo-1', seq: 2, width: 1, height: 1, mime: 'image/jpeg', byteLength: 2 }, new Uint8Array([3, 4]));
+  expect(receiver.frame).toHaveBeenCalledOnce();
+});
+
+it('disposes a profile that finishes creating after the channel closes', async () => {
+  const page = presenter();
+  let complete!: (value: typeof page) => void;
+  const factory = vi.fn(() => new Promise<typeof page>(resolve => { complete = resolve; }));
+  await connect({ createPresenter: factory });
+  const receiver = sink();
+  const channel = bus.attach(grant(), receiver);
+  await vi.waitFor(() => expect(factory).toHaveBeenCalledOnce());
+  channel.close();
+  await vi.waitFor(() => expect(receiver.closed).toHaveBeenCalledOnce());
+  complete(page);
+  await vi.waitFor(() => expect(page.dispose).toHaveBeenCalledOnce());
+});
+
+it('clears profiles when main disables access and reconnects to a restarted Bridge', async () => {
+  const page = presenter();
+  const factory = vi.fn(async () => page);
+  const link = await connect({ createPresenter: factory });
+  const receiver = sink();
+  bus.attach(grant(), receiver);
+  await vi.waitFor(() => expect(factory).toHaveBeenCalledOnce());
+  link.setEnabled(false);
+  await vi.waitFor(() => expect(bus.available()).toBe(false));
+  expect(receiver.closed).toHaveBeenCalledOnce();
+  expect(page.dispose).toHaveBeenCalledOnce();
+  link.setEnabled(true);
+  await vi.waitFor(() => expect(bus.available()).toBe(true));
+  const oldToken = await readFile(guestBrowserLocalPaths(dir).tokenPath, 'utf8');
+  await bus.stop();
+  bus = createGuestBrowserBus(dir);
+  await bus.start();
+  expect(await readFile(guestBrowserLocalPaths(dir).tokenPath, 'utf8')).not.toBe(oldToken);
+  await vi.waitFor(() => expect(bus.available()).toBe(true), { timeout: 2000 });
+});
+
+it('closes a grant on expiry and rechecks Host while idle', async () => {
+  const page = presenter();
+  let allowed = true;
+  const factory = vi.fn(async () => page);
+  await connect({ verify: async () => allowed ? { ok: true, browser: policy } : { ok: false, code: 'unavailable' }, createPresenter: factory });
+  const receiver = sink();
+  bus.attach({ ...grant(), expiresAt: Date.now() + 150 }, receiver);
+  await vi.waitFor(() => expect(receiver.closed).toHaveBeenCalledOnce());
+  expect(page.dispose).toHaveBeenCalledOnce();
+  const idle = sink();
+  bus.attach({ ...grant(), grantId: 'grant-2' }, idle);
+  await vi.waitFor(() => expect(factory).toHaveBeenCalledTimes(2));
+  allowed = false;
+  await vi.waitFor(() => expect(idle.closed).toHaveBeenCalledOnce(), { timeout: 2000 });
+});
+
+it('bounds queued commands while profile creation is pending', async () => {
+  const page = presenter();
+  let complete!: (value: typeof page) => void;
+  const factory = vi.fn(() => new Promise<typeof page>(resolve => { complete = resolve; }));
+  await connect({ createPresenter: factory });
+  const receiver = sink();
+  const channel = bus.attach(grant(), receiver);
+  await vi.waitFor(() => expect(factory).toHaveBeenCalledOnce());
+  for (let i = 0; i < 130; i++) channel.command({ type: 'browser.visibility', visible: true });
+  await vi.waitFor(() => expect(receiver.closed).toHaveBeenCalledOnce());
+  complete(page);
+  await vi.waitFor(() => expect(page.dispose).toHaveBeenCalledOnce());
+  expect(page.command).not.toHaveBeenCalled();
+});
+
+it('refuses to deliver pixels after Host revokes a previously verified grant', async () => {
+  let allowed = true;
+  let emitFrame!: Parameters<NonNullable<Parameters<typeof createGuestBrowserLink>[0]['createPresenter']>>[0]['frame'];
+  await connect({
+    verify: async () => allowed ? { ok: true, browser: policy } : { ok: false, code: 'unavailable' },
+    createPresenter: async options => { emitFrame = options.frame; return presenter(); },
+  });
+  const receiver = sink();
+  bus.attach(grant(), receiver);
+  await vi.waitFor(() => expect(emitFrame).toBeDefined());
+  allowed = false;
+  emitFrame({ type: 'browser.frame', pageId: 'page-1', geometryId: 'geo-1', seq: 1, width: 1, height: 1, mime: 'image/jpeg', byteLength: 2 }, new Uint8Array([1, 2]));
+  await vi.waitFor(() => expect(receiver.closed).toHaveBeenCalledOnce());
+  expect(receiver.frame).not.toHaveBeenCalled();
+});
+
+it('waits safely for an absent Bridge without creating a profile', async () => {
+  await bus.stop();
+  const factory = vi.fn(async () => presenter());
+  const link = createGuestBrowserLink({ dir, verify: async () => ({ ok: true, browser: policy }), createPresenter: factory });
+  links.push(link);
+  link.setEnabled(true);
+  expect(factory).not.toHaveBeenCalled();
+  bus = createGuestBrowserBus(dir);
+  await bus.start();
+  await vi.waitFor(() => expect(bus.available()).toBe(true), { timeout: 2000 });
+  expect(factory).not.toHaveBeenCalled();
+});
+
+it('does not remove the socket or token owned by another live bus', async () => {
+  const paths = guestBrowserLocalPaths(dir);
+  const token = await readFile(paths.tokenPath, 'utf8');
+  const competing = createGuestBrowserBus(dir);
+  await expect(competing.start()).rejects.toThrow(/already in use/);
+  await competing.stop();
+  expect(await readFile(paths.tokenPath, 'utf8')).toBe(token);
+  await connect();
+});
+
+it('checks only the grant before the presenter validates an incoming page id', async () => {
+  const page = presenter();
+  const verify = vi.fn(async () => ({ ok: true as const, browser: policy }));
+  const factory = vi.fn(async () => page);
+  await connect({ verify, createPresenter: factory });
+  const channel = bus.attach(grant(), sink());
+  await vi.waitFor(() => expect(factory).toHaveBeenCalledOnce());
+  const command = { type: 'browser.reload' as const, pageId: 'foreign-page', geometryId: 'foreign-geometry' };
+  channel.command(command);
+  await vi.waitFor(() => expect(page.command).toHaveBeenCalledWith(command));
+  expect(verify).not.toHaveBeenCalledWith(expect.anything(), 'foreign-page');
+  expect(verify).toHaveBeenLastCalledWith(expect.objectContaining({ grantId: 'grant-1' }), undefined);
+});
+
+it.each(['channel', 'wire', 'disable'] as const)('aborts a pending factory on %s before it resolves', async closeBy => {
+  const page = presenter();
+  let signal: AbortSignal | undefined;
+  let complete!: (value: typeof page) => void;
+  const factory = vi.fn((options: Parameters<NonNullable<Parameters<typeof createGuestBrowserLink>[0]['createPresenter']>>[0]) => {
+    signal = options.signal;
+    return new Promise<typeof page>(resolve => { complete = resolve; });
+  });
+  const link = await connect({ createPresenter: factory });
+  const channel = bus.attach(grant(), sink());
+  await vi.waitFor(() => expect(factory).toHaveBeenCalledOnce());
+  try {
+    if (closeBy === 'channel') channel.close();
+    else if (closeBy === 'wire') await bus.stop();
+    else {
+      link.setEnabled(false);
+      expect(signal?.aborted).toBe(true);
+    }
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    expect(page.dispose).not.toHaveBeenCalled();
+  } finally { complete(page); }
+  await vi.waitFor(() => expect(page.dispose).toHaveBeenCalledOnce());
+});

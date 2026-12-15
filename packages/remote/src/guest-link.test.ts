@@ -3,6 +3,7 @@ import { b64urlEncode } from '@parley/protocol/remote';
 import type { GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
 import { newBridgeKeys } from './keys.js';
 import { createGuestBridge } from './guest-link.js';
+import type { GuestBrowserBus } from './guest-browser.js';
 
 it('returns a fragment invitation only after relay registration acknowledgement', async () => {
   const calls: { method: string; params: unknown }[] = [];
@@ -75,7 +76,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 async function fixture(
-  options: { deferRegistrationReply?: boolean; loseFailureReply?: boolean; application?: (message: GuestClientMessage, guestKey: string) => Promise<GuestServerMessage> } = {},
+  options: { browser?: GuestBrowserBus; active?: boolean; deferRegistrationReply?: boolean; loseFailureReply?: boolean; application?: (message: GuestClientMessage, guestKey: string) => Promise<GuestServerMessage> } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'guest-noise-'));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
@@ -97,11 +98,14 @@ async function fixture(
   let lost = false;
   let checksPaused: Promise<void> | undefined;
   const calls: string[] = [];
+  const details: {method:string;params:unknown}[] = [];
+  let browserEnabled = true;
   const host = {
     status: 'online' as const,
     subscribe: () => () => {},
     call: async (method: string, params: unknown) => {
       calls.push(method);
+      details.push({method,params});
       const p = params as {
         guestKey: string;
         admissionId: string;
@@ -121,6 +125,8 @@ async function fixture(
         throw new HostCallError('timeout');
       }
       if (method === 'guest.bridge.status') return { routes: [] };
+      if (method === 'guest.browser.grant' && !browserEnabled) return { ok: false, code: 'unavailable' };
+      if (method === 'guest.browser.grant') return { ok: true, grant: { admissionId: p.admissionId, generation: p.generation, channelId: (params as {channelId:string}).channelId, grantId: 'grant', expiresAt: Date.now() + 60000 } };
       if (method === 'guest.chat.request' && options.application) {
         expect(p.guestKey).toBe(key);
         expect(params).not.toHaveProperty('ref');
@@ -142,7 +148,7 @@ async function fixture(
           generation: p.generation,
           guestKey: p.guestKey,
           firstBinding,
-          state: 'pending',
+          state: options.active ? 'active' : 'pending',
         };
       }
       return { ok: true };
@@ -164,6 +170,7 @@ async function fixture(
     host,
     access,
     retryMs: 10,
+    browser: options.browser,
     ...(options.application ? {} : { onFrame: async (_route: string, bytes: Uint8Array, send: (bytes: Uint8Array) => Promise<void>) => send(bytes) }),
   });
   cleanup.push(async () => manager.close());
@@ -209,6 +216,8 @@ async function fixture(
     platform,
     records,
     calls,
+    details,
+    disableBrowser: () => { browserEnabled = false; },
     event,
     issuing,
     finishRegistration,
@@ -667,4 +676,173 @@ it('waits for an in-flight Relay registration before removing a lost-epoch route
   await issued;
   await vi.waitFor(() => expect(unregisterGuest).toHaveBeenCalledWith(route.routeId));
   manager.close();
+});
+
+
+it('attaches browser only after active hello and reports channel presence', async () => {
+  const attach = vi.fn(() => ({ command: vi.fn(), close: vi.fn() }));
+  const f = await fixture({ active: true, browser: { available: () => true, attach }, application: async () => ({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] }) });
+  const channel = await connectGuest(f.platform, f.store, f.invitation, f.event.webOrigin);
+  cleanup.push(async () => channel.close());
+  channel.sendMessage({ type: 'guest.hello', protocol: 1 });
+  expect(await channel.receiveMessage()).toEqual({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments', 'browser'] });
+  expect(attach).toHaveBeenCalledOnce();
+  expect(f.calls).toContain('guest.peer.state');
+});
+
+
+function syntheticJpeg() {
+  // One synthetic white pixel plus two valid JPEG comment segments, over the JSON/Noise limit.
+  const base = Buffer.from('/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAAaADAAQAAAABAAAAAQAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAAQABAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A/fyiiigD/9k=', 'base64');
+  const comment = Buffer.alloc(60004, 65);
+  comment.set([0xff, 0xfe, 0xea, 0x62]); // segment length = 60002, including the length bytes
+  return new Uint8Array(Buffer.concat([base.subarray(0, 2), comment, comment, base.subarray(2)]));
+}
+const jpeg = syntheticJpeg();
+const descriptor = { type: 'browser.frame' as const, pageId: 'page', geometryId: 'geometry', seq: 1, width: 1, height: 1, mime: 'image/jpeg' as const, byteLength: jpeg.byteLength };
+async function browserFixture(active = true) {
+  const sinks: Parameters<GuestBrowserBus['attach']>[1][] = [];
+  const command = vi.fn();
+  const close = vi.fn();
+  const attach = vi.fn((_grant, sink) => { sinks.push(sink); return { command, close }; });
+  const f = await fixture({ active, browser: { available: () => true, attach }, application: async message => message.type === 'guest.hello'
+    ? { type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] }
+    : { type: 'chat.ack', clientMsgId: 'chat', id: 'answer', seq: 1 } });
+  const channel = await connectGuest(f.platform, f.store, f.invitation, f.event.webOrigin);
+  cleanup.push(async () => channel.close());
+  channel.sendMessage({ type: 'guest.hello', protocol: 1 });
+  const capabilities = await channel.receiveMessage();
+  return { ...f, channel, capabilities, sinks, command, close, attach };
+}
+it('transfers a real JPEG above 60000 bytes, prioritizes chat and coalesces pending frames', async () => {
+  const f = await browserFixture();
+  const sink = f.sinks[0]!;
+  expect(jpeg.byteLength).toBeGreaterThan(60000);
+  sink.frame(descriptor, jpeg);
+  sink.frame({ ...descriptor, seq: 2 }, jpeg);
+  sink.frame({ ...descriptor, seq: 3 }, jpeg);
+  sink.event({ type: 'browser.state', pages: [], activePageId: null });
+  f.channel.sendMessage({ type: 'chat.send', clientMsgId: 'chat', text: 'Synthetic chat', attachmentIds: [] });
+  let chat = false;
+  let event = false;
+  while (true) {
+    const bytes = await f.channel.receive();
+    if (bytes[0] === 0) {
+      const received = f.channel.receiveFrame!(bytes);
+      if (!received) continue;
+      expect(chat).toBe(true);
+      expect(event).toBe(true);
+      expect(received).toEqual({ frame: descriptor, payload: jpeg });
+      break;
+    }
+    const message = JSON.parse(new TextDecoder().decode(bytes));
+    if (message.type === 'chat.ack') chat = true;
+    if (message.type === 'browser.state') event = true;
+  }
+  f.channel.sendMessage({ type: 'browser.ack', pageId: descriptor.pageId, geometryId: descriptor.geometryId, seq: 1 });
+  while (true) {
+    const received = f.channel.receiveFrame!(await f.channel.receive());
+    if (!received) continue;
+    expect(received.frame.seq).toBe(3);
+    expect(received.payload).toEqual(jpeg);
+    break;
+  }
+  await vi.waitFor(() => expect(f.command).toHaveBeenCalledWith({ type: 'browser.ack', pageId: 'page', geometryId: 'geometry', seq: 1 }));
+});
+it('keeps pending chat available without a browser grant', async () => {
+  const f = await browserFixture(false);
+  expect(f.capabilities).toMatchObject({ features: ['chat', 'attachments'] });
+  expect(f.attach).not.toHaveBeenCalled();
+  expect(f.calls).not.toContain('guest.browser.grant');
+  f.channel.sendMessage({ type: 'chat.send', clientMsgId: 'chat', text: 'Synthetic', attachmentIds: [] });
+  expect(await f.channel.receiveMessage()).toMatchObject({ type: 'chat.ack' });
+});
+it('sends authenticated revoked and drops queued frames when Host removes the route', async () => {
+  const f = await browserFixture();
+  const release = f.pauseChecks();
+  f.sinks[0]!.frame(descriptor, jpeg);
+  f.sinks[0]!.frame({ ...descriptor, seq: 2 }, jpeg);
+  f.revoke();
+  const removal = f.manager.handleEvent('guest.route.remove', { requestId: f.event.requestId, admissionId: f.event.admissionId, generation: f.event.generation, routeId: f.event.routeId });
+  release();
+  await removal;
+  expect(await f.channel.receiveMessage()).toEqual({ type: 'guest.error', code: 'revoked' });
+  await expect(f.channel.receive()).rejects.toThrow('guest');
+  expect(f.close).toHaveBeenCalledOnce();
+});
+it('reports fresh presence on reconnect and does not replay browser commands or frames', async () => {
+  const f = await browserFixture();
+  f.channel.sendMessage({ type: 'browser.open', url: 'https://site.example/' });
+  await vi.waitFor(() => expect(f.command).toHaveBeenCalledOnce());
+  f.channel.close();
+  const next = await connectGuest(f.platform, f.store, f.records.get(f.event.routeId)!, f.event.webOrigin);
+  cleanup.push(async () => next.close());
+  next.sendMessage({ type: 'guest.hello', protocol: 1 });
+  expect(await next.receiveMessage()).toMatchObject({ features: ['chat', 'attachments', 'browser'] });
+  expect(f.attach).toHaveBeenCalledTimes(2);
+  const connected = f.details.filter(call => call.method === 'guest.peer.state' && (call.params as {connected:boolean}).connected);
+  expect(connected).toHaveLength(2);
+  expect((connected[0]!.params as {channelId:string}).channelId).not.toBe((connected[1]!.params as {channelId:string}).channelId);
+  f.sinks[0]!.frame(descriptor, jpeg);
+  next.sendMessage({ type: 'chat.send', clientMsgId: 'chat', text: 'Synthetic', attachmentIds: [] });
+  expect(await next.receiveMessage()).toMatchObject({ type: 'chat.ack' });
+  expect(f.command).toHaveBeenCalledOnce();
+});
+it('drops a queued JPEG after browser permission is disabled and keeps chat alive', async () => {
+  const f = await browserFixture();
+  const release = f.pauseChecks();
+  f.sinks[0]!.frame(descriptor, jpeg);
+  f.disableBrowser();
+  release();
+  expect(await f.channel.receiveMessage()).toEqual({ type: 'browser.error', code: 'unavailable' });
+  f.channel.sendMessage({ type: 'chat.send', clientMsgId: 'chat', text: 'Synthetic', attachmentIds: [] });
+  expect(await f.channel.receiveMessage()).toMatchObject({ type: 'chat.ack' });
+  expect(f.close).toHaveBeenCalledOnce();
+});
+
+it('bounds queued browser events under a delayed Host without breaking chat', async () => {
+  const f = await browserFixture();
+  const release = f.pauseChecks();
+  for (let i = 0; i < 19; i++) f.sinks[0]!.event({ type: 'browser.state', pages: [], activePageId: null });
+  await vi.waitFor(() => expect(f.close).toHaveBeenCalledOnce());
+  release();
+  f.channel.sendMessage({ type: 'chat.send', clientMsgId: 'chat', text: 'Synthetic', attachmentIds: [] });
+  // The in-flight browser event is invalidated with its old epoch before output.
+  expect(await f.channel.receiveMessage()).toMatchObject({ type: 'chat.ack' });
+});
+it('rechecks browser permission while idle and closes the profile while preserving chat', async () => {
+  const f = await browserFixture();
+  f.disableBrowser();
+  expect(await f.channel.receiveMessage(2000)).toEqual({ type: 'browser.error', code: 'unavailable' });
+  expect(f.close).toHaveBeenCalledOnce();
+  f.channel.sendMessage({ type: 'chat.send', clientMsgId: 'chat', text: 'Synthetic', attachmentIds: [] });
+  expect(await f.channel.receiveMessage()).toMatchObject({ type: 'chat.ack' });
+});
+it('does not block a new geometry forever when the old frame was not acknowledged', async () => {
+  const f = await browserFixture();
+  f.sinks[0]!.frame(descriptor, jpeg);
+  while (!f.channel.receiveFrame!(await f.channel.receive())) { /* Assemble without acknowledging display. */ }
+  f.sinks[0]!.frame({ ...descriptor, geometryId: 'new_geometry', seq: 2 }, jpeg);
+  while (true) {
+    const received = f.channel.receiveFrame!(await f.channel.receive(500));
+    if (received) { expect(received.frame.geometryId).toBe('new_geometry'); break; }
+  }
+});
+it('does not publish connected presence after a transport closes during delayed binding', async () => {
+  const f = await fixture();
+  const release = f.pauseChecks();
+  let bridgeSocket!: WebSocket;
+  const accept = f.access.acceptGuest.bind(f.access);
+  vi.spyOn(f.access, 'acceptGuest').mockImplementation(stream => { bridgeSocket = accept(stream); return bridgeSocket; });
+  let socket!: ReturnType<typeof f.platform.openSocket>;
+  const platform = { ...f.platform, openSocket(url: string) { socket = f.platform.openSocket(url); return socket; } };
+  const pending = connectGuest(platform, f.store, f.invitation, f.event.webOrigin);
+  const rejected = expect(pending).rejects.toThrow('guest');
+  await vi.waitFor(() => expect(f.calls).toContain('guest.admission.bind'));
+  socket.close(1000);
+  await rejected;
+  await vi.waitFor(() => expect(bridgeSocket.readyState).toBe(WebSocket.CLOSED));
+  release();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(f.details.filter(call => call.method === 'guest.peer.state' && (call.params as {connected:boolean}).connected)).toEqual([]);
 });

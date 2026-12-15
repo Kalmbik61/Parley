@@ -36,6 +36,7 @@ export const guestBrowserGrantSchema = z.strictObject({
   ...admission, channelId: guestOpaqueIdSchema, grantId: guestOpaqueIdSchema, expiresAt: guestExpirySchema,
 });
 export type GuestBrowserGrant = z.infer<typeof guestBrowserGrantSchema>;
+const peer = { ...key, channelId: guestOpaqueIdSchema };
 const prepare = z.strictObject({ ref, guestName, expiresAt: guestExpirySchema, webOrigin: guestWebOriginSchema, browser: guestBrowserPolicySchema.optional() });
 const issued = z.strictObject({ ...admission, expiresAt: guestExpirySchema, url: inviteUrl });
 const acknowledgement = z.strictObject({ ok: z.literal(true) });
@@ -77,6 +78,7 @@ export const guestSessionStatusSchema = z.strictObject({
 /** Owner only. A prepared local guest record must exist; create/replace await the matching registration ack.
  * The returned URL is ephemeral and must not be broadcast, logged or persisted. Replace is pre-bind only. */
 export const guestOwnerMethodSchemas = {
+  'guest.browser.verify': z.strictObject({ grant: guestBrowserGrantSchema, pageId: guestOpaqueIdSchema.optional() }),
   'guest.chat.request': z.strictObject({ ref, message: guestClientMessageSchema, expectedPhase: z.enum(['preparation', 'shared', 'continuation']).optional() }),
   'guest.sessions.availability': guestSessionChoiceSchema,
   'guest.sessions.create': guestSessionCreateSchema,
@@ -88,6 +90,7 @@ export const guestOwnerMethodSchemas = {
   'guest.invite.revoke': z.strictObject({ ref }),
 } as const;
 export const guestOwnerResultSchemas = {
+  'guest.browser.verify': z.union([z.strictObject({ ok: z.literal(true), browser: guestBrowserPolicySchema }), failure]),
   'guest.chat.request': guestServerMessageSchema,
   'guest.sessions.availability': guestSessionAvailabilitySchema,
   'guest.sessions.create': z.strictObject({ ref }),
@@ -110,6 +113,8 @@ export const guestBridgeHelloSchema = z.strictObject({
 
 /** These methods are never registered in the ordinary/phone RPC dictionary. */
 export const guestBridgeMethodSchemas = {
+  'guest.peer.state': z.strictObject({ ...peer, connected: z.boolean() }),
+  'guest.browser.grant': z.strictObject(peer),
   'guest.chat.request': z.strictObject({ ...key, message: guestClientMessageSchema }),
   'guest.bridge.status': z.strictObject({ available: z.boolean(), relaySupported: z.boolean() }),
   'guest.route.registered': z.strictObject({ requestId, ...admission, routeId: routeIdSchema, url: inviteUrl }),
@@ -120,6 +125,8 @@ export const guestBridgeMethodSchemas = {
   'guest.admission.check': z.strictObject(key),
 } as const;
 export const guestBridgeResultSchemas = {
+  'guest.peer.state': z.union([acknowledgement, failure]),
+  'guest.browser.grant': z.union([z.strictObject({ ok: z.literal(true), grant: guestBrowserGrantSchema }), failure]),
   'guest.chat.request': guestServerMessageSchema,
   // Only bound routes survive restart. A lost unbound PSK requires replacement, never reconstruction.
   'guest.bridge.status': z.strictObject({ routes: z.array(z.strictObject({ ...route, guestKey: guestPublicKeySchema })).max(256) }),

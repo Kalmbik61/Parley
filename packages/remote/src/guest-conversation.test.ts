@@ -375,6 +375,7 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     const record = records.get(invitation.routeId)!;
     expect(record).not.toHaveProperty('psk');
     expect(await rpc('guest.invite.revoke', { ref })).toEqual({ ok: true });
+    expect(await channel.receiveMessage(2000)).toEqual({ type: 'guest.error', code: 'revoked' });
     await expect(channel.receive(2000)).rejects.toThrow('guest');
     await expect(guest(historyRequest)).rejects.toThrow('guest');
     await expect(connectGuest(platform, keys, record, origin)).rejects.toThrow('guest');

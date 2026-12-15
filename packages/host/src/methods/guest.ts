@@ -19,7 +19,12 @@ export function handleGuestMessage(raw: unknown, client: Client, access: GuestAc
     ? access.bridge(method as keyof typeof guestBridgeMethodSchemas, frame?.params, client)
     : access.owner(method as keyof typeof guestOwnerMethodSchemas, frame?.params);
   const failed = (error: unknown) => {
-    if (!closed()) client.send({ id, error: { code: error instanceof HostError ? error.code : 'conflict', message: 'Guest request failed', ...(error instanceof HostError && error.data ? { data: error.data } : {}) } });
+    if (closed()) return;
+    if (method === 'guest.browser.grant' || method === 'guest.browser.verify') {
+      client.send({ id, result: { ok: false, code: error instanceof HostError && error.code === 'bad_request' ? 'bad_request' : 'unavailable' } });
+      return;
+    }
+    client.send({ id, error: { code: error instanceof HostError ? error.code : 'conflict', message: 'Guest request failed', ...(error instanceof HostError && error.data ? { data: error.data } : {}) } });
   };
   void result.then(async value => {
     if (closed()) return;

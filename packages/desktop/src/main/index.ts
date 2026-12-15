@@ -104,6 +104,7 @@ import { testSwitches } from './test-switches.js';
 import { createUiStore, desktopUiPath } from './ui-store.js';
 import { createRemoteLauncher, bridgeEntryVersion, bridgePaths, resolveBridgeEntry } from './remote-launcher.js';
 import { createRemoteService, registerRemoteIpc } from './remote-ipc.js';
+import { createGuestBrowserLink } from './guest-browser-link.js';
 import { createPhoneActionNotifier } from './phone-actions.js';
 import { createAppRelaySetup, fakeSshModulePath, loadFakeSsh, registerRelaySetupIpc } from './relay-setup/ipc.js';
 import { BUILD_INFO, tildify } from './build-info.js';
@@ -1189,6 +1190,16 @@ if (!gotLock) {
     // Settings → Remote access: the bridge is a separate process started like the host; the window talks to it only
     // through the local control socket (mobile spec 5.1, 12).
     const bridge = bridgePaths();
+    let guestBridgeRunning = false;
+    let guestHostConnected = false;
+    const guestBrowserLink = createGuestBrowserLink({
+      dir: bridge.dir,
+      verify: (grant, pageId) => connection.callGuest('guest.browser.verify', { grant, ...(pageId === undefined ? {} : { pageId }) }),
+    });
+    const offGuestHost = connection.onStatus(status => {
+      guestHostConnected = status.state === 'connected';
+      guestBrowserLink.setEnabled(guestBridgeRunning && guestHostConnected);
+    });
     const phoneTexts = S.settings.remote.phoneAction;
     const confirmRevoke = async (deviceName: string): Promise<boolean> => {
       const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : null;
@@ -1250,6 +1261,10 @@ if (!gotLock) {
         await uiStore.save({ remoteAccess: enabled });
       },
       broadcast: (event) => {
+        if (event.event === 'state') {
+          guestBridgeRunning = event.data.enabled && event.data.process === 'running';
+          guestBrowserLink.setEnabled(guestBridgeRunning && guestHostConnected);
+        }
         for (const window of BrowserWindow.getAllWindows()) {
           if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('remote:event', event);
         }
@@ -1279,6 +1294,7 @@ if (!gotLock) {
     void remoteService.init();
     // Same reason: disposing on `before-quit` would leave a window that survives a cancelled exit without remote updates.
     app.on('quit', () => remoteService.dispose());
+    app.on('quit', () => { offGuestHost(); guestBrowserLink.dispose(); });
     registerIpc({
       mainWindow: mainContents,
       ipcMain,

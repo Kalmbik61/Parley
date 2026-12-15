@@ -9,7 +9,7 @@ import type { GuestAdmission, GuestAdmissionProof, GuestSessionRef } from '@parl
 import {
   guestOwnerMethodSchemas, guestBridgeMethodSchemas,
 } from '@parley/protocol';
-import type { GuestBridgeMethodName, GuestOwnerMethodName, SessionRef } from '@parley/protocol';
+import type { GuestBridgeMethodName, GuestBrowserGrant, GuestBrowserPolicy, GuestOwnerMethodName, SessionRef } from '@parley/protocol';
 import { guestServerMessageSchema, type GuestClientMessage, type GuestServerMessage } from '@parley/protocol/remote';
 import type { Client } from '../client.js';
 import { HostError } from '../errors.js';
@@ -59,6 +59,8 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
   let epoch = 0;
   const routes = new Map<string, Route>();
   const tracked = new Map<string, Route>();
+  const browsers = new Map<string, GuestBrowserPolicy>();
+  const peers = new Map<string, { generation: number; guestKey: string; channelId: string; connected: boolean; grant?: GuestBrowserGrant }>();
   const removals = new Map<string, { client: Client; epoch: number }>();
   const pending = new Map<string, Pending>();
   const expiries = new Map<string, NodeJS.Timeout>();
@@ -74,10 +76,13 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
     ready = false;
     epoch++;
     for (const id of pending.keys()) settle(id, unavailable());
+    peers.clear();
     routes.clear();
     removals.clear();
   };
   const remove = (route: Route) => {
+    browsers.delete(route.admission.admissionId);
+    peers.delete(route.admission.admissionId);
     routes.delete(route.admission.admissionId);
     tracked.delete(route.admission.admissionId);
     const timer = expiries.get(route.admission.admissionId);
@@ -141,6 +146,32 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
   checkSettings();
   const watch = setInterval(checkSettings, 250);
   watch.unref();
+  const peerRoute = (proof: { admissionId: string; generation: number; guestKey: string }) => {
+    const route = routes.get(proof.admissionId);
+    if (!ready || !route?.confirmed || route.admission.generation !== proof.generation || settings() !== route.admission.accessEpoch) throw unavailable();
+    const current = findGuestAdmission(proof.admissionId, proof.generation);
+    if (current?.ref.instanceId !== route.ref.instanceId) throw unavailable();
+    route.store.resume(route.admission, proof.guestKey);
+    return route;
+  };
+  const browserGrant = (grant: GuestBrowserGrant) => {
+    const peer = peers.get(grant.admissionId);
+    if (!peer?.connected || !peer.grant || peer.generation !== grant.generation || peer.channelId !== grant.channelId || peer.grant.grantId !== grant.grantId || peer.grant.expiresAt !== grant.expiresAt || grant.expiresAt <= Date.now()) throw unavailable();
+    const route = peerRoute({ ...grant, guestKey: peer.guestKey });
+    const browser = browsers.get(grant.admissionId);
+    if (!browser || route.store.state().state !== 'shared') throw unavailable();
+    return { route, browser };
+  };
+  const presence = (ref: SessionRef): 'connected' | 'disconnected' => {
+    const instanceId = findGuestSession(ref)?.instanceId;
+    for (const [admissionId, peer] of peers) {
+      const route = routes.get(admissionId);
+      if (!peer.connected || !route || route.ref.instanceId !== instanceId) continue;
+      try { peerRoute({ admissionId, ...peer }); return 'connected'; }
+      catch { peers.delete(admissionId); }
+    }
+    return 'disconnected';
+  };
   const validateDeliveryNow = (method: string, raw: unknown, value: unknown, sender: Client) => {
     if (sender.role === 'guest' && sender !== client) throw unavailable();
     const result = value as { ok?: boolean; admissionId?: string; generation?: number; routes?: Array<{ admissionId: string; generation: number; guestKey: string }> };
@@ -152,6 +183,12 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
       if (guestKey) route.store.resume(route.admission, guestKey);
       if (settings() !== route.admission.accessEpoch || route.admission.expiresAt <= Date.now()) throw unavailable();
     };
+    if ((method === 'guest.browser.grant' || method === 'guest.browser.verify') && result.ok) browserGrant(((method === 'guest.browser.grant' ? value : raw) as { grant: GuestBrowserGrant }).grant);
+    if (method === 'guest.peer.state' && result.ok) {
+      const proof = guestBridgeMethodSchemas['guest.peer.state'].parse(raw);
+      peerRoute(proof);
+      if (proof.connected && (peers.get(proof.admissionId)?.channelId !== proof.channelId || !peers.get(proof.admissionId)?.connected)) throw unavailable();
+    }
     if (method === 'guest.invite.create' || method === 'guest.invite.replace') validate(result.admissionId!, result.generation!);
     if ((method === 'guest.admission.bind' || method === 'guest.admission.check') && result.ok || method === 'guest.chat.request' && sender.role === 'guest') {
       const proof = raw as { admissionId: string; generation: number; guestKey: string };
@@ -174,11 +211,16 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
       unsupported = false;
     },
     detach(previous: Client) { if (client === previous) { invalidate(); client = undefined; } },
-    stop() { clearInterval(watch); invalidate(); for (const timer of expiries.values()) clearTimeout(timer); expiries.clear(); client?.close(); client = undefined; },
+    stop() { clearInterval(watch); invalidate(); browsers.clear(); for (const timer of expiries.values()) clearTimeout(timer); expiries.clear(); client?.close(); client = undefined; },
     /** Promise settlement is not delivery: a later frame in the same chunk may already have revoked it. */
     async validateDelivery(method: string, raw: unknown, value: unknown, sender: Client) {
       if (sender.role === 'guest' && sender !== client) throw unavailable();
       const result = value as { ok?: boolean; admissionId?: string; generation?: number; routes?: Array<{ admissionId: string; generation: number; guestKey: string }> };
+      if ((method === 'guest.browser.grant' || method === 'guest.browser.verify') && result.ok) {
+        const { grant } = (method === 'guest.browser.grant' ? value : raw) as { grant: GuestBrowserGrant };
+        const { route } = browserGrant(grant);
+        const checked = verify(route.ref); if (checked) await checked;
+      }
       const ids = method === 'guest.bridge.status' ? (result.routes ?? []).map(route => route.admissionId)
         : method === 'guest.invite.create' || method === 'guest.invite.replace' ? [result.admissionId!]
         : method === 'guest.route.registered' || ['guest.admission.bind', 'guest.admission.check'].includes(method) && result.ok
@@ -195,6 +237,15 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
       const schema = guestOwnerMethodSchemas[method];
       const parsed = schema.safeParse(raw);
       if (!parsed.success) throw new HostError('bad_request', 'Invalid guest request');
+      if (method === 'guest.browser.verify') {
+        const { grant } = guestOwnerMethodSchemas[method].parse(raw);
+        try {
+          const { route } = browserGrant(grant);
+          const checked = verify(route.ref); if (checked) await checked;
+          const { browser } = browserGrant(grant);
+          return { ok: true, browser: { ...browser, allowedOrigins: [...browser.allowedOrigins] } };
+        } catch { return { ok: false, code: 'unavailable' }; }
+      }
       if (method === 'guest.sessions.availability') {
         if (options.recoveryReady?.() === false) return { available: false, reason: 'Guest lifecycle recovery is still pending' };
         if (!options.sessions) return { available: false, reason: 'The isolated interactive guest adapter is not ready' };
@@ -209,7 +260,8 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         if (!options.lifecycle) throw unavailable();
         if (method === 'guest.sessions.finish' && options.recoveryPending?.() === true) throw new HostError('conflict', 'Guest lifecycle recovery is still pending');
         const { ref } = guestOwnerMethodSchemas[method].parse(raw);
-        return method === 'guest.sessions.status' ? options.lifecycle.status(ref) : options.lifecycle.finish(ref);
+        const status = method === 'guest.sessions.status' ? options.lifecycle.status(ref) : await options.lifecycle.finish(ref);
+        return { ...status, presence: presence(ref) };
       }
       if (method === 'guest.chat.request') {
         const { ref, message, expectedPhase } = guestOwnerMethodSchemas[method].parse(raw);
@@ -250,9 +302,10 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
       const currentEpoch = epoch;
       const before = target.store.currentAdmission();
       if (tracked.size >= 256 && !before) throw unavailable();
-      const { guestName, expiresAt, webOrigin } = guestOwnerMethodSchemas['guest.invite.create'].parse(raw);
+      const { guestName, expiresAt, webOrigin, browser } = guestOwnerMethodSchemas['guest.invite.create'].parse(raw);
       const admission = target.store.issue({ guestName, expiresAt, webOrigin, accessEpoch }, method === 'guest.invite.create' ? 'create' : 'replace');
       if (before) remove({ ...target, admission: before });
+      if (browser) browsers.set(admission.admissionId, browser);
       const requestId = randomUUID();
       const route = { ...target, admission, registration: { requestId, client: sender, epoch: currentEpoch } };
       track(route);
@@ -321,6 +374,36 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         if (!removal || removal.client !== sender || removal.epoch !== epoch) throw unavailable();
         removals.delete(requestId);
         return { ok: true };
+      }
+      if (method === 'guest.peer.state' || method === 'guest.browser.grant') {
+        const proof = guestBridgeMethodSchemas[method].parse(raw);
+        try {
+          const route = peerRoute(proof);
+          let peer = peers.get(proof.admissionId);
+          if (method === 'guest.peer.state') {
+            const { connected } = guestBridgeMethodSchemas[method].parse(raw);
+            if (!connected) {
+              if (peer?.channelId === proof.channelId) peers.delete(proof.admissionId);
+              return { ok: true };
+            }
+            if (peer?.channelId !== proof.channelId) {
+              peer = { generation: proof.generation, guestKey: proof.guestKey, channelId: proof.channelId, connected: false };
+              peers.set(proof.admissionId, peer);
+            }
+          } else if (!peer?.connected || peer.channelId !== proof.channelId || route.store.state().state !== 'shared' || !browsers.has(proof.admissionId)) throw unavailable();
+          const currentEpoch = epoch;
+          const checked = verify(route.ref); if (checked) await checked;
+          requireBridge(sender);
+          if (epoch !== currentEpoch || peerRoute(proof) !== route || peers.get(proof.admissionId) !== peer) throw unavailable();
+          if (method === 'guest.peer.state') {
+            peer!.connected = true;
+            return { ok: true };
+          }
+          if (!peer?.connected) throw unavailable();
+          peer.grant ??= { admissionId: proof.admissionId, generation: proof.generation, channelId: proof.channelId, grantId: randomUUID(), expiresAt: route.admission.expiresAt };
+          browserGrant(peer.grant);
+          return { ok: true, grant: { ...peer.grant } };
+        } catch { return { ok: false, code: 'unavailable' }; }
       }
       if (method === 'guest.chat.request') {
         const { admissionId, generation, guestKey, message } = guestBridgeMethodSchemas[method].parse(raw);

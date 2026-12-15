@@ -206,6 +206,7 @@ it('registers through owner RPC, binds one guest, resumes only its key and revok
   channels.push(afterRestart);
   await capabilities(afterRestart);
   expect(await rpc('guest.invite.revoke', { ref: sessionRef() })).toEqual({ ok: true });
+  expect(await afterRestart.receiveMessage(2000)).toEqual({ type: 'guest.error', code: 'revoked' });
   await expect(afterRestart.receive(2000)).rejects.toThrow('guest');
   await expect(connectGuest(client, first.store, record, origin)).rejects.toThrow('guest');
   expect(await rpc('guest.invite.status', { ref: sessionRef() })).toMatchObject({ state: 'revoked' });

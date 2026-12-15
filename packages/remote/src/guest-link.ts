@@ -4,12 +4,14 @@ import {
   guestBridgeEventSchemas,
   guestBridgeResultSchemas,
   type GuestBridgeEvents,
+  type GuestBrowserGrant,
 } from '@parley/protocol';
-import { b64urlEncode, b64urlDecode, GUEST_PAYLOAD_MAX_BYTES, guestClientMessageSchema, guestServerMessageSchema } from '@parley/protocol/remote';
+import { encodeGuestFrame, guestBrowserFramePayloadSchema, type GuestBrowserCommand, type GuestBrowserFrame, b64urlEncode, b64urlDecode, GUEST_PAYLOAD_MAX_BYTES, guestClientMessageSchema, guestServerMessageSchema } from '@parley/protocol/remote';
 import type { WebSocket, RawData } from 'ws';
 import { MAX_IN_FLIGHT, MAX_QUEUE_BYTES } from './limits.js';
 import { HostCallError, type HostLink } from './host-link.js';
 import type { RemoteAccess } from './access.js';
+import type { GuestBrowserBus } from './guest-browser.js';
 
 const enc = new TextEncoder();
 const empty = new Uint8Array();
@@ -33,6 +35,7 @@ type Access = Pick<
 >;
 export interface GuestBridgeOptions {
   retryMs?: number;
+  browser?: GuestBrowserBus;
   host: Host;
   access: Access;
   /** Synthetic G07 transport fixture only; production always uses the strict Host dispatcher. */
@@ -43,9 +46,10 @@ export interface GuestBridgeOptions {
   ): void | Promise<void>;
 }
 /** Separate admission and Noise state. Never enters the phone dispatch or devices store. */
-export function createGuestBridge({ host, access, onFrame, retryMs = 500 }: GuestBridgeOptions) {
+export function createGuestBridge({ host, access, browser, onFrame, retryMs = 500 }: GuestBridgeOptions) {
   const routes = new Map<string, Route>();
   const sockets = new Map<WebSocket, string>();
+  const disconnects = new Map<WebSocket, (revoked?: boolean) => void>();
   const registrations = new Map<string, Promise<boolean>>();
   const expiries = new Map<string, NodeJS.Timeout>();
   let epoch = 0;
@@ -74,13 +78,13 @@ export function createGuestBridge({ host, access, onFrame, retryMs = 500 }: Gues
     await registrations.get(id)?.catch(() => false);
     return access.unregisterGuest(id);
   };
-  const closeRoute = (id: string) => {
+  const closeRoute = (id: string, revoked = false) => {
     const route = routes.get(id);
     route?.psk?.fill(0);
     routes.delete(id);
     clearTimeout(expiries.get(id));
     expiries.delete(id);
-    for (const [socket, routeId] of sockets) if (routeId === id) socket.close();
+    for (const [socket, routeId] of sockets) if (routeId === id) disconnects.get(socket)?.(revoked);
   };
   const track = (route: Route) => {
     closeRoute(route.routeId);
@@ -231,7 +235,7 @@ export function createGuestBridge({ host, access, onFrame, retryMs = 500 }: Gues
       const value = guestBridgeEventSchemas[event].parse(data);
       const route = routes.get(value.routeId);
       if (!route || (route.admissionId === value.admissionId && route.generation === value.generation)) {
-        closeRoute(value.routeId);
+        closeRoute(value.routeId, true);
         await unregister(value.routeId);
       }
       if (host.status === 'online')
@@ -289,25 +293,173 @@ export function createGuestBridge({ host, access, onFrame, retryMs = 500 }: Gues
     let chain = Promise.resolve();
     let queuedFrames = 0;
     let queuedBytes = 0;
-    const timeout = setTimeout(() => socket.close(), 10000);
-    timeout.unref();
-    socket.on('error', () => {});
-    socket.once('close', () => {
-      sockets.delete(socket);
-      clearTimeout(timeout);
+    const channelId = b64urlEncode(randomBytes(24));
+    let disconnected = false;
+    let presence = false;
+    let browserGrant: GuestBrowserGrant | undefined;
+    let browserPeer: ReturnType<GuestBrowserBus['attach']> | undefined;
+    let browserTimer: NodeJS.Timeout | undefined;
+    let browserEpoch = 0;
+    type Output = { bytes: Uint8Array; browserEpoch: number | undefined; resolve: () => void; reject: (error: unknown) => void };
+    const priority: Output[] = [];
+    const events: Output[] = [];
+    let outputBytes = 0;
+    let writing = false;
+    let frame: Generator<Uint8Array> | undefined;
+    let latest: { frame: GuestBrowserFrame; payload: Uint8Array } | undefined;
+    const closeBrowser = () => {
+      browserEpoch++;
+      browserGrant = undefined;
+      const peer = browserPeer;
+      browserPeer = undefined;
+      clearInterval(browserTimer);
+      browserTimer = undefined;
+      frame = undefined;
+      latest = undefined;
+      for (const job of events.splice(0)) { outputBytes -= job.bytes.byteLength; job.resolve(); }
+      peer?.close();
+    };
+    const peerState = (connected: boolean) => host.call('guest.peer.state', {
+      ...proof(route, guestKey), channelId, connected,
     });
-    const send = async (bytes: Uint8Array) => {
-      await check(route, guestKey, 'guest.admission.check');
-      if (
-        socket.readyState !== 1 ||
-        socket.bufferedAmount > MAX_QUEUE_BYTES ||
-        bytes.length > GUEST_PAYLOAD_MAX_BYTES
-      )
-        throw new Error('guest unavailable');
-      socket.send(ciphers.send.encryptWithAd(empty, bytes));
+    const stop = (revoked = false) => {
+      if (disconnected) return;
+      disconnected = true;
+      closeBrowser();
+      for (const job of priority.splice(0)) job.reject(new Error('guest unavailable'));
+      outputBytes = 0;
+      // Explicit Host removal is authenticated separately from an ordinary transport failure.
+      if (revoked && stage === 'bound' && socket.readyState === 1)
+        socket.send(ciphers.send.encryptWithAd(empty, enc.encode('{"type":"guest.error","code":"revoked"}')));
+      socket.close();
+    };
+    disconnects.set(socket, stop);
+    const timeout = setTimeout(() => stop(), 10000);
+    timeout.unref();
+    socket.on('error', () => stop());
+    socket.once('close', () => {
+      stop();
+      sockets.delete(socket);
+      disconnects.delete(socket);
+      clearTimeout(timeout);
+      if (presence) void peerState(false).catch(() => {});
+    });
+    const browserCurrent = (version: number) => !disconnected && socket.readyState === 1 && current(route) && browserEpoch === version &&
+      browserGrant !== undefined && browserGrant.expiresAt > Date.now() && browser?.available();
+    const browserAllowed = async (version: number) => {
+      if (!browserCurrent(version)) return false;
+      try {
+        const result = guestBridgeResultSchemas['guest.browser.grant'].parse(await host.call('guest.browser.grant', {
+          ...proof(route, guestKey), channelId,
+        }));
+        return browserCurrent(version) && result.ok && result.grant.grantId === browserGrant!.grantId &&
+          result.grant.channelId === channelId && result.grant.admissionId === route.admissionId &&
+          result.grant.generation === route.generation && result.grant.expiresAt > Date.now();
+      } catch { return false; }
+    };
+    const unavailableBrowser = () => {
+      closeBrowser();
+      if (!disconnected) void send(enc.encode('{"type":"browser.error","code":"unavailable"}')).catch(() => stop());
+    };
+    const drain = async () => {
+      if (writing || disconnected) return;
+      writing = true;
+      let job: Output | undefined;
+      try {
+        while (!disconnected) {
+          job = priority.shift() ?? events.shift();
+          if (job) outputBytes -= job.bytes.byteLength;
+          else {
+            if (!frame && latest) {
+              frame = encodeGuestFrame(latest.frame, latest.payload);
+              latest = undefined;
+            }
+            const part = frame?.next();
+            if (!part || part.done) { frame = undefined; if (latest) continue; break; }
+            job = { bytes: part.value, browserEpoch, resolve() {}, reject() {} };
+          }
+          const result = await check(route, guestKey, 'guest.admission.check');
+          if (disconnected || socket.readyState !== 1) throw new Error('guest unavailable');
+          if (job.browserEpoch !== undefined) {
+            const version = job.browserEpoch;
+            const allowed = result.state === 'active' && await browserAllowed(version);
+            if (disconnected || !current(route) || socket.readyState !== 1) throw new Error('guest unavailable');
+            if (!allowed) {
+              if (version === browserEpoch) unavailableBrowser();
+              job.resolve();
+              continue;
+            }
+          }
+          if (socket.bufferedAmount + job.bytes.byteLength > MAX_QUEUE_BYTES || job.bytes.byteLength > GUEST_PAYLOAD_MAX_BYTES)
+            throw new Error('guest unavailable');
+          await new Promise<void>((resolve, reject) => socket.send(ciphers.send.encryptWithAd(empty, job!.bytes), error => error ? reject(error) : resolve()));
+          job.resolve();
+          job = undefined;
+          // Give incoming chat/input a turn between JPEG fragments, while preserving Noise nonce order.
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
+      } catch (error) { job?.reject(error); stop(); }
+      finally { writing = false; }
+    };
+    const send = (bytes: Uint8Array, version?: number): Promise<void> => {
+      if (disconnected || bytes.byteLength > GUEST_PAYLOAD_MAX_BYTES ||
+          priority.length + events.length >= MAX_IN_FLIGHT || outputBytes + bytes.byteLength > MAX_QUEUE_BYTES)
+        return Promise.reject(new Error('guest unavailable'));
+      return new Promise<void>((resolve, reject) => {
+        (version === undefined ? priority : events).push({ bytes, browserEpoch: version, resolve, reject });
+        outputBytes += bytes.byteLength;
+        void drain();
+      });
+    };
+    const openBrowser = async () => {
+      if (browserPeer) {
+        if (await browserAllowed(browserEpoch)) return true;
+        closeBrowser();
+      }
+      if (!browser?.available()) return false;
+      try {
+        const active = await check(route, guestKey, 'guest.admission.check');
+        if (active.state !== 'active' || disconnected) return false;
+        const result = guestBridgeResultSchemas['guest.browser.grant'].parse(await host.call('guest.browser.grant', { ...proof(route, guestKey), channelId }));
+        if (!result.ok || disconnected || !current(route) || !browser.available()) return false;
+        const grant = result.grant;
+        if (grant.admissionId !== route.admissionId || grant.generation !== route.generation ||
+            grant.channelId !== channelId || grant.expiresAt <= Date.now()) return false;
+        browserGrant = grant;
+        const version = ++browserEpoch;
+        const attached = browser.attach(grant, {
+          event(message) {
+            if (!browserCurrent(version)) return;
+            const parsed = guestServerMessageSchema.safeParse(message);
+            if (!parsed.success || !parsed.data.type.startsWith('browser.') || parsed.data.type === 'browser.frame') { closeBrowser(); return; }
+            void send(enc.encode(JSON.stringify(parsed.data)), version).catch(closeBrowser);
+          },
+          frame(descriptor, payload) {
+            if (!browserCurrent(version)) return;
+            if (!guestBrowserFramePayloadSchema.safeParse({ frame: descriptor, payload }).success) { closeBrowser(); return; }
+            latest = { frame: { ...descriptor }, payload: payload.slice() };
+            void drain();
+          },
+          closed() { if (browserEpoch === version) unavailableBrowser(); },
+        });
+        if (!browserCurrent(version)) { attached.close(); return false; }
+        browserPeer = attached;
+        let probing = false;
+        browserTimer = setInterval(() => {
+          if (probing) return;
+          if (!browserCurrent(version)) { unavailableBrowser(); return; }
+          probing = true;
+          void check(route, guestKey, 'guest.admission.check').then(async result => {
+            const allowed = result.state === 'active' && await browserAllowed(version);
+            if (browserEpoch === version && !allowed) unavailableBrowser();
+          }).catch(() => stop()).finally(() => { probing = false; });
+        }, 1000);
+        browserTimer.unref();
+        return true;
+      } catch { closeBrowser(); return false; }
     };
     const receive = async (data: RawData, binary: boolean) => {
-      if (!current(route) || socket.readyState !== 1) throw new Error('guest unavailable');
+      if (disconnected || !current(route) || socket.readyState !== 1) throw new Error('guest unavailable');
       const bytes = new Uint8Array(
         Buffer.isBuffer(data)
           ? data
@@ -375,13 +527,19 @@ export function createGuestBridge({ host, access, onFrame, retryMs = 500 }: Gues
         route.guestKey = guestKey;
         route.uncertain = true;
         const result = await check(route, guestKey, 'guest.admission.bind');
+        if (disconnected || socket.readyState !== 1 || !current(route)) throw new Error('guest unavailable');
         route.uncertain = false;
         route.psk?.fill(0);
         delete route.psk;
         delete route.candidates;
         // An old concurrent transport cannot continue with the new transport's admission.
-        for (const [other, id] of sockets) if (other !== socket && id === routeId) other.close();
+        for (const [other, id] of sockets) if (other !== socket && id === routeId) disconnects.get(other)?.();
         stage = 'bound';
+        presence = true;
+        // Older synthetic fixtures need no presence support; production Host validates this proof.
+        const connected = guestBridgeResultSchemas['guest.peer.state'].parse(await peerState(true));
+        if (!connected.ok) throw new Error('guest unavailable');
+        if (disconnected || !current(route)) throw new Error('guest unavailable');
         clearTimeout(timeout);
         await send(
           enc.encode(
@@ -398,7 +556,22 @@ export function createGuestBridge({ host, access, onFrame, retryMs = 500 }: Gues
         if (onFrame) await onFrame(routeId, plaintext, send);
         else {
           const message = guestClientMessageSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)));
-          const response = guestServerMessageSchema.parse(await host.call('guest.chat.request', { ...proof(route, guestKey), message }));
+          if (message.type.startsWith('browser.')) {
+            const active = await check(route, guestKey, 'guest.admission.check');
+            const peer = browserPeer;
+            const version = browserEpoch;
+            if (active.state === 'active' && peer && await browserAllowed(version) && browserPeer === peer &&
+                browserCurrent(version) && current(route)) {
+              peer.command(message as GuestBrowserCommand);
+            }
+            else { closeBrowser(); await send(enc.encode('{"type":"browser.error","code":"unavailable"}')); }
+            return;
+          }
+          let response = guestServerMessageSchema.parse(await host.call('guest.chat.request', { ...proof(route, guestKey), message }));
+          if (message.type === 'guest.hello' && response.type === 'guest.capabilities') {
+            const enabled = await openBrowser();
+            response = { ...response, features: [...response.features.filter(feature => feature !== 'browser'), ...(enabled ? ['browser' as const] : [])] };
+          }
           await send(enc.encode(JSON.stringify(response)));
         }
       }
@@ -422,7 +595,7 @@ export function createGuestBridge({ host, access, onFrame, retryMs = 500 }: Gues
       chain = chain
         .then(() => receive(data, binary))
         .catch(() => {
-          socket.close();
+          stop();
         })
         .finally(() => {
           queuedFrames--;

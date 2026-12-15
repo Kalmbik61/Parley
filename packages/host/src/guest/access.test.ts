@@ -30,7 +30,7 @@ beforeEach(async () => {
   access.attach(bridge);
   await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge);
 });
-afterEach(async () => { access.stop(); closeWorkDb(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); access.stop(); closeWorkDb(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 const invite = () => ({ ref, guestName: 'Guest', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
 const key = Buffer.alloc(32, 1).toString('base64url');
 
@@ -62,7 +62,7 @@ it('defers owner finish during startup recovery and permits salvage after recove
   await expect(access.owner('guest.sessions.finish', { ref })).rejects.toMatchObject({ code: 'conflict' });
   expect(finish).not.toHaveBeenCalled();
   pending = false;
-  expect(await access.owner('guest.sessions.finish', { ref })).toEqual(status);
+  expect(await access.owner('guest.sessions.finish', { ref })).toEqual({ ...status, presence: 'disconnected' });
   expect(finish).toHaveBeenCalledOnce();
 });
 
@@ -129,7 +129,7 @@ it('dispatches owner and guest to one conversation with Host-resolved instance a
   expect(onBound).toHaveBeenCalledWith(prepared, expect.objectContaining({ admissionId: proof.admissionId, generation: proof.generation }), key);
   const message = { type: 'chat.send', clientMsgId: 'retry1', text: 'Same text', attachmentIds: [] };
   expect(await access.owner('guest.chat.request', { ref, message })).toMatchObject({ type: 'chat.ack' });
-  expect(request).toHaveBeenLastCalledWith(prepared, message);
+  expect(request).toHaveBeenLastCalledWith(prepared, message, undefined, undefined);
   expect(await access.bridge('guest.chat.request', { ...proof, message }, bridge)).toMatchObject({ type: 'chat.ack' });
   expect(request).toHaveBeenLastCalledWith(prepared, message, { proof: expect.objectContaining({ admissionId: proof.admissionId }), guestKey: key });
   expect(await access.bridge('guest.admission.bind', { ...proof, guestKey: Buffer.alloc(32, 2).toString('base64url') }, bridge)).toMatchObject({ ok: false });
@@ -375,4 +375,204 @@ it('does not publish a manually registered session without the isolated session 
   events.length = 0;
   await expect(access.owner('guest.invite.create', invite())).rejects.toThrow();
   expect(events).toEqual([]);
+});
+
+const browserPolicy = { startUrl: 'https://site.example.test/start', allowedOrigins: ['https://site.example.test'] };
+async function issueBrowser(browser = browserPolicy, method: 'guest.invite.create' | 'guest.invite.replace' = 'guest.invite.create') {
+  const before = events.length;
+  const pending = access.owner(method, { ...invite(), browser });
+  if (events.length === before) await pending;
+  const data = events.at(-1)!.data;
+  await access.bridge('guest.route.registered', { requestId: data.requestId, admissionId: data.admissionId, generation: data.generation, routeId: data.routeId, url: 'https://guest.example.test/#synthetic' }, bridge);
+  await pending;
+  return { admissionId: data.admissionId as string, generation: data.generation as number, guestKey: key, channelId: 'channel-1' };
+}
+async function connectBrowser() {
+  const proof = await issueBrowser();
+  const { admissionId, generation, guestKey } = proof;
+  await access.bridge('guest.admission.bind', { admissionId, generation, guestKey }, bridge);
+  const store = createGuestStore(findGuestSession(ref)!);
+  store.openShared(store.currentAdmission()!, key);
+  expect(await access.bridge('guest.peer.state', { ...proof, connected: true }, bridge)).toEqual({ ok: true });
+  return proof;
+}
+async function browserGrant(proof: Awaited<ReturnType<typeof issueBrowser>>) {
+  const result = await access.bridge('guest.browser.grant', proof, bridge) as { ok: boolean; grant: { admissionId: string; generation: number; channelId: string; grantId: string; expiresAt: number } };
+  expect(result.ok).toBe(true);
+  return result.grant;
+}
+
+it('issues a channel-bound browser grant only after binding, activation and presence', async () => {
+  const proof = await issueBrowser();
+  const denied = { ok: false, code: 'unavailable' };
+  expect(await access.bridge('guest.browser.grant', proof, bridge)).toEqual(denied);
+  const { channelId, ...binding } = proof;
+  await access.bridge('guest.admission.bind', binding, bridge);
+  expect(await access.bridge('guest.peer.state', { ...proof, connected: true }, bridge)).toEqual({ ok: true });
+  expect(await access.bridge('guest.browser.grant', proof, bridge)).toEqual(denied);
+  const store = createGuestStore(findGuestSession(ref)!);
+  store.openShared(store.currentAdmission()!, key);
+  const grant = await browserGrant(proof);
+  expect(grant).toEqual({ admissionId: proof.admissionId, generation: proof.generation, channelId, grantId: expect.any(String), expiresAt: store.currentAdmission()!.expiresAt });
+  expect(await browserGrant(proof)).toEqual(grant);
+  expect(await access.owner('guest.browser.verify', { grant, pageId: 'page-1' })).toEqual({ ok: true, browser: browserPolicy });
+  expect(await access.owner('guest.browser.verify', { grant: { ...grant, grantId: 'forged' } })).toEqual(denied);
+  expect(await access.owner('guest.browser.verify', { grant: { ...grant, expiresAt: grant.expiresAt + 1 } })).toEqual(denied);
+  expect(await access.bridge('guest.browser.grant', { ...proof, guestKey: Buffer.alloc(32, 2).toString('base64url') }, bridge)).toEqual(denied);
+});
+
+it('invalidates the previous channel grant and ignores its late close', async () => {
+  const proof = await connectBrowser();
+  const old = await browserGrant(proof);
+  const next = { ...proof, channelId: 'channel-2' };
+  await access.bridge('guest.peer.state', { ...next, connected: true }, bridge);
+  const grant = await browserGrant(next);
+  expect(grant.grantId).not.toBe(old.grantId);
+  expect(await access.owner('guest.browser.verify', { grant: old })).toMatchObject({ ok: false });
+  await access.bridge('guest.peer.state', { ...proof, connected: false }, bridge);
+  expect(await access.owner('guest.browser.verify', { grant })).toMatchObject({ ok: true });
+  expect(await access.bridge('guest.browser.grant', proof, bridge)).toMatchObject({ ok: false });
+  await access.bridge('guest.peer.state', { ...next, connected: false }, bridge);
+  expect(await access.owner('guest.browser.verify', { grant })).toMatchObject({ ok: false });
+});
+
+it.each(['revoke', 'disconnect', 'settings', 'expiry', 'finish', 'restart'] as const)('invalidates browser authority on %s', async mode => {
+  const proof = await connectBrowser();
+  const grant = await browserGrant(proof);
+  if (mode === 'revoke') await access.owner('guest.invite.revoke', { ref });
+  if (mode === 'disconnect') access.detach(bridge);
+  if (mode === 'settings') await writeFile(path.join(root, 'home', 'desktop', 'ui.json'), JSON.stringify({ remoteAccess: false }));
+  if (mode === 'expiry') vi.spyOn(Date, 'now').mockReturnValue(grant.expiresAt + 1);
+  if (mode === 'finish') createGuestStore(findGuestSession(ref)!).beginResultCapture(path.join(root, 'clone'));
+  if (mode === 'restart') {
+    access.stop();
+    access = createGuestAccess({ verifyPreparedFixture: () => {} });
+    access.attach(bridge);
+    await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge);
+    await access.bridge('guest.peer.state', { ...proof, connected: true }, bridge);
+    expect(await access.bridge('guest.browser.grant', proof, bridge)).toMatchObject({ ok: false });
+  }
+  expect(await access.owner('guest.browser.verify', { grant })).toMatchObject({ ok: false });
+  vi.restoreAllMocks();
+});
+
+it('passes the owner expected phase separately from the chat message', async () => {
+  const request = vi.fn(async () => ({ type: 'chat.history' as const, messages: [], nextSeq: 0, hasMore: false }));
+  await withConversation({ request, onBound() {} });
+  const message = { type: 'chat.history', afterSeq: 0, limit: 100 };
+  await access.owner('guest.chat.request', { ref, message, expectedPhase: 'preparation' });
+  expect(request).toHaveBeenCalledWith(findGuestSession(ref), message, undefined, 'preparation');
+});
+
+it.each(['grant', 'verify', 'connect'] as const)('does not restore browser authority when %s verification outlives its channel', async method => {
+  access.stop();
+  let delay = false;
+  let release!: () => void;
+  access = createGuestAccess({ timeoutMs: 30, verifyPreparedFixture: () => delay ? new Promise<void>(resolve => { release = resolve; }) : undefined });
+  access.attach(bridge);
+  await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge);
+  const proof = await connectBrowser();
+  const grant = await browserGrant(proof);
+  delay = true;
+  const next = method === 'connect' ? { ...proof, channelId: 'channel-2' } : proof;
+  const pending = method === 'verify' ? access.owner('guest.browser.verify', { grant })
+    : access.bridge((method === 'grant' ? 'guest.browser.grant' : 'guest.peer.state') as never, { ...next, ...(method === 'connect' ? { connected: true } : {}) }, bridge);
+  delay = false;
+  await access.bridge('guest.peer.state', { ...next, connected: false }, bridge);
+  release();
+  expect(await pending).toMatchObject({ ok: false });
+  expect(await access.bridge('guest.browser.grant', next, bridge)).toMatchObject({ ok: false });
+});
+
+it('reports presence only for the current authenticated channel and resets it on teardown', async () => {
+  access.stop();
+  const status = { state: 'shared' as const, result: { state: 'none' as const }, continuation: { available: true as const } };
+  access = createGuestAccess({ timeoutMs: 30, verifyPreparedFixture: () => {}, lifecycle: { status: () => status, finish: async () => status, revoke(target) { createGuestStore(target).revoke(); } } });
+  access.attach(bridge);
+  await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge);
+  expect(await access.owner('guest.sessions.status', { ref })).toMatchObject({ presence: 'disconnected' });
+  const proof = await connectBrowser();
+  expect(await access.owner('guest.sessions.status', { ref })).toMatchObject({ presence: 'connected' });
+  for (const invalid of [{ ...proof, generation: proof.generation + 1 }, { ...proof, guestKey: Buffer.alloc(32, 2).toString('base64url') }]) {
+    expect(await access.bridge('guest.peer.state', { ...invalid, connected: false }, bridge)).toMatchObject({ ok: false });
+  }
+  const next = { ...proof, channelId: 'channel-2' };
+  await access.bridge('guest.peer.state', { ...next, connected: true }, bridge);
+  await access.bridge('guest.peer.state', { ...proof, connected: false }, bridge);
+  expect(await access.owner('guest.sessions.status', { ref })).toMatchObject({ presence: 'connected' });
+  access.detach(bridge);
+  expect(await access.owner('guest.sessions.status', { ref })).toMatchObject({ presence: 'disconnected' });
+});
+
+it('keeps active chat available without a browser policy', async () => {
+  access.stop();
+  const status = { state: 'shared' as const, result: { state: 'none' as const }, continuation: { available: true as const } };
+  access = createGuestAccess({ timeoutMs: 30, verifyPreparedFixture: () => {}, lifecycle: { status: () => status, finish: async () => status, revoke(target) { createGuestStore(target).revoke(); } } });
+  access.attach(bridge);
+  await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge);
+  const proof = await issue();
+  await access.bridge('guest.admission.bind', proof, bridge);
+  const store = createGuestStore(findGuestSession(ref)!);
+  store.openShared(store.currentAdmission()!, key);
+  const peer = { ...proof, channelId: 'channel-1' };
+  expect(await access.bridge('guest.peer.state', { ...peer, connected: true }, bridge)).toEqual({ ok: true });
+  expect(await access.owner('guest.sessions.status', { ref })).toMatchObject({ state: 'shared', presence: 'connected' });
+  expect(await access.bridge('guest.browser.grant', peer, bridge)).toEqual({ ok: false, code: 'unavailable' });
+  const next = { ...peer, channelId: 'channel-2' };
+  expect(await access.bridge('guest.peer.state', { ...next, connected: true }, bridge)).toEqual({ ok: true });
+  expect(await access.bridge('guest.peer.state', { ...peer, connected: false }, bridge)).toEqual({ ok: true });
+  expect(await access.owner('guest.sessions.status', { ref })).toMatchObject({ state: 'shared', presence: 'connected' });
+  expect(await access.bridge('guest.browser.grant', next, bridge)).toEqual({ ok: false, code: 'unavailable' });
+  expect(await access.bridge('guest.chat.request', { ...proof, message: { type: 'guest.hello', protocol: 1 } }, bridge)).toMatchObject({ type: 'guest.capabilities' });
+  expect(await access.bridge('guest.peer.state', { ...next, connected: false }, bridge)).toEqual({ ok: true });
+  expect(await access.owner('guest.sessions.status', { ref })).toMatchObject({ state: 'shared', presence: 'disconnected' });
+});
+
+it('does not carry the previous invitation browser policy into its replacement', async () => {
+  const old = await issueBrowser();
+  const pending = access.owner('guest.invite.replace', invite());
+  const data = events.at(-1)!.data;
+  await access.bridge('guest.route.registered', { requestId: data.requestId, admissionId: data.admissionId, generation: data.generation, routeId: data.routeId, url: 'https://guest.example.test/#replacement' }, bridge);
+  await pending;
+  const proof = { admissionId: data.admissionId, generation: data.generation, guestKey: key };
+  await access.bridge('guest.admission.bind', proof, bridge);
+  const store = createGuestStore(findGuestSession(ref)!);
+  store.openShared(store.currentAdmission()!, key);
+  const peer = { ...proof, channelId: 'channel-2' };
+  await access.bridge('guest.peer.state', { ...peer, connected: true }, bridge);
+  expect(await access.bridge('guest.browser.grant', peer, bridge)).toMatchObject({ ok: false });
+  expect(await access.bridge('guest.peer.state', { ...old, connected: true }, bridge)).toMatchObject({ ok: false });
+});
+
+it.each(['guest.browser.grant', 'guest.browser.verify'] as const)('denies %s at actual RPC delivery after channel loss', async method => {
+  const { handleGuestMessage } = await import('../methods/guest.js');
+  const proof = await connectBrowser();
+  const grant = await browserGrant(proof);
+  const validate = access.validateDelivery.bind(access);
+  vi.spyOn(access, 'validateDelivery').mockImplementationOnce(async (...args) => {
+    await validate(...args);
+    queueMicrotask(() => { access.detach(bridge); });
+  });
+  const sender = method === 'guest.browser.grant' ? bridge : { ...bridge, id: 'local', role: undefined };
+  handleGuestMessage({ id: 93, method, params: method === 'guest.browser.grant' ? proof : { grant, pageId: 'page-1' } }, sender, access, () => false);
+  await vi.waitFor(() => expect((events as unknown as Array<{ id?: number; result?: unknown }>).find(event => event.id === 93)).toMatchObject({ result: { ok: false, code: 'unavailable' } }));
+});
+
+it('keeps browser verification local and peer/grant methods on the authenticated Bridge only', async () => {
+  const { handleGuestMessage } = await import('../methods/guest.js');
+  let id = 110;
+  for (const [role, methods] of [
+    ['guest', ['guest.browser.verify']],
+    [undefined, ['guest.peer.state', 'guest.browser.grant']],
+    ['remote', ['guest.peer.state', 'guest.browser.grant', 'guest.browser.verify']],
+  ] as const) {
+    for (const method of methods) {
+      handleGuestMessage({ id: ++id, method, params: {} }, { ...bridge, role }, access, () => false);
+      expect(events.at(-1)).toMatchObject({ id, error: { code: 'unknown_method' } });
+    }
+  }
+  const proof = await connectBrowser();
+  await expect(access.bridge('guest.browser.grant', proof, { ...bridge, id: 'foreign' })).rejects.toThrow();
+  await expect(access.bridge('guest.peer.state', { ...proof, connected: false }, { ...bridge, id: 'foreign' })).rejects.toThrow();
+  expect(await browserGrant(proof)).toBeDefined();
 });

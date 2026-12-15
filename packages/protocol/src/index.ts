@@ -286,3 +286,4 @@ export { GROK_CHAT_FEATURE, GROK_SHARED_TERMINAL_FEATURE, grokConfigOption, grok
 export type { GrokConfigOption, GrokModeId, GrokOwner, GrokRoomAction, GrokSessionState, GrokStateChanged } from './grok.js';
 
 export * from './guest.js';
+export * from './guest-browser-local.js';
