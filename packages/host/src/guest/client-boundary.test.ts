@@ -103,7 +103,7 @@ it('rejects unsupported or malformed guest hello rather than granting owner acce
 it('never exposes owner creation and availability to the phone role', async () => {
   const { connect } = await boot();
   const { client } = await connect('remote');
-  for (const [index, method] of ['guest.sessions.availability', 'guest.sessions.create'].entries()) {
+  for (const [index, method] of ['guest.sessions.availability', 'guest.sessions.create', 'guest.chat.request'].entries()) {
     client.send({ id: index + 2, method, params: { projectPath: '/synthetic', workId: 'w-01', provider: 'claude' } });
     expect(await client.next()).toMatchObject({ id: index + 2, error: { code: 'unknown_method' } });
   }

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -9,6 +9,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { OwnSandboxRun, OwnSandboxRunInput } from '../own-sandbox/run.js';
 import { createGuestInteractiveRuntime } from './interactive.js';
 import type { GuestRuntimeCheck, GuestSessionRuntime } from './session.js';
+
+vi.mock('node:fs/promises', async original => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return { ...actual,
+    lstat: vi.fn((file: string) => file === '/private/etc/ssl/openssl.cnf' ? Promise.resolve({ isFile: () => true }) : actual.lstat(file)),
+    realpath: vi.fn((file: string) => file === '/private/etc/ssl/openssl.cnf' ? Promise.resolve(file) : actual.realpath(file)),
+  };
+});
 
 let root: string;
 let check: GuestRuntimeCheck;
@@ -71,7 +79,7 @@ it('uses the shared token adapter without dontAsk, secrets in env, MCP or broad 
   const agent = runtime();
   const run = await agent.prepareLaunch(input);
   expect(prepared).toMatchObject({ adapter: claudeTokenAdapter, token, guest: { readOnly: false }, hostPort: 12345 });
-  expect(prepared!.extraRead ?? []).toEqual([]);
+  expect(prepared!.extraRead).toEqual(['/private/etc/ssl/openssl.cnf']);
   expect(prepared!.args).not.toContain('dontAsk');
   expect(JSON.stringify(prepared!.planEnv)).not.toContain(token);
   expect(prepared!.planEnv).toEqual({ PARLEY_SESSION_ID: input.ref.sessionId, PARLEY_HOOK_TOKEN: 'synthetic-hook-token' });
@@ -94,6 +102,14 @@ it('keeps an early private startup hook, waits for readiness and releases it on 
   expect(agent.isReady(input.ref)).toBe(false);
   expect(agent.hasRun(input.ref)).toBe(false);
   await expect(agent.waitUntilReady(input.ref)).rejects.toThrow();
+});
+
+it.each(['directory', 'link', 'missing'])('refuses a %s instead of the exact system startup file before preparation', async kind => {
+  if (kind === 'directory') vi.mocked(lstat).mockResolvedValueOnce({ isFile: () => false } as never);
+  else if (kind === 'link') vi.mocked(realpath).mockResolvedValueOnce('/synthetic/redirected-config');
+  else vi.mocked(lstat).mockRejectedValueOnce(new Error('Synthetic missing system file'));
+  await expect(runtime().prepareLaunch(input)).rejects.toMatchObject({ data: { reason: expect.stringContaining('without links') } });
+  expect(prepare).not.toHaveBeenCalled();
 });
 
 it('refuses missing readiness, missing token and an unavailable profile before PTY', async () => {

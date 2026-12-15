@@ -1,3 +1,4 @@
+import { lstat, realpath } from 'node:fs/promises';
 import {
   claudeTokenAdapter, findRunnerBinary, guestProviderProblem, guestRoleProblem, readClaudeToken, workSettingsJson,
 } from '@parley/core';
@@ -56,6 +57,10 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
       if (problem !== null) throw guestUnavailable(problem.reason);
       const guestProblem = await sandboxProblem({ adapter: claudeTokenAdapter, cli: command });
       if (guestProblem !== null) throw guestUnavailable(guestProblem);
+      const startupConfig = '/private/etc/ssl/openssl.cnf';
+      try {
+        if (!(await lstat(startupConfig)).isFile() || await realpath(startupConfig) !== startupConfig) throw new Error('unsafe-startup-config');
+      } catch { throw guestUnavailable('The guest startup needs the regular system OpenSSL configuration file without links'); }
       const key = refKey(ref);
       if (runs.has(key)) throw guestUnavailable('The isolated guest agent is already starting');
       let signal = () => {};
@@ -75,6 +80,7 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
           hostPort: Number(receiver.port),
           inherited: process.env, planEnv: { PARLEY_SESSION_ID: ref.sessionId, PARLEY_HOOK_TOKEN: env.PARLEY_HOOK_TOKEN },
           cli: command, args, token, guest: { readOnly },
+          extraRead: [startupConfig],
           onSecrets(lines) {
             for (const line of lines) {
               const value = Buffer.from(line);

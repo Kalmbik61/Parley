@@ -11,7 +11,7 @@ import type { EventData, EventName, SessionRef } from '@parley/protocol';
 import type { HostContext } from '../context.js';
 import type { CodexSignal } from './codex-terminal.js';
 import { createWindowCounters } from '../health/window-counters.js';
-import { createPtyManager } from './pty-manager.js';
+import { createPtyManager, guestPtyWriter } from './pty-manager.js';
 import type { ExitInfo, PtyLaunch } from './pty-process.js';
 
 const STUB = fileURLToPath(new URL('../../test/stub-agent.mjs', import.meta.url));
@@ -70,6 +70,24 @@ afterEach(async () => {
 });
 
 describe('PtyManager', () => {
+  it('guest process rejects every ordinary host writer and raw input', () => {
+    const write = vi.fn();
+    const manager = createPtyManager(fakeHost());
+    const target = ref();
+    const handle = manager.start(target, {
+      ...launch(), guest: true,
+      process: { pid: 123, write, resize() {}, kill() {}, onData: () => () => {}, onExit: () => () => {} },
+    });
+    expect(() => manager.write(target, '/compact\r')).toThrow(/guest/i);
+    expect(() => manager.input(target, '\r')).toThrow(/guest/i);
+    expect(write).not.toHaveBeenCalled();
+    expect(handle.guest).toBe(true);
+    expect(() => manager.write(target, 'untrusted', Symbol('client-flag') as never)).toThrow(/guest/i);
+    guestPtyWriter(manager)(target, 'synthetic framed text');
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith('synthetic framed text');
+  });
+
   it('счётчики окна: каждый кусок вывода PTY считается кусками и байтами', async () => {
     const windowCounters = createWindowCounters();
     const manager = createPtyManager(fakeHost(), windowCounters);

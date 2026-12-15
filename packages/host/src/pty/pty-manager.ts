@@ -28,6 +28,8 @@ import { createScreen } from './screen.js';
 import type { Screen } from './screen.js';
 
 export interface PtyHandle {
+  /** Set by the Host launch, never by a client request. */
+  guest?: true;
   ref: SessionRef;
   pid: number;
   /**
@@ -60,7 +62,7 @@ export interface PtyManager {
   get(ref: SessionRef): PtyHandle | undefined;
   list(): PtyHandle[];
   /** Печать хоста (например, текст указателя) — черновик человека не трогает. */
-  write(ref: SessionRef, data: string): void;
+  write(ref: SessionRef, data: string, authorization?: typeof GUEST_INPUT): void;
   /** Ввод человека — идёт через `DraftTracker`. */
   input(ref: SessionRef, data: string): void;
   resize(ref: SessionRef, cols: number, rows: number): void;
@@ -100,6 +102,7 @@ const DEFAULT_GRACE_MS = 3000;
 const BATCH_INTERVAL_MS = 16;
 
 interface Session {
+  guest: boolean;
   ref: SessionRef;
   process: PtyProcess;
   startedAt: number;
@@ -141,6 +144,7 @@ function isSubmit(session: Session, data: string): boolean {
 function toHandle(session: Session): PtyHandle {
   return {
     ref: session.ref,
+    ...(session.guest ? { guest: true } : {}),
     pid: session.process.pid,
     startedAt: session.startedAt,
     cols: session.cols,
@@ -179,6 +183,13 @@ type PtyListener =
   | QwenStatusListener
   | TerminalStatusListener;
 
+const GUEST_INPUT = Symbol('verified guest PTY input');
+
+/** Internal capability; only the journal sender and verified local permission replies may use it. */
+export function guestPtyWriter(pty: Pick<PtyManager, 'write'>): PtyManager['write'] {
+  return (ref, data) => pty.write(ref, data, GUEST_INPUT);
+}
+
 export function createPtyManager(host: HostContext, windowCounters?: WindowCounters): PtyManager {
   const sessions = new Map<string, Session>();
   const outputListeners = new Set<OutputListener>();
@@ -214,6 +225,7 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
     const provider = launch.provider ?? null;
     const app = programStatusApp(provider);
     const session: Session = {
+      guest: launch.guest !== undefined,
       ref,
       process: ptyProcess,
       startedAt,
@@ -223,7 +235,7 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
       cols: size.cols,
       rows: size.rows,
       provider,
-      ...(launch.provider === 'kimi' || launch.grokTerminal === true ? { generation: randomUUID() } : {}),
+      ...(launch.guest !== undefined || launch.provider === 'kimi' || launch.grokTerminal === true ? { generation: randomUUID() } : {}),
       ...(provider === 'codex' ? {
         codexHome: path.resolve(launch.cwd, launch.env['CODEX_HOME'] || path.join(launch.env['HOME'] ?? homedir(), '.codex')),
       } : {}),
@@ -433,8 +445,9 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
     get,
     list: () => Array.from(sessions.values()).map(toHandle),
 
-    write(ref, data) {
+    write(ref, data, authorization) {
       const session = requireSession(ref);
+      if (session.guest && authorization !== GUEST_INPUT) throw new Error('Guest PTY requires verified input');
       if (session.provider === 'grok' && !terminalOwnsInput(session)) return;
       if (isSubmit(session, data)) session.submittedAt = Date.now();
       session.process.write(data);
@@ -442,6 +455,7 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
 
     input(ref, data) {
       const session = requireSession(ref);
+      if (session.guest) throw new Error('Guest PTY rejects raw input');
       if (session.provider === 'grok' && !terminalOwnsInput(session)) return;
       session.inputRevision++;
       session.rawInputRevision++;

@@ -31,6 +31,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { Readable } from 'node:stream';
 import {
+  isGuestSession,
   applyDecision,
   applyHookEvent,
   applyCodexHookEvent,
@@ -118,6 +119,7 @@ import { EMPTY_HOOK_RESPONSE, scheduledHookDenial, hookDecisionResponse } from '
 import type { HookRequest } from '../hooks/hook-server.js';
 import { createPendingHooks, PENDING_TIMEOUT_MS } from '../hooks/pending.js';
 import type { PendingHooks } from '../hooks/pending.js';
+import { guestPtyWriter } from '../pty/pty-manager.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import type { WorksService } from '../works/works-service.js';
 import { createRolloutTail } from './codex-source.js';
@@ -370,7 +372,7 @@ export interface FeedService {
   dropClient(client: Client): void;
   /** Сколько подписок на ленты держит хост: сумма размеров множеств подписчиков по всем сессиям. */
   subscriberCount(): number;
-  decide(ref: SessionRef, cardId: string, decision: FeedDecision): Result<'feed.decide'> | Promise<Result<'feed.decide'>>;
+  decide(ref: SessionRef, cardId: string, decision: FeedDecision, client?: Client): Result<'feed.decide'> | Promise<Result<'feed.decide'>>;
   /**
    * Режим разрешений, который хост сверил по подвалу терминала (`sessions.setMode`): ставит его в
    * ленту и шлёт дельту подписчикам, не дожидаясь события хука с `permission_mode`.
@@ -380,7 +382,7 @@ export interface FeedService {
    * «Stop» вида «Chat»: Esc агенту по нажатию человека. Ход, который CLI бросил без записи в журнале
    * (ответа ещё не было), лента закрывает сама, а текст промпта, возвращённый CLI в поле ввода, стирает.
    */
-  interrupt(ref: SessionRef): void;
+  interrupt(ref: SessionRef, client?: Client): void;
   /**
    * Сообщение из Chat ушло в сессию (`pty.send` с `submitted`): запоминает время. Первая пачка ленты после метки,
    * где есть не только эхо промпта человека, пишет в журнал задержек `feed.firstDelta` — сколько агент молчал
@@ -2365,6 +2367,14 @@ export function createFeedService(
     return session;
   }
 
+  function requireLocalGuestOwner(ref: SessionRef, client: Client | undefined): boolean {
+    const guest = deps.pty.get(ref)?.guest === true || isGuestSession(sessionOf(ref));
+    if (guest && (client === undefined || client.role !== undefined)) {
+      throw new HostError('conflict', 'Guest permissions and terminal control require the local owner');
+    }
+    return guest;
+  }
+
   function visibleThread(ref: SessionRef, session: WorkSession | undefined): string | null {
     const persisted = session?.providerSessionId ?? null;
     return session?.provider === 'codex' ? deps.codexForeground?.provisional(ref) ?? persisted : persisted;
@@ -4049,7 +4059,8 @@ export function createFeedService(
       return count;
     },
 
-    decide(ref, cardId, decision) {
+    decide(ref, cardId, decision, client) {
+      requireLocalGuestOwner(ref, client);
       if (options.kimiBlocksChat?.(ref)) throw new HostError('conflict', 'Kimi Chat is read-only while Terminal has control');
       const feed = feeds.get(refKey(ref));
       const card = feed?.state.items.find((item) => isCard(item) && item.cardId === cardId);
@@ -4152,7 +4163,11 @@ export function createFeedService(
       commit(feed, { state: { ...feed.state, permissionMode: mode }, changes: [] });
     },
 
-    interrupt(ref) {
+    interrupt(ref, client) {
+      if (requireLocalGuestOwner(ref, client)) {
+        guestPtyWriter(deps.pty)(ref, ESC);
+        return;
+      }
       if (sessionOf(ref).provider === 'grok') {
         // The ACP runtime of Windows cancels through its own method.
         if (deps.pty.get(ref)?.grokTerminal !== true) throw new HostError('conflict', 'Cancel the active Grok ACP prompt instead');

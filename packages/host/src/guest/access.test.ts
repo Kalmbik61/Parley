@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { addSession, closeWorkDb, createGuestStore, createWork, findGuestSession, registerPreparedGuestSession, updateMap } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import type { Client } from '../client.js';
-import { createGuestAccess } from './access.js';
+import { createGuestAccess, type GuestConversation } from './access.js';
 
 let root: string;
 let ref: SessionRef;
@@ -40,6 +40,88 @@ async function issue() {
   await pending;
   return { admissionId: data.admissionId, generation: data.generation, guestKey: key };
 }
+
+async function withConversation(conversation: GuestConversation) {
+  access.stop();
+  access = createGuestAccess({ timeoutMs: 30, verifyPreparedFixture: () => {}, conversation });
+  access.attach(bridge);
+  await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge);
+}
+
+it('dispatches owner and guest to one conversation with Host-resolved instance and authenticated proof', async () => {
+  const request = vi.fn(async () => ({ type: 'chat.ack' as const, clientMsgId: 'retry1', id: 'm1', seq: 1 }));
+  const onBound = vi.fn();
+  await withConversation({ request, onBound });
+  const proof = await issue();
+  await access.bridge('guest.admission.bind', proof, bridge);
+  const prepared = findGuestSession(ref)!;
+  expect(onBound).toHaveBeenCalledWith(prepared, expect.objectContaining({ admissionId: proof.admissionId, generation: proof.generation }), key);
+  const message = { type: 'chat.send', clientMsgId: 'retry1', text: 'Same text', attachmentIds: [] };
+  expect(await access.owner('guest.chat.request', { ref, message })).toMatchObject({ type: 'chat.ack' });
+  expect(request).toHaveBeenLastCalledWith(prepared, message);
+  expect(await access.bridge('guest.chat.request', { ...proof, message }, bridge)).toMatchObject({ type: 'chat.ack' });
+  expect(request).toHaveBeenLastCalledWith(prepared, message, { proof: expect.objectContaining({ admissionId: proof.admissionId }), guestKey: key });
+  expect(await access.bridge('guest.admission.bind', { ...proof, guestKey: Buffer.alloc(32, 2).toString('base64url') }, bridge)).toMatchObject({ ok: false });
+  expect(onBound).toHaveBeenCalledTimes(1);
+  await expect(access.bridge('guest.chat.request', { ...proof, message: { ...message, author: 'owner' } }, bridge)).rejects.toThrow();
+  await expect(access.bridge('guest.chat.request', { ...proof, guestKey: Buffer.alloc(32, 2).toString('base64url'), message }, bridge)).rejects.toThrow();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('rechecks admission immediately before delivering an asynchronous conversation response', async () => {
+  let deliver!: (value: { type: 'chat.history'; messages: []; nextSeq: number; hasMore: boolean }) => void;
+  const request = vi.fn(() => new Promise<{ type: 'chat.history'; messages: []; nextSeq: number; hasMore: boolean }>(resolve => { deliver = resolve; }));
+  await withConversation({ request, onBound() {} });
+  const proof = await issue();
+  await access.bridge('guest.admission.bind', proof, bridge);
+  const pending = access.bridge('guest.chat.request', { ...proof, message: { type: 'chat.history', afterSeq: 0, limit: 100 } }, bridge);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  await access.owner('guest.invite.revoke', { ref });
+  deliver({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
+  await expect(pending).rejects.toThrow();
+});
+
+it('keeps G07 as a no-capabilities fixture without a conversation service', async () => {
+  const proof = await issue();
+  await access.bridge('guest.admission.bind', proof, bridge);
+  expect(await access.bridge('guest.chat.request', { ...proof, message: { type: 'guest.hello', protocol: 1 } }, bridge)).toEqual({ type: 'guest.capabilities', protocol: 1, features: [] });
+  expect(await access.bridge('guest.chat.request', { ...proof, message: { type: 'guest.enter' } }, bridge)).toEqual({ type: 'guest.error', code: 'unavailable' });
+});
+
+it('rejects forged, oversized and stale responses before they leave Host', async () => {
+  let response: unknown = { type: 'chat.history', messages: [], nextSeq: 0, hasMore: false, private: 'synthetic' };
+  const request = vi.fn(async () => response as never);
+  await withConversation({ request, onBound() {} });
+  const proof = await issue();
+  await access.bridge('guest.admission.bind', proof, bridge);
+  const params = { ...proof, message: { type: 'chat.history', afterSeq: 0, limit: 100 } };
+  expect(await access.bridge('guest.chat.request', params, bridge)).toEqual({ type: 'guest.error', code: 'unavailable' });
+  const message = { type: 'chat.message', seq: 1, id: 'm1', author: { kind: 'guest', name: 'Synthetic' }, text: '\u0000'.repeat(8000), attachmentIds: [] };
+  response = { type: 'chat.history', messages: [message, message], nextSeq: 1, hasMore: false };
+  expect(await access.bridge('guest.chat.request', params, bridge)).toEqual({ type: 'guest.error', code: 'unavailable' });
+  await access.owner('guest.invite.revoke', { ref });
+  await expect(access.bridge('guest.chat.request', params, bridge)).rejects.toThrow();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('lets onBound leave preparation pending and reconsider the same key on admission check', async () => {
+  let preparing = true;
+  const onBound = vi.fn((prepared, proof, guestKey) => {
+    if (!preparing) createGuestStore(prepared).openShared(proof, guestKey);
+  });
+  await withConversation({ request: async () => ({ type: 'guest.error', code: 'unavailable' }), onBound });
+  const proof = await issue();
+  expect(await access.bridge('guest.admission.bind', proof, bridge)).toMatchObject({ state: 'pending' });
+  preparing = false;
+  expect(await access.bridge('guest.admission.check', proof, bridge)).toMatchObject({ state: 'active', firstBinding: false });
+  expect(onBound).toHaveBeenCalledTimes(2);
+});
+
+it('does not confirm a binding revoked during the synchronous publication transition', async () => {
+  await withConversation({ request: async () => ({ type: 'guest.error', code: 'unavailable' }), onBound(prepared) { createGuestStore(prepared).revoke(); } });
+  const proof = await issue();
+  expect(await access.bridge('guest.admission.bind', proof, bridge)).toMatchObject({ ok: false });
+});
 it('waits for exact route acknowledgement, binds one authenticated key and denies replay after revoke', async () => {
   const proof = await issue();
   const entered = await Promise.all([access.bridge('guest.admission.bind', proof, bridge), access.bridge('guest.admission.bind', { ...proof, guestKey: Buffer.alloc(32, 2).toString('base64url') }, bridge)]);

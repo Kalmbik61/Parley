@@ -1,0 +1,272 @@
+/** Настоящий Claude Code и полный локальный стек; только синтетические данные и loopback API. */
+import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createConnection, type Socket } from 'node:net';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports -- Full-stack fixture uses the real temporary SQLite store.
+import { closeWorkDb, createGuestStore, createWork, findGuestSession, findRunnerBinary, readMap, workPaths } from '@parley/core';
+import { startHost, type RunningHost } from '@parley/host';
+import { PROTOCOL_VERSION, type EventData, type GuestOwnerResults, type SessionRef, type WorksSnapshot } from '@parley/protocol';
+import { guestServerMessageSchema, type GuestClientMessage, type GuestServerMessage } from '@parley/protocol/remote';
+import { connectGuest, consumeGuestInvitation, type GuestChannel, type GuestKeyStore, type GuestRecord, type Platform, type WebSocketLike } from '@parley/remote-client';
+import { createRelay, type Relay } from '@parley/relay/dist/server.js';
+import { Store } from '@parley/relay/dist/store.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
+// @ts-expect-error ws exports Receiver at runtime; @types/ws omits it.
+import { Receiver } from 'ws';
+import { prepareOwnSandboxRun, type OwnSandboxRun } from '../../host/src/own-sandbox/run.js';
+import { probeCliVersion } from '../../host/src/providers/versions.js';
+import { FAKE_TOKEN, claudeTools, startClaudeLab, type ClaudeLab } from '../../host/test/claude-lab.js';
+import { startBridge, type RunningBridge } from './bridge.js';
+
+const exec = promisify(execFile);
+const origin = 'https://guest.example.test';
+const PRIVATE_PROMPT = 'SYNTHETIC_PRIVATE_OWNER_PROMPT';
+const PRIVATE_REPLY = 'SYNTHETIC_PRIVATE_AGENT_REPLY';
+const SHARED_TEXT = 'SYNTHETIC_SHARED: check the same text, "quote", \\ slash, Кириллица\nsecond line';
+const still = <T>(value: T) => ({ get: () => value, subscribe: () => () => {} });
+
+describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation through real Claude, Host, Bridge, Relay and Noise', () => {
+  let root: string;
+  let host: RunningHost | undefined;
+  let bridge: RunningBridge | undefined;
+  let relay: Relay | undefined;
+  let lab: ClaudeLab | undefined;
+  let owner: Socket | undefined;
+  let channel: GuestChannel | undefined;
+  let releasePrivate: (() => void) | undefined;
+  const runs: OwnSandboxRun[] = [];
+
+  afterEach(async () => {
+    releasePrivate?.(); releasePrivate = undefined;
+    channel?.close(); channel = undefined;
+    await bridge?.stop(); bridge = undefined;
+    owner?.destroy(); owner = undefined;
+    await host?.context.shutdown('guest-conversation-test'); host = undefined;
+    await lab?.close(); lab = undefined;
+    closeWorkDb();
+    vi.unstubAllEnvs();
+    runs.length = 0;
+    if (root !== undefined) await rm(root, { recursive: true, force: true });
+    await relay?.close(); relay = undefined;
+  });
+
+  it('creates the selected guest agent, keeps preparation private, delivers both authors and revokes', async () => {
+    expect(process.platform).toBe('darwin');
+    const cli = await realpath(await findRunnerBinary('claude'));
+    root = await realpath(await mkdtemp('/tmp/guest-c-'));
+    const home = path.join(root, 'parley-home');
+    const userHome = path.join(root, 'user-home');
+    for (const [name, value] of Object.entries({ HOME: userHome, PARLEY_HOME: home, CLAUDE_CONFIG_DIR: path.join(userHome, '.claude'),
+      CODEX_HOME: path.join(userHome, '.codex'), XDG_CONFIG_HOME: path.join(userHome, '.config'),
+      GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' })) vi.stubEnv(name, value);
+    for (const name of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) vi.stubEnv(name, undefined);
+    await mkdir(userHome);
+    expect((await exec(cli, ['--version'])).stdout.trim()).toBe('2.1.347 (Claude Code)');
+    const projectPath = path.join(root, 'project');
+    await mkdir(projectPath);
+    const git = (...args: string[]) => exec('git', ['-C', projectPath, '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', ...args]);
+    await git('init', '-q', '-b', 'main');
+    await writeFile(path.join(projectPath, 'tracked.txt'), 'initial\n');
+    await writeFile(path.join(projectPath, '.gitignore'), '.parley/\n');
+    await git('add', 'tracked.txt', '.gitignore');
+    await git('commit', '-q', '-m', 'Synthetic fixture');
+    await writeFile(path.join(projectPath, 'untracked-private.txt'), 'SYNTHETIC_UNCOMMITTED_OWNER_FILE');
+    const work = await createWork(projectPath, { title: 'Synthetic guest conversation' });
+    await mkdir(path.join(home, 'desktop'), { recursive: true });
+    await mkdir(path.join(home, 'remote'), { recursive: true });
+    await writeFile(path.join(home, 'desktop/ui.json'), JSON.stringify({ remoteAccess: true, remoteAccessEpoch: '' }));
+    await writeFile(path.join(home, 'remote/devices.json'), '{"v":1,"devices":[]}\n');
+    const observed: Buffer[] = [];
+    relay = createRelay({ store: new Store(null), log: (...args) => { observed.push(Buffer.from(JSON.stringify(args))); } });
+    relay.server.on('upgrade', (request, socket, head) => {
+      observed.push(Buffer.from(request.url ?? ''));
+      const receiver = new Receiver({ isServer: true });
+      receiver.on('error', () => {});
+      receiver.on('message', (bytes: Buffer) => { observed.push(Buffer.from(bytes)); });
+      if (head.length) receiver.write(Buffer.from(head));
+      socket.prependListener('data', bytes => { if (!receiver.destroyed) receiver.write(Buffer.from(bytes)); });
+      socket.once('close', () => receiver.destroy());
+    });
+    await new Promise<void>((resolve, reject) => { relay!.server.once('error', reject); relay!.server.listen(0, '127.0.0.1', resolve); });
+    const address = relay.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing loopback Relay listener');
+    await writeFile(path.join(home, 'remote/remote.json'), JSON.stringify({ v: 1, relay: `127.0.0.1:${address.port}` }));
+    lab = await startClaudeLab(path.join(root, 'lab'));
+    const privatePending = new Promise<void>(resolve => { releasePrivate = resolve; });
+    const finals = ['SYNTHETIC_FIRST_SHARED_FINAL', 'SYNTHETIC_SECOND_SHARED_FINAL'];
+    lab.script([async () => { await privatePending; return { text: PRIVATE_REPLY }; }, ...finals.map(text => ({ text }))]);
+    host = await startHost({ home, limits: { codexRoot: path.join(userHome, '.codex/sessions') },
+      probeVersion: async command => command === 'claude' ? probeCliVersion(command) : null,
+      ownSandbox: { userHome, gate: { reaperReady: async () => true, probesBlock: async () => null },
+        prepare: async given => {
+          const run = await prepareOwnSandboxRun({ ...given, startProxy: lab!.startProxy,
+            planEnv: { ...given.planEnv, NODE_EXTRA_CA_CERTS: lab!.caFile }, extraRead: [lab!.caFile] });
+          runs.push(run);
+          return run;
+        },
+      },
+    });
+    owner = createConnection(host.paths.socket);
+    const lines = createInterface({ input: owner });
+    const waiting = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+    let latestActivity: EventData<'activity.changed'> | undefined;
+    let id = 0;
+    lines.on('line', line => {
+      const message = JSON.parse(line) as { id?: number; result?: unknown; error?: unknown; event?: string; data?: unknown };
+      if (message.event === 'activity.changed') latestActivity = message.data as EventData<'activity.changed'>;
+      const pending = message.id === undefined ? undefined : waiting.get(message.id);
+      if (!pending) return;
+      waiting.delete(message.id!);
+      if (message.error) pending.reject(new Error(JSON.stringify(message.error))); else pending.resolve(message.result);
+    });
+    const rpc = (method: string, params: unknown): Promise<unknown> => new Promise((resolve, reject) => {
+      const requestId = ++id;
+      const timer = setTimeout(() => { waiting.delete(requestId); reject(new Error(`RPC timeout: ${method}`)); }, 45_000);
+      waiting.set(requestId, { resolve(value) { clearTimeout(timer); resolve(value); }, reject(error) { clearTimeout(timer); reject(error); } });
+      owner!.write(`${JSON.stringify({ id: requestId, method, params })}\n`);
+    });
+    await once(owner, 'connect');
+    await rpc('hello', { token: await readFile(host.paths.token, 'utf8'), protocol: PROTOCOL_VERSION, client: 'desktop' });
+    expect((await rpc('works.list', {}) as WorksSnapshot).entries.some(entry => entry.projectPath === projectPath && entry.map.work.id === work.work.id)).toBe(true);
+    expect(await rpc('providers.setAgentToken', { provider: 'claude', token: FAKE_TOKEN })).toMatchObject({ ok: true });
+    bridge = await startBridge({ home, host: { socketPath: host.paths.socket, tokenPath: host.paths.token }, allowLoopbackRelay: true });
+    await vi.waitFor(() => expect(relay!.registry.hostCount()).toBe(1), { timeout: 5000 });
+    const choice = { projectPath, workId: work.work.id, provider: 'claude', role: { source: 'builtin', name: 'debugger' }, model: 'sonnet', effort: 'medium' };
+    expect(await rpc('guest.sessions.availability', choice)).toEqual({ available: true });
+    const { ref } = await rpc('guest.sessions.create', { ...choice, label: 'Synthetic guest agent', prompt: PRIVATE_PROMPT }) as { ref: SessionRef };
+    expect(runs).toHaveLength(1);
+    const session = (await readMap(projectPath, ref.workId)).sessions.find(item => item.id === ref.sessionId)!;
+    expect(session).toMatchObject({ provider: 'claude', role: choice.role, model: 'sonnet', effort: 'medium', task: PRIVATE_PROMPT, guest: { state: 'prepared' } });
+    await expect(readFile(path.join(runs[0]!.cwd, 'untracked-private.txt'))).rejects.toThrow();
+    await expect.poll(() => lab!.requests.length, { timeout: 30_000 }).toBe(1);
+    expect(JSON.stringify(lab.requests[0])).toContain('You are the debugger.');
+    expect(JSON.stringify(lab.requests[0])).toContain(PRIVATE_PROMPT);
+    const issued = await rpc('guest.invite.create', { ref, guestName: 'Synthetic guest', expiresAt: Date.now() + 120_000, webOrigin: origin }) as GuestOwnerResults['guest.invite.create'];
+    const invitation = consumeGuestInvitation({ href: issued.url, origin, replaceUrl: url => { expect(url).toBe(`${origin}/`); } }, origin, Date.now());
+    const records = new Map<string, GuestRecord>();
+    const keys: GuestKeyStore = { get: async route => records.get(route) ?? null, put: async record => { records.set(record.routeId, record); }, remove: async route => { records.delete(route); } };
+    const platform: Platform = {
+      keyStore: { list: async () => [], put: async () => { throw new Error('Phone storage touched'); }, remove: async () => { throw new Error('Phone storage touched'); } },
+      openSocket(url) { expect(new URL(url).hostname).toBe('127.0.0.1'); return new WebSocket(url.replace('wss:', 'ws:'), { origin }) as unknown as WebSocketLike; },
+      random: n => randomBytes(n), now: Date.now, appState: still('active' as const), network: still({ online: true, kind: 'wifi' }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: timer => clearTimeout(timer as NodeJS.Timeout), allowLocalRelay: true,
+    };
+    channel = await connectGuest(platform, keys, invitation, origin);
+    const guestBytes: string[] = [];
+    const guest = async (message: GuestClientMessage): Promise<GuestServerMessage> => {
+      channel!.send(new TextEncoder().encode(JSON.stringify(message)));
+      const text = new TextDecoder().decode(await channel!.receive(10_000));
+      guestBytes.push(text);
+      return guestServerMessageSchema.parse(JSON.parse(text));
+    };
+    expect(await guest({ type: 'guest.hello', protocol: 1 })).toMatchObject({ type: 'guest.capabilities', features: ['chat'] });
+    expect(await guest({ type: 'guest.enter' })).toMatchObject({ state: 'pending' });
+    expect(await guest({ type: 'chat.history', afterSeq: 0, limit: 100 })).toMatchObject({ type: 'chat.history', messages: [] });
+    const ownerChat = async (message: GuestClientMessage) => guestServerMessageSchema.parse(await rpc('guest.chat.request', { ref, message }));
+    const historyRequest = { type: 'chat.history', afterSeq: 0, limit: 100 } as const;
+    const history = async (request: (message: GuestClientMessage) => Promise<GuestServerMessage>) => {
+      const response = await request(historyRequest);
+      expect(response.type).toBe('chat.history');
+      if (response.type !== 'chat.history') throw new Error(`Expected history, received ${response.type}`);
+      expect(response.hasMore).toBe(false);
+      return response.messages;
+    };
+    const prepared = findGuestSession(ref)!;
+    expect(prepared).toBeTruthy();
+    const store = createGuestStore(prepared);
+    const hookEvents = async () => (await readFile(path.join(workPaths(projectPath, ref.workId).events, `${ref.sessionId}.jsonl`), 'utf8'))
+      .trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
+    expect(store.state().sharedSeq).toBeNull();
+    expect(JSON.stringify(await history(ownerChat))).toContain(PRIVATE_PROMPT);
+    releasePrivate!();
+    await vi.waitFor(async () => {
+      expect(await rpc('guest.invite.status', { ref })).toMatchObject({ state: 'active' });
+    }, { timeout: 30_000, interval: 50 });
+    const boundary = await history(guest);
+    expect(boundary).toHaveLength(1);
+    expect(boundary[0]).toMatchObject({ author: { kind: 'system' }, text: 'Synthetic guest joined' });
+    const message = { type: 'chat.send', clientMsgId: 'same-id-two-authors', text: SHARED_TEXT, attachmentIds: [] } as const;
+    const [ownerAck, guestAck] = await Promise.all([ownerChat({ ...message, attachmentIds: [] }), guest({ ...message, attachmentIds: [] })]);
+    expect(ownerAck).toMatchObject({ type: 'chat.ack', clientMsgId: message.clientMsgId });
+    expect(guestAck).toMatchObject({ type: 'chat.ack', clientMsgId: message.clientMsgId });
+    if (ownerAck.type !== 'chat.ack' || guestAck.type !== 'chat.ack') throw new Error('Both authors must receive an acknowledgement');
+    expect(ownerAck.id).not.toBe(guestAck.id);
+    expect(ownerAck.seq).not.toBe(guestAck.seq);
+    const ownerReceipt = { type: 'chat.ack', clientMsgId: message.clientMsgId, id: ownerAck.id, seq: ownerAck.seq };
+    const guestReceipt = { type: 'chat.ack', clientMsgId: message.clientMsgId, id: guestAck.id, seq: guestAck.seq };
+    expect(await ownerChat({ ...message, attachmentIds: [] })).toMatchObject(ownerReceipt);
+    expect(await guest({ ...message, attachmentIds: [] })).toMatchObject(guestReceipt);
+    try {
+      await vi.waitFor(async () => {
+        expect((await history(guest)).filter(item => item.author.kind === 'agent').map(item => item.text)).toEqual(finals);
+      }, { timeout: 45_000, interval: 100 });
+    } catch (cause) {
+      throw new Error(`Shared CLI delivery: ${JSON.stringify({ turns: store.turns(), queue: store.queue().map(item => ({ seq: item.seq, state: item.queueState })),
+        apiRequests: lab.requests.length, activity: latestActivity?.activity,
+        hooks: (await hookEvents()).map(event => ({ event: event.hook_event_name, promptId: event.prompt_id, prompt: event.prompt })) })}`, { cause });
+    }
+    const shared = await history(guest);
+    expect(shared).toHaveLength(5);
+    const ownerHistory = await history(ownerChat);
+    expect(ownerHistory.filter(item => item.seq >= boundary[0]!.seq)).toEqual(shared);
+    expect(JSON.stringify(ownerHistory)).toContain(PRIVATE_PROMPT);
+    expect(JSON.stringify(ownerHistory)).toContain(PRIVATE_REPLY);
+    const humans = shared.filter(item => item.author.kind === 'owner' || item.author.kind === 'guest');
+    expect(humans).toHaveLength(2);
+    expect(humans.find(item => item.id === ownerAck.id)).toMatchObject({ seq: ownerAck.seq, author: { kind: 'owner' }, text: SHARED_TEXT });
+    expect(humans.find(item => item.id === guestAck.id)).toMatchObject({ seq: guestAck.seq, author: { kind: 'guest', name: 'Synthetic guest' }, text: SHARED_TEXT });
+    expect(shared.filter(item => item.author.kind === 'agent').map(item => item.replyTo)).toEqual(humans.map(item => item.id));
+    expect(new Set(shared.map(item => item.id)).size).toBe(shared.length);
+    expect(shared.map(item => item.seq)).toEqual([...shared.map(item => item.seq)].sort((a, b) => a - b));
+    // Повтор доставки не создаёт ещё одну реплику или новый ход CLI.
+    expect(await ownerChat({ ...message, attachmentIds: [] })).toMatchObject({ ...ownerReceipt, delivery: 'done' });
+    expect(await guest({ ...message, attachmentIds: [] })).toMatchObject({ ...guestReceipt, delivery: 'done' });
+    expect(await history(guest)).toEqual(shared);
+    expect(await guest({ type: 'guest.resume', afterSeq: 0 })).toMatchObject({ type: 'chat.history', messages: shared, hasMore: false });
+    expect(await guest({ type: 'chat.history', afterSeq: boundary[0]!.seq, limit: 100 })).toMatchObject({ type: 'chat.history', messages: shared.slice(1), hasMore: false });
+    expect(lab.requests).toHaveLength(3);
+    await vi.waitFor(async () => expect((await hookEvents()).filter(event => event.hook_event_name === 'Stop')).toHaveLength(3), { timeout: 5000 });
+    const events = await hookEvents();
+    const prompts = events.filter(event => event.hook_event_name === 'UserPromptSubmit');
+    const stops = events.filter(event => event.hook_event_name === 'Stop');
+    expect(prompts).toHaveLength(3);
+    expect(stops).toHaveLength(3);
+    expect(prompts.every(event => typeof event.prompt_id === 'string' && event.prompt_id.length > 0)).toBe(true);
+    expect(new Set(prompts.map(event => event.prompt_id)).size).toBe(3);
+    expect(stops.map(event => event.prompt_id)).toEqual(prompts.map(event => event.prompt_id));
+    const turns = store.turns().filter(turn => humans.some(item => item.seq === turn.seq));
+    expect(turns).toHaveLength(2);
+    for (const [index, human] of humans.entries()) {
+      const turn = turns.find(item => item.seq === human.seq)!;
+      expect(turn).toMatchObject({ outcome: 'done', promptId: prompts[index + 1]!.prompt_id });
+      const prompt = JSON.parse(prompts[index + 1]!.prompt as string) as unknown;
+      expect(prompt).toEqual({ type: 'parley.guest.turn', id: turn.id, author: human.author, text: SHARED_TEXT, attachmentIds: [] });
+      expect(JSON.stringify(lab.requests[index + 1])).toContain(turn.id);
+      expect(stops[index + 1]!.last_assistant_message).toBe(finals[index]);
+    }
+    expect(lab.requests.every(request => claudeTools(request).every(tool => !tool.startsWith('mcp__')))).toBe(true);
+    expect(new Set(lab.hits.map(hit => hit.authorization).filter(Boolean))).toEqual(new Set([`Bearer ${FAKE_TOKEN}`]));
+    const hostKeys = JSON.parse(await readFile(path.join(home, 'remote/keys.json'), 'utf8')) as { hsPriv: string };
+    const record = records.get(invitation.routeId)!;
+    expect(record).not.toHaveProperty('psk');
+    const guestPayloads = guestBytes.join('\n');
+    const secrets = [PRIVATE_PROMPT, PRIVATE_REPLY, FAKE_TOKEN, hostKeys.hsPriv, invitation.psk, record.privateKey,
+      await readFile(host.paths.token, 'utf8'), runs[0]!.env.PARLEY_HOOK_TOKEN!, projectPath, userHome, runs[0]!.state];
+    for (const secret of secrets) { expect(secret).toBeTruthy(); expect(guestPayloads).not.toContain(secret); }
+    const relayPayloads = Buffer.concat(observed);
+    expect(observed.some(bytes => bytes.includes(Buffer.from('guest.register')))).toBe(true);
+    for (const secret of [...secrets, SHARED_TEXT, ...finals]) expect(relayPayloads.includes(Buffer.from(secret))).toBe(false);
+    for (const secret of [hostKeys.hsPriv, invitation.psk, record.privateKey]) expect(relayPayloads.includes(Buffer.from(secret, 'base64url'))).toBe(false);
+    expect(await rpc('guest.invite.revoke', { ref })).toEqual({ ok: true });
+    await expect(channel.receive(2000)).rejects.toThrow('guest');
+    await expect(connectGuest(platform, keys, record, origin)).rejects.toThrow('guest');
+    expect(await rpc('guest.invite.status', { ref })).toMatchObject({ state: 'revoked' });
+    expect(await readFile(path.join(home, 'remote/devices.json'), 'utf8')).toBe('{"v":1,"devices":[]}\n');
+  }, 120_000);
+});

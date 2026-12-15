@@ -7,7 +7,7 @@
 
 import { hostText } from '../host-text.js';
 import { performance } from 'node:perf_hooks';
-import { byFamily, cleanMultiline, hookedSince } from '@parley/core';
+import { byFamily, cleanMultiline, hookedSince, isClaudeCode } from '@parley/core';
 import { refKey } from '@parley/protocol';
 import type { SendResult, SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
@@ -18,7 +18,10 @@ import type { Log } from '../log.js';
 import type { WakeService } from '../wake/wake-service.js';
 import { CODEX_SUBMIT_DELAY_MS, KEY_ENTER, KEY_TAB, codexSubmitKey } from './codex-input.js';
 import { choiceInProgress } from './effort-switch.js';
+import { guestPtyWriter } from './pty-manager.js';
 import type { PtyManager } from './pty-manager.js';
+import { guestTurnText } from '../guest/turns.js';
+import type { GuestSend } from '../guest/turns.js';
 import { typeAndSubmit } from './type-and-submit.js';
 import type { AttemptOutcome } from './type-and-submit.js';
 
@@ -57,6 +60,7 @@ export function createSender(deps: {
   wake: Pick<WakeService, 'inFlight' | 'enterDelayMs'>;
   /** Замок смены модели и effort этой сессии занят: клавиши смены идут в PTY, текст среди них не нужен. */
   switching?: (ref: SessionRef) => boolean;
+  isGuest?: (ref: SessionRef) => boolean;
   grokSubmit?: (ref: SessionRef, text: string) => 'submitted' | 'busy' | 'blocked';
   /** The journal of a native Grok TUI: the only judge of whether it can be typed into. */
   grokJournal?: Pick<GrokJournalSessions, 'state' | 'ready'>;
@@ -76,6 +80,7 @@ export function createSender(deps: {
     const queueMs = requestedAt === undefined ? null : Math.max(0, Date.now() - requestedAt);
     const handle = deps.pty.get(ref);
     if (handle === undefined) throw new HostError('not_found', hostText('sessionNotRunning'));
+    if (handle.guest === true || deps.isGuest?.(ref) === true) return refused('blocked');
     const codex = handle.provider === 'codex';
     const kimi = handle.kimiNative === true;
     const clean = sanitizeForSend(text);
@@ -228,4 +233,56 @@ export function createSender(deps: {
       waiting.delete(key);
     }
   };
+}
+
+/** Only journaled Host messages; a failed write can have delivered bytes and must never be retried blindly. */
+export function createGuestSender(deps: {
+  pty: PtyManager;
+  activity: Pick<ActivityService, 'get'>;
+  wake: Pick<WakeService, 'inFlight' | 'enterDelayMs'>;
+  switching?: (ref: SessionRef) => boolean;
+  isGuest(ref: SessionRef): boolean;
+  canDeliver?(ref: import('@parley/core').GuestSessionRef, input: import('../guest/turns.js').GuestTurnInput): boolean;
+}): GuestSend & { ready(ref: import('@parley/core').GuestSessionRef): boolean }{
+  const waiting = new Set<string>();
+  const uncertain = new Map<string, { pid: number; startedAt: number; generation?: string }>();
+  const pty = { ...deps.pty, write: guestPtyWriter(deps.pty) };
+  const ready = (ref: SessionRef, beforeEnter = false): boolean => {
+    const key = refKey(ref);
+    try {
+      const handle = deps.pty.get(ref);
+      const live = deps.activity.get(ref)?.activity;
+      const previous = uncertain.get(key);
+      const phaseReady = (live?.activity === 'idle' || live?.activity === 'unseen') && live.need == null && live.quietTurn !== true;
+      return handle !== undefined && handle.guest === true && handle.provider !== null && isClaudeCode(handle.provider) &&
+        deps.isGuest(ref) && handle.bracketedPaste() && phaseReady && hookedSince(live, handle.startedAt) &&
+        !deps.wake.inFlight(ref) && deps.switching?.(ref) !== true &&
+        (beforeEnter || (!handle.hasDraft() && !waiting.has(key) &&
+          !(previous && previous.pid === handle.pid && previous.startedAt === handle.startedAt && previous.generation === handle.generation)));
+    } catch { return false; }
+  };
+  const send = async (ref: import('@parley/core').GuestSessionRef, input: import('../guest/turns.js').GuestTurnInput): Promise<import('../guest/turns.js').GuestSendOutcome> => {
+    const key = refKey(ref);
+    const handle = deps.pty.get(ref);
+    const previous = uncertain.get(key);
+    if (!handle || waiting.has(key) || !ready(ref) || handle.hasDraft() || deps.canDeliver?.(ref, input) === false ||
+      (previous && previous.pid === handle.pid && previous.startedAt === handle.startedAt && previous.generation === handle.generation)) return 'refused';
+    let text: string;
+    try {
+      if (typeof input.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(input.id) || !['owner', 'guest'].includes(input.author.kind)) return 'refused';
+      text = guestTurnText(input);
+      if (Buffer.byteLength(text, 'utf8') > MAX_SEND_BYTES) return 'refused';
+    } catch { return 'refused'; }
+    waiting.add(key);
+    try {
+      const attempt = typeAndSubmit({ pty, enterDelayMs: deps.wake.enterDelayMs }, ref, text, true, {
+        hostDraft: true, wrap: 'paste', multiline: true, beforeEnter: () => ready(ref, true) && deps.canDeliver?.(ref, input) !== false,
+      });
+      if (await attempt.done === 'submitted') return 'submitted';
+    } catch { /* A failed write gives no proof that the PTY received no bytes. */ }
+    finally { waiting.delete(key); }
+    uncertain.set(key, { pid: handle.pid, startedAt: handle.startedAt, ...(handle.generation === undefined ? {} : { generation: handle.generation }) });
+    return 'unknown';
+  };
+  return Object.assign(send, { ready: (ref: import('@parley/core').GuestSessionRef): boolean => ready(ref) });
 }

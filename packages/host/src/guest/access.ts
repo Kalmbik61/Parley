@@ -5,11 +5,12 @@ import { randomUUID } from 'node:crypto';
 import {
   createGuestStore, findGuestAdmission, findGuestSession, listBoundGuestRoutes,
 } from '@parley/core';
-import type { GuestAdmission, GuestSessionRef } from '@parley/core';
+import type { GuestAdmission, GuestAdmissionProof, GuestSessionRef } from '@parley/core';
 import {
   guestOwnerMethodSchemas, guestBridgeMethodSchemas,
 } from '@parley/protocol';
 import type { GuestBridgeMethodName, GuestOwnerMethodName, SessionRef } from '@parley/protocol';
+import { guestServerMessageSchema, type GuestClientMessage, type GuestServerMessage } from '@parley/protocol/remote';
 import type { Client } from '../client.js';
 import { HostError } from '../errors.js';
 
@@ -20,8 +21,21 @@ type Pending = { route: Route; epoch: number; client: Client; resolve: (url: str
 const unavailable = () => new HostError('conflict', 'Guest access unavailable', { reason: 'unavailable' });
 const routeFields = (a: GuestAdmission) => ({ admissionId: a.admissionId, generation: a.generation, routeId: a.routeId, expiresAt: a.expiresAt, webOrigin: a.webOrigin });
 
+export interface GuestConversation {
+  onBound(ref: GuestSessionRef, proof: GuestAdmissionProof, guestKey: string): void;
+  request(ref: GuestSessionRef, message: GuestClientMessage, guest?: { proof: GuestAdmissionProof; guestKey: string }): Promise<GuestServerMessage>;
+}
+
+const fixtureReply = (message: GuestClientMessage): GuestServerMessage => message.type === 'guest.hello'
+  ? { type: 'guest.capabilities', protocol: 1, features: [] }
+  : { type: 'guest.error', code: 'unavailable' };
+const conversationReply = (raw: unknown): GuestServerMessage => {
+  const result = guestServerMessageSchema.safeParse(raw);
+  return result.success ? result.data : { type: 'guest.error', code: 'unavailable' };
+};
+
 /** Host authority; neither invitation URLs nor PSKs are retained here. */
-export function createGuestAccess(options: { home?: string; timeoutMs?: number; sessions?: Pick<SessionsService, 'guestAvailability' | 'createGuest' | 'verifyGuest'>; verifyPreparedFixture?: (ref: SessionRef) => void | Promise<void>; audit?: (outcome: string, admissionId: string) => void } = {}) {
+export function createGuestAccess(options: { home?: string; timeoutMs?: number; sessions?: Pick<SessionsService, 'guestAvailability' | 'createGuest' | 'verifyGuest'>; conversation?: GuestConversation; verifyPreparedFixture?: (ref: SessionRef) => void | Promise<void>; audit?: (outcome: string, admissionId: string) => void } = {}) {
   const verify = (ref: SessionRef) => {
     if (options.verifyPreparedFixture) return options.verifyPreparedFixture(ref);
     if (!options.sessions) throw unavailable();
@@ -170,6 +184,15 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         if (!options.sessions) throw unavailable();
         return { ref: await options.sessions.createGuest(guestOwnerMethodSchemas[method].parse(raw)) };
       }
+      if (method === 'guest.chat.request') {
+        const { ref, message } = guestOwnerMethodSchemas[method].parse(raw);
+        const target = resolve(ref);
+        const checked = verify(ref); if (checked) await checked;
+        const result = options.conversation ? await options.conversation.request(target.ref, message) : fixtureReply(message);
+        const deliveryCheck = verify(ref); if (deliveryCheck) await deliveryCheck;
+        if (findGuestSession(ref)?.instanceId !== target.ref.instanceId) throw unavailable();
+        return conversationReply(result);
+      }
       const params = parsed.data as { ref: SessionRef };
       const prepared = findGuestSession(params.ref);
       if (method === 'guest.invite.status') {
@@ -266,6 +289,29 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         removals.delete(requestId);
         return { ok: true };
       }
+      if (method === 'guest.chat.request') {
+        const { admissionId, generation, guestKey, message } = guestBridgeMethodSchemas[method].parse(raw);
+        const route = routes.get(admissionId);
+        if (!route) throw unavailable();
+        const currentEpoch = epoch;
+        const authorize = () => {
+          requireBridge(sender);
+          if (!route.confirmed || routes.get(admissionId) !== route || epoch !== currentEpoch || route.admission.generation !== generation || settings() !== route.admission.accessEpoch) throw unavailable();
+          const current = findGuestAdmission(admissionId, generation);
+          if (current?.ref.instanceId !== route.ref.instanceId) throw unavailable();
+          route.store.resume(route.admission, guestKey);
+        };
+        authorize();
+        const checked = verify(route.ref); if (checked) await checked;
+        authorize();
+        const result = options.conversation
+          ? await options.conversation.request(route.ref, message, { proof: routeFields(route.admission), guestKey })
+          : fixtureReply(message);
+        const deliveryCheck = verify(route.ref); if (deliveryCheck) await deliveryCheck;
+        const reply = conversationReply(result);
+        authorize();
+        return reply;
+      }
       const proof = parsed.data as { admissionId: string; generation: number; guestKey: string };
       const route = routes.get(proof.admissionId);
       if (!route || !route.confirmed || route.admission.generation !== proof.generation || settings() !== route.admission.accessEpoch) return { ok: false, code: 'unavailable' };
@@ -276,7 +322,11 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         if (!ready || routes.get(proof.admissionId) !== route) throw unavailable();
         route.store.gate(route.admission, proof.guestKey);
         const a = method === 'guest.admission.bind' ? route.store.bind(route.admission, proof.guestKey) : { ...route.store.resume(route.admission, proof.guestKey), firstBinding: false };
+        options.conversation?.onBound(route.ref, routeFields(route.admission), proof.guestKey);
         if (settings() !== route.admission.accessEpoch) { route.store.revoke(); remove(route); return { ok: false, code: 'unavailable' }; }
+        requireBridge(sender);
+        if (routes.get(proof.admissionId) !== route) throw unavailable();
+        route.store.resume(route.admission, proof.guestKey);
         audit(method === 'guest.admission.bind' ? 'bound' : 'resumed', proof.admissionId);
         return { ok: true, ...proof, state: route.store.state().state === 'shared' ? 'active' : 'pending', firstBinding: a.firstBinding };
       } catch { audit('denied', proof.admissionId); return { ok: false, code: 'unavailable' }; }

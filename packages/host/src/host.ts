@@ -11,7 +11,7 @@ import { hostToolContext, mapChangeSignal, turnBoundarySource } from './agent/to
 import { isRestrictedSessionRef, refuseOwnSessions } from './agent/own-guard.js';
 import type { IncomingMessage } from 'node:http';
 import { createToolsEndpoint } from './agent/tools-endpoint.js';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, chmod, link, rename, rm, writeFile } from 'node:fs/promises';
 import type { Socket } from 'node:net';
 import os from 'node:os';
@@ -83,6 +83,8 @@ import { createTelegramService } from './telegram/service.js';
 import { createHostContext } from './context.js';
 import type { Handler, HostContext, RequestInfo } from './context.js';
 import { createGuestAccess } from './guest/access.js';
+import { createGuestConversation } from './guest/conversation.js';
+import { findGuestSession, isGuestSession } from '@parley/core';
 import { createHostServer } from './server.js';
 import { HostError } from './errors.js';
 import { createLog } from './log.js';
@@ -140,7 +142,7 @@ import { createKimiNativeSession } from './kimi/native-session.js';
 import { kimiStartupDialog } from './kimi/native-screen.js';
 import { createKimiAuth } from './providers/kimi-auth.js';
 import { createProcessMonitor } from './pty/process-monitor.js';
-import { createSender } from './pty/send.js';
+import { createGuestSender, createSender } from './pty/send.js';
 import { createFeedService } from './feed/feed-service.js';
 import { ensureCodexHookLauncher } from './feed/codex-hook-launcher.js';
 import { createBacklogService } from './backlog/backlog-service.js';
@@ -936,6 +938,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       if (request.journal === true || (request.body.hook_event_name === 'Notification'
         && promptSession(request.ref)?.scheduledAgent === true)) void hookJournal.append(request.ref, request.body);
       if (guestRuntime.hasRun?.(request.ref) === true) {
+        guestConversation.onHook(request.ref, request.body);
         feedService.onHook(request);
         return;
       }
@@ -1352,10 +1355,36 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   handle.context.onShutdown(async () => compactionService?.stop());
 
   // Один отправитель на хост: окно (`pty.send`) и помощник делят «свой Enter в полёте» по сессии.
+  const isGuest = (ref: SessionRef): boolean => {
+    const session = promptSession(ref);
+    return ptyManager.get(ref)?.guest === true || (session !== undefined && isGuestSession(session));
+  };
+  const guestSender = createGuestSender({ pty: ptyManager, activity: activityService, wake: wakeService, isGuest,
+    switching: ref => sessionsService.exclusive.held(ref) });
+  const guestConversation = createGuestConversation({
+    send: guestSender,
+    canSend: ref => guestSender.ready(ref),
+    ownerName: () => 'Owner',
+    agentName: ref => promptSession(ref)?.label || 'Agent',
+    containsSecret: (ref, bytes) => guestRuntime.containsSecret?.(ref, bytes) === true,
+    onError: (ref, error) => log.warn('Guest conversation queue failed', { ref, error: String(error) }),
+  });
+  activityService.onChange(ref => { if (isGuest(ref)) guestConversation.onReady(ref); });
+  ptyManager.on('output', ref => { if (isGuest(ref)) guestConversation.onReady(ref); });
+  const guestSend: Handler<'pty.send'> = async (params, request) => {
+    if (request.client.role !== undefined || !params.submit || params.intent !== undefined) throw new HostError('conflict', 'Guest Chat requires an ordinary local message');
+    await sessionsService.verifyGuest(params.ref);
+    const ref = findGuestSession(params.ref);
+    if (!ref) throw new HostError('conflict', 'Guest Chat is unavailable');
+    const result = await guestConversation.request(ref, { type: 'chat.send', clientMsgId: randomUUID(), text: params.text, attachmentIds: [] });
+    if (result.type !== 'chat.ack') throw new HostError('conflict', 'Guest Chat could not accept this message');
+    return { inserted: true, submitted: true, reason: null };
+  };
   const send = createSender({
     pty: ptyManager,
     activity: activityService,
     wake: wakeService,
+    isGuest,
     switching: (ref: SessionRef) => sessionsService.exclusive.held(ref),
     kimiSendTarget: kimiNative.sendTarget,
     grokSubmit: grok.submit,
@@ -1967,6 +1996,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     processMonitor,
     browserAgent: browserEndpoint,
     send,
+    isGuest,
+    guestSend,
     kimiAllowRaw: kimiNative.allowRaw,
     assistant: assistantService,
     assistantRequests,
@@ -2027,7 +2058,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   }
   health.start();
   handle.context.onShutdown(async () => health.stop());
-  const guestAccess = createGuestAccess({ sessions: sessionsService, ...(options.guestPreparedFixture === undefined ? {} : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) });
+  const guestAccess = createGuestAccess({ sessions: sessionsService, ...(options.guestPreparedFixture === undefined ? { conversation: guestConversation } : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) });
   handle.context.onShutdown(async () => guestAccess.stop());
   const server = createHostServer({
     guestAccess,

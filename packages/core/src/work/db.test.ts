@@ -74,7 +74,7 @@ describe('workDb', () => {
 
   it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(25);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(26);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -683,7 +683,7 @@ describe('реестр миграций', () => {
       `);
       expect(db.prepare('PRAGMA table_info(agent_schedules)').all()).not.toContainEqual(expect.objectContaining({ name: 'session_access' }));
       runMigrations(db);
-      expect(version(db)).toBe(25);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
       expect(db.prepare('SELECT start_without_me, session_access FROM agent_schedules').get())
         .toEqual({ start_without_me: 1, session_access: null });
     } finally {
@@ -1047,6 +1047,25 @@ it('шаг 25 обновляет настоящую схему 24 без пот�
     db.exec(`DELETE FROM entries WHERE key = 's-01'`);
     expect(db.prepare('SELECT count(*) n FROM guest_sessions').get()!['n']).toBe(0);
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()!['user_version']).toBe(25);
+    expect(db.prepare('PRAGMA user_version').get()!['user_version']).toBe(WORK_DB_SCHEMA_VERSION);
+  } finally { db.close(); }
+});
+
+it('шаг 26 сохраняет сообщения схемы 25 и восстанавливает их видимость по границам', () => {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  try {
+    runMigrations(db, MIGRATIONS.filter(step => step.version <= 25));
+    db.exec(`INSERT INTO works(project_path,id,title,status,updated_at,work_json,extra_json) VALUES('/synthetic','w-01','Test','active','','{}','{}');
+      INSERT INTO entries VALUES('/synthetic','w-01','session','s-01',0,'{}');
+      INSERT INTO guest_sessions(instance_id,project_path,work_id,session_id,state,shared_seq,closed_seq,next_seq) VALUES('instance','/synthetic','w-01','s-01','revoked',2,4,5);`);
+    for (let seq = 1; seq <= 4; seq++) db.prepare(`INSERT INTO guest_messages VALUES('instance',?,?,'owner',?,'{"kind":"owner","name":"Owner"}','text','[]',NULL,'none')`).run(seq, `id-${seq}`, `client-${seq}`);
+    runMigrations(db);
+    expect(db.prepare('SELECT seq,is_public FROM guest_messages ORDER BY seq').all()).toEqual([
+      { seq: 1, is_public: 0 }, { seq: 2, is_public: 1 }, { seq: 3, is_public: 1 }, { seq: 4, is_public: 0 },
+    ]);
+    expect(db.prepare('SELECT * FROM guest_turns').all()).toEqual([]);
+    runMigrations(db);
+    expect(db.prepare('PRAGMA user_version').get()!['user_version']).toBe(26);
   } finally { db.close(); }
 });

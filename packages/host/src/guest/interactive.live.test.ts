@@ -71,7 +71,7 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     bodies = [];
     runtime = createGuestInteractiveRuntime({ gate, readToken: async () => FAKE_TOKEN,
       prepare: given => prepareOwnSandboxRun({ ...given, startProxy: lab.startProxy,
-        planEnv: { ...given.planEnv, NODE_EXTRA_CA_CERTS: lab.caFile }, extraRead: [lab.caFile] }),
+        planEnv: { ...given.planEnv, NODE_EXTRA_CA_CERTS: lab.caFile }, extraRead: [...(given.extraRead ?? []), lab.caFile] }),
     });
     hooks = createHookServer({ log: context.log, onHook(request) {
       bodies.push(request.body);
@@ -141,9 +141,11 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     await expect(readFile(path.join(run!.attempt, OWN_TOKEN_FILE))).rejects.toThrow();
   }, 90_000);
 
-  it('blocks writes for Planner while allowing its isolated CLI state', async () => {
+  it.each(['SYNTHETIC_PRIVATE_OWNER_PROMPT', ''])('blocks writes for Planner with preparation %j while allowing isolated CLI state', async prompt => {
+    session.task = prompt;
     lab.script([claudeShell('printf forbidden > tracked.txt'), { text: 'SYNTHETIC_READ_ONLY' }]);
     await launch(true);
+    if (prompt === '') await send('SYNTHETIC_OWNER: attempt writing tracked.txt');
     await waitStop(1);
     expect(await readFile(path.join(run!.cwd, 'tracked.txt'), 'utf8')).toBe('initial\n');
     expect(claudeOutputs(lab.requests)).toMatch(/not permitted|Permission denied|denied/i);
@@ -151,7 +153,7 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     expect(runtime.isReady(ref)).toBe(true);
   }, 60_000);
 
-  it('uses the existing Host creation and shutdown lifecycle with the real guest runtime', async () => {
+  it.each(['SYNTHETIC_HOST_PRIVATE_PROMPT', ''])('uses the Host lifecycle with preparation %j and the real guest runtime', async prompt => {
     const project = ref.projectPath;
     const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
     const git = (...args: string[]) => exec('git', ['-C', project, '-c', 'user.name=Synthetic', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { env: gitEnv });
@@ -162,10 +164,14 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     hostHome = await tempHome();
     let finished = false;
     let hostRun: OwnSandboxRun | undefined;
+    let hostHookToken: string;
     host = await startHost({ home: hostHome, probeVersion: async command => command === 'claude' ? '2.1.347' : null,
       ownSandbox: { gate, prepare: async given => {
+        hostHookToken = given.planEnv.PARLEY_HOOK_TOKEN!;
+        expect(hostHookToken).toBeTruthy();
+        expect(given.args.join(' ')).not.toContain(hostHookToken);
         hostRun = await prepareOwnSandboxRun({ ...given, startProxy: lab.startProxy,
-          planEnv: { ...given.planEnv, NODE_EXTRA_CA_CERTS: lab.caFile }, extraRead: [lab.caFile] });
+          planEnv: { ...given.planEnv, NODE_EXTRA_CA_CERTS: lab.caFile }, extraRead: [...(given.extraRead ?? []), lab.caFile] });
         return { ...hostRun, finish: async result => { const reason = await hostRun!.finish(result); finished = true; return reason; } };
       } },
     });
@@ -189,11 +195,24 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
       options: [{ label: 'Proceed', description: 'Continue the synthetic test' }, { label: 'Wait', description: 'Pause the synthetic test' }] }] } },
     claudeShell('printf SYNTHETIC_LOCAL_PERMISSION > local-permission.txt'), { text: 'SYNTHETIC_HOST_READY' }]);
     const created = await call('guest.sessions.create', { projectPath: project, workId: hostWork.work.id, provider: 'claude',
-      role: { source: 'builtin', name: 'debugger' }, model: 'sonnet', effort: 'medium', label: 'Guest', prompt: 'SYNTHETIC_HOST_PRIVATE_PROMPT' }) as { ref: SessionRef };
+      role: { source: 'builtin', name: 'debugger' }, model: 'sonnet', effort: 'medium', label: 'Guest', prompt }) as { ref: SessionRef };
     const actual = (await readMap(project, hostWork.work.id)).sessions.find(row => row.id === created.ref.sessionId)!;
     expect(actual.lifecycle).toBe('active');
     expect(await readFile(path.join(actual.workspace!.path, 'tracked.txt'), 'utf8')).toBe('committed\n');
     expect(await readFile(path.join(project, 'tracked.txt'), 'utf8')).toBe('owner uncommitted\n');
+    const journal = path.join(workPaths(project, hostWork.work.id).events, `${created.ref.sessionId}.jsonl`);
+    let firstOwnerId: string | undefined;
+    if (prompt === '') {
+      await expect.poll(() => readFile(journal, 'utf8').catch(() => ''), { timeout: 10_000, interval: 50 }).toContain('"hook_event_name":"SessionStart"');
+      expect(await readFile(journal, 'utf8')).not.toContain('"hook_event_name":"UserPromptSubmit"');
+      expect(lab.requests).toHaveLength(0);
+      expect(await call('guest.chat.request', { ref: created.ref, message: { type: 'chat.history', afterSeq: 0, limit: 100 } }))
+        .toMatchObject({ type: 'chat.history', messages: [] });
+      const ack = await call('guest.chat.request', { ref: created.ref, message: { type: 'chat.send', clientMsgId: 'synthetic-first-owner',
+        text: 'SYNTHETIC_FIRST_OWNER_CHAT', attachmentIds: [] } }) as { type: string; id: string };
+      expect(ack).toMatchObject({ type: 'chat.ack', clientMsgId: 'synthetic-first-owner', id: expect.any(String) });
+      firstOwnerId = ack.id;
+    }
     await expect.poll(() => lab.requests.length, { timeout: 10_000, interval: 50 }).toBe(1);
     const pendingCard = async (kind: string) => {
       const snapshot = await call('feed.snapshot', { ref: created.ref }) as { items: Array<{ kind: string; state?: string; cardId?: string }> };
@@ -205,13 +224,26 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     let permission: string | undefined;
     await expect.poll(async () => { permission = await pendingCard('permission'); return permission; }, { timeout: 10_000 }).toBeTypeOf('string');
     expect(await call('feed.decide', { ref: created.ref, cardId: permission, decision: { kind: 'permission', behavior: 'allow' } })).toMatchObject({ applied: true });
-    const journal = path.join(workPaths(project, hostWork.work.id).events, `${created.ref.sessionId}.jsonl`);
     await expect.poll(() => readFile(journal, 'utf8').catch(() => ''), { timeout: 10_000, interval: 50 }).toContain('"hook_event_name":"Stop"');
     const events = (await readFile(journal, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     const submit = events.find(event => event.hook_event_name === 'UserPromptSubmit');
     const stop = events.find(event => event.hook_event_name === 'Stop');
-    expect(submit).toMatchObject({ prompt: expect.stringContaining('SYNTHETIC_HOST_PRIVATE_PROMPT'), prompt_id: expect.any(String) });
+    expect(submit).toMatchObject({ prompt: expect.stringContaining(prompt || 'SYNTHETIC_FIRST_OWNER_CHAT'), prompt_id: expect.any(String) });
     expect(stop.prompt_id).toBe(submit.prompt_id);
+    expect(JSON.stringify(events)).not.toContain(hostHookToken!);
+    expect(JSON.stringify(lab.requests)).not.toContain(hostHookToken!);
+    if (prompt === '') {
+      expect(events.filter(event => event.hook_event_name === 'UserPromptSubmit')).toHaveLength(1);
+      expect(events.filter(event => event.hook_event_name === 'Stop')).toHaveLength(1);
+      expect(JSON.parse(submit.prompt)).toEqual({ type: 'parley.guest.turn', id: firstOwnerId,
+        author: { kind: 'owner', name: 'Owner' }, text: 'SYNTHETIC_FIRST_OWNER_CHAT', attachmentIds: [] });
+      expect(JSON.stringify(lab.requests[0]!.messages)).toContain(JSON.stringify(submit.prompt).slice(1, -1));
+      await expect.poll(() => call('guest.chat.request', { ref: created.ref, message: { type: 'chat.history', afterSeq: 0, limit: 100 } }), { timeout: 10_000 })
+        .toMatchObject({ type: 'chat.history', messages: [
+          { id: firstOwnerId, author: { kind: 'owner', name: 'Owner' }, text: 'SYNTHETIC_FIRST_OWNER_CHAT', delivery: 'done' },
+          { author: { kind: 'agent', name: 'Guest' }, text: 'SYNTHETIC_HOST_READY', replyTo: firstOwnerId },
+        ] });
+    }
     expect(await readFile(path.join(actual.workspace!.path, 'local-permission.txt'), 'utf8')).toBe('SYNTHETIC_LOCAL_PERMISSION');
     expect(claudeOutputs(lab.requests)).toContain('Proceed');
     expect(await readFile(host.paths.log, 'utf8')).not.toContain('first turn hold:');

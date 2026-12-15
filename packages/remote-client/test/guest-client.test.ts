@@ -51,7 +51,7 @@ import { b64urlDecode } from '@parley/protocol/remote';
 import { connectGuest, type GuestKeyStore, type GuestRecord } from '../src/guest-client.js';
 import { FakeSocket, makePlatform } from './fakes.js';
 
-function clientFixture(boundPatch: Record<string, unknown> = {}) {
+function clientFixture(boundPatch: Record<string, unknown> = {}, reply?: (bytes: Uint8Array) => Uint8Array) {
   const hs = generateKeyPair();
   const invitation = { ...fields, bridgeKey: b64urlEncode(hs.publicKey) };
   const records = new Map<string, GuestRecord>();
@@ -130,7 +130,7 @@ function clientFixture(boundPatch: Record<string, unknown> = {}) {
         );
       } else {
         const bytes = ciphers.receive.decryptWithAd(new Uint8Array(), data as Uint8Array);
-        socket.push(ciphers.send.encryptWithAd(new Uint8Array(), bytes));
+        socket.push(ciphers.send.encryptWithAd(new Uint8Array(), reply ? reply(bytes) : bytes));
       }
       stage++;
     };
@@ -138,6 +138,31 @@ function clientFixture(boundPatch: Record<string, unknown> = {}) {
   };
   return { platform, store, invitation, opened, modes, records };
 }
+it('exposes strict typed chat messages without changing retry identifiers', async () => {
+  const message = { type: 'chat.send' as const, clientMsgId: 'stable1', text: 'Synthetic', attachmentIds: [] };
+  const acknowledgement = { type: 'chat.ack', clientMsgId: 'stable1', id: 'm1', seq: 1 };
+  const f = clientFixture({}, bytes => {
+    expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual(message);
+    return new TextEncoder().encode(JSON.stringify(acknowledgement));
+  });
+  const channel = await connectGuest(f.platform, f.store, f.invitation, origin);
+  expect(channel.sendMessage).toBeTypeOf('function');
+  channel.sendMessage(message);
+  expect(await channel.receiveMessage()).toEqual(acknowledgement);
+  expect(() => channel.sendMessage({ ...message, author: 'owner' } as never)).toThrow('guest');
+  channel.close();
+});
+
+it('rejects invalid typed server replies and oversized decrypted payloads', async () => {
+  for (const reply of [JSON.stringify({ type: 'guest.error', code: 'unavailable', path: '/private' }), 'x'.repeat(60001)]) {
+    const f = clientFixture({}, () => new TextEncoder().encode(reply));
+    const channel = await connectGuest(f.platform, f.store, f.invitation, origin);
+    expect(channel.receiveMessage).toBeTypeOf('function');
+    channel.send(new Uint8Array([1]));
+    await expect(channel.receiveMessage()).rejects.toThrow('guest');
+    expect(f.opened[0]!.closed).toBe(true);
+  }
+});
 it('uses real IKpsk0 then IK with a stored key, an encrypted marker and no credentials in Relay hello', async () => {
   const f = clientFixture();
   const channel = await connectGuest(f.platform, f.store, f.invitation, origin);

@@ -54,6 +54,91 @@ const setup = () => {
   return { prepared, store };
 };
 
+it('persists turn identity, refuses prompt collisions and keeps late private replies private', () => {
+  const { prepared, store } = setup();
+  const privateMessage = store.append(ownerMessage('preparation', true));
+  store.beginTurn(privateMessage.seq);
+  store.bindTurn(privateMessage.id, 'provider-private');
+  store.finishTurn('provider-private', 'Private answer', 'Agent');
+  const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
+  const first = store.append(ownerMessage('public', true));
+  store.beginTurn(first.seq);
+  expect(() => store.bindTurn(first.id, 'provider-private')).toThrow('prompt-conflict');
+  store.bindTurn(first.id, 'provider-public');
+  expect(store.finishTurn('provider-private', 'late secret', 'Agent')?.text).toBe('Private answer');
+  store.finishTurn('provider-public', 'Public answer', 'Agent');
+  closeWorkDb();
+  const reopened = createGuestStore(prepared);
+  expect(reopened.turns().map(t => t.promptId)).toEqual(['provider-private', 'provider-public']);
+  expect(reopened.guestHistory(a, key).map(m => m.text)).toEqual([`${a.guestName} joined`, 'public', 'Public answer']);
+});
+
+it('retains unknown delivery without replay and rejects references to a late private answer', () => {
+  const { prepared, store } = setup();
+  store.recordPrivatePrompt('private', 'Private prompt');
+  const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
+  const late = store.finishTurn('private', 'Late private answer', 'Agent')!;
+  expect(store.guestHistory(a, key).map(m => m.text)).not.toContain(late.text);
+  expect(() => store.append({ ...ownerMessage('quote'), author: { kind: 'guest', name: 'forged' }, replyTo: late.id }, a, key)).toThrow('reply-missing');
+  const sent = store.append(ownerMessage('uncertain', true));
+  store.beginTurn(sent.seq); store.setTurnOutcome(sent.id, 'unknown');
+  closeWorkDb();
+  const reopened = createGuestStore(prepared);
+  expect(reopened.turns().at(-1)).toMatchObject({ id: sent.id, outcome: 'unknown', promptId: null });
+  expect(reopened.append(ownerMessage('uncertain', true)).id).toBe(sent.id);
+  expect(() => reopened.beginTurn(sent.seq)).toThrow('queue-conflict');
+});
+
+it('preserves embedded NUL as message data and deduplicates its complete text', () => {
+  const { store } = setup();
+  const input = { ...ownerMessage('nul-data'), text: 'before\u0000after' };
+  const accepted = store.append(input);
+  expect(store.history()[0]!.text).toBe(input.text);
+  expect(store.append(input)).toEqual(accepted);
+  expect(() => store.append({ ...input, text: 'before\u0000other' })).toThrow('idempotency-conflict');
+});
+
+it('revalidates a queued guest at the durable delivery boundary', () => {
+  const { prepared, store } = setup();
+  const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
+  const queued = store.append({ ...ownerMessage('expired-queue', true), author: { kind: 'guest', name: 'Guest' } }, a, key);
+  const expired = createGuestStore(prepared, { now: () => a.expiresAt });
+  expect(() => expired.beginTurn(queued.seq)).toThrow('admission-denied');
+  expect(store.turns()).toEqual([]);
+  expect(store.queue()[0]!.queueState).toBe('queued');
+});
+
+it('rejects lone UTF-16 surrogates before persistence and keeps valid pairs', () => {
+  const { store } = setup();
+  for (const text of ['\ud800', '\udfff', 'before\ud800after']) expect(() => store.append({ ...ownerMessage('invalid-unicode'), text })).toThrow('invalid-message');
+  const input = { ...ownerMessage('valid-unicode'), text: 'emoji \ud83d\ude00\u0000end' };
+  expect(store.append(input).text).toBe(input.text);
+  expect(store.append(input).text).toBe(input.text);
+});
+
+it('projects durable delivery in history and duplicate acceptance without replaying turns', () => {
+  const { store } = setup();
+  const input = ownerMessage('delivery', true);
+  const accepted = store.append(input);
+  expect(accepted).toMatchObject({ delivery: 'queued' });
+  store.beginTurn(accepted.seq);
+  expect(store.history()[0]).toMatchObject({ delivery: 'sending' });
+  store.setTurnOutcome(accepted.id, 'unknown');
+  expect(store.append(input)).toMatchObject({ id: accepted.id, delivery: 'unknown' });
+  store.bindTurn(accepted.id, 'provider');
+  expect(store.history()[0]).toMatchObject({ delivery: 'submitted' });
+  store.finishTurn('provider', 'final', 'Agent');
+  expect(store.append(input)).toMatchObject({ id: accepted.id, delivery: 'done' });
+});
+
+it('keeps a proved submit when the sender later reports an ambiguous result', () => {
+  const { store } = setup();
+  const input = store.append(ownerMessage('proved-submit', true));
+  store.beginTurn(input.seq); store.bindTurn(input.id, 'provider');
+  store.setTurnOutcome(input.id, 'unknown');
+  expect(store.history()[0]).toMatchObject({ delivery: 'submitted' });
+});
+
 it('separates create and replacement, rejects ordinary forged map flags and validates metadata', async () => {
   await updateMap(project, ref.workId, map => { Object.assign(map.sessions[0]!, { guest: { state: 'prepared', url: 'synthetic-private-url', admissionId: 'private-admission' } }); });
   expect((await readMap(project, ref.workId)).sessions[0]!.guest).toEqual({ state: 'prepared' });

@@ -562,6 +562,20 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   // 24: явное согласие на полные права сессионного таймера; старым строкам остаётся NULL.
   { version: 24, up: ensureAgentScheduleSchema },
   { version: 25, up: (db) => db.exec(SCHEMA_GUEST) },
+  { version: 26, up: (db) => {
+    if (!db.prepare('PRAGMA table_info(guest_messages)').all().some(row => row['name'] === 'is_public')) db.exec(`
+      ALTER TABLE guest_messages ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0 CHECK(is_public IN (0,1));
+      UPDATE guest_messages SET is_public = 1 WHERE EXISTS (SELECT 1 FROM guest_sessions s
+        WHERE s.instance_id = guest_messages.instance_id AND guest_messages.seq >= s.shared_seq
+        AND guest_messages.seq < COALESCE(s.closed_seq, 9007199254740991));
+    `);
+    db.exec(`CREATE TABLE IF NOT EXISTS guest_turns (
+      instance_id TEXT NOT NULL, message_seq INTEGER NOT NULL, id TEXT NOT NULL,
+      prompt_id TEXT, outcome TEXT NOT NULL CHECK(outcome IN ('sending','submitted','refused','unknown','done','interrupted')),
+      PRIMARY KEY(instance_id, id), UNIQUE(instance_id, prompt_id), UNIQUE(instance_id, message_seq),
+      FOREIGN KEY(instance_id, message_seq) REFERENCES guest_messages(instance_id, seq) ON DELETE CASCADE);
+    `);
+  } },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

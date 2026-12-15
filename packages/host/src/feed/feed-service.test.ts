@@ -1538,6 +1538,39 @@ describe('кольцо', () => {
   });
 });
 
+describe('guest local permission boundary', () => {
+  function guestProcess() {
+    const get = fakes.deps.pty.get;
+    fakes.deps.pty.get = ref => ({ ...get(ref)!, guest: true });
+  }
+
+  it('rejects phone and internal decisions while preserving a local held permission reply', () => {
+    guestProcess();
+    start();
+    send(prompt('go'));
+    send(pre('t1', 'Bash', { command: 'echo synthetic' }));
+    const held = send(permission('Bash', { command: 'echo synthetic' }));
+    const decision = { kind: 'permission', behavior: 'allow' } as const;
+    expect(() => service.decide(REF, 'permission:t1', decision)).toThrow(/local/i);
+    expect(() => service.decide(REF, 'permission:t1', decision, { ...fakeClient(), role: 'remote' })).toThrow(/local/i);
+    expect(() => service.decide(REF, 'permission:t1', decision, { ...fakeClient(), role: 'guest' })).toThrow(/local/i);
+    expect(held.responses).toEqual([]);
+    expect(service.decide(REF, 'permission:t1', decision, fakeClient())).toEqual({ applied: true, state: 'allowed' });
+    expect(held.responses).toHaveLength(1);
+    expect(fakes.writes).toEqual([]);
+  });
+
+  it('only a verified local owner can interrupt a guest process', () => {
+    guestProcess();
+    start();
+    expect(() => service.interrupt(REF)).toThrow(/local/i);
+    expect(() => service.interrupt(REF, { ...fakeClient(), role: 'remote' })).toThrow(/local/i);
+    expect(fakes.writes).toEqual([]);
+    service.interrupt(REF, fakeClient());
+    expect(fakes.writes).toEqual(['\x1b']);
+  });
+});
+
 describe('удержание хуков и решения', () => {
   it('PermissionRequest держится до решения окна; второе решение ничего не шлёт', () => {
     start();

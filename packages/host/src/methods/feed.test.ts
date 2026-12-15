@@ -41,3 +41,14 @@ describe('feed.progress handler', () => {
     expect(await handlers.feedProgress({ ref: REF }, request)).toEqual({ revision: 0, availability: 'unavailable', current: null, recent: [], truncated: false });
   });
 });
+
+it('passes the authenticated request client to permission and interrupt boundaries', async () => {
+  const decide = vi.fn(() => ({ applied: false, state: 'pending' }));
+  const interrupt = vi.fn();
+  const handlers = createFeedHandlers({ feed: { decide, interrupt } as unknown as FeedService });
+  const decision = { kind: 'permission', behavior: 'deny' } as const;
+  await handlers.feedDecide({ ref: REF, cardId: 'permission:synthetic', decision }, request);
+  expect(decide).toHaveBeenCalledWith(REF, 'permission:synthetic', decision, request.client);
+  await handlers.feedInterrupt({ ref: REF }, request);
+  expect(interrupt).toHaveBeenCalledWith(REF, request.client);
+});

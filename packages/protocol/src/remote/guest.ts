@@ -7,6 +7,7 @@ export const GUEST_TEXT_MAX_BYTES = 16 * 1024;
 export const GUEST_CHUNK_MAX_BYTES = 32 * 1024;
 export const GUEST_ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024;
 export const GUEST_FRAME_MAX_BYTES = 512 * 1024;
+export const GUEST_PAYLOAD_MAX_BYTES = 60000;
 export const guestOpaqueIdSchema = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/);
 export const guestGenerationSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const guestExpirySchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -22,7 +23,11 @@ export const guestErrorCodeSchema = z.enum(GUEST_ERROR_CODES);
 export const guestStateSchema = z.enum(['prepared', 'invited', 'pending', 'active', 'revoked', 'expired', 'replacement_required']);
 
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const text = z.string().max(GUEST_TEXT_MAX_BYTES).refine(value => utf8Length(value) <= GUEST_TEXT_MAX_BYTES);
+const fitsPayload = (value: unknown) => utf8Length(JSON.stringify(value)) <= GUEST_PAYLOAD_MAX_BYTES;
+const text = z.string().max(GUEST_TEXT_MAX_BYTES)
+  .refine(value => !/[\uD800-\uDFFF]/u.test(value), 'unpaired UTF-16 surrogate')
+  .refine(value => utf8Length(value) <= GUEST_TEXT_MAX_BYTES);
+const delivery = z.enum(['queued', 'sending', 'submitted', 'done', 'cancelled', 'interrupted', 'unknown', 'refused']);
 const ids = z.array(guestOpaqueIdSchema).max(16);
 const base64 = (bytes: number) => z.string().min(4).max(4 * Math.ceil(bytes / 3))
   .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/)
@@ -62,12 +67,12 @@ export const guestClientMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('browser.input'), ...geometry, action: input }),
   z.strictObject({ type: z.literal('browser.visibility'), visible: z.boolean() }),
   z.strictObject({ type: z.literal('browser.ack'), ...geometry, seq }),
-]);
+]).refine(fitsPayload, 'Guest JSON payload exceeds 60000 bytes');
 
 export const guestChatMessageSchema = z.strictObject({
   type: z.literal('chat.message'), seq: seq.refine(value => value > 0), id: guestOpaqueIdSchema,
   author: z.strictObject({ kind: z.enum(['owner', 'guest', 'agent', 'system']), name: z.string().min(1).max(128) }),
-  text, attachmentIds: ids, replyTo: guestOpaqueIdSchema.optional(),
+  text, attachmentIds: ids, replyTo: guestOpaqueIdSchema.optional(), delivery: delivery.optional(),
 });
 
 export const guestBrowserFrameSchema = z.strictObject({
@@ -87,13 +92,13 @@ export const guestServerMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('guest.error'), code: guestErrorCodeSchema }),
   guestChatMessageSchema,
   z.strictObject({ type: z.literal('chat.history'), messages: z.array(guestChatMessageSchema).max(100), nextSeq: seq, hasMore: z.boolean() }),
-  z.strictObject({ type: z.literal('chat.ack'), clientMsgId: guestOpaqueIdSchema, id: guestOpaqueIdSchema, seq: seq.refine(value => value > 0) }),
+  z.strictObject({ type: z.literal('chat.ack'), clientMsgId: guestOpaqueIdSchema, id: guestOpaqueIdSchema, seq: seq.refine(value => value > 0), delivery: delivery.optional() }),
   // Only a durable acceptance gets chat.ack; overload is rejected before acceptance and retried with the same id.
   z.strictObject({ type: z.literal('chat.rejected'), clientMsgId: guestOpaqueIdSchema, code: z.literal('queue_full'), accepted: z.literal(false), retry: z.literal('same_clientMsgId') }),
   z.strictObject({ type: z.literal('attachment.ack'), ...attachment, index: seq }),
   z.strictObject({ type: z.literal('attachment.chunk'), ...attachment, index: seq, data: base64(GUEST_CHUNK_MAX_BYTES) }),
   guestBrowserFrameSchema,
-]);
+]).refine(fitsPayload, 'Guest JSON payload exceeds 60000 bytes');
 export type GuestClientMessage = z.infer<typeof guestClientMessageSchema>;
 export type GuestServerMessage = z.infer<typeof guestServerMessageSchema>;
 export type GuestChatMessage = z.infer<typeof guestChatMessageSchema>;

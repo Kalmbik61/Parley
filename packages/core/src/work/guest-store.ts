@@ -14,20 +14,32 @@ export interface GuestAdmission {
 export type GuestAdmissionProof = Pick<GuestAdmission, 'admissionId' | 'generation' | 'routeId' | 'expiresAt' | 'webOrigin'>;
 export type GuestAuthor = { kind: 'owner' | 'guest' | 'agent' | 'system'; name: string };
 export type GuestQueueState = 'none' | 'queued' | 'running' | 'done' | 'cancelled' | 'interrupted';
-export interface GuestMessageInput { author: GuestAuthor; clientMsgId: string; text: string; attachmentIds: string[]; replyTo?: string; queued?: boolean }
-export interface GuestMessage extends Omit<GuestMessageInput, 'queued' | 'clientMsgId'> { seq: number; id: string; queueState: GuestQueueState }
+export interface GuestMessageInput { author: GuestAuthor; clientMsgId: string; text: string; attachmentIds: string[]; replyTo?: string; queued?: boolean; private?: boolean }
+export interface GuestMessage extends Omit<GuestMessageInput, 'queued' | 'clientMsgId' | 'private'> { seq: number; id: string; queueState: GuestQueueState; delivery?: 'queued' | 'cancelled' | TurnOutcome }
+type TurnOutcome = 'sending' | 'submitted' | 'refused' | 'unknown' | 'done' | 'interrupted';
+interface TurnRow { id: string; message_seq: number; prompt_id: string | null; outcome: TurnOutcome }
 export interface GuestAttachment { id: string; mime: string; size: number; storageKey: string }
 export type GuestResult = { state: 'none' | 'capturing' | 'recoverable' | 'published' | 'empty'; copyPath?: string; branch?: string; error?: string };
 interface SessionRow { state: 'prepared' | 'issued' | 'pending' | 'shared' | 'revoked' | 'closed'; next_seq: number; shared_seq: number | null; closed_seq: number | null; result_json: string }
 interface AdmissionRow { admission_id: string; generation: number; route_id: string; guest_name: string; expires_at: number; web_origin: string; access_epoch: string; guest_key: string | null; state: GuestAdmission['state'] }
-interface MessageRow { seq: number; id: string; author_json: string; text: string; attachment_ids: string; reply_to: string | null; queue_state: GuestQueueState }
+interface MessageRow { seq: number; id: string; author_json: string; text: string | Uint8Array; attachment_ids: string; reply_to: string | null; queue_state: GuestQueueState; is_public: number; turn_outcome?: TurnOutcome | null }
 function fail(code: string): never { throw new Error(`guest-${code}`); }
 const opaqueId = (value: string): boolean => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const nonempty = (value: string): boolean => typeof value === 'string' && value.length > 0;
 const admission = (row: AdmissionRow): GuestAdmission => ({ admissionId: row.admission_id, generation: row.generation, routeId: row.route_id,
   guestName: row.guest_name, expiresAt: row.expires_at, webOrigin: row.web_origin, guestKey: row.guest_key, state: row.state, accessEpoch: row.access_epoch });
+const delivery = (row: MessageRow): NonNullable<GuestMessage['delivery']> => {
+  if (row.queue_state === 'queued') return 'queued';
+  if (row.queue_state === 'done') return 'done';
+  if (row.queue_state === 'cancelled') return row.turn_outcome === 'refused' ? 'refused' : 'cancelled';
+  if (row.queue_state === 'interrupted' && row.turn_outcome !== 'unknown') return 'interrupted';
+  return row.turn_outcome ?? 'sending';
+};
 const message = (row: MessageRow): GuestMessage => ({ seq: row.seq, id: row.id, author: JSON.parse(row.author_json) as GuestAuthor,
-  text: row.text, attachmentIds: JSON.parse(row.attachment_ids) as string[], queueState: row.queue_state, ...(row.reply_to === null ? {} : { replyTo: row.reply_to }) });
+  text: typeof row.text === 'string' ? row.text : Buffer.from(row.text).toString('utf8'), attachmentIds: JSON.parse(row.attachment_ids) as string[], queueState: row.queue_state,
+  ...(row.queue_state === 'none' ? {} : { delivery: delivery(row) }), ...(row.reply_to === null ? {} : { replyTo: row.reply_to }) });
+const messageSelect = `SELECT m.*, CAST(m.text AS BLOB) AS text, t.outcome AS turn_outcome FROM guest_messages m
+  LEFT JOIN guest_turns t ON t.instance_id = m.instance_id AND t.message_seq = m.seq`;
 
 /** G08 calls this only after preparing its isolated session. A map flag alone never grants admission. */
 export function registerPreparedGuestSession(target: GuestSessionTarget): GuestSessionRef {
@@ -108,10 +120,10 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     if (!Number.isSafeInteger(seq) || seq >= Number.MAX_SAFE_INTEGER) fail('sequence-exhausted');
     const id = randomUUID();
     const queueState = input.queued ? 'queued' : 'none';
-    run('INSERT INTO guest_messages(instance_id, seq, id, sender, client_msg_id, author_json, text, attachment_ids, reply_to, queue_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      ref.instanceId, seq, id, sender, input.clientMsgId, JSON.stringify(author), input.text, JSON.stringify(input.attachmentIds), input.replyTo ?? null, queueState);
+    run('INSERT INTO guest_messages(instance_id, seq, id, sender, client_msg_id, author_json, text, attachment_ids, reply_to, queue_state, is_public) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ref.instanceId, seq, id, sender, input.clientMsgId, JSON.stringify(author), input.text, JSON.stringify(input.attachmentIds), input.replyTo ?? null, queueState, !input.private && session().state === 'shared' ? 1 : 0);
     run('UPDATE guest_sessions SET next_seq = next_seq + 1 WHERE instance_id = ?', ref.instanceId);
-    return { seq, id, author, text: input.text, attachmentIds: [...input.attachmentIds], queueState, ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }) };
+    return { seq, id, author, text: input.text, attachmentIds: [...input.attachmentIds], queueState, ...(input.queued ? { delivery: 'queued' as const } : {}), ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }) };
   };
   const close = (state: 'closed' | 'revoked') => {
     run("UPDATE guest_admissions SET state = 'revoked' WHERE instance_id = ? AND state IN ('issued','bound')", ref.instanceId);
@@ -128,7 +140,7 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     if (s.state === 'closed') fail('closed');
     if ((proof !== undefined || guestKey !== undefined) && input.author.kind !== 'guest') fail('author-denied');
     if (!['owner', 'guest', 'agent', 'system'].includes(input.author.kind) || !nonempty(input.author.name) || input.author.name.length > 128 || !opaqueId(input.clientMsgId) ||
-        typeof input.text !== 'string' || Buffer.byteLength(input.text, 'utf8') > 16 * 1024 ||
+        typeof input.text !== 'string' || Buffer.byteLength(input.text, 'utf8') > 16 * 1024 || Buffer.from(input.text).toString('utf8') !== input.text ||
         !Array.isArray(input.attachmentIds) || input.attachmentIds.length > 16 || new Set(input.attachmentIds).size !== input.attachmentIds.length ||
         !input.attachmentIds.every(opaqueId) || (input.text.length === 0 && input.attachmentIds.length === 0)) fail('invalid-message');
     let author: GuestAuthor = { kind: input.author.kind, name: input.author.name };
@@ -139,15 +151,15 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
       if (s.state !== 'shared') fail('not-shared');
       author = { kind: 'guest', name: a.guestName }; sender = guestKey!;
     }
-    const prior = db.prepare('SELECT * FROM guest_messages WHERE instance_id = ? AND sender = ? AND client_msg_id = ?')
+    const prior = db.prepare(`${messageSelect} WHERE m.instance_id = ? AND m.sender = ? AND m.client_msg_id = ?`)
       .get(ref.instanceId, sender, input.clientMsgId) as unknown as MessageRow | undefined;
     if (prior) {
-      if (prior.text !== input.text || prior.attachment_ids !== JSON.stringify(input.attachmentIds) || prior.author_json !== JSON.stringify(author) || prior.reply_to !== (input.replyTo ?? null)) fail('idempotency-conflict');
+      if (message(prior).text !== input.text || prior.attachment_ids !== JSON.stringify(input.attachmentIds) || prior.author_json !== JSON.stringify(author) || prior.reply_to !== (input.replyTo ?? null)) fail('idempotency-conflict');
       return message(prior);
     }
     if (input.replyTo !== undefined) {
-      const reply = db.prepare('SELECT seq FROM guest_messages WHERE instance_id = ? AND id = ?').get(ref.instanceId, input.replyTo);
-      if (!reply || (s.state === 'shared' && Number(reply['seq']) < s.shared_seq!)) fail('reply-missing');
+      const reply = db.prepare('SELECT seq, is_public FROM guest_messages WHERE instance_id = ? AND id = ?').get(ref.instanceId, input.replyTo);
+      if (!reply || (s.state === 'shared' && (Number(reply['seq']) < s.shared_seq! || reply['is_public'] !== 1))) fail('reply-missing');
     }
     for (const id of input.attachmentIds) {
       if (!db.prepare('SELECT 1 FROM guest_attachments WHERE instance_id = ? AND id = ? AND sender = ?').get(ref.instanceId, id, sender)) fail('attachment-missing');
@@ -164,21 +176,27 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     const s = session();
     if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100 || !['owner', 'guest'].includes(audience)) fail('invalid-page');
     if (audience === 'guest' && s.shared_seq === null) return [];
-    return (db.prepare('SELECT * FROM guest_messages WHERE instance_id = ? AND seq > ? AND seq >= ? AND seq < ? ORDER BY seq LIMIT ?')
-      .all(ref.instanceId, afterSeq, audience === 'guest' ? s.shared_seq! : 0, audience === 'guest' ? s.closed_seq ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER, limit) as unknown as MessageRow[]).map(message);
+    // node:sqlite's TEXT reader truncates at NUL; reading the same UTF-8 bytes as BLOB preserves message data.
+    return (db.prepare(`${messageSelect} WHERE m.instance_id = ? AND m.seq > ? AND m.seq >= ? AND m.seq < ? AND (? = 0 OR m.is_public = 1) ORDER BY m.seq LIMIT ?`)
+      .all(ref.instanceId, afterSeq, audience === 'guest' ? s.shared_seq! : 0, audience === 'guest' ? s.closed_seq ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER, audience === 'guest' ? 1 : 0, limit) as unknown as MessageRow[]).map(message);
   });
   // Local owner read/preview only. Guest delivery must use guestAttachment with admission proof.
   const attachment = (id: string, audience: 'owner' | 'guest' = 'owner'): GuestAttachment | null => readTransaction(db, () => {
     const s = session();
     if (!['owner', 'guest'].includes(audience)) fail('invalid-audience');
-    if (audience === 'guest' && (s.shared_seq === null || !db.prepare(`SELECT 1 FROM guest_messages m, json_each(m.attachment_ids) a WHERE m.instance_id = ? AND m.seq >= ? AND m.seq < ? AND a.value = ? LIMIT 1`)
+    if (audience === 'guest' && (s.shared_seq === null || !db.prepare(`SELECT 1 FROM guest_messages m, json_each(m.attachment_ids) a WHERE m.instance_id = ? AND m.is_public = 1 AND m.seq >= ? AND m.seq < ? AND a.value = ? LIMIT 1`)
       .get(ref.instanceId, s.shared_seq!, s.closed_seq ?? Number.MAX_SAFE_INTEGER, id))) return null;
     const row = db.prepare('SELECT * FROM guest_attachments WHERE instance_id = ? AND id = ?').get(ref.instanceId, id);
     return row ? { id: String(row['id']), mime: String(row['mime']), size: Number(row['size']), storageKey: String(row['storage_key']) } : null;
   });
 
+  const unboundPreparation = () => {
+    session();
+    return db.prepare("SELECT *, CAST(text AS BLOB) AS text FROM guest_messages m WHERE instance_id = ? AND sender = 'owner' AND client_msg_id = 'owner-preparation' AND NOT EXISTS (SELECT 1 FROM guest_turns t WHERE t.instance_id = m.instance_id AND t.message_seq = m.seq)").get(ref.instanceId) as unknown as MessageRow | undefined;
+  };
   return {
     currentAdmission,
+    preparationPending: () => unboundPreparation() !== undefined,
     state: () => { const s = session(); return { state: s.state, sharedSeq: s.shared_seq, closedSeq: s.closed_seq, result: JSON.parse(s.result_json) as GuestResult }; },
     issue(input: Pick<GuestAdmission, 'guestName' | 'expiresAt' | 'webOrigin'> & { accessEpoch?: string }, mode: 'create' | 'replace' = 'create'): GuestAdmission {
       return atomic(() => {
@@ -230,7 +248,70 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     guestHistory(proof: GuestAdmissionProof, guestKey: string, afterSeq = 0, limit = 100) {
       return atomic(() => { access(proof, guestKey); return history(afterSeq, limit, 'guest'); }, () => { access(proof, guestKey); });
     },
-    queue(): GuestMessage[] { session(); return (db.prepare("SELECT * FROM guest_messages WHERE instance_id = ? AND queue_state IN ('queued','running') ORDER BY seq").all(ref.instanceId) as unknown as MessageRow[]).map(message); },
+    queue(): GuestMessage[] { session(); return (db.prepare(`${messageSelect} WHERE m.instance_id = ? AND m.queue_state IN ('queued','running') ORDER BY m.seq`).all(ref.instanceId) as unknown as MessageRow[]).map(message); },
+    turns() {
+      session();
+      return (db.prepare('SELECT t.*, m.author_json FROM guest_turns t JOIN guest_messages m ON m.instance_id = t.instance_id AND m.seq = t.message_seq WHERE t.instance_id = ? ORDER BY message_seq').all(ref.instanceId) as unknown as (TurnRow & { author_json: string })[])
+        .map(t => ({ id: t.id, seq: t.message_seq, author: JSON.parse(t.author_json) as GuestAuthor, promptId: t.prompt_id, outcome: t.outcome }));
+    },
+    beginTurn(seq: number) {
+      let guest: GuestAdmission | null = null;
+      return atomic(() => {
+        const row = db.prepare("SELECT *, CAST(text AS BLOB) AS text FROM guest_messages WHERE instance_id = ? AND seq = ? AND queue_state = 'queued'").get(ref.instanceId, seq) as unknown as MessageRow | undefined;
+        if (!row || db.prepare("SELECT 1 FROM guest_turns WHERE instance_id = ? AND outcome IN ('sending','submitted','unknown') LIMIT 1").get(ref.instanceId)) fail('queue-conflict');
+        if ((JSON.parse(row.author_json) as GuestAuthor).kind === 'guest') {
+          guest = currentAdmission();
+          if (!guest?.guestKey) fail('admission-denied');
+          access(guest, guest.guestKey);
+        }
+        run("INSERT INTO guest_turns(instance_id,message_seq,id,outcome) VALUES(?,?,?,'sending')", ref.instanceId, seq, row.id);
+        run("UPDATE guest_messages SET queue_state = 'running' WHERE instance_id = ? AND seq = ?", ref.instanceId, seq);
+        return message({ ...row, queue_state: 'running', turn_outcome: 'sending' });
+      }, () => { if (guest?.guestKey) access(guest, guest.guestKey); });
+    },
+    recordPrivatePrompt(promptId: string, text: string) {
+      return atomic(() => {
+        if (!nonempty(promptId) || promptId.length > 256 || Buffer.byteLength(text) > 16 * 1024) fail('invalid-prompt');
+        if (db.prepare('SELECT 1 FROM guest_turns WHERE instance_id = ? AND prompt_id = ?').get(ref.instanceId, promptId)) return;
+        const preparation = unboundPreparation();
+        const source = preparation ? message(preparation) : insertMessage({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: randomUUID(), text: text || 'Private preparation', attachmentIds: [], private: true }, 'preparation');
+        run("INSERT INTO guest_turns(instance_id,message_seq,id,prompt_id,outcome) VALUES(?,?,?,?,'submitted')", ref.instanceId, source.seq, source.id, promptId);
+      });
+    },
+    bindTurn(id: string, promptId: string) {
+      return atomic(() => {
+        if (!nonempty(promptId) || promptId.length > 256) fail('invalid-prompt');
+        const turn = db.prepare('SELECT * FROM guest_turns WHERE instance_id = ? AND id = ?').get(ref.instanceId, id) as unknown as TurnRow | undefined;
+        const collision = db.prepare('SELECT id FROM guest_turns WHERE instance_id = ? AND prompt_id = ?').get(ref.instanceId, promptId);
+        if (!turn || (collision && collision['id'] !== id) || (turn.prompt_id !== null && turn.prompt_id !== promptId)) fail('prompt-conflict');
+        if (!['sending','submitted','unknown'].includes(turn.outcome)) return;
+        run("UPDATE guest_turns SET prompt_id = ?, outcome = 'submitted' WHERE instance_id = ? AND id = ?", promptId, ref.instanceId, id);
+      });
+    },
+    setTurnOutcome(id: string, outcome: 'submitted' | 'refused' | 'unknown' | 'interrupted', lostProcess = false) {
+      return atomic(() => {
+        const turn = db.prepare('SELECT * FROM guest_turns WHERE instance_id = ? AND id = ?').get(ref.instanceId, id) as unknown as TurnRow | undefined;
+        if (!turn || !['sending','submitted','unknown'].includes(turn.outcome)) return;
+        // A proved submit wins over a late ambiguous sender result.
+        if (!lostProcess && (outcome === 'refused' || outcome === 'unknown') && turn.prompt_id !== null) outcome = 'submitted';
+        run('UPDATE guest_turns SET outcome = ? WHERE instance_id = ? AND id = ?', outcome, ref.instanceId, id);
+        if (outcome === 'refused' || outcome === 'interrupted') run("UPDATE guest_messages SET queue_state = ? WHERE instance_id = ? AND seq = ? AND queue_state = 'running'", outcome === 'refused' ? 'cancelled' : 'interrupted', ref.instanceId, turn.message_seq);
+      });
+    },
+    finishTurn(promptId: string, text: string, name: string): GuestMessage | null {
+      return atomic(() => {
+        const turn = db.prepare('SELECT * FROM guest_turns WHERE instance_id = ? AND prompt_id = ?').get(ref.instanceId, promptId) as unknown as TurnRow | undefined;
+        if (!turn || turn.outcome === 'interrupted' || turn.outcome === 'refused') return null;
+        const prior = db.prepare("SELECT *, CAST(text AS BLOB) AS text FROM guest_messages WHERE instance_id = ? AND sender = 'turn-final' AND client_msg_id = ?").get(ref.instanceId, turn.id) as unknown as MessageRow | undefined;
+        if (prior) return message(prior);
+        if (Buffer.byteLength(text) > 16 * 1024 || !nonempty(name) || name.length > 128) fail('invalid-message');
+        const source = db.prepare('SELECT * FROM guest_messages WHERE instance_id = ? AND seq = ?').get(ref.instanceId, turn.message_seq) as unknown as MessageRow;
+        const final = text ? insertMessage({ author: { kind: 'agent', name }, clientMsgId: turn.id, text, attachmentIds: [], private: source.is_public !== 1, replyTo: source.id }, 'turn-final') : null;
+        run("UPDATE guest_turns SET outcome = 'done' WHERE instance_id = ? AND id = ?", ref.instanceId, turn.id);
+        run("UPDATE guest_messages SET queue_state = 'done' WHERE instance_id = ? AND seq = ? AND queue_state IN ('running','interrupted')", ref.instanceId, turn.message_seq);
+        return final;
+      });
+    },
     setQueue(seq: number, expected: GuestQueueState, state: GuestQueueState) {
       return atomic(() => {
         if (!((expected === 'queued' && ['running', 'cancelled'].includes(state)) || (expected === 'running' && ['done', 'interrupted'].includes(state)))) fail('invalid-queue-transition');

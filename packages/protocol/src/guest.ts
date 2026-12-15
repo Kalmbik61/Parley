@@ -3,6 +3,7 @@ import type { SessionRef } from './types.js';
 import {
   GUEST_FEATURE, guestErrorCodeSchema, guestExpirySchema, guestGenerationSchema,
   guestOpaqueIdSchema, guestStateSchema, guestWebOriginSchema,
+  guestClientMessageSchema, guestServerMessageSchema,
 } from './remote/guest.js';
 import { routeIdSchema, routeSecretSchema } from './remote/relay.js';
 
@@ -51,6 +52,7 @@ export type GuestSessionAvailability = z.infer<typeof guestSessionAvailabilitySc
 /** Owner only. A prepared local guest record must exist; create/replace await the matching registration ack.
  * The returned URL is ephemeral and must not be broadcast, logged or persisted. Replace is pre-bind only. */
 export const guestOwnerMethodSchemas = {
+  'guest.chat.request': z.strictObject({ ref, message: guestClientMessageSchema }),
   'guest.sessions.availability': guestSessionChoiceSchema,
   'guest.sessions.create': guestSessionCreateSchema,
   'guest.invite.create': prepare,
@@ -59,6 +61,7 @@ export const guestOwnerMethodSchemas = {
   'guest.invite.revoke': z.strictObject({ ref }),
 } as const;
 export const guestOwnerResultSchemas = {
+  'guest.chat.request': guestServerMessageSchema,
   'guest.sessions.availability': guestSessionAvailabilitySchema,
   'guest.sessions.create': z.strictObject({ ref }),
   'guest.invite.create': issued,
@@ -78,6 +81,7 @@ export const guestBridgeHelloSchema = z.strictObject({
 
 /** These methods are never registered in the ordinary/phone RPC dictionary. */
 export const guestBridgeMethodSchemas = {
+  'guest.chat.request': z.strictObject({ ...key, message: guestClientMessageSchema }),
   'guest.bridge.status': z.strictObject({ available: z.boolean(), relaySupported: z.boolean() }),
   'guest.route.registered': z.strictObject({ requestId, ...admission, routeId: routeIdSchema, url: inviteUrl }),
   'guest.route.failed': z.strictObject({ requestId, code: guestErrorCodeSchema }),
@@ -87,6 +91,7 @@ export const guestBridgeMethodSchemas = {
   'guest.admission.check': z.strictObject(key),
 } as const;
 export const guestBridgeResultSchemas = {
+  'guest.chat.request': guestServerMessageSchema,
   // Only bound routes survive restart. A lost unbound PSK requires replacement, never reconstruction.
   'guest.bridge.status': z.strictObject({ routes: z.array(z.strictObject({ ...route, guestKey: guestPublicKeySchema })).max(256) }),
   'guest.route.registered': acknowledgement,

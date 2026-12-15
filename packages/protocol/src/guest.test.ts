@@ -9,6 +9,26 @@ const routeId = b64urlEncode(new Uint8Array(16).fill(3));
 const admission = { admissionId: 'a1', generation: 1 };
 const invitation = { ...admission, routeId, expiresAt: 1000, webOrigin: 'https://guest.example.test' };
 
+it('keeps owner and authenticated bridge chat requests in separate strict dictionaries', () => {
+  const message = { type: 'chat.send', clientMsgId: 'retry1', text: 'Synthetic', attachmentIds: [] };
+  const owner = protocol.guestOwnerMethodSchemas['guest.chat.request'];
+  const bridge = protocol.guestBridgeMethodSchemas['guest.chat.request'];
+  expect(owner, 'owner conversation request').toBeDefined();
+  expect(bridge, 'authenticated guest conversation request').toBeDefined();
+  expect(owner.parse({ ref, message })).toEqual({ ref, message });
+  expect(bridge.parse({ ...admission, guestKey, message })).toEqual({ ...admission, guestKey, message });
+  expect(owner.safeParse({ ref, message, guestKey }).success).toBe(false);
+  expect(bridge.safeParse({ ...admission, guestKey, message, ref }).success).toBe(false);
+  for (const field of ['author', 'ref', 'method', 'path']) {
+    expect(bridge.safeParse({ ...admission, guestKey, message: { ...message, [field]: 'foreign' } }).success).toBe(false);
+  }
+  expect(METHODS).not.toHaveProperty('guest.chat.request');
+  for (const stage of Object.values(REMOTE_STAGES)) expect(stage.methods).not.toContain('guest.chat.request');
+  const result = { type: 'chat.ack', clientMsgId: 'retry1', id: 'm1', seq: 1 };
+  expect(protocol.guestOwnerResultSchemas['guest.chat.request'].parse(result)).toEqual(result);
+  expect(protocol.guestBridgeResultSchemas['guest.chat.request'].parse(result)).toEqual(result);
+});
+
 it('defines isolated owner operations requiring the full strict ref', () => {
   expect(protocol).toHaveProperty('guestOwnerMethodSchemas');
   const methods = protocol.guestOwnerMethodSchemas;

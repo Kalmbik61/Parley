@@ -163,6 +163,54 @@ const resyncEvents = (client: { sent: Array<ResponseMessage | EventMessage> }): 
   client.sent.filter((m): m is EventMessage => 'event' in m && m.event === 'pty.resync');
 
 describe('createPtyHandlers', () => {
+  it('guest raw input and unverified pty.send cannot bypass the conversation', async () => {
+    const pty = fakePtyManager();
+    pty.markLive(ref());
+    const works = fakeWorks();
+    works.entry('/tmp/project', 'w-01')!.map.sessions[0]!.guest = { state: 'shared' };
+    const send = vi.fn(async () => ({ inserted: true, submitted: true, reason: null } as const));
+    const handlers = createPtyHandlers({ pty: pty.manager, wake: fakeWake(), activity: fakeActivity(), works, send });
+    const request = requestOf(fakeClient());
+    handlers.ptyInput({ ref: ref(), data: '/compact\r' }, request);
+    expect(pty.manager.input).not.toHaveBeenCalled();
+    await expect(handlers.ptySend({ ref: ref(), text: 'unattributed', submit: true }, request))
+      .resolves.toEqual({ inserted: false, submitted: false, reason: 'blocked' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('guest local submits reach only the journal; phone, drafts and steer never do', async () => {
+    const pty = fakePtyManager();
+    pty.markLive(ref());
+    const get = pty.manager.get;
+    pty.manager.get = target => ({ ...get(target)!, guest: true });
+    const guestSend = vi.fn(async () => ({ inserted: true, submitted: true, reason: null } as const));
+    const send = vi.fn();
+    const handlers = createPtyHandlers({ pty: pty.manager, wake: fakeWake(), activity: fakeActivity(), works: fakeWorks(), send, guestSend });
+    const local = requestOf(fakeClient());
+    const params = { ref: ref(), text: 'same message', submit: true };
+    await expect(handlers.ptySend(params, local)).resolves.toMatchObject({ submitted: true });
+    expect(guestSend).toHaveBeenCalledWith(params, local);
+    await expect(handlers.ptySend(params, requestOf({ ...fakeClient(), role: 'remote' }))).resolves.toMatchObject({ inserted: false });
+    await expect(handlers.ptySend({ ...params, submit: false }, local)).resolves.toMatchObject({ inserted: false });
+    await expect(handlers.ptySend({ ...params, intent: 'steer' }, local)).resolves.toMatchObject({ inserted: false });
+    expect(guestSend).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('guest terminal can be viewed locally but cannot be attached or read by phone', async () => {
+    const pty = fakePtyManager();
+    pty.markLive(ref());
+    const get = pty.manager.get;
+    pty.manager.get = target => ({ ...get(target)!, guest: true });
+    const handlers = createPtyHandlers({ pty: pty.manager, wake: fakeWake(), activity: fakeActivity(), works: fakeWorks() });
+    const remote = requestOf({ ...fakeClient(), role: 'remote' });
+    await expect(handlers.ptyAttach({ ref: ref() }, remote)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(handlers.ptyScreenText({ ref: ref() }, remote)).rejects.toMatchObject({ code: 'conflict' });
+    pty.emitOutput(ref(), 'synthetic private output');
+    expect(handlers.attachedCount()).toBe(0);
+    await expect(handlers.ptyAttach({ ref: ref() }, requestOf(fakeClient()))).resolves.toMatchObject({ snapshot: 'SNAPSHOT' });
+  });
+
   it('pty.attach на несуществующую сессию — not_found', async () => {
     const pty = fakePtyManager();
     const handlers = createPtyHandlers({ wake: fakeWake(), pty: pty.manager, activity: fakeActivity(), works: fakeWorks() });

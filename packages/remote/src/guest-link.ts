@@ -5,7 +5,7 @@ import {
   guestBridgeResultSchemas,
   type GuestBridgeEvents,
 } from '@parley/protocol';
-import { b64urlEncode, b64urlDecode } from '@parley/protocol/remote';
+import { b64urlEncode, b64urlDecode, GUEST_PAYLOAD_MAX_BYTES, guestClientMessageSchema, guestServerMessageSchema } from '@parley/protocol/remote';
 import type { WebSocket, RawData } from 'ws';
 import { MAX_IN_FLIGHT, MAX_QUEUE_BYTES } from './limits.js';
 import { HostCallError, type HostLink } from './host-link.js';
@@ -35,7 +35,7 @@ export interface GuestBridgeOptions {
   retryMs?: number;
   host: Host;
   access: Access;
-  /** Synthetic channel tests; production has no guest application dispatcher until G08. */
+  /** Synthetic G07 transport fixture only; production always uses the strict Host dispatcher. */
   onFrame?(
     routeId: string,
     bytes: Uint8Array,
@@ -301,7 +301,7 @@ export function createGuestBridge({ host, access, onFrame, retryMs = 500 }: Gues
       if (
         socket.readyState !== 1 ||
         socket.bufferedAmount > MAX_QUEUE_BYTES ||
-        bytes.length > 60000
+        bytes.length > GUEST_PAYLOAD_MAX_BYTES
       )
         throw new Error('guest unavailable');
       socket.send(ciphers.send.encryptWithAd(empty, bytes));
@@ -365,6 +365,7 @@ export function createGuestBridge({ host, access, onFrame, retryMs = 500 }: Gues
         return;
       }
       const plaintext = ciphers.receive.decryptWithAd(empty, bytes);
+      if (plaintext.length > GUEST_PAYLOAD_MAX_BYTES) throw new Error('guest unavailable');
       if (stage === 'confirm') {
         if (
           Buffer.from(plaintext).toString() !== '{"type":"guest.confirm","protocol":1}' ||
@@ -395,9 +396,11 @@ export function createGuestBridge({ host, access, onFrame, retryMs = 500 }: Gues
       } else {
         await check(route, guestKey, 'guest.admission.check');
         if (onFrame) await onFrame(routeId, plaintext, send);
-        else if (Buffer.from(plaintext).toString() === '{"type":"guest.hello","protocol":1}')
-          await send(enc.encode('{"type":"guest.capabilities","protocol":1,"features":[]}'));
-        else throw new Error('guest unavailable');
+        else {
+          const message = guestClientMessageSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)));
+          const response = guestServerMessageSchema.parse(await host.call('guest.chat.request', { ...proof(route, guestKey), message }));
+          await send(enc.encode(JSON.stringify(response)));
+        }
       }
     };
     socket.on('message', (data, binary) => {

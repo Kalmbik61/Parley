@@ -4,6 +4,14 @@ import * as remote from './index.js';
 const send = { type: 'chat.send', clientMsgId: 'm1', text: 'При самовывозе ошибка', attachmentIds: ['a1'] };
 const message = { type: 'chat.message', seq: 3, id: 'msg3', author: { kind: 'guest', name: 'Александр' }, text: send.text, attachmentIds: ['a1'] };
 
+it('bounds actual JSON bytes including escaping for requests and history pages', () => {
+  expect(remote.guestClientMessageSchema.safeParse({ ...send, text: '\u0000'.repeat(10000) }).success).toBe(false);
+  const large = { ...message, text: '\u0000'.repeat(8000) };
+  const page = { type: 'chat.history', messages: [large], nextSeq: 3, hasMore: true };
+  expect(remote.guestServerMessageSchema.safeParse(page).success).toBe(true);
+  expect(remote.guestServerMessageSchema.safeParse({ ...page, messages: [large, large] }).success).toBe(false);
+});
+
 describe('guest external contract', () => {
   it('exports strict, separate client and server schemas for the agreed examples', () => {
     expect(remote).toHaveProperty('guestClientMessageSchema');

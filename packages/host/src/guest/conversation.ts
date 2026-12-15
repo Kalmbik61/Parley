@@ -1,0 +1,114 @@
+import { createGuestStore, findGuestSession } from '@parley/core';
+import type { GuestAdmissionProof, GuestMessage, GuestSessionRef } from '@parley/core';
+import { refKey } from '@parley/protocol';
+import type { SessionRef } from '@parley/protocol';
+import { guestClientMessageSchema, GUEST_PAYLOAD_MAX_BYTES } from '@parley/protocol/remote';
+import type { GuestChatMessage, GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
+import { createGuestTurns, guestFinalText, type GuestSend } from './turns.js';
+import type { GuestConversation } from './access.js';
+
+type Guest = { proof: GuestAdmissionProof; guestKey: string };
+type State = { ref: GuestSessionRef; store: ReturnType<typeof createGuestStore>; turns: ReturnType<typeof createGuestTurns>; guest?: Guest };
+const wire = ({ seq, id, author, text, attachmentIds, replyTo, delivery }: GuestMessage): GuestChatMessage => ({
+  type: 'chat.message', seq, id, author, text, attachmentIds,
+  ...(replyTo === undefined ? {} : { replyTo }), ...(delivery === undefined ? {} : { delivery }),
+});
+const unavailable = (): GuestServerMessage => ({ type: 'guest.error', code: 'unavailable' });
+
+export function createGuestConversation(options: { send: GuestSend; ownerName: (ref: GuestSessionRef) => string; agentName: (ref: GuestSessionRef) => string; containsSecret?: (ref: SessionRef, bytes: Uint8Array) => boolean; canSend?: (ref: GuestSessionRef) => boolean; onError?: (ref: GuestSessionRef, error: unknown) => void }) {
+  const states = new Map<string, State>();
+  const byRef = new Map<string, State>();
+  const early = new Map<string, Record<string, unknown>[]>();
+  const open = (state: State) => {
+    if (!state.guest || state.turns.busy() || state.store.queue().length !== 0) return;
+    try { state.store.openShared(state.guest.proof, state.guest.guestKey); } catch { /* Admission may have expired or been revoked. */ }
+  };
+  const stateFor = (ref: GuestSessionRef): State => {
+    if (findGuestSession(ref)?.instanceId !== ref.instanceId) throw new Error('guest-session-missing');
+    let state = states.get(ref.instanceId);
+    if (state) return state;
+    const store = createGuestStore(ref);
+    const turns = createGuestTurns(ref, { send: options.send, agentName: () => options.agentName(ref), containsSecret: bytes => options.containsSecret?.(ref, bytes) === true,
+      canSend: () => options.canSend?.(ref) !== false, failed: error => options.onError?.(ref, error),
+      changed: () => { const current = states.get(ref.instanceId); if (current) open(current); } });
+    state = { ref, store, turns };
+    states.set(ref.instanceId, state);
+    byRef.set(refKey(ref), state);
+    const buffered = early.get(refKey(ref)); early.delete(refKey(ref));
+    for (const body of buffered ?? []) turns.onHook(body);
+    return state;
+  };
+  const service = {
+    onBound(ref: GuestSessionRef, proof: GuestAdmissionProof, guestKey: string): void {
+      const state = stateFor(ref);
+      state.store.resume(proof, guestKey);
+      state.guest = { proof, guestKey };
+      open(state);
+    },
+    async request(ref: GuestSessionRef, raw: GuestClientMessage, guest?: Guest): Promise<GuestServerMessage> {
+      try {
+        if (Buffer.byteLength(JSON.stringify(raw)) > GUEST_PAYLOAD_MAX_BYTES) return { type: 'guest.error', code: 'too_large' };
+        const message = guestClientMessageSchema.parse(raw);
+        const state = stateFor(ref);
+        const { store } = state;
+        if (guest) { store.resume(guest.proof, guest.guestKey); state.guest = guest; }
+        let response: GuestServerMessage;
+        if (message.type === 'chat.send') {
+          const author = { kind: guest ? 'guest' as const : 'owner' as const, name: guest ? store.resume(guest.proof, guest.guestKey).guestName : options.ownerName(ref) };
+          const preview = { type: 'chat.history', messages: [{ ...message, type: 'chat.message', clientMsgId: undefined, author, id: 'x'.repeat(36), seq: Number.MAX_SAFE_INTEGER, delivery: 'interrupted' }], nextSeq: Number.MAX_SAFE_INTEGER, hasMore: false };
+          if (Buffer.byteLength(JSON.stringify(preview)) > GUEST_PAYLOAD_MAX_BYTES) return { type: 'guest.error', code: 'too_large' };
+          const accepted = store.append({ author,
+            clientMsgId: message.clientMsgId, text: message.text, attachmentIds: message.attachmentIds, queued: true,
+            ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }) }, guest?.proof, guest?.guestKey);
+          response = { type: 'chat.ack', clientMsgId: message.clientMsgId, id: accepted.id, seq: accepted.seq, ...(accepted.delivery === undefined ? {} : { delivery: accepted.delivery }) };
+          if (accepted.queueState === 'queued') state.turns.enqueue();
+        } else if (message.type === 'chat.history' || message.type === 'guest.resume') {
+          const limit = message.type === 'chat.history' ? message.limit : 100;
+          const rows = guest ? store.guestHistory(guest.proof, guest.guestKey, message.afterSeq, limit) : store.history(message.afterSeq, limit);
+          const page: Extract<GuestServerMessage, { type: 'chat.history' }> = { type: 'chat.history', messages: [], nextSeq: message.afterSeq, hasMore: false };
+          for (const row of rows) {
+            const item = wire(row);
+            const candidate = { ...page, messages: [...page.messages, item], nextSeq: row.seq, hasMore: false };
+            if (Buffer.byteLength(JSON.stringify(candidate)) > GUEST_PAYLOAD_MAX_BYTES) break;
+            page.messages.push(item); page.nextSeq = row.seq;
+          }
+          if (rows.length > 0 && page.messages.length === 0) return { type: 'guest.error', code: 'too_large' };
+          page.hasMore = rows.length > page.messages.length || (guest ? store.guestHistory(guest.proof, guest.guestKey, page.nextSeq, 1) : store.history(page.nextSeq, 1)).length > 0;
+          response = page;
+        } else if (message.type === 'guest.hello') {
+          response = { type: 'guest.capabilities', protocol: 1, features: ['chat'] };
+        } else if (message.type === 'guest.enter') {
+          if (!guest) return unavailable();
+          response = { type: 'guest.bound', admissionId: guest.proof.admissionId, generation: guest.proof.generation, state: store.state().state === 'shared' ? 'active' : 'pending' };
+        } else return unavailable();
+        if (guest) store.resume(guest.proof, guest.guestKey);
+        return response;
+      } catch (error) {
+        if (raw.type === 'chat.send' && error instanceof Error && error.message === 'guest-queue-full') return { type: 'chat.rejected', clientMsgId: raw.clientMsgId, code: 'queue_full', accepted: false, retry: 'same_clientMsgId' };
+        return unavailable();
+      }
+    },
+    /** Called only for this guest process, after Host authenticates the hook. */
+    onHook(ref: SessionRef, body: Record<string, unknown>): void {
+      if (!['SessionStart', 'UserPromptSubmit', 'Stop', 'StopFailure'].includes(String(body.hook_event_name))) return;
+      if (body.hook_event_name !== 'SessionStart' && (typeof body.prompt_id !== 'string' || body.prompt_id.length === 0 || body.prompt_id.length > 256)) return;
+      const prepared = findGuestSession(ref);
+      if (prepared) { stateFor(prepared).turns.onHook(body); return; }
+      const key = refKey(ref);
+      const events = early.get(key) ?? [];
+      if (events.length >= 100) throw new Error('guest-early-hooks-full');
+      const event = { hook_event_name: body.hook_event_name, prompt_id: body.prompt_id,
+        ...(typeof body.prompt === 'string' ? { prompt: guestFinalText(body.prompt) } : {}),
+        ...(typeof body.last_assistant_message === 'string' ? { last_assistant_message: options.containsSecret?.(ref, Buffer.from(body.last_assistant_message)) === true
+          ? 'The agent response was withheld because it contained protected data.' : guestFinalText(body.last_assistant_message) } : {}) };
+      events.push(event); early.set(key, events);
+    },
+    currentTurn(ref: GuestSessionRef) { return stateFor(ref).turns.current(); },
+    interrupt(ref: GuestSessionRef) { return stateFor(ref).turns.interrupt(); },
+    onReady(ref: SessionRef): void {
+      byRef.get(refKey(ref))?.turns.drain();
+    },
+  };
+  service satisfies GuestConversation;
+  return service;
+}

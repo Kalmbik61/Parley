@@ -11,6 +11,10 @@ import {
   guestExpirySchema,
   guestWebOriginSchema,
   guestServerMessageSchema,
+  guestClientMessageSchema,
+  GUEST_PAYLOAD_MAX_BYTES,
+  type GuestClientMessage,
+  type GuestServerMessage,
 } from '@parley/protocol/remote';
 import type { GuestStorage, Platform, TimerHandle } from './platform.js';
 import { RelayLink } from './relay-client.js';
@@ -169,6 +173,9 @@ export function consumeGuestInvitation(
 export interface GuestChannel {
   send(bytes: Uint8Array): void;
   receive(timeoutMs?: number): Promise<Uint8Array>;
+  /** Keep clientMsgId unchanged when retrying an unacknowledged chat.send after reconnect. */
+  sendMessage(message: GuestClientMessage): void;
+  receiveMessage(timeoutMs?: number): Promise<GuestServerMessage>;
   close(): void;
 }
 /** No PSK is written to storage. A saved key always retries IK, including uncertain activation. */
@@ -287,27 +294,38 @@ export async function connectGuest(
       }
     };
     valid();
+    const send = (bytes: Uint8Array) => {
+      try {
+        valid();
+        if (bytes.length > GUEST_PAYLOAD_MAX_BYTES) throw new GuestError();
+        current.send(ciphers.send.encryptWithAd(empty, bytes));
+      } catch {
+        current.close();
+        throw new GuestError();
+      }
+    };
+    const receive = async (timeoutMs = 10000) => {
+      try {
+        valid();
+        const bytes = ciphers.receive.decryptWithAd(empty, await current.receive(timeoutMs));
+        if (bytes.length > GUEST_PAYLOAD_MAX_BYTES) throw new GuestError();
+        valid();
+        return bytes;
+      } catch {
+        current.close();
+        throw new GuestError();
+      }
+    };
     return {
-      send(bytes) {
-        try {
-          valid();
-          if (bytes.length > 60000) throw new GuestError();
-          current.send(ciphers.send.encryptWithAd(empty, bytes));
-        } catch {
-          current.close();
-          throw new GuestError();
-        }
+      send,
+      receive,
+      sendMessage(message) {
+        try { send(enc.encode(JSON.stringify(guestClientMessageSchema.parse(message)))); }
+        catch { current.close(); throw new GuestError(); }
       },
-      async receive(timeoutMs = 10000) {
-        try {
-          valid();
-          const bytes = ciphers.receive.decryptWithAd(empty, await current.receive(timeoutMs));
-          valid();
-          return bytes;
-        } catch {
-          current.close();
-          throw new GuestError();
-        }
+      async receiveMessage(timeoutMs) {
+        try { return guestServerMessageSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await receive(timeoutMs)))); }
+        catch { current.close(); throw new GuestError(); }
       },
       close() {
         platform.clearTimeout(expiry);

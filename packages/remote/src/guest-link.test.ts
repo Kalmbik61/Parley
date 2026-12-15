@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { b64urlEncode } from '@parley/protocol/remote';
+import type { GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
 import { newBridgeKeys } from './keys.js';
 import { createGuestBridge } from './guest-link.js';
 
@@ -74,7 +75,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 async function fixture(
-  options: { deferRegistrationReply?: boolean; loseFailureReply?: boolean } = {},
+  options: { deferRegistrationReply?: boolean; loseFailureReply?: boolean; application?: (message: GuestClientMessage, guestKey: string) => Promise<GuestServerMessage> } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'guest-noise-'));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
@@ -120,6 +121,11 @@ async function fixture(
         throw new HostCallError('timeout');
       }
       if (method === 'guest.bridge.status') return { routes: [] };
+      if (method === 'guest.chat.request' && options.application) {
+        expect(p.guestKey).toBe(key);
+        expect(params).not.toHaveProperty('ref');
+        return options.application((params as { message: GuestClientMessage }).message, p.guestKey);
+      }
       if (method === 'guest.admission.bind' || method === 'guest.admission.check') {
         await checksPaused;
         if (revoked || (key && key !== p.guestKey) || (method === 'guest.admission.check' && !key))
@@ -158,7 +164,7 @@ async function fixture(
     host,
     access,
     retryMs: 10,
-    onFrame: async (_route, bytes, send) => send(bytes),
+    ...(options.application ? {} : { onFrame: async (_route: string, bytes: Uint8Array, send: (bytes: Uint8Array) => Promise<void>) => send(bytes) }),
   });
   cleanup.push(async () => manager.close());
   access.start();
@@ -224,6 +230,44 @@ async function fixture(
     },
   };
 }
+it('dispatches strict chat over Noise and preserves a client id after reconnect while rejecting a second key', async () => {
+  const requests: GuestClientMessage[] = [];
+  const accepted = new Map<string, GuestServerMessage>();
+  const f = await fixture({ application: async message => {
+    requests.push(message);
+    if (message.type === 'guest.hello') return { type: 'guest.capabilities', protocol: 1, features: ['chat'] };
+    if (message.type === 'guest.enter' || message.type === 'guest.resume') return { type: 'guest.state', admissionId: 'admission', generation: 1, state: 'pending', guestName: 'Synthetic', expiresAt: Date.now() + 60000 };
+    if (message.type === 'chat.send') {
+      if (!accepted.has(message.clientMsgId)) accepted.set(message.clientMsgId, { type: 'chat.ack', clientMsgId: message.clientMsgId, id: 'durable1', seq: 1 });
+      return accepted.get(message.clientMsgId)!;
+    }
+    return { type: 'guest.error', code: 'unavailable' };
+  } });
+  const channel = await connectGuest(f.platform, f.store, f.invitation, f.event.webOrigin);
+  const exchange = async (connection: typeof channel, message: GuestClientMessage) => {
+    connection.send(new TextEncoder().encode(JSON.stringify(message)));
+    return JSON.parse(new TextDecoder().decode(await connection.receive()));
+  };
+  expect(await exchange(channel, { type: 'guest.hello', protocol: 1 })).toEqual({ type: 'guest.capabilities', protocol: 1, features: ['chat'] });
+  expect(await exchange(channel, { type: 'guest.enter' })).toMatchObject({ state: 'pending' });
+  const message = { type: 'chat.send' as const, clientMsgId: 'stable1', text: 'Synthetic encrypted chat', attachmentIds: [] };
+  channel.sendMessage(message);
+  await vi.waitFor(() => expect(accepted.has(message.clientMsgId)).toBe(true));
+  const acknowledgement = accepted.get(message.clientMsgId)!;
+  // Drop the transport without consuming its acknowledgement.
+  channel.close();
+  const resumed = await connectGuest(f.platform, f.store, f.records.get(f.event.routeId)!, f.event.webOrigin);
+  expect(await exchange(resumed, { type: 'guest.resume', afterSeq: 0 })).toMatchObject({ state: 'pending' });
+  expect(await exchange(resumed, message)).toEqual(acknowledgement);
+  expect(accepted.size).toBe(1);
+  expect(await exchange(resumed, { type: 'attachment.start', attachmentId: 'a1', mime: 'text/plain', size: 1 })).toEqual({ type: 'guest.error', code: 'unavailable' });
+  await expect(connectGuest(f.platform, { get: async () => null, put: async () => {}, remove: async () => {} }, f.invitation, f.event.webOrigin)).rejects.toThrow('guest');
+  const before = requests.length;
+  resumed.send(new TextEncoder().encode(JSON.stringify({ ...message, author: { kind: 'owner', name: 'Forged' } })));
+  await expect(resumed.receive()).rejects.toThrow('guest');
+  expect(requests).toHaveLength(before);
+  resumed.close();
+});
 it('binds once, transports encrypted markers and resumes only the saved key', async () => {
   const f = await fixture();
   const channel = await connectGuest(f.platform, f.store, f.invitation, f.event.webOrigin);
@@ -246,6 +290,18 @@ it('binds once, transports encrypted markers and resumes only the saved key', as
   await expect(connectGuest(f.platform, other, f.invitation, f.event.webOrigin)).rejects.toThrow(
     'guest',
   );
+});
+it('denies delivery after revocation while the chat response was pending at Host', async () => {
+  let deliver!: (message: GuestServerMessage) => void;
+  let requested = false;
+  const f = await fixture({ application: () => new Promise<GuestServerMessage>(resolve => { requested = true; deliver = resolve; }) });
+  const channel = await connectGuest(f.platform, f.store, f.invitation, f.event.webOrigin);
+  channel.sendMessage({ type: 'chat.history', afterSeq: 0, limit: 100 });
+  await vi.waitFor(() => expect(requested).toBe(true));
+  f.revoke();
+  deliver({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
+  await expect(channel.receiveMessage()).rejects.toThrow('guest');
+  channel.close();
 });
 it('recovers the same persisted key after a lost bind response without reusing PSK', async () => {
   const f = await fixture();
