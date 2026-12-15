@@ -28,3 +28,22 @@ it('preserves repeated spaces through a native composer that collapses literal s
   const prompt = guestTurnText(input).replace(/ {2,}/g, ' ');
   expect(JSON.parse(prompt)).toEqual({ type: 'parley.guest.turn', ...input });
 });
+
+it('recognizes a long material turn inside the Claude Code pasted-content wrapper', () => {
+  const input = { id: 'host-material', author: { kind: 'guest' as const, name: 'Guest' }, text: 'Synthetic browser report', attachmentIds: ['context', 'screen'],
+    materials: [{ attachmentId: 'context', mime: 'text/plain', size: 32, path: '/synthetic/guest-input/context.txt', screenshotPath: '/synthetic/guest-input/screen.png' },
+      { attachmentId: 'screen', mime: 'image/png', size: 8, path: '/synthetic/guest-input/screen.png' }] };
+  const prompt = `\n\n<pasted_content id="d3c1">\n${guestTurnText(input)}\n</pasted_content id="d3c1">\n`;
+  expect(guestTurnId(prompt)).toBe(input.id);
+});
+
+it('rejects ambiguous pasted content and still validates the turn type and id', () => {
+  const envelope = guestTurnText({ id: 'host-id', author: { kind: 'guest', name: 'Guest' }, text: 'Synthetic report', attachmentIds: [] });
+  const wrap = (text: string) => `\n\n<pasted_content id="d3c1">\n${text}\n</pasted_content id="d3c1">\n`;
+  for (const prompt of [
+    'prefix ' + wrap(envelope), wrap(envelope) + 'suffix', wrap(envelope) + wrap(envelope),
+    wrap(envelope).replace('</pasted_content id="d3c1">', '</pasted_content id="abcd">'),
+    wrap('prefix ' + envelope), wrap(wrap(envelope)),
+    wrap(envelope.replace('parley.guest.turn', 'other')), wrap(envelope.replace('host-id', '../invalid')),
+  ]) expect(guestTurnId(prompt)).toBeNull();
+});

@@ -14,7 +14,9 @@ export function guestTurnText(input: GuestTurnInput): string {
 
 export function guestTurnId(text: string): string | null {
   try {
-    const value: unknown = JSON.parse(text);
+    // Claude Code 2.1.347 wraps long composer pastes in both the prompt hook and the API request.
+    const pasted = /^\n\n<pasted_content id="([0-9a-f]{4})">\n([^\n]+)\n<\/pasted_content id="\1">\n$/.exec(text);
+    const value: unknown = JSON.parse(pasted?.[2] ?? text);
     if (value && typeof value === 'object' && !Array.isArray(value) && 'type' in value && value.type === 'parley.guest.turn'
       && 'id' in value && typeof value.id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.id)) return value.id;
   } catch { /* Unframed preparation is private. */ }
