@@ -40,7 +40,7 @@ test.describe('Settings → Remote access', () => {
   test('switch on → pair a device → Allow → device list → switch off stops the bridge', async () => {
     test.setTimeout(120_000);
     app = await electron.launch({
-      args: [mainEntry],
+      args: [mainEntry, ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])],
       env: { ...process.env, PARLEY_HOME: home, PARLEY_BRIDGE_ENTRY: stubBridge, PARLEY_TERMINAL_RENDERER: 'dom' },
     });
     const window = await mainWindowOf(app);

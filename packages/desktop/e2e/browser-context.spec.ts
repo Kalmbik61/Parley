@@ -511,7 +511,11 @@ test.describe('контекст из браузера в чат (этап B)', (
       ...(options.chat ? { PARLEY_SKIP_VERSION_PROBE: '' } : {}),
     };
     const dpr = options.dpr ?? FORCED_DPR;
-    const args = dpr === undefined ? [mainEntry] : [mainEntry, `--force-device-scale-factor=${dpr}`];
+    const args = [
+      mainEntry,
+      ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : []),
+      ...(dpr === undefined ? [] : [`--force-device-scale-factor=${dpr}`]),
+    ];
     const electronApp = await electron.launch({ args, env });
     app = electronApp;
     electronApp.on('window', (page) => page.on('dialog', (dialog) => void dialog.dismiss().catch(() => {})));

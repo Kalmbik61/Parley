@@ -136,7 +136,10 @@ test.describe('панель браузера на страницах серви�
       // Страницы агента живут в main, а не во вкладках окна.
       PARLEY_SERVICE_PAGES: '1',
     };
-    const electronApp = await electron.launch({ args: [mainEntry], env });
+    const electronApp = await electron.launch({
+      args: [mainEntry, ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])],
+      env,
+    });
     app = electronApp;
     electronApp.on('window', (page) => page.on('dialog', (dialog) => void dialog.dismiss().catch(() => {})));
     const window = await electronApp.firstWindow();
