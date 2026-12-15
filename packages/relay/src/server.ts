@@ -5,6 +5,12 @@ import {
   b64urlEncode,
   connectFrame,
   hostFrame,
+  guestHostFrame,
+  guestConnectFrame,
+  guestOpaqueIdSchema,
+  routeIdSchema,
+  GUEST_RELAY_PROTOCOL_HEADER,
+  GUEST_RELAY_PROTOCOL_VERSION,
   pairFrame,
   type RELAY_ERROR_CODES,
 } from '@parley/protocol/remote';
@@ -17,6 +23,9 @@ import { DEFAULT_TIMING, Heartbeat, closeSoft, splice, type Timing } from './pip
 import {
   MAX_OFFER_MS,
   MAX_STREAMS_PER_ROUTE,
+  MAX_GUEST_STREAMS_PER_ROUTE,
+  MAX_GUEST_STREAMS_PER_HOST,
+  type GuestRoute,
   Registry,
   hashMatches,
   sha256OfB64,
@@ -106,7 +115,16 @@ export function createRelay(opts: RelayOptions): Relay {
     host: new WebSocketServer(wssOpts),
     accept: new WebSocketServer(wssOpts),
     connect: new WebSocketServer(wssOpts),
+    guest: new WebSocketServer(wssOpts),
   };
+  wss.host.on('headers', (headers, req) => {
+    if (req.headers[GUEST_RELAY_PROTOCOL_HEADER.toLowerCase()] === GUEST_RELAY_PROTOCOL_VERSION)
+      headers.push(`${GUEST_RELAY_PROTOCOL_HEADER}: ${GUEST_RELAY_PROTOCOL_VERSION}`);
+  });
+  // Guest entry sockets have a separate budget, leaving room for control, phone and accept sockets.
+  let guestOpen = 0;
+  const guestPerIp = new Map<string, number>();
+  const guestLimiter = new Limiter();
   let open = 0;
   const openPerIp = new Map<string, number>();
   const attached = (route: string): boolean => registry.host(route) !== undefined;
@@ -131,7 +149,7 @@ export function createRelay(opts: RelayOptions): Relay {
   }
 
   // ---------- /v1/host ----------
-  function onHost(ws: WebSocket, ip: string): void {
+  function onHost(ws: WebSocket, ip: string, guestSupported: boolean): void {
     let host: Host | null = null;
     ws.on('close', () => {
       if (host && registry.host(host.routeId) === host) {
@@ -145,6 +163,30 @@ export function createRelay(opts: RelayOptions): Relay {
     const handle = (json: unknown): void => {
       // Вытесненный управляющий сокет ещё открыт, но говорить за маршрут больше не может (ревью A4, m6).
       if (host && registry.host(host.routeId) !== host) return;
+      if (host && json && typeof json === 'object' && 't' in json
+        && (json.t === 'guest.register' || json.t === 'guest.unregister')) {
+        const parsed = guestHostFrame.safeParse(json);
+        const raw = json as Record<string, unknown>;
+        // A rejected guest operation must never tear down the phone control connection.
+        if (!guestOpaqueIdSchema.safeParse(raw.requestId).success || !routeIdSchema.safeParse(raw.route).success) return;
+        const reject = (code: 'unsupported_version' | 'bad_request' | 'capacity' | 'expired' | 'conflict'): void =>
+          sendJson(ws, { v: 1, t: 'guest.registration_error', requestId: raw.requestId, route: raw.route, code });
+        if (!guestSupported) return reject('unsupported_version');
+        if (!parsed.success) return reject('bad_request');
+        const f = parsed.data;
+        if (f.t === 'guest.unregister') {
+          const current = registry.guest(f.route, now());
+          if (current && current.host !== host) return reject('conflict');
+          registry.removeGuest(host, f.route);
+          sendJson(ws, { v: 1, t: 'guest.unregistered', requestId: f.requestId, route: f.route });
+          return;
+        }
+        if (f.expiresAt <= now()) return reject('expired');
+        if (store.route(f.route) || registry.guest(f.route, now())) return reject('conflict');
+        if (!registry.registerGuest(host, f.route, f.expiresAt, f.webOrigin, now())) return reject('capacity');
+        sendJson(ws, { v: 1, t: 'guest.registered', requestId: f.requestId, route: f.route });
+        return;
+      }
       const parsed = hostFrame.safeParse(json);
       if (!parsed.success) return fail(ws, 'bad_request');
       const f = parsed.data;
@@ -168,6 +210,7 @@ export function createRelay(opts: RelayOptions): Relay {
     };
 
     const hello = (route: string, secret: string): void => {
+      if (registry.guest(route, now())) return fail(ws, 'unknown_route');
       const presented = sha256OfB64(secret);
       const rec = store.route(route);
       if (rec) {
@@ -230,9 +273,27 @@ export function createRelay(opts: RelayOptions): Relay {
     });
   }
 
+  // ---------- /v1/guest ----------
+  function onGuest(ws: WebSocket, origin: string | undefined): void {
+    firstFrame(ws, 1024, (json) => {
+      const parsed = guestConnectFrame.safeParse(json);
+      if (!parsed.success) return fail(ws, 'bad_request');
+      const guest = registry.guest(parsed.data.route, now());
+      if (!guest) return fail(ws, 'unknown_route');
+      if (origin !== guest.webOrigin) return fail(ws, 'bad_request');
+      enqueue(ws, guest.host, 'guest', undefined, guest);
+    });
+  }
+
   /** Ставит телефон в ожидание `accept` и сообщает мосту. */
-  function enqueue(phone: WebSocket, host: Host, kind: 'connect' | 'pair', device?: string): void {
-    if (registry.streams(host.routeId) >= MAX_STREAMS_PER_ROUTE) return fail(phone, 'rate_limited');
+  function enqueue(phone: WebSocket, host: Host, kind: 'connect' | 'pair' | 'guest', device?: string, guest?: GuestRoute): void {
+    if (guest) {
+      if (guest.clients.size >= MAX_GUEST_STREAMS_PER_ROUTE || registry.guestStreams(host) >= MAX_GUEST_STREAMS_PER_HOST)
+        return fail(phone, 'rate_limited');
+      guest.sockets.add(phone);
+      guest.clients.add(phone);
+      phone.once('close', () => { guest.sockets.delete(phone); guest.clients.delete(phone); });
+    } else if (registry.streams(host.routeId) >= MAX_STREAMS_PER_ROUTE) return fail(phone, 'rate_limited');
     const stream = b64urlEncode(randomBytes(12));
     const timer = setTimeout(() => {
       if (host.pending.delete(stream)) fail(phone, 'host_offline');
@@ -252,9 +313,10 @@ export function createRelay(opts: RelayOptions): Relay {
       phone.off('message', stray);
       phone.off('close', gone);
     };
-    host.pending.set(stream, { phone, timer, release });
+    host.pending.set(stream, { phone, timer, release, ...(guest ? { guest } : {}) });
     phone.on('message', stray);
     phone.on('close', gone);
+    if (guest) return sendJson(host.ws, { v: 1, t: 'incoming', stream, kind: 'guest', route: guest.route });
     sendJson(host.ws, device === undefined ? { v: 1, t: 'incoming', stream, kind } : { v: 1, t: 'incoming', stream, kind, device });
   }
 
@@ -270,14 +332,24 @@ export function createRelay(opts: RelayOptions): Relay {
       if (!host || !pending) return fail(ws, 'bad_request');
       host.pending.delete(a.data.stream);
       clearTimeout(pending.timer);
+      const guest = pending.guest;
+      if (guest && registry.guest(guest.route, now()) !== guest) {
+        pending.release();
+        closeSoft(pending.phone);
+        return fail(ws, 'unknown_route');
+      }
       const phone = pending.phone;
       pending.release();
       if (phone.readyState !== WebSocket.OPEN) return closeSoft(ws);
-      registry.pipeOpened(host.routeId);
+      if (guest) guest.sockets.add(ws);
+      else registry.pipeOpened(host.routeId);
       splice(phone, ws, {
         maxLifeMs: timing.pipeMaxMs,
         onClose: () => {
-          registry.pipeClosed(host.routeId);
+          if (guest) {
+            guest.sockets.delete(phone);
+            guest.sockets.delete(ws);
+          } else registry.pipeClosed(host.routeId);
           log('pipe_close');
         },
       });
@@ -289,7 +361,7 @@ export function createRelay(opts: RelayOptions): Relay {
   // ---------- upgrade ----------
   server.on('upgrade', (req, socket, head) => {
     const path = (req.url ?? '').split('?')[0];
-    const kind = path === '/v1/host' ? 'host' : path === '/v1/accept' ? 'accept' : path === '/v1/connect' ? 'connect' : null;
+    const kind = path === '/v1/host' ? 'host' : path === '/v1/accept' ? 'accept' : path === '/v1/connect' ? 'connect' : path === '/v1/guest' ? 'guest' : null;
     if (kind === null) {
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       return;
@@ -300,6 +372,12 @@ export function createRelay(opts: RelayOptions): Relay {
       return;
     }
     const ip = clientIp(req, trustProxy);
+    const guestIp = guestPerIp.get(ip) ?? 0;
+    if (kind === 'guest' && (guestOpen >= Math.max(1, Math.floor(maxConnections / 4))
+      || guestIp >= Math.max(1, Math.floor(maxPerIp / 4)) || !guestLimiter.hit('connect', ip))) {
+      socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+      return;
+    }
     const fromIp = openPerIp.get(ip) ?? 0;
     if (fromIp >= maxPerIp) {
       log('rejected', { reason: 'max_per_ip' });
@@ -308,6 +386,10 @@ export function createRelay(opts: RelayOptions): Relay {
     }
     // Счёт — до upgrade и по TCP-сокету: параллельные upgrade не проскакивают сверх пределов, а сорванный
     // upgrade всё равно освобождает место.
+    if (kind === 'guest') {
+      guestOpen++;
+      guestPerIp.set(ip, guestIp + 1);
+    }
     open++;
     openPerIp.set(ip, fromIp + 1);
     let released = false;
@@ -315,6 +397,12 @@ export function createRelay(opts: RelayOptions): Relay {
       if (released) return;
       released = true;
       open--;
+      if (kind === 'guest') {
+        guestOpen--;
+        const n = (guestPerIp.get(ip) ?? 1) - 1;
+        if (n > 0) guestPerIp.set(ip, n);
+        else guestPerIp.delete(ip);
+      }
       const n = (openPerIp.get(ip) ?? 1) - 1;
       if (n > 0) openPerIp.set(ip, n);
       else openPerIp.delete(ip);
@@ -324,8 +412,9 @@ export function createRelay(opts: RelayOptions): Relay {
       ws.on('close', release);
       ws.on('error', () => {});
       heartbeat.add(ws);
-      if (kind === 'host') onHost(ws, ip);
+      if (kind === 'host') onHost(ws, ip, req.headers[GUEST_RELAY_PROTOCOL_HEADER.toLowerCase()] === GUEST_RELAY_PROTOCOL_VERSION);
       else if (kind === 'accept') onAccept(ws);
+      else if (kind === 'guest') onGuest(ws, req.headers.origin);
       else onConnect(ws, ip);
     });
   });
@@ -339,6 +428,7 @@ export function createRelay(opts: RelayOptions): Relay {
         heartbeat.stop();
         clearInterval(gcTimer);
         store.flush();
+        registry.closeGuests();
         for (const w of Object.values(wss)) for (const c of w.clients) c.terminate();
         server.closeAllConnections();
         server.close(() => resolve());

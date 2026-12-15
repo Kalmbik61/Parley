@@ -11,7 +11,7 @@ export const guestOpaqueIdSchema = z.string().min(1).max(128).regex(/^[A-Za-z0-9
 export const guestGenerationSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const guestExpirySchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const guestWebOriginSchema = z.string().max(2048).refine(value => {
-  try { const url = new URL(value); return url.protocol === 'https:' && url.origin === value; }
+  try { const url = new URL(value); return url.protocol === 'https:' && !url.hostname.includes('*') && url.origin === value; }
   catch { return false; }
 }, 'expected exact HTTPS origin');
 export const GUEST_ERROR_CODES = [

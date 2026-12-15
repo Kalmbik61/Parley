@@ -1,5 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { WebSocket, type RawData } from 'ws';
-import { relayErrorFrame, relayIncomingFrame, relayOkFrame } from '@parley/protocol/remote';
+import {
+  relayErrorFrame, relayIncomingFrame, relayOkFrame, guestRelayFrame, guestHostFrame,
+  GUEST_RELAY_PROTOCOL_HEADER, GUEST_RELAY_PROTOCOL_VERSION,
+} from '@parley/protocol/remote';
 import type { BridgeLog } from './log.js';
 
 export type RelayState = 'connecting' | 'connected' | 'error' | 'stopped';
@@ -15,6 +19,13 @@ export interface RelayRoute {
   routeSecret: string;
 }
 
+export interface RelayGuestRoute {
+  route: string;
+  expiresAt: number;
+  webOrigin: string;
+}
+export type RelayGuestSupport = 'unknown' | 'supported' | 'unsupported';
+
 export interface RelayLinkOptions {
   /** `ws://` or `wss://` base from `relayUrlFor(r, {allowLocal: true})`. */
   relayUrl: string;
@@ -23,6 +34,7 @@ export interface RelayLinkOptions {
   /** Full device list, sent after every `ok` (spec §6.3). */
   devices(): { device: string; tokenHash: string }[];
   onIncoming(incoming: RelayIncoming): void;
+  onGuestIncoming?(incoming: { stream: string; route: string }): void;
   onState?(state: RelayState): void;
   log: BridgeLog;
   backoff?: { initialMs: number; maxMs: number };
@@ -38,6 +50,10 @@ export interface RelayLink {
   start(): void;
   stop(): Promise<void>;
   readonly state: RelayState;
+  readonly guestSupport: RelayGuestSupport;
+  /** True only after Relay's matching ACK; never replayed after loss of control. */
+  registerGuest(route: RelayGuestRoute): Promise<boolean>;
+  unregisterGuest(route: string): Promise<boolean>;
   /**
    * Sends the device list (default: `devices()`); resolves `true` once written to an authenticated control socket,
    * `false` when not connected — the list then goes out after the next `ok` anyway. The relay does not acknowledge.
@@ -79,6 +95,18 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
   let retry: NodeJS.Timeout | null = null;
   let offer: { lookup: string; exp: number } | null = null;
   let running = false;
+  let guestSupport: RelayGuestSupport = 'unknown';
+  const guestRoutes = new Map<string, number>();
+  const guestRequests = new Map<string, {
+    route: string; ack: 'guest.registered' | 'guest.unregistered';
+    finish: (accepted: boolean) => void;
+  }>();
+  const clearGuests = (): void => {
+    guestSupport = 'unknown';
+    guestRoutes.clear();
+    for (const request of guestRequests.values()) request.finish(false);
+    guestRequests.clear();
+  };
 
   const setState = (next: RelayState): void => {
     if (state === next) return;
@@ -92,6 +120,36 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
       if (!socket || !authed || socket.readyState !== WebSocket.OPEN) return resolve(false);
       socket.send(JSON.stringify(body), (error) => resolve(!error));
     });
+
+  const guestRequest = (route: string, body: object, ack: 'guest.registered' | 'guest.unregistered'): Promise<boolean> => {
+    for (const [route, expiresAt] of guestRoutes) if (expiresAt <= Date.now()) guestRoutes.delete(route);
+    if (!authed || guestSupport !== 'supported' || guestRequests.size >= 16) return Promise.resolve(false);
+    if (ack === 'guest.registered' && guestRoutes.size + guestRequests.size >= 16) return Promise.resolve(false);
+    if ([...guestRequests.values()].some(request => request.route === route)) return Promise.resolve(false);
+    const requestId = randomUUID();
+    const frame = { v: 1, ...body, requestId, route };
+    const parsed = guestHostFrame.safeParse(frame);
+    if (!parsed.success) return Promise.resolve(false);
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        // A lost ACK leaves remote state uncertain. Drop control so no unconfirmed route survives.
+        const socket = ws;
+        clearGuests();
+        if (socket) drop(socket);
+      }, helloTimeoutMs);
+      timer.unref();
+      guestRequests.set(requestId, { route, ack, finish: accepted => {
+        clearTimeout(timer);
+        guestRequests.delete(requestId);
+        if (parsed.data.t === 'guest.register' && parsed.data.expiresAt <= Date.now()) accepted = false;
+        if (accepted && parsed.data.t === 'guest.register') guestRoutes.set(route, parsed.data.expiresAt);
+        resolve(accepted);
+      } });
+      void sendJson(frame).then(sent => {
+        if (!sent) guestRequests.get(requestId)?.finish(false);
+      });
+    });
+  };
 
   const sendOffer = (): void => {
     if (offer && offer.exp > Date.now())
@@ -121,8 +179,10 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
     if (!running) return;
     setState('connecting');
     authed = false;
+    clearGuests();
     const { routeId, routeSecret } = options.route();
-    const socket = new WebSocket(`${base}/v1/host`, { perMessageDeflate: false });
+    const socket = new WebSocket(`${base}/v1/host`, { perMessageDeflate: false,
+      headers: { [GUEST_RELAY_PROTOCOL_HEADER]: GUEST_RELAY_PROTOCOL_VERSION } });
     ws = socket;
     // Timers belong to this socket (critic m6): a late `close` of an older socket cannot clear a newer one's.
     let helloTimer: NodeJS.Timeout | null = null;
@@ -145,7 +205,11 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
       pongDeadline.unref();
     };
     socket.on('error', () => {});
-    socket.on('upgrade', (response) => response.socket.setKeepAlive(true, 30_000));
+    let supportsGuest = false;
+    socket.on('upgrade', (response) => {
+      supportsGuest = response.headers[GUEST_RELAY_PROTOCOL_HEADER.toLowerCase()] === GUEST_RELAY_PROTOCOL_VERSION;
+      response.socket.setKeepAlive(true, 30_000);
+    });
     socket.on('pong', () => {
       if (pongDeadline) armPongDeadline();
     });
@@ -170,6 +234,7 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
           }, pingIntervalMs);
           pingTimer.unref();
           authed = true;
+          guestSupport = supportsGuest ? 'supported' : 'unsupported';
           attempt = 0;
           setState('connected');
           log.info('relay.connected');
@@ -181,6 +246,18 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
         log.warn('relay.refused', { code: error.success ? error.data.code : 'malformed' });
         setState('error');
         drop(socket);
+        return;
+      }
+      const guest = guestRelayFrame.safeParse(json);
+      if (guest.success) {
+        const frame = guest.data;
+        if (frame.t === 'incoming') {
+          if ((guestRoutes.get(frame.route) ?? 0) > Date.now()) options.onGuestIncoming?.({ stream: frame.stream, route: frame.route });
+        } else {
+          const request = guestRequests.get(frame.requestId);
+          if (request?.route === frame.route && (frame.t === request.ack || frame.t === 'guest.registration_error'))
+            request.finish(frame.t === request.ack);
+        }
         return;
       }
       const incoming = relayIncomingFrame.safeParse(json);
@@ -201,6 +278,7 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
       if (ws !== socket) return;
       ws = null;
       authed = false;
+      clearGuests();
       if (!running) return;
       // 4000: a newer bridge took the route over (spec §6.3); try again only after the longest pause.
       if (code === 4000) log.warn('relay.evicted');
@@ -210,6 +288,15 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
   }
 
   return {
+    get guestSupport() { return guestSupport; },
+    registerGuest(route) {
+      return guestRequest(route.route, { t: 'guest.register', expiresAt: route.expiresAt, webOrigin: route.webOrigin }, 'guest.registered');
+    },
+    unregisterGuest(route) {
+      guestRoutes.delete(route);
+      for (const request of guestRequests.values()) if (request.route === route) request.finish(false);
+      return guestRequest(route, { t: 'guest.unregister' }, 'guest.unregistered');
+    },
     get state() {
       return state;
     },
@@ -226,6 +313,7 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
       const socket = ws;
       ws = null;
       authed = false;
+      clearGuests();
       setState('stopped');
       if (socket) {
         await new Promise<void>((resolve) => {
@@ -252,6 +340,7 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
       const socket = ws;
       ws = null;
       authed = false;
+      clearGuests();
       if (socket) drop(socket);
       if (retry) clearTimeout(retry);
       retry = null;

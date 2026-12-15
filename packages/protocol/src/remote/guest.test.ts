@@ -116,3 +116,10 @@ it('describes binary JPEGs and validates their exact bounded payload separately'
   expect(remote.guestClientMessageSchema.safeParse({ ...ack, seq: -1 }).success).toBe(false);
   expect(remote.guestServerMessageSchema.safeParse(ack).success).toBe(false);
 });
+
+it('rejects wildcard HTTPS origins and accepts one exact origin with an explicit port', () => {
+  for (const origin of ['https://*.example.test', 'https://guest*.example.test', 'https://*', 'https://%2A.example.test']) {
+    expect(remote.guestWebOriginSchema.safeParse(origin).success, origin).toBe(false);
+  }
+  expect(remote.guestWebOriginSchema.parse('https://guest.example.test:8443')).toBe('https://guest.example.test:8443');
+});
