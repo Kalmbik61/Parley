@@ -1,0 +1,66 @@
+import { expect, it } from 'vitest';
+import * as protocol from './index.js';
+import { METHODS } from './methods.js';
+import { REMOTE_STAGES, b64urlEncode } from './remote/index.js';
+
+const ref = { projectPath: '/synthetic/project', workId: 'work1', sessionId: 'session1' };
+const guestKey = b64urlEncode(new Uint8Array(32).fill(2));
+const routeId = b64urlEncode(new Uint8Array(16).fill(3));
+const admission = { admissionId: 'a1', generation: 1 };
+const invitation = { ...admission, routeId, expiresAt: 1000, webOrigin: 'https://guest.example.test' };
+
+it('defines isolated owner operations requiring the full strict ref', () => {
+  expect(protocol).toHaveProperty('guestOwnerMethodSchemas');
+  const methods = protocol.guestOwnerMethodSchemas;
+  for (const name of ['guest.invite.create', 'guest.invite.replace'] as const) {
+    const params = { ref, guestName: 'Guest', expiresAt: 1000, webOrigin: invitation.webOrigin };
+    expect(methods[name].parse(params)).toEqual(params);
+    expect(methods[name].safeParse({ ...params, ref: { sessionId: 'session1' } }).success).toBe(false);
+    expect(methods[name].safeParse({ ...params, ref: { ...ref, path: '/other' } }).success).toBe(false);
+  }
+  for (const name of ['guest.invite.status', 'guest.invite.revoke'] as const) {
+    expect(methods[name].parse({ ref })).toEqual({ ref });
+  }
+  for (const name of Object.keys(methods)) {
+    expect(METHODS).not.toHaveProperty(name);
+    for (const stage of Object.values(REMOTE_STAGES)) expect(stage.methods).not.toContain(name);
+  }
+  const url = 'https://guest.example.test/#synthetic-secret';
+  expect(protocol.guestOwnerResultSchemas['guest.invite.create'].parse({ ...admission, expiresAt: 1000, url })).toBeTruthy();
+  expect(protocol.guestOwnerResultSchemas['guest.invite.status'].safeParse({ state: 'invited', ...invitation, guestName: 'Guest', url }).success).toBe(false);
+});
+
+it('defines addressed route acknowledgement and secret-free restoration over the private guest role', () => {
+  expect(protocol).toHaveProperty('guestBridgeMethodSchemas');
+  expect(protocol.guestBridgeHelloSchema.parse({ token: 'synthetic-token', protocol: 1, client: 'guest', features: ['guest-sessions-v1'] })).toBeTruthy();
+  expect(protocol.guestBridgeHelloSchema.safeParse({ token: 'synthetic-token', protocol: 1, client: 'remote', features: ['guest-sessions-v1'] }).success).toBe(false);
+  expect(protocol.guestBridgeHelloSchema.safeParse({ token: 'synthetic-token', protocol: 1, client: 'guest', features: [] }).success).toBe(false);
+  const methods = protocol.guestBridgeMethodSchemas;
+  expect(methods['guest.bridge.status'].parse({ available: true, relaySupported: true })).toBeTruthy();
+  const boundRoute = { ...invitation, guestKey };
+  expect(protocol.guestBridgeResultSchemas['guest.bridge.status'].parse({ routes: [boundRoute] })).toBeTruthy();
+  expect(protocol.guestBridgeResultSchemas['guest.bridge.status'].safeParse({ routes: [{ ...boundRoute, psk: 'secret' }] }).success).toBe(false);
+  expect(protocol.guestBridgeResultSchemas['guest.bridge.status'].safeParse({ routes: [invitation] }).success).toBe(false);
+  const request = { requestId: 'r1', ...invitation };
+  expect(protocol.guestBridgeEventSchemas['guest.route.register'].parse(request)).toEqual(request);
+  expect(methods['guest.route.registered'].parse({ requestId: 'r1', ...admission, routeId, url: 'https://guest.example.test/#synthetic-secret' })).toBeTruthy();
+  expect(methods['guest.route.failed'].parse({ requestId: 'r1', code: 'unavailable' })).toBeTruthy();
+  expect(protocol.guestBridgeEventSchemas['guest.route.remove'].parse({ requestId: 'r1', ...admission, routeId })).toBeTruthy();
+  expect(methods['guest.route.removed'].parse({ requestId: 'r1' })).toBeTruthy();
+  for (const name of ['guest.admission.bind', 'guest.admission.check'] as const) {
+    expect(methods[name].parse({ ...admission, guestKey })).toBeTruthy();
+    expect(methods[name].safeParse({ ...admission, guestKey, ref }).success).toBe(false);
+    expect(protocol.guestBridgeResultSchemas[name].parse({ ok: false, code: 'binding_uncertain' })).toBeTruthy();
+    expect(protocol.guestBridgeResultSchemas[name].parse({ ok: true, ...admission, guestKey, state: 'pending', firstBinding: false })).toBeTruthy();
+  }
+  for (const schema of Object.values(protocol.guestBridgeEventSchemas)) {
+    expect(schema.safeParse({ ...request, secret: 'synthetic-secret' }).success).toBe(false);
+  }
+});
+
+it('requires the route allocated by Host in addressed registration', () => {
+  const request = { requestId: 'r1', ...invitation };
+  expect(protocol.guestBridgeEventSchemas['guest.route.register'].parse(request)).toEqual(request);
+  const missingRoute = { requestId: 'r1', ...admission, expiresAt: 1000, webOrigin: invitation.webOrigin };
+  expect(protocol.guestBridgeEventSchemas['guest.route.register'].safeParse(missingRoute).success).toBe(false);
+});

@@ -127,3 +127,6 @@ export interface Events {
 
 export type EventName = keyof Events;
 export type EventData<E extends EventName> = Events[E];
+
+// Addressed private channel; intentionally outside the broadcast Events interface.
+export type { GuestBridgeEvents } from './guest.js';

@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest';
+import * as remote from './index.js';
+
+const send = { type: 'chat.send', clientMsgId: 'm1', text: 'При самовывозе ошибка', attachmentIds: ['a1'] };
+const message = { type: 'chat.message', seq: 3, id: 'msg3', author: { kind: 'guest', name: 'Александр' }, text: send.text, attachmentIds: ['a1'] };
+
+describe('guest external contract', () => {
+  it('exports strict, separate client and server schemas for the agreed examples', () => {
+    expect(remote).toHaveProperty('guestClientMessageSchema');
+    expect(remote).toHaveProperty('guestServerMessageSchema');
+    expect(remote.guestClientMessageSchema.parse(send)).toEqual(send);
+    expect(remote.guestServerMessageSchema.parse(message)).toEqual(message);
+  });
+});
+
+it.each(['role', 'author', 'ref', 'path', 'sessionId', 'target', 'method', 'params'])('rejects client authority or routing field %s', field => {
+  expect(remote.guestClientMessageSchema.safeParse({ ...send, [field]: 'other' }).success).toBe(false);
+});
+
+it('rejects owner RPC, server messages, unknown operations and foreign browser targets', () => {
+  for (const value of [message, { method: 'sessions.list', params: {} }, { type: 'guest.invite.revoke' },
+    { type: 'browser.input', pageId: 'p1', geometryId: 'g1', action: { kind: 'click', x: 0, y: 0, target: 'other' } },
+    { type: 'browser.open', url: 'file:///tmp/test' }]) {
+    expect(remote.guestClientMessageSchema.safeParse(value).success).toBe(false);
+  }
+});
+
+it('bounds UTF-8 text, history, attachment chunks and browser geometry', () => {
+  expect(remote.guestClientMessageSchema.safeParse({ ...send, text: 'я'.repeat(remote.GUEST_TEXT_MAX_BYTES / 2) }).success).toBe(true);
+  for (const value of [{ ...send, text: 'я'.repeat(remote.GUEST_TEXT_MAX_BYTES / 2 + 1) },
+    { ...send, attachmentIds: Array(17).fill('a1') },
+    { type: 'chat.history', afterSeq: -1, limit: 1 }, { type: 'chat.history', afterSeq: 0, limit: 101 },
+    { type: 'attachment.chunk', attachmentId: 'a1', index: 0, data: 'A'.repeat(remote.GUEST_CHUNK_MAX_BYTES * 2) },
+    { type: 'browser.input', pageId: 'p1', geometryId: 'g1', action: { kind: 'pointer', phase: 'down', x: -1, y: 0, button: 0 } }]) {
+    expect(remote.guestClientMessageSchema.safeParse(value).success).toBe(false);
+  }
+});
+
+it('defines capability negotiation, entry, recovery and pre-acceptance overload', () => {
+  for (const value of [{ type: 'guest.hello', protocol: 1 }, { type: 'guest.enter' }, { type: 'guest.resume', afterSeq: 3 },
+    { type: 'chat.history', afterSeq: 0, limit: 100 },
+    { type: 'attachment.start', attachmentId: 'a1', mime: 'image/png', size: 32 },
+    { type: 'attachment.chunk', attachmentId: 'a1', index: 0, data: 'AQID' },
+    { type: 'attachment.complete', attachmentId: 'a1' }, { type: 'attachment.get', attachmentId: 'a1' },
+    { type: 'browser.open', url: 'https://example.test/' },
+    { type: 'browser.navigate', pageId: 'p1', url: 'https://example.test/' },
+    { type: 'browser.close', pageId: 'p1' }, { type: 'browser.resize', pageId: 'p1', width: 800, height: 600 },
+    { type: 'browser.input', pageId: 'p1', geometryId: 'g1', action: { kind: 'key', phase: 'up', key: 'Enter' } },
+    { type: 'browser.visibility', visible: false }]) {
+    expect(remote.guestClientMessageSchema.safeParse(value).success, JSON.stringify(value)).toBe(true);
+  }
+  expect(remote.guestClientMessageSchema.safeParse({ type: 'guest.hello', protocol: 2 }).success).toBe(false);
+  for (const value of [
+    { type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments', 'browser'] },
+    { type: 'guest.bound', admissionId: 'a1', generation: 1, state: 'pending' },
+    { type: 'guest.state', admissionId: 'a1', generation: 1, state: 'active', guestName: 'Guest', expiresAt: 1000 },
+    { type: 'chat.history', messages: [message], nextSeq: 3, hasMore: false },
+    { type: 'chat.ack', clientMsgId: 'm1', id: 'msg3', seq: 3 },
+    { type: 'chat.rejected', clientMsgId: 'm1', code: 'queue_full', accepted: false, retry: 'same_clientMsgId' },
+    { type: 'attachment.ack', attachmentId: 'a1', index: 0 },
+    { type: 'browser.frame', pageId: 'p1', geometryId: 'g1', seq: 1, width: 800, height: 600, mime: 'image/jpeg', byteLength: 3 },
+  ]) expect(remote.guestServerMessageSchema.safeParse(value).success, JSON.stringify(value)).toBe(true);
+  for (const code of ['unsupported_version', 'unavailable', 'revoked', 'expired', 'stale_page', 'binding_uncertain']) {
+    expect(remote.guestServerMessageSchema.safeParse({ type: 'guest.error', code }).success).toBe(true);
+  }
+  expect(remote.guestServerMessageSchema.safeParse({ type: 'chat.rejected', clientMsgId: 'm1', code: 'queue_full', accepted: true, retry: 'same_clientMsgId' }).success).toBe(false);
+});
+
+it('exports a separate relay guest lifecycle without widening phone frames', () => {
+  expect(remote).toHaveProperty('guestHostFrame');
+  expect(remote).toHaveProperty('guestRelayFrame');
+  const route = remote.b64urlEncode(new Uint8Array(16).fill(1));
+  const registration = { v: 1, t: 'guest.register', requestId: 'r1', route, expiresAt: 1000, webOrigin: 'https://guest.example.test' };
+  expect(remote.guestHostFrame.parse(registration)).toEqual(registration);
+  expect(remote.hostFrame.safeParse(registration).success).toBe(false);
+  expect(remote.guestRelayFrame.parse({ v: 1, t: 'guest.registered', requestId: 'r1', route })).toBeTruthy();
+  expect(remote.guestHostFrame.parse({ v: 1, t: 'guest.unregister', requestId: 'r1', route })).toBeTruthy();
+  expect(remote.guestRelayFrame.parse({ v: 1, t: 'guest.unregistered', requestId: 'r1', route })).toBeTruthy();
+  expect(remote.guestRelayFrame.parse({ v: 1, t: 'guest.registration_error', requestId: 'r1', route, code: 'capacity' })).toBeTruthy();
+  const incoming = { v: 1, t: 'incoming', stream: 'st1', kind: 'guest', route };
+  expect(remote.guestRelayFrame.parse(incoming)).toEqual(incoming);
+  expect(remote.relayIncomingFrame.safeParse(incoming).success).toBe(false);
+  expect(remote.relayOkFrame.safeParse({ v: 1, t: 'ok', guest: 1 }).success).toBe(false);
+  expect(remote.guestConnectFrame.parse({ v: 1, t: 'guest.connect', route })).toBeTruthy();
+  expect(remote.phoneFrame.safeParse({ v: 1, t: 'guest.connect', route }).success).toBe(false);
+  for (const webOrigin of ['http://guest.example.test', 'https://guest.example.test/', 'https://guest.example.test/path', 'https://user@guest.example.test', 'null', '*']) {
+    expect(remote.guestHostFrame.safeParse({ ...registration, webOrigin }).success).toBe(false);
+  }
+  for (const field of ['secret', 'psk', 'ref', 'url', 'guestKey']) {
+    expect(remote.guestHostFrame.safeParse({ ...registration, [field]: 'private' }).success).toBe(false);
+    expect(remote.guestConnectFrame.safeParse({ v: 1, t: 'guest.connect', route, [field]: 'private' }).success).toBe(false);
+  }
+  expect(remote.GUEST_RELAY_PROTOCOL_HEADER).toBe('X-Parley-Guest-Protocol');
+});
+
+it('accepts attachment-only chat and opaque visible reply references', () => {
+  const reply = { ...send, text: '', replyTo: 'msg2' };
+  expect(remote.guestClientMessageSchema.parse(reply)).toEqual(reply);
+  expect(remote.guestClientMessageSchema.safeParse({ ...reply, attachmentIds: [] }).success).toBe(false);
+  expect(remote.guestClientMessageSchema.safeParse({ ...reply, replyTo: { ref: 'foreign' } }).success).toBe(false);
+  expect(remote.guestServerMessageSchema.parse({ ...message, replyTo: 'msg2' })).toHaveProperty('replyTo', 'msg2');
+});
+
+it('describes binary JPEGs and validates their exact bounded payload separately', () => {
+  expect(remote).toHaveProperty('guestBrowserFramePayloadSchema');
+  const frame = { type: 'browser.frame', pageId: 'p1', geometryId: 'g1', seq: 1, width: 800, height: 600, mime: 'image/jpeg', byteLength: 3 };
+  expect(remote.guestServerMessageSchema.parse(frame)).toEqual(frame);
+  expect(remote.guestServerMessageSchema.safeParse({ ...frame, data: 'AQID' }).success).toBe(false);
+  expect(remote.guestBrowserFramePayloadSchema.parse({ frame, payload: new Uint8Array([1, 2, 3]) })).toBeTruthy();
+  for (const payload of [new Uint8Array(2), new Uint8Array(4), 'AQID', [1, 2, 3], new ArrayBuffer(3)]) {
+    expect(remote.guestBrowserFramePayloadSchema.safeParse({ frame, payload }).success).toBe(false);
+  }
+  expect(remote.guestBrowserFramePayloadSchema.safeParse({ frame: { ...frame, byteLength: remote.GUEST_FRAME_MAX_BYTES + 1 }, payload: new Uint8Array(remote.GUEST_FRAME_MAX_BYTES + 1) }).success).toBe(false);
+  const ack = { type: 'browser.ack', pageId: 'p1', geometryId: 'g1', seq: 1 };
+  expect(remote.guestClientMessageSchema.parse(ack)).toEqual(ack);
+  expect(remote.guestClientMessageSchema.safeParse({ ...ack, seq: -1 }).success).toBe(false);
+  expect(remote.guestServerMessageSchema.safeParse(ack).success).toBe(false);
+});

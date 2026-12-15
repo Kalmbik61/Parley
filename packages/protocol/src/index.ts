@@ -284,3 +284,5 @@ export type { KimiControl, KimiConfigOption, KimiMethodResults, KimiPermissionCo
 
 export { GROK_CHAT_FEATURE, GROK_SHARED_TERMINAL_FEATURE, grokConfigOption, grokModeId } from './grok.js';
 export type { GrokConfigOption, GrokModeId, GrokOwner, GrokRoomAction, GrokSessionState, GrokStateChanged } from './grok.js';
+
+export * from './guest.js';

@@ -1,0 +1,99 @@
+import { z } from 'zod';
+import { utf8Length } from './limits.js';
+
+export const GUEST_PROTOCOL = 1;
+export const GUEST_FEATURE = 'guest-sessions-v1';
+export const GUEST_TEXT_MAX_BYTES = 16 * 1024;
+export const GUEST_CHUNK_MAX_BYTES = 32 * 1024;
+export const GUEST_ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024;
+export const GUEST_FRAME_MAX_BYTES = 512 * 1024;
+export const guestOpaqueIdSchema = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/);
+export const guestGenerationSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+export const guestExpirySchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+export const guestWebOriginSchema = z.string().max(2048).refine(value => {
+  try { const url = new URL(value); return url.protocol === 'https:' && url.origin === value; }
+  catch { return false; }
+}, 'expected exact HTTPS origin');
+export const GUEST_ERROR_CODES = [
+  'unsupported_version', 'unavailable', 'revoked', 'expired', 'stale_page',
+  'binding_uncertain', 'already_bound', 'bad_request', 'too_large', 'not_found', 'rate_limited',
+] as const;
+export const guestErrorCodeSchema = z.enum(GUEST_ERROR_CODES);
+export const guestStateSchema = z.enum(['prepared', 'invited', 'pending', 'active', 'revoked', 'expired', 'replacement_required']);
+
+const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const text = z.string().max(GUEST_TEXT_MAX_BYTES).refine(value => utf8Length(value) <= GUEST_TEXT_MAX_BYTES);
+const ids = z.array(guestOpaqueIdSchema).max(16);
+const base64 = (bytes: number) => z.string().min(4).max(4 * Math.ceil(bytes / 3))
+  .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/)
+  .refine(value => value.length / 4 * 3 - (value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0) <= bytes);
+const webUrl = z.string().max(4096).refine(value => {
+  try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password; }
+  catch { return false; }
+});
+const page = { pageId: guestOpaqueIdSchema };
+const geometry = { ...page, geometryId: guestOpaqueIdSchema };
+const dimensions = { width: z.number().int().min(1).max(4096), height: z.number().int().min(1).max(4096) };
+const attachment = { attachmentId: guestOpaqueIdSchema };
+const mime = z.enum(['image/png', 'image/jpeg', 'text/plain', 'application/json']);
+const input = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('pointer'), phase: z.enum(['move', 'down', 'up']), x: z.number().min(0).max(4096), y: z.number().min(0).max(4096), button: z.number().int().min(0).max(2) }),
+  z.strictObject({ kind: z.literal('wheel'), x: z.number().min(0).max(4096), y: z.number().min(0).max(4096), deltaX: z.number().min(-4096).max(4096), deltaY: z.number().min(-4096).max(4096) }),
+  z.strictObject({ kind: z.literal('key'), phase: z.enum(['down', 'up']), key: z.string().min(1).max(64) }),
+  z.strictObject({ kind: z.literal('text'), text: text.min(1) }),
+  z.strictObject({ kind: z.literal('reset') }),
+]);
+
+/** Noise authenticates the key; Host resolves every opaque id within that admission, never globally. */
+export const guestClientMessageSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('guest.hello'), protocol: z.literal(GUEST_PROTOCOL) }),
+  z.strictObject({ type: z.literal('guest.enter') }),
+  z.strictObject({ type: z.literal('guest.resume'), afterSeq: seq }),
+  z.strictObject({ type: z.literal('chat.history'), afterSeq: seq, limit: z.number().int().min(1).max(100) }),
+  z.strictObject({ type: z.literal('chat.send'), clientMsgId: guestOpaqueIdSchema, text, attachmentIds: ids, replyTo: guestOpaqueIdSchema.optional() }).refine(value => value.text.length > 0 || value.attachmentIds.length > 0, 'message requires text or attachments'),
+  z.strictObject({ type: z.literal('attachment.start'), ...attachment, mime, size: z.number().int().min(1).max(GUEST_ATTACHMENT_MAX_BYTES) }),
+  z.strictObject({ type: z.literal('attachment.chunk'), ...attachment, index: seq, data: base64(GUEST_CHUNK_MAX_BYTES) }),
+  z.strictObject({ type: z.literal('attachment.complete'), ...attachment }),
+  z.strictObject({ type: z.literal('attachment.get'), ...attachment }),
+  z.strictObject({ type: z.literal('browser.open'), url: webUrl }),
+  z.strictObject({ type: z.literal('browser.navigate'), ...page, url: webUrl }),
+  z.strictObject({ type: z.literal('browser.close'), ...page }),
+  z.strictObject({ type: z.literal('browser.resize'), ...page, ...dimensions }),
+  z.strictObject({ type: z.literal('browser.input'), ...geometry, action: input }),
+  z.strictObject({ type: z.literal('browser.visibility'), visible: z.boolean() }),
+  z.strictObject({ type: z.literal('browser.ack'), ...geometry, seq }),
+]);
+
+export const guestChatMessageSchema = z.strictObject({
+  type: z.literal('chat.message'), seq: seq.refine(value => value > 0), id: guestOpaqueIdSchema,
+  author: z.strictObject({ kind: z.enum(['owner', 'guest', 'agent', 'system']), name: z.string().min(1).max(128) }),
+  text, attachmentIds: ids, replyTo: guestOpaqueIdSchema.optional(),
+});
+
+export const guestBrowserFrameSchema = z.strictObject({
+  type: z.literal('browser.frame'), ...geometry, seq, ...dimensions, mime: z.literal('image/jpeg'),
+  byteLength: z.number().int().min(1).max(GUEST_FRAME_MAX_BYTES),
+});
+/** The JSON descriptor and following binary JPEG are one transport message; validate both before display. */
+export const guestBrowserFramePayloadSchema = z.strictObject({
+  frame: guestBrowserFrameSchema, payload: z.instanceof(Uint8Array),
+}).refine(value => value.payload.byteLength === value.frame.byteLength, 'JPEG payload length mismatch');
+export type GuestBrowserFrame = z.infer<typeof guestBrowserFrameSchema>;
+
+export const guestServerMessageSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('guest.capabilities'), protocol: z.literal(GUEST_PROTOCOL), features: z.array(z.enum(['chat', 'attachments', 'browser'])).max(3) }),
+  z.strictObject({ type: z.literal('guest.bound'), admissionId: guestOpaqueIdSchema, generation: guestGenerationSchema, state: z.enum(['pending', 'active']) }),
+  z.strictObject({ type: z.literal('guest.state'), admissionId: guestOpaqueIdSchema, generation: guestGenerationSchema, state: guestStateSchema, guestName: z.string().min(1).max(128), expiresAt: guestExpirySchema }),
+  z.strictObject({ type: z.literal('guest.error'), code: guestErrorCodeSchema }),
+  guestChatMessageSchema,
+  z.strictObject({ type: z.literal('chat.history'), messages: z.array(guestChatMessageSchema).max(100), nextSeq: seq, hasMore: z.boolean() }),
+  z.strictObject({ type: z.literal('chat.ack'), clientMsgId: guestOpaqueIdSchema, id: guestOpaqueIdSchema, seq: seq.refine(value => value > 0) }),
+  // Only a durable acceptance gets chat.ack; overload is rejected before acceptance and retried with the same id.
+  z.strictObject({ type: z.literal('chat.rejected'), clientMsgId: guestOpaqueIdSchema, code: z.literal('queue_full'), accepted: z.literal(false), retry: z.literal('same_clientMsgId') }),
+  z.strictObject({ type: z.literal('attachment.ack'), ...attachment, index: seq }),
+  z.strictObject({ type: z.literal('attachment.chunk'), ...attachment, index: seq, data: base64(GUEST_CHUNK_MAX_BYTES) }),
+  guestBrowserFrameSchema,
+]);
+export type GuestClientMessage = z.infer<typeof guestClientMessageSchema>;
+export type GuestServerMessage = z.infer<typeof guestServerMessageSchema>;
+export type GuestChatMessage = z.infer<typeof guestChatMessageSchema>;

@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { b64urlDecode, b64urlLength } from './b64url.js';
 import { isValidRelayHost } from './qr.js';
+import { guestExpirySchema, guestOpaqueIdSchema, guestWebOriginSchema } from './guest.js';
 
 function privateIPv4(host: string): boolean {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
@@ -112,3 +113,36 @@ export const relayErrorFrame = z.strictObject({
   t: z.literal('error'),
   code: relayErrorCodeSchema,
 });
+
+/** Advertised on the /v1/host Upgrade response; absence means guest routing is unsupported. */
+export const GUEST_RELAY_PROTOCOL_HEADER = 'X-Parley-Guest-Protocol';
+export const GUEST_RELAY_PROTOCOL_VERSION = '1';
+
+// Separate from hostFrame/relayIncomingFrame: existing phone consumers keep their closed unions.
+export const guestRegisterFrame = z.strictObject({
+  v: z.literal(1), t: z.literal('guest.register'), requestId: guestOpaqueIdSchema,
+  route: routeIdSchema, expiresAt: guestExpirySchema, webOrigin: guestWebOriginSchema,
+});
+export const guestUnregisterFrame = z.strictObject({
+  v: z.literal(1), t: z.literal('guest.unregister'), requestId: guestOpaqueIdSchema, route: routeIdSchema,
+});
+export const guestHostFrame = z.union([guestRegisterFrame, guestUnregisterFrame]);
+export const guestRegisteredFrame = z.strictObject({
+  v: z.literal(1), t: z.literal('guest.registered'), requestId: guestOpaqueIdSchema, route: routeIdSchema,
+});
+export const guestUnregisteredFrame = z.strictObject({
+  v: z.literal(1), t: z.literal('guest.unregistered'), requestId: guestOpaqueIdSchema, route: routeIdSchema,
+});
+export const guestRegistrationErrorFrame = z.strictObject({
+  v: z.literal(1), t: z.literal('guest.registration_error'), requestId: guestOpaqueIdSchema,
+  route: routeIdSchema, code: z.enum(['unsupported_version', 'bad_request', 'capacity', 'expired', 'origin_not_allowed', 'conflict']),
+});
+export const guestIncomingFrame = z.strictObject({
+  v: z.literal(1), t: z.literal('incoming'), stream: streamSchema, kind: z.literal('guest'), route: routeIdSchema,
+});
+export const guestRelayFrame = z.union([guestRegisteredFrame, guestUnregisteredFrame, guestRegistrationErrorFrame, guestIncomingFrame]);
+/** Browser → /v1/guest only. No PSK, key, session ref or invitation URL reaches Relay. */
+export const guestConnectFrame = z.strictObject({ v: z.literal(1), t: z.literal('guest.connect'), route: routeIdSchema });
+export type GuestHostFrame = z.infer<typeof guestHostFrame>;
+export type GuestRelayFrame = z.infer<typeof guestRelayFrame>;
+export type GuestConnectFrame = z.infer<typeof guestConnectFrame>;

@@ -9,3 +9,5 @@ export * from './qr.js';
 export * from './projection.js';
 export * from './voice.js';
 export * from './cards.js';
+
+export * from './guest.js';

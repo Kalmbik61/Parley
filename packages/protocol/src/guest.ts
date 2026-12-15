@@ -1,0 +1,89 @@
+import { z } from 'zod';
+import type { SessionRef } from './types.js';
+import {
+  GUEST_FEATURE, guestErrorCodeSchema, guestExpirySchema, guestGenerationSchema,
+  guestOpaqueIdSchema, guestStateSchema, guestWebOriginSchema,
+} from './remote/guest.js';
+import { routeIdSchema, routeSecretSchema } from './remote/relay.js';
+
+export { GUEST_FEATURE } from './remote/guest.js';
+const ref: z.ZodType<SessionRef> = z.strictObject({
+  projectPath: z.string().min(1).max(4096), workId: guestOpaqueIdSchema, sessionId: guestOpaqueIdSchema,
+});
+const admission = { admissionId: guestOpaqueIdSchema, generation: guestGenerationSchema };
+const route = { ...admission, routeId: routeIdSchema, expiresAt: guestExpirySchema, webOrigin: guestWebOriginSchema };
+// Same canonical 32-byte encoding as route secrets, but this value is the public Noise static key.
+export const guestPublicKeySchema = routeSecretSchema;
+const key = { ...admission, guestKey: guestPublicKeySchema };
+const requestId = guestOpaqueIdSchema;
+const guestName = z.string().min(1).max(128);
+const inviteUrl = z.string().max(8192).refine(value => {
+  try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password && url.hash.length > 1 && !url.search; }
+  catch { return false; }
+}, 'invitation credentials belong in the HTTPS URL fragment');
+const prepare = z.strictObject({ ref, guestName, expiresAt: guestExpirySchema, webOrigin: guestWebOriginSchema });
+const issued = z.strictObject({ ...admission, expiresAt: guestExpirySchema, url: inviteUrl });
+const acknowledgement = z.strictObject({ ok: z.literal(true) });
+const failure = z.strictObject({ ok: z.literal(false), code: guestErrorCodeSchema });
+const binding = z.union([
+  z.strictObject({ ok: z.literal(true), ...key, state: z.enum(['pending', 'active']), firstBinding: z.boolean() }),
+  failure,
+]);
+
+/** Owner only. A prepared local guest record must exist; create/replace await the matching registration ack.
+ * The returned URL is ephemeral and must not be broadcast, logged or persisted. Replace is pre-bind only. */
+export const guestOwnerMethodSchemas = {
+  'guest.invite.create': prepare,
+  'guest.invite.replace': prepare,
+  'guest.invite.status': z.strictObject({ ref }),
+  'guest.invite.revoke': z.strictObject({ ref }),
+} as const;
+export const guestOwnerResultSchemas = {
+  'guest.invite.create': issued,
+  'guest.invite.replace': issued,
+  'guest.invite.status': z.union([
+    z.strictObject({ state: z.literal('none') }),
+    z.strictObject({ ...route, state: guestStateSchema, guestName }),
+  ]),
+  'guest.invite.revoke': acknowledgement,
+} as const;
+
+/** First negotiate GUEST_FEATURE on the ordinary authenticated connection, then open this private role. */
+export const guestBridgeHelloSchema = z.strictObject({
+  token: z.string().min(1).max(4096), protocol: z.number().int().positive(), client: z.literal('guest'),
+  features: z.tuple([z.literal(GUEST_FEATURE)]),
+});
+
+/** These methods are never registered in the ordinary/phone RPC dictionary. */
+export const guestBridgeMethodSchemas = {
+  'guest.bridge.status': z.strictObject({ available: z.boolean(), relaySupported: z.boolean() }),
+  'guest.route.registered': z.strictObject({ requestId, ...admission, routeId: routeIdSchema, url: inviteUrl }),
+  'guest.route.failed': z.strictObject({ requestId, code: guestErrorCodeSchema }),
+  'guest.route.removed': z.strictObject({ requestId }),
+  // Bridge supplies the key authenticated by Noise, never an unverified browser claim.
+  'guest.admission.bind': z.strictObject(key),
+  'guest.admission.check': z.strictObject(key),
+} as const;
+export const guestBridgeResultSchemas = {
+  // Only bound routes survive restart. A lost unbound PSK requires replacement, never reconstruction.
+  'guest.bridge.status': z.strictObject({ routes: z.array(z.strictObject({ ...route, guestKey: guestPublicKeySchema })).max(256) }),
+  'guest.route.registered': acknowledgement,
+  'guest.route.failed': acknowledgement,
+  'guest.route.removed': acknowledgement,
+  // A timeout is binding_uncertain, never proof of failure: retry/check the same authenticated key.
+  'guest.admission.bind': binding,
+  'guest.admission.check': binding,
+} as const;
+
+/** Host targets only its authenticated guest Bridge. Never send these through broadcast Events. */
+export const guestBridgeEventSchemas = {
+  'guest.route.register': z.strictObject({ requestId, ...route }),
+  'guest.route.remove': z.strictObject({ requestId, ...admission, routeId: routeIdSchema }),
+} as const;
+export type GuestOwnerMethodName = keyof typeof guestOwnerMethodSchemas;
+export type GuestOwnerParams<M extends GuestOwnerMethodName> = z.infer<(typeof guestOwnerMethodSchemas)[M]>;
+export type GuestOwnerResults = { [M in GuestOwnerMethodName]: z.infer<(typeof guestOwnerResultSchemas)[M]> };
+export type GuestBridgeMethodName = keyof typeof guestBridgeMethodSchemas;
+export type GuestBridgeParams<M extends GuestBridgeMethodName> = z.infer<(typeof guestBridgeMethodSchemas)[M]>;
+export type GuestBridgeResults = { [M in GuestBridgeMethodName]: z.infer<(typeof guestBridgeResultSchemas)[M]> };
+export type GuestBridgeEvents = { [E in keyof typeof guestBridgeEventSchemas]: z.infer<(typeof guestBridgeEventSchemas)[E]> };
