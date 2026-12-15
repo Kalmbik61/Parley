@@ -48,7 +48,7 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
       state.guest = { proof, guestKey };
       open(state);
     },
-    async request(ref: GuestSessionRef, raw: GuestClientMessage, guest?: Guest): Promise<GuestServerMessage> {
+    async request(ref: GuestSessionRef, raw: GuestClientMessage, guest?: Guest, expectedPhase?: 'preparation' | 'shared' | 'continuation'): Promise<GuestServerMessage> {
       try {
         if (Buffer.byteLength(JSON.stringify(raw)) > GUEST_PAYLOAD_MAX_BYTES) return { type: 'guest.error', code: 'too_large' };
         const message = guestClientMessageSchema.parse(raw);
@@ -61,9 +61,17 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
           const author = { kind: guest ? 'guest' as const : 'owner' as const, name: guest ? store.resume(guest.proof, guest.guestKey).guestName : options.ownerName(ref) };
           const preview = { type: 'chat.history', messages: [{ ...message, type: 'chat.message', clientMsgId: undefined, author, id: 'x'.repeat(36), seq: Number.MAX_SAFE_INTEGER, delivery: 'interrupted' }], nextSeq: Number.MAX_SAFE_INTEGER, hasMore: false };
           if (Buffer.byteLength(JSON.stringify(preview)) > GUEST_PAYLOAD_MAX_BYTES) return { type: 'guest.error', code: 'too_large' };
-          const append = () => store.append({ author,
-            clientMsgId: message.clientMsgId, text: message.text, attachmentIds: message.attachmentIds, queued: true,
-            ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }) }, guest?.proof, guest?.guestKey);
+          const append = () => {
+            if (!guest && expectedPhase !== undefined) {
+              const current = store.state();
+              const phase = current.state === 'revoked' || current.state === 'closed' ? 'continuation'
+                : current.sharedSeq === null ? 'preparation' : 'shared';
+              if (phase !== expectedPhase) throw new Error('guest-phase-changed');
+            }
+            return store.append({ author,
+              clientMsgId: message.clientMsgId, text: message.text, attachmentIds: message.attachmentIds, queued: true,
+              ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }) }, guest?.proof, guest?.guestKey);
+          };
           if (message.attachmentIds.length > 0 && !state.attachments) return unavailable();
           const accepted = message.attachmentIds.length > 0 ? await state.attachments!.publish(message.attachmentIds, append, guest) : append();
           response = { type: 'chat.ack', clientMsgId: message.clientMsgId, id: accepted.id, seq: accepted.seq, ...(accepted.delivery === undefined ? {} : { delivery: accepted.delivery }) };

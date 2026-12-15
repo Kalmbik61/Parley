@@ -1,0 +1,181 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { GuestChatMessage, GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
+import { refKey, type SessionRef } from '@parley/protocol';
+import type { ParleyBridge } from '../../shared/bridge.js';
+import { setAppLocale } from '../../shared/app-locale.js';
+import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { useFeedStore, resetFeedStoreForTests } from './store.js';
+import { useHostStore } from '../store/host.js';
+import { useUiStore } from '../store/ui.js';
+import { GuestOwnerConversation } from './GuestOwnerConversation.js';
+
+const conversation = vi.hoisted(() => ({ real: false, props: null as null | {
+  exchange: (message: GuestClientMessage) => Promise<GuestServerMessage>;
+  disabled: boolean; sharedSeq: number | null; closedSeq: number | null; recoverTransport: () => Promise<void>;
+} }));
+vi.mock('./GuestConversation.js', async () => {
+  const actual = await vi.importActual<typeof import('./GuestConversation.js')>('./GuestConversation.js');
+  return {
+    GuestConversation: (props: NonNullable<typeof conversation.props>) => {
+      conversation.props = props;
+      if (conversation.real) return <actual.GuestConversation {...props} language="en" author="owner" />;
+      return <div data-testid="owner-conversation" data-disabled={String(props.disabled)} />;
+    },
+  };
+});
+vi.mock('../components/dialogs/GuestAccess.js', () => ({ GuestAccessBar: () => <div data-testid="guest-access-bar" /> }));
+
+const REF: SessionRef = { projectPath: '/tmp/synthetic', workId: 'w-test', sessionId: 's-test' };
+const row = (seq: number, text: string): GuestChatMessage => ({ type: 'chat.message', id: `row_${seq}`, seq, text, author: { kind: 'agent', name: 'Agent' }, attachmentIds: [] });
+let bridge: ReturnType<typeof createFakeBridge>;
+let status: Awaited<ReturnType<ParleyBridge['guest']['status']>>;
+let request: ReturnType<typeof vi.fn>;
+const view = () => <GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="claude" />;
+
+beforeEach(() => {
+  conversation.props = null;
+  conversation.real = false;
+  resetFeedStoreForTests();
+  setAppLocale('en');
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function () { return this.getAttribute('data-testid') === 'chat-feed' ? 600 : 0; });
+  bridge = createFakeBridge();
+  status = { state: 'prepared', sharedSeq: null, closedSeq: null, result: { state: 'none' }, continuation: { available: true } };
+  request = vi.fn(async ({ message }: { message: GuestClientMessage }): Promise<GuestServerMessage> => {
+    if (message.type === 'chat.history') return { type: 'chat.history', messages: [row(1, 'private'), row(2, 'joined'), row(3, 'shared'), row(4, 'ended'), row(5, 'continuation')], nextSeq: 5, hasMore: false };
+    return { type: 'chat.ack', clientMsgId: 'client', id: 'accepted', seq: 6 };
+  });
+  Object.assign(bridge, { guest: { status: vi.fn(async () => status), request } });
+  useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: ['feed.decide'] } });
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); resetFeedStoreForTests(); });
+
+describe('Guest owner phases', () => {
+  it('marks the local feed visible for resynchronization and releases visibility on unmount', () => {
+    const rendered = render(view());
+    expect(useUiStore.getState().visibleSessionRefs[refKey(REF)]).toBe(true);
+    rendered.unmount();
+    expect(useUiStore.getState().visibleSessionRefs[refKey(REF)]).toBeUndefined();
+  });
+
+  it('passes the full owner journal and exact sequence boundaries to the one shared renderer', async () => {
+    status = { ...status, state: 'revoked', sharedSeq: 2, closedSeq: 5 };
+    render(view());
+    await screen.findByTestId('owner-conversation');
+    const history = { type: 'chat.history', afterSeq: 0, limit: 100 } as const;
+    const response = await conversation.props!.exchange(history);
+    expect(response).toMatchObject({ messages: [row(1, 'private'), row(2, 'joined'), row(3, 'shared'), row(4, 'ended'), row(5, 'continuation')], nextSeq: 5, hasMore: false });
+    expect(conversation.props).toMatchObject({ sharedSeq: 2, closedSeq: 5, disabled: false });
+    expect(screen.getAllByTestId('owner-conversation')).toHaveLength(1);
+    expect(screen.getByTestId('guest-access-bar')).toBeTruthy();
+  });
+
+  it('keeps exchange stable within a phase and binds sends to the phase where the draft began', async () => {
+    const rendered = render(view());
+    await screen.findByTestId('owner-conversation');
+    const exchange = conversation.props!.exchange;
+    const message: GuestClientMessage = { type: 'chat.send', clientMsgId: 'client', text: '/exit @/tmp/synthetic', attachmentIds: [] };
+    await exchange(message);
+    expect(request).toHaveBeenCalledWith({ ref: REF, message, expectedPhase: 'preparation' });
+    expect(bridge.calls.some(call => call.method === 'pty.send')).toBe(false);
+    rendered.rerender(view());
+    expect(conversation.props!.exchange).toBe(exchange);
+    status = { ...status, state: 'shared', sharedSeq: 2 };
+    fireEvent.focus(window);
+    await waitFor(() => expect(conversation.props!.sharedSeq).toBe(2));
+    expect(conversation.props!.exchange).not.toBe(exchange);
+    const sharedExchange = conversation.props!.exchange;
+    const beforeOldSend = request.mock.calls.length;
+    expect(await exchange(message)).toEqual({ type: 'guest.error', code: 'unavailable' });
+    expect(request).toHaveBeenCalledTimes(beforeOldSend);
+    await sharedExchange(message);
+    expect(request).toHaveBeenLastCalledWith({ ref: REF, message, expectedPhase: 'shared' });
+    expect(conversation.props!.disabled).toBe(false);
+    status = { ...status, state: 'closed', closedSeq: 5, continuation: { available: false } };
+    fireEvent.focus(window);
+    await waitFor(() => expect(conversation.props!.disabled).toBe(true));
+    const count = request.mock.calls.length;
+    expect(await exchange(message)).toEqual({ type: 'guest.error', code: 'unavailable' });
+    expect(request).toHaveBeenCalledTimes(count);
+    expect(conversation.props!.exchange).not.toBe(sharedExchange);
+  });
+
+  it('fails closed when status is unavailable, without a PTY fallback', async () => {
+    vi.mocked(bridge.guest.status).mockRejectedValue(new Error('synthetic failure'));
+    render(view());
+    await screen.findByRole('alert');
+    expect(screen.queryByTestId('owner-conversation')).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('keeps permission decisions local and excludes tool data from the shared transport', async () => {
+    status = { ...status, state: 'shared', sharedSeq: 2 };
+    const decide = vi.spyOn(useFeedStore.getState(), 'decide').mockResolvedValue();
+    act(() => useFeedStore.setState({ feeds: { [refKey(REF)]: { revision: 1, mode: null, decisions: 'window', status: 'ready', items: [{
+      id: 'permission', cardId: 'permission', at: '2026-01-01T00:00:00Z', kind: 'permission', state: 'pending', toolUseId: null,
+      toolName: 'Bash', toolInput: { command: 'synthetic local command' }, suggestions: [], notified: false,
+    }] } } }));
+    render(view());
+    await screen.findByTestId('owner-conversation');
+    fireEvent.click(within(screen.getByTestId('guest-owner-local-feed')).getByRole('button', { name: 'Allow' }));
+    expect(decide).toHaveBeenCalledWith(REF, 'permission', { kind: 'permission', behavior: 'allow' }, undefined);
+    expect(request).not.toHaveBeenCalled();
+  });
+  it('rechecks status before replacing the transport and preserves its phase', async () => {
+    render(view());
+    await screen.findByTestId('owner-conversation');
+    const original = conversation.props!.exchange;
+    await act(async () => { await conversation.props!.recoverTransport(); });
+    expect(conversation.props!.exchange).not.toBe(original);
+    const send: GuestClientMessage = { type: 'chat.send', clientMsgId: 'retry', text: 'Synthetic retry', attachmentIds: [] };
+    expect(await original(send)).toEqual({ type: 'guest.error', code: 'unavailable' });
+    await conversation.props!.exchange(send);
+    expect(request).toHaveBeenLastCalledWith({ ref: REF, message: send, expectedPhase: 'preparation' });
+    const recovered = conversation.props!.exchange;
+    vi.mocked(bridge.guest.status).mockRejectedValueOnce(new Error('synthetic offline'));
+    await act(async () => { await expect(conversation.props!.recoverTransport()).rejects.toThrow(); });
+    expect(conversation.props!.exchange).toBe(recovered);
+    expect(conversation.props!.disabled).toBe(true);
+  });
+
+  it('refuses recovery when the owner phase changed during the failed upload', async () => {
+    render(view());
+    await screen.findByTestId('owner-conversation');
+    const original = conversation.props!.exchange;
+    status = { ...status, state: 'shared', sharedSeq: 2 };
+    await act(async () => { await expect(conversation.props!.recoverTransport()).rejects.toThrow(); });
+    expect(await original({ type: 'attachment.start', attachmentId: 'synthetic', mime: 'text/plain', size: 1 })).toEqual({ type: 'guest.error', code: 'unavailable' });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('retries a lost upload ACK through the real conversation and the same owner bridge', async () => {
+    conversation.real = true;
+    let loseAck = true;
+    request.mockImplementation(async ({ message }: { message: GuestClientMessage }): Promise<GuestServerMessage> => {
+      if (message.type === 'chat.history') return { type: 'chat.history', messages: [], nextSeq: message.afterSeq, hasMore: false };
+      if (message.type === 'chat.send') return { type: 'chat.ack', clientMsgId: message.clientMsgId, id: 'accepted', seq: 1 };
+      if ('attachmentId' in message) {
+        if (message.type === 'attachment.chunk' && loseAck) { loseAck = false; throw new Error('synthetic lost ACK'); }
+        return { type: 'attachment.ack', attachmentId: message.attachmentId, index: message.type === 'attachment.start' ? 0 : 1 };
+      }
+      throw new Error('unexpected request');
+    });
+    render(view());
+    await screen.findByRole('textbox', { name: 'Message' });
+    const file = new File(['ABC'], 'Synthetic.txt', { type: 'text/plain' });
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => new Uint8Array([65, 66, 67]).buffer });
+    fireEvent.change(screen.getByLabelText('Attach files'), { target: { files: [file] } });
+    await screen.findByRole('button', { name: 'Preview Synthetic.txt' });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Synthetic owner retry' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(request.mock.calls.filter(([input]) => input.message.type === 'chat.send')).toHaveLength(1));
+    const starts = request.mock.calls.filter(([input]) => input.message.type === 'attachment.start').map(([input]) => input.message);
+    const chunks = request.mock.calls.filter(([input]) => input.message.type === 'attachment.chunk').map(([input]) => input.message);
+    expect(starts).toHaveLength(2); expect(starts[1]).toEqual(starts[0]);
+    expect(chunks).toHaveLength(2); expect(chunks[1]).toEqual(chunks[0]);
+    expect(bridge.guest.status).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls.find(([input]) => input.message.type === 'chat.send')?.[0]).toMatchObject({ expectedPhase: 'preparation', message: { attachmentIds: [starts[0].attachmentId] } });
+  });
+
+});

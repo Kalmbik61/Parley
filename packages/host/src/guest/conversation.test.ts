@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { addSession, closeWorkDb, createGuestStore, createWork, registerPreparedGuestSession, updateMap, workPaths } from '@parley/core';
 import type { GuestSessionRef } from '@parley/core';
 import { createGuestConversation } from './conversation.js';
+import * as guestAttachments from './attachments.js';
 import { guestTurnText } from './turns.js';
 import type { GuestSend, GuestTurnInput } from './turns.js';
 import { GUEST_ATTACHMENT_MAX_BYTES, GUEST_CHUNK_MAX_BYTES, guestServerMessageSchema } from '@parley/protocol/remote';
@@ -22,7 +23,7 @@ beforeEach(async () => {
   await updateMap(projectPath, map.work.id, m => { sessionId = addSession(m, { provider: 'claude', label: 'Synthetic', task: '' }).id; });
   ref = registerPreparedGuestSession({ projectPath, workId: map.work.id, sessionId });
 });
-afterEach(async () => { closeWorkDb(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
+afterEach(async () => { closeWorkDb(); vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 const sendMessage = (clientMsgId: string, text = 'same') => ({ type: 'chat.send' as const, clientMsgId, text, attachmentIds: [] });
 const options = (send = vi.fn<GuestSend>(async () => 'submitted')) => ({ send, ownerName: () => 'Server owner', agentName: () => 'Server agent' });
 const bind = (conversation: ReturnType<typeof createGuestConversation>) => {
@@ -251,6 +252,62 @@ async function uploadAttachment(conversation: ReturnType<typeof createGuestConve
   }
   expect(await conversation.request(ref, { type: 'attachment.complete', attachmentId: id }, guest)).toMatchObject({ type: 'attachment.ack', index: count });
 }
+
+it.each([
+  ['preparation', false], ['preparation', true], ['shared', false], ['shared', true],
+] as const)('refuses an owner draft crossing %s before append (attachment: %s)', async (phase, withFile) => {
+  const config = options();
+  let changePhase = () => {};
+  if (withFile) {
+    const create = guestAttachments.createGuestAttachmentStore;
+    vi.spyOn(guestAttachments, 'createGuestAttachmentStore').mockImplementation((...args) => {
+      const attachments = create(...args);
+      return { ...attachments, publish: async (ids, append, guest) => {
+        await Promise.resolve();
+        return attachments.publish(ids, () => { changePhase(); return append(); }, guest);
+      } };
+    });
+  }
+  const conversation = createGuestConversation({ ...config, containsSecret: () => false,
+    ownerName: () => { if (!withFile) changePhase(); return 'Server owner'; } });
+  const store = createGuestStore(ref);
+  if (phase === 'shared') bind(conversation);
+  if (withFile) await uploadAttachment(conversation, 'private-draft', Buffer.from('synthetic private file'));
+  changePhase = () => { if (phase === 'preparation') bind(conversation); else store.revoke(); };
+  const message = { ...sendMessage('phase-draft', 'Synthetic private draft'), attachmentIds: withFile ? ['private-draft'] : [] };
+  expect(await conversation.request(ref, message, undefined, phase)).toEqual({ type: 'guest.error', code: 'unavailable' });
+  expect(store.history().some(row => row.text === message.text)).toBe(false);
+  expect(store.history(0, 100, 'guest').some(row => row.attachmentIds.includes('private-draft'))).toBe(false);
+  expect(store.queue()).toEqual([]);
+  expect(config.send).not.toHaveBeenCalled();
+  if (phase === 'preparation') {
+    const admission = store.currentAdmission()!;
+    expect(await conversation.request(ref, { type: 'attachment.get', attachmentId: 'private-draft' }, { proof: admission, guestKey: key }))
+      .toEqual({ type: 'guest.error', code: 'unavailable' });
+  }
+});
+
+it.each([
+  ['preparation', false], ['preparation', true], ['shared', false], ['shared', true], ['continuation', false], ['continuation', true],
+] as const)('accepts an owner draft in its %s phase (attachment: %s)', async (phase, withFile) => {
+  const config = options();
+  const conversation = createGuestConversation({ ...config, containsSecret: () => false, canSend: () => false });
+  const store = createGuestStore(ref);
+  if (phase === 'shared') bind(conversation);
+  if (phase === 'continuation') store.revoke();
+  if (withFile) await uploadAttachment(conversation, 'phase-file', Buffer.from('synthetic phase file'));
+  const message = { ...sendMessage('phase-match'), attachmentIds: withFile ? ['phase-file'] : [] };
+  expect(await conversation.request(ref, message, undefined, phase)).toMatchObject({ type: 'chat.ack', delivery: 'queued' });
+  expect(store.history().find(row => row.text === message.text)).toMatchObject({ author: { kind: 'owner', name: 'Server owner' }, attachmentIds: message.attachmentIds });
+  expect(store.history(0, 100, 'guest').some(row => row.text === message.text)).toBe(phase === 'shared');
+  if (phase === 'shared') {
+    store.revoke();
+    const history = store.history();
+    expect(await conversation.request(ref, message, undefined, phase)).toEqual({ type: 'guest.error', code: 'unavailable' });
+    expect(store.history()).toEqual(history);
+    expect(config.send).not.toHaveBeenCalled();
+  }
+});
 
 it('publishes attachment ids once and gives only the CLI verified Host locators', async () => {
   await prepareAttachmentAttempt();

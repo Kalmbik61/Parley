@@ -1,0 +1,142 @@
+import { useEffect, useMemo, useState } from 'react';
+import { refKey, type SessionRef } from '@parley/protocol';
+import type { GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
+import type { ParleyBridge } from '../../shared/bridge.js';
+import { appI18n } from '../../shared/app-locale.js';
+import type { TerminalTab } from '../lib/feed-view.js';
+import { useUiStore } from '../store/ui.js';
+import { GuestAccessBar } from '../components/dialogs/GuestAccess.js';
+import { ChatEnvContext, type ChatEnv } from './chat-env.js';
+import { ChatToolbar } from './ChatToolbar.js';
+import { FeedList } from './FeedList.js';
+import { GuestConversation } from './GuestConversation.js';
+import { ImagePreviewHost } from './ImagePreview.js';
+import { useFeedStore } from './store.js';
+import { useFeed } from './use-feed.js';
+
+type Status = Awaited<ReturnType<ParleyBridge['guest']['status']>>;
+type Phase = 'preparation' | 'shared' | 'continuation';
+const phaseOf = (status: Status | null): Phase => status?.state === 'revoked' || status?.state === 'closed' ? 'continuation'
+  : status?.sharedSeq == null ? 'preparation' : 'shared';
+interface Props {
+  sessionRef: SessionRef;
+  bridge: ParleyBridge;
+  workKey: string;
+  tab: TerminalTab;
+  provider: string;
+  visible: boolean;
+  live: boolean;
+}
+const NO_ITEMS: readonly never[] = [];
+const unavailable = (): GuestServerMessage => ({ type: 'guest.error', code: 'unavailable' });
+
+/** The owner reads the full G10 journal; raw tools and approval controls stay local. */
+export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provider, visible, live }: Props): JSX.Element {
+  const key = refKey(sessionRef);
+  const scope = useMemo(() => ({ ref: sessionRef, status: null as Status | null, ready: false, live, generation: 0 }), [bridge, key]);
+  scope.live = live;
+  const [transportRevision, setTransportRevision] = useState(0);
+  const [snapshot, setSnapshot] = useState<{ scope: typeof scope; status: Status | null; error: boolean }>();
+  const status = snapshot?.scope === scope ? snapshot.status : null;
+  const failed = snapshot?.scope === scope && snapshot.error;
+  const phase = phaseOf(status);
+  const language = appI18n.locale;
+  const ru = language === 'ru';
+  const feed = useFeed(sessionRef);
+  const localItems = useMemo(() => (feed?.items ?? NO_ITEMS).filter(item => item.kind !== 'prompt' && item.kind !== 'text' && item.kind !== 'turn'), [feed?.items]);
+  const env = useMemo<ChatEnv>(() => ({ bridge, sessionRef: scope.ref, provider, workKey, tabId: tab.id,
+    readOnly: !live, cardsInTerminal: feed?.decisions === 'terminal' }), [bridge, scope, provider, workKey, tab.id, live, feed?.decisions]);
+
+  useEffect(() => {
+    useUiStore.getState().setSessionVisible(key, visible);
+  }, [key, visible]);
+  useEffect(() => () => useUiStore.getState().setSessionVisible(key, false), [key]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let loading = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      if (loading || cancelled) return;
+      loading = true;
+      clearTimeout(timer);
+      try {
+        const next = await bridge.guest.status({ ref: scope.ref });
+        if (cancelled) return;
+        scope.status = next;
+        scope.ready = next.sharedSeq !== undefined && next.closedSeq !== undefined;
+        setSnapshot({ scope, status: next, error: !scope.ready });
+      } catch {
+        if (!cancelled) {
+          scope.ready = false;
+          setSnapshot({ scope, status: scope.status, error: true });
+        }
+      } finally {
+        loading = false;
+        if (!cancelled && visible) timer = setTimeout(() => { void load(); }, 1500);
+      }
+    };
+    const refresh = () => { void load(); };
+    refresh();
+    if (visible) window.addEventListener('focus', refresh);
+    return () => { cancelled = true; clearTimeout(timer); window.removeEventListener('focus', refresh); };
+  }, [bridge, scope, visible]);
+
+  const recoverTransport = useMemo(() => async (): Promise<void> => {
+    try {
+      const next = await bridge.guest.status({ ref: scope.ref });
+      scope.status = next;
+      scope.ready = next.sharedSeq !== undefined && next.closedSeq !== undefined;
+      setSnapshot({ scope, status: next, error: !scope.ready });
+      if (!scope.ready || !scope.live || phaseOf(next) !== phase || next.state === 'closed'
+        || next.result.state !== 'none' || !next.continuation.available) throw new Error('conversation recovery unavailable');
+      // Local RPC responses are correlated; a fresh, phase-checked exchange can replay the same upload.
+      scope.generation++;
+      setTransportRevision(value => value + 1);
+    } catch (error) {
+      scope.ready = false;
+      setSnapshot({ scope, status: scope.status, error: true });
+      throw error;
+    }
+  }, [bridge, scope, phase]);
+  const exchange = useMemo(() => {
+    const generation = scope.generation;
+    return async (message: GuestClientMessage): Promise<GuestServerMessage> => {
+      if (generation !== scope.generation) return unavailable();
+      const current = scope.status;
+      const reading = message.type === 'chat.history' || message.type === 'guest.resume' || message.type === 'attachment.get';
+      if (!reading && message.type !== 'attachment.cancel' && (!scope.ready || !scope.live || phaseOf(current) !== phase || current?.state === 'closed'
+        || current?.result.state !== 'none' || !current.continuation.available)) return unavailable();
+      return bridge.guest.request({ ref: scope.ref, message, ...(message.type === 'chat.send' ? { expectedPhase: phase } : {}) });
+    };
+  }, [bridge, scope, phase, transportRevision]);
+
+  const writable = live && !failed && status?.state !== 'closed' && status?.result.state === 'none' && status.continuation.available;
+  return (
+    <div data-testid="guest-owner-chat" className="flex h-full min-h-0 min-w-0 flex-col">
+      <ChatToolbar workKey={workKey} tabId={tab.id} view="chat" available provider={provider} />
+      <GuestAccessBar sessionRef={scope.ref} />
+      {failed ? <p role="alert" className="px-3 py-2 text-sm">{ru ? 'Не удалось проверить границы и доступность чата. Отправка приостановлена.' : 'Could not verify chat boundaries and availability. Sending is paused.'}</p> : null}
+      {status === null && !failed ? <p role="status">{ru ? 'Загрузка гостевого чата…' : 'Loading guest conversation…'}</p> : null}
+      <div className="flex min-h-0 flex-1 flex-col">
+        {status !== null && status.sharedSeq !== undefined && status.closedSeq !== undefined ? (
+          <div className="min-h-0 flex-1">
+            <GuestConversation key={phase} exchange={exchange} recoverTransport={recoverTransport} language={language} author="owner" visible={visible} disabled={!writable}
+              sharedSeq={status.sharedSeq} closedSeq={status.closedSeq} />
+          </div>
+        ) : null}
+        <ChatEnvContext.Provider value={env}>
+          <details open={localItems.some(item => (item.kind === 'permission' || item.kind === 'question' || item.kind === 'plan') && item.state === 'pending')} data-testid="guest-owner-local-feed" className="max-h-[45%] shrink-0 overflow-y-auto border-t border-border">
+            <summary className="cursor-pointer px-3 py-2 text-sm">{ru ? 'Локальные инструменты и разрешения · только владелец' : 'Local tools and permissions · owner only'}</summary>
+            <div className="flex h-72 min-h-0 flex-col">
+              <ImagePreviewHost bridge={bridge} sessionKey={key} visible={visible}>
+                <FeedList items={localItems} queued={[]} note={feed?.status === 'error' ? (ru ? 'Не удалось загрузить локальную ленту' : 'Could not load local feed') : null}
+                  {...(feed?.status === 'error' ? { onRetry: () => useFeedStore.getState().retry(scope.ref) } : {})} />
+              </ImagePreviewHost>
+            </div>
+          </details>
+        </ChatEnvContext.Provider>
+      </div>
+    </div>
+  );
+}

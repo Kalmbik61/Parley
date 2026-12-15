@@ -24,7 +24,7 @@ const routeFields = (a: GuestAdmission) => ({ admissionId: a.admissionId, genera
 
 export interface GuestConversation {
   onBound(ref: GuestSessionRef, proof: GuestAdmissionProof, guestKey: string): void;
-  request(ref: GuestSessionRef, message: GuestClientMessage, guest?: { proof: GuestAdmissionProof; guestKey: string }): Promise<GuestServerMessage>;
+  request(ref: GuestSessionRef, message: GuestClientMessage, guest?: { proof: GuestAdmissionProof; guestKey: string }, expectedPhase?: 'preparation' | 'shared' | 'continuation'): Promise<GuestServerMessage>;
 }
 
 const fixtureReply = (message: GuestClientMessage): GuestServerMessage => message.type === 'guest.hello'
@@ -212,7 +212,7 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         return method === 'guest.sessions.status' ? options.lifecycle.status(ref) : options.lifecycle.finish(ref);
       }
       if (method === 'guest.chat.request') {
-        const { ref, message } = guestOwnerMethodSchemas[method].parse(raw);
+        const { ref, message, expectedPhase } = guestOwnerMethodSchemas[method].parse(raw);
         const target = resolve(ref);
         const history = message.type === 'chat.history' || message.type === 'guest.resume' || message.type === 'attachment.get';
         const revoked = target.store.state().state === 'revoked';
@@ -220,7 +220,7 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         if (continuation?.available === false) throw new HostError('conflict', continuation.reason ?? 'This CLI cannot be continued safely');
         const privateContinuation = continuation?.available === true;
         if (!history && !privateContinuation) { const checked = verify(ref); if (checked) await checked; }
-        const result = options.conversation ? await options.conversation.request(target.ref, message) : fixtureReply(message);
+        const result = options.conversation ? await options.conversation.request(target.ref, message, undefined, expectedPhase) : fixtureReply(message);
         if (!history && !privateContinuation) { const deliveryCheck = verify(ref); if (deliveryCheck) await deliveryCheck; }
         if (findGuestSession(ref)?.instanceId !== target.ref.instanceId) throw unavailable();
         return conversationReply(result);

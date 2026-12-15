@@ -77,7 +77,7 @@ export const guestSessionStatusSchema = z.strictObject({
 /** Owner only. A prepared local guest record must exist; create/replace await the matching registration ack.
  * The returned URL is ephemeral and must not be broadcast, logged or persisted. Replace is pre-bind only. */
 export const guestOwnerMethodSchemas = {
-  'guest.chat.request': z.strictObject({ ref, message: guestClientMessageSchema }),
+  'guest.chat.request': z.strictObject({ ref, message: guestClientMessageSchema, expectedPhase: z.enum(['preparation', 'shared', 'continuation']).optional() }),
   'guest.sessions.availability': guestSessionChoiceSchema,
   'guest.sessions.create': guestSessionCreateSchema,
   'guest.sessions.status': z.strictObject({ ref }),

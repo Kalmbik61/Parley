@@ -27,6 +27,7 @@
     "@parley/host": "workspace:*",
     "@parley/protocol": "workspace:*",
     "@parley/remote": "workspace:*",
+    "@parley/remote-client": "workspace:*",
     "qrcode": "1.5.4",
     "ssh2": "1.17.0"
   },
