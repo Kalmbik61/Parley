@@ -2,6 +2,7 @@ import { access } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import type { SessionRef } from '@parley/protocol';
 import { startGuestDemo } from './guest-demo.js';
+import { CABINET_ORIGIN } from './guest-demo-network.mjs';
 
 // Invitations and tab credentials must never enter Playwright artifacts.
 test.use({ trace: 'off', screenshot: 'off', video: 'off', actionTimeout: 15_000, navigationTimeout: 30_000 });
@@ -38,6 +39,34 @@ async function send(page: Page, text: string): Promise<void> {
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(log(page)).toContainText(`Synthetic reply to`, { timeout: 45_000 });
   await expect(log(page)).toContainText(text);
+}
+
+for (const entryWidth of [375, 1280]) {
+  test(`first browser frame after entering at ${entryWidth}px and chatting without viewport commands`, async () => {
+    test.setTimeout(120_000);
+    const demo = await startGuestDemo({ headless: true });
+    try {
+      const page = demo.guest.page;
+      await page.setViewportSize({ width: entryWidth, height: 812 });
+      const ref = await demo.stand.prepare({ label: 'Synthetic first browser frame' });
+      const invitation = await demo.stand.rpc('guest.invite.create', {
+        ref, guestName: 'Synthetic browser guest', expiresAt: Date.now() + 300_000, webOrigin: demo.network.webOrigin,
+        browser: { startUrl: CABINET_ORIGIN + '/', allowedOrigins: [CABINET_ORIGIN] },
+      });
+      await demo.openInvitation(invitation.url);
+      await enter(page);
+      await expect(status(page)).toHaveText('Connected', { timeout: 30_000 });
+      await send(page, 'Synthetic first browser message');
+      await send(page, 'Synthetic second browser message');
+      await expect(log(page).locator('[data-author="agent"]')).toHaveCount(2, { timeout: 45_000 });
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const image = page.getByRole('img', { name: 'Remote page', exact: true });
+      await expect(image).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByRole('button', { name: 'Control page', exact: true })).toBeEnabled();
+      expect(await image.evaluate(node => (node as HTMLCanvasElement).width)).toBeGreaterThan(0);
+      expect(await image.evaluate(node => (node as HTMLCanvasElement).height)).toBeGreaterThan(0);
+    } finally { await demo.close(); }
+  });
 }
 
 test('a real transport outage preserves the tab key, draft and shared history without duplicates', async () => {
