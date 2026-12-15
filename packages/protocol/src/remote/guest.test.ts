@@ -87,8 +87,8 @@ it('defines capability negotiation, entry, recovery and pre-acceptance overload'
     { type: 'attachment.chunk', attachmentId: 'a1', index: 0, data: 'AQID' },
     { type: 'attachment.complete', attachmentId: 'a1' }, { type: 'attachment.get', attachmentId: 'a1' },
     { type: 'browser.open', url: 'https://example.test/' },
-    { type: 'browser.navigate', pageId: 'p1', url: 'https://example.test/' },
-    { type: 'browser.close', pageId: 'p1' }, { type: 'browser.resize', pageId: 'p1', width: 800, height: 600 },
+    { type: 'browser.navigate', pageId: 'p1', geometryId: 'g1', url: 'https://example.test/' },
+    { type: 'browser.close', pageId: 'p1', geometryId: 'g1' }, { type: 'browser.resize', pageId: 'p1', geometryId: 'g1', width: 800, height: 600 },
     { type: 'browser.input', pageId: 'p1', geometryId: 'g1', action: { kind: 'key', phase: 'up', key: 'Enter' } },
     { type: 'browser.visibility', visible: false }]) {
     expect(remote.guestClientMessageSchema.safeParse(value).success, JSON.stringify(value)).toBe(true);

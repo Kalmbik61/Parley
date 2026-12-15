@@ -11,3 +11,4 @@ export * from './voice.js';
 export * from './cards.js';
 
 export * from './guest.js';
+export * from './guest-frame.js';

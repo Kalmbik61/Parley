@@ -20,6 +20,7 @@ export const GUEST_ERROR_CODES = [
   'binding_uncertain', 'already_bound', 'bad_request', 'too_large', 'not_found', 'rate_limited',
 ] as const;
 export const guestErrorCodeSchema = z.enum(GUEST_ERROR_CODES);
+export type GuestErrorCode = z.infer<typeof guestErrorCodeSchema>;
 export const guestStateSchema = z.enum(['prepared', 'invited', 'pending', 'active', 'revoked', 'expired', 'replacement_required']);
 
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -39,6 +40,14 @@ const webUrl = z.string().max(4096).refine(value => {
 const page = { pageId: guestOpaqueIdSchema };
 const geometry = { ...page, geometryId: guestOpaqueIdSchema };
 const dimensions = { width: z.number().int().min(1).max(4096), height: z.number().int().min(1).max(4096) };
+const coordinate = z.number().min(0).max(4096);
+const position = { x: coordinate, y: coordinate };
+const diagnosticEntry = z.strictObject({
+  id: guestOpaqueIdSchema, kind: z.enum(['network', 'console']),
+  method: z.string().min(1).max(32).optional(), url: webUrl.optional(),
+  status: z.number().int().min(0).max(599).optional(),
+  durationMs: z.number().min(0).max(86400000).optional(), text: text.optional(), body: text.optional(),
+});
 const attachment = { attachmentId: guestOpaqueIdSchema };
 const mime = z.enum(['image/png', 'image/jpeg', 'text/plain', 'application/json']);
 const input = z.discriminatedUnion('kind', [
@@ -46,6 +55,11 @@ const input = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('wheel'), x: z.number().min(0).max(4096), y: z.number().min(0).max(4096), deltaX: z.number().min(-4096).max(4096), deltaY: z.number().min(-4096).max(4096) }),
   z.strictObject({ kind: z.literal('key'), phase: z.enum(['down', 'up']), key: z.string().min(1).max(64) }),
   z.strictObject({ kind: z.literal('text'), text: text.min(1) }),
+  z.strictObject({
+    kind: z.literal('touch'), phase: z.enum(['start', 'move', 'end', 'cancel']),
+    points: z.array(z.strictObject({ id: z.number().int().min(0).max(9), ...position })).max(10),
+  }).refine(value => new Set(value.points.map(point => point.id)).size === value.points.length
+    && ((value.phase !== 'start' && value.phase !== 'move') || value.points.length > 0), 'invalid touch points'),
   z.strictObject({ kind: z.literal('reset') }),
 ]);
 
@@ -63,10 +77,19 @@ export const guestClientMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('attachment.cancel'), ...attachment }),
   z.strictObject({ type: z.literal('attachment.get'), ...attachment, index: seq.optional() }),
   z.strictObject({ type: z.literal('browser.open'), url: webUrl }),
-  z.strictObject({ type: z.literal('browser.navigate'), ...page, url: webUrl }),
-  z.strictObject({ type: z.literal('browser.close'), ...page }),
-  z.strictObject({ type: z.literal('browser.resize'), ...page, ...dimensions }),
+  z.strictObject({ type: z.literal('browser.navigate'), ...geometry, url: webUrl }),
+  z.strictObject({ type: z.literal('browser.close'), ...geometry }),
+  z.strictObject({ type: z.literal('browser.resize'), ...geometry, ...dimensions }),
+  z.strictObject({ type: z.literal('browser.select'), ...geometry }),
+  z.strictObject({ type: z.literal('browser.back'), ...geometry }),
+  z.strictObject({ type: z.literal('browser.forward'), ...geometry }),
+  z.strictObject({ type: z.literal('browser.reload'), ...geometry }),
+  z.strictObject({ type: z.literal('browser.find'), ...geometry, text, forward: z.boolean() }),
+  z.strictObject({ type: z.literal('browser.zoom'), ...geometry, factor: z.number().min(0.25).max(5) }),
+  z.strictObject({ type: z.literal('browser.emulate'), ...geometry, mobile: z.boolean(), ...dimensions }),
   z.strictObject({ type: z.literal('browser.input'), ...geometry, action: input }),
+  z.strictObject({ type: z.literal('browser.capture'), ...geometry, enabled: z.boolean() }),
+  z.strictObject({ type: z.literal('browser.pick'), ...geometry, ...position }),
   z.strictObject({ type: z.literal('browser.visibility'), visible: z.boolean() }),
   z.strictObject({ type: z.literal('browser.ack'), ...geometry, seq }),
 ]).refine(fitsPayload, 'Guest JSON payload exceeds 60000 bytes');
@@ -101,7 +124,24 @@ export const guestServerMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('attachment.chunk'), ...attachment, index: seq, data: base64(GUEST_CHUNK_MAX_BYTES), mime, size: z.number().int().min(1).max(GUEST_ATTACHMENT_MAX_BYTES), screenshotId: guestOpaqueIdSchema.optional() })
     .refine(value => value.screenshotId === undefined || (value.mime === 'text/plain' && value.screenshotId !== value.attachmentId), 'screenshot requires a separate PNG reference in Markdown'),
   guestBrowserFrameSchema,
+  z.strictObject({
+    type: z.literal('browser.state'),
+    pages: z.array(z.strictObject({
+      ...geometry, url: z.union([webUrl, z.literal('about:blank')]),
+      title: text.max(1024), error: text.max(1024).nullable(),
+    })).max(32),
+    activePageId: guestOpaqueIdSchema.nullable(),
+  }),
+  z.strictObject({ type: z.literal('browser.error'), code: guestErrorCodeSchema }),
+  // Capture and pick are explicit human actions; their replies stay bound to the displayed geometry.
+  z.strictObject({ type: z.literal('browser.diagnostics'), ...geometry, entries: z.array(diagnosticEntry).max(100), enabled: z.boolean() }),
+  z.strictObject({
+    type: z.literal('browser.element'), ...geometry, ...position, selector: text.max(4096), text,
+    rect: z.strictObject({ ...position, width: coordinate, height: coordinate }),
+  }),
 ]).refine(fitsPayload, 'Guest JSON payload exceeds 60000 bytes');
 export type GuestClientMessage = z.infer<typeof guestClientMessageSchema>;
 export type GuestServerMessage = z.infer<typeof guestServerMessageSchema>;
 export type GuestChatMessage = z.infer<typeof guestChatMessageSchema>;
+export type GuestBrowserCommand = Extract<GuestClientMessage, { type: `browser.${string}` }>;
+export type GuestBrowserEvent = Exclude<Extract<GuestServerMessage, { type: `browser.${string}` }>, GuestBrowserFrame>;

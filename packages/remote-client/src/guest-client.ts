@@ -13,6 +13,8 @@ import {
   guestServerMessageSchema,
   guestClientMessageSchema,
   GUEST_PAYLOAD_MAX_BYTES,
+  createGuestFrameReceiver,
+  type GuestReceivedFrame,
   type GuestClientMessage,
   type GuestServerMessage,
 } from '@parley/protocol/remote';
@@ -173,6 +175,8 @@ export function consumeGuestInvitation(
 export interface GuestChannel {
   send(bytes: Uint8Array): void;
   receive(timeoutMs?: number): Promise<Uint8Array>;
+  /** Decode binary parts in the same reader that dispatches JSON events. */
+  receiveFrame?(bytes: Uint8Array): GuestReceivedFrame | null;
   /** Keep clientMsgId unchanged when retrying an unacknowledged chat.send after reconnect. */
   sendMessage(message: GuestClientMessage): void;
   receiveMessage(timeoutMs?: number): Promise<GuestServerMessage>;
@@ -316,9 +320,14 @@ export async function connectGuest(
         throw new GuestError();
       }
     };
+    const receiveFrame = createGuestFrameReceiver();
     return {
       send,
       receive,
+      receiveFrame(bytes) {
+        try { valid(); return receiveFrame(bytes); }
+        catch { current.close(); throw new GuestError(); }
+      },
       sendMessage(message) {
         try { send(enc.encode(JSON.stringify(guestClientMessageSchema.parse(message)))); }
         catch { current.close(); throw new GuestError(); }

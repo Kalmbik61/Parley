@@ -300,3 +300,24 @@ it('removes expired browser records on read and redacts storage errors', async (
   );
   await expect(bad.get(fields.routeId)).rejects.toThrow('guest connection unavailable');
 });
+
+it('decodes browser chunks in the same reader as JSON and closes on malformed binary', async () => {
+  const { encodeGuestFrame } = await import('@parley/protocol/remote');
+  const descriptor = { type: 'browser.frame' as const, pageId: 'page', geometryId: 'geometry', seq: 1, width: 1, height: 1, mime: 'image/jpeg' as const, byteLength: 130000 };
+  const payload = new Uint8Array(descriptor.byteLength).fill(37);
+  const packets = [...encodeGuestFrame(descriptor, payload)];
+  const f = clientFixture();
+  const channel = await connectGuest(f.platform, f.store, f.invitation, origin);
+  for (const packet of packets.slice(0, -1)) {
+    channel.send(packet);
+    expect(channel.receiveFrame!(await channel.receive())).toBeNull();
+  }
+  const message = new TextEncoder().encode('{"type":"guest.error","code":"unavailable"}');
+  channel.send(message);
+  expect(await channel.receiveMessage()).toEqual({ type: 'guest.error', code: 'unavailable' });
+  channel.send(packets.at(-1)!);
+  expect(channel.receiveFrame!(await channel.receive())).toEqual({ frame: descriptor, payload });
+  channel.send(new Uint8Array([0, 255, 255]));
+  expect(() => channel.receiveFrame!(new Uint8Array([0, 255, 255]))).toThrow('guest');
+  expect(f.opened[0]!.closed).toBe(true);
+});
