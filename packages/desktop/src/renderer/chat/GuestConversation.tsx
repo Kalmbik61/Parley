@@ -1,11 +1,12 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   GUEST_ATTACHMENT_MAX_BYTES, guestClientMessageSchema, guestServerMessageSchema,
   type GuestChatMessage, type GuestClientMessage, type GuestServerMessage,
 } from '@parley/protocol/remote';
 import { createGuestAttachments } from '@parley/remote-client/guest';
-import { ArrowUp, Check, Copy, FileText, LockKeyhole, Paperclip, RefreshCw, Reply, RotateCcw, Search, X } from 'lucide-react';
+import { ArrowUp, Bot, Check, Copy, Crown, FileText, Info, LockKeyhole, Paperclip, RefreshCw, Reply, RotateCcw, Search, UserRound, X } from 'lucide-react';
 import { Button } from '../ui/button.js';
+import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover.js';
 import { PortableMarkdown } from '../components/rooms/PortableMarkdown.js';
 import { replyQuote, selectedTextIn, splitQuote, withQuote } from './reply.js';
 
@@ -88,8 +89,25 @@ function AttachmentPreview({ value, labels, onClose }: { value: GuestDraftAttach
   </div>;
 }
 
-function PrivateLabel({ label }: { label: string }): JSX.Element {
-  return <span aria-label={label} className="inline-flex items-center gap-1 text-xs text-muted-foreground"><LockKeyhole className="size-3.5 shrink-0" aria-hidden="true" />{label}</span>;
+function IconHint({ label, icon: Icon }: { label: string; icon: typeof Check }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const content = useRef<HTMLDivElement>(null);
+  return <Popover open={open} onOpenChange={setOpen}>
+    <PopoverAnchor asChild><button type="button" aria-label={label} aria-describedby={open ? id : undefined} title={label} className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" onMouseEnter={() => setOpen(true)} onMouseLeave={event => { if (document.activeElement !== event.currentTarget && !(event.relatedTarget instanceof Node && content.current?.contains(event.relatedTarget))) setOpen(false); }} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onClick={() => setOpen(true)}><Icon className="size-3.5" aria-hidden="true" /></button></PopoverAnchor>
+    <PopoverContent ref={content} id={id} role="tooltip" side="top" sideOffset={0} onOpenAutoFocus={event => event.preventDefault()} onCloseAutoFocus={event => event.preventDefault()} onMouseLeave={() => setOpen(false)} className="w-max max-w-[min(16rem,calc(100vw-2rem))] rounded-md px-2 py-1 text-xs [overflow-wrap:anywhere]">{label}</PopoverContent>
+  </Popover>;
+}
+const ROLE_ICON = { owner: Crown, guest: UserRound, agent: Bot, system: Info };
+const ROLE_BUBBLE = {
+  owner: 'bg-accent-100 text-foreground', guest: 'bg-accent-2-100 text-foreground',
+  agent: 'bg-card text-card-foreground', system: 'bg-muted text-muted-foreground',
+};
+function bubbleClass(role: GuestChatMessage['author']['kind'], own: boolean, privateMessage: boolean): string {
+  return `group relative mb-3 w-fit min-w-0 max-w-[90%] rounded-2xl border px-3 py-2 text-sm [overflow-wrap:anywhere] ${own ? 'ml-auto rounded-br-sm' : 'mr-auto rounded-bl-sm'} ${ROLE_BUBBLE[role]} ${privateMessage ? 'border-dashed border-muted-foreground/60' : 'border-border'}`;
+}
+function DeliveryLabel({ value, labels }: { value: NonNullable<GuestChatMessage['delivery']>; labels: Labels }): JSX.Element {
+  return <span role="status" className="inline-flex items-center text-xs text-muted-foreground">{value === 'done' ? <IconHint label={labels.delivery.done} icon={Check} /> : labels.delivery[value]}</span>;
 }
 
 /** Журнал G10; сервер ограничивает гостевую выдачу, обвязка владельца задаёт фазу. */
@@ -361,15 +379,15 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         return <Fragment key={message.id}>
           {author === 'owner' && message.id === sharedStart && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.started}</div>}
           {author === 'owner' && message.id === privateStart && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.resumed}</div>}
-          {(matches(message.text) || (systemEvent !== null && matches(systemEvent))) && <article data-author={message.author.kind} data-message-id={message.id} className={`${systemEvent === null ? `group mb-3 min-w-0 text-sm [overflow-wrap:anywhere] ${human ? 'ml-auto w-fit max-w-[85%]' : ''}` : 'my-1 flex min-w-0 flex-wrap items-center justify-center gap-2 py-1 text-center text-xs text-muted-foreground [overflow-wrap:anywhere]'} ${privateMessage ? 'rounded-md border border-dashed border-muted-foreground/60 bg-muted/20 px-3 py-2' : ''}`}>
-            {systemEvent !== null ? <>{privateMessage && <PrivateLabel label={labels.privateMessage} />}<span>{systemEvent}</span></> : <div className={`flex min-w-0 flex-col gap-1 ${human && !privateMessage ? 'rounded-md bg-secondary px-3 py-2 text-secondary-foreground' : ''}`}>
+          {(matches(message.text) || (systemEvent !== null && matches(systemEvent))) && <article data-author={message.author.kind} data-message-id={message.id} className={systemEvent === null ? bubbleClass(message.author.kind, message.author.kind === author, privateMessage) : `my-1 flex min-w-0 flex-wrap items-center justify-center gap-2 py-1 text-center text-xs text-muted-foreground [overflow-wrap:anywhere] ${privateMessage ? 'rounded-md border border-dashed border-muted-foreground/60' : ''}`}>
+            {systemEvent !== null ? <>{privateMessage && <IconHint label={labels.privateMessage} icon={LockKeyhole} />}<span>{systemEvent}</span></> : <div className="flex min-w-0 flex-col gap-1">
               <div className="flex min-w-0 items-start gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                  <span className="min-w-0 truncate" title={name || labels[message.author.kind]}>{showRole ? <>{name}<span className="ml-1 opacity-75">· {labels[message.author.kind]}</span></> : labels[message.author.kind]}</span>
-                  {message.delivery && <span role="status">{labels.delivery[message.delivery]}</span>}
-                  {privateMessage && <PrivateLabel label={labels.privateMessage} />}
+                  <span className={message.author.kind === 'owner' ? 'text-accent-800' : message.author.kind === 'guest' ? 'text-accent-2-800' : 'text-muted-foreground'}><IconHint label={showRole ? `${labels[message.author.kind]} · ${name}` : labels[message.author.kind]} icon={ROLE_ICON[message.author.kind]} /></span>
+                  {privateMessage && <IconHint label={labels.privateMessage} icon={LockKeyhole} />}
+                  {message.delivery && <DeliveryLabel value={message.delivery} labels={labels} />}
                 </div>
-                <div className="ml-auto flex h-6 shrink-0 items-center gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 motion-reduce:transition-none">
+                <div className="absolute right-0 top-full z-10 flex items-center gap-0.5 rounded-md border border-border bg-background p-0.5 text-foreground opacity-0 pointer-events-none transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:ml-auto [@media(hover:none)]:border-0 [@media(hover:none)]:bg-transparent [@media(hover:none)]:p-0 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 motion-reduce:transition-none">
                   <Button type="button" size="icon-xs" variant="ghost" aria-label={copied === message.id ? labels.copied : labels.copy} title={copied === message.id ? labels.copied : labels.copy} onClick={() => void copy(message.text, message.id)}>
                     {copied === message.id ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
                   </Button>
@@ -392,10 +410,10 @@ export function GuestConversation({ exchange, recoverTransport, language, author
       })}
       {author === 'owner' && sharedSeq != null && sharedStart === undefined && !hasMore && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.started}</div>}
       {author === 'owner' && closedSeq != null && privateStart === undefined && !hasMore && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.resumed}</div>}
-      {outbox.filter(item => matches(item.message.text) && !messages.some(message => message.id === item.serverId)).map(item => <div key={item.message.clientMsgId} data-state={item.state} className={`mb-3 ml-auto w-fit min-w-0 max-w-[85%] rounded-md border border-dashed bg-muted/20 px-3 py-2 text-sm text-muted-foreground ${privatePhase ? 'border-muted-foreground/60' : 'border-border'}`}>
-        <div className="mb-1 flex flex-wrap items-center gap-2 text-xs"><span>{labels[author]}</span>{privatePhase && <PrivateLabel label={labels.privateMessage} />}</div><span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.message.text}</span>
+      {outbox.filter(item => matches(item.message.text) && !messages.some(message => message.id === item.serverId)).map(item => <div key={item.message.clientMsgId} data-author={author} data-state={item.state} className={bubbleClass(author, true, privatePhase)}>
+        <div className="mb-1 flex flex-wrap items-center gap-1 text-xs"><span className={author === 'owner' ? 'text-accent-800' : 'text-accent-2-800'}><IconHint label={labels[author]} icon={ROLE_ICON[author]} /></span>{privatePhase && <IconHint label={labels.privateMessage} icon={LockKeyhole} />}</div><span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.message.text}</span>
         <div className="flex flex-wrap gap-1">{item.attachments.map(value => <button type="button" className={PILL} key={value.attachmentId} onClick={() => { const screenshot = item.attachments.find(candidate => candidate.attachmentId === value.screenshotId); setPreview({ ...value, ...(screenshot ? { screenshot } : {}) }); }}>{value.name}</button>)}</div>
-        <span role="status" className="text-xs text-muted-foreground">{item.state === 'accepted' ? item.delivery ? labels.delivery[item.delivery] : labels.accepted : item.state === 'waiting' ? labels.queued : item.state === 'sending' ? labels.sending : labels.failed}</span>
+        {item.state === 'accepted' && item.delivery ? <DeliveryLabel value={item.delivery} labels={labels} /> : <span role="status" className="text-xs text-muted-foreground">{item.state === 'accepted' ? <IconHint label={labels.accepted} icon={Check} /> : item.state === 'waiting' ? labels.queued : item.state === 'sending' ? labels.sending : labels.failed}</span>}
         {item.state === 'failed' && <Button type="button" size="xs" variant="outline" disabled={disabled} onClick={() => void retry(item)}>{labels.retry}</Button>}
         {(item.state === 'waiting' || item.state === 'stale') && <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.removeQueued} title={labels.removeQueued} onClick={() => { transport.uploads.delete(item.message.clientMsgId); setOutbox(current => current.filter(value => value !== item)); }}><X className="size-3.5" aria-hidden="true" /></Button>}
       </div>)}

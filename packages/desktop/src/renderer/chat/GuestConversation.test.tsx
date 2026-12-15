@@ -51,6 +51,81 @@ function send(text: string) {
 const sends = (calls: GuestClientMessage[]) => calls.filter((item): item is Extract<GuestClientMessage, { type: 'chat.send' }> => item.type === 'chat.send');
 
 describe('GuestConversation — portable common journal', () => {
+  it.each(['owner', 'guest'] as const)('gives all three confirmed roles distinct compact bubbles, aligned for %s', async author => {
+    const data = server([
+      { ...row(1, 'Short', 'owner'), author: { kind: 'owner', name: 'Synthetic owner' }, delivery: 'done' },
+      { ...row(2, 'Other', 'guest'), author: { kind: 'guest', name: 'Synthetic visitor' } },
+      { ...row(3, '```ts\nconst value = 1;\n```'), author: { kind: 'agent', name: 'Synthetic bot' } },
+    ]);
+    render(<GuestConversation exchange={data.exchange} language="en" author={author} sharedSeq={1} />);
+    await screen.findByText('Short');
+    const articles = screen.getAllByRole('article');
+    for (const [index, kind, name, icon] of [
+      [0, 'owner', 'Owner · Synthetic owner', 'crown'],
+      [1, 'guest', 'Guest · Synthetic visitor', 'user-round'],
+      [2, 'agent', 'Agent · Synthetic bot', 'bot'],
+    ] as const) {
+      const article = articles[index]!;
+      expect(article.className).toContain('w-fit');
+      expect(article.className).toContain('rounded-2xl');
+      expect(article.className).toContain(kind === author ? 'ml-auto' : 'mr-auto');
+      expect(article.className).not.toContain('border-dashed');
+      const badge = within(article).getByRole('button', { name });
+      expect(badge.title).toBe(name);
+      expect(badge.querySelector(`svg.lucide-${icon}`)).not.toBeNull();
+      expect(within(article).queryByText(name)).toBeNull();
+      fireEvent.mouseEnter(badge);
+      expect(screen.getByRole('tooltip').textContent).toBe(name);
+      fireEvent.mouseLeave(badge);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      fireEvent.focus(badge);
+      expect(screen.getByRole('tooltip').textContent).toBe(name);
+      fireEvent.keyDown(badge, { key: 'Escape' });
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      fireEvent.click(badge);
+      expect(screen.getByRole('tooltip').textContent).toBe(name);
+      fireEvent.blur(badge);
+    }
+    expect(articles[0]!.className).toContain('bg-accent-100');
+    expect(articles[1]!.className).toContain('bg-accent-2-100');
+    expect(articles[2]!.className).toContain('bg-card');
+    const done = within(articles[0]!).getByRole('status');
+    expect(done.textContent).toBe('');
+    expect(within(done).getByRole('button', { name: 'Done' }).querySelector('svg.lucide-check')).not.toBeNull();
+    expect(screen.queryByText('Owner')).toBeNull();
+    expect(screen.queryByText('Guest')).toBeNull();
+    expect(screen.queryByText('Agent')).toBeNull();
+  });
+
+  it('keeps pending delivery and unsuccessful outcomes visible alongside the role icons', async () => {
+    const states = ['queued', 'sending', 'submitted', 'cancelled', 'interrupted', 'unknown', 'refused'] as const;
+    const labels = ['Queued', 'Sending to agent', 'Submitted', 'Cancelled', 'Interrupted', 'Delivery unknown', 'Refused'];
+    const data = server(states.map((delivery, index) => ({ ...row(index + 1, `Synthetic outcome ${index}`), delivery })));
+    render(<GuestConversation exchange={data.exchange} language="en" author="guest" />);
+    await screen.findByText('Synthetic outcome 6');
+    expect(screen.getAllByRole('status').map(item => item.textContent)).toEqual(labels);
+  });
+
+  it.each(['owner', 'guest'] as const)('keeps a shared %s outbox solid, attributed and actionable with attachments', async author => {
+    const data = server();
+    const exchange = async (message: GuestClientMessage) => {
+      if (message.type === 'chat.send') throw new Error('synthetic offline');
+      return data.exchange(message);
+    };
+    render(<GuestConversation exchange={exchange} language="en" author={author} sharedSeq={1} draftAttachments={[
+      { attachmentId: 'synthetic_file', name: 'Synthetic.txt', mime: 'text/plain', data: new Uint8Array([65]) },
+    ]} />);
+    send('Queued shared');
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    const queued = retry.parentElement!;
+    expect(queued.className).not.toContain('border-dashed');
+    expect(queued.className).toContain('ml-auto');
+    expect(within(queued).getByRole('button', { name: author === 'owner' ? 'Owner' : 'Guest' })).toBeTruthy();
+    expect(within(queued).getByRole('button', { name: 'Synthetic.txt' })).toBeTruthy();
+    expect(within(queued).getByRole('status').textContent).toBe('Send not confirmed');
+    expect(within(queued).queryByLabelText('Only you and the agent')).toBeNull();
+  });
+
   it.each(['en', 'ru'] as const)('marks every private reply, including agent files, at the exact Core boundaries (%s)', async language => {
     const data = server([
       row(1, 'Preparation', 'owner'), { ...row(2, 'Private answer'), attachmentIds: ['synthetic_file'] },
@@ -65,8 +140,10 @@ describe('GuestConversation — portable common journal', () => {
       expect(article.className.includes('border-dashed')).toBe(privateMessage);
       expect(within(article).queryByLabelText(privateLabel) !== null).toBe(privateMessage);
       if (privateMessage) {
-        expect(article.className).toContain('bg-muted/');
+        expect(article.className).toContain(article.dataset.author === 'owner' ? 'bg-accent-100' : 'bg-card');
         expect(within(article).getByLabelText(privateLabel).querySelector('svg.lucide-lock-keyhole')).not.toBeNull();
+        expect(within(article).queryByText(privateLabel)).toBeNull();
+        expect(article.querySelector('div.border-dashed')).toBeNull();
       }
     }
     expect(screen.getAllByRole('separator')).toHaveLength(2);
@@ -95,13 +172,18 @@ describe('GuestConversation — portable common journal', () => {
       if (message.type === 'chat.send') throw new Error('synthetic offline');
       return data.exchange(message);
     });
-    render(<GuestConversation exchange={exchange} language="en" author="owner" sharedSeq={sharedSeq} closedSeq={sharedSeq === 2 ? 3 : null} />);
+    render(<GuestConversation exchange={exchange} language="en" author="owner" sharedSeq={sharedSeq} closedSeq={sharedSeq === 2 ? 3 : null} draftAttachments={[
+      { attachmentId: 'private_file', name: 'Private.txt', mime: 'text/plain', data: new Uint8Array([65]) },
+    ]} />);
     expect(screen.queryByRole('article')).toBeNull();
     send('Pending private prompt');
     await screen.findByRole('button', { name: 'Retry' });
     const queued = screen.getByRole('button', { name: 'Retry' }).parentElement!;
     expect(queued.className).toContain('border-dashed');
     expect(within(queued as HTMLElement).getByLabelText('Only you and the agent')).toBeTruthy();
+    expect(within(queued).queryByText('Only you and the agent')).toBeNull();
+    expect(within(queued).getByRole('button', { name: 'Private.txt' })).toBeTruthy();
+    expect(queued.querySelector('div.border-dashed')).toBeNull();
   });
 
   it('keeps guest shared history unmarked while the browser panel hides the conversation', async () => {
@@ -118,7 +200,8 @@ describe('GuestConversation — portable common journal', () => {
     render(<GuestConversation exchange={data.exchange} language="en" author="guest" />);
     await screen.findByText('Answer');
     const prompt = screen.getByText('Owner prompt').closest('article')!;
-    expect(within(prompt).getAllByText('Owner')).toHaveLength(1);
+    expect(within(prompt).queryByText('Owner')).toBeNull();
+    expect(within(prompt).getByRole('button', { name: 'Owner' }).querySelector('svg.lucide-crown')).not.toBeNull();
     for (const label of ['Copy message', 'Reply', 'Refresh history', 'Send']) {
       const button = screen.getAllByRole('button', { name: label })[0]!;
       expect(button.querySelector('svg')).not.toBeNull();
@@ -144,7 +227,7 @@ describe('GuestConversation — portable common journal', () => {
       expect(actions.parentElement?.contains(within(article).getByLabelText('Only you and the agent'))).toBe(true);
       expect(article.className).toContain('border-muted-foreground/60');
       expect(article.querySelector('.bg-secondary')).toBeNull();
-      expect(article.querySelector('div.rounded-md')).toBeNull();
+      expect(article.firstElementChild?.className).not.toContain('border');
     }
   });
 
@@ -338,7 +421,7 @@ describe('GuestConversation — portable common journal', () => {
     await screen.findByText('Text 101');
     data.rows[0] = { ...data.rows[0]!, delivery: 'done' };
     fireEvent.click(screen.getByRole('button', { name: 'Refresh history' }));
-    await screen.findByText('Done');
+    await screen.findByRole('button', { name: 'Done' });
     expect(screen.getAllByRole('article')).toHaveLength(101);
     expect(data.calls.some(item => item.type === 'chat.history' && item.afterSeq === 100)).toBe(true);
   });
@@ -680,7 +763,7 @@ describe('GuestConversation — recovery and live tail', () => {
     const before = data.calls.length;
     await act(async () => { await vi.advanceTimersByTimeAsync(750); });
     expect(screen.getByText('Live tail')).toBeTruthy();
-    expect(screen.getByText('Done')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Done' }).querySelector('svg.lucide-check')).not.toBeNull();
     expect(screen.getAllByRole('article')).toHaveLength(251);
     expect(data.calls.slice(before).filter(item => item.type === 'chat.history').map(item => item.afterSeq)).toEqual([100, 250]);
     const settled = data.calls.length;
