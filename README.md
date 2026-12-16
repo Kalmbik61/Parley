@@ -392,6 +392,52 @@ and reset key**: every phone must be paired again. Removing a Mac inside the app
 the phone; revoking on the Mac is what takes access away. The Activity list shows the last 200
 actions the bridge handled. Turning the switch off stops the bridge.
 
+## Guest sessions (unreleased)
+
+Invite one person to a single session through **New guest session…** in the workspace menu. Choose the
+agent, provider, model, role and prompt. Parley checks whether that combination supports the guest
+sandbox. Local checks exercised the sandbox and Host/Bridge/Relay integration with Claude Code
+2.1.347 and 2.1.348 using synthetic API replies. Other provider combinations remain unverified.
+The agent works from committed Git `HEAD` in an isolated copy. Your uncommitted changes are not copied.
+Requests use the owner's provider account and its usage limits or charges.
+
+Enable Remote access and prepare a compatible Relay using the [guest setup instructions](packages/relay/README.md#guest-page-modes-unreleased).
+No phone or QR pairing is needed. Open the session's **Guest access…** controls to create a link.
+For **Trusted guest client origin (HTTPS)**, enter `https://relay.example.com` when Relay hosts the
+page, or your explicitly trusted HTTPS client origin in external mode. Include a non-default port
+when used, and omit paths and the trailing slash. This address serves Parley's guest page.
+Set the website to debug and its allowed destinations in the separate browser settings.
+Send the generated invitation privately. Its fragment is a credential. The guest clicks **Enter**
+to bind it to that browser's key. The same key can reconnect. Another device needs a new session
+after access has been used. Replace an unused link to invalidate the previous invitation.
+
+- Preparation stays private. Once the guest enters, subsequent messages and agent replies are
+  shared, including while the guest is disconnected. Ordinary permission requests go only to the
+  owner. Private preparation is hidden from the guest's history, but the model can repeat information
+  it knows. Keep secrets out of prompts and shared materials.
+- The guest can ask the agent to edit immediately within its role and prompt. There is no extra
+  per-edit approval switch. The sandbox and the provider's ordinary permissions still apply.
+  A guest cannot use phone administration, the terminal, owner files or other workspaces and sessions.
+- The optional browser runs on the owner's Mac in a temporary profile. The guest signs into the
+  website again. Cookies from their own browser are not copied. The website sees the Mac's connection.
+  The owner technically controls that machine. Frames and diagnostics are not automatically sent
+  to the owner or model. The guest selects, reviews and sends materials in chat. Screenshots and
+  text can still contain secrets. Only allowed destinations are reachable. Local files, the Mac's
+  private network and arbitrary DevTools commands are unavailable.
+- **Revoke access** stops guest access and returns the owner to private work without discarding
+  edits. **Get result** finishes work with the copy and returns changes in one local branch when
+  there are any. It does not merge, push or deploy them, and does not update the live website.
+  Turning Remote access off stops both phone and guest connections. Disabling only guests on Relay
+  preserves phone pairing. Keep the Mac awake and Parley running for either remote connection.
+
+For a disposable manual check from a prepared source build, run
+`./packages/desktop/e2e/guest-demo.command` and follow the [local demo guide](packages/desktop/e2e/guest-demo.md).
+It uses synthetic data and scripted model replies. Closing the demo deletes its temporary project,
+including the result branch. Local acceptance covered guest and phone regression scenarios.
+External deployment, cellular latency, real accounts, SSO/2FA, Safari/Firefox and physical phones
+remain unverified. Shared chat refreshes about every two seconds and shows completed agent replies,
+without token streaming. A lost temporary browser profile requires signing into the website again.
+
 ## Requirements
 
 - macOS 13 (Ventura) or later, on Apple Silicon or Intel. The Intel build has not been tested
