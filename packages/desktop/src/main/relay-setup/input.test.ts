@@ -4,6 +4,29 @@ import { isValidDomain, isValidHost, shQuote, validateInput } from './input.js';
 const base = { host: '203.0.113.7', port: 22, user: 'root', auth: { kind: 'agent' }, secrets: {}, intent: 'install' };
 
 describe('validateInput', () => {
+  it('keeps an omitted guest choice distinct from an explicit off', () => {
+    const absent = validateInput(base);
+    expect(absent.ok && absent.value).not.toHaveProperty('guestMode');
+    expect(validateInput({ ...base, guestMode: 'off' })).toMatchObject({ ok: true, value: { guestMode: 'off' } });
+    expect(validateInput({ ...base, guestMode: 'hosted' })).toMatchObject({ ok: true, value: { guestMode: 'hosted' } });
+    expect(validateInput({ ...base, guestMode: 'external', guestOrigin: 'https://guest.example.com:8443' })).toMatchObject({
+      ok: true, value: { guestMode: 'external', guestOrigin: 'https://guest.example.com:8443' },
+    });
+  });
+
+  it.each(['http://guest.example.com', 'https://guest.example.com/', 'https://guest.example.com/path', 'https://user:pw@guest.example.com',
+    'https://*.example.com', 'https://guest.example.com?x=1', 'https://guest.example.com#x', 'https://guest.example.com\n',
+    'https://$(id).example.com', 'https://guest.example.com,https://other.example.com', 'https://GUEST.example.com', 'https://guest.example.com:443', '', null])('refuses unsafe or non-canonical guest origin %j', (guestOrigin) => {
+    expect(validateInput({ ...base, guestMode: 'external', guestOrigin })).toMatchObject({ ok: false, errors: { guestOrigin: expect.any(String) } });
+  });
+
+  it('refuses unknown modes, missing external origins and foreign-mode fields', () => {
+    for (const guestMode of ['auto', '', null, 1]) expect(validateInput({ ...base, guestMode }).ok).toBe(false);
+    expect(validateInput({ ...base, guestMode: 'external' }).ok).toBe(false);
+    for (const guestMode of [undefined, 'off', 'hosted']) expect(validateInput({ ...base, guestMode, guestOrigin: 'https://guest.example.com' }).ok).toBe(false);
+    for (const intent of ['rollback', 'remove']) expect(validateInput({ ...base, intent, guestMode: 'hosted' }).ok).toBe(false);
+  });
+
   it('accepts a normal request and normalises case', () => {
     const result = validateInput({ ...base, host: 'Server.Example.COM', domain: 'Relay.Example.com', port: '2222' });
     expect(result).toEqual({

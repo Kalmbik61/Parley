@@ -12,8 +12,6 @@ import { Button } from '../../ui/button.js';
 import { Dialog, DialogContent, DialogFooter, DialogTitle } from '../../ui/dialog.js';
 import { Input } from '../../ui/input.js';
 
-const T = S.settings.remote.wizard;
-
 export interface RelaySetupDialogProps {
   bridge: ParleyBridge;
   open: boolean;
@@ -23,6 +21,7 @@ export interface RelaySetupDialogProps {
 type AuthKind = SetupAuthInput['kind'];
 
 export function RelaySetupDialog({ bridge, open, onClose }: RelaySetupDialogProps): JSX.Element {
+  const T = S.settings.remote.wizard;
   const setup = bridge.relaySetup;
   const [host, setHost] = useState('');
   const [port, setPort] = useState('22');
@@ -35,6 +34,8 @@ export function RelaySetupDialog({ bridge, open, onClose }: RelaySetupDialogProp
   const [sudoPassword, setSudoPassword] = useState('');
   const [domain, setDomain] = useState('');
   const [intent, setIntent] = useState<SetupIntent>('install');
+  const [guestMode, setGuestMode] = useState<'keep' | 'off' | 'hosted' | 'external'>('keep');
+  const [guestOrigin, setGuestOrigin] = useState('');
   const [removeData, setRemoveData] = useState(false);
   const [phase, setPhase] = useState<RelaySetupPhase | null>(null);
   /** The run record of main (spec 8.1): the window only shows it. `null`: no run, the form is on screen. */
@@ -194,6 +195,8 @@ export function RelaySetupDialog({ bridge, open, onClose }: RelaySetupDialogProp
         },
         ...(domain.trim() !== '' ? { domain: domain.trim() } : {}),
         intent,
+        ...(intent === 'install' && guestMode !== 'keep' ? { guestMode } : {}),
+        ...(intent === 'install' && guestMode === 'external' ? { guestOrigin: guestOrigin.trim() } : {}),
     };
     wipeSecrets();
     void step(() => setup.call('begin', payload));
@@ -201,6 +204,7 @@ export function RelaySetupDialog({ bridge, open, onClose }: RelaySetupDialogProp
 
   const terminal = phase !== null && ['hostkey-changed', 'auth-failed', 'unsupported', 'failed'].includes(phase.phase);
   const planPhase = phase?.phase === 'plan' ? phase : null;
+  const guestHint = guestMode === 'hosted' ? T.guestHostedHint : guestMode === 'external' ? T.guestExternalHint : null;
   // The wizard closes by the cross only: no Esc, no click on the backdrop, in any phase.
   const keepOpen = (event: Event): void => event.preventDefault();
 
@@ -289,11 +293,33 @@ export function RelaySetupDialog({ bridge, open, onClose }: RelaySetupDialogProp
                   </label>
                 ))}
               </fieldset>
+              {intent === 'install' ? (
+                <>
+                  <label className="flex flex-col gap-1">
+                    <span>{T.guestPage}</span>
+                    <select
+                      data-testid="relay-setup-guest-mode"
+                      className="h-9 rounded-md border bg-background px-2"
+                      value={guestMode}
+                      onChange={(e) => setGuestMode(e.target.value as typeof guestMode)}
+                      aria-describedby={guestHint === null ? undefined : 'relay-setup-guest-hint'}
+                    >
+                      <option value="keep">{T.guestKeep}</option>
+                      <option value="off">{T.guestOff}</option>
+                      <option value="hosted">{T.guestHosted}</option>
+                      <option value="external">{T.guestExternal}</option>
+                    </select>
+                  </label>
+                  {guestMode === 'external' ? (
+                    <label className="flex flex-col gap-1">
+                      <span>{T.guestOrigin}</span>
+                      <Input data-testid="relay-setup-guest-origin" value={guestOrigin} onChange={(e) => setGuestOrigin(e.target.value)} placeholder="https://guest.example.com" aria-describedby="relay-setup-guest-hint" />
+                    </label>
+                  ) : null}
+                  {guestHint !== null ? <p id="relay-setup-guest-hint" className="text-xs text-muted-foreground">{guestHint}</p> : null}
+                </>
+              ) : null}
               {error !== null ? <p data-testid="relay-setup-error" className="text-xs text-destructive">{error}</p> : null}
-              <DialogFooter>
-                <Button type="button" variant="outline" onClick={close}>{T.cancel}</Button>
-                <Button type="button" data-testid="relay-setup-connect" disabled={busy || host.trim() === ''} onClick={begin}>{T.connect}</Button>
-              </DialogFooter>
             </>
           ) : null}
 
@@ -396,6 +422,12 @@ export function RelaySetupDialog({ bridge, open, onClose }: RelaySetupDialogProp
           ) : null}
         </div>
         ) : null}
+        {ready && view === null && phase === null ? (
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={close}>{T.cancel}</Button>
+            <Button type="button" data-testid="relay-setup-connect" disabled={busy || host.trim() === ''} onClick={begin}>{T.connect}</Button>
+          </DialogFooter>
+        ) : null}
       </DialogContent>
     </Dialog>
   );
@@ -412,6 +444,7 @@ function RunRecord(props: {
   onClose: () => void;
   onNewSetup: () => void;
 }): JSX.Element {
+  const T = S.settings.remote.wizard;
   const { view } = props;
   const phase = view.phase;
   const running = phase.phase === 'running';
@@ -419,7 +452,7 @@ function RunRecord(props: {
   const [asked, setAsked] = useState(false);
   // A new phase (cancelled at health → Check → running again) gives Cancel back.
   useEffect(() => setAsked(false), [phase.phase]);
-  const canCheck = phase.phase === 'proxy-pending' || ((phase.phase === 'failed' || phase.phase === 'cancelled') && phase.step === 'health');
+  const canCheck = phase.phase === 'proxy-pending' || (phase.phase === 'done' && phase.warning !== undefined) || ((phase.phase === 'failed' || phase.phase === 'cancelled') && phase.step === 'health');
   return (
     <div className="flex flex-col gap-3 text-sm" data-testid="relay-setup-record">
       <ol data-testid="relay-setup-log" className="flex flex-col gap-2 text-xs">
@@ -457,6 +490,7 @@ function RunRecord(props: {
         </>
       ) : null}
       {phase.phase === 'done' ? <p data-testid={PHASE_TEXT_ID.done}>{T.done(phase.address)} {phase.configured ? T.doneConfigured : T.doneNotConfigured}</p> : null}
+      {phase.phase === 'done' && phase.warning !== undefined ? <p role="status" data-testid="relay-setup-warning" className="text-xs text-muted-foreground">{T.guestWarning}</p> : null}
       {phase.phase === 'removed' ? <p data-testid={PHASE_TEXT_ID.removed}>{T.removed}</p> : null}
       {phase.phase === 'failed' ? <p data-testid={PHASE_TEXT_ID.failed} className="text-destructive">{T.failed}: {phase.message}</p> : null}
       {/* A cancel is not an error: no red. */}
@@ -482,6 +516,7 @@ function RunRecord(props: {
 
 /** «Your web server» (spec 8.3): who holds the ports, the Docker network, and a card for every edit of their files. */
 function WebBlock({ web }: { web: NonNullable<RelayPlanView['web']> }): JSX.Element {
+  const T = S.settings.remote.wizard;
   return (
     <section data-testid="relay-setup-web" className="flex flex-col gap-2 rounded border p-2 text-xs">
       <h4 className="font-medium">{T.webTitle}</h4>
@@ -512,6 +547,7 @@ function PlanView(props: {
   onRun: () => void;
   onCancel: () => void;
 }): JSX.Element {
+  const T = S.settings.remote.wizard;
   const { plan } = props;
   return (
     <>

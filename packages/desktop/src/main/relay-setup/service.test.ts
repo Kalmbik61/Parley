@@ -28,6 +28,8 @@ interface FakeServer {
   sudoNoPasswd: boolean;
   /** Everything is in place already (second run). */
   installed: boolean;
+  env?: string;
+  previousEnv?: string;
   listen: string;
   echoSecretOnFailure?: string;
   failCommand?: RegExp;
@@ -65,8 +67,9 @@ function connection(server: FakeServer): SshConnection {
       if (command === 'true') return reply(0);
       if (command === 'ufw status') return reply(1);
       if (command === 'docker --version' || command === 'docker compose version') return reply(server.installed ? 0 : 127);
-      if (command.startsWith('cat /opt/parley-relay/previous/.env')) return reply(1);
+      if (command.startsWith('cat /opt/parley-relay/previous/.env')) return server.previousEnv !== undefined ? reply(0, server.previousEnv) : reply(1);
       if (command.startsWith('cat /opt/parley-relay/.env')) {
+        if (server.env !== undefined) return reply(0, server.env);
         return server.installed ? reply(0, 'RELAY_DOMAIN=203-0-113-7.sslip.io\nRELAY_MODE=caddy\n') : reply(1);
       }
       // Checks of the plan: pass when everything is installed.
@@ -178,11 +181,60 @@ describe('input is refused before any connection (acceptance 7)', () => {
     ['domain', { domain: 'my domain.com' }],
     ['user', { user: 'root; id' }],
     ['port', { port: '22; id' }],
+    ['guestMode', { guestMode: 'unknown' }],
+    ['guestOrigin', { guestMode: 'external', guestOrigin: 'https://guest.example.com/secret' }],
   ])('bad %s', async (_field, over) => {
     const h = await setup();
     await expect(h.service.call('begin', request(over as Partial<RelaySetupRequest>))).rejects.toMatchObject({ code: 'bad_input' });
     expect(h.requests).toHaveLength(0);
     expect(h.server.lines).toHaveLength(0);
+  });
+});
+
+describe('guest installation health and rollback', () => {
+  const headers = (mode: string, protocol = '1') => new Headers({ 'X-Parley-Guest-Mode': mode, 'X-Parley-Guest-Protocol': protocol, 'X-Parley-Guest-Client': '1' });
+  it('checks the selected version after installation, keeps phone setup and rechecks a warning', async () => {
+    let compatible = false;
+    const h = await setup({}, { health: async () => ({ status: 200, headers: headers('hosted', compatible ? '1' : '2') }) });
+    const plan = planOf(await trusted(h, request({ guestMode: 'hosted' })));
+    expect(plan.notes.join(' ')).toContain('https://203-0-113-7.sslip.io');
+    expect(await runToEnd(h)).toMatchObject({ phase: 'done', configured: true, warning: expect.any(String) });
+    expect(h.configure).toHaveBeenCalledWith('203-0-113-7.sslip.io');
+    compatible = true;
+    expect(await h.service.call('check', {})).toEqual({ phase: 'done', configured: true, address: '203-0-113-7.sslip.io' });
+    h.service.dispose();
+  });
+  it('retains hosted expectations while proxy-pending and on repeated checks', async () => {
+    let compatible = false;
+    const h = await setup({ listen: 'LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("apache2",pid=2,fd=3))\n' }, {
+      health: async (url) => ({ status: 200, ...(url.endsWith('/v1/health') || compatible ? { headers: headers('hosted') } : {}) }),
+    });
+    await trusted(h, request({ guestMode: 'hosted' }));
+    expect(await runToEnd(h)).toMatchObject({ phase: 'proxy-pending', snippet: expect.stringContaining('ProxyPass / http://') });
+    expect(h.configure).not.toHaveBeenCalled();
+    expect(await h.service.call('check', {})).toMatchObject({ phase: 'done', warning: expect.any(String) });
+    compatible = true;
+    expect(await h.service.call('check', {})).not.toHaveProperty('warning');
+    h.service.dispose();
+  });
+  it.each(['off', 'hosted', 'unknown'] as const)('checks restored %s settings rather than the setting being rolled back', async (mode) => {
+    const common = 'RELAY_MODE=caddy\nRELAY_DOMAIN=relay.example.com\nRELAY_IMAGE=parley-relay:synthetic\n';
+    const h = await setup({ installed: true, env: common + 'RELAY_GUEST_MODE=external\nRELAY_GUEST_ORIGINS=https://guest.example.com\n',
+      previousEnv: common + (mode === 'off' ? '' : `RELAY_GUEST_MODE=${mode}\nRELAY_GUEST_ORIGINS=https://relay.example.com\n`),
+    });
+    await trusted(h, request({ intent: 'rollback' }));
+    const done = await runToEnd(h);
+    expect(done).toMatchObject({ phase: 'done', configured: true });
+    if (mode !== 'off') expect(done).toHaveProperty('warning');
+    else expect(done).not.toHaveProperty('warning');
+    expect(h.configure).toHaveBeenCalledWith('relay.example.com');
+    h.service.dispose();
+  });
+  it('warns if a requested off still serves hosted, without failing phone setup', async () => {
+    const h = await setup({}, { health: async () => ({ status: 200, headers: headers('hosted') }) });
+    await trusted(h, request({ guestMode: 'off' }));
+    expect(await runToEnd(h)).toMatchObject({ phase: 'done', configured: true, warning: expect.any(String) });
+    h.service.dispose();
   });
 });
 

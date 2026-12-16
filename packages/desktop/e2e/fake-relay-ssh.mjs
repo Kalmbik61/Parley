@@ -139,9 +139,14 @@ export async function connect(request, knownHosts) {
   return { kind: 'ok', connection };
 }
 
-export const health = async () => ({ status: 200 });
+export const health = async () => {
+  note('health');
+  return { status: 200 };
+};
 export const healthAttempts = 1;
 export const healthDelayMs = 0;
 export const resolver = { resolve4: async () => ['198.51.100.24'], resolve6: async () => [] };
 export const image = { ref: `ghcr.io/kalmbik61/parley-relay@sha256:${'a'.repeat(64)}`, published: true };
 export const configureBridge = async () => undefined;
+export const listKeys = async () => [];
+export const agentAvailable = () => false;

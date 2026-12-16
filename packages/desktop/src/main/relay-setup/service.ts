@@ -83,6 +83,7 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
   let idle: NodeJS.Timeout | null = null;
   /** Where «Check» goes after a run: the address to test and whether the bridge has been told yet. */
   let pendingAddress: string | null = null;
+  let pendingGuestMode: string | undefined;
   /** The cancel channel of the run in progress; `null` outside a run. */
   let runCancel: CancelHandle | null = null;
   /** The run record (spec 8.1): from Run to the outcome and after it, until `dismiss` or a new `begin`. In memory only. */
@@ -268,7 +269,10 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
       }
     }
 
-    const built = buildPlan({ intent: s.input.intent, probe, decision, name: s.name ?? 'unknown.invalid', image: deps.image.ref, removeData });
+    const built = buildPlan({ intent: s.input.intent, probe, decision, name: s.name ?? 'unknown.invalid', image: deps.image.ref, removeData,
+      ...(s.input.guestMode !== undefined ? { guestMode: s.input.guestMode } : {}),
+      ...(s.input.guestOrigin !== undefined ? { guestOrigin: s.input.guestOrigin } : {}),
+    });
     const plan: Plan = blocked !== null ? { ...built, steps: [], blocked, address: null, proxy: null, web: null } : built;
     s.plan = plan;
     s.waiting = 'plan';
@@ -287,6 +291,7 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
     try {
       result = await checkHealth(address, {
         fetcher: deps.health,
+        guestMode: pendingGuestMode,
         ...(deps.healthAttempts !== undefined ? { attempts: deps.healthAttempts } : {}),
         ...(deps.healthDelayMs !== undefined ? { delayMs: deps.healthDelayMs } : {}),
         // A cancel ends the pause between two attempts at once.
@@ -311,9 +316,9 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
     } catch {
       configured = false;
     }
-    pendingAddress = null;
+    pendingAddress = result.warning === undefined ? null : address;
     note(`relay healthy at ${address}; bridge configured: ${configured}`);
-    return { phase: 'done', address, configured };
+    return { phase: 'done', address, configured, ...(result.warning !== undefined ? { warning: result.warning } : {}) };
   }
 
   /** Numbers the event, applies it to the record and sends it to the window. */
@@ -395,6 +400,7 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
     end();
     if (!outcome.ok) return failed(outcome.failedStep, `The step «${outcome.failedStep}» failed. The server output is in the log above.`);
     if (plan.intent === 'remove') return { phase: 'removed', docker: 'kept' };
+    pendingGuestMode = plan.guestMode;
     // A cancel that arrived during the last step: it ran to the end, the wait for the relay is what is left to skip.
     const verify = (address: string): Promise<RelaySetupPhase> => {
       if (!cancel.requested) return health(address);
@@ -407,7 +413,7 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
       if (restored === null) return failed(null, 'The restored configuration is not valid');
       if (restored.proxyPort !== null) {
         pendingAddress = restored.address;
-        return { phase: 'proxy-pending', address: restored.address, ...proxySnippet('nginx', restored.proxyPort) };
+        return { phase: 'proxy-pending', address: restored.address, ...proxySnippet('nginx', restored.proxyPort, undefined, pendingGuestMode === 'hosted') };
       }
       return verify(restored.address);
     }
@@ -431,6 +437,8 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
       end();
       // A new setup forgets the record of the previous run.
       record = null;
+      pendingAddress = null;
+      pendingGuestMode = undefined;
       const s: Session = { input: checked.value, trusted: null, pendingKey: null, connection: null, sudo: null, base: null, probe: null, plan: null, name: null, waiting: null, running: false };
       session = s;
       lastSecrets = secretList(s);

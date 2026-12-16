@@ -1,12 +1,16 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RelayPlanView, RelayRunView } from '../../../shared/relay-setup-types.js';
+import { setAppLocale } from '../../../shared/app-locale.js';
 import { S } from '../../../shared/strings.js';
 import { createFakeBridge } from '../../test-utils/fake-bridge.js';
 import { RelaySetupDialog } from './RelaySetupDialog.js';
 
 const T = S.settings.remote.wizard;
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setAppLocale('en');
+});
 
 const PLAN: RelayPlanView = {
   intent: 'install',
@@ -49,6 +53,86 @@ function mount(onClose: () => void = () => undefined) {
 const names = (bridge: ReturnType<typeof mount>): string[] => bridge.relaySetupCalls.map((c) => c.name);
 
 describe('RelaySetupDialog', () => {
+  it.each([
+    ['keep', {}],
+    ['off', { guestMode: 'off' }],
+    ['hosted', { guestMode: 'hosted' }],
+    ['external', { guestMode: 'external', guestOrigin: 'https://guest.example.test:8443' }],
+  ] as const)('install sends only the guest fields for %s', async (mode, fields) => {
+    const bridge = mount();
+    bridge.setRelaySetupHandler('begin', () => ({ phase: 'plan', plan: PLAN, os: 'Ubuntu' }));
+    fireEvent.change(await screen.findByTestId('relay-setup-host'), { target: { value: '203.0.113.7' } });
+    const choice = screen.getByRole('combobox', { name: 'Guest page' }) as HTMLSelectElement;
+    expect(choice.value).toBe('keep');
+    expect(choice.options).toHaveLength(4);
+    fireEvent.change(choice, { target: { value: 'external' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Trusted HTTPS origin' }), { target: { value: ' https://guest.example.test:8443 ' } });
+    fireEvent.change(choice, { target: { value: mode } });
+    expect(screen.queryByRole('textbox', { name: 'Trusted HTTPS origin' }) !== null).toBe(mode === 'external');
+    if (mode === 'keep' || mode === 'off') expect(document.getElementById('relay-setup-guest-hint')).toBeNull();
+    fireEvent.click(screen.getByTestId('relay-setup-connect'));
+    await screen.findByTestId('relay-setup-plan');
+    expect(bridge.relaySetupCalls.find((call) => call.name === 'begin')!.params).toEqual({
+      host: '203.0.113.7', port: '22', user: 'root', auth: { kind: 'key', file: 'id_ed25519' }, secrets: {}, intent: 'install', ...fields,
+    });
+  });
+
+  it.each(['rollback', 'remove'] as const)('%s hides and omits guest fields selected for install', async (intent) => {
+    const bridge = mount();
+    bridge.setRelaySetupHandler('begin', () => ({ phase: 'plan', plan: { ...PLAN, intent }, os: 'Ubuntu' }));
+    fireEvent.change(await screen.findByTestId('relay-setup-host'), { target: { value: '203.0.113.7' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Guest page' }), { target: { value: 'external' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Trusted HTTPS origin' }), { target: { value: 'https://guest.example.test' } });
+    fireEvent.click(screen.getByTestId(`relay-setup-intent-${intent}`));
+    expect(screen.queryByRole('combobox', { name: 'Guest page' })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Trusted HTTPS origin' })).toBeNull();
+    fireEvent.click(screen.getByTestId('relay-setup-connect'));
+    await screen.findByTestId('relay-setup-plan');
+    expect(bridge.relaySetupCalls.find((call) => call.name === 'begin')!.params).toEqual({
+      host: '203.0.113.7', port: '22', user: 'root', auth: { kind: 'key', file: 'id_ed25519' }, secrets: {}, intent,
+    });
+  });
+
+  it.each(['en', 'ru'] as const)('uses the active %s catalog for the guest controls and trust hint', async (locale) => {
+    setAppLocale(locale);
+    mount();
+    await screen.findByTestId('relay-setup-host');
+    const copy = S.settings.remote.wizard;
+    const choice = screen.getByRole('combobox', { name: copy.guestPage });
+    expect(choice.getAttribute('aria-describedby')).toBeNull();
+    expect(document.getElementById('relay-setup-guest-hint')).toBeNull();
+    fireEvent.change(choice, { target: { value: 'hosted' } });
+    expect(choice.getAttribute('aria-describedby')).toBe('relay-setup-guest-hint');
+    expect(screen.getByText(copy.guestHostedHint).id).toBe('relay-setup-guest-hint');
+    expect(screen.getByRole('option', { name: copy.guestKeep })).toBeTruthy();
+    expect(screen.getByRole('option', { name: copy.guestOff })).toBeTruthy();
+    expect(screen.getByRole('option', { name: copy.guestHosted })).toBeTruthy();
+    fireEvent.change(choice, { target: { value: 'external' } });
+    expect(screen.getByText(copy.guestExternalHint).id).toBe('relay-setup-guest-hint');
+    expect(screen.getByRole('option', { name: copy.guestExternal })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: copy.guestOrigin })).toBeTruthy();
+  });
+
+  it.each(['en', 'ru'] as const)('shows a localized guest warning and clears it after Check again in %s', async (locale) => {
+    setAppLocale(locale);
+    const bridge = createFakeBridge();
+    const done = { phase: 'done', address: 'relay.example.test', configured: true } as const;
+    const warning = 'The relay answers for phones, but its guest mode or version does not match this setup. Check the relay image and proxy, then use Check again, or roll back to the previous configuration.';
+    bridge.setRelaySetupHandler('keys', () => ({ files: [], agent: false }));
+    bridge.setRelaySetupHandler('state', () => record({ phase: { ...done, warning } }));
+    bridge.setRelaySetupHandler('check', () => {
+      bridge.emitRelaySetup({ event: 'phase', phase: done, seq: 6 });
+      return done;
+    });
+    render(<RelaySetupDialog bridge={bridge} open onClose={() => undefined} />);
+    expect((await screen.findByTestId('relay-setup-warning')).textContent).toBe(S.settings.remote.wizard.guestWarning);
+    fireEvent.click(screen.getByRole('button', { name: S.settings.remote.wizard.checkAgain }));
+    await waitFor(() => expect(bridge.relaySetupCalls.filter((call) => call.name === 'check')).toEqual([{ name: 'check', params: {} }]));
+    expect(screen.queryByTestId('relay-setup-warning')).toBeNull();
+    expect(screen.queryByTestId('relay-setup-check')).toBeNull();
+    expect(screen.getByTestId('relay-setup-done').textContent).toContain(S.settings.remote.wizard.done(done.address));
+  });
+
   it('host key → plan → Run; the password is sent once and forgotten by the form', async () => {
     const bridge = mount();
     bridge.setRelaySetupHandler('begin', () => ({ phase: 'hostkey', host: '1.2.3.4', port: 22, keyType: 'ssh-ed25519', fingerprint: 'SHA256:abc' }));

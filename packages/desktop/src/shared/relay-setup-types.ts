@@ -16,6 +16,10 @@ export interface RelaySetupRequest {
   auth: SetupAuthInput;
   secrets: { password?: string; passphrase?: string; sudoPassword?: string };
   domain?: string;
+  /** Omitted: preserve the installed setting; a new installation defaults to off. */
+  guestMode?: 'off' | 'hosted' | 'external';
+  /** Exact canonical HTTPS origin, required only for external. */
+  guestOrigin?: string;
   intent: SetupIntent;
 }
 
@@ -64,7 +68,7 @@ export type RelaySetupPhase =
   | { phase: 'running' }
   /** Installed, but the page behind the proxy has to be set up by the person; «Check» finishes. */
   | { phase: 'proxy-pending'; address: string; snippet: string; certificateHint: string }
-  | { phase: 'done'; address: string; configured: boolean }
+  | { phase: 'done'; address: string; configured: boolean; warning?: string }
   | { phase: 'removed'; docker: 'kept' }
   | { phase: 'failed'; step: string | null; message: string }
   /** The person cancelled (not an error). `step` is where the run stopped; `health` → «Check» tests again. */

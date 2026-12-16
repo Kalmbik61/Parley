@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { isValidDomain, shQuote, type SetupIntent } from './input.js';
+import { isGuestOrigin, isValidDomain, shQuote, type SetupInput, type SetupIntent } from './input.js';
 import type { RelayPlanWeb, RelayPullProgress } from '../../shared/relay-setup-types.js';
 import { describePullProgress } from '../../shared/relay-run-view.js';
 import { createPullProgress, pullCommand } from './pull-progress.js';
@@ -177,6 +177,8 @@ export interface PlanContext {
   image: string;
   /** `remove` only: the person confirmed deleting the data volumes. */
   removeData?: boolean;
+  guestMode?: SetupInput['guestMode'];
+  guestOrigin?: string;
 }
 
 export interface Plan {
@@ -190,6 +192,8 @@ export interface Plan {
   proxy: { snippet: string; certificateHint: string } | null;
   /** What changes on the person's web server (spec 8.3). */
   web: RelayPlanWeb | null;
+  /** Expected after the run; a previous version may have an unknown mode. Never shown verbatim. */
+  guestMode?: string;
 }
 
 const D = INSTALL_DIR;
@@ -616,7 +620,10 @@ export function buildPlan(ctx: PlanContext): Plan {
     if (probe.install === null || probe.previous === null) return empty('There is no previous version to roll back to');
     const different = rollbackBlock(probe);
     if (different !== null) return empty(different);
-    return { intent: 'rollback', steps: rollbackSteps(), notes: tailNotes(probe), blocked: null, mode: null, address: null, proxy: null, web: null };
+    const guestMode = probe.previous.RELAY_GUEST_MODE;
+    return { intent: 'rollback', steps: rollbackSteps(), notes: ['The previous configuration, including its guest settings, will be restored.', ...tailNotes(probe)], blocked: null, mode: null, address: null, proxy: null, web: null,
+      guestMode: guestMode ?? 'off',
+    };
   }
   if (ctx.intent === 'remove') {
     const prior = priorEdit(probe);
@@ -647,6 +654,16 @@ export function buildPlan(ctx: PlanContext): Plan {
     return empty('Docker is installed without the Compose plugin. Install docker-compose-plugin and run the wizard again.');
   }
   if (decision.mode === 'blocked') return empty(decision.reason);
+  const address = relayAddress(ctx.name, decision);
+  const guestMode = ctx.guestMode ?? probe.install?.RELAY_GUEST_MODE ?? 'off';
+  const invalidGuest = 'The guest configuration is not valid. Choose a guest mode and a trusted HTTPS origin before installing.';
+  if (guestMode !== 'off' && guestMode !== 'hosted' && guestMode !== 'external') return empty(invalidGuest);
+  const previousOrigins = probe.install?.RELAY_GUEST_ORIGINS;
+  let guestOrigins = ctx.guestMode === undefined && previousOrigins ? previousOrigins.split(',') : [];
+  if (ctx.guestMode === undefined && ((guestMode !== 'off' && guestOrigins.length === 0) || !guestOrigins.every(isGuestOrigin))) return empty(invalidGuest);
+  if (guestMode === 'hosted') guestOrigins = [`https://${address}`, ...guestOrigins.slice(1)];
+  else if (ctx.guestMode === 'external') guestOrigins = [ctx.guestOrigin ?? ''];
+  if (!guestOrigins.every(isGuestOrigin)) return empty(invalidGuest);
   const edit = decision.mode === 'caddy-site' ? caddyEdit(decision, ctx.name) : decision.mode === 'nginx-acme' ? nginxEdit(decision, ctx.name) : null;
   // Our site in the person's server is never moved by the wizard (spec 6.2): the person removes the relay first.
   const prior = priorEdit(probe);
@@ -662,18 +679,22 @@ export function buildPlan(ctx: PlanContext): Plan {
     httpPort: 80,
     httpsPort: decision.mode === 'caddy' ? decision.httpsPort : decision.mode === 'nginx-acme' ? NGINX_ACME_PORT : 443,
     proxyPort: decision.mode === 'caddy' || decision.mode === 'nginx-acme' ? 8787 : decision.relayPort,
+    guestMode,
+    guestOrigins,
     ...((decision.mode === 'caddy-site' || decision.mode === 'nginx-acme') && edit !== null ? { webRuntime: decision.runtime, webFile: edit.target, webEdit: edit.kind } : {}),
     ...(decision.mode === 'nginx-acme' && decision.acmePort !== null ? { acmePort: decision.acmePort } : {}),
     ...(network !== null ? { network } : {}),
   };
   const notes = [
+    guestMode === 'off' ? 'Guest connections: off.' : `Guest connections: ${guestMode}; trusted HTTPS origins: ${guestOrigins.join(', ')}.`,
+    ...(guestMode === 'hosted' ? ['The hosted guest page uses / and /assets/ on a dedicated relay virtual host.'] : []),
+    ...(guestMode === 'off' ? [] : ['Keep invitation secrets in the URL fragment; never put invitation links or sensitive parameters in access logs.']),
     decision.mode === 'caddy-site' || decision.mode === 'nginx-acme'
       ? 'Parley changes your web server as shown below and nothing else of it. The rest of the server is touched only in /opt/parley-relay, the firewall rules of this wizard and the Docker packages.'
       : 'Only /opt/parley-relay, firewall rules of this wizard and the Docker packages are touched on the server.',
     'If your hosting provider has a firewall in front of the server, open the ports there yourself; the wizard cannot see it.',
     ...tailNotes(probe),
   ];
-  const address = relayAddress(ctx.name, decision);
   const before = probe.install === null ? null : (addressFromEnv(probe.install)?.address ?? null);
   const wasProxy = probe.install?.RELAY_MODE === 'proxy';
   const wasPort = Number(probe.install?.RELAY_PROXY_PORT ?? '8787');
@@ -708,7 +729,7 @@ export function buildPlan(ctx: PlanContext): Plan {
     if (network !== null) notes.push(`The relay containers join the Docker network ${network} of your ${edit.serverName}; they answer there as parley-relay${decision.mode === 'nginx-acme' ? ' and parley-relay-acme' : ''}.`);
   } else if (decision.mode === 'proxy') {
     const upstream = network !== null ? 'parley-relay:8787' : undefined;
-    proxy = proxySnippet(decision.server, decision.relayPort, upstream);
+    proxy = proxySnippet(decision.server, decision.relayPort, upstream, guestMode === 'hosted');
     web = { summary: `Port 80 is used by ${decision.holder}${decision.reason !== null ? ` (${decision.reason})` : ''}. Parley does not change it.`, network, edits: [] };
     notes.push(
       network !== null
@@ -727,6 +748,7 @@ export function buildPlan(ctx: PlanContext): Plan {
     address,
     proxy,
     web,
+    guestMode,
   };
 }
 

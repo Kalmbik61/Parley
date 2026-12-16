@@ -44,9 +44,10 @@ export interface RelaySetupWiring {
 }
 
 export function createAppRelaySetup(wiring: RelaySetupWiring): RelaySetupService {
-  const health: HealthFetcher = async (url) => {
-    const response = await wiring.net.fetch(url);
-    return { status: response.status };
+  const health: HealthFetcher = async (url, init) => {
+    const response = await wiring.net.fetch(url, init === undefined ? undefined : { ...init, signal: AbortSignal.timeout(8000) });
+    await response.body?.cancel();
+    return { status: response.status, headers: response.headers };
   };
   return createRelaySetup({
     knownHosts: createKnownHosts(path.join(wiring.remoteDir, 'known_hosts')),

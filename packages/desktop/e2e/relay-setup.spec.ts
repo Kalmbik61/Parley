@@ -10,7 +10,7 @@ import { makeTempHome } from './tmp.js';
  * «Set up on my server…» on the real window (relay wizard spec 10, «Снимки окна»): the real service and window against a
  * scripted server (`fake-relay-ssh.mjs`, the seam `PARLEY_RELAY_SETUP_FAKE_SSH` that exists in an unpackaged build only).
  * Screenshots go to `RELAY_SHOTS` when it is set: plan with the foreign edit / pull progress / cancelling / reopened
- * running setup / done.
+ * running setup / done / guest page selection / guest compatibility warning.
  */
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -44,7 +44,7 @@ test.describe('Settings → Remote access → Set up on my server', () => {
     const release = path.join(home, 'release-start');
     const fakeLog = path.join(home, 'fake-ssh.log');
     app = await electron.launch({
-      args: [mainEntry],
+      args: [mainEntry, ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])],
       env: {
         ...process.env,
         PARLEY_HOME: home,
@@ -91,6 +91,23 @@ test.describe('Settings → Remote access → Set up on my server', () => {
 
     // 1. Host key → plan with the foreign edit of the Caddy of the person.
     await openWizard();
+    const guestMode = window.getByTestId('relay-setup-guest-mode');
+    const guestOrigin = window.getByTestId('relay-setup-guest-origin');
+    await expect(guestMode).toHaveValue('keep');
+    await expect(guestMode.locator('option')).toHaveText(['Keep current setting', 'Off', 'On this relay', 'My trusted HTTPS origin']);
+    await guestMode.selectOption('external');
+    await guestOrigin.fill('https://guest.example.test:8443');
+    await expect(window.locator('#relay-setup-guest-hint')).toContainText('The page operator can read guest data.');
+    for (const intent of ['rollback', 'remove']) {
+      await window.getByTestId(`relay-setup-intent-${intent}`).click();
+      await expect(guestMode).toHaveCount(0);
+      await expect(guestOrigin).toHaveCount(0);
+    }
+    await window.getByTestId('relay-setup-intent-install').click();
+    await guestMode.selectOption('off');
+    await expect(guestOrigin).toHaveCount(0);
+    await expect(window.locator('#relay-setup-guest-hint')).toHaveCount(0);
+    await guestMode.selectOption('keep');
     await connectAndPlan();
     await expect(window.getByTestId('relay-setup-fingerprint')).toBeVisible({ timeout: 20_000 });
     await window.getByTestId('relay-setup-trust').click();
@@ -163,6 +180,13 @@ test.describe('Settings → Remote access → Set up on my server', () => {
     // 4. New setup → the form; the server key is known, so Connect goes straight to the plan; Run → done.
     await window.getByTestId('relay-setup-new').click();
     await expect(window.getByTestId('relay-setup-host')).toBeVisible();
+    await window.getByTestId('relay-setup-auth-password').click();
+    await guestMode.selectOption('hosted');
+    await expect(guestOrigin).toHaveCount(0);
+    await expect(window.locator('#relay-setup-guest-hint')).toContainText("Use this relay's HTTPS address for invitations.");
+    await expect(window.getByTestId('relay-setup-connect')).toBeInViewport({ ratio: 1 });
+    await expect(window.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport({ ratio: 1 });
+    await shot('6-guest-page-hosted');
     await connectAndPlan();
     await expect(window.getByTestId('relay-setup-run')).toBeVisible({ timeout: 30_000 });
     await window.getByTestId('relay-setup-run').click();
@@ -170,6 +194,19 @@ test.describe('Settings → Remote access → Set up on my server', () => {
     await expect(done).toBeVisible({ timeout: 90_000 });
     await expect(done).toContainText('198-51-100-24.sslip.io');
     await shot('5-done');
+
+    // This old relay answers for phones without guest headers: keep that success, but offer another check.
+    const warning = window.getByTestId('relay-setup-warning');
+    await expect(warning).toContainText('its guest mode or version does not match this setup');
+    await expect(window.getByTestId('relay-setup-check')).toBeEnabled();
+    await shot('7-guest-version-warning');
+    const healthCalls = async (): Promise<number> => ((await fakeCalls()).match(/^health$/gm) ?? []).length;
+    const beforeCheck = await healthCalls();
+    await window.getByTestId('relay-setup-check').click();
+    await expect.poll(healthCalls).toBeGreaterThan(beforeCheck);
+    await expect(window.getByTestId('relay-setup-check')).toBeEnabled();
+    await expect(warning).toBeVisible();
+    await expect(done).toBeVisible();
 
     // Close forgets the record: the next open shows the form.
     await window.getByTestId('relay-setup-close').click();

@@ -1,8 +1,32 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { IpcMain } from 'electron';
+import type { IpcMain, Net } from 'electron';
 import { ControlCallError } from '../remote-control.js';
-import { fakeSshModulePath, registerRelaySetupIpc } from './ipc.js';
-import type { RelaySetupService } from './service.js';
+import { createAppRelaySetup, fakeSshModulePath, registerRelaySetupIpc } from './ipc.js';
+import * as setup from './service.js';
+import type { RelaySetupDeps, RelaySetupService } from './service.js';
+
+it('the Electron transport passes guest headers to the service', async () => {
+  let captured: RelaySetupDeps | undefined;
+  const create = vi.spyOn(setup, 'createRelaySetup').mockImplementation((deps) => {
+    captured = deps;
+    return { call: vi.fn(), dispose: () => undefined } as unknown as RelaySetupService;
+  });
+  try {
+    const headers = new Headers({ 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '1', 'X-Parley-Guest-Client': '1' });
+    const fetch = vi.fn(async () => new Response('{"ok":true}', { status: 200, headers }));
+    createAppRelaySetup({ remoteDir: '/tmp/parley-guest-setup-synthetic', configureBridge: async () => undefined, emit: () => undefined, net: { fetch: fetch as unknown as Net['fetch'] } });
+    const result = await captured!.health('https://relay.example.com/v1/health');
+    expect(result.status).toBe(200);
+    expect(result.headers?.get('X-Parley-Guest-Mode')).toBe('hosted');
+    expect(result.headers?.get('X-Parley-Guest-Protocol')).toBe('1');
+    expect(result.headers?.get('X-Parley-Guest-Client')).toBe('1');
+    expect(fetch).toHaveBeenCalledWith('https://relay.example.com/v1/health', undefined);
+    await captured!.health('https://relay.example.com/', { credentials: 'omit', redirect: 'manual' });
+    expect(fetch).toHaveBeenCalledWith('https://relay.example.com/', { credentials: 'omit', redirect: 'manual', signal: expect.any(AbortSignal) });
+  } finally {
+    create.mockRestore();
+  }
+});
 
 function register(service: RelaySetupService) {
   let handler: ((event: unknown, ...args: unknown[]) => Promise<unknown>) | undefined;
