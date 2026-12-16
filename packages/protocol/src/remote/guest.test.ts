@@ -167,6 +167,42 @@ it('rejects wildcard HTTPS origins and accepts one exact origin with an explicit
   }
   expect(remote.guestWebOriginSchema.parse('https://guest.example.test:8443')).toBe('https://guest.example.test:8443');
 });
+it('validates the optional chat.history preview contract without breaking legacy frames', () => {
+  const legacyRequest = { type: 'chat.history', afterSeq: 0, limit: 100 };
+  const request = { ...legacyRequest, includePreview: true };
+  const preview = { replyTo: 'msg3', text: 'Partial answer' };
+  const legacyPage = { type: 'chat.history', messages: [message], nextSeq: 3, hasMore: false };
+  const page = { ...legacyPage, preview };
+  expect(remote.guestClientMessageSchema.parse(legacyRequest)).toEqual(legacyRequest);
+  expect(remote.guestClientMessageSchema.parse(request)).toEqual(request);
+  expect(remote.guestServerMessageSchema.parse(legacyPage)).toEqual(legacyPage);
+  expect(remote.guestServerMessageSchema.parse(page)).toEqual(page);
+
+  for (const includePreview of [false, 'true', 1, null]) {
+    expect(remote.guestClientMessageSchema.safeParse({ ...legacyRequest, includePreview }).success).toBe(false);
+  }
+  for (const invalid of [
+    { replyTo: 'msg3', text: '' },
+    { replyTo: 'msg3', text: 'я'.repeat(remote.GUEST_TEXT_MAX_BYTES / 2 + 1) },
+    { replyTo: 'msg3', text: '\uD800' },
+    { replyTo: '', text: 'Partial' },
+    { replyTo: '../msg3', text: 'Partial' },
+    { replyTo: 'msg3', text: 'Partial', seq: 4 },
+    { replyTo: 'msg3', text: 'Partial', author: { kind: 'agent', name: 'Agent' } },
+    { replyTo: 'msg3', text: 'Partial', attachmentIds: ['a1'] },
+  ]) {
+    expect(remote.guestServerMessageSchema.safeParse({ ...legacyPage, preview: invalid }).success).toBe(false);
+  }
+  for (const extra of ['seq', 'author', 'id', 'delivery']) {
+    expect(remote.guestServerMessageSchema.safeParse({ ...page, [extra]: 1 }).success).toBe(false);
+  }
+  expect(remote.guestServerMessageSchema.safeParse({ ...page, preview: { replyTo: 'msg3' } }).success).toBe(false);
+  expect(remote.guestServerMessageSchema.safeParse({ ...page, preview: { text: 'Partial' } }).success).toBe(false);
+  const full = { ...legacyPage, messages: [{ ...message, text: '\u0000'.repeat(9960) }] };
+  expect(remote.guestServerMessageSchema.safeParse(full).success).toBe(true);
+  expect(remote.guestServerMessageSchema.safeParse({ ...full, preview }).success).toBe(false);
+});
+
 it('validates strict movement commands and geometry-only acknowledgements', () => {
   const geometry = { pageId: 'p1', geometryId: 'g1', seq: 23 };
   const move = { type: 'browser.move', ...geometry, x: 12, y: 34, inspect: true };

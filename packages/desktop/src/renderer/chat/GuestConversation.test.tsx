@@ -15,12 +15,15 @@ function server(initial: GuestChatMessage[] = []) {
   const uploads = new Map<string, Extract<GuestClientMessage, { type: 'attachment.start' }>>();
   const bytes = new Map<string, string>();
   const accepted = new Map<string, GuestChatMessage>();
+  const state = { preview: undefined as { replyTo: string; text: string } | undefined };
   const exchange = vi.fn(async (message: GuestClientMessage): Promise<GuestServerMessage> => {
     calls.push(message);
     if (message.type === 'chat.history') {
       const messages = rows.filter(item => item.seq > message.afterSeq).slice(0, message.limit);
       const nextSeq = messages.at(-1)?.seq ?? message.afterSeq;
-      return { type: 'chat.history', messages, nextSeq, hasMore: rows.some(item => item.seq > nextSeq) };
+      const hasMore = rows.some(item => item.seq > nextSeq);
+      return { type: 'chat.history', messages, nextSeq, hasMore,
+        ...(message.includePreview && state.preview && !hasMore ? { preview: state.preview } : {}) };
     }
     if (message.type === 'chat.send') {
       let item = accepted.get(message.clientMsgId);
@@ -42,7 +45,7 @@ function server(initial: GuestChatMessage[] = []) {
     if ('attachmentId' in message) return { type: 'attachment.ack', attachmentId: message.attachmentId, index: indices.get(message.attachmentId) ?? 0 };
     throw new Error('unexpected request');
   });
-  return { exchange, rows, calls, uploads };
+  return { exchange, rows, calls, uploads, state };
 }
 function send(text: string) {
   fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: text } });
@@ -887,4 +890,252 @@ describe('GuestConversation — recovery and live tail', () => {
     expect(histories()).toBe(5);
   });
 
+});
+
+describe('GuestConversation — live reply preview', () => {
+  const tick = async (ms = 0) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+
+  it.each(['owner', 'guest'] as const)('grows one agent bubble for %s and yields to the single edited final without actions or search hits', async author => {
+    vi.useFakeTimers();
+    const data = server([{ ...row(1, 'Shared question', 'owner'), delivery: 'submitted' }]);
+    data.state.preview = { replyTo: 'server_1', text: 'First part' };
+    const view = render(<GuestConversation exchange={data.exchange} language="en" author={author} sharedSeq={1} />);
+    await tick();
+    const preview = view.container.querySelector('article[data-preview="true"]')!;
+    expect(preview).toBeTruthy();
+    expect(preview.getAttribute('data-author')).toBe('agent');
+    expect(preview.textContent).toContain('First part');
+    expect(preview.querySelector('svg.lucide-bot')).not.toBeNull();
+    expect(preview.querySelector('svg.lucide-loader-circle')).not.toBeNull();
+    expect(within(preview as HTMLElement).queryByRole('button')).toBeNull();
+    expect(data.calls.some(message => message.type === 'chat.history' && message.includePreview === true)).toBe(true);
+
+    data.state.preview = { replyTo: 'server_1', text: 'First part\n\nSecond **part**' };
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Unsent draft' } });
+    await tick(350);
+    const grown = view.container.querySelector('article[data-preview="true"]')!;
+    expect(grown).toBe(preview);
+    expect(grown.textContent).toContain('Second part');
+    expect(grown.querySelector('strong')?.textContent).toBe('part');
+    expect(screen.getAllByRole('article')).toHaveLength(2);
+    expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('Unsent draft');
+
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'f', ctrlKey: true });
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Second' } });
+    expect(screen.queryByRole('article')).toBeNull();
+    fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' });
+
+    data.state.preview = undefined;
+    data.rows[0] = { ...data.rows[0]!, delivery: 'done' };
+    data.rows.push({ ...row(2, 'First part\n\nSecond edited part', 'agent'), replyTo: 'server_1' });
+    await tick(350);
+    expect(view.container.querySelector('article[data-preview="true"]')).toBeNull();
+    expect(screen.getAllByRole('article')).toHaveLength(2);
+    expect(screen.getByText('Second edited part')).toBeTruthy();
+    expect(screen.queryByText('Second part')).toBeNull();
+  });
+
+  it.each([
+    ['unbound replyTo', { replyTo: 'missing', text: 'Partial' }, 'submitted', false],
+    ['queued delivery', { replyTo: 'server_1', text: 'Partial' }, 'queued', false],
+    ['sending delivery', { replyTo: 'server_1', text: 'Partial' }, 'sending', false],
+    ['completed delivery', { replyTo: 'server_1', text: 'Partial' }, 'done', false],
+    ['cancelled delivery', { replyTo: 'server_1', text: 'Partial' }, 'cancelled', false],
+    ['refused delivery', { replyTo: 'server_1', text: 'Partial' }, 'refused', false],
+    ['final already present', { replyTo: 'server_1', text: 'Partial' }, 'submitted', true],
+  ] as const)('hides a preview with %s', async (_name, preview, delivery, withFinal) => {
+    const data = server([{ ...row(1, 'Question', 'guest'), delivery }, ...(withFinal ? [row(2, 'Confirmed', 'agent')] : [])]);
+    data.state.preview = preview;
+    render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={1} />);
+    await screen.findByText('Question');
+    await waitFor(() => expect(data.calls.some(message => message.type === 'chat.history' && message.includePreview === true)).toBe(true));
+    expect(document.querySelector('article[data-preview="true"]')).toBeNull();
+    expect(screen.queryByText('Partial')).toBeNull();
+  });
+
+  it('keeps the queued second turn B preview when the final for A arrives with replyTo A after B', async () => {
+    const data = server([
+      { ...row(1, 'Turn A', 'owner'), delivery: 'done' },
+      { ...row(2, 'Turn B', 'guest'), delivery: 'submitted' },
+      { ...row(3, 'Final A', 'agent'), replyTo: 'server_1' },
+    ]);
+    data.state.preview = { replyTo: 'server_2', text: 'Streaming B' };
+    const view = render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={1} />);
+    await screen.findByText('Streaming B');
+    expect(view.container.querySelector('article[data-preview="true"]')).toBeTruthy();
+
+    data.rows[2] = { ...row(3, 'Legacy final A', 'agent') };
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh history' }));
+    await waitFor(() => expect(view.container.querySelector('article[data-preview="true"]')).toBeNull());
+  });
+
+  it('hides an owner preview bound to a preparation message before sharedSeq', async () => {
+    const data = server([{ ...row(1, 'Preparation', 'owner'), delivery: 'submitted' }, row(2, 'Joined', 'system')]);
+    data.state.preview = { replyTo: 'server_1', text: 'Must stay hidden' };
+    render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={2} />);
+    await screen.findByText('Preparation');
+    await waitFor(() => expect(data.calls.some(message => message.type === 'chat.history' && message.includePreview === true)).toBe(true));
+    expect(screen.queryByText('Must stay hidden')).toBeNull();
+  });
+
+  it('hides preview in private owner phases and while older pages remain', async () => {
+    const data = server([{ ...row(1, 'Question', 'owner'), delivery: 'submitted' }]);
+    data.state.preview = { replyTo: 'server_1', text: 'Private or paged' };
+    const view = render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={null} closedSeq={null} />);
+    await screen.findByText('Question');
+    expect(data.calls.every(message => message.type !== 'chat.history' || message.includePreview === undefined)).toBe(true);
+    expect(view.container.querySelector('article[data-preview="true"]')).toBeNull();
+
+    const paged = server(Array.from({ length: 101 }, (_, index) => index === 99 ? { ...row(index + 1, 'Page question', 'guest'), delivery: 'submitted' } : row(index + 1, `Old ${index + 1}`)));
+    paged.state.preview = { replyTo: 'server_100', text: 'Should wait for tail' };
+    const pagedView = render(<GuestConversation exchange={paged.exchange} language="en" author="owner" sharedSeq={1} />);
+    await screen.findAllByText('Old 1');
+    await waitFor(() => expect(paged.calls.filter(message => message.type === 'chat.history').length).toBeGreaterThan(1));
+    expect(pagedView.container.querySelector('article[data-preview="true"]')).toBeNull();
+  });
+
+  it('clears preview on poll error, disable, and exchange replacement', async () => {
+    const data = server([{ ...row(1, 'Question', 'owner'), delivery: 'submitted' }]);
+    data.state.preview = { replyTo: 'server_1', text: 'Working on it' };
+    let offline = false;
+    const flaky = vi.fn(async (message: GuestClientMessage) => {
+      if (offline && message.type === 'chat.history') throw new Error('synthetic disconnect');
+      return data.exchange(message);
+    });
+    const view = render(<GuestConversation exchange={flaky} language="en" author="guest" />);
+    await screen.findByText('Working on it');
+    offline = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh history' }));
+    await screen.findByRole('alert');
+    expect(view.container.querySelector('article[data-preview="true"]')).toBeNull();
+
+    offline = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh history' }));
+    await screen.findByText('Working on it');
+    view.rerender(<GuestConversation exchange={flaky} language="en" author="guest" disabled />);
+    expect(view.container.querySelector('article[data-preview="true"]')).toBeNull();
+
+    view.rerender(<GuestConversation exchange={flaky} language="en" author="guest" />);
+    await screen.findByText('Working on it');
+    const replacement = server([{ ...row(1, 'Question', 'owner'), delivery: 'submitted' }]);
+    view.rerender(<GuestConversation exchange={replacement.exchange} language="en" author="guest" />);
+    expect(view.container.querySelector('article[data-preview="true"]')).toBeNull();
+  });
+
+  it.each(['bad_request', 'unsupported_version'] as const)('falls back to legacy history when the server rejects includePreview with %s', async code => {
+    const data = server([{ ...row(1, 'Legacy question', 'owner'), delivery: 'submitted' }]);
+    let rejected = 0;
+    const legacyExchange = vi.fn(async (message: GuestClientMessage): Promise<GuestServerMessage> => {
+      if (message.type === 'chat.history' && message.includePreview) { rejected++; return { type: 'guest.error', code }; }
+      return data.exchange(message);
+    });
+    vi.useFakeTimers();
+    render(<GuestConversation exchange={legacyExchange} language="en" author="guest" />);
+    await tick();
+    expect(screen.getByText('Legacy question')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(rejected).toBe(1);
+    await tick(2100);
+    expect(rejected).toBe(1);
+    const polls = legacyExchange.mock.calls.map(([message]) => message).filter(message => message.type === 'chat.history');
+    expect(polls.slice(2).every(message => message.includePreview === undefined)).toBe(true);
+  });
+
+  it.each(['revoked', 'expired', 'unavailable'] as const)('does not retry or hide %s from the server behind a legacy fallback', async code => {
+    const data = server([{ ...row(1, 'Question', 'owner'), delivery: 'submitted' }]);
+    const rejected = vi.fn(async (message: GuestClientMessage): Promise<GuestServerMessage> => {
+      if (message.type === 'chat.history') return { type: 'guest.error', code };
+      return data.exchange(message);
+    });
+    render(<GuestConversation exchange={rejected} language="en" author="guest" />);
+    await screen.findByRole('alert');
+    expect(rejected).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Could not complete the request. Check the connection and retry.')).toBeTruthy();
+  });
+
+  it.each(['disabled', 'phase', 'exchange'] as const)('ignores a deferred preview from before %s changed mid-flight', async change => {
+    const data = server([{ ...row(1, 'Question', 'owner'), delivery: 'submitted' }]);
+    data.state.preview = { replyTo: 'server_1', text: 'Stale in-flight preview' };
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let hold = true;
+    const gated = vi.fn(async (message: GuestClientMessage): Promise<GuestServerMessage> => {
+      if (message.type === 'chat.history' && hold) await gate;
+      return data.exchange(message);
+    });
+    const view = render(<GuestConversation exchange={gated} language="en" author="owner" sharedSeq={1} />);
+    await waitFor(() => expect(gated).toHaveBeenCalledTimes(1));
+    hold = false;
+    const replacement = server([{ ...row(1, 'Question', 'owner'), delivery: 'submitted' }]);
+    if (change === 'disabled') view.rerender(<GuestConversation exchange={gated} language="en" author="owner" sharedSeq={1} disabled />);
+    else if (change === 'phase') view.rerender(<GuestConversation exchange={gated} language="en" author="owner" sharedSeq={null} closedSeq={null} />);
+    else view.rerender(<GuestConversation exchange={replacement.exchange} language="en" author="owner" sharedSeq={1} />);
+    await act(async () => { release(); await gate; });
+    await screen.findByText('Question');
+    expect(view.container.querySelector('article[data-preview="true"]')).toBeNull();
+    if (change !== 'exchange') {
+      data.state.preview = undefined;
+      view.rerender(<GuestConversation exchange={gated} language="en" author="owner" sharedSeq={1} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh history' }));
+      await waitFor(() => expect(gated.mock.calls.length).toBeGreaterThan(2));
+    }
+    expect(view.container.querySelector('article[data-preview="true"]')).toBeNull();
+    expect(screen.queryByText('Stale in-flight preview')).toBeNull();
+  });
+
+  it('polls an active visible preview at 350ms without speeding up background or hidden panels', async () => {
+    vi.useFakeTimers();
+    const data = server([{ ...row(1, 'Question', 'owner'), delivery: 'submitted' }]);
+    data.state.preview = { replyTo: 'server_1', text: 'Streaming' };
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const view = render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={1} visible />);
+    await tick();
+    const histories = () => data.calls.filter(message => message.type === 'chat.history').length;
+    expect(histories()).toBe(1);
+    await tick(349);
+    expect(histories()).toBe(1);
+    await tick(1);
+    expect(histories()).toBe(2);
+
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    await tick(349);
+    expect(histories()).toBe(2);
+    await tick(2000);
+    expect(histories()).toBe(3);
+    hidden.mockReturnValue(false);
+
+    view.rerender(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={1} visible={false} />);
+    await tick(1999);
+    expect(histories()).toBe(3);
+    await tick(1);
+    expect(histories()).toBe(4);
+  });
+
+  it('scrolls only when content actually changes for a reader at the bottom', async () => {
+    vi.useFakeTimers();
+    const data = server([{ ...row(1, 'Question', 'owner'), delivery: 'submitted' }]);
+    data.state.preview = { replyTo: 'server_1', text: 'Chunk 1' };
+    render(<GuestConversation exchange={data.exchange} language="en" author="guest" />);
+    await tick();
+    const feed = screen.getByRole('log');
+    let scrollWrites = 0;
+    let top = 0;
+    Object.defineProperty(feed, 'scrollHeight', { configurable: true, get: () => 1000 });
+    Object.defineProperty(feed, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(feed, 'scrollTop', { configurable: true, get: () => top, set: value => { top = value; scrollWrites++; } });
+    data.state.preview = { replyTo: 'server_1', text: 'Chunk 1 and 2' };
+    await tick(350);
+    expect(scrollWrites).toBe(1);
+    await tick(350);
+    expect(scrollWrites).toBe(1);
+
+    top = 100;
+    fireEvent.scroll(feed);
+    data.state.preview = { replyTo: 'server_1', text: 'Chunk 1, 2 and 3' };
+    await tick(350);
+    expect(screen.getByText(/Chunk 1, 2 and 3/)).toBeTruthy();
+    expect(scrollWrites).toBe(1);
+    expect(top).toBe(100);
+  });
 });

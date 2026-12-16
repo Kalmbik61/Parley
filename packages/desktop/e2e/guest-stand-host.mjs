@@ -118,7 +118,13 @@ try {
       const count = input.attachmentIds.length;
       const form = count === 1 ? 'вложение' : count >= 2 && count <= 4 ? 'вложения' : 'вложений';
       const received = input.text ? 'описание' : 'сообщение';
-      return { text: `Учебный CLI получил ${received}${count ? ` и ${count} ${form}` : ''}. Модель материалы не анализировала. Напишите «исправь», чтобы проверить правку учебного файла.` };
+      const parts = [
+        `Учебный CLI получил ${received}${count ? ` и ${count} ${form}` : ''}. Локальный сценарий без анализа моделью.\n`,
+        'Модель материалы не анализировала: ответ передаётся по частям через локальный API.\n',
+        'Файл и страница остаются учебными.\n',
+        'Напишите «исправь», чтобы проверить правку учебного файла.',
+      ];
+      return { stream: { parts, partDelayMs: 3000 } };
     }
     return { text: `Synthetic reply to ${input.author.name}: ${prompt.slice(0, 1000)}` };
   };

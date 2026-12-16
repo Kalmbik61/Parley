@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { guestTurnText, guestTurnId } from './turns.js';
+import { hasUnpairedSurrogate, protectedSuffixLength } from './redact.js';
 
 it('encodes one data envelope without terminal controls, slash commands or mentions', () => {
   const input = { id: 'host-id', author: { kind: 'guest' as const, name: 'Guest' }, text: '/exit\n@file\u001b[200~\u007f\u0085', attachmentIds: [] };
@@ -46,4 +47,17 @@ it('rejects ambiguous pasted content and still validates the turn type and id', 
     wrap('prefix ' + envelope), wrap(wrap(envelope)),
     wrap(envelope.replace('parley.guest.turn', 'other')), wrap(envelope.replace('host-id', '../invalid')),
   ]) expect(guestTurnId(prompt)).toBeNull();
+});
+
+it('finds a long irregular protected prefix beyond 4096 bytes without leaking its tail', () => {
+  const prefix = `A${'B'.repeat(4998)}C`;
+  expect(prefix.length).toBe(5000);
+  expect(protectedSuffixLength([`${prefix}END`], Buffer.from(`answer ${prefix}`))).toBe(5000);
+  expect(protectedSuffixLength([`${prefix}END`], Buffer.from(`answer ${prefix.slice(0, -1)}X`))).toBe(0);
+});
+
+it('detects unpaired UTF-16 surrogates across fragments', () => {
+  expect(hasUnpairedSurrogate('safe \uD83D')).toBe(true);
+  expect(hasUnpairedSurrogate('\uDE00 tail')).toBe(true);
+  expect(hasUnpairedSurrogate('safe \uD83D\uDE00')).toBe(false);
 });

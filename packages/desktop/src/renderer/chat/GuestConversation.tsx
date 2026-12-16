@@ -4,7 +4,7 @@ import {
   type GuestChatMessage, type GuestClientMessage, type GuestServerMessage,
 } from '@parley/protocol/remote';
 import { createGuestAttachments } from '@parley/remote-client/guest';
-import { ArrowUp, Bot, Check, Copy, Crown, FileText, Info, LockKeyhole, Paperclip, RefreshCw, Reply, RotateCcw, Search, UserRound, X } from 'lucide-react';
+import { ArrowUp, Bot, Check, Copy, Crown, FileText, Info, LoaderCircle, LockKeyhole, Paperclip, RefreshCw, Reply, RotateCcw, Search, UserRound, X } from 'lucide-react';
 import { Button } from '../ui/button.js';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover.js';
 import { PortableMarkdown } from '../components/rooms/PortableMarkdown.js';
@@ -34,18 +34,19 @@ type Draft = GuestDraftAttachment & { attachmentId: string };
 type Send = Extract<GuestClientMessage, { type: 'chat.send' }>;
 type Upload = Parameters<ReturnType<typeof createGuestAttachments>['upload']>[0];
 type Outgoing = { message: Send; attachments: Draft[]; state: 'waiting' | 'sending' | 'failed' | 'stale' | 'accepted'; serverId?: string; delivery?: GuestChatMessage['delivery'] };
+type ReplyPreview = { replyTo: string; text: string };
 const COPY = {
   en: { joined: (name: string) => `${name} joined the conversation`, ended: 'Guest access ended', started: 'Shared conversation started', resumed: 'Private conversation resumed', private: 'Private conversation', privateMessage: 'Only you and the agent', search: 'Search loaded messages', closeSearch: 'Close search', again: 'Send again', code: 'Copy code', invalidMessage: 'The message is too long or invalid (up to 16 KiB of UTF-8 text).', title: 'Shared conversation', message: 'Message', send: 'Send', files: 'Attach files', reply: 'Reply', copy: 'Copy message', copied: 'Copied',
     clearQuote: 'Remove quote', preview: 'Preview', remove: 'Remove', retry: 'Retry', refresh: 'Refresh history', more: 'Load more',
     error: 'Could not complete the request. Check the connection and retry.', stale: 'Browser material is out of date. Remove it or select it again.', invalid: 'Use PNG, JPEG, plain text or JSON files, up to 8 MiB each and 16 attachments per message.',
     queued: 'Waiting to send', sending: 'Sending', failed: 'Send not confirmed', accepted: 'Accepted', removeQueued: 'Remove queued message',
-    owner: 'Owner', guest: 'Guest', agent: 'Agent', system: 'System', close: 'Close preview', attachment: 'Attachment', loading: 'Loading history',
+    owner: 'Owner', guest: 'Guest', agent: 'Agent', system: 'System', close: 'Close preview', attachment: 'Attachment', loading: 'Loading history', working: 'Agent is responding',
     delivery: { queued: 'Queued', sending: 'Sending to agent', submitted: 'Submitted', done: 'Done', cancelled: 'Cancelled', interrupted: 'Interrupted', unknown: 'Delivery unknown', refused: 'Refused' } },
   ru: { joined: (name: string) => `${name} присоединился к переписке`, ended: 'Гостевой доступ завершён', started: 'Началась общая переписка', resumed: 'Продолжение приватной переписки', private: 'Приватная переписка', privateMessage: 'Только вам и агенту', search: 'Поиск по загруженным сообщениям', closeSearch: 'Закрыть поиск', again: 'Отправить снова', code: 'Копировать код', invalidMessage: 'Сообщение слишком длинное или некорректно (до 16 КиБ текста UTF-8).', title: 'Общая переписка', message: 'Сообщение', send: 'Отправить', files: 'Прикрепить файлы', reply: 'Ответить', copy: 'Копировать сообщение', copied: 'Скопировано',
     clearQuote: 'Убрать цитату', preview: 'Предпросмотр', remove: 'Убрать', retry: 'Повторить', refresh: 'Обновить историю', more: 'Загрузить ещё',
     error: 'Не удалось выполнить запрос. Проверьте связь и повторите.', stale: 'Материал браузера устарел. Уберите его или выберите повторно.', invalid: 'Допустимы PNG, JPEG, обычный текст и JSON: до 8 МиБ на файл и 16 вложений на сообщение.',
     queued: 'Ожидает отправки', sending: 'Отправка', failed: 'Отправка не подтверждена', accepted: 'Принято', removeQueued: 'Убрать из очереди',
-    owner: 'Владелец', guest: 'Гость', agent: 'Агент', system: 'Система', close: 'Закрыть предпросмотр', attachment: 'Вложение', loading: 'Загрузка истории',
+    owner: 'Владелец', guest: 'Гость', agent: 'Агент', system: 'Система', close: 'Закрыть предпросмотр', attachment: 'Вложение', loading: 'Загрузка истории', working: 'Агент отвечает',
     delivery: { queued: 'В очереди', sending: 'Передаётся агенту', submitted: 'Передано', done: 'Завершено', cancelled: 'Отменено', interrupted: 'Прервано', unknown: 'Доставка неизвестна', refused: 'Отклонено' } },
 } as const;
 type Labels = (typeof COPY)[keyof typeof COPY];
@@ -53,6 +54,21 @@ const PILL = 'inline-flex min-w-0 max-w-[min(16rem,100%)] items-center gap-1.5 r
 const MIME = new Set(['image/png', 'image/jpeg', 'text/plain', 'application/json']);
 const NO_DRAFTS: readonly GuestDraftAttachment[] = [];
 const pendingDelivery = (value: GuestChatMessage['delivery']): boolean => value !== undefined && ['queued', 'sending', 'submitted', 'unknown'].includes(value);
+function sameMessage(left: GuestChatMessage, right: GuestChatMessage): boolean {
+  return left.id === right.id && left.seq === right.seq && left.text === right.text && left.delivery === right.delivery
+    && left.replyTo === right.replyTo && left.author.kind === right.author.kind && left.author.name === right.author.name
+    && left.attachmentIds.length === right.attachmentIds.length && left.attachmentIds.every((id, index) => id === right.attachmentIds[index]);
+}
+function resolvePreview(candidate: ReplyPreview | undefined, rows: ReadonlyMap<string, GuestChatMessage>, author: 'owner' | 'guest', sharedSeq: number | null | undefined): ReplyPreview | undefined {
+  if (!candidate) return undefined;
+  const target = rows.get(candidate.replyTo);
+  if (!target || (target.author.kind !== 'owner' && target.author.kind !== 'guest') || target.delivery !== 'submitted') return undefined;
+  if (author === 'owner' && (sharedSeq == null || target.seq < sharedSeq)) return undefined;
+  for (const item of rows.values()) {
+    if (item.author.kind === 'agent' && (item.replyTo === target.id || (item.replyTo === undefined && item.seq > target.seq))) return undefined;
+  }
+  return candidate;
+}
 class StaleBrowserMaterial extends Error {}
 function checkCurrent(attachments: readonly GuestDraftAttachment[]): void {
   for (const attachment of attachments) {
@@ -128,6 +144,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const [copied, setCopied] = useState<string>();
   const [historyBusy, setHistoryBusy] = useState(false);
   const [hasMore, setHasMore] = useState(false);
+  const [replyPreview, setReplyPreview] = useState<ReplyPreview>();
   const history = useRef({ rows: new Map<string, GuestChatMessage>(), pendingPages: new Set<number>(), nextSeq: 0, initialized: false });
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -136,6 +153,16 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const alive = useRef(true);
   const enabled = useRef(!disabled);
   enabled.current = !disabled;
+  const canPreview = !disabled && (author === 'guest' || (sharedSeq != null && closedSeq == null));
+  const canPreviewRef = useRef(canPreview);
+  canPreviewRef.current = canPreview;
+  const previewUnsupported = useRef(false);
+  const previewEpoch = useRef(0);
+  const previewScope = useRef(`${canPreview}:${sharedSeq}:${closedSeq}`);
+  if (previewScope.current !== `${canPreview}:${sharedSeq}:${closedSeq}`) {
+    previewScope.current = `${canPreview}:${sharedSeq}:${closedSeq}`;
+    previewEpoch.current++;
+  }
   const consumed = useRef(new WeakSet<readonly GuestDraftAttachment[]>());
   const onConsumed = useRef(onDraftConsumed);
   onConsumed.current = onDraftConsumed;
@@ -177,20 +204,28 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const refresh = useCallback(async (onePage = false): Promise<void> => {
     if (historyRunning.current?.transport === transport) return;
     const token = Symbol();
+    const epoch = previewEpoch.current;
     historyRunning.current = { transport, token };
     setHistoryBusy(true);
     try {
       const cached = history.current;
       const rows = new Map(cached.rows);
       const pendingPages = new Set(cached.pendingPages);
+      let tailPreview: ReplyPreview | undefined;
       const readPage = async (afterSeq: number) => {
-        const response = await transport.request({ type: 'chat.history', afterSeq, limit: 100 });
+        const withPreview = canPreviewRef.current && epoch === previewEpoch.current && !previewUnsupported.current;
+        let response = await transport.request({ type: 'chat.history', afterSeq, limit: 100, ...(withPreview ? { includePreview: true } : {}) });
+        if (withPreview && response.type === 'guest.error' && (response.code === 'bad_request' || response.code === 'unsupported_version')) {
+          previewUnsupported.current = true;
+          response = await transport.request({ type: 'chat.history', afterSeq, limit: 100 });
+        }
         if (!alive.current || transportRef.current !== transport) throw new Error('inactive history');
         if (response.type !== 'chat.history' || response.nextSeq < afterSeq || (response.hasMore && response.nextSeq === afterSeq)) throw new Error('history response mismatch');
         for (const item of response.messages) rows.set(item.id, item);
         // Delivery can change without a new seq; revisit only pages still awaiting its final state.
         if (response.messages.some(item => pendingDelivery(item.delivery))) pendingPages.add(afterSeq);
         else pendingPages.delete(afterSeq);
+        tailPreview = response.hasMore ? undefined : response.preview;
         return response;
       };
       let latest: Extract<GuestServerMessage, { type: 'chat.history' }> | undefined;
@@ -206,12 +241,21 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         more = response.hasMore;
       } while (more && cached.initialized && !onePage);
       history.current = { rows, pendingPages, nextSeq: afterSeq, initialized: true };
-      setMessages([...rows.values()].sort((left, right) => left.seq - right.seq));
+      const nextPreview = more || epoch !== previewEpoch.current || !canPreviewRef.current ? undefined : resolvePreview(tailPreview, rows, author, sharedSeq);
+      setReplyPreview(current => current?.replyTo === nextPreview?.replyTo && current?.text === nextPreview?.text ? current : nextPreview);
+      const nextMessages = [...rows.values()].sort((left, right) => left.seq - right.seq);
+      setMessages(current => current.length === nextMessages.length && nextMessages.every((item, index) => sameMessage(item, current[index]!)) ? current : nextMessages);
       setHasMore(more);
-      setOutbox(current => current.filter(item => item.serverId === undefined || !rows.has(item.serverId)));
+      setOutbox(current => {
+        const next = current.filter(item => item.serverId === undefined || !rows.has(item.serverId));
+        return next.length === current.length ? current : next;
+      });
       setError(current => current === 'request' ? null : current);
     } catch {
-      if (alive.current && transportRef.current === transport) setError('request');
+      if (alive.current && transportRef.current === transport) {
+        setReplyPreview(undefined);
+        setError('request');
+      }
     } finally {
       if (historyRunning.current?.token === token) {
         historyRunning.current = undefined;
@@ -223,23 +267,27 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   useEffect(() => { void refresh(); }, [refresh, disabled]);
   const awaitingReply = messages.some(item => pendingDelivery(item.delivery))
     || outbox.some(item => item.state === 'waiting' || item.state === 'sending' || (item.state === 'accepted' && pendingDelivery(item.delivery)));
+  const activePreview = canPreview ? replyPreview : undefined;
+  useEffect(() => { if (!canPreview) setReplyPreview(undefined); }, [canPreview]);
   useEffect(() => {
     if (disabled) return;
     let cancelled = false;
     let timer: number;
     const schedule = () => {
       window.clearTimeout(timer);
-      if (!cancelled) timer = window.setTimeout(() => { void refresh().finally(schedule); }, visible && !document.hidden && awaitingReply ? 750 : 2000);
+      if (!cancelled) timer = window.setTimeout(() => { void refresh().finally(schedule); }, visible && !document.hidden && (awaitingReply || activePreview) ? (activePreview ? 350 : 750) : 2000);
     };
     schedule();
     document.addEventListener('visibilitychange', schedule);
     return () => { cancelled = true; window.clearTimeout(timer); document.removeEventListener('visibilitychange', schedule); };
-  }, [refresh, disabled, visible, awaitingReply]);
+  }, [refresh, disabled, visible, awaitingReply, activePreview]);
   useEffect(() => {
     if (atBottom.current && feed.current) feed.current.scrollTop = feed.current.scrollHeight;
-  }, [messages, outbox]);
+  }, [messages, outbox, activePreview]);
   useEffect(() => {
     working.current = undefined;
+    previewUnsupported.current = false;
+    setReplyPreview(undefined);
     setOutbox(current => current.map(item => item.state === 'sending' ? { ...item, state: 'waiting' } : item));
   }, [transport]);
 
@@ -417,6 +465,15 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         {item.state === 'failed' && <Button type="button" size="xs" variant="outline" disabled={disabled} onClick={() => void retry(item)}>{labels.retry}</Button>}
         {(item.state === 'waiting' || item.state === 'stale') && <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.removeQueued} title={labels.removeQueued} onClick={() => { transport.uploads.delete(item.message.clientMsgId); setOutbox(current => current.filter(value => value !== item)); }}><X className="size-3.5" aria-hidden="true" /></Button>}
       </div>)}
+      {activePreview && !search && <article data-author="agent" data-preview="true" aria-busy="true" className={bubbleClass('agent', false, false)}>
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+            <Bot className="size-3.5 shrink-0" role="img" aria-label={labels.agent} />
+            <LoaderCircle className="size-3 shrink-0 animate-spin motion-reduce:animate-none" role="img" aria-label={labels.working} />
+          </div>
+          <PortableMarkdown text={activePreview.text} />
+        </div>
+      </article>}
       {hasMore && <Button type="button" size="xs" variant="outline" disabled={historyBusy} onClick={() => void refresh(true)}>{labels.more}</Button>}
       {historyBusy && messages.length === 0 && <span role="status" className="text-xs text-muted-foreground">{labels.loading}</span>}
     </div>

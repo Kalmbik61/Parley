@@ -16,7 +16,7 @@ const wire = ({ seq, id, author, text, attachmentIds, replyTo, delivery }: Guest
 });
 const unavailable = (): GuestServerMessage => ({ type: 'guest.error', code: 'unavailable' });
 
-export function createGuestConversation(options: { send: GuestSend; ownerName: (ref: GuestSessionRef) => string; agentName: (ref: GuestSessionRef) => string; containsSecret?: (ref: SessionRef, bytes: Uint8Array) => boolean; canSend?: (ref: GuestSessionRef) => boolean; onError?: (ref: GuestSessionRef, error: unknown) => void }) {
+export function createGuestConversation(options: { send: GuestSend; ownerName: (ref: GuestSessionRef) => string; agentName: (ref: GuestSessionRef) => string; containsSecret?: (ref: SessionRef, bytes: Uint8Array) => boolean; protectedSuffix?: (ref: SessionRef, bytes: Uint8Array) => number; hasRun?: (ref: SessionRef) => boolean; canSend?: (ref: GuestSessionRef) => boolean; onError?: (ref: GuestSessionRef, error: unknown) => void }) {
   const states = new Map<string, State>();
   const byRef = new Map<string, State>();
   const early = new Map<string, Record<string, unknown>[]>();
@@ -31,7 +31,9 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
     const store = createGuestStore(ref);
     const attachments = options.containsSecret ? createGuestAttachmentStore(ref, { containsSecret: options.containsSecret }) : undefined;
     const turns = createGuestTurns(ref, { send: options.send, agentName: () => options.agentName(ref), containsSecret: bytes => options.containsSecret?.(ref, bytes) === true,
-      ...(attachments === undefined ? {} : { materialize: input => attachments.materialize(input), redact: attachments.redact }),
+      ...(attachments === undefined ? {} : { materialize: input => attachments.materialize(input), redact: attachments.redact, pathSuffix: (bytes: Uint8Array) => attachments.protectedSuffixBytes(bytes) }),
+      secretSuffix: (bytes: Uint8Array) => options.protectedSuffix?.(ref, bytes) ?? 0,
+      ...(options.hasRun === undefined ? {} : { active: () => options.hasRun?.(ref) !== false }),
       canSend: () => options.canSend?.(ref) !== false, failed: error => options.onError?.(ref, error),
       changed: () => { const current = states.get(ref.instanceId); if (current) open(current); } });
     state = { ref, store, turns, ...(attachments === undefined ? {} : { attachments }) };
@@ -89,6 +91,13 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
           if (rows.length > 0 && page.messages.length === 0) return { type: 'guest.error', code: 'too_large' };
           page.hasMore = rows.length > page.messages.length || (guest ? store.guestHistory(guest.proof, guest.guestKey, page.nextSeq, 1) : store.history(page.nextSeq, 1)).length > 0;
           response = page;
+          if (message.type === 'chat.history' && message.includePreview === true && !page.hasMore) {
+            const preview = state.turns.preview();
+            if (preview !== null) {
+              const candidate = { ...page, preview };
+              if (Buffer.byteLength(JSON.stringify(candidate)) <= GUEST_PAYLOAD_MAX_BYTES) response = candidate;
+            }
+          }
         } else if (message.type === 'guest.hello') {
           response = { type: 'guest.capabilities', protocol: 1, features: state.attachments ? ['chat', 'attachments'] : ['chat'] };
         } else if (message.type.startsWith('attachment.')) {
@@ -109,10 +118,11 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
     },
     /** Called only for this guest process, after Host authenticates the hook. */
     onHook(ref: SessionRef, body: Record<string, unknown>): void {
-      if (!['SessionStart', 'UserPromptSubmit', 'Stop', 'StopFailure'].includes(String(body.hook_event_name))) return;
+      if (!['SessionStart', 'UserPromptSubmit', 'Stop', 'StopFailure', 'MessageDisplay'].includes(String(body.hook_event_name))) return;
       if (body.hook_event_name !== 'SessionStart' && (typeof body.prompt_id !== 'string' || body.prompt_id.length === 0 || body.prompt_id.length > 256)) return;
       const prepared = findGuestSession(ref);
       if (prepared) { stateFor(prepared).turns.onHook(body); return; }
+      if (body.hook_event_name === 'MessageDisplay') return;
       const key = refKey(ref);
       const events = early.get(key) ?? [];
       if (events.length >= 100) throw new Error('guest-early-hooks-full');

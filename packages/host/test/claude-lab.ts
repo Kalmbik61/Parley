@@ -16,10 +16,11 @@ const exec = promisify(execFile);
 /** Выдуманный токен `claude setup-token`. */
 export const FAKE_TOKEN = `sk-ant-oat01-${'FAKEfake0123_-'.repeat(7)}`;
 
-export type ClaudeAnswer = { text: string } | { call: string; args: object };
+export type ClaudeAnswer = { text: string } | { call: string; args: object } | { stream: { parts: readonly string[]; partDelayMs: number } };
 /** Шаг сценария; функция зовётся, когда CLI уже ждёт ответа. */
 export type ClaudeStep = ClaudeAnswer | (() => Promise<ClaudeAnswer>);
 export const claudeShell = (command: string): ClaudeAnswer => ({ call: 'Bash', args: { command, description: 'Lab step' } });
+const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 
 interface Block { type: string; content?: unknown }
 interface LabRequest { model: string; tools?: Array<{ name: string }>; messages: Array<{ content: string | Block[] }> }
@@ -47,6 +48,10 @@ export interface ClaudeLab {
   requests: LabRequest[];
   /** Все обращения: адрес без параметров и строка `authorization`. */
   hits: Array<{ url: string; authorization: string }>;
+  /** Синтетические `message.id` ответов основных ходов, в порядке запросов — для сверки с `message_id` хука. */
+  messageIds: string[];
+  /** `Date.now()` сразу после записи ответа основного хода — граница «лаборатория дописала поток». */
+  answerFinishedAt: number[];
   startProxy(options: OwnProxyOptions): Promise<OwnProxy>;
   script(steps: readonly ClaudeStep[], refusal?: ClaudeRefusal): void;
   close(): Promise<void>;
@@ -71,6 +76,8 @@ export async function startClaudeLab(dir: string): Promise<ClaudeLab> {
   let refusal: ClaudeRefusal | undefined;
   const requests: LabRequest[] = [];
   const hits: ClaudeLab['hits'] = [];
+  const messageIds: string[] = [];
+  const answerFinishedAt: number[] = [];
   const server = createServer({ key: await fs.readFile(at('leaf-key.txt')), cert: await fs.readFile(at('leaf.txt')) }, (req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -89,6 +96,25 @@ export async function startClaudeLab(dir: string): Promise<ClaudeLab> {
       const next = (main ? steps.shift() : undefined) ?? { text: 'Lab turn finished.' };
       const step = typeof next === 'function' ? await next() : next;
       const id = hits.length;
+      const writeEvent = (event: Record<string, unknown> & { type: string }) => { res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`); };
+      if ('stream' in step) {
+        // Медленный многочастный текст: части уходят с паузой, чтобы хуки MessageDisplay шли до конца потока.
+        if (main) messageIds.push(`msg_${id}`);
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        writeEvent({ type: 'message_start', message: { id: `msg_${id}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } });
+        writeEvent({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+        for (const part of step.stream.parts) {
+          writeEvent({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: part } });
+          if (step.stream.partDelayMs > 0) await delay(step.stream.partDelayMs);
+        }
+        writeEvent({ type: 'content_block_stop', index: 0 });
+        writeEvent({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
+        writeEvent({ type: 'message_stop' });
+        res.end();
+        if (main) answerFinishedAt.push(Date.now());
+        return;
+      }
+      if (main) messageIds.push(`msg_${id}`);
       const [start, delta] = 'text' in step
         ? [{ type: 'text', text: '' }, { type: 'text_delta', text: step.text }]
         : [{ type: 'tool_use', id: `toolu_${id}`, name: step.call, input: {} }, { type: 'input_json_delta', partial_json: JSON.stringify(step.args) }];
@@ -99,6 +125,7 @@ export async function startClaudeLab(dir: string): Promise<ClaudeLab> {
         { type: 'message_delta', delta: { stop_reason: 'text' in step ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 5 } }, { type: 'message_stop' },
       ]) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
       res.end();
+      if (main) answerFinishedAt.push(Date.now());
     };
     req.on('end', () => { answer().catch((error: unknown) => res.destroy(error as Error)); });
   });
@@ -106,9 +133,9 @@ export async function startClaudeLab(dir: string): Promise<ClaudeLab> {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   return {
-    ca: await fs.readFile(at('ca.txt'), 'utf8'), caFile: at('ca.txt'), requests, hits,
+    ca: await fs.readFile(at('ca.txt'), 'utf8'), caFile: at('ca.txt'), requests, hits, messageIds, answerFinishedAt,
     startProxy: options => startOwnProxy({ ...options, lookup: async () => [{ address: '93.184.216.34', family: 4 }], connect: () => connect(port, '127.0.0.1') }),
-    script(next, refuse) { steps = [...next]; refusal = refuse; requests.length = 0; hits.length = 0; },
+    script(next, refuse) { steps = [...next]; refusal = refuse; requests.length = 0; hits.length = 0; messageIds.length = 0; answerFinishedAt.length = 0; },
     close: () => new Promise(resolve => { server.closeAllConnections(); server.close(() => resolve()); }),
   };
 }

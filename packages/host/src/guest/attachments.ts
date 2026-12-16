@@ -5,6 +5,7 @@ import { createGuestStore, findGuestSession, viewMap, workPaths } from '@parley/
 import type { GuestAdmissionProof, GuestMessage, GuestSessionRef } from '@parley/core';
 import { GUEST_ATTACHMENT_MAX_BYTES, GUEST_CHUNK_MAX_BYTES, guestClientMessageSchema, guestOpaqueIdSchema } from '@parley/protocol/remote';
 import type { GuestServerMessage } from '@parley/protocol/remote';
+import { protectedSuffixLength } from './redact.js';
 
 export type GuestAttachmentSender = { proof: GuestAdmissionProof; guestKey: string };
 export interface GuestAttachmentLocator { attachmentId: string; mime: string; size: number; path: string; screenshotPath?: string }
@@ -165,20 +166,24 @@ export function createGuestAttachmentStore(ref: GuestSessionRef, options: {
       if (row.screenshotId !== undefined && (screenshot?.row.mime !== 'image/png' || !slot) || slot && screenshot === undefined) fail('screenshot');
     }
   };
-  const redact = (text: string) => {
+  const protectedValues = (): string[] => {
     const bases = [base, realpathSync(base)];
     const copyId = viewMap(ref.projectPath, ref.workId, map => map.sessions.find(session => session.id === ref.sessionId)?.guestLaunch?.copyId);
     const roots = bases.flatMap(work => [path.join(work, 'guest-attachments', ref.instanceId),
       ...(/^guest-[0-9a-f-]{36}$/.test(copyId ?? '') ? [path.join(work, 'agent-copies', copyId!, '1', 'guest-input')] : [])]);
-    for (const root of roots) {
+    return roots.flatMap(root => {
       const escaped = JSON.stringify(root).slice(1, -1).replace(/ {2,}|[/@\x7f-\x9f]/g, value => [...value].map(character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''));
-      for (const value of [root, root.replaceAll('/', '\\/'), escaped, encodeURI(root), encodeURIComponent(root)]) text = text.split(value).join('[guest material]');
-    }
+      return [root, root.replaceAll('/', '\\/'), escaped, encodeURI(root), encodeURIComponent(root)];
+    });
+  };
+  const redact = (text: string) => {
+    for (const value of protectedValues()) text = text.split(value).join('[guest material]');
     return text;
   };
   return {
     cleanup,
     redact,
+    protectedSuffixBytes: (bytes: Uint8Array) => protectedSuffixLength(protectedValues(), bytes),
     async request(raw: unknown, guest?: GuestAttachmentSender): Promise<GuestServerMessage> {
       const message = guestClientMessageSchema.parse(raw);
       if (!message.type.startsWith('attachment.') || !('attachmentId' in message)) fail('operation');

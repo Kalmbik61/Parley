@@ -63,11 +63,11 @@ beforeEach(async () => {
 afterEach(async () => { closeWorkDb(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 const runtime = (extra = {}) => createGuestInteractiveRuntime({ gate, readToken: async () => token, prepare, sandboxProblem, readyTimeoutMs: 20, ...extra });
 
-it.each(['2.1.347', '2.1.348'])('requires both sandbox gates, a verified CLI %s, role and separate token', async cliVersion => {
+it.each(['2.1.347', '2.1.348', '2.1.350'])('requires both sandbox gates, a verified CLI %s, role and separate token', async cliVersion => {
   check = { ...check, cliVersion };
   expect(await runtime().check(check)).toEqual({ available: true });
   expect(sandboxProblem).toHaveBeenCalledWith({ adapter: claudeTokenAdapter, cli: process.execPath });
-  for (const cliVersion of [null, '', '2.1.346', '2.1.349', '2.1.348-beta']) {
+  for (const cliVersion of [null, '', '2.1.346', '2.1.349', '2.1.351', '2.1.348-beta', '2.1.350-beta']) {
     expect(await runtime().check({ ...check, cliVersion })).toMatchObject({ available: false, reason: expect.stringContaining('2.1.347') });
   }
   expect(await runtime().check({ ...check, entry: PROVIDERS.glm })).toMatchObject({ available: false });
@@ -150,4 +150,18 @@ it('drops the secret detector and private launch state after preparation fails',
   await expect(agent.prepareLaunch(input)).rejects.toThrow('Synthetic preparation failure');
   expect(agent.hasRun(input.ref)).toBe(false);
   expect(agent.containsSecret(input.ref, new TextEncoder().encode(marker))).toBe(false);
+});
+
+it('measures only the protected suffix length inside Host while the process lives', async () => {
+  const marker = 'SYNTHETIC_PREVIEW_SECRET';
+  const agent = runtime({ prepare: async (given: OwnSandboxRunInput) => {
+    given.onSecrets?.([marker]);
+    return prepare(given);
+  } });
+  const run = await agent.prepareLaunch(input);
+  expect(agent.protectedSuffixBytes?.(input.ref, Buffer.from(`Key: ${marker.slice(0, 10)}`))).toBe(10);
+  expect(agent.protectedSuffixBytes?.(input.ref, Buffer.from(`Key: ${marker} extra`))).toBe(0);
+  expect(agent.protectedSuffixBytes?.(input.ref, Buffer.from('synthetic-hook-toke'))).toBe('synthetic-hook-toke'.length);
+  await run.finish({ exitCode: 0 });
+  expect(agent.protectedSuffixBytes?.(input.ref, Buffer.from(marker.slice(0, 10)))).toBe(0);
 });

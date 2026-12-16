@@ -1372,6 +1372,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     ownerName: () => 'Owner',
     agentName: ref => promptSession(ref)?.label || 'Agent',
     containsSecret: (ref, bytes) => guestRuntime.containsSecret?.(ref, bytes) === true,
+    protectedSuffix: (ref, bytes) => guestRuntime.protectedSuffixBytes?.(ref, bytes) ?? 0,
+    hasRun: ref => guestRuntime.hasRun?.(ref) !== false,
     onError: (ref, error) => log.warn('Guest conversation queue failed', { ref, error: String(error) }),
   });
   // Settings validation can revoke persisted routes during access construction.

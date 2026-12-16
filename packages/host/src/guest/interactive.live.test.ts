@@ -34,6 +34,8 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
   let ref: SessionRef;
   let session: WorkSession;
   let bodies: HookRequest['body'][];
+  /** Момент приёма каждого тела из `bodies` (`Date.now()`), тот же порядок. */
+  let arrivals: number[];
   let cli: string;
   let cliVersion: string;
   let output: string;
@@ -74,12 +76,14 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     pty.on('output', (_ref, text) => { output = (output + text).slice(-8000); });
     pty.on('exit', (_ref, result) => { exit = result; void run?.finish(result); });
     bodies = [];
+    arrivals = [];
     runtime = createGuestInteractiveRuntime({ gate, readToken: async () => FAKE_TOKEN,
       prepare: given => prepareOwnSandboxRun({ ...given, startProxy: lab.startProxy,
         planEnv: { ...given.planEnv, NODE_EXTRA_CA_CERTS: lab.caFile }, extraRead: [...(given.extraRead ?? []), lab.caFile] }),
     });
     hooks = createHookServer({ log: context.log, onHook(request) {
       bodies.push(request.body);
+      arrivals.push(Date.now());
       runtime.onHook(request.ref, request.body);
       request.respond(request.body.hook_event_name === 'PermissionRequest'
         ? { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } } : {});
@@ -144,6 +148,81 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     expect(Object.values(run!.env)).not.toContain(FAKE_TOKEN);
     expect(runtime.containsSecret(ref, new TextEncoder().encode(FAKE_TOKEN))).toBe(true);
     await expect(readFile(path.join(run!.attempt, OWN_TOKEN_FILE))).rejects.toThrow();
+  }, 90_000);
+
+  it('shows which MessageDisplay fragments arrive before Stop across two distinct PTY turns', async () => {
+    const partDelayMs = 400;
+    lab.script([
+      { stream: { parts: ['SYNTHETIC_ALPHA_ROW_1\n', 'SYNTHETIC_ALPHA_ROW_2\n', 'SYNTHETIC_ALPHA_ROW_3\n'], partDelayMs } },
+      { stream: { parts: ['SYNTHETIC_BETA_ROW_1\n', 'SYNTHETIC_BETA_ROW_2\n'], partDelayMs } },
+    ]);
+    await launch();
+    await waitStop(1);
+    await send('SYNTHETIC_OWNER: second distinct request');
+    await waitStop(2);
+    const prompts = bodies.filter(body => body.hook_event_name === 'UserPromptSubmit');
+    const stopBodies = stops();
+    expect(prompts).toHaveLength(2);
+    expect(stopBodies).toHaveLength(2);
+    for (const body of prompts) {
+      expect(typeof body['prompt_id']).toBe('string');
+      expect((body['prompt_id'] as string).length).toBeGreaterThan(0);
+    }
+    expect(prompts[0]!['prompt_id']).not.toBe(prompts[1]!['prompt_id']);
+    const at = (body: HookRequest['body']) => bodies.indexOf(body);
+    const displays = bodies.filter(body => body.hook_event_name === 'MessageDisplay');
+    // Окно хода: после его UserPromptSubmit и до его Stop; prompt_id фрагментов внутри окна
+    // дополнительно сверяется с ходом ниже.
+    const perTurn = [0, 1].map(turn => displays.filter(body => {
+      const index = at(body);
+      return index > at(prompts[turn]!) && index < at(stopBodies[turn]!);
+    }));
+    for (const hooksOfTurn of perTurn) expect(hooksOfTurn.length).toBeGreaterThan(0);
+    const byIndex = perTurn.map(hooksOfTurn => [...hooksOfTurn].sort((left, right) => Number(left['index']) - Number(right['index'])));
+    for (const sorted of byIndex) {
+      expect(sorted.map(body => body['index'])).toEqual(sorted.map((_, index) => index));
+      expect(sorted.at(-1)!['final']).toBe(true);
+    }
+    // Первая непустая дельта каждого хода приходит, пока лаборатория ещё пишет поток (до его конца).
+    for (const turn of [0, 1]) {
+      const firstDelta = byIndex[turn]!.find(body => typeof body['delta'] === 'string' && body['delta'].length > 0)!;
+      expect(firstDelta).toBeTruthy();
+      expect(arrivals[at(firstDelta)]).toBeLessThan(lab.answerFinishedAt[turn]!);
+    }
+    const textOf = (sorted: HookRequest['body'][]) => sorted
+      .map(body => (typeof body['delta'] === 'string' ? body['delta'] : '')).join('');
+    const alpha = textOf(byIndex[0]!);
+    const beta = textOf(byIndex[1]!);
+    for (const marker of ['SYNTHETIC_ALPHA_ROW_1\n', 'SYNTHETIC_ALPHA_ROW_2\n', 'SYNTHETIC_ALPHA_ROW_3\n']) expect(alpha).toContain(marker);
+    expect(alpha).not.toContain('SYNTHETIC_BETA');
+    for (const marker of ['SYNTHETIC_BETA_ROW_1\n', 'SYNTHETIC_BETA_ROW_2\n']) expect(beta).toContain(marker);
+    expect(beta).not.toContain('SYNTHETIC_ALPHA');
+    // Связь с ходом: prompt_id фрагмента совпадает с UserPromptSubmit и Stop этого хода.
+    // message_id — собственный идентификатор сообщения у CLI: один внутри хода, разный между ходами,
+    // id сообщения API (из message_start) он не повторяет.
+    expect(lab.messageIds).toHaveLength(2);
+    expect(lab.messageIds[0]).not.toBe(lab.messageIds[1]);
+    expect(displays.every(body => typeof body['index'] === 'number')).toBe(true);
+    for (const turn of [0, 1]) {
+      const ids = new Set(perTurn[turn]!.map(body => body['message_id']));
+      expect(ids.size).toBe(1);
+      const messageId = [...ids][0]!;
+      expect(typeof messageId).toBe('string');
+      expect(messageId.length).toBeGreaterThan(0);
+      expect(messageId).not.toBe(lab.messageIds[turn]);
+      expect(new Set(perTurn[turn]!.map(body => body['prompt_id'])).size).toBe(1);
+      expect(perTurn[turn]!.every(body => body['prompt_id'] === prompts[turn]!['prompt_id'])).toBe(true);
+      expect(stopBodies[turn]!['prompt_id']).toBe(prompts[turn]!['prompt_id']);
+    }
+    expect([...new Set(perTurn[0]!.map(body => body['message_id']))][0])
+      .not.toBe([...new Set(perTurn[1]!.map(body => body['message_id']))][0]);
+    // Запоздалые фрагменты вне окон ходов: только измеряем, не отвергаем (граница G10).
+    const late = displays.filter(body => !perTurn[0]!.includes(body) && !perTurn[1]!.includes(body));
+    const lateDeltaChars = late.reduce((sum, body) => sum + (typeof body['delta'] === 'string' ? body['delta'].length : 0), 0);
+    const fieldUnion = [...new Set(displays.flatMap(body => Object.keys(body)))].sort();
+    const windowMs = [0, 1].map(turn => arrivals[at(stopBodies[turn]!)]! - arrivals[at(perTurn[turn]![0]!)]!);
+    console.log(JSON.stringify({ probe: 'MessageDisplay', turns: perTurn.map(hooksOfTurn => hooksOfTurn.length),
+      fields: fieldUnion, lateHooks: late.length, lateDeltaChars, windowMs }));
   }, 90_000);
 
   it.each(['SYNTHETIC_PRIVATE_OWNER_PROMPT', ''])('blocks writes for Planner with preparation %j while allowing isolated CLI state', async prompt => {

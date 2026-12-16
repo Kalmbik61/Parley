@@ -29,6 +29,7 @@ export interface GuestSessionRuntime {
   onHook?(ref: SessionRef, body: Record<string, unknown>): void;
   hasRun?(ref: SessionRef): boolean;
   containsSecret(ref: SessionRef, bytes: Uint8Array): boolean;
+  protectedSuffixBytes?(ref: SessionRef, bytes: Uint8Array): number;
   check(input: GuestRuntimeCheck): Promise<GuestSessionAvailability>;
   isReady(ref: SessionRef): boolean;
   waitUntilReady(ref: SessionRef): Promise<void>;

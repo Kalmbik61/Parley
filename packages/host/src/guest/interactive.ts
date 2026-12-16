@@ -9,6 +9,7 @@ import {
 } from '../own-sandbox/run.js';
 import { guestUnavailable, type GuestSessionRuntime } from './session.js';
 import { GUEST_CLAUDE_VERSIONS } from './claude-versions.js';
+import { protectedSuffixLength } from './redact.js';
 
 export interface GuestInteractiveOptions {
   gate?: OwnSandboxGate;
@@ -114,6 +115,10 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
     containsSecret(ref, bytes) {
       const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       return runs.get(refKey(ref))?.secrets.some(secret => data.includes(secret)) === true;
+    },
+    protectedSuffixBytes(ref, bytes) {
+      const state = runs.get(refKey(ref));
+      return state !== undefined && !state.ended ? protectedSuffixLength(state.secrets, bytes) : 0;
     },
     async waitUntilReady(ref) {
       const state = runs.get(refKey(ref));

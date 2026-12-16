@@ -9,6 +9,7 @@ import { createGuestConversation } from './conversation.js';
 import * as guestAttachments from './attachments.js';
 import { guestTurnText } from './turns.js';
 import type { GuestSend, GuestTurnInput } from './turns.js';
+import { protectedSuffixLength } from './redact.js';
 import { GUEST_ATTACHMENT_MAX_BYTES, GUEST_CHUNK_MAX_BYTES, guestServerMessageSchema } from '@parley/protocol/remote';
 
 let root: string;
@@ -23,7 +24,7 @@ beforeEach(async () => {
   await updateMap(projectPath, map.work.id, m => { sessionId = addSession(m, { provider: 'claude', label: 'Synthetic', task: '' }).id; });
   ref = registerPreparedGuestSession({ projectPath, workId: map.work.id, sessionId });
 });
-afterEach(async () => { closeWorkDb(); vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
+afterEach(async () => { vi.useRealTimers(); closeWorkDb(); vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 const sendMessage = (clientMsgId: string, text = 'same') => ({ type: 'chat.send' as const, clientMsgId, text, attachmentIds: [] });
 const options = (send = vi.fn<GuestSend>(async () => 'submitted')) => ({ send, ownerName: () => 'Server owner', agentName: () => 'Server agent' });
 const bind = (conversation: ReturnType<typeof createGuestConversation>) => {
@@ -419,4 +420,213 @@ it('rejects a protected secret in chat or uploaded bytes before journal acceptan
   expect(JSON.stringify(store.history())).not.toContain(marker);
   expect(store.attachment('secret-file')).toBeNull();
   expect(config.send).not.toHaveBeenCalled();
+});
+
+const display = (conversation: ReturnType<typeof createGuestConversation>, promptId: string, messageId: string, index: number, delta: string, extra: Record<string, unknown> = {}) =>
+  conversation.onHook(ref, { hook_event_name: 'MessageDisplay', prompt_id: promptId, message_id: messageId, index, delta, final: false, ...extra });
+const readHistory = async (conversation: ReturnType<typeof createGuestConversation>, guest?: Guest, afterSeq = 0) => {
+  const page = await conversation.request(ref, { type: 'chat.history', afterSeq, limit: 100, includePreview: true }, guest);
+  if (page.type !== 'chat.history') throw new Error(`Expected chat.history, got ${JSON.stringify(page)}`);
+  expect(guestServerMessageSchema.safeParse(page).success).toBe(true);
+  return page;
+};
+const startSharedTurn = async (conversation: ReturnType<typeof createGuestConversation>, config: { send: ReturnType<typeof vi.fn> }, guest?: Guest, promptId = 'p1') => {
+  const ack = await conversation.request(ref, sendMessage(`client-${promptId}`, `Question ${promptId}`), guest);
+  if (ack.type !== 'chat.ack') throw new Error('Expected chat.ack');
+  await vi.waitFor(() => expect(config.send.mock.calls.at(-1)?.[1].id).toBe(ack.id));
+  const input = config.send.mock.calls.at(-1)![1];
+  conversation.onHook(ref, { hook_event_name: 'UserPromptSubmit', prompt_id: promptId, prompt: guestTurnText(input) });
+  return { id: ack.id, seq: ack.seq, input };
+};
+
+it('grows one bound preview for both owner and guest before Stop and keeps only the confirmed final', async () => {
+  const config = options(); const conversation = createGuestConversation(config); const { guest } = bind(conversation);
+  const turn = await startSharedTurn(conversation, config, guest);
+  display(conversation, 'p1', 'msg-1', 0, 'First ');
+  display(conversation, 'p1', 'msg-1', 1, 'second');
+  for (const side of [undefined, guest]) {
+    const page = await readHistory(conversation, side);
+    expect(page.preview).toEqual({ replyTo: turn.id, text: 'First second' });
+    expect(JSON.stringify(page)).not.toContain('prompt_id');
+    expect(JSON.stringify(page)).not.toContain('msg-1');
+  }
+  expect((await conversation.request(ref, { type: 'chat.history', afterSeq: 0, limit: 100 }, guest))).not.toHaveProperty('preview');
+  expect((await conversation.request(ref, { type: 'guest.resume', afterSeq: 0 }, guest))).not.toHaveProperty('preview');
+  display(conversation, 'p1', 'msg-1', 2, ' final', { final: true });
+  expect((await readHistory(conversation, guest)).preview?.text).toBe('First second final');
+  conversation.onHook(ref, { hook_event_name: 'Stop', prompt_id: 'p1', last_assistant_message: 'First second final' });
+  display(conversation, 'p1', 'msg-1', 3, ' LATE');
+  for (const side of [undefined, guest]) {
+    const page = await readHistory(conversation, side);
+    expect(page).not.toHaveProperty('preview');
+    expect(page.messages.filter(item => item.author.kind === 'agent')).toEqual([
+      expect.objectContaining({ author: { kind: 'agent', name: 'Server agent' }, replyTo: turn.id, text: 'First second final' }),
+    ]);
+  }
+});
+
+it('orders fragments from index 0, ignores duplicates and never stitches across a gap', async () => {
+  const config = options(); const conversation = createGuestConversation(config); const { guest } = bind(conversation);
+  await startSharedTurn(conversation, config, guest);
+  display(conversation, 'p1', 'msg-1', 1, 'B');
+  expect((await readHistory(conversation, guest)).preview).toBeUndefined();
+  display(conversation, 'p1', 'msg-1', 0, 'A');
+  expect((await readHistory(conversation, guest)).preview?.text).toBe('AB');
+  display(conversation, 'p1', 'msg-1', 1, 'DUPLICATE');
+  display(conversation, 'p1', 'msg-1', 3, 'D');
+  display(conversation, 'p1', 'msg-1', 4, 'E');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect((await readHistory(conversation, guest)).preview?.text).toBe('AB');
+  display(conversation, 'p1', 'msg-1', 2, 'C');
+  expect((await readHistory(conversation, guest)).preview?.text).toBe('ABCDE');
+});
+
+it('returns preview on an empty tail page once the source is loaded and keeps older pages without preview', async () => {
+  const config = options(); const conversation = createGuestConversation(config); const { guest } = bind(conversation);
+  const turn = await startSharedTurn(conversation, config, guest);
+  display(conversation, 'p1', 'msg-1', 0, 'Growing');
+  expect(await readHistory(conversation, guest, turn.seq)).toMatchObject({
+    messages: [], nextSeq: turn.seq, hasMore: false, preview: { replyTo: turn.id, text: 'Growing' },
+  });
+  const older = await conversation.request(ref, { type: 'chat.history', afterSeq: 0, limit: 1, includePreview: true }, guest);
+  expect(older).toMatchObject({ type: 'chat.history', hasMore: true });
+  expect(older).not.toHaveProperty('preview');
+});
+
+it('never buffers fragments before UserPromptSubmit or binds unknown, foreign or ambiguous prompts', async () => {
+  const config = options(); const conversation = createGuestConversation(config);
+  createGuestStore(ref).delete();
+  display(conversation, 'early', 'msg-0', 0, 'EARLY');
+  ref = registerPreparedGuestSession(ref);
+  const { store, guest } = bind(conversation);
+  const ack = await conversation.request(ref, sendMessage('m1', 'Question'), guest);
+  if (ack.type !== 'chat.ack') throw new Error('Expected chat.ack');
+  await vi.waitFor(() => expect(config.send).toHaveBeenCalledTimes(1));
+  const input = config.send.mock.calls[0]![1];
+  display(conversation, 'p1', 'msg-1', 0, 'TOO EARLY');
+  expect((await readHistory(conversation, guest)).preview).toBeUndefined();
+  conversation.onHook(ref, { hook_event_name: 'UserPromptSubmit', prompt_id: 'p1', prompt: guestTurnText(input) });
+  display(conversation, 'p1', 'msg-1', 0, 'TOO EARLY');
+  expect((await readHistory(conversation, guest)).preview?.text).toBe('TOO EARLY');
+  display(conversation, 'foreign', 'msg-1', 1, ' FOREIGN');
+  expect((await readHistory(conversation, guest)).preview?.text).toBe('TOO EARLY');
+  conversation.onHook(ref, { hook_event_name: 'UserPromptSubmit', prompt_id: 'conflict', prompt: guestTurnText(input) });
+  display(conversation, 'p1', 'msg-1', 1, ' AFTER CONFLICT');
+  expect((await readHistory(conversation, guest)).preview).toBeUndefined();
+  expect(store.history().some(row => row.text.includes('AFTER CONFLICT'))).toBe(false);
+});
+
+it('switches message_id across a tool call without leaking tool fields, subagents or late old fragments', async () => {
+  const config = options(); const conversation = createGuestConversation(config); const { guest } = bind(conversation);
+  await startSharedTurn(conversation, config, guest);
+  display(conversation, 'p1', 'msg-1', 0, 'Checking ');
+  conversation.onHook(ref, { hook_event_name: 'PreToolUse', prompt_id: 'p1', tool_name: 'Bash', tool_input: { command: 'synthetic-tool-secret' } });
+  display(conversation, 'p1', 'sub-msg', 0, 'SUBAGENT', { agent_id: 'agent-1' });
+  display(conversation, 'p1', 'sub-msg-2', 0, 'SUBAGENT2', { agent_type: 'Explore' });
+  display(conversation, 'p1', 'think-msg', 0, 'THINKING', { block_type: 'thinking' });
+  expect((await readHistory(conversation, guest)).preview?.text).toBe('Checking ');
+  display(conversation, 'p1', 'msg-2', 0, 'Done');
+  display(conversation, 'p1', 'msg-1', 1, ' LATE');
+  display(conversation, 'p1', 'msg-2', 1, '!');
+  const page = await readHistory(conversation, guest);
+  expect(page.preview?.text).toBe('Done!');
+  expect(JSON.stringify(page)).not.toContain('synthetic-tool-secret');
+});
+
+it('hides preview for private preparation, interrupt and revocation at both boundaries', async () => {
+  const config = options(); const conversation = createGuestConversation(config);
+  const store = createGuestStore(ref);
+  store.append({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: 'owner-preparation', text: 'private setup', attachmentIds: [] });
+  conversation.onHook(ref, { hook_event_name: 'SessionStart' });
+  conversation.onHook(ref, { hook_event_name: 'UserPromptSubmit', prompt_id: 'prep', prompt: 'private setup' });
+  display(conversation, 'prep', 'msg-prep', 0, 'PRIVATE PREVIEW');
+  const { guest } = bind(conversation);
+  expect((await readHistory(conversation, guest)).preview).toBeUndefined();
+  conversation.onHook(ref, { hook_event_name: 'Stop', prompt_id: 'prep', last_assistant_message: 'private done' });
+  await startSharedTurn(conversation, config, guest);
+  display(conversation, 'p1', 'msg-1', 0, 'Shared draft');
+  expect((await readHistory(conversation)).preview?.text).toBe('Shared draft');
+  conversation.interrupt(ref);
+  display(conversation, 'p1', 'msg-1', 1, ' after interrupt');
+  expect((await readHistory(conversation)).preview).toBeUndefined();
+  await startSharedTurn(conversation, config, guest, 'p2');
+  display(conversation, 'p2', 'msg-2', 0, 'Second draft');
+  expect((await readHistory(conversation)).preview?.text).toBe('Second draft');
+  store.revoke();
+  expect((await readHistory(conversation)).preview).toBeUndefined();
+  expect(await conversation.request(ref, { type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true }, guest)).toEqual({ type: 'guest.error', code: 'unavailable' });
+});
+
+it('holds back split secrets and attachment paths until safe or redacted while showing safe text', async () => {
+  const secret = 'SYNTHETIC_SPLIT_SECRET';
+  const longSecret = 'M'.repeat(1500);
+  const attempt = await prepareAttachmentAttempt();
+  const config = { ...options(), containsSecret: (_ref: GuestSessionRef, bytes: Uint8Array) => Buffer.from(bytes).includes(secret),
+    protectedSuffix: (_ref: GuestSessionRef, bytes: Uint8Array) => protectedSuffixLength([Buffer.from(secret), Buffer.from(longSecret)], bytes) };
+  const conversation = createGuestConversation(config); const { store, guest } = bind(conversation);
+  await startSharedTurn(conversation, config, guest);
+  display(conversation, 'p1', 'msg-1', 0, `Key: ${secret.slice(0, 12)}`);
+  expect((await readHistory(conversation, guest)).preview?.text).toBe('Key: ');
+  display(conversation, 'p1', 'msg-1', 1, secret.slice(12));
+  expect((await readHistory(conversation, guest)).preview).toBeUndefined();
+  conversation.onHook(ref, { hook_event_name: 'Stop', prompt_id: 'p1', last_assistant_message: `Key: ${secret}` });
+  await startSharedTurn(conversation, config, guest, 'p2');
+  const root = path.join(attempt, 'guest-input');
+  display(conversation, 'p2', 'msg-2', 0, `Saved to ${root.slice(0, 20)}`);
+  expect((await readHistory(conversation, guest)).preview?.text).toBe('Saved to ');
+  display(conversation, 'p2', 'msg-2', 1, `${root.slice(20)}/report.txt`);
+  expect((await readHistory(conversation, guest)).preview?.text).toBe('Saved to [guest material]/report.txt');
+  expect(JSON.stringify(store.history())).not.toContain(root);
+  conversation.onHook(ref, { hook_event_name: 'Stop', prompt_id: 'p2', last_assistant_message: 'Saved' });
+  await startSharedTurn(conversation, config, guest, 'p3');
+  display(conversation, 'p3', 'msg-3', 0, `Key: ${secret.slice(0, 8)}`);
+  display(conversation, 'p3', 'msg-3', 2, secret.slice(16));
+  expect((await readHistory(conversation, guest)).preview?.text).toBe('Key: ');
+  display(conversation, 'p3', 'msg-3', 1, secret.slice(8, 16));
+  expect((await readHistory(conversation, guest)).preview).toBeUndefined();
+  conversation.onHook(ref, { hook_event_name: 'StopFailure', prompt_id: 'p3' });
+  await startSharedTurn(conversation, config, guest, 'p4');
+  display(conversation, 'p4', 'msg-4', 0, `Safe ${longSecret.slice(0, 1100)}`);
+  expect((await readHistory(conversation, guest)).preview).toBeUndefined();
+});
+
+it('omits preview for unpaired surrogates until paired, bounds retired message ids and stops when the runtime ends', async () => {
+  let live = true;
+  const config = { ...options(), hasRun: () => live };
+  const conversation = createGuestConversation(config); const { guest } = bind(conversation);
+  await startSharedTurn(conversation, config, guest);
+  display(conversation, 'p1', 'msg-1', 0, 'Emoji: \uD83D');
+  expect((await readHistory(conversation, guest)).preview).toBeUndefined();
+  display(conversation, 'p1', 'msg-1', 1, '\uDE00');
+  expect((await readHistory(conversation, guest)).preview?.text).toBe('Emoji: 😀');
+  for (let index = 2; index <= 34; index++) display(conversation, 'p1', `msg-${index}`, 0, `part ${index}`);
+  expect((await readHistory(conversation, guest)).preview).toBeUndefined();
+  display(conversation, 'p1', 'msg-1', 2, ' resurrected');
+  expect((await readHistory(conversation, guest)).preview).toBeUndefined();
+  display(conversation, 'p1', 'msg-fresh', 0, 'fresh');
+  live = false;
+  expect((await readHistory(conversation, guest)).preview).toBeUndefined();
+});
+
+it('omits oversized preview without changing history and skips preview when the frame is full', async () => {
+  const config = options(); const conversation = createGuestConversation(config); const { store, guest } = bind(conversation);
+  const turn = await startSharedTurn(conversation, config, guest);
+  display(conversation, 'p1', 'msg-1', 0, 'x'.repeat(20000));
+  const oversized = await readHistory(conversation, guest);
+  expect(oversized).not.toHaveProperty('preview');
+  expect(oversized.messages.at(-1)).toMatchObject({ id: turn.id, delivery: 'submitted' });
+  conversation.onHook(ref, { hook_event_name: 'Stop', prompt_id: 'p1', last_assistant_message: 'ok' });
+  display(conversation, 'p1', 'msg-1', 1, 'late');
+  const next = await startSharedTurn(conversation, config, guest, 'p2');
+  display(conversation, 'p2', 'msg-2', 0, 'v'.repeat(2000));
+  for (let i = 0; i < 4; i++) store.append({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: `pad-${i}`, text: 'y'.repeat(14500), attachmentIds: [] });
+  const paged = await conversation.request(ref, { type: 'chat.history', afterSeq: 0, limit: 2, includePreview: true }, guest);
+  expect(paged).toMatchObject({ type: 'chat.history', hasMore: true });
+  expect(paged).not.toHaveProperty('preview');
+  const full = await readHistory(conversation, guest);
+  expect(full.hasMore).toBe(false);
+  expect(full).not.toHaveProperty('preview');
+  expect(Buffer.byteLength(JSON.stringify(full))).toBeLessThanOrEqual(60000);
+  expect(Buffer.byteLength(JSON.stringify(full)) + 2000).toBeGreaterThan(60000);
+  expect(full.messages.some(item => item.id === next.id)).toBe(true);
 });

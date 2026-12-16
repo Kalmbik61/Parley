@@ -228,4 +228,5 @@ Local checks covered reconnect, revocation, isolated profiles and existing phone
 external deployment, cellular performance, external SSO/2FA, Safari/Firefox, a physical phone or every provider/platform
 combination. All sleep, power-loss and in-flight revocation combinations have not been verified. Guest browser
 policy is not restored after a Host restart. A lost temporary profile requires signing into the website again.
-Shared chat refreshes about every two seconds and displays completed agent replies, without token streaming.
+During a shared reply, chat can show a growing preview of confirmed fragments without guaranteeing
+every token; only the final reply is saved and may differ from the preview.
