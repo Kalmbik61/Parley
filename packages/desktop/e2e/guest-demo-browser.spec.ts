@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +6,8 @@ import { _electron as electron, expect, test } from '@playwright/test';
 import { createGuestDemoNetwork, CABINET_ORIGIN } from './guest-demo-network.mjs';
 import { installGuestDemoCabinet, launchGuestDemoBrowser } from './guest-demo-browser.mjs';
 import { stopApp } from './stop-app.js';
+import { createRelay } from '../../relay/dist/server.js';
+import { Store } from '../../relay/dist/store.js';
 
 const demoMain = fileURLToPath(new URL('guest-demo-main.mjs', import.meta.url));
 const appKitArgs = process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [];
@@ -39,11 +41,18 @@ test('demo browser trusts only its ephemeral SPKI; cabinet stays inside guest pa
   const directory = await mkdtemp(path.join(tmpdir(), 'parley-guest-demo-browser-'));
   let network;
   let untrustedNetwork;
+  let relay: ReturnType<typeof createRelay> | undefined;
   let guest;
   let app;
   try {
-    await writeFile(path.join(directory, 'index.html'), '<h1>Built client test control</h1>');
-    network = await createGuestDemoNetwork({ guestDist: directory });
+    await mkdir(path.join(directory, 'assets'));
+    await writeFile(path.join(directory, 'index.html'), '<!doctype html><html><head><script type="module" src="/assets/client-12345678.js"></script><link rel="stylesheet" href="/assets/client-12345678.css"></head><body><div id="root"><h1>Built client test control</h1></div></body></html>');
+    await writeFile(path.join(directory, 'assets/client-12345678.js'), 'window.syntheticClient = true;');
+    await writeFile(path.join(directory, 'assets/client-12345678.css'), 'body { color: black; }');
+    network = await createGuestDemoNetwork();
+    relay = createRelay({ store: new Store(null), log: () => {}, guest: { mode: 'hosted', origins: [network.webOrigin], root: directory } });
+    await new Promise<void>((resolve, reject) => { relay!.server.once('error', reject); relay!.server.listen(0, '127.0.0.1', resolve); });
+    await network.frontRelay((relay.server.address() as { port: number }).port);
     guest = await launchGuestDemoBrowser(network, { headless: true });
     await guest.page.goto(network.webOrigin + '/demo');
     await guest.page.setViewportSize({ width: 375, height: 812 });
@@ -53,7 +62,7 @@ test('demo browser trusts only its ephemeral SPKI; cabinet stays inside guest pa
     await guest.page.setViewportSize({ width: 1100, height: 820 });
     await guest.page.goto(network.webOrigin);
     await expect(guest.page.getByRole('heading')).toHaveText('Built client test control');
-    untrustedNetwork = await createGuestDemoNetwork({ guestDist: directory });
+    untrustedNetwork = await createGuestDemoNetwork();
     await expect(guest.page.goto(untrustedNetwork.webOrigin)).rejects.toThrow(/CERT_AUTHORITY_INVALID/);
     app = await electron.launch({
       args: [`--ignore-certificate-errors-spki-list=${network.spki}`, demoMain, ...appKitArgs],
@@ -94,6 +103,7 @@ test('demo browser trusts only its ephemeral SPKI; cabinet stays inside guest pa
     await guest?.close();
     await untrustedNetwork?.close();
     await network?.close();
+    await relay?.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
+import { request } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { URL } from 'node:url';
 import path from 'node:path';
-import { createServer as createTlsServer } from 'node:tls';
 
 export const CABINET_ORIGIN = 'https://shop.example.test';
 const COOKIE = 'guest_demo_login=synthetic-only';
@@ -44,7 +44,7 @@ function listen(server) {
 }
 
 /** Per-run CA and SPKI; never install a certificate or modify the human's browser profile. */
-export async function createGuestDemoNetwork({ guestDist }) {
+export async function createGuestDemoNetwork() {
   const directory = await mkdtemp(path.join(tmpdir(), 'parley-guest-demo-tls-'));
   const servers = [];
   const sockets = new Set();
@@ -68,47 +68,50 @@ export async function createGuestDemoNetwork({ guestDist }) {
     const cert = await readFile(path.join(directory, 'leaf.pem'));
     const key = await readFile(path.join(directory, 'leaf.key'));
     const spki = createHash('sha256').update(new X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
-    const root = await realpath(guestDist);
-    await stat(path.join(root, 'index.html'));
     const welcome = await readFile(new URL('./guest-demo-welcome.html', import.meta.url), 'utf8');
-    let relayOrigin;
-    const server = track(createServer({ cert, key }, async (req, res) => {
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Referrer-Policy', 'no-referrer');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      try {
-        const pathname = decodeURIComponent(new URL(req.url, 'https://127.0.0.1').pathname);
-        if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
-        if (pathname === '/demo') {
-          res.setHeader('Content-Type', 'text/html; charset=utf-8');
-          res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
-          res.end(welcome.replaceAll('__WEB_ORIGIN__', webOrigin));
-          return;
-        }
-        const file = await realpath(path.resolve(root, pathname.slice(1) || 'index.html'));
-        if (!file.startsWith(root + path.sep) || !(await stat(file)).isFile()) { res.writeHead(404).end(); return; }
-        const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ttf': 'font/ttf' };
-        res.setHeader('Content-Type', types[path.extname(file)] ?? 'application/octet-stream');
-        if (path.extname(file) === '.html') res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' ${relayOrigin ?? ''}; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`);
-        res.end(req.method === 'HEAD' ? undefined : await readFile(file));
-      } catch { res.writeHead(404).end(); }
+    let targetPort;
+    const server = track(createServer({ cert, key }, (req, res) => {
+      if (req.url === '/demo' && (req.method === 'GET' || req.method === 'HEAD')) {
+        res.writeHead(200, {
+          'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        });
+        res.end(req.method === 'HEAD' ? undefined : welcome.replaceAll('__WEB_ORIGIN__', webOrigin));
+        return;
+      }
+      if (!targetPort) { res.writeHead(503).end(); return; }
+      const upstream = request({ hostname: '127.0.0.1', port: targetPort, path: req.url, method: req.method, headers: req.headers }, (reply) => {
+        res.writeHead(reply.statusCode, reply.headers);
+        reply.pipe(res);
+        reply.on('error', () => res.destroy());
+      });
+      upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+      req.on('aborted', () => upstream.destroy());
+      res.on('close', () => upstream.destroy());
+      req.pipe(upstream);
     }));
+    server.on('upgrade', (req, client, head) => {
+      if (!targetPort) { client.destroy(); return; }
+      const upstream = connect(targetPort, '127.0.0.1', () => {
+        const headers = req.rawHeaders.map((value, i) => value + (i % 2 ? '\r\n' : ': ')).join('');
+        upstream.write(`${req.method} ${req.url} HTTP/${req.httpVersion}\r\n${headers}\r\n`);
+        if (head.length) upstream.write(head);
+        client.pipe(upstream).pipe(client);
+      });
+      sockets.add(upstream);
+      upstream.once('close', () => { sockets.delete(upstream); client.destroy(); });
+      upstream.on('error', () => client.destroy());
+      client.on('error', () => upstream.destroy());
+      client.once('close', () => upstream.destroy());
+    });
     const webOrigin = `https://127.0.0.1:${await listen(server)}`;
     return {
       webOrigin, caFile, spki,
-      frontRelay: async (targetPort) => {
-        if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) throw new Error('Invalid loopback Relay port');
-        const tls = track(createTlsServer({ key, cert }, (client) => {
-          const upstream = connect(targetPort, '127.0.0.1');
-          sockets.add(upstream);
-          upstream.once('close', () => { sockets.delete(upstream); client.destroy(); });
-          upstream.on('error', () => client.destroy());
-          client.on('error', () => upstream.destroy());
-          client.once('close', () => upstream.destroy());
-          client.pipe(upstream).pipe(client);
-        }));
-        relayOrigin = `wss://127.0.0.1:${await listen(tls)}`;
-        return { relay: relayOrigin, caFile };
+      frontRelay: async (port) => {
+        if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid loopback Relay port');
+        targetPort = port;
+        return { relay: webOrigin.replace('https:', 'wss:'), caFile };
       },
       close,
     };

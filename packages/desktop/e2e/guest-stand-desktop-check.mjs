@@ -7,11 +7,11 @@ import { createGuestDemoNetwork } from './guest-demo-network.mjs';
 import { startGuestStand } from './guest-stand.ts';
 import { stopApp } from './stop-app.ts';
 
-const network = await createGuestDemoNetwork({ guestDist: fileURLToPath(new URL('../out/guest', import.meta.url)) });
+const network = await createGuestDemoNetwork();
 let stand;
 let app;
 try {
-  stand = await startGuestStand({ frontRelay: network.frontRelay });
+  stand = await startGuestStand({ frontRelay: network.frontRelay, hostedGuest: { root: fileURLToPath(new URL('../out/guest', import.meta.url)), origin: network.webOrigin } });
   assert.equal(stand.electronEnv.PARLEY_REMOTE_DEV_LOOPBACK, undefined);
   assert.equal(stand.electronEnv.NODE_EXTRA_CA_CERTS, undefined);
   const pids = async () => Promise.all(['host/host.pid', 'remote/bridge.pid'].map(file => readFile(`${stand.home}/${file}`, 'utf8')));

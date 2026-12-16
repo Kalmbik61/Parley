@@ -8,4 +8,4 @@ export interface GuestDemoNetwork {
   frontRelay(targetPort: number): Promise<{ relay: string; caFile: string }>;
   close(): Promise<void>;
 }
-export function createGuestDemoNetwork(options: { guestDist: string }): Promise<GuestDemoNetwork>;
+export function createGuestDemoNetwork(): Promise<GuestDemoNetwork>;

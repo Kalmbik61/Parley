@@ -54,7 +54,22 @@ test('built owner Desktop and independent guest exchange a real message and clos
     const issued = await demo.stand.rpc('guest.invite.create', {
       ref, guestName: 'Synthetic demo guest', expiresAt: Date.now() + 120_000, webOrigin: demo.network.webOrigin,
     });
+    expect(new URL(demo.network.webOrigin).host).toBe(demo.stand.relay);
+    const documentLoaded = demo.guest.page.waitForResponse(response => response.url() === demo.network.webOrigin + '/' && response.request().isNavigationRequest());
     await demo.openInvitation(issued.url);
+    const document = await documentLoaded;
+    expect(document.status()).toBe(200);
+    const headers = document.headers();
+    expect(headers['referrer-policy']).toBe('no-referrer');
+    expect(headers['x-content-type-options']).toBe('nosniff');
+    expect(headers['cache-control']).toBe('no-store');
+    expect(headers['content-security-policy']).toContain(`connect-src 'self' wss://${demo.stand.relay}`);
+    const health = await demo.guest.page.evaluate(async () => {
+      const response = await fetch('/v1/health');
+      return { status: response.status, body: await response.json(), mode: response.headers.get('X-Parley-Guest-Mode'),
+        protocol: response.headers.get('X-Parley-Guest-Protocol'), client: response.headers.get('X-Parley-Guest-Client') };
+    });
+    expect(health).toEqual({ status: 200, body: { ok: true }, mode: 'hosted', protocol: '1', client: '1' });
     await expect.poll(() => demo.guest.page.evaluate(() => window.location.hash === '')).toBe(true);
     await demo.guest.page.getByRole('button', { name: 'Enter', exact: true }).click();
     await expect(demo.guest.page.getByRole('status').first()).toHaveText('Connected', { timeout: 30_000 });

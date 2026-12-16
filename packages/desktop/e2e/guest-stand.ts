@@ -17,6 +17,7 @@ type StandResults = Results & GuestOwnerResults;
 export interface GuestStandOptions {
   /** Русский ручной сценарий; не связан с locale гостевого браузера в регрессионных тестах. */
   manualDemo?: boolean;
+  hostedGuest?: { root: string; origin: string };
   /** TLS forwarder принадлежит вызывающему: только loopback WSS и временный CA, доверенный дочерним Bridge. */
   frontRelay?: (targetPort: number) => Promise<{ relay: string; caFile: string }>;
 }
@@ -56,7 +57,7 @@ export async function startGuestStand(options: GuestStandOptions = {}): Promise<
     PARLEY_REMOTE_DEV_LOOPBACK: '1',
   };
   const child = spawn(process.execPath, ['--import', createRequire(import.meta.url).resolve('tsx'), fileURLToPath(new URL('./guest-stand-host.mjs', import.meta.url))], {
-    cwd: root, env: { ...electronEnv, ...(manualDemo ? { PARLEY_GUEST_STAND_SCENARIO: 'manual-ru' } : {}) }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    cwd: root, env: { ...electronEnv, ...(manualDemo ? { PARLEY_GUEST_STAND_SCENARIO: 'manual-ru' } : {}), ...(options.hostedGuest ? { PARLEY_GUEST_STAND_HOSTED: JSON.stringify(options.hostedGuest) } : {}) }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   let diagnostic = '';
   for (const stream of [child.stdout, child.stderr]) stream?.on('data', (bytes: Buffer) => { diagnostic = (diagnostic + bytes.toString()).slice(-16000); });

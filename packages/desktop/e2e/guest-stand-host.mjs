@@ -7,6 +7,7 @@ import { fileURLToPath, URL } from 'node:url';
 import { promisify } from 'node:util';
 import { closeWorkDb, createWork } from '@parley/core';
 import { startHost } from '../../host/dist/host.js';
+import { GUEST_CLAUDE_VERSIONS } from '../../host/dist/guest/claude-versions.js';
 import { prepareOwnSandboxRun } from '../../host/dist/own-sandbox/run.js';
 import { ensureOwnSandboxChecked } from '../../host/dist/own-sandbox/check.js';
 import { runOwnProbes } from '../../host/dist/own-sandbox/probes.js';
@@ -47,7 +48,9 @@ for (const event of ['SIGTERM', 'SIGINT', 'disconnect']) process.once(event, () 
 
 try {
   const version = (await exec(process.env.PARLEY_CLAUDE_BIN, ['--version'])).stdout.trim();
-  if (version !== '2.1.347 (Claude Code)') throw new Error(`Guest stand requires Claude Code 2.1.347; got ${version}`);
+  if (!GUEST_CLAUDE_VERSIONS.some(verified => version === `${verified} (Claude Code)`)) {
+    throw new Error(`Guest stand requires Claude Code ${GUEST_CLAUDE_VERSIONS.join(' or ')}; got ${version}`);
+  }
   const checked = await ensureOwnSandboxChecked({ run: () => runOwnProbes({
     base: path.join(root, 'probes'), targets: 'fixture', profileHome: 'fixtures', humanReads: [],
     parleyHome: home, keychain: false, env: process.env,
@@ -66,7 +69,10 @@ try {
   await mkdir(path.join(home, 'remote'), { recursive: true });
   await writeFile(path.join(home, 'desktop/ui.json'), JSON.stringify({ version: 1, locale: manualDemo ? 'ru' : 'en', remoteAccess: true, remoteAccessEpoch: '' }));
   await writeFile(path.join(home, 'remote/devices.json'), '{"v":1,"devices":[]}\n');
-  relay = createRelay({ store: new Store(null), log: () => {} });
+  const hosted = process.env.PARLEY_GUEST_STAND_HOSTED ? JSON.parse(process.env.PARLEY_GUEST_STAND_HOSTED) : undefined;
+  relay = createRelay({ store: new Store(null), log: () => {}, guest: hosted
+    ? { mode: 'hosted', origins: [hosted.origin], root: hosted.root }
+    : { mode: 'external', origins: ['https://guest.example.test'] } });
   await new Promise((resolve, reject) => { relay.server.once('error', reject); relay.server.listen(0, '127.0.0.1', resolve); });
   const port = relay.server.address().port;
   const frontReply = once(process, 'message');

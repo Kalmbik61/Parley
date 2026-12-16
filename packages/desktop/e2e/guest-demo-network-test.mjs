@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, URL } from 'node:url';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { request } from 'node:https';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createGuestDemoNetwork, cabinetResponse, CABINET_ORIGIN } from './guest-demo-network.mjs';
@@ -22,38 +21,42 @@ function fetchLocal(url, ca, method = 'GET') {
   });
 }
 
-test('isolated HTTPS serves the built client, rejects escape paths and forwards WSS upgrades', async () => {
-  const dist = await mkdtemp(path.join(tmpdir(), 'guest-demo-dist-'));
+test('one isolated TLS port forwards HTTP and WSS to Relay without serving guest files', async () => {
   let network;
-  const relay = createServer((_req, res) => res.end('relay'));
-  relay.on('upgrade', (_req, socket) => socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'));
+  const relay = createServer((req, res) => {
+    res.writeHead(req.url === '/v1/health' ? 200 : 404, { 'X-Synthetic-Upstream': 'relay', 'Cache-Control': 'upstream-policy' });
+    res.end(req.method === 'HEAD' ? undefined : 'relay-only');
+  });
+  relay.on('upgrade', (req, socket) => {
+    assert.equal(req.url, '/connect?synthetic=1');
+    assert.equal(req.headers.origin, network.webOrigin);
+    socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  });
   try {
-    await writeFile(path.join(dist, 'index.html'), '<h1>built guest</h1>');
-    await writeFile(path.join(dist, 'app.js'), 'window.built=true;');
-    await writeFile(path.join(dist, 'demo-font.ttf'), 'synthetic-font-bytes');
-    network = await createGuestDemoNetwork({ guestDist: dist });
+    network = await createGuestDemoNetwork();
     const ca = await readFile(network.caFile);
     await assert.rejects(fetchLocal(network.webOrigin + '/'));
-    const page = await fetchLocal(network.webOrigin + '/', ca);
-    assert.equal(page.status, 200);
-    assert.match(page.body, /built guest/);
-    assert.equal(page.headers['cache-control'], 'no-store');
-    const font = await fetchLocal(network.webOrigin + '/demo-font.ttf', ca);
-    assert.equal(font.status, 200);
-    assert.equal(font.headers['content-type'], 'font/ttf');
-    assert.equal(font.body, 'synthetic-font-bytes');
-    const welcome = (await fetchLocal(network.webOrigin + '/demo', ca)).body;
-    assert.match(welcome, /type="password"/);
-    assert.match(welcome, /Скопировать адрес/);
-    assert.match(welcome, /Debugger/);
-    assert.ok(welcome.includes(network.webOrigin));
-    assert.equal((await fetchLocal(network.webOrigin + '/%2e%2e%2fsecret', ca)).status, 404);
+    assert.equal((await fetchLocal(network.webOrigin + '/', ca)).status, 503);
     await new Promise((resolve) => relay.listen(0, '127.0.0.1', resolve));
     const front = await network.frontRelay(relay.address().port);
+    assert.equal(new URL(front.relay).host, new URL(network.webOrigin).host);
     assert.equal(front.caFile, network.caFile);
-    assert.match(front.relay, /^wss:\/\/127\.0\.0\.1:\d+$/);
+    for (const route of ['/', '/assets/client-abc12345.js', '/%2e%2e%2fsecret', '/v1/health']) {
+      const page = await fetchLocal(network.webOrigin + route, ca);
+      assert.equal(page.status, route === '/v1/health' ? 200 : 404);
+      assert.equal(page.body, 'relay-only');
+      assert.equal(page.headers['x-synthetic-upstream'], 'relay');
+      assert.equal(page.headers['cache-control'], 'upstream-policy');
+    }
+    assert.equal((await fetchLocal(network.webOrigin + '/v1/health', ca, 'HEAD')).body, '');
+    const welcome = await fetchLocal(network.webOrigin + '/demo', ca);
+    assert.equal(welcome.headers['referrer-policy'], 'no-referrer');
+    assert.match(welcome.body, /type="password"/);
+    assert.match(welcome.body, /Скопировать адрес/);
+    assert.match(welcome.body, /Debugger/);
+    assert.ok(welcome.body.includes(network.webOrigin));
     await new Promise((resolve, reject) => {
-      const req = request(front.relay.replace('wss:', 'https:') + '/connect', { ca, headers: { Connection: 'Upgrade', Upgrade: 'websocket' } });
+      const req = request(network.webOrigin + '/connect?synthetic=1', { ca, headers: { Connection: 'Upgrade', Upgrade: 'websocket', Origin: network.webOrigin } });
       req.on('upgrade', (res, socket) => { assert.equal(res.statusCode, 101); socket.destroy(); resolve(); });
       req.on('error', reject);
       req.end();
@@ -67,7 +70,6 @@ test('isolated HTTPS serves the built client, rejects escape paths and forwards 
     await network?.close();
     relay.closeAllConnections();
     await new Promise((resolve) => relay.close(resolve));
-    await rm(dist, { recursive: true, force: true });
   }
 });
 

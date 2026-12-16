@@ -1,5 +1,5 @@
 import { fork } from 'node:child_process';
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -15,7 +15,8 @@ export interface GuestDemoOptions { manualDemo?: boolean; guestDist?: string; he
 export async function startGuestDemo(options: GuestDemoOptions = {}) {
   const main = fileURLToPath(new URL('../out/main/index.js', import.meta.url));
   await stat(main);
-  const network = await createGuestDemoNetwork({ guestDist: options.guestDist ?? fileURLToPath(new URL('../out/guest', import.meta.url)) });
+  const guestRoot = await realpath(options.guestDist ?? fileURLToPath(new URL('../out/guest', import.meta.url)));
+  const network = await createGuestDemoNetwork();
   let stand: Awaited<ReturnType<typeof startGuestStand>> | undefined;
   let owner: ElectronApplication | undefined;
   let guest: Awaited<ReturnType<typeof launchGuestDemoBrowser>> | undefined;
@@ -28,7 +29,7 @@ export async function startGuestDemo(options: GuestDemoOptions = {}) {
     }
   })();
   try {
-    stand = await startGuestStand({ frontRelay: network.frontRelay, manualDemo: options.manualDemo === true });
+    stand = await startGuestStand({ frontRelay: network.frontRelay, hostedGuest: { root: guestRoot, origin: network.webOrigin }, manualDemo: options.manualDemo === true });
     // Ignore crash-restoration UI only in this disposable macOS process.
     owner = await electron.launch({
       args: [`--ignore-certificate-errors-spki-list=${network.spki}`, main, ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])],
