@@ -2095,11 +2095,14 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   }
   health.start();
   handle.context.onShutdown(async () => health.stop());
-  const guestAccess = createGuestAccess({ sessions: sessionsService, lifecycle: guestLifecycle, recoveryReady: () => guestRecoveryReady, recoveryPending: () => guestRecoveryPending, ...(options.guestPreparedFixture === undefined ? { conversation: guestConversation } : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) });
-  guestAccessRef.current = guestAccess;
-  handle.context.onShutdown(async () => guestAccess.stop());
+  // Нечитаемая база остаётся в прежнем режиме диагностики: гостевые маршруты нельзя загружать или выдавать.
+  const guestAccess = migration.unreadable === null ? createGuestAccess({ sessions: sessionsService, lifecycle: guestLifecycle, recoveryReady: () => guestRecoveryReady, recoveryPending: () => guestRecoveryPending, ...(options.guestPreparedFixture === undefined ? { conversation: guestConversation } : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) }) : undefined;
+  if (guestAccess) {
+    guestAccessRef.current = guestAccess;
+    handle.context.onShutdown(async () => guestAccess.stop());
+  }
   const server = createHostServer({
-    guestAccess,
+    ...(guestAccess ? { guestAccess } : {}),
     context: handle.context,
     token,
     helloTimeoutMs,
