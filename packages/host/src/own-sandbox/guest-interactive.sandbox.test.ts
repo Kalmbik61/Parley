@@ -13,7 +13,7 @@ import { startOwnProxy } from './proxy.js';
 const exec = promisify(execFile);
 const TOKEN = `sk-ant-oat01-${'SYNTHETICguest0123_-'.repeat(6)}`;
 const HOOK_TOKEN = 'synthetic-guest-hook-token-0123456789';
-const cli = spawnSync('/usr/bin/which', ['claude'], { encoding: 'utf8' }).stdout?.trim();
+const cli = process.env.PARLEY_CLAUDE_BIN ?? spawnSync('/usr/bin/which', ['claude'], { encoding: 'utf8' }).stdout?.trim();
 
 interface ClaudeRequest {
   model: string;

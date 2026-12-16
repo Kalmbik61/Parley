@@ -63,10 +63,13 @@ beforeEach(async () => {
 afterEach(async () => { closeWorkDb(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 const runtime = (extra = {}) => createGuestInteractiveRuntime({ gate, readToken: async () => token, prepare, sandboxProblem, readyTimeoutMs: 20, ...extra });
 
-it('requires both sandbox gates, the exact verified CLI, role and separate token', async () => {
+it.each(['2.1.347', '2.1.348'])('requires both sandbox gates, a verified CLI %s, role and separate token', async cliVersion => {
+  check = { ...check, cliVersion };
   expect(await runtime().check(check)).toEqual({ available: true });
   expect(sandboxProblem).toHaveBeenCalledWith({ adapter: claudeTokenAdapter, cli: process.execPath });
-  expect(await runtime().check({ ...check, cliVersion: '2.1.348' })).toMatchObject({ available: false, reason: expect.stringContaining('2.1.347') });
+  for (const cliVersion of [null, '', '2.1.346', '2.1.349', '2.1.348-beta']) {
+    expect(await runtime().check({ ...check, cliVersion })).toMatchObject({ available: false, reason: expect.stringContaining('2.1.347') });
+  }
   expect(await runtime().check({ ...check, entry: PROVIDERS.glm })).toMatchObject({ available: false });
   expect(await runtime().check({ ...check, role: resolveRoleChoice(buildRoleCatalog(), { roleId: 'builtin:executor', provider: 'claude' }) })).toMatchObject({ available: false });
   expect(await runtime({ readToken: async () => null }).check(check)).toMatchObject({ available: false, reason: expect.stringContaining('token') });

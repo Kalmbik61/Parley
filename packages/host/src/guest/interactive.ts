@@ -8,6 +8,7 @@ import {
   type OwnSandboxGate, type OwnSandboxRunInput,
 } from '../own-sandbox/run.js';
 import { guestUnavailable, type GuestSessionRuntime } from './session.js';
+import { GUEST_CLAUDE_VERSIONS } from './claude-versions.js';
 
 export interface GuestInteractiveOptions {
   gate?: OwnSandboxGate;
@@ -31,7 +32,8 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
   } = {
     async check(input) {
       const problem = guestProviderProblem(input.entry) ?? guestRoleProblem(input.role)
-        ?? (input.cliVersion === '2.1.347' ? null : 'Guest Chat is verified only with Claude Code 2.1.347');
+        ?? (GUEST_CLAUDE_VERSIONS.includes(input.cliVersion ?? '') ? null
+          : `Guest Chat is verified only with Claude Code ${GUEST_CLAUDE_VERSIONS.join(' or ')}`);
       if (problem !== null) return { available: false, reason: problem };
       if (await readToken() === null) return { available: false, reason: 'Connect a separate Claude agent sign-in token before starting Guest Chat' };
       const ordinary = await ownSandboxProblem(options.gate ?? OWN_SANDBOX_DEFAULT_GATE);

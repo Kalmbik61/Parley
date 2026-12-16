@@ -16,10 +16,12 @@ import type { HostContext } from '../context.js';
 import { startHost, type RunningHost } from '../host.js';
 import { createHookServer, type HookRequest } from '../hooks/hook-server.js';
 import { createLog } from '../log.js';
+import { probeCliVersion } from '../providers/versions.js';
 import { OWN_TOKEN_FILE, prepareOwnSandboxRun, type OwnSandboxRun } from '../own-sandbox/run.js';
 import { createPtyManager } from '../pty/pty-manager.js';
 import { typeAndSubmit } from '../pty/type-and-submit.js';
 import { createGuestInteractiveRuntime } from './interactive.js';
+import { GUEST_CLAUDE_VERSIONS } from './claude-versions.js';
 
 const exec = promisify(execFile);
 describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy with synthetic Claude API', () => {
@@ -33,6 +35,7 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
   let session: WorkSession;
   let bodies: HookRequest['body'][];
   let cli: string;
+  let cliVersion: string;
   let output: string;
   let exit: unknown;
   let host: RunningHost | undefined;
@@ -42,7 +45,9 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
   beforeEach(async () => {
     expect(process.platform).toBe('darwin');
     cli = await realpath(await findRunnerBinary('claude'));
-    expect((await exec(cli, ['--version'])).stdout.trim()).toBe('2.1.347 (Claude Code)');
+    const versionOutput = (await exec(cli, ['--version'])).stdout.trim();
+    expect(GUEST_CLAUDE_VERSIONS.map(version => `${version} (Claude Code)`)).toContain(versionOutput);
+    cliVersion = versionOutput.split(' ')[0]!;
     root = await realpath(await mkdtemp(path.join(tmpdir(), 'guest-runtime-live-')));
     vi.stubEnv('PARLEY_HOME', path.join(root, 'parley-home'));
     const projectPath = path.join(root, 'source');
@@ -98,7 +103,7 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     const hookUrl = hooks.url()!;
     const role = resolveRoleChoice(buildRoleCatalog(), { provider: 'claude', roleId: readOnly ? 'builtin:planner' : 'builtin:debugger' });
     expect(await runtime.check({ choice: { projectPath: ref.projectPath, workId: ref.workId, provider: 'claude', role: session.role! },
-      entry: PROVIDERS.claude, cliVersion: '2.1.347', phase: 'launch', role })).toEqual({ available: true });
+      entry: PROVIDERS.claude, cliVersion, phase: 'launch', role })).toEqual({ available: true });
     const plan = await planLaunch(ref.projectPath, ref.workId, session, { ownSandbox: true, hookUrl });
     const hookToken = hooks.register(ref, plan.providerSessionId, 'claude', undefined, { journal: true });
     run = await runtime.prepareLaunch({ ref, session, mode: 'launch', command: cli, args: plan.args,
@@ -165,7 +170,7 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     let finished = false;
     let hostRun: OwnSandboxRun | undefined;
     let hostHookToken: string;
-    host = await startHost({ home: hostHome, probeVersion: async command => command === 'claude' ? '2.1.347' : null,
+    host = await startHost({ home: hostHome, probeVersion: async command => command === 'claude' ? probeCliVersion(command) : null,
       ownSandbox: { gate, prepare: async given => {
         hostHookToken = given.planEnv.PARLEY_HOOK_TOKEN!;
         expect(hostHookToken).toBeTruthy();

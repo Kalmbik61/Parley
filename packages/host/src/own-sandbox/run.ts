@@ -29,6 +29,7 @@ import {
   writeOwnSandboxProfile,
   type OwnCliAdapter,
 } from '@parley/core';
+import { GUEST_CLAUDE_VERSIONS } from '../guest/claude-versions.js';
 import { OWN_SECRETS_FILE, STATE_DIR, STATE_HOME_DIR } from '../agents-copy/own-copy.js';
 import { ownReaperAvailable, reapOwnSandbox } from '../pty/own-reaper.js';
 import {
@@ -110,7 +111,6 @@ export async function ownSandboxProblem(gate: OwnSandboxGate, platform: NodeJS.P
 
 const exec = promisify(execFile);
 const guestChecks = new Map<string, Promise<string | null>>();
-const GUEST_CLAUDE_VERSION = '2.1.347';
 const GUEST_CHECK = `set -eu
 copy=$1 incoming=$2 mode=$3; shift 3
 [ "$(/bin/cat "$copy")" = original ]
@@ -178,7 +178,7 @@ export async function guestSandboxProblem(input: Pick<OwnSandboxRunInput, 'adapt
         });
         await writeOwnSandboxProfile(versionProfile);
         const version = await exec(versionProfile.argv[0]!, versionProfile.argv.slice(1), options);
-        return version.stdout.trim() === `${GUEST_CLAUDE_VERSION} (Claude Code)` ? null : 'the guest sandbox has not verified this CLI version';
+        return GUEST_CLAUDE_VERSIONS.some(verified => version.stdout.trim() === `${verified} (Claude Code)`) ? null : 'the guest sandbox has not verified this CLI version';
       })().catch(() => 'the guest sandbox could not verify its profile or CLI');
       guestChecks.set(key, check);
     }
