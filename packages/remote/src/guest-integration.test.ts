@@ -14,8 +14,8 @@ import type { GuestSessionRef } from '@parley/core';
 import { startHost, type RunningHost } from '@parley/host';
 import { PROTOCOL_VERSION } from '@parley/protocol';
 import { consumeGuestInvitation, connectGuest, type GuestChannel, type GuestKeyStore, type GuestRecord, type Platform, type WebSocketLike } from '@parley/remote-client';
-import { createRelay, type Relay } from '@parley/relay/dist/server.js';
-import { Store } from '@parley/relay/dist/store.js';
+import { createRelay, type Relay } from '../../relay/src/server.js';
+import { Store } from '../../relay/src/store.js';
 import { startBridge, type RunningBridge } from './bridge.js';
 
 const origin = 'https://guest.example.test';
@@ -118,11 +118,13 @@ beforeEach(async () => {
   vi.stubEnv('HOME', root);
   vi.stubEnv('CODEX_HOME', path.join(root, 'codex'));
   vi.stubEnv('CLAUDE_CONFIG_DIR', path.join(root, 'claude'));
+  // Transport fixture must not start the installed Grok CLI's background profile probe.
+  vi.stubEnv('PARLEY_GROK_BIN', path.join(root, 'missing-grok'));
   await mkdir(path.join(home, 'desktop'), { recursive: true });
   await mkdir(path.join(home, 'remote'), { recursive: true });
   await writeFile(path.join(home, 'desktop/ui.json'), JSON.stringify({ remoteAccess: true, remoteAccessEpoch: '' }));
   await writeFile(path.join(home, 'remote/devices.json'), '{"v":1,"devices":[]}\n');
-  relay = createRelay({ store: new Store(null), log: (...args) => { logs.push(args); } });
+  relay = createRelay({ store: new Store(null), guest: { mode: 'external', origins: [origin] }, log: (...args) => { logs.push(args); } });
   // A second ws Receiver observes unmasked ingress at Relay without replacing its handlers.
   relay.server.on('upgrade', (request, socket, head) => {
     wire.push(Buffer.from(request.url ?? ''));

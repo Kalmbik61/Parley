@@ -60,8 +60,8 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { WebSocket } from 'ws';
 import { afterEach, vi } from 'vitest';
-import { createRelay } from '@parley/relay/dist/server.js';
-import { Store } from '@parley/relay/dist/store.js';
+import { createRelay } from '../../relay/src/server.js';
+import { Store } from '../../relay/src/store.js';
 import {
   connectGuest,
   consumeGuestInvitation,
@@ -80,7 +80,7 @@ async function fixture(
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'guest-noise-'));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
-  const relay = createRelay({ store: new Store(null), log: () => {} });
+  const relay = createRelay({ store: new Store(null), guest: { mode: 'external', origins: ['https://guest.example'] }, log: () => {} });
   await new Promise<void>((resolve) => relay.server.listen(0, '127.0.0.1', resolve));
   cleanup.push(() => relay.close());
   const address = `127.0.0.1:${(relay.server.address() as AddressInfo).port}`;

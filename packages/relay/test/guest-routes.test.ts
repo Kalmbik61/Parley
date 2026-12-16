@@ -1,3 +1,4 @@
+import http from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -83,7 +84,7 @@ afterEach(async () => {
 async function start(extra: Partial<RelayOptions> = {}, file: string | null = join(dir, 'relay.json')): Promise<Env> {
   const logs: string[] = [];
   const store = extra.store ?? new Store(file);
-  const relay = createRelay({ store, log: createLogger((l) => logs.push(l)), ...extra });
+  const relay = createRelay({ store, log: createLogger((l) => logs.push(l)), guest: { mode: 'external', origins: [origin, `${origin}:8443`] }, ...extra });
   await new Promise<void>((r) => relay.server.listen(0, '127.0.0.1', r));
   relays.push(relay);
   const port = (relay.server.address() as AddressInfo).port;
@@ -369,4 +370,50 @@ it('keeps guest Upgrade rate limiting separate from the paired phone', async () 
   const phone = await connectTo(env.base, '/v1/connect');
   phone.send({ v: 1, t: 'connect', route: b.route, device, token });
   expect(await b.host.json()).toMatchObject({ kind: 'connect' });
+});
+
+
+it('disables negotiation, registration and guest Upgrade by default while retaining phone control', async () => {
+  const env = await start({ guest: undefined });
+  const host = new Client(`${env.base}/v1/host`, { headers: { 'X-Parley-Guest-Protocol': '1' } });
+  clients.push(host);
+  const headers = new Promise<http.IncomingHttpHeaders>(resolve => host.ws.once('upgrade', res => resolve(res.headers)));
+  await host.opened();
+  expect((await headers)['x-parley-guest-protocol']).toBeUndefined();
+  const b = { host, route: id(16), secret: id(32) };
+  host.send({ v: 1, t: 'hello', route: b.route, secret: b.secret });
+  expect(await host.json()).toEqual({ v: 1, t: 'ok' });
+  expect((await register(b)).reply).toMatchObject({ code: 'unsupported_version' });
+  const rejected = new Client(`${env.base}/v1/guest`, { origin });
+  clients.push(rejected);
+  await expect(rejected.opened()).rejects.toThrow(/404/);
+  const device = id(16), token = id(32);
+  await setDevices(env, b, [{ device, token }]);
+  const phone = await connectTo(env.base, '/v1/connect');
+  phone.send({ v: 1, t: 'connect', route: b.route, device, token });
+  expect(await host.json()).toMatchObject({ kind: 'connect' });
+});
+
+it('rejects an untrusted registration without exposing configuration or disrupting the phone', async () => {
+  const env = await start();
+  const b = await bridge(env);
+  const registration = await register(b, id(16), Date.now() + 60_000, 'https://other.example.test');
+  expect(registration.reply).toEqual({ v: 1, t: 'guest.registration_error', requestId: `request-${requestNumber}`, route: registration.route, code: 'origin_not_allowed' });
+  expect(env.relay.registry.guest(registration.route, Date.now())).toBeUndefined();
+  expect(b.host.ws.readyState).toBe(WebSocket.OPEN);
+  expect(JSON.stringify(env.logs)).not.toContain(origin);
+});
+
+it('rejects unknown guest protocol versions without closing phone control', async () => {
+  const env = await start();
+  const host = new Client(`${env.base}/v1/host`, { headers: { 'X-Parley-Guest-Protocol': '2' } });
+  clients.push(host);
+  const headers = new Promise<http.IncomingHttpHeaders>(resolve => host.ws.once('upgrade', res => resolve(res.headers)));
+  await host.opened();
+  expect((await headers)['x-parley-guest-protocol']).toBeUndefined();
+  const b = { host, route: id(16), secret: id(32) };
+  host.send({ v: 1, t: 'hello', route: b.route, secret: b.secret });
+  expect(await host.json()).toEqual({ v: 1, t: 'ok' });
+  expect((await register(b)).reply).toMatchObject({ code: 'unsupported_version' });
+  expect(host.ws.readyState).toBe(WebSocket.OPEN);
 });

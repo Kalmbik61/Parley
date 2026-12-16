@@ -9,11 +9,24 @@ COPY patches patches
 COPY packages/core/package.json packages/core/
 COPY packages/protocol/package.json packages/protocol/
 COPY packages/relay/package.json packages/relay/
-RUN pnpm install --frozen-lockfile --filter @parley/relay... --ignore-scripts
+COPY packages/noise/package.json packages/noise/
+COPY packages/remote-client/package.json packages/remote-client/
+# Desktop's workspace links must exist, but its native applications are not built.
+COPY packages/host/package.json packages/host/
+COPY packages/remote/package.json packages/remote/
+COPY packages/file-icons/package.json packages/file-icons/
+COPY packages/desktop/package.json packages/desktop/
+# No lifecycle scripts: in particular, do not download the Electron binary.
+RUN pnpm install --frozen-lockfile --filter @parley/relay... --filter @parley/desktop --filter @parley/remote-client... --ignore-scripts
 COPY packages/core packages/core
 COPY packages/protocol packages/protocol
 COPY packages/relay packages/relay
-RUN pnpm --filter @parley/relay... build \
+COPY packages/noise packages/noise
+COPY packages/remote-client packages/remote-client
+COPY packages/desktop packages/desktop
+RUN pnpm --filter @parley/remote-client... build \
+ && pnpm --filter @parley/desktop build:guest \
+ && pnpm --filter @parley/relay build \
  && pnpm --filter @parley/relay deploy --prod --ignore-scripts /out
 
 FROM node:22-slim
@@ -23,7 +36,8 @@ ENV NODE_ENV=production \
     DATA_FILE=/data/relay.json
 WORKDIR /app
 COPY --from=build /out/ ./
-RUN mkdir -p /data && chown node:node /data
+COPY --from=build --chown=node:node /repo/packages/desktop/out/guest/ ./guest/
+RUN chmod -R a=rX /app/guest && mkdir -p /data && chown node:node /data
 USER node
 VOLUME /data
 EXPOSE 8787

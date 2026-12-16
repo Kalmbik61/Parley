@@ -192,7 +192,7 @@ it('reports registration rejection without disconnecting phone control', async (
 it('integrates accepted guest routes and streams with the real Relay and G03 schema', async () => {
   const { createRelay } = await import('../../relay/src/server.js');
   const { Store } = await import('../../relay/src/store.js');
-  const actual = createRelay({ store: new Store(null), log() {} });
+  const actual = createRelay({ store: new Store(null), guest: { mode: 'external', origins: ['https://guest.example.test'] }, log() {} });
   await new Promise<void>(resolve => actual.server.listen(0, '127.0.0.1', resolve));
   const base = `ws://127.0.0.1:${(actual.server.address() as AddressInfo).port}`;
   let accepted: WebSocket | undefined;

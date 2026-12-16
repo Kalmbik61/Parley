@@ -15,6 +15,8 @@ import {
   type RELAY_ERROR_CODES,
 } from '@parley/protocol/remote';
 import { WebSocket, WebSocketServer } from 'ws';
+import { validateGuestConfig, type GuestConfig } from './guest-config.js';
+import { createGuestWeb } from './guest-web.js';
 import { handleHttp } from './health.js';
 import { ipKey } from './ip.js';
 import { Limiter } from './limits.js';
@@ -50,6 +52,7 @@ type ErrorCode = (typeof RELAY_ERROR_CODES)[number];
 
 export interface RelayOptions {
   store: Store;
+  guest?: GuestConfig;
   limiter?: Limiter;
   log?: Logger;
   /** За обратным прокси клиент — последний адрес в `x-forwarded-for`. */
@@ -97,7 +100,10 @@ function parseControl(data: unknown, isBinary: boolean, max: number): unknown {
 }
 
 export function createRelay(opts: RelayOptions): Relay {
-  const { store } = opts;
+  const { store, guest } = opts;
+  if (guest !== undefined) validateGuestConfig(guest);
+  const guestOrigins = new Set(guest?.origins);
+  const guestWeb = guest?.mode === 'hosted' ? createGuestWeb(guest.root, guest.origins[0]!) : undefined;
   const limiter = opts.limiter ?? new Limiter();
   const log = opts.log ?? createLogger();
   const timing: Timing = { ...DEFAULT_TIMING, ...opts.timing };
@@ -109,7 +115,11 @@ export function createRelay(opts: RelayOptions): Relay {
   const heartbeat = new Heartbeat(timing, now);
   heartbeat.start();
 
-  const server = http.createServer(handleHttp);
+  const server = http.createServer((req, res) => {
+    const path = (req.url ?? '').split('?')[0];
+    if (path !== '/v1/health' && guestWeb?.(req, res)) return;
+    handleHttp(req, res, guest?.mode ?? 'off');
+  });
   const wssOpts = { noServer: true, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false } as const;
   const wss = {
     host: new WebSocketServer(wssOpts),
@@ -118,7 +128,7 @@ export function createRelay(opts: RelayOptions): Relay {
     guest: new WebSocketServer(wssOpts),
   };
   wss.host.on('headers', (headers, req) => {
-    if (req.headers[GUEST_RELAY_PROTOCOL_HEADER.toLowerCase()] === GUEST_RELAY_PROTOCOL_VERSION)
+    if (guest && req.headers[GUEST_RELAY_PROTOCOL_HEADER.toLowerCase()] === GUEST_RELAY_PROTOCOL_VERSION)
       headers.push(`${GUEST_RELAY_PROTOCOL_HEADER}: ${GUEST_RELAY_PROTOCOL_VERSION}`);
   });
   // Guest entry sockets have a separate budget, leaving room for control, phone and accept sockets.
@@ -169,7 +179,7 @@ export function createRelay(opts: RelayOptions): Relay {
         const raw = json as Record<string, unknown>;
         // A rejected guest operation must never tear down the phone control connection.
         if (!guestOpaqueIdSchema.safeParse(raw.requestId).success || !routeIdSchema.safeParse(raw.route).success) return;
-        const reject = (code: 'unsupported_version' | 'bad_request' | 'capacity' | 'expired' | 'conflict'): void =>
+        const reject = (code: 'unsupported_version' | 'bad_request' | 'capacity' | 'expired' | 'origin_not_allowed' | 'conflict'): void =>
           sendJson(ws, { v: 1, t: 'guest.registration_error', requestId: raw.requestId, route: raw.route, code });
         if (!guestSupported) return reject('unsupported_version');
         if (!parsed.success) return reject('bad_request');
@@ -181,6 +191,7 @@ export function createRelay(opts: RelayOptions): Relay {
           sendJson(ws, { v: 1, t: 'guest.unregistered', requestId: f.requestId, route: f.route });
           return;
         }
+        if (!guestOrigins.has(f.webOrigin)) return reject('origin_not_allowed');
         if (f.expiresAt <= now()) return reject('expired');
         if (store.route(f.route) || registry.guest(f.route, now())) return reject('conflict');
         if (!registry.registerGuest(host, f.route, f.expiresAt, f.webOrigin, now())) return reject('capacity');
@@ -278,6 +289,7 @@ export function createRelay(opts: RelayOptions): Relay {
     firstFrame(ws, 1024, (json) => {
       const parsed = guestConnectFrame.safeParse(json);
       if (!parsed.success) return fail(ws, 'bad_request');
+      if (!origin || !guestOrigins.has(origin)) return fail(ws, 'bad_request');
       const guest = registry.guest(parsed.data.route, now());
       if (!guest) return fail(ws, 'unknown_route');
       if (origin !== guest.webOrigin) return fail(ws, 'bad_request');
@@ -362,7 +374,7 @@ export function createRelay(opts: RelayOptions): Relay {
   server.on('upgrade', (req, socket, head) => {
     const path = (req.url ?? '').split('?')[0];
     const kind = path === '/v1/host' ? 'host' : path === '/v1/accept' ? 'accept' : path === '/v1/connect' ? 'connect' : path === '/v1/guest' ? 'guest' : null;
-    if (kind === null) {
+    if (kind === null || (kind === 'guest' && !guest)) {
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       return;
     }
@@ -412,7 +424,7 @@ export function createRelay(opts: RelayOptions): Relay {
       ws.on('close', release);
       ws.on('error', () => {});
       heartbeat.add(ws);
-      if (kind === 'host') onHost(ws, ip, req.headers[GUEST_RELAY_PROTOCOL_HEADER.toLowerCase()] === GUEST_RELAY_PROTOCOL_VERSION);
+      if (kind === 'host') onHost(ws, ip, !!guest && req.headers[GUEST_RELAY_PROTOCOL_HEADER.toLowerCase()] === GUEST_RELAY_PROTOCOL_VERSION);
       else if (kind === 'accept') onAccept(ws);
       else if (kind === 'guest') onGuest(ws, req.headers.origin);
       else onConnect(ws, ip);

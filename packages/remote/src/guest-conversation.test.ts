@@ -13,13 +13,14 @@ import { startHost, type RunningHost } from '@parley/host';
 import { PROTOCOL_VERSION, type GuestOwnerResults, type Results, type SessionRef, type WorksSnapshot } from '@parley/protocol';
 import { GUEST_CHUNK_MAX_BYTES, GUEST_PAYLOAD_MAX_BYTES, guestServerMessageSchema, type GuestClientMessage, type GuestServerMessage } from '@parley/protocol/remote';
 import { connectGuest, consumeGuestInvitation, createGuestAttachments, type GuestChannel, type GuestKeyStore, type GuestRecord, type Platform, type WebSocketLike } from '@parley/remote-client';
-import { createRelay, type Relay } from '@parley/relay/dist/server.js';
-import { Store } from '@parley/relay/dist/store.js';
+import { createRelay, type Relay } from '../../relay/src/server.js';
+import { Store } from '../../relay/src/store.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 // @ts-expect-error ws exports Receiver at runtime; @types/ws omits it.
 import { Receiver } from 'ws';
 import { prepareOwnSandboxRun, type OwnSandboxRun } from '../../host/src/own-sandbox/run.js';
+import { GUEST_CLAUDE_VERSIONS } from '../../host/src/guest/claude-versions.js';
 import { probeCliVersion } from '../../host/src/providers/versions.js';
 import { FAKE_TOKEN, claudeOutputs, claudeShell, claudeTools, startClaudeLab, type ClaudeLab } from '../../host/test/claude-lab.js';
 import { startBridge, type RunningBridge } from './bridge.js';
@@ -67,7 +68,8 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
       GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' })) vi.stubEnv(name, value);
     for (const name of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) vi.stubEnv(name, undefined);
     await mkdir(userHome);
-    expect((await exec(cli, ['--version'])).stdout.trim()).toBe('2.1.347 (Claude Code)');
+    const versionOutput = (await exec(cli, ['--version'])).stdout.trim();
+    expect(GUEST_CLAUDE_VERSIONS.map(version => `${version} (Claude Code)`)).toContain(versionOutput);
     const projectPath = path.join(root, 'project');
     await mkdir(projectPath);
     const git = (...args: string[]) => exec('git', ['-C', projectPath, '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', ...args]);
@@ -94,7 +96,7 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     await writeFile(path.join(home, 'desktop/ui.json'), JSON.stringify({ remoteAccess: true, remoteAccessEpoch: '' }));
     await writeFile(path.join(home, 'remote/devices.json'), '{"v":1,"devices":[]}\n');
     const observed: Buffer[] = [];
-    relay = createRelay({ store: new Store(null), log: (...args) => { observed.push(Buffer.from(JSON.stringify(args))); } });
+    relay = createRelay({ store: new Store(null), guest: { mode: 'external', origins: [origin] }, log: (...args) => { observed.push(Buffer.from(JSON.stringify(args))); } });
     relay.server.on('upgrade', (request, socket, head) => {
       observed.push(Buffer.from(request.url ?? ''));
       const receiver = new Receiver({ isServer: true });
