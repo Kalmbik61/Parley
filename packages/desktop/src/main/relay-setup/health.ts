@@ -35,6 +35,17 @@ export interface HealthOptions {
 
 export type HealthResult = { ok: true; warning?: string } | { ok: false; detail: string; cancelled?: true };
 
+async function checkGuestEntry(address: string, entry: string, fetcher: HealthFetcher): Promise<boolean> {
+  if (entry.length > 256 || !/^\/assets\/[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8,}\.js$/.test(entry)) return false;
+  try {
+    const response = await fetcher(`https://${address}${entry}`, { credentials: 'omit', redirect: 'manual' });
+    const mime = response.headers?.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
+    return response.status === 200 && (mime === 'text/javascript' || mime === 'application/javascript');
+  } catch {
+    return false;
+  }
+}
+
 export async function checkHealth(address: string, options: HealthOptions): Promise<HealthResult> {
   const attempts = options.attempts ?? 18;
   const delay = options.delayMs ?? 5000;
@@ -50,11 +61,18 @@ export async function checkHealth(address: string, options: HealthOptions): Prom
         let compatible = (expected === 'off' || expected === 'hosted' || expected === 'external') && mode === expected && (expected === 'off' || (
           headers?.get(GUEST_RELAY_PROTOCOL_HEADER) === GUEST_RELAY_PROTOCOL_VERSION && (expected !== 'hosted' || headers?.get('X-Parley-Guest-Client') === '1')
         ));
-        // A proxy can forward /v1/health while leaving the hosted page on another site.
+        // A proxy can forward /v1/health while leaving the hosted page or its assets on another handler.
         if (compatible && expected === 'hosted') {
           try {
             const document = await options.fetcher(`https://${address}/`, { credentials: 'omit', redirect: 'manual' });
             compatible = document.status === 200 && document.headers?.get('X-Parley-Guest-Client') === '1';
+            const entry = document.headers?.get('X-Parley-Guest-Entry') ?? null;
+            if (compatible && entry !== null) {
+              if (options.cancelled?.() === true) return { ok: false, detail, cancelled: true };
+              const served = await checkGuestEntry(address, entry, options.fetcher);
+              if (options.cancelled?.() === true) return { ok: false, detail, cancelled: true };
+              if (!served) return { ok: true, warning: 'The relay serves the guest page, but its JavaScript entry under /assets/ is missing or has the wrong content type. Check the relay image and proxy for /assets/, then use Check again in the wizard.' };
+            }
           } catch {
             compatible = false;
           }

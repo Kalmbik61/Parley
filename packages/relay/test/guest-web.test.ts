@@ -84,7 +84,22 @@ describe('guest web bundle', () => {
     expect(result.headers['content-type']).toBe('text/html; charset=utf-8');
     expect(result.headers['cache-control']).toBe('no-store');
     expect(result.headers['content-length']).toBe(String(Buffer.byteLength(html)));
+    expect(result.headers['x-parley-guest-entry']).toBe(script);
     expect(result.body).toEqual(Buffer.from(html));
+  });
+
+  it.each([
+    [`<script type='module' src='${script}'></script>`, script],
+    [`<script type="module" src=${script}></script>`, script],
+    ['<script type="module" src="/assets/other-ZyXw9876.js"></script>', '/assets/other-ZyXw9876.js'],
+    [`<script type="module" data-src="/assets/other-ZyXw9876.js" src="${script}"></script>`, script],
+  ])('advertises the verified module entry from index.html: %s', async (tag, entry) => {
+    if (entry !== script) writeFileSync(join(root, entry), 'export default 1;');
+    writeFileSync(join(root, 'index.html'), html.replace(`<script type="module" crossorigin src="${script}"></script>`, tag));
+    for (const url of ['/', '/?entry=https://other.example/assets/fake.js']) {
+      const result = await request(createGuestWeb(root, origin), url);
+      expect(result.headers['x-parley-guest-entry']).toBe(entry);
+    }
   });
 
   it.each([
@@ -182,6 +197,7 @@ describe('guest web bundle', () => {
     html.replace(script, '/assets/../private-AbCd1234.js'),
     html.replace(script, '/assets/unhashed.js'),
     html.replace(script, '/assets/page-AbCd1234.html'),
+    html.replace(`src="${script}"`, `data-src="${script}"`),
     html.replace(/<script[^>]*><\/script>/, `<img src="${script}">`),
     html.replace('</head>', '<script>globalThis.inline = true;</script></head>'),
   ])('rejects an incomplete or foreign document', (document) => {

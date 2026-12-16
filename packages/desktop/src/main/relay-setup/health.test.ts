@@ -81,6 +81,97 @@ describe('hosted document behind a proxy', () => {
     expect(await checkHealth('relay.example.com', { guestMode, attempts: 1, fetcher })).toEqual({ ok: true });
     expect(fetcher.mock.calls).toEqual([['https://relay.example.com/v1/health']]);
   });
+
+  describe('hosted entry module check', () => {
+    const entry = '/assets/index-AbCd1234.js';
+    const documentHeaders = (value?: string) => new Headers({
+      'X-Parley-Guest-Client': '1',
+      ...(value !== undefined ? { 'X-Parley-Guest-Entry': value } : {}),
+    });
+
+    it('keeps accepting an older compatible Relay without an entry header', async () => {
+      const fetcher = vi.fn(async (url: string) => url.endsWith('/v1/health') ? { status: 200, headers } : { status: 200, headers: documentHeaders() });
+      expect(await checkHealth('relay.example.com', { guestMode: 'hosted', attempts: 1, fetcher })).toEqual({ ok: true });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['text/javascript; charset=utf-8', 'Application/JavaScript', 'TEXT/JAVASCRIPT'])(
+      'fetches the declared entry on the same origin without redirects and accepts %s', async (contentType) => {
+        const fetcher = vi.fn(async (url: string) => {
+          if (url.endsWith('/v1/health')) return { status: 200, headers };
+          if (url.endsWith('/')) return { status: 200, headers: documentHeaders(entry) };
+          return { status: 200, headers: new Headers({ 'Content-Type': contentType }) };
+        });
+        expect(await checkHealth('relay.example.com:8443', { guestMode: 'hosted', attempts: 1, fetcher })).toEqual({ ok: true });
+        expect(fetcher.mock.calls).toEqual([
+          ['https://relay.example.com:8443/v1/health'],
+          ['https://relay.example.com:8443/', { credentials: 'omit', redirect: 'manual' }],
+          [`https://relay.example.com:8443${entry}`, { credentials: 'omit', redirect: 'manual' }],
+        ]);
+      },
+    );
+
+    it.each([
+      ['a missing script', 404, 'text/html; charset=utf-8', null],
+      ['a proxy fallback HTML page', 200, 'text/html; charset=utf-8', null],
+      ['a redirect', 302, 'text/javascript', null],
+      ['a server error', 500, 'text/javascript', null],
+      ['a non-script MIME', 200, 'application/octet-stream', null],
+      ['a missing content type', 200, null, null],
+      ['a network failure', 0, null, new Error('synthetic-secret-entry-failure')],
+    ] as const)('warns about /assets/ without echoing details for %s', async (_reason, status, contentType, failure) => {
+      const fetcher = vi.fn(async (url: string) => {
+        if (url.endsWith('/v1/health')) return { status: 200, headers };
+        if (url.endsWith('/')) return { status: 200, headers: documentHeaders(entry) };
+        if (failure) throw failure;
+        return { status, headers: new Headers(contentType ? { 'Content-Type': contentType } : {}) };
+      });
+      const result = await checkHealth('relay.example.com', { guestMode: 'hosted', attempts: 1, fetcher });
+      expect(result).toMatchObject({ ok: true, warning: expect.stringContaining('/assets/') });
+      expect(JSON.stringify(result)).not.toContain('synthetic-secret-entry-failure');
+      expect(JSON.stringify(result)).not.toContain(entry);
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([
+      '',
+      'https://other.example/assets/index-AbCd1234.js',
+      '//other.example/assets/index-AbCd1234.js',
+      '/assets/../private-AbCd1234.js',
+      '/assets/%2e%2e/private-AbCd1234.js',
+      '/assets/index-AbCd1234.js?token=synthetic',
+      '/assets/index-AbCd1234.js#fragment',
+      '/assets/index.js',
+      '/assets/index-short.js',
+      `/assets/index-${'A'.repeat(260)}.js`,
+      `https://user:secret@relay.example.com${entry}`,
+    ])('rejects an unsafe entry header without a third request: %s', async (unsafe) => {
+      const fetcher = vi.fn(async (url: string) => url.endsWith('/v1/health') ? { status: 200, headers } : { status: 200, headers: documentHeaders(unsafe) });
+      const result = await checkHealth('relay.example.com', { guestMode: 'hosted', attempts: 1, fetcher });
+      expect(result).toMatchObject({ ok: true, warning: expect.stringContaining('/assets/') });
+      if (unsafe) expect(JSON.stringify(result)).not.toContain(unsafe);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops before fetching the entry when cancelled after the document', async () => {
+      const fetcher = vi.fn(async (url: string) => url.endsWith('/v1/health') ? { status: 200, headers } : { status: 200, headers: documentHeaders(entry) });
+      const cancelled = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+      expect(await checkHealth('relay.example.com', { guestMode: 'hosted', attempts: 1, fetcher, cancelled })).toEqual({ ok: false, detail: 'no answer', cancelled: true });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops after the entry fetch when cancelled in flight', async () => {
+      let cancelled = false;
+      const fetcher = vi.fn(async (url: string) => {
+        if (url.endsWith('/v1/health')) return { status: 200, headers };
+        if (url.endsWith('/')) return { status: 200, headers: documentHeaders(entry) };
+        cancelled = true;
+        return { status: 200, headers: new Headers({ 'Content-Type': 'text/javascript' }) };
+      });
+      expect(await checkHealth('relay.example.com', { guestMode: 'hosted', attempts: 1, fetcher, cancelled: () => cancelled })).toEqual({ ok: false, detail: 'no answer', cancelled: true });
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    });
+  });
 });
 
 describe('isPublicIPv4', () => {

@@ -153,7 +153,15 @@ Header names are case-insensitive.
 | `X-Parley-Guest-Client` | `1` only for hosted mode with a valid bundled client. |
 
 In hosted mode, the wizard also checks `GET /` for HTTP 200 and `X-Parley-Guest-Client: 1`.
-A proxy forwarding only `/v1/` produces a compatibility warning. Check the page response manually with this command.
+Current hosted Relays send `X-Parley-Guest-Entry` on `/` with the verified `/assets/<name>-<hash>.js`
+entry module from the bundled `index.html`. The wizard requests that path on the same HTTPS host and port
+without credentials or redirects. The path is limited to 256 characters. The response must have HTTP 200
+and a `text/javascript` or `application/javascript` content type. Parameters such as `charset` are allowed,
+and the script body is not read. A missing script, another content type, a redirect or an invalid entry path
+produces a warning naming `/assets/` while phones keep working. An older Relay without the header checks only
+the page. A missing or broken entry script is not detected in that case. `off` and `external` modes skip page
+and asset requests. A proxy forwarding only `/v1/` or not forwarding `/assets/` to the same Relay produces
+a compatibility warning. Check the page response manually with this command.
 
 ```sh
 curl --fail --silent --show-error --dump-header - --output /dev/null https://relay.example.com/
@@ -165,6 +173,9 @@ shows the Desktop version. In a source checkout,
 For an installed Relay, `docker compose images relay` in its deployment directory identifies the actual image.
 Record the image digest as well as the Desktop version when checking compatibility. An older Relay without guest
 headers can still support previously paired phones. Guest invitations require the headers shown above.
+Update the Relay before Desktop so the hosted client and `X-Parley-Guest-Entry` match the wizard. If an older
+peer rejects the first extended history read, the guest page reconnects once in basic mode. Standard history
+and click-to-pick keep working without reply previews or the hover outline until the page is reloaded.
 
 For a short manual check, open `https://relay.example.com/` in hosted mode (or your external origin), confirm the
 guest page loads, then in Desktop use **Settings → Remote access → Check**. Create a guest session from the workspace

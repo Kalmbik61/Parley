@@ -24,6 +24,7 @@ export function createGuestWeb(root: string, origin: string): (req: http.Incomin
   }
 
   const files = new Map<string, { body: Buffer; type: string }>();
+  let entry: string;
   try {
     if (!lstatSync(join(root, 'assets')).isDirectory()) throw new Error();
     const read = (name: string): Buffer => {
@@ -38,15 +39,20 @@ export function createGuestWeb(root: string, origin: string): (req: http.Incomin
     if (!/<!doctype html>/i.test(html) || !/<div\s+id=["']root["']\s*>/i.test(html)) throw new Error();
 
     const pending: string[] = [];
-    for (const match of html.matchAll(/\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+    for (const match of html.matchAll(/(?:^|\s)(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
       pending.push(match[1] ?? match[2] ?? match[3]!);
     }
     if (!pending.some((name) => name.endsWith('.js')) || !pending.some((name) => name.endsWith('.css'))) throw new Error();
     const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
     if (!scripts.length) throw new Error();
+    let moduleEntry: string | undefined;
     for (const script of scripts) {
-      if (!/\btype=["']module["']/i.test(script[1]!) || !/\bsrc=/.test(script[1]!) || script[2]!.trim()) throw new Error();
+      const match = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/.exec(script[1]!);
+      if (!/(?:^|\s)type=["']module["']/i.test(script[1]!) || match === null || script[2]!.trim()) throw new Error();
+      moduleEntry ??= match[1] ?? match[2] ?? match[3]!;
     }
+    if (moduleEntry === undefined) throw new Error();
+    entry = moduleEntry;
     files.set('/', { body: index, type: 'text/html; charset=utf-8' });
 
     // Только ссылки текущего index и его JS/CSS, а не оставшиеся файлы других сборок.
@@ -72,6 +78,7 @@ export function createGuestWeb(root: string, origin: string): (req: http.Incomin
         }
       }
     }
+    if (files.get(entry)?.type !== types.js) throw new Error();
   } catch {
     // Не включаем пути, URL и параметры приглашения в ошибки или журналы.
     throw new Error('Invalid guest web bundle');
@@ -88,7 +95,7 @@ export function createGuestWeb(root: string, origin: string): (req: http.Incomin
       'content-type': file.type,
       'content-length': file.body.length,
       'cache-control': pathname === '/' ? 'no-store' : 'public, max-age=31536000, immutable',
-      ...(pathname === '/' ? { 'X-Parley-Guest-Client': '1' } : {}),
+      ...(pathname === '/' ? { 'X-Parley-Guest-Client': '1', 'X-Parley-Guest-Entry': entry } : {}),
       'referrer-policy': 'no-referrer',
       'x-content-type-options': 'nosniff',
       'content-security-policy': policy,
