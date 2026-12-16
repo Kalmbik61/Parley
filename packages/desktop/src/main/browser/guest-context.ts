@@ -175,15 +175,23 @@ export function createGuestContext(options: {
         s.dirty = true; await flush(s);
         return;
       }
-      const pick = ++s.pick;
+      const inspecting = msg.type === 'browser.move';
+      if (inspecting && !msg.inspect) return;
+      const pick = inspecting ? undefined : ++s.pick;
       if (msg.x >= target.size.width || msg.y >= target.size.height || !await verify(s)) return;
       // Только фиксированный код и числовые координаты; нет DOM событий, HTML, значений полей или id/class в метках.
-      const code = `${domScript}\n(() => {
+      const code = `${inspecting ? '' : domScript}\n(() => {
         const width = window.innerWidth, height = window.innerHeight;
         const x = ${msg.x} / ${target.size.width} * width, y = ${msg.y} / ${target.size.height} * height;
         const el = document.elementFromPoint(x, y);
         if (!el || !el.isConnected) return null;
-        const rect = el.getBoundingClientRect();
+        const bounds = el.getBoundingClientRect();
+        const rect = {
+          x: Math.max(0, bounds.x) / width * ${target.size.width}, y: Math.max(0, bounds.y) / height * ${target.size.height},
+          width: Math.max(0, Math.min(width, bounds.x + bounds.width) - Math.max(0, bounds.x)) / width * ${target.size.width},
+          height: Math.max(0, Math.min(height, bounds.y + bounds.height) - Math.max(0, bounds.y)) / height * ${target.size.height}
+        };
+        ${inspecting ? 'return rect;' : `
         const path = [];
         for (let node = el; node && path.length < 12; node = node.parentElement) {
           const tag = node.tagName.toLowerCase();
@@ -204,15 +212,20 @@ export function createGuestContext(options: {
           }
           text = globalThis.__parleyDom.textOf(copy);
         }
-        return { selector: path.join(' > '), text, rect: {
-          x: Math.max(0, rect.x) / width * ${target.size.width}, y: Math.max(0, rect.y) / height * ${target.size.height},
-          width: Math.max(0, Math.min(width, rect.x + rect.width) - Math.max(0, rect.x)) / width * ${target.size.width},
-          height: Math.max(0, Math.min(height, rect.y + rect.height) - Math.max(0, rect.y)) / height * ${target.size.height}
-        }};
+        return { selector: path.join(' > '), text, rect };`}
       })()`;
-      let result: unknown;
+      let result: unknown = null;
       try { result = await withTimeout(target.page.contents.executeJavaScriptInIsolatedWorld(PICK_WORLD_ID, [{ code }]), PICK_LIMITS.scriptMs, null); }
-      catch { return; }
+      catch { /* Ошибка измерения подтверждается пустыми границами только при действующем допуске. */ }
+      if (msg.type === 'browser.move') {
+        if (!await verify(s)) return;
+        const measured = readRect(result);
+        const rect = measured && measured.width > 0 && measured.height > 0 && measured.x >= 0 && measured.y >= 0 &&
+          measured.x <= target.size.width && measured.y <= target.size.height &&
+          measured.width <= target.size.width && measured.height <= target.size.height ? measured : null;
+        emit({ type: 'browser.moved', pageId: msg.pageId, geometryId: msg.geometryId, seq: msg.seq, rect });
+        return;
+      }
       if (!owned(s) || s.pick !== pick || !isRecord(result) || typeof result.selector !== 'string' || typeof result.text !== 'string') return;
       const rect = readRect(result.rect);
       if (!rect || rect.width <= 0 || rect.height <= 0 || !await verify(s) || s.pick !== pick) return;

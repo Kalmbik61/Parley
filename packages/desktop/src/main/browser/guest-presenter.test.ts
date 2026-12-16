@@ -81,6 +81,63 @@ async function setup(signal?: AbortSignal) {
 afterEach(async () => { await Promise.all(live.splice(0).map(p => p.dispose())); vi.clearAllMocks(); vi.useRealTimers(); });
 
 describe('guest presenter', () => {
+  it('acknowledges ordinary pointer movement only after input and independently of frame seq', async () => {
+    const t = await setup(); const geometry = t.geometry();
+    t.frame('synthetic frame'); await tick();
+    let finish!: (value: unknown) => void;
+    const send = t.inspector.send.getMockImplementation()!;
+    t.inspector.send.mockImplementation((id, method, params) => method === 'Input.dispatchMouseEvent'
+      ? new Promise(resolve => { finish = resolve; }) : send(id, method, params));
+    const move = t.command({ type: 'browser.move', ...geometry, seq: 37, x: 100, y: 80, inspect: false });
+    await tick();
+    expect(t.inspector.send).toHaveBeenCalledWith(1, 'Input.dispatchMouseEvent', expect.objectContaining({ type: 'mouseMoved', x: 100, y: 80, button: 'none', buttons: 0 }));
+    expect(t.events.some(e => e.type === 'browser.moved')).toBe(false);
+    finish({}); await move;
+    expect(t.events.at(-1)).toEqual({ type: 'browser.moved', ...geometry, seq: 37, rect: null });
+    expect(t.context.command).not.toHaveBeenCalled();
+    expect(t.frames[0]!.frame.seq).toBe(1);
+  });
+
+  it.each([false, true])('rejects stale, hidden, foreign and out-of-frame movement, inspect=%s', async inspect => {
+    const t = await setup(); const geometry = t.geometry(); t.inspector.send.mockClear(); t.verify.mockClear();
+    for (const change of [{ geometryId: 'stale' }, { pageId: 'foreign-page' }, { x: 1280 }, { y: 800 }]) {
+      await t.command({ type: 'browser.move', ...geometry, seq: 1, x: 10, y: 10, inspect, ...change });
+    }
+    await t.command({ type: 'browser.visibility', visible: false });
+    await t.command({ type: 'browser.move', ...geometry, seq: 2, x: 10, y: 10, inspect });
+    expect(t.context.command).not.toHaveBeenCalled();
+    expect(t.inspector.send).not.toHaveBeenCalled(); expect(t.events.some(e => e.type === 'browser.moved')).toBe(false);
+  });
+
+  it('routes inspection through current authorization without sending pointer input', async () => {
+    const t = await setup(); const geometry = t.geometry(); t.inspector.send.mockClear();
+    const message = { type: 'browser.move', ...geometry, seq: 5, x: 40, y: 50, inspect: true } as const;
+    await t.command(message);
+    expect(t.context.command).toHaveBeenCalledOnce();
+    const [received, target] = t.context.command.mock.calls[0]!;
+    expect(received).toEqual(message); expect(await target.verify()).toBe(true);
+    expect(t.inspector.send).not.toHaveBeenCalled();
+    await t.command({ type: 'browser.visibility', visible: false }); expect(await target.verify()).toBe(false);
+    const before = t.events.length;
+    vi.mocked(createGuestContext).mock.calls.at(-1)![0].emit({ type: 'browser.moved', ...geometry, seq: 5, rect: null });
+    expect(t.events).toHaveLength(before);
+  });
+
+  it.each(['navigate', 'hide', 'revoke'] as const)('drops a movement acknowledgement if authorization changes during input: %s', async mode => {
+    const t = await setup(); const geometry = t.geometry();
+    let finish!: (value: unknown) => void;
+    const send = t.inspector.send.getMockImplementation()!;
+    t.inspector.send.mockImplementation((id, method, params) => method === 'Input.dispatchMouseEvent'
+      ? new Promise(resolve => { finish = resolve; }) : send(id, method, params));
+    const move = t.command({ type: 'browser.move', ...geometry, seq: 1, x: 10, y: 10, inspect: false });
+    await tick(); expect(finish).toBeTypeOf('function');
+    if (mode === 'navigate') t.contents.get(t.first.id)!.emit('did-start-navigation', { isMainFrame: true });
+    if (mode === 'hide') await t.command({ type: 'browser.visibility', visible: false });
+    if (mode === 'revoke') t.verify.mockResolvedValue(false);
+    finish({}); await move;
+    expect(t.events.some(e => e.type === 'browser.moved')).toBe(false);
+  });
+
   it('rejects stale geometry and foreign pages before Host or CDP', async () => {
     const t = await setup(); const old = t.geometry();
     await t.command({ type: 'browser.resize', ...old, width: 390, height: 844 });

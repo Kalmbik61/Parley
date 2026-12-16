@@ -42,6 +42,7 @@ const geometry = { ...page, geometryId: guestOpaqueIdSchema };
 const dimensions = { width: z.number().int().min(1).max(4096), height: z.number().int().min(1).max(4096) };
 const coordinate = z.number().min(0).max(4096);
 const position = { x: coordinate, y: coordinate };
+const rect = z.strictObject({ ...position, width: coordinate, height: coordinate });
 const diagnosticEntry = z.strictObject({
   id: guestOpaqueIdSchema, kind: z.enum(['network', 'console']),
   method: z.string().min(1).max(32).optional(), url: webUrl.optional(),
@@ -88,6 +89,7 @@ export const guestClientMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('browser.zoom'), ...geometry, factor: z.number().min(0.25).max(5) }),
   z.strictObject({ type: z.literal('browser.emulate'), ...geometry, mobile: z.boolean(), ...dimensions }),
   z.strictObject({ type: z.literal('browser.input'), ...geometry, action: input }),
+  z.strictObject({ type: z.literal('browser.move'), ...geometry, seq, ...position, inspect: z.boolean() }),
   z.strictObject({ type: z.literal('browser.capture'), ...geometry, enabled: z.boolean() }),
   z.strictObject({ type: z.literal('browser.pick'), ...geometry, ...position }),
   z.strictObject({ type: z.literal('browser.visibility'), visible: z.boolean() }),
@@ -133,11 +135,12 @@ export const guestServerMessageSchema = z.discriminatedUnion('type', [
     activePageId: guestOpaqueIdSchema.nullable(),
   }),
   z.strictObject({ type: z.literal('browser.error'), code: guestErrorCodeSchema }),
+  z.strictObject({ type: z.literal('browser.moved'), ...geometry, seq, rect: rect.nullable() }),
   // Capture and pick are explicit human actions; their replies stay bound to the displayed geometry.
   z.strictObject({ type: z.literal('browser.diagnostics'), ...geometry, entries: z.array(diagnosticEntry).max(100), enabled: z.boolean() }),
   z.strictObject({
     type: z.literal('browser.element'), ...geometry, ...position, selector: text.max(4096), text,
-    rect: z.strictObject({ ...position, width: coordinate, height: coordinate }),
+    rect,
   }),
 ]).refine(fitsPayload, 'Guest JSON payload exceeds 60000 bytes');
 export type GuestClientMessage = z.infer<typeof guestClientMessageSchema>;

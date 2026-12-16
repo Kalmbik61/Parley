@@ -23,7 +23,7 @@ async function browserMaterial(demo: Awaited<ReturnType<typeof startGuestDemo>>)
   const guest = demo.guest.page;
   const image = guest.getByRole('img', { name: 'Удалённая страница', exact: true });
   // Read fixture geometry only; all site actions travel through the real guest canvas and Relay.
-  const clickSite = async (selector: string) => {
+  const siteGeometry = async (selector: string) => {
     type Rect = { x: number; y: number; width: number; height: number; viewportWidth: number; viewportHeight: number };
     let measured: Rect | null = null;
     await expect.poll(async () => {
@@ -36,9 +36,13 @@ async function browserMaterial(demo: Awaited<ReturnType<typeof startGuestDemo>>)
     }, { message: `visible synthetic site control ${selector}`, timeout: 15_000 }).toBe(true);
     const rect = measured as Rect | null;
     const box = await image.boundingBox();
-    await image.click({ position: { x: (rect!.x + rect!.width / 2) * box!.width / rect!.viewportWidth,
-      y: (rect!.y + rect!.height / 2) * box!.height / rect!.viewportHeight } });
+    const scaleX = box!.width / rect!.viewportWidth, scaleY = box!.height / rect!.viewportHeight;
+    return {
+      position: { x: (rect!.x + rect!.width / 2) * scaleX, y: (rect!.y + rect!.height / 2) * scaleY },
+      screen: { x: box!.x + rect!.x * scaleX, y: box!.y + rect!.y * scaleY, width: rect!.width * scaleX, height: rect!.height * scaleY },
+    };
   };
+  const clickSite = async (selector: string) => { await image.click({ position: (await siteGeometry(selector)).position }); };
   await expect(guest.getByRole('textbox', { name: 'Адрес', exact: true })).toHaveValue(CABINET_ORIGIN + '/', { timeout: 30_000 });
   await guest.getByRole('combobox', { name: 'Размер экрана', exact: true }).selectOption('desktop');
   await expect(image).toHaveAttribute('width', '1280', { timeout: 15_000 });
@@ -47,6 +51,27 @@ async function browserMaterial(demo: Awaited<ReturnType<typeof startGuestDemo>>)
   await clickSite('#login-form button');
   const tools = guest.getByRole('toolbar', { name: 'Материалы браузера', exact: true });
   const context = guest.getByRole('region', { name: 'Материалы браузера', exact: true });
+  const hover = guest.locator('.guest-browser-hover');
+  for (const [mode, color] of [['Выбрать элемент', 'rgb(59, 130, 246)'], ['Аннотации', 'rgb(245, 158, 11)']] as const) {
+    const tool = tools.getByRole('button', { name: mode, exact: true });
+    await tool.click();
+    for (const selector of ['#save', '#display-name']) {
+      const { position, screen } = await siteGeometry(selector);
+      await image.hover({ position });
+      await expect(hover).toBeVisible();
+      await expect(hover).toHaveCSS('border-top-style', 'solid');
+      await expect(hover).toHaveCSS('border-color', color);
+      await expect.poll(async () => {
+        const box = await hover.boundingBox();
+        return box ? Math.max(Math.abs(box.x - screen.x), Math.abs(box.y - screen.y), Math.abs(box.width - screen.width), Math.abs(box.height - screen.height)) : Infinity;
+      }, { message: `${mode}: hover follows scaled ${selector} geometry` }).toBeLessThanOrEqual(2);
+      await expect(context.getByRole('textbox', { name: /^Комментарий / })).toHaveCount(0);
+      await expect(tools.getByRole('button', { name: /^Материалы браузера \(/ })).toHaveCount(0);
+    }
+    await tool.hover();
+    await expect(hover).toBeHidden();
+    await tool.click();
+  }
   await tools.getByRole('button', { name: 'Console / Network', exact: true }).click();
   await context.getByRole('button', { name: 'Записать Console / Network', exact: true }).click();
   await clickSite('#save');

@@ -118,7 +118,7 @@ it('does not capture or accept unsolicited data before an explicit action', () =
   expect(screen.queryByText('Synthetic failure')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Preview material' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Select' }));
-  expect(f.onPickModeChange).toHaveBeenLastCalledWith(true);
+  expect(f.onPickModeChange).toHaveBeenLastCalledWith(true, 'select');
   f.event(element);
   expect(screen.getByText('1. Save')).toBeTruthy();
   expect(f.onPickModeChange).toHaveBeenLastCalledWith(false);

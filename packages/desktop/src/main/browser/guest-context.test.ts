@@ -39,6 +39,7 @@ function setup() {
   return { context, target, events, inspector, execute, listeners,
     capture: (enabled = true) => context.command({ type: 'browser.capture', ...geometry, enabled }, target),
     pick: (x = 40, y = 30) => context.command({ type: 'browser.pick', ...geometry, x, y }, target),
+    move: (seq = 7, x = 40, y = 30) => context.command({ type: 'browser.move', ...geometry, seq, x, y, inspect: true }, target),
     batch: async (data: Partial<DevtoolsSnapshot>, webContentsId = 42) => {
       snapshot = { ...snapshot, ...data };
       for (const fn of listeners) fn({ ...snapshot, webContentsId, reset: false });
@@ -50,6 +51,68 @@ function setup() {
 afterEach(async () => { await Promise.all(live.splice(0).map(c => c.dispose())); document.body.innerHTML = ''; vi.restoreAllMocks(); });
 
 describe('guest context', () => {
+  it.each([
+    { width: 800, height: 600 }, { width: 200, height: 150 }, { width: 980, height: 2120 },
+  ])('наведение измеряет и ограничивает только rect в координатах кадра при $width × $height', async ({ width, height }) => {
+    const t = setup(); document.body.innerHTML = '<button>synthetic label<input value="synthetic-secret"></button>';
+    const el = document.querySelector('button')!;
+    const hit = vi.fn(() => el); Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: hit });
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(width); vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(height);
+    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ x: -width / 10, y: height / 10, width, height } as DOMRect);
+    const pageEvent = vi.fn(); for (const name of ['click', 'mousemove', 'pointermove']) el.addEventListener(name, pageEvent);
+    await t.move();
+    expect(hit).toHaveBeenCalledWith(width / 10, height / 10);
+    expect(t.execute.mock.calls[0]![0]).toBe(1001);
+    expect(t.execute.mock.calls[0]![1][0]!.code).not.toMatch(/selector|textOf|createTreeWalker|dispatchEvent/);
+    expect(t.events).toEqual([{ type: 'browser.moved', ...geometry, seq: 7, rect: { x: 0, y: 30, width: 360, height: 270 } }]);
+    expect(pageEvent).not.toHaveBeenCalled(); expect(t.inspector.startCapture).not.toHaveBeenCalled(); expect(t.inspector.snapshot).not.toHaveBeenCalled();
+  });
+
+  it.each(['miss', 'throw', 'invalid'] as const)('подтверждает null при неудаче измерения: %s', async mode => {
+    const t = setup();
+    if (mode === 'throw') t.execute.mockRejectedValueOnce(new Error('synthetic failure'));
+    else t.execute.mockResolvedValueOnce(mode === 'miss' ? null : { x: 0, y: 0, width: -1, height: 10 });
+    await t.move();
+    expect(t.events).toEqual([{ type: 'browser.moved', ...geometry, seq: 7, rect: null }]);
+    expect(t.target.verify).toHaveBeenCalledTimes(2);
+  });
+
+  it('сохраняет рамку у края при дробном пересчёте мобильного viewport', async () => {
+    const t = setup(); t.target.size = { width: 390, height: 844 }; document.body.innerHTML = '<button>Demo</button>';
+    const el = document.querySelector('button')!;
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => el });
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(980); vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(2120);
+    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ x: 6, y: 0, width: 974, height: 2120 } as DOMRect);
+    await t.move();
+    expect(t.events).toEqual([{ type: 'browser.moved', ...geometry, seq: 7, rect: { x: 6 / 980 * 390, y: 0, width: 974 / 980 * 390, height: 844 } }]);
+  });
+
+  it('не измеряет при закрытом допуске или чужой странице', async () => {
+    const t = setup();
+    await t.context.command({ type: 'browser.move', ...geometry, pageId: 'foreign-page', seq: 1, x: 1, y: 1, inspect: true }, t.target);
+    expect(t.target.verify).not.toHaveBeenCalled();
+    t.target.verify.mockResolvedValueOnce(false); await t.move();
+    expect(t.execute).not.toHaveBeenCalled(); expect(t.events).toEqual([]);
+  });
+
+  it.each(['invalidate', 'dispose', 'revoke'] as const)('не подтверждает измерение после await при %s', async mode => {
+    const t = setup(); const gate = pending<unknown>(); t.execute.mockReturnValueOnce(gate.promise);
+    const move = t.move(); await tick(); expect(t.execute).toHaveBeenCalledOnce();
+    if (mode === 'invalidate') t.context.invalidate(geometry.pageId);
+    if (mode === 'dispose') await t.context.dispose();
+    if (mode === 'revoke') t.target.verify.mockResolvedValueOnce(false);
+    gate.resolve({ x: 0, y: 0, width: 20, height: 20 }); await move;
+    expect(t.events).toEqual([]);
+  });
+
+  it('наведение и промах сохраняют отложенный настоящий выбор', async () => {
+    const t = setup(); const gate = pending<unknown>(); t.execute.mockReturnValueOnce(gate.promise);
+    const pick = t.pick(); await tick(); t.execute.mockResolvedValueOnce(null); await t.move();
+    expect(t.events).toEqual([{ type: 'browser.moved', ...geometry, seq: 7, rect: null }]);
+    gate.resolve({ selector: 'button', text: 'synthetic selection', rect: { x: 0, y: 0, width: 20, height: 20 } }); await pick;
+    expect(t.events.at(-1)).toEqual({ type: 'browser.element', ...geometry, x: 40, y: 30, selector: 'button', text: 'synthetic selection', rect: { x: 0, y: 0, width: 20, height: 20 } });
+  });
+
   it('сбор только по явному включению и только своей вкладки; выключение очищает и отписывает', async () => {
     const t = setup();
     expect(t.inspector.startCapture).not.toHaveBeenCalled(); expect(t.listeners.size).toBe(0);

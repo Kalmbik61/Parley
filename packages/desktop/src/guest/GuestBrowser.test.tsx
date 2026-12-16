@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { guestClientMessageSchema, type GuestServerMessage } from '@parley/protocol/remote';
@@ -52,6 +53,148 @@ function fixture(visible = true, context?: (props: GuestBrowserContextSlotProps)
   };
 }
 async function shown() { const f = fixture(); f.pages(); f.frame(); await paint(); return f; }
+
+function mouseCanvas() {
+  const canvas = screen.getByRole('img', { name: 'Remote page' });
+  vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 20, top: 30, width: 400, height: 300 } as DOMRect);
+  return canvas;
+}
+const hoverRect = { x: 100, y: 100, width: 200, height: 100 };
+function moved(f: Awaited<ReturnType<typeof shown>>, seq: number, rect: typeof hoverRect | null = hoverRect) {
+  f.event({ type: 'browser.moved', pageId: page.pageId, geometryId: page.geometryId, seq, rect });
+}
+
+it('bounds a slow mouse stream to one in flight and the latest pending position without waiting for frames', async () => {
+  const f = await shown(), canvas = mouseCanvas();
+  for (let x = 21; x <= 220; x++) fireEvent.pointerMove(canvas, { clientX: x, clientY: 100, pointerType: 'mouse' });
+  expect(f.messages().filter(m => m.type === 'browser.move')).toEqual([
+    { type: 'browser.move', pageId: page.pageId, geometryId: page.geometryId, seq: 1, x: 2, y: 140, inspect: false },
+  ]);
+  expect(f.messages().filter(m => m.type === 'browser.input')).toEqual([]);
+  moved(f, 99, null);
+  expect(f.messages().filter(m => m.type === 'browser.move')).toHaveLength(1);
+  moved(f, 1, null);
+  expect(f.messages().at(-1)).toEqual({ type: 'browser.move', pageId: page.pageId, geometryId: page.geometryId, seq: 2, x: 400, y: 140, inspect: false });
+  moved(f, 2, null);
+  expect(f.messages().filter(m => m.type === 'browser.move')).toHaveLength(2);
+});
+
+it.each(['down', 'up'] as const)('sends mouse %s immediately and discards queued movement before it', async phase => {
+  const f = await shown(), canvas = mouseCanvas();
+  const pointer = { clientX: 100, clientY: 100, pointerType: 'mouse', pointerId: 1, button: 0 };
+  if (phase === 'up') fireEvent.pointerDown(canvas, pointer);
+  fireEvent.pointerMove(canvas, { ...pointer, buttons: phase === 'up' ? 1 : 0 });
+  fireEvent.pointerMove(canvas, { ...pointer, clientX: 120, buttons: phase === 'up' ? 1 : 0 });
+  expect(f.messages().filter(m => m.type === 'browser.move')).toHaveLength(1);
+  if (phase === 'down') fireEvent.pointerDown(canvas, pointer); else fireEvent.pointerUp(canvas, pointer);
+  expect(f.messages().at(-1)).toMatchObject({ type: 'browser.input', action: { kind: 'pointer', phase, x: 160, y: 140 } });
+  const count = f.messages().length;
+  moved(f, 1, null);
+  expect(f.messages()).toHaveLength(count);
+});
+
+it.each(['geometry', 'page', 'hide'])('resumes movement after %s even if the invalidated target never acknowledges', async boundary => {
+  const f = await shown(), canvas = mouseCanvas();
+  fireEvent.pointerMove(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse' });
+  expect(f.messages().filter(m => m.type === 'browser.move')).toHaveLength(1);
+  if (boundary === 'hide') { f.show(false); f.show(true); }
+  const fresh = { ...frame, geometryId: boundary === 'geometry' ? 'geometry_fresh' : frame.geometryId, pageId: boundary === 'page' ? 'page_two' : frame.pageId };
+  f.pages([{ ...page, pageId: fresh.pageId, geometryId: fresh.geometryId }], fresh.pageId);
+  f.frame(fresh); await paint();
+  fireEvent.pointerMove(canvas, { clientX: 120, clientY: 100, pointerType: 'mouse' });
+  expect(f.messages().at(-1)).toMatchObject({ type: 'browser.move', geometryId: fresh.geometryId, seq: 2, x: 200 });
+  fireEvent.pointerMove(canvas, { clientX: 130, clientY: 100, pointerType: 'mouse' });
+  const count = f.messages().length; moved(f, 1);
+  fireEvent.pointerMove(canvas, { clientX: 140, clientY: 100, pointerType: 'mouse' });
+  expect(f.messages()).toHaveLength(count);
+  f.event({ type: 'browser.moved', pageId: fresh.pageId, geometryId: fresh.geometryId, seq: 2, rect: null });
+  expect(f.messages().at(-1)).toMatchObject({ type: 'browser.move', pageId: fresh.pageId, geometryId: fresh.geometryId, seq: 3, x: 240 });
+});
+
+it('leaves Escape in the chat field available while browser selection is active', async () => {
+  const f = await shown();
+  fireEvent.click(screen.getByRole('button', { name: 'Annotate' }));
+  render(<textarea aria-label="Chat message" />);
+  const chat = screen.getByRole('textbox', { name: 'Chat message' });
+  chat.focus();
+  const count = f.messages().length;
+  expect(fireEvent.keyDown(chat, { key: 'Escape' })).toBe(true);
+  expect(document.activeElement).toBe(chat);
+  expect(screen.getByRole('button', { name: 'Annotate' }).getAttribute('aria-pressed')).toBe('true');
+  expect(f.messages()).toHaveLength(count);
+});
+
+it('keeps dragging through acknowledged moves and does not send its queued tail after release', async () => {
+  const f = await shown(), canvas = mouseCanvas();
+  const pointer = { clientX: 100, clientY: 100, pointerType: 'mouse', pointerId: 1, button: 0 };
+  fireEvent.pointerDown(canvas, pointer);
+  fireEvent.pointerMove(canvas, { ...pointer, clientX: 110, buttons: 1 });
+  fireEvent.pointerMove(canvas, { ...pointer, clientX: 120, buttons: 1 });
+  moved(f, 1, null);
+  expect(f.messages().at(-1)).toMatchObject({ type: 'browser.move', x: 200, seq: 2, inspect: false });
+  fireEvent.pointerMove(canvas, { ...pointer, clientX: 130, buttons: 1 });
+  fireEvent.pointerUp(canvas, { ...pointer, clientX: 140 });
+  expect(f.messages().at(-1)).toMatchObject({ type: 'browser.input', action: { kind: 'pointer', phase: 'up', x: 240 } });
+  const count = f.messages().length; moved(f, 2, null);
+  expect(f.messages()).toHaveLength(count);
+});
+
+it.each([['Select', 'select', 'rgb(59, 130, 246)'], ['Annotate', 'annotate', 'rgb(245, 158, 11)']])('shows scaled %s hover continuously inside the element and clears it outside', async (tool, mode, color) => {
+  const f = await shown(), canvas = mouseCanvas();
+  const style = document.createElement('style'); style.textContent = readFileSync('src/guest/GuestBrowser.css', 'utf8'); document.head.append(style);
+  try {
+    act(() => resize([{ contentRect: { width: 400, height: 300 } } as ResizeObserverEntry], {} as ResizeObserver));
+    fireEvent.click(screen.getByRole('button', { name: tool }));
+    fireEvent.pointerMove(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse' });
+    expect(f.messages().at(-1)).toMatchObject({ type: 'browser.move', inspect: true });
+    fireEvent.pointerMove(canvas, { clientX: 110, clientY: 100, pointerType: 'mouse' });
+    moved(f, 1);
+    const box = document.querySelector('.guest-browser-hover') as HTMLElement;
+    expect(box).not.toBeNull(); expect(box.dataset.mode).toBe(mode);
+    expect([box.style.left, box.style.top, box.style.width, box.style.height]).toEqual(['50px', '50px', '100px', '50px']);
+    expect(getComputedStyle(box).borderColor).toBe(color);
+    expect(getComputedStyle(box).pointerEvents).toBe('none');
+    fireEvent.pointerMove(canvas, { clientX: 120, clientY: 100, pointerType: 'mouse' });
+    expect(document.querySelector('.guest-browser-hover')).not.toBeNull();
+    fireEvent.pointerMove(canvas, { clientX: 220, clientY: 100, pointerType: 'mouse' });
+    expect(document.querySelector('.guest-browser-hover')).toBeNull();
+    moved(f, 2);
+    expect(document.querySelector('.guest-browser-hover')).toBeNull();
+    expect(f.messages().some(m => m.type === 'browser.pick')).toBe(false);
+    moved(f, 3, null);
+    expect(document.querySelector('.guest-browser-hover')).toBeNull();
+  } finally { style.remove(); }
+});
+
+it.each(['leave', 'disable', 'switch', 'escape', 'blur', 'hide', 'disconnect', 'geometry', 'page', 'error', 'click', 'release', 'cancel'])('invalidates hover and late replies on %s', async action => {
+  const f = await shown(), canvas = mouseCanvas();
+  fireEvent.click(screen.getByRole('button', { name: 'Annotate' }));
+  const move = () => fireEvent.pointerMove(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse' });
+  move(); moved(f, 1); expect(document.querySelector('.guest-browser-hover')).not.toBeNull();
+  move(); move();
+  if (action === 'leave') fireEvent.pointerLeave(canvas);
+  if (action === 'disable') fireEvent.click(screen.getByRole('button', { name: 'Annotate' }));
+  if (action === 'switch') fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+  if (action === 'escape') fireEvent.keyDown(screen.getByRole('button', { name: 'Annotate' }), { key: 'Escape' });
+  if (action === 'blur') fireEvent.blur(window);
+  if (action === 'release') fireEvent.pointerUp(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse' });
+  if (action === 'cancel') fireEvent.pointerCancel(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse' });
+  if (action === 'hide') f.show(false);
+  if (action === 'disconnect') f.state({ status: 'reconnecting', browser: true, connectionId: 1 });
+  if (action === 'geometry') f.pages([{ ...page, geometryId: 'geometry_two' }]);
+  if (action === 'page') f.pages([{ ...page, pageId: 'page_two' }], 'page_two');
+  if (action === 'error') f.event({ type: 'browser.error', code: 'stale_page' });
+  if (action === 'click') {
+    fireEvent.pointerDown(canvas, { clientX: 100, clientY: 100, button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true });
+    expect(f.messages().at(-1)).toMatchObject({ type: 'browser.pick', x: 160, y: 140 });
+  }
+  expect(document.querySelector('.guest-browser-hover')).toBeNull();
+  const count = f.messages().filter(m => m.type === 'browser.move').length;
+  moved(f, 2);
+  expect(document.querySelector('.guest-browser-hover')).toBeNull();
+  expect(f.messages().filter(m => m.type === 'browser.move')).toHaveLength(count);
+  if (action === 'escape') expect(screen.getByRole('button', { name: 'Annotate' }).getAttribute('aria-pressed')).toBe('false');
+});
 
 it('acknowledges only after decoding and painting the current frame', async () => {
   const f = fixture(); f.pages(); f.frame();

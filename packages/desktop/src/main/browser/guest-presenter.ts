@@ -20,7 +20,7 @@ export interface GuestContextTarget {
   verify(): Promise<boolean>;
 }
 export interface GuestContextHandler {
-  command(msg: Extract<GuestBrowserCommand, { type: 'browser.capture' | 'browser.pick' }>, target: GuestContextTarget): void | Promise<void>;
+  command(msg: Extract<GuestBrowserCommand, { type: 'browser.capture' | 'browser.pick' | 'browser.move' }>, target: GuestContextTarget): void | Promise<void>;
   invalidate(pageId: string): void;
   dispose(): void | Promise<void>;
 }
@@ -268,7 +268,16 @@ export async function createGuestPresenter(options: {
     switch (msg.type) {
       case 'browser.input': await e.input.send(msg.action, () => authorize(e, msg.geometryId)); break;
       case 'browser.find': if (msg.text) e.page.contents.findInPage(msg.text, { forward: msg.forward }); else e.page.contents.stopFindInPage('clearSelection'); break;
-      case 'browser.capture': case 'browser.pick':
+      case 'browser.capture': case 'browser.pick': case 'browser.move':
+        if (msg.type === 'browser.move') {
+          if (msg.x >= e.size.width || msg.y >= e.size.height) { error('bad_request'); break; }
+          if (!msg.inspect) {
+            await e.input.send({ kind: 'pointer', phase: 'move', x: msg.x, y: msg.y, button: 0 }, () => authorize(e, msg.geometryId));
+            await authorize(e, msg.geometryId);
+            options.emit({ type: 'browser.moved', pageId: msg.pageId, geometryId: msg.geometryId, seq: msg.seq, rect: null });
+            break;
+          }
+        }
         if (!context) { error('unavailable'); break; }
         await context.command(msg, { page: e.page, geometryId: msg.geometryId, size: { ...e.size }, verify: async () => current(e, msg.geometryId) && await verify(e) && current(e, msg.geometryId) }); break;
       case 'browser.navigate': case 'browser.back': case 'browser.forward': case 'browser.reload': {

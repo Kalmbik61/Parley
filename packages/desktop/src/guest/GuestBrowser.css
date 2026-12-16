@@ -7,6 +7,9 @@
 .guest-browser-settings button { height: 28px; border-radius: 6px; background: var(--accent); color: var(--accent-foreground); font-size: 12px; }
 .guest-browser-stage { position: relative; display: flex; flex: 1; min-height: 120px; min-width: 0; align-items: center; justify-content: center; overflow: hidden; background: var(--background); border-block: 1px solid var(--border); }
 .guest-browser-stage canvas { display: block; flex: none; max-width: 100%; max-height: 100%; touch-action: none; }
+.guest-browser-surface { position: relative; flex: none; }
+.guest-browser-hover { position: absolute; pointer-events: none; box-sizing: border-box; border: 2px solid #3b82f6; }
+.guest-browser-hover[data-mode="annotate"] { border-color: #f59e0b; border-radius: 2px; background: rgba(245,158,11,0.08); }
 .guest-browser-stage[data-selecting="true"] canvas { cursor: crosshair; }
 .guest-browser-stage > p { position: absolute; padding: 20px; color: var(--muted-foreground); font-size: 13px; text-align: center; }
 .guest-browser-keyboard { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: .01; padding: 0; border: 0; resize: none; font-size: 16px; }

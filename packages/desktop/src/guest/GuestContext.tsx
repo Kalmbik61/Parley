@@ -19,8 +19,9 @@ export interface GuestContextProps {
   page: Page | null;
   frame: GuestFramePayload | null;
   visible?: boolean;
+  selecting?: boolean;
   renderChrome?: (tools: ReactNode) => ReactNode;
-  onPickModeChange(enabled: boolean): void;
+  onPickModeChange(enabled: boolean, mode?: 'select' | 'annotate'): void;
   onDraftAttachments(attachments: readonly GuestDraftAttachment[]): void;
 }
 const words = {
@@ -69,7 +70,7 @@ function PreviewImage({ data, label }: { data: Uint8Array; label: string }): JSX
 }
 
 /** A draft keeps a live validity check; moving it to chat does not make an old page current. */
-export function GuestContext({ adapter, language, page, frame, visible = true, renderChrome, onPickModeChange, onDraftAttachments }: GuestContextProps): JSX.Element {
+export function GuestContext({ adapter, language, page, frame, visible = true, selecting, renderChrome, onPickModeChange, onDraftAttachments }: GuestContextProps): JSX.Element {
   const copy = words[language];
   const connection = useSyncExternalStore(adapter.subscribeState, adapter.getState);
   const available = connection.status === 'connected' && connection.browser;
@@ -115,6 +116,7 @@ export function GuestContext({ adapter, language, page, frame, visible = true, r
   useEffect(() => {
     if (!visible) { setMode(null); onPickModeChange(false); edit(); capture.current = null; setRecording(false); }
   }, [visible]);
+  useEffect(() => { if (selecting === false) setMode(null); }, [selecting]);
   useEffect(() => adapter.subscribe(message => {
     const current = live.current;
     if (message.type === 'browser.error') { blockedFrame.current = current.frame; clearRef.current(true); return; }
@@ -140,7 +142,8 @@ export function GuestContext({ adapter, language, page, frame, visible = true, r
   }), [adapter]);
   const chooseMode = (value: 'select' | 'annotate') => {
     if (!ready) return;
-    edit(); const next = mode === value ? null : value; setMode(next); onPickModeChange(next !== null);
+    edit(); const next = mode === value ? null : value; setMode(next);
+    if (next) onPickModeChange(true, next); else onPickModeChange(false);
   };
   const chosen = entries.filter(value => selected.has(value.id));
   const prepare = async () => {
