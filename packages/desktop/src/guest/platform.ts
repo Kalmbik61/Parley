@@ -11,6 +11,7 @@ export interface GuestConnectionState {
   status: GuestStatus;
   browser: boolean;
   connectionId?: number;
+  extendedInput?: boolean;
 }
 export interface GuestFramePayload { frame: GuestBrowserFrame; payload: Uint8Array; }
 export interface GuestAdapter {
@@ -97,6 +98,10 @@ function matches(request: GuestClientMessage, response: GuestServerMessage): boo
   }
 }
 
+function isExtendedHistory(request: GuestClientMessage): request is Extract<GuestClientMessage, { type: 'chat.history' }> {
+  return request.type === 'chat.history' && request.includePreview === true;
+}
+
 /** One transport reader; uncorrelated guest.error requires serial request/response operations. */
 export function createGuestAdapter(options: {
   platform: Platform; store: GuestKeyStore; entry: GuestInvitation | GuestRecord; origin: string;
@@ -108,7 +113,8 @@ export function createGuestAdapter(options: {
   let entry: GuestInvitation | GuestRecord | undefined = options.entry;
   const connectClient = options.connect ?? connectGuest;
   const onForget = options.onForget;
-  let state: GuestConnectionState = { status: 'ready', browser: false };
+  let extended: 'unknown' | 'supported' | 'unsupported' = 'unknown';
+  let state: GuestConnectionState = { status: 'ready', browser: false, extendedInput: false };
   const events = new Set<(message: GuestServerMessage) => void>();
   const states = new Set<() => void>();
   const frames = new Set<(frame: GuestFramePayload) => void>();
@@ -125,7 +131,7 @@ export function createGuestAdapter(options: {
   let connecting: Promise<void> | undefined;
   let pending: { request: GuestClientMessage; resolve: (message: GuestServerMessage) => void; reject: (error: Error) => void; timer: unknown } | undefined;
   const setState = (status: GuestStatus, browser = state.browser) => {
-    state = { status, browser, connectionId };
+    state = { status, browser, connectionId, extendedInput: extended === 'supported' };
     for (const listener of states) listener();
   };
   const rejectPending = () => {
@@ -150,6 +156,7 @@ export function createGuestAdapter(options: {
   }
   function lost() {
     if (disposed || terminal) return;
+    if (extended === 'unknown' && pending && isExtendedHistory(pending.request)) extended = 'unsupported';
     stop();
     if (expiresAt <= platform.now()) { finish('expired'); return; }
     setState('reconnecting', false);
@@ -161,8 +168,11 @@ export function createGuestAdapter(options: {
     const gen = epoch;
     const result = queue.then(() => new Promise<GuestServerMessage>((resolve, reject) => {
       if (disposed || terminal || !channel || gen !== epoch) { reject(new Error('guest connection unavailable')); return; }
-      pending = { request: parsed, resolve, reject, timer: platform.setTimeout(lost, 15000) };
-      try { channel.sendMessage(parsed); } catch { lost(); }
+      const outgoing: GuestClientMessage = extended === 'unsupported' && isExtendedHistory(parsed)
+        ? { type: 'chat.history', afterSeq: parsed.afterSeq, limit: parsed.limit }
+        : parsed;
+      pending = { request: outgoing, resolve, reject, timer: platform.setTimeout(lost, 15000) };
+      try { channel.sendMessage(outgoing); } catch { lost(); }
     }));
     queue = result.then(() => {}, () => {});
     return result;
@@ -191,7 +201,12 @@ export function createGuestAdapter(options: {
         if (message.type === 'guest.error' && (message.code === 'revoked' || message.code === 'expired')) { finish(message.code); return; }
         const waiting = pending;
         if (waiting && matches(waiting.request, message)) {
-          pending = undefined; platform.clearTimeout(waiting.timer); waiting.resolve(message);
+          pending = undefined; platform.clearTimeout(waiting.timer);
+          if (extended === 'unknown' && isExtendedHistory(waiting.request)) {
+            if (message.type === 'chat.history') { extended = 'supported'; setState(state.status); }
+            else if (message.type === 'guest.error' && (message.code === 'bad_request' || message.code === 'unsupported_version')) extended = 'unsupported';
+          }
+          waiting.resolve(message);
         }
         for (const listener of events) listener(message);
       }

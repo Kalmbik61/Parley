@@ -25,8 +25,8 @@ async function paint() {
   await act(async () => { await Promise.resolve(); });
   for (let i = 0; i < 2; i++) await act(async () => { const callbacks = [...animation.values()]; animation.clear(); callbacks.forEach(fn => fn(0)); });
 }
-function fixture(visible = true, context?: (props: GuestBrowserContextSlotProps) => React.ReactNode) {
-  let state: GuestConnectionState = { status: 'connected', browser: true, connectionId: 1 };
+function fixture(visible = true, context?: (props: GuestBrowserContextSlotProps) => React.ReactNode, extendedInput?: boolean) {
+  let state: GuestConnectionState = { status: 'connected', browser: true, connectionId: 1, ...(extendedInput === undefined ? {} : { extendedInput }) };
   const events = new Set<(m: GuestServerMessage) => void>();
   const frames = new Set<(f: GuestFramePayload) => void>();
   const states = new Set<() => void>();
@@ -52,7 +52,7 @@ function fixture(visible = true, context?: (props: GuestBrowserContextSlotProps)
     messages() { return vi.mocked(adapter.send).mock.calls.map(([message]) => message); },
   };
 }
-async function shown() { const f = fixture(); f.pages(); f.frame(); await paint(); return f; }
+async function shown(extendedInput?: boolean) { const f = fixture(true, undefined, extendedInput); f.pages(); f.frame(); await paint(); return f; }
 
 function mouseCanvas() {
   const canvas = screen.getByRole('img', { name: 'Remote page' });
@@ -556,4 +556,119 @@ it('keeps the Fit geometry while a context dock takes space from the displayed s
     dockHeight = 180; measure(900, 500);
     expect(f.messages().at(-1)).toEqual({ type: 'browser.resize', pageId: page.pageId, geometryId: 'geometry_dock_fit', width: 900, height: 680 });
   } finally { vi.useRealTimers(); }
+});
+
+const basicMoves = (f: Awaited<ReturnType<typeof shown>>) => f.messages().filter(m => m.type === 'browser.input' && m.action.kind === 'pointer' && m.action.phase === 'move');
+
+it('bounds basic mouse moves to one browser.input per 100ms with only the latest position', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(1000);
+    const f = await shown(false), canvas = mouseCanvas();
+    fireEvent.pointerMove(canvas, { clientX: 20, clientY: 100, pointerType: 'mouse' });
+    expect(basicMoves(f)).toEqual([
+      { type: 'browser.input', pageId: page.pageId, geometryId: page.geometryId, action: { kind: 'pointer', phase: 'move', x: 0, y: 140, button: 0 } },
+    ]);
+    for (let x = 21; x <= 220; x++) fireEvent.pointerMove(canvas, { clientX: x, clientY: 100, pointerType: 'mouse' });
+    expect(basicMoves(f)).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(99));
+    expect(basicMoves(f)).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(1));
+    expect(basicMoves(f).map(m => m.action)).toEqual([
+      { kind: 'pointer', phase: 'move', x: 0, y: 140, button: 0 },
+      { kind: 'pointer', phase: 'move', x: 400, y: 140, button: 0 },
+    ]);
+    act(() => vi.advanceTimersByTime(500));
+    expect(basicMoves(f)).toHaveLength(2);
+    expect(f.messages().filter(m => m.type === 'browser.move')).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['down', 'up', 'wheel'] as const)('drops a queued basic move before %s', async action => {
+  vi.useFakeTimers();
+  try {
+    const f = await shown(false), canvas = mouseCanvas();
+    const pointer = { clientX: 100, clientY: 100, pointerType: 'mouse', pointerId: 1, button: 0 };
+    fireEvent.pointerMove(canvas, { ...pointer, clientX: 80 });
+    fireEvent.pointerMove(canvas, { ...pointer, clientX: 120 });
+    if (action === 'down') fireEvent.pointerDown(canvas, pointer);
+    if (action === 'up') { fireEvent.pointerDown(canvas, pointer); fireEvent.pointerUp(canvas, pointer); }
+    if (action === 'wheel') fireEvent.wheel(canvas, { clientX: 100, clientY: 100, deltaY: 20 });
+    const count = f.messages().length;
+    act(() => vi.advanceTimersByTime(300));
+    expect(f.messages().slice(count)).toEqual([]);
+    expect(f.messages().some(m => m.type === 'browser.move')).toBe(false);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['leave', 'hide', 'page', 'geometry', 'disconnect', 'reconnect', 'blur', 'unmount', 'select'])('cancels a queued basic move on %s', async boundary => {
+  vi.useFakeTimers();
+  try {
+    const f = await shown(false), canvas = mouseCanvas();
+    fireEvent.pointerMove(canvas, { clientX: 80, clientY: 100, pointerType: 'mouse' });
+    fireEvent.pointerMove(canvas, { clientX: 120, clientY: 100, pointerType: 'mouse' });
+    if (boundary === 'leave') fireEvent.pointerLeave(canvas);
+    if (boundary === 'hide') f.show(false);
+    if (boundary === 'page') f.pages([{ ...page, pageId: 'page_two' }], 'page_two');
+    if (boundary === 'geometry') f.pages([{ ...page, geometryId: 'geometry_two' }]);
+    if (boundary === 'disconnect') f.state({ status: 'reconnecting', browser: true, connectionId: 1, extendedInput: false });
+    if (boundary === 'reconnect') f.state({ status: 'connected', browser: true, connectionId: 2, extendedInput: false });
+    if (boundary === 'blur') fireEvent.blur(window);
+    if (boundary === 'unmount') f.unmount();
+    if (boundary === 'select') fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    const count = f.messages().length;
+    act(() => vi.advanceTimersByTime(300));
+    expect(f.messages().slice(count)).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['Select', 'Annotate'] as const)('sends no hover input in basic %s mode and still picks on click', async tool => {
+  const f = await shown(false), canvas = mouseCanvas();
+  fireEvent.click(screen.getByRole('button', { name: tool }));
+  const before = f.messages().length;
+  fireEvent.pointerMove(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse' });
+  fireEvent.pointerMove(canvas, { clientX: 120, clientY: 100, pointerType: 'mouse' });
+  expect(f.messages().slice(before)).toEqual([]);
+  expect(document.querySelector('.guest-browser-hover')).toBeNull();
+  fireEvent.pointerDown(canvas, { clientX: 100, clientY: 100, button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true });
+  expect(f.messages().at(-1)).toEqual({ type: 'browser.pick', pageId: page.pageId, geometryId: page.geometryId, x: 160, y: 140 });
+  expect(f.messages().some(m => m.type === 'browser.move')).toBe(false);
+});
+
+it('switches from basic to extended input without re-entering and drops stale basic moves', async () => {
+  vi.useFakeTimers();
+  try {
+    const f = await shown(false), canvas = mouseCanvas();
+    fireEvent.pointerMove(canvas, { clientX: 80, clientY: 100, pointerType: 'mouse' });
+    fireEvent.pointerMove(canvas, { clientX: 120, clientY: 100, pointerType: 'mouse' });
+    const beforeConfirm = f.messages().length;
+    const sentBasicBefore = basicMoves(f).length;
+    f.state({ status: 'connected', browser: true, connectionId: 1, extendedInput: true });
+    expect(f.messages().slice(beforeConfirm)).toEqual([]);
+    fireEvent.pointerMove(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse' });
+    expect(f.messages().at(-1)).toEqual({ type: 'browser.move', pageId: page.pageId, geometryId: page.geometryId, seq: 1, x: 160, y: 140, inspect: false });
+    act(() => vi.advanceTimersByTime(300));
+    expect(basicMoves(f)).toHaveLength(sentBasicBefore);
+    expect(f.messages().filter(m => m.type === 'browser.visibility')).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it('drops queued extended movement when support is not confirmed', async () => {
+  const f = await shown(), canvas = mouseCanvas();
+  fireEvent.pointerMove(canvas, { clientX: 80, clientY: 100, pointerType: 'mouse' });
+  fireEvent.pointerMove(canvas, { clientX: 120, clientY: 100, pointerType: 'mouse' });
+  expect(f.messages().filter(m => m.type === 'browser.move')).toHaveLength(1);
+  f.state({ status: 'connected', browser: true, connectionId: 1, extendedInput: false });
+  moved(f, 1, null);
+  fireEvent.pointerMove(canvas, { clientX: 140, clientY: 100, pointerType: 'mouse' });
+  expect(f.messages().filter(m => m.type === 'browser.move')).toHaveLength(1);
+  expect(basicMoves(f)).toHaveLength(1);
+});
+
+it('keeps touch input unchanged in basic mode', async () => {
+  const f = await shown(false); const canvas = screen.getByRole('img', { name: 'Remote page' });
+  vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 800, height: 600 } as DOMRect);
+  fireEvent.pointerDown(canvas, { clientX: 20, clientY: 40, button: 0, pointerId: 45, pointerType: 'touch' });
+  fireEvent.pointerMove(canvas, { clientX: 30, clientY: 50, buttons: 1, pointerId: 45, pointerType: 'touch' });
+  expect(f.messages().at(-1)).toEqual({ type: 'browser.input', pageId: page.pageId, geometryId: page.geometryId, action: { kind: 'touch', phase: 'move', points: [{ id: 0, x: 30, y: 50 }] } });
 });

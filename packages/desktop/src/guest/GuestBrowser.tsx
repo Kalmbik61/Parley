@@ -48,6 +48,7 @@ const words = {
 };
 const same = (a: { pageId: string; geometryId: string } | null, b: { pageId: string; geometryId: string } | null) => !!a && !!b && a.pageId === b.pageId && a.geometryId === b.geometryId;
 const dimension = (n: number) => Math.max(1, Math.min(4096, Math.round(n)));
+const basicMoveInterval = 100;
 
 /** Guest input uses the displayed CSS geometry; Desktop's Mac window shortcuts stay in MirrorPage. */
 export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
@@ -75,9 +76,14 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
   const selecting = pickMode !== null;
   const [hover, setHover] = useState<HoverRect | null>(null);
   const movement = useRef<{ seq: number; epoch: number; flight: { command: Move; epoch: number } | null; pending: Omit<Move, 'seq'> | null; point: { x: number; y: number } | null; rect: HoverRect | null }>({ seq: 0, epoch: 0, flight: null, pending: null, point: null, rect: null });
+  const basicMove = useRef<{ position: { x: number; y: number } | null; sentAt: number; timer: ReturnType<typeof setTimeout> | null }>({ position: null, sentAt: 0, timer: null });
   const showHover = (rect: HoverRect | null) => { movement.current.rect = rect; setHover(rect); };
+  const cancelBasicMove = () => {
+    if (basicMove.current.timer !== null) clearTimeout(basicMove.current.timer);
+    basicMove.current.timer = null; basicMove.current.position = null;
+  };
   const invalidateMovement = () => {
-    movement.current.epoch++; movement.current.pending = null; movement.current.point = null; showHover(null);
+    movement.current.epoch++; movement.current.pending = null; movement.current.point = null; cancelBasicMove(); showHover(null);
   };
   const [geometryChanging, setGeometryChanging] = useState(false);
   const pendingGeometry = useRef<{ pageId: string; geometryId: string } | null>(null);
@@ -117,6 +123,21 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
       invalidateMovement(); send({ type: 'browser.input', pageId: current.pageId, geometryId: current.geometryId, action });
     }
   };
+  const flushBasicMove = () => {
+    const position = basicMove.current.position;
+    cancelBasicMove();
+    if (position) {
+      basicMove.current.sentAt = Date.now();
+      input({ kind: 'pointer', phase: 'move', ...position, button: 0 });
+    }
+  };
+  const moveBasic = (position: { x: number; y: number }) => {
+    basicMove.current.position = position;
+    if (basicMove.current.timer !== null) return;
+    const delay = Math.max(0, basicMoveInterval - (Date.now() - basicMove.current.sentAt));
+    if (delay === 0) flushBasicMove();
+    else basicMove.current.timer = setTimeout(flushBasicMove, delay);
+  };
   const reset = () => {
     invalidateMovement();
     input({ kind: 'reset' }); touches.current.clear(); pointers.current.clear(); heldKeys.current.clear();
@@ -152,6 +173,9 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     invalidateMovement(); movement.current.flight = null;
     if (!available) { announcedPage.current = null; pendingFrame.current = null; setBrowser(empty); setDisplayed(null); setPreferences({}); }
   }, [available, connection.connectionId]);
+  useEffect(() => {
+    invalidateMovement(); movement.current.flight = null;
+  }, [connection.extendedInput]);
   useEffect(() => { activeTab.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }, [page?.pageId, browser.pages.length]);
   useEffect(() => { setAddress(page?.url === 'about:blank' ? '' : page?.url ?? ''); }, [page?.pageId, page?.url]);
   useEffect(() => { setFind(''); }, [page?.pageId]);
@@ -212,6 +236,7 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     if (!shown) { pendingGeometry.current = null; setGeometryChanging(false); }
     if (available) send({ type: 'browser.visibility', visible: shown });
     return () => {
+      cancelBasicMove();
       if (available) {
         if (page) send({ type: 'browser.input', pageId: page.pageId, geometryId: page.geometryId, action: { kind: 'reset' } });
         send({ type: 'browser.visibility', visible: false });
@@ -290,6 +315,10 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     event.preventDefault();
     if (phase === 'move' && event.pointerType !== 'touch') {
       if (event.buttons > 0 && !live.current.selecting && !same(pointers.current.get(event.pointerId) ?? null, live.current.page)) return;
+      if (connection.extendedInput === false) {
+        if (!live.current.selecting) moveBasic(position);
+        return;
+      }
       const current = live.current.page!;
       const queue = movement.current; queue.point = position;
       if (!contains(queue.rect, position)) showHover(null);
