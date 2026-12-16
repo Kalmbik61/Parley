@@ -70,9 +70,6 @@ importers:
       '@parley/remote':
         specifier: workspace:*
         version: link:../remote
-      '@parley/remote-client':
-        specifier: workspace:*
-        version: link:../remote-client
       qrcode:
         specifier: 1.5.4
         version: 1.5.4
@@ -92,6 +89,9 @@ importers:
       '@parley/file-icons':
         specifier: workspace:*
         version: link:../file-icons
+      '@parley/remote-client':
+        specifier: workspace:*
+        version: link:../remote-client
       '@playwright/test':
         specifier: ^1.63.0
         version: 1.63.0

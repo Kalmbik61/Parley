@@ -10,6 +10,7 @@ import {
   BROWSER_AGENT_OP_FEATURE,
   BROWSER_AGENT_OPS,
   COMPACT_WORKS_FEATURE,
+  GUEST_FEATURE,
   encodeLine,
   LineDecoder,
   MAX_LINE_BYTES,
@@ -95,12 +96,12 @@ describe('HostConnection: слишком длинная строка от хос
     await rm(home, { recursive: true, force: true });
   });
 
-  it('hello сообщает возможности compact-works, rooms-mail, browser-agent, его операции и browser-agent-cancel', async () => {
+  it('hello сообщает возможности guest-sessions, compact-works, rooms-mail, browser-agent, его операции и browser-agent-cancel', async () => {
     const fake = await startOversizeHost(paths);
     fakes.push(fake);
     const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn(), connectTimeoutMs: 1000 });
     await connection.connect();
-    expect(fake.hellos[0]?.['features']).toEqual([COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE, BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE), BROWSER_AGENT_CANCEL_FEATURE, ASSISTANT_ACTIONS_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE]);
+    expect(fake.hellos[0]?.['features']).toEqual([GUEST_FEATURE, COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE, BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE), BROWSER_AGENT_CANCEL_FEATURE, ASSISTANT_ACTIONS_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE]);
     connection.close();
   });
 
