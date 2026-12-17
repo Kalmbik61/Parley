@@ -27,7 +27,11 @@ import {
   resetPointerLabel,
   startSession,
   UNTITLED_WORK,
+  type LaunchOptions,
+  type LaunchPlan,
 } from './launch.js';
+import { QWEN_SYSTEM_SETTINGS_ENV } from './qwen-settings-file.js';
+import { OPENCODE_CONFIG_ENV } from './opencode-config.js';
 import { buildBrief, writeBrief } from './brief.js';
 import { claudeTrustMarksFile } from './claude-trust.js';
 import { applyAgentSwitch } from './agent-switch.js';
@@ -3501,15 +3505,20 @@ describe('lean-режим в плане запуска', () => {
     expect(appended(resume.args)).toContain('Your workspace is');
   });
 
-  it('Codex lean: пара -c mcp_servers.<id>.enabled=false на каждый чужой сервер, ни одной для parley; запуск и resume одинаково', async () => {
+  it('Codex lean: пара -c mcp_servers.<id>.enabled=false на каждый чужой сервер, ни одной для parley, плюс features.apps/plugins=false; запуск и resume одинаково', async () => {
     await codexHome(CODEX_TOML);
     const { workId, session } = await sessionWith('codex', true);
     const launch = await planLaunch(project, workId, session);
     session.providerSessionId = 'codex-thread';
     const resume = await planResume(project, workId, session);
     for (const plan of [launch, resume]) {
-      const pairs = plan.args.flatMap((arg, i) => (arg.endsWith('.enabled=false') ? [[plan.args[i - 1], arg]] : []));
-      expect(pairs).toEqual([['-c', 'mcp_servers.chrome-devtools.enabled=false'], ['-c', 'mcp_servers.nx-mcp.enabled=false']]);
+      const pairs = plan.args.flatMap((arg, i) => (/^(?:mcp_servers\..+\.enabled|features\..+)=false$/.test(arg) ? [[plan.args[i - 1], arg]] : []));
+      expect(pairs).toEqual([
+        ['-c', 'mcp_servers.chrome-devtools.enabled=false'],
+        ['-c', 'mcp_servers.nx-mcp.enabled=false'],
+        ['-c', 'features.apps=false'],
+        ['-c', 'features.plugins=false'],
+      ]);
       expect(plan.args.some(arg => arg.startsWith('mcp_servers.parley='))).toBe(true);
       expect(plan.args.join(' ')).not.toContain('mcp_servers.parley.enabled');
       // Слой сессии Parley (`-c developer_instructions=…`) lean не отключает.
@@ -3522,13 +3531,101 @@ describe('lean-режим в плане запуска', () => {
     }
   });
 
-  it('Codex без lean или без config.toml: ни одной пары enabled=false', async () => {
+  it('Codex без lean: ни enabled=false, ни features.*=false; lean без config.toml всё равно получает обе пары features.*', async () => {
     await codexHome(CODEX_TOML);
     const notLean = await sessionWith('codex', false);
-    expect((await planLaunch(project, notLean.workId, notLean.session)).args.join(' ')).not.toContain('.enabled=false');
+    const plainArgs = (await planLaunch(project, notLean.workId, notLean.session)).args.join(' ');
+    expect(plainArgs).not.toContain('.enabled=false');
+    expect(plainArgs).not.toContain('features.apps=false');
+    expect(plainArgs).not.toContain('features.plugins=false');
     await codexHome(null);
     const lean = await sessionWith('codex', true);
-    expect((await planLaunch(project, lean.workId, lean.session)).args.join(' ')).not.toContain('.enabled=false');
+    for (const plan of [await planLaunch(project, lean.workId, lean.session), await planResume(project, lean.workId, lean.session)]) {
+      const pairs = plan.args.flatMap((arg, i) => (/^features\..+=false$/.test(arg) ? [[plan.args[i - 1], arg]] : []));
+      expect(pairs).toEqual([['-c', 'features.apps=false'], ['-c', 'features.plugins=false']]);
+    }
+  });
+
+  interface LeanContractRow {
+    /** Явная пометка, когда снятие чужих серверов выполняет хост, а не ядро. */
+    host?: string;
+    options?: LaunchOptions;
+    lean: (plan: LaunchPlan) => Promise<void> | void;
+    plain?: (plan: LaunchPlan) => Promise<void> | void;
+  }
+  const qwenMcp = async (plan: LaunchPlan): Promise<Record<string, unknown>> =>
+    JSON.parse(await readFile(plan.env[QWEN_SYSTEM_SETTINGS_ENV]!, 'utf8')).mcp ?? {};
+  const opencodeMcp = (plan: LaunchPlan): Record<string, unknown> =>
+    JSON.parse(plan.opencodeServer!.env[OPENCODE_CONFIG_ENV]!).mcp;
+  const claudeLean = (plan: LaunchPlan): void => {
+    expect(plan.args).toContain('--strict-mcp-config');
+    expect(plan.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe('1');
+  };
+  const claudePlain = (plan: LaunchPlan): void => {
+    expect(plan.args).not.toContain('--strict-mcp-config');
+    expect(plan.env).not.toHaveProperty('CLAUDE_CODE_DISABLE_AUTO_MEMORY');
+  };
+  /** Таблица «провайдер → как проверить lean»: новый встроенный провайдер без строки здесь роняет тест. */
+  const LEAN_CONTRACT: Record<string, LeanContractRow> = {
+    claude: { lean: claudeLean, plain: claudePlain },
+    glm: { lean: claudeLean, plain: claudePlain },
+    codex: {
+      lean: (plan) => {
+        expect(plan.args).toContain('features.apps=false');
+        expect(plan.args).toContain('features.plugins=false');
+      },
+      plain: (plan) => {
+        expect(plan.args).not.toContain('features.apps=false');
+        expect(plan.args).not.toContain('features.plugins=false');
+      },
+    },
+    qwen: {
+      lean: async (plan) => expect(await qwenMcp(plan)).toMatchObject({ allowed: ['parley'] }),
+      plain: async (plan) => expect(await qwenMcp(plan)).not.toHaveProperty('allowed'),
+    },
+    opencode: {
+      options: { leanMcpServers: ['demo'] },
+      lean: (plan) => expect(opencodeMcp(plan)['demo']).toEqual({ type: 'local', command: ['parley-lean-disabled'], enabled: false }),
+      plain: (plan) => expect(opencodeMcp(plan)).not.toHaveProperty('demo'),
+    },
+    kimi: {
+      host: 'lean выполняет хост: KIMI_CODE_HOME с mcp.json только для parley; ядро передаёт лишь регистрацию parley',
+      lean: (plan) => {
+        expect(plan.kimiNative?.mcpEnv.PARLEY_SESSION_ID).toBeDefined();
+        expect(plan.args).not.toContain('--mcp-config');
+      },
+    },
+    grok: {
+      host: 'lean выполняет хост: GROK_CURSOR_MCPS_ENABLED=0 и предупреждение о серверах из config.toml',
+      options: { grokAcp: true },
+      lean: (plan) => expect(plan.grokAcp?.mcpServers.map((server) => server.name)).toEqual(['parley']),
+    },
+  };
+
+  it('контракт lean покрывает ровно всех встроенных провайдеров; запуск и resume дают одинаковый результат', async () => {
+    expect(Object.keys(LEAN_CONTRACT).sort()).toEqual(Object.keys(PROVIDERS).sort());
+    setEnv('HOME', home);
+    await claudeConfig();
+    await codexHome(CODEX_TOML);
+    setEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', path.join(home, 'qwen-system.json'));
+    setEnv('QWEN_HOME', path.join(home, 'qwen-home'));
+
+    for (const [provider, row] of Object.entries(LEAN_CONTRACT)) {
+      const lean = await sessionWith(provider, true);
+      const plain = await sessionWith(provider, false);
+      const resumedLean = { ...lean.session, providerSessionId: 'native-conversation-id' };
+      const resumedPlain = { ...plain.session, providerSessionId: 'native-conversation-id' };
+      for (const plan of [
+        await planLaunch(project, lean.workId, lean.session, row.options),
+        await planResume(project, lean.workId, resumedLean, row.options),
+      ]) {
+        await row.lean(plan);
+      }
+      if (row.plain !== undefined) {
+        await row.plain(await planLaunch(project, plain.workId, plain.session, row.options));
+        await row.plain(await planResume(project, plain.workId, resumedPlain, row.options));
+      }
+    }
   });
 });
 

@@ -147,6 +147,8 @@ export interface QwenSettingsOptions {
   /** The Parley MCP server: the same stdio command and env Claude gets (`mcpConfig`). */
   mcp: McpConfigParams;
   excludeMcpServers?: readonly string[];
+  /** Lean session: only the Parley MCP server is allowed; the base's other `mcp` keys are kept. */
+  lean?: boolean;
   /** Host hook receiver; without it only the journal command hook is written. */
   hookUrl?: string;
   /** The session has an agent channel: browser tools and `close_session` run without a question (D7). */
@@ -205,6 +207,10 @@ export function qwenSettings(base: Json | null, options: QwenSettingsOptions): Q
   if (exclude?.length) {
     const previous = isObject(mcp) && Array.isArray(mcp['excluded']) ? mcp['excluded'] : [];
     settings['mcp'] = { ...(isObject(mcp) ? mcp : {}), excluded: [...new Set([...previous, ...exclude])] };
+  }
+  if (options.lean === true) {
+    const current = settings['mcp'];
+    settings['mcp'] = { ...(isObject(current) ? current : {}), allowed: [MCP_SERVER_NAME] };
   }
   const { type: _type, ...server } = mcpConfig(options.mcp).mcpServers[MCP_SERVER_NAME]!;
   void _type;

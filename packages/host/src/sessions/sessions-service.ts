@@ -17,7 +17,7 @@ import { scheduledClaudeMcpServers, scheduledLaunchTrust, scheduledSessionProble
 import { ownCopyBlockText, ownLoginProblemText, ownProjectFileText, ownSandboxText } from '../parley-agents/agent-modes.js';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import type { GrokJournalSessions } from '../grok/journal-session.js';
 import { grokProfilePath, prepareGrokTerminal, type NativeGrokTerminal } from '../grok/native-terminal.js';
@@ -190,6 +190,8 @@ import { createOpencodeSession } from '../opencode/create-session.js';
 import { KIMI_BOOTSTRAP_INTERRUPTED, type KimiBootstrapOwner, type KimiNativeBinding, type KimiNativeSessions } from '../kimi/native-session.js';
 import { createKimiUnloadRecovery } from '../kimi/unload-recovery.js';
 import { prepareKimiRegistration } from '../kimi/registration.js';
+import { prepareKimiLeanHome } from '../kimi/lean-home.js';
+import { discoverGrok, readOpenCode } from '../mcp-discovery/index.js';
 import { kimiHome, kimiTerminalEnv } from '../providers/kimi-env.js';
 import type { ProviderVersions } from '../providers/versions.js';
 import type { PtyHandle, PtyManager } from '../pty/pty-manager.js';
@@ -741,6 +743,18 @@ export function createSessionsService(
       warned.add(key);
       host.broadcast('host.notice', { kind: warning.code, ref, text: warning.message, at: new Date().toISOString() });
     }
+  }
+
+  // Lean у Grok (план 2026-12-17, решение 4): Cursor-конфиги отключает `GROK_CURSOR_MCPS_ENABLED`, а серверы
+  // профиля на один запуск не выключаются — они называются одним предупреждением запуска с именами,
+  // тем же путём, что строки `plan.warnings` в `deliverWarnings`. Папка — cwd запуска (у сессии с worktree
+  // это не папка проекта): проектный `.grok/config.toml` читается оттуда.
+  async function grokLeanServerWarning(ref: SessionRef, cwd: string, env: NodeJS.ProcessEnv): Promise<void> {
+    const discovered = await discoverGrok({ userHome: homedir(), env, project: cwd });
+    const names = [...new Set(discovered.servers.filter(server => server.grok.enabled).map(server => server.name))].sort();
+    if (names.length === 0) return;
+    host.log.warn('session launch warning', { ref,
+      message: `Lean session: the Grok profile keeps MCP servers Parley cannot disable for one launch; they will connect: ${names.join(', ')}.` });
   }
 
   // Одна смена модели или effort на сессию за раз — общий замок `sessions.setEffort` и `sessions.setModel`.
@@ -1859,6 +1873,21 @@ export function createSessionsService(
       const claudeMcpServers = scheduled && isClaudeCode(entry)
         ? [...approvedClaudeMcpServers, ...(await timer.step('claudeMcp', () => scheduledClaudeMcpServers(entry, launchCwd)))]
         : undefined;
+      // Lean у OpenCode (план 2026-12-17, T3): имена серверов человека уходят в `LaunchOptions.leanMcpServers`
+      // и становятся заглушками серверного конфига. Папка — та, в которой стартует сервер OpenCode (core берёт
+      // её так же: `session.workspace?.path ?? worktree ?? projectPath`); окружение — унаследованное, какое
+      // получит и сервер. Битый конфиг не роняет запуск: одно предупреждение с путём, серверы остаются.
+      const opencodeLeanServers = session.lean === true &&
+        byFamily(entry, { claude: false, codex: false, qwen: false, opencode: true, neutral: false })
+        ? await timer.step('opencodeLean', async () => {
+            const discovered = await readOpenCode({ userHome: homedir(), env: process.env, project: launchCwd });
+            for (const diagnostic of discovered.diagnostics) {
+              host.log.warn('session launch warning', { ref,
+                message: `Lean session: the OpenCode MCP config ${diagnostic.file} could not be read (${diagnostic.message}); its servers stay enabled.` });
+            }
+            return [...new Set(discovered.servers.filter(server => server.enabled !== false).map(server => server.name))].sort();
+          })
+        : undefined;
       // Реестр не отключает серверы провайдера: их находит поиск CLI, а не список схем на старте.
       const planFn = mode === 'resume' ? planResume : mode === 'new' ? planNew : planLaunch;
       // Политика одобрений и ключи доверия — только Codex. Ключи — realpath: cwd сессии (worktree) к этому месту уже
@@ -1885,6 +1914,7 @@ export function createSessionsService(
         ...(codexApprovals === undefined ? {} : { codexWriteApprovals: codexApprovals }),
         ...(projectMcp === undefined ? {} : { projectMcp }),
         ...(claudeMcpServers === undefined ? {} : { scheduledClaudeMcpServers: claudeMcpServers }),
+        ...(opencodeLeanServers === undefined || opencodeLeanServers.length === 0 ? {} : { leanMcpServers: opencodeLeanServers }),
         ...(roleCatalog === undefined ? {} : { roleCatalog }),
         ...(hookUrl === undefined ? {} : { hookUrl }),
         ...(sandboxAdapter === undefined ? {} : { ownSandbox: true as const }),
@@ -2049,7 +2079,9 @@ export function createSessionsService(
           }
           await feed.kimiNative.prepare(ref, kimiBinding, plan.providerSessionId, plan.kimiNative.instructions ?? '', plan.kimiNative.permissionMode, bootstrapNonce);
           if (plan.providerSessionId !== null) kimiClaims.set(key, { home, id: plan.providerSessionId });
-          env = { ...kimiTerminalEnv(env), ...plan.kimiNative.mcpEnv, KIMI_CODE_HOME: home,
+          // Lean (решение 2): процесс получает дом-надстройку; привязка и заявка — на настоящем доме (решение 3).
+          const processHome = session.lean === true ? await prepareKimiLeanHome(home) : home;
+          env = { ...kimiTerminalEnv(env), ...plan.kimiNative.mcpEnv, KIMI_CODE_HOME: processHome,
             PARLEY_KIMI_NATIVE: '1', PARLEY_HOOK_URL: hookUrl, PARLEY_HOOK_TOKEN: env['PARLEY_HOOK_TOKEN'] };
         } catch (error) {
           hooks?.unregister(ref);
@@ -2199,6 +2231,7 @@ export function createSessionsService(
             if (stoppedWhileStarting.has(key) || closing.has(key)) throw new HostError('conflict', 'Grok startup was stopped.');
             if (feed.grok === undefined || agentChannel === undefined) throw new HostError('conflict', 'Grok requires its ACP and Parley MCP routes.');
             const cwd = await realpath(plan.cwd);
+            if (session.lean === true) await grokLeanServerWarning(ref, cwd, env);
             const clean = grokSubscriptionEnv(env);
             const home = await grokProfilePath(clean);
             grokBinding = { cwd, home, ...(session.grokBinding?.replayRequired === true ? { replayRequired: true as const } : {}) };
@@ -2237,6 +2270,7 @@ export function createSessionsService(
                 command, cwd, profile: home, sessionId: id, bind: plan.grokAcp.savedId === null ? 'new' : 'resume',
                 env: clean, mcp: parley,
                 ...(plan.grokAcp.rules === undefined ? {} : { rules: plan.grokAcp.rules }),
+                ...(session.lean === true ? { lean: true } : {}),
               });
               await unixGrok.verify();
               if (plan.deferredPrompt !== undefined) unixGrok.launch.args.push(plan.deferredPrompt);
@@ -2820,6 +2854,7 @@ export function createSessionsService(
           command: cli.binary, cwd, profile: home, sessionId: id, bind: 'resume', env: process.env,
           mcp: { name: 'parley', command: scoped.command, args: scoped.args,
             env: Object.entries(scoped.env).map(([name, value]) => ({ name, value })) },
+          ...(session.lean === true ? { lean: true } : {}),
         });
         await native.verify();
         verifyTicket();

@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 const mcp = { workDir: '/w/.parley/works/w-0001', sessionId: 's-7' };
-const build = (base: Record<string, unknown> | null, extra: { hookUrl?: string; allowBrowser?: boolean } = {}) =>
+const build = (base: Record<string, unknown> | null, extra: { hookUrl?: string; allowBrowser?: boolean; lean?: boolean } = {}) =>
   qwenSettings(base, { mcp, ...extra });
 
 describe('qwenSystemSettingsPath', () => {
@@ -163,6 +163,19 @@ describe('qwenSettings', () => {
 
   it('mcp.allowed that lists parley is accepted and kept', () => {
     expect(build({ mcp: { allowed: ['github', 'parley'] } }).settings['mcp']).toEqual({ allowed: ['github', 'parley'] });
+  });
+
+  it('lean: mcp.allowed narrows to parley, other mcp keys of the base are kept, non-lean is untouched', () => {
+    expect(build(null, { lean: true }).settings['mcp']).toEqual({ allowed: ['parley'] });
+    const base = { mcp: { allowed: ['parley', 'github'], serverCommand: 'x' } };
+    expect(build(base, { lean: true }).settings['mcp']).toEqual({ allowed: ['parley'], serverCommand: 'x' });
+    expect(base.mcp.allowed).toEqual(['parley', 'github']);
+    expect(build(base).settings['mcp']).toEqual(base.mcp);
+  });
+
+  it('lean does not relax the administrator checks on the base', () => {
+    expect(() => build({ mcp: { allowed: ['github'] } }, { lean: true })).toThrow('mcp.allowed');
+    expect(() => build({ mcp: { excluded: ['parley'] } }, { lean: true })).toThrow('mcp.excluded');
   });
 
   it('administrator values of defaults are kept and recorded', () => {

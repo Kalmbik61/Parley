@@ -163,6 +163,8 @@ export interface LaunchOptions {
    * `enabledMcpjsonServers` и `disabledMcpjsonServers`. Файл тогда всегда свой у сессии. Нет поля или пусто — ключей нет.
    */
   projectMcp?: { enabled: readonly string[]; disabled: readonly string[] };
+  /** Names of the human's MCP servers the host found for the provider; lean OpenCode disables them in its server config. */
+  leanMcpServers?: readonly string[];
   /** Names of native Claude MCP servers already configured for this launch by the user. */
   scheduledClaudeMcpServers?: readonly string[];
   /**
@@ -682,6 +684,7 @@ async function plan(
   } else if (entry.runner.mcpConfig === 'qwen-system-settings') {
     const written = await writeQwenSettings(projectPath, workId, session.id, {
       mcp: params,
+      ...(lean ? { lean: true } : {}),
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
       ...(options.agent !== undefined ? { allowBrowser: true } : {}),
     });
@@ -865,6 +868,7 @@ async function plan(
     opencodeServer = { env: opencodeServerEnv({
       mcp: params,
       readOnly: launch.readOnly,
+      ...(lean && options.leanMcpServers !== undefined ? { disableMcpServers: options.leanMcpServers } : {}),
       ...(subs.model === undefined ? {} : { model: subs.model }),
       ...(instructionsFile === undefined ? {} : { instructions: [instructionsFile] }),
     }) };
