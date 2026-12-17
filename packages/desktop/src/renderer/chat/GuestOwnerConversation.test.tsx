@@ -242,7 +242,7 @@ it('rejects owner writes after revoke even when continuation is reported availab
   expect(request).not.toHaveBeenCalled();
 });
 
-describe('структурированный агент без PTY (G32)', () => {
+describe('структурированный агент без PTY и Codex с PTY (G32, G34)', () => {
   it('показывает работу агента в чате без переключения в журнал', async () => {
     status = { ...status, agent: { state: 'working' } } as typeof status;
     render(view());
@@ -284,7 +284,7 @@ describe('структурированный агент без PTY (G32)', () =>
   });
 
   it('подсказывает ручную отправку structured-сессии, когда хост не шлёт поле agent (старый хост)', async () => {
-    render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="codex" />);
+    render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="qwen" />);
     await screen.findByTestId('owner-conversation');
     const banner = screen.getByTestId('guest-agent-status');
     expect(banner.textContent).toContain('The connection is ready — you can send the next message in Chat.');
@@ -300,36 +300,51 @@ describe('структурированный агент без PTY (G32)', () =>
   it('сохранённая позиция Terminal открывает журнал, а чат остаётся смонтированным с черновиком', async () => {
     conversation.real = true;
     status = { ...status, state: 'shared', sharedSeq: 2 };
-    const rendered = render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="codex" />);
+    const rendered = render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="qwen" />);
     const message = await screen.findByRole('textbox', { name: 'Message' });
     fireEvent.change(message, { target: { value: 'Draft kept across the journal' } });
     // Переход в сохранённую терминальную позицию: журнал виден, чат скрыт, но не размонтирован.
-    rendered.rerender(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'terminal' }} visible live bridge={bridge} provider="codex" />);
+    rendered.rerender(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'terminal' }} visible live bridge={bridge} provider="qwen" />);
     expect(screen.getByTestId('guest-owner-journal')).toBeTruthy();
     expect(conversation.props).not.toBeNull();
     expect(conversation.props?.visible).toBe(false);
     expect(rendered.container.querySelector('.hidden')).not.toBeNull();
     expect((rendered.container.querySelector('textarea') as HTMLTextAreaElement | null)?.value).toBe('Draft kept across the journal');
     // Возврат в чат — черновик на месте, журнал убран.
-    rendered.rerender(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="codex" />);
+    rendered.rerender(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="qwen" />);
     expect(screen.queryByTestId('guest-owner-journal')).toBeNull();
     expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('Draft kept across the journal');
   });
 
+  it('гостевой Codex с PTY (G34): позиция Terminal не открывает журнал, чат остаётся видимым с подписью Terminal', async () => {
+    const rendered = render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'terminal' }} visible live bridge={bridge} provider="codex" />);
+    await screen.findByTestId('owner-conversation');
+    expect(screen.queryByTestId('guest-owner-journal')).toBeNull();
+    // Колонка чата не скрыта: возврат в гостевой чат без переключения.
+    expect(rendered.container.querySelector('.hidden')).toBeNull();
+    const toolbar = within(screen.getByTestId('chat-toolbar'));
+    expect(toolbar.getByText('Chat')).toBeTruthy();
+    expect(toolbar.getByText('Terminal')).toBeTruthy();
+    expect(toolbar.queryByText('Journal')).toBeNull();
+  });
+
   it('держит одну подпись «Journal» в обеих позициях переключателя структурированной сессии', async () => {
-    const rendered = render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="codex" />);
+    const rendered = render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="qwen" />);
     await screen.findByTestId('owner-conversation');
     const toolbar = () => within(screen.getByTestId('chat-toolbar'));
     expect(toolbar().getByText('Chat')).toBeTruthy();
     expect(toolbar().getByText('Journal')).toBeTruthy();
-    rendered.rerender(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'terminal' }} visible live bridge={bridge} provider="codex" />);
+    rendered.rerender(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'terminal' }} visible live bridge={bridge} provider="qwen" />);
     expect(screen.getByTestId('guest-owner-journal')).toBeTruthy();
     expect(toolbar().getByText('Chat')).toBeTruthy();
     expect(toolbar().getByText('Journal')).toBeTruthy();
-    // Гостевой Claude с настоящим PTY сохраняет прежнюю подпись.
+    // Гостевой Claude и гостевой Codex с настоящим PTY (G34) сохраняют прежнюю подпись.
     rendered.rerender(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="claude" />);
     expect(toolbar().getByText('Terminal')).toBeTruthy();
     expect(screen.queryByTestId('guest-owner-journal')).toBeNull();
+    rendered.rerender(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="codex" />);
+    expect(toolbar().getByText('Terminal')).toBeTruthy();
+    expect(toolbar().queryByText('Journal')).toBeNull();
   });
 
   it('открытый сразу журнал показывает прерванный ход из истории при пустой ленте и без agent', async () => {
@@ -344,7 +359,7 @@ describe('структурированный агент без PTY (G32)', () =>
       }
       return { type: 'chat.ack', clientMsgId: 'client', id: 'accepted', seq: 3 };
     });
-    render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'terminal' }} visible live bridge={bridge} provider="codex" />);
+    render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'terminal' }} visible live bridge={bridge} provider="qwen" />);
     await waitFor(() => expect(screen.getAllByTestId('guest-journal-row').length).toBe(2));
     // Скрытый чат тоже смонтирован — исход «Interrupted» читаем и в журнале.
     expect(screen.getAllByText('Interrupted').length).toBeGreaterThan(0);

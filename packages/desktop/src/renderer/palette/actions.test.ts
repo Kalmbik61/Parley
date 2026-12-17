@@ -647,8 +647,35 @@ describe('chat.toggleView (план 2026-10-01, решение 6)', () => {
     expect(spies.layout.apply).not.toHaveBeenCalled();
   });
 
-  it('гостевая сессия Codex без PTY (G32) — переключает в позицию Terminal без проверки ленты и без тоста', () => {
+  it('гостевая сессия без PTY (G32) — переключает в позицию Terminal без проверки ленты и без тоста', () => {
+    withFeedHost('qwen');
+    useWorksStore.setState({
+      entries: [makeWork('w-01', { projectPath: '/tmp/p', sessions: [makeSession('s-09', 'S09', { provider: 'qwen', guest: { state: 'shared' } })] })],
+    });
+    const spies = makeContext();
+    runAction('chat.toggleView', spies.ctx);
+    expect(viewAfter(spies)).toMatchObject({ view: 'terminal' });
+    expect(spies.toast).not.toHaveBeenCalled();
+  });
+
+  it('гостевая сессия без PTY с сохранённым терминалом (G32) — возвращает в чат', () => {
+    withFeedHost('qwen');
+    useWorksStore.setState({
+      entries: [makeWork('w-01', { projectPath: '/tmp/p', sessions: [makeSession('s-09', 'S09', { provider: 'qwen', guest: { state: 'shared' } })] })],
+    });
+    const spies = makeContext();
+    const group = groups(spies.layout.layouts[KEY] as WorkLayout)[0]!;
+    group.tabs = group.tabs.map((tab) => (tab.kind === 'terminal' && tab.sessionId === 's-09' ? { ...tab, view: 'terminal' } : tab));
+    runAction('chat.toggleView', spies.ctx);
+    expect(viewAfter(spies)).toMatchObject({ view: 'chat' });
+    expect(spies.toast).not.toHaveBeenCalled();
+  });
+
+  it('гостевой Codex с настоящим PTY (G34) — переключает как обычная сессия: из чата в Terminal', () => {
     withFeedHost('codex');
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', features: ['feed-codex'],
+      methods: [...REQUIRED_METHODS, 'feed.snapshot'] } });
+    useProvidersStore.setState({ providers: [{ id: 'codex', label: 'Codex', available: true, version: '0.160.0', limits: null }], loaded: true });
     useWorksStore.setState({
       entries: [makeWork('w-01', { projectPath: '/tmp/p', sessions: [makeSession('s-09', 'S09', { provider: 'codex', guest: { state: 'shared' } })] })],
     });
@@ -658,8 +685,11 @@ describe('chat.toggleView (план 2026-10-01, решение 6)', () => {
     expect(spies.toast).not.toHaveBeenCalled();
   });
 
-  it('гостевая сессия без PTY с сохранённым терминалом (G32) — возвращает в чат', () => {
+  it('гостевой Codex с настоящим PTY (G34) — сохранённая терминальная позиция возвращает в гостевой чат', () => {
     withFeedHost('codex');
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', features: ['feed-codex'],
+      methods: [...REQUIRED_METHODS, 'feed.snapshot'] } });
+    useProvidersStore.setState({ providers: [{ id: 'codex', label: 'Codex', available: true, version: '0.160.0', limits: null }], loaded: true });
     useWorksStore.setState({
       entries: [makeWork('w-01', { projectPath: '/tmp/p', sessions: [makeSession('s-09', 'S09', { provider: 'codex', guest: { state: 'shared' } })] })],
     });

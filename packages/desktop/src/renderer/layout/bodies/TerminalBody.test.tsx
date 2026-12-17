@@ -92,9 +92,18 @@ it('cleanup preserves a newer registration with the same id', async () => {
   unregister();
 });
 
-describe('гостевые сессии без PTY (G32)', () => {
-  it('старая сохранённая вкладка Terminal открывает чат владельца, а не пустой терминал', () => {
-    render(<TerminalBody {...props('codex', { guest: { state: 'shared' } })} />);
+describe('гостевые сессии: журнал без PTY (G32) и Codex с PTY (G34)', () => {
+  it('старая сохранённая вкладка Terminal структурированного гостя открывает чат владельца, а не пустой терминал', () => {
+    render(<TerminalBody {...props('qwen', { guest: { state: 'shared' } })} />);
+    expect(screen.getByTestId('chat-view')).toBeTruthy();
+    expect(screen.queryByTestId('terminal-body')).toBeNull();
+  });
+
+  it('гостевой Codex с настоящим PTY (G34) сохраняет терминальную позицию, а чат возвращает в гостевой чат', () => {
+    const rendered = render(<TerminalBody {...props('codex', { guest: { state: 'shared' } })} />);
+    expect(screen.getByTestId('terminal-body')).toBeTruthy();
+    expect(screen.queryByTestId('chat-view')).toBeNull();
+    rendered.rerender(<TerminalBody {...props('codex', { guest: { state: 'shared' } })} tab={{ ...tab, view: 'chat' }} />);
     expect(screen.getByTestId('chat-view')).toBeTruthy();
     expect(screen.queryByTestId('terminal-body')).toBeNull();
   });

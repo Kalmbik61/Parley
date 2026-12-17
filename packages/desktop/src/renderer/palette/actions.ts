@@ -415,6 +415,7 @@ function toggleChatView(ctx: ActionContext, key: string, layout: WorkLayout): vo
   if (session === undefined) return;
   // Гостевая сессия без PTY (G32): позиция «Terminal» — журнал владельца, чат доступен всегда,
   // поэтому проверка ленты и её отказ здесь неприменимы — переключение работает в обе стороны.
+  // Гостевой Codex с G34 — с настоящим PTY, как Claude: штатная проверка ленты, как у обычной сессии.
   const guestNoPty = session.guest !== undefined && guestProviderWithoutPty(
     session.provider,
     useProvidersStore.getState().providers.find((record) => record.id === session.provider)?.family ?? null,

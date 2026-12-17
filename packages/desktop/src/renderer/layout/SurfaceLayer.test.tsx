@@ -292,7 +292,7 @@ describe('SurfaceLayer — реестр terminalSurfaces (тест 5)', () => {
   });
 });
 
-describe('SurfaceLayer — гостевая сессия без PTY (G32)', () => {
+describe('SurfaceLayer — гостевая сессия: журнал без PTY (G32) и Codex с PTY (G34)', () => {
   const FEED_METHODS = [...REQUIRED_METHODS, 'feed.snapshot', 'feed.subscribe', 'feed.unsubscribe'];
   let disposeFeed: () => void = () => {};
 
@@ -321,14 +321,25 @@ describe('SurfaceLayer — гостевая сессия без PTY (G32)', () =
     setLayout({ type: 'group', id: 'g1', tabs: [{ kind: 'terminal', id: 'terminal:g', sessionId: 'g', view: 'terminal' }], activeTabId: 'terminal:g' }, 'g1');
   }
 
-  it('позиция Terminal не монтирует xterm и не делает pty.attach, но держит подписку на ленту', async () => {
-    guestWork('codex');
+  it('позиция Terminal структурированного гостя без PTY не монтирует xterm и не делает pty.attach, но держит подписку на ленту', async () => {
+    guestWork('qwen');
     renderWork();
     await flush();
     expect(terminalSurfaces.has(refKey(refOf('g')))).toBe(false);
     expect(attachCount('g')).toBe(0);
     expect(xtermMock.constructed).toBe(0);
     expect(bridge.calls.some((call) => call.method === 'feed.snapshot' && (call.params as { ref: { sessionId: string } }).ref.sessionId === 'g')).toBe(true);
+  });
+
+  it('гостевой Codex с настоящим PTY (G34) монтирует TerminalSurface и делает pty.attach вместо журнала', async () => {
+    guestWork('codex');
+    renderWork();
+    await flush();
+    expect(terminalSurfaces.has(refKey(refOf('g')))).toBe(true);
+    expect(attachCount('g')).toBe(1);
+    expect(xtermMock.constructed).toBe(1);
+    // Подписка на ленту — только в виде Chat; терминальная позиция её не держит.
+    expect(bridge.calls.some((call) => call.method === 'feed.snapshot' && (call.params as { ref: { sessionId: string } }).ref.sessionId === 'g')).toBe(false);
   });
 
   it('гостевой Claude с настоящим PTY сохраняет поверхность терминала', async () => {

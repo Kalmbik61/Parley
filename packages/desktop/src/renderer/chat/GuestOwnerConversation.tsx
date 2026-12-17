@@ -137,15 +137,17 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
   const writable = live && !failed && status?.state !== 'closed' && status?.state !== 'revoked' && status?.result.state === 'none' && status.continuation.available;
   // Гостевая сессия без PTY (G32): сохранённая позиция «Terminal» — журнал и активность владельца,
   // а не пустой xterm; в чат возвращаются без потери черновика (колонка чата остаётся смонтированной).
+  // Гостевой Codex с G34 — с настоящим PTY: журнала нет, терминалом владеет `TerminalSurface`.
   const family = useProvidersStore((state) => state.providers.find((entry) => entry.id === provider)?.family ?? null);
   const structured = guestProviderWithoutPty(provider, family);
   const journal = tab.view === 'terminal' && structured;
   // Один статусный блок на обе вкладки (G32b): поле `agent` типизировано в @parley/protocol.
   const agent = status?.agent ?? null;
-  // Подсказка о следующем шаге — только для структурированной сессии без PTY: у Claude/GLM с настоящим
-  // PTY хост тоже не шлёт agent, и подсказка журнала там неуместна.
+  // Подсказка о следующем шаге — для структурированной сессии без PTY и для гостевого Codex с PTY,
+  // когда хост присылает поле agent (G34): у Claude/GLM с настоящим PTY хост agent не шлёт, и без
+  // него подсказка журнала там неуместна.
   const closed = status?.state === 'closed';
-  const agentHint = !structured || failed || status === null ? null
+  const agentHint = failed || status === null || (!structured && agent === null) ? null
     : agent?.state === 'stopped' || !writable ? closed ? S.chat.guestJournal.hintClosedResume : S.chat.guestJournal.hintResume
       : agent !== null && agent.issue !== undefined ? S.chat.guestJournal.afterIssue
         : agent === null ? S.chat.guestJournal.hintSend : null;

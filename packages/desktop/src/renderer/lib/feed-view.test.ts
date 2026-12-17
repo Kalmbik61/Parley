@@ -9,7 +9,7 @@ import { FEED_MIN_VERSION, KIMI_SHARED_TERMINAL_FEATURE } from '@parley/protocol
 import type { SessionRef } from '@parley/protocol';
 import type { ActivityEntry } from '../store/activity.js';
 import { makeActivity } from '../test-utils/work-fixtures.js';
-import { effectiveView, feedUnavailableReason, feedAvailability, feedAvailable, feedAvailableNow, sessionStarted, sessionStartedOrUnknown } from './feed-view.js';
+import { effectiveView, feedUnavailableReason, feedAvailability, feedAvailable, feedAvailableNow, guestProviderWithoutPty, sessionStarted, sessionStartedOrUnknown } from './feed-view.js';
 import { useHostStore } from '../store/host.js';
 import { useProvidersStore } from '../store/providers.js';
 
@@ -202,6 +202,21 @@ describe('effectiveView — started неизвестен до снимка ак�
   it('вид недоступен — терминал и при неизвестном started; доступность неизвестна — null', () => {
     expect(effectiveView({}, false, null)).toBe('terminal');
     expect(effectiveView({ view: 'chat' }, null, null)).toBeNull();
+  });
+});
+
+describe('guestProviderWithoutPty', () => {
+  it('гостевой Codex с G34 — с настоящим PTY, как Claude и GLM; прочие структурированные — без PTY', () => {
+    expect(guestProviderWithoutPty('codex', null)).toBe(false);
+    expect(guestProviderWithoutPty('codex', 'codex')).toBe(false);
+    expect(guestProviderWithoutPty('custom-codex', 'codex')).toBe(false);
+    expect(guestProviderWithoutPty('claude', null)).toBe(false);
+    expect(guestProviderWithoutPty('glm', 'claude')).toBe(false);
+    expect(guestProviderWithoutPty('qwen', 'qwen')).toBe(true);
+    expect(guestProviderWithoutPty('kimi', null)).toBe(true);
+    expect(guestProviderWithoutPty('grok', null)).toBe(true);
+    expect(guestProviderWithoutPty('opencode', 'opencode')).toBe(true);
+    expect(guestProviderWithoutPty('custom-x', null)).toBe(true);
   });
 });
 

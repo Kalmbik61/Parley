@@ -121,13 +121,14 @@ export function effectiveView(
 }
 
 /**
- * Гостевые сессии структурированных провайдеров (G25: Codex, Kimi, Qwen, Grok, OpenCode, свои endpoints)
- * живут без PTY. Гостевой Claude и GLM на Claude Code — с прежним интерактивным PTY. Семейство записи
- * провайдера; пока сведения не загружены (`null`), не-Claude провайдер считается структурированным —
- * пустой xterm хуже журнала без терминала.
+ * Гостевые сессии структурированных провайдеров (G25: Kimi, Qwen, Grok, OpenCode, свои endpoints)
+ * живут без PTY. Гостевой Claude и GLM на Claude Code — с прежним интерактивным PTY; гостевой Codex
+ * с G34 тоже получает настоящий PTY хоста. Семейство записи провайдера; пока сведения не загружены
+ * (`null`), прочий не-Claude провайдер считается структурированным — пустой xterm хуже журнала без
+ * терминала.
  */
 export function guestProviderWithoutPty(provider: string, family: string | null | undefined): boolean {
-  return provider !== 'claude' && provider !== 'glm' && family !== 'claude';
+  return provider !== 'claude' && provider !== 'glm' && provider !== 'codex' && family !== 'claude' && family !== 'codex';
 }
 
 /**

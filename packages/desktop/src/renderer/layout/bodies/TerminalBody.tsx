@@ -51,6 +51,7 @@ export function TerminalBody({ workKey, tab, session, sessionRef, active, bridge
   const grokState = useGrokState(bridge, sessionRef, grok && available === true && !grokShared);
   // Гостевая сессия структурированного провайдера без PTY (G32): позиция «Terminal» — журнал и
   // активность владельца внутри `GuestOwnerConversation`, поверхность xterm не монтируется никогда.
+  // Гостевой Codex с G34 — с настоящим PTY, как Claude: вид решает `effectiveView`.
   const guestNoPty = useGuestWithoutPty(session);
   const view = guestNoPty ? guestOwnerView(tab) : effectiveView(tab, available, started);
   const key = refKey(sessionRef);
