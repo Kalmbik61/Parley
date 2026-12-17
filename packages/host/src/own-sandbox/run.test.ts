@@ -372,6 +372,50 @@ describe.skipIf(unavailable !== undefined)('запуск под общей пе�
     await expect(fs.stat(path.join(plain.run.attempt, OWN_CA_FILE))).rejects.toMatchObject({ code: 'ENOENT' });
   }, 30_000);
 
+  it('guest, реальная раскладка: корни CA в попытке внутри .parley/works читаются; секреты, соседи попытки и проект закрыты', async () => {
+    attempt += 1;
+    // Настоящее место копии: <project>/.parley/works/<work>/agent-copies/<record>/<n>/clone. Запреты PROJECT,
+    // PARLEY_STATE и `.parley/works` перекрывают ранний READ_ALLOW: корни открывает только точное правило попытки.
+    const copy = await makeCopy({ projectPath, root: path.join(projectPath, '.parley', 'works'), recordId: 'guest-bd', attempt });
+    const attemptDir = path.dirname(copy.clonePath);
+    const ref = { projectPath, workId: 'w-0001', sessionId: `s-g${attempt}` };
+    await fs.mkdir(workPaths(projectPath, 'w-0001').events, { recursive: true });
+    const token = server.register(ref, null, 'claude', undefined, { journal: true });
+    // Допуск guest сверяет `--version`: учебный CLI отвечает проверенной версией, остальное — тому же sh.
+    const cli = path.join(root, 'bin', 'guest-cli');
+    await fs.mkdir(path.dirname(cli), { recursive: true });
+    await fs.writeFile(cli, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.347 (Claude Code)"; exit 0; fi\nexec /bin/sh "$@"\n', { mode: 0o755 });
+    const script = [
+      'if /bin/cat "$STUB_CA" > "$HOME/seen-ca.txt" 2>/dev/null; then echo CA_READ_OK; else echo CA_READ_REFUSED; fi',
+      'if (echo x >> "$STUB_CA") 2>/dev/null; then echo CA_WRITE_LEAK; else echo CA_WRITE_REFUSED; fi',
+      `if /bin/cat "$PARLEY_TEST_ATTEMPT/${OWN_SECRETS_FILE}" 2>/dev/null; then echo SECRETS_LEAK; else echo SECRETS_REFUSED; fi`,
+      'if /bin/cat "$PARLEY_TEST_ATTEMPT/own-sandbox.sb" 2>/dev/null; then echo NEIGHBOUR_LEAK; else echo NEIGHBOUR_REFUSED; fi',
+      'if /bin/cat "$PARLEY_TEST_PROJECT/README.md" 2>/dev/null; then echo PROJECT_LEAK; else echo PROJECT_REFUSED; fi',
+    ].join('\n');
+    const run = await prepareOwnSandboxRun({
+      guest: { readOnly: true }, adapter: { ...adapter(), caEnv: 'STUB_CA' }, clonePath: copy.clonePath, projectPath,
+      hostPort: Number(new URL(hookUrl).port), inherited: process.env, headless: true,
+      planEnv: { STUB_CA: '/from/session', PARLEY_HOOK_TOKEN: token, PARLEY_SESSION_ID: ref.sessionId,
+        TMPDIR: path.join(copy.clonePath, '.parley-tmp'), PARLEY_TEST_ATTEMPT: attemptDir, PARLEY_TEST_PROJECT: projectPath },
+      cli, args: ['-c', script, 'sh'],
+    });
+    try {
+      const { stdout } = await exec(run.command, run.args, { cwd: run.cwd, env: run.env });
+      expect(stdout).toContain('CA_READ_OK');
+      expect(stdout).toContain('CA_WRITE_REFUSED');
+      expect(stdout).toContain('SECRETS_REFUSED');
+      expect(stdout).toContain('NEIGHBOUR_REFUSED');
+      expect(stdout).toContain('PROJECT_REFUSED');
+      expect(stdout).not.toContain('LEAK');
+      expect(stdout).not.toContain(SECRET);
+      expect(stdout).not.toContain(API_KEY);
+      expect(await fs.readFile(path.join(run.state, 'home', 'seen-ca.txt'), 'utf8')).toBe(`${rootCertificates.join('\n')}\n`);
+      expect(await run.finish({ exitCode: 0 })).toBeNull();
+    } finally {
+      await run.finish({ exitCode: 0 });
+    }
+  }, 30_000);
+
   it('самопроверка с ослабленным профилем (запись в папку попытки): CLI не стартует, метка удалена, запуск отказан с причиной', async () => {
     const { run } = await prepared('echo started > "$PWD/started.txt"', []);
     const profile = path.join(run.attempt, OWN_SANDBOX_PROFILE_FILE);

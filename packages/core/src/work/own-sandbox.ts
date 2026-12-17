@@ -44,6 +44,13 @@ export interface OwnSandboxInput {
   /** Явный запретный список чтения (Р7): идёт последним и побеждает белый список. */
   readDeny: readonly string[];
   /**
+   * Точные файлы и папки попытки, которые хост подготовил для CLI этой попытки (корни CA, держимый вход, фиксированные
+   * настройки адаптера). Гостевой профиль открывает их после запретов PROJECT, PARLEY_STATE и `.parley/works`: иначе в
+   * настоящей раскладке копии внутри `project/.parley/works/...` CLI не читает их (EPERM). Только гость; каждый путь —
+   * строго внутри `attempt`, вне `copy` и `state`; запретный список побеждает и их.
+   */
+  guestFiles?: readonly string[];
+  /**
    * Проект-источник: закрыт на чтение целиком, и вне дома тоже (вложенные `.env`, код, история). Белый список может открыть
    * его части: в разработке код Parley для сервера MCP лежит в рабочей копии Parley, а она сама бывает проектом.
    */
@@ -232,6 +239,8 @@ interface ProfileShape {
   allow: number;
   deny: number;
   previewLinks?: number;
+  /** Точные файлы и папки попытки для CLI (`GUEST_FILE_<i>`): открываются после запретов проекта и состояния. */
+  guestFiles: number;
   /** Пути белого списка внутри папки состояния Parley (`READ_INNER_<i>`): открываются обратно после её закрытия. */
   inner: number;
   providerPort: boolean;
@@ -335,6 +344,7 @@ ${shape.previewLinks ? `(allow file-read-data file-read-metadata${params('litera
 ${shape.guest.previewPort === undefined ? '' : `(allow file-read* (literal (param "PREVIEW_PRELOAD")))
 (allow file-read-metadata (path-ancestors (param "PREVIEW_SOCKET")))
 (allow file-read* file-write* (literal (param "PREVIEW_SOCKET")))` }
+${shape.guestFiles ? `(allow file-read*                       ; exact files of this attempt prepared by the host for the CLI: CA roots, the held login, fixed settings; reopened after the project and state denies${params('subpath', 'GUEST_FILE', shape.guestFiles)})` : ''}
 ${denyCount ? `(deny file-read*${params('subpath', 'READ_DENY', denyCount)})` : ''}
 `}
 
@@ -379,7 +389,7 @@ ${shape.guest?.previewPort === undefined ? `; --- network (R6): only the host ch
  * необязательными правилами. Меняется с любым правилом профиля и не зависит от путей (они уходят только в `-D`).
  */
 export const OWN_SANDBOX_PROFILE_VERSION = createHash('sha256')
-  .update(profileText({ allow: 1, deny: 1, inner: 1, providerPort: true, tty: true, project: true, parleyState: true }))
+  .update(profileText({ allow: 1, deny: 1, guestFiles: 0, inner: 1, providerPort: true, tty: true, project: true, parleyState: true }))
   .digest('hex').slice(0, 16);
 
 /**
@@ -444,6 +454,19 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
     if (inside(real, attempt)) throw new Error(`own sandbox: readDeny ${JSON.stringify(entry)} covers the attempt folder`);
     if (!readDeny.includes(real)) readDeny.push(real);
   }
+  // Точные файлы попытки для CLI: строго внутри неё, вне копии и state; запретный список побеждает и их. Профилю
+  // preview они не передаются: процесс сайта не получает файлов из папки попытки.
+  if (input.guestFiles !== undefined && input.guest === undefined) throw new Error('own sandbox: guest files need the guest profile');
+  if ((input.guestFiles?.length ?? 0) > 0 && input.guest?.previewPort !== undefined) throw new Error('own sandbox: guest files are not for the preview profile');
+  const guestFiles: string[] = [];
+  for (const entry of input.guestFiles ?? []) {
+    const real = await required('guest file', entry);
+    if (!strictlyInside(attempt, real) || inside(copy, real) || inside(state, real)) {
+      throw new Error('own sandbox: guest files must lie in the attempt folder, outside the copy and state');
+    }
+    if (readDeny.some(denied => inside(denied, real))) throw new Error('own sandbox: guest files must not reopen a denied path');
+    if (!guestFiles.includes(real)) guestFiles.push(real);
+  }
   // Проект и состояние Parley закрываются целиком, попытка внутри открывается обратно. Папка, в которой лежат системные,
   // закрыла бы саму систему: CLI не стартует с непонятной причиной.
   const closed = async (name: string, value: string | undefined): Promise<string | undefined> => {
@@ -486,6 +509,7 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
     ...readAllow.map((value, i): [string, string] => [`READ_ALLOW_${i}`, value]),
     ...previewLinks.map((value, i): [string, string] => [`PREVIEW_LINK_${i}`, value]),
     ...readDeny.map((value, i): [string, string] => [`READ_DENY_${i}`, value]),
+    ...(input.guest === undefined ? [] : guestFiles.map((value, i): [string, string] => [`GUEST_FILE_${i}`, value])),
     ...(project === undefined ? [] : [['PROJECT', project] as [string, string]]),
     ...(parleyState === undefined ? [] : [['PARLEY_STATE', parleyState] as [string, string]]),
     ...inner.map((value, i): [string, string] => [`READ_INNER_${i}`, value]),
@@ -507,7 +531,7 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
       : ['/bin/sh', '-c', `${INPUT_FILE_STEP}\n${OWN_SANDBOX_TTY_WRAPPER}`, 'sh', inputFile, ...sandboxArgs];
   const text = profileText({
     ...(input.guest === undefined ? {} : { guest: input.guest }),
-    allow: readAllow.length, deny: readDeny.length, inner: inner.length, providerPort: input.providerPort !== undefined,
+    allow: readAllow.length, deny: readDeny.length, guestFiles: guestFiles.length, inner: inner.length, providerPort: input.providerPort !== undefined,
     previewLinks: previewLinks.length,
     tty: input.tty !== undefined, project: project !== undefined, parleyState: parleyState !== undefined,
   });

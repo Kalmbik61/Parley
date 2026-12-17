@@ -19,12 +19,15 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest Codex app-serve
     root = await realpath(await mkdtemp(path.join(tmpdir(), 'guest-codex-live-')));
     const home = path.join(root, 'native-home');
     const projectPath = path.join(root, 'source');
-    const clone = path.join(root, 'attempt', 'clone');
-    await mkdir(path.join(home, '.codex'), { recursive: true }); await mkdir(projectPath); await mkdir(clone, { recursive: true });
+    await mkdir(path.join(home, '.codex'), { recursive: true }); await mkdir(projectPath);
     await writeFile(path.join(home, '.codex', 'auth.json'), fakeCodexLogin(), { mode: 0o600 });
-    await writeFile(path.join(clone, 'tracked.txt'), 'original');
     vi.stubEnv('PARLEY_HOME', path.join(root, 'parley-home'));
     const work = await createWork(projectPath, { title: 'Synthetic Codex guest' });
+    // Настоящее место копии: <project>/.parley/works/<work>/agent-copies/<copy>/<attempt>/clone. Запреты PROJECT,
+    // PARLEY_STATE и `.parley/works` перекрывают ранний READ_ALLOW: корни для CLI открывает профиль точечно.
+    const clone = path.join(projectPath, '.parley', 'works', work.work.id, 'agent-copies', 'guest-synthetic', '1', 'clone');
+    await mkdir(clone, { recursive: true });
+    await writeFile(path.join(clone, 'tracked.txt'), 'original');
     const sessionId = await createPendingSession(projectPath, work.work.id, { provider: 'codex', label: 'Synthetic', task: '',
       role: { source: 'builtin', name: readOnly ? 'planner' : 'executor' },
       workspace: { kind: 'clone', path: clone, branch: 'parley/guest/synthetic', sha: 'a'.repeat(40) } });

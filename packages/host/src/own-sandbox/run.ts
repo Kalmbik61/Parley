@@ -656,10 +656,15 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
       readAllow: input.guest === undefined
         ? [...ownToolReadAllow(home), ...input.adapter.readAllow(home), ...(gitDir === undefined ? [] : [gitDir]), ...(input.extraRead ?? [])]
         : [cli, await fs.realpath(process.execPath), ...input.adapter.readAllow(home),
-          ...(input.adapter.caEnv === undefined ? [] : [path.join(attempt, OWN_CA_FILE)]),
-          ...(input.adapter.login.held !== undefined && input.adapter.login.held.delivery !== 'writer' ? [path.join(attempt, OWN_LOGIN_DIR)] : []),
-          ...(seed?.fixed ?? []).map(file => path.join(attempt, path.basename(file.name))),
           ...(gitDir === undefined ? [] : [path.join(gitDir, 'git')]), ...(input.extraRead ?? [])],
+      // Подготовленные для CLI файлы попытки: корни, держимый вход и фиксированные настройки лежат рядом с копией и
+      // state, поэтому запреты PROJECT, PARLEY_STATE и `.parley/works` перекрывают ранний READ_ALLOW. Профиль открывает
+      // их точечно, после запретов (GUEST_FILE): настоящая копия внутри `project/.parley/works/...` иначе не читает их.
+      ...(input.guest === undefined ? {} : { guestFiles: [
+        ...(input.adapter.caEnv === undefined ? [] : [path.join(attempt, OWN_CA_FILE)]),
+        ...(input.adapter.login.held !== undefined && input.adapter.login.held.delivery !== 'writer' ? [path.join(attempt, OWN_LOGIN_DIR)] : []),
+        ...(seed?.fixed ?? []).map(file => path.join(attempt, path.basename(file.name))),
+      ] }),
       ...(token === undefined ? {} : { inputFile: tokenFile }),
       readDeny, project: input.projectPath, parleyState: stateDir(input.projectPath),
       profileFile: path.join(attempt, OWN_SANDBOX_PROFILE_FILE),
