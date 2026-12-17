@@ -296,6 +296,17 @@ describe('ChatToolbar — CLI status in Chat and Terminal', () => {
     expect(screen.queryByText(label)).toBeNull();
   });
 
+  it('гостевая сессия без PTY (G32): пункт позиции Terminal подписан журналом', () => {
+    const ref = { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' };
+    const session = makeSession(ref.sessionId, 'Guest', { provider: 'codex', guest: { state: 'shared' } });
+    const layout = openTab(emptyLayout(), { kind: 'terminal', id: 'terminal:s-01', sessionId: ref.sessionId }, 'active');
+    useLayoutStore.setState({ layouts: { '/tmp/proj w-01': layout } });
+    useWorksStore.setState({ entries: [makeWork(ref.workId, { projectPath: ref.projectPath, sessions: [session] })] });
+    render(<ChatToolbar workKey="/tmp/proj w-01" tabId="terminal:s-01" view="terminal" available terminalLabel={S.chat.guestJournal.segment.journal} provider="codex" />);
+    expect(screen.getByText('Journal')).toBeTruthy();
+    expect(screen.queryByText(S.chat.segment.terminal)).toBeNull();
+  });
+
   it.each([null, 'done', 'failed'] as const)('shows live Codex compaction after prior result %s, replays and clears it', (result) => {
     setAppLocale('en');
     const ref = { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' };

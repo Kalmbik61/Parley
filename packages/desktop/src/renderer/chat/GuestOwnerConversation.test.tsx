@@ -36,6 +36,7 @@ let bridge: ReturnType<typeof createFakeBridge>;
 let status: Awaited<ReturnType<ParleyBridge['guest']['status']>>;
 let request: ReturnType<typeof vi.fn>;
 const view = () => <GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="claude" />;
+const structuredView = () => <GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="codex" />;
 
 beforeEach(() => {
   conversation.props = null;
@@ -239,4 +240,117 @@ it('rejects owner writes after revoke even when continuation is reported availab
   const response = await conversation.props!.exchange({ type: 'chat.send', clientMsgId: 'blocked', text: 'Synthetic', attachmentIds: [] });
   expect(response).toEqual({ type: 'guest.error', code: 'unavailable' });
   expect(request).not.toHaveBeenCalled();
+});
+
+describe('структурированный агент без PTY (G32)', () => {
+  it('показывает работу агента в чате без переключения в журнал', async () => {
+    status = { ...status, agent: { state: 'working' } } as typeof status;
+    render(view());
+    await screen.findByTestId('owner-conversation');
+    const banner = screen.getByTestId('guest-agent-status');
+    expect(banner.textContent).toContain('Agent is working');
+    expect(banner.textContent).not.toContain('Reason');
+  });
+
+  it('объясняет остановку агента и предлагает завершить и возобновить сессию', async () => {
+    status = { ...status, agent: { state: 'stopped', issue: 'network' } } as typeof status;
+    render(structuredView());
+    await screen.findByTestId('owner-conversation');
+    const banner = screen.getByTestId('guest-agent-status');
+    expect(banner.textContent).toContain('Agent stopped');
+    expect(banner.textContent).toContain('network failure');
+    // Остановленный агент не подаётся как «соединение готово»: нужно завершить и возобновить сессию.
+    expect(banner.textContent).toContain('Finish the session and resume it to continue.');
+    expect(banner.textContent).not.toContain('ready');
+  });
+
+  it('при уже закрытой сессии предлагает только возобновить', async () => {
+    status = { ...status, state: 'closed', closedSeq: 4, result: { state: 'published', branch: 'guest/synthetic' }, agent: { state: 'stopped', issue: 'network' } } as typeof status;
+    render(structuredView());
+    await screen.findByTestId('owner-conversation');
+    const banner = screen.getByTestId('guest-agent-status');
+    expect(banner.textContent).toContain('Agent stopped');
+    expect(banner.textContent).toContain('The session is closed — resume it to continue.');
+  });
+
+  it('при подтверждённом сбое готового агента разрешает повторную ручную отправку', async () => {
+    status = { ...status, agent: { state: 'ready', issue: 'network' } } as typeof status;
+    render(structuredView());
+    await screen.findByTestId('owner-conversation');
+    const banner = screen.getByTestId('guest-agent-status');
+    expect(banner.textContent).toContain('Agent is ready');
+    expect(banner.textContent).toContain('network failure');
+    expect(banner.textContent).toContain('ready — you can send the next message.');
+  });
+
+  it('подсказывает ручную отправку structured-сессии, когда хост не шлёт поле agent (старый хост)', async () => {
+    render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="codex" />);
+    await screen.findByTestId('owner-conversation');
+    const banner = screen.getByTestId('guest-agent-status');
+    expect(banner.textContent).toContain('The connection is ready — you can send the next message in Chat.');
+    expect(banner.textContent).not.toContain('Reason');
+  });
+
+  it('не показывает подсказку журнала у Claude с настоящим PTY без поля agent', async () => {
+    render(view());
+    await screen.findByTestId('owner-conversation');
+    expect(screen.queryByTestId('guest-agent-status')).toBeNull();
+  });
+
+  it('сохранённая позиция Terminal открывает журнал, а чат остаётся смонтированным с черновиком', async () => {
+    conversation.real = true;
+    status = { ...status, state: 'shared', sharedSeq: 2 };
+    const rendered = render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="codex" />);
+    const message = await screen.findByRole('textbox', { name: 'Message' });
+    fireEvent.change(message, { target: { value: 'Draft kept across the journal' } });
+    // Переход в сохранённую терминальную позицию: журнал виден, чат скрыт, но не размонтирован.
+    rendered.rerender(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'terminal' }} visible live bridge={bridge} provider="codex" />);
+    expect(screen.getByTestId('guest-owner-journal')).toBeTruthy();
+    expect(conversation.props).not.toBeNull();
+    expect(conversation.props?.visible).toBe(false);
+    expect(rendered.container.querySelector('.hidden')).not.toBeNull();
+    expect((rendered.container.querySelector('textarea') as HTMLTextAreaElement | null)?.value).toBe('Draft kept across the journal');
+    // Возврат в чат — черновик на месте, журнал убран.
+    rendered.rerender(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="codex" />);
+    expect(screen.queryByTestId('guest-owner-journal')).toBeNull();
+    expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('Draft kept across the journal');
+  });
+
+  it('держит одну подпись «Journal» в обеих позициях переключателя структурированной сессии', async () => {
+    const rendered = render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="codex" />);
+    await screen.findByTestId('owner-conversation');
+    const toolbar = () => within(screen.getByTestId('chat-toolbar'));
+    expect(toolbar().getByText('Chat')).toBeTruthy();
+    expect(toolbar().getByText('Journal')).toBeTruthy();
+    rendered.rerender(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'terminal' }} visible live bridge={bridge} provider="codex" />);
+    expect(screen.getByTestId('guest-owner-journal')).toBeTruthy();
+    expect(toolbar().getByText('Chat')).toBeTruthy();
+    expect(toolbar().getByText('Journal')).toBeTruthy();
+    // Гостевой Claude с настоящим PTY сохраняет прежнюю подпись.
+    rendered.rerender(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'chat' }} visible live bridge={bridge} provider="claude" />);
+    expect(toolbar().getByText('Terminal')).toBeTruthy();
+    expect(screen.queryByTestId('guest-owner-journal')).toBeNull();
+  });
+
+  it('открытый сразу журнал показывает прерванный ход из истории при пустой ленте и без agent', async () => {
+    conversation.real = true;
+    status = { ...status, state: 'shared', sharedSeq: 2 };
+    request.mockImplementation(async ({ message }: { message: GuestClientMessage }): Promise<GuestServerMessage> => {
+      if (message.type === 'chat.history') {
+        return { type: 'chat.history', messages: [
+          { type: 'chat.message', id: 'ask', seq: 1, text: 'Fix the pickup form', author: { kind: 'owner', name: 'Owner' }, attachmentIds: [], delivery: 'done' },
+          { type: 'chat.message', id: 'half', seq: 2, text: 'Changed the form handler', author: { kind: 'agent', name: 'Agent' }, attachmentIds: [], delivery: 'interrupted' },
+        ], nextSeq: 2, hasMore: false };
+      }
+      return { type: 'chat.ack', clientMsgId: 'client', id: 'accepted', seq: 3 };
+    });
+    render(<GuestOwnerConversation sessionRef={{ ...REF }} workKey="synthetic" tab={{ kind: 'terminal', id: 'test', sessionId: REF.sessionId, view: 'terminal' }} visible live bridge={bridge} provider="codex" />);
+    await waitFor(() => expect(screen.getAllByTestId('guest-journal-row').length).toBe(2));
+    // Скрытый чат тоже смонтирован — исход «Interrupted» читаем и в журнале.
+    expect(screen.getAllByText('Interrupted').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Changed the form handler').length).toBeGreaterThan(0);
+    // Поля agent нет — общий блок подсказывает про ручную отправку; второй запрос истории не делает.
+    expect(screen.getByTestId('guest-agent-status').textContent).toContain('ready');
+    expect(request.mock.calls.every(([input]) => input.message.type === 'chat.history')).toBe(true);
+  });
 });

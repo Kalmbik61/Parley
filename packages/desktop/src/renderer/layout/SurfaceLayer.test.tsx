@@ -292,6 +292,54 @@ describe('SurfaceLayer — реестр terminalSurfaces (тест 5)', () => {
   });
 });
 
+describe('SurfaceLayer — гостевая сессия без PTY (G32)', () => {
+  const FEED_METHODS = [...REQUIRED_METHODS, 'feed.snapshot', 'feed.subscribe', 'feed.unsubscribe'];
+  let disposeFeed: () => void = () => {};
+
+  beforeEach(() => {
+    resetFeedStoreForTests();
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.3.0', methods: FEED_METHODS } });
+    bridge.setHandler('feed.subscribe', () => ({ ok: true }));
+    bridge.setHandler('feed.unsubscribe', () => ({ ok: true }));
+    bridge.setHandler('feed.snapshot', () => ({ items: [], revision: 0, schemaVersion: 1, mode: null }));
+    useActivityStore.setState({ byRef: activityMap([makeActivity(refOf('g'), 'idle')]), loaded: true });
+    disposeFeed = useFeedStore.getState().init(bridge);
+    useProvidersStore.setState({ providers: [{ id: 'codex', label: 'Codex', available: true, version: '1.0.0', limits: null }], loaded: true });
+  });
+
+  afterEach(() => {
+    disposeFeed();
+    resetFeedStoreForTests();
+    useActivityStore.setState({ byRef: {}, loaded: false });
+    useHostStore.setState({ status: { state: 'connecting' } });
+    useProvidersStore.setState({ providers: [], loaded: false });
+  });
+
+  function guestWork(provider: string): void {
+    const guest: WorkSession = { ...session('g', 'гость'), provider: provider as WorkSession['provider'], guest: { state: 'shared' } };
+    useWorksStore.setState({ entries: [entry([guest])], branches: {}, loading: false, error: null });
+    setLayout({ type: 'group', id: 'g1', tabs: [{ kind: 'terminal', id: 'terminal:g', sessionId: 'g', view: 'terminal' }], activeTabId: 'terminal:g' }, 'g1');
+  }
+
+  it('позиция Terminal не монтирует xterm и не делает pty.attach, но держит подписку на ленту', async () => {
+    guestWork('codex');
+    renderWork();
+    await flush();
+    expect(terminalSurfaces.has(refKey(refOf('g')))).toBe(false);
+    expect(attachCount('g')).toBe(0);
+    expect(xtermMock.constructed).toBe(0);
+    expect(bridge.calls.some((call) => call.method === 'feed.snapshot' && (call.params as { ref: { sessionId: string } }).ref.sessionId === 'g')).toBe(true);
+  });
+
+  it('гостевой Claude с настоящим PTY сохраняет поверхность терминала', async () => {
+    guestWork('claude');
+    renderWork();
+    await flush();
+    expect(terminalSurfaces.has(refKey(refOf('g')))).toBe(true);
+    expect(attachCount('g')).toBe(1);
+  });
+});
+
 describe('SurfaceLayer — стабильный sessionRef (раунд fix-main-r1, п.5)', () => {
   it('перерисовка слоя с тем же ref не переустанавливает слушатель paste поверхности', async () => {
     const add = vi.spyOn(HTMLElement.prototype, 'addEventListener');

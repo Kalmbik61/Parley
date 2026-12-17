@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Lock } from 'lucide-react';
 import { refKey, type SessionRef } from '@parley/protocol';
-import type { GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
+import type { GuestChatMessage, GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { appI18n } from '../../shared/app-locale.js';
+import { S } from '../../shared/strings.js';
+import { guestProviderWithoutPty } from '../lib/feed-view.js';
+import { useProvidersStore } from '../store/providers.js';
 import type { TerminalTab } from '../lib/feed-view.js';
 import { useUiStore } from '../store/ui.js';
 import { GuestAccessBar } from '../components/dialogs/GuestAccess.js';
@@ -11,6 +14,7 @@ import { ChatEnvContext, type ChatEnv } from './chat-env.js';
 import { ChatToolbar } from './ChatToolbar.js';
 import { FeedList } from './FeedList.js';
 import { GuestConversation } from './GuestConversation.js';
+import { GuestOwnerJournal } from './GuestOwnerJournal.js';
 import { ImagePreviewHost } from './ImagePreview.js';
 import { useFeedStore } from './store.js';
 import { useFeed } from './use-feed.js';
@@ -29,6 +33,7 @@ interface Props {
   live: boolean;
 }
 const NO_ITEMS: readonly never[] = [];
+const NO_MESSAGES: readonly GuestChatMessage[] = [];
 const unavailable = (): GuestServerMessage => ({ type: 'guest.error', code: 'unavailable' });
 
 /** The owner reads the full G10 journal; raw tools and approval controls stay local. */
@@ -44,6 +49,12 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
   const language = appI18n.locale;
   const ru = language === 'ru';
   const feed = useFeed(sessionRef);
+  const [journalMessages, setJournalMessages] = useState<readonly GuestChatMessage[]>(NO_MESSAGES);
+  const [journalBusy, setJournalBusy] = useState(false);
+  const acceptHistory = useCallback((messages: readonly GuestChatMessage[], busy: boolean): void => {
+    setJournalMessages(messages);
+    setJournalBusy(busy);
+  }, []);
   const localItems = useMemo(() => (feed?.items ?? NO_ITEMS).filter(item => item.kind !== 'prompt' && item.kind !== 'text' && item.kind !== 'turn'), [feed?.items]);
   const env = useMemo<ChatEnv>(() => ({ bridge, sessionRef: scope.ref, provider, workKey, tabId: tab.id,
     readOnly: !live, cardsInTerminal: feed?.decisions === 'terminal' }), [bridge, scope, provider, workKey, tab.id, live, feed?.decisions]);
@@ -124,30 +135,67 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
   }, [bridge, scope, phase, transportRevision]);
 
   const writable = live && !failed && status?.state !== 'closed' && status?.state !== 'revoked' && status?.result.state === 'none' && status.continuation.available;
+  // Гостевая сессия без PTY (G32): сохранённая позиция «Terminal» — журнал и активность владельца,
+  // а не пустой xterm; в чат возвращаются без потери черновика (колонка чата остаётся смонтированной).
+  const family = useProvidersStore((state) => state.providers.find((entry) => entry.id === provider)?.family ?? null);
+  const structured = guestProviderWithoutPty(provider, family);
+  const journal = tab.view === 'terminal' && structured;
+  // Один статусный блок на обе вкладки (G32b): поле `agent` типизировано в @parley/protocol.
+  const agent = status?.agent ?? null;
+  // Подсказка о следующем шаге — только для структурированной сессии без PTY: у Claude/GLM с настоящим
+  // PTY хост тоже не шлёт agent, и подсказка журнала там неуместна.
+  const closed = status?.state === 'closed';
+  const agentHint = !structured || failed || status === null ? null
+    : agent?.state === 'stopped' || !writable ? closed ? S.chat.guestJournal.hintClosedResume : S.chat.guestJournal.hintResume
+      : agent !== null && agent.issue !== undefined ? S.chat.guestJournal.afterIssue
+        : agent === null ? S.chat.guestJournal.hintSend : null;
+  const agentDot = agent === null ? '' : agent.state === 'working' ? 'bg-amber-500'
+    : agent.state === 'ready' ? 'bg-emerald-500' : agent.issue === undefined ? 'bg-muted-foreground/50' : 'bg-red-500';
+  const agentState = agent === null ? null : agent.state === 'working' ? S.chat.guestJournal.agentWorking
+    : agent.state === 'ready' ? S.chat.guestJournal.agentReady : S.chat.guestJournal.agentStopped;
   return (
     <div data-testid="guest-owner-chat" className="flex h-full min-h-0 min-w-0 flex-col">
-      <ChatToolbar workKey={workKey} tabId={tab.id} view="chat" available provider={provider} />
+      <ChatToolbar workKey={workKey} tabId={tab.id} view={journal ? 'terminal' : 'chat'} available provider={provider}
+        {...(structured ? { terminalLabel: S.chat.guestJournal.segment.journal } : {})} />
       <GuestAccessBar sessionRef={scope.ref} ownerStatus={failed ? null : status} onStatusChange={acceptStatus} />
+      {agent === null ? (agentHint === null ? null : (
+        <div data-testid="guest-agent-status" role="status" className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
+          <span className="min-w-0 [overflow-wrap:anywhere]">{agentHint}</span>
+        </div>
+      )) : (
+        <div data-testid="guest-agent-status" role="status" className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
+          <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${agentDot}`} />
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {agentState}
+            {agent.issue === undefined ? '' : ` · ${S.chat.guestJournal.reason}: ${S.chat.guestJournal.issue[agent.issue]}`}
+            {agentHint === null ? '' : ` — ${agentHint}`}
+          </span>
+        </div>
+      )}
       {failed ? <p role="alert" className="px-3 py-2 text-sm">{ru ? 'Не удалось проверить границы и доступность чата. Отправка приостановлена.' : 'Could not verify chat boundaries and availability. Sending is paused.'}</p> : null}
       {status === null && !failed ? <p role="status">{ru ? 'Загрузка гостевого чата…' : 'Loading guest conversation…'}</p> : null}
       <div className="flex min-h-0 flex-1 flex-col">
-        {status !== null && status.sharedSeq !== undefined && status.closedSeq !== undefined ? (
-          <div className="min-h-0 flex-1">
-            <GuestConversation key={phase} exchange={exchange} recoverTransport={recoverTransport} language={language} author="owner" visible={visible} disabled={!writable}
-              sharedSeq={status.sharedSeq} closedSeq={status.closedSeq} />
-          </div>
-        ) : null}
-        <ChatEnvContext.Provider value={env}>
-          <details open={localItems.some(item => (item.kind === 'permission' || item.kind === 'question' || item.kind === 'plan') && item.state === 'pending')} data-testid="guest-owner-local-feed" className="group mx-2 mb-2 max-h-[45%] shrink-0 overflow-y-auto rounded-lg border border-dashed border-border">
-            <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden"><Lock className="size-3.5 shrink-0" aria-hidden="true" /><span>{ru ? 'Локальные инструменты и разрешения · только владелец' : 'Local tools and permissions · owner only'}</span><ChevronDown className="ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" /></summary>
-            <div className="flex h-72 min-h-0 flex-col">
-              <ImagePreviewHost bridge={bridge} sessionKey={key} visible={visible}>
-                <FeedList items={localItems} queued={[]} note={feed?.status === 'error' ? (ru ? 'Не удалось загрузить локальную ленту' : 'Could not load local feed') : null}
-                  {...(feed?.status === 'error' ? { onRetry: () => useFeedStore.getState().retry(scope.ref) } : {})} />
-              </ImagePreviewHost>
+        {journal ? <GuestOwnerJournal bridge={bridge} sessionRef={scope.ref} visible={visible} env={env} feed={feed}
+          messages={journalMessages} historyBusy={journalBusy} /> : null}
+        <div className={journal ? 'hidden min-h-0 flex-1 flex-col' : 'flex min-h-0 flex-1 flex-col'}>
+          {status !== null && status.sharedSeq !== undefined && status.closedSeq !== undefined ? (
+            <div className="min-h-0 flex-1">
+              <GuestConversation key={phase} exchange={exchange} recoverTransport={recoverTransport} language={language} author="owner" visible={visible && !journal} disabled={!writable}
+                sharedSeq={status.sharedSeq} closedSeq={status.closedSeq} onHistory={acceptHistory} />
             </div>
-          </details>
-        </ChatEnvContext.Provider>
+          ) : null}
+          <ChatEnvContext.Provider value={env}>
+            <details open={localItems.some(item => (item.kind === 'permission' || item.kind === 'question' || item.kind === 'plan') && item.state === 'pending')} data-testid="guest-owner-local-feed" className="group mx-2 mb-2 max-h-[45%] shrink-0 overflow-y-auto rounded-lg border border-dashed border-border">
+              <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden"><Lock className="size-3.5 shrink-0" aria-hidden="true" /><span>{ru ? 'Локальные инструменты и разрешения · только владелец' : 'Local tools and permissions · owner only'}</span><ChevronDown className="ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" /></summary>
+              <div className="flex h-72 min-h-0 flex-col">
+                <ImagePreviewHost bridge={bridge} sessionKey={key} visible={visible}>
+                  <FeedList items={localItems} queued={[]} note={feed?.status === 'error' ? (ru ? 'Не удалось загрузить локальную ленту' : 'Could not load local feed') : null}
+                    {...(feed?.status === 'error' ? { onRetry: () => useFeedStore.getState().retry(scope.ref) } : {})} />
+                </ImagePreviewHost>
+              </div>
+            </details>
+          </ChatEnvContext.Provider>
+        </div>
       </div>
     </div>
   );

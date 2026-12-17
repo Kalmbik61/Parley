@@ -29,6 +29,8 @@ export interface GuestConversationProps {
   onDraftConsumed?: () => void;
   sharedSeq?: number | null;
   closedSeq?: number | null;
+  /** Владелец (G32b): уже загруженные строки журнала и признак чтения истории — второй запрос не нужен. */
+  onHistory?: (messages: readonly GuestChatMessage[], busy: boolean) => void;
 }
 type Draft = GuestDraftAttachment & { attachmentId: string };
 type Send = Extract<GuestClientMessage, { type: 'chat.send' }>;
@@ -127,7 +129,7 @@ function DeliveryLabel({ value, labels }: { value: NonNullable<GuestChatMessage[
 }
 
 /** Журнал G10; сервер ограничивает гостевую выдачу, обвязка владельца задаёт фазу. */
-export function GuestConversation({ exchange, recoverTransport, language, author, disabled = false, visible = true, draftAttachments = NO_DRAFTS, onDraftConsumed, sharedSeq, closedSeq }: GuestConversationProps): JSX.Element {
+export function GuestConversation({ exchange, recoverTransport, language, author, disabled = false, visible = true, draftAttachments = NO_DRAFTS, onDraftConsumed, sharedSeq, closedSeq, onHistory }: GuestConversationProps): JSX.Element {
   const labels = COPY[language];
   const [messages, setMessages] = useState<GuestChatMessage[]>([]);
   const [outbox, setOutbox] = useState<Outgoing[]>([]);
@@ -166,6 +168,9 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const consumed = useRef(new WeakSet<readonly GuestDraftAttachment[]>());
   const onConsumed = useRef(onDraftConsumed);
   onConsumed.current = onDraftConsumed;
+  const onHistoryRef = useRef(onHistory);
+  onHistoryRef.current = onHistory;
+  const latestHistory = useRef<readonly GuestChatMessage[]>([]);
   const historyRunning = useRef<{ transport: object; token: symbol }>();
   const working = useRef<symbol>();
   const retrying = useRef(false);
@@ -245,6 +250,8 @@ export function GuestConversation({ exchange, recoverTransport, language, author
       setReplyPreview(current => current?.replyTo === nextPreview?.replyTo && current?.text === nextPreview?.text ? current : nextPreview);
       const nextMessages = [...rows.values()].sort((left, right) => left.seq - right.seq);
       setMessages(current => current.length === nextMessages.length && nextMessages.every((item, index) => sameMessage(item, current[index]!)) ? current : nextMessages);
+      latestHistory.current = nextMessages;
+      onHistoryRef.current?.(nextMessages, true);
       setHasMore(more);
       setOutbox(current => {
         const next = current.filter(item => item.serverId === undefined || !rows.has(item.serverId));
@@ -259,7 +266,10 @@ export function GuestConversation({ exchange, recoverTransport, language, author
     } finally {
       if (historyRunning.current?.token === token) {
         historyRunning.current = undefined;
-        if (alive.current) setHistoryBusy(false);
+        if (alive.current) {
+          setHistoryBusy(false);
+          onHistoryRef.current?.(latestHistory.current, false);
+        }
       }
     }
   }, [transport]);

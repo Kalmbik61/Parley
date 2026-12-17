@@ -1139,3 +1139,18 @@ describe('GuestConversation — live reply preview', () => {
     expect(top).toBe(100);
   });
 });
+
+describe('GuestConversation — журнал владельца (G32b)', () => {
+  it('отдаёт уже загруженные строки и завершение чтения через onHistory без второго запроса', async () => {
+    const data = server([
+      { ...row(1, 'Short', 'owner'), author: { kind: 'owner', name: 'Synthetic owner' }, delivery: 'done' },
+      { ...row(2, 'Half answer'), delivery: 'interrupted' },
+    ]);
+    const onHistory = vi.fn();
+    render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={1} onHistory={onHistory} />);
+    await screen.findByText('Short');
+    await waitFor(() => expect(onHistory).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ id: 'server_1' }), expect.objectContaining({ id: 'server_2', delivery: 'interrupted' })], false));
+    expect(data.calls.filter(item => item.type === 'chat.history')).toHaveLength(1);
+  });
+});

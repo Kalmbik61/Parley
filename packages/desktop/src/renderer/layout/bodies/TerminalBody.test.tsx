@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import type { WorkSession } from '@parley/core';
 import { refKey, type SessionRef } from '@parley/protocol';
 import { useChatUiStore } from '../../chat/ui-store.js';
 import { useLayoutStore } from '../store.js';
@@ -27,9 +28,9 @@ const targetId = `chat-draft:${key}`;
 const tab = { kind: 'terminal' as const, id: 't-01', sessionId: 's-01', view: 'terminal' as const };
 let unconfigure: () => void;
 
-function props(provider = 'qwen'): TerminalBodyProps {
+function props(provider = 'qwen', patch: Partial<WorkSession> = {}): TerminalBodyProps {
   const bridge = createFakeBridge();
-  return { workKey: 'work', tab, session: makeSession('s-01', '', { provider }), sessionRef, active: true, bridge, sendDeps: { bridge, session: () => null, openSession: vi.fn() } };
+  return { workKey: 'work', tab, session: makeSession('s-01', '', { provider, ...patch }), sessionRef, active: true, bridge, sendDeps: { bridge, session: () => null, openSession: vi.fn() } };
 }
 
 beforeEach(() => {
@@ -89,4 +90,30 @@ it('cleanup preserves a newer registration with the same id', async () => {
   await dictate();
   expect(insert).toHaveBeenCalledWith('dictated text');
   unregister();
+});
+
+describe('гостевые сессии без PTY (G32)', () => {
+  it('старая сохранённая вкладка Terminal открывает чат владельца, а не пустой терминал', () => {
+    render(<TerminalBody {...props('codex', { guest: { state: 'shared' } })} />);
+    expect(screen.getByTestId('chat-view')).toBeTruthy();
+    expect(screen.queryByTestId('terminal-body')).toBeNull();
+  });
+
+  it('по умолчанию открывает чат, даже пока сессия не стартовала', () => {
+    render(<TerminalBody {...props('opencode', { guest: { state: 'prepared' } })} tab={{ kind: 'terminal', id: 't-01', sessionId: 's-01' }} />);
+    expect(screen.getByTestId('chat-view')).toBeTruthy();
+    expect(screen.queryByTestId('terminal-body')).toBeNull();
+  });
+
+  it('гостевой Claude с настоящим PTY сохраняет терминальную позицию', () => {
+    render(<TerminalBody {...props('claude', { guest: { state: 'shared' } })} />);
+    expect(screen.getByTestId('terminal-body')).toBeTruthy();
+    expect(screen.queryByTestId('chat-view')).toBeNull();
+  });
+
+  it('обычная (не гостевая) сессия Codex сохраняет терминал', () => {
+    render(<TerminalBody {...props('codex')} />);
+    expect(screen.getByTestId('terminal-body')).toBeTruthy();
+    expect(screen.queryByTestId('chat-view')).toBeNull();
+  });
 });
