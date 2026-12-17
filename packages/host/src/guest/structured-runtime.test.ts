@@ -79,6 +79,7 @@ it.each(['codex', 'kimi', 'qwen', 'opencode', 'grok', 'opencode-invalid'] as con
       expect(prepared!.adapter.secretEnv).toContain('OPENCODE_PASSWORD');
     }
     await runtime.waitUntilReady(ref);
+    expect(runtime.agentStatus?.(ref)).toEqual({ state: 'ready' });
     for (let i = 0; i < 2; i++) {
       expect(await runtime.send!(ref, { id: 'synthetic-'+i, author: { kind: 'guest', name: 'Synthetic' }, text: 'SYNTHETIC_REPLY_'+i, attachmentIds: [] })).toBe('submitted');
       await expect.poll(() => events.filter(event => event.hook_event_name === 'Stop').length).toBe(i + 1);
@@ -87,5 +88,7 @@ it.each(['codex', 'kimi', 'qwen', 'opencode', 'grok', 'opencode-invalid'] as con
     expect(terminal).not.toHaveBeenCalled();
     expect(events.filter(event => event.hook_event_name === 'Stop').map(event => event.last_assistant_message).join('\n')).not.toMatch(/HIDDEN_THOUGHT|FOREIGN/);
     expect(events.every(event => event.session_id === plan.providerSessionId)).toBe(true);
+    await run.finish({ exitCode: 0 });
+    expect(runtime.agentStatus?.(ref)).toBeUndefined();
   } finally { await run?.finish({ exitCode: 0 }); await hooks.close(); }
 });
