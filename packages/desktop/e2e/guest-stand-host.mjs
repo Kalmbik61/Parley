@@ -90,8 +90,9 @@ try {
     const hits = lab.hits.slice();
     lab.script([respond]);
     lab.hits.push(...hits);
-    const last = request.messages.at(-1);
-    const blocks = typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : last.content;
+    // A fresh CLI can append a separate user Environment message after the actual prompt.
+    const afterAssistant = request.messages.findLastIndex(message => message.role === 'assistant') + 1;
+    const blocks = request.messages.slice(afterAssistant).flatMap(message => typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content);
     const text = blocks.filter(block => block.type === 'text').map(block => block.text).join('\n');
     const start = text.lastIndexOf('{"type":"parley.guest.turn"');
     let input;

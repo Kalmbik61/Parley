@@ -9,7 +9,7 @@ import { createGuestDemoNetwork } from './guest-demo-network.mjs';
 import { installGuestDemoCabinet, launchGuestDemoBrowser } from './guest-demo-browser.mjs';
 import { stopApp } from './stop-app.js';
 
-export interface GuestDemoOptions { manualDemo?: boolean; guestDist?: string; headless?: boolean; executablePath?: string; locale?: string }
+export interface GuestDemoOptions { manualDemo?: boolean; cabinet?: boolean; guestDist?: string; headless?: boolean; executablePath?: string; locale?: string }
 
 /** Two real, independent clients. Session preparation and invitation remain explicit actions of the caller. */
 export async function startGuestDemo(options: GuestDemoOptions = {}) {
@@ -35,7 +35,7 @@ export async function startGuestDemo(options: GuestDemoOptions = {}) {
       args: [`--ignore-certificate-errors-spki-list=${network.spki}`, main, ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])],
       env: stand.electronEnv,
     });
-    await installGuestDemoCabinet(owner);
+    if (options.cabinet !== false) await installGuestDemoCabinet(owner);
     guest = await launchGuestDemoBrowser(network, { ...options, ...(options.manualDemo ? { locale: 'ru-RU' } : {}) });
     await guest.page.goto(network.webOrigin + '/demo');
     return {
@@ -47,6 +47,8 @@ export async function startGuestDemo(options: GuestDemoOptions = {}) {
         if (url.origin !== network.webOrigin || url.pathname !== '/' || url.search || !url.hash || url.username || url.password) {
           throw new Error('Invitation must belong to this isolated guest demo');
         }
+        // A second invite from / is otherwise only a hash change; the entry module must run again.
+        await guest!.page.goto(network.webOrigin + '/demo');
         const loaded = guest!.page.waitForEvent('domcontentloaded');
         await guest!.page.evaluate((value) => { window.location.replace(value); }, invitation);
         await loaded;

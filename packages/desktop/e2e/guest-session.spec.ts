@@ -140,10 +140,10 @@ for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: '
       const invitation = owner.getByRole('dialog');
       await invitation.getByLabel(/^(Guest name|Имя гостя)$/).fill('Synthetic visitor');
       await invitation.getByLabel(/^(Trusted guest client origin \(HTTPS\)|Доверенный источник гостевого клиента \(HTTPS\))$/).fill(demo.network.webOrigin);
-      await expect(invitation.getByRole('checkbox')).not.toBeChecked();
+      await expect(invitation.getByRole('checkbox', { name: /Open an isolated browser|Открыть изолированный браузер/ })).not.toBeChecked();
       if (browser) {
-        await invitation.getByRole('checkbox').check();
-        await invitation.getByLabel(/^(Starting site URL \(HTTPS, port 443\)|Начальный URL сайта \(HTTPS, порт 443\))$/).fill(CABINET_ORIGIN + '/');
+        await invitation.getByRole('checkbox', { name: /Open an isolated browser|Открыть изолированный браузер/ }).check();
+        await invitation.getByLabel(/^(Starting site URL|Начальный адрес сайта)$/).fill(CABINET_ORIGIN + '/');
       }
       // Always forget the secret before a failure can produce a diagnostic DOM snapshot.
       try {
@@ -220,16 +220,13 @@ for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: '
       await accessBar.getByRole('button', { name: /^(Revoke access|Отозвать доступ)$/ }).click();
       await expect(demo.guest.page.getByRole('status').filter({ hasText: /^Доступ закрыт$/ })).toBeVisible({ timeout: 15_000 });
       await expect(demo.guest.page.getByRole('textbox', { name: 'Сообщение', exact: true })).toHaveCount(0);
-      await expect(accessBar).toContainText(/The conversation is private again|Разговор снова приватный/);
+      await expect(accessBar).toContainText(/Access has ended. Input is disabled|Доступ завершён. Ввод отключён/);
       await expect(chat.getByRole('region', { name: /^(Private conversation|Приватная переписка)$/ })).toBeVisible({ timeout: 10_000 });
-      await expect(chat.getByRole('textbox', { name: /^(Message|Сообщение)$/ })).toBeEnabled({ timeout: 10_000 });
-      const agentReplies = await ownerLog.locator('[data-author="agent"]').count();
-      await send(owner, 'SYNTHETIC_PRIVATE_CONTINUATION');
-      await expect(ownerLog.locator('[data-author="owner"]').filter({ hasText: 'SYNTHETIC_PRIVATE_CONTINUATION' })).toHaveCount(1, { timeout: 15_000 });
-      await expect(ownerLog.locator('[data-author="agent"]')).toHaveCount(agentReplies + 1, { timeout: 45_000 });
-      await expect(ownerLog.locator('[data-author="agent"]').last().locator('p')).not.toBeEmpty();
-      await expect(demo.guest.page.locator('body')).not.toContainText('SYNTHETIC_PRIVATE_CONTINUATION');
-      await accessBar.getByRole('button', { name: /^(Get result|Получить результат)$/ }).click();
+      await expect(chat.getByRole('textbox', { name: /^(Message|Сообщение)$/ })).toBeDisabled({ timeout: 10_000 });
+      await expect(chat.getByRole('button', { name: /^(Send|Отправить)$/ })).toBeDisabled();
+      await expect(ownerLog).toContainText(question);
+      await accessBar.getByRole('button', { name: /^(Finish|Завершить)$/ }).click();
+      await expect(accessBar).toContainText(/Completed|Завершено/, { timeout: 45_000 });
       await expect(accessBar).toContainText(role === 'debugger' ? /Saved to local branch|Сохранено в локальную ветку/ : /No changes|Правок нет/, { timeout: 45_000 });
       const branches = (await git('for-each-ref', '--format=%(refname:short)', 'refs/heads/guest/')).trim().split('\n').filter(Boolean);
       if (role === 'debugger') {
