@@ -3066,8 +3066,12 @@ describe('guest owner IPC', () => {
   const entries = [
     ['availability', 'guest.sessions.availability', { projectPath: '/synthetic', workId: 'w-1', provider: 'claude', role: { source: 'builtin', name: 'planner' } }],
     ['create', 'guest.sessions.create', { projectPath: '/synthetic', workId: 'w-1', provider: 'claude', label: 'Synthetic', prompt: '' }],
+    ['previewStatus', 'guest.preview.status', { ref }],
+    ['previewStart', 'guest.preview.start', { ref, port: 5173, copyDependencies: true }],
+    ['previewStop', 'guest.preview.stop', { ref }],
     ['status', 'guest.sessions.status', { ref }],
     ['finish', 'guest.sessions.finish', { ref }],
+    ['resume', 'guest.sessions.resume', { ref }],
     ['invite', 'guest.invite.create', { ref, guestName: 'Synthetic', expiresAt: 1800000000000, webOrigin: 'https://guest.example.test' }],
     ['replace', 'guest.invite.replace', { ref, guestName: 'Synthetic', expiresAt: 1800000000000, webOrigin: 'https://guest.example.test' }],
     ['inviteStatus', 'guest.invite.status', { ref }],

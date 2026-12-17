@@ -97,8 +97,9 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
   const browser = useServicePages((state) => state.panels[workKey]?.[ownerKey({ kind: 'session', sessionId: session.id })]);
   const status = liveStatus(session);
   const closed = session.lifecycle === 'closed';
+  const guest = session.guest !== undefined || session.guestLaunch !== undefined;
   // Сессии движка autonomous заменять нельзя (спека 6.7); подсвечены те, кому нужен другой аккаунт.
-  const canContinueElsewhere = canSwitch && !closed && (session.workspace ?? null) === null;
+  const canContinueElsewhere = canSwitch && !guest && !closed && (session.workspace ?? null) === null;
   const needsSwitch = session.stuck?.kind === 'limit' || session.stuck?.kind === 'sign-in' || providerMissing;
   const label = sessionRowLabel(session.id, session.label);
   const ref = { projectPath, workId, sessionId: session.id };
@@ -112,6 +113,10 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
       const explained = failure.data?.['code'] === 'resource-budget' || failure.data?.['reason'] === HOST_ERROR_REASONS.roleChange;
       if (method === 'sessions.resume' && explained) toast(startErrorText(failure, S.errors.actions.resumeNamed(label)));
     });
+  };
+
+  const guestAction = (action: 'resume' | 'finish'): void => {
+    bridge.guest[action]({ ref }).catch(() => toast(S.guestAccess.failed));
   };
 
   const openBeside = (): void => {
@@ -201,13 +206,14 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
             <ContextMenuItem onSelect={onOpen}>{S.sidebar.sessionMenu.open}</ContextMenuItem>
             <ContextMenuItem onSelect={openBeside}>{S.sidebar.sessionMenu.openBeside}</ContextMenuItem>
             {/* Resume — по `canResume`: у закрытой хост `sessions.resume` отвергает, пункт ей не показываем. */}
-            {canResume(session) ? (
-              <ContextMenuItem onSelect={() => call('sessions.resume')}>{S.sidebar.sessionMenu.resume}</ContextMenuItem>
+            {!closed && (guest ? session.guest?.state === 'closed' : canResume(session)) ? (
+              <ContextMenuItem onSelect={() => guest ? guestAction('resume') : call('sessions.resume')}>{S.sidebar.sessionMenu.resume}</ContextMenuItem>
             ) : null}
-            {STOPPABLE.has(status) ? (
+            {guest && !closed && session.guest?.state !== 'closed' ? <ContextMenuItem onSelect={() => guestAction('finish')}>{S.guestAccess.finish}</ContextMenuItem> : null}
+            {!guest && STOPPABLE.has(status) ? (
               <ContextMenuItem onSelect={() => setConfirm('stop')}>{S.sidebar.sessionMenu.stop}</ContextMenuItem>
             ) : null}
-            {!closed ? (
+            {!closed && (!guest || session.guest?.state === 'closed') ? (
               <ContextMenuItem onSelect={() => setConfirm('close')}>{S.sidebar.sessionMenu.closeEllipsis}</ContextMenuItem>
             ) : null}
             {canKeepAwake && !closed ? (

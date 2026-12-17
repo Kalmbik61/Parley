@@ -110,7 +110,7 @@ describe('Guest owner phases', () => {
     const history = { type: 'chat.history', afterSeq: 0, limit: 100 } as const;
     const response = await conversation.props!.exchange(history);
     expect(response).toMatchObject({ messages: [row(1, 'private'), row(2, 'joined'), row(3, 'shared'), row(4, 'ended'), row(5, 'continuation')], nextSeq: 5, hasMore: false });
-    expect(conversation.props).toMatchObject({ sharedSeq: 2, closedSeq: 5, disabled: false });
+    expect(conversation.props).toMatchObject({ sharedSeq: 2, closedSeq: 5, disabled: true });
     expect(screen.getAllByTestId('owner-conversation')).toHaveLength(1);
     expect(screen.getByTestId('guest-access-bar')).toBeTruthy();
   });
@@ -229,4 +229,14 @@ describe('Guest owner phases', () => {
     expect(request.mock.calls.find(([input]) => input.message.type === 'chat.send')?.[0]).toMatchObject({ expectedPhase: 'preparation', message: { attachmentIds: [starts[0].attachmentId] } });
   });
 
+});
+
+it('rejects owner writes after revoke even when continuation is reported available', async () => {
+  status = { ...status, state: 'revoked', sharedSeq: 2, closedSeq: 4, continuation: { available: true } };
+  render(view());
+  await screen.findByTestId('owner-conversation');
+  expect(conversation.props?.disabled).toBe(true);
+  const response = await conversation.props!.exchange({ type: 'chat.send', clientMsgId: 'blocked', text: 'Synthetic', attachmentIds: [] });
+  expect(response).toEqual({ type: 'guest.error', code: 'unavailable' });
+  expect(request).not.toHaveBeenCalled();
 });

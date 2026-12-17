@@ -98,7 +98,7 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
       scope.status = next;
       scope.ready = next.sharedSeq !== undefined && next.closedSeq !== undefined;
       setSnapshot({ scope, status: next, error: !scope.ready });
-      if (!scope.ready || !scope.live || phaseOf(next) !== phase || next.state === 'closed'
+      if (!scope.ready || !scope.live || phaseOf(next) !== phase || (next.state === 'closed' || next.state === 'revoked')
         || next.result.state !== 'none' || !next.continuation.available) throw new Error('conversation recovery unavailable');
       // Local RPC responses are correlated; a fresh, phase-checked exchange can replay the same upload.
       scope.generation++;
@@ -117,13 +117,13 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
       if (generation !== scope.generation) return unavailable();
       const current = scope.status;
       const reading = message.type === 'chat.history' || message.type === 'guest.resume' || message.type === 'attachment.get';
-      if (!reading && message.type !== 'attachment.cancel' && (!scope.ready || !scope.live || phaseOf(current) !== phase || current?.state === 'closed'
+      if (!reading && message.type !== 'attachment.cancel' && (!scope.ready || !scope.live || phaseOf(current) !== phase || (current?.state === 'closed' || current?.state === 'revoked')
         || current?.result.state !== 'none' || !current.continuation.available)) return unavailable();
       return bridge.guest.request({ ref: scope.ref, message, ...(message.type === 'chat.send' ? { expectedPhase: phase } : {}) });
     };
   }, [bridge, scope, phase, transportRevision]);
 
-  const writable = live && !failed && status?.state !== 'closed' && status?.result.state === 'none' && status.continuation.available;
+  const writable = live && !failed && status?.state !== 'closed' && status?.state !== 'revoked' && status?.result.state === 'none' && status.continuation.available;
   return (
     <div data-testid="guest-owner-chat" className="flex h-full min-h-0 min-w-0 flex-col">
       <ChatToolbar workKey={workKey} tabId={tab.id} view="chat" available provider={provider} />

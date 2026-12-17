@@ -476,8 +476,9 @@ export function createFakeBridge(): FakeBridge {
   const guestUnavailable = async (): Promise<never> => { throw new Error('No guest handler'); };
   const bridge: FakeBridge = {
     guest: {
+      previewStatus: guestUnavailable, previewStart: guestUnavailable, previewStop: guestUnavailable,
       availability: guestUnavailable, create: guestUnavailable, status: guestUnavailable,
-      finish: guestUnavailable, invite: guestUnavailable, replace: guestUnavailable,
+      finish: guestUnavailable, resume: guestUnavailable, invite: guestUnavailable, replace: guestUnavailable,
       inviteStatus: guestUnavailable, revoke: guestUnavailable, request: guestUnavailable,
     },
     // P4a: типизированный мост доступен, но fake не запускает renderer sync до P6.

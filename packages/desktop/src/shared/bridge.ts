@@ -172,9 +172,13 @@ export interface ParleyBridge {
   locale(): import('@parley/core/i18n').AppLocale;
   /** Local owner RPC only; every method takes the protocol's single request object. */
   guest: {
+    previewStatus(params: GuestOwnerParams<'guest.preview.status'>): Promise<GuestOwnerResults['guest.preview.status']>;
+    previewStart(params: GuestOwnerParams<'guest.preview.start'>): Promise<GuestOwnerResults['guest.preview.start']>;
+    previewStop(params: GuestOwnerParams<'guest.preview.stop'>): Promise<GuestOwnerResults['guest.preview.stop']>;
     availability(params: GuestOwnerParams<'guest.sessions.availability'>): Promise<GuestOwnerResults['guest.sessions.availability']>;
     create(params: GuestOwnerParams<'guest.sessions.create'>): Promise<GuestOwnerResults['guest.sessions.create']>;
     status(params: GuestOwnerParams<'guest.sessions.status'>): Promise<GuestOwnerResults['guest.sessions.status']>;
+    resume(params: GuestOwnerParams<'guest.sessions.resume'>): Promise<GuestOwnerResults['guest.sessions.resume']>;
     finish(params: GuestOwnerParams<'guest.sessions.finish'>): Promise<GuestOwnerResults['guest.sessions.finish']>;
     invite(params: GuestOwnerParams<'guest.invite.create'>): Promise<GuestOwnerResults['guest.invite.create']>;
     replace(params: GuestOwnerParams<'guest.invite.replace'>): Promise<GuestOwnerResults['guest.invite.replace']>;

@@ -1433,3 +1433,10 @@ describe('SessionRow — отметки браузера хозяина', () => 
     expect(paused()).toBeNull();
   });
 });
+
+
+it('G27 shows Completed for a finished guest while its card remains active', () => {
+  setAppLocale('en');
+  renderRow(makeSession('s-guest', 'Synthetic guest', { lifecycle: 'active', guest: { state: 'closed' } }));
+  expect(screen.getByText('Completed')).toBeTruthy();
+});

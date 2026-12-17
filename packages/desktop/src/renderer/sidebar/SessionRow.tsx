@@ -265,7 +265,7 @@ export const SessionRow = memo(function SessionRow({
   // где `agentStatus` называет сессию `queued` (с итогом остаётся слово итога); тултип очереди — при любом итоге, как у сна.
   const queued = session.lifecycle === 'pending' || session.lifecycle === 'sleeping' ? (session.queued ?? null) : null;
   // Слово выбирает `sessionWord` (`lib/session-word.ts`): тот же выбор у карточки доски.
-  const word = sessionWord(session, live, now);
+  const word = session.guest?.state === 'closed' ? S.guestAccess.completed : sessionWord(session, live, now);
   const cliStatus = terminalStatusLabel(session, activity);
   const attention = sessionAttention(session, live);
   const closed = session.lifecycle === 'closed';

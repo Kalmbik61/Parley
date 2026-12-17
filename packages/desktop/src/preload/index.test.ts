@@ -55,7 +55,7 @@ it('guest exposes only named owner methods, each taking one object', async () =>
   const bridge = await loadPreload();
   const { ipcRenderer } = await import('electron');
   const invoke = vi.mocked(ipcRenderer.invoke).mockResolvedValue({ ok: true });
-  const names = ['availability', 'create', 'status', 'finish', 'invite', 'replace', 'inviteStatus', 'revoke', 'request'];
+  const names = ['previewStatus', 'previewStart', 'previewStop', 'availability', 'create', 'status', 'finish', 'resume', 'invite', 'replace', 'inviteStatus', 'revoke', 'request'];
   expect(Object.keys(bridge.guest).sort()).toEqual([...names].sort());
   for (const name of names) {
     const params = { synthetic: name };

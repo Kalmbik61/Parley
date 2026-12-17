@@ -22,6 +22,7 @@ function guestApi() {
     availability: vi.fn().mockResolvedValue({ available: true }),
     create: vi.fn().mockResolvedValue({ ref }),
     status: vi.fn().mockResolvedValue(status),
+    resume: vi.fn().mockResolvedValue({ ref }),
     finish: vi.fn().mockResolvedValue({ ...status, state: 'closed', result: { state: 'published', branch: 'guest/synthetic-result' } }),
     invite: vi.fn().mockResolvedValue(issued), replace: vi.fn().mockResolvedValue({ ...issued, generation: 2 }),
     inviteStatus: vi.fn().mockResolvedValue({ state: 'none' }),
@@ -52,7 +53,7 @@ it('uses the owner status immediately without a second status polling loop', asy
   rendered.rerender(<GuestAccessBar sessionRef={ref} ownerStatus={{ ...status, state: 'shared', presence: 'connected' }} onStatusChange={onStatusChange} />);
   expect(screen.getByText('Connected')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Issue invitation' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Get result' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Finish' }));
   await act(async () => {});
   expect(onStatusChange).toHaveBeenCalledWith(expect.objectContaining({ state: 'closed', result: { state: 'published', branch: 'guest/synthetic-result' } }));
 });
@@ -79,7 +80,7 @@ it('hides unused-link replacement as soon as the owner phase is shared', async (
   await screen.findByRole('button', { name: 'Replace unused link' });
   rendered.rerender(<GuestAccessBar sessionRef={ref} ownerStatus={{ ...status, state: 'shared', presence: 'connected' }} onStatusChange={onStatusChange} />);
   expect(screen.queryByRole('button', { name: 'Replace unused link' })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Get result' }).textContent).toBe('Get result');
+  expect(screen.getByRole('button', { name: 'Finish' }).textContent).toBe('Finish');
 });
 
 it.each(['en', 'ru'] as const)('keeps %s access controls compact with optional details and visible warnings', async locale => {
@@ -95,7 +96,7 @@ it.each(['en', 'ru'] as const)('keeps %s access controls compact with optional d
   expect(details.textContent).toContain('a'.repeat(40));
   expect(within(bar).getByText(ru ? 'Подготовка приватна. Общая переписка начинается после входа гостя.' : 'Preparation is private. The shared conversation begins when the guest enters.').closest('details')).toBeNull();
   expect(within(bar).getByText(/Getting the result closes|Получение результата сначала/).closest('details')).toBe(details);
-  expect(within(bar).getByRole('button', { name: ru ? 'Получить результат' : 'Get result', description: /Getting the result closes|Получение результата сначала/ })).toBeTruthy();
+  expect(within(bar).getByRole('button', { name: ru ? 'Завершить' : 'Finish', description: /Getting the result closes|Получение результата сначала/ })).toBeTruthy();
   for (const name of ru ? ['Отозвать доступ', 'Обновить статус'] : ['Revoke access', 'Refresh status']) {
     const button = within(bar).getByRole('button', { name });
     expect(button.title).toBe(name);
@@ -141,8 +142,8 @@ it('keeps result and privacy visible after access is revoked, without closing th
   fireEvent.click(screen.getByRole('button', { name: 'Revoke access' }));
   await waitFor(() => expect(guest.revoke).toHaveBeenCalledWith({ ref }));
   expect(await screen.findByText('Access closed')).toBeTruthy();
-  expect(screen.getByText('The conversation is private again. Shared history stays on this Mac.')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Get result' }));
+  expect(screen.getByText('Access has ended. Input is disabled. Shared history stays on this Mac.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Finish' }));
   expect((await screen.findByText('guest/synthetic-result')).closest('details')).toBeNull();
   expect(guest.finish).toHaveBeenCalledWith({ ref });
 });
@@ -266,10 +267,10 @@ it('keeps browser support gated by Host methods and separates site origins from 
   fireEvent.click(screen.getByRole('checkbox', { name: 'Open an isolated browser for the guest' }));
   fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
   fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://guest.example.test:8443' } });
-  fireEvent.change(screen.getByLabelText('Starting site URL (HTTPS, port 443)'), { target: { value: 'https://site.example.test/path' } });
-  fireEvent.change(screen.getByLabelText('Additional allowed site origins (one per line)'), { target: { value: 'https://assets.example.test\nhttps://site.example.test' } });
+  fireEvent.change(screen.getByLabelText('Starting site URL'), { target: { value: 'https://site.example.test/path' } });
+  fireEvent.change(screen.getByLabelText('Additional exact site addresses (one per line)'), { target: { value: 'https://assets.example.test\nhttps://site.example.test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
-  await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ webOrigin: 'https://guest.example.test:8443', browser: { startUrl: 'https://site.example.test/path', allowedOrigins: ['https://site.example.test', 'https://assets.example.test'] } })));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ webOrigin: 'https://guest.example.test:8443', browser: { startUrl: 'https://site.example.test/path', allowedOrigins: ['https://site.example.test', 'https://assets.example.test'], allowPublicSites: false } })));
 });
 
 it('replaces only an unused link and rejects an invalid client origin before IPC', async () => {
@@ -432,4 +433,99 @@ it('keeps a Host connection refusal authoritative even when Remote looks connect
   expect((await screen.findByRole('alert')).textContent).toBe('The Remote connection is unavailable. Check Bridge, Host and Relay in settings before issuing an invitation. Local preparation remains available.');
   expect(screen.queryByDisplayValue(issued.url)).toBeNull();
   expect(document.body.textContent).not.toContain('synthetic-secret');
+});
+
+
+it.each(['en', 'ru'] as const)('issues exact local addresses and a public-site policy for an existing card (%s)', async locale => {
+  setAppLocale(locale);
+  const ru = locale === 'ru';
+  useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: ['guest.browser.verify'] } });
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: ru ? 'Выдать приглашение' : 'Issue invitation' }));
+  fireEvent.change(screen.getByLabelText(ru ? 'Имя гостя' : 'Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.change(screen.getByLabelText(ru ? 'Доверенный источник гостевого клиента (HTTPS)' : 'Trusted guest client origin (HTTPS)'), { target: { value: 'https://guest.example.test' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: ru ? 'Открыть изолированный браузер для гостя' : 'Open an isolated browser for the guest' }));
+  fireEvent.change(screen.getByLabelText(ru ? 'Начальный адрес сайта' : 'Starting site URL'), { target: { value: 'http://localhost:3100/demo' } });
+  fireEvent.change(screen.getByLabelText(ru ? 'Дополнительные точные адреса сайтов (по одному в строке)' : 'Additional exact site addresses (one per line)'), { target: { value: 'http://127.0.0.1:4100\nhttp://localhost:3101' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: ru ? 'Любые публичные сайты' : 'Any public sites' }));
+  expect(screen.getByText(ru ? /Локальный адрес/ : /Local addresses/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: ru ? 'Выдать ссылку' : 'Issue link' }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ browser: { startUrl: 'http://localhost:3100/demo', allowedOrigins: ['http://localhost:3100', 'http://127.0.0.1:4100', 'http://localhost:3101'], allowPublicSites: true } })));
+});
+
+it('shows completed results, resumes the same card, and keeps previous results after resume', async () => {
+  const finished = { ...status, state: 'closed', result: { state: 'published', branch: 'guest/first-round', cleanup: 'done' }, continuation: { available: false } };
+  guest.status.mockResolvedValue(finished);
+  render(<GuestAccessBar sessionRef={ref} />);
+  expect(await screen.findByText('Completed')).toBeTruthy();
+  expect(screen.getByText('guest/first-round')).toBeTruthy();
+  guest.status.mockResolvedValue({ ...status, previousResult: finished.result });
+  fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
+  await waitFor(() => expect(guest.resume).toHaveBeenCalledWith({ ref }));
+  await screen.findByText('Preparation');
+  expect(screen.getByText('guest/first-round')).toBeTruthy();
+});
+
+
+it('uses ordinary Close only after Finish has saved the result', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  bridge.setHandler('sessions.close', () => ({ ok: true }));
+  const rendered = render(<GuestAccessBar sessionRef={ref} ownerStatus={status} />);
+  expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+  rendered.rerender(<GuestAccessBar sessionRef={ref} ownerStatus={{ ...status, state: 'closed', result: { state: 'published', branch: 'guest/synthetic' } }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(bridge.calls).toContainEqual({ method: 'sessions.close', params: { ref } }));
+  expect(guest.finish).not.toHaveBeenCalled();
+});
+
+it('keeps completed results visible after a failed Resume and offers retry', async () => {
+  guest.status.mockResolvedValue({ ...status, state: 'closed', result: { state: 'published', branch: 'guest/retained' } });
+  guest.resume.mockRejectedValue(new Error('synthetic failure'));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+  await screen.findByRole('alert');
+  expect(screen.getByText('guest/retained')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Refresh status' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.queryByRole('button', { name: 'Issue invitation' })).toBeNull();
+});
+
+it('shows a new round result alongside previousResult and offers Finish after Resume', async () => {
+  const previousResult = { state: 'published' as const, branch: 'guest/previous' };
+  const rendered = render(<GuestAccessBar sessionRef={ref} ownerStatus={{ ...status, previousResult }} />);
+  expect(screen.getByRole('button', { name: 'Finish' })).toBeTruthy();
+  rendered.rerender(<GuestAccessBar sessionRef={ref} ownerStatus={{ ...status, state: 'closed', previousResult, result: { state: 'published', branch: 'guest/current' } }} />);
+  expect(screen.getByText('guest/previous')).toBeTruthy();
+  expect(screen.getByText('guest/current')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy();
+});
+
+it.each(['http://169.254.169.254', 'https://user:pass@site.example.test', 'https://*.example.test', 'file:///tmp/synthetic'])('rejects a disallowed starting address before IPC (%s)', async startUrl => {
+  useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: ['guest.browser.verify'] } });
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://guest.example.test' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Open an isolated browser for the guest' }));
+  fireEvent.change(screen.getByLabelText('Starting site URL'), { target: { value: startUrl } });
+  fireEvent.submit(screen.getByRole('button', { name: 'Issue link' }).closest('form')!);
+  await screen.findByRole('alert');
+  expect(guest.invite).not.toHaveBeenCalled();
+});
+
+it('keeps preview Stop available in active-session details after the invitation is dismissed without polling collapsed cards', async () => {
+  guest.status.mockResolvedValue({ ...status, state: 'shared' });
+  const previewStatus = vi.fn().mockResolvedValue({ state: 'running', url: 'http://127.0.0.1:5173' });
+  const previewStop = vi.fn().mockResolvedValue({ state: 'stopped' });
+  window.parley.guest.previewStatus = previewStatus;
+  window.parley.guest.previewStop = previewStop;
+  render(<GuestAccessBar sessionRef={ref} />);
+  await waitFor(() => expect(guest.status).toHaveBeenCalled());
+  expect(previewStatus).not.toHaveBeenCalled();
+  const details = screen.getByText('Session details').closest('details')!;
+  details.open = true; fireEvent(details, new Event('toggle'));
+  const stop = await screen.findByRole('button', { name: 'Stop site' });
+  fireEvent.click(stop);
+  await waitFor(() => expect(previewStop).toHaveBeenCalledWith({ ref }));
+  details.open = false; fireEvent(details, new Event('toggle'));
+  expect(screen.queryByRole('button', { name: 'Stop site' })).toBeNull();
 });
