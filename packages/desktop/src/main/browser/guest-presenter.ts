@@ -1,6 +1,7 @@
 /** Отдельный показ временного профиля. Все отложенные действия снова проверяют допуск и геометрию. */
 import { randomUUID } from 'node:crypto';
 import { nativeImage } from 'electron';
+import type { GuestBrowserPolicy } from '@parley/protocol';
 import {
   GUEST_FRAME_MAX_BYTES, guestClientMessageSchema, guestServerMessageSchema,
   type GuestBrowserCommand, type GuestBrowserEvent, type GuestBrowserFrame,
@@ -59,7 +60,7 @@ interface Entry {
 }
 
 export async function createGuestPresenter(options: {
-  browser: { startUrl: string; allowedOrigins: readonly string[] };
+  browser: GuestBrowserPolicy;
   signal?: AbortSignal;
   verify(pageId?: string): Promise<boolean>;
   emit(msg: GuestBrowserEvent): void;

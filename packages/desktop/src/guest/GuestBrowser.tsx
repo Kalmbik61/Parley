@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { ArrowRight, Keyboard, Plus, Search, X } from 'lucide-react';
+import { isPrivateIpv4 } from '@parley/protocol/remote';
 import type { GuestBrowserCommand, GuestBrowserEvent, GuestErrorCode } from '@parley/protocol/remote';
 import type { GuestBrowserSlotProps } from './GuestPage.js';
 import type { GuestFramePayload } from './platform.js';
@@ -365,10 +366,16 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (keys.has(event.key)) { event.preventDefault(); heldKeys.current.add(event.key); input({ kind: 'key', phase: 'down', key: event.key }); }
   };
+  // Без явной схемы локальные адреса открываем по http, остальные — по https; политика решает на main.
+  const defaultScheme = (raw: string): string => {
+    const host = raw.split(/[/?#]/, 1)[0]!.replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || isPrivateIpv4(host) ? 'http:' : 'https:';
+  };
   const navigate = (newTab = false) => {
     if (!shown) return;
+    const raw = address.trim();
     let url: URL;
-    try { url = new URL(address.includes('://') ? address : `https://${address}`); if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.href.length > 4096) throw new Error(); }
+    try { url = new URL(raw.includes('://') ? raw : `${defaultScheme(raw)}//${raw}`); if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.href.length > 4096) throw new Error(); }
     catch { setError('url'); return; }
     setError(null); reset();
     if (!page || newTab) send({ type: 'browser.open', url: url.href });

@@ -23,6 +23,16 @@ export const guestErrorCodeSchema = z.enum(GUEST_ERROR_CODES);
 export type GuestErrorCode = z.infer<typeof guestErrorCodeSchema>;
 export const guestStateSchema = z.enum(['prepared', 'invited', 'pending', 'active', 'revoked', 'expired', 'replacement_required']);
 
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+/** Частный IPv4 владельца (10/8, 172.16/12, 192.168/16). Общая для Host и клиента проверка без зависимостей Node. */
+export function isPrivateIpv4(host: string): boolean {
+  const match = IPV4.exec(host);
+  if (match === null) return false;
+  const [a = 0, b = 0] = match.slice(1).map(Number);
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const fitsPayload = (value: unknown) => utf8Length(JSON.stringify(value)) <= GUEST_PAYLOAD_MAX_BYTES;
 const text = z.string().max(GUEST_TEXT_MAX_BYTES)

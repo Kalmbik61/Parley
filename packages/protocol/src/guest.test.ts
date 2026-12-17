@@ -124,14 +124,76 @@ it('validates an optional working-site policy separately from the guest client o
   for (const name of ['guest.invite.create', 'guest.invite.replace'] as const) {
     const schema = protocol.guestOwnerMethodSchemas[name];
     expect(schema.parse(params)).toEqual(params);
-    for (const origin of ['http://site.example.test', 'https://*.example.test', 'https://site.example.test:8443', 'https://user:pass@site.example.test', 'https://site.example.test/path', 'https://site.example.test/', 'malformed']) {
+    for (const origin of ['https://*.example.test', 'https://user:pass@site.example.test', 'https://site.example.test/path', 'https://site.example.test/', 'http://8.8.8.8', 'http://169.254.1.1', 'http://100.64.0.1', 'http://[fe80::1]', 'http://[2001:db8::1]', 'ws://localhost:3000', 'file:///etc/passwd', 'http://user@localhost:3000', 'http://localhost:0', 'malformed']) {
       expect(schema.safeParse({ ...params, browser: { ...browser, allowedOrigins: [origin] } }).success).toBe(false);
     }
-    for (const startUrl of ['http://site.example.test/path', 'https://other.example.test', 'https://user@site.example.test/path', 'https://site.example.test:8443/path']) {
+    for (const startUrl of ['http://site.example.test/path', 'https://other.example.test', 'https://user@site.example.test/path', 'https://site.example.test:8443/path', 'wss://site.example.test/socket', 'ftp://site.example.test/']) {
       expect(schema.safeParse({ ...params, browser: { ...browser, startUrl } }).success).toBe(false);
     }
     expect(schema.safeParse({ ...params, browser: { ...browser, allowedOrigins: [] } }).success).toBe(false);
   }
+});
+
+it('accepts exact local and LAN site addresses with protocol and port', () => {
+  const local = { startUrl: 'http://localhost:3000/cart', allowedOrigins: ['http://localhost:3000'] };
+  const lan = { startUrl: 'http://192.168.1.5:8080/', allowedOrigins: ['http://192.168.1.5:8080', 'https://owner.example.test'] };
+  const params = { ref, guestName: 'Guest', expiresAt: 1000, webOrigin: invitation.webOrigin };
+  const schema = protocol.guestOwnerMethodSchemas['guest.invite.create'];
+  expect(schema.parse({ ...params, browser: local })).toEqual({ ...params, browser: local });
+  expect(schema.parse({ ...params, browser: lan })).toEqual({ ...params, browser: lan });
+  for (const browser of [
+    { ...local, allowedOrigins: ['https://localhost:3000'] },
+    { ...local, startUrl: 'http://localhost:3001/cart' },
+    { ...local, startUrl: 'http://127.0.0.1:3000/cart' },
+  ]) {
+    expect(schema.safeParse({ ...params, browser }).success).toBe(false);
+  }
+});
+
+it('honours allowPublicSites for ordinary public sites only, never for local or private targets', () => {
+  const schema = protocol.guestOwnerMethodSchemas['guest.invite.create'];
+  const params = { ref, guestName: 'Guest', expiresAt: 1000, webOrigin: invitation.webOrigin };
+  const publicPolicy = { startUrl: 'https://shop.example.test/cart', allowedOrigins: ['https://site.example.test'], allowPublicSites: true };
+  expect(schema.parse({ ...params, browser: publicPolicy })).toEqual({ ...params, browser: publicPolicy });
+  expect(schema.parse({ ...params, browser: { ...publicPolicy, startUrl: 'http://plain.example.test/' } })).toEqual({ ...params, browser: { ...publicPolicy, startUrl: 'http://plain.example.test/' } });
+  for (const startUrl of ['http://localhost:3000/', 'http://192.168.1.5:8080/', 'http://127.0.0.1/', 'https://8.8.8.8/']) {
+    expect(schema.safeParse({ ...params, browser: { ...publicPolicy, startUrl } }).success).toBe(false);
+  }
+  for (const extra of [{ allowPublicSites: false }, { allowPublicSites: 'yes' }]) {
+    expect(schema.safeParse({ ...params, browser: { ...publicPolicy, ...extra } }).success).toBe(false);
+  }
+});
+
+it('matches guest URLs against the policy with websocket transport pairing and public limits', () => {
+  const policy = {
+    allowedOrigins: ['https://site.example.test', 'http://localhost:3000', 'http://192.168.1.5:8080'],
+  };
+  expect(protocol.guestBrowserAllowsUrl(policy, 'https://site.example.test/path?q=1')).toBe(true);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'wss://site.example.test/socket')).toBe(true);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'http://site.example.test/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'ws://site.example.test/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'https://site.example.test:8443/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'http://localhost:3000/page')).toBe(true);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'ws://localhost:3000/socket')).toBe(true);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'http://localhost:3001/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'http://localhost/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'http://192.168.1.5:8080/')).toBe(true);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'http://192.168.1.6:8080/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'file:///etc/passwd')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'https://user@site.example.test/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(policy, ' https://site.example.test/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(policy, 'https://site.example.test/\\@evil.test/')).toBe(false);
+  const open = { allowedOrigins: ['https://site.example.test'], allowPublicSites: true as const };
+  expect(protocol.guestBrowserAllowsUrl(open, 'https://any.example.test/')).toBe(true);
+  expect(protocol.guestBrowserAllowsUrl(open, 'http://any.example.test/')).toBe(true);
+  expect(protocol.guestBrowserAllowsUrl(open, 'wss://any.example.test/socket')).toBe(true);
+  expect(protocol.guestBrowserAllowsUrl(open, 'ws://any.example.test/socket')).toBe(true);
+  expect(protocol.guestBrowserAllowsUrl(open, 'https://any.example.test:8443/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(open, 'http://localhost:3000/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(open, 'http://x.localhost/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(open, 'http://deep.x.localhost:8080/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(open, 'http://2130706433/')).toBe(false);
+  expect(protocol.guestBrowserAllowsUrl(open, 'https://[2001:db8::1]/')).toBe(false);
 });
 
 it('keeps channel presence and browser authority in the private bridge and local owner dictionaries', () => {

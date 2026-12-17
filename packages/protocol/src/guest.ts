@@ -2,12 +2,12 @@ import { z } from 'zod';
 import type { SessionRef } from './types.js';
 import {
   GUEST_FEATURE, guestErrorCodeSchema, guestExpirySchema, guestGenerationSchema,
-  guestOpaqueIdSchema, guestStateSchema, guestWebOriginSchema,
+  guestOpaqueIdSchema, guestStateSchema, guestWebOriginSchema, isPrivateIpv4,
   guestClientMessageSchema, guestServerMessageSchema,
 } from './remote/guest.js';
 import { routeIdSchema, routeSecretSchema } from './remote/relay.js';
 
-export { GUEST_FEATURE } from './remote/guest.js';
+export { GUEST_FEATURE, isPrivateIpv4 } from './remote/guest.js';
 const ref: z.ZodType<SessionRef> = z.strictObject({
   projectPath: z.string().min(1).max(4096), workId: guestOpaqueIdSchema, sessionId: guestOpaqueIdSchema,
 });
@@ -22,15 +22,93 @@ const inviteUrl = z.string().max(8192).refine(value => {
   try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password && url.hash.length > 1 && !url.search; }
   catch { return false; }
 }, 'invitation credentials belong in the HTTPS URL fragment');
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** Loopback spellings accepted in guest site addresses: names and IP forms in URL hostname encoding. */
+export function isGuestLocalHost(host: string): boolean {
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+}
+
+/** Публичное DNS-имя для режима «любые публичные сайты»: не адрес, не локальное имя и не суффикс `.localhost`. */
+export function isGuestPublicName(host: string): boolean {
+  if (isGuestLocalHost(host) || IPV4.exec(host) !== null || host.includes(':') || host.length > 253) return false;
+  if (host.endsWith('.localhost')) return false;
+  return host.split('.').every(label => DNS_LABEL.test(label));
+}
+
+export interface GuestSiteAddress {
+  secure: boolean;
+  host: string;
+  port: number;
+}
+
+/** Точный разбор разрешённой записи `scheme://host[:port]`: петля, частный IPv4 владельца или явный обычный сайт. */
+export function parseGuestSiteAddress(value: string): GuestSiteAddress | null {
+  try {
+    const url = new URL(value);
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '') return null;
+    if (url.origin !== value) return null;
+    const port = Number(url.port || (url.protocol === 'https:' ? '443' : '80'));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const secure = url.protocol === 'https:';
+    const host = url.hostname;
+    if (isGuestLocalHost(host)) return { secure, host, port };
+    if (IPV4.exec(host) !== null) return isPrivateIpv4(host) ? { secure, host, port } : null;
+    if (host.startsWith('[') || host.includes(':') || !isGuestPublicName(host)) return null;
+    return { secure, host, port };
+  } catch {
+    return null;
+  }
+}
+
+export const guestBrowserOriginSchema = z.string().max(2048).refine(value => parseGuestSiteAddress(value) !== null,
+  'expected an exact http(s) site address with an allowed host and port');
+
+/** Вход политики без ссылки на выводимый тип схемы: схема сама использует эту проверку. */
+export interface GuestBrowserPolicyInput {
+  allowedOrigins: readonly string[];
+  allowPublicSites?: boolean | undefined;
+}
+
+/** Одна чистая проверка для main-фильтра, навигации профиля и клиентской адресной строки.
+ *  Записи разрешают свой транспортный пару: http — ещё и ws, https — ещё и wss на том же порту.
+ *  Режим allowPublicSites разрешает только обычные порты 80/443; локальные и частные адреса требуют явной записи. */
+export function guestBrowserAllowsUrl(policy: GuestBrowserPolicyInput, raw: string): boolean {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 8192 || raw !== raw.trim()) return false;
+  for (const character of raw) {
+    const code = character.charCodeAt(0);
+    if (code <= 0x20 || code === 0x7f || character === '\\') return false;
+  }
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  const secure = url.protocol === 'https:' || url.protocol === 'wss:';
+  const insecure = url.protocol === 'http:' || url.protocol === 'ws:';
+  if ((!secure && !insecure) || url.username !== '' || url.password !== '') return false;
+  const host = url.hostname;
+  if (host.length > 253) return false;
+  const port = url.port === '' ? (secure ? 443 : 80) : Number(url.port);
+  if (!Number.isInteger(port) || port < 1) return false;
+  // Сначала строгая проверка всех записей: одна невалидная закрывает всю политику.
+  const sites = policy.allowedOrigins.map(entry => parseGuestSiteAddress(entry));
+  if (sites.some(site => site === null)) return false;
+  for (const site of sites) {
+    if (site!.host !== host || site!.port !== port) continue;
+    if ((secure && site!.secure) || (insecure && !site!.secure)) return true;
+  }
+  return policy.allowPublicSites === true && port === (secure ? 443 : 80) && isGuestPublicName(host);
+}
+
 export const guestBrowserPolicySchema = z.strictObject({
   startUrl: z.string().min(1).max(8192),
-  allowedOrigins: z.array(guestWebOriginSchema.refine(value => { try { return new URL(value).port === ''; } catch { return false; } }, 'expected HTTPS port 443')).min(1).max(32),
-}).refine(({ startUrl, allowedOrigins }) => {
-  try {
-    const url = new URL(startUrl);
-    return startUrl === startUrl.trim() && url.protocol === 'https:' && !url.username && !url.password && !url.port && allowedOrigins.includes(url.origin);
-  } catch { return false; }
-}, 'start URL must belong to an allowed HTTPS origin');
+  allowedOrigins: z.array(guestBrowserOriginSchema).min(1).max(32),
+  allowPublicSites: z.boolean().optional(),
+}).refine(({ startUrl, allowedOrigins, allowPublicSites }) => {
+  // Стартовый адрес — страница, а не сокет: ws/wss разрешены записи только для внутристраничных соединений.
+  try { if (startUrl !== startUrl.trim() || !['http:', 'https:'].includes(new URL(startUrl).protocol)) return false; }
+  catch { return false; }
+  return guestBrowserAllowsUrl({ allowedOrigins, allowPublicSites }, startUrl);
+}, 'start URL must be an allowed guest site address');
 export type GuestBrowserPolicy = z.infer<typeof guestBrowserPolicySchema>;
 export const guestBrowserGrantSchema = z.strictObject({
   ...admission, channelId: guestOpaqueIdSchema, grantId: guestOpaqueIdSchema, expiresAt: guestExpirySchema,

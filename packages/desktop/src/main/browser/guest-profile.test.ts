@@ -11,8 +11,8 @@ vi.mock('electron', () => ({ session: { fromPartition: vi.fn() }, BaseWindow: cl
 // Сетевое подключение и DNS проверяет отдельный N16. Здесь проверяется установка до первой страницы.
 vi.mock('./guest-network.js', () => ({
   installGuestNetwork: vi.fn(async () => vi.fn(async () => {})),
-  guestUrlAllowed: (url: string, origins: readonly string[]) => {
-    try { const u = new URL(url); return u.protocol === 'https:' && !u.username && !u.password && origins.includes(u.origin); }
+  guestUrlAllowed: (url: string, policy: { allowedOrigins: readonly string[] }) => {
+    try { const u = new URL(url); return (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password && policy.allowedOrigins.includes(u.origin); }
     catch { return false; }
   },
 }));

@@ -1,11 +1,19 @@
 import type { Session } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
-import { guestUrlAllowed, installGuestNetwork } from './guest-network.js';
+import type { GuestBrowserPolicy } from '@parley/protocol';
+import { guestProxyAccess, guestUrlAllowed, installGuestNetwork } from './guest-network.js';
 
 // Use the real proxy source until the coordinator rebuilds the Host export.
 vi.mock('@parley/host', () => import('../../../../host/src/own-sandbox/proxy.js'));
 
-const ORIGINS = ['https://site.example', 'https://login.example'];
+const POLICY: GuestBrowserPolicy = {
+  startUrl: 'https://site.example/start',
+  allowedOrigins: ['https://site.example', 'https://login.example'],
+};
+const LOCAL_POLICY: GuestBrowserPolicy = {
+  startUrl: 'http://localhost:3000/cart',
+  allowedOrigins: ['http://localhost:3000', 'http://127.0.0.1:8080', 'http://192.168.1.5:8080', 'http://[::1]:3000'],
+};
 
 type RequestHandler = (details: { url: string; resourceType: string },
   callback: (response: Electron.CallbackResponse) => void) => void;
@@ -40,58 +48,123 @@ function harness() {
   };
   const headers = (requestHeaders: Record<string, string>) => {
     const reply = vi.fn();
-    beforeHeaders({ url: ORIGINS[0]!, requestHeaders }, reply);
+    beforeHeaders({ url: POLICY.allowedOrigins[0]!, requestHeaders }, reply);
     return reply.mock.calls[0]?.[0];
   };
   const response = (responseHeaders: Record<string, string[]>) => {
     const reply = vi.fn();
-    receivedHeaders({ url: ORIGINS[0]!, responseHeaders }, reply);
+    receivedHeaders({ url: POLICY.allowedOrigins[0]!, responseHeaders }, reply);
     return reply.mock.calls[0]?.[0];
   };
   return { session, startProxy, proxy, events, request, headers, response,
-    install: (origins = ORIGINS) => installGuestNetwork(session as unknown as Session, origins, startProxy) };
+    install: (policy: GuestBrowserPolicy = POLICY) => installGuestNetwork(session as unknown as Session, policy, startProxy) };
 }
 
 describe('guestUrlAllowed', () => {
   it('rejects every raw control character, space and backslash while preserving escaped paths', () => {
     for (const code of [...Array.from({ length: 33 }, (_, index) => index), 92]) {
-      expect(guestUrlAllowed(`https://site.example/path${String.fromCharCode(code)}`, ORIGINS), `code ${code}`)
+      expect(guestUrlAllowed(`https://site.example/path${String.fromCharCode(code)}`, POLICY), `code ${code}`)
         .toBe(false);
     }
-    expect(guestUrlAllowed('https://site.example/path%20with%20spaces', ORIGINS)).toBe(true);
+    expect(guestUrlAllowed('https://site.example/path%20with%20spaces', POLICY)).toBe(true);
   });
 
   it.each(['https://site.example/path?q=1#x', 'https://SITE.example:443/', 'wss://site.example/socket',
     'https://login.example/sso'])('allows the exact HTTPS origin and its WSS transport: %s', (url) => {
-    expect(guestUrlAllowed(url, ORIGINS)).toBe(true);
+    expect(guestUrlAllowed(url, POLICY)).toBe(true);
   });
 
-  it.each(['http://site.example/', 'ws://site.example/', 'https://site.example:444/',
+  it.each(['ws://site.example/', 'https://site.example:444/', 'http://site.example/',
     'https://sub.site.example/', 'https://site.example.evil/', 'https://site.example./',
     'https://site.example@evil.example/', 'https://user:password@site.example/',
     'https://127.0.0.1/', 'https://2130706433/', 'https://[::1]/', 'https://localhost/',
     'file:///etc/passwd', 'data:text/html,hello', 'blob:https://site.example/id',
     'ftp://site.example/', 'about:blank', 'invalid', 'https://site.example\\@evil.example/',
     'https://si\nte.example/'])('rejects a different destination or protocol: %s', (url) => {
-    expect(guestUrlAllowed(url, ORIGINS)).toBe(false);
+    expect(guestUrlAllowed(url, POLICY)).toBe(false);
   });
 
-  it.each(['http://site.example', 'https://site.example:444', 'https://*.example',
-    'https://127.0.0.1', 'https://0x7f000001', 'https://[::1]', 'https://localhost',
-    'https://x.localhost', 'https://user@site.example', 'https://site.example/path',
-    'https://site.example?x=1', 'https://site.example#x', 'garbage'])('fails closed for an invalid origin: %s', (origin) => {
-    expect(guestUrlAllowed('https://site.example/', [ORIGINS[0]!, origin])).toBe(false);
+  it.each(['https://*.example',
+    'http://8.8.8.8', 'http://169.254.1.1', 'http://[fe80::1]', 'http://[2001:db8::1]',
+    'https://user@site.example', 'https://site.example/path', 'ws://localhost:3000',
+    'http://localhost:0', 'http://x.localhost',
+    'https://site.example?x=1', 'https://site.example#x', 'garbage'])('fails closed for an invalid entry: %s', (origin) => {
+    expect(guestUrlAllowed('https://site.example/', { ...POLICY, allowedOrigins: [POLICY.allowedOrigins[0]!, origin] })).toBe(false);
+  });
+
+  it('allows exact local and LAN addresses with protocol and port plus their WS transport', () => {
+    expect(guestUrlAllowed('http://localhost:3000/cart', LOCAL_POLICY)).toBe(true);
+    expect(guestUrlAllowed('ws://localhost:3000/socket', LOCAL_POLICY)).toBe(true);
+    expect(guestUrlAllowed('http://127.0.0.1:8080/', LOCAL_POLICY)).toBe(true);
+    expect(guestUrlAllowed('http://192.168.1.5:8080/', LOCAL_POLICY)).toBe(true);
+    expect(guestUrlAllowed('http://[::1]:3000/', LOCAL_POLICY)).toBe(true);
+    expect(guestUrlAllowed('https://localhost:3000/', LOCAL_POLICY)).toBe(false);
+    expect(guestUrlAllowed('http://localhost:3001/', LOCAL_POLICY)).toBe(false);
+    expect(guestUrlAllowed('http://192.168.1.6:8080/', LOCAL_POLICY)).toBe(false);
+    expect(guestUrlAllowed('http://11.0.0.1:8080/', LOCAL_POLICY)).toBe(false);
+  });
+
+  it('public mode allows ordinary public sites on default ports only and never local or private targets', () => {
+    const open: GuestBrowserPolicy = { ...POLICY, allowPublicSites: true };
+    expect(guestUrlAllowed('https://any.example/', open)).toBe(true);
+    expect(guestUrlAllowed('http://any.example/', open)).toBe(true);
+    expect(guestUrlAllowed('wss://any.example/socket', open)).toBe(true);
+    expect(guestUrlAllowed('ws://any.example/socket', open)).toBe(true);
+    expect(guestUrlAllowed('https://any.example:8443/', open)).toBe(false);
+    expect(guestUrlAllowed('http://localhost:3000/', open)).toBe(false);
+    expect(guestUrlAllowed('http://127.0.0.1/', open)).toBe(false);
+    expect(guestUrlAllowed('http://192.168.1.5/', open)).toBe(false);
+    expect(guestUrlAllowed('https://93.184.215.14/', open)).toBe(false);
+  });
+});
+
+describe('guestProxyAccess', () => {
+  it('splits entries into exact names with ports and IP literals', () => {
+    const access = guestProxyAccess(LOCAL_POLICY);
+    expect(access.names).toEqual(new Map([['localhost', new Set([3000])]]));
+    expect(access.literals).toEqual(new Map([
+      ['127.0.0.1', new Set([8080])],
+      ['192.168.1.5', new Set([8080])],
+      ['::1', new Set([3000])],
+    ]));
+  });
+
+  it('marks public mode only from an explicit allowPublicSites', () => {
+    expect(guestProxyAccess(POLICY).anyPublic).toBe(false);
+    expect(guestProxyAccess({ ...POLICY, allowPublicSites: false }).anyPublic).toBe(false);
+    expect(guestProxyAccess({ ...POLICY, allowPublicSites: true }).anyPublic).toBe(true);
   });
 });
 
 describe('installGuestNetwork', () => {
-  it('uses only the allowlist, a fixed proxy for every scheme, and removes implicit loopback bypass', async () => {
+  it('uses only the policy, a fixed proxy for every scheme, and removes implicit loopback bypass', async () => {
     const h = harness();
     const close = await h.install();
-    expect(h.startProxy).toHaveBeenCalledWith({ domains: ['site.example', 'login.example'] });
+    expect(h.startProxy).toHaveBeenCalledWith({
+      domains: [],
+      guest: {
+        names: new Map([['site.example', new Set([443])], ['login.example', new Set([443])]]),
+        literals: new Map(),
+        anyPublic: false,
+      },
+    });
     expect(h.session.setProxy).toHaveBeenCalledWith({ mode: 'fixed_servers',
       proxyRules: 'http://127.0.0.1:19123', proxyBypassRules: '<-loopback>' });
     expect(h.events).toEqual(['set-proxy', 'connections-close']);
+    await close();
+  });
+
+  it('passes local entries and public mode to the proxy rules', async () => {
+    const h = harness();
+    const close = await h.install({ ...LOCAL_POLICY, allowPublicSites: true });
+    expect(h.startProxy).toHaveBeenCalledWith({
+      domains: [],
+      guest: expect.objectContaining({
+        names: new Map([['localhost', new Set([3000])]]),
+        literals: new Map([['127.0.0.1', new Set([8080])], ['192.168.1.5', new Set([8080])], ['::1', new Set([3000])]]),
+        anyPublic: true,
+      }),
+    });
     await close();
   });
 
@@ -114,11 +187,24 @@ describe('installGuestNetwork', () => {
     await close();
   });
 
+  it('lets plain HTTP and WS through only for allowed local entries', async () => {
+    const h = harness();
+    const close = await h.install(LOCAL_POLICY);
+    expect(h.request('http://localhost:3000/', 'mainFrame')).toEqual({ cancel: false });
+    expect(h.request('ws://localhost:3000/socket', 'webSocket')).toEqual({ cancel: false });
+    expect(h.request('http://localhost:3001/', 'mainFrame')).toEqual({ cancel: true });
+    expect(h.request('ws://localhost:3001/socket', 'webSocket')).toEqual({ cancel: true });
+    expect(h.request('http://localhost:2999/', 'mainFrame')).toEqual({ cancel: true });
+    expect(h.request('http://192.168.1.5:8080/', 'mainFrame')).toEqual({ cancel: false });
+    expect(h.request('http://192.168.1.5:8081/', 'mainFrame')).toEqual({ cancel: true });
+    await close();
+  });
+
   it('snapshots the policy and keeps a synchronous deny-all guard after idempotent teardown', async () => {
     const h = harness();
-    const origins = [...ORIGINS];
-    const close = await h.install(origins);
-    origins.push('https://evil.example');
+    const policy = { ...POLICY, allowedOrigins: [...POLICY.allowedOrigins] };
+    const close = await h.install(policy);
+    policy.allowedOrigins.push('https://evil.example');
     expect(h.request('https://evil.example/')).toEqual({ cancel: true });
     const closing = close();
     expect(h.request('https://site.example/')).toEqual({ cancel: true });
@@ -172,7 +258,9 @@ describe('installGuestNetwork', () => {
 
   it('refuses a persistent session and invalid policies before starting a proxy', async () => {
     const h = harness();
-    await expect(h.install(['https://site.example/path'])).rejects.toThrow();
+    await expect(h.install({ ...POLICY, allowedOrigins: ['https://site.example/path'] })).rejects.toThrow();
+    expect(h.startProxy).not.toHaveBeenCalled();
+    await expect(h.install({ startUrl: 'http://localhost:3000/', allowedOrigins: ['https://site.example'] })).rejects.toThrow();
     expect(h.startProxy).not.toHaveBeenCalled();
     h.session.isPersistent = () => true;
     await expect(h.install()).rejects.toThrow(/persistent/i);

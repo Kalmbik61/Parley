@@ -280,6 +280,33 @@ it('offers explicit navigation, tabs, find, zoom, viewport and emulation control
   fireEvent.click(screen.getByRole('tab', { name: 'Second' }));
   expect(f.messages()).toContainEqual({ type: 'browser.select', pageId: 'page_two', geometryId: page.geometryId });
 });
+it('guesses http for bare local and LAN addresses and https for public names', async () => {
+  const f = await shown();
+  let revision = 0;
+  const settle = async (width = 800, height = 600) => {
+    const geometryId = `geometry_${++revision}`;
+    f.pages([{ ...page, geometryId }]); f.frame({ ...frame, geometryId, width, height }); await paint();
+  };
+  const address = screen.getByRole('textbox', { name: 'Address' });
+  const navigations = () => f.messages().filter(m => m.type === 'browser.navigate');
+  for (const [typed, expected] of [
+    ['localhost:3000/cart', 'http://localhost:3000/cart'],
+    ['127.0.0.1:8080', 'http://127.0.0.1:8080/'],
+    ['[::1]:3000', 'http://[::1]:3000/'],
+    ['192.168.1.5:8080', 'http://192.168.1.5:8080/'],
+    ['example.test/page', 'https://example.test/page'],
+  ]) {
+    fireEvent.change(address, { target: { value: typed } });
+    fireEvent.submit(address.closest('form')!);
+    await settle();
+    expect(navigations().at(-1), typed).toMatchObject({ url: expected });
+  }
+  fireEvent.change(address, { target: { value: 'ftp://example.test/' } });
+  fireEvent.submit(address.closest('form')!);
+  expect(navigations().at(-1)?.url).not.toBe('ftp://example.test/');
+  expect((await screen.findByRole('alert')).textContent).toContain('Enter an HTTP or HTTPS address');
+  await settle();
+});
 it('resizes the fitted page without DPR multiplication and disables stale input', async () => {
   vi.useFakeTimers();
   try {

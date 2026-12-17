@@ -1,7 +1,7 @@
 /** Временные страницы приглашённого участника. Никаких общих хранилищ, лент или IPC владельца. */
 import { randomUUID } from 'node:crypto';
 import { session, type WebContents } from 'electron';
-import { AGENT_LIMITS } from '@parley/protocol';
+import { AGENT_LIMITS, type GuestBrowserPolicy } from '@parley/protocol';
 import { guestUrlAllowed, installGuestNetwork } from './guest-network.js';
 import { createInspector, type Inspector } from './inspector.js';
 import { createPageHost, electronShell, type PageHostDeps, type ServicePage } from './page-host.js';
@@ -37,7 +37,7 @@ const BLOCKED = 'The guest destination is not allowed.';
 const LOAD_FAILED = 'The guest page could not be loaded.';
 
 export async function createGuestProfile(
-  browser: { startUrl: string; allowedOrigins: readonly string[] },
+  browser: GuestBrowserPolicy,
   deps: {
     shell?: PageHostDeps['shell'];
     createMs?: number;
@@ -50,11 +50,8 @@ export async function createGuestProfile(
 ): Promise<GuestProfile> {
   deps.signal?.throwIfAborted();
   // Копия: последующая правка списка вызывающим не расширяет права уже выданного профиля.
-  const origins = Object.freeze([...browser.allowedOrigins]);
-  const urlAllowed = (url: string): boolean => {
-    try { return new URL(url).protocol === 'https:' && guestUrlAllowed(url, origins); }
-    catch { return false; }
-  };
+  const policy: GuestBrowserPolicy = { ...browser, allowedOrigins: [...browser.allowedOrigins] };
+  const urlAllowed = (url: string): boolean => guestUrlAllowed(url, policy);
   if (!urlAllowed(browser.startUrl)) throw new Error(BLOCKED);
   const startUrl = browser.startUrl;
   const ses = session.fromPartition(`guest-session:${randomUUID()}`, { cache: false });
@@ -234,7 +231,7 @@ export async function createGuestProfile(
   if (deps.signal?.aborted) abort();
   try {
     requireOpen();
-    removeNetwork = await installGuestNetwork(ses, origins);
+    removeNetwork = await installGuestNetwork(ses, policy);
     if (closed) { await removeNetwork(); requireOpen(); }
     await profile.open();
     requireOpen();

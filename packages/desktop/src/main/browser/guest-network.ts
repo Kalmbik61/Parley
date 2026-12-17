@@ -1,60 +1,51 @@
-import { isIP } from 'node:net';
 import type { Session } from 'electron';
-import { startOwnProxy } from '@parley/host';
+import {
+  guestBrowserAllowsUrl, guestBrowserPolicySchema, parseGuestSiteAddress,
+  type GuestBrowserPolicy,
+} from '@parley/protocol';
+import { startOwnProxy, type GuestProxyAccess } from '@parley/host';
 
-function networkUrl(raw: string): URL | null {
-  for (const character of raw) {
-    if (character.charCodeAt(0) <= 0x20 || character === '\\') return null;
-  }
+/** Проверка одного URL по политике: записи разрешают http(s) и парный ws(s) на том же порту. */
+export function guestUrlAllowed(url: string, policy: GuestBrowserPolicy): boolean {
   try {
-    const url = new URL(raw);
-    if ((url.protocol !== 'https:' && url.protocol !== 'wss:') || url.port !== '' ||
-      url.username !== '' || url.password !== '') return null;
-    const host = url.hostname;
-    if (host.length > 253 || isIP(host) !== 0 || host.startsWith('[') ||
-      host === 'localhost' || host.endsWith('.localhost') ||
-      !host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
-    return url;
-  } catch {
-    return null;
-  }
-}
-
-function originPolicy(allowedOrigins: readonly string[]): Set<string> {
-  return new Set(allowedOrigins.map(raw => {
-    const url = networkUrl(raw);
-    if (url === null || url.protocol !== 'https:' || url.pathname !== '/' || url.search !== '' || url.hash !== '') {
-      throw new Error('Guest network requires exact HTTPS origins on port 443');
-    }
-    return url.origin;
-  }));
-}
-
-function urlAllowed(raw: string, origins: ReadonlySet<string>): boolean {
-  const url = networkUrl(raw);
-  return url !== null && origins.has(`https://${url.host}`);
-}
-
-/** HTTPS origins also permit WSS to the same host on 443; DNS is checked by the proxy at connection time. */
-export function guestUrlAllowed(url: string, allowedOrigins: readonly string[]): boolean {
-  try {
-    return urlAllowed(url, originPolicy(allowedOrigins));
+    return guestBrowserAllowsUrl(policy, url);
   } catch {
     return false;
   }
 }
 
+/** Правила прокси из политики: точные имена и IP-литералы с портами и опциональный публичный режим. */
+export function guestProxyAccess(policy: GuestBrowserPolicy): GuestProxyAccess {
+  const parsed = guestBrowserPolicySchema.parse(policy);
+  const names = new Map<string, Set<number>>();
+  const literals = new Map<string, Set<number>>();
+  for (const entry of parsed.allowedOrigins) {
+    const site = parseGuestSiteAddress(entry);
+    if (site === null) throw new Error('Guest network requires exact site addresses');
+    // Канонический ключ литерала для прокси: без скобок WHATWG-URL (`[::1]` → `::1`).
+    const host = site.host.startsWith('[') && site.host.endsWith(']') ? site.host.slice(1, -1) : site.host;
+    const table = host.includes(':') || /^\d+\.\d+\.\d+\.\d+$/.test(host) ? literals : names;
+    const ports = table.get(host) ?? new Set<number>();
+    ports.add(site.port);
+    table.set(host, ports);
+  }
+  return { names, literals, anyPublic: parsed.allowPublicSites === true };
+}
+
 /** Install on a fresh in-memory session before creating pages. The caller owns permissions and WebRTC per WebContents. */
 export async function installGuestNetwork(
   session: Session,
-  allowedOrigins: readonly string[],
+  policy: GuestBrowserPolicy,
   startProxy: typeof startOwnProxy = startOwnProxy,
 ): Promise<() => Promise<void>> {
   if (session.isPersistent()) throw new Error('Guest network cannot use a persistent session');
+  // Снапшот: последующая правка политики вызывающим не расширяет права уже открытой сессии.
+  const snapshot: GuestBrowserPolicy = { ...policy, allowedOrigins: [...policy.allowedOrigins] };
+  // Парсим здесь: недопустимая политика не должна оставлять полуоткрытую сетевую клетку.
+  const access = guestProxyAccess(snapshot);
 
   let ready = false;
-  let origins = new Set<string>();
-  const blocked = (url: string) => !ready || !urlAllowed(url, origins);
+  const blocked = (url: string) => !ready || !guestUrlAllowed(url, snapshot);
   // Keep the deny-all guards after disposal: removing them could reopen the session.
   session.webRequest.onBeforeRequest((details, callback) => {
     callback({ cancel: blocked(details.url) });
@@ -94,18 +85,16 @@ export async function installGuestNetwork(
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
     ready = false;
-    origins.clear();
     closing ??= Promise.all([session.closeAllConnections(), proxy?.close()]).then(() => {});
     return closing;
   };
   try {
-    origins = originPolicy(allowedOrigins);
     session.allowNTLMCredentialsForDomains('');
     await session.clearAuthCache();
-    proxy = await startProxy({ domains: [...origins].map(origin => new URL(origin).hostname) });
+    proxy = await startProxy({ domains: [], guest: access });
     await session.setProxy({
       mode: 'fixed_servers',
-      // A single proxy covers every scheme (including WSS), with no DIRECT fallback.
+      // A single proxy covers every scheme (including WS and WSS), with no DIRECT fallback.
       proxyRules: `http://127.0.0.1:${proxy.port}`,
       proxyBypassRules: '<-loopback>',
     });
