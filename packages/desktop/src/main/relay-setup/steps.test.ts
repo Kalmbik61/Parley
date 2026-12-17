@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Plan } from './plan.js';
-import { ConnectionLostError, type RemoteShell, type RunResult } from './shell.js';
+import { ConnectionLostError, type RemoteShell, type RunOptions, type RunResult } from './shell.js';
 import { createCancelHandle, requestCancel, runPlan } from './steps.js';
 
 const cmd = (run: string) => ({ run, show: run });
@@ -11,6 +11,7 @@ const plan: Plan = {
   mode: 'caddy',
   address: 'x',
   proxy: null,
+  web: null,
   steps: [
     { id: 'a', title: 'A', check: 'check-a', checkShow: 'check-a', commands: [cmd('do-a')] },
     { id: 'b', title: 'B', check: 'check-b', checkShow: 'check-b', commands: [cmd('do-b1'), cmd('do-b2')] },
@@ -59,6 +60,66 @@ describe('runPlan', () => {
 });
 
 describe('runPlan: commands run apart from the channel, checks do not', () => {
+  it('passes the main-only file only to a preview command without detaching or disclosing it', async () => {
+    const file = '/private/main-only/archive.gz';
+    const transfer = { run: 'receive-image', show: 'load preview image', stdinFile: file };
+    const preview: Plan = {
+      ...plan,
+      steps: [
+        {
+          id: 'preview',
+          title: 'Preview',
+          check: 'check-preview',
+          checkShow: 'check-preview',
+          commands: [transfer, cmd('verify-image')],
+        },
+        { id: 'other', title: 'Other', check: null, checkShow: null, commands: [transfer] },
+      ],
+    };
+    const seen: Array<{ command: string; options?: RunOptions }> = [];
+    const lines: string[] = [];
+    const s: RemoteShell = {
+      async run(command, options) {
+        seen.push({ command, options });
+        return { code: command === 'check-preview' ? 1 : 0, stdout: '', stderr: '' };
+      },
+    };
+    expect(
+      (await runPlan(preview, s, { step() {}, line: (_id, line) => lines.push(line) })).ok,
+    ).toBe(true);
+    expect(
+      seen.map(({ command, options }) => [command, options?.stdinFile, options?.detach]),
+    ).toEqual([
+      ['check-preview', undefined, undefined],
+      ['receive-image', file, undefined],
+      ['verify-image', undefined, 'preview-2'],
+      ['receive-image', undefined, 'other-1'],
+    ]);
+    expect(lines.join('\n')).not.toContain(file);
+  });
+
+  it('stops before later configuration when a preview transfer fails, without logging its error', async () => {
+    const transfer = {
+      run: 'receive-image',
+      show: 'load preview image',
+      stdinFile: '/private/main-only/archive.gz',
+    };
+    const preview: Plan = {
+      ...plan,
+      steps: [
+        { id: 'preview', title: 'Preview', check: null, checkShow: null, commands: [transfer] },
+        ...plan.steps,
+      ],
+    };
+    const run = vi.fn().mockRejectedValue(new Error(transfer.stdinFile));
+    const lines: string[] = [];
+    expect(
+      await runPlan(preview, { run }, { step() {}, line: (_id, line) => lines.push(line) }),
+    ).toEqual({ ok: false, failedStep: 'preview', changed: false });
+    expect(run).toHaveBeenCalledOnce();
+    expect(lines.join('\n')).not.toContain(transfer.stdinFile);
+  });
+
   it('every command gets an id from the step id and its number; checks have none', async () => {
     const seen: Array<{ command: string; detach: string | undefined }> = [];
     const s: RemoteShell = {

@@ -15,7 +15,8 @@ import { Input } from '../../ui/input.js';
 import { Switch } from '../../ui/switch.js';
 import { isPrivateRelayHost } from '@parley/protocol/remote';
 import { normalizeRelayInput, relayInputProblem } from '../../../shared/relay-input.js';
-import { RelaySetupDialog } from './RelaySetupDialog.js';
+import type { RelayInfo } from '../../../shared/relay-setup-types.js';
+import { RelaySetupDialog, type RelaySetupDialogProps } from './RelaySetupDialog.js';
 import { groupSas, INITIAL_PAIR, pairReducer, platformLabel, reissueDue } from './remote-pairing.js';
 
 export interface RemoteSettingsProps {
@@ -31,10 +32,9 @@ export interface RemoteSettingsProps {
 const OFF: RemoteState = { enabled: false, process: 'off', error: null, status: null };
 /** The QR is replaced this long before it expires, so the phone never scans a dead code. */
 const REISSUE_MARGIN_MS = 3000;
-const TEXT = S.settings.remote;
 
 function whenText(ms: number | null): string {
-  return ms === null ? TEXT.devices.neverSeen : new Date(ms).toLocaleString(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' });
+  return ms === null ? S.settings.remote.devices.neverSeen : new Date(ms).toLocaleString(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 function timeText(iso: string): string {
@@ -43,7 +43,9 @@ function timeText(iso: string): string {
 }
 
 export function RemoteSettings({ bridge, config, locked, save, error }: RemoteSettingsProps): JSX.Element {
+  const TEXT = S.settings.remote;
   const remote = bridge.remote;
+  const alive = useRef(true);
   const [state, setState] = useState<RemoteState>(OFF);
   const [pair, dispatch] = useReducer(pairReducer, INITIAL_PAIR);
   const [notice, setNotice] = useState<string | null>(null);
@@ -53,8 +55,52 @@ export function RemoteSettings({ bridge, config, locked, save, error }: RemoteSe
   const [relayError, setRelayError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardExisting, setWizardExisting] = useState<RelaySetupDialogProps['existing']>();
+  const [relayInfo, setRelayInfo] = useState<RelayInfo | null>(null);
+  const [infoError, setInfoError] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [verified, setVerified] = useState(false);
+  const [guestChoice, setGuestChoice] = useState<'keep' | 'off' | 'hosted' | 'external'>('keep');
+  const [guestOrigin, setGuestOrigin] = useState('');
+  const infoRequest = useRef(0);
+  const savedAddress = state.status?.relayUrl;
+  const addressRef = useRef(savedAddress);
+  addressRef.current = savedAddress;
+
+  const loadRelayInfo = useCallback(async (verify = false): Promise<void> => {
+    const id = ++infoRequest.current;
+    const address = addressRef.current;
+    setInfoError(false);
+    setVerifying(verify);
+    try {
+      const info = await bridge.relaySetup.call('info', verify ? { verify: true } : {});
+      if (!alive.current || id !== infoRequest.current || addressRef.current !== address) return;
+      if (address != null && info.address !== normalizeRelayInput(address)) return;
+      setRelayInfo(info);
+      setVerified(verify);
+    } catch {
+      if (alive.current && id === infoRequest.current) setInfoError(true);
+    } finally {
+      if (alive.current && id === infoRequest.current) setVerifying(false);
+    }
+  }, [bridge.relaySetup]);
+
+  useEffect(() => {
+    setRelayInfo(null);
+    setWizardOpen(false);
+    setVerified(false);
+    setGuestChoice('keep');
+    setGuestOrigin('');
+    void loadRelayInfo();
+    return () => { infoRequest.current++; };
+  }, [savedAddress, loadRelayInfo]);
+
+  const openExisting = (action: 'link' | 'update', autoCheck = false): void => {
+    if (relayInfo?.address == null) return;
+    setWizardExisting({ info: relayInfo, action, autoCheck, guestMode: guestChoice, guestOrigin });
+    setWizardOpen(true);
+  };
   const [now, setNow] = useState(() => Date.now());
-  const alive = useRef(true);
   const running = state.process === 'running';
 
   const fail = useCallback((err: unknown, action: string): void => {
@@ -226,6 +272,40 @@ export function RemoteSettings({ bridge, config, locked, save, error }: RemoteSe
         </p>
       ) : null}
 
+      <section data-testid="remote-relay-card" className="flex flex-col gap-2 rounded-md border p-3">
+        <h3 className="font-medium">{TEXT.relayCurrent}</h3>
+        {relayInfo?.address != null ? (
+          <>
+            <code data-testid="remote-relay-address" className="break-all">{relayInfo.address}</code>
+            <p data-testid="remote-relay-guests" className="text-xs text-muted-foreground">{TEXT.relayGuests[relayInfo.guestMode]}</p>
+            {relayInfo.guestOrigins.length > 0 ? <p className="break-all text-xs">{relayInfo.guestOrigins.join(', ')}</p> : null}
+            {!relayInfo.published ? <p data-testid={relayInfo.preview ? 'remote-relay-preview' : 'remote-relay-unpublished'} className="text-xs text-muted-foreground">{relayInfo.preview ? TEXT.relayPreview : TEXT.relayUnpublished}</p> : null}
+            <label className="flex flex-col gap-1 text-xs">
+              <span>{TEXT.wizard.guestPage}</span>
+              <select data-testid="remote-relay-guest-mode" className="h-9 rounded-md border bg-background px-2" value={guestChoice} onChange={(e) => setGuestChoice(e.target.value as typeof guestChoice)}>
+                <option value="keep">{TEXT.wizard.guestKeep}</option>
+                <option value="off">{TEXT.wizard.guestOff}</option>
+                <option value="hosted">{TEXT.wizard.guestHosted}</option>
+                <option value="external">{TEXT.wizard.guestExternal}</option>
+              </select>
+            </label>
+            {guestChoice === 'external' ? <label className="flex flex-col gap-1 text-xs"><span>{TEXT.wizard.guestOrigin}</span><Input data-testid="remote-relay-guest-origin" value={guestOrigin} onChange={(e) => setGuestOrigin(e.target.value)} /></label> : null}
+            {guestChoice === 'hosted' ? <p className="text-xs text-muted-foreground">{TEXT.wizard.guestHostedHint}</p> : null}
+            <div className="flex flex-wrap gap-2">
+              {relayInfo.profile === null ? <Button type="button" size="sm" variant="outline" data-testid="remote-relay-link" onClick={() => openExisting('link')}>{TEXT.relayLink}</Button> : null}
+              <Button type="button" size="sm" data-testid="remote-relay-update" disabled={!relayInfo.published && !relayInfo.preview} onClick={() => openExisting('update', true)}>{TEXT.relayUpdate}</Button>
+              {relayInfo.profile !== null ? <Button type="button" size="sm" variant="outline" data-testid="remote-relay-edit" onClick={() => openExisting('update')}>{TEXT.relayEdit}</Button> : null}
+            </div>
+            {verified ? <p role="status" className="text-xs">{TEXT.relayVerified}</p> : null}
+          </>
+        ) : savedAddress !== undefined ? <code className="break-all">{savedAddress}</code> : null}
+        {relayInfo?.address != null || savedAddress != null ? <Button type="button" size="sm" variant="outline" className="self-start" data-testid="remote-relay-verify" disabled={verifying} onClick={() => void loadRelayInfo(true)}>{TEXT.relayVerify}</Button> : null}
+        {infoError ? <p role="status" className="text-xs text-destructive">{TEXT.relayInfoError}</p> : null}
+        <Button type="button" variant="outline" size="sm" className="self-start" data-testid="remote-wizard" onClick={() => { setWizardExisting(undefined); setWizardOpen(true); }}>
+          {relayInfo?.address != null || savedAddress !== undefined ? TEXT.relayOther : TEXT.setUpOnServer}
+        </Button>
+      </section>
+
       {state.enabled ? (
         <>
           <div className="flex flex-col gap-1.5">
@@ -274,9 +354,6 @@ export function RemoteSettings({ bridge, config, locked, save, error }: RemoteSe
               const host = normalizeRelayInput(relay);
               return host !== null && isPrivateRelayHost(host) ? <span className="text-xs text-muted-foreground">{TEXT.relayDevNote}</span> : null;
             })()}
-            <Button type="button" variant="outline" size="sm" className="self-start" data-testid="remote-wizard" onClick={() => setWizardOpen(true)}>
-              {TEXT.setUpOnServer}
-            </Button>
           </div>
 
           <div className="flex flex-col gap-1">
@@ -418,7 +495,7 @@ export function RemoteSettings({ bridge, config, locked, save, error }: RemoteSe
         </>
       ) : null}
 
-      <RelaySetupDialog bridge={bridge} open={wizardOpen} onClose={() => setWizardOpen(false)} />
+      <RelaySetupDialog bridge={bridge} open={wizardOpen} existing={wizardExisting} onClose={() => { setWizardOpen(false); void loadRelayInfo(); }} />
 
       <Dialog open={request !== null} onOpenChange={(open) => !open && request !== null && answer(request.requestId, false)}>
         <DialogContent data-testid="remote-pair-dialog">

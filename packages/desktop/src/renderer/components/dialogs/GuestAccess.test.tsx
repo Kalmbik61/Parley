@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setAppLocale } from '../../../shared/app-locale.js';
 import { encodeIpcError } from '../../../shared/ipc-error.js';
+import type { RelaySetupCalls } from '../../../shared/relay-setup-types.js';
 import { useWorksStore } from '../../store/works.js';
 import { useHostStore } from '../../store/host.js';
 import { useUiStore } from '../../store/ui.js';
@@ -285,6 +286,232 @@ it('replaces only an unused link and rejects an invalid client origin before IPC
   fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://guest.example.test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Replace link' }));
   await waitFor(() => expect(guest.replace).toHaveBeenCalledWith(expect.objectContaining({ ref, guestName: 'Synthetic' })));
+  expect(guest.invite).not.toHaveBeenCalled();
+});
+
+function setRelayInfoHandler(bridge: ReturnType<typeof createFakeBridge>, handler: (params: RelaySetupCalls['info']['params']) => unknown): void {
+  bridge.setRelaySetupHandler('info', async params => await handler(params) as RelaySetupCalls['info']['result']);
+}
+
+it('prefills the verified hosted HTTPS origin with its port and does not issue automatically', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  bridge.setRemoteHandler('state', () => ({ ...remoteReady, status: { ...remoteReady.status, relayUrl: 'relay.example.test:8443' } }));
+  const info = vi.fn().mockResolvedValue({
+    address: 'relay.example.test:8443', published: true, profile: null, suggestion: null,
+    guestMode: 'hosted', guestOrigins: ['https://relay.example.test:8443/'],
+  });
+  setRelayInfoHandler(bridge, info);
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  const origin = screen.getByLabelText('Trusted guest client origin (HTTPS)');
+  await waitFor(() => expect(origin).toHaveProperty('value', 'https://relay.example.test:8443'));
+  expect(bridge.relaySetupCalls).toEqual([{ name: 'info', params: { verify: true } }]);
+  expect(guest.invite).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ webOrigin: 'https://relay.example.test:8443' })));
+});
+
+it('normalizes a single external origin and strips its trailing slash', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  setRelayInfoHandler(bridge, () => ({
+    address: 'relay.example.test', published: true, profile: null, suggestion: null,
+    guestMode: 'external', guestOrigins: ['https://client.example.test:9443/'],
+  }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  await waitFor(() => expect(screen.getByLabelText('Trusted guest client origin (HTTPS)')).toHaveProperty('value', 'https://client.example.test:9443'));
+  expect(guest.invite).not.toHaveBeenCalled();
+});
+
+it('offers a choice among several verified external origins and keeps manual entry available', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  setRelayInfoHandler(bridge, () => ({
+    address: 'relay.example.test', published: true, profile: null, suggestion: null,
+    guestMode: 'external', guestOrigins: ['https://first.example.test', 'https://second.example.test:8443'],
+  }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  const picker = await screen.findByRole('combobox', { name: 'Trusted guest client origin (HTTPS)' });
+  expect(picker.textContent).toContain('https://first.example.test');
+  await chooseOption(picker, 'https://second.example.test:8443');
+  expect(screen.getByRole('combobox', { name: 'Trusted guest client origin (HTTPS)' }).textContent).toContain('https://second.example.test:8443');
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ webOrigin: 'https://second.example.test:8443' })));
+});
+
+it('allows a manual external origin when the verified list is unknown', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  setRelayInfoHandler(bridge, () => ({ address: 'relay.example.test', guestMode: 'external', guestOrigins: [] }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  await act(async () => {});
+  fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://manual.example.test:9443' } });
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ webOrigin: 'https://manual.example.test:9443' })));
+});
+
+it('allows manual entry alongside several verified external origins', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  setRelayInfoHandler(bridge, () => ({ address: 'relay.example.test', guestMode: 'external', guestOrigins: ['https://first.example.test', 'https://second.example.test'] }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  await chooseOption(await screen.findByRole('combobox', { name: 'Trusted guest client origin (HTTPS)' }), 'Enter another HTTPS origin');
+  fireEvent.change(screen.getByLabelText('Enter another HTTPS origin'), { target: { value: 'https://manual.example.test' } });
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ webOrigin: 'https://manual.example.test' })));
+});
+
+it.each([
+  undefined,
+  { address: 'other.example.test', guestMode: 'hosted', guestOrigins: ['https://other.example.test'] },
+  { address: 'relay.example.test', guestMode: 'unknown', guestOrigins: ['https://old.example.test'] },
+  { address: 'relay.example.test', guestMode: 'hosted', guestOrigins: ['https://other.example.test'] },
+  { address: 'relay.example.test', guestMode: 'external', guestOrigins: ['http://client.example.test', 'https://user:secret@client.example.test', 'invalid'] },
+])('does not prefill an unconfirmed, mismatched or invalid origin (%j)', async info => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  setRelayInfoHandler(bridge, () => info);
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  await act(async () => {});
+  expect(screen.getByLabelText('Trusted guest client origin (HTTPS)')).toHaveProperty('value', '');
+  expect(guest.invite).not.toHaveBeenCalled();
+});
+
+it('clears the old origin immediately while a different Relay is being checked', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  setRelayInfoHandler(bridge, vi.fn()
+    .mockResolvedValueOnce({ address: 'relay.example.test', guestMode: 'hosted', guestOrigins: ['https://relay.example.test'] })
+    .mockImplementationOnce(() => new Promise(() => {})));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  await waitFor(() => expect(screen.getByLabelText('Trusted guest client origin (HTTPS)')).toHaveProperty('value', 'https://relay.example.test'));
+  act(() => bridge.emitRemote({ event: 'state', data: { ...remoteReady, status: { ...remoteReady.status, relayUrl: 'second.example.test' } } }));
+  expect(screen.getByLabelText('Trusted guest client origin (HTTPS)')).toHaveProperty('value', '');
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  expect(guest.invite).not.toHaveBeenCalled();
+});
+
+it('discards an invitation response issued before a Relay change', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  let complete!: (value: typeof issued) => void;
+  guest.invite.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://manual.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledTimes(1));
+  act(() => bridge.emitRemote({ event: 'state', data: { ...remoteReady, status: { ...remoteReady.status, relayUrl: 'second.example.test' } } }));
+  await act(async () => { complete(issued); });
+  expect(screen.queryByDisplayValue(issued.url)).toBeNull();
+  expect(screen.getByLabelText('Trusted guest client origin (HTTPS)')).toHaveProperty('value', '');
+});
+
+it('preserves an already displayed invitation URL when Relay settings change', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://manual.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  expect(await screen.findByLabelText('Invitation link')).toHaveProperty('value', issued.url);
+  act(() => bridge.emitRemote({ event: 'state', data: { ...remoteReady, status: { ...remoteReady.status, relayUrl: 'second.example.test' } } }));
+  expect(screen.getByLabelText('Invitation link')).toHaveProperty('value', issued.url);
+});
+
+it('keeps manual entry working without the relaySetup bridge', async () => {
+  window.parley = { ...window.parley, relaySetup: undefined } as unknown as typeof window.parley;
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.change(screen.getByLabelText('Trusted guest client origin (HTTPS)'), { target: { value: 'https://manual.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ webOrigin: 'https://manual.example.test' })));
+});
+
+it('keeps manual input for an unknown external list and ignores a late response after typing', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  let complete!: (value: unknown) => void;
+  setRelayInfoHandler(bridge, () => new Promise(resolve => { complete = resolve; }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  const origin = screen.getByLabelText('Trusted guest client origin (HTTPS)');
+  fireEvent.change(origin, { target: { value: 'https://manual.example.test' } });
+  await act(async () => { complete({ address: 'relay.example.test', guestMode: 'hosted', guestOrigins: ['https://relay.example.test'] }); });
+  expect(origin).toHaveProperty('value', 'https://manual.example.test');
+  expect(guest.invite).not.toHaveBeenCalled();
+});
+
+it('keeps manual input when an older main bridge does not support info', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  setRelayInfoHandler(bridge, () => { throw new Error('unknown relay setup method'); });
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  expect(await screen.findByText(/Guest support on this Relay could not be confirmed/)).toBeTruthy();
+  const origin = screen.getByLabelText('Trusted guest client origin (HTTPS)');
+  expect(origin).toHaveProperty('value', '');
+  fireEvent.change(origin, { target: { value: 'https://external.example.test' } });
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ webOrigin: 'https://external.example.test' })));
+});
+
+it('does not replace an unused link origin from the current Relay settings', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  const info = vi.fn().mockResolvedValue({ address: 'new.example.test', guestMode: 'hosted', guestOrigins: ['https://new.example.test'] });
+  setRelayInfoHandler(bridge, info);
+  guest.status.mockResolvedValue({ ...status, state: 'issued' });
+  guest.inviteStatus.mockResolvedValue({ admissionId: 'a-test', generation: 1, routeId: 'r-test', expiresAt: issued.expiresAt, webOrigin: 'https://prior.example.test', guestName: 'Synthetic', state: 'replacement_required' });
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Replace unused link' }));
+  expect(screen.getByLabelText('Trusted guest client origin (HTTPS)')).toHaveProperty('value', 'https://prior.example.test');
+  expect(info).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Replace link' }));
+  await waitFor(() => expect(guest.replace).toHaveBeenCalledWith(expect.objectContaining({ webOrigin: 'https://prior.example.test' })));
+});
+
+it('resets the previous origin on a Relay change and discards the late answer of the old Relay', async () => {
+  const bridge = window.parley as ReturnType<typeof createFakeBridge>;
+  let finishOld!: (value: unknown) => void;
+  let calls = 0;
+  const info = vi.fn(() => {
+    calls += 1;
+    return calls === 1
+      ? new Promise(resolve => { finishOld = resolve; })
+      : Promise.resolve({ address: 'second.example.test:8443', guestMode: 'hosted', guestOrigins: ['https://second.example.test:8443'] });
+  });
+  setRelayInfoHandler(bridge, info);
+  bridge.setRemoteHandler('state', () => ({ ...remoteReady, status: { ...remoteReady.status, relayUrl: 'first.example.test' } }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  await waitFor(() => expect(info).toHaveBeenCalledTimes(1));
+  act(() => bridge.emitRemote({ event: 'state', data: { ...remoteReady, status: { ...remoteReady.status, relayUrl: 'second.example.test:8443' } } }));
+  const origin = screen.getByLabelText('Trusted guest client origin (HTTPS)');
+  await waitFor(() => expect(origin).toHaveProperty('value', 'https://second.example.test:8443'));
+  await act(async () => { finishOld({ address: 'first.example.test', guestMode: 'hosted', guestOrigins: ['https://first.example.test'] }); });
+  expect(origin).toHaveProperty('value', 'https://second.example.test:8443');
+  expect(guest.invite).not.toHaveBeenCalled();
+});
+
+it.each(['en', 'ru'] as const)('explains when guest support is off and opens Remote settings (%s)', async locale => {
+  setAppLocale(locale);
+  const bridge = Object.assign(createFakeBridge(), { guest });
+  bridge.setRemoteHandler('state', () => remoteReady);
+  setRelayInfoHandler(bridge, () => ({ address: 'relay.example.test', published: true, profile: null, suggestion: null, guestMode: 'off', guestOrigins: [] }));
+  window.parley = bridge;
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: locale === 'en' ? 'Issue invitation' : 'Выдать приглашение' }));
+  expect(await screen.findByText(locale === 'en'
+    ? 'Guest connections are turned off on this Relay. Enable the guest page in Remote access settings before issuing a link.'
+    : 'Гостевые подключения на этом ретрансляторе выключены. Включите гостевую страницу в настройках удалённого доступа перед выдачей ссылки.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: locale === 'en' ? 'Issue link' : 'Выдать ссылку' })).toHaveProperty('disabled', true);
+  fireEvent.click(screen.getByRole('button', { name: locale === 'en' ? 'Remote access settings' : 'Настройки удалённого доступа' }));
+  expect(useUiStore.getState().settingsSection).toBe('remote');
   expect(guest.invite).not.toHaveBeenCalled();
 });
 

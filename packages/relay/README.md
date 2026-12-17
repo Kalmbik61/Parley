@@ -199,34 +199,81 @@ of this operation. Moving Relays requires new phone pairing. No guest-capable pu
 
 ### Setup wizard
 
-Settings → Remote access → "Set up on my server…" does the steps above over SSH from the Parley window on the Mac
-(the bridge knows nothing about SSH). You enter the host, SSH port and user and choose a key from `~/.ssh`, the SSH
-agent or a password. The first connection shows the server's key fingerprint for you to accept; it is kept in
-`~/.parley/remote/known_hosts`, and a changed key stops the run before anything is sent. The wizard reads the server
-first (OS, architecture, `sudo`, Docker, who listens on 80 and 443, `ufw`), shows the full list of commands and
-changes nothing until you press "Run". Each step checks first and acts only when needed: Docker from Docker's apt
-repository if missing, `/opt/parley-relay/` (`compose.yml`, `Caddyfile`, `.env`; the relay data lives in Docker
-volumes), the relay image pinned by digest, a firewall rule when `ufw` is active, `docker compose up -d`. Then it checks
-`https://<address>/v1/health` and sets the Relay field. Without a domain it uses `<ip-with-dashes>.sslip.io` (a
-non-public address is refused). If port 80 is taken it installs no Caddy: the relay listens on `127.0.0.1` and the
-wizard shows a reverse-proxy snippet for your web server, whose configuration it never edits; if only 443 is taken,
-Caddy moves to 8443 and the port becomes part of the address. SSH passwords, key passphrases and the `sudo` password
-stay in memory for one run; nothing is stored. A second run updates the image and keeps the data; "Roll back" returns
-to the previous files and image and "Remove relay" deletes `/opt/parley-relay` (the data only if you confirm that
-separately; Docker stays installed). Ubuntu 22.04/24.04 and Debian 12 only; elsewhere it stops after the survey.
+Settings → Remote access shows the saved address under **Configured Relay**. **Check public HTTPS** checks that
+address without SSH or server changes. **Guest support not confirmed** means the public check could not confirm
+guest capabilities, including when an older Relay omits them; it does not establish the installed version or
+whether an update is available. **Set up on my server…** opens a fresh setup; with a saved Relay this entry is
+**Set up another server…**.
 
-On the install/update form, **Guest page** offers **Keep current setting**, **Off**,
-**On this relay** and **My trusted HTTPS origin**. The last choice requires an exact HTTPS origin. Keeping the
-current choice preserves an existing guest configuration on update. A fresh installation defaults to off.
-For **On this relay**, use the final public address, including a port such as 8443, as the invitation origin.
-Review the selected mode in the command plan before **Run**. Guest capability checks after installation and
-**Check again** must match that selection. If the guest headers do not match, the wizard shows a warning asking you
-to check the image and proxy, use **Check again**, or roll back. Previously paired phones keep working.
+The wizard connects over SSH from the Parley window on the Mac (the bridge knows nothing about SSH). Enter the
+server host, SSH port and user, then choose **SSH agent**, **Key from ~/.ssh** or **Password**. On first connection,
+compare the fingerprint with your server's and choose **Trust and continue**. It is remembered in the current
+Parley profile's `remote/known_hosts` (normally `~/.parley/remote/known_hosts`). A changed key stops before
+authentication or commands. The wizard surveys the OS, architecture, `sudo`, Docker, ports and web server, then
+shows **Commands to run** before **Run**. Supported systems are Ubuntu 22.04/24.04 and Debian 12, on amd64 or arm64.
+Installation uses `/opt/parley-relay/` for configuration and Docker volumes for data. The plan shows any Docker,
+firewall and proxy changes, including a managed site or a manual reverse-proxy snippet where appropriate.
+Without a domain it uses `<ip-with-dashes>.sslip.io` for a public IP. The final HTTPS health check precedes setting
+the Relay address.
 
-The release workflow publishes the relay image to GHCR (`ghcr.io/kalmbik61/parley-relay`, amd64 and arm64) and the
-app pins its digest at build time; a dev build keeps a placeholder digest and the wizard refuses to install with it.
-One thing is still open: a run on a real server with a real certificate is pending (A18b); the wizard has been tested
-against servers in Docker only.
+After a successful installation, link, update or rollback, the current Parley profile remembers nonsecret connection settings
+separately from `remote.json`, keyed by the full Relay address including its port: SSH host, port, user, sign-in
+method and selected key filename, plus guest mode and trusted origins. SSH passwords, key passphrases, `sudo`
+passwords, key contents and the server's `.env` are never saved in that profile. Secrets last only for the run.
+
+For an older Relay without saved connection settings, use **Link server…** once. Review any suggested SSH settings,
+fill in missing values and select the key if needed. A matching old wizard log can supply a suggestion, but does
+not authorize a connection; an arbitrary HTTPS domain does not determine the SSH host or port. Linking checks the
+SSH host key and reads the installation, saving the connection only if its public address matches the configured
+Relay. It installs and updates nothing.
+
+For a linked Relay, **Check update** reuses the connection and reads the server to prepare a plan. With an available
+SSH agent or unencrypted key and no `sudo` password prompt, it opens the plan directly. Otherwise enter the required
+secret; use **Edit connection…** to change saved connection fields or replace an unavailable key. **Back** returns
+from the plan to the filled form. Expand **Commands** to inspect each step, then choose **Update** to apply it.
+Checking alone does not update the server. If the server changed since the preview, review the revised plan again.
+If the image and configuration already match, no update action is offered and nothing restarts.
+
+An update requires a recognized, compatible installation at the same public address. It keeps the existing domain,
+ports, proxy layout, network, data and device pairings. Missing installations, conflicting manual edits or changes
+requiring a different address block the update; it does not fall back to a fresh installation. Previous files and
+the image reference are backed up before applying changes. Updating may briefly disconnect phones and guests.
+
+On the Relay card or install/update form, **Guest page** offers **Keep current setting**, **Off**, **On this relay**
+and **My trusted HTTPS origin**. Keep preserves the installed mode and all trusted origins; a fresh installation
+defaults to off. To enable guests on an older Relay, explicitly select **On this relay** before **Check update**.
+Its invitation origin is the final Relay HTTPS address, including any port such as 8443. The external choice
+requires an exact HTTPS origin without a path. Review the choice before **Update** (or **Run** for installation).
+Checks verify Relay health and guest capabilities, plus the page and entry JavaScript for a hosted page. A working
+phone connection alone does not confirm the guest page. Follow any manual proxy snippet for `/` and `/assets/`;
+if guest checks warn, check the image and proxy and use **Check again**, or an available **Roll back**.
+
+Choose **Roll back** or **Remove relay** under **Action** in the connection form. Rollback requires a saved previous
+configuration with a compatible layout; it restores the previous files, image reference and guest settings while
+keeping data. Removal stops the Relay, removes its managed web-server site/block and wizard-added firewall rules,
+and deletes `/opt/parley-relay`. Docker stays installed and data volumes remain unless you explicitly select
+**Also delete the relay data (device trust and routes). This cannot be undone.** Review the plan before **Run**.
+
+Release builds pin a published GHCR image (`ghcr.io/kalmbik61/parley-relay`, amd64 and arm64) by digest. Without a
+published image, installation and update are unavailable before SSH; public checks, linking and rollback remain
+available. An unpackaged development build with preview-image support can use the path below for an existing Relay update.
+
+For a local test image from the current checkout, with Docker available, run from the repository root:
+
+```sh
+node packages/desktop/scripts/relay-preview.mjs /absolute/path/to/empty-preview-dir amd64
+```
+
+Choose the server's architecture (`amd64` or `arm64`); omit it to build both. The command creates compressed image
+archives and a checksum manifest without publishing them. Set `PARLEY_RELAY_PREVIEW_DIR` to that absolute directory
+when starting a separate unpackaged development Desktop, for example
+`PARLEY_RELAY_PREVIEW_DIR=/absolute/path/to/empty-preview-dir pnpm --filter @parley/desktop dev`.
+Packaged apps ignore this variable. Use the preview only when the UI identifies it as **Test image from this branch,
+transferred over SSH. Only the installed Relay can be updated.** It requires a validated image for the server's
+architecture and transfers it over SSH for checksum and image-identity checks before applying configuration changes.
+It does not enable a fresh installation or publish a release.
+
+A run on a real server with a real certificate remains pending (A18b); local or Docker checks do not establish it.
 
 ### Not verified
 

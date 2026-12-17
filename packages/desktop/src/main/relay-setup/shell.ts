@@ -8,6 +8,8 @@ export interface RunResult {
 }
 
 export interface RunOptions {
+  /** Main-only archive streamed to this command; cannot be detached. */
+  stdinFile?: string;
   /** Run as root (`sudo`, or directly when the user is root). */
   sudo?: boolean;
   /** Every output line as it arrives (for the live log). */

@@ -2,7 +2,7 @@ import https from 'node:https';
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import { checkHealth, isPublicIPv4, nodeHealthFetcher } from './health.js';
+import { checkHealth, isPublicIPv4, nodeHealthFetcher, verifyGuestHealth } from './health.js';
 
 it('the Node transport keeps guest version headers without relaxing TLS', async () => {
   const discard = vi.fn();
@@ -74,12 +74,12 @@ describe('hosted document behind a proxy', () => {
   it('checks the hosted root after compatible health and accepts its client marker', async () => {
     const fetcher = vi.fn(async () => ({ status: 200, headers }));
     expect(await checkHealth('relay.example.com', { guestMode: 'hosted', attempts: 1, fetcher })).toEqual({ ok: true });
-    expect(fetcher.mock.calls).toEqual([['https://relay.example.com/v1/health'], ['https://relay.example.com/', { credentials: 'omit', redirect: 'manual' }]]);
+    expect(fetcher.mock.calls).toEqual([['https://relay.example.com/v1/health', { credentials: 'omit', redirect: 'manual' }], ['https://relay.example.com/', { credentials: 'omit', redirect: 'manual' }]]);
   });
   it.each(['off', 'external'] as const)('does not request a document for %s', async (guestMode) => {
     const fetcher = vi.fn(async () => ({ status: 200, headers: new Headers({ 'X-Parley-Guest-Mode': guestMode, 'X-Parley-Guest-Protocol': '1' }) }));
     expect(await checkHealth('relay.example.com', { guestMode, attempts: 1, fetcher })).toEqual({ ok: true });
-    expect(fetcher.mock.calls).toEqual([['https://relay.example.com/v1/health']]);
+    expect(fetcher.mock.calls).toEqual([['https://relay.example.com/v1/health', { credentials: 'omit', redirect: 'manual' }]]);
   });
 
   describe('hosted entry module check', () => {
@@ -104,7 +104,7 @@ describe('hosted document behind a proxy', () => {
         });
         expect(await checkHealth('relay.example.com:8443', { guestMode: 'hosted', attempts: 1, fetcher })).toEqual({ ok: true });
         expect(fetcher.mock.calls).toEqual([
-          ['https://relay.example.com:8443/v1/health'],
+          ['https://relay.example.com:8443/v1/health', { credentials: 'omit', redirect: 'manual' }],
           ['https://relay.example.com:8443/', { credentials: 'omit', redirect: 'manual' }],
           [`https://relay.example.com:8443${entry}`, { credentials: 'omit', redirect: 'manual' }],
         ]);
@@ -171,6 +171,86 @@ describe('hosted document behind a proxy', () => {
       expect(await checkHealth('relay.example.com', { guestMode: 'hosted', attempts: 1, fetcher, cancelled: () => cancelled })).toEqual({ ok: false, detail: 'no answer', cancelled: true });
       expect(fetcher).toHaveBeenCalledTimes(3);
     });
+  });
+});
+
+describe('verifyGuestHealth', () => {
+  const init = { credentials: 'omit', redirect: 'manual' };
+  const healthHeaders = (mode: string, extra: Record<string, string> = {}) => new Headers({
+    'X-Parley-Guest-Mode': mode,
+    ...(mode !== 'off' ? { 'X-Parley-Guest-Protocol': '1' } : {}),
+    ...(mode === 'hosted' ? { 'X-Parley-Guest-Client': '1' } : {}),
+    ...extra,
+  });
+  const entry = '/assets/index-AbCd1234.js';
+
+  it('confirms hosted health, client and JS entry without cookies or redirects and keeps known extra origins', async () => {
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.endsWith('/v1/health')) return { status: 200, headers: healthHeaders('hosted') };
+      if (url.endsWith('/')) return { status: 200, headers: healthHeaders('hosted', { 'X-Parley-Guest-Entry': entry }) };
+      return { status: 200, headers: new Headers({ 'Content-Type': 'text/javascript' }) };
+    });
+    expect(await verifyGuestHealth('relay.example.com:8443', fetcher, ['https://relay.example.com:8443', 'https://extra.example.com', 'http://bad.example.com'])).toEqual({
+      guestMode: 'hosted',
+      guestOrigins: ['https://relay.example.com:8443', 'https://extra.example.com'],
+    });
+    expect(fetcher.mock.calls).toEqual([
+      ['https://relay.example.com:8443/v1/health', init],
+      ['https://relay.example.com:8443/', init],
+      [`https://relay.example.com:8443${entry}`, init],
+    ]);
+  });
+
+  it.each([
+    ['old health without guest headers', 200, new Headers()],
+    ['a newer protocol', 200, healthHeaders('hosted', { 'X-Parley-Guest-Protocol': '2' })],
+    ['an unexpected guest mode', 200, healthHeaders('future-mode')],
+    ['a non-200 health', 503, new Headers()],
+  ] as const)('reports unknown for %s', async (_reason, status, headers) => {
+    const fetcher = vi.fn(async () => ({ status, headers }));
+    expect(await verifyGuestHealth('relay.example.com', fetcher)).toEqual({ guestMode: 'unknown', guestOrigins: [] });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['missing client header', 200, new Headers()],
+    ['redirected page', 302, new Headers({ 'X-Parley-Guest-Client': '1' })],
+  ] as const)('reports unknown for hosted with %s', async (_reason, status, headers) => {
+    const fetcher = vi.fn(async (url: string) => url.endsWith('/v1/health') ? { status: 200, headers: healthHeaders('hosted') } : { status, headers });
+    expect(await verifyGuestHealth('relay.example.com', fetcher)).toEqual({ guestMode: 'unknown', guestOrigins: [] });
+  });
+
+  it('reports unknown when the hosted JS entry fails and never echoes the failure', async () => {
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.endsWith('/v1/health')) return { status: 200, headers: healthHeaders('hosted') };
+      if (url.endsWith('/')) return { status: 200, headers: healthHeaders('hosted', { 'X-Parley-Guest-Entry': entry }) };
+      throw new Error('synthetic-secret-verify');
+    });
+    const result = await verifyGuestHealth('relay.example.com', fetcher);
+    expect(result).toEqual({ guestMode: 'unknown', guestOrigins: [] });
+    expect(JSON.stringify(result)).not.toContain('synthetic-secret-verify');
+  });
+
+  it('cannot confirm hosted without a JS entry header', async () => {
+    const fetcher = vi.fn(async () => ({ status: 200, headers: healthHeaders('hosted') }));
+    expect(await verifyGuestHealth('relay.example.com', fetcher)).toEqual({ guestMode: 'unknown', guestOrigins: [] });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes only valid saved origins for external and does not request them', async () => {
+    const fetcher = vi.fn(async () => ({ status: 200, headers: healthHeaders('external') }));
+    expect(await verifyGuestHealth('relay.example.com', fetcher, ['https://guest.example.com:8443', 'https://guest.example.com/path', 'not-a-url'])).toEqual({
+      guestMode: 'external',
+      guestOrigins: ['https://guest.example.com:8443'],
+    });
+    expect(fetcher.mock.calls).toEqual([['https://relay.example.com/v1/health', init]]);
+  });
+
+  it('accepts only an explicit off and treats a network failure as unknown', async () => {
+    const off = vi.fn(async () => ({ status: 200, headers: healthHeaders('off') }));
+    expect(await verifyGuestHealth('relay.example.com', off, ['https://stale.example.com'])).toEqual({ guestMode: 'off', guestOrigins: [] });
+    const down = vi.fn(async () => { throw new Error('synthetic-down'); });
+    expect(await verifyGuestHealth('relay.example.com', down)).toEqual({ guestMode: 'unknown', guestOrigins: [] });
   });
 });
 

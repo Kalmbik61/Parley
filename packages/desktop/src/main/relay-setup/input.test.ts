@@ -1,9 +1,36 @@
 import { describe, expect, it } from 'vitest';
 import { isValidDomain, isValidHost, shQuote, validateInput } from './input.js';
+import { RELAY_SETUP_CALL_NAMES } from '../../shared/relay-setup-types.js';
 
 const base = { host: '203.0.113.7', port: 22, user: 'root', auth: { kind: 'agent' }, secrets: {}, intent: 'install' };
 
 describe('validateInput', () => {
+  it('exposes the local info call', () => {
+    expect(RELAY_SETUP_CALL_NAMES).toContain('info');
+  });
+
+  it.each(['link', 'update'])('keeps the exact existing address for %s and strips extra fields', (action) => {
+    const existing = { action, address: 'relay.example.com:8443', password: 'never return' };
+    expect(validateInput({ ...base, existing })).toEqual({
+      ok: true, value: { ...base, domain: null, existing: { action, address: existing.address } },
+    });
+  });
+
+  it.each([null, [], {}, 'update', { action: 'remove', address: 'relay.example.com' },
+    ...['', 'https://relay.example.com', 'relay.example.com/path', 'relay.example.com:0', 'relay.example.com:65536',
+      'relay.example.com\n', 'user@relay.example.com', 'relay.example.com;id'].map((address) => ({ action: 'update', address }))])('refuses invalid existing input %j', (existing) => {
+    expect(validateInput({ ...base, existing })).toMatchObject({ ok: false, errors: { existing: expect.any(String) } });
+  });
+
+  it('restricts existing actions to install without a domain and link without guest fields', () => {
+    const existing = { action: 'link', address: 'relay.example.com' };
+    for (const intent of ['rollback', 'remove']) expect(validateInput({ ...base, existing, intent }).ok).toBe(false);
+    for (const domain of ['', null, 'relay.example.com']) expect(validateInput({ ...base, existing, domain }).ok).toBe(false);
+    for (const guestMode of ['off', 'hosted', 'external']) expect(validateInput({ ...base, existing, guestMode }).ok).toBe(false);
+    expect(validateInput({ ...base, existing, guestOrigin: 'https://guest.example.com' }).ok).toBe(false);
+    expect(validateInput({ ...base, existing: { ...existing, action: 'update' }, guestMode: 'external', guestOrigin: 'https://guest.example.com' })).toMatchObject({ ok: true });
+  });
+
   it('keeps an omitted guest choice distinct from an explicit off', () => {
     const absent = validateInput(base);
     expect(absent.ok && absent.value).not.toHaveProperty('guestMode');

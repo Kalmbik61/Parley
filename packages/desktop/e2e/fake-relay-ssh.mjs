@@ -106,6 +106,8 @@ async function exec(line, options) {
   if (command === 'docker compose version') return ok('Docker Compose version v2.29.7\n');
   if (command.startsWith('docker ps -aq | xargs')) return ok(read('containers.jsonl'));
   if (command === 'cat /opt/parley-relay/.env') return ok(read('env.txt'));
+  if (command === 'cat /opt/parley-relay/compose.yml') return fail();
+  if (command === 'cat /opt/parley-relay/Caddyfile') return fail();
   if (command === 'cat /opt/parley-relay/previous/.env') return ok(read('previous-env.txt'));
   if (command === `docker exec '${CADDY_ID}' caddy version`) return ok('v2.11.4 h1:abc\n');
   if (command.startsWith('docker exec ') && (command.endsWith(' caddy version') || command.endsWith(' nginx -v'))) return fail();

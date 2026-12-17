@@ -1,13 +1,18 @@
-import { mkdtemp, readdir, readFile, stat } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { RelaySetupEvent, RelaySetupPhase, RelaySetupRequest } from '../../shared/relay-setup-types.js';
 import { ControlCallError } from '../remote-control.js';
 import { createKnownHosts, type HostKeyInfo } from './known-hosts.js';
 import { createRunLog } from './log.js';
 import { createRelaySetup, type RelaySetupDeps } from './service.js';
 import { ConnectionLostError } from './shell.js';
+import { createRelayProfiles } from './profiles.js';
+import { loadPreviewImages, type PreviewImages } from './preview.js';
+import { managedFiles, renderEnv, type EnvValues } from './templates.js';
 import type { ConnectFn, ConnectOutcome, ConnectRequest, SshConnection } from './ssh.js';
 
 const KEY: HostKeyInfo = { type: 'ssh-ed25519', fingerprint: 'SHA256:' + 'k'.repeat(43) };
@@ -17,18 +22,21 @@ const SECRETS = { password: 'hunter2-SSH-pw', passphrase: 'pass-phrase-XYZ', sud
 
 /** Unwraps `[sudo …] sh -c '<command>'` as `ssh.ts` builds it. */
 function unwrap(line: string): { command: string; sudo: boolean } {
-  const match = /^(sudo -n |sudo -S -p '' )?sh -c 'exec <\/dev\/null; (.*)'$/s.exec(line);
+  const match = /^(sudo -n |sudo -S -p '' )?sh -c '(?:exec <\/dev\/null; )?(.*)'$/s.exec(line);
   if (!match) throw new Error(`unexpected command line: ${line}`);
   return { sudo: match[1] !== undefined, command: match[2]!.replace(/'\\''/g, "'") };
 }
 
 interface FakeServer {
   osRelease: string;
+  arch?: string;
   uid: string;
   sudoNoPasswd: boolean;
   /** Everything is in place already (second run). */
   installed: boolean;
   env?: string;
+  composeFile?: string;
+  caddyfile?: string;
   previousEnv?: string;
   listen: string;
   echoSecretOnFailure?: string;
@@ -43,24 +51,34 @@ interface FakeServer {
   killed?: boolean;
   lines: string[];
   stdins: string[];
+  stdinFiles: string[];
 }
 
-const READS = /^(cat \/etc\/os-release|uname -m|id -u|sudo -n true|ss -ltnp|ufw status|docker --version|docker compose version|docker ps -aq \| xargs -r docker inspect --format '[^']*'|cat \/var\/lib\/parley-relay-setup\/active|curl -sk --max-time 5 --resolve '[^']*' -o \/dev\/null -w '%\{http_code\}' '[^']*'|tail -n 20 \/var\/lib\/parley-relay-setup\/[a-z][a-z0-9-]*\.log|\[ ! -d \/var\/lib\/parley-relay-setup \] \|\| ! command -v flock >\/dev\/null 2>&1 \|\| flock -n \/var\/lib\/parley-relay-setup\/lock true|systemctl (is-active|show) .*|nginx -T|docker exec '[0-9a-f]{64}' (caddy version|nginx -v|nginx -T)|base64 -w0 '[^']*'|cat \/opt\/parley-relay\/(previous\/)?\.env)$/;
+const READS = /^(cat \/etc\/os-release|uname -m|id -u|sudo -n true|ss -ltnp|ufw status|docker --version|docker compose version|docker ps -aq \| xargs -r docker inspect --format '[^']*'|cat \/var\/lib\/parley-relay-setup\/active|curl -sk --max-time 5 --resolve '[^']*' -o \/dev\/null -w '%\{http_code\}' '[^']*'|tail -n 20 \/var\/lib\/parley-relay-setup\/[a-z][a-z0-9-]*\.log|\[ ! -d \/var\/lib\/parley-relay-setup \] \|\| ! command -v flock >\/dev\/null 2>&1 \|\| flock -n \/var\/lib\/parley-relay-setup\/lock true|systemctl (is-active|show) .*|nginx -T|docker exec '[0-9a-f]{64}' (caddy version|nginx -v|nginx -T)|base64 -w0 '[^']*'|cat \/opt\/parley-relay\/(previous\/)?\.env|cat \/opt\/parley-relay\/(compose\.yml|Caddyfile))$/;
 
 function connection(server: FakeServer): SshConnection {
   return {
     async exec(line, options) {
       server.lines.push(line);
       if (options.stdin !== undefined) server.stdins.push(options.stdin);
+      if (options.stdinFile !== undefined) server.stdinFiles.push(options.stdinFile);
       const { command, sudo } = unwrap(line);
       const reply = (code: number, stdout = ''): { code: number; stdout: string; stderr: string } => ({ code, stdout, stderr: '' });
       if (sudo && line.startsWith("sudo -S") && options.stdin !== `${SECRETS.sudoPassword}\n`) return reply(1);
+      if (server.output?.match.test(command)) for (const line of server.output.lines) options.onLine?.(line);
+      if (server.gate?.match.test(command)) {
+        const { release, started } = server.gate;
+        server.gate = undefined;
+        started();
+        await release;
+      }
+      if (server.dropOn?.test(command)) throw new ConnectionLostError();
       if (command.includes('kill -s TERM -- -"$pid"')) {
         server.killed = true;
         return reply(0);
       }
       if (command === 'cat /etc/os-release') return reply(0, server.osRelease);
-      if (command === 'uname -m') return reply(0, 'x86_64\n');
+      if (command === 'uname -m') return reply(0, `${server.arch ?? 'x86_64'}\n`);
       if (command === 'id -u') return reply(0, server.uid);
       if (command === 'sudo -n true') return reply(server.sudoNoPasswd ? 0 : 1);
       if (command === 'ss -ltnp') return reply(0, server.listen);
@@ -72,19 +90,14 @@ function connection(server: FakeServer): SshConnection {
         if (server.env !== undefined) return reply(0, server.env);
         return server.installed ? reply(0, 'RELAY_DOMAIN=203-0-113-7.sslip.io\nRELAY_MODE=caddy\n') : reply(1);
       }
+      if (command === 'cat /opt/parley-relay/compose.yml') return server.composeFile === undefined ? reply(1) : reply(0, server.composeFile);
+      if (command === 'cat /opt/parley-relay/Caddyfile') return server.caddyfile === undefined ? reply(1) : reply(0, server.caddyfile);
+      if (command.startsWith('actual=$(docker image inspect')) return reply(1);
       // Checks of the plan: pass when everything is installed.
       if (/^(docker --version && |test -d |cd \/opt\/parley-relay && printf|docker image inspect |docker compose --project-directory \/opt\/parley-relay ps )/.test(command)) {
         return reply(server.installed ? 0 : 1);
       }
-      if (server.output?.match.test(command)) for (const line of server.output.lines) options.onLine?.(line);
-      if (server.gate?.match.test(command)) {
-        const { release, started } = server.gate;
-        server.gate = undefined;
-        started();
-        await release;
-      }
       if (server.killed === true) return reply(143);
-      if (server.dropOn?.test(command)) throw new ConnectionLostError();
       if (server.failCommand?.test(command)) {
         options.onLine?.(`error: authentication with ${server.echoSecretOnFailure ?? ''} failed`);
         return reply(100);
@@ -117,7 +130,7 @@ const mutations = (server: FakeServer): string[] => server.lines.map((l) => unwr
 
 async function setup(over: Partial<FakeServer> = {}, deps: Partial<RelaySetupDeps> = {}, connectOutcome?: (req: ConnectRequest, calls: number) => ConnectOutcome | undefined) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'relay-setup-'));
-  const server: FakeServer = { osRelease: UBUNTU, uid: '0\n', sudoNoPasswd: true, installed: false, listen: 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))\n', lines: [], stdins: [], ...over };
+  const server: FakeServer = { osRelease: UBUNTU, uid: '0\n', sudoNoPasswd: true, installed: false, listen: 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))\n', lines: [], stdins: [], stdinFiles: [], ...over };
   const events: RelaySetupEvent[] = [];
   const requests: ConnectRequest[] = [];
   const knownHosts = createKnownHosts(path.join(dir, 'known_hosts'));
@@ -301,8 +314,10 @@ describe('install, re-run, health and the bridge', () => {
 
   it('an unpublished image cannot be installed', async () => {
     const h = await setup({}, { image: { ref: 'x', published: false } });
-    const plan = planOf(await trusted(h));
-    expect(plan.blocked).toMatch(/published relay image/);
+    const phase = await h.service.call('begin', request());
+    expect(phase).toMatchObject({ phase: 'failed', step: null, message: expect.stringMatching(/published relay image/) });
+    expect(h.requests).toEqual([]);
+    expect(h.server.lines).toEqual([]);
     await expect(h.service.call('run', { removeData: false })).rejects.toBeInstanceOf(ControlCallError);
     expect(mutations(h.server)).toEqual([]);
   });
@@ -311,6 +326,8 @@ describe('install, re-run, health and the bridge', () => {
     const h = await setup({}, { resolver: { resolve4: async (host) => (host === 'relay.example.com' ? ['198.51.100.9'] : ['203.0.113.7']), resolve6: async () => [] } });
     const plan = planOf(await trusted(h, request({ domain: 'relay.example.com' })));
     expect(plan.blocked).toMatch(/no A or AAAA record/);
+    expect(plan).toMatchObject({ steps: [], notes: [], address: null, proxy: null, web: null });
+    expect(JSON.stringify(plan)).not.toContain('unknown.invalid');
     const ok = await setup({}, { resolver: { resolve4: async () => ['203.0.113.7'], resolve6: async () => [] } });
     expect(planOf(await trusted(ok, request({ domain: 'relay.example.com' }))).address).toBe('relay.example.com');
   });
@@ -408,6 +425,8 @@ describe('sslip for a non-public address (R8)', () => {
     const h = await setup({}, { resolver: { resolve4: async () => [ip], resolve6: async () => [] } });
     const plan = planOf(await trusted(h, request({ host: ip })));
     expect(plan.blocked).toMatch(/not reachable from the internet/);
+    expect(plan).toMatchObject({ steps: [], notes: [], address: null, proxy: null, web: null });
+    expect(JSON.stringify(plan)).not.toContain('unknown.invalid');
     await expect(h.service.call('run', { removeData: false })).rejects.toBeInstanceOf(ControlCallError);
   });
 });
@@ -715,4 +734,435 @@ describe('failures are reported without leaking', () => {
     const denied = await setup({}, {}, () => ({ kind: 'auth-failed' }));
     expect(await denied.service.call('begin', request())).toEqual({ phase: 'auth-failed' });
   });
+});
+
+
+describe('configured relay info', () => {
+  const address = 'relay.example.com:8443';
+  const connection = { host: '203.0.113.7', port: 2222, user: 'relay', auth: { kind: 'agent' as const } };
+  const profiles = () => ({
+    current: vi.fn(async () => address),
+    read: vi.fn(async () => ({ connection, guestMode: 'external' as const, guestOrigins: ['https://guest.example.com'] })),
+    suggest: vi.fn(async () => null),
+    save: vi.fn(async () => undefined),
+    forget: vi.fn(async () => undefined),
+  });
+
+  it('returns only local profile data without network or SSH by default', async () => {
+    const health = vi.fn(async () => ({ status: 200 }));
+    const h = await setup({}, { profiles: profiles(), health });
+    expect(await h.service.call('info', {})).toEqual({ address, published: true, profile: connection, suggestion: null,
+      guestMode: 'external', guestOrigins: ['https://guest.example.com'] });
+    expect(h.requests).toEqual([]);
+    expect(health).not.toHaveBeenCalled();
+  });
+
+  it('verifies only the configured address and never infers guests from old health', async () => {
+    const health = vi.fn(async () => ({ status: 200 }));
+    const h = await setup({}, { profiles: profiles(), health });
+    expect(await h.service.call('info', { verify: true })).toMatchObject({ address, guestMode: 'unknown', guestOrigins: [] });
+    expect(health.mock.calls).toEqual([[`https://${address}/v1/health`, { credentials: 'omit', redirect: 'manual' }]]);
+    expect(h.requests).toEqual([]);
+  });
+
+  it('blocks an unavailable update before SSH', async () => {
+    const h = await setup({}, { profiles: profiles(), image: { ref: 'x', published: false } });
+    expect(await h.service.call('begin', request({ existing: { action: 'update', address } }))).toMatchObject({ phase: 'failed', message: expect.stringMatching(/published relay image/) });
+    expect(h.requests).toEqual([]);
+  });
+
+  it('rejects a stale selected address before SSH', async () => {
+    const h = await setup({}, { profiles: profiles() });
+    expect(await h.service.call('begin', request({ existing: { action: 'link', address: 'other.example.com' } }))).toMatchObject({ phase: 'failed' });
+    expect(h.requests).toEqual([]);
+  });
+});
+
+
+describe('link and update of the configured Relay', () => {
+  const address = 'relay.example.com:8443';
+  const image = 'parley-relay:stand';
+  const values: EnvValues = { mode: 'caddy', domain: 'relay.example.com', httpPort: 80, httpsPort: 8443, proxyPort: 8787,
+    image: 'parley-relay:previous', guestMode: 'off' };
+  function installed(v: EnvValues = values): Partial<FakeServer> {
+    const files = managedFiles(v);
+    return { installed: true, env: renderEnv(v), composeFile: files[0]!.content,
+      caddyfile: files.find((f) => f.name === 'Caddyfile')?.content };
+  }
+  function profiles(current: string | null = address) {
+    return { current: vi.fn(async () => current), read: vi.fn(async () => null), suggest: vi.fn(async () => null),
+      save: vi.fn(async () => undefined), forget: vi.fn(async () => undefined) };
+  }
+  const existing = (action: 'link' | 'update'): RelaySetupRequest => request({ existing: { action, address } });
+
+  async function previewImages(): Promise<PreviewImages> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'relay-service-preview-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const images = [];
+    for (const arch of ['amd64', 'arm64'] as const) {
+      const config = JSON.stringify({ architecture: arch, os: 'linux' });
+      const id = createHash('sha256').update(config).digest('hex');
+      const configFile = `${id}.json`;
+      await writeFile(path.join(dir, configFile), config);
+      await writeFile(path.join(dir, 'manifest.json'), JSON.stringify([{ Config: configFile, RepoTags: null, Layers: [] }]));
+      const file = `relay-${arch}.tar.gz`;
+      execFileSync('tar', ['-czf', path.join(dir, file), '-C', dir, 'manifest.json', configFile]);
+      images.push({ arch, id: `sha256:${id}`, file, sha256: createHash('sha256').update(await readFile(path.join(dir, file))).digest('hex') });
+    }
+    await writeFile(path.join(dir, 'manifest.json'), JSON.stringify({ version: 1, images }));
+    return loadPreviewImages({ PARLEY_RELAY_PREVIEW_DIR: dir }, false)!;
+  }
+
+  it.each(['amd64', 'arm64'] as const)('updates with the verified %s test image, without exposing its local path', async (arch) => {
+    const preview = await previewImages();
+    const saved = profiles();
+    const h = await setup({ ...installed(), arch: arch === 'amd64' ? 'x86_64' : 'aarch64' }, {
+      profiles: saved, image: { ref: 'unpublished', published: false }, preview,
+    });
+    const info = await h.service.call('info', {});
+    expect(info).toMatchObject({ published: false, preview: true });
+    const shown = planOf(await trusted(h, existing('update')));
+    expect(shown).toMatchObject({ address, blocked: null });
+    expect(shown.steps[0]?.id).toBe('preview');
+    expect(shown.notes.join(' ')).toMatch(/local test image.*not a published release/);
+    expect(JSON.stringify(shown)).toContain(preview[arch]!.ref);
+    expect(JSON.stringify(shown)).not.toContain(`docker pull ${preview[arch]!.ref}`);
+    expect(h.server.stdinFiles).toEqual([]);
+    expect(await runToEnd(h)).toEqual({ phase: 'done', address, configured: true });
+    expect(h.server.stdinFiles).toEqual([preview[arch]!.file]);
+    expect(h.server.lines.filter((line) => line.includes('cat /opt/parley-relay/.env'))).toHaveLength(2);
+    expect(saved.save).toHaveBeenCalled();
+    for (const exposed of [info, shown, h.events, await h.service.call('state', {}), saved.save.mock.calls, await readFile(h.logFile, 'utf8')]) {
+      expect(JSON.stringify(exposed)).not.toContain(preview[arch]!.file);
+    }
+    expect(h.configure).not.toHaveBeenCalled();
+  });
+
+  it('keeps published images ahead of preview and never uses preview for a fresh install', async () => {
+    const preview = await previewImages();
+    const published = await setup(installed({ ...values, image: preview.amd64!.ref }), { profiles: profiles(), preview });
+    expect(await published.service.call('info', {})).not.toHaveProperty('preview');
+    const shown = planOf(await trusted(published, existing('update')));
+    expect(shown.steps.some((s) => s.id === 'preview')).toBe(false);
+    expect(JSON.stringify(shown)).toContain(image);
+    const fresh = await setup({}, { preview, image: { ref: 'unpublished', published: false } });
+    expect(await fresh.service.call('begin', request())).toMatchObject({ phase: 'failed', message: expect.stringMatching(/published relay image/) });
+    expect(fresh.requests).toEqual([]);
+    published.service.dispose();
+  });
+
+  it('does not advertise or connect for an empty preview source', async () => {
+    const h = await setup(installed(), { profiles: profiles(), preview: {}, image: { ref: 'unpublished', published: false } });
+    expect(await h.service.call('info', {})).not.toHaveProperty('preview');
+    expect(await h.service.call('begin', existing('update'))).toMatchObject({ phase: 'failed' });
+    expect(h.requests).toEqual([]);
+  });
+
+  it('blocks a missing architecture image without any writes', async () => {
+    const { amd64 } = await previewImages();
+    const h = await setup({ ...installed(), arch: 'aarch64' }, { profiles: profiles(), preview: { amd64: amd64! },
+      image: { ref: 'unpublished', published: false } });
+    const shown = planOf(await trusted(h, existing('update')));
+    expect(shown.blocked).toMatch(/arm64/);
+    expect(shown.steps).toEqual([]);
+    await expect(h.service.call('run', { removeData: false })).rejects.toBeInstanceOf(ControlCallError);
+    expect(mutations(h.server)).toEqual([]);
+    h.service.dispose();
+  });
+
+  it.each(['aarch64', 'riscv64'])('blocks a recheck that changes architecture to unavailable %s', async (arch) => {
+    const { amd64 } = await previewImages();
+    const h = await setup(installed(), { profiles: profiles(), preview: { amd64: amd64! }, image: { ref: 'unpublished', published: false } });
+    await trusted(h, existing('update'));
+    h.server.arch = arch;
+    const refreshed = planOf(await h.service.call('run', { removeData: false }));
+    expect(refreshed.blocked).not.toBeNull();
+    expect(refreshed.steps).toEqual([]);
+    expect(h.server.stdinFiles).toEqual([]);
+    expect(mutations(h.server)).toEqual([]);
+    await expect(h.service.call('run', { removeData: false })).rejects.toBeInstanceOf(ControlCallError);
+    h.service.dispose();
+  });
+
+  it('requires confirmation of a different preview selected by the rechecked architecture', async () => {
+    const preview = await previewImages();
+    const h = await setup(installed(), { profiles: profiles(), preview, image: { ref: 'unpublished', published: false } });
+    await trusted(h, existing('update'));
+    h.server.arch = 'aarch64';
+    const refreshed = planOf(await h.service.call('run', { removeData: false }));
+    expect(refreshed).toMatchObject({ blocked: null });
+    expect(JSON.stringify(refreshed)).toContain(preview.arm64!.ref);
+    expect(JSON.stringify(refreshed)).not.toContain(preview.amd64!.ref);
+    expect(h.server.stdinFiles).toEqual([]);
+    expect(mutations(h.server)).toEqual([]);
+    expect(await runToEnd(h)).toMatchObject({ phase: 'done' });
+    expect(h.server.stdinFiles).toEqual([preview.arm64!.file]);
+  });
+
+  it('keeps matching and incompatible preview updates free of transfer steps', async () => {
+    const preview = await previewImages();
+    const h = await setup(installed({ ...values, image: preview.amd64!.ref }), {
+      profiles: profiles(), preview, image: { ref: 'unpublished', published: false },
+    });
+    expect(planOf(await trusted(h, existing('update')))).toMatchObject({ unchanged: true, steps: [], blocked: null });
+    await expect(h.service.call('run', { removeData: false })).rejects.toBeInstanceOf(ControlCallError);
+    h.service.dispose();
+    const incompatible = await setup({ ...installed(), composeFile: 'manual changes' }, {
+      profiles: profiles(), preview, image: { ref: 'unpublished', published: false },
+    });
+    const shown = planOf(await trusted(incompatible, existing('update')));
+    expect(shown.blocked).not.toBeNull();
+    expect(shown.steps).toEqual([]);
+    expect(mutations(incompatible.server)).toEqual([]);
+    incompatible.service.dispose();
+  });
+
+  it('blocks before writing if the local archive disappears before the run recheck', async () => {
+    const preview = await previewImages();
+    const h = await setup(installed(), { profiles: profiles(), preview, image: { ref: 'unpublished', published: false } });
+    await trusted(h, existing('update'));
+    await rm(preview.amd64!.file);
+    const refreshed = planOf(await h.service.call('run', { removeData: false }));
+    expect(refreshed.blocked).toMatch(/local preview image is invalid/);
+    expect(refreshed.steps).toEqual([]);
+    expect(JSON.stringify(refreshed)).not.toContain(preview.amd64!.file);
+    expect(h.server.stdinFiles).toEqual([]);
+    expect(mutations(h.server)).toEqual([]);
+    await expect(h.service.call('run', { removeData: false })).rejects.toBeInstanceOf(ControlCallError);
+    h.service.dispose();
+  });
+
+  it('links without an image, runs only probes and closes SSH without configuring the bridge', async () => {
+    const saved = profiles();
+    const h = await setup(installed(), { profiles: saved, image: { ref: 'unpublished', published: false } });
+    expect(await trusted(h, existing('link'))).toEqual({ phase: 'linked', address });
+    expect(saved.save).toHaveBeenCalledWith(address, { host: '203.0.113.7', port: 22, user: 'root', auth: { kind: 'agent' } }, 'off', []);
+    expect(h.configure).not.toHaveBeenCalled();
+    expect(h.server.lines.at(-1)).toBe('<closed>');
+    expect(mutations(h.server)).toEqual([]);
+    expect(await h.service.call('state', {})).toBeNull();
+    await expect(h.service.call('run', { removeData: false })).rejects.toBeInstanceOf(ControlCallError);
+  });
+
+  it.each([{}, installed({ ...values, domain: 'different.example.com' }), { ...installed(), composeFile: 'unrecognised compose' }])('does not replace a profile for an absent, different or incompatible installation', async (server) => {
+    const saved = profiles();
+    const h = await setup(server, { profiles: saved });
+    expect(await trusted(h, existing('link'))).toMatchObject({ phase: 'failed' });
+    expect(saved.save).not.toHaveBeenCalled();
+    expect(mutations(h.server)).toEqual([]);
+  });
+
+  it('updates with the existing topology, rechecks before run and saves without reconnecting the bridge', async () => {
+    const saved = profiles();
+    const h = await setup(installed(), { profiles: saved });
+    const shown = planOf(await trusted(h, existing('update')));
+    expect(shown).toMatchObject({ address, blocked: null });
+    expect(mutations(h.server)).toEqual([]);
+    expect(await runToEnd(h)).toEqual({ phase: 'done', address, configured: true });
+    expect(h.server.lines.filter((line) => unwrap(line.startsWith('<') ? "sh -c 'exec </dev/null; <closed>'" : line).command === 'cat /opt/parley-relay/.env')).toHaveLength(2);
+    expect(saved.save).toHaveBeenCalledWith(address, expect.objectContaining({ host: '203.0.113.7' }), 'off', []);
+    expect(h.configure).not.toHaveBeenCalled();
+  });
+
+  it('refuses to run an unchanged plan', async () => {
+    const h = await setup(installed({ ...values, image }), { profiles: profiles() });
+    expect(planOf(await trusted(h, existing('update')))).toMatchObject({ unchanged: true, steps: [] });
+    await expect(h.service.call('run', { removeData: false })).rejects.toBeInstanceOf(ControlCallError);
+    expect(mutations(h.server)).toEqual([]);
+    h.service.dispose();
+  });
+
+  it('returns a new preview when the installation changed instead of running old commands', async () => {
+    const saved = profiles();
+    const h = await setup(installed(), { profiles: saved });
+    await trusted(h, existing('update'));
+    h.server.env = renderEnv({ ...values, guestMode: 'external', guestOrigins: ['https://guest.example.com'] });
+    expect(planOf(await h.service.call('run', { removeData: false }))).toMatchObject({ address, blocked: null });
+    expect(mutations(h.server)).toEqual([]);
+    expect(saved.save).not.toHaveBeenCalled();
+    expect(h.events).toEqual([]);
+    h.service.dispose();
+  });
+
+  it('returns a blocked preview when a recheck finds manual edits', async () => {
+    const h = await setup(installed(), { profiles: profiles() });
+    await trusted(h, existing('update'));
+    h.server.composeFile += '# manual change\n';
+    expect(planOf(await h.service.call('run', { removeData: false })).blocked).toBeTruthy();
+    expect(mutations(h.server)).toEqual([]);
+    h.service.dispose();
+  });
+
+  it('stores install settings only after health succeeds, allowing Check to finish saving', async () => {
+    const saved = profiles(null);
+    let ready = false;
+    const h = await setup({}, { profiles: saved, health: async () => ({ status: ready ? 200 : 503 }) });
+    await trusted(h);
+    expect(await runToEnd(h)).toMatchObject({ phase: 'failed', step: 'health' });
+    expect(saved.save).not.toHaveBeenCalled();
+    ready = true;
+    expect(await h.service.call('check', {})).toMatchObject({ phase: 'done' });
+    expect(saved.save).toHaveBeenCalledWith('203-0-113-7.sslip.io', expect.any(Object), 'off', []);
+  });
+
+  it('stores the restored guest settings after rollback, and forgets only a successfully removed installation', async () => {
+    const saved = profiles();
+    const h = await setup({ ...installed(), previousEnv: renderEnv({ ...values, guestMode: 'external', guestOrigins: ['https://guest.example.com'] }) }, {
+      profiles: saved, image: { ref: 'unpublished', published: false },
+      health: async () => ({ status: 200, headers: new Headers({ 'X-Parley-Guest-Mode': 'external', 'X-Parley-Guest-Protocol': '1' }) }),
+    });
+    await trusted(h, request({ intent: 'rollback' }));
+    expect(await runToEnd(h)).toMatchObject({ phase: 'done', address });
+    expect(saved.save).toHaveBeenCalledWith(address, expect.any(Object), 'external', ['https://guest.example.com']);
+    await h.service.call('begin', request({ intent: 'remove' }));
+    expect(await runToEnd(h)).toMatchObject({ phase: 'removed' });
+    expect(saved.forget).toHaveBeenCalledTimes(1);
+    expect(saved.forget).toHaveBeenCalledWith(address);
+  });
+
+  it('retains Check when profile persistence fails and does not claim the bridge is disconnected', async () => {
+    const saved = profiles();
+    saved.save.mockRejectedValueOnce(new Error('synthetic-secret-disk-failure'));
+    const h = await setup(installed(), { profiles: saved });
+    await trusted(h, existing('update'));
+    const phase = await runToEnd(h);
+    expect(phase).toMatchObject({ phase: 'failed', step: 'profile' });
+    expect(JSON.stringify(phase)).not.toContain('synthetic-secret-disk-failure');
+    expect(await h.service.call('check', {})).toEqual({ phase: 'done', address, configured: true });
+    expect(saved.save).toHaveBeenCalledTimes(2);
+    expect(h.configure).not.toHaveBeenCalled();
+  });
+
+  it('does not change the saved profile after failed remote commands or a guest mismatch', async () => {
+    const saved = profiles();
+    const h = await setup(installed(), { profiles: saved, health: async () => ({ status: 200,
+      headers: new Headers({ 'X-Parley-Guest-Mode': 'external', 'X-Parley-Guest-Protocol': '1' }) }) });
+    await trusted(h, existing('update'));
+    expect(await runToEnd(h)).toMatchObject({ phase: 'done', warning: expect.any(String) });
+    expect(saved.save).not.toHaveBeenCalled();
+    h.server.failCommand = /up -d/;
+    await h.service.call('begin', existing('update'));
+    expect(await runToEnd(h)).toMatchObject({ phase: 'failed', step: 'start' });
+    expect(saved.save).not.toHaveBeenCalled();
+    expect(saved.forget).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending recheck without starting a run or saving a profile', async () => {
+    const saved = profiles();
+    const h = await setup(installed(), { profiles: saved });
+    await trusted(h, existing('update'));
+    let release!: () => void;
+    let started!: () => void;
+    const begun = new Promise<void>((resolve) => { started = resolve; });
+    h.server.gate = { match: /^cat \/opt\/parley-relay\/\.env$/, release: new Promise<void>((resolve) => { release = resolve; }), started };
+    const checking = h.service.call('run', { removeData: false });
+    await begun;
+    await h.service.call('cancel', {});
+    release();
+    expect(await checking).toMatchObject({ phase: 'cancelled' });
+    expect(mutations(h.server)).toEqual([]);
+    expect(saved.save).not.toHaveBeenCalled();
+    expect(h.events).toEqual([]);
+  });
+
+  it('keeps SSH, key and sudo secrets out of a persisted password profile and the run record', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'relay-profile-service-'));
+    const saved = createRelayProfiles(dir);
+    const h = await setup({ uid: '1000\n', sudoNoPasswd: false }, { profiles: saved });
+    await trusted(h, request({ auth: { kind: 'password' }, secrets: { ...SECRETS } }));
+    expect(await runToEnd(h)).toMatchObject({ phase: 'done' });
+    expect(await saved.read('203-0-113-7.sslip.io')).toEqual({ connection: {
+      host: '203.0.113.7', port: 22, user: 'root', auth: { kind: 'password' },
+    }, guestMode: 'off', guestOrigins: [] });
+    const persisted = await readFile(path.join(dir, 'relay-profiles.json'), 'utf8');
+    const state = JSON.stringify(await h.service.call('state', {}));
+    for (const secret of Object.values(SECRETS)) {
+      expect(persisted).not.toContain(secret);
+      expect(state).not.toContain(secret);
+      expect(h.server.lines.join('\n')).not.toContain(secret);
+    }
+  });
+
+
+  it('closes SSH when linking cannot save the local profile', async () => {
+    const saved = profiles();
+    saved.save.mockRejectedValueOnce(new Error('synthetic-secret-disk-failure'));
+    const h = await setup(installed(), { profiles: saved });
+    const phase = await trusted(h, existing('link'));
+    expect(phase).toMatchObject({ phase: 'failed', step: 'profile' });
+    expect(JSON.stringify(phase)).not.toContain('synthetic-secret-disk-failure');
+    expect(h.server.lines.at(-1)).toBe('<closed>');
+    expect(mutations(h.server)).toEqual([]);
+  });
+
+  it('suspends the preview idle timer as soon as Run starts rechecking', async () => {
+    vi.useFakeTimers();
+    let h: Harness | undefined;
+    try {
+      h = await setup(installed(), { profiles: profiles(), idleMs: 1000 });
+      await trusted(h, existing('update'));
+      let release!: () => void;
+      let started!: () => void;
+      const begun = new Promise<void>((resolve) => { started = resolve; });
+      h.server.gate = { match: /^cat \/opt\/parley-relay\/\.env$/, release: new Promise<void>((resolve) => { release = resolve; }), started };
+      const checking = h.service.call('run', { removeData: false });
+      await begun;
+      await vi.advanceTimersByTimeAsync(1500);
+      const closed = h.server.lines.includes('<closed>');
+      release();
+      const phase = await checking;
+      expect(closed).toBe(false);
+      expect(phase).toEqual({ phase: 'running' });
+      await vi.waitFor(async () => expect((await h!.service.call('state', {}))?.phase.phase).toBe('done'));
+    } finally {
+      h?.service.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+
+  it('closes and reports a failed recheck without keeping a stale plan runnable', async () => {
+    const saved = profiles();
+    const h = await setup(installed(), { profiles: saved });
+    await trusted(h, existing('update'));
+    h.server.dropOn = /^cat \/opt\/parley-relay\/\.env$/;
+    expect(await h.service.call('run', { removeData: false })).toMatchObject({ phase: 'failed', step: 'probe' });
+    expect(h.server.lines.at(-1)).toBe('<closed>');
+    expect(saved.save).not.toHaveBeenCalled();
+    expect(mutations(h.server)).toEqual([]);
+    await expect(h.service.call('run', { removeData: false })).rejects.toBeInstanceOf(ControlCallError);
+  });
+
+
+  it('does not reset the bridge if the person changes the configured Relay during update health', async () => {
+    const saved = profiles();
+    const h = await setup(installed(), { profiles: saved, health: async () => {
+      saved.current.mockResolvedValue('different.example.com');
+      return { status: 200 };
+    } });
+    await trusted(h, existing('update'));
+    expect(await runToEnd(h)).toEqual({ phase: 'done', address, configured: false });
+    expect(h.configure).not.toHaveBeenCalled();
+    expect(await h.service.call('check', {})).toMatchObject({ phase: 'done', configured: false });
+    expect(h.configure).not.toHaveBeenCalled();
+  });
+
+  it('refuses before applying commands if the selected address changes during the recheck', async () => {
+    const saved = profiles();
+    const h = await setup(installed(), { profiles: saved });
+    await trusted(h, existing('update'));
+    let release!: () => void;
+    let started!: () => void;
+    const begun = new Promise<void>((resolve) => { started = resolve; });
+    h.server.gate = { match: /^cat \/opt\/parley-relay\/\.env$/, release: new Promise<void>((resolve) => { release = resolve; }), started };
+    const checking = h.service.call('run', { removeData: false });
+    await begun;
+    saved.current.mockResolvedValue('different.example.com');
+    release();
+    expect(await checking).toMatchObject({ phase: 'failed' });
+    expect(mutations(h.server)).toEqual([]);
+    expect(h.events).toEqual([]);
+    expect(saved.save).not.toHaveBeenCalled();
+  });
+
 });

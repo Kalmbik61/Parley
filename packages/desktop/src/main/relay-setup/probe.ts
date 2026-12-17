@@ -1,5 +1,6 @@
 import type { RemoteShell } from './shell.js';
-import type { ActiveCommand, WebSurvey } from './web.js';
+import { isSafePath, type ActiveCommand, type WebSurvey } from './web.js';
+import { shQuote } from './input.js';
 
 /**
  * The read-only look at the server (spec 6.7 step 3). Every command here is a fixed string and changes nothing.
@@ -21,6 +22,8 @@ export const PROBE = {
   containers: `docker ps -aq | xargs -r docker inspect --format '{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Config.Image}},"labels":{{json .Config.Labels}},"path":{{json .Path}},"args":{{json .Args}},"workdir":{{json .Config.WorkingDir}},"mounts":{{json .Mounts}},"ports":{{json .NetworkSettings.Ports}},"networks":{{json .NetworkSettings.Networks}},"networkMode":{{json .HostConfig.NetworkMode}},"running":{{json .State.Running}},"restart":{{json .HostConfig.RestartPolicy.Name}},"bindings":{{json .HostConfig.PortBindings}}}'`,
   env: `cat ${INSTALL_DIR}/.env`,
   previousEnv: `cat ${INSTALL_DIR}/previous/.env`,
+  composeFile: `cat ${INSTALL_DIR}/compose.yml`,
+  caddyfile: `cat ${INSTALL_DIR}/Caddyfile`,
 } as const;
 
 export type Distro = 'ubuntu' | 'debian';
@@ -95,6 +98,8 @@ export interface ProbeResult {
   /** `.env` of the earlier install (the wizard writes it), `null` — none. */
   install: Record<string, string> | null;
   previous: Record<string, string> | null;
+  /** Raw files for compatibility and change detection; main-only, never returned through IPC. */
+  installFiles?: { env: string; compose: string; caddyfile: string | null; web: string | null } | null;
 }
 
 export function parseEnv(text: string): Record<string, string> {
@@ -258,7 +263,7 @@ export async function probeBase(shell: RemoteShell): Promise<ProbeBase> {
 /** Stage 2: reads that need root (`ss -p`, `ufw`, Docker, the install directory). `shell` already elevates. */
 export async function probeFull(base: ProbeBase, shell: RemoteShell): Promise<ProbeResult> {
   const as = { sudo: true };
-  const [listen, ufw, docker, compose, containers, env, previous] = await Promise.all([
+  const [listen, ufw, docker, compose, containers, env, previous, composeFile, caddyfile] = await Promise.all([
     shell.run(PROBE.listen, as),
     shell.run(PROBE.ufw, as),
     shell.run(PROBE.docker, as),
@@ -266,9 +271,18 @@ export async function probeFull(base: ProbeBase, shell: RemoteShell): Promise<Pr
     shell.run(PROBE.containers, as),
     shell.run(PROBE.env, as),
     shell.run(PROBE.previousEnv, as),
+    shell.run(PROBE.composeFile, as),
+    shell.run(PROBE.caddyfile, as),
   ]);
+  const install = env.code === 0 ? parseEnv(env.stdout) : null;
+  const webPath = install?.RELAY_WEB_FILE;
+  const web = webPath !== undefined && isSafePath(webPath) ? await shell.run(`cat ${shQuote(webPath)}`, as) : null;
   return {
     ...base,
+    installFiles: env.code === 0 && composeFile.code === 0 ? {
+      env: env.stdout, compose: composeFile.stdout, caddyfile: caddyfile.code === 0 ? caddyfile.stdout : null,
+      web: web?.code === 0 ? web.stdout : null,
+    } : null,
     docker: docker.code === 0,
     compose: compose.code === 0,
     listeners: listen.code === 0 ? parseListeners(listen.stdout) : [],
@@ -280,7 +294,7 @@ export async function probeFull(base: ProbeBase, shell: RemoteShell): Promise<Pr
     installEdit: null,
     proxyHealthy: null,
     ufwActive: ufw.code === 0 && parseUfwActive(ufw.stdout),
-    install: env.code === 0 ? parseEnv(env.stdout) : null,
+    install,
     previous: previous.code === 0 ? parseEnv(previous.stdout) : null,
   };
 }

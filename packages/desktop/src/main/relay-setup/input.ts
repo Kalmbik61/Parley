@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { isValidRelayHost } from '@parley/protocol/remote';
 import type { RelaySetupRequest } from '../../shared/relay-setup-types.js';
 
 /**
@@ -28,9 +29,10 @@ export interface SetupInput {
   intent: SetupIntent;
   guestMode?: RelaySetupRequest['guestMode'];
   guestOrigin?: string;
+  existing?: RelaySetupRequest['existing'];
 }
 
-export type InputErrors = Partial<Record<'host' | 'port' | 'user' | 'auth' | 'domain' | 'password' | 'passphrase' | 'sudoPassword' | 'intent' | 'guestMode' | 'guestOrigin', string>>;
+export type InputErrors = Partial<Record<'host' | 'port' | 'user' | 'auth' | 'domain' | 'password' | 'passphrase' | 'sudoPassword' | 'intent' | 'guestMode' | 'guestOrigin' | 'existing', string>>;
 export type InputResult = { ok: true; value: SetupInput } | { ok: false; errors: InputErrors };
 
 const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
@@ -110,6 +112,21 @@ export function validateInput(raw: unknown): InputResult {
   const intent = r.intent === 'install' || r.intent === 'rollback' || r.intent === 'remove' ? r.intent : null;
   if (intent === null) errors.intent = 'Unknown action';
 
+  let existing: SetupInput['existing'];
+  if (r.existing !== undefined) {
+    const e = (typeof r.existing === 'object' && r.existing !== null ? r.existing : {}) as Record<string, unknown>;
+    if (intent !== 'install' || (e.action !== 'link' && e.action !== 'update') || typeof e.address !== 'string'
+      || /\s/.test(e.address) || !isValidRelayHost(e.address)) {
+      errors.existing = 'Choose link or update for an exact saved Relay address';
+    } else {
+      existing = { action: e.action, address: e.address };
+    }
+    if (r.domain !== undefined) errors.domain = 'The existing Relay address cannot be changed';
+    if (e.action === 'link' && (r.guestMode !== undefined || r.guestOrigin !== undefined)) {
+      errors.existing = 'Linking an existing Relay cannot change guest settings';
+    }
+  }
+
   const guestMode = r.guestMode === 'off' || r.guestMode === 'hosted' || r.guestMode === 'external' ? r.guestMode : undefined;
   if (r.guestMode !== undefined && (guestMode === undefined || intent !== 'install')) errors.guestMode = 'Choose a guest mode for installation only';
   if (guestMode === 'external' ? !isGuestOrigin(r.guestOrigin) : r.guestOrigin !== undefined) {
@@ -140,5 +157,6 @@ export function validateInput(raw: unknown): InputResult {
   return { ok: true, value: { host, port, user, auth, secrets, domain, intent,
     ...(guestMode !== undefined ? { guestMode } : {}),
     ...(guestMode === 'external' ? { guestOrigin: r.guestOrigin as string } : {}),
+    ...(existing !== undefined ? { existing } : {}),
   } };
 }

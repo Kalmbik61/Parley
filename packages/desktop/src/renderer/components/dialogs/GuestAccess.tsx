@@ -6,6 +6,7 @@ import { decodeIpcError } from '../../../shared/ipc-error.js';
 import { S } from '../../../shared/strings.js';
 import { GuestPreview, GuestPreviewDisclosure } from './GuestPreview.js';
 import type { RemoteState } from '../../../shared/remote-types.js';
+import type { RelayInfo } from '../../../shared/relay-setup-types.js';
 import { openWhenListed } from '../../lib/open-when-listed.js';
 import { useHostSupports } from '../../lib/capabilities.js';
 import { useHostStore } from '../../store/host.js';
@@ -14,6 +15,7 @@ import { useUiStore } from '../../store/ui.js';
 import { Button } from '../../ui/button.js';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '../../ui/dialog.js';
 import { Input } from '../../ui/input.js';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select.js';
 import { Textarea } from '../../ui/textarea.js';
 import { TooltipProvider } from '../../ui/tooltip.js';
 import { AgentRowsEditor } from './AgentRowsEditor.js';
@@ -32,7 +34,7 @@ function useGuestSession(ref: SessionRef) {
   return useWorksStore(state => state.entries.find(entry => entry.projectPath === ref.projectPath && entry.map.work.id === ref.workId)?.map.sessions.find(session => session.id === ref.sessionId));
 }
 
-function useRemoteAccessReason(): string | null {
+function useRemoteAccess(): { reason: string | null; relayAddress: string | null | undefined } {
   const [state, setState] = useState<RemoteState | null>();
   useEffect(() => {
     let live = true;
@@ -53,12 +55,13 @@ function useRemoteAccessReason(): string | null {
     return () => { live = false; off(); window.removeEventListener('focus', refresh); };
   }, []);
   const text = S.guestAccess;
-  if (state === undefined) return text.remoteChecking;
-  if (state === null) return text.remoteUnavailable;
-  if (!state.enabled) return text.remoteDisabled;
-  if (state.status?.host === 'incompatible') return text.remoteHostUnsupported;
-  if (state.process !== 'running' || !state.status?.running || state.status.host !== 'online' || state.status.relay !== 'connected') return text.remoteUnavailable;
-  return null;
+  const reason = state === undefined ? text.remoteChecking
+    : state === null ? text.remoteUnavailable
+    : !state.enabled ? text.remoteDisabled
+    : state.status?.host === 'incompatible' ? text.remoteHostUnsupported
+    : state.process !== 'running' || !state.status?.running || state.status.host !== 'online' || state.status.relay !== 'connected' ? text.remoteUnavailable
+    : null;
+  return { reason, relayAddress: state === undefined ? undefined : state?.status?.relayUrl ?? null };
 }
 
 function RemoteAccessNotice({ reason, onOpenSettings }: { reason: string | null; onOpenSettings?: (() => void) | undefined }): JSX.Element | null {
@@ -70,13 +73,19 @@ function RemoteAccessNotice({ reason, onOpenSettings }: { reason: string | null;
 }
 
 /** The URL lives only in this dialog's state; dismissing also discards late IPC responses. */
-function InvitationDialog({ sessionRef, replace, prior, remoteReason, onOpenSettings, onClose, onCloseAutoFocus }: {
-  sessionRef: SessionRef; replace: boolean; prior: InviteStatus | null; remoteReason: string | null; onOpenSettings?: (() => void) | undefined; onClose(): void; onCloseAutoFocus(event: Event): void;
+function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddress, onOpenSettings, onClose, onCloseAutoFocus }: {
+  sessionRef: SessionRef; replace: boolean; prior: InviteStatus | null; remoteReason: string | null; relayAddress: string | null | undefined; onOpenSettings?: (() => void) | undefined; onClose(): void; onCloseAutoFocus(event: Event): void;
 }): JSX.Element {
   const text = S.guestAccess;
   const id = useId();
   const [name, setName] = useState(prior && prior.state !== 'none' ? prior.guestName : '');
-  const [origin, setOrigin] = useState(prior && prior.state !== 'none' ? prior.webOrigin : '');
+  const [client, setClient] = useState<{ address: typeof relayAddress; mode: RelayInfo['guestMode']; origin: string; origins: string[] }>({
+    address: relayAddress, mode: 'unknown', origin: replace && prior && prior.state !== 'none' ? prior.webOrigin : '', origins: [],
+  });
+  const currentClient: typeof client = client.address === relayAddress ? client : { address: relayAddress, origin: '', mode: 'unknown', origins: [] };
+  const { origin, mode, origins } = currentClient;
+  const originEdited = useRef(false);
+  const relayEpoch = useRef(0);
   const [hours, setHours] = useState('1');
   const browserAvailable = useHostSupports('guest.browser.verify');
   const [browser, setBrowser] = useState(false);
@@ -90,9 +99,34 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, onOpenSett
   const live = useRef(true);
   const submitting = useRef(false);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  useEffect(() => {
+    let stale = false;
+    ++relayEpoch.current;
+    originEdited.current = false;
+    setClient(current => current.address === relayAddress ? current : { address: relayAddress, mode: 'unknown', origin: '', origins: [] });
+    if (replace || url !== null || relayAddress === undefined) return;
+    const check = async (): Promise<void> => {
+      try {
+        const info = await window.parley.relaySetup?.call?.('info', { verify: true });
+        if (stale || !live.current || !info || info.address !== relayAddress || relayAddress === null) return;
+        const mode = info.guestMode === 'hosted' || info.guestMode === 'external' || info.guestMode === 'off' ? info.guestMode : 'unknown';
+        const origins = [...new Set((mode === 'hosted' || mode === 'external') && Array.isArray(info.guestOrigins) ? info.guestOrigins.flatMap(value => {
+          try {
+            const parsed = new URL(value);
+            if (parsed.protocol !== 'https:' || parsed.username || parsed.password || (mode === 'hosted' && parsed.origin !== new URL(`https://${relayAddress}`).origin)) return [];
+            return [parsed.origin];
+          } catch { return []; }
+        }) : [])];
+        setClient(current => ({ address: relayAddress, mode, origins, origin: originEdited.current ? current.origin : origins[0] ?? '' }));
+      } catch { /* Older main processes may not support info; keep manual entry. */ }
+    };
+    void check();
+    return () => { stale = true; };
+  }, [relayAddress, replace, url]);
+  const changeOrigin = (origin: string): void => { originEdited.current = true; setClient({ address: relayAddress, mode, origins, origin }); };
   const close = (): void => { live.current = false; setUrl(null); onClose(); };
   const submit = async (): Promise<void> => {
-    if (submitting.current || !live.current || remoteReason !== null) return;
+    if (submitting.current || !live.current || remoteReason !== null || mode === 'off') return;
     const duration = Number(hours);
     let webOrigin: string;
     try {
@@ -113,14 +147,15 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, onOpenSett
       } catch { setError(text.browserInvalid); return; }
     }
     submitting.current = true; setBusy(true); setError(null);
+    const currentRelay = relayEpoch.current;
     try {
       const params = { ref: sessionRef, guestName: name.trim(), webOrigin, expiresAt: Date.now() + Math.round(duration * 3600000), ...(browserChoice ? { browser: browserChoice } : {}) };
       if (!guestOwnerMethodSchemas['guest.invite.create'].safeParse(params).success) { setError(browser ? text.browserInvalid : text.invalid); return; }
       const issued = await (replace ? window.parley.guest.replace(params) : window.parley.guest.invite(params));
-      if (live.current) setUrl(issued.url);
+      if (live.current && currentRelay === relayEpoch.current) setUrl(issued.url);
     } catch (error) {
       const failure = decodeIpcError(error);
-      if (live.current) setError(failure.data?.reason === 'unsupported_version' ? text.relayUnsupported : failure.data?.reason === 'unavailable' ? text.remoteUnavailable : failureText(error));
+      if (live.current && currentRelay === relayEpoch.current) setError(failure.data?.reason === 'unsupported_version' ? text.relayUnsupported : failure.data?.reason === 'unavailable' ? text.remoteUnavailable : failureText(error));
     }
     finally { submitting.current = false; if (live.current) setBusy(false); }
   };
@@ -134,9 +169,16 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, onOpenSett
       <DialogTitle className="flex items-center gap-2 pr-6"><Link className="size-5 shrink-0" aria-hidden="true" />{url === null ? replace ? text.replace : text.issue : text.copyTitle}</DialogTitle>
       <DialogDescription className="shrink-0">{url === null ? replace ? text.replaceWarning : text.preparation : text.ephemeral}</DialogDescription>
       {url === null ? <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (!busy) void submit(); }}>
-        <RemoteAccessNotice reason={remoteReason} onOpenSettings={() => { close(); onOpenSettings?.(); }} />
+        <RemoteAccessNotice reason={remoteReason ?? (replace ? null : mode === 'off' ? text.relayGuestsOff : mode === 'unknown' ? text.relayGuestsUnknown : null)} onOpenSettings={() => { close(); onOpenSettings?.(); }} />
         <label htmlFor={`${id}-name`}>{text.name}<Input id={`${id}-name`} value={name} maxLength={128} disabled={busy} onChange={event => setName(event.target.value)} /></label>
-        <label htmlFor={`${id}-origin`}>{text.origin}<Input id={`${id}-origin`} type="url" value={origin} disabled={busy} onChange={event => setOrigin(event.target.value)} placeholder="https://guest.example.test" /></label>
+        {origins.length > 1 ? <>
+          <label htmlFor={`${id}-origin-choice`}>{text.origin}</label>
+          <Select value={origins.includes(origin) ? origin : 'manual'} onValueChange={value => changeOrigin(value === 'manual' ? '' : value)} disabled={busy}>
+            <SelectTrigger id={`${id}-origin-choice`}><SelectValue /></SelectTrigger>
+            <SelectContent>{origins.map(value => <SelectItem key={value} value={value}>{value}</SelectItem>)}<SelectItem value="manual">{text.manualOrigin}</SelectItem></SelectContent>
+          </Select>
+        </> : null}
+        {origins.length <= 1 || !origins.includes(origin) ? <label htmlFor={`${id}-origin`}>{origins.length > 1 ? text.manualOrigin : text.origin}<Input id={`${id}-origin`} type="url" value={origin} disabled={busy} onChange={event => changeOrigin(event.target.value)} placeholder="https://guest.example.test" /></label> : null}
         <label htmlFor={`${id}-expiry`}>{text.expiry}<Input id={`${id}-expiry`} type="number" min="0.01" step="any" value={hours} disabled={busy} onChange={event => setHours(event.target.value)} /></label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={browser} disabled={busy || (!browserAvailable && !browser)} onChange={event => setBrowser(event.target.checked)} />{text.browserEnable}</label>
         {browserAvailable ? <p className="text-xs text-muted-foreground">{text.browserHelp}</p> : <p className="text-xs text-muted-foreground">{text.noBrowser}</p>}
@@ -149,7 +191,7 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, onOpenSett
           <label htmlFor={`${id}-origins`}>{text.allowedOrigins}<Textarea id={`${id}-origins`} value={allowedOrigins} disabled={busy || !browserAvailable} onChange={event => setAllowedOrigins(event.target.value)} /></label>
         </> : null}
         {error === null ? null : <p role="alert">{error}</p>}
-        <DialogFooter><Button variant="outline" type="button" onClick={close}>{S.common.cancel}</Button><Button type="submit" disabled={busy || remoteReason !== null || (browser && !browserAvailable)}><Link className="size-4" aria-hidden="true" />{replace ? text.replaceLink : text.issueLink}</Button></DialogFooter>
+        <DialogFooter><Button variant="outline" type="button" onClick={close}>{S.common.cancel}</Button><Button type="submit" disabled={busy || remoteReason !== null || mode === 'off' || (browser && !browserAvailable)}><Link className="size-4" aria-hidden="true" />{replace ? text.replaceLink : text.issueLink}</Button></DialogFooter>
       </form> : <>
         <div className="space-y-1.5">
           <label htmlFor={`${id}-url`} className="text-sm">{text.link}</label>
@@ -174,7 +216,7 @@ export function GuestAccessBar({ sessionRef, onOpenSettings, ownerStatus, onStat
 }): JSX.Element {
   const text = S.guestAccess;
   const finishWarningId = useId();
-  const remoteReason = useRemoteAccessReason();
+  const { reason: remoteReason, relayAddress } = useRemoteAccess();
   const session = useGuestSession(sessionRef);
   const connections = useHostStore(state => state.connections);
   const ref = useMemo(() => sessionRef, [sessionRef.projectPath, sessionRef.workId, sessionRef.sessionId]);
@@ -278,7 +320,7 @@ export function GuestAccessBar({ sessionRef, onOpenSettings, ownerStatus, onStat
     {status && !closed && !status.continuation.available ? <p role="status">{text.continuationUnavailable}</p> : null}
     {error ? <p role="alert">{error}</p> : null}
     {!closed ? <RemoteAccessNotice reason={remoteReason} onOpenSettings={onOpenSettings} /> : null}
-    {dialog === null ? null : <InvitationDialog key={`${ref.sessionId}-${dialog}`} sessionRef={ref} replace={dialog === 'replace'} prior={invitation} remoteReason={remoteReason} onOpenSettings={onOpenSettings} onClose={() => { setDialog(null); void refresh(); }} onCloseAutoFocus={event => { event.preventDefault(); (invitationButton.current ?? refreshButton.current)?.focus(); }} />}
+    {dialog === null ? null : <InvitationDialog key={`${ref.sessionId}-${dialog}`} sessionRef={ref} replace={dialog === 'replace'} prior={invitation} remoteReason={remoteReason} relayAddress={relayAddress} onOpenSettings={onOpenSettings} onClose={() => { setDialog(null); void refresh(); }} onCloseAutoFocus={event => { event.preventDefault(); (invitationButton.current ?? refreshButton.current)?.focus(); }} />}
   </section>;
 }
 
@@ -294,7 +336,7 @@ export function GuestCreateDialog({ bridge, work, onOpenChange, onCloseAutoFocus
   bridge: ParleyBridge; work: { projectPath: string; workId: string }; onOpenChange(open: boolean): void; onCloseAutoFocus?(event: Event): void;
 }): JSX.Element {
   const text = S.guestAccess;
-  const remoteReason = useRemoteAccessReason();
+  const { reason: remoteReason } = useRemoteAccess();
   const id = useId();
   const { agents, setAgents, updateAgent, addAgent, removeAgent } = useAgentRows(1, 1);
   const { providers, providersLoading, providersError, defaultId, reloadProviders } = useDialogProviders(true, bridge, setAgents);

@@ -25,7 +25,7 @@ export const RELAY_IMAGE_DIGEST = resolveImageDigest(
 const REFERENCE = /^[a-z0-9][a-z0-9._/-]{0,127}(?::[A-Za-z0-9._-]{1,64})?(?:@sha256:[0-9a-f]{64})?$/;
 
 export function isValidImageRef(ref: string): boolean {
-  return REFERENCE.test(ref);
+  return REFERENCE.test(ref) || (ref.trimEnd() === ref && /^parley-relay:preview-[0-9a-f]{64}$/.test(ref));
 }
 
 export const pinnedImageRef = (): string => `${RELAY_IMAGE_REPOSITORY}@${RELAY_IMAGE_DIGEST}`;

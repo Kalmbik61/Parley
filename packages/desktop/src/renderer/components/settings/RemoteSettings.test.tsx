@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteDevice, RemotePairRequest, RemoteState } from '../../../shared/remote-types.js';
+import type { RelayInfo } from '../../../shared/relay-setup-types.js';
+import { setAppLocale } from '../../../shared/app-locale.js';
 import { S } from '../../../shared/strings.js';
 import { DEFAULT_UI } from '../../../shared/ui-types.js';
 import { useUiStore } from '../../store/ui.js';
@@ -21,6 +23,7 @@ const DEVICE: RemoteDevice = { deviceId: 'd1', name: 'Anna’s iPhone', platform
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  setAppLocale('en');
 });
 
 function mount(state: RemoteState = RUNNING, extra: (bridge: FakeBridge) => void = () => undefined) {
@@ -215,5 +218,77 @@ describe('Settings → Remote access in the dialog', () => {
     await waitFor(() => expect(screen.getByTestId('remote-allow-create').getAttribute('aria-checked')).toBe('false'));
     fireEvent.click(screen.getByTestId('remote-allow-create'));
     await waitFor(() => expect(screen.getByTestId('remote-allow-create').getAttribute('aria-checked')).toBe('true'));
+  });
+});
+
+const RELAY_INFO: RelayInfo = {
+  address: 'relay.example.com', published: true,
+  profile: { host: '203.0.113.7', port: 2222, user: 'operator', auth: { kind: 'agent' } },
+  suggestion: null, guestMode: 'unknown', guestOrigins: [],
+};
+
+describe('configured Relay card', () => {
+  it.each(['en', 'ru'] as const)('%s: saved address, public verification and no automatic SSH', async (locale) => {
+    setAppLocale(locale);
+    const { bridge } = mount(RUNNING, (b) => b.setRelaySetupHandler('info', () => RELAY_INFO));
+    const card = await screen.findByTestId('remote-relay-card');
+    expect(card.textContent).toContain('relay.example.com');
+    expect(card.textContent).toContain(S.settings.remote.relayGuests.unknown);
+    fireEvent.change(screen.getByTestId('remote-relay'), { target: { value: 'unsaved.example.test' } });
+    fireEvent.click(screen.getByTestId('remote-relay-verify'));
+    await waitFor(() => expect(bridge.relaySetupCalls.at(-1)).toEqual({ name: 'info', params: { verify: true } }));
+    expect(card.textContent).not.toContain('unsaved.example.test');
+    expect(bridge.relaySetupCalls.some((c) => c.name === 'begin')).toBe(false);
+  });
+
+  it('profile: one click to the plan, with hosted selected explicitly before checking', async () => {
+    const { bridge } = mount(RUNNING, (b) => {
+      b.setRelaySetupHandler('info', () => RELAY_INFO);
+      b.setRelaySetupHandler('keys', () => ({ files: ['other-key'], agent: false }));
+      b.setRelaySetupHandler('state', () => null);
+      b.setRelaySetupHandler('begin', () => ({ phase: 'plan', plan: { intent: 'install', steps: [], notes: [], blocked: null, address: RELAY_INFO.address, proxy: null, web: null, unchanged: true }, os: 'Ubuntu' }));
+    });
+    fireEvent.change(await screen.findByTestId('remote-relay-guest-mode'), { target: { value: 'hosted' } });
+    fireEvent.click(screen.getByTestId('remote-relay-update'));
+    await screen.findByTestId('relay-setup-unchanged');
+    expect(bridge.relaySetupCalls.find((c) => c.name === 'begin')?.params).toEqual({
+      ...RELAY_INFO.profile, secrets: {}, intent: 'install', guestMode: 'hosted', existing: { action: 'update', address: RELAY_INFO.address },
+    });
+    expect(screen.queryByTestId('relay-setup-run')).toBeNull();
+  });
+
+  it('without a published image blocks update, leaves link and the other-server wizard available', async () => {
+    const { bridge } = mount(RUNNING, (b) => b.setRelaySetupHandler('info', () => ({ ...RELAY_INFO, profile: null, published: false })));
+    expect((await screen.findByTestId('remote-relay-update') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('remote-relay-link') as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByTestId('remote-wizard')).toBeTruthy();
+    expect(screen.getByTestId('remote-relay-unpublished').textContent).toBe(S.settings.remote.relayUnpublished);
+    expect(bridge.relaySetupCalls.some((c) => c.name === 'begin')).toBe(false);
+  });
+
+  it('ignores a delayed public result after the configured Relay changes', async () => {
+    let resolve!: (info: RelayInfo) => void;
+    const { bridge } = mount(RUNNING, (b) => b.setRelaySetupHandler('info', ({ verify }) => verify ? new Promise<RelayInfo>((r) => { resolve = r; }) : RELAY_INFO));
+    fireEvent.click(await screen.findByTestId('remote-relay-verify'));
+    act(() => bridge.emitRemote({ event: 'state', data: { ...RUNNING, status: { ...RUNNING.status!, relayUrl: 'new.example.test' } } }));
+    await act(async () => resolve({ ...RELAY_INFO, guestMode: 'hosted' }));
+    expect(screen.queryByTestId('remote-relay-card')?.textContent).not.toContain('relay.example.com');
+  });
+});
+
+
+describe('Relay preview card', () => {
+  it('preview enables the installed update and displays its SSH branch source', async () => {
+    mount(RUNNING, (b) => b.setRelaySetupHandler('info', () => ({ ...RELAY_INFO, published: false, preview: true })));
+    expect((await screen.findByTestId('remote-relay-update') as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByTestId('remote-relay-preview').textContent).toBe(S.settings.remote.relayPreview);
+    expect(screen.queryByTestId('remote-relay-unpublished')).toBeNull();
+  });
+
+  it('configured address remains publicly checkable when the local info call fails', async () => {
+    const { bridge } = mount();
+    fireEvent.click(await screen.findByTestId('remote-relay-verify'));
+    await waitFor(() => expect(bridge.relaySetupCalls.at(-1)).toEqual({ name: 'info', params: { verify: true } }));
+    expect(bridge.relaySetupCalls.some((c) => c.name === 'begin')).toBe(false);
   });
 });

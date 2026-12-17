@@ -1,5 +1,6 @@
 import https from 'node:https';
 import { GUEST_RELAY_PROTOCOL_HEADER, GUEST_RELAY_PROTOCOL_VERSION } from '@parley/protocol/remote';
+import { isGuestOrigin } from './input.js';
 import { isIPv4 } from './plan.js';
 
 /** The relay health check from the Mac over TLS with the system's certificate check (spec 6.7 step 6). */
@@ -54,7 +55,7 @@ export async function checkHealth(address: string, options: HealthOptions): Prom
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (options.cancelled?.() === true) return { ok: false, detail, cancelled: true };
     try {
-      const { status, headers } = await options.fetcher(`https://${address}/v1/health`);
+      const { status, headers } = await options.fetcher(`https://${address}/v1/health`, { credentials: 'omit', redirect: 'manual' });
       if (status === 200) {
         const expected = options.guestMode ?? 'off';
         const mode = headers?.get('X-Parley-Guest-Mode') ?? 'off';
@@ -88,6 +89,34 @@ export async function checkHealth(address: string, options: HealthOptions): Prom
   }
   if (options.cancelled?.() === true) return { ok: false, detail, cancelled: true };
   return { ok: false, detail };
+}
+
+export interface VerifiedGuest {
+  guestMode: 'off' | 'hosted' | 'external' | 'unknown';
+  guestOrigins: string[];
+}
+
+/** One unauthenticated public check of the configured relay; external origins come only from the saved profile. */
+export async function verifyGuestHealth(address: string, fetcher: HealthFetcher, knownOrigins: readonly string[] = []): Promise<VerifiedGuest> {
+  const unknown: VerifiedGuest = { guestMode: 'unknown', guestOrigins: [] };
+  const init = { credentials: 'omit' as const, redirect: 'manual' as const };
+  try {
+    const { status, headers } = await fetcher(`https://${address}/v1/health`, init);
+    if (status !== 200) return unknown;
+    const mode = headers?.get('X-Parley-Guest-Mode');
+    if (mode === 'off') return { guestMode: 'off', guestOrigins: [] };
+    if ((mode !== 'hosted' && mode !== 'external') || headers?.get(GUEST_RELAY_PROTOCOL_HEADER) !== GUEST_RELAY_PROTOCOL_VERSION) return unknown;
+    if (mode === 'external') return { guestMode: 'external', guestOrigins: knownOrigins.filter(isGuestOrigin) };
+    if (headers.get('X-Parley-Guest-Client') !== '1') return unknown;
+    const document = await fetcher(`https://${address}/`, init);
+    if (document.status !== 200 || document.headers?.get('X-Parley-Guest-Client') !== '1') return unknown;
+    const entry = document.headers?.get('X-Parley-Guest-Entry') ?? null;
+    if (entry === null || !(await checkGuestEntry(address, entry, fetcher))) return unknown;
+    const self = `https://${address}`;
+    return { guestMode: 'hosted', guestOrigins: [self, ...knownOrigins.filter((origin) => origin !== self && isGuestOrigin(origin))] };
+  } catch {
+    return unknown;
+  }
 }
 
 export interface Resolver {

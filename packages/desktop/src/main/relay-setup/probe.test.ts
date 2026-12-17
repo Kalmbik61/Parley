@@ -104,6 +104,17 @@ describe('probe stages', () => {
     const probe = await probeFull(base, shell);
     expect(shell.ran).toContain(PROBE.containers);
     expect(probe).toMatchObject({ docker: true, compose: true, ufwActive: true, install: { RELAY_DOMAIN: 'r.example.com' }, previous: null });
-    for (const command of shell.ran.filter((c) => c !== PROBE.containers)) expect(command).toMatch(/^(ss -ltnp|ufw status|docker --version|docker compose version|cat \/opt\/parley-relay\/(previous\/)?\.env)$/);
+    for (const command of shell.ran.filter((c) => c !== PROBE.containers)) expect(command).toMatch(/^(ss -ltnp|ufw status|docker --version|docker compose version|cat \/opt\/parley-relay\/((previous\/)?\.env|compose\.yml|Caddyfile))$/);
   });
+});
+
+it('reads the installed files and only a validated managed web path for update inspection', async () => {
+  const base = { os: parseOsRelease(UBUNTU), arch: 'amd64' as const, root: true, sudoPasswordless: true };
+  const env = 'RELAY_MODE=caddy-site\nRELAY_WEB_FILE=/srv/web/parley-relay.caddy\n';
+  const shell = fakeShell({ [PROBE.env]: { code: 0, stdout: env },
+    [PROBE.composeFile]: { code: 0, stdout: 'compose' }, ["cat '/srv/web/parley-relay.caddy'"]: { code: 0, stdout: 'site' } });
+  expect((await probeFull(base, shell)).installFiles).toEqual({ env, compose: 'compose', caddyfile: null, web: 'site' });
+  const unsafe = fakeShell({ [PROBE.env]: { code: 0, stdout: 'RELAY_WEB_FILE=/tmp/$(id)\n' } });
+  await probeFull(base, unsafe);
+  expect(unsafe.ran.some((c) => c.includes('$(id)'))).toBe(false);
 });
