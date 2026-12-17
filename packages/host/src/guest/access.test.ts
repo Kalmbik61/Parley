@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { addSession, closeWorkDb, createGuestStore, createWork, findGuestSession, registerPreparedGuestSession, updateMap } from '@parley/core';
+import { guestBridgeMethodSchemas } from '@parley/protocol';
 import type { SessionRef } from '@parley/protocol';
 import type { Client } from '../client.js';
 import { createGuestAccess, type GuestConversation } from './access.js';
@@ -494,6 +495,21 @@ it.each(['grant', 'verify', 'connect'] as const)('does not restore browser autho
   release();
   expect(await pending).toMatchObject({ ok: false });
   expect(await access.bridge('guest.browser.grant', next, bridge)).toMatchObject({ ok: false });
+});
+
+it('exposes the structured agent status only in the owner status result', async () => {
+  access.stop();
+  const status = { state: 'shared' as const, result: { state: 'none' as const }, continuation: { available: true as const } };
+  access = createGuestAccess({ timeoutMs: 30, verifyPreparedFixture: () => {}, lifecycle: { status: () => status, finish: async () => status, revoke(target) { createGuestStore(target).revoke(); } } });
+  expect(await access.owner('guest.sessions.status', { ref })).not.toHaveProperty('agent');
+  access.stop();
+  const agent = vi.fn(() => ({ state: 'ready' as const, issue: 'network' as const }));
+  access = createGuestAccess({ timeoutMs: 30, verifyPreparedFixture: () => {}, agent, lifecycle: { status: () => status, finish: async () => status, revoke(target) { createGuestStore(target).revoke(); } } });
+  access.attach(bridge);
+  const ownerStatus = await access.owner('guest.sessions.status', { ref });
+  expect(ownerStatus).toMatchObject({ agent: { state: 'ready', issue: 'network' } });
+  expect(guestBridgeMethodSchemas).not.toHaveProperty('guest.sessions.status');
+  expect(JSON.stringify(await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge))).not.toContain('agent');
 });
 
 it('reports presence only for the current authenticated channel and resets it on teardown', async () => {

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { ResolvedRoleChoice } from '@parley/core';
+import type { GuestAgentIssue, GuestAgentStatus } from '@parley/protocol';
 import type { ExitInfo, PtyProcess } from '../pty/pty-process.js';
 import { reapOwnSandbox } from '../pty/own-reaper.js';
 import { guestFinalText, guestTurnText, type GuestTurnInput, type GuestSendOutcome } from './turns.js';
@@ -10,6 +11,25 @@ export type GuestStructuredFamily = 'codex' | 'kimi' | 'qwen' | 'opencode' | 'gr
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
 export class GuestProviderError extends Error {}
+class GuestRpcError extends GuestProviderError {}
+class GuestTurnFailure extends GuestProviderError {
+  constructor(readonly issue: GuestAgentIssue) { super(`turn failed: ${issue}`); }
+}
+
+/** Map Codex app-server CodexErrorInfo (camelCase, or legacy snake_case) to a bounded owner-only reason. */
+export function codexIssue(turn: Json): GuestAgentIssue {
+  if (turn.status === 'interrupted') return 'interrupted';
+  const info = object(turn.error).codexErrorInfo ?? object(turn.error).codex_error_info;
+  const keys = info !== null && typeof info === 'object' && !Array.isArray(info) ? Object.keys(info) : [];
+  const rawName = typeof info === 'string' ? info : keys.length === 1 ? keys[0]! : '';
+  const name = rawName.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  const status = object(object(info)[rawName]).httpStatusCode;
+  if (name === 'unauthorized' || status === 401 || status === 403) return 'authentication';
+  if (status === 429 || /^(usage_limit_exceeded|session_budget_exceeded|.*_spend_limit_exceeded|rate_limit_exceeded|flex_unavailable)$/.test(name)) return 'rate_limit';
+  if (['model_not_found', 'unsupported_model', 'context_window_exceeded'].includes(name)) return 'model';
+  if (['http_connection_failed', 'response_stream_connection_failed', 'response_stream_disconnected', 'response_too_many_failed_attempts'].includes(name)) return 'network';
+  return 'provider';
+}
 
 /** Only the isolated child executes tools. Client filesystem/terminal RPCs are deliberately not implemented. */
 export function createGuestStructuredProcess(input: {
@@ -26,6 +46,8 @@ export function createGuestStructuredProcess(input: {
   let sessionId: string | undefined;
   let connected = false;
   let dead = false;
+  let stopping = false;
+  let issue: GuestAgentIssue | undefined;
   let exit: ExitInfo | undefined;
   let active: { promptId: string; text: string; turnId?: string; buffered: Json[]; approvals: Json[];
     delivered?(outcome: GuestSendOutcome): void; resolve?(): void; reject?(error: Error): void } | undefined;
@@ -52,6 +74,7 @@ export function createGuestStructuredProcess(input: {
     child.once('error', () => kill('SIGKILL'));
     child.once('close', async (code, signal) => {
       dead = true; connected = false;
+      if (!stopping) issue = 'disconnected';
       const error = failure(`the isolated CLI exited (${code ?? signal ?? 'spawn error'})`);
       for (const waiter of waiting.values()) { clearTimeout(waiter.timer); waiter.reject(error); }
       waiting.clear();
@@ -64,6 +87,7 @@ export function createGuestStructuredProcess(input: {
     });
   });
   const close = async () => {
+    stopping = true;
     kill();
     const timer = setTimeout(() => kill('SIGKILL'), 1000);
     try { await ended; } finally { clearTimeout(timer); }
@@ -80,7 +104,7 @@ export function createGuestStructuredProcess(input: {
     if (item.type === 'agentMessage' && item.phase !== 'commentary' && typeof item.text === 'string') active.text = guestFinalText(item.text);
     if (turn.id === active.turnId && typeof turn.status === 'string') {
       if (turn.status === 'completed') active.resolve?.();
-      else if (turn.status === 'failed' || turn.status === 'interrupted') active.reject?.(failure(`turn ${turn.status}`));
+      else if (turn.status === 'failed' || turn.status === 'interrupted') active.reject?.(new GuestTurnFailure(codexIssue(turn)));
     }
   };
   const receive = async (raw: unknown): Promise<void> => {
@@ -90,7 +114,7 @@ export function createGuestStructuredProcess(input: {
       const waiter = waiting.get(message.id);
       if (!waiter) return;
       clearTimeout(waiter.timer); waiting.delete(message.id);
-      if (message.error !== undefined) waiter.reject(failure(`provider RPC error ${String(object(message.error).code ?? 'unknown')}`));
+      if (message.error !== undefined) waiter.reject(new GuestRpcError(`provider RPC error ${String(object(message.error).code ?? 'unknown')}`));
       else waiter.resolve(object(message.result));
       return;
     }
@@ -164,12 +188,14 @@ export function createGuestStructuredProcess(input: {
   }
   async function turn(text: string): Promise<void> {
     const state = active!;
+    let sent = false;
     try {
       await input.event({ hook_event_name: 'UserPromptSubmit', prompt_id: state.promptId, prompt: text });
       if (codex) {
         const completed = new Promise<void>((resolve, reject) => { state.resolve = resolve; state.reject = reject; });
         // The child may close while turn/start is still awaiting its response.
         void completed.catch(() => {});
+        sent = true;
         const opened = await request('turn/start', { threadId: sessionId, input: [{ type: 'text', text, text_elements: [] }],
           ...(input.role.effort === null ? {} : { effort: input.role.effort }) }, 30_000, () => state.delivered?.('submitted'));
         const id = object(opened.turn).id;
@@ -181,18 +207,27 @@ export function createGuestStructuredProcess(input: {
       } else {
         const prompt = [{ type: 'text', text }];
         if (first && input.role.roleText !== '') prompt.unshift({ type: 'text', text: input.role.roleText });
+        sent = true;
         const result = await request('session/prompt', { sessionId, prompt }, 30 * 60_000, () => state.delivered?.('submitted'));
-        if (result.stopReason !== 'end_turn') throw failure(`turn ended with ${String(result.stopReason)}`);
+        if (result.stopReason !== 'end_turn') {
+          if (result.stopReason === 'cancelled') throw new GuestTurnFailure('interrupted');
+          throw failure(`turn ended with ${String(result.stopReason)}`);
+        }
       }
+      issue = undefined;
       first = false;
       active = undefined;
       await input.event({ hook_event_name: 'Stop', prompt_id: state.promptId, last_assistant_message: state.text });
-    } catch {
-      state.delivered?.('refused');
+    } catch (error) {
+      const keepAlive = !dead && (error instanceof GuestTurnFailure || error instanceof GuestRpcError);
+      if (!keepAlive) {
+        connected = false;
+        kill('SIGKILL');
+      }
+      issue = error instanceof GuestTurnFailure ? error.issue : keepAlive ? 'provider' : sent || dead ? 'disconnected' : undefined;
+      state.delivered?.(!sent || error instanceof GuestRpcError ? 'refused' : error instanceof GuestTurnFailure ? 'submitted' : 'unknown');
       active = undefined;
-      connected = false;
       await input.event({ hook_event_name: 'StopFailure', prompt_id: state.promptId }).catch(() => {});
-      kill('SIGKILL');
     }
   }
   const ready = (async () => {
@@ -241,6 +276,10 @@ export function createGuestStructuredProcess(input: {
   return {
     process: processBoundary, ready, close,
     canSend: () => connected && !dead && active === undefined,
+    status: (): GuestAgentStatus => ({
+      state: dead || !connected ? 'stopped' : active === undefined ? 'ready' : 'working',
+      ...(issue === undefined ? {} : { issue }),
+    }),
     async send(message: GuestTurnInput): Promise<GuestSendOutcome> {
       if (!connected || dead || active !== undefined) return 'refused';
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(message.id) || !['owner', 'guest'].includes(message.author.kind)) return 'refused';
@@ -248,6 +287,7 @@ export function createGuestStructuredProcess(input: {
       if (Buffer.byteLength(text) > 256 * 1024) return 'refused';
       let delivered: (outcome: GuestSendOutcome) => void = () => {};
       const accepted = new Promise<GuestSendOutcome>(resolve => { delivered = resolve; });
+      issue = undefined;
       active = { promptId: randomUUID(), text: '', buffered: [], approvals: [], delivered };
       void turn(text);
       return accepted;

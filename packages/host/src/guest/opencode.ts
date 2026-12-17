@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { ResolvedRoleChoice } from '@parley/core';
+import type { GuestAgentIssue, GuestAgentStatus } from '@parley/protocol';
 import { reapOwnSandbox } from '../pty/own-reaper.js';
 import type { ExitInfo, PtyProcess } from '../pty/pty-process.js';
 import { guestFinalText, guestTurnText, type GuestSendOutcome, type GuestTurnInput } from './turns.js';
@@ -14,6 +15,18 @@ type Json = Record<string, unknown>;
 const object = (value: unknown): Json => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
 const opaque = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const failure = (reason: string) => new Error(`OpenCode guest: ${reason}`);
+
+function openCodeIssue(value: Json): GuestAgentIssue {
+  const error = object(object(value.data).error);
+  const type = typeof error.type === 'string' ? error.type.toLowerCase() : '';
+  const status = typeof error.status === 'number' ? error.status : undefined;
+  if (status === 401 || status === 403 || /auth|unauthorized|forbidden/.test(type)) return 'authentication';
+  if (status === 429 || /rate_limit|ratelimit|quota/.test(type)) return 'rate_limit';
+  if (type.includes('model')) return 'model';
+  if (typeof status === 'number' && status >= 500 || /provider\.internal|overloaded/.test(type)) return 'provider';
+  if (/network|connection|timeout|stream/.test(type)) return 'network';
+  return 'provider';
+}
 
 /** Validate the already isolated sign-in before any CLI (or private listener) starts. */
 function openCodeLogin(state: string, providerID: string): Json {
@@ -69,6 +82,7 @@ export function createGuestOpenCodeProcess(input: {
   const listeners = new Set<(exit: ExitInfo) => void>();
   let exit: ExitInfo | undefined;
   let dead = false, stopping = false, connected = false, first = true;
+  let issue: GuestAgentIssue | undefined;
   let sessionId: string | undefined;
   let client: ReturnType<typeof createOpenCodeClient> | undefined;
   let active: { promptId: string; messageId: string; delivered: boolean; assistantId?: string; text: Map<number, string>;
@@ -80,8 +94,9 @@ export function createGuestOpenCodeProcess(input: {
     if (dead) return;
     try { if (child.pid !== undefined) process.kill(-child.pid, signal); else child.kill(signal); } catch { /* Already exited. */ }
   };
-  const failTurn = async () => {
+  const failTurn = async (reason?: GuestAgentIssue) => {
     connected = false;
+    issue = reason ?? (stopping ? issue : 'disconnected');
     const turn = active; active = undefined;
     turn?.settle?.('unknown');
     if (turn) await input.event({ hook_event_name: 'StopFailure', prompt_id: turn.promptId }).catch(() => {});
@@ -150,9 +165,10 @@ export function createGuestOpenCodeProcess(input: {
       if (turn.text.size > 128 || [...turn.text.values()].reduce((bytes, text) => bytes + Buffer.byteLength(text), 0) > 1024 * 1024) throw failure('the private final text exceeded its limit');
     } else if (value.type === 'session.execution.succeeded') {
       const text = [...turn.text].sort(([a], [b]) => a - b).map(([, part]) => part).join('\n');
-      active = undefined; first = false;
+      active = undefined; first = false; issue = undefined;
       await input.event({ hook_event_name: 'Stop', prompt_id: turn.promptId, last_assistant_message: guestFinalText(input.redact(text)) });
-    } else if (value.type === 'session.execution.failed' || value.type === 'session.execution.interrupted') await failTurn();
+    } else if (value.type === 'session.execution.failed') await failTurn(openCodeIssue(value));
+    else if (value.type === 'session.execution.interrupted') await failTurn('interrupted');
   };
   const turn = async (text: string): Promise<GuestSendOutcome> => {
     const current = active!;
@@ -244,10 +260,15 @@ export function createGuestOpenCodeProcess(input: {
   return {
     process: processBoundary, ready, close,
     canSend: () => connected && !dead && !stopping && active === undefined,
+    status: (): GuestAgentStatus => ({
+      state: dead || !connected || stopping ? 'stopped' : active === undefined ? 'ready' : 'working',
+      ...(issue === undefined ? {} : { issue }),
+    }),
     async send(message: GuestTurnInput): Promise<GuestSendOutcome> {
       if (!connected || dead || stopping || active || !opaque(message.id) || !['owner', 'guest'].includes(message.author.kind)) return 'refused';
       const text = guestTurnText(message);
       if (Buffer.byteLength(text) > 256 * 1024) return 'refused';
+      issue = undefined;
       active = { promptId: randomUUID(), messageId: `msg_${randomBytes(16).toString('hex')}`, delivered: false, text: new Map() };
       const pending = active;
       const accepted = new Promise<GuestSendOutcome>(resolve => { pending.settle = resolve; });

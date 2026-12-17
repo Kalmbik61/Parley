@@ -217,6 +217,30 @@ it('keeps channel presence and browser authority in the private bridge and local
 });
 
 
+it('bounds the owner-only structured agent status to fixed states and issues', () => {
+  const base = { state: 'shared', result: { state: 'none' }, continuation: { available: true } };
+  for (const name of ['guest.sessions.status', 'guest.sessions.finish'] as const) {
+    const schema = protocol.guestOwnerResultSchemas[name];
+    for (const agent of [
+      { state: 'ready' }, { state: 'working' }, { state: 'stopped' },
+      { state: 'ready', issue: 'network' }, { state: 'ready', issue: 'authentication' },
+      { state: 'ready', issue: 'rate_limit' }, { state: 'ready', issue: 'model' },
+      { state: 'ready', issue: 'provider' }, { state: 'ready', issue: 'interrupted' },
+      { state: 'stopped', issue: 'disconnected' },
+    ]) {
+      expect(schema.parse({ ...base, agent })).toEqual({ ...base, agent });
+    }
+    expect(schema.parse(base)).toEqual(base);
+    for (const agent of [
+      { state: 'idle' }, { state: 'ready', issue: 'unknown' },
+      { state: 'stopped', stderr: 'raw cli output' }, { state: 'stopped', message: 'secret error text' },
+      { state: 'ready', issue: 'network', threadId: 'thread-1' }, { state: 'ready', issue: 'network', cwd: '/private/copy' },
+    ]) {
+      expect(schema.safeParse({ ...base, agent }).success).toBe(false);
+    }
+  }
+});
+
 it('keeps owner expectedPhase outside the strict shared chat message', () => {
   const message = { type: 'chat.send', clientMsgId: 'retry1', text: 'Synthetic', attachmentIds: [] };
   const schema = protocol.guestOwnerMethodSchemas['guest.chat.request'];

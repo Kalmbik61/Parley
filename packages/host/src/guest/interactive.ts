@@ -4,7 +4,7 @@ import {
   buildRoleCatalog, claudeTokenAdapter, findRunnerBinary, guestProviderGate, guestResumedRelaunch, guestRoleProblem, guestLaunchRole, isClaudeCode, ownCopyKind,
   ownCopyBlock, feedSupported, OwnLoginError, PROVIDERS, readClaudeToken, resolveRoleChoice, roleId, sessionRole, workSettingsJson,
 } from '@parley/core';
-import { refKey, type SessionRef } from '@parley/protocol';
+import { refKey, type GuestAgentStatus, type SessionRef } from '@parley/protocol';
 import {
   guestSandboxProblem, ownSandboxProblem, OWN_SANDBOX_DEFAULT_GATE, prepareOwnSandboxRun,
   type OwnSandboxGate, type OwnSandboxRunInput,
@@ -33,6 +33,7 @@ export interface GuestInteractiveOptions {
 export function createGuestInteractiveRuntime(options: GuestInteractiveOptions = {}) {
   type Structured = ReturnType<typeof createGuestStructuredProcess>;
   const runs = new Map<string, { ready: boolean; ended: boolean; started: Promise<void>; signal(): void; secrets: Buffer[]; structured?: Structured }>();
+  const lastAgentStatus = new Map<string, GuestAgentStatus>();
   const readToken = options.readToken ?? readClaudeToken;
   const tokenFor = async (entry: Parameters<typeof guestClaudeFileToken>[0]) => entry.account === undefined
     ? await readToken() ?? await guestClaudeFileToken(entry, options.home) : await guestClaudeFileToken(entry, options.home);
@@ -112,13 +113,16 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
       let signal = () => {};
       const state: { ready: boolean; ended: boolean; started: Promise<void>; signal(): void; secrets: Buffer[]; structured?: Structured } = {
         ready: false, ended: false, started: new Promise<void>(resolve => { signal = resolve; }), signal: () => signal(), secrets: [Buffer.from(hookToken)] };
+      lastAgentStatus.delete(key);
       runs.set(key, state);
       const events = new AbortController();
+      let launched = false;
       const dispose = () => {
         events.abort();
         state.ended = true;
         state.signal();
         if (runs.get(key) === state) runs.delete(key);
+        if (!launched || state.structured?.status().issue !== 'disconnected') lastAgentStatus.delete(key);
         for (const secret of state.secrets) secret.fill(0);
         state.secrets.length = 0;
       };
@@ -171,7 +175,14 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
             state.structured = openCode === undefined
               ? createGuestStructuredProcess({ ...boundary, family: entry.id as 'codex' | 'kimi' | 'qwen' | 'grok' })
               : createGuestOpenCodeProcess({ ...boundary, ...openCode });
+            state.structured.process.onExit(() => {
+              const status = state.structured?.status();
+              if (!launched || state.ended || runs.get(key) !== state || status?.issue !== 'disconnected') return;
+              if (lastAgentStatus.size >= 256) lastAgentStatus.delete(lastAgentStatus.keys().next().value!);
+              lastAgentStatus.set(key, status);
+            });
             await state.structured.ready;
+            launched = true;
           }
           catch (error) { await run.finish({ exitCode: 1 }); throw error; }
         }
@@ -194,6 +205,7 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
       }
     },
     isReady: ref => runs.get(refKey(ref))?.ready === true,
+    agentStatus: ref => runs.get(refKey(ref))?.structured?.status() ?? lastAgentStatus.get(refKey(ref)),
     canSend: ref => runs.get(refKey(ref))?.structured?.canSend(),
     send: (ref, input) => runs.get(refKey(ref))?.structured?.send(input),
     hasRun: ref => runs.has(refKey(ref)),

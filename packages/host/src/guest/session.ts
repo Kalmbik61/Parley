@@ -9,7 +9,7 @@ import {
 } from '@parley/core';
 import type { GuestSessionRef, ProviderEntry, ResolvedRoleChoice, RoleCatalog, WorkMap, WorkSession } from '@parley/core';
 import { guestSessionChoiceSchema, guestSessionCreateSchema } from '@parley/protocol';
-import type { GuestSessionAvailability, GuestSessionChoice, GuestSessionCreate, SessionRef } from '@parley/protocol';
+import type { GuestAgentStatus, GuestSessionAvailability, GuestSessionChoice, GuestSessionCreate, SessionRef } from '@parley/protocol';
 import { checkCopySource, makeCopy, removeCopy } from '../agents-copy/own-copy.js';
 import type { OwnSandboxRun } from '../own-sandbox/run.js';
 import type { GuestSendOutcome, GuestTurnInput } from './turns.js';
@@ -33,6 +33,7 @@ export interface GuestSessionRuntime {
   protectedSuffixBytes?(ref: SessionRef, bytes: Uint8Array): number;
   check(input: GuestRuntimeCheck): Promise<GuestSessionAvailability>;
   isReady(ref: SessionRef): boolean;
+  agentStatus?(ref: SessionRef): GuestAgentStatus | undefined;
   canSend?(ref: SessionRef): boolean | undefined;
   send?(ref: SessionRef, input: GuestTurnInput): Promise<GuestSendOutcome> | undefined;
   waitUntilReady(ref: SessionRef): Promise<void>;

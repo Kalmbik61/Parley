@@ -9,7 +9,7 @@ import type { GuestAdmission, GuestAdmissionProof, GuestSessionRef } from '@parl
 import {
   guestOwnerMethodSchemas, guestBridgeMethodSchemas,
 } from '@parley/protocol';
-import type { GuestBridgeMethodName, GuestBrowserGrant, GuestBrowserPolicy, GuestOwnerMethodName, SessionRef } from '@parley/protocol';
+import type { GuestAgentStatus, GuestBridgeMethodName, GuestBrowserGrant, GuestBrowserPolicy, GuestOwnerMethodName, SessionRef } from '@parley/protocol';
 import { guestServerMessageSchema, type GuestClientMessage, type GuestServerMessage } from '@parley/protocol/remote';
 import type { Client } from '../client.js';
 import { HostError } from '../errors.js';
@@ -37,7 +37,7 @@ const conversationReply = (raw: unknown): GuestServerMessage => {
 };
 
 /** Host authority; neither invitation URLs nor PSKs are retained here. */
-export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start' | 'stop' | 'status'>; home?: string; timeoutMs?: number; sessions?: Pick<SessionsService, 'guestAvailability' | 'createGuest' | 'verifyGuest' | 'resumeGuest'>; conversation?: GuestConversation; lifecycle?: Pick<GuestLifecycle, 'revoke' | 'status' | 'finish'>; recoveryReady?: () => boolean; recoveryPending?: () => boolean; verifyPreparedFixture?: (ref: SessionRef) => void | Promise<void>; audit?: (outcome: string, admissionId: string) => void } = {}) {
+export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start' | 'stop' | 'status'>; home?: string; timeoutMs?: number; sessions?: Pick<SessionsService, 'guestAvailability' | 'createGuest' | 'verifyGuest' | 'resumeGuest'>; conversation?: GuestConversation; lifecycle?: Pick<GuestLifecycle, 'revoke' | 'status' | 'finish'>; agent?: (ref: SessionRef) => GuestAgentStatus | undefined; recoveryReady?: () => boolean; recoveryPending?: () => boolean; verifyPreparedFixture?: (ref: SessionRef) => void | Promise<void>; audit?: (outcome: string, admissionId: string) => void } = {}) {
   const verify = (ref: SessionRef) => {
     if (options.recoveryReady?.() === false) throw unavailable();
     if (options.verifyPreparedFixture) return options.verifyPreparedFixture(ref);
@@ -272,7 +272,8 @@ export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start
         if (method === 'guest.sessions.finish' && options.recoveryPending?.() === true) throw new HostError('conflict', 'Guest lifecycle recovery is still pending');
         const { ref } = guestOwnerMethodSchemas[method].parse(raw);
         const status = method === 'guest.sessions.status' ? options.lifecycle.status(ref) : await options.lifecycle.finish(ref);
-        return { ...status, presence: presence(ref) };
+        const agent = options.agent?.(ref);
+        return { ...status, presence: presence(ref), ...(agent === undefined ? {} : { agent }) };
       }
       if (method === 'guest.sessions.resume') {
         if (options.recoveryReady?.() === false) throw unavailable();

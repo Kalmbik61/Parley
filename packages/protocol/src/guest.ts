@@ -144,11 +144,18 @@ export type GuestSessionAvailability = z.infer<typeof guestSessionAvailabilitySc
 
 const guestResultViewSchema = z.strictObject({ state: z.enum(['none', 'capturing', 'recoverable', 'published', 'empty']),
   branch: z.string().min(1).max(256).optional(), error: z.string().min(1).max(256).optional(), cleanup: z.enum(['pending', 'done']).optional() });
+export const guestAgentStatusSchema = z.strictObject({
+  state: z.enum(['ready', 'working', 'stopped']),
+  issue: z.enum(['network', 'authentication', 'rate_limit', 'model', 'provider', 'interrupted', 'disconnected']).optional(),
+});
+export type GuestAgentStatus = z.infer<typeof guestAgentStatusSchema>;
+export type GuestAgentIssue = NonNullable<GuestAgentStatus['issue']>;
 export const guestSessionStatusSchema = z.strictObject({
   state: z.enum(['prepared', 'issued', 'pending', 'shared', 'revoked', 'closed']),
   sharedSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
   closedSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
   presence: z.enum(['connected', 'disconnected']).optional(),
+  agent: guestAgentStatusSchema.optional(),
   result: guestResultViewSchema,
   /** The last preserved result of a finished round before the owner resumed the card (G26). */
   previousResult: guestResultViewSchema.optional(),
