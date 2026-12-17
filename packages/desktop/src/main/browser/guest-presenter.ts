@@ -204,6 +204,7 @@ export async function createGuestPresenter(options: {
   };
 
   const start = (e: Entry): Promise<void> => {
+    if (!mirror) return Promise.resolve();
     e.restart = true;
     if (e.starting) return e.starting;
     e.starting = (async () => {
@@ -234,7 +235,13 @@ export async function createGuestPresenter(options: {
     listen('did-start-navigation', (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => { if (details.isMainFrame) { e.loading = true; update(e, false); } });
     listen('did-navigate', () => { update(e, false); });
     listen('did-navigate-in-page', (_event, _url, main) => { if (main) { e.loading = false; update(e, true); } });
-    listen('did-stop-loading', () => { e.loading = false; update(e, true); });
+    const ready = () => {
+      if (!e.loading) return;
+      e.loading = false; changed();
+      if (visible && active === e.page.id) void start(e);
+    };
+    listen('dom-ready', ready);
+    listen('did-stop-loading', ready);
     listen('page-title-updated', changed);
     listen('did-fail-load', changed);
     listen('render-process-gone', () => { e.loading = true; update(e, false); });
@@ -253,7 +260,12 @@ export async function createGuestPresenter(options: {
       if (!await verify()) return;
       const page = await profile!.open(msg.url); register(page);
       if (closed) { page.destroy(); return; }
-      const old = active ? entries.get(active) : null; if (old) invalidate(old);
+      const old = active ? entries.get(active) : null;
+      if (old?.page === page) {
+        changed(); if (!old.stream && !old.starting) void start(old);
+        return;
+      }
+      if (old) invalidate(old);
       active = page.id; update(entries.get(page.id)!, true); return;
     }
     if (!('pageId' in msg)) return;
@@ -283,11 +295,12 @@ export async function createGuestPresenter(options: {
         await context.command(msg, { page: e.page, geometryId: msg.geometryId, size: { ...e.size }, verify: async () => current(e, msg.geometryId) && await verify(e) && current(e, msg.geometryId) }); break;
       case 'browser.navigate': case 'browser.back': case 'browser.forward': case 'browser.reload': {
         invalidate(e); e.loading = true; changed();
+        const geometryId = e.geometryId;
         try {
           if (msg.type === 'browser.navigate') await e.page.navigate(msg.url);
           else await e.page[msg.type.slice(8) as 'back' | 'forward' | 'reload']();
         } finally {
-          if (owned(e)) { e.loading = false; update(e, true); }
+          if (owned(e) && e.loading && e.geometryId === geometryId) { e.loading = false; update(e, true); }
         } break;
       }
       case 'browser.resize': case 'browser.emulate': case 'browser.zoom': {

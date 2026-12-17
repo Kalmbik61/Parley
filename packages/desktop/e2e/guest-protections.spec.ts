@@ -11,14 +11,15 @@ type Probe = { events: string[]; results: boolean[]; active: boolean; locked: bo
 declare global {
   var guestProtections: {
     create(): Promise<void>;
-    probe(who: 'owner' | 'guest', frame?: string): Promise<Probe>;
+    probe(who: 'owner' | 'guest', frame?: string): Promise<Probe | null>;
     click(who: 'owner' | 'guest', frame?: string): Promise<Probe>;
     processes(): number[];
     blankFrame(): Promise<Probe>;
+    removeCross(): Promise<void>;
     leaveCross(): void;
     closed(): boolean;
     destroyed(): Promise<boolean>;
-    selectNew(): Promise<void>;
+    selectNew(startPath?: string): Promise<void>;
     navigate(): Promise<void>;
     rewrite(): Promise<void>;
     popup(): Promise<void>;
@@ -61,6 +62,7 @@ const foreign = 'https://frame.example';
 const fixture = ${JSON.stringify(fixture)};
 let profile, guest, owner, control;
 const destructions = new WeakMap();
+const childSessions = new WeakMap();
 const original = session.fromPartition;
 const installed = new WeakSet();
 session.fromPartition = function(partition, options) {
@@ -88,11 +90,18 @@ const harness = {
     owner = new BrowserWindow({show:false, webPreferences:{session:session.fromPartition('protection-control'), sandbox:true, contextIsolation:true, nodeIntegration:false}});
     await owner.loadURL(origin + '/');
     profile = await createGuestProfile({startUrl:origin+startPath, allowedOrigins:[origin,foreign]}, {
-      pageCreated: page => destructions.set(page.contents, new Promise(resolve => page.contents.once('destroyed', () => resolve())))
+      pageCreated: page => {
+        destructions.set(page.contents, new Promise(resolve => page.contents.once('destroyed', () => resolve())));
+        const children = new Set();
+        childSessions.set(page.contents, children);
+        page.contents.debugger.on('message', (_event, method, params, parent) => {
+          if (!parent && method === 'Target.attachedToTarget' && params.targetInfo?.type === 'iframe') children.add(params.sessionId);
+        });
+      }
     });
     guest = profile.page(profile.list()[0].id);
   },
-  probe: (who, frame) => frameOf(who,frame).executeJavaScript('JSON.parse(JSON.stringify(probe))'),
+  probe: async (who, frame) => frameOf(who,frame)?.executeJavaScript('typeof probe === "undefined" ? null : JSON.parse(JSON.stringify(probe))') ?? null,
   async click(who, frame) {
     const contents = c(who);
     const y = frame === 'same' ? 120 : frame === 'cross' ? 220 : 20;
@@ -108,7 +117,28 @@ const harness = {
   },
   navigate: () => guest.navigate(origin + '/replaced'),
   rewrite: () => guest.contents.executeJavaScript('document.open(); document.write(' + JSON.stringify(fixture) + '); document.close(); void 0'),
-  selectNew: async () => { guest = await profile.open(origin + '/new'); },
+  selectNew: async (startPath = '/new') => { guest = await profile.open(origin + startPath); },
+  removeCross() {
+    const contents = guest.contents;
+    const debuggerHandle = contents.debugger;
+    if (frameOf('guest', 'cross').processId === contents.mainFrame.processId) throw new Error('The removed iframe must be out of process.');
+    const children = childSessions.get(contents);
+    if (children.size !== 1) throw new Error('Expected exactly one attached OOPIF.');
+    const [child] = children;
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        debuggerHandle.removeListener('message', message);
+        contents.removeListener('destroyed', closed);
+      };
+      const closed = () => { cleanup(); reject(new Error('Removing the iframe closed the guest page.')); };
+      const message = (_event, method, params) => {
+        if (method === 'Target.detachedFromTarget' && params.sessionId === child) { cleanup(); resolve(); }
+      };
+      debuggerHandle.on('message', message);
+      contents.once('destroyed', closed);
+      void contents.executeJavaScript('document.getElementById("cross").remove(); void 0').catch(error => { cleanup(); reject(error); });
+    });
+  },
   leaveCross: () => { void guest.navigate(origin + '/new').catch(() => {}); },
   closed: () => profile.page(guest.id) === null,
   destroyed: async () => { await destructions.get(guest.contents); return guest.contents.isDestroyed(); },
@@ -200,7 +230,7 @@ test('guest document barriers block legacy clipboard before DOM events and close
             frame,
           ),
         )
-        .toMatchObject({ locked: true, events: [] });
+        .toMatchObject({ locked: true, events: [], results: [false, false] });
       await app.evaluate(
         (_electron: unknown, frame: string | undefined) =>
           globalThis.guestProtections.click('guest', frame),
@@ -224,11 +254,25 @@ test('guest document barriers block legacy clipboard before DOM events and close
       events: [],
       results: [false, false],
     });
-    // Navigating away loses the OOPIF Page agent and closes its page.
+    // Without a matching remove, losing the OOPIF Page agent still closes its page.
     await app.evaluate(() => globalThis.guestProtections.leaveCross());
     await expect.poll(() => app!.evaluate(() => globalThis.guestProtections.closed())).toBe(true);
     expect(await app.evaluate(() => globalThis.guestProtections.destroyed())).toBe(true);
-    await app.evaluate(() => globalThis.guestProtections.selectNew());
+    await app.evaluate(() => globalThis.guestProtections.selectNew('/'));
+    await expect
+      .poll(() =>
+        app!.evaluate(async () =>
+          Promise.all([undefined, 'same', 'cross'].map(frame => globalThis.guestProtections.probe('guest', frame))),
+        ),
+      )
+      .toMatchObject([
+        { locked: true, events: [], results: [false, false] },
+        { locked: true, events: [], results: [false, false] },
+        { locked: true, events: [], results: [false, false] },
+      ]);
+    await app.evaluate(() => globalThis.guestProtections.removeCross());
+    expect(await app.evaluate(() => globalThis.guestProtections.closed())).toBe(false);
+    expect(await app.evaluate(() => globalThis.guestProtections.click('guest'))).toEqual(blocked);
     await app.evaluate(() => globalThis.guestProtections.navigate());
     expect(await app.evaluate(() => globalThis.guestProtections.click('guest'))).toEqual(blocked);
     await app.evaluate(() => globalThis.guestProtections.rewrite());

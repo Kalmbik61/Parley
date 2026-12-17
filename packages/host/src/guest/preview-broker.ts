@@ -56,7 +56,7 @@ export const previewResponds = (url: string) =>
   });
 
 /** Compatibility shim, not a security boundary: removing NODE_OPTIONS still leaves every TCP bind denied by Seatbelt. */
-export function previewPreload(socket: string, port: number): string {
+export function previewPreload(socket: string, port: number, listenPort = port): string {
   return `
 'use strict';
 const net = require('node:net');
@@ -67,7 +67,7 @@ net.Server.prototype.listen = function (...args) {
   const first = args[0];
   const options = first && typeof first === 'object' ? first : { port: first, host: typeof args[1] === 'string' ? args[1] : undefined };
   if (options.path || options.fd !== undefined || typeof first === 'string' && !/^\\d+$/.test(first)) return originalListen.apply(this, args);
-  if (Number(options.port) !== ${port} || options.host && !['127.0.0.1','localhost','::1'].includes(options.host)) {
+  if (Number(options.port) !== ${listenPort} || options.host && !['127.0.0.1','localhost','::1'].includes(options.host)) {
     const error = Object.assign(new Error('Guest preview requires its selected loopback port'), { code: 'EACCES' });
     process.nextTick(() => this.emit('error', error));
     return this;

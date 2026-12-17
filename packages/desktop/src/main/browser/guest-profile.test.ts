@@ -151,6 +151,8 @@ describe('временный профиль', () => {
     page.destroy();
     await navigation;
     expect(p.list()).toEqual([]);
+    expect(t.guests[0]!.listenerCount('dom-ready')).toBe(0);
+    expect(t.guests[0]!.listenerCount('did-stop-loading')).toBe(0);
   });
 
   it('зависшая загрузка получает ограниченный срок и ошибку только своей страницы', async () => {
@@ -166,6 +168,61 @@ describe('временный профиль', () => {
     expect(other.state().error).toBeNull();
     expect(t.guests[0]!.stop).toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('готовый главный документ завершает создание, пока подресурс ещё загружается', async () => {
+    vi.useFakeTimers();
+    const t = setup(); let page!: GuestPage; let created = false; let rejectLoad!: (error: Error) => void;
+    const creation = createGuestProfile(BROWSER, { shell: t.shell, pageCreated: value => {
+      page = value;
+      t.guests[0]!.loadURL.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectLoad = reject; }));
+    } }).then(p => { profiles.push(p); created = true; return p; });
+    await vi.advanceTimersByTimeAsync(0);
+    const c = t.guests[0]!; const listeners = c.listenerCount('destroyed');
+    c.emit('dom-ready'); await vi.advanceTimersByTimeAsync(0);
+    expect(created).toBe(true); expect(page.state().error).toBeNull();
+    expect(c.stop).not.toHaveBeenCalled(); expect(c.listenerCount('dom-ready')).toBe(0);
+    expect(c.listenerCount('destroyed')).toBe(listeners - 1);
+    rejectLoad(new Error('synthetic late resource failure'));
+    await vi.advanceTimersByTimeAsync(AGENT_LIMITS.openMs);
+    expect(page.state().error).toBeNull(); expect(c.stop).not.toHaveBeenCalled();
+    await creation;
+  });
+
+  it('остановка загрузки остаётся запасным сигналом готовности navigate', async () => {
+    const t = setup(); const p = await t.create(); const page = p.page(p.list()[0]!.id)!; const c = t.guests[0]!;
+    vi.useFakeTimers(); c.loadURL.mockImplementationOnce(() => new Promise<void>(() => {}));
+    let done = false; const navigation = page.navigate(BROWSER.startUrl).then(() => { done = true; });
+    c.emit('did-stop-loading'); await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(true); expect(c.stop).not.toHaveBeenCalled();
+    expect(c.listenerCount('dom-ready')).toBe(0); await navigation;
+  });
+
+  it('зависший первый документ завершается до внешнего дедлайна с учётом подготовки защиты', async () => {
+    vi.useFakeTimers(); const t = setup(); let created = false;
+    vi.mocked(installGuestNetwork).mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 1_000)); return vi.fn(async () => {});
+    });
+    const creation = createGuestProfile(BROWSER, { shell: t.shell, pageCreated: () => {
+      t.guests[0]!.loadURL.mockImplementationOnce(() => new Promise<void>(() => {}));
+    } }).then(p => { profiles.push(p); created = true; return p; });
+    await vi.advanceTimersByTimeAsync(AGENT_LIMITS.openMs - 1);
+    expect(created).toBe(true);
+    const p = await creation;
+    expect(p.list()[0]!.error).toBe('The guest page load timed out.');
+    expect(t.guests[0]!.stop).toHaveBeenCalledOnce(); expect(t.guests[0]!.isDestroyed()).toBe(false);
+    expect(t.guests[0]!.listenerCount('dom-ready')).toBe(0);
+  });
+
+  it('ошибка главного документа сохраняется и снимает слушателей готовности', async () => {
+    const t = setup(); const p = await t.create(); const page = p.page(p.list()[0]!.id)!; const c = t.guests[0]!;
+    c.loadURL.mockImplementationOnce(async address => {
+      c.emit('did-fail-load', {}, -105, 'synthetic unavailable', address, true);
+      throw new Error('synthetic unavailable');
+    });
+    await page.navigate(BROWSER.startUrl);
+    expect(page.state().error).toBe('The guest page could not be loaded.');
+    expect(c.listenerCount('dom-ready')).toBe(0); expect(c.listenerCount('did-stop-loading')).toBe(0);
   });
 
   it('запоздалый отказ предыдущей навигации не портит новую страницу', async () => {

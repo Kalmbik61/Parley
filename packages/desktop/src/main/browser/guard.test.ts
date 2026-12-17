@@ -846,6 +846,150 @@ describe('обязательные барьеры гостевых докуме�
     expect(t.debuggerApi.sendCommand).not.toHaveBeenCalledWith('Runtime.runIfWaitingForDebugger', {}, 'child');
   });
 
+  it.each([undefined, ''])('swap → remove родителя %j завершает только совпавший iframe', async (parent) => {
+    const t = target(); await t.install();
+    for (const sessionId of ['child', 'sibling']) {
+      t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId: sessionId } }, parent);
+    }
+    await vi.waitFor(() => expect(t.debuggerApi.sendCommand).toHaveBeenCalledWith('Runtime.runIfWaitingForDebugger', {}, 'sibling'));
+    t.debuggerApi.emit('message', {}, 'Page.frameDetached', { frameId: 'child', reason: 'swap' }, parent);
+    t.debuggerApi.emit('message', {}, 'Page.frameDetached', { frameId: 'child', reason: 'remove' }, parent === '' ? undefined : '');
+    t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' }, parent);
+    expect(t.destroy).not.toHaveBeenCalled();
+    expect(t.debuggerApi.listenerCount('message')).toBe(1);
+    t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'sibling' }, parent);
+    expect(t.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { frameId: 'child', reason: 'swap' },
+    { frameId: 'other', reason: 'remove' },
+    { frameId: '', reason: 'remove' },
+    { reason: 'remove' },
+    { frameId: 'child' },
+    { frameId: 'child', reason: 'unknown' },
+  ])('неподтверждённое удаление %j не разрешает detach', async (params) => {
+    const t = target(); await t.install();
+    t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'child', targetInfo: { type: 'iframe', targetId: 'child' } });
+    t.debuggerApi.emit('message', {}, 'Page.frameDetached', params);
+    t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' });
+    expect(t.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['child', 'sibling', 'unknown'])('remove из чужого сеанса %s не разрешает detach', async (parent) => {
+    const t = target(); await t.install();
+    for (const sessionId of ['child', 'sibling']) {
+      t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId: sessionId } });
+    }
+    t.debuggerApi.emit('message', {}, 'Page.frameDetached', { frameId: 'child', reason: 'remove' }, parent);
+    t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' });
+    expect(t.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, { type: 'page', targetId: 'child' }, { type: 'iframe', targetId: '' }])('remove не оправдывает detach без iframe id: %j', async (targetInfo) => {
+    const t = target(); await t.install();
+    t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'child', targetInfo });
+    t.debuggerApi.emit('message', {}, 'Page.frameDetached', { frameId: 'child', reason: 'remove' });
+    t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' });
+    expect(t.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('не сохраняет нераспознанный remove для будущего подключения', async () => {
+    const t = target(); await t.install();
+    t.debuggerApi.emit('message', {}, 'Page.frameDetached', { frameId: 'child', reason: 'remove' });
+    t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'child', targetInfo: { type: 'iframe', targetId: 'child' } });
+    t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' });
+    expect(t.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('подтверждённый remove не оправдывает detach нового подключения с тем же frameId', async () => {
+    const t = target(); await t.install();
+    const targetInfo = { type: 'iframe', targetId: 'frame' };
+    t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'old', targetInfo });
+    t.debuggerApi.emit('message', {}, 'Page.frameDetached', { frameId: 'frame', reason: 'remove' });
+    t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'old' });
+    expect(t.destroy).not.toHaveBeenCalled();
+    t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'new', targetInfo });
+    t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'new' });
+    expect(t.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['sibling', 'unknown'])('detach живого подключения из чужого контекста %s закрывает страницу', async (parent) => {
+    const t = target(); await t.install();
+    for (const sessionId of ['child', 'sibling']) {
+      t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId: sessionId } });
+    }
+    t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' }, parent);
+    expect(t.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['child', undefined])('вложенный iframe принимает remove только от своего родителя: %j', async (parent) => {
+    const t = target(); await t.install();
+    t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'child', targetInfo: { type: 'iframe', targetId: 'child' } });
+    t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'nested', targetInfo: { type: 'iframe', targetId: 'nested' } }, 'child');
+    await vi.waitFor(() => expect(t.debuggerApi.sendCommand).toHaveBeenCalledWith('Runtime.runIfWaitingForDebugger', {}, 'nested'));
+    t.debuggerApi.emit('message', {}, 'Page.frameDetached', { frameId: 'nested', reason: 'remove' }, parent);
+    t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'nested' }, 'child');
+    if (parent === undefined) expect(t.destroy).toHaveBeenCalledTimes(1);
+    else {
+      expect(t.destroy).not.toHaveBeenCalled();
+      t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' });
+      expect(t.destroy).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each(['resolve', 'reject', 'timeout'])('удаление прерывает барьер и его вложенный барьер до позднего %s', async (outcome) => {
+    vi.useFakeTimers();
+    try {
+      const t = target(); await t.install();
+      const pending: { resolve(value: object): void; reject(error: Error): void }[] = [];
+      t.debuggerApi.sendCommand.mockImplementation(() => new Promise((resolve, reject) => { pending.push({ resolve, reject }); }));
+      t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'child', targetInfo: { type: 'iframe', targetId: 'child' } });
+      t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'nested', targetInfo: { type: 'iframe', targetId: 'nested' } }, 'child');
+      t.debuggerApi.emit('message', {}, 'Page.frameDetached', { frameId: 'child', reason: 'remove' }, '');
+      t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'nested' }, 'child');
+      t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' }, '');
+      if (outcome === 'resolve') pending.forEach(command => command.resolve({}));
+      if (outcome === 'reject') pending.forEach(command => command.reject(new Error('Removed frame')));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(t.destroy).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(t.debuggerApi.sendCommand.mock.calls.slice(2).map(call => call[0])).toEqual([
+        'Page.addScriptToEvaluateOnNewDocument', 'Page.addScriptToEvaluateOnNewDocument',
+      ]);
+      t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'late', targetInfo: { type: 'iframe', targetId: 'late' } }, 'child');
+      expect(t.debuggerApi.sendCommand).toHaveBeenCalledTimes(4);
+      t.destroy();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['Page.setInterceptFileChooserDialog', 'Runtime.runIfWaitingForDebugger'])('remove отменяет ожидание позднего %s, но не ошибку нового живого iframe', async (method) => {
+    vi.useFakeTimers();
+    try {
+      const t = target(); await t.install();
+      let resume: (value: object) => void = () => {};
+      t.debuggerApi.sendCommand.mockImplementation(async (name) => {
+        if (name === method) return new Promise(resolve => { resume = resolve; });
+        return {};
+      });
+      t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'child', targetInfo: { type: 'iframe', targetId: 'child' } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.debuggerApi.sendCommand).toHaveBeenLastCalledWith(method, expect.any(Object), 'child');
+      const count = t.debuggerApi.sendCommand.mock.calls.length;
+      t.debuggerApi.emit('message', {}, 'Page.frameDetached', { frameId: 'child', reason: 'remove' });
+      t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' });
+      resume({});
+      await vi.advanceTimersByTimeAsync(50);
+      expect(t.destroy).not.toHaveBeenCalled();
+      expect(t.debuggerApi.sendCommand).toHaveBeenCalledTimes(count);
+      expect(vi.getTimerCount()).toBe(0);
+      t.debuggerApi.sendCommand.mockRejectedValueOnce(new Error('Live frame protection failed'));
+      t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'new', targetInfo: { type: 'iframe', targetId: 'child' } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.destroy).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('закрытие хозяина не позволяет запоздалому барьеру возобновить OOPIF до destroyed', async () => {
     const t = target(); await t.install();
     let resume: (value: object) => void = () => {};

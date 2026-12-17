@@ -3,11 +3,15 @@ import { ruCount, ruNumber, type LocalizedMessages } from './desktop-messages.js
 
 const en = {
   guestAccess: {
+    siteChoice: 'Guest site', chatOnly: 'Chat only', readySite: 'Ready site at a URL', copySite: 'Start from the guest copy',
+    advanced: 'Advanced', readyNotSet: 'Enter the site URL.', guestSite: 'Guest site:',
+    readyHelp: 'Enter the site URL, for example http://localhost:3000 on this Mac. The agent works in a separate copy.',
+    copyNotReady: 'Start the copy site to issue a link. Its address is filled automatically.',
     preview: {
       manualDependencies: 'To prepare dependencies yourself, use your project’s package manager in a local terminal in this guest copy. Installation is never started here:',
-      title: 'Site from the guest copy', port: 'Local port', start: 'Start npm run dev', stop: 'Stop site', useAddress: 'Use this address',
+      title: 'Site from the guest copy', port: 'Local port', start: 'Start npm run dev', stop: 'Stop site',
       copyDependencies: 'Copy installed project dependencies',
-      help: 'Manual launch in an isolated copy. Copying dependencies is optional; no packages are installed and the original project stays unchanged.',
+      help: 'Runs in the guest copy. Copy installed dependencies if needed. No installation or changes to the original project.',
       details: { external_link: 'A dependency link points outside node_modules.', hard_link: 'Installed dependencies contain hard-linked files.', secret_configuration: 'A dependency contains private environment or sign-in configuration.', size_limit: 'Copy limit: 100,000 entries, 2 GiB total, 64 MiB per file.', changed: 'Dependencies changed while being copied. Retry after local installation finishes.', unreadable: 'A dependency is unreadable or is not a regular file or directory.', source_missing: 'The original project has no installed node_modules to copy.' },
       states: { stopped: 'Site stopped', starting: 'Starting site…', running: 'Site running', stopping: 'Stopping site…', failed: 'Site unavailable' },
       reasons: {
@@ -29,8 +33,8 @@ const en = {
     prepare: 'Prepare session', preparing: 'Preparing', issue: 'Issue invitation', issueLink: 'Issue link',
     replace: 'Replace unused link', replaceLink: 'Replace link', revoke: 'Revoke access', finish: 'Finish',
     name: 'Guest name', label: 'Session name', prompt: 'Private preparation prompt',
-    origin: 'Trusted guest client origin (HTTPS)', expiry: 'Access duration (hours)',
-    connected: 'Connected', disconnected: 'Connection lost', browserEnable: 'Open an isolated browser for the guest', startUrl: 'Starting site URL', allowedOrigins: 'Additional exact site addresses (one per line)', browserInvalid: 'Use an HTTP/HTTPS starting URL and exact HTTP/HTTPS addresses with ports, without credentials or wildcards.', browserHelp: 'Use an existing site URL, or start a site from the copy below. The starting address is allowed automatically; chat also works without a site.', browser: 'Browser', noBrowser: 'No browser. Guest browsing is unavailable until isolated browser support is ready.',
+    origin: 'Guest connection address (HTTPS)', connectionHelp: 'Guest connection page. Separate from the chosen site.', expiry: 'Access duration (hours)',
+    connected: 'Connected', disconnected: 'Connection lost', startUrl: 'Starting site URL', allowedOrigins: 'Additional exact site addresses (one per line)', browserInvalid: 'Use an HTTP/HTTPS starting URL and exact HTTP/HTTPS addresses with ports, without credentials or wildcards.', browser: 'Browser', noBrowser: 'No browser. Guest browsing is unavailable until isolated browser support is ready.',
     privacy: 'The agent sees the project copy, preparation prompt and shared messages. Do not include credentials or private data. The guest sees shared messages and materials you send. Browser login data can be visible to the model.',
     preparation: 'Preparation is private. The shared conversation begins when the guest enters.',
     shared: 'Shared conversation', private: 'Access has ended. Input is disabled. Shared history stays on this Mac.',
@@ -947,11 +951,15 @@ const en = {
 
 const ru = {
   guestAccess: {
+    siteChoice: 'Сайт для гостя', chatOnly: 'Только чат', readySite: 'Готовый сайт по адресу', copySite: 'Запустить из гостевой копии',
+    advanced: 'Дополнительно', readyNotSet: 'Укажите адрес сайта.', guestSite: 'Сайт для гостя:',
+    readyHelp: 'Укажите адрес сайта на этом Mac, например http://localhost:3000. Агент работает в отдельной копии.',
+    copyNotReady: 'Для выдачи ссылки запустите сайт из копии. Адрес подставится автоматически.',
     preview: {
       manualDependencies: 'Для самостоятельной подготовки зависимостей используйте менеджер пакетов проекта в локальном терминале в этой гостевой копии. Здесь установка не запускается:',
-      title: 'Сайт из гостевой копии', port: 'Локальный порт', start: 'Запустить npm run dev', stop: 'Остановить сайт', useAddress: 'Использовать адрес',
+      title: 'Сайт из гостевой копии', port: 'Локальный порт', start: 'Запустить npm run dev', stop: 'Остановить сайт',
       copyDependencies: 'Скопировать установленные зависимости проекта',
-      help: 'Ручной запуск в изолированной копии. Зависимости копируются по выбору; установки и изменений исходного проекта нет.',
+      help: 'Запуск в гостевой копии. Если нужны зависимости, выберите их копирование. Установки и изменений исходного проекта нет.',
       details: { external_link: 'Ссылка зависимости ведёт за пределы node_modules.', hard_link: 'Установленные зависимости содержат жёсткие ссылки.', secret_configuration: 'В зависимости найдены приватные настройки окружения или входа.', size_limit: 'Лимит копии: 100 000 элементов, 2 ГиБ суммарно, 64 МиБ на файл.', changed: 'Зависимости изменились во время копирования. Повторите после окончания локальной установки.', unreadable: 'Зависимость нельзя прочитать либо это не обычный файл или каталог.', source_missing: 'В исходном проекте нет установленных node_modules для копирования.' },
       states: { stopped: 'Сайт остановлен', starting: 'Запуск сайта…', running: 'Сайт работает', stopping: 'Остановка сайта…', failed: 'Сайт недоступен' },
       reasons: {
@@ -973,8 +981,8 @@ const ru = {
     prepare: 'Подготовить сессию', preparing: 'Подготовка', issue: 'Выдать приглашение', issueLink: 'Выдать ссылку',
     replace: 'Заменить неиспользованную ссылку', replaceLink: 'Заменить ссылку', revoke: 'Отозвать доступ', finish: 'Завершить',
     name: 'Имя гостя', label: 'Название сессии', prompt: 'Приватный промпт подготовки',
-    origin: 'Доверенный источник гостевого клиента (HTTPS)', expiry: 'Срок доступа (часы)',
-    connected: 'Подключён', disconnected: 'Связь потеряна', browserEnable: 'Открыть изолированный браузер для гостя', startUrl: 'Начальный адрес сайта', allowedOrigins: 'Дополнительные точные адреса сайтов (по одному в строке)', browserInvalid: 'Укажите начальный HTTP/HTTPS URL и точные адреса HTTP/HTTPS с портом, без паролей и масок.', browserHelp: 'Укажите готовый URL или запустите сайт из копии ниже. Начальный адрес разрешается автоматически; разговор работает и без сайта.', browser: 'Браузер', noBrowser: 'Без браузера. Гостевой браузер недоступен до готовности изолированного профиля.',
+    origin: 'Адрес подключения гостя (HTTPS)', connectionHelp: 'Страница входа гостя. Его сайт выбирается отдельно.', expiry: 'Срок доступа (часы)',
+    connected: 'Подключён', disconnected: 'Связь потеряна', startUrl: 'Начальный адрес сайта', allowedOrigins: 'Дополнительные точные адреса сайтов (по одному в строке)', browserInvalid: 'Укажите начальный HTTP/HTTPS URL и точные адреса HTTP/HTTPS с портом, без паролей и масок.', browser: 'Браузер', noBrowser: 'Без браузера. Гостевой браузер недоступен до готовности изолированного профиля.',
     privacy: 'Агент видит копию проекта, промпт подготовки и общие сообщения. Не включайте секреты и личные данные. Гость видит общую переписку и отправленные материалы. Данные входа в браузере могут быть видны модели.',
     preparation: 'Подготовка приватна. Общая переписка начинается после входа гостя.',
     shared: 'Общая переписка', private: 'Доступ завершён. Ввод отключён. Общая история остаётся на этом Mac.',

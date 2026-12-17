@@ -278,11 +278,21 @@ export function createGuestPreview(options: { gate?: OwnSandboxGate; home?: stri
           await writeFile(path.join(home, 'npm-user.conf'), '', { mode: 0o600 });
           await writeFile(path.join(home, 'npm-global.conf'), '', { mode: 0o600 });
           const args = [npmPath, 'run', 'dev'];
+          // Keep a plain Astro script's fixed port internal; a duplicate --port becomes an array.
+          const scriptPort = Number(
+            /^[ \t]*astro[ \t]+dev[ \t]+--port(?:[ \t]+|=)(\d{1,5})[ \t]*$/.exec(pkg.script)?.[1],
+          );
+          const fixedPort = scriptPort > 0 && scriptPort <= 65535 ? scriptPort : undefined;
           if (/(?:^|\s)next\s+dev(?:\s|$)/.test(pkg.script))
             args.push('--', '--hostname', '127.0.0.1', '--port', String(port));
-          else if (/(?:^|\s)(?:vite|astro)(?:\s|$)/.test(pkg.script))
-            args.push('--', '--host', '127.0.0.1', '--port', String(port));
-          await writeFile(f.preload, previewPreload(socket, port), { flag: 'wx', mode: 0o600 });
+          else if (/(?:^|\s)(?:vite|astro)(?:\s|$)/.test(pkg.script)) {
+            args.push('--', '--host', '127.0.0.1');
+            if (fixedPort === undefined) args.push('--port', String(port));
+          }
+          await writeFile(f.preload, previewPreload(socket, port, fixedPort), {
+            flag: 'wx',
+            mode: 0o600,
+          });
           const sandbox = await ownSandboxProfile({
             guest: { readOnly: false, previewPort: port, previewSocket: socket },
             copy: clone,

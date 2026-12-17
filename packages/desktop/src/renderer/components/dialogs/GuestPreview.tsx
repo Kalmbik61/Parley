@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { ChevronDown, Server } from 'lucide-react';
-import type { GuestPreviewStatus, SessionRef } from '@parley/protocol';
+import { guestPreviewStatusSchema, type GuestPreviewStatus, type SessionRef } from '@parley/protocol';
 import { S } from '../../../shared/strings.js';
 import { Button } from '../../ui/button.js';
 import { Input } from '../../ui/input.js';
@@ -10,13 +9,13 @@ import { useWorksStore } from '../../store/works.js';
 export function GuestPreview({
   sessionRef,
   disabled = false,
-  onAddress,
-  embedded = false,
+  stopDisabled = false,
+  onStatus,
 }: {
   sessionRef: SessionRef;
   disabled?: boolean;
-  onAddress?(url: string): void;
-  embedded?: boolean;
+  stopDisabled?: boolean;
+  onStatus?(status: GuestPreviewStatus): void;
 }): JSX.Element {
   const text = S.guestAccess.preview;
   const directory = useWorksStore(
@@ -36,20 +35,26 @@ export function GuestPreview({
   const epoch = useRef(0);
   const action = useRef(false);
   const available = typeof window.parley.guest?.previewStatus === 'function';
+  useEffect(() => { onStatus?.(status); }, [onStatus, status]);
   useEffect(() => {
     let live = true;
+    let reading = false;
+    action.current = false;
+    setPending(null);
+    setStatus({ state: 'stopped' });
     const refresh = async () => {
-      if (!available || action.current) return;
-      const token = epoch.current;
+      if (!available || action.current || reading) return;
+      reading = true;
+      const token = ++epoch.current;
       try {
-        const next = await window.parley.guest.previewStatus({ ref: sessionRef });
+        const next = guestPreviewStatusSchema.parse(await window.parley.guest.previewStatus({ ref: sessionRef }));
         if (live && token === epoch.current) {
           setStatus(next);
-          if (next.url) setPort(new URL(next.url).port);
+          if (next.state === 'running' && next.url) setPort(new URL(next.url).port);
         }
       } catch {
         if (live && token === epoch.current) setStatus({ state: 'failed', reason: 'unavailable' });
-      }
+      } finally { reading = false; }
     };
     void refresh();
     const timer = window.setInterval(() => {
@@ -62,6 +67,7 @@ export function GuestPreview({
     };
   }, [available, sessionRef.projectPath, sessionRef.workId, sessionRef.sessionId]);
   const act = async (kind: 'start' | 'stop') => {
+    if (!available || (kind === 'stop' && stopDisabled) || (action.current && (kind === 'start' || pending === 'stop'))) return;
     const token = ++epoch.current;
     action.current = true;
     setPending(kind);
@@ -75,7 +81,7 @@ export function GuestPreview({
               copyDependencies,
             })
           : await window.parley.guest.previewStop({ ref: sessionRef });
-      if (token === epoch.current) setStatus(next);
+      if (token === epoch.current) setStatus(guestPreviewStatusSchema.parse(next));
     } catch {
       if (token === epoch.current)
         setStatus({
@@ -91,8 +97,8 @@ export function GuestPreview({
   };
   const validPort = /^\d+$/.test(port) && Number(port) >= 1024 && Number(port) <= 65535;
   return (
-    <fieldset className={embedded ? 'space-y-2' : 'space-y-2 rounded border p-3'}>
-      <legend className={embedded ? 'sr-only' : 'px-1 text-sm'}>{text.title}</legend>
+    <fieldset className="space-y-2 rounded border p-3">
+      <legend className="px-1 text-sm">{text.title}</legend>
       <p className="text-xs text-muted-foreground">{text.help}</p>
       <label htmlFor={`${id}-port`}>
         {text.port}
@@ -133,22 +139,7 @@ export function GuestPreview({
           <code className="block break-all">{directory}</code>
         </p>
       ) : null}
-      {status.url ? (
-        <div className="flex min-w-0 items-center gap-2">
-          <code className="break-all text-xs">{status.url}</code>
-          {onAddress ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => onAddress(status.url!)}
-              disabled={disabled}
-            >
-              {text.useAddress}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+      {status.state === 'running' && status.url ? <code className="block break-all text-xs">{status.url}</code> : null}
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
@@ -171,7 +162,7 @@ export function GuestPreview({
           type="button"
           variant="outline"
           size="sm"
-          disabled={!available || pending === 'stop' || status.state === 'stopped'}
+          disabled={stopDisabled || !available || pending === 'stop' || status.state === 'stopped'}
           onClick={() => {
             void act('stop');
           }}
@@ -180,31 +171,5 @@ export function GuestPreview({
         </Button>
       </div>
     </fieldset>
-  );
-}
-
-/** Optional setup: collapsed controls neither poll nor launch a site. */
-export function GuestPreviewDisclosure(props: {
-  sessionRef: SessionRef;
-  disabled?: boolean;
-  onAddress?(url: string): void;
-}): JSX.Element {
-  const [open, setOpen] = useState(false);
-  return (
-    <details className="group min-w-0" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-sm text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-        <ChevronDown
-          className="size-3.5 transition-transform group-open:rotate-180"
-          aria-hidden="true"
-        />
-        <Server className="size-3.5" aria-hidden="true" />
-        {S.guestAccess.preview.title}
-      </summary>
-      {open ? (
-        <div className="pt-2">
-          <GuestPreview {...props} embedded />
-        </div>
-      ) : null}
-    </details>
   );
 }

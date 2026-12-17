@@ -19,7 +19,7 @@ const BROWSER = { startUrl: 'https://site.example/', allowedOrigins: ['https://s
 const live: Array<Awaited<ReturnType<typeof createGuestPresenter>>> = [];
 const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 
-async function setup(signal?: AbortSignal) {
+async function setup(signal?: AbortSignal, earlyReady = false) {
   const pages = new Map<string, GuestPage>();
   let nextPage = 0;
   const contents = new Map<string, ReturnType<typeof makeContents>>();
@@ -39,10 +39,10 @@ async function setup(signal?: AbortSignal) {
       id, contents: c as unknown as WebContents,
       resize: vi.fn(), destroy: vi.fn(() => { pages.delete(id); c.emit('destroyed'); }),
       state: () => ({ id, url, title: 'Synthetic', error: null }),
-      navigate: vi.fn(async (address: string) => { url = address; c.emit('did-navigate', {}, url); }),
-      back: vi.fn(async () => { c.emit('did-navigate', {}, url); }),
-      forward: vi.fn(async () => { c.emit('did-navigate', {}, url); }),
-      reload: vi.fn(async () => { c.emit('did-navigate', {}, url); }),
+      navigate: vi.fn(async (address: string) => { url = address; c.emit('did-navigate', {}, url); c.emit('dom-ready'); }),
+      back: vi.fn(async () => { c.emit('did-navigate', {}, url); c.emit('dom-ready'); }),
+      forward: vi.fn(async () => { c.emit('did-navigate', {}, url); c.emit('dom-ready'); }),
+      reload: vi.fn(async () => { c.emit('did-navigate', {}, url); c.emit('dom-ready'); }),
     };
     pages.set(id, page); hooks.pageCreated?.(page); return page;
   }
@@ -57,7 +57,16 @@ async function setup(signal?: AbortSignal) {
     open: vi.fn(async (url?: string) => add(url)), close: vi.fn((id: string) => pages.get(id)?.destroy()),
     dispose: vi.fn(async () => { for (const p of [...pages.values()]) p.destroy(); }),
   } as unknown as GuestProfile;
-  vi.mocked(createGuestProfile).mockImplementationOnce(async (_browser, options) => { hooks = options ?? {}; return profile; });
+  vi.mocked(createGuestProfile).mockImplementationOnce(async (_browser, options) => {
+    hooks = options ?? {};
+    if (earlyReady) {
+      hooks.pageCreated?.(first);
+      const c = contents.get(first.id)!;
+      c.emit('did-start-navigation', { isMainFrame: true });
+      c.emit('did-navigate', {}, BROWSER.startUrl); c.emit('dom-ready'); await tick();
+    }
+    return profile;
+  });
   const sinks: Array<(bytes: Buffer) => void> = [];
   const mirror = {
     start: vi.fn(async (_id: number, _size: unknown, sink: (bytes: Buffer) => void) => { sinks.push(sink); }),
@@ -445,6 +454,77 @@ describe('guest presenter', () => {
     expect(t.events.filter(e => e.type === 'browser.error' && e.code === 'bad_request')).toHaveLength(3);
   });
 
+
+  it('retains readiness received before profile and mirror creation and starts once', async () => {
+    const t = await setup(undefined, true); const c = t.contents.get(t.first.id)!;
+    expect(t.mirror.start).toHaveBeenCalledOnce();
+    t.frame('first document'); await tick(); expect(t.frames).toHaveLength(1);
+    const geometry = t.geometry();
+    c.emit('did-stop-loading'); await tick();
+    expect(t.mirror.start).toHaveBeenCalledOnce(); expect(t.geometry()).toEqual(geometry);
+  });
+
+  it('streams on dom-ready, preserves the stream on load stop and rejects old document input', async () => {
+    const t = await setup(); const c = t.contents.get(t.first.id)!;
+    const old = t.geometry(); const sink = t.sinks.at(-1)!; const before = t.mirror.start.mock.calls.length;
+    c.emit('did-start-navigation', { isMainFrame: true }); c.emit('did-navigate', {}, 'https://site.example/new');
+    await tick(); expect(t.mirror.start).toHaveBeenCalledTimes(before);
+    c.emit('dom-ready'); await tick();
+    expect(t.mirror.start).toHaveBeenCalledTimes(before + 1);
+    const geometry = t.geometry();
+    sink(Buffer.from('old document')); await tick(); expect(t.frames).toHaveLength(0);
+    t.frame('ready document'); await tick(); expect(t.frames).toHaveLength(1);
+    c.emit('did-stop-loading'); await tick();
+    expect(t.mirror.start).toHaveBeenCalledTimes(before + 1); expect(t.geometry()).toEqual(geometry);
+    await t.command({ type: 'browser.input', ...old, action: { kind: 'text', text: 'stale' } });
+    expect(t.inspector.send).not.toHaveBeenCalledWith(1, 'Input.insertText', expect.anything());
+    await t.command({ type: 'browser.input', ...geometry, action: { kind: 'text', text: 'current' } });
+    expect(t.inspector.send).toHaveBeenCalledWith(1, 'Input.insertText', { text: 'current' });
+  });
+
+  it('starts once when opening the first tab after all tabs were closed', async () => {
+    const t = await setup(); await t.command({ type: 'browser.close', ...t.geometry() });
+    const before = t.mirror.start.mock.calls.length;
+    const open = vi.mocked(t.profile.open).getMockImplementation()!;
+    vi.mocked(t.profile.open).mockImplementationOnce(async (...args) => {
+      const page = await open(...args); const c = t.contents.get(page.id)!;
+      c.emit('did-start-navigation', { isMainFrame: true });
+      c.emit('did-navigate', {}, BROWSER.startUrl); c.emit('dom-ready'); await tick();
+      return page;
+    });
+    await t.command({ type: 'browser.open', url: BROWSER.startUrl }); await tick();
+    expect(t.mirror.start).toHaveBeenCalledTimes(before + 1);
+    t.frame('reopened document'); await tick(); expect(t.frames).toHaveLength(1);
+  });
+
+  it('starts once for a navigation command and keeps a newer document blocked after its late completion', async () => {
+    const t = await setup(); const c = t.contents.get(t.first.id)!; const before = t.mirror.start.mock.calls.length;
+    let finish!: () => void;
+    vi.mocked(t.first.navigate).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const navigation = t.command({ type: 'browser.navigate', ...t.geometry(), url: 'https://site.example/next' });
+    await tick(); c.emit('did-start-navigation', { isMainFrame: true }); c.emit('did-navigate', {}, 'https://site.example/next');
+    c.emit('dom-ready'); await tick();
+    expect(t.mirror.start).toHaveBeenCalledTimes(before + 1);
+    const ready = t.geometry();
+    c.emit('did-start-navigation', { isMainFrame: true }); await tick(); const newer = t.geometry();
+    finish(); await navigation; await tick();
+    expect(t.mirror.start).toHaveBeenCalledTimes(before + 1);
+    await t.command({ type: 'browser.input', ...newer, action: { kind: 'text', text: 'loading' } });
+    await t.command({ type: 'browser.input', ...ready, action: { kind: 'text', text: 'old' } });
+    expect(t.inspector.send).not.toHaveBeenCalledWith(1, 'Input.insertText', expect.anything());
+    c.emit('dom-ready'); await tick(); expect(t.mirror.start).toHaveBeenCalledTimes(before + 2);
+  });
+
+  it.each(['destroyed', 'revoked'])('does not restart a ready document after %s', async mode => {
+    const t = await setup(); const c = t.contents.get(t.first.id)!;
+    const before = t.mirror.start.mock.calls.length;
+    c.emit('did-start-navigation', { isMainFrame: true });
+    if (mode === 'destroyed') t.first.destroy();
+    else { t.verify.mockResolvedValue(false); }
+    c.emit('dom-ready'); await tick(); c.emit('did-stop-loading'); await tick();
+    expect(t.mirror.start).toHaveBeenCalledTimes(before); expect(t.frames).toHaveLength(0);
+    expect(c.listenerCount('dom-ready')).toBe(0);
+  });
 
   it('waits for the new document to load before requesting frames after a page-initiated navigation', async () => {
     const t = await setup(); const before = t.mirror.start.mock.calls.length;

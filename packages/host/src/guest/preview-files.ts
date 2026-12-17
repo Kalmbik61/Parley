@@ -116,6 +116,7 @@ export async function copyPreviewDependencies(
         to,
       );
     } else if (stat.isDirectory()) {
+      if (relative === path.join('puppeteer', '.local-chromium')) return;
       await mkdir(to, { mode: 0o700 });
       for (const name of await readdir(from)) {
         if (/^(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.git|\.git-credentials)$/.test(name))

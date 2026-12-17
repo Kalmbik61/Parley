@@ -139,22 +139,31 @@ test('New session or room → real loopback → revoke → Finish → same-card 
       const dialog = owner.getByRole('dialog');
       await expect(dialog).toHaveAccessibleName('Issue invitation');
       await dialog.getByLabel('Guest name', { exact: true }).fill(name);
-      await dialog.getByLabel('Trusted guest client origin (HTTPS)', { exact: true }).fill(current.network.webOrigin);
-      await dialog.getByRole('checkbox', { name: 'Open an isolated browser for the guest', exact: true }).check();
-      await dialog.getByLabel('Starting site URL', { exact: true }).fill(site.origin + '/');
+      await dialog.getByLabel('Guest connection address (HTTPS)', { exact: true }).fill(current.network.webOrigin);
+      await expect(dialog.getByRole('radio', { name: 'Chat only', exact: true })).toBeChecked();
       if (preview) {
-        const disclosure = dialog.locator('details').filter({ hasText: 'Site from the guest copy' });
-        await disclosure.locator('summary').click();
-        const controls = disclosure.locator('fieldset');
+        await dialog.getByRole('radio', { name: 'Start from the guest copy', exact: true }).check();
+        const controls = dialog.getByRole('group', { name: 'Site from the guest copy', exact: true });
         await controls.getByLabel('Local port', { exact: true }).fill(new URL(preview.origin).port);
+        await expect(dialog.getByRole('button', { name: 'Issue link', exact: true })).toBeDisabled();
         await controls.getByRole('button', { name: 'Start npm run dev', exact: true }).click();
         await expect(controls.getByRole('status')).toHaveText('Site running', { timeout: 30_000 });
-        await controls.getByRole('button', { name: 'Use this address', exact: true }).click();
-        await expect(dialog.getByLabel('Starting site URL', { exact: true })).toHaveValue(preview.origin);
+        await expect(controls.locator('code')).toHaveText(preview.origin);
+        await expect(dialog.getByLabel('Starting site URL', { exact: true })).toHaveCount(0);
+        await expect(dialog.getByRole('checkbox', { name: 'Any public sites', exact: true })).toHaveCount(0);
         await expect.poll(async () => (await fetch(preview.origin)).text()).toBe(preview.text);
+      } else {
+        await dialog.getByRole('radio', { name: 'Ready site at a URL', exact: true }).check();
+        await dialog.getByLabel('Starting site URL', { exact: true }).fill(site.origin + '/');
+        const advanced = dialog.locator('details').filter({ hasText: 'Advanced' });
+        await expect(advanced).toHaveJSProperty('open', false);
+        await advanced.locator('summary').click();
+        await dialog.getByRole('checkbox', { name: 'Any public sites', exact: true }).check();
+        await expect(dialog.getByText('Local addresses are opened on this Mac. Allow the exact scheme, address and port.', { exact: true })).toBeVisible();
+        await advanced.locator('summary').click();
+        await expect(advanced).toHaveJSProperty('open', false);
+        await expect(dialog.getByText('Public mode allows HTTP/HTTPS sites on ports 80/443. Local sites and other ports still need exact addresses.', { exact: true })).toBeVisible();
       }
-      await dialog.getByRole('checkbox', { name: 'Any public sites', exact: true }).check();
-      await expect(dialog).toContainText('Local addresses are opened on this Mac');
       const submit = dialog.getByRole('button', { name: 'Issue link', exact: true });
       if (inspect) {
         // Geometry checks always run; optional images are made before any invitation exists.

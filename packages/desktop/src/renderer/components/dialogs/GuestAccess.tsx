@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, Copy, GitBranch, Link, Lock, MessageSquare, RefreshCw, Settings, Users, UserX, X } from 'lucide-react';
-import { guestBrowserPolicySchema, guestOwnerMethodSchemas, type GuestBrowserPolicy, type GuestOwnerResults, type GuestSessionAvailability, type GuestSessionChoice, type SessionRef } from '@parley/protocol';
+import { Check, ChevronDown, Copy, GitBranch, Globe, Link, Lock, MessageSquare, RefreshCw, Server, Settings, Users, UserX, X } from 'lucide-react';
+import { guestBrowserPolicySchema, guestOwnerMethodSchemas, guestPreviewStatusSchema, type GuestPreviewStatus, type GuestBrowserPolicy, type GuestOwnerResults, type GuestSessionAvailability, type GuestSessionChoice, type SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
 import { S } from '../../../shared/strings.js';
-import { GuestPreview, GuestPreviewDisclosure } from './GuestPreview.js';
+import { GuestPreview } from './GuestPreview.js';
 import type { RemoteState } from '../../../shared/remote-types.js';
 import type { RelayInfo } from '../../../shared/relay-setup-types.js';
 import { openWhenListed } from '../../lib/open-when-listed.js';
@@ -88,16 +88,38 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddre
   const relayEpoch = useRef(0);
   const [hours, setHours] = useState('1');
   const browserAvailable = useHostSupports('guest.browser.verify');
-  const [browser, setBrowser] = useState(false);
+  const [siteMode, setSiteMode] = useState<'chat' | 'ready' | 'copy'>('chat');
+  const browser = siteMode !== 'chat';
+  const [preview, setPreview] = useState<GuestPreviewStatus>({ state: 'stopped' });
+  const previewEpoch = useRef(0);
+  const selectionEpoch = useRef(0);
+  const previewAddress = useRef<string>();
+  const acceptPreview = useCallback((status: GuestPreviewStatus) => {
+    const address = status.state === 'running' ? status.url : undefined;
+    if (address !== previewAddress.current) ++previewEpoch.current;
+    previewAddress.current = address;
+    setPreview(status);
+  }, []);
   const [startUrl, setStartUrl] = useState('');
   const [allowedOrigins, setAllowedOrigins] = useState('');
   const [allowPublicSites, setAllowPublicSites] = useState(false);
+  const siteUrl = siteMode === 'ready' ? startUrl : siteMode === 'copy' && preview.state === 'running' ? preview.url : undefined;
+  const copyReady = siteMode !== 'copy' || (preview.state === 'running' && !!preview.url);
   const [url, setUrl] = useState<string | null>(null);
+  const [issuedBrowser, setIssuedBrowser] = useState<GuestBrowserPolicy>();
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const live = useRef(true);
   const submitting = useRef(false);
+  const changeSiteMode = (next: typeof siteMode): void => {
+    ++selectionEpoch.current;
+    setSiteMode(next);
+    acceptPreview({ state: 'stopped' });
+    setAllowedOrigins('');
+    setAllowPublicSites(false);
+    setError(null);
+  };
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   useEffect(() => {
     let stale = false;
@@ -139,20 +161,35 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddre
     if (browser) {
       try {
         if (!browserAvailable) throw new Error();
-        const start = new URL(startUrl);
-        const origins = allowedOrigins.split('\n').map(value => value.trim()).filter(Boolean);
-        const parsed = guestBrowserPolicySchema.safeParse({ startUrl, allowedOrigins: [...new Set([start.origin, ...origins])], allowPublicSites });
+        if (!copyReady || !siteUrl) throw new Error();
+        const start = new URL(siteUrl);
+        const origins = siteMode === 'ready' ? allowedOrigins.split('\n').map(value => value.trim()).filter(Boolean) : [];
+        const parsed = guestBrowserPolicySchema.safeParse({ startUrl: siteUrl, allowedOrigins: [...new Set([start.origin, ...origins])], allowPublicSites: siteMode === 'ready' && allowPublicSites });
         if (!parsed.success) throw new Error();
         browserChoice = parsed.data;
       } catch { setError(text.browserInvalid); return; }
     }
     submitting.current = true; setBusy(true); setError(null);
     const currentRelay = relayEpoch.current;
+    const currentSelection = selectionEpoch.current;
+    const currentPreview = previewEpoch.current;
     try {
+      if (siteMode === 'copy') {
+        let latest: GuestPreviewStatus;
+        try { latest = guestPreviewStatusSchema.parse(await window.parley.guest.previewStatus({ ref: sessionRef })); }
+        catch {
+          if (live.current && currentSelection === selectionEpoch.current) { acceptPreview({ state: 'failed', reason: 'unavailable' }); setError(text.failed); }
+          return;
+        }
+        if (!live.current || currentSelection !== selectionEpoch.current || currentRelay !== relayEpoch.current) return;
+        if (currentPreview !== previewEpoch.current) return;
+        acceptPreview(latest);
+        if (latest.state !== 'running' || !latest.url || latest.url !== siteUrl) { setError(text.copyNotReady); return; }
+      }
       const params = { ref: sessionRef, guestName: name.trim(), webOrigin, expiresAt: Date.now() + Math.round(duration * 3600000), ...(browserChoice ? { browser: browserChoice } : {}) };
       if (!guestOwnerMethodSchemas['guest.invite.create'].safeParse(params).success) { setError(browser ? text.browserInvalid : text.invalid); return; }
       const issued = await (replace ? window.parley.guest.replace(params) : window.parley.guest.invite(params));
-      if (live.current && currentRelay === relayEpoch.current) setUrl(issued.url);
+      if (live.current && currentRelay === relayEpoch.current && currentSelection === selectionEpoch.current) { setIssuedBrowser(browserChoice); setUrl(issued.url); }
     } catch (error) {
       const failure = decodeIpcError(error);
       if (live.current && currentRelay === relayEpoch.current) setError(failure.data?.reason === 'unsupported_version' ? text.relayUnsupported : failure.data?.reason === 'unavailable' ? text.remoteUnavailable : failureText(error));
@@ -170,7 +207,10 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddre
       <DialogDescription className="shrink-0">{url === null ? replace ? text.replaceWarning : text.preparation : text.ephemeral}</DialogDescription>
       {url === null ? <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (!busy) void submit(); }}>
         <RemoteAccessNotice reason={remoteReason ?? (replace ? null : mode === 'off' ? text.relayGuestsOff : mode === 'unknown' ? text.relayGuestsUnknown : null)} onOpenSettings={() => { close(); onOpenSettings?.(); }} />
-        <label htmlFor={`${id}-name`}>{text.name}<Input id={`${id}-name`} value={name} maxLength={128} disabled={busy} onChange={event => setName(event.target.value)} /></label>
+        <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="min-w-0 text-sm" htmlFor={`${id}-name`}>{text.name}<Input id={`${id}-name`} value={name} maxLength={128} disabled={busy} onChange={event => setName(event.target.value)} /></label>
+          <label className="min-w-0 text-sm" htmlFor={`${id}-expiry`}>{text.expiry}<Input id={`${id}-expiry`} type="number" min="0.01" step="any" value={hours} disabled={busy} onChange={event => setHours(event.target.value)} /></label>
+        </div>
         {origins.length > 1 ? <>
           <label htmlFor={`${id}-origin-choice`}>{text.origin}</label>
           <Select value={origins.includes(origin) ? origin : 'manual'} onValueChange={value => changeOrigin(value === 'manual' ? '' : value)} disabled={busy}>
@@ -179,21 +219,43 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddre
           </Select>
         </> : null}
         {origins.length <= 1 || !origins.includes(origin) ? <label htmlFor={`${id}-origin`}>{origins.length > 1 ? text.manualOrigin : text.origin}<Input id={`${id}-origin`} type="url" value={origin} disabled={busy} onChange={event => changeOrigin(event.target.value)} placeholder="https://guest.example.test" /></label> : null}
-        <label htmlFor={`${id}-expiry`}>{text.expiry}<Input id={`${id}-expiry`} type="number" min="0.01" step="any" value={hours} disabled={busy} onChange={event => setHours(event.target.value)} /></label>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={browser} disabled={busy || (!browserAvailable && !browser)} onChange={event => setBrowser(event.target.checked)} />{text.browserEnable}</label>
-        {browserAvailable ? <p className="text-xs text-muted-foreground">{text.browserHelp}</p> : <p className="text-xs text-muted-foreground">{text.noBrowser}</p>}
-        {browser ? <>
-          <label htmlFor={`${id}-start`}>{text.startUrl}<Input id={`${id}-start`} type="url" value={startUrl} disabled={busy || !browserAvailable} onChange={event => setStartUrl(event.target.value)} /></label>
-          <GuestPreviewDisclosure sessionRef={sessionRef} disabled={busy} onAddress={setStartUrl} />
-          <label className="flex items-center gap-2"><input type="checkbox" checked={allowPublicSites} disabled={busy || !browserAvailable} onChange={event => setAllowPublicSites(event.target.checked)} />{text.publicSites}</label>
+        <p className="text-xs text-muted-foreground">{text.connectionHelp}</p>
+        <fieldset className="space-y-2">
+          <legend className="text-sm">{text.siteChoice}</legend>
+          <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3">
+            {([
+              ['chat', text.chatOnly, MessageSquare],
+              ['ready', text.readySite, Globe],
+              ['copy', text.copySite, Server],
+            ] as const).map(([value, label, Icon]) => <label key={value} className="relative flex min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-border p-2 pr-6 text-sm transition-colors hover:bg-accent focus-within:ring-2 focus-within:ring-primary/50 has-[:checked]:border-primary/50 has-[:checked]:bg-primary/10 has-[:checked]:text-primary has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 sm:flex-col sm:justify-start sm:px-2 sm:text-center">
+              <input className="absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed" type="radio" name={`${id}-site`} value={value} checked={siteMode === value} disabled={busy || (value !== 'chat' && !browserAvailable)} onChange={() => changeSiteMode(value)} />
+              <Icon className="size-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-words whitespace-normal leading-snug">{label}</span>
+              {siteMode === value ? <Check className="absolute right-1.5 top-1.5 size-3 text-primary" aria-hidden="true" /> : null}
+            </label>)}
+          </div>
+        </fieldset>
+        {!browserAvailable ? <p className="text-xs text-muted-foreground">{text.noBrowser}</p> : null}
+        {siteMode === 'ready' ? <>
+          <label htmlFor={`${id}-start`}>{text.startUrl}<Input id={`${id}-start`} type="url" value={startUrl} disabled={busy || !browserAvailable} onChange={event => setStartUrl(event.target.value)} placeholder="http://localhost:3000" /></label>
+          <p className="text-xs text-muted-foreground">{text.readyHelp}</p>
+          <details className="group min-w-0">
+            <summary className="flex w-fit cursor-pointer items-center gap-1 text-sm text-muted-foreground"><ChevronDown className="size-3.5 group-open:rotate-180" aria-hidden="true" />{text.advanced}</summary>
+            <div className="space-y-2 pt-2">
+              <label className="flex items-center gap-2"><input type="checkbox" checked={allowPublicSites} disabled={busy || !browserAvailable} onChange={event => setAllowPublicSites(event.target.checked)} />{text.publicSites}</label>
+              <p className="text-xs text-muted-foreground">{text.localWarning}</p>
+              <label htmlFor={`${id}-origins`}>{text.allowedOrigins}<Textarea id={`${id}-origins`} value={allowedOrigins} disabled={busy || !browserAvailable} onChange={event => setAllowedOrigins(event.target.value)} /></label>
+            </div>
+          </details>
           <p className="text-xs text-muted-foreground">{allowPublicSites ? text.publicHelp : text.specifiedSites}</p>
-          <p className="text-xs text-muted-foreground">{text.localWarning}</p>
-          <label htmlFor={`${id}-origins`}>{text.allowedOrigins}<Textarea id={`${id}-origins`} value={allowedOrigins} disabled={busy || !browserAvailable} onChange={event => setAllowedOrigins(event.target.value)} /></label>
         </> : null}
+        {siteMode === 'copy' ? <GuestPreview sessionRef={sessionRef} disabled={busy || !browserAvailable} stopDisabled={busy} onStatus={acceptPreview} /> : null}
+        {siteMode !== 'copy' || !copyReady ? <p className="break-all text-xs"><span>{text.guestSite}</span> {siteMode === 'chat' ? text.chatOnly : siteUrl || (siteMode === 'ready' ? text.readyNotSet : text.copyNotReady)}</p> : null}
         {error === null ? null : <p role="alert">{error}</p>}
-        <DialogFooter><Button variant="outline" type="button" onClick={close}>{S.common.cancel}</Button><Button type="submit" disabled={busy || remoteReason !== null || mode === 'off' || (browser && !browserAvailable)}><Link className="size-4" aria-hidden="true" />{replace ? text.replaceLink : text.issueLink}</Button></DialogFooter>
+        <DialogFooter><Button variant="outline" type="button" onClick={close}>{S.common.cancel}</Button><Button type="submit" disabled={busy || remoteReason !== null || mode === 'off' || !copyReady || (browser && !browserAvailable)}><Link className="size-4" aria-hidden="true" />{replace ? text.replaceLink : text.issueLink}</Button></DialogFooter>
       </form> : <>
         <div className="space-y-1.5">
+          <p className="text-xs text-muted-foreground">{text.connectionHelp}</p>
           <label htmlFor={`${id}-url`} className="text-sm">{text.link}</label>
           <div className="flex min-w-0 items-center gap-2">
             <Input id={`${id}-url`} className="min-w-0" readOnly value={url} onFocus={event => event.target.select()} />
@@ -203,7 +265,9 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddre
         {error === null ? null : <p role="alert">{error}</p>}
         {copied ? <p role="status">{text.copied}</p> : null}
         <DialogFooter><Button variant="outline" onClick={close}><X className="size-4" aria-hidden="true" />{text.forget}</Button></DialogFooter>
-        {browser ? <GuestPreviewDisclosure sessionRef={sessionRef} /> : null}
+        {siteMode !== 'copy' || siteUrl !== issuedBrowser?.startUrl ? <p className="break-all text-xs"><span>{text.guestSite}</span> {issuedBrowser?.startUrl ?? text.chatOnly}</p> : null}
+        {issuedBrowser?.allowPublicSites ? <p className="text-xs">{text.publicHelp}</p> : null}
+        {siteMode === 'copy' ? <GuestPreview sessionRef={sessionRef} onStatus={acceptPreview} /> : null}
       </>}
     </DialogContent>
   </Dialog>;

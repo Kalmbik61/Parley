@@ -74,14 +74,18 @@ const GUEST_CLIPBOARD_GUARD = `(() => {
 /** Приватные фиксированные команды: публичный CDP и обычный браузер не получают этот путь. */
 export async function protectGuestDocuments(contents: WebContents, destroy: () => void, timeoutMs: number, isAlive: () => boolean): Promise<void> {
   const debuggerHandle = contents.debugger;
-  const children = new Set<string>();
+  type Child = { sessionId: string; frameId: string | undefined; parent: string | undefined; removed: boolean; cancel?: (error: Error) => void };
+  const children = new Map<string, Child>();
   const timers = new Map<NodeJS.Timeout, (error: Error) => void>();
-  const command = async (method: string, params: Record<string, unknown>, sessionId?: string): Promise<void> => {
+  const command = async (method: string, params: Record<string, unknown>, child?: Child): Promise<void> => {
     if (!isAlive() || contents.isDestroyed()) throw new Error('The guest page is closed.');
+    if (child?.removed) throw new Error('The guest frame was removed.');
     let timer: NodeJS.Timeout | undefined;
+    const removed = child && new Promise<never>((_resolve, reject) => { child.cancel = reject; });
     try {
       await Promise.race([
-        debuggerHandle.sendCommand(method, params, sessionId),
+        ...(removed ? [removed] : []),
+        debuggerHandle.sendCommand(method, params, child?.sessionId),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => { destroy(); reject(new Error(`Guest protection timed out: ${method}`)); }, timeoutMs);
           timers.set(timer, reject);
@@ -90,26 +94,42 @@ export async function protectGuestDocuments(contents: WebContents, destroy: () =
     } finally {
       clearTimeout(timer);
       if (timer !== undefined) timers.delete(timer);
+      if (child) delete child.cancel;
     }
   };
   const autoAttach = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'iframe', exclude: false }, { exclude: true }] };
-  const protect = async (sessionId?: string): Promise<void> => {
-    await command('Page.addScriptToEvaluateOnNewDocument', { source: GUEST_CLIPBOARD_GUARD, runImmediately: true }, sessionId);
-    await command('Target.setAutoAttach', autoAttach, sessionId);
-    if (sessionId !== undefined) {
-      await command('Page.enable', {}, sessionId);
-      await command('Page.setInterceptFileChooserDialog', { enabled: true }, sessionId);
-      await command('Runtime.runIfWaitingForDebugger', {}, sessionId);
+  const protect = async (child?: Child): Promise<void> => {
+    await command('Page.addScriptToEvaluateOnNewDocument', { source: GUEST_CLIPBOARD_GUARD, runImmediately: true }, child);
+    await command('Target.setAutoAttach', autoAttach, child);
+    if (child !== undefined) {
+      await command('Page.enable', {}, child);
+      await command('Page.setInterceptFileChooserDialog', { enabled: true }, child);
+      await command('Runtime.runIfWaitingForDebugger', {}, child);
     }
   };
-  const message = (_event: unknown, method: string, params: { sessionId?: string }, parent?: string): void => {
-    if (parent && !children.has(parent)) return;
-    if (method === 'Target.attachedToTarget' && params.sessionId) {
-      children.add(params.sessionId);
-      void protect(params.sessionId).catch(() => destroy());
-    } else if (method === 'Target.detachedFromTarget' && params.sessionId && children.delete(params.sessionId)) {
+  const remove = (child: Child): void => {
+    children.delete(child.sessionId);
+    child.removed = true;
+    child.cancel?.(new Error('The guest frame was removed.'));
+    // Удаление DOM-предка завершает всё поддерево, включая ожидающие барьеры.
+    for (const nested of children.values()) if (nested.parent === child.sessionId) remove(nested);
+  };
+  const message = (_event: unknown, method: string, params: { sessionId?: string; targetInfo?: { type?: string; targetId?: string }; frameId?: string; reason?: string }, parent?: string): void => {
+    if (method === 'Target.detachedFromTarget' && params.sessionId && children.has(params.sessionId)) {
       // Потерянный Page agent снимает перехват файлов; ввод до восстановления не допускается.
       destroy();
+      return;
+    }
+    parent = parent || undefined;
+    if (parent && !children.has(parent)) return;
+    if (method === 'Target.attachedToTarget' && params.sessionId) {
+      const child: Child = { sessionId: params.sessionId, parent, frameId: params.targetInfo?.type === 'iframe' ? params.targetInfo.targetId : undefined, removed: false };
+      children.set(child.sessionId, child);
+      void protect(child).catch(() => { if (!child.removed) destroy(); });
+    } else if (method === 'Page.frameDetached' && params.reason === 'remove' && params.frameId) {
+      for (const child of children.values()) {
+        if (child.frameId === params.frameId && child.parent === parent) remove(child);
+      }
     }
   };
   debuggerHandle.on('message', message);

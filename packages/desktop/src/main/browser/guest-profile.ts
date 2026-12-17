@@ -35,6 +35,8 @@ export interface GuestProfile {
 const DEFAULT_SIZE = { width: 1280, height: 800 };
 const BLOCKED = 'The guest destination is not allowed.';
 const LOAD_FAILED = 'The guest page could not be loaded.';
+// Оставляем внешнему сроку 10 с время вернуть состояние страницы с ошибкой.
+const NAVIGATION_MS = AGENT_LIMITS.openMs - 2_000;
 
 export async function createGuestProfile(
   browser: GuestBrowserPolicy,
@@ -49,6 +51,8 @@ export async function createGuestProfile(
   } = {},
 ): Promise<GuestProfile> {
   deps.signal?.throwIfAborted();
+  const initialReadyBy = Date.now() + NAVIGATION_MS;
+  let initializing = true;
   // Копия: последующая правка списка вызывающим не расширяет права уже выданного профиля.
   const policy: GuestBrowserPolicy = { ...browser, allowedOrigins: [...browser.allowedOrigins] };
   const urlAllowed = (url: string): boolean => guestUrlAllowed(url, policy);
@@ -111,6 +115,7 @@ export async function createGuestProfile(
       requireOpen();
       if (!urlAllowed(url)) throw new Error(BLOCKED);
       if (![size.width, size.height].every((n) => Number.isInteger(n) && n >= 1 && n <= 8192)) throw new Error('Invalid guest page size.');
+      let readyBy: number | undefined = initializing ? initialReadyBy : Date.now() + NAVIGATION_MS;
       let error: string | null = null;
       const native = await host.create({
         size,
@@ -159,16 +164,20 @@ export async function createGuestProfile(
           error = null;
           let timer: NodeJS.Timeout | undefined;
           let onClosed: () => void = () => {};
+          let onReady: () => void = () => {};
           const ended = new Promise<void>((resolve) => {
             onClosed = resolve;
             c.once('destroyed', onClosed);
+            onReady = () => { if (attempt === navigation) resolve(); };
+            c.on('dom-ready', onReady);
+            c.on('did-stop-loading', onReady);
             timer = setTimeout(() => {
               if (pages.has(id) && attempt === navigation) {
                 error = 'The guest page load timed out.';
                 c.stop();
               }
               resolve();
-            }, AGENT_LIMITS.openMs);
+            }, Math.max(1, Math.min(NAVIGATION_MS, (readyBy ?? Infinity) - Date.now())));
             timer.unref();
           });
           try { await Promise.race([c.loadURL(address), ended]); }
@@ -178,6 +187,8 @@ export async function createGuestProfile(
           } finally {
             clearTimeout(timer);
             c.removeListener('destroyed', onClosed);
+            c.removeListener('dom-ready', onReady);
+            c.removeListener('did-stop-loading', onReady);
           }
         },
         back: () => history(-1), forward: () => history(1),
@@ -198,6 +209,7 @@ export async function createGuestProfile(
       try { deps.pageCreated?.(page); }
       catch (error) { page.destroy(); throw error; }
       await page.navigate(url);
+      readyBy = undefined;
       live();
       return page;
     },
@@ -234,6 +246,7 @@ export async function createGuestProfile(
     removeNetwork = await installGuestNetwork(ses, policy);
     if (closed) { await removeNetwork(); requireOpen(); }
     await profile.open();
+    initializing = false;
     requireOpen();
     return profile;
   } catch (error) {

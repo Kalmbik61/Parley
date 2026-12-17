@@ -4,6 +4,7 @@ import {
   link,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   realpath,
   rm,
@@ -29,6 +30,7 @@ import { createGuestSession } from './session.js';
 import { createGuestPreview } from './preview.js';
 import { createGuestLifecycle, guestCopyPath } from './lifecycle.js';
 import { createGuestAccess } from './access.js';
+import { copyPreviewDependencies } from './preview-files.js';
 
 const exec = promisify(execFile);
 let root: string;
@@ -96,7 +98,7 @@ beforeEach(async () => {
     const bypass=require('node:child_process').spawnSync(process.execPath,['-e',bypassCode],{env:{...process.env,NODE_OPTIONS:''},encoding:'utf8',timeout:1000}).stdout.trim();
     const child=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'}); child.unref();
     fs.writeFileSync(require('node:path').join(process.env.HOME,'preview-check'),'separate home');
-    const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({text:fs.readFileSync('page.txt','utf8'),dependency,outside,dotenv,broad,network,bypass,env:process.env.SYNTHETIC_PREVIEW_SECRET??null,home:process.env.HOME,child:child.pid}));});
+    const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({address:server.address(),text:fs.readFileSync('page.txt','utf8'),dependency,outside,dotenv,broad,network,bypass,env:process.env.SYNTHETIC_PREVIEW_SECRET??null,home:process.env.HOME,child:child.pid}));});
     server.on('upgrade',(request,socket)=>{
       const accept=require('node:crypto').createHash('sha1').update(request.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
       socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: '+accept+'\\r\\n\\r\\n');
@@ -238,6 +240,116 @@ it('runs a real npm project with copied dependencies, updates HTTP, isolates sec
     await readFile(path.join(project, 'node_modules/fixture-dependency/index.cjs'), 'utf8'),
   ).toContain('isolated dependency');
 });
+
+it('omits only the ordinary Puppeteer Chromium download directory when copying dependencies', async () => {
+  await installLocalDependency();
+  const modules = path.join(project, 'node_modules');
+  const cache = path.join(modules, 'puppeteer', '.local-chromium');
+  await mkdir(cache, { recursive: true });
+  const chromium = await open(path.join(cache, 'chrome'), 'wx');
+  try {
+    await chromium.truncate(64 * 1024 * 1024 + 1);
+  } finally {
+    await chromium.close();
+  }
+  await writeFile(path.join(modules, 'puppeteer', 'index.cjs'), 'module.exports=1;');
+  const destination = path.join(root, 'copied-dependencies');
+  await copyPreviewDependencies(modules, destination, () => {});
+  await expect(access(path.join(destination, 'puppeteer', '.local-chromium'))).rejects.toThrow();
+  expect(await readFile(path.join(destination, 'puppeteer', 'index.cjs'), 'utf8')).toBe(
+    'module.exports=1;',
+  );
+  expect(
+    await readFile(path.join(destination, 'fixture-dependency', 'index.cjs'), 'utf8'),
+  ).toContain('isolated dependency');
+  await access(path.join(cache, 'chrome'));
+});
+
+it.each(['puppeteer/.local-chromium', 'other/.local-chromium/chrome', 'puppeteer/chrome'])(
+  'keeps the dependency file limit outside the omitted cache directory: %s',
+  async (relative) => {
+    const modules = path.join(project, 'node_modules');
+    const file = path.join(modules, relative);
+    await mkdir(path.dirname(file), { recursive: true });
+    const handle = await open(file, 'wx');
+    try {
+      await handle.truncate(64 * 1024 * 1024 + 1);
+    } finally {
+      await handle.close();
+    }
+    await expect(
+      copyPreviewDependencies(modules, path.join(root, 'copied-dependencies'), () => {}),
+    ).rejects.toMatchObject({ reason: 'dependencies_unsafe', detail: 'size_limit' });
+  },
+);
+
+it('does not omit or follow a Chromium cache link outside dependencies', async () => {
+  const modules = path.join(project, 'node_modules');
+  await mkdir(path.join(modules, 'puppeteer'), { recursive: true });
+  await symlink(root, path.join(modules, 'puppeteer', '.local-chromium'));
+  await expect(
+    copyPreviewDependencies(modules, path.join(root, 'copied-dependencies'), () => {}),
+  ).rejects.toMatchObject({ reason: 'dependencies_unsafe', detail: 'external_link' });
+});
+
+it.each([' ', '='])(
+  'routes an Astro dev script with a fixed --port%s through only the selected broker',
+  async (separator) => {
+    await installLocalDependency();
+    let internalPort: number;
+    do {
+      internalPort = await unusedPort();
+    } while (internalPort === port);
+    const packageFile = path.join(clone, 'package.json');
+    const ownerPackage = await readFile(path.join(project, 'package.json'), 'utf8');
+    const pkg = JSON.parse(await readFile(packageFile, 'utf8'));
+    pkg.scripts.dev = `astro dev --port${separator}${internalPort}`;
+    const packageText = JSON.stringify(pkg);
+    await writeFile(packageFile, packageText);
+    const astro = path.join(project, 'node_modules', 'astro');
+    await mkdir(astro);
+    await writeFile(
+      path.join(astro, 'cli.cjs'),
+      `#!/usr/bin/env node
+    const { values } = require('node:util').parseArgs({args:process.argv.slice(3),options:{port:{type:'string',multiple:true},host:{type:'string'}}});
+    if(process.argv[2]!=='dev'||values.port?.length!==1||Number(values.port[0])!==${internalPort}||values.host!=='127.0.0.1')throw new Error('Unexpected Astro flags');
+    process.env.PORT=values.port[0];
+    require(require('node:path').join(process.cwd(),'dev.cjs'));
+  `,
+      { mode: 0o755 },
+    );
+    await symlink('../astro/cli.cjs', path.join(project, 'node_modules', '.bin', 'astro'));
+    const started = await preview.start(ref, port, true);
+    expect(started).toEqual({ state: 'running', url: `http://127.0.0.1:${port}` });
+    const body = await (await fetch(started.url!)).json();
+    expect(body).toMatchObject({
+      text: 'Initial preview',
+      address: { address: '127.0.0.1', port },
+      outside: 'blocked',
+      dotenv: 'blocked',
+      broad: 'blocked',
+      network: 'blocked',
+      bypass: 'blocked',
+      env: null,
+    });
+    expect(connections).toBe(0);
+    const unused = createServer();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        unused.once('error', reject);
+        unused.listen(internalPort, '127.0.0.1', resolve);
+      });
+    } finally {
+      await new Promise<void>((resolve) => unused.close(() => resolve()));
+    }
+    expect(await preview.stop(ref)).toEqual({ state: 'stopped' });
+    await expect(fetch(started.url!)).rejects.toThrow();
+    await vi.waitFor(() => expect(() => process.kill(body.child, 0)).toThrow(), { timeout: 5000 });
+    await expect(access(path.join(clone, 'node_modules'))).rejects.toThrow();
+    expect(await readFile(packageFile, 'utf8')).toBe(packageText);
+    expect(await readFile(path.join(project, 'package.json'), 'utf8')).toBe(ownerPackage);
+  },
+);
 
 it('refuses an occupied port and refuses owner dependency links outside node_modules', async () => {
   await installLocalDependency();
