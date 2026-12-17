@@ -92,6 +92,53 @@ describe('probe stages', () => {
     const shell = fakeShell({ [PROBE.os]: { code: 0, stdout: UBUNTU }, [PROBE.arch]: { code: 0, stdout: 'aarch64' }, [PROBE.uid]: { code: 0, stdout: '1000' }, [PROBE.sudo]: { code: 1 } });
     expect(await probeBase(shell)).toMatchObject({ root: false, sudoPasswordless: false, arch: 'arm64' });
   });
+  it('stage 2 uses groups of three SSH channels before reading the managed web file', async () => {
+    const env = 'RELAY_MODE=caddy-site\nRELAY_WEB_FILE=/srv/web/parley-relay.caddy\n';
+    const shell = fakeShell({
+      [PROBE.listen]: { code: 0, stdout: SS },
+      [PROBE.ufw]: { code: 0, stdout: 'Status: active' },
+      [PROBE.docker]: { code: 0 },
+      [PROBE.compose]: { code: 0 },
+      [PROBE.env]: { code: 0, stdout: env },
+      [PROBE.previousEnv]: { code: 0, stdout: 'RELAY_MODE=proxy\n' },
+      [PROBE.composeFile]: { code: 0, stdout: 'compose' },
+      [PROBE.caddyfile]: { code: 0, stdout: 'caddyfile' },
+      ["cat '/srv/web/parley-relay.caddy'"]: { code: 0, stdout: 'site' },
+    });
+    let active = 0;
+    let peak = 0;
+    let completed = 0;
+    const completedAtStart: number[] = [];
+    const limited: RemoteShell = {
+      async run(command, options) {
+        expect(options).toEqual({ sudo: true });
+        if (active >= 3) throw new Error('SSH channel limit exceeded');
+        active++;
+        peak = Math.max(peak, active);
+        completedAtStart.push(completed);
+        try {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          return await shell.run(command, options);
+        } finally {
+          active--;
+          completed++;
+        }
+      },
+    };
+    const base = { os: parseOsRelease(UBUNTU), arch: 'amd64' as const, root: false, sudoPasswordless: true };
+    const probe = await probeFull(base, limited);
+    expect(peak).toBe(3);
+    expect(completedAtStart).toEqual([0, 0, 0, 3, 3, 3, 6, 6, 6, 9]);
+    expect(shell.ran).toEqual([
+      PROBE.listen, PROBE.ufw, PROBE.docker, PROBE.compose, PROBE.containers, PROBE.env,
+      PROBE.previousEnv, PROBE.composeFile, PROBE.caddyfile, "cat '/srv/web/parley-relay.caddy'",
+    ]);
+    expect(probe).toMatchObject({
+      docker: true, compose: true, listeners: parseListeners(SS), ufwActive: true,
+      install: parseEnv(env), previous: { RELAY_MODE: 'proxy' },
+      installFiles: { env, compose: 'compose', caddyfile: 'caddyfile', web: 'site' },
+    });
+  });
   it('stage 2 reads ports, ufw, docker and the earlier install; every command is a read', async () => {
     const shell = fakeShell({
       [PROBE.listen]: { code: 0, stdout: SS },

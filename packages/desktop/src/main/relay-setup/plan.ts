@@ -784,6 +784,39 @@ function tailNotes(probe: ProbeResult): string[] {
 /** Is the host an IPv4 address (for the sslip name)? */
 export const isIPv4 = (host: string): boolean => net.isIPv4(host);
 
+/** Recognize only the historical shared-proxy layout; retain every original byte. */
+function sharedProxyCompose(text: string): string | null {
+  const guestLines = '      RELAY_GUEST_MODE: ${RELAY_GUEST_MODE:-off}\n      RELAY_GUEST_ORIGINS: ${RELAY_GUEST_ORIGINS:-}\n';
+  const trustProxy = '\n      TRUST_PROXY: "1"\n';
+  const body = text.replace(/^(?:[ \t]*(?:#[^\n]*)?\n)*/, '').replace(trustProxy + guestLines, trustProxy);
+  const key = /\n {6}([^\n]+):\n {8}aliases:\n/.exec(body)?.[1];
+  const name = /\n {4}name: ([^\n]+)\n/.exec(body)?.[1];
+  if (key === undefined || name === undefined || [key, name].some((value) => !isNetworkName(value) || ['host', 'bridge', 'none'].includes(value))) return null;
+  const expected = `services:
+  relay:
+    image: \${RELAY_IMAGE:?set RELAY_IMAGE}
+    restart: unless-stopped
+    environment:
+      TRUST_PROXY: "1"
+    volumes:
+      - relay-data:/data
+    expose:
+      - "8787"
+    networks:
+      ${key}:
+        aliases:
+          - parley-relay
+volumes:
+  relay-data:
+networks:
+  ${key}:
+    name: ${name}
+    external: true
+`;
+  if (body !== expected && body !== expected.slice(0, -1)) return null;
+  return text.includes(trustProxy + guestLines) ? text : text.replace(trustProxy, trustProxy + guestLines);
+}
+
 /** Updates use the recorded topology, never the fresh-install layout table. */
 export function buildUpdatePlan(ctx: {
   probe: ProbeResult;
@@ -850,11 +883,13 @@ export function buildUpdatePlan(ctx: {
   const values: EnvValues = { mode, domain: env.RELAY_DOMAIN!, image: ctx.image, httpPort, httpsPort, proxyPort, guestMode, guestOrigins,
     ...(network === undefined ? {} : { network }), ...(acmePort === undefined ? {} : { acmePort }),
     ...(managedWeb ? { webRuntime: runtime as 'host' | 'docker', webFile: env.RELAY_WEB_FILE!, webEdit: env.RELAY_WEB_EDIT as 'file' | 'block' } : {}) };
-  const files = managedFiles(values);
+  const sharedCompose = env.RELAY_MODE === 'caddy' && raw.caddyfile === null ? sharedProxyCompose(raw.compose) : null;
+  const files = managedFiles(values).filter((f) => sharedCompose === null || f.name !== 'Caddyfile')
+    .map((f) => sharedCompose !== null && f.name === 'compose.yml' ? { ...f, content: sharedCompose } : f);
   const compose = files.find((f) => f.name === 'compose.yml')!.content;
   // The previous release differs only by the guest variables and their explanatory comment.
   const legacyCompose = compose.split('\n').filter((line) => !line.includes('RELAY_GUEST_') && !line.startsWith('# Guest sessions')).join('\n');
-  if (raw.compose !== compose && raw.compose !== legacyCompose) return blocked('The installed compose.yml differs from the managed current and pre-guest templates. Manual changes must be reviewed before updating.');
+  if (sharedCompose === null && raw.compose !== compose && raw.compose !== legacyCompose) return blocked('The installed compose.yml differs from the managed current and pre-guest templates. Manual changes must be reviewed before updating.');
   if (raw.caddyfile !== (files.find((f) => f.name === 'Caddyfile')?.content ?? null)) return blocked('The installed Caddyfile differs from the managed template or belongs to a different Relay layout.');
   const web = probe.web;
   if (managedWeb) {
@@ -913,6 +948,7 @@ export function buildUpdatePlan(ctx: {
     ...(oldMode !== guestMode || oldOrigins.join(',') !== guestOrigins.join(',') ? [`Guest connections: ${oldMode} → ${guestMode}; trusted HTTPS origins: ${guestOrigins.join(', ') || 'none'}.`] : []),
     ...(guestMode === 'hosted' ? [`Guest page: https://${address}. The dedicated Relay virtual host forwards / and /assets/. Keep invitation secrets out of access logs.`] : []),
     ...(managedWeb ? ['The managed web-server site already forwards all Relay routes; no web-server reload is needed.'] : [])];
+  if (sharedCompose !== null) result.notes.push('The external proxy remains unchanged. For hosted guests, it must forward / and /assets/ to the Relay; the guest page and its JavaScript are checked over HTTPS.');
   if (mode === 'proxy' && guestMode === 'hosted' && oldMode !== 'hosted') {
     result.proxy = proxySnippet(serverKind(holderOf(probe, 80), web), proxyPort, network !== undefined ? 'parley-relay:8787' : undefined, true);
     result.notes.push('Your manual proxy must forward / and /assets/ as shown in the snippet for the guest page to work.');

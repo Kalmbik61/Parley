@@ -263,13 +263,17 @@ export async function probeBase(shell: RemoteShell): Promise<ProbeBase> {
 /** Stage 2: reads that need root (`ss -p`, `ufw`, Docker, the install directory). `shell` already elevates. */
 export async function probeFull(base: ProbeBase, shell: RemoteShell): Promise<ProbeResult> {
   const as = { sudo: true };
-  const [listen, ufw, docker, compose, containers, env, previous, composeFile, caddyfile] = await Promise.all([
+  const [listen, ufw, docker] = await Promise.all([
     shell.run(PROBE.listen, as),
     shell.run(PROBE.ufw, as),
     shell.run(PROBE.docker, as),
+  ]);
+  const [compose, containers, env] = await Promise.all([
     shell.run(PROBE.compose, as),
     shell.run(PROBE.containers, as),
     shell.run(PROBE.env, as),
+  ]);
+  const [previous, composeFile, caddyfile] = await Promise.all([
     shell.run(PROBE.previousEnv, as),
     shell.run(PROBE.composeFile, as),
     shell.run(PROBE.caddyfile, as),

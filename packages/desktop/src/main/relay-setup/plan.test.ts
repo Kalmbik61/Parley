@@ -297,6 +297,115 @@ describe('in-place Relay updates (G41a)', () => {
     return p;
   }
   const update = (p: ProbeResult, extra = {}) => buildUpdatePlan({ probe: p, address: 'relay.example.com:9443', image: IMAGE, ...extra });
+  describe('shared Caddy with a Relay network alias (G45)', () => {
+    const guestLines = '      RELAY_GUEST_MODE: ${RELAY_GUEST_MODE:-off}\n      RELAY_GUEST_ORIGINS: ${RELAY_GUEST_ORIGINS:-}\n';
+    const compose = `services:
+  relay:
+    image: \${RELAY_IMAGE:?set RELAY_IMAGE}
+    restart: unless-stopped
+    environment:
+      TRUST_PROXY: "1"
+    volumes:
+      - relay-data:/data
+    expose:
+      - "8787"
+    networks:
+      shared:
+        aliases:
+          - parley-relay
+volumes:
+  relay-data:
+networks:
+  shared:
+    name: shared_stack_default
+    external: true
+`;
+    function shared(text = compose): ProbeResult {
+      const p = installed({ ...values, image: oldImage }, true);
+      p.installFiles!.compose = text;
+      p.installFiles!.caddyfile = null;
+      return p;
+    }
+    it.each([
+      ['', true, false, 'shared', 'shared_stack_default'],
+      ['# Shared proxy\n\n', false, false, 'edge', 'edge_stack_default'],
+      ['# Keep this comment:      TRUST_PROXY: "1"\n', true, false, 'shared', 'shared_stack_default'],
+      ['\n  # Keep these comments\n\n', true, true, 'shared', 'shared_stack_default'],
+      ['', false, true, 'edge', 'edge_stack_default'],
+    ] as const)('applies the original compose exactly (%j, newline=%s, guests=%s, %s, %s)', (prefix, newline, guests, key, name) => {
+      let original = prefix + compose.replaceAll('shared:', `${key}:`).replace('shared_stack_default', name);
+      if (!newline) original = original.slice(0, -1);
+      if (guests) original = original.replace('      TRUST_PROXY: "1"\n', '      TRUST_PROXY: "1"\n' + guestLines);
+      const expected = guests ? original : original.replace('\n      TRUST_PROXY: "1"\n', '\n      TRUST_PROXY: "1"\n' + guestLines);
+      const p = shared(original);
+      const built = update(p, { guestMode: 'hosted' });
+      expect(built).toMatchObject({ blocked: null, mode: 'caddy', address: 'relay.example.com:9443', guestOrigins: ['https://relay.example.com:9443'] });
+      expect(built.steps.map((s) => s.id)).toEqual(['image', 'files', 'start']);
+      expect(built.steps.find((s) => s.id === 'start')!.commands[0]!.run).toBe('docker compose --project-directory /opt/parley-relay up -d --no-deps --pull never relay');
+      expect(built.notes.join(' ')).toMatch(/external proxy.*unchanged/i);
+      expect(built.notes.join(' ')).toContain('/ and /assets/');
+      const commands = built.steps.flatMap((s) => s.commands.map((c) => c.run)).join('\n');
+      expect(commands).not.toMatch(/systemctl|docker restart|docker exec|remove-orphans|down/);
+      const command = built.steps.find((s) => s.id === 'files')!.commands[0]!;
+      const script = Buffer.from(/printf %s '([^']+)'/.exec(command.run)![1]!, 'base64').toString();
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'relay-alias-update-'));
+      try {
+        writeFileSync(path.join(dir, '.env'), p.installFiles!.env);
+        writeFileSync(path.join(dir, 'compose.yml'), original);
+        const apply = () => execFileSync('sh', ['-c', script.replaceAll('/opt/parley-relay', dir)], { stdio: 'pipe' });
+        apply();
+        expect(readFileSync(path.join(dir, 'compose.yml'), 'utf8')).toBe(expected);
+        expect(readFileSync(path.join(dir, 'previous/compose.yml'), 'utf8')).toBe(original);
+        expect(readFileSync(path.join(dir, 'previous/.env'), 'utf8')).toBe(p.installFiles!.env);
+        expect(existsSync(path.join(dir, 'Caddyfile'))).toBe(false);
+        expect(existsSync(path.join(dir, 'previous/Caddyfile'))).toBe(false);
+        const env = readFileSync(path.join(dir, '.env'), 'utf8');
+        expect(parseEnv(env)).toMatchObject({ RELAY_IMAGE: IMAGE, RELAY_GUEST_MODE: 'hosted', RELAY_GUEST_ORIGINS: 'https://relay.example.com:9443' });
+        const again = { ...p, install: parseEnv(env), installFiles: { ...p.installFiles!, env, compose: expected } };
+        expect(update(again, { guestMode: 'hosted' })).toMatchObject({ blocked: null, unchanged: true, steps: [] });
+        expect(() => apply()).toThrow();
+        expect(readFileSync(path.join(dir, 'previous/compose.yml'), 'utf8')).toBe(original);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+    it.each([
+      compose + '# trailing edit\n',
+      compose + '\n',
+      compose.replace('  relay:', '  other:'),
+      compose.replace('    restart:', '    ports:\n      - "8787:8787"\n    restart:'),
+      compose.replace('volumes:\n  relay-data:', 'volumes:\n  other-data:\n  relay-data:'),
+      compose.replace('services:\n', 'services:\n  other:\n    image: other\n'),
+      compose.replace('parley-relay\n', 'parley-relay\n          - other\n'),
+      compose.replace('parley-relay', 'other'),
+      compose.replace('shared:\n    name:', 'other:\n    name:'),
+      compose.replaceAll('shared:', 'host:'),
+      compose.replace('shared_stack_default', 'bridge'),
+      compose.replace('shared_stack_default', 'none'),
+      compose.replace('shared_stack_default', 'host'),
+      compose.replaceAll('shared:', '${NETWORK}:'),
+      compose.replace('shared_stack_default', '${NETWORK}'),
+      compose.replace('shared_stack_default', 'bad/name'),
+      compose.replace('external: true', 'external: false'),
+      compose.replace('    expose:', '    extra_hosts:\n      - "other:127.0.0.1"\n    expose:'),
+      compose.replace('      TRUST_PROXY: "1"', '      TRUST_PROXY: "1"\n      RELAY_GUEST_MODE: ${RELAY_GUEST_MODE:-off}'),
+      compose.replace('      TRUST_PROXY: "1"\n', '      TRUST_PROXY: "1"\n' + guestLines.replace(':-off', ':-hosted')),
+    ])('blocks other compose edits (%#)', (text) => {
+      expect(update(shared(text))).toMatchObject({ steps: [], blocked: expect.any(String) });
+    });
+    it.each(['RELAY_MODE=proxy', 'RELAY_MODE=', 'RELAY_NETWORK=shared_stack_default', 'RELAY_WEB_RUNTIME=docker',
+      'RELAY_WEB_FILE=/srv/web/Caddyfile', 'RELAY_WEB_EDIT=block', 'RELAY_ACME_PORT=18080'])('blocks conflicting flags: %s', (line) => {
+      const p = shared();
+      const key = line.split('=')[0]!;
+      p.installFiles!.env = p.installFiles!.env.replace(new RegExp(`^${key}=.*\\n`, 'm'), '') + line + '\n';
+      p.install = parseEnv(p.installFiles!.env);
+      expect(update(p)).toMatchObject({ steps: [], blocked: expect.any(String) });
+    });
+    it('blocks the alias layout with a local Caddyfile or implicit mode', () => {
+      const local = shared(); local.installFiles!.caddyfile = CADDYFILE;
+      const implicit = shared(); implicit.installFiles!.env = implicit.installFiles!.env.replace('RELAY_MODE=caddy\n', '');
+      implicit.install = parseEnv(implicit.installFiles!.env);
+      for (const p of [local, implicit]) expect(update(p)).toMatchObject({ steps: [], blocked: expect.any(String) });
+    });
+  });
   it.each(['active command', 'unsupported OS', 'unknown architecture'] as const)('blocks updates after a recheck finds %s', (state) => {
     for (const image of [IMAGE, oldImage]) {
       const p = installed({ ...values, image });
