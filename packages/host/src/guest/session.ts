@@ -7,11 +7,12 @@ import {
   createGuestStore, createPendingSession, deleteSession, findGuestSession, readMap, registerPreparedGuestSession,
   sessionRole, updateMap, workPaths,
 } from '@parley/core';
-import type { GuestSessionRef, ProviderEntry, ResolvedRoleChoice, WorkMap, WorkSession } from '@parley/core';
+import type { GuestSessionRef, ProviderEntry, ResolvedRoleChoice, RoleCatalog, WorkMap, WorkSession } from '@parley/core';
 import { guestSessionChoiceSchema, guestSessionCreateSchema } from '@parley/protocol';
 import type { GuestSessionAvailability, GuestSessionChoice, GuestSessionCreate, SessionRef } from '@parley/protocol';
 import { checkCopySource, makeCopy, removeCopy } from '../agents-copy/own-copy.js';
 import type { OwnSandboxRun } from '../own-sandbox/run.js';
+import type { GuestSendOutcome, GuestTurnInput } from './turns.js';
 import type { LaunchMode } from '../sessions/sessions-service.js';
 import { HostError } from '../errors.js';
 
@@ -32,10 +33,14 @@ export interface GuestSessionRuntime {
   protectedSuffixBytes?(ref: SessionRef, bytes: Uint8Array): number;
   check(input: GuestRuntimeCheck): Promise<GuestSessionAvailability>;
   isReady(ref: SessionRef): boolean;
+  canSend?(ref: SessionRef): boolean | undefined;
+  send?(ref: SessionRef, input: GuestTurnInput): Promise<GuestSendOutcome> | undefined;
   waitUntilReady(ref: SessionRef): Promise<void>;
   prepareLaunch(input: {
-    ref: SessionRef; session: WorkSession; mode: LaunchMode;
+    ref: SessionRef; session: WorkSession; mode: LaunchMode; entry: ProviderEntry;
     command: string; args: string[]; env: NodeJS.ProcessEnv; hookUrl: string;
+    roleCatalog?: RoleCatalog;
+    providerSessionId?: string | null;
   }): Promise<OwnSandboxRun>;
 }
 export interface GuestSessionChecks {
@@ -247,6 +252,8 @@ export async function createGuestSession(raw: GuestSessionCreate, deps: GuestSes
 }
 /** Rechecked before launch, invitation, delivery and admission; a G04 row by itself grants nothing. */
 export async function verifyGuestSession(ref: SessionRef, deps: GuestSessionChecks, phase: GuestCheckPhase = 'invite', registered = true): Promise<WorkSession> {
+  const prepared = findGuestSession(ref);
+  if (registered && prepared && createGuestStore(prepared).operation()) throw guestUnavailable('A guest lifecycle operation is in progress');
   const map = await readMap(ref.projectPath, ref.workId);
   const session = map.sessions.find(s => s.id === ref.sessionId);
   const launch = session?.guestLaunch;
@@ -269,4 +276,92 @@ export async function verifyGuestSession(ref: SessionRef, deps: GuestSessionChec
   if (latest.work.status === 'archived' || !current || fields.some(key => JSON.stringify(current[key]) !== JSON.stringify(session[key]))) throw guestUnavailable('The guest session changed during verification');
   if (phase === 'invite' && (!deps.live(ref) || !deps.ready(ref) || current.lifecycle !== 'active')) throw guestUnavailable('The isolated agent is not running');
   return session;
+}
+
+/**
+ * Owner-only G26: a finished card re-enters `prepared` with a fresh isolated copy based on the preserved
+ * result commit (or the original base), the same provider and role, no repeated task prompt, and a guest
+ * boundary that keeps the old invitation and old messages closed to the new guest.
+ */
+export async function resumeGuestSession(target: SessionRef, deps: GuestSessionChecks & {
+  launch(ref: SessionRef, mode: LaunchMode): Promise<string>;
+  stop(ref: SessionRef): Promise<void>;
+  reapFailure(ref: SessionRef): string | null;
+  waitUntilReady(ref: SessionRef): Promise<void>;
+}): Promise<SessionRef> {
+  if (!path.isAbsolute(target.projectPath) || path.resolve(target.projectPath) !== target.projectPath
+    || !/^[A-Za-z0-9_-]{1,128}$/.test(target.workId) || !/^[A-Za-z0-9_-]{1,128}$/.test(target.sessionId)) throw guestUnavailable('Invalid guest session ref');
+  const prepared = findGuestSession(target);
+  if (!prepared) throw guestUnavailable('The guest session is not prepared');
+  const store = createGuestStore(prepared);
+  const snapshot = store.state();
+  if (snapshot.state !== 'closed' || !['published', 'empty'].includes(snapshot.result.state) || snapshot.result.cleanup !== 'done') {
+    throw guestUnavailable('Finish and preserve the guest result before resuming it');
+  }
+  const map = await readMap(target.projectPath, target.workId);
+  const session = map.sessions.find(s => s.id === target.sessionId);
+  const launch = session?.guestLaunch;
+  if (map.work.status === 'archived' || !session?.guest || session.guest.state !== 'closed' || session.lifecycle === 'closed'
+    || launch?.version !== 1 || !/^guest-[0-9a-f-]{36}$/.test(launch.copyId) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(launch.base)
+    || session.workspace?.kind !== 'clone' || session.workspace.sha !== launch.base || session.worktree != null
+    || deps.live(target) || deps.reapFailure(target) !== null) {
+    throw guestUnavailable('The finished guest session cannot be resumed');
+  }
+  const result = snapshot.result;
+  const base = result.state === 'published' && result.commit ? result.commit : launch.base;
+  const root = workPaths(target.projectPath, target.workId).dir;
+  const copyId = `guest-${randomUUID()}`;
+  const copyRoot = path.join(root, 'agent-copies', copyId);
+  let token: string;
+  try { token = store.claimOperation('resume', { session, copyId }); }
+  catch { throw guestUnavailable('Another guest lifecycle operation is in progress'); }
+  let ownsCopy = false;
+  let resumed = false;
+  let launching = false;
+  let retained = false;
+  try {
+    await deps.check(guestChoice(target, session), 'create');
+    await mkdir(path.join(root, 'agent-copies'), { recursive: true });
+    if (!(await lstat(path.join(root, 'agent-copies'))).isDirectory()) throw guestUnavailable('The guest copy root is unavailable');
+    await mkdir(copyRoot);
+    ownsCopy = true;
+    const copy = await makeCopy({ projectPath: target.projectPath, root, recordId: copyId, attempt: 1, base });
+    const guestLaunch = { version: 1 as const, copyId, base: copy.base };
+    const workspace = { kind: 'clone' as const, path: copy.clonePath, sha: copy.base, branch: `parley/guest/${copyId}` };
+    writeFileSync(path.join(copyRoot, preparationFile), JSON.stringify({
+      version: 1, ref: prepared, sessionHash: preparationHash({ ...session, guestLaunch, workspace }),
+    }), { flag: 'wx', mode: 0o600 });
+    // The copy and the durable round checkpoint change in the same SQLite transaction.
+    store.resumeRound(token, { guestLaunch, workspace });
+    resumed = true;
+    await verifyGuestSession(target, deps, 'launch', false);
+    if (deps.live(target)) throw guestUnavailable('Another isolated agent is already running');
+    launching = true;
+    if (await deps.launch(target, 'launch') !== 'started' || !deps.live(target)) throw guestUnavailable('The isolated agent did not start');
+    await deps.waitUntilReady(target);
+    await verifyGuestSession(target, deps, 'invite', false);
+    return target;
+  } catch (error) {
+    if (resumed) {
+      if (!store.ownsResume(token)) throw guestUnavailable('The guest resume no longer owns this copy; retained for recovery');
+      let stopError: unknown;
+      if (launching) {
+        try { await deps.stop(target); } catch (caught) { stopError = caught; }
+      }
+      const reapFailure = deps.reapFailure(target);
+      if (stopError || deps.live(target) || reapFailure !== null) {
+        store.beginResultCapture(path.join(copyRoot, '1', 'clone'));
+        store.abandonOperation(token);
+        retained = true;
+        throw new HostError('conflict', 'Guest resume cleanup incomplete; the copy and previous round were retained for recovery', {
+          reason: 'cleanup_incomplete', ref: target, detail: reapFailure ?? (stopError instanceof Error ? stopError.message : 'The isolated agent is still running'),
+        });
+      }
+      store.rollbackResume(token);
+    }
+    if (ownsCopy) await removeCopy({ root, path: copyRoot });
+    throw error;
+  } finally {
+    if (!retained) store.releaseOperation(token);
+  }
 }

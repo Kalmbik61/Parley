@@ -289,13 +289,12 @@ it.each([
 });
 
 it.each([
-  ['preparation', false], ['preparation', true], ['shared', false], ['shared', true], ['continuation', false], ['continuation', true],
+  ['preparation', false], ['preparation', true], ['shared', false], ['shared', true],
 ] as const)('accepts an owner draft in its %s phase (attachment: %s)', async (phase, withFile) => {
   const config = options();
   const conversation = createGuestConversation({ ...config, containsSecret: () => false, canSend: () => false });
   const store = createGuestStore(ref);
   if (phase === 'shared') bind(conversation);
-  if (phase === 'continuation') store.revoke();
   if (withFile) await uploadAttachment(conversation, 'phase-file', Buffer.from('synthetic phase file'));
   const message = { ...sendMessage('phase-match'), attachmentIds: withFile ? ['phase-file'] : [] };
   expect(await conversation.request(ref, message, undefined, phase)).toMatchObject({ type: 'chat.ack', delivery: 'queued' });
@@ -386,12 +385,12 @@ it('allows delivery only for the proved live turn and rechecks guest revocation'
   expect(restarted.canDeliver(ref, id)).toBe(false);
 });
 
-it('keeps an owner turn deliverable after guest revocation and stops it at session close', async () => {
+it('blocks an owner turn after guest revocation and at session close', async () => {
   const conversation = createGuestConversation(options()); const { store } = bind(conversation);
   const ack = await conversation.request(ref, sendMessage('owner-gated'));
   const id = (ack as { id: string }).id;
   expect(conversation.canDeliver(ref, id)).toBe(true);
-  store.revoke(); expect(conversation.canDeliver(ref, id)).toBe(true);
+  store.revoke(); expect(conversation.canDeliver(ref, id)).toBe(false);
   store.beginResultCapture(path.join(root, 'synthetic-copy'));
   expect(conversation.canDeliver(ref, id)).toBe(false);
 });
@@ -629,4 +628,14 @@ it('omits oversized preview without changing history and skips preview when the 
   expect(Buffer.byteLength(JSON.stringify(full))).toBeLessThanOrEqual(60000);
   expect(Buffer.byteLength(JSON.stringify(full)) + 2000).toBeGreaterThan(60000);
   expect(full.messages.some(item => item.id === next.id)).toBe(true);
+});
+
+it.each([false, true])('rejects owner continuation after revoke (attachment: %s)', async withFile => {
+ const config = options(); const conversation = createGuestConversation({ ...config, containsSecret: () => false, canSend: () => false });
+ const store = createGuestStore(ref);
+ if (withFile) await uploadAttachment(conversation, 'blocked-file', Buffer.from('synthetic file'));
+ store.revoke(); const history = store.history();
+ expect(await conversation.request(ref, { ...sendMessage('revoked-owner'), attachmentIds: withFile ? ['blocked-file'] : [] }, undefined, 'continuation')).toEqual({ type: 'guest.error', code: 'unavailable' });
+ expect(store.history()).toEqual(history); expect(config.send).not.toHaveBeenCalled();
+ expect(await conversation.request(ref, {type: 'attachment.start', attachmentId: 'late-upload', mime: 'text/plain', size: 1})).toEqual({type: 'guest.error', code: 'unavailable'});
 });

@@ -83,6 +83,7 @@ import { createTelegramService } from './telegram/service.js';
 import { createHostContext } from './context.js';
 import type { Handler, HostContext, RequestInfo } from './context.js';
 import { createGuestAccess } from './guest/access.js';
+import { createGuestPreview } from './guest/preview.js';
 import { createGuestConversation } from './guest/conversation.js';
 import { createGuestLifecycle, guestCopyPath } from './guest/lifecycle.js';
 import { recoverPreparedGuestSessions } from './guest/session.js';
@@ -1187,10 +1188,6 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // провайдеров: событие общее, провайдер в нём — любой из тех, кто под песочницей.
   let ownSandboxChecking = ownSandboxCheck !== undefined;
   const ownSandboxGate: OwnSandboxGate = { ...OWN_SANDBOX_DEFAULT_GATE, ...options.ownSandbox?.gate, checking: () => ownSandboxChecking };
-  const guestRuntime = options.guestRuntime ?? createGuestInteractiveRuntime({ gate: ownSandboxGate,
-    ...(options.ownSandbox?.userHome === undefined ? {} : { home: options.ownSandbox.userHome }),
-    ...(options.ownSandbox?.prepare === undefined ? {} : { prepare: options.ownSandbox.prepare }),
-  });
   void ownSandboxCheck?.done.then(() => {
     ownSandboxChecking = false;
     handle.context.broadcast('providers.changed', { provider: 'codex' });
@@ -1199,6 +1196,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const ownLoginContext = { home: options.ownSandbox?.userHome ?? os.userInfo().homedir, env: process.env };
   const ownLogins = createHeldLogins({
     root: path.join(paths.dir, 'own-login'), context: ownLoginContext, log: handle.context.log, ...options.ownSandbox?.logins,
+  });
+  const guestRuntime = options.guestRuntime ?? createGuestInteractiveRuntime({ gate: ownSandboxGate, logins: ownLogins,
+    ...(options.ownSandbox?.userHome === undefined ? {} : { home: options.ownSandbox.userHome }),
+    ...(options.ownSandbox?.prepare === undefined ? {} : { prepare: options.ownSandbox.prepare }),
   });
   handle.context.onShutdown(async () => ownLogins.stop());
   sessionsService = createSessionsService(
@@ -1367,8 +1368,13 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     canDeliver: (ref, input) => { guestAccessRef.current?.refresh(); return guestConversation.canDeliver(ref, input.id); },
     switching: ref => sessionsService.exclusive.held(ref) });
   const guestConversation = createGuestConversation({
-    send: guestSender,
-    canSend: ref => guestSender.ready(ref),
+    send: (ref, input) => {
+      if (guestRuntime.canSend?.(ref) === undefined) return guestSender(ref, input);
+      guestAccessRef.current?.refresh();
+      if (ptyManager.get(ref)?.guest !== true || !isGuest(ref) || !guestConversation.canDeliver(ref, input.id)) return Promise.resolve('refused');
+      return guestRuntime.send?.(ref, input) ?? Promise.resolve('refused');
+    },
+    canSend: ref => guestRuntime.canSend?.(ref) ?? guestSender.ready(ref),
     ownerName: () => 'Owner',
     agentName: ref => promptSession(ref)?.label || 'Agent',
     containsSecret: (ref, bytes) => guestRuntime.containsSecret?.(ref, bytes) === true,
@@ -1378,6 +1384,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   // Settings validation can revoke persisted routes during access construction.
   const guestAccessRef: { current?: ReturnType<typeof createGuestAccess> } = {};
+  const guestPreview = createGuestPreview({ gate: ownSandboxGate, ...(options.ownSandbox?.userHome === undefined ? {} : { home: options.ownSandbox.userHome }) });
+  handle.context.onShutdown(() => guestPreview.stopAll());
   let guestRecoveryReady = options.guestPreparedFixture !== undefined;
   let guestRecoveryPending = !guestRecoveryReady;
   const guestLifecycle = createGuestLifecycle({
@@ -1388,9 +1396,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     copyPath: guestCopyPath,
     cleanup(ref) {
       guestAccessRef.current?.closeRoutes(ref);
+      void guestPreview.stop(ref).catch(() => log.warn('Guest preview cleanup incomplete', { ref }));
       guestConversation.cleanupAttachments(ref, { allDrafts: true });
     },
-    stopWriters: ref => sessionsService.stopGuestWriters(ref),
+    stopWriters: async ref => { await guestPreview.stop(ref); await sessionsService.stopGuestWriters(ref); },
     canContinue(ref) {
       const handle = ptyManager.get(ref);
       const turn = createGuestStore(ref).turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome));
@@ -1409,10 +1418,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   ptyManager.on('output', ref => { if (isGuest(ref)) guestConversation.onReady(ref); });
   const guestSend: Handler<'pty.send'> = async (params, request) => {
     if (request.client.role !== undefined || !params.submit || params.intent !== undefined) throw new HostError('conflict', 'Guest Chat requires an ordinary local message');
-    if (findGuestSession(params.ref) && createGuestStore(findGuestSession(params.ref)!).state().state === 'revoked') {
-      const continuation = guestLifecycle.status(params.ref).continuation;
-      if (!continuation.available) throw new HostError('conflict', continuation.reason ?? 'This CLI cannot be continued safely');
-    } else await sessionsService.verifyGuest(params.ref);
+    await sessionsService.verifyGuest(params.ref);
     const ref = findGuestSession(params.ref);
     if (!ref) throw new HostError('conflict', 'Guest Chat is unavailable');
     const result = await guestConversation.request(ref, { type: 'chat.send', clientMsgId: randomUUID(), text: params.text, attachmentIds: [] });
@@ -2098,7 +2104,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   health.start();
   handle.context.onShutdown(async () => health.stop());
   // Нечитаемая база остаётся в прежнем режиме диагностики: гостевые маршруты нельзя загружать или выдавать.
-  const guestAccess = migration.unreadable === null ? createGuestAccess({ sessions: sessionsService, lifecycle: guestLifecycle, recoveryReady: () => guestRecoveryReady, recoveryPending: () => guestRecoveryPending, ...(options.guestPreparedFixture === undefined ? { conversation: guestConversation } : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) }) : undefined;
+  const guestAccess = migration.unreadable === null ? createGuestAccess({ preview: guestPreview, sessions: sessionsService, lifecycle: guestLifecycle, recoveryReady: () => guestRecoveryReady, recoveryPending: () => guestRecoveryPending, ...(options.guestPreparedFixture === undefined ? { conversation: guestConversation } : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) }) : undefined;
   if (guestAccess) {
     guestAccessRef.current = guestAccess;
     handle.context.onShutdown(async () => guestAccess.stop());
@@ -2244,7 +2250,13 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         recovered = false;
         log.error('guest preparation recovery incomplete; copies retained', { error: String(error) });
       }
-      try { await guestLifecycle.recover(); }
+      try {
+        await guestPreview.recover(worksService.snapshot().entries.flatMap(entry => entry.map.sessions.flatMap(session => {
+          const ref = findGuestSession({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id });
+          return ref ? [ref] : [];
+        })));
+        await guestLifecycle.recover();
+      }
       catch (error) {
         recovered = false;
         log.error('guest recovery incomplete; access remains closed', { error: String(error) });

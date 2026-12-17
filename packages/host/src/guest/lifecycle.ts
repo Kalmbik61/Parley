@@ -5,6 +5,9 @@ import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import { createGuestResultService } from './result.js';
 
+const roundResult = (result: GuestResult) => ({ state: result.state, ...(result.branch === undefined ? {} : { branch: result.branch }),
+  ...(result.error === undefined ? {} : { error: result.error }), ...(result.cleanup === undefined ? {} : { cleanup: result.cleanup }) });
+
 /** Resolve only the Host-assigned copy, including after the CLI and attempt have gone. */
 export function guestCopyPath(ref: GuestSessionRef): string {
   if (findGuestSession(ref)?.instanceId !== ref.instanceId) throw new HostError('not_found', 'Guest session not found');
@@ -35,6 +38,29 @@ export function createGuestLifecycle(options: {
     if (!ref || 'instanceId' in target && target.instanceId !== ref.instanceId) throw new HostError('not_found', 'Guest session not found');
     return ref;
   };
+  const recoverOperation = async (ref: GuestSessionRef) => {
+    const store = createGuestStore(ref);
+    const operation = store.operation();
+    if (!operation) return;
+    let token: string;
+    try { token = store.claimRecovery(operation.token); }
+    catch { throw new HostError('conflict', 'Another process owns the guest lifecycle operation'); }
+    try {
+      if (operation.kind === 'resume') {
+        if (store.ownsResume(token)) {
+          // Stop only the checkpoint's new copy before restoring the previous round and its result.
+          store.beginResultCapture(options.copyPath(ref));
+          options.cleanup(ref);
+          await options.stopWriters(ref);
+        }
+        store.rollbackResume(token);
+      }
+      store.releaseOperation(token);
+    } catch (error) {
+      store.abandonOperation(token);
+      throw error;
+    }
+  };
   const onTurnChanged = (target: SessionRef) => {
     const ref = resolve(target);
     const id = pending.get(ref.instanceId);
@@ -52,7 +78,7 @@ export function createGuestLifecycle(options: {
     const previous = store.state().state;
     store.revoke();
     const turn = store.turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome));
-    if (previous !== 'revoked' && previous !== 'closed' && turn?.author.kind === 'guest') pending.set(ref.instanceId, turn.id);
+    if (previous !== 'closed' && turn?.author.kind === 'guest' && !requests.has(turn.id)) pending.set(ref.instanceId, turn.id);
     try { options.cleanup(ref); }
     finally {
       // No await between the authoritative turn check and the guarded PTY interrupt.
@@ -65,12 +91,12 @@ export function createGuestLifecycle(options: {
     status(target: SessionRef) {
       const ref = resolve(target);
       const store = createGuestStore(ref);
-      const { state, result, sharedSeq, closedSeq } = store.state();
+      const { state, result, sharedSeq, closedSeq, previousResults } = store.state();
       const turns = store.turns();
       const uncertain = turns.some(t => t.outcome === 'unknown' || ['sending', 'submitted'].includes(t.outcome) && requests.get(t.id) === 'unknown'
         || state === 'revoked' && t.author.kind === 'guest' && ['sending', 'submitted'].includes(t.outcome) && t.promptId === null);
       const interrupting = turns.some(t => t.author.kind === 'guest' && ['sending', 'submitted'].includes(t.outcome) && requests.get(t.id) === 'requested');
-      const available = !uncertain && !interrupting && state !== 'closed' && result.state === 'none' && options.canContinue(ref);
+      const available = !uncertain && !interrupting && !['closed', 'revoked'].includes(state) && !store.operation() && result.state === 'none' && options.canContinue(ref);
       const turn = turns.filter(t => t.author.kind === 'guest').at(-1);
       const outcome = turn && (['done', 'interrupted', 'refused', 'unknown'].includes(turn.outcome) ? turn.outcome : requests.get(turn.id) ?? turn.outcome);
       let reason = 'This CLI cannot be restored; its history and result remain available';
@@ -78,8 +104,8 @@ export function createGuestLifecycle(options: {
       else if (uncertain) reason = 'The last delivery or terminal draft is uncertain; its history and result remain available';
       else if (interrupting) reason = 'The guest interruption is awaiting a confirmed outcome; its history and result remain available';
       return { state, sharedSeq, closedSeq,
-        result: { state: result.state, ...(result.branch === undefined ? {} : { branch: result.branch }),
-          ...(result.error === undefined ? {} : { error: result.error }), ...(result.cleanup === undefined ? {} : { cleanup: result.cleanup }) },
+        result: roundResult(result),
+        ...(previousResults.length === 0 ? {} : { previousResult: roundResult(previousResults.at(-1)!) }),
         continuation: available ? { available: true as const } : { available: false as const, reason },
         ...(turn === undefined ? {} : { interruption: { turnId: turn.id, outcome: outcome! } }),
       };
@@ -90,17 +116,23 @@ export function createGuestLifecycle(options: {
         try {
           const ref = resolve(candidate);
           const store = createGuestStore(ref);
-          // Restart never proves whether a previously accepted command reached the CLI.
-          store.revoke();
-          for (const turn of store.turns()) if (turn.outcome === 'sending' || turn.outcome === 'submitted') store.setTurnOutcome(turn.id, 'unknown', true);
-          store.recover();
-          options.cleanup(ref);
+          await recoverOperation(ref);
+          const token = store.claimOperation('finish');
+          try {
+            // Restart never proves whether a previously accepted command reached the CLI.
+            store.revoke();
+            for (const turn of store.turns()) if (turn.outcome === 'sending' || turn.outcome === 'submitted') store.setTurnOutcome(turn.id, 'unknown', true);
+            store.recover();
+            options.cleanup(ref);
+          } finally { store.releaseOperation(token); }
         } catch { incomplete = true; }
       }
       if (incomplete) throw new HostError('conflict', 'Guest recovery incomplete; access remains closed');
     },
     async finish(target: SessionRef) {
-      await results.finishGuestResult(resolve(target));
+      const ref = resolve(target);
+      if (createGuestStore(ref).operation()?.kind === 'resume') await recoverOperation(ref);
+      await results.finishGuestResult(ref);
       return service.status(target);
     },
     async withStoppedWriters(target: GuestSessionRef, capture: () => Promise<GuestResult>): Promise<GuestResult> {

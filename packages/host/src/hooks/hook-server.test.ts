@@ -17,6 +17,17 @@ import type { GuardedRequest, HookRequest, HookServer, HookServerOptions } from 
 
 const PROVIDER_SESSION = 'c-1';
 
+it.each(['codex', 'kimi', 'opencode', 'grok'])('%s accepts projected guest events only under a Host-issued guest registration', async provider => {
+  const { server, url } = await boot({ onHook: request => request.respond({}) });
+  const body = { hook_event_name: 'UserPromptSubmit', session_id: PROVIDER_SESSION, prompt_id: 'synthetic-prompt', prompt: 'synthetic' };
+  const ordinary = server.register(REF, PROVIDER_SESSION, provider);
+  expect((await post(url, body, { token: ordinary })).status).toBe(400);
+  const guest = server.register(REF, PROVIDER_SESSION, provider, undefined, { journal: true, guest: true });
+  expect((await post(url, body, { token: ordinary })).status).toBe(401);
+  expect((await post(url, body, { token: guest })).status).toBe(200);
+  expect((await post(url, { ...body, session_id: 'foreign' }, { token: guest })).status).toBe(404);
+});
+
 interface Reply {
   status: number;
   body: string;

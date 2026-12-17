@@ -1,7 +1,12 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { PROVIDERS } from '../providers.js';
+import { accountProviderEntry, customProviderEntry, type CustomEndpointRecord } from '../custom-providers.js';
+import { BUILTIN_ROLES } from '../roles/builtin.js';
+import { resolveRoleChoice, type ResolvedRoleChoice } from '../roles/catalog.js';
+import { guestProviderGate, guestRoleProblem, guestLaunchRole } from './guest-session.js';
 import { createPendingSession, planLaunch, planNew, planResume } from './launch.js';
 import { createWork, readMap, updateMap } from './store.js';
 import { closeWorkDb } from './db.js';
@@ -61,10 +66,134 @@ it('passes a leading slash in the owner prompt as labeled text', async () => {
   expect(launch.args.slice(-2)).toEqual(['--', 'Owner preparation:\n/model opus']);
 });
 
+it('plans OpenCode with its private native server rather than a random-port ACP child', async () => {
+  const launch = await planLaunch(project, workId, { ...session, provider: 'opencode', role: undefined, model: 'anthropic/fixture-model', effort: null }, {
+    ownSandbox: true, hookUrl: 'http://127.0.0.1:12345/hooks',
+  });
+  expect(launch.args).toEqual(['serve', '--stdio', '--hostname', '127.0.0.1']);
+  expect(launch.providerSessionId).toBeTruthy();
+  expect(JSON.stringify(launch)).not.toContain('SYNTHETIC_OWNER_PROMPT');
+});
+
 it('refuses resume, new, a missing sandbox and launch choices that could replace the saved role', async () => {
   const options = { ownSandbox: true as const, hookUrl: 'http://127.0.0.1:12345/hooks' };
   await expect(planResume(project, workId, session, options)).rejects.toThrow(/guest/i);
   await expect(planNew(project, workId, session, options)).rejects.toThrow(/guest/i);
   await expect(planLaunch(project, workId, session, { hookUrl: options.hookUrl })).rejects.toThrow(/guest/i);
   await expect(planLaunch(project, workId, session, { ...options, model: 'opus' })).rejects.toThrow(/guest/i);
+});
+
+it('G26: a resumed round relaunches without repeating the owner preparation; a mid-round relaunch stays refused', async () => {
+  const { transitionSession } = await import('./map.js');
+  const { createGuestStore, registerPreparedGuestSession } = await import('./guest-store.js');
+  const ref = registerPreparedGuestSession({ projectPath: project, workId, sessionId: session.id });
+  const options = { ownSandbox: true as const, hookUrl: 'http://127.0.0.1:12345/hooks' };
+  await updateMap(project, workId, map => { transitionSession(map, session.id, 'active'); });
+  const active = (await readMap(project, workId)).sessions.find(row => row.id === session.id)!;
+  await expect(planLaunch(project, workId, active, options)).rejects.toThrow(/cannot restart/);
+  const store = createGuestStore(ref);
+  store.beginResultCapture(path.join(root, 'copy', 'clone'));
+  store.saveResultCapture(null);
+  store.saveResult({ ...store.state().result, state: 'empty' });
+  store.saveResultCleanup('done');
+  store.resumeRound();
+  const resumed = (await readMap(project, workId)).sessions.find(row => row.id === session.id)!;
+  expect(resumed.guest).toEqual({ state: 'prepared' });
+  const launch = await planLaunch(project, workId, resumed, options);
+  expect(launch.args).not.toContain('--');
+  expect(launch.args.join(' ')).not.toContain('Owner preparation');
+});
+
+// ---- G25: матрица допуска провайдеров и ролей гостя (штатный каталог вместо привязки к Claude) ----
+
+const endpoint = (baseUrl = 'https://api.synthetic.example/anthropic'): CustomEndpointRecord => ({
+  kind: 'endpoint', id: 'custom-synthetic', label: 'Synthetic endpoint', preset: null, baseUrl, auth: 'bearer',
+  models: { opus: 'm-opus', sonnet: 'm-sonnet', haiku: 'm-haiku', subagent: 'm-sub' }, contextWindow: null, linkClaude: false,
+});
+
+const resolved = (roleId: string | null, provider = 'claude'): ResolvedRoleChoice =>
+  resolveRoleChoice({ roles: BUILTIN_ROLES, diagnostics: [], partial: false }, { roleId, provider });
+
+it('admits the whole standard provider catalog with a precise verdict per record', () => {
+  expect(guestProviderGate(PROVIDERS.claude)).toEqual({ ok: true, hookTokenEnv: 'PARLEY_HOOK_TOKEN' });
+  // Семейство адреса (GLM, свои endpoints) — тот же проверенный контракт хуков, ключ вместо токена подписки.
+  expect(guestProviderGate(PROVIDERS.glm)).toEqual({ ok: true, hookTokenEnv: 'PARLEY_HOOK_CAPABILITY' });
+  expect(guestProviderGate(customProviderEntry(endpoint()))).toEqual({ ok: true, hookTokenEnv: 'PARLEY_HOOK_CAPABILITY' });
+  // Адрес не пройдёт прокси песочницы и не подменит команду.
+  expect(guestProviderGate(customProviderEntry(endpoint('http://api.synthetic.example')))).toMatchObject({ ok: false, reason: expect.stringContaining('address') });
+  const tampered = customProviderEntry(endpoint());
+  tampered.runner.args = ['--surprise'];
+  expect(guestProviderGate(tampered)).toMatchObject({ ok: false, reason: expect.stringContaining('standard Claude Code command') });
+  // Семейства общей песочницы используют свои структурированные контракты.
+  for (const entry of [PROVIDERS.codex, PROVIDERS.kimi, PROVIDERS.qwen]) {
+    expect(guestProviderGate(entry)).toMatchObject({ ok: true });
+  }
+  // Без адаптера общей песочницы — нет гостевого пути совсем.
+  expect(guestProviderGate(PROVIDERS.grok)).toMatchObject({ ok: true });
+  expect(guestProviderGate(PROVIDERS.opencode)).toMatchObject({ ok: true });
+  const account = accountProviderEntry({ kind: 'claude-account', id: 'custom-acct', label: '', link: false }, PROVIDERS);
+  expect(guestProviderGate(account)).toMatchObject({ ok: true });
+});
+
+it('admits portable roles and the absence of a role, refuses native CLI roles', () => {
+  expect(guestRoleProblem(resolved(null))).toBeNull();
+  for (const role of BUILTIN_ROLES) expect(guestRoleProblem(resolved(role.id))).toBeNull();
+  const nativeClaude = resolved('builtin:planner');
+  expect(guestRoleProblem({ ...nativeClaude, nativeAgent: 'synthetic-native-agent' }))
+    .toContain('native CLI agent role');
+  expect(guestRoleProblem({ ...nativeClaude, warnings: [{ code: 'role-missing', roleId: 'builtin:planner' }] }))
+    .toContain('resolvable role');
+  const claudeRole = {
+    ...nativeClaude,
+    nativeAgent: 'synthetic-native-agent',
+    role: { id: 'claude:synthetic', name: 'Synthetic', description: '', provider: 'claude' as const,
+      readOnly: true, source: 'claude' as const, path: '/nonexistent', nativeAgent: 'synthetic-native-agent' },
+  };
+  expect(guestRoleProblem(claudeRole)).toBeNull();
+  const codexRole = {
+    ...nativeClaude,
+    role: { id: 'codex:synthetic', name: 'Synthetic', description: '', provider: 'codex' as const, readOnly: false,
+      source: 'codex' as const, path: '/nonexistent', prompt: '', model: null, effort: null, sandboxMode: null },
+  };
+  expect(guestRoleProblem(codexRole)).toBeNull();
+  const parleyRole = {
+    ...nativeClaude,
+    role: { id: 'parley:synthetic', name: 'Synthetic', description: '', provider: 'claude' as const, readOnly: true,
+      source: 'parley' as const, prompt: 'Synthetic role text', tools: [] },
+  };
+  expect(guestRoleProblem(parleyRole)).toBeNull();
+});
+
+it('plans a guest launch for an address record with the capability hook token and no subscription token', async () => {
+  const glmSession = { ...session, provider: 'glm' as const, role: undefined, model: null, effort: null };
+  const launch = await planLaunch(project, workId, glmSession, { ownSandbox: true, hookUrl: 'http://127.0.0.1:12345/hooks' });
+  const settings = JSON.parse(launch.args[launch.args.indexOf('--settings') + 1]!);
+  // Токен хуков своего провайдера, как у обычного его запуска (спека подписок 5.3, К13).
+  expect(JSON.stringify(settings.hooks)).toContain('PARLEY_HOOK_CAPABILITY');
+  expect(JSON.stringify(settings.hooks)).not.toContain('PARLEY_HOOK_TOKEN"');
+});
+
+it('launches a portable role from the supplied working catalog with its write restriction', async () => {
+  const role = { id: 'parley:synthetic-reader', name: 'Synthetic reader', description: '', provider: 'claude' as const,
+    readOnly: true, source: 'parley' as const, prompt: 'SYNTHETIC_READ_ONLY_ROLE', tools: [] };
+  const launch = await planLaunch(project, workId, { ...session, role: { source: 'parley', name: 'synthetic-reader' } }, {
+    ownSandbox: true, hookUrl: 'http://127.0.0.1:12345/hooks',
+    roleCatalog: { roles: [role], diagnostics: [], partial: false },
+  });
+  expect(launch.args[launch.args.indexOf('--append-system-prompt') + 1]).toContain(role.prompt);
+  expect(launch.args).toContain('--disallowedTools');
+});
+
+it('does not turn an invalid native definition into a writable fallback', async () => {
+  const file = path.join(root, 'native-invalid.md'); await writeFile(file, '---\nname: synthetic\n---\nSynthetic prompt');
+  const role = { id: 'claude:synthetic', source: 'claude' as const, provider: 'claude' as const, name: 'synthetic', description: 'Resolved',
+    path: file, nativeAgent: 'synthetic', readOnly: false };
+  await expect(guestLaunchRole({ ...resolved('builtin:executor'), role, nativeAgent: 'synthetic' })).rejects.toThrow('invalid');
+});
+
+it('retains native read-only restrictions when disallowed tools remove its only writer', async () => {
+  const file = path.join(root, 'native-deny.md'); await writeFile(file, '---\nname: synthetic\ndescription: Synthetic\ntools: Bash,Read\ndisallowedTools: Bash\n---\nSynthetic prompt');
+  const role = { id: 'claude:synthetic', source: 'claude' as const, provider: 'claude' as const, name: 'synthetic', description: 'Synthetic',
+    path: file, nativeAgent: 'synthetic', readOnly: false };
+  expect((await guestLaunchRole({ ...resolved('builtin:executor'), role, nativeAgent: 'synthetic' })).role.readOnly).toBe(true);
 });

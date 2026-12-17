@@ -475,6 +475,8 @@ interface ProgressClient {
 
 interface SessionFeed {
   ref: SessionRef;
+  /** A trusted guest hook may arrive before the works cache registers its provider. */
+  guest?: true;
   /** Provider owning this source; process starts and same-thread resumes do not replace it. */
   provider: string | undefined;
   /** Captured at the source, so an outstanding delta cannot acquire a replacement conversation's identity. */
@@ -846,6 +848,10 @@ export function createFeedService(
     const owner = provider ?? nativeProvider ?? feed?.provider;
     const thread = visibleThread(ref, session);
     const agentRevision = session?.agentRevision ?? null;
+    if (feed?.guest === true && feed.awaitingRegistration && feed.provider === undefined && session !== undefined && isGuestSession(session)) {
+      feed.provider = provider;
+      feed.conversation = { provider: session.provider, providerSessionId: thread, agentRevision };
+    }
     const codexBindingPending = provider === 'codex' && thread !== (session?.providerSessionId ?? null);
     const promoted = feed?.codexBindingPending === true && !codexBindingPending;
     const codexReplaced = provider === 'codex' && feed?.provider === 'codex' &&
@@ -1588,7 +1594,7 @@ export function createFeedService(
     } catch {
       provider = undefined;
     }
-    const hookFamily = provider === undefined ? 'claude' : byFamily(provider, { claude: 'claude' as const, codex: 'codex' as const, qwen: null, opencode: null, neutral: null });
+    const hookFamily = request.guest === true || provider === undefined ? 'claude' : byFamily(provider, { claude: 'claude' as const, codex: 'codex' as const, qwen: null, opencode: null, neutral: null });
     if (hookFamily === 'codex') {
       onCodexHook(request);
       return;
@@ -1608,6 +1614,7 @@ export function createFeedService(
       return;
     }
     const feed = feedOf(ref);
+    if (request.guest === true) feed.guest = true;
     feed.live = true;
     const proof = captureProgress(feed);
     if (body['session_id'] !== proof.stamp?.providerSessionId) proof.stamp = null;
@@ -1655,6 +1662,7 @@ export function createFeedService(
    * повторит следующий снимок или изменение журналов (`seedAside`).
    */
   function seed(feed: SessionFeed, provider: string, foreground = false): Promise<void> {
+    if (isGuestSession(sessionOf(feed.ref))) return Promise.resolve();
     if (stopped) return Promise.resolve();
     if (provider === 'grok') {
       return (feed.seeding ??= seedGrok(feed).finally(() => { feed.seeding = undefined; }));
@@ -2240,6 +2248,7 @@ export function createFeedService(
   }
 
   function startCodexPoll(feed: SessionFeed): void {
+    if (isGuestSession(sessionOf(feed.ref))) return;
     if (feed.codexPoll !== undefined || stopped) return;
     const timer = setInterval(() => {
       if (deps.pty.get(feed.ref) === undefined) return;
@@ -4074,7 +4083,7 @@ export function createFeedService(
         && options.grokDecide !== undefined) {
         return Promise.resolve(options.grokDecide(ref, cardId, decision));
       }
-      if (feed.provider === 'grok') {
+      if (feed.provider === 'grok' && pending.get(feed.ref, cardId) === undefined) {
         const request = feed.grok?.pending.get(cardId);
         if (!feedCurrent(feed) || request === undefined || feed.grok === undefined) return { applied: false, state: current };
         const time = at();

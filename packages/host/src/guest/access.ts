@@ -13,6 +13,7 @@ import type { GuestBridgeMethodName, GuestBrowserGrant, GuestBrowserPolicy, Gues
 import { guestServerMessageSchema, type GuestClientMessage, type GuestServerMessage } from '@parley/protocol/remote';
 import type { Client } from '../client.js';
 import { HostError } from '../errors.js';
+import type { GuestPreview } from './preview.js';
 
 import type { SessionsService } from '../sessions/sessions-service.js';
 import type { GuestLifecycle } from './lifecycle.js';
@@ -36,7 +37,7 @@ const conversationReply = (raw: unknown): GuestServerMessage => {
 };
 
 /** Host authority; neither invitation URLs nor PSKs are retained here. */
-export function createGuestAccess(options: { home?: string; timeoutMs?: number; sessions?: Pick<SessionsService, 'guestAvailability' | 'createGuest' | 'verifyGuest'>; conversation?: GuestConversation; lifecycle?: Pick<GuestLifecycle, 'revoke' | 'status' | 'finish'>; recoveryReady?: () => boolean; recoveryPending?: () => boolean; verifyPreparedFixture?: (ref: SessionRef) => void | Promise<void>; audit?: (outcome: string, admissionId: string) => void } = {}) {
+export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start' | 'stop' | 'status'>; home?: string; timeoutMs?: number; sessions?: Pick<SessionsService, 'guestAvailability' | 'createGuest' | 'verifyGuest' | 'resumeGuest'>; conversation?: GuestConversation; lifecycle?: Pick<GuestLifecycle, 'revoke' | 'status' | 'finish'>; recoveryReady?: () => boolean; recoveryPending?: () => boolean; verifyPreparedFixture?: (ref: SessionRef) => void | Promise<void>; audit?: (outcome: string, admissionId: string) => void } = {}) {
   const verify = (ref: SessionRef) => {
     if (options.recoveryReady?.() === false) throw unavailable();
     if (options.verifyPreparedFixture) return options.verifyPreparedFixture(ref);
@@ -237,6 +238,16 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
       const schema = guestOwnerMethodSchemas[method];
       const parsed = schema.safeParse(raw);
       if (!parsed.success) throw new HostError('bad_request', 'Invalid guest request');
+      if (method === 'guest.preview.status' || method === 'guest.preview.stop' || method === 'guest.preview.start') {
+        if (!options.preview) throw unavailable();
+        if (method === 'guest.preview.start') {
+          if (options.recoveryReady?.() === false) throw unavailable();
+          const input = guestOwnerMethodSchemas[method].parse(raw);
+          return options.preview.start(input.ref, input.port, input.copyDependencies);
+        }
+        const { ref } = guestOwnerMethodSchemas[method].parse(raw);
+        return method === 'guest.preview.stop' ? options.preview.stop(ref) : options.preview.status(ref);
+      }
       if (method === 'guest.browser.verify') {
         const { grant } = guestOwnerMethodSchemas[method].parse(raw);
         try {
@@ -263,17 +274,20 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         const status = method === 'guest.sessions.status' ? options.lifecycle.status(ref) : await options.lifecycle.finish(ref);
         return { ...status, presence: presence(ref) };
       }
+      if (method === 'guest.sessions.resume') {
+        if (options.recoveryReady?.() === false) throw unavailable();
+        if (!options.sessions) throw unavailable();
+        const { ref } = guestOwnerMethodSchemas[method].parse(raw);
+        return { ref: await options.sessions.resumeGuest(ref) };
+      }
       if (method === 'guest.chat.request') {
         const { ref, message, expectedPhase } = guestOwnerMethodSchemas[method].parse(raw);
         const target = resolve(ref);
         const history = message.type === 'chat.history' || message.type === 'guest.resume' || message.type === 'attachment.get';
-        const revoked = target.store.state().state === 'revoked';
-        const continuation = !history && revoked ? options.lifecycle?.status(ref).continuation : undefined;
-        if (continuation?.available === false) throw new HostError('conflict', continuation.reason ?? 'This CLI cannot be continued safely');
-        const privateContinuation = continuation?.available === true;
-        if (!history && !privateContinuation) { const checked = verify(ref); if (checked) await checked; }
+        if (!history && ['revoked', 'closed'].includes(target.store.state().state)) throw new HostError('conflict', 'Guest access has ended; finish the session before resuming it');
+        if (!history) { const checked = verify(ref); if (checked) await checked; }
         const result = options.conversation ? await options.conversation.request(target.ref, message, undefined, expectedPhase) : fixtureReply(message);
-        if (!history && !privateContinuation) { const deliveryCheck = verify(ref); if (deliveryCheck) await deliveryCheck; }
+        if (!history) { const deliveryCheck = verify(ref); if (deliveryCheck) await deliveryCheck; }
         if (findGuestSession(ref)?.instanceId !== target.ref.instanceId) throw unavailable();
         return conversationReply(result);
       }
@@ -284,6 +298,7 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
         const store = createGuestStore(prepared);
         const a = store.currentAdmission();
         if (!a) return { state: 'none' };
+        if (store.state().state === 'prepared' && a.state === 'revoked') return { state: 'none' };
         const state = a.expiresAt <= Date.now() ? 'expired' : a.state === 'revoked' ? 'revoked' : a.guestKey ? store.state().state === 'shared' ? 'active' : 'pending' : routes.get(a.admissionId)?.confirmed ? 'invited' : 'replacement_required';
         return { ...routeFields(a), state, guestName: a.guestName };
       }
@@ -291,6 +306,7 @@ export function createGuestAccess(options: { home?: string; timeoutMs?: number; 
       if (method === 'guest.invite.revoke') {
         const a = target.store.currentAdmission();
         revoke(target);
+        await options.preview?.stop(target.ref);
         if (a) { remove({ ...target, admission: a }); audit('revoked', a.admissionId); }
         return { ok: true };
       }

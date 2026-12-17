@@ -77,7 +77,7 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
   const canDeliver = (id: string): boolean => {
     try {
       const turn = current();
-      if (turn?.id !== id || !['sending', 'submitted'].includes(turn.outcome) || store.state().state === 'closed') return false;
+      if (turn?.id !== id || !['sending', 'submitted'].includes(turn.outcome) || ['closed', 'revoked'].includes(store.state().state) || store.operation()) return false;
       if (turn.author.kind === 'guest') {
         const admission = store.currentAdmission();
         if (!admission?.guestKey || store.state().state !== 'shared') return false;

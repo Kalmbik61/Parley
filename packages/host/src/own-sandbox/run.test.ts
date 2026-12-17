@@ -32,6 +32,20 @@ import {
 const exec = promisify(execFile);
 
 describe('отдельный допуск guest', () => {
+  it.each(['wrong-provider', 'wrong-command', 'missing-password'])('rejects an OpenCode IPC port before preparation: %s', async problem => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'guest-opencode-refused-'));
+    const startProxy = vi.fn();
+    try {
+      const port = 34567;
+      const adapter = { ...claudeTokenAdapter, provider: problem === 'wrong-provider' ? 'claude' : 'opencode', signals: 'guest-acp' as const, secretEnv: ['OPENCODE_PASSWORD'] };
+      await expect(prepareOwnSandboxRun({ guest: { readOnly: true, openCodePort: port }, adapter, clonePath: path.join(root, 'clone'), projectPath: root,
+        hostPort: 1, headless: true, inherited: {}, planEnv: problem === 'missing-password' ? {} : { OPENCODE_PASSWORD: 'synthetic-private-password-0123456789' },
+        cli: '/bin/sh', args: problem === 'wrong-command' ? ['acp'] : ['serve', '--stdio', '--hostname', '127.0.0.1', '--port', String(port)], startProxy,
+      })).rejects.toThrow('OpenCode IPC');
+      expect(startProxy).not.toHaveBeenCalled(); expect(await fs.readdir(root)).toEqual([]);
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
+  });
+
   it('непроверенный адаптер и неизвестный CLI отказывают; подготовка не создаёт state и прокси', async () => {
     const root = await fs.mkdtemp(path.join(tmpdir(), 'guest-refused-'));
     const startProxy = vi.fn();

@@ -110,7 +110,7 @@ export function createGuestAttachmentStore(ref: GuestSessionRef, options: {
       if (row.status === 'cancelled' || publishedIds.has(row.id)) continue;
       let denied = false;
       if (row.guest) { try { store.resume(row.guest.proof, row.guest.guestKey); } catch { denied = true; } }
-      if (input.allDrafts || state === 'closed' || state === 'revoked' && !row.privateAfterRevoke || denied || row.expiresAt <= now()) discard(row);
+      if (input.allDrafts || state === 'closed' || state === 'revoked' || denied || row.expiresAt <= now()) discard(row);
     }
     const files = new Set(all.filter(row => row.status !== 'cancelled').map(row => `${row.storageKey}.bin`));
     for (const name of readdirSync(root())) {
@@ -123,7 +123,7 @@ export function createGuestAttachmentStore(ref: GuestSessionRef, options: {
       try { store.resume(guest.proof, guest.guestKey); } catch (error) { cleanup(); throw error; }
       if (store.state().state !== 'shared') fail('not-shared');
     }
-    if (writing && store.state().state === 'closed') fail('closed');
+    if (writing && (['closed', 'revoked'].includes(store.state().state) || store.operation())) fail('closed');
   };
   const bytesFor = (row: Upload) => {
     if (row.status === 'cancelled') fail('cancelled');

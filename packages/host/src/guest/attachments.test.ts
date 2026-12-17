@@ -168,9 +168,7 @@ it('revokes guest delivery and removes all drafts without losing published mater
   await expect(files.request(get('owner-draft'))).rejects.toThrow();
   expect(await files.request(get('shared'))).toMatchObject({ size: 15 });
   await expect(files.request({ type: 'attachment.cancel', attachmentId: 'shared' })).rejects.toThrow();
-  const continued = await upload('private-continuation', Buffer.from('owner continues'));
-  await publish(continued, ['private-continuation'], undefined, 'private');
-  expect(await continued.request(get('private-continuation'))).toMatchObject({ size: 15 });
+  await expect(upload('private-continuation', Buffer.from('owner continues'))).rejects.toThrow();
 });
 
 it('checks the full session, admission and authenticated key for every operation', async () => {
@@ -310,8 +308,7 @@ it('never gives a revoked guest turn new file locators', async () => {
   expect(await files.request(get('shared'))).toMatchObject({ size: 15 });
 });
 
-it('clears private continuation drafts when result capture closes the session', async () => {
-  store().revoke();
+it('clears owner preparation drafts when result capture closes the session', async () => {
   const files = await upload('private-draft', Buffer.from('owner draft'));
   store().beginResultCapture(path.join(root, 'synthetic-copy'));
   files.cleanup();

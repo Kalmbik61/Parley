@@ -576,6 +576,22 @@ export const MIGRATIONS: readonly MigrationStep[] = [
       FOREIGN KEY(instance_id, message_seq) REFERENCES guest_messages(instance_id, seq) ON DELETE CASCADE);
     `);
   } },
+  // 27: новый раунд гостевой сессии после Finish (G26). Граница раунда скрывает старые ходы и реплики
+  // новому гостю; результаты прошлых раундов сохраняются, а не перезаписываются.
+  { version: 27, up: (db) => {
+    if (!db.prepare('PRAGMA table_info(guest_sessions)').all().some(row => row['name'] === 'round_seq')) {
+      db.exec('ALTER TABLE guest_sessions ADD COLUMN round_seq INTEGER');
+    }
+    if (!db.prepare('PRAGMA table_info(guest_sessions)').all().some(row => row['name'] === 'previous_results_json')) {
+      db.exec("ALTER TABLE guest_sessions ADD COLUMN previous_results_json TEXT NOT NULL DEFAULT '[]'");
+    }
+  } },
+  // 28: владение Finish/Close/Resume и снимок незавершённого Resume переживают рестарт Host.
+  { version: 28, up: (db) => {
+    if (!db.prepare('PRAGMA table_info(guest_sessions)').all().some(row => row['name'] === 'operation_json')) {
+      db.exec('ALTER TABLE guest_sessions ADD COLUMN operation_json TEXT');
+    }
+  } },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

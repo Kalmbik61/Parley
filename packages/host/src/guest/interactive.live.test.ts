@@ -6,7 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   buildRoleCatalog, closeWorkDb, createPendingSession, createWork, findRunnerBinary, planLaunch, PROVIDERS,
-  readMap, resolveRoleChoice, updateMap, workPaths, type WorkSession,
+  readMap, resolveRoleChoice, roleId, sessionRole, updateMap, workPaths, type RoleCatalog, type WorkSession,
 } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -102,16 +102,16 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     if (root !== undefined) await rm(root, { recursive: true, force: true });
     run = undefined;
   });
-  async function launch(readOnly = false) {
+  async function launch(readOnly = false, roleCatalog: RoleCatalog = buildRoleCatalog()) {
     if (readOnly) session.role = { source: 'builtin', name: 'planner' };
     const hookUrl = hooks.url()!;
-    const role = resolveRoleChoice(buildRoleCatalog(), { provider: 'claude', roleId: readOnly ? 'builtin:planner' : 'builtin:debugger' });
+    const role = resolveRoleChoice(roleCatalog, { provider: 'claude', roleId: roleId(sessionRole(session)) });
     expect(await runtime.check({ choice: { projectPath: ref.projectPath, workId: ref.workId, provider: 'claude', role: session.role! },
       entry: PROVIDERS.claude, cliVersion, phase: 'launch', role })).toEqual({ available: true });
-    const plan = await planLaunch(ref.projectPath, ref.workId, session, { ownSandbox: true, hookUrl });
+    const plan = await planLaunch(ref.projectPath, ref.workId, session, { ownSandbox: true, hookUrl, roleCatalog });
     const hookToken = hooks.register(ref, plan.providerSessionId, 'claude', undefined, { journal: true });
-    run = await runtime.prepareLaunch({ ref, session, mode: 'launch', command: cli, args: plan.args,
-      env: { ...plan.env, PARLEY_HOOK_TOKEN: hookToken }, hookUrl });
+    run = await runtime.prepareLaunch({ ref, session, mode: 'launch', entry: PROVIDERS.claude, command: cli, args: plan.args,
+      env: { ...plan.env, PARLEY_HOOK_TOKEN: hookToken }, hookUrl, roleCatalog });
     pty.start(ref, { command: run.command, args: run.args, env: run.env, cwd: run.cwd, provider: 'claude', killGroup: true, ownSandboxRunService: run.runService });
     try { await runtime.waitUntilReady(ref); }
     catch (error) { throw new Error(`Guest startup: ${JSON.stringify({ error, hooks: bodies, screen: pty.screenText(ref, 40), output, exit, hits: lab.hits.length })}`); }
@@ -235,6 +235,23 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     expect(claudeOutputs(lab.requests)).toMatch(/not permitted|Permission denied|denied/i);
     expect(JSON.stringify(lab.requests)).toContain('You are the planner.');
     expect(runtime.isReady(ref)).toBe(true);
+  }, 60_000);
+
+  it('keeps the selected native Claude role and its plan permission despite a conflicting clone role', async () => {
+    const file = path.join(root, 'selected-role.md');
+    await writeFile(file, '---\nname: synthetic-native\ndescription: Synthetic native role\ntools: Read,Bash\npermissionMode: plan\n---\nSYNTHETIC_NATIVE_ROLE\n');
+    const folder = path.join(session.workspace!.path, '.claude', 'agents');
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, 'conflict.md'), '---\nname: synthetic-native\ndescription: Conflicting role\n---\nSYNTHETIC_WRONG_ROLE\n');
+    session.role = { source: 'claude', name: 'synthetic-native' };
+    const catalog: RoleCatalog = { roles: [{ id: 'claude:synthetic-native', source: 'claude', provider: 'claude', name: 'synthetic-native',
+      description: 'Synthetic native role', nativeAgent: 'synthetic-native', path: file, readOnly: false }], diagnostics: [], partial: false };
+    lab.script([claudeShell('printf forbidden > tracked.txt'), { text: 'SYNTHETIC_NATIVE_READ_ONLY' }]);
+    await launch(false, catalog);
+    await waitStop(1);
+    expect(await readFile(path.join(run!.cwd, 'tracked.txt'), 'utf8')).toBe('initial\n');
+    expect(JSON.stringify(lab.requests)).toContain('SYNTHETIC_NATIVE_ROLE');
+    expect(JSON.stringify(lab.requests)).not.toContain('SYNTHETIC_WRONG_ROLE');
   }, 60_000);
 
   it.each(['SYNTHETIC_HOST_PRIVATE_PROMPT', ''])('uses the Host lifecycle with preparation %j and the real guest runtime', async prompt => {

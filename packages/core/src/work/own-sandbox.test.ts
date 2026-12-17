@@ -64,6 +64,37 @@ describe('ownSandboxProfile: сборка (без sandbox-exec)', () => {
     expect(debuggerRun.argv.join('\n')).toContain('a write into the copy was refused');
   });
 
+  it('guest preview: только точный loopback-порт, без Host, proxy, входа и доступа к guest-input', async () => {
+    const dirs = await layout(root);
+    const sandbox = await ownSandboxProfile(input(dirs, { guest: { readOnly: false, previewPort: 5173, previewSocket: path.join(root, 'site.sock') } }));
+    expect(sandbox.argv).toContain('PREVIEW_PORT=5173');
+    expect(sandbox.text).toContain('(deny network-bind (local ip "*:*"))');
+    expect(sandbox.text).toContain('(deny network-inbound (local ip "*:*"))');
+    expect(sandbox.text).toContain('(deny network-outbound (remote ip "*:*"))');
+    expect(sandbox.text).toContain('(allow network-bind (local unix-socket (literal (param "PREVIEW_SOCKET"))))');
+    expect(sandbox.text).not.toContain('(param "HOST_PORT")');
+    expect(sandbox.text).not.toContain('(param "PROXY_PORT")');
+    expect(sandbox.text).not.toContain('(subpath (param "GUEST_INPUT"))');
+    await expect(ownSandboxProfile(input(dirs, { guest: { readOnly: false, previewPort: 65536 } }))).rejects.toThrow('previewPort');
+  });
+
+  it('guest OpenCode serve: отдельный точный bind/inbound без outbound и несовместимых режимов', async () => {
+    const dirs = await layout(root);
+    const settings = { guest: { readOnly: false, openCodePort: 5174 }, cli: '/installed/opencode', args: ['serve', '--hostname', '127.0.0.1', '--port', '5174'] };
+    const sandbox = await ownSandboxProfile(input(dirs, settings));
+    expect(sandbox.argv).toContain('OPEN_CODE_PORT=5174');
+    expect(sandbox.text).toContain('(allow network-bind (local ip (string-append "localhost:" (param "OPEN_CODE_PORT"))))');
+    expect(sandbox.text).toContain('(allow network-inbound (local ip (string-append "localhost:" (param "OPEN_CODE_PORT"))))');
+    expect(sandbox.text).not.toContain('(allow network-outbound (remote ip (string-append "localhost:" (param "OPEN_CODE_PORT"))))');
+    expect((await ownSandboxProfile(input(dirs, { guest: { readOnly: false } }))).text).not.toContain('OPEN_CODE_PORT');
+    for (const openCodePort of [1023, 65536, 5174.5, 4100, 4101]) {
+      await expect(ownSandboxProfile(input(dirs, { ...settings, guest: { readOnly: false, openCodePort } }))).rejects.toThrow('openCodePort');
+    }
+    for (const over of [{ cli: '/installed/another-cli' }, { args: ['run'] }, { providerPort: 4444 }, { guest: { readOnly: false, openCodePort: 5174, previewPort: 5173, previewSocket: path.join(root, 'site.sock') } }]) {
+      await expect(ownSandboxProfile(input(dirs, { ...settings, ...over }))).rejects.toThrow('openCodePort');
+    }
+  });
+
   it('guest: широкий allow не открывает дом, попытку или проект; формат роли проверяется', async () => {
     const dirs = await layout(root);
     const project = path.join(root, 'project');

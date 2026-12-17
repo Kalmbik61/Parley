@@ -207,7 +207,7 @@ import { admitSwarmSession, swarmBudgetRefusal, swarmMemberRefusal } from '../sw
 import type { SwarmSpawn } from '../swarms/spawn.js';
 import { createSkillInstaller } from './agent-skills.js';
 import { findInterrupted } from './interrupted.js';
-import { createGuestSession, guestAvailability, guestRole, guestUnavailable, verifyGuestSession, type GuestSessionRuntime } from '../guest/session.js';
+import { createGuestSession, guestAvailability, guestRole, guestUnavailable, resumeGuestSession, verifyGuestSession, type GuestSessionRuntime } from '../guest/session.js';
 import { guestCopyPath } from '../guest/lifecycle.js';
 import { reapOwnSandbox } from '../pty/own-reaper.js';
 import type { GuestSessionRef } from '@parley/core';
@@ -414,6 +414,7 @@ export interface SessionsService {
   create(input: CreateSessionInput): Promise<CreatedSession>;
   guestAvailability(input: GuestSessionChoice): Promise<GuestSessionAvailability>;
   createGuest(input: GuestSessionCreate): Promise<SessionRef>;
+  resumeGuest(ref: SessionRef): Promise<SessionRef>;
   verifyGuest(ref: SessionRef): Promise<void>;
   /** Fail closed unless the current and previous Host's sandbox writers are proved absent. */
   stopGuestWriters(ref: GuestSessionRef): Promise<void>;
@@ -1355,6 +1356,7 @@ export function createSessionsService(
     await afterSweep(ref);
     const preparedGuest = findGuestSession(ref);
     if (preparedGuest && createGuestStore(preparedGuest).state().state === 'closed') throw guestUnavailable('Finish has closed this guest session');
+    if (preparedGuest && createGuestStore(preparedGuest).operation() && !guestCreating.has(key)) throw guestUnavailable('A guest lifecycle operation is in progress');
     if (launching.has(key) || closing.has(key) || grokTransfers.has(key)) return { outcome: 'started' };
     const live = pty.get(ref);
     if (live !== undefined) {
@@ -1591,7 +1593,8 @@ export function createSessionsService(
       let trusted = false;
       // Qwen Code has folder trust off by default (Q10): no consent screen to replace.
       // Codex под общей песочницей (12.7) доверяет только папке копии, из своего `config.toml`: спрашивать не о чем.
-      if (sandboxAdapter === undefined && byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })) {
+      // Guest trust is confined to its verified clone; its runtime never grants trust to the source folder.
+      if (!guest && sandboxAdapter === undefined && byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })) {
         trusted = await timer.step('trust', () => isTrusted(ref.projectPath));
         if (!trusted && scheduled) throw new ScheduledBoardStartRefused(hostText('scheduledSessionTrust'));
         if (!trusted && feed.consents !== undefined) {
@@ -1827,6 +1830,7 @@ export function createSessionsService(
       }
 
       const { hookUrl, codexHookCommand, packetBridge } = await timer.step('hooks', async () => {
+        if (guest) return { hookUrl: hooks?.url() ?? undefined, codexHookCommand: undefined, packetBridge: undefined };
         // Codex под общей песочницей хуков не получает (им нужно доверие человека): сигналы — терминал и журнал.
         // Kimi в режиме `-p` хуков не зовёт: сигналы — его журнал (`kimi-run.ts`).
         if (sandboxAdapter?.signals === 'codex-bridge' || sandboxAdapter?.signals === 'kimi-wire') return { hookUrl: undefined, codexHookCommand: undefined, packetBridge: undefined };
@@ -2030,6 +2034,7 @@ export function createSessionsService(
           {
             // Общая песочница: журнал событий за процесс CLI пишет хост (`hook-journal.ts`).
             ...(sandboxAdapter === undefined && !guest ? {} : { journal: true as const }),
+            ...(guest ? { guest: true as const } : {}),
             ...(entry.custom?.toolsUpFront === true ? { holdFirstTurn: true as const } : {}),
           },
         );
@@ -2197,11 +2202,14 @@ export function createSessionsService(
             const preparing = new Promise<void>(resolve => { ownStartEnded = resolve; });
             ownStarts.add(preparing);
             void preparing.then(() => ownStarts.delete(preparing));
-            sandboxRun = await feed.guestRuntime!.prepareLaunch({ ref, session, mode, command, args, env, hookUrl });
+            sandboxRun = await feed.guestRuntime!.prepareLaunch({ ref, session, mode, entry, command, args, env, hookUrl,
+              providerSessionId: plan.providerSessionId, ...(roleCatalog === undefined ? {} : { roleCatalog }) });
             ownSandboxRuns.set(key, sandboxRun);
-            const root = claudeTokenAdapter.feedRoot({ state: sandboxRun.state, home: path.join(sandboxRun.state, STATE_HOME_DIR) });
-            ownFeeds.set(key, { root, unwatch: activity.watchOwnRoot(root) });
-            ownTokenRuns.add(key);
+            if (sandboxRun.process === undefined) {
+              const root = claudeTokenAdapter.feedRoot({ state: sandboxRun.state, home: path.join(sandboxRun.state, STATE_HOME_DIR) });
+              ownFeeds.set(key, { root, unwatch: activity.watchOwnRoot(root) });
+              ownTokenRuns.add(key);
+            }
             await verifyGuestSession(ref, guestChecks, 'launch', !guestCreating.has(key));
             if (stoppedWhileStarting.has(key) || closing.has(key)) throw guestUnavailable('Guest startup was stopped');
             command = sandboxRun.command;
@@ -2299,7 +2307,7 @@ export function createSessionsService(
           }
           refuseShuttingDown();
           const spawned = pty.start(ref, {
-            ...(grokOpened === undefined ? {} : { process: grokOpened.process }),
+            ...(sandboxRun?.process === undefined ? grokOpened === undefined ? {} : { process: grokOpened.process } : { process: sandboxRun.process }),
             ...(kimiBinding === undefined ? {} : { kimiNative: true }),
             // Сессия `own`: остановка — всей группой процессов (`PtyLaunch.killGroup`).
             ...(isOwnSession(session) || guest ? { killGroup: true as const } : {}),
@@ -2556,9 +2564,8 @@ export function createSessionsService(
     async check(choice: GuestSessionChoice, phase: 'create' | 'launch' | 'invite') {
       refuseShuttingDown();
       const entry = await readyProvider(choice.provider, true);
-      if (!isClaudeCode(entry)) throw guestUnavailable('This provider has no verified interactive guest adapter');
       const cliVersion = feed.providerVersions === undefined ? null : await feed.providerVersions.fresh(entry.runner.command);
-      if (cliVersion === null || await feedHookUrl(choice.provider) === undefined) throw guestUnavailable('Chat is unavailable for this provider version');
+      if (cliVersion === null) throw guestUnavailable('Chat is unavailable for this provider version');
       const role = await prepareSessionRole(choice.projectPath, entry, {
         roleId: roleId(guestRole(choice)), provider: choice.provider, mode: 'create',
         ...(choice.model === undefined ? {} : { model: choice.model }),
@@ -2568,6 +2575,7 @@ export function createSessionsService(
       if (!feed.guestRuntime) throw guestUnavailable('The isolated interactive guest adapter is not ready');
       const readiness = await feed.guestRuntime.check({ choice, phase, entry, cliVersion, role });
       if (!readiness.available) throw guestUnavailable(readiness.reason);
+      if (hooks?.url() == null) throw guestUnavailable('Chat is unavailable without the local authenticated receiver');
     },
   };
 
@@ -3692,7 +3700,14 @@ export function createSessionsService(
 
   async function close(ref: SessionRef, by?: 'human'): Promise<void> {
     const current = (await readMap(ref.projectPath, ref.workId)).sessions.find(s => s.id === ref.sessionId);
-    if (findGuestSession(ref) || current && isGuestSession(current)) throw guestUnavailable('Use guest.sessions.finish to preserve the guest history and result');
+    const guest = findGuestSession(ref);
+    const guestStore = guest ? createGuestStore(guest) : undefined;
+    let guestCloseToken: string | undefined;
+    if (guest) {
+      // G26: a finished guest card is closed like an ordinary one; the preserved result and history stay.
+      try { guestCloseToken = guestStore!.claimOperation('close'); }
+      catch { throw guestUnavailable('Finish and preserve the guest result before closing the session; another lifecycle operation may be in progress'); }
+    } else if (current && isGuestSession(current)) throw guestUnavailable('The guest result must remain available for recovery');
     const key = refKey(ref);
     closing.add(key);
     try {
@@ -3709,6 +3724,7 @@ export function createSessionsService(
       kimiClaims.delete(key);
     } finally {
       closing.delete(key);
+      if (guestCloseToken) guestStore!.releaseOperation(guestCloseToken);
     }
     if (by === 'human') await endings?.closedByHuman(ref);
   }
@@ -3800,13 +3816,21 @@ export function createSessionsService(
       },
     }),
     verifyGuest: async ref => { await verifyGuestSession(ref, guestChecks); },
+    resumeGuest: ref => resumeGuestSession(ref, {
+      ...guestChecks, stop, waitUntilReady: ref => feed.guestRuntime!.waitUntilReady(ref), reapFailure: ref => ownReapFailures.get(refKey(ref)) ?? null,
+      launch: async (ref, mode) => {
+        const key = refKey(ref);
+        guestCreating.add(key);
+        try { return await launch(ref, mode); } finally { guestCreating.delete(key); }
+      },
+    }),
     async stopGuestWriters(ref) {
       const key = refKey(ref);
       const copy = guestCopyPath(ref);
       if (createGuestStore(ref).state().state !== 'closed') throw guestUnavailable('The guest write gate is still open');
       closing.add(key);
       try {
-        stoppedWhileStarting.add(key);
+        if (launching.has(key)) stoppedWhileStarting.add(key);
         await stop(ref);
         if (launching.has(key) || pty.get(ref) !== undefined || ownSandboxRuns.has(key) || feed.guestRuntime?.hasRun?.(ref) === true) throw guestUnavailable('Guest writers are still active');
         // Derive the same run label even when a previous capture already removed the attempt.
@@ -3816,11 +3840,8 @@ export function createSessionsService(
         if (!reaped.ok) { ownReapFailures.set(key, reaped.error); throw guestUnavailable('Guest writers could not be reaped'); }
         ownReapFailures.delete(key);
         if (launching.has(key) || pty.get(ref) !== undefined || feed.guestRuntime?.hasRun?.(ref) === true) throw guestUnavailable('Guest writers are still active');
-        await updateMap(ref.projectPath, ref.workId, map => {
-          const session = map.sessions.find(s => s.id === ref.sessionId);
-          if (!session || findGuestSession(ref)?.instanceId !== ref.instanceId) throw guestUnavailable('The guest instance changed during stop');
-          if (session.lifecycle !== 'closed') transitionSession(map, ref.sessionId, 'closed');
-        });
+        // G26: Finish closes the guest card (map marker via the store trigger), not the session lifecycle;
+        // the owner closes the card manually, and Resume reopens it from the preserved result.
       } finally { closing.delete(key); }
     },
     grokSetOwner,

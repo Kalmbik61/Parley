@@ -1,8 +1,8 @@
-import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
-  buildRoleCatalog, claudeTokenAdapter, createPendingSession, createWork, planLaunch, PROVIDERS,
+  accountProviderEntry, buildRoleCatalog, claudeTokenAdapter, createPendingSession, createWork, planLaunch, PROVIDERS, workSettingsJson,
   readMap, resolveRoleChoice, updateMap, closeWorkDb,
 } from '@parley/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -36,6 +36,14 @@ beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'guest-interactive-'));
   const projectPath = path.join(root, 'project');
   await mkdir(projectPath);
+  const native = path.join(root, 'user-home');
+  for (const folder of ['.codex', '.kimi-code/credentials', '.qwen', '.grok', '.local/share/opencode']) await mkdir(path.join(native, folder), { recursive: true });
+  await writeFile(path.join(native, '.codex/auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'synthetic-codex-key' }));
+  await writeFile(path.join(native, '.kimi-code/region'), 'mainland-cn');
+  await writeFile(path.join(native, '.kimi-code/credentials/kimi-code.json'), JSON.stringify({ access_token: 'synthetic-access', refresh_token: 'synthetic-refresh', expires_at: Date.now() / 1000 + 3600, expires_in: 3600 }));
+  await writeFile(path.join(native, '.qwen/subscription_credentials.json'), JSON.stringify({ baseUrl: 'https://auth.qwen.ai', tokens: { access_token: 'synthetic-access', refresh_token: 'synthetic-refresh', expiresAt: Date.now() + 3600000 } }));
+  await writeFile(path.join(native, '.grok/auth.json'), '{"access_token":"synthetic-access"}');
+  await writeFile(path.join(native, '.local/share/opencode/auth.json'), '{"openai":{"type":"api","key":"synthetic-key"}}');
   vi.stubEnv('PARLEY_HOME', path.join(root, 'home'));
   vi.stubEnv('PARLEY_CLAUDE_BIN', process.execPath);
   const work = await createWork(projectPath, { title: 'Synthetic' });
@@ -52,7 +60,7 @@ beforeEach(async () => {
   const session = (await readMap(projectPath, work.work.id)).sessions[0]!;
   const hookUrl = 'http://127.0.0.1:12345/hooks';
   const plan = await planLaunch(projectPath, work.work.id, session, { ownSandbox: true, hookUrl });
-  input = { ref: { projectPath, workId: work.work.id, sessionId }, session, mode: 'launch', command: process.execPath,
+  input = { ref: { projectPath, workId: work.work.id, sessionId }, session, mode: 'launch', entry: PROVIDERS.claude, command: process.execPath,
     args: plan.args, env: { ...process.env, ...plan.env, PARLEY_HOOK_TOKEN: 'synthetic-hook-token' }, hookUrl };
   check = { choice: { projectPath, workId: work.work.id, provider: 'claude', role: session.role! }, phase: 'create',
     entry: PROVIDERS.claude, cliVersion: '2.1.347', role: resolveRoleChoice(buildRoleCatalog(), { provider: 'claude', roleId: 'builtin:debugger' }) };
@@ -61,21 +69,44 @@ beforeEach(async () => {
   sandboxProblem.mockResolvedValue(null);
 });
 afterEach(async () => { closeWorkDb(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
-const runtime = (extra = {}) => createGuestInteractiveRuntime({ gate, readToken: async () => token, prepare, sandboxProblem, readyTimeoutMs: 20, ...extra });
+const runtime = (extra = {}) => createGuestInteractiveRuntime({ gate, home: path.join(root, 'user-home'), readToken: async () => token, prepare, sandboxProblem, readyTimeoutMs: 20, ...extra });
 
-it.each(['2.1.347', '2.1.348', '2.1.350'])('requires both sandbox gates, a verified CLI %s, role and separate token', async cliVersion => {
+it.each(['2.1.347', '2.1.348', '2.1.350', '2.1.351'])('requires both sandbox gates, a verified CLI %s, role and separate token', async cliVersion => {
   check = { ...check, cliVersion };
   expect(await runtime().check(check)).toEqual({ available: true });
   expect(sandboxProblem).toHaveBeenCalledWith({ adapter: claudeTokenAdapter, cli: process.execPath });
-  for (const cliVersion of [null, '', '2.1.346', '2.1.349', '2.1.351', '2.1.348-beta', '2.1.350-beta']) {
+  for (const cliVersion of [null, '', '2.1.346', '2.1.349', '2.1.352', '2.1.348-beta', '2.1.350-beta']) {
     expect(await runtime().check({ ...check, cliVersion })).toMatchObject({ available: false, reason: expect.stringContaining('2.1.347') });
   }
-  expect(await runtime().check({ ...check, entry: PROVIDERS.glm })).toMatchObject({ available: false });
-  expect(await runtime().check({ ...check, role: resolveRoleChoice(buildRoleCatalog(), { roleId: 'builtin:executor', provider: 'claude' }) })).toMatchObject({ available: false });
+  // Читающая роль из штатного каталога — допустима, как и любая переносимая; родная роль CLI — нет.
+  expect(await runtime().check({ ...check, role: resolveRoleChoice(buildRoleCatalog(), { roleId: 'builtin:executor', provider: 'claude' }) }))
+    .toMatchObject({ available: true });
+  expect(await runtime().check({ ...check, role: { ...check.role, nativeAgent: 'synthetic-native-agent' } }))
+    .toMatchObject({ available: false, reason: expect.stringContaining('native CLI agent role') });
   expect(await runtime({ readToken: async () => null }).check(check)).toMatchObject({ available: false, reason: expect.stringContaining('token') });
   expect(await runtime({ gate: { ...gate, probesBlock: async () => 'Synthetic ordinary gate failure' } }).check(check)).toEqual({ available: false, reason: 'Synthetic ordinary gate failure' });
   sandboxProblem.mockResolvedValue('Synthetic guest profile failure');
   expect(await runtime().check(check)).toEqual({ available: false, reason: 'Synthetic guest profile failure' });
+});
+
+it.each([[PROVIDERS.codex, '0.177.1'], [PROVIDERS.kimi, '2.8.1'], [PROVIDERS.qwen, '0.29.6'], [PROVIDERS.grok, '1.0.97'], [PROVIDERS.opencode, '2.0.0']] as const)('uses the %s version gate without a Claude token', async (entry, cliVersion) => {
+  const role = { ...check.role, model: entry.id === 'opencode' ? 'openai/synthetic-model' : null };
+  expect(await runtime({ readToken: async () => null }).check({ ...check, entry, cliVersion, role })).toEqual({ available: true });
+  expect(await runtime().check({ ...check, entry, cliVersion: '0.0.1' })).toMatchObject({ available: false });
+});
+
+it.each([[PROVIDERS.codex, '0.177.1'], [PROVIDERS.kimi, '2.8.1'], [PROVIDERS.qwen, '0.29.6'], [PROVIDERS.grok, '1.0.97']] as const)('%s reports a missing selected sign-in before creating a guest copy', async (entry, cliVersion) => {
+  const result = await runtime({ home: path.join(root, 'missing-native-home') }).check({ ...check, entry, cliVersion });
+  expect(result).toMatchObject({ available: false, reason: expect.stringContaining(entry.label) });
+  expect(prepare).not.toHaveBeenCalled();
+});
+
+it('admits the Claude-with-address family without a subscription token and verifies its adapter', async () => {
+  const glmCheck = { ...check, entry: PROVIDERS.glm, cliVersion: '2.1.347' };
+  expect(await runtime({ readToken: async () => null }).check(glmCheck)).toEqual({ available: true });
+  expect(sandboxProblem).toHaveBeenCalledWith({ adapter: expect.objectContaining({ provider: 'glm', signals: 'http-hooks' }), cli: process.execPath });
+  sandboxProblem.mockResolvedValue('Synthetic guest profile failure');
+  expect(await runtime().check(glmCheck)).toEqual({ available: false, reason: 'Synthetic guest profile failure' });
 });
 
 it('uses the shared token adapter without dontAsk, secrets in env, MCP or broad read roots', async () => {
@@ -91,6 +122,93 @@ it('uses the shared token adapter without dontAsk, secrets in env, MCP or broad 
   await run.finish({ exitCode: 0 });
   await run.finish({ exitCode: 0 });
   expect(finish).toHaveBeenCalledOnce();
+});
+
+it('uses the native Claude file sign-in when no separate agent token is connected', async () => {
+  const home = path.join(root, 'native-user');
+  await mkdir(path.join(home, '.claude'), { recursive: true });
+  await writeFile(path.join(home, '.claude', '.credentials.json'), JSON.stringify({ claudeAiOauth: {
+    accessToken: 'synthetic-native-access-token', refreshToken: 'synthetic-refresh-must-stay-local', expiresAt: Date.now() + 3600000,
+  } }));
+  const agent = runtime({ home, readToken: async () => null });
+  expect(await agent.check(check)).toEqual({ available: true });
+  const run = await agent.prepareLaunch(input);
+  expect(prepared!.token).toBe('synthetic-native-access-token');
+  expect(JSON.stringify(prepared)).not.toContain('synthetic-refresh-must-stay-local');
+  await run.finish({ exitCode: 0 });
+});
+
+it('uses the selected subscription account instead of the separate Claude token', async () => {
+  const entry = accountProviderEntry({ kind: 'claude-account', id: 'custom-synthetic-account', label: 'Synthetic account', link: false }, PROVIDERS, path.join(root, 'profiles'));
+  await mkdir(entry.runner.configDir!, { recursive: true });
+  await writeFile(path.join(entry.runner.configDir!, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'synthetic-selected-account-token',
+    refreshToken: 'synthetic-refresh-must-stay-local', expiresAt: Date.now() + 3600000 } }));
+  const readToken = vi.fn(async () => 'synthetic-wrong-separate-token');
+  const agent = runtime({ home: root, readToken });
+  const args = [...input.args];
+  args[args.indexOf('--settings') + 1] = workSettingsJson({ guest: { readOnly: false }, hookUrl: input.hookUrl, hookTokenEnv: 'PARLEY_HOOK_CAPABILITY' });
+  const run = await agent.prepareLaunch({ ...input, entry, session: { ...input.session, provider: entry.id }, args,
+    env: { PARLEY_HOOK_CAPABILITY: 'synthetic-account-hook' } });
+  expect(readToken).not.toHaveBeenCalled();
+  expect(prepared!.token).toBe('synthetic-selected-account-token');
+  expect(JSON.stringify(prepared)).not.toContain('synthetic-refresh-must-stay-local');
+  await run.finish({ exitCode: 0 });
+});
+
+it('launches the address family with the record key, capability hook token and no subscription token', async () => {
+  const glmSession = { ...input.session, provider: 'glm' as const, role: undefined, model: undefined, effort: undefined };
+  const plan = await planLaunch(input.ref.projectPath, input.ref.workId, glmSession, { ownSandbox: true, hookUrl: input.hookUrl });
+  const glmInput = { ...input, session: glmSession, entry: PROVIDERS.glm, args: plan.args,
+    env: { ...plan.env, PARLEY_HOOK_CAPABILITY: 'synthetic-capability-token',
+      ANTHROPIC_BASE_URL: 'https://api.synthetic.example', ANTHROPIC_AUTH_TOKEN: 'synthetic-address-key-00000000' } };
+  const agent = runtime({ readToken: async () => null });
+  const run = await agent.prepareLaunch(glmInput);
+  expect(prepared).toMatchObject({ adapter: expect.objectContaining({ provider: 'glm' }), guest: { readOnly: false }, hostPort: 12345 });
+  expect(prepared!.token).toBeUndefined();
+  expect(prepared!.planEnv).toEqual({ PARLEY_SESSION_ID: input.ref.sessionId, PARLEY_HOOK_CAPABILITY: 'synthetic-capability-token',
+    ANTHROPIC_BASE_URL: 'https://api.synthetic.example', ANTHROPIC_AUTH_TOKEN: 'synthetic-address-key-00000000' });
+  await run.finish({ exitCode: 0 });
+  // Чужое имя токена хуков не принимается: настройки и окружение должны сойтись.
+  await expect(runtime().prepareLaunch({ ...glmInput, env: { ...glmInput.env, PARLEY_HOOK_CAPABILITY: undefined, PARLEY_HOOK_TOKEN: 'synthetic-wrong-token' } }))
+    .rejects.toMatchObject({ data: { reason: expect.stringContaining('authenticated Chat settings') } });
+});
+
+it('derives the sandbox write gate from the resolved role, not a role name', async () => {
+  const plannerSession = { ...input.session, role: { source: 'builtin' as const, name: 'planner' } };
+  const plan = await planLaunch(input.ref.projectPath, input.ref.workId, plannerSession, { ownSandbox: true, hookUrl: input.hookUrl });
+  await runtime().prepareLaunch({ ...input, session: plannerSession, args: plan.args });
+  expect(prepared).toMatchObject({ guest: { readOnly: true } });
+  // Роль без имени (обычный выбор провайдера) пишет.
+  const bareSession = { ...input.session, role: undefined };
+  const barePlan = await planLaunch(input.ref.projectPath, input.ref.workId, bareSession, { ownSandbox: true, hookUrl: input.hookUrl });
+  await runtime().prepareLaunch({ ...input, session: bareSession, args: barePlan.args });
+  expect(prepared).toMatchObject({ guest: { readOnly: false } });
+});
+
+it('uses the working role catalog again when preparing the isolated run', async () => {
+  const role = { id: 'parley:synthetic-reader', name: 'Synthetic reader', description: '', provider: 'claude' as const,
+    readOnly: true, source: 'parley' as const, prompt: 'SYNTHETIC_READ_ONLY_ROLE', tools: [] };
+  const roleCatalog = { roles: [role], diagnostics: [], partial: false };
+  const session = { ...input.session, role: { source: 'parley' as const, name: 'synthetic-reader' } };
+  const plan = await planLaunch(input.ref.projectPath, input.ref.workId, session, { ownSandbox: true, hookUrl: input.hookUrl, roleCatalog });
+  await runtime().prepareLaunch({ ...input, session, args: plan.args, roleCatalog });
+  expect(prepared!.guest).toEqual({ readOnly: true });
+});
+
+it('uses only the selected native Claude definition, preserving its read-only tools', async () => {
+  const file = path.join(root, 'selected-role.md');
+  const text = '---\nname: synthetic-reader\ndescription: Synthetic reader\ntools: Read,Grep,Glob\n---\nSYNTHETIC_NATIVE_ROLE\n';
+  await writeFile(file, text);
+  const role = { id: 'claude:synthetic-reader', name: 'synthetic-reader', description: 'Synthetic reader', provider: 'claude' as const,
+    source: 'claude' as const, readOnly: false, path: file, nativeAgent: 'synthetic-reader' };
+  const roleCatalog = { roles: [role], diagnostics: [], partial: false };
+  const session = { ...input.session, role: { source: 'claude' as const, name: 'synthetic-reader' } };
+  const plan = await planLaunch(input.ref.projectPath, input.ref.workId, session, { ownSandbox: true, hookUrl: input.hookUrl, roleCatalog });
+  expect(plan.args[plan.args.indexOf('--agent') + 1]).toBe('synthetic-reader');
+  await runtime().prepareLaunch({ ...input, session, args: plan.args, roleCatalog });
+  const agents = JSON.parse(plan.args[plan.args.indexOf('--agents') + 1]!);
+  expect(agents['synthetic-reader']).toMatchObject({ tools: ['Read', 'Grep', 'Glob'], prompt: 'SYNTHETIC_NATIVE_ROLE\n' });
+  expect(prepared!.guest).toEqual({ readOnly: true });
 });
 
 it('keeps an early private startup hook, waits for readiness and releases it on exit', async () => {

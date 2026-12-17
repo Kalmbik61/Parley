@@ -135,7 +135,14 @@ export function createGuestResultService(deps: {
       const key = JSON.stringify([ref.projectPath, ref.workId, ref.sessionId, ref.instanceId]);
       const pending = finishing.get(key);
       if (pending) return pending;
-      const task = finish(ref).finally(() => { finishing.delete(key); });
+      const store = createGuestStore(ref);
+      let token: string;
+      try {
+        const previous = store.operation();
+        token = previous?.kind === 'finish' ? store.claimRecovery(previous.token) : store.claimOperation('finish');
+      }
+      catch { return Promise.reject(guestUnavailable('Another guest lifecycle operation is in progress')); }
+      const task = finish(ref).finally(() => { finishing.delete(key); store.releaseOperation(token); });
       finishing.set(key, task);
       return task;
     },

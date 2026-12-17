@@ -126,6 +126,13 @@ printf 'THIRD=%s STATE=%s COPY=%s\\n' "$third" "$(/bin/cat "$HOME/remembered")" 
     }
   });
 
+  it('allows /etc metadata needed by Codex without allowing directory contents', async () => {
+    const sandbox = await profile(true, '/usr/bin/stat -f %HT /etc; if /bin/ls /etc/ >/dev/null 2>&1; then exit 1; fi');
+    await writeOwnSandboxProfile(sandbox);
+    const result = await exec(sandbox.argv[0]!, sandbox.argv.slice(1), { cwd: copy, env: { HOME: state, PATH: '/usr/bin:/bin' } });
+    expect(result.stdout.trim()).toMatch(/Symbolic Link|Directory/);
+  });
+
   it('отдельный gate отказывает другой версии CLI', async () => {
     const unverified = path.join(root, 'unverified-cli');
     await fs.writeFile(unverified, '#!/bin/sh\nprintf "2.1.346 (Claude Code)\\n"\n', { mode: 0o700 });

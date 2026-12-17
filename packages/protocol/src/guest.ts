@@ -142,38 +142,57 @@ export type GuestSessionChoice = z.infer<typeof guestSessionChoiceSchema>;
 export type GuestSessionCreate = z.infer<typeof guestSessionCreateSchema>;
 export type GuestSessionAvailability = z.infer<typeof guestSessionAvailabilitySchema>;
 
+const guestResultViewSchema = z.strictObject({ state: z.enum(['none', 'capturing', 'recoverable', 'published', 'empty']),
+  branch: z.string().min(1).max(256).optional(), error: z.string().min(1).max(256).optional(), cleanup: z.enum(['pending', 'done']).optional() });
 export const guestSessionStatusSchema = z.strictObject({
   state: z.enum(['prepared', 'issued', 'pending', 'shared', 'revoked', 'closed']),
   sharedSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
   closedSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
   presence: z.enum(['connected', 'disconnected']).optional(),
-  result: z.strictObject({ state: z.enum(['none', 'capturing', 'recoverable', 'published', 'empty']),
-    branch: z.string().min(1).max(256).optional(), error: z.string().min(1).max(256).optional(), cleanup: z.enum(['pending', 'done']).optional() }),
+  result: guestResultViewSchema,
+  /** The last preserved result of a finished round before the owner resumed the card (G26). */
+  previousResult: guestResultViewSchema.optional(),
   continuation: z.strictObject({ available: z.boolean(), reason: z.string().min(1).max(4096).optional() }),
   interruption: z.strictObject({ turnId: guestOpaqueIdSchema, outcome: z.enum(['sending', 'submitted', 'refused', 'unknown', 'done', 'interrupted', 'requested', 'not-active']) }).optional(),
 });
 
+export const guestPreviewStatusSchema = z.strictObject({
+  state: z.enum(['stopped', 'starting', 'running', 'stopping', 'failed']),
+  detail: z.enum(['external_link', 'hard_link', 'secret_configuration', 'size_limit', 'changed', 'unreadable', 'source_missing']).optional(),
+  url: z.string().max(128).regex(/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/).optional(),
+  reason: z.enum(['unavailable', 'invalid_project', 'no_dev_script', 'dependencies_missing', 'dependencies_unsafe', 'port_in_use', 'startup_failed', 'cleanup_incomplete']).optional(),
+});
+export type GuestPreviewStatus = z.infer<typeof guestPreviewStatusSchema>;
+
 /** Owner only. A prepared local guest record must exist; create/replace await the matching registration ack.
  * The returned URL is ephemeral and must not be broadcast, logged or persisted. Replace is pre-bind only. */
 export const guestOwnerMethodSchemas = {
+  'guest.preview.status': z.strictObject({ ref }),
+  'guest.preview.start': z.strictObject({ ref, port: z.number().int().min(1024).max(65535), copyDependencies: z.boolean().optional() }),
+  'guest.preview.stop': z.strictObject({ ref }),
   'guest.browser.verify': z.strictObject({ grant: guestBrowserGrantSchema, pageId: guestOpaqueIdSchema.optional() }),
   'guest.chat.request': z.strictObject({ ref, message: guestClientMessageSchema, expectedPhase: z.enum(['preparation', 'shared', 'continuation']).optional() }),
   'guest.sessions.availability': guestSessionChoiceSchema,
   'guest.sessions.create': guestSessionCreateSchema,
   'guest.sessions.status': z.strictObject({ ref }),
   'guest.sessions.finish': z.strictObject({ ref }),
+  'guest.sessions.resume': z.strictObject({ ref }),
   'guest.invite.create': prepare,
   'guest.invite.replace': prepare,
   'guest.invite.status': z.strictObject({ ref }),
   'guest.invite.revoke': z.strictObject({ ref }),
 } as const;
 export const guestOwnerResultSchemas = {
+  'guest.preview.status': guestPreviewStatusSchema,
+  'guest.preview.start': guestPreviewStatusSchema,
+  'guest.preview.stop': guestPreviewStatusSchema,
   'guest.browser.verify': z.union([z.strictObject({ ok: z.literal(true), browser: guestBrowserPolicySchema }), failure]),
   'guest.chat.request': guestServerMessageSchema,
   'guest.sessions.availability': guestSessionAvailabilitySchema,
   'guest.sessions.create': z.strictObject({ ref }),
   'guest.sessions.status': guestSessionStatusSchema,
   'guest.sessions.finish': guestSessionStatusSchema,
+  'guest.sessions.resume': z.strictObject({ ref }),
   'guest.invite.create': issued,
   'guest.invite.replace': issued,
   'guest.invite.status': z.union([

@@ -126,25 +126,33 @@ async function assertNoHardlinks(dir: string, top = dir): Promise<void> {
 export async function checkCopySource(input: { projectPath: string; root: string }, run: GitRunner = runGit): Promise<string> {
   return copyBase(hostGit(path.join(input.root, AGENT_COPIES_DIR, 'preflight', 'engine.git'), run), input.projectPath);
 }
-async function copyBase(git: HostGit, projectPath: string): Promise<string> {
+async function copyBase(git: HostGit, projectPath: string, baseOverride?: string): Promise<string> {
   await requireProjectRoot(git, projectPath);
   let base: string;
-  try { base = text(await git(['-C', projectPath, 'rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'])); }
-  catch { throw new OwnCopyError('no-commit', hostText('ownCopyNoCommit', { project: projectPath })); }
+  if (baseOverride !== undefined) {
+    // Resume (G26) bases a new round on the published result commit instead of the moving HEAD.
+    checkObjectId(baseOverride, 'base');
+    try { base = text(await git(['-C', projectPath, 'rev-parse', '--verify', '--end-of-options', `${baseOverride}^{commit}`])); }
+    catch { throw new OwnCopyError('no-commit', hostText('ownCopyNoCommit', { project: projectPath })); }
+  } else {
+    try { base = text(await git(['-C', projectPath, 'rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'])); }
+    catch { throw new OwnCopyError('no-commit', hostText('ownCopyNoCommit', { project: projectPath })); }
+  }
   if ((await git(['-C', projectPath, 'ls-tree', base, '--', TEMP_DIR])).length) {
     throw new OwnCopyError('reserved-path', hostText('ownCopyReserved', { path: TEMP_DIR }));
   }
   return base;
 }
 
-/** Голое `engine.git` с коммитом HEAD проекта и клон из него без жёстких ссылок, отсоединённый на этом коммите. */
+/** Голое `engine.git` с коммитом HEAD проекта и клон из него без жёстких ссылок, отсоединённый на этом коммите.
+ * `base` фиксирует другой коммит проекта (публикация прошлого раунда) вместо HEAD. */
 export async function makeCopy(
-  input: { projectPath: string; root: string; recordId: string; attempt: number }, run: GitRunner = runGit,
+  input: { projectPath: string; root: string; recordId: string; attempt: number; base?: string }, run: GitRunner = runGit,
 ): Promise<OwnCopy> {
   checkIds(input.recordId, input.attempt);
   const { gitDir, attemptDir, clonePath } = copyPaths(input.root, input.recordId, input.attempt);
   const git = hostGit(gitDir, run);
-  const base = await copyBase(git, input.projectPath);
+  const base = await copyBase(git, input.projectPath, input.base);
   if (await exists(attemptDir)) throw new OwnCopyError('copy-exists', `The copy already exists: ${attemptDir}`);
   await fs.mkdir(path.dirname(gitDir), { recursive: true });
   if (!await exists(gitDir)) {

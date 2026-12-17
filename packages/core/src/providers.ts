@@ -998,11 +998,10 @@ export const ownCopyMinVersion = (entry: ProviderEntry): string | null =>
   OWN_COPY_MIN_VERSIONS[ownCopyKind(entry) === 'address' ? 'claude' : entry.id] ?? null;
 
 /**
- * Почему запись нельзя запускать в режиме `own`; `null` — можно. Эталон — запись провайдера из `PROVIDERS` в коде, у своего
- * провайдера с адресом — построенная по его записи: команда, аргументы запуска и продолжения, окружение. У записи с
- * адресом — ещё и сам адрес (`ownProviderHost`). Версия — не ниже `ownCopyMinVersion`.
+ * Почему запись не эталонная без проверки версии: `null` — эталон. То же сравнение, что в `ownCopyBlock`, но без версии CLI —
+ * для точек, где версию проверяет свой допуск (гостевой запуск сверяет её с точным списком проверенных).
  */
-export function ownCopyBlock(entry: ProviderEntry, version: string | null): OwnCopyBlock | null {
+export function ownCopyShapeProblem(entry: ProviderEntry): 'unsupported' | 'custom-command' | 'address' | null {
   const builtin = ownCopyBuiltin(entry);
   if (builtin === null) return 'unsupported';
   if (entry.family !== builtin.family || entry.runner.command !== builtin.runner.command
@@ -1010,6 +1009,17 @@ export function ownCopyBlock(entry: ProviderEntry, version: string | null): OwnC
     return 'custom-command';
   }
   if (ownCopyKind(entry) === 'address' && ownProviderHost(entry) === null) return 'address';
+  return null;
+}
+
+/**
+ * Почему запись нельзя запускать в режиме `own`; `null` — можно. Эталон — запись провайдера из `PROVIDERS` в коде, у своего
+ * провайдера с адресом — построенная по его записи: команда, аргументы запуска и продолжения, окружение. У записи с
+ * адресом — ещё и сам адрес (`ownProviderHost`). Версия — не ниже `ownCopyMinVersion`.
+ */
+export function ownCopyBlock(entry: ProviderEntry, version: string | null): OwnCopyBlock | null {
+  const shape = ownCopyShapeProblem(entry);
+  if (shape !== null) return shape;
   const have = version === null ? null : parseVersion(version);
   const need = parseVersion(ownCopyMinVersion(entry) ?? '');
   if (have === null || need === null) return 'version-unknown';

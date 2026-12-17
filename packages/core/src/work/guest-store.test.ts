@@ -186,9 +186,9 @@ it('revalidates a queued guest at the durable delivery boundary', () => {
   const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
   const queued = store.append({ ...ownerMessage('expired-queue', true), author: { kind: 'guest', name: 'Guest' } }, a, key);
   const expired = createGuestStore(prepared, { now: () => a.expiresAt });
-  expect(() => expired.beginTurn(queued.seq)).toThrow('admission-denied');
+  expect(() => expired.beginTurn(queued.seq)).toThrow('revoked');
   expect(store.turns()).toEqual([]);
-  expect(store.queue()[0]!.queueState).toBe('queued');
+  expect(store.queue()).toEqual([]);
 });
 
 it('rejects lone UTF-16 surrogates before persistence and keeps valid pairs', () => {
@@ -261,7 +261,7 @@ it('checks all admission fields, key encoding, revoke and expiration at commit; 
   expect(listBoundGuestRoutes()).toEqual([]);
   store.revoke();
   expect(() => store.bind(a, key)).toThrow('revoked');
-  expect(() => store.issue(invitation(), 'replace')).toThrow('cannot-issue');
+  expect(() => store.issue(invitation(), 'replace')).toThrow('revoked');
 });
 
 it('binds once through independent DB handles and serializes against revocation', () => {
@@ -297,7 +297,7 @@ it('opens one boundary after the private queue, paginates, and preserves prepara
   store.revoke();
   const closed = store.state().closedSeq;
   store.revoke();
-  store.append(ownerMessage('private-after'));
+  expect(() => store.append(ownerMessage('private-after'))).toThrow('revoked');
   expect(store.state().closedSeq).toBe(closed);
   expect(store.history(0, 100, 'guest').map(m => m.text)).toEqual([`${a.guestName} joined`, 'shared-1', 'guest-1', 'Guest access ended']);
   expect(store.history().map(m => m.text)).toContain('private');
@@ -402,7 +402,52 @@ it('isolates equal short ids across projects and workspaces, deletes the exact i
   expect((await readMap(otherProject, otherMap.work.id)).sessions[0]!.guest).toBeUndefined();
 });
 
-it('revoke stops only guest work; close stops all work, refuses writes and cannot be blocked by system retry ids', () => {
+it('rejects resuming an unfinished round', () => {
+  const { store } = setup();
+  expect(() => store.resumeRound()).toThrow('guest-not-closed');
+  store.revoke();
+  expect(() => store.resumeRound()).toThrow('guest-not-closed');
+});
+
+it('resumeRound reopens a finished round: old proof and old messages stay closed to the new guest', async () => {
+  const { store } = setup();
+  const a = store.issue(invitation());
+  store.bind(a, key);
+  store.openShared(a, key);
+  const old = store.append({ ...ownerMessage('round-1-guest', true), author: { kind: 'guest', name: 'Guest' } }, a, key);
+  store.beginTurn(old.seq);
+  const captured = store.beginResultCapture('synthetic-copy');
+  store.saveResultCapture(captured.commit ?? 'a'.repeat(40));
+  store.saveResult({ ...store.state().result, state: 'published', branch: 'guest/synthetic-result' });
+  store.saveResultCleanup('done');
+  expect(store.state().state).toBe('closed');
+  expect(() => store.resume(a, key)).toThrow('revoked');
+  const snapshot = store.state();
+  store.resumeRound();
+  expect(store.state()).toMatchObject({ state: 'prepared', result: { state: 'none' }, sharedSeq: null, closedSeq: null });
+  expect(store.state().previousResults.at(-1)).toMatchObject({ state: 'published', branch: 'guest/synthetic-result' });
+  expect((await readMap(project, ref.workId)).sessions[0]!.guest).toEqual({ state: 'prepared' });
+  const marker = store.append(ownerMessage('round-2-private'));
+  expect(marker.seq).toBe(store.state().roundSeq);
+  // A fresh invitation is a create again; the old bound key cannot gate or bind.
+  const next = store.issue(invitation(), 'create');
+  expect(next.generation).toBe(a.generation + 1);
+  expect(() => store.gate(a, key)).toThrow('admission-denied');
+  expect(() => store.bind(a, key)).toThrow('admission-denied');
+  const nextKey = Buffer.alloc(32, 3).toString('base64url');
+  store.bind(next, nextKey);
+  store.openShared(next, nextKey);
+  const fresh = store.append({ ...ownerMessage('round-2-guest', true), author: { kind: 'guest', name: 'Guest' } }, next, nextKey);
+  store.beginTurn(fresh.seq);
+  expect(store.guestHistory(next, nextKey).map(m => m.text)).not.toContain('round-1-guest');
+  expect(store.history().map(m => m.text)).toContain('round-1-guest');
+  store.restoreRound(snapshot);
+  expect(store.state()).toMatchObject({ state: 'closed', sharedSeq: snapshot.sharedSeq, closedSeq: snapshot.closedSeq });
+  expect(store.state().result).toMatchObject({ state: 'published', branch: 'guest/synthetic-result' });
+  expect(store.state().previousResults).toEqual([]);
+});
+
+it('revoke cancels queued owner and guest work; close refuses all writes and preserves history', () => {
   const { store } = setup();
   const privateOwner = store.append(ownerMessage('private-owner', true));
   store.setQueue(privateOwner.seq, 'queued', 'running'); store.setQueue(privateOwner.seq, 'running', 'done');
@@ -411,9 +456,10 @@ it('revoke stops only guest work; close stops all work, refuses writes and canno
   const guest = store.append({ ...ownerMessage('guest-queued', true), author: { kind: 'guest', name: 'Guest' } }, a, key);
   store.append({ ...ownerMessage('guest-close'), author: { kind: 'system', name: 'Parley' } });
   store.revoke();
-  expect(store.queue().map(m => m.seq)).toEqual([owner.seq]);
+  expect(store.queue()).toEqual([]);
+  expect(store.history().find(m => m.seq === owner.seq)!.queueState).toBe('interrupted');
   expect(store.history().find(m => m.seq === guest.seq)!.queueState).toBe('cancelled');
-  expect(store.append(ownerMessage('owner-private')).seq).toBeGreaterThanOrEqual(store.state().closedSeq!);
+  expect(() => store.append(ownerMessage('owner-private'))).toThrow('revoked');
   store.beginResultCapture('synthetic-copy');
   expect(store.queue()).toEqual([]);
   expect(() => store.append(ownerMessage('closed'))).toThrow('closed');
@@ -555,4 +601,43 @@ it('keeps only a recognized string in the guest map marker', async () => {
   await updateMap(project, ref.workId, map => { map.sessions[0]!.guest = { state: 'shared' }; });
   expect((await readMap(project, ref.workId)).sessions[0]!.guest).toEqual({ state: 'shared' });
   expect(findGuestSession(ref)).toBeNull();
+});
+
+it('expiration cancels owner input and queued work durably, while history remains readable', () => {
+  const { prepared, store } = setup();
+  const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
+  const owner = store.append(ownerMessage('waiting-owner', true));
+  const expired = createGuestStore(prepared, { now: () => a.expiresAt });
+  expect(() => expired.beginTurn(owner.seq)).toThrow('revoked');
+  expect(() => expired.append(ownerMessage('late-owner', true))).toThrow('revoked');
+  expect(() => expired.putAttachment({ id: 'late-file', mime: 'text/plain', size: 1, storageKey: 'synthetic' }, 'owner')).toThrow('revoked');
+  closeWorkDb();
+  const restored = createGuestStore(prepared);
+  expect(restored.state().state).toBe('revoked');
+  expect(restored.queue()).toEqual([]);
+  expect(restored.history().find(m => m.id === owner.id)!.queueState).toBe('cancelled');
+  expect(restored.currentAdmission()!.state).toBe('revoked');
+});
+
+it('a peer process cannot acquire or release another operation on the same guest instance', async () => {
+  const { prepared, store } = setup();
+  const token = store.claimOperation('finish');
+  const modulePath = fileURLToPath(new URL('./guest-store.ts', import.meta.url));
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    import { createGuestStore } from ${JSON.stringify(modulePath)};
+    const store = createGuestStore(${JSON.stringify(prepared)});
+    const errors = [];
+    for (const action of [() => store.claimOperation('finish'), () => store.releaseOperation('not-the-owner')]) {
+      try { action(); errors.push('unexpected-success'); } catch (error) { errors.push(error.message); }
+    }
+    console.log(JSON.stringify(errors));
+  `], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = ''; let stderr = '';
+  child.stdout.on('data', chunk => { stdout += String(chunk); });
+  child.stderr.on('data', chunk => { stderr += String(chunk); });
+  try {
+    await new Promise<void>((resolve, reject) => { child.once('error', reject); child.once('exit', code => code === 0 ? resolve() : reject(new Error(stderr))); });
+    expect(JSON.parse(stdout)).toEqual(['guest-operation-conflict', 'guest-operation-conflict']);
+    expect(store.operation()).toMatchObject({ token, pid: process.pid, kind: 'finish' });
+  } finally { child.kill(); store.releaseOperation(token); }
 });

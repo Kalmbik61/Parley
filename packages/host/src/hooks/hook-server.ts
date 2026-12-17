@@ -57,6 +57,8 @@ export const SHARED_SANDBOX_UNTRUSTED_HOOK_FIELDS = ['transcript_path', 'agent_t
 
 /** Принятое событие хука одной сессии. */
 export interface HookRequest {
+  /** Host-authenticated projection from an isolated guest process, independent of the provider's native hook format. */
+  guest?: true;
   ref: SessionRef;
   /** stdin-JSON Claude Code как есть; `hook_event_name` — из `FEED_HOOK_EVENTS`. */
   body: Record<string, unknown>;
@@ -135,7 +137,7 @@ export interface HookServer {
    * отзывается. `providerSessionId` — id сессии у Claude Code; `null` — сверять `session_id` не с чем,
    * первый принятый хук его запомнит. `provider` задаёт набор принимаемых событий (у Codex свой).
    */
-  register(ref: SessionRef, providerSessionId: string | null, provider?: string, agentRevision?: string, options?: { journal?: true; holdFirstTurn?: true }): string;
+  register(ref: SessionRef, providerSessionId: string | null, provider?: string, agentRevision?: string, options?: { journal?: true; holdFirstTurn?: true; guest?: true }): string;
   /** Отзывает токен сессии: её хуки дальше — 401. */
   unregister(ref: SessionRef): void;
   /** `{}` всем висящим запросам, затем закрывает сервер и все соединения. */
@@ -149,6 +151,7 @@ interface Registration {
   token: string;
   providerSessionId: string | null;
   provider: string;
+  guest?: true;
   /** События, которые принимает этот запуск: у Claude Code и Codex наборы разные. */
   events: ReadonlySet<string>;
   agentRevision?: string;
@@ -394,7 +397,7 @@ export function createHookServer(options: HookServerOptions): HookServer {
       return;
     }
     const sessionId = typeof body['session_id'] === 'string' ? body['session_id'] : null;
-    if (registration.provider === 'kimi' && (body.client_type !== 'kimi_code_cli' || sessionId === null || !KIMI_SESSION_ID.test(sessionId))) {
+    if (registration.provider === 'kimi' && registration.guest !== true && (body.client_type !== 'kimi_code_cli' || sessionId === null || !KIMI_SESSION_ID.test(sessionId))) {
       reject(req, res, 400, 'kimi-binding');
       return;
     }
@@ -425,6 +428,7 @@ export function createHookServer(options: HookServerOptions): HookServer {
       body,
       ...(registration.agentRevision === undefined ? {} : { agentRevision: registration.agentRevision }),
       ...(registration.journal === true ? { journal: true as const } : {}),
+      ...(registration.guest === true ? { guest: true as const } : {}),
       ...(registration.holdFirstTurn === true ? { holdFirstTurn: true as const } : {}),
       respond,
       answered,
@@ -469,7 +473,8 @@ export function createHookServer(options: HookServerOptions): HookServer {
         token,
         providerSessionId,
         provider,
-        events: provider === 'kimi' ? KIMI_EVENTS : byFamily(provider, { claude: FEED_EVENTS, codex: CODEX_EVENTS, qwen: QWEN_EVENTS, opencode: NO_EVENTS, neutral: NO_EVENTS }),
+        events: options?.guest === true ? FEED_EVENTS : provider === 'kimi' ? KIMI_EVENTS : byFamily(provider, { claude: FEED_EVENTS, codex: CODEX_EVENTS, qwen: QWEN_EVENTS, opencode: NO_EVENTS, neutral: NO_EVENTS }),
+        ...(options?.guest === true ? { guest: true as const } : {}),
         ...(agentRevision === undefined ? {} : { agentRevision }),
         ...(options?.journal === true ? { journal: true as const } : {}),
         ...(options?.holdFirstTurn === true ? { holdFirstTurn: true as const } : {}),

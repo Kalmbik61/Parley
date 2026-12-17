@@ -17,7 +17,6 @@ import { rootCertificates } from 'node:tls';
 import { promisify } from 'node:util';
 import {
   MCP_SERVER_ENTRY,
-  claudeTokenAdapter,
   OwnProjectFileError,
   OWN_SANDBOX_PREFLIGHT_EXIT,
   OWN_SANDBOX_TTY_FROM_WRAPPER,
@@ -27,6 +26,7 @@ import {
   ownSandboxRunService,
   stateDir,
   writeOwnSandboxProfile,
+  ownCopyBlock, feedSupported, PROVIDERS,
   type OwnCliAdapter,
 } from '@parley/core';
 import { GUEST_CLAUDE_VERSIONS } from '../guest/claude-versions.js';
@@ -39,6 +39,7 @@ import { createBoxedWriter, type BoxedWriter } from './boxed-write.js';
 import type { HeldLogins } from './held-login.js';
 import { ownLoginText } from './login.js';
 import { startOwnProxy, type OwnProxy, type OwnProxyOptions } from './proxy.js';
+import type { PtyProcess } from '../pty/pty-process.js';
 
 /** Файл профиля в папке попытки. */
 export const OWN_SANDBOX_PROFILE_FILE = 'own-sandbox.sb';
@@ -128,10 +129,12 @@ fi
 printf GUEST_PROFILE_OK
 `;
 
-/** Отдельный допуск guest, без записи в штатную отметку own. Только подтверждённый CLI/адаптер. */
+/** Отдельный допуск guest, без записи в штатную отметку own. Только подтверждённое семейство CLI (контракт HTTP-хуков). */
 export async function guestSandboxProblem(input: Pick<OwnSandboxRunInput, 'adapter' | 'cli'>): Promise<string | null> {
   if (process.platform !== 'darwin') return 'the guest sandbox needs macOS';
-  if (input.adapter !== claudeTokenAdapter) return 'the guest sandbox has not verified this provider adapter';
+  const shared = ['codex', 'kimi', 'qwen'].includes(input.adapter.provider);
+  const acp = input.adapter.signals === 'guest-acp' && ['opencode', 'grok'].includes(input.adapter.provider);
+  if (input.adapter.signals !== 'http-hooks' && !shared && !acp) return 'the guest sandbox has not verified this provider adapter';
   let root: string | undefined;
   try {
     const macos = await macosVersion();
@@ -174,11 +177,15 @@ export async function guestSandboxProblem(input: Pick<OwnSandboxRunInput, 'adapt
         const versionProfile = await ownSandboxProfile({
           guest: { readOnly: true }, attempt, copy, state, home, project,
           profileFile: path.join(attempt, 'version.sb'), runService: ownSandboxRunService(ownSandboxRunId(attempt)),
-          hostPort: 1, proxyPort: 2, readAllow: [cli], readDeny: [], cli, args: ['--version'],
+          hostPort: 1, proxyPort: 2, readAllow: [cli, ...input.adapter.readAllow(userInfo().homedir)], readDeny: [], cli, args: ['--version'],
         });
         await writeOwnSandboxProfile(versionProfile);
         const version = await exec(versionProfile.argv[0]!, versionProfile.argv.slice(1), options);
-        return GUEST_CLAUDE_VERSIONS.some(verified => version.stdout.trim() === `${verified} (Claude Code)`) ? null : 'the guest sandbox has not verified this CLI version';
+        const versionNumber = /\d+\.\d+\.\d+/.exec(version.stdout)?.[0] ?? null;
+        const allowed = acp ? versionNumber !== null && feedSupported(versionNumber, PROVIDERS[input.adapter.provider as 'opencode' | 'grok'].runner.minVersion!) : shared
+          ? ownCopyBlock(PROVIDERS[input.adapter.provider as 'codex' | 'kimi' | 'qwen'], /\d+\.\d+\.\d+/.exec(version.stdout)?.[0] ?? null) === null
+          : GUEST_CLAUDE_VERSIONS.some(verified => version.stdout.trim() === `${verified} (Claude Code)`);
+        return allowed ? null : 'the guest sandbox has not verified this CLI version';
       })().catch(() => 'the guest sandbox could not verify its profile or CLI');
       guestChecks.set(key, check);
     }
@@ -449,7 +456,7 @@ async function projectFile(adapter: OwnCliAdapter, clone: string): Promise<Proje
 
 export interface OwnSandboxRunInput {
   /** Отдельный проверяемый профиль гостя; обычный own не передаёт это поле. */
-  guest?: { readOnly: boolean };
+  guest?: { readOnly: boolean; openCodePort?: number };
   adapter: OwnCliAdapter;
   /** Копия сессии (`session.workspace.path`): `agent-copies/<запись>/<попытка>/clone`. */
   clonePath: string;
@@ -491,6 +498,7 @@ export interface OwnSandboxRunInput {
 }
 
 export interface OwnSandboxRun {
+  process?: PtyProcess;
   /** Команда для pty: обёртка терминала, затем `sandbox-exec` (`OWN_SANDBOX_TTY_WRAPPER`); без терминала — сразу `sandbox-exec`. */
   command: string;
   args: string[];
@@ -533,6 +541,17 @@ export const OWN_PREFLIGHT_REFUSED = `the sandbox refused the run before the CLI
  * ошибка с причиной; CLI не запускается.
  */
 export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<OwnSandboxRun> {
+  const ipcPort = input.guest?.openCodePort;
+  if (ipcPort !== undefined) {
+    const expected = ['serve', '--stdio', '--hostname', '127.0.0.1', '--port', String(ipcPort)];
+    const password = input.planEnv.OPENCODE_PASSWORD;
+    if (input.adapter.provider !== 'opencode' || input.headless !== true || input.adapter.project !== undefined
+      || !Number.isInteger(ipcPort) || ipcPort < 1024 || ipcPort > 65535
+      || JSON.stringify(input.args) !== JSON.stringify(expected)
+      || typeof password !== 'string' || password.length < 32 || !input.adapter.secretEnv.includes('OPENCODE_PASSWORD')) {
+      throw new Error('OpenCode IPC needs the exact isolated serve command, one assigned loopback port and a private password');
+    }
+  }
   const cli = input.guest === undefined ? input.cli : await fs.realpath(input.cli);
   if (input.guest !== undefined) {
     const problem = await guestSandboxProblem({ adapter: input.adapter, cli });
@@ -584,6 +603,7 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
       inherited: input.inherited, planEnv: input.planEnv, layout, adapter: input.adapter, proxyPort: proxy.port,
       ...(gitDir === undefined ? {} : { gitDir }),
     });
+    if (ipcPort !== undefined && env.OPENCODE_PASSWORD !== input.planEnv.OPENCODE_PASSWORD) throw new Error('OpenCode IPC password was replaced during isolated preparation');
     if (input.guest !== undefined) {
       env.TMPDIR = path.join(layout.state, 'tmp');
       env.TMPPREFIX = path.join(env.TMPDIR, 'zsh');
@@ -615,7 +635,7 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
       ...(held?.login.secrets ?? []),
       ...loginTexts.flatMap(secretStrings),
       ...(token === undefined ? [] : [token]),
-      ...(input.guest === undefined ? [] : secretLines(input.planEnv.PARLEY_HOOK_TOKEN ?? '')),
+      ...(input.guest === undefined ? [] : secretLines(input.planEnv.PARLEY_HOOK_TOKEN ?? input.planEnv.PARLEY_HOOK_CAPABILITY ?? '')),
       ...input.adapter.secretEnv.flatMap(name => (env[name] === undefined ? [] : secretLines(env[name]!))),
     ]);
     input.onSecrets?.(secrets);
@@ -635,7 +655,10 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
       ...(input.headless === true ? {} : { tty: OWN_SANDBOX_TTY_FROM_WRAPPER }),
       readAllow: input.guest === undefined
         ? [...ownToolReadAllow(home), ...input.adapter.readAllow(home), ...(gitDir === undefined ? [] : [gitDir]), ...(input.extraRead ?? [])]
-        : [cli, await fs.realpath(process.execPath),
+        : [cli, await fs.realpath(process.execPath), ...input.adapter.readAllow(home),
+          ...(input.adapter.caEnv === undefined ? [] : [path.join(attempt, OWN_CA_FILE)]),
+          ...(input.adapter.login.held !== undefined && input.adapter.login.held.delivery !== 'writer' ? [path.join(attempt, OWN_LOGIN_DIR)] : []),
+          ...(seed?.fixed ?? []).map(file => path.join(attempt, path.basename(file.name))),
           ...(gitDir === undefined ? [] : [path.join(gitDir, 'git')]), ...(input.extraRead ?? [])],
       ...(token === undefined ? {} : { inputFile: tokenFile }),
       readDeny, project: input.projectPath, parleyState: stateDir(input.projectPath),

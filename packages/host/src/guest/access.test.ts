@@ -66,6 +66,18 @@ it('defers owner finish during startup recovery and permits salvage after recove
   expect(finish).toHaveBeenCalledOnce();
 });
 
+it('defers owner resume until guest recovery is ready and forwards the card ref', async () => {
+  access.stop();
+  let ready = false;
+  const resumeGuest = vi.fn(async () => ref);
+  access = createGuestAccess({ recoveryReady: () => ready, sessions: { verifyGuest: vi.fn(), guestAvailability: vi.fn(), createGuest: vi.fn(), resumeGuest } });
+  await expect(access.owner('guest.sessions.resume', { ref })).rejects.toMatchObject({ code: 'conflict' });
+  expect(resumeGuest).not.toHaveBeenCalled();
+  ready = true;
+  expect(await access.owner('guest.sessions.resume', { ref })).toEqual({ ref });
+  expect(resumeGuest).toHaveBeenCalledWith(ref);
+});
+
 it('runs lifecycle cleanup for manual revoke while offline, but not disconnect', async () => {
   access.stop();
   const revoke = vi.fn((target) => { createGuestStore(target).revoke(); });
@@ -575,4 +587,30 @@ it('keeps browser verification local and peer/grant methods on the authenticated
   await expect(access.bridge('guest.browser.grant', proof, { ...bridge, id: 'foreign' })).rejects.toThrow();
   await expect(access.bridge('guest.peer.state', { ...proof, connected: false }, { ...bridge, id: 'foreign' })).rejects.toThrow();
   expect(await browserGrant(proof)).toBeDefined();
+});
+
+it('shows no current invitation after Resume and issues a fresh link without reopening the old one', async () => {
+  const old = await issue();
+  await access.bridge('guest.admission.bind', old, bridge);
+  const store = createGuestStore(findGuestSession(ref)!);
+  store.openShared(store.currentAdmission()!, key);
+  store.putAttachment({ id: 'old-file', storageKey: 'synthetic_old_file', size: 1, mime: 'text/plain' }, 'guest', store.currentAdmission()!, key);
+  store.append({ author: { kind: 'guest', name: 'Guest' }, clientMsgId: 'old-message', text: 'Previous round', attachmentIds: ['old-file'] }, store.currentAdmission()!, key);
+  const proof = store.currentAdmission()!;
+  store.beginResultCapture(path.join(root, 'clone'));
+  store.saveResultCapture(null);
+  store.saveResult({ ...store.state().result, state: 'empty' });
+  store.saveResultCleanup('done');
+  store.resumeRound();
+  expect(await access.owner('guest.invite.status', { ref })).toEqual({ state: 'none' });
+  const fresh = await issue();
+  expect(fresh.generation).toBe(Number(old.generation) + 1);
+  expect(await access.bridge('guest.admission.check', old, bridge)).toMatchObject({ ok: false });
+  expect(() => store.guestHistory(proof, key)).toThrow();
+  expect(() => store.guestAttachment(proof, key, 'old-file')).toThrow();
+  await access.bridge('guest.admission.bind', fresh, bridge);
+  const current = store.currentAdmission()!;
+  store.openShared(current, key);
+  expect(store.guestHistory(current, key).map(m => m.text)).not.toContain('Previous round');
+  expect(store.guestAttachment(current, key, 'old-file')).toBeNull();
 });

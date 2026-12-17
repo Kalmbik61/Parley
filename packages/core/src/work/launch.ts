@@ -65,7 +65,7 @@ import { CLAUDE_MCP_AUTO_BACKGROUND_MS, mcpConfig, mcpConfigValue, writeMcpConfi
 import { finishSession, linkProviderSession, type FinishOptions, type MetricsRoots } from './metrics.js';
 import { packetBridgeCommand, readClaudeSettings, writeSessionSettings, writeWorkSettings } from './settings-file.js';
 import { isOwnSession, OWN_GUIDANCE, ownDenyRules } from './own-session.js';
-import { isGuestSession, planGuestLaunch } from './guest-session.js';
+import { isGuestSession, guestResumedRelaunch, planGuestLaunch } from './guest-session.js';
 import { assertScheduledPromptPosition, scheduledClaudeProfile, scheduledClaudeProjectTrusted, scheduledRunnerTemplate } from './scheduled-session.js';
 import { OWN_SANDBOX_ENV } from './own-adapter.js';
 import { OWN_CODEX_DEFERRED_TOOLS } from './own-codex.js';
@@ -357,7 +357,10 @@ async function plan(
   // Ревизия агента — из карты, не на каждый запуск: меняет её только замена агента (спека передачи сессии 6.1).
   const agentRevision = session.agentRevision ?? undefined;
   let entry = await entryOf(session.provider);
-  if (isGuestSession(session)) return planGuestLaunch(session, mode, entry, options);
+  if (isGuestSession(session)) {
+    // G26: возобновлённый раунд запускает агента повторно; маркер раунда читает сам планировщик.
+    return planGuestLaunch(session, mode, entry, options, guestResumedRelaunch({ projectPath, workId, sessionId: session.id }));
+  }
   const scheduled = session.scheduledAgent === true;
   if (scheduled && (session.origin !== 'board' || session.workspace !== undefined)) {
     throw new Error('The scheduled session could not be verified.');

@@ -12,6 +12,7 @@ import {
   addRoom,
   agentFileText,
   agentsDir,
+  findGuestSession,
   applyAgentSwitch,
   buildRoleCatalog,
   codexModelsFile,
@@ -218,7 +219,33 @@ it('requires a successful fresh guest reaper after a closed checkpoint, even wit
   await expect(sessions.stopGuestWriters(ref)).resolves.toBeUndefined();
   expect(reaper).toHaveBeenCalledTimes(2);
   expect(sessions.ownReapFailure(ref)).toBeNull();
-  expect((await readMap(project, map.work.id)).sessions.find(s => s.id === sessionId)?.lifecycle).toBe('closed');
+  const session = (await readMap(project, map.work.id)).sessions.find(s => s.id === sessionId)!;
+  expect(session.lifecycle).toBe('pending');
+  expect(session.guest).toEqual({ state: 'closed' });
+});
+
+it('closes a finished guest card with its preserved result and history', async () => {
+  const map = await createWork(project, { title: 'Synthetic guest' });
+  const copyId = 'guest-11111111-1111-1111-1111-111111111111';
+  const clone = path.join(workPaths(project, map.work.id).dir, 'agent-copies', copyId, '1', 'clone');
+  let sessionId = '';
+  await updateMap(project, map.work.id, current => {
+    const session = addSession(current, { provider: 'claude', label: 'Guest', task: '' }); sessionId = session.id;
+    session.guest = { state: 'prepared' }; session.guestLaunch = { version: 1, copyId, base: 'a'.repeat(40) };
+    session.workspace = { kind: 'clone', path: clone, sha: 'a'.repeat(40), branch: `parley/guest/${copyId}` };
+  });
+  const ref = registerPreparedGuestSession({ projectPath: project, workId: map.work.id, sessionId });
+  createGuestStore(ref).beginResultCapture(clone);
+  const captured = createGuestStore(ref).saveResultCapture('a'.repeat(40));
+  createGuestStore(ref).saveResult({ ...captured, state: 'published', branch: 'guest/synthetic-result' });
+  createGuestStore(ref).saveResultCleanup('done');
+  const sessions = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+  await sessions.close(ref);
+  const session = (await readMap(project, map.work.id)).sessions.find(s => s.id === sessionId)!;
+  expect(session.lifecycle).toBe('closed');
+  expect(session.guest).toEqual({ state: 'closed' });
+  expect(findGuestSession(ref)).not.toBeNull();
+  expect(createGuestStore(ref).state().result).toMatchObject({ state: 'published', branch: 'guest/synthetic-result' });
 });
 
 async function tempArgsFile(): Promise<string> {

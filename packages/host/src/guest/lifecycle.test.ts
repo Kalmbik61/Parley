@@ -71,7 +71,7 @@ it('does not interrupt the owner or a guest turn already finished during cleanup
   await owner.lifecycle.revoke(ref);
   expect(owner.deps.interrupt).not.toHaveBeenCalled();
   owner.store.finishTurn('provider-prompt', 'Done', 'Agent');
-  expect(owner.store.append({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: 'private', text: 'Continue privately', attachmentIds: [], queued: true }).queueState).toBe('queued');
+  expect(() => owner.store.append({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: 'private', text: 'Continue privately', attachmentIds: [], queued: true })).toThrow('revoked');
 });
 
 it('rechecks turn identity after cleanup before requesting interruption', async () => {
@@ -107,8 +107,7 @@ it('interrupts only the revoked turn when its submit proof arrives after revoke'
   expect(deps.interrupt).toHaveBeenCalledTimes(1);
   expect(deps.interrupt).toHaveBeenCalledWith(ref, input.id);
   store.setTurnOutcome(input.id, 'interrupted');
-  const owner = store.append({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: 'private-next', text: 'Private', attachmentIds: [], queued: true });
-  store.beginTurn(owner.seq); store.bindTurn(owner.id, 'owner-next');
+  expect(() => store.append({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: 'private-next', text: 'Private', attachmentIds: [], queued: true })).toThrow('revoked');
   lifecycle.onTurnChanged(ref);
   expect(deps.interrupt).toHaveBeenCalledTimes(1);
 });
@@ -181,7 +180,7 @@ it('rejects workspace deletion while the guest result has not been preserved', a
   expect(createGuestStore(ref).state().result.state).toBe('none');
 });
 
-it('releases the queued private owner message after a proved guest interruption', async () => {
+it('cancels the queued owner message after revoke even after a proved guest interruption', async () => {
   const { store, proof, lifecycle, deps } = fixture();
   const send = vi.fn<GuestSend>(async () => 'submitted');
   const conversation = createGuestConversation({ send, ownerName: () => 'Owner', agentName: () => 'Agent' });
@@ -195,13 +194,13 @@ it('releases the queued private owner message after a proved guest interruption'
   expect(deps.interrupt).toHaveBeenCalledWith(ref, input.id);
   expect(lifecycle.status(ref).continuation.available).toBe(false);
   conversation.onHook(ref, { hook_event_name: 'StopFailure', prompt_id: 'guest-active' });
-  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
-  expect(send.mock.calls[1]![1]).toMatchObject({ author: { kind: 'owner' }, text: 'Private continuation' });
-  expect(lifecycle.status(ref)).toMatchObject({ interruption: { outcome: 'interrupted' }, continuation: { available: true } });
+  expect(store.queue()).toEqual([]);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(lifecycle.status(ref)).toMatchObject({ interruption: { outcome: 'interrupted' }, continuation: { available: false } });
   expect(() => store.guestHistory(proof, key)).toThrow();
 });
 
-it('keeps the ordinary owner RPC available for private continuation after revoke', async () => {
+it('rejects private owner RPC after revoke while keeping history readable', async () => {
   const { store, proof, lifecycle } = fixture();
   const send = vi.fn<GuestSend>(async () => 'submitted');
   const conversation = createGuestConversation({ send, ownerName: () => 'Owner', agentName: () => 'Agent' });
@@ -209,9 +208,24 @@ it('keeps the ordinary owner RPC available for private continuation after revoke
   const verifyGuest = vi.fn(async () => { throw new Error('Guest admission was revoked'); });
   const access = createGuestAccess({ sessions: { verifyGuest, guestAvailability: vi.fn(), createGuest: vi.fn() }, lifecycle, conversation });
   try {
-    expect(await access.owner('guest.chat.request', { ref: ownerRef(), message: { type: 'chat.send', clientMsgId: 'private-owner', text: 'Continue privately', attachmentIds: [] } })).toMatchObject({ type: 'chat.ack' });
+    await expect(access.owner('guest.chat.request', { ref: ownerRef(), message: { type: 'chat.send', clientMsgId: 'private-owner', text: 'Continue privately', attachmentIds: [] } })).rejects.toMatchObject({ code: 'conflict' });
+    expect(await access.owner('guest.chat.request', { ref: ownerRef(), message: { type: 'chat.history', afterSeq: 0, limit: 100 } })).toMatchObject({ type: 'chat.history' });
     expect(verifyGuest).not.toHaveBeenCalled();
-    expect(send.mock.calls[0]?.[1]).toMatchObject({ author: { kind: 'owner' }, text: 'Continue privately' });
+    expect(send).not.toHaveBeenCalled();
     expect(() => store.guestHistory(proof, key)).toThrow();
   } finally { access.stop(); }
+});
+
+it('interrupts an expired guest turn even when a status read already closed the admission', () => {
+  const { store, proof, lifecycle, deps } = fixture();
+  turn(store, proof, 'guest');
+  store.append({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: 'expiry-owner', text: 'Queued before expiry', attachmentIds: [], queued: true });
+  vi.spyOn(Date, 'now').mockReturnValue(proof.expiresAt + 1);
+  try {
+    expect(lifecycle.status(ref)).toMatchObject({ state: 'revoked', continuation: { available: false } });
+    expect(store.queue()).toEqual([]);
+    lifecycle.revoke(ref);
+    lifecycle.revoke(ref);
+    expect(deps.interrupt).toHaveBeenCalledTimes(1);
+  } finally { vi.restoreAllMocks(); }
 });
