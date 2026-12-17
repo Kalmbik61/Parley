@@ -6,6 +6,7 @@ import { HostError } from '../errors.js';
 import { fakePty } from '../../test/fake-pty.js';
 import type { FakePty } from '../../test/fake-pty.js';
 import { createGuestSender, createSender, sanitizeForSend } from './send.js';
+import { guestTurnText } from '../guest/turns.js';
 
 const ref: SessionRef = { projectPath: '/tmp/project', workId: 'w-01', sessionId: 's-01' };
 
@@ -931,5 +932,131 @@ describe('createGuestSender', () => {
     const send = sender();
     await expect(send(guestRef, input)).resolves.toBe('unknown');
     await expect(send(guestRef, input)).resolves.toBe('refused');
+  });
+
+  describe('live codex guest PTY (G37)', () => {
+    // У Codex хуков нет: готовность — по активности, видимому чистому полю и bracketed paste.
+    const PASTE = (text: string): string => `\x1b[200~${text}\x1b[201~`;
+    beforeEach(() => {
+      pty.provider = 'codex';
+      pty.paste = true;
+      pty.screen = ['› Ask Codex to do anything'];
+      lastEventAt = null;
+    });
+
+    it('delivers the journal turn through the codex paste and submits with Enter after the codex delay', async () => {
+      const send = sender();
+      expect(send.ready(guestRef)).toBe(true);
+      const pending = send(guestRef, input);
+      const body = guestTurnText(input);
+      expect(pty.writes).toEqual([PASTE(body)]);
+      await vi.advanceTimersByTimeAsync(59);
+      expect(pty.writes).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toBe('submitted');
+      expect(pty.writes).toEqual([PASTE(body), '\r']);
+    });
+
+    it('submits even when the repaint shows the pasted text in the composer', async () => {
+      // TUI перерисовал поле за паузу: чистое поле требуется только до вставки, Enter уходит,
+      // пока активность готова и процесс тот же.
+      const send = sender();
+      const pending = send(guestRef, input);
+      expect(pty.writes).toHaveLength(1);
+      pty.screen = [`› ${guestTurnText(input).slice(0, 40)}`];
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(pending).resolves.toBe('submitted');
+      expect(pty.writes).toHaveLength(2);
+      expect(pty.writes[1]).toBe('\r');
+    });
+
+    it('a dialog during the pause still withholds Enter (state change, not the field text)', async () => {
+      const send = sender();
+      const pending = send(guestRef, input);
+      pty.screen = [`› ${guestTurnText(input).slice(0, 40)}`];
+      state = 'blocked';
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(pending).resolves.toBe('unknown');
+      expect(pty.writes).toHaveLength(1);
+    });
+
+    it('releases the host draft after a cancelled attempt, but keeps the same turn retried refused', async () => {
+      const send = sender();
+      const pending = send(guestRef, input);
+      pty.emitDraft(ref);
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(pending).resolves.toBe('unknown');
+      // Клавиатура владельца не навсегда: флаг черновика хоста снят тем же процессом.
+      expect(pty.hostDraft).toBe(false);
+      await expect(send(guestRef, { ...input, id: 'retry-id' })).resolves.toBe('refused');
+    });
+
+    it('does not touch the host draft flag when the process restarted during the pause', async () => {
+      const send = sender();
+      const pending = send(guestRef, input);
+      pty.pid += 1;
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(pending).resolves.toBe('unknown');
+      // Снятие только тому же pid и поколению: чужой процесс флаг не трогает.
+      expect(pty.hostDraftCalls).toEqual([true]);
+    });
+
+    it.each([
+      ['typed text in the composer', ['› hello'], 'idle'],
+      ['a question option at the composer mark', ['› 1. Yes, allow once'], 'idle'],
+      ['no composer on screen (login)', ['Codex login:'], 'idle'],
+      ['a clean composer but the agent is working', ['› Ask Codex to do anything'], 'working'],
+      ['a clean composer but a permission request waits', ['› Ask Codex to do anything'], 'blocked'],
+    ] as const)('refuses %s: no bytes, no Enter', async (_label, screen, activity) => {
+      pty.screen = [...screen];
+      state = activity;
+      await expect(sender()(guestRef, input)).resolves.toBe('refused');
+      expect(pty.writes).toEqual([]);
+    });
+
+    it('refuses a headless codex process and a missing paste mode', async () => {
+      const get = pty.manager.get;
+      pty.manager.get = target => {
+        const handle = get(target);
+        return handle && { ...handle, headless: true as const };
+      };
+      await expect(sender()(guestRef, input)).resolves.toBe('refused');
+      pty.manager.get = get;
+      pty.paste = false;
+      await expect(sender()(guestRef, input)).resolves.toBe('refused');
+      expect(pty.writes).toEqual([]);
+    });
+
+    it('rechecks readiness before Enter: a working signal during the pause withholds Enter', async () => {
+      const send = sender();
+      const pending = send(guestRef, input);
+      expect(pty.writes).toHaveLength(1);
+      state = 'working';
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(pending).resolves.toBe('unknown');
+      expect(pty.writes).toHaveLength(1);
+      await expect(send(guestRef, { ...input, id: 'retry-id' })).resolves.toBe('refused');
+    });
+
+    it('owner keyboard in the pause cancels Enter (input, no blind Enter)', async () => {
+      const send = sender();
+      const pending = send(guestRef, input);
+      pty.emitDraft(ref);
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(pending).resolves.toBe('unknown');
+      expect(pty.writes).toHaveLength(1);
+    });
+
+    it('checks the accepted turn again after paste and refuses Enter after revocation', async () => {
+      let allowed = true;
+      const send = sender(() => allowed);
+      const pending = send(guestRef, input);
+      expect(pty.writes).toHaveLength(1);
+      allowed = false;
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(pending).resolves.toBe('unknown');
+      expect(pty.writes).toHaveLength(1);
+      await expect(send(guestRef, { ...input, id: 'new-turn' })).resolves.toBe('refused');
+    });
   });
 });

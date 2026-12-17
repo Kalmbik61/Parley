@@ -2,11 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { buildRoleCatalog, resolveRoleChoice, type ResolvedRoleChoice } from '../roles/catalog.js';
-import { EFFORT_TOKEN, isClaudeCode, ownCopyKind, ownCopyShapeProblem, ownsHookToken, PROVIDERS, type ProviderEntry } from '../providers.js';
+import {
+  CODEX_TUI_FLAGS, EFFORT_TOKEN, isClaudeCode, ownCopyKind, ownCopyShapeProblem, ownsHookToken, PROVIDERS,
+  substituteArgs, type ProviderEntry,
+} from '../providers.js';
 import { roleId, sessionRole } from './agents.js';
+import { codexPolicyArgs, trustArgs } from './codex-policy.js';
 import { createGuestStore, findGuestSession } from './guest-store.js';
 import type { GuestSessionTarget } from './guest-store.js';
 import type { LaunchOptions, LaunchPlan } from './launch.js';
+import { developerInstructions } from './session-layer.js';
 import { workSettingsJson } from './settings-file.js';
 import type { WorkSession } from './types.js';
 import { GROK_ACP_ARGS } from '../grok-cli.js';
@@ -117,6 +122,29 @@ export function guestProviderProblem(entry: ProviderEntry): string | null {
   return gate.ok ? null : gate.reason;
 }
 
+/**
+ * Гостевой Codex идёт в настоящем TUI под внешней песочницей macOS: вложенный Seatbelt Codex не ставит
+ * (`sandbox_mode="danger-full-access"`), одобрения остаются `on-request` (`never` у роли только для чтения),
+ * хуки и чужие вызовы выключены, MCP нет, токен хуков остаётся у Host.
+ */
+const CODEX_GUEST_TEMPLATE: readonly string[] = [
+  '--no-daemon',
+  '--disable', 'hooks',
+  '--disable', 'apps',
+  '--disable', 'image_generation',
+  '-c', 'web_search="disabled"',
+  '-c', 'cli_auth_credentials_store="file"',
+  '-c', 'sandbox_mode="danger-full-access"',
+  '-c', 'mcp_servers={}',
+  ...CODEX_TUI_FLAGS,
+  '{approvals}',
+  '{trust}',
+  '-c', '{developerInstructions}',
+  '--model', '{model}',
+  '-c', 'model_reasoning_effort="{effort}"',
+  '{prompt}',
+];
+
 /** The ordinary Chat/PTy receives only this role, the owner prompt and authenticated HTTP hooks.
  * `relaunch` (G26): a resumed round starts the agent again without repeating the owner preparation. */
 export async function planGuestLaunch(session: WorkSession,
@@ -134,9 +162,22 @@ export async function planGuestLaunch(session: WorkSession,
   const { role, agents } = await guestLaunchRole(resolved);
   if (options.hookUrl === undefined) throw new Error('Guest Chat needs its authenticated hook receiver');
   if (role.effort !== null && !EFFORT_TOKEN.test(role.effort)) throw new Error('Invalid guest role effort');
+  if (entry.id === 'codex') {
+    const instructions = `${role.roleText}\n\nWork only in this isolated project copy. Reply in this chat; Parley tools and other sessions are unavailable.`;
+    const args = substituteArgs(CODEX_GUEST_TEMPLATE, {
+      approvals: codexPolicyArgs(role, 'terminal'),
+      trust: trustArgs({ project: session.workspace.path, cwd: session.workspace.path }),
+      developerInstructions: developerInstructions(instructions),
+      ...(role.model === null ? {} : { model: role.model }),
+      ...(role.effort === null ? {} : { effort: role.effort }),
+      ...(relaunch || session.task === '' ? {} : { prompt: `Owner preparation:\n${session.task}` }),
+    });
+    return { command: entry.runner.command, cwd: session.workspace.path, providerSessionId: randomUUID(), warnings: [],
+      args, env: { PARLEY_SESSION_ID: session.id, PARLEY_SKILL_NAVIGATOR: '0' } };
+  }
   if (ownCopyKind(entry) === 'shared' || entry.id === 'opencode' || entry.id === 'grok') {
     return { command: entry.runner.command, cwd: session.workspace.path, providerSessionId: randomUUID(), warnings: [],
-      args: entry.id === 'codex' ? ['app-server', '--stdio'] : entry.id === 'kimi' ? ['--skills-dir', '/var/empty', 'acp']
+      args: entry.id === 'kimi' ? ['--skills-dir', '/var/empty', 'acp']
         : entry.id === 'opencode' ? ['serve', '--stdio', '--hostname', '127.0.0.1'] : entry.id === 'grok' ? [...GROK_ACP_ARGS] : ['--acp'],
       env: { PARLEY_SESSION_ID: session.id, PARLEY_SKILL_NAVIGATOR: '0' } };
   }

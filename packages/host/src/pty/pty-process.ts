@@ -54,6 +54,11 @@ export interface ExitInfo {
 
 export interface PtyProcess {
   pid: number;
+  /**
+   * Процесс зарегистрирован без настоящего экрана (структурированный гостевой адаптер): байтов терминала нет,
+   * OSC-сигналов не будет — хост не должен ждать их срок экрана старта. Настоящий PTY этой метки не имеет.
+   */
+  headless?: true;
   write(data: string): void;
   resize(cols: number, rows: number): void;
   kill(signal?: NodeJS.Signals): void;

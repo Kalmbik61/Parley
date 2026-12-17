@@ -17,6 +17,7 @@ import type { Handler, NotificationHandler } from '../context.js';
 import { HostError } from '../errors.js';
 import type { FeedService } from '../feed/feed-service.js';
 import type { Log } from '../log.js';
+import { ownerPtyInput } from '../pty/pty-manager.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { createSender } from '../pty/send.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
@@ -80,6 +81,9 @@ export function createPtyHandlers(deps: PtyMethodDeps): PtyHandlers {
     const session = deps.works.entry(ref.projectPath, ref.workId)?.map.sessions.find(item => item.id === ref.sessionId);
     return session !== undefined && isGuestSession(session);
   };
+  // Клавиатура владельца в гостевом PTY (G37): только через capability менеджера —
+  // сырым `deps.pty.input` гостевой PTY по-прежнему отказывает.
+  const ownerInput = ownerPtyInput(deps.pty);
   const localTerminal = (ref: SessionRef, request: { client: Client }): void => {
     if (guest(ref) && request.client.role !== undefined) throw new HostError('conflict', 'Guest terminal is local only');
   };
@@ -194,9 +198,25 @@ export function createPtyHandlers(deps: PtyMethodDeps): PtyHandlers {
       return result;
     },
 
-    ptyInput: (params) => {
-      if (guest(params.ref)) return;
+    ptyInput: (params, request) => {
       const handle = deps.pty.get(params.ref);
+      if (guest(params.ref)) {
+        // Клавиатура владельца (G37): только живой гостевой PTY (handle.guest — флаг самого
+        // запуска, одного снимка дерева мало), локальный клиент без роли, реально подписанный
+        // на этот ref, настоящий экран (headless-процесс без терминала — нет), совпавшее
+        // непустое поколение и не отозванная/не закрытая гостевая сессия. Гость снаружи и
+        // прямые байты по-прежнему идут только через журнал (guestSend); небезопасная запись
+        // поверх вставки Host отсекает менеджер.
+        const entry = deps.works.entry(params.ref.projectPath, params.ref.workId)?.map.sessions
+          .find(item => item.id === params.ref.sessionId);
+        if (request.client.role !== undefined || handle === undefined || handle.guest !== true || handle.headless === true ||
+            typeof handle.generation !== 'string' || handle.generation === '' || handle.generation !== params.generation ||
+            (attached.get(refKey(params.ref))?.has(request.client) ?? false) !== true ||
+            (entry?.guest?.state === 'revoked' || entry?.guest?.state === 'closed')) return;
+        ownerInput(params.ref, params.data);
+        deps.activity.markSeen(params.ref);
+        return;
+      }
       if (handle === undefined || handle.generation !== params.generation ||
           (handle.provider === 'kimi' && (sessions?.exclusive.held(params.ref) === true || deps.kimiAllowRaw?.(params.ref, params.data) === false))) return;
       deps.pty.input(params.ref, params.data);

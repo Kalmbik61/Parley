@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -16,7 +16,7 @@ let host: RunningHost | undefined;
 let client: TestClient | undefined;
 afterEach(async () => { client?.socket.destroy(); await host?.context.shutdown('test'); closeWorkDb(); vi.unstubAllEnvs(); if (root) await rm(root, { recursive: true, force: true }); });
 
-it.each(['codex', 'kimi', 'qwen', 'grok'] as const)('%s: Host preserves the provider and resolves owner permission through the structured child', async provider => {
+it.each(['kimi', 'qwen', 'grok'] as const)('%s: Host preserves the provider and resolves owner permission through the structured child', async provider => {
   root = await mkdtemp(path.join(tmpdir(), 'guest-structured-host-'));
   const project = path.join(root, 'source'); await mkdir(project);
   const git = (...args: string[]) => promisify(execFile)('git', ['-C', project, '-c', 'user.name=Synthetic', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args],
@@ -79,38 +79,24 @@ it.each(['codex', 'kimi', 'qwen', 'grok'] as const)('%s: Host preserves the prov
   expect((await readMap(project, work.work.id)).sessions.find(item => item.id === created.ref.sessionId)?.pid).toBe(childPid);
 }, 30000);
 
-it('Codex: owner sees live agent status across a network failure, a manual retry on the same process and process death, without leaking raw errors to the guest', async () => {
+it('Codex: real PTY emits OSC ready into the rollout watcher, reports bounded failure/recovery status and stops on process death', async () => {
   root = await mkdtemp(path.join(tmpdir(), 'guest-status-host-'));
   const project = path.join(root, 'source'); await mkdir(project);
   const git = (...args: string[]) => promisify(execFile)('git', ['-C', project, '-c', 'user.name=Synthetic', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args],
     { env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
   await git('init', '-q'); await writeFile(path.join(project, 'tracked.txt'), 'synthetic base'); await git('add', 'tracked.txt'); await git('commit', '-qm', 'Synthetic base');
-  const cli = path.join(root, 'cli.cjs');
+  const thread = '019ce3d5-1111-7be2-922e-b8185a8d7c19';
+  const cli = path.join(root, 'tui.cjs');
   await writeFile(cli, `
 const fs = require('node:fs'), path = require('node:path');
-const rl = require('node:readline').createInterface({ input: process.stdin });
-const emit = x => process.stdout.write(JSON.stringify(x) + '\\n');
-const id = 'synthetic-provider-session';
-rl.on('line', line => {
-  const r = JSON.parse(line), p = r.params || {};
-  if (!r.method) return;
-  const result = value => emit({ jsonrpc: '2.0', id: r.id, result: value });
-  if (r.method === 'initialize') return result({ userAgent: 'synthetic' });
-  if (r.method === 'initialized') return;
-  if (r.method === 'thread/start') return result({ thread: { id } });
-  if (r.method === 'turn/start') {
-    const mode = fs.readFileSync(path.join(process.cwd(), 'scenario.txt'), 'utf8').trim();
-    const turnId = 'turn-' + r.id;
-    result({ turn: { id: turnId } });
-    if (mode === 'network') {
-      process.stderr.write('HOST_STDERR_SECRET /private/host/copy\\n');
-      return emit({ method: 'turn/completed', params: { threadId: id, turn: { id: turnId, status: 'failed',
-        error: { message: 'HOST_RAW_NETWORK_SECRET', codexErrorInfo: { responseStreamConnectionFailed: { httpStatusCode: 502 } } } } } });
-    }
-    emit({ method: 'item/completed', params: { threadId: id, turnId, item: { type: 'agentMessage', phase: 'final_answer', text: 'manual-recovery-ok' } } });
-    emit({ method: 'turn/completed', params: { threadId: id, turn: { id: turnId, status: 'completed' } } });
-  }
-});
+const id = '${thread}', prefix = id.slice(0, 25);
+const dir = path.join(process.env.CODEX_HOME, 'sessions', '2026', '12', '17');
+fs.mkdirSync(dir, { recursive: true });
+const file = path.join(dir, 'rollout-2026-12-17T10-00-00-' + id + '.jsonl');
+const row = (type, payload, ordinal) => JSON.stringify({ timestamp: '2026-12-17T10:00:00.000Z', ordinal, type, payload }) + '\\n';
+fs.writeFileSync(file, row('session_meta', { id, cwd: process.cwd(), source: 'cli' }, 0));
+process.stdout.write('\\x1b]0;Ready | ' + prefix + '\\x07');
+setInterval(() => {}, 1000);
 `);
   vi.stubEnv('PARLEY_CODEX_BIN', process.execPath);
   const native = path.join(root, 'native-home');
@@ -118,10 +104,9 @@ rl.on('line', line => {
   await writeFile(path.join(native, '.codex/auth.json'), '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-key"}');
   const runtime = createGuestInteractiveRuntime({ home: native, readToken: async () => null, gate: { reaperReady: async () => true, probesBlock: async () => null },
     sandboxProblem: async () => null, prepare: async input => {
-      const attempt = path.dirname(input.clonePath), state = path.join(attempt, 'state');
-      await mkdir(state, { recursive: true }); await writeFile(path.join(attempt, 'own-secrets.txt'), '', { mode: 0o600 });
-      await writeFile(path.join(input.clonePath, 'scenario.txt'), 'network');
-      return { command: process.execPath, args: [cli], cwd: input.clonePath, env: {}, runService: undefined as never,
+      const attempt = await realpath(path.dirname(input.clonePath)), state = path.join(attempt, 'state');
+      await mkdir(path.join(state, 'codex'), { recursive: true }); await writeFile(path.join(attempt, 'own-secrets.txt'), '', { mode: 0o600 });
+      return { command: process.execPath, args: [cli], cwd: await realpath(input.clonePath), env: { CODEX_HOME: path.join(state, 'codex') }, runService: undefined as never,
         state, attempt, proxy: {} as never, finish: async () => null };
     },
   });
@@ -134,27 +119,32 @@ rl.on('line', line => {
   };
   const work = await createWork(project, { title: 'Synthetic status host' });
   const created = await call('guest.sessions.create', { projectPath: project, workId: work.work.id, provider: 'codex', label: 'Synthetic', prompt: '', role: null }) as { ref: SessionRef };
+  const session = (await readMap(project, work.work.id)).sessions.find(item => item.id === created.ref.sessionId)!;
+  expect(session.pid).toBeGreaterThan(0);
   expect(await call('guest.sessions.status', { ref: created.ref })).toMatchObject({ agent: { state: 'ready' } });
 
-  await call('guest.chat.request', { ref: created.ref, message: { type: 'chat.send', clientMsgId: 'fail-once', text: 'trigger network', attachmentIds: [] } });
+  const folder = path.join(await realpath(path.dirname(session.workspace!.path)), 'state', 'codex', 'sessions', '2026', '12', '17');
+  const file = path.join(folder, `rollout-2026-12-17T10-00-00-${thread}.jsonl`);
+  const row = (type: string, payload: Record<string, unknown>, ordinal: number) => JSON.stringify({ timestamp: '2026-12-17T10:00:00.000Z', ordinal, type, payload }) + '\n';
+  await appendFile(file, row('event_msg', { type: 'item_completed', thread_id: thread, turn_id: 'turn-1',
+    item: { type: 'UserMessage', id: 'u-1', content: [{ type: 'text', text: 'trigger network' }] } }, 1)
+    + row('event_msg', { type: 'task_complete', turn_id: 'turn-1',
+      error: { message: 'HOST_RAW_NETWORK_SECRET /private/host/copy', codex_error_info: { responseStreamConnectionFailed: { httpStatusCode: 502 } } } }, 2));
   await expect.poll(() => call('guest.sessions.status', { ref: created.ref }), { timeout: 10000 }).toMatchObject({
-    agent: { state: 'ready', issue: 'network' }, continuation: { available: true },
+    agent: { state: 'ready', issue: 'network' },
   });
   const afterFailure = JSON.stringify(await call('guest.chat.request', { ref: created.ref, message: { type: 'chat.history', afterSeq: 0, limit: 100 } }));
-  expect(afterFailure).toContain('"delivery":"interrupted"');
-  expect(afterFailure).not.toMatch(/HOST_RAW_NETWORK_SECRET|HOST_STDERR_SECRET|\/private\/host\/copy/);
+  expect(afterFailure).not.toMatch(/HOST_RAW_NETWORK_SECRET|\/private\/host\/copy/);
 
-  const clone = (await readMap(project, work.work.id)).sessions[0]!.workspace!.path;
-  await writeFile(path.join(clone, 'scenario.txt'), 'ok');
-  const retry = await call('guest.chat.request', { ref: created.ref, message: { type: 'chat.send', clientMsgId: 'manual-retry', text: 'retry manually', attachmentIds: [] } }) as { id: string };
-  await expect.poll(() => call('guest.chat.request', { ref: created.ref, message: { type: 'chat.history', afterSeq: 0, limit: 100 } }), { timeout: 10000 }).toMatchObject({
-    messages: expect.arrayContaining([expect.objectContaining({ id: retry.id, delivery: 'done' }), expect.objectContaining({ replyTo: retry.id, text: 'manual-recovery-ok' })]),
-  });
+  await appendFile(file, row('event_msg', { type: 'item_completed', thread_id: thread, turn_id: 'turn-2',
+    item: { type: 'UserMessage', id: 'u-2', content: [{ type: 'text', text: 'retry manually' }] } }, 3)
+    + row('event_msg', { type: 'task_complete', turn_id: 'turn-2', last_agent_message: 'manual-recovery-ok' }, 4));
+  await expect.poll(() => call('guest.chat.request', { ref: created.ref, message: { type: 'chat.history', afterSeq: 0, limit: 100 } }), { timeout: 10000 })
+    .toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({ text: 'manual-recovery-ok' })]) });
   expect(await call('guest.sessions.status', { ref: created.ref })).toMatchObject({ agent: { state: 'ready' } });
+  expect((await call('guest.sessions.status', { ref: created.ref }) as { agent?: { issue?: string } }).agent?.issue).toBeUndefined();
 
-  const pid = (await readMap(project, work.work.id)).sessions[0]!.pid!;
-  process.kill(pid, 'SIGKILL');
-  await expect.poll(() => call('guest.sessions.status', { ref: created.ref }), { timeout: 10000 }).toMatchObject({
-    agent: { state: 'stopped', issue: 'disconnected' },
-  });
+  process.kill(session.pid!, 'SIGKILL');
+  await expect.poll(async () => (await readMap(project, work.work.id)).sessions.find(item => item.id === created.ref.sessionId)?.lifecycle, { timeout: 10000 }).toBe('sleeping');
+  expect((await call('guest.sessions.status', { ref: created.ref }) as { agent?: { state?: string } }).agent?.state).not.toBe('ready');
 }, 30000);

@@ -12,6 +12,7 @@ import { guestSessionChoiceSchema, guestSessionCreateSchema } from '@parley/prot
 import type { GuestAgentStatus, GuestSessionAvailability, GuestSessionChoice, GuestSessionCreate, SessionRef } from '@parley/protocol';
 import { checkCopySource, makeCopy, removeCopy } from '../agents-copy/own-copy.js';
 import type { OwnSandboxRun } from '../own-sandbox/run.js';
+import type { CodexSignal } from '../pty/codex-terminal.js';
 import type { GuestSendOutcome, GuestTurnInput } from './turns.js';
 import type { LaunchMode } from '../sessions/sessions-service.js';
 import { HostError } from '../errors.js';
@@ -28,6 +29,7 @@ export interface GuestRuntimeCheck {
 export interface GuestSessionRuntime {
   /** Called synchronously at the authenticated receiver, before feed handling and PTY output. */
   onHook?(ref: SessionRef, body: Record<string, unknown>): void;
+  onCodexSignal?(ref: SessionRef, signal: CodexSignal): void;
   hasRun?(ref: SessionRef): boolean;
   containsSecret(ref: SessionRef, bytes: Uint8Array): boolean;
   protectedSuffixBytes?(ref: SessionRef, bytes: Uint8Array): number;
@@ -275,7 +277,8 @@ export async function verifyGuestSession(ref: SessionRef, deps: GuestSessionChec
   const current = latest.sessions.find(s => s.id === ref.sessionId);
   const fields = ['provider', 'role', 'agent', 'model', 'effort', 'task', 'workspace', 'worktree', 'guest', 'guestLaunch', 'lifecycle'] as const;
   if (latest.work.status === 'archived' || !current || fields.some(key => JSON.stringify(current[key]) !== JSON.stringify(session[key]))) throw guestUnavailable('The guest session changed during verification');
-  if (phase === 'invite' && (!deps.live(ref) || !deps.ready(ref) || current.lifecycle !== 'active')) throw guestUnavailable('The isolated agent is not running');
+  // Только живой Codex завершает внутреннее создание/возобновление на экране входа/доверия; публичное приглашение и прочие провайдеры требуют Ready.
+  if (phase === 'invite' && (!deps.live(ref) || ((registered || current.provider !== 'codex') && !deps.ready(ref)) || current.lifecycle !== 'active')) throw guestUnavailable('The isolated agent is not running');
   return session;
 }
 

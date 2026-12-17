@@ -263,9 +263,23 @@ it('retains the failed creation record and copy when resolved stop reports reap.
   await expect(service.launch(ref, 'resume')).rejects.toThrow();
 });
 
-it('does not publish a live PTY whose Chat readiness was not confirmed', async () => {
+it('finishes creation on a live Codex PTY awaiting login/trust without Ready while public invite verification stays closed', async () => {
+  vi.stubEnv('PARLEY_CODEX_BIN', process.execPath);
+  input = { ...input, provider: 'codex', model: undefined, effort: undefined };
+  feed.providerVersions = { ready: Promise.resolve(), get: () => '0.177.1', fresh: async () => '0.177.1' };
   runtime.isReady = () => false;
-  await expect(service.createGuest(input)).rejects.toThrow();
+  expect(await service.guestAvailability(choice())).toMatchObject({ available: true });
+  const ref = await service.createGuest(input);
+  expect(findGuestSession(ref)).not.toBeNull();
+  expect(pty.get(ref)).toBeDefined();
+  await expect(service.verifyGuest(ref)).rejects.toMatchObject({ data: { reason: 'The isolated agent is not running' } });
+  runtime.isReady = () => readiness;
+  await expect(service.verifyGuest(ref)).resolves.toBeUndefined();
+});
+
+it('still refuses an unready Claude PTY during internal creation verification', async () => {
+  runtime.isReady = () => false;
+  await expect(service.createGuest(input)).rejects.toMatchObject({ data: { reason: 'The isolated agent is not running' } });
   expect((await readMap(input.projectPath, input.workId)).sessions).toEqual([]);
   expect(await copies()).toEqual([]);
 });

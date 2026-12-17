@@ -17,7 +17,7 @@ export interface RolloutTail {
   read(): Promise<RolloutRecord[]>;
 }
 
-export function createRolloutTail(file: string, options: { seedMaxBytes?: number } = {}): RolloutTail {
+export function createRolloutTail(file: string, options: { seedMaxBytes?: number; root?: string } = {}): RolloutTail {
   const seedMax = options.seedMaxBytes ?? ROLLOUT_SEED_MAX_BYTES;
   let offset = -1;
   let rest: Buffer = Buffer.alloc(0);
@@ -27,7 +27,7 @@ export function createRolloutTail(file: string, options: { seedMaxBytes?: number
       let handle;
       try {
         // Ленту запуска общей песочницы пишет агент: файл мог стать ссылкой или каналом между чтениями.
-        const own = ownLiveFeedRoot(file);
+        const own = options.root ?? ownLiveFeedRoot(file);
         handle = own === null ? await open(file, 'r') : await openOwnFeed(own, file);
       } catch {
         return [];

@@ -13,6 +13,7 @@ import { guestUnavailable, type GuestSessionRuntime } from './session.js';
 import { GUEST_CLAUDE_VERSIONS } from './claude-versions.js';
 import { protectedSuffixLength } from './redact.js';
 import { createGuestStructuredProcess, GuestProviderError } from './structured.js';
+import { watchGuestCodex } from './codex-rollout.js';
 import { createGuestOpenCodeProcess, createOpenCodeEndpoint } from './opencode.js';
 import type { HeldLogins } from '../own-sandbox/held-login.js';
 import { guestClaudeFileToken } from './claude-login.js';
@@ -32,7 +33,9 @@ export interface GuestInteractiveOptions {
 /** Launch state exists before spawn: early authenticated hooks cannot race its registration. */
 export function createGuestInteractiveRuntime(options: GuestInteractiveOptions = {}) {
   type Structured = ReturnType<typeof createGuestStructuredProcess>;
-  const runs = new Map<string, { ready: boolean; ended: boolean; started: Promise<void>; signal(): void; secrets: Buffer[]; structured?: Structured }>();
+  type Codex = ReturnType<typeof watchGuestCodex>;
+  type Run = { ready: boolean; ended: boolean; started: Promise<void>; signal(): void; secrets: Buffer[]; structured?: Structured; codex?: Codex };
+  const runs = new Map<string, Run>();
   const lastAgentStatus = new Map<string, GuestAgentStatus>();
   const readToken = options.readToken ?? readClaudeToken;
   const tokenFor = async (entry: Parameters<typeof guestClaudeFileToken>[0]) => entry.account === undefined
@@ -82,7 +85,8 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
       const gate = guestProviderGate(entry);
       if (!gate.ok) throw guestUnavailable(gate.reason);
       const subscription = ownCopyKind(entry) === 'subscription' || entry.account !== undefined;
-      const structured = ownCopyKind(entry) === 'shared' || entry.id === 'opencode' || entry.id === 'grok';
+      const codex = entry.id === 'codex';
+      const structured = !codex && (ownCopyKind(entry) === 'shared' || entry.id === 'opencode' || entry.id === 'grok');
       let token;
       try { token = subscription ? await tokenFor(entry) : undefined; }
       catch (error) { throw guestUnavailable(`${entry.label}: ${(error as Error).message}`); }
@@ -94,7 +98,7 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
       const readOnly = role.readOnly;
       const settings = workSettingsJson({ guest: { readOnly }, hookUrl, hookTokenEnv: gate.hookTokenEnv });
       const hookToken = env[gate.hookTokenEnv];
-      if ((!structured && (!args.includes('--settings') || args[args.indexOf('--settings') + 1] !== settings)) || typeof hookToken !== 'string' || hookToken === ''
+      if ((isClaudeCode(entry) && (!args.includes('--settings') || args[args.indexOf('--settings') + 1] !== settings)) || typeof hookToken !== 'string' || hookToken === ''
         || receiver.hostname !== '127.0.0.1' || receiver.protocol !== 'http:' || Number(receiver.port) <= 0) {
         throw guestUnavailable('The guest agent needs its authenticated Chat settings');
       }
@@ -111,7 +115,7 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
       const key = refKey(ref);
       if (runs.has(key)) throw guestUnavailable('The isolated guest agent is already starting');
       let signal = () => {};
-      const state: { ready: boolean; ended: boolean; started: Promise<void>; signal(): void; secrets: Buffer[]; structured?: Structured } = {
+      const state: Run = {
         ready: false, ended: false, started: new Promise<void>(resolve => { signal = resolve; }), signal: () => signal(), secrets: [Buffer.from(hookToken)] };
       lastAgentStatus.delete(key);
       runs.set(key, state);
@@ -121,6 +125,7 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
         events.abort();
         state.ended = true;
         state.signal();
+        state.codex?.close();
         if (runs.get(key) === state) runs.delete(key);
         if (!launched || state.structured?.status().issue !== 'disconnected') lastAgentStatus.delete(key);
         for (const secret of state.secrets) secret.fill(0);
@@ -130,7 +135,7 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
         // Окружение запуска — узкий список: переменные сессии и хуков плюс переменные адреса записи с ключом (только у
         // семейства с адресом). Наследованное окружение хоста, как и прежде, в запуск не идёт.
         const planEnv: Record<string, string> = { PARLEY_SESSION_ID: ref.sessionId, [gate.hookTokenEnv]: hookToken };
-        if (structured) delete planEnv[gate.hookTokenEnv];
+        if (structured || codex) delete planEnv[gate.hookTokenEnv];
         for (const name of [...Object.keys(entry.runner.env ?? {}), ...adapter.secretEnv]) {
           const value = env[name];
           if (typeof value === 'string' && value !== '' && planEnv[name] === undefined) planEnv[name] = value;
@@ -158,31 +163,37 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
           ...(options.home === undefined ? {} : { home: options.home }),
         };
         const run = await (options.prepare ?? prepareOwnSandboxRun)(input);
-        if (structured) {
+        if (structured || codex) {
           if (typeof providerSessionId !== 'string' || providerSessionId === '') { await run.finish({ exitCode: 1 }); throw guestUnavailable('The guest launch has no authenticated conversation binding'); }
-          const boundary = { ...run, role,
-            task: guestResumedRelaunch(ref) ? '' : session.task,
-            redact(text: string) { for (const secret of state.secrets) { const value = secret.toString('utf8'); if (value !== '') text = text.replaceAll(value, '[protected]'); } return text; },
-            async event(body: Record<string, unknown>) {
-              const response = await fetch(hookUrl, { method: 'POST', headers: { Authorization: `Bearer ${hookToken}`, 'X-Parley-Session': ref.sessionId, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ...body, session_id: providerSessionId }),
-                signal: AbortSignal.any([events.signal, AbortSignal.timeout(body.hook_event_name === 'PermissionRequest' ? 30 * 60_000 : 30_000)]) });
-              if (!response.ok) throw guestUnavailable('The authenticated guest event was refused');
-              return await response.json() as Record<string, unknown>;
-            },
+          const event = async (body: Record<string, unknown>): Promise<Record<string, unknown>> => {
+            const response = await fetch(hookUrl, { method: 'POST', headers: { Authorization: `Bearer ${hookToken}`, 'X-Parley-Session': ref.sessionId, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...body, session_id: providerSessionId }),
+              signal: AbortSignal.any([events.signal, AbortSignal.timeout(body.hook_event_name === 'PermissionRequest' ? 30 * 60_000 : 30_000)]) });
+            if (!response.ok) throw guestUnavailable('The authenticated guest event was refused');
+            return await response.json() as Record<string, unknown>;
           };
           try {
-            state.structured = openCode === undefined
-              ? createGuestStructuredProcess({ ...boundary, family: entry.id as 'codex' | 'kimi' | 'qwen' | 'grok' })
-              : createGuestOpenCodeProcess({ ...boundary, ...openCode });
-            state.structured.process.onExit(() => {
-              const status = state.structured?.status();
-              if (!launched || state.ended || runs.get(key) !== state || status?.issue !== 'disconnected') return;
-              if (lastAgentStatus.size >= 256) lastAgentStatus.delete(lastAgentStatus.keys().next().value!);
-              lastAgentStatus.set(key, status);
-            });
-            await state.structured.ready;
-            launched = true;
+            if (codex) {
+              state.codex = watchGuestCodex({ state: run.state, cwd: run.cwd, event });
+              launched = true;
+            } else {
+              const boundary = { ...run, role,
+                task: guestResumedRelaunch(ref) ? '' : session.task,
+                redact(text: string) { for (const secret of state.secrets) { const value = secret.toString('utf8'); if (value !== '') text = text.replaceAll(value, '[protected]'); } return text; },
+                event,
+              };
+              state.structured = openCode === undefined
+                ? createGuestStructuredProcess({ ...boundary, family: entry.id as 'kimi' | 'qwen' | 'grok' })
+                : createGuestOpenCodeProcess({ ...boundary, ...openCode });
+              state.structured.process.onExit(() => {
+                const status = state.structured?.status();
+                if (!launched || state.ended || runs.get(key) !== state || status?.issue !== 'disconnected') return;
+                if (lastAgentStatus.size >= 256) lastAgentStatus.delete(lastAgentStatus.keys().next().value!);
+                lastAgentStatus.set(key, status);
+              });
+              await state.structured.ready;
+              launched = true;
+            }
           }
           catch (error) { await run.finish({ exitCode: 1 }); throw error; }
         }
@@ -204,8 +215,12 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
         state.signal();
       }
     },
+    onCodexSignal(ref, signal) {
+      const state = runs.get(refKey(ref));
+      if (state !== undefined && !state.ended) state.codex?.signal(signal);
+    },
     isReady: ref => runs.get(refKey(ref))?.ready === true,
-    agentStatus: ref => runs.get(refKey(ref))?.structured?.status() ?? lastAgentStatus.get(refKey(ref)),
+    agentStatus: ref => runs.get(refKey(ref))?.structured?.status() ?? runs.get(refKey(ref))?.codex?.status() ?? lastAgentStatus.get(refKey(ref)),
     canSend: ref => runs.get(refKey(ref))?.structured?.canSend(),
     send: (ref, input) => runs.get(refKey(ref))?.structured?.send(input),
     hasRun: ref => runs.has(refKey(ref)),
@@ -223,7 +238,8 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([state.started, new Promise<void>(resolve => { timer = setTimeout(resolve, options.readyTimeoutMs ?? 20_000); })]);
-        if (!state.ready || state.ended) throw guestUnavailable('The isolated guest agent did not become ready');
+        // Живой PTY Codex на экране входа или доверия завершает подготовку без Ready; приглашение ждёт реального Ready.
+        if (state.ended || (!state.ready && state.codex === undefined)) throw guestUnavailable('The isolated guest agent did not become ready');
       } finally { clearTimeout(timer); }
     },
   };

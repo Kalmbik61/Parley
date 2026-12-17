@@ -1416,6 +1416,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   activityService.onChange(ref => { if (isGuest(ref)) guestConversation.onReady(ref); });
   ptyManager.on('output', ref => { if (isGuest(ref)) guestConversation.onReady(ref); });
+  const unlinkGuestCodexSignal = ptyManager.on('signal', (ref, signal) => {
+    if (isGuest(ref)) guestRuntime.onCodexSignal?.(ref, signal);
+  });
+  handle.context.onShutdown(async () => unlinkGuestCodexSignal());
   const guestSend: Handler<'pty.send'> = async (params, request) => {
     if (request.client.role !== undefined || !params.submit || params.intent !== undefined) throw new HostError('conflict', 'Guest Chat requires an ordinary local message');
     await sessionsService.verifyGuest(params.ref);

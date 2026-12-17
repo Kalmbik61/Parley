@@ -250,6 +250,8 @@ export function createGuestOpenCodeProcess(input: {
   })();
   const processBoundary: PtyProcess = {
     pid: child.pid ?? 0,
+    // Экрана нет: частный HTTP-канал вместо PTY, — регистрация без срока экрана старта терминала.
+    headless: true,
     write(text) {
       if (text !== '\x03') throw failure('only journaled text and local cancellation are accepted');
       if (sessionId && active) void api('POST', `/api/session/${sessionId}/interrupt`).catch(() => kill('SIGKILL'));

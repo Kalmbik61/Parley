@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -6,6 +6,7 @@ import {
   readMap, resolveRoleChoice, updateMap, closeWorkDb,
 } from '@parley/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createHookServer } from '../hooks/hook-server.js';
 import type { OwnSandboxRun, OwnSandboxRunInput } from '../own-sandbox/run.js';
 import { createGuestInteractiveRuntime } from './interactive.js';
 import type { GuestRuntimeCheck, GuestSessionRuntime } from './session.js';
@@ -282,4 +283,68 @@ it('measures only the protected suffix length inside Host while the process live
   expect(agent.protectedSuffixBytes?.(input.ref, Buffer.from('synthetic-hook-toke'))).toBe('synthetic-hook-toke'.length);
   await run.finish({ exitCode: 0 });
   expect(agent.protectedSuffixBytes?.(input.ref, Buffer.from(marker.slice(0, 10)))).toBe(0);
+});
+
+it('launches Codex in a real PTY with Host-held hook token and drives the rollout watcher from terminal signals', async () => {
+  await updateMap(input.ref.projectPath, input.ref.workId, map => {
+    map.sessions[0]!.provider = 'codex';
+    map.sessions[0]!.model = 'synthetic-model';
+    map.sessions[0]!.effort = 'high';
+  });
+  const session = (await readMap(input.ref.projectPath, input.ref.workId)).sessions[0]!;
+  const events: Record<string, unknown>[] = [];
+  const hooks = createHookServer({ log: { warn() {}, info() {}, error() {} } as never, onHook(request) {
+    events.push(request.body); agent.onHook(request.ref, request.body); request.respond({});
+  } });
+  const hookUrl = await hooks.listen();
+  const agent = runtime({ readyTimeoutMs: 30, prepare: async value => {
+    const run = await prepare(value);
+    await mkdir(run.state, { recursive: true });
+    return { ...run, state: await realpath(run.state) };
+  } });
+  try {
+    const plan = await planLaunch(input.ref.projectPath, input.ref.workId, session, { ownSandbox: true, hookUrl });
+    const hookToken = hooks.register(input.ref, plan.providerSessionId, 'codex', undefined, { journal: true, guest: true });
+    const run = await agent.prepareLaunch({ ...input, session, entry: PROVIDERS.codex, args: plan.args,
+      env: { PARLEY_HOOK_TOKEN: hookToken }, hookUrl, providerSessionId: plan.providerSessionId });
+    expect(prepared!.headless).toBeUndefined();
+    expect(prepared!.planEnv).toEqual({ PARLEY_SESSION_ID: input.ref.sessionId });
+    expect(prepared!.args).toEqual(plan.args);
+    expect(agent.canSend(input.ref)).toBeUndefined();
+    expect(agent.send?.(input.ref, { id: 'synthetic-1', author: { kind: 'guest', name: 'Guest' }, text: 'hi', attachmentIds: [] })).toBeUndefined();
+
+    // A real login or trust screen finishes the bounded wait without tearing down or faking Ready.
+    await expect(agent.waitUntilReady(input.ref)).resolves.toBeUndefined();
+    expect(agent.hasRun(input.ref)).toBe(true);
+    expect(agent.isReady(input.ref)).toBe(false);
+    expect(agent.agentStatus?.(input.ref)).toEqual({ state: 'stopped' });
+
+    const thread = '019ce3d5-1111-7be2-922e-b8185a8d7c19';
+    const folder = path.join(run.state, 'codex', 'sessions', '2026', '12', '17');
+    await mkdir(folder, { recursive: true });
+    const file = path.join(folder, `rollout-2026-12-17T10-00-00-${thread}.jsonl`);
+    const row = (type: string, payload: Record<string, unknown>, ordinal = 0) => `${JSON.stringify({ timestamp: '2026-12-17T10:00:00.000Z', ordinal, type, payload })}\n`;
+    await writeFile(file, row('session_meta', { id: thread, cwd: run.cwd, source: 'cli' }));
+
+    agent.onCodexSignal(input.ref, { kind: 'ready', foregroundThreadPrefix: thread.slice(0, 25) });
+    await agent.waitUntilReady(input.ref);
+    expect(agent.isReady(input.ref)).toBe(true);
+    expect(agent.agentStatus?.(input.ref)).toEqual({ state: 'ready' });
+    expect(events).toMatchObject([{ hook_event_name: 'SessionStart', session_id: plan.providerSessionId }]);
+
+    await appendFile(file, row('event_msg', { type: 'item_completed', thread_id: thread, turn_id: 'turn-1',
+      item: { type: 'UserMessage', id: 'u-1', content: [{ type: 'text', text: 'Synthetic turn' }] } }, 1));
+    agent.onCodexSignal(input.ref, { kind: 'working', foregroundThreadPrefix: thread.slice(0, 25) });
+    await vi.waitFor(() => expect(events).toHaveLength(2));
+    expect(agent.agentStatus?.(input.ref)).toEqual({ state: 'working' });
+
+    await appendFile(file, row('event_msg', { type: 'task_complete', turn_id: 'turn-1', last_agent_message: 'Synthetic answer' }, 2));
+    agent.onCodexSignal(input.ref, { kind: 'ready', foregroundThreadPrefix: thread.slice(0, 25) });
+    await vi.waitFor(() => expect(events).toHaveLength(3));
+    expect(events[2]).toMatchObject({ hook_event_name: 'Stop', prompt_id: 'turn-1', last_assistant_message: 'Synthetic answer', session_id: plan.providerSessionId });
+
+    await run.finish({ exitCode: 0 });
+    expect(agent.hasRun(input.ref)).toBe(false);
+    expect(agent.agentStatus?.(input.ref)).toBeUndefined();
+  } finally { await hooks.close(); }
 });

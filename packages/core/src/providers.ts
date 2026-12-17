@@ -185,6 +185,20 @@ export interface ProviderInfo<Id extends BuiltinProvider = BuiltinProvider> exte
  * (спека 2026-10-21, решение 19): хуки не получают доверия, их одобряет человек в `/hooks`.
  * `{leanFlags}` — пары `-c mcp_servers.<id>.enabled=false` чужих серверов; есть только у lean-сессии (`work/lean.ts`).
  */
+/** Флаги OSC-заголовка и уведомлений терминала Codex: общие для обычного запуска и гостевого PTY. */
+export const CODEX_TUI_FLAGS: readonly string[] = [
+  '-c',
+  'tui.terminal_title=["spinner","status","session-id"]',
+  '-c',
+  'tui.notifications=["approval-requested","agent-turn-complete"]',
+  '-c',
+  'tui.notification_method="osc9"',
+  '-c',
+  'tui.notification_condition="always"',
+  '-c',
+  'check_for_update_on_startup=false',
+];
+
 const CODEX_CONFIG_FLAGS: readonly string[] = [
   '-c',
   '{mcpConfig}',
@@ -196,16 +210,7 @@ const CODEX_CONFIG_FLAGS: readonly string[] = [
   '{trust}',
   '-c',
   'project_doc_fallback_filenames=["CLAUDE.md"]',
-  '-c',
-  'tui.terminal_title=["spinner","status","session-id"]',
-  '-c',
-  'tui.notifications=["approval-requested","agent-turn-complete"]',
-  '-c',
-  'tui.notification_method="osc9"',
-  '-c',
-  'tui.notification_condition="always"',
-  '-c',
-  'check_for_update_on_startup=false',
+  ...CODEX_TUI_FLAGS,
   '-c',
   '{skillCatalog}',
   '{codexHooks}',

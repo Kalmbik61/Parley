@@ -263,6 +263,8 @@ export function createGuestStructuredProcess(input: {
   })();
   const processBoundary: PtyProcess = {
     pid: child.pid ?? 0,
+    // Экрана нет: ввод идёт по протоколу, а не через PTY, — регистрация без срока экрана старта терминала.
+    headless: true,
     write(data) {
       if (data !== '\x03') throw failure('only journaled text and local cancellation are accepted');
       if (!active || !sessionId) return;

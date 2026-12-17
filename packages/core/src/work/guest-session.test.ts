@@ -66,6 +66,53 @@ it('passes a leading slash in the owner prompt as labeled text', async () => {
   expect(launch.args.slice(-2)).toEqual(['--', 'Owner preparation:\n/model opus']);
 });
 
+it('plans a real Codex TUI with stock OSC flags, disabled hooks/MCP, clone-only trust and no approval bypass', async () => {
+  const codexSession = { ...session, provider: 'codex' as const, model: 'synthetic-model', effort: 'high' };
+  const options = { ownSandbox: true as const, hookUrl: 'http://127.0.0.1:12345/hooks' };
+  const launch = await planLaunch(project, workId, codexSession, options);
+  expect(launch.command).toBe('codex');
+  expect(launch.args).not.toContain('app-server');
+  expect(launch.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+  expect(launch.args).toContain('--no-daemon');
+  for (const feature of ['hooks', 'apps', 'image_generation']) {
+    expect(launch.args.findIndex((value, i) => value === '--disable' && launch.args[i + 1] === feature)).toBeGreaterThan(-1);
+  }
+  expect(launch.args).toContain('web_search="disabled"');
+  expect(launch.args).toContain('cli_auth_credentials_store="file"');
+  expect(launch.args).toContain('sandbox_mode="danger-full-access"');
+  expect(launch.args).toContain('approval_policy="on-request"');
+  expect(launch.args).toContain('mcp_servers={}');
+  expect(launch.args).toContain('tui.terminal_title=["spinner","status","session-id"]');
+  expect(launch.args).toContain('tui.notifications=["approval-requested","agent-turn-complete"]');
+  expect(launch.args).toContain('tui.notification_method="osc9"');
+  expect(launch.args).toContain('tui.notification_condition="always"');
+  expect(launch.args).toContain(`projects={${JSON.stringify(session.workspace!.path)}={trust_level="trusted"}}`);
+  const developer = launch.args.find(value => value.startsWith('developer_instructions='));
+  expect(developer).toBeDefined();
+  expect(JSON.parse(developer!.slice('developer_instructions='.length))).toContain('You are the debugger.');
+  expect(launch.args[launch.args.indexOf('--model') + 1]).toBe('synthetic-model');
+  expect(launch.args).toContain('model_reasoning_effort="high"');
+  expect(launch.args.at(-1)).toBe('Owner preparation:\nSYNTHETIC_OWNER_PROMPT');
+  expect(JSON.stringify(launch)).not.toContain('PARLEY_HOOK_TOKEN');
+
+  const readOnly = await planLaunch(project, workId, { ...codexSession, role: { source: 'builtin', name: 'planner' } }, options);
+  expect(readOnly.args).toContain('approval_policy="never"');
+
+  const { transitionSession } = await import('./map.js');
+  const { registerPreparedGuestSession, createGuestStore } = await import('./guest-store.js');
+  const ref = registerPreparedGuestSession({ projectPath: project, workId, sessionId: session.id });
+  await updateMap(project, workId, map => { transitionSession(map, session.id, 'active'); });
+  const store = createGuestStore(ref);
+  store.beginResultCapture(path.join(root, 'copy', 'clone'));
+  store.saveResultCapture(null);
+  store.saveResult({ ...store.state().result, state: 'empty' });
+  store.saveResultCleanup('done');
+  store.resumeRound();
+  const resumed = (await readMap(project, workId)).sessions.find(row => row.id === session.id)!;
+  const relaunched = await planLaunch(project, workId, { ...resumed, provider: 'codex' }, options);
+  expect(relaunched.args.join('\n')).not.toContain('Owner preparation');
+});
+
 it('plans OpenCode with its private native server rather than a random-port ACP child', async () => {
   const launch = await planLaunch(project, workId, { ...session, provider: 'opencode', role: undefined, model: 'anthropic/fixture-model', effort: null }, {
     ownSandbox: true, hookUrl: 'http://127.0.0.1:12345/hooks',

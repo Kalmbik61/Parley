@@ -17,7 +17,7 @@ vi.mock('node:fs/promises', async original => {
     realpath: vi.fn((file: string) => file === '/private/etc/ssl/openssl.cnf' ? Promise.resolve(file) : actual.realpath(file)) };
 });
 
-it.each(['codex', 'kimi', 'qwen', 'opencode', 'grok', 'opencode-invalid'] as const)('%s: selection → launch → authenticated prompt/answer, without a Claude token or terminal publication', async scenario => {
+it.each(['kimi', 'qwen', 'opencode', 'grok', 'opencode-invalid'] as const)('%s: selection → launch → authenticated prompt/answer, without a Claude token or terminal publication', async scenario => {
   const provider = scenario === 'opencode-invalid' ? 'opencode' : scenario;
   root = await realpath(await mkdtemp(path.join(tmpdir(), 'guest-runtime-matrix-')));
   vi.stubEnv('PARLEY_HOME', path.join(root, 'parley-home'));
@@ -70,6 +70,7 @@ it.each(['codex', 'kimi', 'qwen', 'opencode', 'grok', 'opencode-invalid'] as con
     }
     run = await starting;
     expect(run.process?.pid).toBeGreaterThan(0);
+    expect(run.process?.headless).toBe(true);
     expect(prepared!.headless).toBe(true);
     expect(prepared!.planEnv.PARLEY_HOOK_TOKEN).toBeUndefined();
     expect(readToken).not.toHaveBeenCalled();
