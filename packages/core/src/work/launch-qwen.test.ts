@@ -175,6 +175,22 @@ describe('qwen launch', () => {
     await writeFile(adminBase, '{not json');
     await expect(planLaunch(project, workId, session)).rejects.toThrow(`Qwen system settings file ${adminBase} is not valid JSON`);
   });
+
+  it('lean narrows mcp.allowed to parley in the settings file on launch and resume; non-lean keeps the base', async () => {
+    await writeFile(adminBase, JSON.stringify({ mcp: { allowed: ['parley', 'github'], serverCommand: 'x' } }));
+    const { workId, session } = await qwenSession();
+    const plain = await planLaunch(project, workId, session);
+    expect(JSON.parse(await readFile(plain.env['QWEN_CODE_SYSTEM_SETTINGS_PATH']!, 'utf8')).mcp)
+      .toEqual({ allowed: ['parley', 'github'], serverCommand: 'x' });
+
+    const leanSession = { ...session, lean: true };
+    const launch = await planLaunch(project, workId, leanSession);
+    const resume = await planResume(project, workId, { ...leanSession, providerSessionId: '11111111-1111-4111-8111-111111111111' });
+    for (const plan of [launch, resume]) {
+      expect(JSON.parse(await readFile(plan.env['QWEN_CODE_SYSTEM_SETTINGS_PATH']!, 'utf8')).mcp)
+        .toEqual({ allowed: ['parley'], serverCommand: 'x' });
+    }
+  });
 });
 
 describe('qwen wake: resume into the same transcript', () => {

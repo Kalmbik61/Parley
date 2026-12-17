@@ -18,6 +18,8 @@ interface NativeOptions {
   mcp: GrokMcpServer;
   /** The Parley session layer, passed as `--rules`. Empty or absent: no flag. */
   rules?: string;
+  /** Lean launch: keeps the project's Cursor-compatible MCP configs (`.cursor/mcp.json`) out of the TUI. */
+  lean?: boolean;
 }
 
 export interface NativeGrokTerminal {
@@ -51,6 +53,7 @@ export async function prepareGrokTerminal(options: NativeOptions): Promise<Nativ
     throw new HostError('internal', 'Could not prepare the private Grok Terminal profile.');
   }
   const env = { ...grokSubscriptionEnv(options.env), HOME: temporaryHome, GROK_HOME: profile };
+  if (options.lean === true) Object.assign(env, { GROK_CURSOR_MCPS_ENABLED: '0' });
   const socket = join(temporaryHome, 'leader.sock');
   const args = ['--no-auto-update', '--leader-socket', socket, bind === 'new' ? '--session-id' : '--resume', sessionId];
   if (options.rules) args.push('--rules', options.rules);

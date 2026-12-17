@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -286,5 +286,68 @@ describe('OpenCode sessions with the host server (O5)', () => {
     await service.stop(ref);
     expect(bridge.ready(ref)).toBe(false);
     expect(bridge.connections(ref)).toBe(0);
+  });
+});
+
+describe('lean launch: the human MCP servers get disabled stubs (plan 2026-12-17, T3)', () => {
+  const serveEnv = () => path.join(scratch, 'serve-env.json');
+  type ServeEnv = { config: string | null };
+  type Config = { mcp: Record<string, unknown> };
+
+  const serverEnv = async (): Promise<Config | null> => {
+    await vi.waitFor(async () => expect(existsSync(serveEnv())).toBe(true), { timeout: 10_000 });
+    const recorded = JSON.parse(await readFile(serveEnv(), 'utf8')) as ServeEnv;
+    return recorded.config === null ? null : JSON.parse(recorded.config) as Config;
+  };
+
+  async function leanSetup(lean: boolean, projectConfig = '{ "mcp": { "b": { "type": "local", "command": ["synthetic-project-server"] } } }') {
+    setEnv('STUB_OPENCODE_ENV_FILE', serveEnv());
+    const xdg = path.join(scratch, 'xdg');
+    await mkdir(path.join(xdg, 'opencode'), { recursive: true });
+    await writeFile(path.join(xdg, 'opencode', 'opencode.json'), '{ "mcp": { "a": { "type": "local", "command": ["synthetic-user-server"] } } }\n');
+    await writeFile(path.join(project, 'opencode.json'), projectConfig);
+    setEnv('XDG_CONFIG_HOME', xdg);
+    const pty = createPtyManager(fakeHost());
+    const service = createSessionsService(fakeHost(), fakeWorks(), pty, fakeActivity(), { providerVersions: versions, opencode: supervisor });
+    const work = await createWork(project, { title: 'Work', goal: '' });
+    const ref = await service.create({ projectPath: project, workId: work.work.id, provider: 'opencode', label: 'oc', task: '', parent: null, ...(lean ? { lean: true } : {}) });
+    await tui();
+    return { service, ref };
+  }
+
+  it('lean: the global and the project servers both get disabled stubs, and resume gives the same', async () => {
+    const { service, ref } = await leanSetup(true);
+    const config = await serverEnv();
+    expect(config?.mcp['a']).toEqual({ type: 'local', command: ['parley-lean-disabled'], enabled: false });
+    expect(config?.mcp['b']).toEqual({ type: 'local', command: ['parley-lean-disabled'], enabled: false });
+    await service.stop(ref);
+
+    // Второй запуск (resume) перезапишет файл среды: заглушки те же.
+    await rm(serveEnv());
+    await service.launch(ref, 'resume', { by: 'human' });
+    await tui();
+    const resumed = await serverEnv();
+    expect(resumed?.mcp['a']).toEqual({ type: 'local', command: ['parley-lean-disabled'], enabled: false });
+    expect(resumed?.mcp['b']).toEqual({ type: 'local', command: ['parley-lean-disabled'], enabled: false });
+    await service.stop(ref);
+  });
+
+  it('not lean: no stubs at all', async () => {
+    const { service, ref } = await leanSetup(false);
+    const config = await serverEnv();
+    expect(config?.mcp['a']).toBeUndefined();
+    expect(config?.mcp['b']).toBeUndefined();
+    await service.stop(ref);
+  });
+
+  it('broken project config: one warning with the path, the launch goes on, the global server is still stubbed', async () => {
+    const { service, ref } = await leanSetup(true, '{ not valid json');
+    const config = await serverEnv();
+    expect(config?.mcp['a']).toEqual({ type: 'local', command: ['parley-lean-disabled'], enabled: false });
+    expect(config?.mcp['b']).toBeUndefined();
+    const warnings = logLines.filter((line) => line.includes('could not be read'));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(path.join(project, 'opencode.json'));
+    await service.stop(ref);
   });
 });

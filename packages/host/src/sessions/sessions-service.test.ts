@@ -4132,6 +4132,113 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       await service.stopAll();
     }
   });
+
+  it('lean: TUI env carries GROK_CURSOR_MCPS_ENABLED=0 and profile servers get one named warning', async () => {
+    const map = await createWork(project, { title: 'Grok lean work', goal: '' });
+    const workId = map.work.id;
+    const sessionId = await createPendingSession(project, workId, {
+      provider: 'grok', label: 'Grok lean', task: 'Work on the synthetic launch brief.', lean: true,
+    });
+    const ref = { projectPath: project, workId, sessionId };
+    const stub = path.join(project, 'grok-lean-stub');
+    const traceDir = path.join(project, 'grok-lean-trace');
+    const profile = path.join(project, 'lean-profile');
+    await mkdir(traceDir);
+    await mkdir(path.join(profile), { recursive: true });
+    await writeFile(path.join(profile, 'config.toml'), '[mcp_servers.demo]\ncommand = "synthetic-demo-server"\n');
+    await writeFile(stub, `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+if (process.env.XAI_API_KEY) process.exit(8);
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  console.log('grok 1.0.97 (945b2101f8a1)');
+  process.exit(0);
+}
+if (args.join(' ') === '--no-auto-update inspect --json') {
+  const configPath = path.join(process.env.HOME, '.claude.json');
+  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  const mcpServers = Object.entries(config.mcpServers).map(([name, server]) => ({
+    name, target: server.command, transport: 'stdio', vendor: 'claude', compatibilityStatus: 'enabled',
+    source: { type: 'claudeJson', path: configPath },
+  }));
+  console.log(JSON.stringify({ mcpServers }));
+  process.exit(0);
+}
+const traceDir = ${JSON.stringify(traceDir)};
+const traceFile = path.join(traceDir, String(process.pid) + '.jsonl');
+const log = (record) => fs.appendFileSync(traceFile, JSON.stringify({ pid: process.pid, at: Date.now(), argv: args, ...record }) + '\\n');
+const flag = (name) => {
+  const index = args.indexOf(name);
+  return index === -1 ? undefined : args[index + 1];
+};
+const leaderSocket = flag('--leader-socket');
+if (leaderSocket && (args.includes('--session-id') || args.includes('--resume')) && !args.includes('agent')) {
+  log({ kind: 'tui', env: { cursor: process.env.GROK_CURSOR_MCPS_ENABLED, claude: process.env.GROK_CLAUDE_MCPS_ENABLED } });
+  process.stdin.resume();
+  setInterval(() => {}, 1000);
+  process.on('SIGHUP', () => process.exit(0));
+  return;
+}
+if (args.join(' ') === '--no-auto-update agent --no-leader stdio') {
+  require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+    const request = JSON.parse(line);
+    if (request.id === undefined) return;
+    const results = {
+      initialize: { protocolVersion: 1, authMethods: [{ id: 'cached_token' }] },
+      'session/resume': {},
+    };
+    console.log(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: results[request.method] ?? {} }));
+  }).on('close', () => process.exit(0));
+  return;
+}
+process.exit(2);
+`, { mode: 0o700 });
+    setEnv('PARLEY_GROK_BIN', stub);
+    setEnv('GROK_HOME', profile);
+    setEnv('XAI_API_KEY', 'synthetic-not-a-key');
+    const warnings: Array<{ message?: unknown } & Record<string, unknown>> = [];
+    const host = { ...fakeHost(), log: { info: () => {}, error: () => {}, warn: (_msg: string, fields: object) => warnings.push(fields) } };
+    const pty = createPtyManager(host);
+    const feed = {
+      grokStart: vi.fn(async () => ({ replayHistory: false })),
+      grokPrompt: vi.fn(), grokUpdate: vi.fn(), grokRequest: vi.fn(), grokRequestClosed: vi.fn(),
+      grokTurnEnd: vi.fn(), grokDisconnect: vi.fn(), grokFinishHistory: vi.fn(),
+    };
+    const grok = createGrokSessions({ feed });
+    const grokJournal = { prepare: vi.fn() };
+    const service = createSessionsService(host, fakeWorks(), pty, fakeActivity(), {
+      grok, grokJournal, deferFirst: vi.fn(), grokTerminalReplay: true, agent: { url: () => 'http://127.0.0.1:9999/agent/browser', register: () => 'synthetic-test-token', unregister: () => {} },
+    });
+    const records = async () => {
+      const names = await readdir(traceDir).catch(() => []);
+      const found: Array<{ kind?: string; env?: Record<string, string | undefined> }> = [];
+      for (const name of names) {
+        const text = await readFile(path.join(traceDir, name), 'utf8');
+        for (const line of text.split('\n')) {
+          if (line === '') continue;
+          try { found.push(JSON.parse(line)); } catch { /* A concurrent append can end mid-line. */ }
+        }
+      }
+      return found;
+    };
+    try {
+      expect(await service.launch(ref, 'launch')).toBe('started');
+      await vi.waitFor(async () => expect((await records()).some(entry => entry.kind === 'tui')).toBe(true));
+      const tui = (await records()).find(entry => entry.kind === 'tui');
+      expect(tui?.env?.cursor).toBe('0');
+      expect(Object.keys(tui?.env ?? {})).not.toContain('claude');
+      // Одно предупреждение запуска с именем сервера из профиля.
+      const launchWarnings = warnings.filter(entry => typeof entry.message === 'string' && entry.message.includes('cannot disable for one launch'));
+      expect(launchWarnings).toHaveLength(1);
+      expect(String(launchWarnings[0]!.message)).toContain('demo');
+      // TUI-заглушка сама не выходит: без SIGHUP утечёт PTY и породит сбои `posix_spawnp` у соседних тестов.
+      const pid = pty.get(ref)?.pid;
+      if (pid !== undefined) process.kill(pid, 'SIGHUP');
+    } finally {
+      await service.stopAll();
+    }
+  });
 });
 
 

@@ -90,6 +90,22 @@ describe('opencode launch plan (O5)', () => {
     expect(chosen.args).not.toContain('mock/mock-1#high');
   });
 
+  it('lean disables leanMcpServers with the full stub on launch and resume; non-lean keeps only parley', async () => {
+    const { workId, session } = await opencodeSession();
+    const options = { leanMcpServers: ['demo', 'parley'] };
+    const plain = await planLaunch(project, workId, session, options);
+    expect(Object.keys(JSON.parse(plain.opencodeServer!.env['OPENCODE_CONFIG_CONTENT']!).mcp)).toEqual(['parley']);
+
+    const leanSession = { ...session, lean: true };
+    const launch = await planLaunch(project, workId, leanSession, options);
+    const resume = await planResume(project, workId, { ...leanSession, providerSessionId: launch.providerSessionId }, options);
+    for (const plan of [launch, resume]) {
+      const config = JSON.parse(plan.opencodeServer!.env['OPENCODE_CONFIG_CONTENT']!);
+      expect(config.mcp['demo']).toEqual({ type: 'local', command: ['parley-lean-disabled'], enabled: false });
+      expect(config.mcp['parley']).not.toHaveProperty('enabled');
+    }
+  });
+
   it('the session layer goes to a per-session instructions file that the server config lists, rewritten on resume', async () => {
     const { workId, session } = await opencodeSession();
     const plan = await planLaunch(project, workId, session);

@@ -58,8 +58,16 @@ describe('buildOpencodeConfig', () => {
   });
 
   it('puts the session channel into the MCP environment', () => {
-    const env = buildOpencodeConfig({ mcp: { ...mcp, channel: true } }).mcp['parley']!.environment;
+    const env = (buildOpencodeConfig({ mcp: { ...mcp, channel: true } }).mcp['parley'] as { environment: Record<string, string> }).environment;
     expect(env).toMatchObject({ PARLEY_CHANNEL: '1' });
+  });
+
+  it('disableMcpServers writes a full disabled local stub and never disables parley itself', () => {
+    const config = buildOpencodeConfig({ mcp, disableMcpServers: ['demo', 'parley', 'demo'] });
+    expect(Object.keys(config.mcp)).toEqual(['demo', 'parley']);
+    expect(config.mcp['demo']).toEqual({ type: 'local', command: ['parley-lean-disabled'], enabled: false });
+    expect(config.mcp['parley']).toMatchObject({ type: 'local' });
+    expect(buildOpencodeConfig({ mcp }).mcp).not.toHaveProperty('demo');
   });
 
   it('default launch is the absolute node and the absolute MCP entry (no relative path)', () => {

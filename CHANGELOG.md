@@ -25,6 +25,7 @@ All notable changes to Parley are documented in this file.
 
 ### Fixed
 
+- **Lean sessions of Codex, Qwen Code, OpenCode and Kimi Code no longer connect MCP servers from your personal settings.** In a lean session, only the Parley server stays connected; with Grok Build, servers from its `config.toml` still connect and Parley writes about them in the log.
 - **An agent can be saved without a description.** Saving a new agent, a saved one or a proposed one with **Description (optional)** left empty showed a raw validation error; Parley now takes the first line of the instructions.
 
 ## 0.44.1
