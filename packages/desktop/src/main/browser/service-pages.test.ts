@@ -1652,6 +1652,43 @@ describe('реестр сервиса: состояние страницы дл�
   });
 });
 
+describe('реестр сервиса: страницу смотрит приглашённый участник (G47b)', () => {
+  it('удерживаемая страница не выгружается по сроку; после отпускания всех срок считается заново', async () => {
+    const { pages, host, clock } = setup();
+    const result = store.add(WORK, SESSION, { url: `${SITE}/a`, openedBy: 'agent' });
+    if (!result.ok) throw new Error(result.reason);
+    await pages.ensureLive(recordOf(pages, result.page), signal());
+    const first = pages.hold(WORK, result.page.id);
+    const second = pages.hold(WORK, result.page.id);
+    clock.now += PAGE_LEASE_MS * 2;
+    pages.sweep();
+    first();
+    first();
+    clock.now += PAGE_LEASE_MS * 2;
+    pages.sweep();
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+    second();
+    clock.now += PAGE_LEASE_MS - 1;
+    pages.sweep();
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+    clock.now += 1;
+    pages.sweep();
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+  });
+
+  it('нехватка места не выгружает удерживаемую страницу', async () => {
+    const { pages, host, clock } = setup({ livePages: 1 });
+    const { page } = await opened(pages);
+    const release = pages.hold(WORK, page.id);
+    clock.now += PAGE_LEASE_MS * 2;
+    await expect(opened(pages, SESSION, `${SITE}/b`)).rejects.toThrow(PAGES_BUSY);
+    release();
+    clock.now += PAGE_LEASE_MS;
+    await opened(pages, SESSION, `${SITE}/c`);
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('реестр сервиса: панель гостевой сессии (G46)', () => {
   const profile = {} as import('electron').Session;
   /** s-01 — гостевая сессия, остальные — обычные. */

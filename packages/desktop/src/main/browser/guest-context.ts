@@ -1,12 +1,15 @@
-/** Контекст только временной вкладки: проверка допуска после await, маска до приватной выдачи гостю. */
+/**
+ * Контекст вкладки, которую смотрит участник: проверка допуска после await, маска до приватной выдачи гостю. Инспектор
+ * общий с окном владельца, поэтому журнал здесь не очищается и запись не выключается — участнику идут только записи,
+ * появившиеся после его включения.
+ */
 import { randomUUID } from 'node:crypto';
 import { guestClientMessageSchema, guestServerMessageSchema, type GuestBrowserEvent } from '@parley/protocol/remote';
 import domScript from './guest-dom.js?raw';
 import { PICK_LIMITS, PICK_WORLD_ID } from './design-mode.js';
 import { withTimeout } from './element-info.js';
 import { finite, isRecord, readRect, cutCodePoints } from './guest-data.js';
-import type { GuestContextHandler, GuestContextTarget } from './guest-presenter.js';
-import type { GuestProfile } from './guest-profile.js';
+import type { GuestContextHandler, GuestContextTarget, GuestInspector, GuestPage } from './guest-presenter.js';
 import { DEVTOOLS_LIMITS, type NetworkEntry } from '../../shared/browser-devtools.js';
 import { redactBody, redactSecretsInText, unmaskableJson } from '../../shared/redact.js';
 
@@ -57,22 +60,24 @@ interface State {
   dirty: boolean;
   pick: number;
   ids: Map<string, string>;
+  /** Записи, бывшие в журнале до включения: ключ — запись, значение — сколько раз она повторилась. */
+  before: Map<string, number>;
 }
 
 export function createGuestContext(options: {
-  profile: GuestProfile;
+  page(id: string): GuestPage | null;
+  inspector: GuestInspector;
   emit(msg: GuestBrowserEvent): void;
 }): GuestContextHandler {
-  const { profile } = options;
+  const { inspector } = options;
   const states = new Map<string, State>();
   let closed = false;
   const owned = (s: State) => !closed && states.get(s.target.page.id) === s &&
-    profile.page(s.target.page.id) === s.target.page && !s.target.page.contents.isDestroyed();
+    options.page(s.target.page.id) === s.target.page && !s.target.page.contents.isDestroyed();
   const invalidate = (pageId: string) => {
     const s = states.get(pageId);
     if (!s) return;
-    states.delete(pageId); s.enabled = false; s.remove?.(); s.ids.clear();
-    void profile.inspector.stopCapture(s.target.page.contents.id).catch(() => {});
+    states.delete(pageId); s.enabled = false; s.remove?.(); s.ids.clear(); s.before.clear();
   };
   const verify = async (s: State) => {
     if (!owned(s)) return false;
@@ -90,7 +95,7 @@ export function createGuestContext(options: {
     const entries: Entry[] = [];
     let truncated = false;
     const message: Diagnostic = { type: 'browser.diagnostics', pageId: s.target.page.id, geometryId: s.target.geometryId, enabled: true, entries };
-    const snapshot = profile.inspector.snapshot(s.target.page.contents.id);
+    const snapshot = inspector.snapshot(s.target.page.contents.id);
     const seen = new Set<string>();
     const id = (key: string) => {
       seen.add(key);
@@ -104,11 +109,11 @@ export function createGuestContext(options: {
       if (!guestServerMessageSchema.safeParse(message).success) { entries.pop(); truncated = true; }
     };
     for (const entry of snapshot?.console ?? []) {
-      if (entry.epoch !== snapshot?.epoch) continue;
+      if (entry.epoch !== snapshot?.epoch || entry.count <= (s.before.get(`c:${entry.epoch}:${entry.id}`) ?? 0)) continue;
       add({ id: id(`c:${entry.epoch}:${entry.id}`), kind: 'console', text: safeText(entry.text) });
     }
     for (const entry of snapshot?.network ?? []) {
-      if (entry.epoch !== snapshot?.epoch || (entry.durationMs === null && entry.failure === null)) continue;
+      if (entry.epoch !== snapshot?.epoch || s.before.has(`n:${entry.epoch}:${entry.id}`) || (entry.durationMs === null && entry.failure === null)) continue;
       const url = safeUrl(entry.url);
       if (!url) continue;
       add({ id: id(`n:${entry.epoch}:${entry.id}`), kind: 'network', method: entry.method, url,
@@ -145,11 +150,11 @@ export function createGuestContext(options: {
     dispose() { for (const id of states.keys()) invalidate(id); closed = true; },
     async command(msg, target) {
       if (closed || !guestClientMessageSchema.safeParse(msg).success || msg.pageId !== target.page.id || msg.geometryId !== target.geometryId ||
-        profile.page(msg.pageId) !== target.page || !finite(target.size.width) || !finite(target.size.height) || target.size.width <= 0 || target.size.height <= 0) return;
+        options.page(msg.pageId) !== target.page || !finite(target.size.width) || !finite(target.size.height) || target.size.width <= 0 || target.size.height <= 0) return;
       let s = states.get(msg.pageId);
       if (s && s.target.geometryId !== msg.geometryId) { invalidate(msg.pageId); s = undefined; }
       if (!s) {
-        s = { target, enabled: false, remove: undefined, busy: false, dirty: false, pick: 0, ids: new Map() };
+        s = { target, enabled: false, remove: undefined, busy: false, dirty: false, pick: 0, ids: new Map(), before: new Map() };
         states.set(msg.pageId, s);
       }
       if (msg.type === 'browser.capture') {
@@ -157,18 +162,22 @@ export function createGuestContext(options: {
           invalidate(msg.pageId);
           const disabled = s;
           // Проверка разрешения перед пустым подтверждением; старые записи уже уничтожены.
-          if (!closed && await target.verify() && !closed && !states.has(msg.pageId) && profile.page(msg.pageId) === target.page) {
+          if (!closed && await target.verify() && !closed && !states.has(msg.pageId) && options.page(msg.pageId) === target.page) {
             emit({ type: 'browser.diagnostics', pageId: msg.pageId, geometryId: disabled.target.geometryId, enabled: false, entries: [] });
           }
           return;
         }
         if (s.enabled || !await verify(s)) return;
         s.enabled = true;
-        profile.inspector.clear(target.page.contents.id);
-        try { await profile.inspector.startCapture(target.page.contents.id); }
+        try {
+          await inspector.startCapture(target.page.contents.id);
+          const snapshot = inspector.snapshot(target.page.contents.id);
+          for (const entry of snapshot?.console ?? []) s.before.set(`c:${entry.epoch}:${entry.id}`, entry.count);
+          for (const entry of snapshot?.network ?? []) s.before.set(`n:${entry.epoch}:${entry.id}`, 1);
+        }
         catch { if (owned(s)) invalidate(msg.pageId); return; }
         if (!await verify(s) || !s.enabled) return;
-        s.remove = profile.inspector.onBatch(batch => {
+        s.remove = inspector.onBatch(batch => {
           if (batch.webContentsId !== target.page.contents.id || !s.enabled || !owned(s)) return;
           s.dirty = true; void flush(s).catch(() => { if (owned(s)) invalidate(msg.pageId); });
         });

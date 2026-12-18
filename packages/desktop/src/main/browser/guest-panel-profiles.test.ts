@@ -5,6 +5,7 @@ import { session, type Session } from 'electron';
 import type { WorksSnapshot } from '@parley/protocol';
 import { workKey } from '../../shared/work-keys.js';
 import { createGuestPanelProfiles } from './guest-panel-profiles.js';
+import { protectGuestSession } from './guard.js';
 
 vi.mock('electron', () => ({ session: { fromPartition: vi.fn() } }));
 
@@ -151,4 +152,25 @@ describe('профиль панели гостевой сессии', () => {
     await t.profiles.reconcile();
     expect(t.closing).toHaveBeenCalledWith(WORK, 's-01');
   });
+});
+
+it('запреты временной сессии: разрешения, устройства, показ экрана, файлы и загрузки — отказ; снятие убирает слушателей', () => {
+  const ses = fakeSession([]);
+  const release = protectGuestSession(ses as unknown as Session);
+  const answer = vi.fn();
+  ses.setPermissionRequestHandler.mock.calls[0]![0](null, 'media', answer);
+  expect(answer).toHaveBeenLastCalledWith(false);
+  expect(ses.setPermissionCheckHandler.mock.calls[0]![0]()).toBe(false);
+  expect(ses.setDevicePermissionHandler.mock.calls[0]![0]()).toBe(false);
+  ses.setDisplayMediaRequestHandler.mock.calls[0]![0]({}, answer);
+  expect(answer).toHaveBeenLastCalledWith({});
+  ses.emit('file-system-access-restricted', {}, {}, answer);
+  expect(answer).toHaveBeenLastCalledWith('deny');
+  const event = { preventDefault: vi.fn() };
+  const item = { cancel: vi.fn() };
+  ses.emit('will-download', event, item);
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(item.cancel).toHaveBeenCalledOnce();
+  release();
+  expect(ses.listenerCount('will-download') + ses.listenerCount('file-system-access-restricted')).toBe(0);
 });

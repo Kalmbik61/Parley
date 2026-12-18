@@ -102,6 +102,8 @@ export interface ServicePages extends PageRegistry {
   /** Окно показывает страницу в панели (каналы — задача 2.1). */
   setShown(workKey: string, pageId: string, shown: boolean): void;
   setHumanBusy(workKey: string, pageId: string, busy: boolean): void;
+  /** Страницу смотрит приглашённый участник: до вызова возвращённой функции она не выгружается. */
+  hold(workKey: string, pageId: string): () => void;
   /** Уничтожает гостя; запись страницы в хранилище остаётся. */
   unload(workKey: string, pageId: string): void;
   /**
@@ -198,6 +200,9 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
   const livePages = deps.livePages ?? SERVICE_LIVE_PAGES;
   /** Ключ — работа и страница. */
   const entries = new Map<string, Entry>();
+  /** Сколько участников смотрят страницу: ключ — работа и страница. */
+  const holds = new Map<string, number>();
+  const held = ({ workKey, pageId }: PageRecord): boolean => holds.has(pageKey(workKey, pageId));
   /** Последняя операция агента на панели: ключ — работа и хозяин. */
   const agentTimes = new Map<string, number>();
   /** Когда окну в последний раз сообщили об операции агента в панели: ключ — работа и хозяин. */
@@ -296,7 +301,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     prune();
     for (const entry of entries.values()) {
       const { guest, loading, record } = entry;
-      if (guest === null || loading !== null || record.visible || now() - entry.usedAt < PAGE_LEASE_MS) continue;
+      if (guest === null || loading !== null || record.visible || held(record) || now() - entry.usedAt < PAGE_LEASE_MS) continue;
       // Страницы, открытые человеком, по сроку не выгружаются — только по нужде в месте.
       if (store.page(record.workKey, record.pageId)?.page.openedBy !== 'agent') continue;
       const { contents } = guest;
@@ -311,7 +316,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     prune();
     const occupied = [...entries.values()].filter((entry) => entry.guest !== null || entry.loading !== null);
     if (occupied.length < livePages) return;
-    const idle = occupied.filter((entry) => entry.loading === null && !entry.record.visible && now() - entry.usedAt >= PAGE_LEASE_MS);
+    const idle = occupied.filter((entry) => entry.loading === null && !entry.record.visible && !held(entry.record) && now() - entry.usedAt >= PAGE_LEASE_MS);
     const [oldest] = idle.sort((a, b) => a.usedAt - b.usedAt);
     if (oldest === undefined) throw new AgentOpError('tab_not_loaded', PAGES_BUSY);
     drop(oldest);
@@ -598,6 +603,21 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     setHumanBusy(workKey, pageId, busy) {
       const entry = find(workKey, pageId);
       if (entry !== null) entry.record.humanBusy = busy;
+    },
+    hold(workKey, pageId) {
+      const key = pageKey(workKey, pageId);
+      holds.set(key, (holds.get(key) ?? 0) + 1);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const left = (holds.get(key) ?? 1) - 1;
+        if (left > 0) holds.set(key, left);
+        else holds.delete(key);
+        // Аренда считается от ухода участника, а не от давней операции.
+        const entry = entries.get(key);
+        if (entry !== undefined) entry.usedAt = now();
+      };
     },
     unload(workKey, pageId) {
       const entry = entries.get(pageKey(workKey, pageId));

@@ -207,6 +207,9 @@ test('New session or room → real loopback → revoke → Finish → same-card 
     await expect(guest.getByRole('textbox', { name: 'Address', exact: true })).toHaveValue(site.origin + '/');
     await expect.poll(() => site.hits.filter(url => url === '/').length).toBeGreaterThan(0);
     await expect(guest.getByRole('button', { name: 'Control page', exact: true })).toBeEnabled();
+    // Fit resizes the shared page after the first frame; input sent during that change is dropped as stale.
+    await guest.waitForTimeout(1500);
+    await expect(guest.getByRole('button', { name: 'Control page', exact: true })).toBeEnabled();
     // The fixture button fills the upper-left 240×120 CSS pixels. Input crosses the real guest image.
     const box = await image.boundingBox();
     const remoteWidth = Number(await image.getAttribute('width'));

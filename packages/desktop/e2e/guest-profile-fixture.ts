@@ -1,11 +1,14 @@
-/** Временные страницы приглашённого участника. Никаких общих хранилищ, лент или IPC владельца. */
+/**
+ * Временный профиль для проверок защит в настоящем Electron: клетка страницы (`page-host.ts`), отказы сессии
+ * (`guard.ts`) и сетевая клетка (`guest-network.ts`) — код приложения; здесь только их сборка и несколько вкладок.
+ */
 import { randomUUID } from 'node:crypto';
 import { session, type WebContents } from 'electron';
 import { AGENT_LIMITS, type GuestBrowserPolicy } from '@parley/protocol';
-import { protectGuestSession } from './guard.js';
-import { guestUrlAllowed, installGuestNetwork } from './guest-network.js';
-import { createInspector, type Inspector } from './inspector.js';
-import { createPageHost, electronShell, type PageHostDeps, type ServicePage } from './page-host.js';
+import { protectGuestSession } from '../src/main/browser/guard.js';
+import { guestUrlAllowed, installGuestNetwork } from '../src/main/browser/guest-network.js';
+import { createInspector, type Inspector } from '../src/main/browser/inspector.js';
+import { createPageHost, electronShell, type PageHostDeps, type ServicePage } from '../src/main/browser/page-host.js';
 
 export interface GuestPageState {
   id: string;
@@ -60,7 +63,7 @@ export async function createGuestProfile(
   const startUrl = browser.startUrl;
   if (startUrl === undefined) throw new Error('The guest browser has no start address.');
   if (!urlAllowed(startUrl)) throw new Error(BLOCKED);
-  const ses = session.fromPartition(`guest-session:${randomUUID()}`, { cache: false });
+  const ses = session.fromPartition(`guest-panel:${randomUUID()}`, { cache: false });
   const unprotect = protectGuestSession(ses);
 
   let removeNetwork: (() => Promise<void>) | undefined;

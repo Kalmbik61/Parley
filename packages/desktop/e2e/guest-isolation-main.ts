@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { app, BrowserWindow, session, type WebContents } from 'electron';
-import { createGuestProfile, type GuestPage, type GuestProfile } from '../src/main/browser/guest-profile.js';
+import { createGuestProfile, type GuestPage, type GuestProfile } from './guest-profile-fixture.js';
 import { BROWSER_PARTITION } from '../src/shared/browser-types.js';
 import { cabinetResponse, CABINET_ORIGIN } from './guest-demo-network.mjs';
 

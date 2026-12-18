@@ -47,7 +47,7 @@ attempt();
 </script>`;
 
 function mainSource(directory: string): string {
-  const profile = fileURLToPath(new URL('../src/main/browser/guest-profile.ts', import.meta.url));
+  const profile = fileURLToPath(new URL('./guest-profile-fixture.ts', import.meta.url));
   return `
 import { app, BrowserWindow, session } from 'electron';
 import { createGuestProfile } from ${JSON.stringify(profile)};
@@ -67,7 +67,7 @@ const original = session.fromPartition;
 const installed = new WeakSet();
 session.fromPartition = function(partition, options) {
   const ses = original.call(session, partition, options);
-  if (!installed.has(ses) && (partition.startsWith('guest-session:') || partition === 'protection-control')) {
+  if (!installed.has(ses) && (partition.startsWith('guest-panel:') || partition === 'protection-control')) {
     installed.add(ses);
     ses.protocol.handle('https', request => {
       const url = new URL(request.url);

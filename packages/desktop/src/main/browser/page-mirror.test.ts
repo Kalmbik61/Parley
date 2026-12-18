@@ -286,6 +286,65 @@ describe('повторный start', () => {
   });
 });
 
+describe('несколько получателей потока', () => {
+  it('кадр уходит всем; новый получатель того же размера получает один снимок, прежние — нет', async () => {
+    const h = setup(async (method) => (method === 'Page.captureScreenshot' ? { data: b64('shot') } : {}));
+    const guest = vi.fn();
+    await h.mirror.start(ID, SIZE, h.sink);
+    await h.mirror.start(ID, SIZE, guest, 'guest');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.methods('Page.startScreencast')).toHaveLength(1);
+    expect(guest.mock.calls).toEqual([[Buffer.from('shot')]]);
+    expect(h.sink).not.toHaveBeenCalled();
+    h.frame('both', 1);
+    expect(h.sink).toHaveBeenLastCalledWith(Buffer.from('both'));
+    expect(guest).toHaveBeenLastCalledWith(Buffer.from('both'));
+    // Повторный start того же получателя снимка не просит.
+    await h.mirror.start(ID, SIZE, guest, 'guest');
+    expect(h.methods('Page.captureScreenshot')).toHaveLength(1);
+  });
+
+  it('снимок новому получателю идёт в его нынешний sink, а ушедшему не идёт', async () => {
+    let answer!: (value: unknown) => void;
+    const h = setup((method) => (method === 'Page.captureScreenshot' ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve({})));
+    await h.mirror.start(ID, SIZE, vi.fn(), 'guest');
+    const [first, second] = [vi.fn(), vi.fn()];
+    await h.mirror.start(ID, SIZE, first);
+    await h.mirror.start(ID, SIZE, second);
+    answer({ data: b64('shot') });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first).not.toHaveBeenCalled();
+    expect(second.mock.calls).toEqual([[Buffer.from('shot')]]);
+    await h.mirror.start(ID, SIZE, vi.fn(), 'late');
+    await h.mirror.stop(ID, 'late');
+    const gone = answer;
+    gone({ data: b64('late') });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('поток берёт наибольший размер; уход одного не останавливает другого, уход последнего останавливает', async () => {
+    const h = setup();
+    const guest = vi.fn();
+    await h.mirror.start(ID, { width: 800, height: 600, dpr: 1 }, guest, 'guest');
+    await h.mirror.start(ID, { width: 400, height: 900, dpr: 1 }, h.sink);
+    expect(h.methods('Page.startScreencast').at(-1)?.params).toMatchObject({ maxWidth: 800, maxHeight: 900 });
+    h.frame('both', 1);
+    expect(guest).toHaveBeenCalledTimes(1);
+    expect(h.sink).toHaveBeenCalledTimes(1);
+    const stops = h.methods('Page.stopScreencast').length;
+    await h.mirror.stop(ID);
+    expect(h.methods('Page.stopScreencast')).toHaveLength(stops);
+    expect(h.mirror.running(ID)).toBe(true);
+    h.frame('guest only', 2);
+    expect(h.sink).toHaveBeenCalledTimes(1);
+    expect(guest).toHaveBeenCalledTimes(2);
+    await h.mirror.stop(ID, 'guest');
+    expect(h.methods('Page.stopScreencast')).toHaveLength(stops + 1);
+    expect(h.mirror.running(ID)).toBe(false);
+  });
+});
+
 describe('отказы', () => {
   it('отказ startScreencast — отказ start; running false; подписки нет', async () => {
     const h = setup(async (m) => {

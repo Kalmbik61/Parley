@@ -76,7 +76,7 @@ test('demo browser trusts only its ephemeral SPKI; cabinet stays inside guest pa
     }, untrustedNetwork.webOrigin)).toBe('rejected');
     const identities = await app.evaluate(async ({ session, BrowserWindow }) => {
       const ordinary = session.fromPartition('demo-ordinary');
-      const guest = session.fromPartition('guest-session:synthetic-test', { cache: false });
+      const guest = session.fromPartition('guest-panel:synthetic-test', { cache: false });
       const window = new BrowserWindow({ show: true, webPreferences: { session: guest, sandbox: true, contextIsolation: true, nodeIntegration: false } });
       await window.loadURL('https://shop.example.test/');
       return { ordinary: ordinary.protocol.isProtocolHandled('https'), guest: guest.protocol.isProtocolHandled('https') };
@@ -93,7 +93,7 @@ test('demo browser trusts only its ephemeral SPKI; cabinet stays inside guest pa
     await logged;
     await expect(cabinet.getByRole('status')).toContainText('demo-safe-label');
     const cookies = await app.evaluate(async ({ session }) => ({
-      guest: await session.fromPartition('guest-session:synthetic-test').cookies.get({ url: 'https://shop.example.test/' }),
+      guest: await session.fromPartition('guest-panel:synthetic-test').cookies.get({ url: 'https://shop.example.test/' }),
       ordinary: await session.fromPartition('demo-ordinary').cookies.get({ url: 'https://shop.example.test/' }),
     }));
     expect(cookies.guest.some((cookie) => cookie.name === 'guest_demo_login')).toBe(true);

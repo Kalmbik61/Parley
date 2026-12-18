@@ -3,8 +3,8 @@ import type { WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { guestServerMessageSchema, type GuestBrowserEvent } from '@parley/protocol/remote';
 import type { DevtoolsBatch, DevtoolsSnapshot, NetworkEntry } from '../../shared/browser-devtools.js';
-import type { GuestPage, GuestProfile } from './guest-profile.js';
 import { createGuestContext } from './guest-context.js';
+import type { GuestInspector, GuestPage } from './guest-presenter.js';
 
 const geometry = { pageId: 'synthetic-page', geometryId: 'synthetic-geometry' };
 const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
@@ -31,9 +31,8 @@ function setup() {
   };
   const execute = vi.fn(async (_world: number, scripts: Array<{ code: string }>): Promise<unknown> => (0, eval)(scripts[0]!.code));
   const page = { id: geometry.pageId, contents: { id: 42, isDestroyed: () => false, executeJavaScriptInIsolatedWorld: execute } as unknown as WebContents } as GuestPage;
-  const profile = { inspector, page: (id: string) => id === page.id ? page : null } as unknown as GuestProfile;
   const events: GuestBrowserEvent[] = [];
-  const context = createGuestContext({ profile, emit: event => { expect(guestServerMessageSchema.safeParse(event).success).toBe(true); events.push(event); } });
+  const context = createGuestContext({ page: (id: string) => id === page.id ? page : null, inspector: inspector as unknown as GuestInspector, emit: event => { expect(guestServerMessageSchema.safeParse(event).success).toBe(true); events.push(event); } });
   live.push(context);
   const target = { page, geometryId: geometry.geometryId, size: { width: 400, height: 300 }, verify: vi.fn(async () => true) };
   return { context, target, events, inspector, execute, listeners,
@@ -113,7 +112,19 @@ describe('guest context', () => {
     expect(t.events.at(-1)).toEqual({ type: 'browser.element', ...geometry, x: 40, y: 30, selector: 'button', text: 'synthetic selection', rect: { x: 0, y: 0, width: 20, height: 20 } });
   });
 
-  it('сбор только по явному включению и только своей вкладки; выключение очищает и отписывает', async () => {
+  it('участнику идут только записи после включения: журнал владельца не очищается и не выключается', async () => {
+    const t = setup();
+    const line = (id: number, text: string, count = 1) => ({ id, epoch: 1, ts: 1, level: 'error' as const, origin: 'console' as const, text, location: null, stack: [], count });
+    await t.batch({ console: [line(1, 'owner history'), line(2, 'repeated')], network: [request({ id: 'owner-request' })] });
+    await t.capture();
+    expect(t.events.at(-1)).toMatchObject({ enabled: true, entries: [] });
+    await t.batch({ console: [line(1, 'owner history'), line(2, 'repeated', 2), line(3, 'fresh')], network: [request({ id: 'owner-request' }), request({ id: 'new-request' })] });
+    expect(t.events.at(-1)).toMatchObject({ entries: [{ text: 'repeated' }, { text: 'fresh' }, { kind: 'network' }] });
+    await t.capture(false);
+    expect(t.inspector.clear).not.toHaveBeenCalled(); expect(t.inspector.stopCapture).not.toHaveBeenCalled();
+  });
+
+  it('сбор только по явному включению и только своей вкладки; выключение отписывает', async () => {
     const t = setup();
     expect(t.inspector.startCapture).not.toHaveBeenCalled(); expect(t.listeners.size).toBe(0);
     await t.capture();
@@ -123,7 +134,7 @@ describe('guest context', () => {
     await t.batch({ network: [request()] });
     expect(t.events.at(-1)).toMatchObject({ type: 'browser.diagnostics', ...geometry, enabled: true, entries: [{ kind: 'network', status: 500 }] });
     await t.capture(false);
-    expect(t.listeners.size).toBe(0); expect(t.inspector.stopCapture).toHaveBeenCalledWith(42);
+    expect(t.listeners.size).toBe(0); expect(t.inspector.stopCapture).not.toHaveBeenCalled();
     expect(t.events.at(-1)).toMatchObject({ type: 'browser.diagnostics', enabled: false, entries: [] });
   });
 

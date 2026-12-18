@@ -7,7 +7,10 @@ import {
 import type { GuestBrowserCommand, GuestBrowserEvent, GuestBrowserFrame } from '@parley/protocol/remote';
 
 type Presenter = { command(msg: GuestBrowserCommand): void | Promise<void>; dispose(): void | Promise<void> };
-type PresenterOptions = {
+/** Сессия гостевого допуска: по ней Desktop находит панель. */
+export type GuestBrowserRef = Extract<GuestOwnerResults['guest.browser.verify'], { ok: true }>['ref'];
+export type PresenterOptions = {
+  ref: GuestBrowserRef;
   browser: GuestBrowserPolicy;
   signal: AbortSignal;
   verify: (pageId?: string) => Promise<boolean>;
@@ -17,12 +20,14 @@ type PresenterOptions = {
 interface Options {
   dir: string;
   verify: (grant: GuestBrowserGrant, pageId?: string) => Promise<GuestOwnerResults['guest.browser.verify']>;
-  createPresenter?: (options: PresenterOptions) => Promise<Presenter>;
+  createPresenter: (options: PresenterOptions) => Promise<Presenter>;
 }
 type Entry = {
   grant: GuestBrowserGrant;
   controller: AbortController;
   alive: boolean;
+  /** Сессия первой проверки; другая в следующей — отказ. */
+  ref?: GuestBrowserRef;
   presenter?: Presenter;
   busy: boolean;
   tasks: Array<{ size: number; run: () => Promise<void> }>;
@@ -60,11 +65,17 @@ export function createGuestBrowserLink(options: Options) {
     for (const entry of [...entries.values()]) if (!admissionId || entry.grant.admissionId === admissionId) closeEntry(entry);
   };
   const live = (entry: Entry) => entry.alive && enabled && entry.grant.expiresAt > Date.now();
+  // Ответ без `ref` (старый Host) — отказ: без сессии показывать нечего.
+  const sameSession = (entry: Entry, ref: GuestBrowserRef | undefined): boolean => {
+    if (ref === undefined) return false;
+    entry.ref ??= ref;
+    return entry.ref.projectPath === ref.projectPath && entry.ref.workId === ref.workId && entry.ref.sessionId === ref.sessionId;
+  };
   const verify = async (entry: Entry, pageId?: string): Promise<boolean> => {
     if (!live(entry)) { closeEntry(entry); return false; }
     try {
       const result = await options.verify(entry.grant, pageId);
-      if (result.ok && live(entry)) return true;
+      if (result.ok && sameSession(entry, result.ref) && live(entry)) return true;
     } catch { /* Host unavailable means the grant cannot be used. */ }
     closeEntry(entry);
     return false;
@@ -104,9 +115,9 @@ export function createGuestBrowserLink(options: Options) {
     entries.set(grant.grantId, entry);
     try {
       const result = await options.verify(grant);
-      if (!result.ok || !live(entry)) return closeEntry(entry);
-      const factory: NonNullable<Options['createPresenter']> = options.createPresenter ?? (await import('./browser/guest-presenter.js')).createGuestPresenter;
-      const presenter = await factory({
+      if (!result.ok || !live(entry) || !sameSession(entry, result.ref)) return closeEntry(entry);
+      const presenter = await options.createPresenter({
+        ref: result.ref,
         browser: result.browser,
         signal: entry.controller.signal,
         verify: pageId => verify(entry, pageId),

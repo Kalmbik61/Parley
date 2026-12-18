@@ -2,7 +2,7 @@
 import { chromium } from '@playwright/test';
 import { cabinetResponse, CABINET_ORIGIN } from './guest-demo-network.mjs';
 
-/** Install before the owner prepares a guest profile; the hook lives only in this Electron process. */
+/** Install before the guest session's browser panel gets its profile; the hook lives only in this Electron process. */
 export async function installGuestDemoCabinet(app) {
   await app.evaluate(({ app: electronApp, session }, fixture) => {
     const original = session.fromPartition;
@@ -31,7 +31,7 @@ export async function installGuestDemoCabinet(app) {
     electronApp.on('session-created', (profile) => { if (creatingGuest) install(profile); });
     session.fromPartition = function (partition, options) {
       const previous = creatingGuest;
-      creatingGuest = partition.startsWith('guest-session:');
+      creatingGuest = partition.startsWith('guest-panel:');
       try {
         const profile = original.call(session, partition, options);
         if (creatingGuest) install(profile);

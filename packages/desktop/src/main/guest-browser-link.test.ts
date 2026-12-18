@@ -250,3 +250,17 @@ it.each(['channel', 'wire', 'disable'] as const)('aborts a pending factory on %s
   } finally { complete(page); }
   await vi.waitFor(() => expect(page.dispose).toHaveBeenCalledOnce());
 });
+
+it.each([['a missing', undefined], ['another', { ...ref, sessionId: 'other' }]])('closes access when a later verification returns %s session', async (_name, next) => {
+  let current: typeof ref | undefined = ref;
+  const page = presenter();
+  const factory = vi.fn(async () => page);
+  await connect({ verify: async () => ({ ok: true, ref: current!, browser: policy }), createPresenter: factory });
+  const receiver = sink();
+  const channel = bus.attach(grant(), receiver);
+  await vi.waitFor(() => expect(factory).toHaveBeenCalledWith(expect.objectContaining({ ref })));
+  current = next;
+  channel.command({ type: 'browser.visibility', visible: true });
+  await vi.waitFor(() => expect(receiver.closed).toHaveBeenCalledOnce());
+  expect(page.command).not.toHaveBeenCalled();
+});

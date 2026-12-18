@@ -2,7 +2,9 @@
 /**
  * Источник кадров страницы сервиса (план «страницы сервиса», Поправка 1 часть Б, пункты 1–4; проба 0.2).
  *
- * Поток один на гостя: `Page.startScreencast` с JPEG-кадрами в размер области × DPR. Кадр уходит получателю сразу;
+ * Поток один на гостя: `Page.startScreencast` с JPEG-кадрами в размер области × DPR. Получателей у потока может быть
+ * несколько (окно владельца и приглашённый участник): поток берёт наибольший их размер, и уход одного не останавливает
+ * другого. Кадр уходит получателям сразу;
  * подтверждение `Page.screencastFrameAck` — не чаще раза в `MIRROR.ackMs` (без него Chromium шлёт ~100 кадров в
  * секунду). Пока подтверждение отложено, Chromium отбрасывает новые кадры и последний не досылает, поэтому через
  * `MIRROR.catchUpMs` после отложенного подтверждения снимается один `Page.captureScreenshot`. Снимок, равный
@@ -27,12 +29,13 @@ export interface MirrorSize {
 
 export interface PageMirror {
   /**
-   * Запускает поток кадров гостя. Поток того же размера уже идёт — меняется только получатель; другого размера —
-   * прежний останавливается. Отказ `Page.startScreencast` — отказ вызова, потока нет.
+   * Подписывает получателя `receiver` на поток кадров гостя. Поток того же размера уже идёт — получатель обновляется, а
+   * новый получает один снимок: неподвижная страница кадров сама не шлёт. Наибольший размер получателей изменился —
+   * поток перезапускается. Отказ `Page.startScreencast` — отказ вызова, потока нет.
    */
-  start(contentsId: number, size: MirrorSize, sink: (jpeg: Buffer) => void): Promise<void>;
-  /** Останавливает поток; потока нет — ничего. Не бросает. */
-  stop(contentsId: number): Promise<void>;
+  start(contentsId: number, size: MirrorSize, sink: (jpeg: Buffer) => void, receiver?: unknown): Promise<void>;
+  /** Отписывает получателя; последний — поток останавливается. Потока нет — ничего. Не бросает. */
+  stop(contentsId: number, receiver?: unknown): Promise<void>;
   running(contentsId: number): boolean;
 }
 
@@ -40,7 +43,7 @@ interface Stream {
   id: number;
   width: number;
   height: number;
-  sink: (jpeg: Buffer) => void;
+  receivers: Map<unknown, { width: number; height: number; sink: (jpeg: Buffer) => void }>;
   /** Профиль, которым метятся кадры потока; `null` — кадры идут как есть. */
   profile: Uint8Array | null;
   stopped: boolean;
@@ -74,14 +77,17 @@ export function createPageMirror(deps: {
     }
   };
 
-  const deliver = (stream: Stream, base64: string): void => {
+  const deliver = (stream: Stream, base64: string, only?: (jpeg: Buffer) => void): void => {
     if (stream.stopped) return;
-    try {
-      const jpeg = Buffer.from(base64, 'base64');
-      // `tagJpeg` отдаёт тот же `Buffer` или новый (`Buffer.concat`) и не бросает на любых байтах.
-      stream.sink(stream.profile === null ? jpeg : (tagJpeg(jpeg, stream.profile) as Buffer));
-    } catch (error) {
-      console.warn('[page-mirror] frame sink threw', error);
+    const raw = Buffer.from(base64, 'base64');
+    // `tagJpeg` отдаёт тот же `Buffer` или новый (`Buffer.concat`) и не бросает на любых байтах.
+    const jpeg = stream.profile === null ? raw : (tagJpeg(raw, stream.profile) as Buffer);
+    for (const sink of only === undefined ? [...stream.receivers.values()].map((receiver) => receiver.sink) : [only]) {
+      try {
+        sink(jpeg);
+      } catch (error) {
+        console.warn('[page-mirror] frame sink threw', error);
+      }
     }
   };
 
@@ -170,13 +176,29 @@ export function createPageMirror(deps: {
     return run;
   };
 
-  const doStart = async (contentsId: number, size: MirrorSize, sink: (jpeg: Buffer) => void): Promise<void> => {
-    const width = Math.round(size.width * size.dpr);
-    const height = Math.round(size.height * size.dpr);
+  /** Наибольшие стороны получателей: кадр меньшему получатель уменьшает сам. */
+  const largest = (receivers: Stream['receivers']): { width: number; height: number } => ({
+    width: Math.max(...[...receivers.values()].map((receiver) => receiver.width)),
+    height: Math.max(...[...receivers.values()].map((receiver) => receiver.height)),
+  });
+
+  const doStart = async (contentsId: number, size: MirrorSize, sink: (jpeg: Buffer) => void, receiver: unknown): Promise<void> => {
+    const own = { width: Math.round(size.width * size.dpr), height: Math.round(size.height * size.dpr), sink };
     const existing = streams.get(contentsId);
+    const receivers: Stream['receivers'] = existing?.receivers ?? new Map();
+    const joined = !receivers.has(receiver);
+    receivers.set(receiver, own);
+    const { width, height } = largest(receivers);
     if (existing) {
       if (existing.width === width && existing.height === height) {
-        existing.sink = sink;
+        // Неподвижная страница кадров не шлёт: пришедшему позже нужен свой снимок.
+        if (joined) {
+          void fire<{ data?: unknown }>(contentsId, 'Page.captureScreenshot', { format: 'jpeg', quality: MIRROR.quality }).then((shot) => {
+            // Получатель мог уже обновить `sink` повторным `start` — снимок идёт нынешнему.
+            const now = existing.receivers.get(receiver);
+            if (typeof shot?.data === 'string' && now !== undefined) deliver(existing, shot.data, now.sink);
+          });
+        }
         return;
       }
       await teardown(existing, true);
@@ -192,7 +214,7 @@ export function createPageMirror(deps: {
       id: contentsId,
       width,
       height,
-      sink,
+      receivers,
       profile,
       stopped: false,
       nextAck: 0,
@@ -219,13 +241,16 @@ export function createPageMirror(deps: {
   };
 
   return {
-    start(contentsId, size, sink) {
-      return enqueue(contentsId, () => doStart(contentsId, size, sink));
+    start(contentsId, size, sink, receiver = 'window') {
+      return enqueue(contentsId, () => doStart(contentsId, size, sink, receiver));
     },
-    stop(contentsId) {
+    stop(contentsId, receiver = 'window') {
       return enqueue(contentsId, async () => {
         const stream = streams.get(contentsId);
-        if (stream) await teardown(stream, true);
+        if (!stream) return;
+        stream.receivers.delete(receiver);
+        // Поток остаётся остальным в прежнем размере: перезапуск ради меньшего кадра не нужен.
+        if (stream.receivers.size === 0) await teardown(stream, true);
       });
     },
     running(contentsId) {

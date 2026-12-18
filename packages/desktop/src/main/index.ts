@@ -43,13 +43,15 @@ import { createWindowAgentOps } from './browser/window-pages.js';
 import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
 import { createServicePages, PAGE_SWEEP_MS, pageSize } from './browser/service-pages.js';
 import { createGuestPanelProfiles } from './browser/guest-panel-profiles.js';
+import { createGuestPanels, type GuestPanels } from './browser/guest-panel.js';
+import { createGuestPresenter } from './browser/guest-presenter.js';
 import { ownerKey } from '../shared/browser-panels.js';
 import { createHumanInput } from './browser/agent-input.js';
 import { createHumanFiles, routeHumanDownload } from './browser/human-files.js';
 import { createPageMirror } from './browser/page-mirror.js';
 import { createPagePresenter } from './browser/page-presenter.js';
 import { createPageHost, electronShell, eventTarget } from './browser/page-host.js';
-import { DISPLAY_P3_PROFILE } from './browser/frame-color.js';
+import { DISPLAY_P3_PROFILE, tagJpeg } from './browser/frame-color.js';
 import { createPageFeed, type PageFeed } from './browser/page-feed.js';
 import { createHumanPages } from './browser/human-pages.js';
 import { desktopPagesPath, openPageStore } from './browser/page-store.js';
@@ -568,7 +570,13 @@ if (!gotLock) {
       connection.onEvent((message) => {
         if (!worksBinding.supported && message.event === 'works.changed') void profiles.reconcile();
       });
-      const pages = createServicePages({ store, host, profiles, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup: servicePopup({ store, agentWindow }), changed: (record) => feed?.changed(record), agentSeen: (workKey) => feed?.agentSeen(workKey) });
+      // Popup страницы, которую смотрит приглашённый участник, достаётся ему; остальные — агенту, как прежде.
+      let panels: GuestPanels | null = null;
+      const agentPopup = servicePopup({ store, agentWindow });
+      const popup: typeof agentPopup = (record, url) => {
+        if (panels?.popup(record, url) !== true) agentPopup(record, url);
+      };
+      const pages = createServicePages({ store, host, profiles, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup, changed: (record) => feed?.changed(record), agentSeen: (workKey) => feed?.agentSeen(workKey) });
       feed = createPageFeed({ store, pages, basicAuth, clientCert });
       setInterval(() => {
         try {
@@ -614,6 +622,10 @@ if (!gotLock) {
           if (record !== null) agentOps?.humanInput(record.workKey, record.pageId);
         },
       });
+      const scaleFactor = (): number => {
+        const window = mainWindow;
+        return window === null || window.isDestroyed() ? 1 : screen.getDisplayMatching(window.getBounds()).scaleFactor;
+      };
       const presenter = createPagePresenter({
         mirror,
         input: humanInput,
@@ -623,10 +635,7 @@ if (!gotLock) {
           if (record === null || stored === null) return null;
           return { guest: pages.live(record), size: pageSize(stored.page), area: stored.page.size ?? pageSize(stored.page) };
         },
-        scaleFactor: () => {
-          const window = mainWindow;
-          return window === null || window.isDestroyed() ? 1 : screen.getDisplayMatching(window.getBounds()).scaleFactor;
-        },
+        scaleFactor,
         send: (frame) => send('browser:page-frame', frame),
         unpresent: (workKey, pageId) => human.unpresent(workKey, pageId),
       });
@@ -640,7 +649,14 @@ if (!gotLock) {
           presenter.sync(state.workKey, state.pageId);
         },
       });
-      return { store, host, pages, profiles, feed, human, presenter, humanFiles, send };
+      panels = createGuestPanels({ store, pages, human, feed, profiles, screenDpr: scaleFactor });
+      return {
+        store, host, pages, profiles, feed, human, presenter, humanFiles, send, panels, mirror,
+        tag: (id: number, jpeg: Buffer): Buffer => {
+          const icc = host.wideGamut(id) ? displayProfile() : null;
+          return icc === null ? jpeg : (tagJpeg(jpeg, icc) as Buffer);
+        },
+      };
     };
     const service = pageStore === null ? null : serviceOf(pageStore);
     const agentDownloads = createAgentDownloads({ root: path.join(parleyHome(), 'desktop', 'agent-downloads') });
@@ -1209,6 +1225,11 @@ if (!gotLock) {
     const guestBrowserLink = createGuestBrowserLink({
       dir: bridge.dir,
       verify: (grant, pageId) => connection.callGuest('guest.browser.verify', { grant, ...(pageId === undefined ? {} : { pageId }) }),
+      // Участник видит страницы панели своей сессии; без страниц сервиса общей панели нет — браузера участнику нет.
+      createPresenter: async ({ ref, ...options }) => {
+        if (service === null) throw new Error('The guest browser needs the browser panel of the service.');
+        return createGuestPresenter({ ...options, panel: await service.panels.open(ref), mirror: service.mirror, inspector, tag: service.tag });
+      },
     });
     const offGuestHost = connection.onStatus(status => {
       guestHostConnected = status.state === 'connected';
