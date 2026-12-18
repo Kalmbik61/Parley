@@ -287,6 +287,27 @@ test('worker sockets opened before the grant do not survive the cage', async () 
     await expect.poll(() => current.owner.evaluate(({ webContents }, url) => webContents.getAllWebContents().some(contents => contents.getURL() === url), `${owned.origin}/`), { timeout: 20_000 }).toBe(true);
     await page.waitForTimeout(3000);
     expect(forbidden.sockets.size).toBe(0);
+
+    // Переподключение гостя клетку не переключает: вкладки владельца не перезагружаются, хотя service worker запущен (G51b).
+    await expect.poll(() => current.owner.evaluate(({ webContents }, url) => {
+      const contents = webContents.getAllWebContents().find(value => value.getURL() === url);
+      return contents ? Object.keys(contents.session.serviceWorkers.getAllRunning()).length : 0;
+    }, `${owned.origin}/`), { timeout: 20_000 }).toBeGreaterThan(0);
+    const loads = (): number => owned.hits.filter(url => url === '/').length;
+    const before = loads();
+    let reconnected = 0;
+    page.on('websocket', () => { reconnected++; });
+    await page.reload();
+    const enter = page.getByRole('button', { name: 'Enter', exact: true });
+    const address = page.getByRole('textbox', { name: 'Address', exact: true });
+    await expect(enter.or(address)).toBeVisible({ timeout: 30_000 });
+    if (await enter.isVisible()) await enter.click();
+    // Гость после перезагрузки видит первую вкладку панели — важно лишь, что она снова показана.
+    await expect(address).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+\/$/, { timeout: 30_000 });
+    expect(reconnected).toBeGreaterThan(0);
+    await page.waitForTimeout(3000);
+    expect(loads()).toBe(before);
+    expect(forbidden.sockets.size).toBe(0);
   } finally {
     try { await demo?.close(); } finally { await Promise.all([forbidden.close(), owned.close(), invited.close()]); }
   }

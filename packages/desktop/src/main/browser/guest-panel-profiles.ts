@@ -4,10 +4,12 @@
  * профиль не попадают. Признак гостевой сессии — из снимка работ хоста, а не от окна. Непостоянный раздел пропадает сам
  * при выходе из Desktop.
  *
- * Пока у сессии есть живой допуск гостя, весь профиль работает через сетевую клетку (G48): разрешены адреса приглашения и
- * источники, которые владелец сам открыл в этой панели. Допуски считаются: при переподключении новый приходит раньше,
- * чем уходит старый. Без допуска клетки нет. Источники владельца лежат вместе с панелью в `page-store` и переживают
- * перезапуск Desktop: восстановленная вкладка открывается и под клеткой.
+ * С первым допуском гостя весь профиль работает через сетевую клетку (G48): разрешены адреса приглашения и источники,
+ * которые владелец сам открыл в этой панели. Клетка стоит, пока гостевой доступ сессии открыт по снимку работ Host:
+ * отключение и переподключение участника её не снимают и вкладки не перезагружают (G51b). Новый допуск меняет правила
+ * на месте. Снимают её отзыв, истечение, завершение и Close — но не раньше, чем остановлен показ участнику. Источники
+ * владельца лежат вместе с панелью в `page-store` и переживают перезапуск Desktop: восстановленная вкладка открывается и
+ * под клеткой.
  */
 import { randomUUID } from 'node:crypto';
 import { session, webContents, type Session } from 'electron';
@@ -26,8 +28,8 @@ export interface GuestPanelProfiles {
   /** Профиль панели гостевой сессии, один на сессию; обычная сессия — `null`. */
   session(workKey: string, sessionId: string): Promise<Session | null>;
   /**
-   * Живой допуск гостя: клетка стоит с его политикой. Возвращает освобождение; с последним освобождением клетка снимается
-   * и соединения профиля закрываются. Отказ — клетка не встала, допуска нет.
+   * Допуск гостя: клетка встаёт или меняет правила на политику этого допуска. Возвращает освобождение — показ этого
+   * допуска остановлен. Отказ — прежние правила (или отсутствие клетки) возвращены.
    */
   grant(workKey: string, sessionId: string, policy: GuestBrowserPolicy): Promise<() => Promise<void>>;
   /** Владелец сам открыл адрес в панели сессии (адресная строка или новая вкладка): его источник открыт и гостю. */
@@ -46,6 +48,9 @@ type Row = WorksSnapshot['entries'][number]['map']['sessions'][number];
 
 const ended = (row: Row): boolean => row.lifecycle === 'closed' || row.guest?.state === 'closed';
 
+/** Гостевой доступ открыт: приглашение выдано, участник ждёт или вошёл. Отзыв и истечение дают `revoked`. */
+const shares = (row: Row): boolean => !ended(row) && ['issued', 'pending', 'shared'].includes(row.guest?.state ?? '');
+
 export function createGuestPanelProfiles(deps: {
   /** Снимок работ хоста. */
   snapshot(): Promise<WorksSnapshot>;
@@ -55,7 +60,21 @@ export function createGuestPanelProfiles(deps: {
   cage?: typeof createGuestCage;
 }): GuestPanelProfiles {
   const flags = new Map<string, boolean>();
-  interface Profile { workKey: string; sessionId: string; session: Session; ended: boolean; cage: GuestCage; grants: Set<GuestCageRules> }
+  interface Profile {
+    workKey: string;
+    sessionId: string;
+    session: Session;
+    ended: boolean;
+    cage: GuestCage;
+    /** Показы, которые ещё идут. */
+    grants: Set<object>;
+    /** Политика последнего допуска; `null` — клетки нет. */
+    policy: GuestCageRules | null;
+    /** Снимок после этого допуска показывал доступ открытым: отставший снимок клетку не снимает. */
+    seen: boolean;
+    /** Доступ по снимку завершён: клетка снимается, как только остановлен показ. */
+    over: boolean;
+  }
   const profiles = new Map<string, Profile>();
   const ownerOf = (sessionId: string) => ({ kind: 'session' as const, sessionId });
   const keyOf = (workKey: string, sessionId: string): string => `${workKey}\n${sessionId}`;
@@ -84,15 +103,21 @@ export function createGuestPanelProfiles(deps: {
   }
 
   const rulesOf = (profile: Profile): GuestCageRules | null => {
-    if (profile.grants.size === 0) return null;
-    const grants = [...profile.grants];
+    if (profile.policy === null) return null;
     // Файл панелей мог быть изменён: адрес вне правил приглашения не должен закрыть всю клетку.
     const origins = deps.store.origins(profile.workKey, ownerOf(profile.sessionId)).filter((origin) => parseGuestSiteAddress(origin) !== null);
     return {
-      allowedOrigins: [...new Set([...grants.flatMap((grant) => grant.allowedOrigins), ...origins])],
-      allowPublicSites: grants.some((grant) => grant.allowPublicSites === true),
+      allowedOrigins: [...new Set([...profile.policy.allowedOrigins, ...origins])],
+      allowPublicSites: profile.policy.allowPublicSites === true,
     };
   };
+
+  async function lift(profile: Profile): Promise<void> {
+    profile.policy = null;
+    profile.seen = false;
+    profile.over = false;
+    await profile.cage.apply(null);
+  }
 
   async function clear(ses: Session): Promise<void> {
     for (const clean of [() => ses.clearStorageData(), () => ses.clearAuthCache(), () => ses.closeAllConnections(), () => ses.clearCache()]) {
@@ -116,7 +141,7 @@ export function createGuestPanelProfiles(deps: {
     const ses = create();
     const pages = () => webContents.getAllWebContents().filter((contents) => contents.session === ses);
     const cage = (deps.cage ?? createGuestCage)(ses, undefined, pages);
-    const profile = { workKey, sessionId, session: ses, ended: ended(found), cage, grants: new Set<GuestCageRules>() };
+    const profile = { workKey, sessionId, session: ses, ended: ended(found), cage, grants: new Set<object>(), policy: null, seen: false, over: false };
     profiles.set(key, profile);
     return profile;
   }
@@ -128,17 +153,24 @@ export function createGuestPanelProfiles(deps: {
     async grant(workKey, sessionId, policy) {
       const profile = await profileOf(workKey, sessionId);
       if (profile === null) throw new Error('This session has no guest browser.');
-      const held: GuestCageRules = { allowedOrigins: [...policy.allowedOrigins], allowPublicSites: policy.allowPublicSites };
+      const seen = await row(workKey, sessionId).then(shares, () => false);
+      const previous = profile.policy;
+      const held = {};
       profile.grants.add(held);
+      profile.policy = { allowedOrigins: [...policy.allowedOrigins], allowPublicSites: policy.allowPublicSites };
+      profile.seen = seen;
+      profile.over = false;
       const release = async (): Promise<void> => {
         // Профиль уже закрыт вместе с сессией — его клетка запечатана.
         if (!profile.grants.delete(held) || profiles.get(keyOf(workKey, sessionId)) !== profile) return;
-        await profile.cage.apply(rulesOf(profile));
+        if (profile.over && profile.grants.size === 0) await lift(profile);
       };
       try {
         await profile.cage.apply(rulesOf(profile));
       } catch (error) {
-        await release().catch((cause: unknown) => console.warn('[parley] failed to lift the guest network', cause));
+        profile.grants.delete(held);
+        profile.policy = previous;
+        await profile.cage.apply(rulesOf(profile)).catch((cause: unknown) => console.warn('[parley] failed to restore the guest network', cause));
         throw error;
       }
       return release;
@@ -156,7 +188,7 @@ export function createGuestPanelProfiles(deps: {
       if (!(await isGuest(workKey, sessionId).catch(() => true))) return;
       if (!deps.store.addOrigin(workKey, ownerOf(sessionId), origin)) return;
       const profile = profiles.get(keyOf(workKey, sessionId));
-      if (profile !== undefined && profile.grants.size > 0) await profile.cage.apply(rulesOf(profile));
+      if (profile !== undefined && profile.policy !== null) await profile.cage.apply(rulesOf(profile));
     },
     ownerAllows: (workKey, sessionId, url) =>
       guestUrlAllowed(url, { allowedOrigins: deps.store.origins(workKey, ownerOf(sessionId)) }),
@@ -182,6 +214,14 @@ export function createGuestPanelProfiles(deps: {
         // выгружаются на каждом изменении, но с удалением сессии уходит и её профиль.
         if (found !== undefined && (!over || profile.ended)) {
           profile.ended = over;
+          if (profile.policy === null) continue;
+          if (shares(found)) {
+            profile.seen = true;
+            profile.over = false;
+          } else if (profile.seen) {
+            profile.over = true;
+            if (profile.grants.size === 0) void lift(profile).catch((error: unknown) => console.warn('[parley] failed to lift the guest network', error));
+          }
           continue;
         }
         profiles.delete(key);

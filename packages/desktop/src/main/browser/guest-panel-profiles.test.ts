@@ -198,34 +198,79 @@ it('запреты временной сессии: разрешения, уст
   expect(ses.listenerCount('will-download') + ses.listenerCount('file-system-access-restricted')).toBe(0);
 });
 
-describe('сетевая клетка профиля панели (G48)', () => {
+describe('сетевая клетка профиля панели (G48, G51b)', () => {
   const policy = { allowedOrigins: ['https://invited.example'] };
-  const open = { allowedOrigins: ['https://invited.example'], allowPublicSites: true };
+  const open = { allowedOrigins: ['https://other.example'], allowPublicSites: true };
+  const caged = { allowedOrigins: ['https://invited.example'], allowPublicSites: false };
+  const shared = () => setup([guest('s-01', 'shared')]);
+  const to = async (t: ReturnType<typeof setup>, rows: Row[]): Promise<void> => {
+    t.state.rows = rows;
+    await t.profiles.reconcile();
+    await settle();
+  };
 
-  it('стоит, пока есть хоть один допуск; снимается с последним, повторное освобождение ничего не делает', async () => {
-    const t = setup([guest('s-01')]);
+  it('отключение и переподключение в любом порядке клетку не снимают; новый допуск меняет правила на месте', async () => {
+    const t = shared();
     const first = await t.profiles.grant(WORK, 's-01', policy);
-    const second = await t.profiles.grant(WORK, 's-01', open);
     const apply = t.cages[0]!.apply;
-    expect(apply.mock.calls.map(([rules]) => rules)).toEqual([
-      { allowedOrigins: ['https://invited.example'], allowPublicSites: false },
-      { allowedOrigins: ['https://invited.example'], allowPublicSites: true },
-    ]);
-    await second();
-    await second();
-    expect(apply).toHaveBeenCalledTimes(3);
-    expect(apply).toHaveBeenLastCalledWith({ allowedOrigins: ['https://invited.example'], allowPublicSites: false });
     await first();
+    await to(t, [guest('s-01', 'shared')]);
+    expect(apply.mock.calls.map(([rules]) => rules)).toEqual([caged]);
+    const second = await t.profiles.grant(WORK, 's-01', policy);
+    const third = await t.profiles.grant(WORK, 's-01', open);
+    await second();
+    await third();
+    await third();
+    // Перевыпуск приглашения состояние «issued» — доступ всё ещё открыт.
+    await to(t, [guest('s-01', 'issued')]);
+    expect(apply.mock.calls.map(([rules]) => rules)).toEqual([caged, caged, { allowedOrigins: ['https://other.example'], allowPublicSites: true }]);
+  });
+
+  it.each(['revoked', 'prepared'])('доступ по снимку стал %s — клетка снимается; следующий допуск ставит её заново', async (state) => {
+    const t = shared();
+    const release = await t.profiles.grant(WORK, 's-01', policy);
+    await release();
+    const apply = t.cages[0]!.apply;
+    await to(t, [guest('s-01', state)]);
+    expect(apply).toHaveBeenLastCalledWith(null);
+    await to(t, [guest('s-01', state)]);
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(t.profiles.allows(WORK, 's-01', 'https://invited.example/')).toBe(false);
+    await to(t, [guest('s-01', 'shared')]);
+    await t.profiles.grant(WORK, 's-01', policy);
+    expect(apply).toHaveBeenLastCalledWith(caged);
+  });
+
+  it('отзыв при идущем показе: клетка снимается только после его остановки', async () => {
+    const t = shared();
+    const release = await t.profiles.grant(WORK, 's-01', policy);
+    const apply = t.cages[0]!.apply;
+    await to(t, [guest('s-01', 'revoked')]);
+    expect(apply).toHaveBeenCalledOnce();
+    await release();
     expect(apply).toHaveBeenLastCalledWith(null);
   });
 
-  it('добавляет источники, открытые владельцем до и во время допуска; служебные адреса не открывает', async () => {
-    const t = setup([guest('s-01')]);
+  it('отставший снимок, ещё не видевший доступ открытым, клетку не снимает', async () => {
+    const t = setup([guest('s-01', 'revoked')]);
+    const release = await t.profiles.grant(WORK, 's-01', policy);
+    await release();
+    await to(t, [guest('s-01', 'revoked')]);
+    expect(t.cages[0]!.apply).toHaveBeenCalledOnce();
+    await to(t, [guest('s-01', 'shared')]);
+    await to(t, [guest('s-01', 'revoked')]);
+    expect(t.cages[0]!.apply).toHaveBeenLastCalledWith(null);
+  });
+
+  it('добавляет источники, открытые владельцем до и во время доступа; служебные адреса не открывает', async () => {
+    const t = shared();
     await t.profiles.opened(WORK, 's-01', 'http://localhost:5173/page?q=1');
     expect(t.cages).toEqual([]);
     const release = await t.profiles.grant(WORK, 's-01', policy);
     const apply = t.cages[0]!.apply;
     expect(apply).toHaveBeenLastCalledWith({ allowedOrigins: ['https://invited.example', 'http://localhost:5173'], allowPublicSites: false });
+    await release();
+    // Участник отключён, доступ открыт: клетка стоит и расширяется адресом владельца.
     await t.profiles.opened(WORK, 's-01', 'https://user:secret@docs.example/start');
     expect(apply).toHaveBeenLastCalledWith({ allowedOrigins: ['https://invited.example', 'http://localhost:5173', 'https://docs.example'], allowPublicSites: false });
     for (const url of ['http://169.254.169.254/', 'file:///etc/hosts', 'about:blank', 'not an address', 'http://localhost:5173/again']) {
@@ -235,27 +280,29 @@ describe('сетевая клетка профиля панели (G48)', () => 
     expect(t.profiles.ownerAllows(WORK, 's-01', 'ws://localhost:5173/socket')).toBe(true);
     expect(t.profiles.ownerAllows(WORK, 's-01', 'http://localhost:5174/')).toBe(false);
     expect(t.profiles.ownerAllows(WORK, 's-02', 'http://localhost:5173/')).toBe(false);
-    await release();
+    await to(t, [guest('s-01', 'revoked')]);
     await t.profiles.opened(WORK, 's-01', 'http://localhost:6000/');
     expect(apply).toHaveBeenLastCalledWith(null);
   });
 
-  it('клетка не встала — допуска нет, и клетка снята', async () => {
-    const t = setup([guest('s-01')]);
+  it('клетка не встала — возвращаются прежние правила, а без них клетки нет', async () => {
+    const t = shared();
     await t.profiles.session(WORK, 's-01');
-    t.cages[0]!.apply.mockRejectedValueOnce(new Error('synthetic proxy failure'));
+    const apply = t.cages[0]!.apply;
+    apply.mockRejectedValueOnce(new Error('synthetic proxy failure'));
     await expect(t.profiles.grant(WORK, 's-01', policy)).rejects.toThrow('synthetic proxy failure');
-    expect(t.cages[0]!.apply).toHaveBeenLastCalledWith(null);
+    expect(apply).toHaveBeenLastCalledWith(null);
+    await t.profiles.grant(WORK, 's-01', policy);
+    apply.mockRejectedValueOnce(new Error('synthetic proxy failure'));
+    await expect(t.profiles.grant(WORK, 's-01', open)).rejects.toThrow('synthetic proxy failure');
+    expect(apply).toHaveBeenLastCalledWith(caged);
     await expect(t.profiles.grant(WORK, 's-03', policy)).rejects.toThrow();
   });
 
   it('конец сессии запечатывает клетку до очистки профиля', async () => {
-    const t = setup([guest('s-01')]);
-    await t.profiles.opened(WORK, 's-01', 'http://localhost:5173/');
+    const t = shared();
     const release = await t.profiles.grant(WORK, 's-01', policy);
-    t.state.rows = [guest('s-01', 'closed')];
-    await t.profiles.reconcile();
-    await settle();
+    await to(t, [guest('s-01', 'closed')]);
     expect(t.log.indexOf('seal')).toBeGreaterThanOrEqual(0);
     expect(t.log.indexOf('seal')).toBeLessThan(t.log.indexOf('clearStorageData'));
     await release();
@@ -291,8 +338,8 @@ describe('исправления по R3 (G51)', () => {
     }
   });
 
-  it('N1: allows — приглашения живых допусков и источники владельца, без допуска ничего', async () => {
-    const t = setup([guest('s-01')]);
+  it('N1: allows — приглашения допуска и источники владельца, без клетки ничего', async () => {
+    const t = setup([guest('s-01', 'shared')]);
     await t.profiles.opened(WORK, 's-01', 'http://localhost:5173/');
     expect(t.profiles.allows(WORK, 's-01', 'http://localhost:5173/')).toBe(false);
     const release = await t.profiles.grant(WORK, 's-01', policy);
@@ -300,6 +347,8 @@ describe('исправления по R3 (G51)', () => {
     expect(t.profiles.allows(WORK, 's-01', 'http://localhost:5173/popup')).toBe(true);
     expect(t.profiles.allows(WORK, 's-01', 'https://other.example/popup')).toBe(false);
     await release();
+    t.state.rows = [guest('s-01', 'revoked')];
+    await t.profiles.reconcile();
     expect(t.profiles.allows(WORK, 's-01', 'https://invited.example/popup')).toBe(false);
   });
 
