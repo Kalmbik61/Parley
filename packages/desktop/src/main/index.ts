@@ -1244,10 +1244,10 @@ if (!gotLock) {
         }
       },
     });
-    // Отзыв и окончание доступа меняют карты: кэш разрешений браузера участника сбрасывается сразу (G53b).
-    worksBinding.sync.onCommit(() => guestBrowserLink.invalidate());
+    // Окончание гостевой сессии видно в картах: кэш разрешений её участника сбрасывается сразу (G53b, G53c).
+    worksBinding.sync.onCommit(change => guestBrowserLink.works(change.complete));
     connection.onEvent((message) => {
-      if (!worksBinding.supported && message.event === 'works.changed') guestBrowserLink.invalidate();
+      if (!worksBinding.supported && message.event === 'works.changed') guestBrowserLink.works(message.data as WorksSnapshot);
     });
     const offGuestHost = connection.onStatus(status => {
       guestHostConnected = status.state === 'connected';

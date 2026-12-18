@@ -136,9 +136,11 @@ export const CDP_COMMAND_MS = 10_000;
 /** Срок команды скрипта агента: главный таймер `evalMs` в `agent-evaluate.ts` срабатывает раньше (решения плана D). */
 export const AGENT_SCRIPT_COMMAND_MS = AGENT_LIMITS.evalMs + 5_000;
 
+const SESSION_METHODS = ['Page.startScreencast', 'Page.stopScreencast', 'Page.screencastFrameAck'] as const;
+
 /** Отдельная сессия той же страницы: только свой screencast (кадры участника, G53b), рядом с сессией инспектора. */
 export interface CdpSession {
-  send(method: 'Page.startScreencast' | 'Page.stopScreencast' | 'Page.screencastFrameAck', params?: Record<string, unknown>): Promise<unknown>;
+  send(method: (typeof SESSION_METHODS)[number], params?: Record<string, unknown>): Promise<unknown>;
   /** Один слушатель кадров сессии; следующий заменяет прежнего. */
   onFrame(listener: (params: unknown) => void): void;
   /** Отцепить сессию: её screencast кончается. Не бросает. */
@@ -738,8 +740,9 @@ export function createInspector(deps: {
       allowPageSession(contents, targetInfo.targetId);
       const { sessionId } = await command<{ sessionId: string }>(contents, 'Target.attachToTarget', { targetId: targetInfo.targetId, flatten: true }, own);
       return {
+        // Список проверяется и при выполнении: сессия не становится обходом `CDP_ALLOWED`.
         send: (method, params) => contents.isDestroyed() ? Promise.reject(new Error(`no browser guest: ${id}`))
-          : command(contents, method, params, { ...own, sessionId }),
+          : command(contents, method, params, { allowed: SESSION_METHODS.includes(method), timeoutMs: CDP_COMMAND_MS, sessionId }),
         onFrame: (listener) => { sessionFrames.set(sessionId, listener); },
         close() {
           sessionFrames.delete(sessionId);

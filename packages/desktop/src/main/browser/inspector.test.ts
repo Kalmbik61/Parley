@@ -234,6 +234,11 @@ describe('отдельная сессия страницы (кадры учас�
     guest.dbg.emit('message', {}, 'Page.screencastFrame', { data: 'root' }, '');
     expect(own.mock.calls).toEqual([[{ data: 'own' }]]);
     expect(root.mock.calls).toEqual([[{ data: 'root' }]]);
+    const sent = guest.dbg.sendCommand.mock.calls.length;
+    for (const method of ['Runtime.evaluate', 'Page.navigate', 'Target.attachToTarget']) {
+      await expect(session.send(method as 'Page.stopScreencast')).rejects.toThrow('CDP method not allowed');
+    }
+    expect(guest.dbg.sendCommand).toHaveBeenCalledTimes(sent);
     session.close();
     expect(guest.dbg.sendCommand).toHaveBeenLastCalledWith('Target.detachFromTarget', { sessionId: 'session-1' });
     guest.dbg.emit('message', {}, 'Page.screencastFrame', { data: 'late' }, 'session-1');

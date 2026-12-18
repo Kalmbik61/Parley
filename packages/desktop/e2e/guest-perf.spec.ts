@@ -1,7 +1,8 @@
 /**
  * Замер потока кадров гостя (G53a). Не регрессия: идёт только с `PARLEY_GUEST_PERF=1` и печатает таблицу этапов.
  * Владелец смотрит ту же страницу в панели браузера; участник ставит размер Desktop (1280×800), 5 секунд прокручивает,
- * затем 10 раз нажимает кнопку. Прогоны: без задержки и с задержкой 80 мс RTT и 20 Мбит/с на участке участника.
+ * затем 10 раз нажимает кнопку. Прогоны: без задержки и на участке участника 80 мс RTT и 20 Мбит/с, 150 мс и
+ * 20 Мбит/с, 80 мс и 5 Мбит/с (G53c).
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -130,6 +131,8 @@ function report(lines: Line[], scroll: [number, number], downs: number[], clicks
     `| captured frames per second | ${(count('presenter.capture') / (SCROLL_MS / 1000)).toFixed(1)} |`,
     `| guest shown frames per second | ${(shownTimes.length / (SCROLL_MS / 1000)).toFixed(1)} |`,
     `| gap between shown frames | ${cell(gaps)} |`,
+    // Задержка не должна расти за время прогона (G53c): очередь в сети накапливалась бы ко второй половине.
+    `| capture to shown, first / second half of the scroll | ${[0, 1].map(half => cell(span(scrolled.filter(row => within(row['p.capture'], scroll[0] + half * SCROLL_MS / 2, scroll[0] + (half + 1) * SCROLL_MS / 2)), 'p.capture', 'g.shown'))).join(' then ')} |`,
     `| input wheel: Bridge queue+checks | ${cell(commands('bridge.command', 'browser.input', 'arrived', 'out'))} |`,
     `| input: link queue+verify | ${cell(commands('link.command', 'browser.input', 'arrived', 'verified'))} |`,
     `| input: Desktop presenter runs the command | ${cell(commands('link.command', 'browser.input', 'verified', 'done'))} |`,
@@ -141,7 +144,8 @@ function report(lines: Line[], scroll: [number, number], downs: number[], clicks
   ].join('\n');
 }
 
-for (const network of [{ name: 'unthrottled', throttle: null }, { name: '80 ms RTT, 20 Mbit/s', throttle: { rttMs: 80, bitsPerSecond: 20_000_000 } }]) {
+const shaped = (rttMs: number, mbit: number) => ({ name: `${rttMs} ms RTT, ${mbit} Mbit/s`, throttle: { rttMs, bitsPerSecond: mbit * 1_000_000 } });
+for (const network of [{ name: 'unthrottled', throttle: null }, shaped(80, 20), shaped(150, 20), shaped(80, 5)]) {
   test(`guest frame stream: ${network.name}`, async () => {
     test.setTimeout(240_000);
     const site = await startSite();

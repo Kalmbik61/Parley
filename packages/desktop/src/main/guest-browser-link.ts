@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import net from 'node:net';
 import {
   createGuestBrowserWire, guestBrowserLocalPaths,
-  type GuestBrowserGrant, type GuestBrowserPolicy, type GuestOwnerResults,
+  type GuestBrowserGrant, type GuestBrowserPolicy, type GuestOwnerResults, type WorksSnapshot,
 } from '@parley/protocol';
 import { guestPerf, guestPerfNow } from '@parley/protocol/guest-perf';
 import { guestContinuousInput, type GuestBrowserCommand, type GuestBrowserEvent, type GuestBrowserFrame } from '@parley/protocol/remote';
@@ -33,6 +33,15 @@ type Entry = {
   presenter?: Presenter;
   /** Когда спрошено последнее разрешение Host (он проверяет допуск, не вкладку). */
   verifiedAt?: number;
+  /** Идущая проверка: проверки по кэшу присоединяются к ней, а не зовут Host заново. */
+  asking?: { at: number; generation: number; result: Promise<boolean> };
+  /** Растёт, когда сессия в снимке работ изменилась: ответ Host, спрошенный раньше, отметкой не становится. */
+  generation: number;
+  /** Гостевое состояние сессии из последнего снимка работ. */
+  mark?: string;
+  /** Последний ack участника, ещё не отданный презентеру: он подтверждает и все более ранние. */
+  ack?: { message: GuestBrowserCommand; arrivedAt: number | undefined };
+  acking: boolean;
   /** Команды участника и исходящее идут своими очередями: кадр не ждёт, пока команды выполнятся (G53b). */
   commands: Lane;
   out: Lane;
@@ -44,6 +53,12 @@ type Entry = {
 type Lane = { busy: boolean; tasks: Array<{ size: number; run: () => Promise<void> }> };
 /** Сколько после запроса годится разрешение для кадров, ack и непрерывного ввода: отзыв без события останавливает их не позже. */
 const VERDICT_MS = 250;
+/** Всё, что снимок работ говорит о праве участника на сессию: нет сессии — `null`. */
+const sessionMark = (snapshot: WorksSnapshot, ref: GuestBrowserRef): string => {
+  const map = snapshot.entries.find(e => e.projectPath === ref.projectPath && e.map.work.id === ref.workId)?.map;
+  const session = map?.sessions.find(s => s.id === ref.sessionId);
+  return JSON.stringify(map && session ? [map.work.status, session.lifecycle, session.guest?.state, session.guestLaunch?.copyId] : null);
+};
 
 /** Main-only link. No renderer IPC, phone control handlers or Desktop broadcasts enter this path. */
 export function createGuestBrowserLink(options: Options) {
@@ -56,8 +71,6 @@ export function createGuestBrowserLink(options: Options) {
   let retry: NodeJS.Timeout | undefined;
   /** Только замер: когда презентер отдал кадр. */
   const queuedAt = new WeakMap<GuestBrowserFrame, number>();
-  /** Растёт при изменении карт: ответ Host, спрошенный раньше, отметкой не становится. */
-  let generation = 0;
   const dispose = (presenter: Presenter) => { void Promise.resolve().then(() => presenter.dispose()).catch(() => {}); };
   const closeEntry = (entry: Entry, notify = true) => {
     if (!entry.alive) return;
@@ -68,6 +81,8 @@ export function createGuestBrowserLink(options: Options) {
     entry.commands.tasks.length = 0;
     entry.out.tasks.length = 0;
     delete entry.verifiedAt;
+    delete entry.asking;
+    delete entry.ack;
     entry.bytes = 0;
     delete entry.latest;
     if (entry.presenter) dispose(entry.presenter);
@@ -83,20 +98,48 @@ export function createGuestBrowserLink(options: Options) {
     entry.ref ??= ref;
     return entry.ref.projectPath === ref.projectPath && entry.ref.workId === ref.workId && entry.ref.sessionId === ref.sessionId;
   };
-  const verify = async (entry: Entry, pageId?: string, cached = false): Promise<boolean> => {
-    if (!live(entry)) { closeEntry(entry); return false; }
-    const at = Date.now();
-    if (cached && entry.verifiedAt !== undefined && at - entry.verifiedAt < VERDICT_MS) return true;
-    const asked = generation;
+  const ask = async (entry: Entry, pageId: string | undefined, at: number, generation: number): Promise<boolean> => {
     try {
       const result = await options.verify(entry.grant, pageId);
       if (result.ok && sameSession(entry, result.ref) && live(entry)) {
-        if (asked === generation) entry.verifiedAt = Math.max(entry.verifiedAt ?? 0, at);
+        if (generation === entry.generation) entry.verifiedAt = Math.max(entry.verifiedAt ?? 0, at);
         return true;
       }
     } catch { /* Host unavailable means the grant cannot be used. */ }
     closeEntry(entry);
     return false;
+  };
+  const verify = async (entry: Entry, pageId?: string, cached = false): Promise<boolean> => {
+    if (!live(entry)) { closeEntry(entry); return false; }
+    const at = Date.now();
+    if (cached) {
+      if (entry.verifiedAt !== undefined && at - entry.verifiedAt < VERDICT_MS) return true;
+      const asking = entry.asking;
+      if (asking && asking.generation === entry.generation && at - asking.at < VERDICT_MS) return asking.result;
+    }
+    const result = ask(entry, pageId, at, entry.generation);
+    entry.asking = { at, generation: entry.generation, result };
+    return result;
+  };
+  const execute = async (entry: Entry, message: GuestBrowserCommand, arrivedAt: number | undefined) => {
+    const startAt = guestPerf && guestPerfNow();
+    if (!await verify(entry, undefined, message.type === 'browser.ack' || guestContinuousInput(message))) return;
+    const verifiedAt = guestPerf && guestPerfNow();
+    await entry.presenter?.command(message);
+    guestPerf?.({ at: 'link.command', type: message.type, seq: 'seq' in message ? message.seq : undefined, arrived: arrivedAt, start: startAt, verified: verifiedAt, done: guestPerfNow() });
+  };
+  /** Ack только освобождает окно кадров: выполняющуюся перед ним команду он не ждёт, и в очереди он всегда один. */
+  const acknowledge = async (entry: Entry) => {
+    if (entry.acking) return;
+    entry.acking = true;
+    try {
+      while (live(entry) && entry.presenter && entry.ack) {
+        const { message, arrivedAt } = entry.ack;
+        delete entry.ack;
+        await execute(entry, message, arrivedAt);
+      }
+    } catch { closeEntry(entry); }
+    finally { entry.acking = false; }
   };
   /** События уходят раньше кадра, выпущенного после них; кадр — когда событий не осталось. */
   const pump = async (entry: Entry, lane: Lane) => {
@@ -134,7 +177,7 @@ export function createGuestBrowserLink(options: Options) {
       wire?.send({ type: 'close', id: grant.grantId });
       return;
     }
-    const entry: Entry = { grant, controller: new AbortController(), alive: true, commands: { busy: false, tasks: [] }, out: { busy: false, tasks: [] }, bytes: 0,
+    const entry: Entry = { grant, controller: new AbortController(), alive: true, commands: { busy: false, tasks: [] }, out: { busy: false, tasks: [] }, bytes: 0, generation: 0, acking: false,
       timer: setTimeout(() => closeEntry(entry), Math.min(grant.expiresAt - Date.now(), 2_147_483_647)) };
     entry.timer.unref();
     entries.set(grant.grantId, entry);
@@ -162,6 +205,7 @@ export function createGuestBrowserLink(options: Options) {
       entry.presenter = presenter;
       void pump(entry, entry.commands);
       void pump(entry, entry.out);
+      void acknowledge(entry);
     } catch { closeEntry(entry); }
   };
   const schedule = (attempt: number) => {
@@ -202,16 +246,8 @@ export function createGuestBrowserLink(options: Options) {
             return;
           }
           const arrivedAt = guestPerf && guestPerfNow();
-          const run = async () => {
-            const startAt = guestPerf && guestPerfNow();
-            if (!await verify(entry, undefined, continuous || message.type === 'browser.ack')) return;
-            const verifiedAt = guestPerf && guestPerfNow();
-            await entry.presenter?.command(message);
-            guestPerf?.({ at: 'link.command', type: message.type, seq: 'seq' in message ? message.seq : undefined, arrived: arrivedAt, start: startAt, verified: verifiedAt, done: guestPerfNow() });
-          };
-          // Ack только освобождает окно кадров: выполняющуюся перед ним команду он не ждёт.
-          if (message.type === 'browser.ack') void run().catch(() => closeEntry(entry));
-          else enqueue(entry, entry.commands, Buffer.byteLength(JSON.stringify(message)), run);
+          if (message.type === 'browser.ack') { entry.ack = { message, arrivedAt }; void acknowledge(entry); }
+          else enqueue(entry, entry.commands, Buffer.byteLength(JSON.stringify(message)), () => execute(entry, message, arrivedAt));
         } else connection.close();
       });
       wire = connection;
@@ -243,7 +279,17 @@ export function createGuestBrowserLink(options: Options) {
     previous?.destroy();
     if (enabled) void connect(epoch);
   };
-  /** Карты изменились (снимок работ): отзыв мог уже случиться, разрешения спрашиваются заново. */
-  const invalidate = () => { generation++; for (const entry of entries.values()) delete entry.verifiedAt; };
-  return { setEnabled, clear, invalidate, dispose() { setEnabled(false); clearInterval(recheck); } };
+  /**
+   * Снимок работ: разрешение спрашивается заново лишь там, где изменилась сама гостевая сессия (или её не стало).
+   * Отзыв в снимок не пишется — он закрывает канал, и кэш уходит вместе с ним.
+   */
+  const works = (snapshot: WorksSnapshot) => {
+    for (const entry of entries.values()) {
+      if (!entry.ref) continue;
+      const mark = sessionMark(snapshot, entry.ref);
+      if (mark === entry.mark) continue;
+      entry.mark = mark; entry.generation++; delete entry.verifiedAt;
+    }
+  };
+  return { setEnabled, clear, works, dispose() { setEnabled(false); clearInterval(recheck); } };
 }

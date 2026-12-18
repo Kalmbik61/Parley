@@ -308,7 +308,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
     let browserPeer: ReturnType<GuestBrowserBus['attach']> | undefined;
     let browserTimer: NodeJS.Timeout | undefined;
     let browserEpoch = 0;
-    type Output = { bytes: Uint8Array; browserEpoch: number | undefined; resolve: () => void; reject: (error: unknown) => void };
+    type Output = { bytes: Uint8Array; browserEpoch: number | undefined; cached?: boolean; resolve: () => void; reject: (error: unknown) => void };
     const priority: Output[] = [];
     const events: Output[] = [];
     let outputBytes = 0;
@@ -318,10 +318,14 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
     /** Только замер: приход кадра и накопленные по его кускам времена. */
     const arrived = new WeakMap<object, number>();
     let perf: { at: 'bridge.frame'; pageId: string; seq: number; arrived: number | undefined; start: number; sent: number; chunks: number; bytes: number; checkMs: number; sealMs: number; writeMs: number } | undefined;
+    /** Последнее разрешение: когда спрошено и для какого показа. Отказ и закрытие показа его сбрасывают. */
+    let verdict: { at: number; version: number } | undefined;
+    let asking: { at: number; version: number; result: Promise<boolean> } | undefined;
     const closeBrowser = () => {
       browserEpoch++;
       browserGrant = undefined;
       verdict = undefined;
+      asking = undefined;
       const peer = browserPeer;
       browserPeer = undefined;
       clearInterval(browserTimer);
@@ -369,17 +373,22 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
           result.grant.generation === route.generation && result.grant.expiresAt > Date.now();
       } catch { return false; }
     };
-    /** Когда спрошено последнее разрешение и для какого показа. Отказ и закрытие показа его сбрасывают. */
-    let verdict: { at: number; version: number } | undefined;
-    /** `cached` — годится свежее разрешение; иначе Host спрашивается заново, и ответ обновляет отметку. */
+    /** `cached` — годится свежее разрешение или уже идущая проверка; иначе Host спрашивается заново. */
     const browserGranted = async (version: number, cached: boolean): Promise<boolean> => {
-      if (cached && verdict?.version === version && Date.now() - verdict.at < VERDICT_MS) return browserCurrent(version) === true;
       const at = Date.now();
-      const active = await check(route, guestKey, 'guest.admission.check');
-      const allowed = active.state === 'active' && await browserAllowed(version) === true;
-      if (!allowed) verdict = undefined;
-      else if (verdict?.version !== version || verdict.at < at) verdict = { at, version };
-      return allowed;
+      if (cached) {
+        if (verdict?.version === version && at - verdict.at < VERDICT_MS) return browserCurrent(version) === true;
+        if (asking?.version === version && at - asking.at < VERDICT_MS) return asking.result;
+      }
+      const result = (async () => {
+        const active = await check(route, guestKey, 'guest.admission.check');
+        const allowed = active.state === 'active' && await browserAllowed(version) === true;
+        if (!allowed) verdict = undefined;
+        else if (verdict?.version !== version || verdict.at < at) verdict = { at, version };
+        return allowed;
+      })();
+      asking = { at, version, result };
+      return result;
     };
     const unavailableBrowser = () => {
       closeBrowser();
@@ -408,13 +417,13 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
             }
             job = { bytes: part.value, browserEpoch, resolve: chunkDone, reject() {} };
           }
-          // Куски кадра проверяются по свежему разрешению; события и ответы — каждый.
+          // Куски кадра и эхо движения проверяются по свежему разрешению; остальные события и ответы — каждый.
           const chunk = job.resolve === chunkDone;
           const measured = chunk ? perf : undefined;
           const checkAt = measured ? guestPerfNow() : 0;
           let allowed = true;
           if (job.browserEpoch === undefined) await check(route, guestKey, 'guest.admission.check');
-          else allowed = await browserGranted(job.browserEpoch, chunk);
+          else allowed = await browserGranted(job.browserEpoch, chunk || job.cached === true);
           if (measured) measured.checkMs += guestPerfNow() - checkAt;
           if (disconnected || socket.readyState !== 1) throw new Error('guest unavailable');
           if (job.browserEpoch !== undefined) {
@@ -446,12 +455,13 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
       } catch (error) { job?.reject(error); stop(); }
       finally { writing = false; }
     };
-    const send = (bytes: Uint8Array, version?: number): Promise<void> => {
+    /** `cached` — событие идёт по свежему разрешению: эхо движения участника. */
+    const send = (bytes: Uint8Array, version?: number, cached = false): Promise<void> => {
       if (disconnected || bytes.byteLength > GUEST_PAYLOAD_MAX_BYTES ||
           priority.length + events.length >= MAX_IN_FLIGHT || outputBytes + bytes.byteLength > MAX_QUEUE_BYTES)
         return Promise.reject(new Error('guest unavailable'));
       return new Promise<void>((resolve, reject) => {
-        (version === undefined ? priority : events).push({ bytes, browserEpoch: version, resolve, reject });
+        (version === undefined ? priority : events).push({ bytes, browserEpoch: version, cached, resolve, reject });
         outputBytes += bytes.byteLength;
         void drain();
       });
@@ -477,7 +487,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
             if (!browserCurrent(version)) return;
             const parsed = guestServerMessageSchema.safeParse(message);
             if (!parsed.success || !parsed.data.type.startsWith('browser.') || parsed.data.type === 'browser.frame') { closeBrowser(); return; }
-            void send(enc.encode(JSON.stringify(parsed.data)), version).catch(closeBrowser);
+            void send(enc.encode(JSON.stringify(parsed.data)), version, parsed.data.type === 'browser.moved').catch(closeBrowser);
           },
           frame(descriptor, payload) {
             if (!browserCurrent(version)) return;
@@ -519,7 +529,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
       if (message.type === 'browser.move') {
         // The guest waits for this answer before sending the next movement.
         if (browserPeer && priority.length + events.length < MAX_IN_FLIGHT / 2)
-          void send(enc.encode(JSON.stringify({ type: 'browser.moved', pageId: message.pageId, geometryId: message.geometryId, seq: message.seq, rect: null })), browserEpoch).catch(() => {});
+          void send(enc.encode(JSON.stringify({ type: 'browser.moved', pageId: message.pageId, geometryId: message.geometryId, seq: message.seq, rect: null })), browserEpoch, true).catch(() => {});
         return true;
       }
       return guestContinuousInput(message);

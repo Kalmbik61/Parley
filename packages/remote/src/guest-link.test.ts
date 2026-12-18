@@ -848,6 +848,12 @@ it('takes frames, ACK and wheel on a verdict no older than 250 ms and checks eve
   f.sinks[0]!.frame({ ...descriptor, seq: 2 }, jpeg);
   expect(await nextFrame(f)).toBe(2);
   await vi.waitFor(() => expect(f.command).toHaveBeenCalledTimes(2));
+  // Эхо движения идёт по тому же свежему разрешению, что и само движение.
+  f.sinks[0]!.event({ type: 'browser.moved', ...target, seq: 7, rect: null });
+  while (true) {
+    const bytes = await f.channel.receive(1000);
+    if (bytes[0] !== 0 && JSON.parse(new TextDecoder().decode(bytes)).type === 'browser.moved') break;
+  }
   expect(checks()).toBe(before);
   f.channel.sendMessage(click);
   await vi.waitFor(() => expect(f.command).toHaveBeenCalledTimes(3));

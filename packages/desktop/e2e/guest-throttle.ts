@@ -5,7 +5,10 @@
 import { createServer } from 'node:http';
 import { connect, type AddressInfo, type Socket } from 'node:net';
 
-/** Столько байтов в очереди направления — и источник встаёт на паузу, как при заполненном окне TCP. */
+/**
+ * Столько байтов ждут передачи в очереди направления — и источник встаёт на паузу. Летящие по сети сюда не входят:
+ * иначе полосу ограничивала бы не скорость, а этот предел, делённый на задержку.
+ */
 const QUEUE_LIMIT = 256 * 1024;
 
 export async function startThrottleProxy({ rttMs, bitsPerSecond }: { rttMs: number; bitsPerSecond: number }) {
@@ -16,17 +19,15 @@ export async function startThrottleProxy({ rttMs, bitsPerSecond }: { rttMs: numb
 
   function forward(from: Socket, to: Socket, lane: { freeAt: number }) {
     const queue: Array<{ due: number; chunk: Buffer }> = [];
-    let queued = 0;
     let timer: NodeJS.Timeout | undefined;
+    let paused: NodeJS.Timeout | undefined;
     let ended = false;
     const pump = () => {
       timer = undefined;
       while (queue.length && queue[0]!.due <= performance.now() + 0.5) {
         const { chunk } = queue.shift()!;
-        queued -= chunk.length;
         if (!to.destroyed) to.write(chunk);
       }
-      if (queued < QUEUE_LIMIT / 2) from.resume();
       if (queue.length) timer = setTimeout(pump, queue[0]!.due - performance.now());
       else if (ended) to.end();
     };
@@ -34,12 +35,16 @@ export async function startThrottleProxy({ rttMs, bitsPerSecond }: { rttMs: numb
       // Полоса: куски уходят один за другим; затем половина круга в пути.
       lane.freeAt = Math.max(lane.freeAt, performance.now()) + chunk.length / bytesPerMs;
       queue.push({ due: lane.freeAt + rttMs / 2, chunk });
-      queued += chunk.length;
-      if (queued > QUEUE_LIMIT) from.pause();
+      const waiting = (lane.freeAt - performance.now()) * bytesPerMs;
+      if (waiting > QUEUE_LIMIT) {
+        from.pause();
+        clearTimeout(paused);
+        paused = setTimeout(() => from.resume(), (waiting - QUEUE_LIMIT / 2) / bytesPerMs);
+      }
       timer ??= setTimeout(pump, queue[0]!.due - performance.now());
     });
     from.on('end', () => { ended = true; if (!queue.length) to.end(); });
-    from.on('close', () => { clearTimeout(timer); to.destroy(); });
+    from.on('close', () => { clearTimeout(timer); clearTimeout(paused); to.destroy(); });
     from.on('error', () => to.destroy());
   }
 

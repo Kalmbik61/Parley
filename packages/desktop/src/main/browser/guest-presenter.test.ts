@@ -182,26 +182,21 @@ describe('guest presenter', () => {
     expect(t.events.at(-1)).toEqual({ type: 'browser.error', code: 'stale_page' });
   });
 
-  it('keeps three frames in flight and only the newest waiting one; an ACK covers the earlier frames', async () => {
-    const t = await setup();
-    for (const name of ['a', 'b', 'c']) { t.frame(name); await tick(); }
-    for (let i = 0; i < 500; i++) t.frame(`frame-${i}`);
-    await tick(); expect(t.frames).toHaveLength(3);
-    await t.command({ type: 'browser.ack', ...t.geometry(), seq: 999 }); await tick();
-    expect(t.frames).toHaveLength(3);
-    await t.command({ type: 'browser.ack', ...t.geometry(), seq: t.frames[0]!.frame.seq }); await tick();
-    expect(t.frames).toHaveLength(4); expect(Buffer.from(t.frames[3]!.payload).toString()).toBe('frame-499');
-    await t.command({ type: 'browser.ack', ...t.geometry(), seq: t.frames[3]!.frame.seq }); await tick();
-    for (const name of ['d', 'e', 'f', 'g']) { t.frame(name); await tick(); }
-    expect(t.frames.slice(4).map(f => Buffer.from(f.payload).toString())).toEqual(['d', 'e', 'f']);
-  });
-
-  it('holds back a frame that would put more than 1 MB in flight', async () => {
-    const t = await setup();
-    for (const fill of [1, 2, 3]) { t.sinks.at(-1)!(Buffer.alloc(400 * 1024, fill)); await tick(); }
-    expect(t.frames).toHaveLength(2);
-    await t.command({ type: 'browser.ack', ...t.geometry(), seq: t.frames[0]!.frame.seq }); await tick();
-    expect(t.frames.map(f => f.payload[0])).toEqual([1, 2, 3]);
+  it('sends one frame until it is acknowledged, then only the newest waiting one; the window grows with ACKs', async () => {
+    vi.useFakeTimers(); const t = await setup();
+    const name = (index: number) => Buffer.from(t.frames[index]!.payload).toString().trim();
+    const send = async (value: string) => { t.frame(value.padEnd(1000)); await tick(); };
+    const ack = async (seq: number) => { await vi.advanceTimersByTimeAsync(100); await t.command({ type: 'browser.ack', ...t.geometry(), seq }); await tick(); };
+    await send('first');
+    for (let i = 0; i < 500; i++) t.frame(`frame-${i}`.padEnd(1000));
+    await tick(); expect(t.frames).toHaveLength(1);
+    await ack(999); expect(t.frames).toHaveLength(1);
+    await ack(1); expect(t.frames).toHaveLength(2); expect(name(1)).toBe('frame-499');
+    // Без очереди окно выросло до двух кадров; ack второго из них освобождает и первый.
+    await ack(2);
+    await send('a'); await send('b'); await send('c');
+    expect(t.frames).toHaveLength(4);
+    await ack(4); expect(t.frames.map((_, index) => name(index)).slice(2)).toEqual(['a', 'b', 'c']);
   });
 
   it('drops deferred input and frames when verification loses the grant', async () => {
@@ -215,15 +210,14 @@ describe('guest presenter', () => {
 
   it('times out an ACK without growing the frame queue, and clears it on close', async () => {
     vi.useFakeTimers(); const t = await setup();
-    for (const name of ['first', 'second', 'third']) { t.frame(name); await tick(); }
+    t.frame('first'); await tick();
     for (let i = 0; i < 1000; i++) t.frame(`pending-${i}`);
     await tick(); await vi.advanceTimersByTimeAsync(1000);
-    expect(t.frames.map(f => Buffer.from(f.payload).toString())).toEqual(['first', 'second', 'third', 'pending-999']);
-    for (const name of ['fifth', 'sixth', 'never']) { t.frame(name); await tick(); }
-    const old = t.geometry();
+    expect(t.frames.map(f => Buffer.from(f.payload).toString())).toEqual(['first', 'pending-999']);
+    t.frame('never'); await tick(); const old = t.geometry();
     await t.command({ type: 'browser.close', ...old }); await tick();
-    await t.command({ type: 'browser.ack', ...old, seq: 4 });
-    await vi.advanceTimersByTimeAsync(2000); expect(t.frames).toHaveLength(6);
+    await t.command({ type: 'browser.ack', ...old, seq: 2 });
+    await vi.advanceTimersByTimeAsync(2000); expect(t.frames).toHaveLength(2);
     expect(t.state().pages).toEqual([]); expect(t.state().activePageId).toBeNull();
   });
 

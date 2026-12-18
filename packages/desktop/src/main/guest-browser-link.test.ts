@@ -244,11 +244,57 @@ it('lets frames and continuous input use a verdict no older than 250 ms, and dro
 
   allowed = true; callbacks = undefined as never; page.command.mockClear();
   const second = await open();
-  allowed = false;
-  link.invalidate();
+  const map = (state: 'prepared' | 'closed', title = 'Work') => ({ entries: [{ projectPath: ref.projectPath, map: {
+    work: { id: ref.workId, status: 'active', title }, sessions: [{ id: ref.sessionId, lifecycle: 'open', guest: { state } }],
+  } }] }) as never;
+  link.works(map('prepared'));
   frame(3);
+  await vi.waitFor(() => expect(second.receiver.frame).toHaveBeenCalledOnce());
+  // Снимок без гостевых изменений (агент работает, название сменилось) разрешение не сбрасывает.
+  allowed = false;
+  verify.mockClear();
+  link.works(map('prepared', 'Renamed'));
+  frame(4);
+  await vi.waitFor(() => expect(second.receiver.frame).toHaveBeenCalledTimes(2));
+  expect(verify).not.toHaveBeenCalled();
+  link.works(map('closed'));
+  frame(5);
   await vi.waitFor(() => expect(second.receiver.closed).toHaveBeenCalledOnce());
-  expect(second.receiver.frame).not.toHaveBeenCalled();
+  expect(second.receiver.frame).toHaveBeenCalledTimes(2);
+});
+
+it('takes 1000 ACKs on a stale verdict with one Host call and hands on only the last one', async () => {
+  let clock = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  const page = presenter();
+  let answer: (() => void) | undefined;
+  let hold = false;
+  const verify = vi.fn(async () => {
+    if (hold) await new Promise<void>(resolve => { answer = resolve; });
+    return { ok: true as const, ref, browser: policy };
+  });
+  await connect({ verify, createPresenter: async () => page });
+  const receiver = sink();
+  const channel = bus.attach(grant(), receiver);
+  await vi.waitFor(() => expect(verify).toHaveBeenCalled());
+  const target = { pageId: 'page_one', geometryId: 'geometry_one' };
+  channel.command({ type: 'browser.visibility', visible: true });
+  await vi.waitFor(() => expect(page.command).toHaveBeenCalledOnce());
+  clock += 1000;
+  hold = true;
+  verify.mockClear(); page.command.mockClear();
+  // Порциями: локальный сокет не держит больше 128 неотправленных команд.
+  for (let seq = 1; seq <= 1000; seq++) {
+    channel.command({ type: 'browser.ack', ...target, seq });
+    if (seq % 50 === 0) await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  await vi.waitFor(() => expect(verify).toHaveBeenCalled());
+  await new Promise(resolve => setTimeout(resolve, 100));
+  hold = false; answer!();
+  await vi.waitFor(() => expect(page.command).toHaveBeenLastCalledWith({ type: 'browser.ack', ...target, seq: 1000 }));
+  expect(verify).toHaveBeenCalledOnce();
+  expect(page.command.mock.calls.length).toBeLessThanOrEqual(2);
+  expect(receiver.closed).not.toHaveBeenCalled();
 });
 
 it('waits safely for an absent Bridge without creating a profile', async () => {
