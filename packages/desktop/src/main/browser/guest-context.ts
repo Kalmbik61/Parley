@@ -119,14 +119,17 @@ function safeNetwork(entry: NetworkEntry): SentNetwork | null {
   };
 }
 
+/** Номера записей и эпох для участника вместо `id` и `epoch` журнала (G52, N1); не повторяются, пока жив main. */
+let sequence = 0;
+
 interface State {
   target: GuestContextTarget;
   enabled: boolean;
   remove: (() => void) | undefined;
   busy: boolean;
   dirty: boolean;
-  /** Отданные участнику записи: ключ — запись, значение — её вид на момент отправки. Тело ответа — только у них. */
-  sent: Map<string, string>;
+  /** Отданные участнику записи: ключ — запись журнала; её вид на момент отправки и номер для участника. Тело — только у них. */
+  sent: Map<string, { mark: string; no: number }>;
   /** Записи, бывшие в журнале до включения: ключ — запись, значение — сколько раз она повторилась. */
   before: Map<string, number>;
 }
@@ -149,6 +152,13 @@ export function createGuestContext(options: {
   };
   const owned = (s: State) => !closed && states.get(s.target.page.id) === s &&
     options.page(s.target.page.id) === s.target.page && !s.target.page.contents.isDestroyed();
+  const epochs = new Map<string, number>();
+  const epochNo = (pageId: string, epoch: number): number => {
+    const key = `${pageId}:${epoch}`;
+    let no = epochs.get(key);
+    if (no === undefined) epochs.set(key, no = ++sequence);
+    return no;
+  };
   const invalidate = (pageId: string) => {
     const s = states.get(pageId);
     if (!s) return;
@@ -171,7 +181,8 @@ export function createGuestContext(options: {
   /** Новые и изменившиеся записи после включения — сообщениями не длиннее предела протокола. */
   const diagnostics = (s: State): Diagnostic[] => {
     const snapshot = inspector.snapshot(s.target.page.contents.id);
-    const empty = (): Diagnostic => ({ type: 'browser.diagnostics', pageId: s.target.page.id, geometryId: s.target.geometryId, enabled: true, epoch: snapshot?.epoch ?? 0, console: [], network: [] });
+    const epoch = epochNo(s.target.page.id, snapshot?.epoch ?? 0);
+    const empty = (): Diagnostic => ({ type: 'browser.diagnostics', pageId: s.target.page.id, geometryId: s.target.geometryId, enabled: true, epoch, console: [], network: [] });
     const messages = [empty()];
     const add = <K extends 'console' | 'network'>(kind: K, entry: Diagnostic[K][number]) => {
       let message = messages.at(-1)!;
@@ -183,25 +194,31 @@ export function createGuestContext(options: {
       // Запись, которая не влезает и одна, не идёт вовсе: пустую пачку она не займёт.
       if (guestServerMessageSchema.safeParse(message).success) messages.push(message);
     };
-    const changed = (key: string, mark: string) => {
-      if (s.sent.get(key) === mark) return false;
-      s.sent.set(key, mark);
-      return true;
+    /** Номер участника для новой или изменившейся записи; `null` — без изменений. */
+    const changed = (key: string, mark: string): number | null => {
+      const before = s.sent.get(key);
+      if (before?.mark === mark) return null;
+      const no = before?.no ?? ++sequence;
+      s.sent.set(key, { mark, no });
+      return no;
     };
     const live = new Set<string>();
     for (const entry of snapshot?.console ?? []) {
       const key = `c:${entry.epoch}:${entry.id}`;
       const count = entry.count - (s.before.get(key) ?? 0);
       live.add(key);
-      if (entry.epoch !== snapshot?.epoch || count <= 0 || !changed(key, String(count))) continue;
-      add('console', safeConsole(entry, count));
+      if (entry.epoch !== snapshot?.epoch || count <= 0) continue;
+      const no = changed(key, String(count));
+      if (no !== null) add('console', { ...safeConsole(entry, count), id: no, epoch });
     }
     for (const entry of snapshot?.network ?? []) {
       const key = `n:${entry.epoch}:${entry.id}`;
       live.add(key);
-      if (entry.epoch !== snapshot?.epoch || s.before.has(key) || (entry.durationMs === null && entry.failure === null) ||
-        !changed(key, `${entry.status}:${entry.durationMs}:${entry.encodedBytes}:${entry.postData?.length}`)) continue;
-      const safe = safeNetwork(entry);
+      if (entry.epoch !== snapshot?.epoch || s.before.has(key) || (entry.durationMs === null && entry.failure === null)) continue;
+      const no = changed(key, `${entry.status}:${entry.durationMs}:${entry.encodedBytes}:${entry.postData?.length}`);
+      if (no === null) continue;
+      const found = safeNetwork(entry);
+      const safe = found && { ...found, id: String(no), epoch };
       // Слишком длинные заголовки и тело не должны уронить саму запись.
       if (safe) add('network', guestServerMessageSchema.safeParse({ ...empty(), network: [safe] }).success ? safe : { ...safe, requestHeaders: [], responseHeaders: [], postData: safe.hasPostData ? OMITTED : null });
     }
@@ -229,8 +246,10 @@ export function createGuestContext(options: {
     const { id } = s.target.page.contents;
     const reply = (result: Extract<GuestBrowserEvent, { type: 'browser.bodied' }>['body']) =>
       emit({ type: 'browser.bodied', pageId: msg.pageId, geometryId: msg.geometryId, seq: msg.seq, body: result });
-    const entry = s.enabled ? inspector.snapshot(id)?.network.find(value => value.id === msg.entryId &&
-      s.sent.has(`n:${value.epoch}:${value.id}`) && safeUrl(value.url) !== undefined) : undefined;
+    const entry = s.enabled ? inspector.snapshot(id)?.network.find(value => {
+      const sent = s.sent.get(`n:${value.epoch}:${value.id}`);
+      return sent !== undefined && String(sent.no) === msg.entryId && safeUrl(value.url) !== undefined;
+    }) : undefined;
     if (!entry) return reply(null);
     const raw: ResponseBody | null = await inspector.responseBody(id, entry.id, DEVTOOLS_LIMITS.panelBody);
     // Допуск отозвали или запись выключили, пока тело читалось, — участнику ничего не идёт.
@@ -347,7 +366,7 @@ export function createGuestContext(options: {
           s.dirty = true; void flush(s).catch(() => { if (owned(s)) invalidate(msg.pageId); });
         });
         // Подтверждение включения — пустая пачка: записи до него участнику не идут.
-        emit({ type: 'browser.diagnostics', pageId: msg.pageId, geometryId: msg.geometryId, enabled: true, epoch: inspector.snapshot(target.page.contents.id)?.epoch ?? 0, console: [], network: [] });
+        emit({ type: 'browser.diagnostics', pageId: msg.pageId, geometryId: msg.geometryId, enabled: true, epoch: epochNo(msg.pageId, inspector.snapshot(target.page.contents.id)?.epoch ?? 0), console: [], network: [] });
         s.dirty = true; await flush(s);
         return;
       }

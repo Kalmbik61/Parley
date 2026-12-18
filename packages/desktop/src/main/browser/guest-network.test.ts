@@ -376,7 +376,7 @@ describe('прямые соединения, открытые до клетки 
     vi.mocked(hasGuestPeer).mockReturnValue(sign.peer === true);
     const pages = [page('http://127.0.0.1:5173/'), page('about:blank')];
     const cage = createGuestCage(session as unknown as Session, h.startProxy, () => pages as never);
-    return { cage, log, pages };
+    return { cage, log, pages, session };
   }
 
   it.each([{ serviceWorker: true }, { shared: true }, { peer: true }])('признак %o: все страницы уходят на about:blank, service workers очищаются, страницы возвращаются', async (sign) => {
@@ -389,6 +389,15 @@ describe('прямые соединения, открытые до клетки 
     // Смена правил под клеткой ничего не уводит.
     await t.cage.apply({ allowedOrigins: ['http://127.0.0.1:6000'] });
     expect(t.log).toEqual(eviction);
+  });
+
+  it.each(['clearStorageData', 'ServiceWorker.stopAllWorkers'])('отказ %s не оставляет вкладку на about:blank (G52, N2)', async (broken) => {
+    const t = setup({ serviceWorker: true });
+    const failure = new Error('synthetic eviction failure');
+    if (broken === 'clearStorageData') t.session.clearStorageData.mockRejectedValue(failure);
+    else t.pages[0]!.debugger.sendCommand.mockImplementation(async (method: string) => { if (method === broken) throw failure; });
+    await expect(t.cage.apply(RULES)).rejects.toThrow('synthetic eviction failure');
+    expect(t.pages[0]!.navigationHistory.goBack).toHaveBeenCalledOnce();
   });
 
   it('без признаков страницы не трогаются', async () => {

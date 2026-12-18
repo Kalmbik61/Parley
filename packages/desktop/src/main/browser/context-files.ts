@@ -14,6 +14,7 @@ import path from 'node:path';
 import { parleyHome } from '@parley/core';
 import { GUEST_ATTACHMENT_MAX_BYTES } from '@parley/protocol/remote';
 import { CONTEXT_LIMITS, contextLabel, fillScreenshot, isContextKind, SCREENSHOT_SLOT, type ContextKind } from '../../shared/context-markdown.js';
+import { S } from '../../shared/strings.js';
 import { CONTEXT_SUBDIR, dropsDir } from '../drops.js';
 import { HostError } from '../host-connection.js';
 
@@ -110,11 +111,16 @@ export async function saveContextFile(input: {
   throw new Error(`no free file name in ${input.dir}`);
 }
 
+/** `React: Имя (путь:строка) < Имя` из Select и Annotate: участнику идут только имена компонентов. */
+const REACT_LINE = new RegExp(`^(\\s*${S.contextFile.react('')})(.*)$`, 'gm');
+const componentNames = (text: string): string =>
+  text.replace(REACT_LINE, (_line, head: string, chain: string) => head + chain.split(' < ').map((item) => item.split(' (')[0]).join(' < '));
+
 /**
  * Чтение своих файлов-контекстов обратно (черновик гостевой сессии). Разрешён только путь, дословно совпадающий с тем,
  * что `remember` получил для этого окна: чужой путь, обход `..` и соседний файл не проходят. Ссылку на месте файла
  * не открываем (`O_NOFOLLOW`). Локальный путь снимка из `.md` наружу не отдаётся: на его месте `SCREENSHOT_SLOT` —
- * по нему окно видит, что у заметки есть пара `.png` (G51, N4).
+ * по нему окно видит, что у заметки есть пара `.png` (G51, N4). Из строк `React:` уходят пути исходников (G52, SF1).
  */
 export function createSavedContexts(): {
   remember(owner: number, saved: { mdPath: string; pngPath: string | null }): void;
@@ -143,7 +149,7 @@ export function createSavedContexts(): {
         if (filePath.endsWith('.png')) return { mime: 'image/png', data: bytes };
         const screenshot = saved.get(key(owner, filePath));
         // Слот из данных страницы убирается: в ответе он значит только «здесь был путь снимка».
-        const text = new TextDecoder().decode(bytes).replaceAll(SCREENSHOT_SLOT, '');
+        const text = componentNames(new TextDecoder().decode(bytes)).replaceAll(SCREENSHOT_SLOT, '');
         const hidden = screenshot === null || screenshot === undefined ? text : text.replaceAll(screenshot, SCREENSHOT_SLOT);
         return { mime: 'text/plain', data: new TextEncoder().encode(hidden) };
       } finally {

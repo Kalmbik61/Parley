@@ -114,16 +114,19 @@ export function createGuestCage(
     }
     const shown = open.filter((contents) => contents.getURL() !== '' && contents.getURL() !== 'about:blank');
     await Promise.all(shown.map((contents) => contents.loadURL('about:blank').catch(() => {})));
-    await session.clearStorageData({ storages: ['serviceworkers'] });
-    // Очистка не останавливает запущенный service worker; это делает только команда отладчика (он есть у каждой гостевой страницы).
-    if (open[0] !== undefined) {
-      await open[0].debugger.sendCommand('ServiceWorker.enable');
-      await open[0].debugger.sendCommand('ServiceWorker.stopAllWorkers');
-      await open[0].debugger.sendCommand('ServiceWorker.disable');
+    try {
+      await session.clearStorageData({ storages: ['serviceworkers'] });
+      // Очистка не останавливает запущенный service worker; это делает только команда отладчика (он есть у каждой гостевой страницы).
+      if (open[0] !== undefined) {
+        await open[0].debugger.sendCommand('ServiceWorker.enable');
+        await open[0].debugger.sendCommand('ServiceWorker.stopAllWorkers');
+        await open[0].debugger.sendCommand('ServiceWorker.disable');
+      }
+      for (let waited = 0; waited < WORKERS_GONE_MS && workers(); waited += 100) await sleep(100);
+    } finally {
+      // Назад, а не заново по адресу: история вкладки владельца не растёт. И при отказе вкладка не остаётся на about:blank.
+      for (const contents of shown) if (!contents.isDestroyed()) contents.navigationHistory.goBack();
     }
-    for (let waited = 0; waited < WORKERS_GONE_MS && workers(); waited += 100) await sleep(100);
-    // Назад, а не заново по адресу: история вкладки владельца не растёт.
-    for (const contents of shown) contents.navigationHistory.goBack();
   }
 
   function guard(): void {

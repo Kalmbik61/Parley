@@ -65,6 +65,15 @@ function setup() {
       return { console: [...console.values()], network: [...network.values()] };
     },
     body: (entryId: string) => context.command({ type: 'browser.body', ...geometry, seq: 8, entryId }, target),
+    /** Номер, под которым участнику пришёл запрос с этим путём; настоящий `id` журнала ему не известен. */
+    sentId: (path: string): string => {
+      for (const event of events) {
+        if (event.type !== 'browser.diagnostics') continue;
+        const found = event.network.find(entry => entry.url.endsWith(path));
+        if (found) return found.id;
+      }
+      throw new Error(`not sent: ${path}`);
+    },
     batch: async (data: Partial<DevtoolsSnapshot>, webContentsId = 42) => {
       snapshot = { ...snapshot, ...data };
       for (const fn of listeners) fn({ ...snapshot, webContentsId, reset: false });
@@ -205,12 +214,37 @@ describe('guest context', () => {
     const t = setup();
     await t.batch({ console: [line(1, 'owner history'), line(2, 'repeated', 3)], network: [request({ id: 'owner-request' })] });
     await t.capture();
-    expect(t.events.at(-1)).toMatchObject({ enabled: true, epoch: 1, console: [], network: [] });
+    expect(t.events.at(-1)).toMatchObject({ enabled: true, console: [], network: [] });
     expect(t.logged()).toEqual({ console: [], network: [] });
-    await t.batch({ console: [line(1, 'owner history'), line(2, 'repeated', 5), line(3, 'fresh')], network: [request({ id: 'owner-request' }), request({ id: 'new-request' })] });
-    expect(t.logged()).toMatchObject({ console: [{ text: 'repeated', count: 2 }, { text: 'fresh', count: 1 }], network: [{ id: 'new-request' }] });
+    await t.batch({ console: [line(1, 'owner history'), line(2, 'repeated', 5), line(3, 'fresh')], network: [request({ id: 'owner-request' }), request({ id: 'new-request', url: 'https://site.example/new' })] });
+    expect(t.logged()).toMatchObject({ console: [{ text: 'repeated', count: 2 }, { text: 'fresh', count: 1 }], network: [{ url: 'https://site.example/new' }] });
+    expect(t.logged().network).toHaveLength(1);
     await t.capture(false);
     expect(t.inspector.clear).not.toHaveBeenCalled(); expect(t.inspector.stopCapture).not.toHaveBeenCalled();
+  });
+
+  it('участнику идут непрозрачные номера вместо id и epoch журнала; тело читается по ним (G52, N1)', async () => {
+    const t = setup(); await t.capture();
+    const entry = request({ id: '4711.9', epoch: 1, mimeType: 'application/json', status: null });
+    await t.batch({ console: [{ ...line(9001, 'first'), epoch: 1 }], network: [entry] });
+    const first = t.logged();
+    expect(first.console[0]!.id).not.toBe(9001);
+    expect(first.network[0]!.id).not.toBe('4711.9');
+    // Изменившаяся запись приходит под тем же номером, а не новой строкой.
+    await t.batch({ network: [{ ...entry, status: 200 }] });
+    expect(t.logged().network).toMatchObject([{ id: first.network[0]!.id, status: 200 }]);
+    await t.body('4711.9');
+    await t.body('undefined');
+    expect(t.inspector.responseBody).not.toHaveBeenCalled();
+    t.inspector.responseBody.mockResolvedValueOnce({ text: '{"marker":"ok"}', base64: false, truncated: false });
+    await t.body(first.network[0]!.id);
+    expect(t.inspector.responseBody).toHaveBeenLastCalledWith(42, '4711.9', expect.any(Number));
+    expect(t.events.at(-1)).toMatchObject({ type: 'browser.bodied', body: { text: expect.stringContaining('ok') } });
+    // Новая эпоха журнала — новый номер, и он тоже не настоящий.
+    await t.batch({ epoch: 77, console: [{ ...line(9002, 'next'), epoch: 77 }], network: [] });
+    const epochs = t.events.flatMap(event => event.type === 'browser.diagnostics' ? [event.epoch, ...event.console.map(item => item.epoch), ...event.network.map(item => item.epoch)] : []);
+    expect(new Set(epochs).size).toBe(2);
+    expect(epochs).not.toContain(77);
   });
 
   it('сбор только по явному включению и только своей вкладки; выключение отписывает', async () => {
@@ -246,8 +280,8 @@ describe('guest context', () => {
           responseHeaders: [['Set-Cookie', 'response-cookie-secret'], ['Location', 'next?state=location-secret'], ['Server', 'synthetic']],
         }),
         request({ id: 'in-flight', status: null, durationMs: null }),
-        request({ id: 'unknown', requestHeaders: [['Content-Type', 'application/octet-stream']], postData: 'unknown-secret' }),
-        request({ id: 'broken', postData: '{"password":"broken-secret' }),
+        request({ id: 'unknown', url: 'https://site.example/unknown', requestHeaders: [['Content-Type', 'application/octet-stream']], postData: 'unknown-secret' }),
+        request({ id: 'broken', url: 'https://site.example/broken', postData: '{"password":"broken-secret' }),
       ],
     });
     const { console, network } = t.logged();
@@ -255,7 +289,7 @@ describe('guest context', () => {
       text: 'Bearer <redacted> https://site.example/', location: { url: 'https://site.example/app.js', line: 3 },
       stack: [{ fn: 'save', url: 'https://site.example/app.js' }],
     }]);
-    expect(network.map(value => value.id)).toEqual(['request', 'unknown', 'broken']);
+    expect(network.map(value => value.url)).toEqual(['https://site.example/api', 'https://site.example/unknown', 'https://site.example/broken']);
     expect(network[0]).toMatchObject({
       url: 'https://site.example/api', remoteAddress: null, masked: true, postData: expect.stringContaining('<redacted>'),
       requestHeaders: [['Content-Type', 'application/json'], ['Referer', 'https://site.example/from']],
@@ -269,23 +303,23 @@ describe('guest context', () => {
     const t = setup();
     await t.batch({ network: [request({ id: 'owner-request' })] });
     await t.capture();
-    await t.batch({ network: [request({ id: 'owner-request' }), request({ id: 'mine', mimeType: 'application/json' }), request({ id: 'html', mimeType: 'text/html' })] });
+    await t.batch({ network: [request({ id: 'owner-request' }), request({ id: 'mine', url: 'https://site.example/mine', mimeType: 'application/json' }), request({ id: 'html', url: 'https://site.example/html', mimeType: 'text/html' })] });
     const last = () => { const event = t.events.at(-1); return event?.type === 'browser.bodied' ? event.body : undefined; };
     await t.body('owner-request');
     expect(last()).toBeNull(); expect(t.inspector.responseBody).not.toHaveBeenCalled();
     t.inspector.responseBody.mockResolvedValueOnce({ text: '{"error":"DEMO","token":"response-secret"}', base64: false, truncated: false });
-    await t.body('mine');
+    await t.body(t.sentId('/mine'));
     expect(t.inspector.responseBody).toHaveBeenLastCalledWith(42, 'mine', expect.any(Number));
     expect(last()).toMatchObject({ text: expect.stringContaining('DEMO'), masked: true, truncated: false });
     expect(JSON.stringify(last())).not.toContain('response-secret');
     t.inspector.responseBody.mockResolvedValueOnce({ text: '<input value="field-secret">', base64: false, truncated: false });
-    await t.body('html');
+    await t.body(t.sentId('/html'));
     expect(last()!.text).toContain('omitted'); expect(last()!.text).not.toContain('field-secret');
     t.inspector.responseBody.mockResolvedValueOnce({ text: 'YmluYXJ5', base64: true, truncated: false });
-    await t.body('mine');
+    await t.body(t.sentId('/mine'));
     expect(last()).toMatchObject({ text: '', base64: true });
     await t.capture(false);
-    await t.body('mine');
+    await t.body(t.sentId('/mine'));
     expect(last()).toBeNull();
   });
 
@@ -293,7 +327,7 @@ describe('guest context', () => {
     const t = setup(); await t.capture();
     await t.batch({ network: [request({ mimeType: 'application/json' })] });
     const gate = pending<ResponseBody | null>(); t.inspector.responseBody.mockReturnValueOnce(gate.promise);
-    const asked = t.body('request'); await tick();
+    const asked = t.body(t.sentId('/api')); await tick();
     t.target.verify.mockResolvedValue(false);
     t.events.length = 0;
     gate.resolve({ text: '{"marker":"late"}', base64: false, truncated: false }); await asked;
@@ -304,7 +338,7 @@ describe('guest context', () => {
     const t = setup(); await t.capture();
     await t.batch({ network: [request({ mimeType: 'application/json', postData: JSON.stringify({ password: 'long-secret', note: '😀'.repeat(10_000) }) })] });
     t.inspector.responseBody.mockResolvedValueOnce({ text: JSON.stringify({ token: 'long-secret', rows: Array(3000).fill('row-value') }), base64: false, truncated: false });
-    await t.body('request');
+    await t.body(t.sentId('/api'));
     const event = t.events.at(-1)!;
     expect(event).toMatchObject({ body: { truncated: true } });
     const entry = t.logged().network[0]!;
@@ -338,16 +372,16 @@ describe('guest context', () => {
 
   it('раскладывает много записей по сообщениям до 60000 байт, ничего не теряя', async () => {
     const t = setup(); await t.capture();
-    await t.batch({ network: Array.from({ length: 250 }, (_, i) => request({ id: `r-${i}`, postData: JSON.stringify({ title: '😀'.repeat(300), token: 'long-secret' }) })) });
+    await t.batch({ network: Array.from({ length: 250 }, (_, i) => request({ id: `r-${i}`, url: `https://site.example/r-${i}`, postData: JSON.stringify({ title: '😀'.repeat(300), token: 'long-secret' }) })) });
     for (const event of t.events) expect(Buffer.byteLength(JSON.stringify(event))).toBeLessThanOrEqual(60_000);
-    expect(t.logged().network.map(value => value.id)).toEqual(Array.from({ length: 250 }, (_, i) => `r-${i}`));
+    expect(t.logged().network.map(value => value.url)).toEqual(Array.from({ length: 250 }, (_, i) => `https://site.example/r-${i}`));
     expect(JSON.stringify(t.events)).not.toContain('long-secret');
   });
 
   it('запись с непомерными заголовками идёт без них, а не пропадает', async () => {
     const t = setup(); await t.capture();
     await t.batch({ network: [request({ requestHeaders: Array.from({ length: 32 }, (_, i): [string, string] => [`X-Big-${i}`, '😀'.repeat(400)]), responseHeaders: Array.from({ length: 32 }, (_, i): [string, string] => [`X-More-${i}`, '😀'.repeat(400)]) })] });
-    expect(t.logged().network).toMatchObject([{ id: 'request', requestHeaders: [], responseHeaders: [] }]);
+    expect(t.logged().network).toMatchObject([{ url: 'https://site.example/api', requestHeaders: [], responseHeaders: [] }]);
   });
 
   it('неудача старого включения не выключает новую геометрию', async () => {
@@ -359,7 +393,7 @@ describe('guest context', () => {
     reject(new Error('old synthetic failure')); await old;
     expect(t.listeners.size).toBe(1);
     await t.batch({ network: [request()] });
-    expect(t.events.at(-1)).toMatchObject({ geometryId: next.geometryId, network: [{ id: 'request' }] });
+    expect(t.events.at(-1)).toMatchObject({ geometryId: next.geometryId, network: [{ url: 'https://site.example/api' }] });
   });
 
   it('тело формы маскируется; обрезанное источником не передаётся', async () => {

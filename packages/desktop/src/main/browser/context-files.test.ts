@@ -197,6 +197,21 @@ describe('createSavedContexts', () => {
     expect(new TextDecoder().decode((await contexts.read(1, plain.mdPath)).data)).not.toContain(SCREENSHOT_SLOT);
   });
 
+  it('из строк React: гостю идут только имена компонентов, без пути и номера строки (G52, SF1)', async () => {
+    const chain = [
+      S.contextFile.component('Button', '/Users/example/proj/src/App.tsx:12', true),
+      S.contextFile.component('Page', '/Users/example/proj/app/(main)/page.tsx:3', false),
+      S.contextFile.component('Root', null, false),
+    ].join(' < ');
+    const markdown = `# Page element — button\n${S.contextFile.react(chain)}\n  ${S.contextFile.react(chain)}\nText: kept (as is)\n`;
+    const saved = await saveContextFile({ kind: 'element', label: 'a', markdown, imagePath: null, dir, dropsDir: drops });
+    const contexts = createSavedContexts();
+    contexts.remember(1, saved);
+    const text = new TextDecoder().decode((await contexts.read(1, saved.mdPath)).data);
+    expect(text).not.toContain('/Users/');
+    expect(text).toBe(`# Page element — button\nReact: Button < Page < Root\n  React: Button < Page < Root\nText: kept (as is)\n`);
+  });
+
   it('подменённый ссылкой или слишком большой файл не отдаёт', async () => {
     const saved = await save();
     const contexts = createSavedContexts();
