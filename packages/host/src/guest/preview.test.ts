@@ -468,7 +468,8 @@ it('recovers the preview receipt and detached process after the Host process exi
     status: GuestPreviewStatus;
   };
   expect(status.state).toBe('running');
-  await preview.recover([ref]);
+  // A broken entry ahead of this one must not leave its processes running.
+  await expect(preview.recover([{ ...ref, sessionId: 'synthetic-missing' }, ref])).rejects.toThrow('recovery incomplete');
   await vi.waitFor(() => expect(() => process.kill(child, 0)).toThrow(), { timeout: 5000 });
   await expect(access(path.join(clone, 'node_modules'))).rejects.toThrow();
   await expect(access(path.join(path.dirname(clone), 'guest-preview.json'))).rejects.toThrow();

@@ -2260,6 +2260,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
           const ref = findGuestSession({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id });
           return ref ? [ref] : [];
         })));
+      } catch (error) {
+        recovered = false;
+        log.error('guest preview recovery incomplete; access remains closed', { error: String(error) });
+      }
+      // A broken copy must not keep the other guest grants from being revoked.
+      try {
         await guestLifecycle.recover();
       }
       catch (error) {

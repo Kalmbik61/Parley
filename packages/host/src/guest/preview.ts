@@ -174,7 +174,11 @@ export function createGuestPreview(options: { gate?: OwnSandboxGate; home?: stri
     },
     stop,
     async recover(refs: readonly SessionRef[]): Promise<void> {
-      for (const ref of refs) await stop(ref);
+      let incomplete = false;
+      for (const ref of refs) {
+        try { await stop(ref); } catch { incomplete = true; }
+      }
+      if (incomplete) throw new HostError('conflict', 'Guest preview recovery incomplete; access remains closed');
     },
     async stopAll(): Promise<void> {
       await Promise.all([...runs.values()].map((run) => stopRun(run)));
