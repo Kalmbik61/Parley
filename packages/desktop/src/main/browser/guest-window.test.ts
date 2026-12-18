@@ -86,6 +86,16 @@ describe('guest frame window', () => {
     expect(window.fits(10 * KB)).toBe(true);
   });
 
+  it('keeps only the rate samples of the last two seconds while one frame at a time is in flight', () => {
+    const window = createGuestFrameWindow();
+    for (let frame = 1; frame <= 10_000; frame++) {
+      window.add(frame, KB, 60_000, () => {});
+      vi.advanceTimersByTime(100);
+      window.ack(frame);
+    }
+    expect(window.samples).toBe(GUEST_WINDOW.sampleMs / 100 + 1);
+  });
+
   it('frees the place of a frame whose ack never came, and forgets an unknown ack', () => {
     const window = createGuestFrameWindow();
     const lost = vi.fn();

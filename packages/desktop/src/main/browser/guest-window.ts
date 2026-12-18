@@ -21,6 +21,8 @@ export interface GuestFrameWindow {
   ack(seq: number): boolean;
   /** Забывает кадры в пути; замеры сети остаются. */
   clear(): void;
+  /** Сколько замеров скорости хранится: не больше, чем пришло ack за `sampleMs`. */
+  readonly samples: number;
 }
 
 interface Sent { bytes: number; at: number; delivered: number; alone: boolean; timer: NodeJS.Timeout }
@@ -31,6 +33,7 @@ export function createGuestFrameWindow(): GuestFrameWindow {
   let delivered = 0;
   /** Скорости (байт/мс) за последние `sampleMs`. */
   let rates: Array<{ at: number; rate: number }> = [];
+  const prune = (now: number) => { rates = rates.filter(sample => now - sample.at <= GUEST_WINDOW.sampleMs); };
   let base: { at: number; rtt: number } | undefined;
   /** Сколько кадров пускает очередь. */
   let size = 1;
@@ -48,7 +51,7 @@ export function createGuestFrameWindow(): GuestFrameWindow {
       if (!base || now - base.at > GUEST_WINDOW.sampleMs) return false;
       if (flight.size >= size) { if (round) round.full = true; return false; }
       if (now - oldest.at > base.rtt + GUEST_WINDOW.slackMs) return false;
-      rates = rates.filter(sample => now - sample.at <= GUEST_WINDOW.sampleMs);
+      prune(now);
       const bdp = Math.max(0, ...rates.map(sample => sample.rate)) * base.rtt;
       let total = bytes;
       for (const sent of flight.values()) total += sent.bytes;
@@ -66,6 +69,8 @@ export function createGuestFrameWindow(): GuestFrameWindow {
       const now = Date.now();
       const rtt = Math.max(1, now - sent.at);
       rates.push({ at: now, rate: (delivered - sent.delivered) / rtt });
+      // Здесь, а не только в `fits`: при окне в один кадр тот до замеров не доходит.
+      prune(now);
       // Замер без очереди заменяет устаревший и большим значением: дорога могла стать длиннее.
       if (!base || rtt < base.rtt || sent.alone && now - base.at > GUEST_WINDOW.sampleMs) base = { at: now, rtt };
       else if (rtt <= base.rtt + GUEST_WINDOW.growMs / 2) base.at = now;
@@ -84,5 +89,6 @@ export function createGuestFrameWindow(): GuestFrameWindow {
       for (const seq of [...flight.keys()]) drop(seq);
       round = undefined;
     },
+    get samples() { return rates.length; },
   };
 }
