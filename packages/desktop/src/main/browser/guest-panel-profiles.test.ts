@@ -1,11 +1,17 @@
 /** Профили панелей гостевых сессий (G46): один непостоянный профиль на сессию, запреты, закрытие по картам хоста. */
 import { EventEmitter } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { session, type Session } from 'electron';
 import type { WorksSnapshot } from '@parley/protocol';
 import { workKey } from '../../shared/work-keys.js';
 import { createGuestPanelProfiles } from './guest-panel-profiles.js';
 import type { GuestCage } from './guest-network.js';
+import { openPageStore } from './page-store.js';
+import { ownerKey } from '../../shared/browser-panels.js';
+import type { BrowserOwner } from '../../shared/layout-types.js';
 import { protectGuestSession } from './guard.js';
 
 vi.mock('electron', () => ({ session: { fromPartition: vi.fn() } }));
@@ -52,7 +58,17 @@ function setup(rows: Row[]) {
     cages.push(made);
     return made;
   };
-  return { log, state, made, cages, snapshot, closing, profiles: createGuestPanelProfiles({ snapshot, closing, cage }) };
+  const kept = new Map<string, string[]>();
+  const store = {
+    origins: (work: string, owner: BrowserOwner) => [...(kept.get(`${work} ${ownerKey(owner)}`) ?? [])],
+    addOrigin: (work: string, owner: BrowserOwner, origin: string) => {
+      const list = kept.get(`${work} ${ownerKey(owner)}`) ?? [];
+      if (list.includes(origin)) return false;
+      kept.set(`${work} ${ownerKey(owner)}`, [...list, origin]);
+      return true;
+    },
+  };
+  return { log, state, made, cages, snapshot, closing, store, profiles: createGuestPanelProfiles({ store, snapshot, closing, cage }) };
 }
 
 const guest = (id: string, state = 'prepared'): Row => ({ id, lifecycle: 'active', guest: { state } });
@@ -233,7 +249,7 @@ describe('сетевая клетка профиля панели (G48)', () => 
     await expect(t.profiles.grant(WORK, 's-03', policy)).rejects.toThrow();
   });
 
-  it('конец сессии запечатывает клетку до очистки профиля и забывает адреса владельца', async () => {
+  it('конец сессии запечатывает клетку до очистки профиля', async () => {
     const t = setup([guest('s-01')]);
     await t.profiles.opened(WORK, 's-01', 'http://localhost:5173/');
     const release = await t.profiles.grant(WORK, 's-01', policy);
@@ -242,8 +258,61 @@ describe('сетевая клетка профиля панели (G48)', () => 
     await settle();
     expect(t.log.indexOf('seal')).toBeGreaterThanOrEqual(0);
     expect(t.log.indexOf('seal')).toBeLessThan(t.log.indexOf('clearStorageData'));
-    expect(t.profiles.ownerAllows(WORK, 's-01', 'http://localhost:5173/')).toBe(false);
     await release();
     expect(t.cages[0]!.apply).toHaveBeenCalledOnce();
+  });
+});
+
+describe('исправления по R3 (G51)', () => {
+  const policy = { allowedOrigins: ['https://invited.example'] };
+
+  it('S1: после перезапуска допуск берёт из хранилища панели origin, открытый владельцем раньше', async () => {
+    const home = await mkdtemp(path.join(tmpdir(), 'hh-origins-'));
+    try {
+      const files = { file: path.join(home, 'pages.json'), layoutsFile: path.join(home, 'layouts.json') };
+      const t = setup([guest('s-01'), { id: 's-02', lifecycle: 'active' }]);
+      const first = await openPageStore(files);
+      const before = createGuestPanelProfiles({ store: first, snapshot: t.snapshot, closing: t.closing });
+      await before.opened(WORK, 's-01', 'http://localhost:5173/page');
+      // Обычной сессии гость не грозит: её адреса не копятся.
+      await before.opened(WORK, 's-02', 'http://localhost:6000/');
+      first.add(WORK, { kind: 'session', sessionId: 's-01' }, { url: 'http://localhost:5173/page' });
+      await first.flushed();
+
+      const second = await openPageStore(files);
+      expect(second.origins(WORK, { kind: 'session', sessionId: 's-02' })).toEqual([]);
+      const apply = vi.fn<GuestCage['apply']>(async () => {});
+      const after = createGuestPanelProfiles({ store: second, snapshot: t.snapshot, closing: t.closing, cage: () => ({ apply, seal: async () => {} }) });
+      await after.grant(WORK, 's-01', policy);
+      expect(apply).toHaveBeenCalledWith({ allowedOrigins: ['https://invited.example', 'http://localhost:5173'], allowPublicSites: false });
+      expect(after.ownerAllows(WORK, 's-01', 'http://localhost:5173/next')).toBe(true);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('N1: allows — приглашения живых допусков и источники владельца, без допуска ничего', async () => {
+    const t = setup([guest('s-01')]);
+    await t.profiles.opened(WORK, 's-01', 'http://localhost:5173/');
+    expect(t.profiles.allows(WORK, 's-01', 'http://localhost:5173/')).toBe(false);
+    const release = await t.profiles.grant(WORK, 's-01', policy);
+    expect(t.profiles.allows(WORK, 's-01', 'https://invited.example/popup')).toBe(true);
+    expect(t.profiles.allows(WORK, 's-01', 'http://localhost:5173/popup')).toBe(true);
+    expect(t.profiles.allows(WORK, 's-01', 'https://other.example/popup')).toBe(false);
+    await release();
+    expect(t.profiles.allows(WORK, 's-01', 'https://invited.example/popup')).toBe(false);
+  });
+
+  it('N7: профиль, созданный для уже завершённой сессии, закрывается при её удалении', async () => {
+    const t = setup([guest('s-01', 'closed')]);
+    await t.profiles.session(WORK, 's-01');
+    await t.profiles.reconcile();
+    await settle();
+    expect(t.profiles.sessions()).toHaveLength(1);
+    t.state.rows = [];
+    await t.profiles.reconcile();
+    await settle();
+    expect(t.profiles.sessions()).toEqual([]);
+    expect(t.log).toEqual(['closing s-01', 'seal', 'clearStorageData', 'clearAuthCache', 'closeAllConnections', 'clearCache']);
   });
 });

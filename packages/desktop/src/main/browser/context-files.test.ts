@@ -181,6 +181,22 @@ describe('createSavedContexts', () => {
     expect(await codeOf(contexts.read(2, saved.mdPath))).toBe('bad_request');
   });
 
+  it('локальный путь снимка из .md наружу не уходит: на его месте слот, слот из данных страницы убран (G51, N4)', async () => {
+    const image = path.join(drops, 'shot.png');
+    await writeFile(image, 'png-bytes');
+    const saved = await saveContextFile({ kind: 'request', label: 'a', markdown: `${MD}page says ${SCREENSHOT_SLOT}\n`, imagePath: image, dir, dropsDir: drops });
+    const contexts = createSavedContexts();
+    contexts.remember(1, saved);
+    const text = new TextDecoder().decode((await contexts.read(1, saved.mdPath)).data);
+    expect(text).not.toContain(drops);
+    expect(text.split(SCREENSHOT_SLOT)).toHaveLength(2);
+    expect(text).toContain(S.contextFile.screenshot(SCREENSHOT_SLOT));
+
+    const plain = await save();
+    contexts.remember(1, plain);
+    expect(new TextDecoder().decode((await contexts.read(1, plain.mdPath)).data)).not.toContain(SCREENSHOT_SLOT);
+  });
+
   it('подменённый ссылкой или слишком большой файл не отдаёт', async () => {
     const saved = await save();
     const contexts = createSavedContexts();

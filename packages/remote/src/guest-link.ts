@@ -15,6 +15,9 @@ import type { GuestBrowserBus } from './guest-browser.js';
 
 const enc = new TextEncoder();
 const empty = new Uint8Array();
+/** Отбрасывается под нагрузкой только непрерывный ввод не крупнее этого и не больше стольких кадров подряд. */
+const DROPPABLE_BYTES = 2048;
+const MAX_DROPPED_RUN = 512;
 type Route = GuestBridgeEvents['guest.route.register'] & {
   psk?: Uint8Array;
   guestKey?: string;
@@ -294,6 +297,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
     let queuedFrames = 0;
     let queuedBytes = 0;
     let sealedFrames = 0;
+    let droppedRun = 0;
     const channelId = b64urlEncode(randomBytes(24));
     let disconnected = false;
     let presence = false;
@@ -605,12 +609,16 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
       if (stage === 'bound' && !sealedFrames && !onFrame) {
         try { opened = ciphers.receive.decryptWithAd(empty, toBytes(data)); }
         catch { stop(); return; }
-        if (queuedFrames >= MAX_IN_FLIGHT / 2 && discard(opened)) return;
+        if (queuedFrames >= MAX_IN_FLIGHT / 2 && opened.length <= DROPPABLE_BYTES && discard(opened)) {
+          if (++droppedRun > MAX_DROPPED_RUN) socket.close();
+          return;
+        }
       }
       if (queuedFrames >= MAX_IN_FLIGHT || queuedBytes + size > MAX_QUEUE_BYTES) {
         socket.close();
         return;
       }
+      droppedRun = 0;
       if (!opened) sealedFrames++;
       queuedFrames++;
       queuedBytes += size;

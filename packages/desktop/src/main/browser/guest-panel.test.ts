@@ -25,7 +25,11 @@ function setup(rows: StoredPage[] = [{ id: 'bp-000001', agentId: 't1', url: 'htt
     hold: vi.fn(() => releases),
   };
   const human = { open: vi.fn(() => ({ ok: true }) as const), close: vi.fn(() => ({ ok: true }) as const), command: vi.fn(async () => ({ ok: true }) as const) };
-  const profiles = { session: vi.fn(async (): Promise<Session | null> => profile) };
+  const profiles = {
+    session: vi.fn(async (): Promise<Session | null> => profile),
+    ownerAllows: () => false,
+    allows: vi.fn((_work: string, _session: string, url: string) => url.startsWith('https://site.example/')),
+  };
   const panelsOf = createGuestPanels({ store: { panels: () => panels }, pages, human, profiles, screenDpr: () => 2, feed: { subscribe: (listener) => { listeners.add(listener); return () => void listeners.delete(listener); } } });
   return { panels: panelsOf, pages, human, profiles, listeners, contents, releases };
 }
@@ -74,11 +78,14 @@ describe('панель гостевой сессии для участника',
     const panel = await t.panels.open(ref);
     const listener = { changed: vi.fn(), popup: vi.fn() };
     const unsubscribe = panel.subscribe(listener);
-    const record = { workKey: WORK, pageId: 'bp-000001' } as never;
+    const record = { workKey: WORK, pageId: 'bp-000001', owner: OWNER } as never;
     expect(t.panels.popup(record, 'https://site.example/popup')).toBe(false);
     const release = panel.hold('bp-000001');
     expect(t.panels.popup(record, 'https://site.example/popup')).toBe(true);
     expect(listener.popup).toHaveBeenCalledWith('https://site.example/popup');
+    // Адрес вне правил гостя остаётся владельцу (G51, N1).
+    expect(t.panels.popup(record, 'https://other.example/popup')).toBe(false);
+    expect(listener.popup).toHaveBeenCalledOnce();
     release();
     expect(t.releases).toHaveBeenCalledOnce();
     expect(t.panels.popup(record, 'https://site.example/popup')).toBe(false);

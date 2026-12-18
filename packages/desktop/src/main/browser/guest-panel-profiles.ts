@@ -6,15 +6,17 @@
  *
  * Пока у сессии есть живой допуск гостя, весь профиль работает через сетевую клетку (G48): разрешены адреса приглашения и
  * источники, которые владелец сам открыл в этой панели. Допуски считаются: при переподключении новый приходит раньше,
- * чем уходит старый. Без допуска клетки нет.
+ * чем уходит старый. Без допуска клетки нет. Источники владельца лежат вместе с панелью в `page-store` и переживают
+ * перезапуск Desktop: восстановленная вкладка открывается и под клеткой.
  */
 import { randomUUID } from 'node:crypto';
-import { session, type Session } from 'electron';
+import { session, webContents, type Session } from 'electron';
 import { isGuestSession } from '@parley/core';
 import { parseGuestSiteAddress, type GuestBrowserPolicy, type WorksSnapshot } from '@parley/protocol';
 import { workKey as workKeyOf } from '../../shared/work-keys.js';
 import { protectGuestSession } from './guard.js';
 import { createGuestCage, guestUrlAllowed, type GuestCage, type GuestCageRules } from './guest-network.js';
+import type { PageStore } from './page-store.js';
 
 export interface GuestPanelProfiles {
   /** Гостевая ли сессия. Ответ запоминается: признак ставится при создании сессии и не снимается. Хост сессию не знает — отказ. */
@@ -32,6 +34,8 @@ export interface GuestPanelProfiles {
   opened(workKey: string, sessionId: string, url: string): Promise<void>;
   /** Адрес из источников, открытых владельцем. */
   ownerAllows(workKey: string, sessionId: string, url: string): boolean;
+  /** Адрес пропускает клетка: приглашения живых допусков и источники владельца; без допуска — `false`. */
+  allows(workKey: string, sessionId: string, url: string): boolean;
   /** Живые профили. */
   sessions(): Session[];
   /** Карты изменились: профили завершённых, закрытых и удалённых сессий закрываются. */
@@ -47,13 +51,13 @@ export function createGuestPanelProfiles(deps: {
   snapshot(): Promise<WorksSnapshot>;
   /** Профиль закрывается: страницы его панели надо уничтожить до очистки. */
   closing(workKey: string, sessionId: string): void;
+  store: Pick<PageStore, 'origins' | 'addOrigin'>;
   cage?: typeof createGuestCage;
 }): GuestPanelProfiles {
   const flags = new Map<string, boolean>();
   interface Profile { workKey: string; sessionId: string; session: Session; ended: boolean; cage: GuestCage; grants: Set<GuestCageRules> }
   const profiles = new Map<string, Profile>();
-  /** Источники, открытые владельцем, — и те, что открыты до первого допуска и до появления профиля. */
-  const owned = new Map<string, Set<string>>();
+  const ownerOf = (sessionId: string) => ({ kind: 'session' as const, sessionId });
   const keyOf = (workKey: string, sessionId: string): string => `${workKey}\n${sessionId}`;
   const find = (snapshot: WorksSnapshot, workKey: string, sessionId: string): Row | undefined =>
     snapshot.entries.find((entry) => workKeyOf(entry.projectPath, entry.map.work.id) === workKey)?.map.sessions.find((row) => row.id === sessionId);
@@ -82,7 +86,8 @@ export function createGuestPanelProfiles(deps: {
   const rulesOf = (profile: Profile): GuestCageRules | null => {
     if (profile.grants.size === 0) return null;
     const grants = [...profile.grants];
-    const origins = owned.get(keyOf(profile.workKey, profile.sessionId)) ?? [];
+    // Файл панелей мог быть изменён: адрес вне правил приглашения не должен закрыть всю клетку.
+    const origins = deps.store.origins(profile.workKey, ownerOf(profile.sessionId)).filter((origin) => parseGuestSiteAddress(origin) !== null);
     return {
       allowedOrigins: [...new Set([...grants.flatMap((grant) => grant.allowedOrigins), ...origins])],
       allowPublicSites: grants.some((grant) => grant.allowPublicSites === true),
@@ -109,7 +114,9 @@ export function createGuestPanelProfiles(deps: {
     const concurrent = profiles.get(key);
     if (concurrent !== undefined) return concurrent;
     const ses = create();
-    const profile = { workKey, sessionId, session: ses, ended: ended(found), cage: (deps.cage ?? createGuestCage)(ses), grants: new Set<GuestCageRules>() };
+    const pages = () => webContents.getAllWebContents().filter((contents) => contents.session === ses);
+    const cage = (deps.cage ?? createGuestCage)(ses, undefined, pages);
+    const profile = { workKey, sessionId, session: ses, ended: ended(found), cage, grants: new Set<GuestCageRules>() };
     profiles.set(key, profile);
     return profile;
   }
@@ -145,15 +152,19 @@ export function createGuestPanelProfiles(deps: {
       }
       // Адреса вне правил приглашений (служебные, link-local, публичный IP) клетка не открывает.
       if (parseGuestSiteAddress(origin) === null) return;
-      const key = keyOf(workKey, sessionId);
-      const origins = owned.get(key) ?? new Set<string>();
-      if (origins.has(origin)) return;
-      owned.set(key, origins.add(origin));
-      const profile = profiles.get(key);
+      // Обычной сессии гость не грозит; не ответил хост — адрес всё равно запоминается.
+      if (!(await isGuest(workKey, sessionId).catch(() => true))) return;
+      if (!deps.store.addOrigin(workKey, ownerOf(sessionId), origin)) return;
+      const profile = profiles.get(keyOf(workKey, sessionId));
       if (profile !== undefined && profile.grants.size > 0) await profile.cage.apply(rulesOf(profile));
     },
     ownerAllows: (workKey, sessionId, url) =>
-      guestUrlAllowed(url, { allowedOrigins: [...(owned.get(keyOf(workKey, sessionId)) ?? [])] }),
+      guestUrlAllowed(url, { allowedOrigins: deps.store.origins(workKey, ownerOf(sessionId)) }),
+    allows(workKey, sessionId, url) {
+      const profile = profiles.get(keyOf(workKey, sessionId));
+      const rules = profile === undefined ? null : rulesOf(profile);
+      return rules !== null && guestUrlAllowed(url, { ...rules, allowedOrigins: [...rules.allowedOrigins] });
+    },
     sessions: () => [...profiles.values()].map((profile) => profile.session),
     async reconcile() {
       if (profiles.size === 0) return;
@@ -167,13 +178,13 @@ export function createGuestPanelProfiles(deps: {
       for (const [key, profile] of [...profiles]) {
         const found = find(snapshot, profile.workKey, profile.sessionId);
         const over = found === undefined || ended(found);
-        // Закрывает только переход: страницы, которые владелец открыл уже после завершения, не выгружаются на каждом изменении.
-        if (!over || profile.ended) {
+        // Закрывает переход в завершение и удаление: страницы, которые владелец открыл уже после завершения, не
+        // выгружаются на каждом изменении, но с удалением сессии уходит и её профиль.
+        if (found !== undefined && (!over || profile.ended)) {
           profile.ended = over;
           continue;
         }
         profiles.delete(key);
-        owned.delete(key);
         deps.closing(profile.workKey, profile.sessionId);
         void profile.cage.seal()
           .catch((error: unknown) => console.warn('[parley] failed to close the guest network', error))

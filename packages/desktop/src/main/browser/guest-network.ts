@@ -4,6 +4,11 @@ import {
   type GuestBrowserPolicy,
 } from '@parley/protocol';
 import { startOwnProxy, type GuestProxyAccess } from '@parley/host';
+import { hasGuestPeer } from './guard.js';
+
+/** Сколько ждём ухода воркеров после `about:blank`. */
+const WORKERS_GONE_MS = 2000;
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Проверка одного URL по политике: записи разрешают http(s) и парный ws(s) на том же порту. */
 export function guestUrlAllowed(url: string, policy: GuestBrowserPolicy): boolean {
@@ -50,16 +55,23 @@ export interface GuestCage {
    * Ставит или меняет клетку; `null` снимает её, и сессия снова ходит напрямую. Отказ установки оставляет сессию
    * закрытой — вызывающий сам решает, снимать ли клетку. Вызовы исполняются по порядку.
    *
-   * Уже открытый прямой WebSocket `closeAllConnections` не рвёт, поэтому при появлении клетки страница, открывавшая
-   * WebSocket на адрес вне правил, перезагружается.
+   * Прямые соединения, открытые до клетки, `closeAllConnections` не рвёт. При появлении клетки страница, открывавшая
+   * WebSocket на адрес вне правил, перезагружается. WebSocket shared и service worker `webRequest` не видит, а TCP у
+   * WebRTC не виден никому: при таком воркере или созданном `RTCPeerConnection` все страницы профиля уходят на
+   * `about:blank`, service workers очищаются и останавливаются — только это закрывает их соединения, — и возвращаются
+   * назад.
    */
   apply(rules: GuestCageRules | null): Promise<void>;
   /** Конец сессии: соединения закрыты, запросы запрещены навсегда. */
   seal(): Promise<void>;
 }
 
-/** Caller owns permissions and WebRTC per WebContents. */
-export function createGuestCage(session: Session, startProxy: typeof startOwnProxy = startOwnProxy): GuestCage {
+/** Caller owns permissions and WebRTC per WebContents. `pages` — живые страницы сессии. */
+export function createGuestCage(
+  session: Session,
+  startProxy: typeof startOwnProxy = startOwnProxy,
+  pages: () => WebContents[] = () => [],
+): GuestCage {
   if (session.isPersistent()) throw new Error('Guest network cannot use a persistent session');
   /** Что разрешено сейчас: `open` — клетки нет, `null` — запрещено всё. Фильтры стоят всегда и при `open` пропускают. */
   let rules: GuestCageRules | 'open' | null = 'open';
@@ -89,11 +101,29 @@ export function createGuestCage(session: Session, startProxy: typeof startOwnPro
     }
     urls.add(url);
   }
-  function reloadHolders(): void {
-    for (const [contents, urls] of sockets) {
-      if (contents.isDestroyed()) sockets.delete(contents);
-      else if ([...urls].some(blocked)) contents.reload();
+  async function cutDirect(): Promise<void> {
+    const open = pages().filter((contents) => !contents.isDestroyed());
+    const workers = (): boolean =>
+      Object.keys(session.serviceWorkers.getAllRunning()).length > 0 || open.some((contents) => contents.getAllSharedWorkers().length > 0);
+    if (!workers() && !open.some(hasGuestPeer)) {
+      for (const [contents, urls] of sockets) {
+        if (contents.isDestroyed()) sockets.delete(contents);
+        else if ([...urls].some(blocked)) contents.reload();
+      }
+      return;
     }
+    const shown = open.filter((contents) => contents.getURL() !== '' && contents.getURL() !== 'about:blank');
+    await Promise.all(shown.map((contents) => contents.loadURL('about:blank').catch(() => {})));
+    await session.clearStorageData({ storages: ['serviceworkers'] });
+    // Очистка не останавливает запущенный service worker; это делает только команда отладчика (он есть у каждой гостевой страницы).
+    if (open[0] !== undefined) {
+      await open[0].debugger.sendCommand('ServiceWorker.enable');
+      await open[0].debugger.sendCommand('ServiceWorker.stopAllWorkers');
+      await open[0].debugger.sendCommand('ServiceWorker.disable');
+    }
+    for (let waited = 0; waited < WORKERS_GONE_MS && workers(); waited += 100) await sleep(100);
+    // Назад, а не заново по адресу: история вкладки владельца не растёт.
+    for (const contents of shown) contents.navigationHistory.goBack();
   }
 
   function guard(): void {
@@ -168,7 +198,7 @@ export function createGuestCage(session: Session, startProxy: typeof startOwnPro
       proxies = widening ? [...old, proxy] : [proxy];
       if (!widening) await cut(old);
       rules = next;
-      if (appearing) reloadHolders();
+      if (appearing) await cutDirect();
     } catch (error) {
       rules = null;
       const all = [...old, ...(proxy === undefined ? [] : [proxy])];

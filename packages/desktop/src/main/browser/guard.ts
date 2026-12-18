@@ -9,6 +9,7 @@
  * - `installBrowserGuard` ставится внутри `whenReady` до первого окна: `session.fromPartition`
  *   до `ready` бросает, а `web-contents-created` окна приходит внутри `new BrowserWindow`.
  */
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { App, Certificate, DownloadItem, Session, WebContents, WebPreferences } from 'electron';
 import { BROWSER_PARTITION, type BrowserOpenTab } from '../../shared/browser-types.js';
@@ -75,6 +76,12 @@ export function guardGuestPage(contents: WebContents): void {
   });
 }
 
+/** Строка консоли, которой документ гостевого профиля сообщает о созданном `RTCPeerConnection` (G51, S2). */
+export const GUEST_PEER_MARK = `parley-peer-${randomUUID()}`;
+const peers = new WeakSet<WebContents>();
+/** Какой-то фрейм нынешнего документа страницы создавал `RTCPeerConnection`. */
+export const hasGuestPeer = (contents: WebContents): boolean => peers.has(contents);
+
 /** До скриптов сайта, в основном мире каждого документа; document.open не снимает запрет. */
 const GUEST_CLIPBOARD_GUARD = `(() => {
   'use strict';
@@ -92,6 +99,19 @@ const GUEST_CLIPBOARD_GUARD = `(() => {
       }
     }
   });
+  const Peer = globalThis.RTCPeerConnection;
+  if (Peer) {
+    const construct = Reflect.construct;
+    const report = console.debug.bind(console);
+    let reported = false;
+    const Marked = new Proxy(Peer, { construct(target, args, made) {
+      if (!reported) { reported = true; report('${GUEST_PEER_MARK}'); }
+      return construct(target, args, made);
+    } });
+    Peer.prototype.constructor = Marked;
+    globalThis.RTCPeerConnection = Marked;
+    globalThis.webkitRTCPeerConnection = Marked;
+  }
 })();`;
 
 /** Приватные фиксированные команды: публичный CDP и обычный браузер не получают этот путь. */
@@ -155,6 +175,10 @@ export async function protectGuestDocuments(contents: WebContents, destroy: () =
       }
     }
   };
+  contents.on('console-message', (event) => {
+    if (event.message === GUEST_PEER_MARK) peers.add(contents);
+  });
+  contents.on('did-navigate', () => peers.delete(contents));
   debuggerHandle.on('message', message);
   contents.once('destroyed', () => {
     debuggerHandle.removeListener('message', message);

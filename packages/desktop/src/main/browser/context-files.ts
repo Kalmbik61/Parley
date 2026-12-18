@@ -13,7 +13,7 @@ import { chmod, lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { parleyHome } from '@parley/core';
 import { GUEST_ATTACHMENT_MAX_BYTES } from '@parley/protocol/remote';
-import { CONTEXT_LIMITS, contextLabel, fillScreenshot, isContextKind, type ContextKind } from '../../shared/context-markdown.js';
+import { CONTEXT_LIMITS, contextLabel, fillScreenshot, isContextKind, SCREENSHOT_SLOT, type ContextKind } from '../../shared/context-markdown.js';
 import { CONTEXT_SUBDIR, dropsDir } from '../drops.js';
 import { HostError } from '../host-connection.js';
 
@@ -113,20 +113,22 @@ export async function saveContextFile(input: {
 /**
  * Чтение своих файлов-контекстов обратно (черновик гостевой сессии). Разрешён только путь, дословно совпадающий с тем,
  * что `remember` получил для этого окна: чужой путь, обход `..` и соседний файл не проходят. Ссылку на месте файла
- * не открываем (`O_NOFOLLOW`).
+ * не открываем (`O_NOFOLLOW`). Локальный путь снимка из `.md` наружу не отдаётся: на его месте `SCREENSHOT_SLOT` —
+ * по нему окно видит, что у заметки есть пара `.png` (G51, N4).
  */
 export function createSavedContexts(): {
   remember(owner: number, saved: { mdPath: string; pngPath: string | null }): void;
   read(owner: number, filePath: unknown): Promise<{ mime: 'text/plain' | 'image/png'; data: Uint8Array }>;
 } {
-  const saved = new Set<string>();
+  /** Путь своего файла → путь снимка, спрятанный в нём (`null` — прятать нечего). */
+  const saved = new Map<string, string | null>();
   const key = (owner: number, filePath: string): string => `${owner}\n${filePath}`;
   return {
     remember(owner, { mdPath, pngPath }) {
       for (const filePath of [mdPath, pngPath]) {
         if (filePath === null) continue;
-        saved.add(key(owner, filePath));
-        if (saved.size > MAX_SAVED) saved.delete(saved.values().next().value as string);
+        saved.set(key(owner, filePath), filePath === mdPath ? pngPath : null);
+        if (saved.size > MAX_SAVED) saved.delete(saved.keys().next().value as string);
       }
     },
     async read(owner, filePath) {
@@ -137,7 +139,13 @@ export function createSavedContexts(): {
       try {
         const info = await handle.stat();
         if (!info.isFile() || info.size === 0 || info.size > GUEST_ATTACHMENT_MAX_BYTES) throw badRequest('context file cannot be attached');
-        return { mime: filePath.endsWith('.png') ? 'image/png' : 'text/plain', data: new Uint8Array(await handle.readFile()) };
+        const bytes = new Uint8Array(await handle.readFile());
+        if (filePath.endsWith('.png')) return { mime: 'image/png', data: bytes };
+        const screenshot = saved.get(key(owner, filePath));
+        // Слот из данных страницы убирается: в ответе он значит только «здесь был путь снимка».
+        const text = new TextDecoder().decode(bytes).replaceAll(SCREENSHOT_SLOT, '');
+        const hidden = screenshot === null || screenshot === undefined ? text : text.replaceAll(screenshot, SCREENSHOT_SLOT);
+        return { mime: 'text/plain', data: new TextEncoder().encode(hidden) };
       } finally {
         await handle.close();
       }

@@ -36,7 +36,7 @@ import type {
   ServicePagesSnapshot,
   ServicePageState,
 } from '../../shared/browser-types.js';
-import { contextLabel } from '../../shared/context-markdown.js';
+import { SCREENSHOT_SLOT, contextLabel } from '../../shared/context-markdown.js';
 import type { ActionId } from '../../shared/keybindings.js';
 import type {
   DiffFile,
@@ -819,7 +819,8 @@ export function createFakeBridge(): FakeBridge {
         browserCalls.push({ method: 'readContext', args: [filePath] });
         return filePath.endsWith('.png')
           ? { mime: 'image/png' as const, data: new Uint8Array([137, 80, 78, 71]) }
-          : { mime: 'text/plain' as const, data: new TextEncoder().encode(`# context\nScreenshot: ${filePath.replace(/md$/, 'png')}\n`) };
+          // Как main: вместо пути снимка — слот, и только у видов со снимком.
+          : { mime: 'text/plain' as const, data: new TextEncoder().encode(`# context\n${/\/(element|annotations)-/.test(filePath) ? `Screenshot: ${SCREENSHOT_SLOT}\n` : ''}`) };
       },
       annotateStart: async (webContentsId) => {
         browserCalls.push({ method: 'annotateStart', args: [webContentsId] });

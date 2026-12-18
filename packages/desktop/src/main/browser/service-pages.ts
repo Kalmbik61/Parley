@@ -41,6 +41,8 @@ export const pageCrashed = (id: string): string => `Page ${id} crashed: load it 
 export { pageEmpty };
 /** Отказ агенту в панели гостевой сессии: её профиль общий с гостем. */
 export const GUEST_PANEL = 'This is the browser of a guest session: the guest shares it with the human, so agents cannot use it.';
+export const GUEST_UNKNOWN =
+  'The host could not say whether this panel belongs to a guest session (it is unavailable or does not know the session), so agents cannot use it until the host answers.';
 
 /** Размер страницы без временного размера снимка: `viewport`, иначе последний размер показанной области, иначе `DEFAULT_PAGE_SIZE` (Р7). */
 export function pageSize(page: Pick<StoredPage, 'viewport' | 'size'>): { width: number; height: number } {
@@ -90,7 +92,7 @@ export interface ServicePages extends PageRegistry {
    */
   ensureLive(record: PageRecord, signal: AbortSignal, restart?: PageRestart): Promise<void>;
   /** Панель гостевой сессии, закрытая для агентов. Сессия, про которую ещё не спрашивали, тоже закрыта. */
-  isGuestPanel(workKey: string, owner: BrowserOwner): boolean;
+  guestDenial(workKey: string, owner: BrowserOwner): string | null;
   /** «Загружена заново»: истина один раз после оживления, затем ложь. */
   takeReloaded(record: PageRecord): boolean;
   /** Операция агента на странице: аренда `PAGE_LEASE_MS` считается от неё, время запоминается и у панели. */
@@ -273,8 +275,12 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
   }
 
   const isPaused = (workKey: string, owner: BrowserOwner): boolean => store.panels(workKey)[ownerKey(owner)]?.paused === true;
-  const isGuestPanel = (workKey: string, owner: BrowserOwner): boolean =>
-    deps.profiles !== undefined && owner.kind === 'session' && deps.profiles.known(workKey, owner.sessionId) !== false;
+  /** Почему панель закрыта для агента как гостевая; `null` — не закрыта. */
+  const guestDenial = (workKey: string, owner: BrowserOwner): string | null => {
+    if (deps.profiles === undefined || owner.kind !== 'session') return null;
+    const guest = deps.profiles.known(workKey, owner.sessionId);
+    return guest === false ? null : guest === true ? GUEST_PANEL : GUEST_UNKNOWN;
+  };
 
   const recordOf = (webContentsId: number): PageRecord | null =>
     [...entries.values()].find((entry) => entry.record.webContentsId === webContentsId)?.record ?? null;
@@ -546,7 +552,8 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     pageOf(request, agentId) {
       const record = recordsOf(workKeyOf(request.ref.projectPath, request.ref.workId)).find((candidate) => candidate.agentId === agentId);
       const found = accessiblePage(request, agentId, record, isPaused);
-      if (isGuestPanel(found.workKey, found.owner)) throw new AgentOpError('access_denied', GUEST_PANEL);
+      const denial = guestDenial(found.workKey, found.owner);
+      if (denial !== null) throw new AgentOpError('access_denied', denial);
       return found;
     },
     live(record) {
@@ -571,12 +578,14 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     listed(request) {
       const workKey = workKeyOf(request.ref.projectPath, request.ref.workId);
       const open = recordsOf(workKey).filter((record) => entitled(request, record) && !isPaused(record.workKey, record.owner));
-      const records = open.filter((record) => !isGuestPanel(record.workKey, record.owner)).sort(byAgentId);
+      const denials = open.map((record) => guestDenial(record.workKey, record.owner));
+      const records = open.filter((_record, index) => denials[index] === null).sort(byAgentId);
+      const note = [...new Set(denials.filter((denial) => denial !== null))].join(' ');
       // Список берётся из хранилища: пустой значит «страниц нет».
-      return { records, known: true, ...(records.length < open.length ? { note: GUEST_PANEL } : {}) };
+      return { records, known: true, ...(note === '' ? {} : { note }) };
     },
 
-    isGuestPanel,
+    guestDenial,
 
     ensureLive,
     takeReloaded(record) {

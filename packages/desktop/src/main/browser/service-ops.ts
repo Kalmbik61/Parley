@@ -40,7 +40,7 @@ import type { Emulation } from './emulation.js';
 import type { Inspector } from './inspector.js';
 import type { PageStore, StoredPage } from './page-store.js';
 import type { GuestPanelProfiles } from './guest-panel-profiles.js';
-import { GUEST_PANEL, PAGES_BUSY, pageSize, type ServicePages } from './service-pages.js';
+import { PAGES_BUSY, pageSize, type ServicePages } from './service-pages.js';
 
 /** Заметка агенту: страницу открыли, а человеку она сейчас не показана. */
 export const BACKGROUND_NOTE = 'Opened in the background: the human sees this page only after opening the browser panel.';
@@ -171,7 +171,8 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
     const workKey = workKeyOf(request.ref.projectPath, request.ref.workId);
     // Человек приостановил агентов в этой панели: страницу в ней не открываем.
     if (pages.isPaused(workKey, owner)) throw new AgentOpError('access_denied', PAUSED);
-    if (pages.isGuestPanel(workKey, owner)) throw new AgentOpError('access_denied', GUEST_PANEL);
+    const denial = pages.guestDenial(workKey, owner);
+    if (denial !== null) throw new AgentOpError('access_denied', denial);
     const same = store.sameUrl(workKey, owner, target.href);
     const reused = same !== null;
     const page = same ?? addPage(workKey, owner, target.href);

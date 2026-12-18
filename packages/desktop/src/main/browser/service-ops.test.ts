@@ -23,7 +23,7 @@ import type { Inspector } from './inspector.js';
 import type { PageHost } from './page-host.js';
 import { desktopPagesPath, openPageStore, type PageStore, type StoredPage } from './page-store.js';
 import { BACKGROUND_NOTE, createServiceAgentOps, createServicePort, POPUP_NO_ROOM, popupOpened, servicePopup } from './service-ops.js';
-import { createServicePages, GUEST_PANEL, PAGES_BUSY, pageCrashed, pageEmpty, type ServicePagesDeps } from './service-pages.js';
+import { createServicePages, GUEST_PANEL, GUEST_UNKNOWN, PAGES_BUSY, pageCrashed, pageEmpty, type ServicePagesDeps } from './service-pages.js';
 
 const REF = { projectPath: '/proj', workId: 'w-1', sessionId: 's-02' };
 const WORK = workKey(REF.projectPath, REF.workId);
@@ -1396,7 +1396,9 @@ describe('операции агента над панелью гостевой �
 
   it.each([false, true])('open, операции страницы и close — отказ с причиной, tabs страницу не показывает (хост молчит: %s)', async (fail) => {
     const { open, run, host } = setup({ profiles: guestProfiles(fail) });
-    const denied = { ok: false, error: { code: 'access_denied', message: GUEST_PANEL } };
+    // Молчащий хост называется причиной: сказать «гостевая» нечем (G51, N2).
+    const reason = fail ? GUEST_UNKNOWN : GUEST_PANEL;
+    const denied = { ok: false, error: { code: 'access_denied', message: reason } };
 
     await expect(open()).resolves.toStrictEqual(denied);
     expect(stored()).toStrictEqual([]);
@@ -1407,7 +1409,7 @@ describe('операции агента над панелью гостевой �
     for (const [op, args] of [['snapshot', { tab }], ['screenshot', { tab }], ['navigate', { tab, url: PAGE }], ['cookies', { tab, action: 'list' }], ['close', { tab }]] as const) {
       await expect(run(op, args), op).resolves.toStrictEqual(denied);
     }
-    await expect(run('tabs')).resolves.toStrictEqual({ ok: true, result: { tabs: [], notes: [GUEST_PANEL] } });
+    await expect(run('tabs')).resolves.toStrictEqual({ ok: true, result: { tabs: [], notes: [reason] } });
     expect(host.create).not.toHaveBeenCalled();
   });
 });

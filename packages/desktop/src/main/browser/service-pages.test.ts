@@ -1735,7 +1735,7 @@ describe('реестр сервиса: панель гостевой сесси�
 
     expect(() => pages.pageOf(both, own.agentId)).toThrow(expect.objectContaining({ code: 'access_denied', message: GUEST_PANEL }));
     expect(pages.listed(both)).toMatchObject({ records: [{ agentId: room.agentId }], note: GUEST_PANEL });
-    expect(pages.isGuestPanel(WORK, ROOM)).toBe(false);
+    expect(pages.guestDenial(WORK, ROOM)).toBeNull();
   });
 
   it('про сессию ещё не спрашивали — агенту её панель тоже закрыта', () => {

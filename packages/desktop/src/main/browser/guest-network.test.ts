@@ -2,9 +2,11 @@ import type { Session } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import type { GuestBrowserPolicy } from '@parley/protocol';
 import { createGuestCage, guestProxyAccess, guestUrlAllowed, installGuestNetwork } from './guest-network.js';
+import { hasGuestPeer } from './guard.js';
 
 // Use the real proxy source until the coordinator rebuilds the Host export.
 vi.mock('@parley/host', () => import('../../../../host/src/own-sandbox/proxy.js'));
+vi.mock('./guard.js', () => ({ hasGuestPeer: vi.fn(() => false) }));
 
 const POLICY: GuestBrowserPolicy = {
   startUrl: 'https://site.example/start',
@@ -32,6 +34,7 @@ function harness() {
   const session = {
     isPersistent: () => false,
     setProxy: vi.fn<Session['setProxy']>(async () => { events.push('set-proxy'); }),
+    serviceWorkers: { getAllRunning: () => ({}) },
     closeAllConnections: vi.fn(async () => { events.push('connections-close'); }),
     allowNTLMCredentialsForDomains: vi.fn(),
     clearAuthCache: vi.fn(async () => {}),
@@ -346,5 +349,51 @@ describe('снимаемая клетка общего профиля (G48)', ()
     await h.cage.seal();
     expect(h.send('http://127.0.0.1:5173/', undefined, 'mainFrame')).toBe(true);
     await expect(h.cage.apply(RULES)).rejects.toThrow();
+  });
+});
+
+describe('прямые соединения, открытые до клетки (G51, S2)', () => {
+  const RULES = { allowedOrigins: ['http://127.0.0.1:5173'] };
+
+  function setup(sign: { serviceWorker?: boolean; shared?: boolean; peer?: boolean }) {
+    const h = harness();
+    const log: string[] = [];
+    let running = sign.serviceWorker === true;
+    let shared = sign.shared === true;
+    const session = Object.assign(h.session, {
+      serviceWorkers: { getAllRunning: () => (running ? { 1: {} } : {}) },
+      clearStorageData: vi.fn(async (options?: { storages?: string[] }) => { log.push(`clear ${options?.storages?.join()}`); }),
+    });
+    const page = (url: string) => ({
+      isDestroyed: () => false, getURL: () => url, once: vi.fn(),
+      reload: vi.fn(() => void log.push('reload')),
+      getAllSharedWorkers: () => (shared ? [{ url: 'shared.js' }] : []),
+      // Уход всех документов и есть то, что отпускает воркеров.
+      loadURL: vi.fn(async (next: string) => { log.push(`load ${next}`); running = false; shared = false; }),
+      navigationHistory: { goBack: vi.fn(() => void log.push('back')) },
+      debugger: { sendCommand: vi.fn(async (method: string) => void log.push(method)) },
+    });
+    vi.mocked(hasGuestPeer).mockReturnValue(sign.peer === true);
+    const pages = [page('http://127.0.0.1:5173/'), page('about:blank')];
+    const cage = createGuestCage(session as unknown as Session, h.startProxy, () => pages as never);
+    return { cage, log, pages };
+  }
+
+  it.each([{ serviceWorker: true }, { shared: true }, { peer: true }])('признак %o: все страницы уходят на about:blank, service workers очищаются, страницы возвращаются', async (sign) => {
+    const t = setup(sign);
+    await t.cage.apply(RULES);
+    const eviction = ['load about:blank', 'clear serviceworkers', 'ServiceWorker.enable', 'ServiceWorker.stopAllWorkers', 'ServiceWorker.disable', 'back'];
+    expect(t.log).toEqual(eviction);
+    // Пустую вкладку назад не ведут.
+    expect(t.pages[1]!.loadURL).not.toHaveBeenCalled();
+    // Смена правил под клеткой ничего не уводит.
+    await t.cage.apply({ allowedOrigins: ['http://127.0.0.1:6000'] });
+    expect(t.log).toEqual(eviction);
+  });
+
+  it('без признаков страницы не трогаются', async () => {
+    const t = setup({});
+    await t.cage.apply(RULES);
+    expect(t.log).toEqual([]);
   });
 });

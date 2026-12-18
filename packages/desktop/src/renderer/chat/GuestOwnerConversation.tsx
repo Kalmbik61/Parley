@@ -16,7 +16,6 @@ import { GuestAccessBar } from '../components/dialogs/GuestAccess.js';
 import { ChatEnvContext, type ChatEnv } from './chat-env.js';
 import { ChatToolbar } from './ChatToolbar.js';
 import { FeedList } from './FeedList.js';
-import { contextImageOf } from './context-attachments.js';
 import { GuestConversation, type GuestDraftAttachment } from './GuestConversation.js';
 import { GuestOwnerJournal } from './GuestOwnerJournal.js';
 import { ImagePreviewHost } from './ImagePreview.js';
@@ -44,16 +43,16 @@ const NO_PATHS: readonly string[] = [];
 const NO_DRAFTS: readonly GuestDraftAttachment[] = [];
 const fileName = (filePath: string): string => filePath.slice(filePath.search(/[^\\/]*$/));
 
-/** Файл-контекст браузера → вложения общего чата: путь снимка в тексте меняется на слот, локальный путь гостю не уходит. */
+/**
+ * Файл-контекст браузера → вложения общего чата. Локального пути снимка в тексте от main уже нет: на его месте слот,
+ * и по нему прикладывается соседний `.png`.
+ */
 async function contextDrafts(bridge: ParleyBridge, mdPath: string): Promise<GuestDraftAttachment[]> {
   const md = await bridge.browser.readContext(mdPath);
-  const pngPath = contextImageOf(mdPath);
+  const pngPath = new TextDecoder().decode(md.data).includes(SCREENSHOT_SLOT) ? mdPath.replace(/\.md$/, '.png') : null;
   const png = pngPath === null ? null : await bridge.browser.readContext(pngPath);
   const screenshotId = png === null ? undefined : crypto.randomUUID();
-  // Слот из данных страницы убираем: хост принимает его только вместе со снимком.
-  const text = new TextDecoder().decode(md.data).replaceAll(SCREENSHOT_SLOT, '');
-  const note: GuestDraftAttachment = { name: fileName(mdPath), mime: md.mime, attachmentId: crypto.randomUUID(),
-    data: new TextEncoder().encode(pngPath === null ? text : text.replaceAll(pngPath, SCREENSHOT_SLOT)),
+  const note: GuestDraftAttachment = { name: fileName(mdPath), mime: md.mime, attachmentId: crypto.randomUUID(), data: md.data,
     ...(screenshotId === undefined ? {} : { screenshotId }) };
   return png === null || pngPath === null ? [note] : [note, { name: fileName(pngPath), mime: png.mime, data: png.data, attachmentId: screenshotId! }];
 }

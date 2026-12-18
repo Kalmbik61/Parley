@@ -865,3 +865,38 @@ it('drops wheel and movement behind a delayed Host check instead of closing the 
   expect(await f.channel.receiveMessage()).toEqual({ type: 'browser.moved', ...target, seq: 7, rect: null });
   expect(f.close).not.toHaveBeenCalled();
 });
+
+/** Мост, чья первая проверка хоста висит: восемь колёс заполняют очередь до половины. */
+async function backlog() {
+  const f = await browserFixture();
+  const release = f.pauseChecks();
+  const wheel = { type: 'browser.input' as const, pageId: 'page', geometryId: 'geometry', action: { kind: 'wheel' as const, x: 1, y: 1, deltaX: 0, deltaY: 10 } };
+  const click = { ...wheel, action: { kind: 'pointer' as const, phase: 'down' as const, x: 1, y: 1, button: 0 } };
+  for (let i = 0; i < 8; i++) f.channel.sendMessage(wheel);
+  return { f, release, wheel, click };
+}
+
+it('closes the socket after more than 512 dropped frames in a row, not after 300', async () => {
+  const short = await backlog();
+  for (let i = 0; i < 300; i++) short.f.channel.sendMessage(short.wheel);
+  short.f.channel.sendMessage(short.click);
+  // A kept frame ends the run: another 300 are still within the budget.
+  for (let i = 0; i < 300; i++) short.f.channel.sendMessage(short.wheel);
+  await new Promise(resolve => setTimeout(resolve, 500));
+  expect(short.f.close).not.toHaveBeenCalled();
+  short.release();
+  await vi.waitFor(() => expect(short.f.command).toHaveBeenLastCalledWith(short.click));
+
+  const long = await backlog();
+  for (let i = 0; i < 600; i++) long.f.channel.sendMessage(long.wheel);
+  await vi.waitFor(() => expect(long.f.close).toHaveBeenCalled(), 4000);
+  long.release();
+}, 20000);
+
+it('does not drop a large continuous input frame: a full queue closes the socket', async () => {
+  const { f, release, wheel } = await backlog();
+  const large = new TextEncoder().encode(JSON.stringify(wheel) + ' '.repeat(3000));
+  for (let i = 0; i < 9; i++) f.channel.send(large);
+  await vi.waitFor(() => expect(f.close).toHaveBeenCalled(), 4000);
+  release();
+});

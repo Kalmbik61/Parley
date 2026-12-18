@@ -43,6 +43,7 @@ function fakeSession() {
   const session = {
     isPersistent: () => false,
     allowNTLMCredentialsForDomains: () => {}, clearAuthCache: async () => {},
+    serviceWorkers: { getAllRunning: () => ({}) },
     closeAllConnections: vi.fn(async () => {}),
     setProxy: async (config: Electron.ProxyConfig) => { proxyPort = Number(new URL(config.proxyRules!).port); },
     webRequest: { onBeforeRequest: () => {}, onBeforeSendHeaders: () => {}, onHeadersReceived: () => {} },
@@ -75,6 +76,7 @@ it('the installed proxy pins the checked public DNS answer and closes a live tun
   const session = {
     isPersistent: () => false,
     allowNTLMCredentialsForDomains: () => {}, clearAuthCache: async () => {},
+    serviceWorkers: { getAllRunning: () => ({}) },
     closeAllConnections: vi.fn(async () => {}),
     setProxy: async (config: Electron.ProxyConfig) => { proxyPort = Number(new URL(config.proxyRules!).port); },
     webRequest: { onBeforeRequest: () => {}, onBeforeSendHeaders: () => {}, onHeadersReceived: () => {} },
@@ -229,6 +231,7 @@ it('the shared profile cage: owner-opened origin widens without cutting tunnels,
   const session = {
     isPersistent: () => false,
     allowNTLMCredentialsForDomains: () => {}, clearAuthCache: async () => {},
+    serviceWorkers: { getAllRunning: () => ({}) },
     closeAllConnections: vi.fn(async () => {}),
     setProxy: async (config: Electron.ProxyConfig) => { ports.push(config.proxyRules === undefined ? 0 : Number(new URL(config.proxyRules).port)); },
     webRequest: { onBeforeRequest: () => {}, onBeforeSendHeaders: () => {}, onHeadersReceived: () => {} },

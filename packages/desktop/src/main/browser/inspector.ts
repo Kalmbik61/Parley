@@ -47,6 +47,7 @@ import {
 } from './cdp-entries.js';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { PAGE_FNS } from './page-fns.js';
+import { GUEST_PEER_MARK } from './guard.js';
 
 export type CdpMethod = string;
 
@@ -446,6 +447,8 @@ export function createInspector(deps: {
   function record(journal: Journal, method: string, data: Record<string, unknown>): void {
     switch (method) {
       case 'Runtime.consoleAPICalled':
+        // Служебная строка защиты гостевого документа — не сообщение страницы.
+        if ((data as ConsoleApiParams).args?.[0]?.value === GUEST_PEER_MARK) break;
         addConsole(journal, consoleFromApi(data as ConsoleApiParams));
         break;
       case 'Runtime.exceptionThrown':

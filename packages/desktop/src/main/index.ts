@@ -563,6 +563,7 @@ if (!gotLock) {
       let feed: PageFeed | null = null;
       // Гостевая сессия получает в панели свой непостоянный профиль; признак и завершение — из карт хоста.
       const profiles = createGuestPanelProfiles({
+        store,
         snapshot: () => worksBinding.snapshotForLookup(),
         closing: (workKey, sessionId) => {
           for (const page of store.panels(workKey)[ownerKey({ kind: 'session', sessionId })]?.pages ?? []) pages.unload(workKey, page.id);

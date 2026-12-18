@@ -55,7 +55,7 @@ export interface GuestPanel {
 export interface GuestPanels {
   /** `ref` — из допуска; панель есть только у гостевой сессии, иначе отказ. */
   open(ref: { projectPath: string; workId: string; sessionId: string }): Promise<GuestPanel>;
-  /** `true` — popup забрал участник, который смотрит эту страницу. */
+  /** `true` — popup забрал участник, который смотрит эту страницу; адрес вне его правил он не получает. */
   popup(record: PageRecord, url: string): boolean;
 }
 
@@ -64,7 +64,7 @@ export function createGuestPanels(deps: {
   pages: Pick<ServicePages, 'record' | 'ensureLive' | 'live' | 'stateOf' | 'hold'>;
   human: Pick<HumanPages, 'open' | 'close' | 'command'>;
   feed: Pick<PageFeed, 'subscribe'>;
-  profiles: Pick<GuestPanelProfiles, 'session' | 'ownerAllows'>;
+  profiles: Pick<GuestPanelProfiles, 'session' | 'ownerAllows' | 'allows'>;
   /**
    * DPR экрана окна. Эмуляция размера с другим DPR на Retina срабатывает не всегда (ср. `Emulation.withTemporary`):
    * клик участника попадал в точку вдвое дальше, а страница слала лишние кадры.
@@ -78,6 +78,8 @@ export function createGuestPanels(deps: {
 
   return {
     popup(record, url) {
+      // Адрес, который клетка гостю не пропустит, остаётся владельцу обычным путём.
+      if (record.owner.kind !== 'session' || !deps.profiles.allows(record.workKey, record.owner.sessionId, url)) return false;
       const listener = watchers.get(keyOf(record.workKey, record.pageId))?.[0];
       listener?.popup(url);
       return listener !== undefined;
