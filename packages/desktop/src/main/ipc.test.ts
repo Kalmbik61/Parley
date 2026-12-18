@@ -171,14 +171,17 @@ function fakeServicePages() {
     },
     mainWindow: (): WebContents | null => null,
     isPage: vi.fn<(webContentsId: number) => boolean>(() => false),
+    guestSessions: vi.fn<() => Array<{ clearStorageData(): Promise<void>; clearCache(): Promise<void> }>>(() => []),
     removeWork: vi.fn<(workKey: string) => void>(),
     retainWorks: vi.fn<(workKeys: string[]) => void>(),
+    ownerOpened: vi.fn<(workKey: string, target: unknown, url: string) => Promise<void>>(async () => {}),
   };
 }
 
 function setup(
   overrides: {
     worksSync?: RegisterIpcOptions['worksSync'];
+    mainWindow?: () => WebContents | null;
     uiStore?: UiStore;
     layoutStore?: LayoutStore;
     notesStore?: NotesStore;
@@ -224,6 +227,7 @@ function setup(
   const ipcMain = new FakeIpcMain();
   const connection = {
     call: vi.fn().mockResolvedValue({ ok: true }),
+    callGuest: vi.fn().mockResolvedValue({ available: true }),
     notify: vi.fn(),
     restartHost: vi.fn(),
     onEvent: vi.fn(),
@@ -289,6 +293,7 @@ function setup(
     } satisfies RootsRegistry);
 
   registerIpc({
+    ...(overrides.mainWindow === undefined ? {} : { mainWindow: overrides.mainWindow }),
     ipcMain: ipcMain as unknown as IpcMain,
     connection,
     ...(overrides.worksSync === undefined ? {} : { worksSync: overrides.worksSync }),
@@ -1852,11 +1857,20 @@ describe('мост browser:* (тест 8 куска 9.1)', () => {
     saveContext.mockClear();
     const { ipcMain } = browserSetup();
     const good = { kind: 'console', label: 'error-boom', markdown: '# x\n', imagePath: null };
+    const event = { sender: { id: 1 } };
     expect(await codeOf(ipcMain.invoke('browser:save-context', { ...good, kind: 'cookie' }))).toBe('bad_request');
     expect(await codeOf(ipcMain.invoke('browser:save-context', { ...good, imagePath: 'relative.png' }))).toBe('bad_request');
     expect(saveContext).not.toHaveBeenCalled();
-    expect(await ipcMain.invoke('browser:save-context', good)).toEqual({ mdPath: '/h/drops/context/console-x-0000.md', pngPath: null });
+    expect(await ipcMain.invokeWithEvent('browser:save-context', event, good)).toEqual({ mdPath: '/h/drops/context/console-x-0000.md', pngPath: null });
     expect(saveContext).toHaveBeenCalledWith(good);
+  });
+
+  it('read-context: путь, который окно не сохраняло, — bad_request', async () => {
+    const { ipcMain } = browserSetup();
+    const event = { sender: { id: 1 } };
+    for (const filePath of ['/etc/hosts', '/h/drops/context/console-x-0000.md', 7, null]) {
+      expect(await codeOf(ipcMain.invokeWithEvent('browser:read-context', event, filePath)), String(filePath)).toBe('bad_request');
+    }
   });
 
   it('annotate-* (этап B): не гость раздела — bad_request; неверные метки — bad_request; гость — annotate.*', async () => {
@@ -2519,7 +2533,7 @@ describe('страницы сервиса: каналы чтения (план 2
     const setMainWindow = (next: unknown): void => {
       current = next;
     };
-    return { feed, human: pages.human, mirror: pages.mirror, main, call, setMainWindow };
+    return { feed, pages, human: pages.human, mirror: pages.mirror, main, call, setMainWindow };
   }
 
   it('главное окно получает снимок ленты и состояние страницы с ждущим запросом пароля', async () => {
@@ -2686,6 +2700,21 @@ describe('страницы сервиса: каналы чтения (план 2
         { id: P, url, viewport: { width: 800, height: 600, mobile: false, dpr: 2 } },
       ]);
       expect(human.open.mock.calls[1]?.[2]).not.toBe(sent);
+    });
+
+    it('адрес, который владелец открыл сам, записывается до загрузки: новая вкладка и адресная строка; отказ записи команду не отменяет', async () => {
+      const { human, pages, main, call } = pagesSetup();
+      const order: string[] = [];
+      pages.ownerOpened.mockImplementation(async () => { order.push('note'); });
+      human.open.mockImplementation(() => { order.push('open'); return { ok: true }; });
+      await call(main, 'browser:page-open', W, 'session:s-02', { id: P, url });
+      await call(main, 'browser:page-command', W, P, { kind: 'navigate', url });
+      await call(main, 'browser:page-command', W, P, { kind: 'reload' });
+      expect(pages.ownerOpened.mock.calls).toEqual([[W, { owner: session }, url], [W, { pageId: P }, url]]);
+      expect(order).toEqual(['note', 'open', 'note']);
+      pages.ownerOpened.mockRejectedValueOnce(new Error('synthetic'));
+      await call(main, 'browser:page-command', W, P, { kind: 'navigate', url });
+      expect(human.command).toHaveBeenCalledTimes(3);
     });
 
     it('page-command: неизвестный kind, navigate без url и негодный viewport — bad_request до human', async () => {
@@ -2970,6 +2999,27 @@ describe('страницы сервиса: гость моста и раскла
     expect(await found).toEqual({ matches: 2, active: 1 });
   });
 
+  it('страница панели гостевой сессии: мост пускает её из профиля сессии, clear-data чистит и его; webview этого профиля — отказ', async () => {
+    const profile = { clearStorageData: vi.fn(async () => {}), clearCache: vi.fn(async () => {}) };
+    const page = fakeBrowserContents(20, 'window', profile);
+    const guest = fakeBrowserContents(7, 'webview', profile);
+    const pages = fakeServicePages();
+    pages.isPage.mockImplementation((id) => id === 20);
+    pages.guestSessions.mockReturnValue([profile]);
+    annotate.start.mockClear();
+    const { ipcMain } = setup({ pages, webContents: new Map<number, unknown>([[20, page], [7, guest]]) });
+
+    await ipcMain.invoke('browser:annotate-start', 20);
+    expect(annotate.start).toHaveBeenCalledWith(20);
+    await ipcMain.invoke('browser:zoom', 20, 1);
+    expect(page.setZoomLevel).toHaveBeenCalledWith(2);
+    expect(await codeOf(ipcMain.invoke('browser:annotate-start', 7))).toBe('bad_request');
+
+    await ipcMain.invoke('browser:clear-data');
+    expect(profile.clearStorageData).toHaveBeenCalledTimes(1);
+    expect(profile.clearCache).toHaveBeenCalledTimes(1);
+  });
+
   it('open-devtools: страница сервиса — отдельным окном (detach), гость webview — без аргументов', async () => {
     const page = fakeBrowserContents(20, 'window');
     const guest = fakeBrowserContents(7, 'webview');
@@ -3052,5 +3102,48 @@ describe('страницы сервиса: гость моста и раскла
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+
+describe('guest owner IPC', () => {
+  const ref = { projectPath: '/synthetic', workId: 'w-1', sessionId: 's-1' };
+  const owner = { isDestroyed: () => false, mainFrame: {} } as WebContents;
+  const event = { sender: owner, senderFrame: owner.mainFrame };
+  const entries = [
+    ['availability', 'guest.sessions.availability', { projectPath: '/synthetic', workId: 'w-1', provider: 'claude', role: { source: 'builtin', name: 'planner' } }],
+    ['create', 'guest.sessions.create', { projectPath: '/synthetic', workId: 'w-1', provider: 'claude', label: 'Synthetic', prompt: '' }],
+    ['previewStatus', 'guest.preview.status', { ref }],
+    ['previewStart', 'guest.preview.start', { ref, port: 5173, copyDependencies: true }],
+    ['previewStop', 'guest.preview.stop', { ref }],
+    ['status', 'guest.sessions.status', { ref }],
+    ['finish', 'guest.sessions.finish', { ref }],
+    ['resume', 'guest.sessions.resume', { ref }],
+    ['invite', 'guest.invite.create', { ref, guestName: 'Synthetic', expiresAt: 1800000000000, webOrigin: 'https://guest.example.test' }],
+    ['replace', 'guest.invite.replace', { ref, guestName: 'Synthetic', expiresAt: 1800000000000, webOrigin: 'https://guest.example.test' }],
+    ['inviteStatus', 'guest.invite.status', { ref }],
+    ['revoke', 'guest.invite.revoke', { ref }],
+    ['request', 'guest.chat.request', { ref, message: { type: 'guest.hello', protocol: 1 } }],
+  ] as const;
+  it.each(entries)('%s forwards exactly one validated object to %s', async (name, method, params) => {
+    const { ipcMain, connection } = setup({ mainWindow: () => owner });
+    await expect(ipcMain.invokeWithEvent(`guest:${name}`, event, params)).resolves.toEqual({ available: true });
+    expect(connection.callGuest).toHaveBeenCalledWith(method, params);
+    expect(connection.call).not.toHaveBeenCalled();
+    for (const args of [[{ ...params, token: 'synthetic' }], [params, {}]]) {
+      const error = await Promise.resolve().then(() => ipcMain.invokeWithEvent(`guest:${name}`, event, ...args)).catch(error => error);
+      expect(decodeIpcError(error).code).toBe('bad_request');
+    }
+    expect(connection.callGuest).toHaveBeenCalledTimes(1);
+  });
+  it('denies webviews, subframes and island senders, and does not open generic guest RPC', async () => {
+    const { ipcMain, connection } = setup({ mainWindow: () => owner });
+    for (const sender of [{}, { sender: {}, senderFrame: owner.mainFrame }, { sender: owner, senderFrame: {} }]) {
+      const error = await Promise.resolve().then(() => ipcMain.invokeWithEvent('guest:status', sender, { ref })).catch(error => error);
+      expect(decodeIpcError(error).code).toBe('bad_request');
+    }
+    await expect(ipcMain.invoke('host:call', 'guest.sessions.status', { ref })).rejects.toThrow('unknown method');
+    expect(connection.callGuest).not.toHaveBeenCalled();
+    expect(connection.call).not.toHaveBeenCalled();
   });
 });

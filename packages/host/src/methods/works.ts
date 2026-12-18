@@ -1,6 +1,9 @@
 import { hostText } from '../host-text.js';
 import {
   createWork,
+  createGuestStore,
+  findGuestSession,
+  isGuestSession,
   deleteWorkFiles,
   isAlive,
   readMap,
@@ -73,13 +76,24 @@ export function createWorksDelete(history?: Pick<HistoryService, 'removeWork'>):
   // Карта читается заново, а не из снимка сервиса: снимок мог отстать от диска
   // на длительность debounce, а конфликт должен решаться по настоящему состоянию.
   const map = await readMap(params.projectPath, params.workId).catch(() => null);
+  for (const session of map?.sessions ?? []) {
+    const guest = findGuestSession({ ...params, sessionId: session.id });
+    if (!guest && !isGuestSession(session)) continue;
+    const result = guest ? createGuestStore(guest).state().result : null;
+    if (!result || !['published', 'empty'].includes(result.state) || result.cleanup !== 'done') {
+      throw new HostError('conflict', 'Finish and preserve the guest result before deleting the workspace');
+    }
+  }
   const busy = map?.sessions.some(
     (session) => session.lifecycle === 'active' && session.pid !== null && isAlive(session.pid),
   );
   if (busy === true) {
     throw new HostError('conflict', hostText('workspaceHasLiveSession', { workId: params.workId }));
   }
-  await deleteWorkFiles(params.projectPath, params.workId);
+  await deleteWorkFiles(params.projectPath, params.workId).catch(error => {
+    if (error instanceof Error && error.message === 'guest-result-pending') throw new HostError('conflict', 'Finish and preserve the guest result before deleting the workspace');
+    throw error;
+  });
   // Cleanup is a derivative effect: deletion has already committed and cannot be retried as a mutation.
   await history?.removeWork(params.projectPath, params.workId, map?.rooms.map(room => room.id) ?? []).catch(() => undefined);
   return { ok: true };

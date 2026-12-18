@@ -121,6 +121,7 @@ import { useConversationHistory } from './use-conversation-history.js';
 import { ImagePreviewHost } from './ImagePreview.js';
 import { useKimiControl } from './kimi-control.js';
 import { GrokConfigMenu, useGrokState } from './GrokConfigMenu.js';
+import { GuestOwnerConversation } from './GuestOwnerConversation.js';
 import { KimiConfigMenu } from './KimiConfigMenu.js';
 import { pasteClipboardImage } from './paste-image.js';
 import { isSlashCommand, withQuote } from './reply.js';
@@ -218,7 +219,17 @@ function noteOf(feed: FeedEntry | null): string | null {
   return S.chat.empty;
 }
 
-export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, sendDeps, provider, storedModel, storedEffort, grokState }: ChatViewProps): JSX.Element {
+export function ChatView(props: ChatViewProps): JSX.Element {
+  const guest = useWorksStore((state) => {
+    const session = state.entries
+      .find(entry => entry.projectPath === props.sessionRef.projectPath && entry.map.work.id === props.sessionRef.workId)
+      ?.map.sessions.find(session => session.id === props.sessionRef.sessionId);
+    return session !== undefined && Object.hasOwn(session, 'guest');
+  });
+  return guest ? <GuestOwnerConversation key={refKey(props.sessionRef)} {...props} /> : <SessionChatView {...props} />;
+}
+
+function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, sendDeps, provider, storedModel, storedEffort, grokState }: ChatViewProps): JSX.Element {
   const feed = useFeed(sessionRef);
   const chatFold = useUiStore((state) => state.ui.chatFold);
   const codex = provider === 'codex';

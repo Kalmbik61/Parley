@@ -23,10 +23,11 @@ import { useDevtoolsStore } from '../browser/devtools/store.js';
 import { BROWSER_LIMITS, browserTabCount, openBrowserTab, requestAddressFocus, toggleBrowserMode, useBrowserStore } from '../browser/store.js';
 import type { LayoutState } from '../layout/store.js';
 import { findTab, focusGroup, focusTab, groups, reopenClosed, updateTab } from '../layout/tree.js';
-import { effectiveView, feedAvailableNow, sessionStartedOrUnknown } from '../lib/feed-view.js';
+import { effectiveView, feedAvailableNow, guestOwnerView, guestProviderWithoutPty, sessionStartedOrUnknown } from '../lib/feed-view.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
 import { runSaveDiagnostics } from '../shell/diagnostics-flow.js';
 import { activityFor, useActivityStore } from '../store/activity.js';
+import { useProvidersStore } from '../store/providers.js';
 import { useWorksStore } from '../store/works.js';
 import { useChatUiStore } from '../chat/ui-store.js';
 import { neighborInOrder } from '../sidebar/sort.js';
@@ -412,14 +413,28 @@ function toggleChatView(ctx: ActionContext, key: string, layout: WorkLayout): vo
   const entry = useWorksStore.getState().entries.find((item) => workKeyOf(item.projectPath, item.map.work.id) === key);
   const session = entry?.map.sessions.find((candidate) => candidate.id === tab.sessionId);
   if (session === undefined) return;
-  const available = feedAvailableNow(session.provider);
-  if (!available) {
-    ctx.toast(S.chat.terminalOnlyFor(session.provider));
-    return;
+  // Гостевая сессия без PTY (G32): позиция «Terminal» — журнал владельца, чат доступен всегда,
+  // поэтому проверка ленты и её отказ здесь неприменимы — переключение работает в обе стороны.
+  // Гостевой Codex с G34 — с настоящим PTY, как Claude: штатная проверка ленты, как у обычной сессии.
+  const guestNoPty = session.guest !== undefined && guestProviderWithoutPty(
+    session.provider,
+    useProvidersStore.getState().providers.find((record) => record.id === session.provider)?.family ?? null,
+  );
+  let viewNow: ReturnType<typeof effectiveView> = null;
+  if (guestNoPty) {
+    viewNow = guestOwnerView(tab);
+  } else {
+    const available = feedAvailableNow(session.provider);
+    if (!available) {
+      ctx.toast(S.chat.terminalOnlyFor(session.provider));
+      return;
+    }
+    const ref = { projectPath: entry?.projectPath ?? '', workId: entry?.map.work.id ?? '', sessionId: tab.sessionId };
+    const { byRef, loaded } = useActivityStore.getState();
+    const started = sessionStartedOrUnknown(loaded, activityFor(byRef, ref));
+    viewNow = effectiveView(tab, available, started);
   }
-  const ref = { projectPath: entry?.projectPath ?? '', workId: entry?.map.work.id ?? '', sessionId: tab.sessionId };
-  const { byRef, loaded } = useActivityStore.getState();
-  const started = sessionStartedOrUnknown(loaded, activityFor(byRef, ref));
-  const view = effectiveView(tab, available, started) === 'chat' ? 'terminal' : 'chat';
+  // Вид неизвестен (снимок активности ещё не пришёл) — старое поведение: переключение идёт в чат.
+  const view = viewNow === 'chat' ? 'terminal' : 'chat';
   ctx.layout.apply(key, (l) => updateTab(l, tab.id, { view }));
 }

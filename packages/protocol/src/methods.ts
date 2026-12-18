@@ -782,3 +782,6 @@ export type Params<M extends MethodName | NotificationName> = z.infer<
   (typeof METHODS & typeof NOTIFICATIONS)[M]
 >;
 export type Result<M extends MethodName> = Results[M];
+
+// Separate dispatch in Host; do not widen MethodName or the phone method list.
+export { guestOwnerMethodSchemas, guestOwnerResultSchemas, guestBridgeMethodSchemas, guestBridgeResultSchemas } from './guest.js';

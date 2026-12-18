@@ -2,9 +2,10 @@ import { lstat, mkdir, mkdtemp, open, readdir, readFile, rm, stat, symlink, writ
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GUEST_ATTACHMENT_MAX_BYTES } from '@parley/protocol/remote';
 import { CONTEXT_LIMITS, SCREENSHOT_SLOT } from '../../shared/context-markdown.js';
 import { S } from '../../shared/strings.js';
-import { contextDir, parseContextInput, saveContextFile } from './context-files.js';
+import { contextDir, createSavedContexts, parseContextInput, saveContextFile } from './context-files.js';
 
 // `open` — обёртка над настоящим: по умолчанию зовёт его, а тест отказа записи подменяет `writeFile` дескриптора одного вызова.
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -157,5 +158,69 @@ describe('parseContextInput', () => {
       }
       expect(code, JSON.stringify(bad)).toBe('bad_request');
     }
+  });
+});
+
+describe('createSavedContexts', () => {
+  const save = () => saveContextFile({ kind: 'element', label: 'button.save', markdown: MD, imagePath: null, dir, dropsDir: drops, random: () => 0 });
+
+  it('отдаёт байты только записанного для этого окна пути', async () => {
+    const image = path.join(drops, 'shot.png');
+    await writeFile(image, 'png-bytes');
+    const saved = await saveContextFile({ kind: 'element', label: 'a', markdown: MD, imagePath: image, dir, dropsDir: drops });
+    const contexts = createSavedContexts();
+    contexts.remember(1, saved);
+    expect((await contexts.read(1, saved.mdPath)).mime).toBe('text/plain');
+    const png = await contexts.read(1, saved.pngPath);
+    expect([png.mime, new TextDecoder().decode(png.data)]).toEqual(['image/png', 'png-bytes']);
+    const outside = path.join(base, 'secret.md');
+    await writeFile(outside, 'secret');
+    for (const filePath of [outside, `${dir}/../context/${path.basename(saved.mdPath)}`, path.join(dir, 'other.md'), undefined]) {
+      expect(await codeOf(contexts.read(1, filePath)), String(filePath)).toBe('bad_request');
+    }
+    expect(await codeOf(contexts.read(2, saved.mdPath))).toBe('bad_request');
+  });
+
+  it('локальный путь снимка из .md наружу не уходит: на его месте слот, слот из данных страницы убран (G51, N4)', async () => {
+    const image = path.join(drops, 'shot.png');
+    await writeFile(image, 'png-bytes');
+    const saved = await saveContextFile({ kind: 'request', label: 'a', markdown: `${MD}page says ${SCREENSHOT_SLOT}\n`, imagePath: image, dir, dropsDir: drops });
+    const contexts = createSavedContexts();
+    contexts.remember(1, saved);
+    const text = new TextDecoder().decode((await contexts.read(1, saved.mdPath)).data);
+    expect(text).not.toContain(drops);
+    expect(text.split(SCREENSHOT_SLOT)).toHaveLength(2);
+    expect(text).toContain(S.contextFile.screenshot(SCREENSHOT_SLOT));
+
+    const plain = await save();
+    contexts.remember(1, plain);
+    expect(new TextDecoder().decode((await contexts.read(1, plain.mdPath)).data)).not.toContain(SCREENSHOT_SLOT);
+  });
+
+  it('из строк React: гостю идут только имена компонентов, без пути и номера строки (G52, SF1)', async () => {
+    const chain = [
+      S.contextFile.component('Button', '/Users/example/proj/src/App.tsx:12', true),
+      S.contextFile.component('Page', '/Users/example/proj/app/(main)/page.tsx:3', false),
+      S.contextFile.component('Root', null, false),
+    ].join(' < ');
+    const markdown = `# Page element — button\n${S.contextFile.react(chain)}\n  ${S.contextFile.react(chain)}\nText: kept (as is)\n`;
+    const saved = await saveContextFile({ kind: 'element', label: 'a', markdown, imagePath: null, dir, dropsDir: drops });
+    const contexts = createSavedContexts();
+    contexts.remember(1, saved);
+    const text = new TextDecoder().decode((await contexts.read(1, saved.mdPath)).data);
+    expect(text).not.toContain('/Users/');
+    expect(text).toBe(`# Page element — button\nReact: Button < Page < Root\n  React: Button < Page < Root\nText: kept (as is)\n`);
+  });
+
+  it('подменённый ссылкой или слишком большой файл не отдаёт', async () => {
+    const saved = await save();
+    const contexts = createSavedContexts();
+    contexts.remember(1, saved);
+    await writeFile(saved.mdPath, Buffer.alloc(GUEST_ATTACHMENT_MAX_BYTES + 1));
+    expect(await codeOf(contexts.read(1, saved.mdPath))).toBe('bad_request');
+    await rm(saved.mdPath);
+    await writeFile(path.join(base, 'secret.md'), 'secret');
+    await symlink(path.join(base, 'secret.md'), saved.mdPath);
+    expect(await codeOf(contexts.read(1, saved.mdPath))).toBe('bad_request');
   });
 });

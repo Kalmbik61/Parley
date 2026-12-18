@@ -1,12 +1,26 @@
 import net from 'node:net';
+import { isValidRelayHost } from '@parley/protocol/remote';
 import { applyRunEvent } from '../../shared/relay-run-view.js';
-import { RELAY_MANUAL_URL, type RelayPlanView, type RelayRunView, type RelaySetupCallName, type RelaySetupCalls, type RelaySetupEvent, type RelaySetupEventBody, type RelaySetupPhase } from '../../shared/relay-setup-types.js';
+import {
+  RELAY_MANUAL_URL,
+  type RelayConnection,
+  type RelayInfo,
+  type RelayPlanView,
+  type RelayRunView,
+  type RelaySetupCallName,
+  type RelaySetupCalls,
+  type RelaySetupEvent,
+  type RelaySetupEventBody,
+  type RelaySetupPhase,
+} from '../../shared/relay-setup-types.js';
 import { ControlCallError } from '../remote-control.js';
-import { addressesOf, checkHealth, domainPointsTo, firstIPv4, isPublicIPv4, type HealthFetcher, type Resolver } from './health.js';
-import { isValidDomain, validateInput, type SetupInput } from './input.js';
+import { addressesOf, checkHealth, domainPointsTo, firstIPv4, isPublicIPv4, verifyGuestHealth, type HealthFetcher, type Resolver } from './health.js';
+import { isGuestOrigin, isValidDomain, validateInput, type SetupInput } from './input.js';
 import type { KnownHosts, HostKeyInfo } from './known-hosts.js';
 import { probeActive, probeInstalledEdit, probeProxyOnServer, probeWeb } from './web.js';
-import { addressFromEnv, buildPlan, decideLayout, sslipName, type Plan } from './plan.js';
+import { addressFromEnv, buildPlan, buildUpdatePlan, decideLayout, sslipName, type Plan } from './plan.js';
+import type { RelayProfiles } from './profiles.js';
+import { withPreviewImage, type PreviewImages } from './preview.js';
 import { probeBase, probeFull, type ProbeBase, type ProbeResult } from './probe.js';
 import { redactSecrets, type RunLog } from './log.js';
 import type { ConnectFn, SshConnection, SudoMode } from './ssh.js';
@@ -21,6 +35,8 @@ export interface RelaySetupDeps {
   log: RunLog;
   /** Image reference to install; `published` false → installing is refused (see `image.ts`). */
   image: { ref: string; published: boolean };
+  /** Verified main-only images for updating an existing Relay in development. */
+  preview?: PreviewImages;
   health: HealthFetcher;
   healthAttempts?: number;
   healthDelayMs?: number;
@@ -30,6 +46,8 @@ export interface RelaySetupDeps {
   configureBridge: (address: string) => Promise<void>;
   /** Events of the run record, numbered (`seq`) by the service. */
   emit: (event: RelaySetupEvent) => void;
+  /** Saved SSH connection parameters per Relay address (G40). */
+  profiles?: RelayProfiles;
   listKeys?: () => Promise<string[]>;
   agentAvailable?: () => boolean;
   /** The person walked away from a plan on screen: the connection (and the credentials) are dropped. */
@@ -63,6 +81,9 @@ const LOST_MESSAGE = 'The connection to the server was lost. Commands keep runni
 const CANCELLED_MESSAGE = 'Cancelled. Run the setup again to finish: finished steps are skipped.';
 const CANCELLED_DOWNLOAD_MESSAGE = 'Cancelled. A download may finish on the server by itself; running the setup again picks it up.';
 const CANCELLED_HEALTH_MESSAGE = 'Cancelled. Use Check to test the relay again.';
+const UNPUBLISHED_MESSAGE = 'This build of Parley does not include a published relay image yet. Install the relay by hand using the README.';
+
+type SavedProfile = NonNullable<Awaited<ReturnType<RelayProfiles['read']>>>;
 
 const bad = (message: string): ControlCallError => new ControlCallError('bad_request', message);
 
@@ -75,7 +96,21 @@ function view(plan: Plan): RelayPlanView {
     address: plan.address,
     proxy: plan.proxy,
     web: plan.web,
+    ...(plan.unchanged !== undefined ? { unchanged: plan.unchanged } : {}),
   };
+}
+
+function guestFromEnv(env: Record<string, string> | null | undefined): Pick<SavedProfile, 'guestMode' | 'guestOrigins'> | null {
+  const mode = env?.RELAY_GUEST_MODE ?? 'off';
+  if (mode !== 'off' && mode !== 'hosted' && mode !== 'external') return null;
+  if (mode === 'off') return { guestMode: 'off', guestOrigins: [] };
+  const origins = env?.RELAY_GUEST_ORIGINS?.split(',') ?? [];
+  if (origins.length === 0 || !origins.every(isGuestOrigin)) return null;
+  return { guestMode: mode, guestOrigins: origins };
+}
+
+function connectionOf(s: Session): RelayConnection {
+  return { host: s.input.host, port: s.input.port, user: s.input.user, auth: s.input.auth };
 }
 
 export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
@@ -83,6 +118,10 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
   let idle: NodeJS.Timeout | null = null;
   /** Where «Check» goes after a run: the address to test and whether the bridge has been told yet. */
   let pendingAddress: string | null = null;
+  let pendingGuestMode: string | undefined;
+  let pendingUpdate = false;
+  let pendingProfile: SavedProfile | null = null;
+  let configuredAddress: string | null = null;
   /** The cancel channel of the run in progress; `null` outside a run. */
   let runCancel: CancelHandle | null = null;
   /** The run record (spec 8.1): from Run to the outcome and after it, until `dismiss` or a new `begin`. In memory only. */
@@ -92,6 +131,7 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
   /** The health wait in progress (the session is already gone by then): a cancel stops it. */
   let healthWait: { cancelled: boolean; wake: () => void } | null = null;
   const idleMs = deps.idleMs ?? 10 * 60_000;
+  const previewAvailable = !deps.image.published && (deps.preview?.amd64 !== undefined || deps.preview?.arm64 !== undefined);
 
   const secretList = (s: Session | null): string[] =>
     s === null ? [] : [s.input.secrets.password, s.input.secrets.passphrase, s.input.secrets.sudoPassword].filter((v): v is string => v !== undefined);
@@ -218,7 +258,7 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('timeout')), 5000);
       });
-      return (await Promise.race([deps.health(`https://${address}/v1/health`), timeout])).status === 200;
+      return (await Promise.race([deps.health(`https://${address}/v1/health`, { credentials: 'omit', redirect: 'manual' }), timeout])).status === 200;
     } catch {
       return false;
     } finally {
@@ -226,14 +266,14 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
     }
   }
 
-  async function finishProbe(s: Session, base: ProbeBase): Promise<RelaySetupPhase> {
+  async function readProbe(s: Session, base: ProbeBase): Promise<ProbeResult> {
     const shell = shellOf(s);
     const probe = await probeFull(base, shell);
     probe.web = await probeWeb(probe, shell);
     probe.installEdit = await probeInstalledEdit(probe.install, shell);
     // A working `proxy` install keeps its layout (spec 6.2): one attempt from this machine, five seconds.
     const env = probe.install;
-    if (s.input.intent === 'install' && env?.RELAY_MODE === 'proxy' && isValidDomain(env.RELAY_DOMAIN ?? '')) {
+    if (s.input.intent === 'install' && s.input.existing === undefined && env?.RELAY_MODE === 'proxy' && isValidDomain(env.RELAY_DOMAIN ?? '')) {
       // Either answer keeps the layout: this machine's network (VPN, portal, DNS cache) can give a false refusal.
       const [mac, onServer] = await Promise.all([answers(env.RELAY_DOMAIN ?? ''), probeProxyOnServer(env.RELAY_DOMAIN ?? '', shell)]);
       probe.proxyHealthy = mac || onServer;
@@ -241,18 +281,62 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
     const previous = await probeActive(shell);
     probe.activeCommand = previous.active;
     probe.previousTail = previous.tail === null ? null : { id: previous.tail.id, text: mask(previous.tail.text) };
-    s.probe = probe;
+    return probe;
+  }
+
+  async function finishProbe(s: Session, base: ProbeBase): Promise<RelaySetupPhase> {
+    s.probe = await readProbe(s, base);
+    if (session !== s) return { phase: 'cancelled', step: null, message: CANCELLED_MESSAGE };
+    const existing = s.input.existing;
+    if (existing !== undefined) {
+      if (await deps.profiles?.current() !== existing.address || s.probe.install === null || addressFromEnv(s.probe.install)?.address !== existing.address) {
+        return failed(null, 'The installed Relay does not match the configured address. Nothing was changed.');
+      }
+      if (existing.action === 'link') {
+        const guest = guestFromEnv(s.probe.install);
+        const compatible = buildUpdatePlan({ probe: s.probe, address: existing.address, image: s.probe.install.RELAY_IMAGE ?? '' });
+        if (guest === null || compatible.blocked !== null) {
+          return failed(null, 'The installed Relay configuration is not compatible. Nothing was changed.');
+        }
+        try {
+          await deps.profiles!.save(existing.address, connectionOf(s), guest.guestMode, guest.guestOrigins);
+        } catch {
+          return failed('profile', 'The Relay connection profile could not be saved. Nothing was changed on the server.');
+        }
+        end();
+        return { phase: 'linked', address: existing.address };
+      }
+    }
     return makePlan(s, false);
+  }
+
+  function presentPlan(s: Session, plan: Plan): RelaySetupPhase {
+    s.plan = plan;
+    s.waiting = 'plan';
+    touch();
+    note(`plan ready: ${s.input.intent}, ${plan.steps.length} steps${plan.blocked !== null ? ', blocked' : ''}`);
+    return { phase: 'plan', plan: view(plan), os: s.probe!.os.pretty };
   }
 
   async function makePlan(s: Session, removeData: boolean): Promise<RelaySetupPhase> {
     const probe = s.probe;
     if (probe === null) return failed(null, 'No probe result');
-    const decision = decideLayout(probe);
+    if (s.input.existing?.action === 'update') {
+      const preview = !deps.image.published && probe.arch !== null ? deps.preview?.[probe.arch] : undefined;
+      if (!deps.image.published && preview === undefined) {
+        const blocked = probe.arch === null ? 'The server architecture is unknown. A local test image cannot be selected. Nothing was changed.' :
+          `No verified local test image is available for ${probe.arch}. Prepare that architecture before updating. Nothing was changed.`;
+        return presentPlan(s, { intent: 'install', steps: [], notes: [], blocked, mode: null, address: null, proxy: null, web: null });
+      }
+      const plan = buildUpdatePlan({ probe, address: s.input.existing.address, image: preview?.ref ?? deps.image.ref,
+        ...(s.input.guestMode !== undefined ? { guestMode: s.input.guestMode } : {}),
+        ...(s.input.guestOrigin !== undefined ? { guestOrigin: s.input.guestOrigin } : {}),
+      });
+      return presentPlan(s, preview !== undefined ? withPreviewImage(plan, preview) : plan);
+    }
     let blocked: string | null = null;
 
     if (s.input.intent === 'install') {
-      if (!deps.image.published) blocked = 'This build of Parley does not include a published relay image yet. Install the relay by hand using the README.';
       const serverIps = net.isIP(s.input.host) !== 0 ? [s.input.host] : await addressesOf(s.input.host, deps.resolver);
       if (blocked === null) {
         if (s.input.domain !== null) {
@@ -268,13 +352,11 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
       }
     }
 
-    const built = buildPlan({ intent: s.input.intent, probe, decision, name: s.name ?? 'unknown.invalid', image: deps.image.ref, removeData });
-    const plan: Plan = blocked !== null ? { ...built, steps: [], blocked, address: null, proxy: null, web: null } : built;
-    s.plan = plan;
-    s.waiting = 'plan';
-    touch();
-    note(`plan ready: ${s.input.intent}, ${plan.steps.length} steps${plan.blocked !== null ? ', blocked' : ''}`);
-    return { phase: 'plan', plan: view(plan), os: probe.os.pretty };
+    if (blocked !== null) return presentPlan(s, { intent: s.input.intent, steps: [], notes: [], blocked, mode: null, address: null, proxy: null, web: null });
+    return presentPlan(s, buildPlan({ intent: s.input.intent, probe, decision: decideLayout(probe), name: s.name ?? '', image: deps.image.ref, removeData,
+      ...(s.input.guestMode !== undefined ? { guestMode: s.input.guestMode } : {}),
+      ...(s.input.guestOrigin !== undefined ? { guestOrigin: s.input.guestOrigin } : {}),
+    }));
   }
 
   async function health(address: string): Promise<RelaySetupPhase> {
@@ -287,6 +369,7 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
     try {
       result = await checkHealth(address, {
         fetcher: deps.health,
+        guestMode: pendingGuestMode,
         ...(deps.healthAttempts !== undefined ? { attempts: deps.healthAttempts } : {}),
         ...(deps.healthDelayMs !== undefined ? { delayMs: deps.healthDelayMs } : {}),
         // A cancel ends the pause between two attempts at once.
@@ -307,13 +390,25 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
     }
     let configured = true;
     try {
-      await deps.configureBridge(address);
+      const currentAddress = deps.profiles === undefined ? configuredAddress : await deps.profiles.current();
+      if (pendingUpdate) configured = currentAddress === address;
+      else if (currentAddress !== address) await deps.configureBridge(address);
+      if (configured) configuredAddress = address;
     } catch {
       configured = false;
     }
-    pendingAddress = null;
+    if (result.warning === undefined && pendingProfile !== null) {
+      try {
+        await deps.profiles?.save(address, pendingProfile.connection, pendingProfile.guestMode, pendingProfile.guestOrigins);
+        pendingProfile = null;
+      } catch {
+        pendingAddress = address;
+        return { phase: 'failed', step: 'profile', message: 'The Relay is healthy, but its connection profile could not be saved. Use Check to try again.' };
+      }
+    }
+    pendingAddress = result.warning === undefined && configured ? null : address;
     note(`relay healthy at ${address}; bridge configured: ${configured}`);
-    return { phase: 'done', address, configured };
+    return { phase: 'done', address, configured, ...(result.warning !== undefined ? { warning: result.warning } : {}) };
   }
 
   /** Numbers the event, applies it to the record and sends it to the window. */
@@ -327,7 +422,7 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
   /** The synchronous part of «Run»: checks, the record, the start. The run itself goes on in the background. */
   function startRun(s: Session, removeData: boolean): RelaySetupPhase {
     if (s.plan === null || s.probe === null) return failed(null, 'No plan');
-    if (s.plan.blocked !== null) throw bad('This plan cannot be run');
+    if (s.plan.blocked !== null || s.plan.unchanged === true) throw bad('This plan cannot be run');
     if (s.input.intent === 'remove') {
       const rebuilt = buildPlan({ intent: 'remove', probe: s.probe, decision: decideLayout(s.probe), name: '', image: deps.image.ref, removeData });
       s.plan = rebuilt;
@@ -394,7 +489,18 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
     }
     end();
     if (!outcome.ok) return failed(outcome.failedStep, `The step «${outcome.failedStep}» failed. The server output is in the log above.`);
-    if (plan.intent === 'remove') return { phase: 'removed', docker: 'kept' };
+    if (plan.intent === 'remove') {
+      const removed = probe.install === null ? null : addressFromEnv(probe.install);
+      if (removed !== null) await deps.profiles?.forget(removed.address);
+      pendingProfile = null;
+      return { phase: 'removed', docker: 'kept' };
+    }
+    const guest: Pick<SavedProfile, 'guestMode' | 'guestOrigins'> | null = plan.intent === 'rollback' ? guestFromEnv(probe.previous) :
+      (plan.guestMode === 'off' || plan.guestMode === 'hosted' || plan.guestMode === 'external') ?
+        { guestMode: plan.guestMode, guestOrigins: plan.guestOrigins ?? [] } : null;
+    pendingProfile = guest === null ? null : { connection: connectionOf(s), ...guest };
+    pendingGuestMode = plan.guestMode;
+    pendingUpdate = s.input.existing?.action === 'update';
     // A cancel that arrived during the last step: it ran to the end, the wait for the relay is what is left to skip.
     const verify = (address: string): Promise<RelaySetupPhase> => {
       if (!cancel.requested) return health(address);
@@ -407,7 +513,7 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
       if (restored === null) return failed(null, 'The restored configuration is not valid');
       if (restored.proxyPort !== null) {
         pendingAddress = restored.address;
-        return { phase: 'proxy-pending', address: restored.address, ...proxySnippet('nginx', restored.proxyPort) };
+        return { phase: 'proxy-pending', address: restored.address, ...proxySnippet('nginx', restored.proxyPort, undefined, pendingGuestMode === 'hosted') };
       }
       return verify(restored.address);
     }
@@ -423,6 +529,15 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
     async keys() {
       return { files: await (deps.listKeys ?? listPrivateKeys)(), agent: (deps.agentAvailable ?? ((): boolean => process.env.SSH_AUTH_SOCK !== undefined))() };
     },
+    async info({ verify }) {
+      const address = await deps.profiles?.current() ?? null;
+      const saved = address === null ? null : await deps.profiles?.read(address) ?? null;
+      const suggestion = address === null || saved !== null ? null : await deps.profiles?.suggest(address) ?? null;
+      let guest: Pick<RelayInfo, 'guestMode' | 'guestOrigins'> = { guestMode: saved?.guestMode ?? 'unknown', guestOrigins: saved?.guestOrigins ?? [] };
+      if (verify === true) guest = address !== null && isValidRelayHost(address) ?
+        await verifyGuestHealth(address, deps.health, saved?.guestOrigins) : { guestMode: 'unknown', guestOrigins: [] };
+      return { address, published: deps.image.published, ...(previewAvailable ? { preview: true } : {}), profile: saved?.connection ?? null, suggestion, ...guest } satisfies RelayInfo;
+    },
     async begin(raw) {
       // Everything is validated before the first byte leaves this machine (acceptance 7).
       const checked = validateInput(raw);
@@ -431,6 +546,16 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
       end();
       // A new setup forgets the record of the previous run.
       record = null;
+      pendingAddress = null;
+      pendingGuestMode = undefined;
+      pendingUpdate = false;
+      pendingProfile = null;
+      if (checked.value.intent === 'install' && checked.value.existing?.action !== 'link' && !deps.image.published &&
+          !(checked.value.existing?.action === 'update' && previewAvailable)) return failed(null, UNPUBLISHED_MESSAGE);
+      configuredAddress = await deps.profiles?.current() ?? null;
+      if (checked.value.existing !== undefined && configuredAddress !== checked.value.existing.address) {
+        return failed(null, 'The selected Relay is no longer configured. Nothing was changed.');
+      }
       const s: Session = { input: checked.value, trusted: null, pendingKey: null, connection: null, sudo: null, base: null, probe: null, plan: null, name: null, waiting: null, running: false };
       session = s;
       lastSecrets = secretList(s);
@@ -474,6 +599,28 @@ export function createRelaySetup(deps: RelaySetupDeps): RelaySetupService {
     },
     async run({ removeData }) {
       const s = current('plan');
+      if (s.plan === null || s.plan.blocked !== null || s.plan.unchanged === true) throw bad('This plan cannot be run');
+      if (s.input.existing?.action === 'update') {
+        const shown = JSON.stringify(s.plan);
+        s.running = true;
+        if (idle !== null) clearTimeout(idle);
+        idle = null;
+        try {
+          if (await deps.profiles?.current() !== s.input.existing.address) return failed(null, 'The selected Relay is no longer configured. Nothing was changed.');
+          const base = await probeBase(shellOf(s));
+          s.probe = await readProbe(s, base);
+          if (session !== s) return { phase: 'cancelled', step: null, message: CANCELLED_MESSAGE };
+          const refreshed = await makePlan(s, false);
+          if (JSON.stringify(s.plan) !== shown) return refreshed;
+          if (await deps.profiles?.current() !== s.input.existing.address) return failed(null, 'The selected Relay is no longer configured. Nothing was changed.');
+          if (session !== s) return { phase: 'cancelled', step: null, message: CANCELLED_MESSAGE };
+        } catch {
+          if (session !== s) return { phase: 'cancelled', step: null, message: CANCELLED_MESSAGE };
+          return failed('probe', 'The Relay installation could not be checked again. Reopen the setup to inspect a fresh plan. Nothing was changed.');
+        } finally {
+          s.running = false;
+        }
+      }
       return startRun(s, removeData === true);
     },
     async check() {

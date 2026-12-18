@@ -133,6 +133,8 @@ export interface ChatToolbarProps {
   tabId: string;
   /** Вид, который вкладка показывает сейчас (`effectiveView`). */
   view: TerminalView;
+  /** Подпись пункта «Terminal» сегмента; нет — `S.chat.segment.terminal` (гостевая сессия без PTY подписывает её «Журналом», G32). */
+  terminalLabel?: string;
   /** Вид «Chat» доступен сессии; нет — сегмент выключен. */
   available: boolean;
   /** `WorkSession.provider`: от него зависит подсказка недоступности вида. */
@@ -275,7 +277,7 @@ function renderBranchChip(session: WorkSession, sessions: readonly WorkSession[]
   return <BranchChip branch={projectBranch} title={S.chat.branch.projectFolder(projectBranch)} colorClass="" />;
 }
 
-export function ChatToolbar({ workKey, tabId, view, available, provider, modeLabelText = null, model = null, modeMenu, choiceMenu, sessionConfig, agents, processes, micTargetId, metrics = null, contextChip, compactingInComposer = false }: ChatToolbarProps): JSX.Element {
+export function ChatToolbar({ workKey, tabId, view, available, terminalLabel, provider, modeLabelText = null, model = null, modeMenu, choiceMenu, sessionConfig, agents, processes, micTargetId, metrics = null, contextChip, compactingInComposer = false }: ChatToolbarProps): JSX.Element {
   const reason = useFeedUnavailableReason(provider);
   const unavailableTitle = reason === 'unknown-version' ? S.chat.versionUnknown
     : reason === 'host-unsupported' ? S.chat.hostFeedUnsupported
@@ -320,7 +322,7 @@ export function ChatToolbar({ workKey, tabId, view, available, provider, modeLab
             {S.chat.segment.chat}
           </ToggleGroupItem>
           <ToggleGroupItem value="terminal" className={ITEM}>
-            {S.chat.segment.terminal}
+            {terminalLabel ?? S.chat.segment.terminal}
           </ToggleGroupItem>
         </ToggleGroup>
       </span>

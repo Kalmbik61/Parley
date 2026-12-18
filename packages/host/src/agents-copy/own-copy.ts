@@ -122,20 +122,37 @@ async function assertNoHardlinks(dir: string, top = dir): Promise<void> {
   }
 }
 
-/** Голое `engine.git` с коммитом HEAD проекта и клон из него без жёстких ссылок, отсоединённый на этом коммите. */
+/** Read-only preflight shared by guest availability and copy creation. */
+export async function checkCopySource(input: { projectPath: string; root: string }, run: GitRunner = runGit): Promise<string> {
+  return copyBase(hostGit(path.join(input.root, AGENT_COPIES_DIR, 'preflight', 'engine.git'), run), input.projectPath);
+}
+async function copyBase(git: HostGit, projectPath: string, baseOverride?: string): Promise<string> {
+  await requireProjectRoot(git, projectPath);
+  let base: string;
+  if (baseOverride !== undefined) {
+    // Resume (G26) bases a new round on the published result commit instead of the moving HEAD.
+    checkObjectId(baseOverride, 'base');
+    try { base = text(await git(['-C', projectPath, 'rev-parse', '--verify', '--end-of-options', `${baseOverride}^{commit}`])); }
+    catch { throw new OwnCopyError('no-commit', hostText('ownCopyNoCommit', { project: projectPath })); }
+  } else {
+    try { base = text(await git(['-C', projectPath, 'rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'])); }
+    catch { throw new OwnCopyError('no-commit', hostText('ownCopyNoCommit', { project: projectPath })); }
+  }
+  if ((await git(['-C', projectPath, 'ls-tree', base, '--', TEMP_DIR])).length) {
+    throw new OwnCopyError('reserved-path', hostText('ownCopyReserved', { path: TEMP_DIR }));
+  }
+  return base;
+}
+
+/** Голое `engine.git` с коммитом HEAD проекта и клон из него без жёстких ссылок, отсоединённый на этом коммите.
+ * `base` фиксирует другой коммит проекта (публикация прошлого раунда) вместо HEAD. */
 export async function makeCopy(
-  input: { projectPath: string; root: string; recordId: string; attempt: number }, run: GitRunner = runGit,
+  input: { projectPath: string; root: string; recordId: string; attempt: number; base?: string }, run: GitRunner = runGit,
 ): Promise<OwnCopy> {
   checkIds(input.recordId, input.attempt);
   const { gitDir, attemptDir, clonePath } = copyPaths(input.root, input.recordId, input.attempt);
   const git = hostGit(gitDir, run);
-  await requireProjectRoot(git, input.projectPath);
-  let base: string;
-  try { base = text(await git(['-C', input.projectPath, 'rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'])); }
-  catch { throw new OwnCopyError('no-commit', hostText('ownCopyNoCommit', { project: input.projectPath })); }
-  if ((await git(['-C', input.projectPath, 'ls-tree', base, '--', TEMP_DIR])).length) {
-    throw new OwnCopyError('reserved-path', hostText('ownCopyReserved', { path: TEMP_DIR }));
-  }
+  const base = await copyBase(git, input.projectPath, input.base);
   if (await exists(attemptDir)) throw new OwnCopyError('copy-exists', `The copy already exists: ${attemptDir}`);
   await fs.mkdir(path.dirname(gitDir), { recursive: true });
   if (!await exists(gitDir)) {
@@ -309,10 +326,19 @@ export async function changedFiles(input: { gitDir: string; base: string; commit
  * секрет в них положил не этот запуск. Строки идут файлом, а не аргументами: в списке процессов их не видно. Файла нет или он пуст —
  * искать нечего. Файл секретов — только обычный файл без ссылок: его пишет хост в папку попытки, куда агенту писать нельзя.
  */
-async function secretFiles(git: HostGit, gitDir: string, commit: string, secretsFile: string | undefined): Promise<string[]> {
-  if (secretsFile === undefined) return [];
+async function secretFiles(git: HostGit, gitDir: string, commit: string, secretsFile: string | undefined, required = false): Promise<string[]> {
+  if (secretsFile === undefined) {
+    if (required) throw new OwnCopyError('bad-input', 'The secrets file of this run is required.');
+    return [];
+  }
   let stat;
-  try { stat = await fs.lstat(secretsFile); } catch (error) { if (errnoCode(error) === 'ENOENT') return []; throw error; }
+  try { stat = await fs.lstat(secretsFile); } catch (error) {
+    if (errnoCode(error) === 'ENOENT') {
+      if (required) throw new OwnCopyError('bad-input', 'The secrets file of this run is missing.');
+      return [];
+    }
+    throw error;
+  }
   if (!stat.isFile() || stat.nlink !== 1) throw new OwnCopyError('bad-input', 'The secrets file of this run is not a regular file.');
   const secrets = (await fs.readFile(secretsFile, 'utf8')).split('\n').filter(Boolean);
   if (secrets.length === 0) return [];
@@ -362,7 +388,7 @@ async function secretFiles(git: HostGit, gitDir: string, commit: string, secrets
 const SECRET_GREP_BATCH = 200;
 
 export async function publishBranch(
-  input: { projectPath: string; gitDir: string; commit: string; branch: string; recordId: string; attempt: number; secretsFile?: string },
+  input: { projectPath: string; gitDir: string; commit: string; branch: string; recordId: string; attempt: number; secretsFile?: string; requireSecretsFile?: boolean },
   run: GitRunner = runGit,
 ): Promise<PublishResult> {
   checkIds(input.recordId, input.attempt);
@@ -374,7 +400,7 @@ export async function publishBranch(
     await git(['check-ref-format', branchRef]);
   } catch { throw new OwnCopyError('bad-input', `Invalid branch name: ${JSON.stringify(input.branch)}`); }
   await requireProjectRoot(git, input.projectPath);
-  const leaked = await secretFiles(git, input.gitDir, input.commit, input.secretsFile);
+  const leaked = await secretFiles(git, input.gitDir, input.commit, input.secretsFile, input.requireSecretsFile);
   if (leaked.length > 0) {
     const files = leaked.slice(0, 3).join(', ');
     throw new OwnCopyError('secret', leaked.length > 3 ? hostText('ownCopySecretMore', { files, more: leaked.length - 3 }) : hostText('ownCopySecret', { files }));

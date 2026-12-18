@@ -31,6 +31,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { Readable } from 'node:stream';
 import {
+  isGuestSession,
   applyDecision,
   applyHookEvent,
   applyCodexHookEvent,
@@ -118,6 +119,7 @@ import { EMPTY_HOOK_RESPONSE, scheduledHookDenial, hookDecisionResponse } from '
 import type { HookRequest } from '../hooks/hook-server.js';
 import { createPendingHooks, PENDING_TIMEOUT_MS } from '../hooks/pending.js';
 import type { PendingHooks } from '../hooks/pending.js';
+import { guestPtyWriter } from '../pty/pty-manager.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import type { WorksService } from '../works/works-service.js';
 import { createRolloutTail } from './codex-source.js';
@@ -370,7 +372,7 @@ export interface FeedService {
   dropClient(client: Client): void;
   /** Сколько подписок на ленты держит хост: сумма размеров множеств подписчиков по всем сессиям. */
   subscriberCount(): number;
-  decide(ref: SessionRef, cardId: string, decision: FeedDecision): Result<'feed.decide'> | Promise<Result<'feed.decide'>>;
+  decide(ref: SessionRef, cardId: string, decision: FeedDecision, client?: Client): Result<'feed.decide'> | Promise<Result<'feed.decide'>>;
   /**
    * Режим разрешений, который хост сверил по подвалу терминала (`sessions.setMode`): ставит его в
    * ленту и шлёт дельту подписчикам, не дожидаясь события хука с `permission_mode`.
@@ -380,7 +382,7 @@ export interface FeedService {
    * «Stop» вида «Chat»: Esc агенту по нажатию человека. Ход, который CLI бросил без записи в журнале
    * (ответа ещё не было), лента закрывает сама, а текст промпта, возвращённый CLI в поле ввода, стирает.
    */
-  interrupt(ref: SessionRef): void;
+  interrupt(ref: SessionRef, client?: Client): void;
   /**
    * Сообщение из Chat ушло в сессию (`pty.send` с `submitted`): запоминает время. Первая пачка ленты после метки,
    * где есть не только эхо промпта человека, пишет в журнал задержек `feed.firstDelta` — сколько агент молчал
@@ -473,6 +475,8 @@ interface ProgressClient {
 
 interface SessionFeed {
   ref: SessionRef;
+  /** A trusted guest hook may arrive before the works cache registers its provider. */
+  guest?: true;
   /** Provider owning this source; process starts and same-thread resumes do not replace it. */
   provider: string | undefined;
   /** Captured at the source, so an outstanding delta cannot acquire a replacement conversation's identity. */
@@ -844,6 +848,10 @@ export function createFeedService(
     const owner = provider ?? nativeProvider ?? feed?.provider;
     const thread = visibleThread(ref, session);
     const agentRevision = session?.agentRevision ?? null;
+    if (feed?.guest === true && feed.awaitingRegistration && feed.provider === undefined && session !== undefined && isGuestSession(session)) {
+      feed.provider = provider;
+      feed.conversation = { provider: session.provider, providerSessionId: thread, agentRevision };
+    }
     const codexBindingPending = provider === 'codex' && thread !== (session?.providerSessionId ?? null);
     const promoted = feed?.codexBindingPending === true && !codexBindingPending;
     const codexReplaced = provider === 'codex' && feed?.provider === 'codex' &&
@@ -1586,7 +1594,7 @@ export function createFeedService(
     } catch {
       provider = undefined;
     }
-    const hookFamily = provider === undefined ? 'claude' : byFamily(provider, { claude: 'claude' as const, codex: 'codex' as const, qwen: null, opencode: null, neutral: null });
+    const hookFamily = request.guest === true || provider === undefined ? 'claude' : byFamily(provider, { claude: 'claude' as const, codex: 'codex' as const, qwen: null, opencode: null, neutral: null });
     if (hookFamily === 'codex') {
       onCodexHook(request);
       return;
@@ -1606,6 +1614,7 @@ export function createFeedService(
       return;
     }
     const feed = feedOf(ref);
+    if (request.guest === true) feed.guest = true;
     feed.live = true;
     const proof = captureProgress(feed);
     if (body['session_id'] !== proof.stamp?.providerSessionId) proof.stamp = null;
@@ -1653,6 +1662,7 @@ export function createFeedService(
    * повторит следующий снимок или изменение журналов (`seedAside`).
    */
   function seed(feed: SessionFeed, provider: string, foreground = false): Promise<void> {
+    if (isGuestSession(sessionOf(feed.ref))) return Promise.resolve();
     if (stopped) return Promise.resolve();
     if (provider === 'grok') {
       return (feed.seeding ??= seedGrok(feed).finally(() => { feed.seeding = undefined; }));
@@ -2238,6 +2248,7 @@ export function createFeedService(
   }
 
   function startCodexPoll(feed: SessionFeed): void {
+    if (isGuestSession(sessionOf(feed.ref))) return;
     if (feed.codexPoll !== undefined || stopped) return;
     const timer = setInterval(() => {
       if (deps.pty.get(feed.ref) === undefined) return;
@@ -2363,6 +2374,14 @@ export function createFeedService(
       ?.map.sessions.find((candidate) => candidate.id === ref.sessionId);
     if (session === undefined) throw new HostError('not_found', hostText('noSession', { sessionId: ref.sessionId }));
     return session;
+  }
+
+  function requireLocalGuestOwner(ref: SessionRef, client: Client | undefined): boolean {
+    const guest = deps.pty.get(ref)?.guest === true || isGuestSession(sessionOf(ref));
+    if (guest && (client === undefined || client.role !== undefined)) {
+      throw new HostError('conflict', 'Guest permissions and terminal control require the local owner');
+    }
+    return guest;
   }
 
   function visibleThread(ref: SessionRef, session: WorkSession | undefined): string | null {
@@ -4049,7 +4068,8 @@ export function createFeedService(
       return count;
     },
 
-    decide(ref, cardId, decision) {
+    decide(ref, cardId, decision, client) {
+      requireLocalGuestOwner(ref, client);
       if (options.kimiBlocksChat?.(ref)) throw new HostError('conflict', 'Kimi Chat is read-only while Terminal has control');
       const feed = feeds.get(refKey(ref));
       const card = feed?.state.items.find((item) => isCard(item) && item.cardId === cardId);
@@ -4063,7 +4083,7 @@ export function createFeedService(
         && options.grokDecide !== undefined) {
         return Promise.resolve(options.grokDecide(ref, cardId, decision));
       }
-      if (feed.provider === 'grok') {
+      if (feed.provider === 'grok' && pending.get(feed.ref, cardId) === undefined) {
         const request = feed.grok?.pending.get(cardId);
         if (!feedCurrent(feed) || request === undefined || feed.grok === undefined) return { applied: false, state: current };
         const time = at();
@@ -4152,7 +4172,11 @@ export function createFeedService(
       commit(feed, { state: { ...feed.state, permissionMode: mode }, changes: [] });
     },
 
-    interrupt(ref) {
+    interrupt(ref, client) {
+      if (requireLocalGuestOwner(ref, client)) {
+        guestPtyWriter(deps.pty)(ref, ESC);
+        return;
+      }
       if (sessionOf(ref).provider === 'grok') {
         // The ACP runtime of Windows cancels through its own method.
         if (deps.pty.get(ref)?.grokTerminal !== true) throw new HostError('conflict', 'Cancel the active Grok ACP prompt instead');

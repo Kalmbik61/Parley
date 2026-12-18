@@ -8,6 +8,13 @@ export type SetupIntent = 'install' | 'rollback' | 'remove';
 
 export type SetupAuthInput = { kind: 'key'; file: string } | { kind: 'agent' } | { kind: 'password' };
 
+/**
+ * The SSH parameters the person chose for a Relay address (G40): host, port, user and the auth method with the
+ * name of the selected key file. Holds no secrets; the key file of a not-yet-chosen key may be an empty string
+ * only in a suggestion.
+ */
+export type RelayConnection = { host: string; port: number; user: string; auth: SetupAuthInput };
+
 /** What the form sends. Validated in main before anything is connected (`input.ts`). */
 export interface RelaySetupRequest {
   host: string;
@@ -16,7 +23,17 @@ export interface RelaySetupRequest {
   auth: SetupAuthInput;
   secrets: { password?: string; passphrase?: string; sudoPassword?: string };
   domain?: string;
+  /** Omitted: preserve the installed setting; a new installation defaults to off. */
+  guestMode?: 'off' | 'hosted' | 'external';
+  /** Exact canonical HTTPS origin, required only for external. */
+  guestOrigin?: string;
   intent: SetupIntent;
+  /**
+   * G40: act on the Relay already recorded at this exact `host[:port]` address instead of choosing a new one.
+   * `link` attaches this server after a verified read, `update` refreshes it in place. Install intent only;
+   * no domain (the address is fixed) and, for `link`, no guest fields.
+   */
+  existing?: { action: 'link' | 'update'; address: string };
 }
 
 export interface RelayPlanStepView {
@@ -50,6 +67,8 @@ export interface RelayPlanView {
   address: string | null;
   proxy: { snippet: string; certificateHint: string } | null;
   web: RelayPlanWeb | null;
+  /** G41: the plan changes nothing (exact match) — the run button is not offered. */
+  unchanged?: boolean;
 }
 
 export type RelaySetupPhase =
@@ -64,14 +83,35 @@ export type RelaySetupPhase =
   | { phase: 'running' }
   /** Installed, but the page behind the proxy has to be set up by the person; «Check» finishes. */
   | { phase: 'proxy-pending'; address: string; snippet: string; certificateHint: string }
-  | { phase: 'done'; address: string; configured: boolean }
+  /** G40: an existing server was attached to the saved address without a run. */
+  | { phase: 'linked'; address: string }
+  | { phase: 'done'; address: string; configured: boolean; warning?: string }
   | { phase: 'removed'; docker: 'kept' }
   | { phase: 'failed'; step: string | null; message: string }
   /** The person cancelled (not an error). `step` is where the run stopped; `health` → «Check» tests again. */
   | { phase: 'cancelled'; step: string | null; message: string };
 
+/** G40/G41: what the settings card knows about the configured Relay without opening SSH. */
+export interface RelayInfo {
+  /** The bridge's current `host[:port]` Relay address, `null` when none is configured. */
+  address: string | null;
+  /** This build carries a published, pinned relay image (install and update are reachable). */
+  published: boolean;
+  /** A verified local test image permits updating an existing Relay only. */
+  preview?: boolean;
+  /** The saved SSH profile for `address`, `null` when the server was never attached. */
+  profile: RelayConnection | null;
+  /** Validated guess from the wizard log for `address`, `null` when there is none. */
+  suggestion: RelayConnection | null;
+  guestMode: 'hosted' | 'external' | 'off' | 'unknown';
+  /** Allowed guest page origins for `external`, empty otherwise. */
+  guestOrigins: string[];
+}
+
 export interface RelaySetupCalls {
   keys: { params: Record<string, never>; result: { files: string[]; agent: boolean } };
+  /** G40: local data at once; with `verify` also a public HTTPS probe (no SSH, no cookies). */
+  info: { params: { verify?: boolean }; result: RelayInfo };
   begin: { params: RelaySetupRequest; result: RelaySetupPhase };
   trust: { params: Record<string, never>; result: RelaySetupPhase };
   provide: { params: { passphrase?: string; sudoPassword?: string }; result: RelaySetupPhase };
@@ -86,7 +126,7 @@ export interface RelaySetupCalls {
   dismiss: { params: Record<string, never>; result: null };
 }
 export type RelaySetupCallName = keyof RelaySetupCalls;
-export const RELAY_SETUP_CALL_NAMES: readonly RelaySetupCallName[] = ['keys', 'begin', 'trust', 'provide', 'plan', 'run', 'check', 'cancel', 'state', 'dismiss'];
+export const RELAY_SETUP_CALL_NAMES: readonly RelaySetupCallName[] = ['keys', 'info', 'begin', 'trust', 'provide', 'plan', 'run', 'check', 'cancel', 'state', 'dismiss'];
 
 /** Progress of the relay image download: layers always, bytes when the Docker Engine API reports them. */
 export interface RelayPullProgress {

@@ -199,12 +199,19 @@ describe('узкие исключения добровольно введённ�
     line: "proxy: { domains: ['api.anthropic.com'], via: 'env' },",
   };
 
+  /** Согласовано лидом в задаче G56: список доменов прокси гостевой песочницы, запроса нет. */
+  const guestProxyDomains = {
+    file: 'packages/host/src/guest/adapters.ts',
+    rule: 'API провайдеров',
+    line: "anthropic: ['api.anthropic.com'], openai: ['api.openai.com', 'chatgpt.com'], google: ['generativelanguage.googleapis.com'],",
+  };
+
   it('новые исключения — только согласованные строки GLM', () => {
     expect(
       FRAME_EXCEPTIONS.filter((item) => GLM_RULES.includes(item.rule)).map(
         ({ file, rule, line }) => ({ file, rule, line }),
       ),
-    ).toEqual([...approved, ownAdapterNames, ownTokenDomain]);
+    ).toEqual([...approved, ownAdapterNames, ownTokenDomain, guestProxyDomains]);
   });
 
   it('own-adapter.ts: имена переменных разрешены точной строкой, присвоение значения ключа — находка (12.5)', () => {
@@ -323,6 +330,8 @@ describe('исключения рамки: statusline.ts среди них бо�
       'packages/host/src/own-sandbox/probes.ts | учётные данные агентов',
       'packages/host/src/own-sandbox/probes.ts | учётные данные агентов',
       'packages/host/src/own-sandbox/probes.ts | запись в каталоги агентов',
+      'packages/host/src/guest/adapters.ts | API провайдеров',
+      'packages/host/src/guest/claude-login.ts | учётные данные агентов',
     ]);
     for (const exception of FRAME_EXCEPTIONS) {
       expect(exception.reason, exception.file).not.toBe('');
@@ -629,7 +638,7 @@ describe('рамочный тест репозитория (тест 6)', () => 
         'packages/core/src/codex/discover.ts:10',
         'packages/core/src/codex/discover.ts:9',
         'packages/core/src/providers.ts:20',
-        'packages/core/src/providers.ts:369',
+        'packages/core/src/providers.ts:374',
         'packages/core/src/work/mcp-config.ts:245',
         // Комментарии обнаружения MCP (план реестра MCP 2026-12-04): описания источников `.claude.json`
         // и `.codex/config.toml`; сами пути читателей — в FRAME_EXCEPTIONS.

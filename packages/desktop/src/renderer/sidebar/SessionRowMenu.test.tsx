@@ -60,6 +60,13 @@ afterEach(() => {
 });
 
 describe('SessionRowMenu — пункты', () => {
+  it('shows guest access only for a guest session, including a closed one', () => {
+    renderMenu(makeSession('s-01', 'guest', { guest: { state: 'closed' }, lifecycle: 'closed' }));
+    expect(screen.getByText('Guest access…')).toBeTruthy();
+    cleanup();
+    renderMenu(makeSession('s-02', 'ordinary'));
+    expect(screen.queryByText('Guest access…')).toBeNull();
+  });
   it('Copy worktree path — только у сессии со своим worktree, в буфер путь worktree', () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
@@ -531,5 +538,29 @@ describe('SessionRowMenu — пауза агентов в браузере', () 
     expect(screen.queryByText('Pause agents')).toBeNull();
     fireEvent.click(screen.getByText('Resume agents'));
     expect(panelPaused).toHaveBeenCalledWith(KEY, 'session:s-01', false);
+  });
+});
+
+
+describe('G27 guest lifecycle menu', () => {
+  it('resumes a completed guest through the owner method', async () => {
+    const resume = vi.fn().mockResolvedValue({ ref: { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' } });
+    bridge.guest.resume = resume;
+    renderMenu(makeSession('s-01', 'guest', { guest: { state: 'closed' }, lifecycle: 'active' }));
+    fireEvent.click(screen.getByText('Resume'));
+    await act(async () => {});
+    expect(resume).toHaveBeenCalledWith({ ref: { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' } });
+    expect(bridge.calls.some(call => call.method === 'sessions.resume')).toBe(false);
+  });
+  it.each(['prepared', 'shared', 'revoked'] as const)('offers Finish without ordinary Stop, Resume or Close while %s', async state => {
+    const finish = vi.fn().mockResolvedValue({ state: 'closed', result: { state: 'empty' }, continuation: { available: false } });
+    bridge.guest.finish = finish;
+    renderMenu(makeSession('s-01', 'guest', { guest: { state }, lifecycle: 'active' }));
+    expect(screen.queryByText('Stop')).toBeNull();
+    expect(screen.queryByText('Resume')).toBeNull();
+    expect(screen.queryByText('Close…')).toBeNull();
+    fireEvent.click(screen.getByText('Finish'));
+    await act(async () => {});
+    expect(finish).toHaveBeenCalledWith({ ref: { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' } });
   });
 });

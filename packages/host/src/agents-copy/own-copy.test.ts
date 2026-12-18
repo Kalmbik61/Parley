@@ -569,6 +569,15 @@ describe('publishBranch: секреты запуска (Р12, задача 12.4)
     expect((await run.publish()).status).toBe('published');
   });
 
+  it('обязательный файл секретов при гостевой публикации нельзя пропустить', async () => {
+    const f = await fixture();
+    const run = await captured(f, { 'fix.txt': 'fixed\n' });
+    const input = { projectPath: f.projectPath, gitDir: run.copy.gitDir, commit: run.commit, branch: 'guest/synthetic', recordId: 'bd-7', attempt: 1, requireSecretsFile: true };
+    await rejectsWith(publishBranch(input), 'bad-input');
+    await rejectsWith(publishBranch({ ...input, secretsFile: run.secretsFile }), 'bad-input');
+    expect(await f.git(f.projectPath, 'for-each-ref', 'refs/heads/guest', 'refs/parley')).toBe('');
+  });
+
   it('файл секретов — ссылка или с жёсткой ссылкой: отказ bad-input, а не молчаливый пропуск', async () => {
     const f = await fixture();
     const run = await captured(f, { 'fix.txt': 'fixed\n' });

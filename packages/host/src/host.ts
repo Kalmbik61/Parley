@@ -8,10 +8,10 @@ import { createRecipeStarter } from './recipes/start-recipe.js';
 import { AGENT_SWARMS_PATH, createSwarmEndpoint } from './agent/swarm-endpoint.js';
 import { AGENT_ATTEMPTS_PATH, createAttemptsEndpoint } from './agent/attempts-endpoint.js';
 import { hostToolContext, mapChangeSignal, turnBoundarySource } from './agent/tool-context.js';
-import { isOwnSessionRef, refuseOwnSessions } from './agent/own-guard.js';
+import { isRestrictedSessionRef, refuseOwnSessions } from './agent/own-guard.js';
 import type { IncomingMessage } from 'node:http';
 import { createToolsEndpoint } from './agent/tools-endpoint.js';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, chmod, link, rename, rm, writeFile } from 'node:fs/promises';
 import type { Socket } from 'node:net';
 import os from 'node:os';
@@ -82,6 +82,13 @@ import {
 import { createTelegramService } from './telegram/service.js';
 import { createHostContext } from './context.js';
 import type { Handler, HostContext, RequestInfo } from './context.js';
+import { createGuestAccess } from './guest/access.js';
+import { createGuestPreview } from './guest/preview.js';
+import { createGuestConversation } from './guest/conversation.js';
+import { createGuestLifecycle, guestCopyPath } from './guest/lifecycle.js';
+import { recoverPreparedGuestSessions } from './guest/session.js';
+import { createGuestStore, findGuestSession, isGuestSession } from '@parley/core';
+import { guestPtyWriter } from './pty/pty-manager.js';
 import { createHostServer } from './server.js';
 import { HostError } from './errors.js';
 import { createLog } from './log.js';
@@ -115,6 +122,7 @@ import { createGlmCheckService } from './limits/glm-check.js';
 import type { GlmCheckOptions } from './limits/glm-check.js';
 import { startOwnSandboxCheck, type OwnSandboxCheckOptions } from './own-sandbox/check.js';
 import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxGate } from './own-sandbox/run.js';
+import { createGuestInteractiveRuntime } from './guest/interactive.js';
 import { createAuthService } from './providers/auth-service.js';
 import type { AuthServiceOptions } from './providers/auth-service.js';
 import { createCustomCheckService } from './providers/custom-check.js';
@@ -138,7 +146,7 @@ import { createKimiNativeSession } from './kimi/native-session.js';
 import { kimiStartupDialog } from './kimi/native-screen.js';
 import { createKimiAuth } from './providers/kimi-auth.js';
 import { createProcessMonitor } from './pty/process-monitor.js';
-import { createSender } from './pty/send.js';
+import { createGuestSender, createSender } from './pty/send.js';
 import { createFeedService } from './feed/feed-service.js';
 import { ensureCodexHookLauncher } from './feed/codex-hook-launcher.js';
 import { createBacklogService } from './backlog/backlog-service.js';
@@ -221,6 +229,9 @@ import { createRouter } from './notifications/router.js';
 import { createNotificationStore } from './notifications/store.js';
 
 export interface HostOptions {
+  guestRuntime?: SessionsFeedOptions['guestRuntime'];
+  /** Synthetic G07 transport fixture only; never supplied by RPC or user configuration. */
+  guestPreparedFixture?: { verify(ref: import('@parley/protocol').SessionRef): void | Promise<void> };
   home?: string;
   idleMs?: number;
   helloTimeoutMs?: number;
@@ -896,6 +907,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   );
   // One hook handler chain: the HTTP hook receiver and the OpenCode event bridge (spec 2026-11-12, 4.4) both feed it.
   const dispatchHook = (request: HookRequest): void => {
+      guestRuntime.onHook?.(request.ref, request.body);
       if (feedService.refuseScheduledHook(request)) return;
       if (activityService.waitingForScheduledStartup(request.ref)) {
         const provider = ptyManager.get(request.ref)?.provider;
@@ -929,6 +941,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       // Запуск общей песочницы `own`: журнал за процесс CLI пишет хост — до разбора лентой, строки по порядку прихода.
       if (request.journal === true || (request.body.hook_event_name === 'Notification'
         && promptSession(request.ref)?.scheduledAgent === true)) void hookJournal.append(request.ref, request.body);
+      if (guestRuntime.hasRun?.(request.ref) === true) {
+        guestConversation.onHook(request.ref, request.body);
+        if (findGuestSession(request.ref)) guestLifecycle.onTurnChanged(request.ref);
+        feedService.onHook(request);
+        return;
+      }
       void qwenBinding.onHook(request);
       readyJournal.onHook(request.ref);
       try {
@@ -954,7 +972,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     onSignedIn: (serverId) => toolsEndpoint.mcpServerChanged(serverId),
   });
   // Прямые маршруты канала проверяют запись сессии. В `/agent/tools` это делает исполнитель инструментов.
-  const ownGuard = { authenticate: (req: IncomingMessage) => browserEndpoint.authenticate(req), isOwn: isOwnSessionRef };
+  const ownGuard = { authenticate: (req: IncomingMessage) => browserEndpoint.authenticate(req), isOwn: isRestrictedSessionRef };
   const hookServer = createHookServer({
     log,
     onHook: dispatchHook,
@@ -1179,6 +1197,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const ownLogins = createHeldLogins({
     root: path.join(paths.dir, 'own-login'), context: ownLoginContext, log: handle.context.log, ...options.ownSandbox?.logins,
   });
+  const guestRuntime = options.guestRuntime ?? createGuestInteractiveRuntime({ gate: ownSandboxGate, logins: ownLogins,
+    ...(options.ownSandbox?.userHome === undefined ? {} : { home: options.ownSandbox.userHome }),
+    ...(options.ownSandbox?.prepare === undefined ? {} : { prepare: options.ownSandbox.prepare }),
+  });
   handle.context.onShutdown(async () => ownLogins.stop());
   sessionsService = createSessionsService(
     handle.context,
@@ -1220,6 +1242,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       deferFirst: (ref, pid, text) => wakeService.deferFirst(ref, pid, text),
       providerVersions,
       ownSandbox: { ...options.ownSandbox, gate: ownSandboxGate },
+      guestRuntime,
       signedIn: accountSignedIn,
       codexHookCommand: codexHookCommandOnce,
       packetHook: packetHookOnce,
@@ -1337,10 +1360,81 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   handle.context.onShutdown(async () => compactionService?.stop());
 
   // Один отправитель на хост: окно (`pty.send`) и помощник делят «свой Enter в полёте» по сессии.
+  const isGuest = (ref: SessionRef): boolean => {
+    const session = promptSession(ref);
+    return ptyManager.get(ref)?.guest === true || (session !== undefined && isGuestSession(session));
+  };
+  const guestSender = createGuestSender({ pty: ptyManager, activity: activityService, wake: wakeService, isGuest,
+    canDeliver: (ref, input) => { guestAccessRef.current?.refresh(); return guestConversation.canDeliver(ref, input.id); },
+    switching: ref => sessionsService.exclusive.held(ref) });
+  const guestConversation = createGuestConversation({
+    send: (ref, input) => {
+      if (guestRuntime.canSend?.(ref) === undefined) return guestSender(ref, input);
+      guestAccessRef.current?.refresh();
+      if (ptyManager.get(ref)?.guest !== true || !isGuest(ref) || !guestConversation.canDeliver(ref, input.id)) return Promise.resolve('refused');
+      return guestRuntime.send?.(ref, input) ?? Promise.resolve('refused');
+    },
+    canSend: ref => guestRuntime.canSend?.(ref) ?? guestSender.ready(ref),
+    ownerName: () => 'Owner',
+    agentName: ref => promptSession(ref)?.label || 'Agent',
+    containsSecret: (ref, bytes) => guestRuntime.containsSecret?.(ref, bytes) === true,
+    protectedSuffix: (ref, bytes) => guestRuntime.protectedSuffixBytes?.(ref, bytes) ?? 0,
+    hasRun: ref => guestRuntime.hasRun?.(ref) !== false,
+    agentState: ref => guestRuntime.agentStatus?.(ref)?.state,
+    onError: (ref, error) => log.warn('Guest conversation queue failed', { ref, error: String(error) }),
+  });
+  // Settings validation can revoke persisted routes during access construction.
+  const guestAccessRef: { current?: ReturnType<typeof createGuestAccess> } = {};
+  const guestPreview = createGuestPreview({ gate: ownSandboxGate, ...(options.ownSandbox?.userHome === undefined ? {} : { home: options.ownSandbox.userHome }) });
+  handle.context.onShutdown(() => guestPreview.stopAll());
+  let guestRecoveryReady = options.guestPreparedFixture !== undefined;
+  let guestRecoveryPending = !guestRecoveryReady;
+  const guestLifecycle = createGuestLifecycle({
+    refs: () => worksService.snapshot().entries.flatMap(entry => entry.map.sessions.flatMap(session => {
+      const ref = findGuestSession({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id });
+      return ref ? [ref] : [];
+    })),
+    copyPath: guestCopyPath,
+    cleanup(ref) {
+      guestAccessRef.current?.closeRoutes(ref);
+      void guestPreview.stop(ref).catch(() => log.warn('Guest preview cleanup incomplete', { ref }));
+      guestConversation.cleanupAttachments(ref, { allDrafts: true });
+    },
+    stopWriters: async ref => { await guestPreview.stop(ref); await sessionsService.stopGuestWriters(ref); },
+    canContinue(ref) {
+      const handle = ptyManager.get(ref);
+      const turn = createGuestStore(ref).turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome));
+      const ownerDraft = turn?.author.kind === 'owner' && ['sending', 'submitted'].includes(turn.outcome);
+      return handle?.guest === true && (!handle.hasDraft() || ownerDraft) && guestRuntime.hasRun?.(ref) === true && guestRuntime.isReady(ref);
+    },
+    interrupt(ref, id) {
+      const turn = guestConversation.currentTurn(ref);
+      if (turn?.id !== id || turn.author.kind !== 'guest' || turn.promptId === null || turn.outcome !== 'submitted'
+        || ptyManager.get(ref)?.guest !== true || guestRuntime.hasRun?.(ref) !== true) return 'not-active';
+      guestPtyWriter(ptyManager)(ref, '\x03');
+      return 'requested';
+    },
+  });
+  activityService.onChange(ref => { if (isGuest(ref)) guestConversation.onReady(ref); });
+  ptyManager.on('output', ref => { if (isGuest(ref)) guestConversation.onReady(ref); });
+  const unlinkGuestCodexSignal = ptyManager.on('signal', (ref, signal) => {
+    if (isGuest(ref)) guestRuntime.onCodexSignal?.(ref, signal);
+  });
+  handle.context.onShutdown(async () => unlinkGuestCodexSignal());
+  const guestSend: Handler<'pty.send'> = async (params, request) => {
+    if (request.client.role !== undefined || !params.submit || params.intent !== undefined) throw new HostError('conflict', 'Guest Chat requires an ordinary local message');
+    await sessionsService.verifyGuest(params.ref);
+    const ref = findGuestSession(params.ref);
+    if (!ref) throw new HostError('conflict', 'Guest Chat is unavailable');
+    const result = await guestConversation.request(ref, { type: 'chat.send', clientMsgId: randomUUID(), text: params.text, attachmentIds: [] });
+    if (result.type !== 'chat.ack') throw new HostError('conflict', 'Guest Chat could not accept this message');
+    return { inserted: true, submitted: true, reason: null };
+  };
   const send = createSender({
     pty: ptyManager,
     activity: activityService,
     wake: wakeService,
+    isGuest,
     switching: (ref: SessionRef) => sessionsService.exclusive.held(ref),
     kimiSendTarget: kimiNative.sendTarget,
     grokSubmit: grok.submit,
@@ -1952,6 +2046,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     processMonitor,
     browserAgent: browserEndpoint,
     send,
+    isGuest,
+    guestSend,
     kimiAllowRaw: kimiNative.allowRaw,
     assistant: assistantService,
     assistantRequests,
@@ -2012,7 +2108,14 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   }
   health.start();
   handle.context.onShutdown(async () => health.stop());
+  // Нечитаемая база остаётся в прежнем режиме диагностики: гостевые маршруты нельзя загружать или выдавать.
+  const guestAccess = migration.unreadable === null ? createGuestAccess({ preview: guestPreview, sessions: sessionsService, lifecycle: guestLifecycle, agent: ref => guestRuntime.agentStatus?.(ref), recoveryReady: () => guestRecoveryReady, recoveryPending: () => guestRecoveryPending, ...(options.guestPreparedFixture === undefined ? { conversation: guestConversation } : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) }) : undefined;
+  if (guestAccess) {
+    guestAccessRef.current = guestAccess;
+    handle.context.onShutdown(async () => guestAccess.stop());
+  }
   const server = createHostServer({
+    ...(guestAccess ? { guestAccess } : {}),
     context: handle.context,
     token,
     helloTimeoutMs,
@@ -2145,6 +2248,33 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // пустая таблица иначе сошла бы за «работ нет» и окно не показало бы причину (`works-unreadable`).
   const worksFailure = migration.unreadable ?? startFailure;
   if (worksFailure === null) {
+    if (options.guestPreparedFixture === undefined) {
+      let recovered = true;
+      try { await recoverPreparedGuestSessions(worksService.snapshot().entries); }
+      catch (error) {
+        recovered = false;
+        log.error('guest preparation recovery incomplete; copies retained', { error: String(error) });
+      }
+      try {
+        await guestPreview.recover(worksService.snapshot().entries.flatMap(entry => entry.map.sessions.flatMap(session => {
+          const ref = findGuestSession({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id });
+          return ref ? [ref] : [];
+        })));
+      } catch (error) {
+        recovered = false;
+        log.error('guest preview recovery incomplete; access remains closed', { error: String(error) });
+      }
+      // A broken copy must not keep the other guest grants from being revoked.
+      try {
+        await guestLifecycle.recover();
+      }
+      catch (error) {
+        recovered = false;
+        log.error('guest recovery incomplete; access remains closed', { error: String(error) });
+      }
+      guestRecoveryReady = recovered;
+      guestRecoveryPending = false;
+    }
     // Журналы хуков спящих и закрытых сессий сжимаются здесь: сверка живости прошла, а читателей журнала (список
     // прерванных ниже, служба активности и будильник позже) ещё нет — позиции их массивов события не сдвинутся. Срок
     // ограничен `JOURNAL_ROTATE_BUDGET_MS`, остаток доберётся следующий старт.
@@ -2183,6 +2313,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       log.warn('board dispatcher: start failed', { error: String(error) });
     }
   } else {
+    guestRecoveryPending = false;
     // Первое чтение отказало (битый works-index.json — спека 10, «Карта повреждена»): сбой не
     // фатален — хост остаётся, отказывается от снимка и показывает ошибку, а не падает в цикл
     // перезапусков окна. Снимок замораживается пустым (наблюдатели закрыты): ответ методов снимка

@@ -39,7 +39,9 @@ export type OwnSignalRoute =
   /** HTTP-хуки Qwen из системного файла настроек запуска (`own-qwen.ts`, 12.9); в журнал сессии их дописывает хост. */
   | 'qwen-hook'
   /** Журнал Kimi (`wire.jsonl`) в `state`: запуск `-p` хуков не зовёт (12.8). */
-  | 'kimi-wire';
+  | 'kimi-wire'
+  /** Guest ACP child: Host projects authenticated conversation events, never terminal output. */
+  | 'guest-acp';
 
 /** Файл входа CLI: копия (не ссылка) из настоящего дома человека в `state` (Р4). */
 export interface OwnLoginFile {

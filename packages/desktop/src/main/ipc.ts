@@ -1,7 +1,7 @@
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createParleyMd, sharedProjectPaths } from '@parley/core';
-import { AGENT_LIMITS, DECISION_FILE_NAME, METHODS, NOTIFICATIONS, SHARED_FILE_PATH, progressResult, FEED_PROGRESS_RETRY_AFTER_MAX_MS, WORKS_SYNC_PAGE_BYTES } from '@parley/protocol';
+import { guestOwnerMethodSchemas, AGENT_LIMITS, DECISION_FILE_NAME, METHODS, NOTIFICATIONS, SHARED_FILE_PATH, progressResult, FEED_PROGRESS_RETRY_AFTER_MAX_MS, WORKS_SYNC_PAGE_BYTES } from '@parley/protocol';
 import type { MethodName, NotificationName, Result } from '@parley/protocol';
 import type { BrowserWindow, IpcMain, NativeTheme, Session, WebContents } from 'electron';
 import { clampNoteText } from '../shared/app-note.js';
@@ -13,6 +13,7 @@ import { ownerOfKey, parseViewport } from '../shared/browser-panels.js';
 import type { AgentOpenTabResult, AgentPageRegistration, ContextInput, PageCommand, PageInputEvent, SavedContext } from '../shared/browser-types.js';
 import type { BrowserOwner } from '../shared/layout-types.js';
 import type { Appearance, UiFile } from '../shared/ui-types.js';
+import { createSavedContexts } from './browser/context-files.js';
 import { DropTooLargeError, importDropImage } from './drops.js';
 import { HostError } from './host-connection.js';
 import type { HostConnection } from './host-connection.js';
@@ -275,6 +276,8 @@ export interface RegisterIpcOptions {
   isDark: () => boolean;
   /** Окно острова (спека 2026-10-12): от него `host:call` пропускает только `ISLAND_METHODS`. */
   isIslandSender?: (sender: unknown) => boolean;
+  /** Current owner window, independent of the browser service mode. */
+  mainWindow?: () => WebContents | null;
   /** Есть ли живое окно острова — для `notify.ts` главного окна (`app:island-active`). */
   islandActive?: () => boolean;
   /** Отчёт окна: callback проверяет текущие main webContents/main frame и форму данных. */
@@ -318,7 +321,7 @@ export interface RegisterIpcOptions {
   answerClose: (sender: WebContents, answer: CloseAnswer) => void;
   /** Мост встроенного браузера (кусок 9.1, спека 12.5). */
   browser: {
-    /** webContents.fromId(id) ?? null; мост пускает только живого гостя webview раздела BROWSER_PARTITION. */
+    /** webContents.fromId(id) ?? null; мост пускает только живого гостя раздела BROWSER_PARTITION или панели гостевой сессии. */
     fromId(id: number): WebContents | null;
     /** Сессия раздела BROWSER_PARTITION: clearData и сверка раздела гостя. */
     session: Pick<Session, 'clearStorageData' | 'clearCache'>;
@@ -349,6 +352,10 @@ export interface RegisterIpcOptions {
       mainWindow(): WebContents | null;
       /** Гость — страница сервиса из реестра: такого мост `browser:*` пускает наравне с `<webview>`. */
       isPage(webContentsId: number): boolean;
+      /** Владелец сам открыл адрес в панели (адресная строка, новая вкладка): у гостевой сессии он открыт и участнику. */
+      ownerOpened(workKey: string, target: { owner: BrowserOwner } | { pageId: string }, url: string): Promise<void>;
+      /** Живые профили панелей гостевых сессий: их страницы мост пускает, а clear-data чистит. */
+      guestSessions(): ReadonlyArray<Pick<Session, 'clearStorageData' | 'clearCache'>>;
       /** Работа удалена вместе с раскладкой: её страницы забываются. */
       removeWork(workKey: string): void;
       /** Остаются страницы только этих работ. */
@@ -478,17 +485,17 @@ function pageArea(value: unknown): { width: number; height: number } | null {
 const FIND_TIMEOUT_MS = 2000;
 
 /**
- * Гость моста `browser:*`: целый id, живой, тип `webview` или страница сервиса из реестра, раздел — наша сессия. Иначе
- * `bad_request`: DevTools главного окна и гостя чужого раздела рендерер не откроет.
+ * Гость моста `browser:*`: целый id, живой, тип `webview` или страница сервиса из реестра, раздел — наша сессия, а у
+ * страницы сервиса — ещё и профиль панели гостевой сессии. Иначе `bad_request`: DevTools главного окна и гостя чужого
+ * раздела рендерер не откроет.
  */
 function browserGuest(browser: RegisterIpcOptions['browser'], id: unknown): WebContents {
   const contents = Number.isInteger(id) ? browser.fromId(id as number) : null;
-  if (
-    contents === null ||
-    contents.isDestroyed() ||
-    (contents.getType() !== 'webview' && browser.pages?.isPage(contents.id) !== true) ||
-    contents.session !== (browser.session as unknown)
-  ) {
+  if (contents === null || contents.isDestroyed()) throw new HostError('bad_request', `not a browser guest: ${String(id)}`);
+  const page = browser.pages?.isPage(contents.id) === true;
+  const ownProfile =
+    contents.session === (browser.session as unknown) || (page && (browser.pages?.guestSessions() as readonly unknown[]).includes(contents.session));
+  if ((contents.getType() !== 'webview' && !page) || !ownProfile) {
     throw new HostError('bad_request', `not a browser guest: ${String(id)}`);
   }
   return contents;
@@ -571,6 +578,26 @@ export function registerIpc(options: RegisterIpcOptions): void {
     browser,
     tts,
   } = options;
+
+  const guestMethods = {
+    previewStatus: 'guest.preview.status', previewStart: 'guest.preview.start', previewStop: 'guest.preview.stop',
+    availability: 'guest.sessions.availability', create: 'guest.sessions.create',
+    status: 'guest.sessions.status', finish: 'guest.sessions.finish', resume: 'guest.sessions.resume',
+    invite: 'guest.invite.create', replace: 'guest.invite.replace',
+    inviteStatus: 'guest.invite.status', revoke: 'guest.invite.revoke', request: 'guest.chat.request',
+  } as const;
+  for (const [name, method] of Object.entries(guestMethods)) {
+    ipcMain.handle(`guest:${name}`, withIpcError(async (rawEvent, params, ...extra) => {
+      const event = rawEvent as { sender?: WebContents; senderFrame?: unknown };
+      const owner = options.mainWindow?.();
+      if (!owner || owner.isDestroyed() || event.sender !== owner || event.senderFrame !== owner.mainFrame) {
+        throw new HostError('bad_request', 'Guest owner methods require the main Desktop frame');
+      }
+      const parsed = guestOwnerMethodSchemas[method].safeParse(params);
+      if (extra.length || !parsed.success) throw new HostError('bad_request', 'Invalid guest request');
+      return connection.callGuest(method, parsed.data);
+    }));
+  }
 
   const progressSent = new WeakMap<object, number>();
   const mailPending = new Set<object>();
@@ -1095,9 +1122,19 @@ export function registerIpc(options: RegisterIpcOptions): void {
   );
 
   // Файл-контекст браузера (спека браузера 3.6): форма — до записи; снимок и имя проверяет saveContextFile.
+  const savedContexts = createSavedContexts();
   ipcMain.handle(
     'browser:save-context',
-    withIpcError(async (_event, input: unknown) => browser.saveContext(parseContextInput(input))),
+    withIpcError(async (event, input: unknown) => {
+      const saved = await browser.saveContext(parseContextInput(input));
+      savedContexts.remember((event as { sender: { id: number } }).sender.id, saved);
+      return saved;
+    }),
+  );
+  // Байты своего файла-контекста — черновику гостевой сессии; другие пути отклоняются.
+  ipcMain.handle(
+    'browser:read-context',
+    withIpcError(async (event, filePath: unknown) => savedContexts.read((event as { sender: { id: number } }).sender.id, filePath)),
   );
 
   // Аннотации (спека браузера 4.7): тот же страж гостя, что у выбора; метки — проверенной формы.
@@ -1128,8 +1165,10 @@ export function registerIpc(options: RegisterIpcOptions): void {
   ipcMain.handle(
     'browser:clear-data',
     withIpcError(async () => {
-      await browser.session.clearStorageData();
-      await browser.session.clearCache();
+      for (const profile of [browser.session, ...(browser.pages?.guestSessions() ?? [])]) {
+        await profile.clearStorageData();
+        await profile.clearCache();
+      }
       // Выборы клиентского сертификата «для сайта» (файл main): стираются вместе с данными раздела. Выбор, на который Chromium
       // уже ответил в этом запуске, он помнит до перезапуска — сбросить его нельзя.
       await browser.clientCert.clear();
@@ -1297,6 +1336,14 @@ export function registerIpc(options: RegisterIpcOptions): void {
     if (!isValidWorkKey(workKey)) throw new HostError('bad_request', 'invalid work key');
     return { pages: browser.pages, workKey };
   };
+  /** Отказ клетки команду владельца не отменяет: страница загрузится или получит отказ сети. */
+  const noteOwnerAddress = async (pages: NonNullable<RegisterIpcOptions['browser']['pages']>, workKey: string, target: Parameters<typeof pages.ownerOpened>[1], url: string): Promise<void> => {
+    try {
+      await pages.ownerOpened(workKey, target, url);
+    } catch (error) {
+      console.warn('[parley] failed to open the owner address to the guest', error);
+    }
+  };
   const checkedPageId = (value: unknown): string => {
     if (!isServicePageId(value)) throw new HostError('bad_request', 'invalid page id');
     return value;
@@ -1335,6 +1382,8 @@ export function registerIpc(options: RegisterIpcOptions): void {
       const owner = checkedOwner(ownerKey);
       const page = parseNewPage(rawPage);
       if (page === null) throw new HostError('bad_request', 'invalid page');
+      // Клетка расширяется до загрузки, иначе свой же адрес владельца получил бы отказ.
+      await noteOwnerAddress(pages, workKey, { owner }, page.url);
       return pages.human.open(workKey, owner, page);
     }),
   );
@@ -1354,6 +1403,7 @@ export function registerIpc(options: RegisterIpcOptions): void {
       const id = checkedPageId(pageId);
       const command = parsePageCommand(rawCommand);
       if (command === null) throw new HostError('bad_request', 'invalid page command');
+      if (command.kind === 'navigate') await noteOwnerAddress(pages, workKey, { pageId: id }, command.url);
       return pages.human.command(workKey, id, command);
     }),
   );

@@ -1,9 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildPlan, decideLayout, relayAddress, sslipName } from './plan.js';
+import { buildPlan, buildUpdatePlan, decideLayout, relayAddress, sslipName } from './plan.js';
 import { holderOf, parseContainers, parseEnv, parseListeners, parseOsRelease, type ContainerInfo, type Listener, type ProbeResult } from './probe.js';
-import { CADDYFILE, COMPOSE_CADDY, proxySnippet } from './templates.js';
+import { CADDYFILE, COMPOSE_CADDY, caddyBlockAppend, caddySiteFile, nginxSiteFile, managedFiles, renderEnv, sha256, proxySnippet, type EnvValues } from './templates.js';
 
 const IMAGE = 'ghcr.io/kalmbik61/parley-relay@sha256:' + 'a'.repeat(64);
 
@@ -257,5 +259,273 @@ describe('templates', () => {
   });
   it('the apache snippet proxies WebSocket upgrades', () => {
     expect(proxySnippet('apache', 9000).snippet).toContain('ws://127.0.0.1:9000/v1/');
+  });
+});
+
+
+describe('in-place Relay updates (G41a)', () => {
+  const values: EnvValues = { mode: 'caddy', domain: 'relay.example.com', image: IMAGE,
+    httpPort: 80, httpsPort: 9443, proxyPort: 18787, guestMode: 'off' };
+  const oldImage = 'parley-relay:previous';
+  function installed(v: EnvValues = values, legacy = false): ProbeResult {
+    const files = managedFiles(v);
+    const withoutGuests = (text: string) => text.split('\n').filter((l) => !l.includes('RELAY_GUEST_') && !l.startsWith('# Guest sessions')).join('\n');
+    const env = legacy ? withoutGuests(renderEnv(v)) : renderEnv(v);
+    const p = probe({ docker: true, compose: true, install: parseEnv(env), installFiles: {
+      env, compose: legacy ? withoutGuests(files[0]!.content) : files[0]!.content,
+      caddyfile: files.find((f) => f.name === 'Caddyfile')?.content ?? null, web: null,
+    } });
+    if (v.webRuntime !== undefined) {
+      const kind = v.mode === 'caddy-site' ? 'caddy' : 'nginx';
+      const foreign = { ...container('web', 'other', [80, 443]), id: 'b'.repeat(64), networks: v.network ? [v.network] : [] };
+      const docker = v.webRuntime === 'docker';
+      const upstream = docker ? 'parley-relay:8787' : `127.0.0.1:${v.proxyPort}`;
+      const site = kind === 'nginx' ? nginxSiteFile(v.domain, v.webRuntime, v.acmePort ?? null, v.httpsPort)
+        : v.webEdit === 'block' ? 'other.example.com { respond "other" }\n' + caddyBlockAppend('other.example.com { respond "other" }\n', v.domain, upstream)
+        : caddySiteFile(v.domain, upstream);
+      const main = v.webEdit === 'block' ? site : 'import /etc/caddy/conf.d/*.caddy\n';
+      p.containers = docker ? [foreign] : [];
+      p.installFiles!.web = site;
+      p.web = { holder: docker ? { kind: 'container', container: foreign } : { kind: 'process', names: [kind] }, kind, runtime: v.webRuntime,
+        container: docker ? { id: foreign.id, name: 'web', network: v.network! } : null,
+        config: { host: v.webEdit === 'block' ? v.webFile! : '/srv/web/Caddyfile', container: '/etc/caddy/Caddyfile' },
+        caddyfile: { text: main, sha256: sha256(main) }, admin: '127.0.0.1:2019',
+        include: { hostDir: '/srv/web', containerDir: '/etc/caddy/conf.d', suffix: '.caddy' },
+        ours: v.webEdit === 'block' ? { kind: 'block' } : { kind: 'file', hostPath: v.webFile!, sha256: sha256(site) },
+        ipv6: false, nameClash: false, reasons: [], blockers: [] };
+    }
+    return p;
+  }
+  const update = (p: ProbeResult, extra = {}) => buildUpdatePlan({ probe: p, address: 'relay.example.com:9443', image: IMAGE, ...extra });
+  describe('shared Caddy with a Relay network alias (G45)', () => {
+    const guestLines = '      RELAY_GUEST_MODE: ${RELAY_GUEST_MODE:-off}\n      RELAY_GUEST_ORIGINS: ${RELAY_GUEST_ORIGINS:-}\n';
+    const compose = `services:
+  relay:
+    image: \${RELAY_IMAGE:?set RELAY_IMAGE}
+    restart: unless-stopped
+    environment:
+      TRUST_PROXY: "1"
+    volumes:
+      - relay-data:/data
+    expose:
+      - "8787"
+    networks:
+      shared:
+        aliases:
+          - parley-relay
+volumes:
+  relay-data:
+networks:
+  shared:
+    name: shared_stack_default
+    external: true
+`;
+    function shared(text = compose): ProbeResult {
+      const p = installed({ ...values, image: oldImage }, true);
+      p.installFiles!.compose = text;
+      p.installFiles!.caddyfile = null;
+      return p;
+    }
+    it.each([
+      ['', true, false, 'shared', 'shared_stack_default'],
+      ['# Shared proxy\n\n', false, false, 'edge', 'edge_stack_default'],
+      ['# Keep this comment:      TRUST_PROXY: "1"\n', true, false, 'shared', 'shared_stack_default'],
+      ['\n  # Keep these comments\n\n', true, true, 'shared', 'shared_stack_default'],
+      ['', false, true, 'edge', 'edge_stack_default'],
+    ] as const)('applies the original compose exactly (%j, newline=%s, guests=%s, %s, %s)', (prefix, newline, guests, key, name) => {
+      let original = prefix + compose.replaceAll('shared:', `${key}:`).replace('shared_stack_default', name);
+      if (!newline) original = original.slice(0, -1);
+      if (guests) original = original.replace('      TRUST_PROXY: "1"\n', '      TRUST_PROXY: "1"\n' + guestLines);
+      const expected = guests ? original : original.replace('\n      TRUST_PROXY: "1"\n', '\n      TRUST_PROXY: "1"\n' + guestLines);
+      const p = shared(original);
+      const built = update(p, { guestMode: 'hosted' });
+      expect(built).toMatchObject({ blocked: null, mode: 'caddy', address: 'relay.example.com:9443', guestOrigins: ['https://relay.example.com:9443'] });
+      expect(built.steps.map((s) => s.id)).toEqual(['image', 'files', 'start']);
+      expect(built.steps.find((s) => s.id === 'start')!.commands[0]!.run).toBe('docker compose --project-directory /opt/parley-relay up -d --no-deps --pull never relay');
+      expect(built.notes.join(' ')).toMatch(/external proxy.*unchanged/i);
+      expect(built.notes.join(' ')).toContain('/ and /assets/');
+      const commands = built.steps.flatMap((s) => s.commands.map((c) => c.run)).join('\n');
+      expect(commands).not.toMatch(/systemctl|docker restart|docker exec|remove-orphans|down/);
+      const command = built.steps.find((s) => s.id === 'files')!.commands[0]!;
+      const script = Buffer.from(/printf %s '([^']+)'/.exec(command.run)![1]!, 'base64').toString();
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'relay-alias-update-'));
+      try {
+        writeFileSync(path.join(dir, '.env'), p.installFiles!.env);
+        writeFileSync(path.join(dir, 'compose.yml'), original);
+        const apply = () => execFileSync('sh', ['-c', script.replaceAll('/opt/parley-relay', dir)], { stdio: 'pipe' });
+        apply();
+        expect(readFileSync(path.join(dir, 'compose.yml'), 'utf8')).toBe(expected);
+        expect(readFileSync(path.join(dir, 'previous/compose.yml'), 'utf8')).toBe(original);
+        expect(readFileSync(path.join(dir, 'previous/.env'), 'utf8')).toBe(p.installFiles!.env);
+        expect(existsSync(path.join(dir, 'Caddyfile'))).toBe(false);
+        expect(existsSync(path.join(dir, 'previous/Caddyfile'))).toBe(false);
+        const env = readFileSync(path.join(dir, '.env'), 'utf8');
+        expect(parseEnv(env)).toMatchObject({ RELAY_IMAGE: IMAGE, RELAY_GUEST_MODE: 'hosted', RELAY_GUEST_ORIGINS: 'https://relay.example.com:9443' });
+        const again = { ...p, install: parseEnv(env), installFiles: { ...p.installFiles!, env, compose: expected } };
+        expect(update(again, { guestMode: 'hosted' })).toMatchObject({ blocked: null, unchanged: true, steps: [] });
+        expect(() => apply()).toThrow();
+        expect(readFileSync(path.join(dir, 'previous/compose.yml'), 'utf8')).toBe(original);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+    it.each([
+      compose + '# trailing edit\n',
+      compose + '\n',
+      compose.replace('  relay:', '  other:'),
+      compose.replace('    restart:', '    ports:\n      - "8787:8787"\n    restart:'),
+      compose.replace('volumes:\n  relay-data:', 'volumes:\n  other-data:\n  relay-data:'),
+      compose.replace('services:\n', 'services:\n  other:\n    image: other\n'),
+      compose.replace('parley-relay\n', 'parley-relay\n          - other\n'),
+      compose.replace('parley-relay', 'other'),
+      compose.replace('shared:\n    name:', 'other:\n    name:'),
+      compose.replaceAll('shared:', 'host:'),
+      compose.replace('shared_stack_default', 'bridge'),
+      compose.replace('shared_stack_default', 'none'),
+      compose.replace('shared_stack_default', 'host'),
+      compose.replaceAll('shared:', '${NETWORK}:'),
+      compose.replace('shared_stack_default', '${NETWORK}'),
+      compose.replace('shared_stack_default', 'bad/name'),
+      compose.replace('external: true', 'external: false'),
+      compose.replace('    expose:', '    extra_hosts:\n      - "other:127.0.0.1"\n    expose:'),
+      compose.replace('      TRUST_PROXY: "1"', '      TRUST_PROXY: "1"\n      RELAY_GUEST_MODE: ${RELAY_GUEST_MODE:-off}'),
+      compose.replace('      TRUST_PROXY: "1"\n', '      TRUST_PROXY: "1"\n' + guestLines.replace(':-off', ':-hosted')),
+    ])('blocks other compose edits (%#)', (text) => {
+      expect(update(shared(text))).toMatchObject({ steps: [], blocked: expect.any(String) });
+    });
+    it.each(['RELAY_MODE=proxy', 'RELAY_MODE=', 'RELAY_NETWORK=shared_stack_default', 'RELAY_WEB_RUNTIME=docker',
+      'RELAY_WEB_FILE=/srv/web/Caddyfile', 'RELAY_WEB_EDIT=block', 'RELAY_ACME_PORT=18080'])('blocks conflicting flags: %s', (line) => {
+      const p = shared();
+      const key = line.split('=')[0]!;
+      p.installFiles!.env = p.installFiles!.env.replace(new RegExp(`^${key}=.*\\n`, 'm'), '') + line + '\n';
+      p.install = parseEnv(p.installFiles!.env);
+      expect(update(p)).toMatchObject({ steps: [], blocked: expect.any(String) });
+    });
+    it('blocks the alias layout with a local Caddyfile or implicit mode', () => {
+      const local = shared(); local.installFiles!.caddyfile = CADDYFILE;
+      const implicit = shared(); implicit.installFiles!.env = implicit.installFiles!.env.replace('RELAY_MODE=caddy\n', '');
+      implicit.install = parseEnv(implicit.installFiles!.env);
+      for (const p of [local, implicit]) expect(update(p)).toMatchObject({ steps: [], blocked: expect.any(String) });
+    });
+  });
+  it.each(['active command', 'unsupported OS', 'unknown architecture'] as const)('blocks updates after a recheck finds %s', (state) => {
+    for (const image of [IMAGE, oldImage]) {
+      const p = installed({ ...values, image });
+      if (state === 'active command') p.activeCommand = { id: 'image-1' };
+      else if (state === 'unsupported OS') p.os = parseOsRelease('ID=alpine\nVERSION_ID=3.20\n');
+      else p.arch = null;
+      const built = update(p);
+      expect(built.blocked).toMatch(state === 'active command' ? /still running/i : /unsupported/i);
+      expect(built.steps).toEqual([]);
+      expect(built.unchanged).not.toBe(true);
+    }
+  });
+  it('does nothing for an exact match, including nonstandard ports', () => {
+    expect(update(installed())).toMatchObject({ blocked: null, unchanged: true, steps: [], address: 'relay.example.com:9443', guestOrigins: [] });
+  });
+  it('upgrades old managed Docker-network Caddy without touching its server or address', () => {
+    const v: EnvValues = { ...values, image: oldImage, mode: 'caddy-site', network: 'original_web',
+      webRuntime: 'docker', webFile: '/srv/web/parley-relay.caddy', webEdit: 'file' };
+    const p = installed(v, true);
+    const built = update(p, { guestMode: 'hosted' });
+    expect(built.blocked).toBeNull();
+    expect(built).toMatchObject({ address: 'relay.example.com:9443', mode: 'caddy-site', guestOrigins: ['https://relay.example.com:9443'] });
+    expect(built.steps.map((s) => s.id)).toEqual(['image', 'files', 'start']);
+    const commands = built.steps.flatMap((s) => s.commands.map((c) => c.run)).join('\n');
+    expect(commands).not.toMatch(/systemctl|docker restart|docker exec|remove-orphans|down|apt-get/);
+    expect(built.steps.find((s) => s.id === 'start')!.commands[0]!.run).toContain('up -d --no-deps --pull never parley-relay');
+    expect(built.notes.join(' ')).toMatch(/brief.*disconnect/i);
+    expect(built.notes.join(' ')).not.toMatch(/pair.*again/i);
+  });
+  it('preserves every external and additional hosted origin by default', () => {
+    for (const guestMode of ['external', 'hosted'] as const) {
+      const guestOrigins = ['https://relay.example.com:9443', 'https://guest.example.com:9444'];
+      const built = update(installed({ ...values, image: oldImage, guestMode, guestOrigins }));
+      expect(built).toMatchObject({ blocked: null, guestMode, guestOrigins });
+    }
+  });
+  it('preserves external origins when the form resubmits the same mode without an origin', () => {
+    const guestOrigins = ['https://one.example.com', 'https://two.example.com'];
+    expect(update(installed({ ...values, guestMode: 'external', guestOrigins }), { guestMode: 'external' })).toMatchObject({ unchanged: true, guestOrigins });
+  });
+  it('refuses absent installations, mismatched addresses and manual file changes', () => {
+    const changed = installed(); changed.installFiles!.compose += '# manual change\n';
+    const unknownEnv = installed(); unknownEnv.installFiles!.env += 'ADMIN_SECRET=synthetic-secret\n';
+    for (const p of [probe(), changed, unknownEnv]) {
+      const built = update(p);
+      expect(built.blocked).toBeTruthy(); expect(built.steps).toEqual([]);
+      expect(JSON.stringify(built)).not.toContain('synthetic-secret');
+    }
+    expect(update(installed(), { address: 'different.example.com' }).steps).toEqual([]);
+  });
+  it.each([
+    { mode: 'caddy-site', webRuntime: 'host', webFile: '/srv/web/parley-relay.caddy', webEdit: 'file' },
+    { mode: 'caddy-site', webRuntime: 'host', webFile: '/srv/web/Caddyfile', webEdit: 'block' },
+    { mode: 'nginx-acme', webRuntime: 'host', webFile: '/srv/web/parley-relay.conf', webEdit: 'file', acmePort: 28080 },
+    { mode: 'nginx-acme', webRuntime: 'docker', webFile: '/srv/web/parley-relay.conf', webEdit: 'file', network: 'saved_web' },
+  ] as const)('preserves managed $mode ($webRuntime, $webEdit) and blocks edited sites', (topology) => {
+    const p = installed({ ...values, ...topology, image: oldImage }, true);
+    const built = update(p, { guestMode: 'hosted' });
+    expect(built).toMatchObject({ blocked: null, mode: topology.mode, address: 'relay.example.com:9443', guestOrigins: ['https://relay.example.com:9443'] });
+    expect(built.steps.map((s) => s.id)).toEqual(['image', 'files', 'start']);
+    expect(built.steps.flatMap((s) => s.commands.map((c) => c.show)).join(' ')).not.toMatch(/systemctl|docker restart|nginx -s|caddy reload|remove-orphans/);
+    expect(update(installed({ ...values, ...topology }))).toMatchObject({ unchanged: true, steps: [] });
+    p.installFiles!.web += '# manual edit\n';
+    expect(update(p).blocked).toBeTruthy();
+  });
+  it('writes only changed files, snapshots originals and rejects drift before writing', () => {
+    const p = installed({ ...values, image: oldImage }, true);
+    const built = update(p, { guestMode: 'hosted' });
+    const command = built.steps.find((s) => s.id === 'files')!.commands[0]!;
+    const encoded = /printf %s '([^']+)'/.exec(command.run)![1]!;
+    const script = Buffer.from(encoded, 'base64').toString();
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'relay-update-'));
+    try {
+      const apply = () => execFileSync('sh', ['-c', script.replaceAll('/opt/parley-relay', dir)], { stdio: 'pipe' });
+      writeFileSync(path.join(dir, '.env'), p.installFiles!.env);
+      writeFileSync(path.join(dir, 'compose.yml'), p.installFiles!.compose);
+      writeFileSync(path.join(dir, 'Caddyfile'), p.installFiles!.caddyfile!);
+      apply();
+      expect(readFileSync(path.join(dir, 'previous/.env'), 'utf8')).toBe(p.installFiles!.env);
+      expect(readFileSync(path.join(dir, 'previous/compose.yml'), 'utf8')).toBe(p.installFiles!.compose);
+      expect(readFileSync(path.join(dir, 'Caddyfile'), 'utf8')).toBe(p.installFiles!.caddyfile);
+      const env = readFileSync(path.join(dir, '.env'), 'utf8');
+      expect(parseEnv(env)).toMatchObject({ RELAY_IMAGE: IMAGE, RELAY_HTTPS_PORT: '9443', RELAY_PROXY_PORT: '18787',
+        RELAY_GUEST_MODE: 'hosted', RELAY_GUEST_ORIGINS: 'https://relay.example.com:9443' });
+      const updated = probe({ ...p, install: parseEnv(env), installFiles: { ...p.installFiles!, env, compose: readFileSync(path.join(dir, 'compose.yml'), 'utf8') } });
+      expect(update(updated, { guestMode: 'hosted' })).toMatchObject({ unchanged: true, steps: [] });
+      expect(() => apply()).toThrow();
+      expect(readFileSync(path.join(dir, 'previous/.env'), 'utf8')).toBe(p.installFiles!.env);
+      expect(readdirSync(dir).some((f) => f.startsWith('.update.'))).toBe(false);
+      const rollback = buildPlan({ intent: 'rollback', probe: { ...updated, previous: p.install }, decision: decideLayout(updated), name: values.domain, image: IMAGE });
+      expect(rollback.blocked).toBeNull();
+      for (const c of rollback.steps.find((s) => s.id === 'restore')!.commands) execFileSync('sh', ['-c', c.run.replaceAll('/opt/parley-relay', dir)]);
+      expect(readFileSync(path.join(dir, '.env'), 'utf8')).toBe(p.installFiles!.env);
+      expect(readFileSync(path.join(dir, 'compose.yml'), 'utf8')).toBe(p.installFiles!.compose);
+      expect(existsSync(path.join(dir, 'previous/.env'))).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('keeps saved hosted origins in their original order', () => {
+    const guestOrigins = ['https://additional.example.com', 'https://relay.example.com:9443'];
+    expect(update(installed({ ...values, guestMode: 'hosted', guestOrigins }))).toMatchObject({ unchanged: true, guestOrigins });
+  });
+  it('turns guests off only on explicit request', () => {
+    const p = installed({ ...values, guestMode: 'external', guestOrigins: ['https://guest.example.com'] });
+    expect(update(p, { guestMode: 'off' })).toMatchObject({ blocked: null, guestMode: 'off', guestOrigins: [] });
+    expect(update(p)).toMatchObject({ unchanged: true, guestMode: 'external', guestOrigins: ['https://guest.example.com'] });
+  });
+  it('keeps manual loopback proxy ports and provides the hosted routing change', () => {
+    const p = installed({ ...values, mode: 'proxy', image: oldImage });
+    const built = update(p, { guestMode: 'hosted' });
+    expect(built).toMatchObject({ blocked: null, mode: 'proxy', address: 'relay.example.com:9443' });
+    expect(built.proxy?.snippet).toContain('location / {');
+    expect(built.proxy?.snippet).toContain('127.0.0.1:18787');
+    expect(built.steps.find((s) => s.id === 'start')!.commands[0]!.run).toContain('--pull never relay');
+  });
+  it.each(['RELAY_MODE=unknown', 'RELAY_HTTPS_PORT=443;id', 'RELAY_NETWORK=../../bad', 'RELAY_IMAGE=$(id)', 'RELAY_GUEST_ORIGINS=https://bad.example/path'])('rejects untrusted server values: %s', (line) => {
+    const p = installed();
+    const key = line.split('=')[0]!;
+    p.installFiles!.env = p.installFiles!.env.replace(new RegExp('^' + key + '=.*$', 'm'), line);
+    if (!p.installFiles!.env.includes(line)) p.installFiles!.env += line + '\n';
+    p.install = parseEnv(p.installFiles!.env);
+    expect(update(p).blocked).toBeTruthy();
   });
 });

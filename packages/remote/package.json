@@ -23,6 +23,7 @@
     "zod": "^4.5.4"
   },
   "devDependencies": {
+    "@parley/host": "workspace:*",
     "@parley/relay": "workspace:*",
     "@types/ws": "^8.5.12",
     "@parley/remote-client": "workspace:*"

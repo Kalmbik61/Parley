@@ -11,6 +11,8 @@ import { reapOwnSandbox } from './own-reaper.js';
 import type { OwnReapResult } from './own-reaper.js';
 
 export interface PtyLaunch {
+  /** Host-owned process boundary: input only through the conversation or local permission writer. */
+  guest?: true;
   /** Interactive stock Kimi shared by the host sender and native Terminal. */
   kimiNative?: boolean;
   /** Native Grok TUI, only after the host has released its ACP owner. */
@@ -52,6 +54,11 @@ export interface ExitInfo {
 
 export interface PtyProcess {
   pid: number;
+  /**
+   * Процесс зарегистрирован без настоящего экрана (структурированный гостевой адаптер): байтов терминала нет,
+   * OSC-сигналов не будет — хост не должен ждать их срок экрана старта. Настоящий PTY этой метки не имеет.
+   */
+  headless?: true;
   write(data: string): void;
   resize(cols: number, rows: number): void;
   kill(signal?: NodeJS.Signals): void;

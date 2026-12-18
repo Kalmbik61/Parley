@@ -66,6 +66,7 @@ async function runStep(
   // A cancel during the check: nothing has been changed yet, the step does not start.
   if (cancel.requested) return 'stopped';
   for (const [index, command] of step.commands.entries()) {
+    const stdinFile = step.id === 'preview' && 'stdinFile' in command && typeof command.stdinFile === 'string' ? command.stdinFile : undefined;
     events.line(step.id, `$ ${command.show.split('\n')[0] ?? ''}`);
     // The image step turns the download stream into progress events instead of a wall of JSON lines.
     const pull =
@@ -76,13 +77,13 @@ async function runStep(
           })
         : null;
     const id = `${step.id}-${index + 1}`;
-    live.command = step.interruptible === true ? id : null;
+    live.command = step.interruptible === true && stdinFile === undefined ? id : null;
     let result;
     try {
       result = await shell.run(command.run, {
         sudo: true,
         onLine: pull !== null ? pull.feed : (text) => events.line(step.id, text),
-        detach: id,
+        ...(stdinFile !== undefined ? { stdinFile } : { detach: id }),
       });
     } finally {
       live.command = null;

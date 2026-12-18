@@ -9,7 +9,7 @@
  * Упавшего гостя заменяет только переход агента (задача 1.6b, `PageRestart`): прочие операции получают отказ, а не
  * молча перезагруженную страницу.
  */
-import type { WebContents } from 'electron';
+import type { Session, WebContents } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { viewportSize } from '../../shared/browser-devtools.js';
 import { ownerKey, ownerOfKey, PAGE_LEASE_MS } from '../../shared/browser-panels.js';
@@ -21,6 +21,7 @@ import type { PageRestart } from './agent-ops.js';
 import { accessiblePage, byAgentId, entitled, noPage, pageEmpty, pageKey, panelKey, type PageRecord, type PageRegistry } from './agent-pages.js';
 import { originOf, type BasicAuth } from './basic-auth.js';
 import type { Emulation } from './emulation.js';
+import type { GuestPanelProfiles } from './guest-panel-profiles.js';
 import type { PageHost, ServicePage } from './page-host.js';
 import type { PageStore, StoredPage } from './page-store.js';
 
@@ -38,6 +39,10 @@ export const PAGES_BUSY = 'All browser pages Parley can keep loaded are in use. 
 /** Отказ операции на упавшей странице: поднимает её только переход. */
 export const pageCrashed = (id: string): string => `Page ${id} crashed: load it again with browser_navigate (reload: true, or a url), or close it with browser_close.`;
 export { pageEmpty };
+/** Отказ агенту в панели гостевой сессии: её профиль общий с гостем. */
+export const GUEST_PANEL = 'This is the browser of a guest session: the guest shares it with the human, so agents cannot use it.';
+export const GUEST_UNKNOWN =
+  'The host could not say whether this panel belongs to a guest session (it is unavailable or does not know the session), so agents cannot use it until the host answers.';
 
 /** Размер страницы без временного размера снимка: `viewport`, иначе последний размер показанной области, иначе `DEFAULT_PAGE_SIZE` (Р7). */
 export function pageSize(page: Pick<StoredPage, 'viewport' | 'size'>): { width: number; height: number } {
@@ -54,6 +59,8 @@ export interface ServicePagesDeps {
   loadMs?: number;
   /** Предел живых страниц; по умолчанию `SERVICE_LIVE_PAGES`. */
   livePages?: number;
+  /** Профили панелей гостевых сессий; нет поля — все страницы в разделе обычного браузера. */
+  profiles?: Pick<GuestPanelProfiles, 'session' | 'known'>;
   /** Страница просит окно (Р15, задача 1.7). */
   popup?(record: PageRecord, url: string): void;
   favicon?(record: PageRecord, dataUrl: string): void;
@@ -84,6 +91,8 @@ export interface ServicePages extends PageRegistry {
    * создание гостя без адреса — нет: он нужен только этой операции.
    */
   ensureLive(record: PageRecord, signal: AbortSignal, restart?: PageRestart): Promise<void>;
+  /** Панель гостевой сессии, закрытая для агентов. Сессия, про которую ещё не спрашивали, тоже закрыта. */
+  guestDenial(workKey: string, owner: BrowserOwner): string | null;
   /** «Загружена заново»: истина один раз после оживления, затем ложь. */
   takeReloaded(record: PageRecord): boolean;
   /** Операция агента на странице: аренда `PAGE_LEASE_MS` считается от неё, время запоминается и у панели. */
@@ -95,6 +104,8 @@ export interface ServicePages extends PageRegistry {
   /** Окно показывает страницу в панели (каналы — задача 2.1). */
   setShown(workKey: string, pageId: string, shown: boolean): void;
   setHumanBusy(workKey: string, pageId: string, busy: boolean): void;
+  /** Страницу смотрит приглашённый участник: до вызова возвращённой функции она не выгружается. */
+  hold(workKey: string, pageId: string): () => void;
   /** Уничтожает гостя; запись страницы в хранилище остаётся. */
   unload(workKey: string, pageId: string): void;
   /**
@@ -191,6 +202,9 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
   const livePages = deps.livePages ?? SERVICE_LIVE_PAGES;
   /** Ключ — работа и страница. */
   const entries = new Map<string, Entry>();
+  /** Сколько участников смотрят страницу: ключ — работа и страница. */
+  const holds = new Map<string, number>();
+  const held = ({ workKey, pageId }: PageRecord): boolean => holds.has(pageKey(workKey, pageId));
   /** Последняя операция агента на панели: ключ — работа и хозяин. */
   const agentTimes = new Map<string, number>();
   /** Когда окну в последний раз сообщили об операции агента в панели: ключ — работа и хозяин. */
@@ -261,6 +275,12 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
   }
 
   const isPaused = (workKey: string, owner: BrowserOwner): boolean => store.panels(workKey)[ownerKey(owner)]?.paused === true;
+  /** Почему панель закрыта для агента как гостевая; `null` — не закрыта. */
+  const guestDenial = (workKey: string, owner: BrowserOwner): string | null => {
+    if (deps.profiles === undefined || owner.kind !== 'session') return null;
+    const guest = deps.profiles.known(workKey, owner.sessionId);
+    return guest === false ? null : guest === true ? GUEST_PANEL : GUEST_UNKNOWN;
+  };
 
   const recordOf = (webContentsId: number): PageRecord | null =>
     [...entries.values()].find((entry) => entry.record.webContentsId === webContentsId)?.record ?? null;
@@ -287,7 +307,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     prune();
     for (const entry of entries.values()) {
       const { guest, loading, record } = entry;
-      if (guest === null || loading !== null || record.visible || now() - entry.usedAt < PAGE_LEASE_MS) continue;
+      if (guest === null || loading !== null || record.visible || held(record) || now() - entry.usedAt < PAGE_LEASE_MS) continue;
       // Страницы, открытые человеком, по сроку не выгружаются — только по нужде в месте.
       if (store.page(record.workKey, record.pageId)?.page.openedBy !== 'agent') continue;
       const { contents } = guest;
@@ -302,7 +322,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     prune();
     const occupied = [...entries.values()].filter((entry) => entry.guest !== null || entry.loading !== null);
     if (occupied.length < livePages) return;
-    const idle = occupied.filter((entry) => entry.loading === null && !entry.record.visible && now() - entry.usedAt >= PAGE_LEASE_MS);
+    const idle = occupied.filter((entry) => entry.loading === null && !entry.record.visible && !held(entry.record) && now() - entry.usedAt >= PAGE_LEASE_MS);
     const [oldest] = idle.sort((a, b) => a.usedAt - b.usedAt);
     if (oldest === undefined) throw new AgentOpError('tab_not_loaded', PAGES_BUSY);
     drop(oldest);
@@ -378,9 +398,15 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     /** Гость этого вызова — для значка: значок прежнего гостя в состояние страницы не идёт. */
     let own: ServicePage | null = null;
     let guest: ServicePage;
+    let profile: Session | null = null;
     try {
+      // Профиль — до гостя: страница гостевой сессии не должна существовать в разделе основного браузера даже пустой.
+      if (deps.profiles !== undefined && record.owner.kind === 'session') profile = await deps.profiles.session(record.workKey, record.owner.sessionId);
+      // Пока хост отвечал, страницу могли выгрузить или закрыть.
+      if (stop.aborted || removed()) throw lost();
       guest = await deps.host.create({
         size,
+        ...(profile === null ? {} : { guest: { session: profile, navigationAllowed: () => true } }),
         popup: (url) => deps.popup?.(record, url),
         favicon: (dataUrl) => {
           deps.favicon?.(record, dataUrl);
@@ -390,7 +416,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
         },
       });
     } catch (error) {
-      throw failed(error);
+      throw error instanceof AgentOpError ? error : failed(error);
     }
     if (stop.aborted || removed() || guest.contents.isDestroyed()) {
       guest.destroy();
@@ -403,7 +429,8 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     watch(entry, guest);
     deps.changed?.(record);
     // Оба шага — до адреса: пара нужна уже первому запросу, а размер — первой вёрстке.
-    deps.basicAuth?.claimPage(guest.contents.id, page.id);
+    // Во временном профиле basic-auth нет: пару из адреса отдавать некому.
+    if (profile === null) deps.basicAuth?.claimPage(guest.contents.id, page.id);
     if (page.viewport !== undefined && deps.emulation !== undefined) {
       try {
         await deps.emulation.set(guest.contents.id, page.viewport, size);
@@ -524,7 +551,10 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     register: () => undefined,
     pageOf(request, agentId) {
       const record = recordsOf(workKeyOf(request.ref.projectPath, request.ref.workId)).find((candidate) => candidate.agentId === agentId);
-      return accessiblePage(request, agentId, record, isPaused);
+      const found = accessiblePage(request, agentId, record, isPaused);
+      const denial = guestDenial(found.workKey, found.owner);
+      if (denial !== null) throw new AgentOpError('access_denied', denial);
+      return found;
     },
     live(record) {
       const contents = stateOf(record)?.guest?.contents;
@@ -546,12 +576,16 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       return record;
     },
     listed(request) {
-      const records = recordsOf(workKeyOf(request.ref.projectPath, request.ref.workId))
-        .filter((record) => entitled(request, record) && !isPaused(record.workKey, record.owner))
-        .sort(byAgentId);
+      const workKey = workKeyOf(request.ref.projectPath, request.ref.workId);
+      const open = recordsOf(workKey).filter((record) => entitled(request, record) && !isPaused(record.workKey, record.owner));
+      const denials = open.map((record) => guestDenial(record.workKey, record.owner));
+      const records = open.filter((_record, index) => denials[index] === null).sort(byAgentId);
+      const note = [...new Set(denials.filter((denial) => denial !== null))].join(' ');
       // Список берётся из хранилища: пустой значит «страниц нет».
-      return { records, known: true };
+      return { records, known: true, ...(note === '' ? {} : { note }) };
     },
+
+    guestDenial,
 
     ensureLive,
     takeReloaded(record) {
@@ -578,6 +612,21 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     setHumanBusy(workKey, pageId, busy) {
       const entry = find(workKey, pageId);
       if (entry !== null) entry.record.humanBusy = busy;
+    },
+    hold(workKey, pageId) {
+      const key = pageKey(workKey, pageId);
+      holds.set(key, (holds.get(key) ?? 0) + 1);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const left = (holds.get(key) ?? 1) - 1;
+        if (left > 0) holds.set(key, left);
+        else holds.delete(key);
+        // Аренда считается от ухода участника, а не от давней операции.
+        const entry = entries.get(key);
+        if (entry !== undefined) entry.usedAt = now();
+      };
     },
     unload(workKey, pageId) {
       const entry = entries.get(pageKey(workKey, pageId));

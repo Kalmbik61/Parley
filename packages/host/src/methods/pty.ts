@@ -7,6 +7,7 @@
  * решает таблица подписок здесь (план, кусок 1.6, ревью п.3).
  */
 
+import { isGuestSession } from '@parley/core';
 import { hostText } from '../host-text.js';
 import { refKey } from '@parley/protocol';
 import type { SendResult, SessionRef } from '@parley/protocol';
@@ -16,6 +17,7 @@ import type { Handler, NotificationHandler } from '../context.js';
 import { HostError } from '../errors.js';
 import type { FeedService } from '../feed/feed-service.js';
 import type { Log } from '../log.js';
+import { ownerPtyInput } from '../pty/pty-manager.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { createSender } from '../pty/send.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
@@ -31,6 +33,9 @@ export interface PtyMethodDeps {
   log?: Log;   // журнал хоста: отброшенный медленный клиент потока (`pty.clientDropped`)
   feed?: Pick<FeedService, 'markSent'>;   // pty.send: метка отправки для журнала задержек (`feed.firstDelta`)
   send?: (params: { ref: SessionRef; text: string; submit: boolean }) => Promise<SendResult>;   // общий отправитель хоста; без него — свой
+  isGuest?: (ref: SessionRef) => boolean;
+  /** Must authenticate the local owner and append to the same journal before delivery. */
+  guestSend?: Handler<'pty.send'>;
   kimiAllowRaw?: (ref: SessionRef, data: string) => boolean;
 }
 
@@ -70,6 +75,18 @@ export function createPtyHandlers(deps: PtyMethodDeps): PtyHandlers {
       ...deps,
       ...(sessions === undefined ? {} : { switching: (ref: SessionRef) => sessions.exclusive.held(ref) }),
     });
+
+  const guest = (ref: SessionRef): boolean => {
+    if (deps.pty.get(ref)?.guest === true || deps.isGuest?.(ref) === true) return true;
+    const session = deps.works.entry(ref.projectPath, ref.workId)?.map.sessions.find(item => item.id === ref.sessionId);
+    return session !== undefined && isGuestSession(session);
+  };
+  // Клавиатура владельца в гостевом PTY (G37): только через capability менеджера —
+  // сырым `deps.pty.input` гостевой PTY по-прежнему отказывает.
+  const ownerInput = ownerPtyInput(deps.pty);
+  const localTerminal = (ref: SessionRef, request: { client: Client }): void => {
+    if (guest(ref) && request.client.role !== undefined) throw new HostError('conflict', 'Guest terminal is local only');
+  };
 
   deps.pty.on('output', (ref, data) => {
     const key = refKey(ref);
@@ -128,6 +145,7 @@ export function createPtyHandlers(deps: PtyMethodDeps): PtyHandlers {
 
   return {
     ptyAttach: async (params, request) => {
+      localTerminal(params.ref, request);
       const handle = deps.pty.get(params.ref);
       if (handle === undefined) {
         throw new HostError('not_found', hostText('noLivePty', { sessionId: params.ref.sessionId }));
@@ -159,27 +177,54 @@ export function createPtyHandlers(deps: PtyMethodDeps): PtyHandlers {
 
     // Текст экрана — данные терминала: ни в журнал, ни в ошибки он не идёт.
     // Без `rows` — весь видимый экран: вопрос на пустом экране стоит вверху, нижних строк не хватило бы.
-    ptyScreenText: async (params) => ({
-      lines: (params.rows === undefined ? deps.pty.screenText(params.ref) : deps.pty.screenText(params.ref, params.rows)) ?? [],
-    }),
+    ptyScreenText: async (params, request) => {
+      localTerminal(params.ref, request);
+      return {
+        lines: (params.rows === undefined ? deps.pty.screenText(params.ref) : deps.pty.screenText(params.ref, params.rows)) ?? [],
+      };
+    },
 
     // Отвечает после ожидания своего Enter (около enterDelayMs), исход — в SendResult.
-    ptySend: async (params, { host }) => {
-      const result = await send(params, host.log);
+    ptySend: async (params, request) => {
+      if (guest(params.ref)) {
+        if (request.client.role !== undefined || !params.submit || params.intent !== undefined || deps.guestSend === undefined) {
+          return { inserted: false, submitted: false, reason: 'blocked' };
+        }
+        return deps.guestSend(params, request);
+      }
+      const result = await send(params, request.host.log);
       // Метка для журнала задержек `feed.firstDelta`: ставится, только когда Enter дошёл; отказ и вставка без Enter агента не будят.
       if (result.submitted) deps.feed?.markSent(params.ref);
       return result;
     },
 
-    ptyInput: (params) => {
+    ptyInput: (params, request) => {
       const handle = deps.pty.get(params.ref);
+      if (guest(params.ref)) {
+        // Клавиатура владельца (G37): только живой гостевой PTY (handle.guest — флаг самого
+        // запуска, одного снимка дерева мало), локальный клиент без роли, реально подписанный
+        // на этот ref, настоящий экран (headless-процесс без терминала — нет), совпавшее
+        // непустое поколение и не отозванная/не закрытая гостевая сессия. Гость снаружи и
+        // прямые байты по-прежнему идут только через журнал (guestSend); небезопасная запись
+        // поверх вставки Host отсекает менеджер.
+        const entry = deps.works.entry(params.ref.projectPath, params.ref.workId)?.map.sessions
+          .find(item => item.id === params.ref.sessionId);
+        if (request.client.role !== undefined || handle === undefined || handle.guest !== true || handle.headless === true ||
+            typeof handle.generation !== 'string' || handle.generation === '' || handle.generation !== params.generation ||
+            (attached.get(refKey(params.ref))?.has(request.client) ?? false) !== true ||
+            (entry?.guest?.state === 'revoked' || entry?.guest?.state === 'closed')) return;
+        ownerInput(params.ref, params.data);
+        deps.activity.markSeen(params.ref);
+        return;
+      }
       if (handle === undefined || handle.generation !== params.generation ||
           (handle.provider === 'kimi' && (sessions?.exclusive.held(params.ref) === true || deps.kimiAllowRaw?.(params.ref, params.data) === false))) return;
       deps.pty.input(params.ref, params.data);
       deps.activity.markSeen(params.ref);
     },
 
-    ptyResize: (params) => {
+    ptyResize: (params, request) => {
+      if (guest(params.ref) && request.client.role !== undefined) return;
       const handle = deps.pty.get(params.ref);
       if (handle === undefined || handle.generation !== params.generation) return;
       deps.pty.resize(params.ref, params.cols, params.rows);

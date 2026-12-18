@@ -399,6 +399,43 @@ const VOICE_TELEMETRY_DECISIONS_COLUMNS = [
   ['decisions_fallback', 'INTEGER'],
 ] as const;
 
+const SCHEMA_GUEST = `
+CREATE TABLE IF NOT EXISTS guest_sessions (
+  instance_id TEXT PRIMARY KEY,
+  project_path TEXT NOT NULL, work_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'session' CHECK(kind = 'session'),
+  session_id TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'prepared' CHECK(state IN ('prepared','issued','pending','shared','revoked','closed')),
+  next_seq INTEGER NOT NULL DEFAULT 1, shared_seq INTEGER, closed_seq INTEGER,
+  result_json TEXT NOT NULL DEFAULT '{"state":"none"}',
+  UNIQUE(project_path, work_id, session_id),
+  FOREIGN KEY(project_path, work_id, kind, session_id) REFERENCES entries(project_path, work_id, kind, key) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS guest_admissions (
+  admission_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL REFERENCES guest_sessions(instance_id) ON DELETE CASCADE,
+  generation INTEGER NOT NULL, route_id TEXT NOT NULL UNIQUE, guest_name TEXT NOT NULL,
+  expires_at INTEGER NOT NULL, web_origin TEXT NOT NULL, access_epoch TEXT NOT NULL DEFAULT '', guest_key TEXT,
+  state TEXT NOT NULL CHECK(state IN ('issued','replaced','bound','revoked')),
+  UNIQUE(instance_id, generation));
+CREATE TABLE IF NOT EXISTS guest_messages (
+  instance_id TEXT NOT NULL REFERENCES guest_sessions(instance_id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL, id TEXT NOT NULL UNIQUE, sender TEXT NOT NULL, client_msg_id TEXT NOT NULL,
+  author_json TEXT NOT NULL, text TEXT NOT NULL, attachment_ids TEXT NOT NULL, reply_to TEXT,
+  queue_state TEXT NOT NULL CHECK(queue_state IN ('none','queued','running','done','cancelled','interrupted')),
+  PRIMARY KEY(instance_id, seq), UNIQUE(instance_id, sender, client_msg_id));
+CREATE TABLE IF NOT EXISTS guest_attachments (
+  instance_id TEXT NOT NULL REFERENCES guest_sessions(instance_id) ON DELETE CASCADE,
+  id TEXT NOT NULL, sender TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL CHECK(size >= 0),
+  storage_key TEXT NOT NULL, PRIMARY KEY(instance_id, id));
+CREATE TRIGGER IF NOT EXISTS guest_map_insert AFTER INSERT ON guest_sessions BEGIN
+  UPDATE entries SET json = json_set(json, '$.guest', json_object('state', NEW.state))
+    WHERE project_path = NEW.project_path AND work_id = NEW.work_id AND kind = 'session' AND key = NEW.session_id;
+  UPDATE works SET version = version + 1 WHERE project_path = NEW.project_path AND id = NEW.work_id;
+END;
+CREATE TRIGGER IF NOT EXISTS guest_map_state AFTER UPDATE OF state ON guest_sessions BEGIN
+  UPDATE entries SET json = json_set(json, '$.guest', json_object('state', NEW.state))
+    WHERE project_path = NEW.project_path AND work_id = NEW.work_id AND kind = 'session' AND key = NEW.session_id;
+  UPDATE works SET version = version + 1 WHERE project_path = NEW.project_path AND id = NEW.work_id;
+END;
+`;
+
 export const MIGRATIONS: readonly MigrationStep[] = [
   // 1: основа (`works`, `entries`).
   { version: 1, up: (db) => db.exec(SCHEMA_BASE) },
@@ -524,6 +561,37 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   { version: 23, up: ensureBoardDispatchSchema },
   // 24: явное согласие на полные права сессионного таймера; старым строкам остаётся NULL.
   { version: 24, up: ensureAgentScheduleSchema },
+  { version: 25, up: (db) => db.exec(SCHEMA_GUEST) },
+  { version: 26, up: (db) => {
+    if (!db.prepare('PRAGMA table_info(guest_messages)').all().some(row => row['name'] === 'is_public')) db.exec(`
+      ALTER TABLE guest_messages ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0 CHECK(is_public IN (0,1));
+      UPDATE guest_messages SET is_public = 1 WHERE EXISTS (SELECT 1 FROM guest_sessions s
+        WHERE s.instance_id = guest_messages.instance_id AND guest_messages.seq >= s.shared_seq
+        AND guest_messages.seq < COALESCE(s.closed_seq, 9007199254740991));
+    `);
+    db.exec(`CREATE TABLE IF NOT EXISTS guest_turns (
+      instance_id TEXT NOT NULL, message_seq INTEGER NOT NULL, id TEXT NOT NULL,
+      prompt_id TEXT, outcome TEXT NOT NULL CHECK(outcome IN ('sending','submitted','refused','unknown','done','interrupted')),
+      PRIMARY KEY(instance_id, id), UNIQUE(instance_id, prompt_id), UNIQUE(instance_id, message_seq),
+      FOREIGN KEY(instance_id, message_seq) REFERENCES guest_messages(instance_id, seq) ON DELETE CASCADE);
+    `);
+  } },
+  // 27: новый раунд гостевой сессии после Finish (G26). Граница раунда скрывает старые ходы и реплики
+  // новому гостю; результаты прошлых раундов сохраняются, а не перезаписываются.
+  { version: 27, up: (db) => {
+    if (!db.prepare('PRAGMA table_info(guest_sessions)').all().some(row => row['name'] === 'round_seq')) {
+      db.exec('ALTER TABLE guest_sessions ADD COLUMN round_seq INTEGER');
+    }
+    if (!db.prepare('PRAGMA table_info(guest_sessions)').all().some(row => row['name'] === 'previous_results_json')) {
+      db.exec("ALTER TABLE guest_sessions ADD COLUMN previous_results_json TEXT NOT NULL DEFAULT '[]'");
+    }
+  } },
+  // 28: владение Finish/Close/Resume и снимок незавершённого Resume переживают рестарт Host.
+  { version: 28, up: (db) => {
+    if (!db.prepare('PRAGMA table_info(guest_sessions)').all().some(row => row['name'] === 'operation_json')) {
+      db.exec('ALTER TABLE guest_sessions ADD COLUMN operation_json TEXT');
+    }
+  } },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

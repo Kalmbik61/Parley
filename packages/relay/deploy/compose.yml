@@ -2,6 +2,7 @@
 #   RELAY_DOMAIN=relay.example.com docker compose up -d
 # The relay port is not published: only Caddy listens on the host (80 for the certificate, 443 for the app).
 # RELAY_IMAGE, RELAY_HTTP_PORT and RELAY_HTTPS_PORT are optional; the setup wizard sets them in .env.
+# Guest sessions default to off; hosted/external require exact HTTPS RELAY_GUEST_ORIGINS.
 # The image is built from the repository root: docker build -f packages/relay/Dockerfile -t parley-relay .
 services:
   relay:
@@ -9,6 +10,8 @@ services:
     restart: unless-stopped
     environment:
       TRUST_PROXY: '1'
+      RELAY_GUEST_MODE: ${RELAY_GUEST_MODE:-off}
+      RELAY_GUEST_ORIGINS: ${RELAY_GUEST_ORIGINS:-}
     volumes:
       - relay-data:/data
     expose:

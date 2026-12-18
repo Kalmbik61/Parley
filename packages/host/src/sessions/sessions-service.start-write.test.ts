@@ -34,7 +34,7 @@ vi.mock('@parley/core', async (importOriginal) => {
   };
 });
 
-const { createWork, MapLockTimeoutError, parleyHome, readMap, transitionSession, updateMap } = await import('@parley/core');
+const { createWork, MapLockTimeoutError, parleyHome, readMap, registerPreparedGuestSession, transitionSession, updateMap } = await import('@parley/core');
 const { createPtyManager } = await import('../pty/pty-manager.js');
 const { createSessionsService } = await import('./sessions-service.js');
 
@@ -227,4 +227,11 @@ describe('launch() на живом PTY при sleeping в карте', () => {
     expect(lifecycle).toBe('sleeping');
     expect(service.live(ref)).toBe(false);
   });
+});
+
+it('a manually registered G07 row cannot resume through the ordinary production launch path', async () => {
+  const { service, ref } = await sleepingSession();
+  registerPreparedGuestSession(ref);
+  await expect(service.launch(ref, 'resume')).rejects.toThrow('Guest session unavailable');
+  expect(service.live(ref)).toBe(false);
 });

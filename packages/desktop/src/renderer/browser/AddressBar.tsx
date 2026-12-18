@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { S } from '../../shared/strings.js';
 import { paletteGone } from '../palette/documents.js';
+import { BrowserAddressInput } from './BrowserChromeParts.js';
 import { normalizeUrl } from './url.js';
 
 export interface AddressBarProps {
@@ -60,7 +61,7 @@ export function AddressBar({ url, onNavigate, autoFocus = false }: AddressBarPro
 
   return (
     <div className="relative min-w-0 flex-1">
-      <input
+      <BrowserAddressInput
         ref={inputRef}
         type="text"
         aria-label={S.browser.address}
@@ -86,7 +87,6 @@ export function AddressBar({ url, onNavigate, autoFocus = false }: AddressBarPro
         onBlur={() => {
           if (error === null) setDraft(null);
         }}
-        className="h-6 w-full min-w-0 truncate rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring aria-[invalid=true]:border-destructive"
       />
       {error === null ? null : (
         <div

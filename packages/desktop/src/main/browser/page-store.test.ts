@@ -569,6 +569,24 @@ describe('openPageStore', () => {
     });
   });
 
+  describe('источники владельца (G51, S1)', () => {
+    it('переживают перезапуск и удаление последней вкладки, уходят с панелью; чужое и повторы не пишутся', async () => {
+      const store = await open();
+      const page = added(store, 'w-01', SESSION, { url: '' });
+      expect(store.addOrigin('w-01', SESSION, 'http://localhost:5173')).toBe(true);
+      expect(store.addOrigin('w-01', SESSION, 'http://localhost:5173')).toBe(false);
+      for (const bad of ['http://localhost:5173/path', 'file:///etc', 'about:blank', 'nonsense']) expect(store.addOrigin('w-01', SESSION, bad)).toBe(false);
+      for (let port = 1; port <= 70; port++) store.addOrigin('w-02', SESSION, `http://127.0.0.1:${port}`);
+      store.remove('w-01', page.id);
+      const again = await reopen(store);
+      expect(again.origins('w-01', SESSION)).toEqual(['http://localhost:5173']);
+      expect(again.origins('w-01', ROOM)).toEqual([]);
+      expect(again.origins('w-02', SESSION)).toHaveLength(64);
+      again.dropPanel('w-01', SESSION);
+      expect((await reopen(again)).origins('w-01', SESSION)).toEqual([]);
+    });
+  });
+
   describe('запись файла', () => {
     it('два изменения подряд без ожидания оба попадают в файл', async () => {
       const store = await open();

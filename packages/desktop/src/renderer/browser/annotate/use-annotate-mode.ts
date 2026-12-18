@@ -17,8 +17,15 @@ import { annotationsContext, CONTEXT_LIMITS } from '../../../shared/context-mark
 import { decodeIpcError } from '../../../shared/ipc-error.js';
 import { errorText, S } from '../../../shared/strings.js';
 import type { ContextDraft, Delivered } from '../context/deliver.js';
-import { useBrowserStore } from '../store.js';
 import { EMPTY_ANNOTATE, pinsOf, useAnnotateStore, type AnnotationItem } from './store.js';
+
+/**
+ * Что лотку нужно от страницы. У Desktop это `ParleyBridge`, у приглашённого участника — сообщения `browser.*`: поэтому
+ * здесь нет ни остального моста, ни store окна.
+ */
+export interface AnnotateBridge {
+  browser: Pick<ParleyBridge['browser'], 'annotateStart' | 'annotateCancel' | 'annotateSync' | 'annotateCapture'>;
+}
 
 /**
  * Перерисовать метки страницы по лотку (только пункты её документа) и пометить пропавшие элементы. Ответ мог опоздать:
@@ -27,7 +34,7 @@ import { EMPTY_ANNOTATE, pinsOf, useAnnotateStore, type AnnotationItem } from '.
  * ответ прежнего документа попал бы в неё по номеру. Перенумерация в пределах одного документа (убрали строку, пока ответ
  * в пути) допускается: следующая перерисовка, её запускает смена состава лотка, исправит один кадр.
  */
-export async function syncPins(bridge: ParleyBridge, tabId: string, webContentsId: number): Promise<void> {
+export async function syncPins(bridge: AnnotateBridge, tabId: string, webContentsId: number): Promise<void> {
   const sent = useAnnotateStore.getState().tabs[tabId] ?? EMPTY_ANNOTATE;
   try {
     const positions = await bridge.browser.annotateSync(webContentsId, pinsOf(sent));
@@ -53,7 +60,7 @@ export function saveDraft(tabId: string): void {
  * убирает его только перерисовкой. Обычно её запускает смена меток лотка (эффект `useAnnotateMode`), но на смену состава
  * между двумя рендерами она не полагается: перерисовать — здесь. Готовая метка (Esc при правке) не меняется.
  */
-export async function cancelMark(bridge: ParleyBridge, tabId: string, webContentsId: number | null): Promise<void> {
+export async function cancelMark(bridge: AnnotateBridge, tabId: string, webContentsId: number | null): Promise<void> {
   const store = useAnnotateStore.getState();
   const wasNew = store.tabs[tabId]?.editing?.isNew === true;
   store.cancelEdit(tabId);
@@ -82,18 +89,23 @@ export function useAnnotateMode({
   webContentsId,
   active,
   urlRef,
+  off,
 }: {
-  bridge: ParleyBridge;
+  bridge: AnnotateBridge;
   tabId: string;
   webContentsId: number | null;
   active: boolean;
   /** Живой адрес страницы вкладки (его ведёт поверхность): метка запоминает его на момент ответа скрипта. */
   urlRef: { readonly current: string };
+  /** Выключить режим: Esc на странице, отказ, предел меток. */
+  off(): void;
 }): void {
+  const offRef = useRef(off);
+  offRef.current = off;
   useEffect(() => {
     if (!active || webContentsId === null) return undefined;
     let alive = true;
-    const off = (): void => useBrowserStore.getState().update(tabId, { mode: 'off' });
+    const off = (): void => offRef.current();
     void (async () => {
       while (alive) {
         // Редактор открыт — страница не взводится, пока он не закрыт. Ждать надо в начале витка, а не в конце: ✎ «выкл — вкл»
@@ -156,7 +168,7 @@ export function useAnnotateMode({
 }
 
 export interface AnnotationsToChat {
-  bridge: ParleyBridge;
+  bridge: AnnotateBridge;
   tabId: string;
   webContentsId: number | null;
   pageUrl: string;

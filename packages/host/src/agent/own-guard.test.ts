@@ -16,6 +16,7 @@ import {
   createWork,
   readBoardItems,
   readStoredMap,
+  replaceStoredMap,
   transitionSession,
   updateMap,
   type ToolLaunch,
@@ -24,7 +25,7 @@ import type { SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hostText } from '../host-text.js';
 import { createBrowserEndpoint } from './browser-endpoint.js';
-import { isOwnSessionRef, refuseOwnSessions } from './own-guard.js';
+import { isRestrictedSessionRef, refuseOwnSessions } from './own-guard.js';
 import { AGENT_SESSIONS_PATH, createSessionEndpoint } from './session-endpoint.js';
 import { AGENT_BROWSER_PATH } from './browser-endpoint.js';
 import { hostToolContext } from './tool-context.js';
@@ -71,7 +72,7 @@ async function boot() {
       hostToolContext(ref, launch, { providerRows: async () => [], onWorksChange: () => () => {} }),
     log,
   });
-  const guard = { authenticate: (req: Parameters<typeof registry.authenticate>[0]) => registry.authenticate(req), isOwn: isOwnSessionRef };
+  const guard = { authenticate: (req: Parameters<typeof registry.authenticate>[0]) => registry.authenticate(req), isOwn: isRestrictedSessionRef };
   const routes: Record<string, (req: Parameters<typeof registry.handle>[0], res: Parameters<typeof registry.handle>[1]) => void> = {
     [AGENT_SESSIONS_PATH]: refuseOwnSessions((req, res) => sessions.handle(req, res), guard),
     [AGENT_BROWSER_PATH]: refuseOwnSessions((req, res) => registry.handle(req, res), guard),
@@ -109,6 +110,46 @@ async function boot() {
 }
 
 const CREATE = { provider: 'claude', label: 'Peer', task: 'Implement' };
+
+describe('гостевая запись на маршрутах канала агента', () => {
+  it('не возвращает сохранённый ответ прямого метода после появления гостевой метки', async () => {
+    const { post, tokens } = await boot();
+    const request = { op: 'call', launch: {}, name: 'get_map', args: {}, callId: 'replayed-map' };
+    expect(JSON.parse((await post(AGENT_TOOLS_PATH, tokens.plain, request)).body)).toMatchObject({ ok: true, result: { content: expect.any(Array) } });
+    await updateMap(project, workId, (map) => {
+      map.sessions.find((session) => session.id === 's-02')!.guest = { state: 'revoked' };
+    });
+    const replay = JSON.parse((await post(AGENT_TOOLS_PATH, tokens.plain, request)).body);
+    expect(replay).toMatchObject({ ok: true, result: { isError: true } });
+    expect(replay.result.content[0].text).toContain('guest');
+  });
+
+  it.each([
+    { guestLaunch: { version: 1, copyId: 'copy-test', base: 'a'.repeat(40) } },
+    { guest: { state: 'shared' } },
+    { guestLaunch: null },
+    { guest: false },
+  ])('запрещает инструменты, создание сессий и браузер при %j', async (marker) => {
+    const { post, callTool, tokens, create } = await boot();
+    // Исполнитель уже закэширован, но решение всегда следует за текущей записью.
+    expect((await callTool(tokens.plain, 'get_map', {})).isError).toBe(false);
+    const map = readStoredMap(project, workId);
+    Object.assign(map.sessions.find((session) => session.id === 's-02')!, marker);
+    replaceStoredMap(project, workId, map);
+    for (const launch of [{}, { toolProfile: 'short' as const }, { toolProfile: 'own' as const }]) {
+      const listed = JSON.parse((await post(AGENT_TOOLS_PATH, tokens.plain, { op: 'list', launch })).body);
+      expect(listed).toMatchObject({ ok: true, result: { tools: [] } });
+      for (const name of ['get_map', 'search_history', 'mcp_call', 'report', 'check_inbox', 'backlog_list']) {
+        const result = await callTool(tokens.plain, name, {}, launch);
+        expect(result.isError, name).toBe(true);
+        expect(result.text, name).toContain('guest');
+      }
+    }
+    expect((await post(AGENT_SESSIONS_PATH, tokens.plain, CREATE)).status).toBe(403);
+    expect((await post(AGENT_BROWSER_PATH, tokens.plain, { op: 'open', args: { url: 'https://example.com' } })).status).toBe(403);
+    expect(create).not.toHaveBeenCalled();
+  });
+});
 
 describe('сессия own на маршрутах канала агента', () => {
   it('create_session и браузер: 403 по записи сессии, до исполнения; обычная сессия создаёт как прежде', async () => {

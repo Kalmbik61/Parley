@@ -6,6 +6,7 @@
  * гонялись за одним временем файла и роняли промис `ENOENT`).
  */
 
+import { randomUUID } from 'node:crypto';
 import { readFile, rename } from 'node:fs/promises';
 import { parleyHome } from '@parley/core';
 import { desktopUiPath as uiPathInHome } from '@parley/core/desktop-locale';
@@ -90,7 +91,7 @@ export function createUiStore(file: string, options: CreateUiStoreOptions = {}):
         // `normalizeUi` после слияния — не только клапан для ключей из патча
         // (ширины сайдбаров и т.п.), но и гарантия, что на диске всегда лежит
         // валидный `UiFile`, даже если патч пришёл из IPC необработанным.
-        const merged = normalizeUi(mergeUiPatch(current, patch));
+        const merged = normalizeUi(mergeUiPatch(current, { ...patch, remoteAccessEpoch: patch.remoteAccess === false ? randomUUID() : current.remoteAccessEpoch }));
         await writeAtomic(file, `${JSON.stringify(merged, null, 2)}\n`, doRename);
         return merged;
       }),

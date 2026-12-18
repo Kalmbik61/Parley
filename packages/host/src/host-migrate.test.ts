@@ -8,7 +8,8 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { addSession, createWork, processStartedAt, readMap, readWorksIndex, transitionSession, workExists } from '@parley/core';
 import type { WorkMap } from '@parley/core';
-import { connectRaw, hello, removeHome, tempHome, waitConnected } from '../test/helpers.js';
+import { GUEST_FEATURE } from '@parley/protocol';
+import { connectRaw, hello, removeHome, tempHome, waitClosed, waitConnected } from '../test/helpers.js';
 import { HostAlreadyRunning, startHost } from './host.js';
 import type { RunningHost } from './host.js';
 import { hostPaths } from './paths.js';
@@ -388,7 +389,7 @@ describe('startHost moves workspace maps into the database (storage spec 6.6)', 
     expect(existsSync(path.join(home, 'works-index.json'))).toBe(true);
   });
 
-  it('a schema 1 database that cannot be upgraded to the letters schema: the host logs why, the works are unreadable, and the database stays at schema 1', async () => {
+  it.each([false, true])('a schema 1 database that cannot be upgraded to the letters schema: the host logs why, the works are unreadable, and the database stays at schema 1 (prepared fixture: %s)', async (fixture) => {
     const home = await newHome();
     // База сборки плана 3 (письма — строки `entries`) с письмом, которое не разобрать: апгрейд откатывается целиком.
     const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
@@ -408,12 +409,30 @@ describe('startHost moves workspace maps into the database (storage spec 6.6)', 
       .run(map.work.updatedAt, JSON.stringify(map.work), JSON.stringify({ schemaVersion: 2, present: [], foreign: {} }));
     old.prepare(`INSERT INTO entries (project_path, work_id, kind, key, ord, json) VALUES ('/p', 'w-0001', 'message', 'm-01', 0, '{ broken')`).run();
     old.exec('PRAGMA user_version = 1');
+    const originalWorks = old.prepare('SELECT * FROM works').all();
+    const originalEntries = old.prepare('SELECT * FROM entries').all();
     old.close();
 
-    const running = await startHost({ home });
+    const options = { home, ...(fixture ? { guestPreparedFixture: { verify() {} } } : {}) };
+    const running = await startHost(options);
     hosts.push(running);
 
     expect((await worksListResponse(home)).error).toMatchObject({ code: 'internal', data: { reason: 'works-unreadable' } });
+    const paths = hostPaths(home);
+    const guest = connectRaw(paths.socket);
+    await waitConnected(guest.socket);
+    expect(await hello(guest, await readFile(paths.token, 'utf8'), { client: 'guest', features: [GUEST_FEATURE] }))
+      .toMatchObject({ error: { code: 'unauthorized', message: 'Guest Bridge unavailable' } });
+    await waitClosed(guest.socket);
+    const owner = connectRaw(paths.socket);
+    await waitConnected(owner.socket);
+    const ownerHello = await hello(owner, await readFile(paths.token, 'utf8'));
+    expect((ownerHello.result as { features: string[] }).features).not.toContain(GUEST_FEATURE);
+    owner.send({ id: 1, method: 'guest.invite.create', params: { ref: { projectPath: '/p', workId: 'w-0001', sessionId: 's-01' }, guestName: 'Guest', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' } });
+    let response = await owner.next();
+    while (response.id !== 1) response = await owner.next();
+    expect(response).toMatchObject({ error: { code: 'unknown_method' } });
+    owner.close();
     const failure = (await logged(home)).find((line) => line.level === 'error' && line.msg === 'переезд карт в базу не выполнен');
     expect(failure?.['error']).toEqual(expect.stringMatching(/could not be upgraded from schema 1 to schema 2: workspace w-0001 \(\/p\)/));
     await running.context.shutdown('test');
@@ -422,6 +441,24 @@ describe('startHost moves workspace maps into the database (storage spec 6.6)', 
     const check = new DatabaseSync(file);
     expect((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(1);
     expect(check.prepare(`SELECT name FROM sqlite_master WHERE name = 'messages'`).all()).toEqual([]);
+    expect(check.prepare('SELECT * FROM works').all()).toEqual(originalWorks);
+    expect(check.prepare('SELECT * FROM entries').all()).toEqual(originalEntries);
+    // Восстанавливаем только синтетическую повреждённую запись; следующий старт выполняет обычную миграцию.
+    const message = { id: 'm-01', roomId: null, from: 'human', to: ['human'], at: map.work.createdAt, kind: 'note', text: 'Recovered synthetic message', readBy: {} };
+    check.prepare("UPDATE entries SET json = ? WHERE kind = 'message' AND key = 'm-01'").run(JSON.stringify(message));
     check.close();
+
+    const recovered = await startHost(options);
+    hosts.push(recovered);
+    expect((await listWorks(home))[0]?.map.messages).toEqual([message]);
+    const restoredGuest = connectRaw(paths.socket);
+    await waitConnected(restoredGuest.socket);
+    expect(await hello(restoredGuest, await readFile(paths.token, 'utf8'), { client: 'guest', features: [GUEST_FEATURE] }))
+      .toMatchObject({ result: { features: [GUEST_FEATURE] } });
+    restoredGuest.send({ id: 1, method: 'guest.bridge.status', params: { available: true, relaySupported: true } });
+    expect(await restoredGuest.next()).toMatchObject({ id: 1, result: { routes: [] } });
+    restoredGuest.close();
+    await recovered.context.shutdown('test-recovered');
+    expect(await recovered.closed).toBe('test-recovered');
   });
 });

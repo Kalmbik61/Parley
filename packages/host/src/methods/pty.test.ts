@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { refKey } from '@parley/protocol';
 import type { WorkEntry } from '@parley/core';
 import type { EventName, ResponseMessage, SessionRef } from '@parley/protocol';
@@ -20,6 +20,7 @@ import type { RunningHost } from '../host.js';
 import { hostPaths } from '../paths.js';
 import { createSwitchLock } from '../sessions/sessions-service.js';
 import { createPtyHandlers } from './pty.js';
+import type { PtyHandlers } from './pty.js';
 
 type EventMessage = { event: EventName; data: unknown };
 
@@ -163,6 +164,135 @@ const resyncEvents = (client: { sent: Array<ResponseMessage | EventMessage> }): 
   client.sent.filter((m): m is EventMessage => 'event' in m && m.event === 'pty.resync');
 
 describe('createPtyHandlers', () => {
+  it('guest raw input and unverified pty.send cannot bypass the conversation', async () => {
+    const pty = fakePtyManager();
+    pty.markLive(ref());
+    const works = fakeWorks();
+    works.entry('/tmp/project', 'w-01')!.map.sessions[0]!.guest = { state: 'shared' };
+    const send = vi.fn(async () => ({ inserted: true, submitted: true, reason: null } as const));
+    const handlers = createPtyHandlers({ pty: pty.manager, wake: fakeWake(), activity: fakeActivity(), works, send });
+    const request = requestOf(fakeClient());
+    handlers.ptyInput({ ref: ref(), data: '/compact\r' }, request);
+    expect(pty.manager.input).not.toHaveBeenCalled();
+    await expect(handlers.ptySend({ ref: ref(), text: 'unattributed', submit: true }, request))
+      .resolves.toEqual({ inserted: false, submitted: false, reason: 'blocked' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  describe('guest terminal owner keyboard (G37)', () => {
+    const generation = '3f6f9795-70b0-4b1d-8f1c-2a8e9f0d0001';
+    let pty: ReturnType<typeof fakePtyManager>;
+    let handlers: PtyHandlers;
+    let activity: ReturnType<typeof fakeActivity>;
+
+    beforeEach(() => {
+      pty = fakePtyManager();
+      pty.markLive(ref());
+      const get = pty.manager.get;
+      pty.manager.get = target => {
+        const handle = get(target);
+        return handle && { ...handle, guest: true, generation };
+      };
+      activity = fakeActivity();
+      handlers = createPtyHandlers({ pty: pty.manager, wake: fakeWake(), activity, works: fakeWorks() });
+    });
+
+    it('attached local owner types into the guest PTY with a matching generation', async () => {
+      const client = fakeClient();
+      await handlers.ptyAttach({ ref: ref() }, requestOf(client));
+      handlers.ptyInput({ ref: ref(), data: 'hello\r', generation }, requestOf(client));
+      expect(pty.manager.input).toHaveBeenCalledWith(ref(), 'hello\r', expect.any(Symbol));
+      expect(activity.markSeen).toHaveBeenCalledWith(ref());
+    });
+
+    it.each([
+      ['a phone client', (client: Client) => ({ ...client, role: 'remote' as const }), generation, true],
+      ['a guest-role client', (client: Client) => ({ ...client, role: 'guest' as const }), generation, true],
+      ['a client that is not attached', (client: Client) => client, generation, false],
+      ['a stale generation', (client: Client) => client, '3f6f9795-70b0-4b1d-8f1c-2a8e9f0d9999', true],
+      ['an empty generation', (client: Client) => client, '', true],
+    ] as const)('refuses %s', async (_label, clientOf, inputGeneration, attach) => {
+      const client = fakeClient();
+      if (attach) await handlers.ptyAttach({ ref: ref() }, requestOf(client));
+      handlers.ptyInput({ ref: ref(), data: 'x', generation: inputGeneration }, requestOf(clientOf(client)));
+      expect(pty.manager.input).not.toHaveBeenCalled();
+      expect(activity.markSeen).not.toHaveBeenCalled();
+    });
+
+    it('refuses a headless guest process: no real terminal behind the handle', async () => {
+      const get = pty.manager.get;
+      pty.manager.get = target => {
+        const handle = get(target);
+        return handle && { ...handle, headless: true as const };
+      };
+      const client = fakeClient();
+      await handlers.ptyAttach({ ref: ref() }, requestOf(client));
+      handlers.ptyInput({ ref: ref(), data: 'x', generation }, requestOf(client));
+      expect(pty.manager.input).not.toHaveBeenCalled();
+    });
+
+    it.each(['revoked', 'closed'] as const)('refuses a %s guest session even with a live guest PTY', async (state) => {
+      const works = fakeWorks();
+      works.entry('/tmp/project', 'w-01')!.map.sessions[0]!.guest = { state };
+      const scoped = createPtyHandlers({ pty: pty.manager, wake: fakeWake(), activity, works });
+      const client = fakeClient();
+      await scoped.ptyAttach({ ref: ref() }, requestOf(client));
+      scoped.ptyInput({ ref: ref(), data: 'x', generation }, requestOf(client));
+      expect(pty.manager.input).not.toHaveBeenCalled();
+    });
+
+    it('refuses a guest-marked works map without the live PTY guest identity', async () => {
+      // Одного снимка дерева мало: capability владельца даёт только флаг самого запуска.
+      const works = fakeWorks();
+      works.entry('/tmp/project', 'w-01')!.map.sessions[0]!.guest = { state: 'shared' };
+      const plain = fakePtyManager();
+      plain.markLive(ref());
+      const get = plain.manager.get;
+      plain.manager.get = target => {
+        const handle = get(target);
+        return handle && { ...handle, generation };
+      };
+      const localHandlers = createPtyHandlers({ pty: plain.manager, wake: fakeWake(), activity, works });
+      const client = fakeClient();
+      await localHandlers.ptyAttach({ ref: ref() }, requestOf(client));
+      localHandlers.ptyInput({ ref: ref(), data: 'x', generation }, requestOf(client));
+      expect(plain.manager.input).not.toHaveBeenCalled();
+    });
+  });
+
+  it('guest local submits reach only the journal; phone, drafts and steer never do', async () => {
+    const pty = fakePtyManager();
+    pty.markLive(ref());
+    const get = pty.manager.get;
+    pty.manager.get = target => ({ ...get(target)!, guest: true });
+    const guestSend = vi.fn(async () => ({ inserted: true, submitted: true, reason: null } as const));
+    const send = vi.fn();
+    const handlers = createPtyHandlers({ pty: pty.manager, wake: fakeWake(), activity: fakeActivity(), works: fakeWorks(), send, guestSend });
+    const local = requestOf(fakeClient());
+    const params = { ref: ref(), text: 'same message', submit: true };
+    await expect(handlers.ptySend(params, local)).resolves.toMatchObject({ submitted: true });
+    expect(guestSend).toHaveBeenCalledWith(params, local);
+    await expect(handlers.ptySend(params, requestOf({ ...fakeClient(), role: 'remote' }))).resolves.toMatchObject({ inserted: false });
+    await expect(handlers.ptySend({ ...params, submit: false }, local)).resolves.toMatchObject({ inserted: false });
+    await expect(handlers.ptySend({ ...params, intent: 'steer' }, local)).resolves.toMatchObject({ inserted: false });
+    expect(guestSend).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('guest terminal can be viewed locally but cannot be attached or read by phone', async () => {
+    const pty = fakePtyManager();
+    pty.markLive(ref());
+    const get = pty.manager.get;
+    pty.manager.get = target => ({ ...get(target)!, guest: true });
+    const handlers = createPtyHandlers({ pty: pty.manager, wake: fakeWake(), activity: fakeActivity(), works: fakeWorks() });
+    const remote = requestOf({ ...fakeClient(), role: 'remote' });
+    await expect(handlers.ptyAttach({ ref: ref() }, remote)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(handlers.ptyScreenText({ ref: ref() }, remote)).rejects.toMatchObject({ code: 'conflict' });
+    pty.emitOutput(ref(), 'synthetic private output');
+    expect(handlers.attachedCount()).toBe(0);
+    await expect(handlers.ptyAttach({ ref: ref() }, requestOf(fakeClient()))).resolves.toMatchObject({ snapshot: 'SNAPSHOT' });
+  });
+
   it('pty.attach на несуществующую сессию — not_found', async () => {
     const pty = fakePtyManager();
     const handlers = createPtyHandlers({ wake: fakeWake(), pty: pty.manager, activity: fakeActivity(), works: fakeWorks() });

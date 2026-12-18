@@ -1,9 +1,10 @@
 import net from 'node:net';
-import { isValidDomain, shQuote, type SetupIntent } from './input.js';
+import { isValidImageRef } from './image.js';
+import { isGuestOrigin, isValidDomain, shQuote, type SetupInput, type SetupIntent } from './input.js';
 import type { RelayPlanWeb, RelayPullProgress } from '../../shared/relay-setup-types.js';
 import { describePullProgress } from '../../shared/relay-run-view.js';
 import { createPullProgress, pullCommand } from './pull-progress.js';
-import { INSTALL_DIR, holderOf, isOurs, type PortHolder, type ProbeResult } from './probe.js';
+import { INSTALL_DIR, holderOf, isOurs, parseEnv, type PortHolder, type ProbeResult } from './probe.js';
 import {
   CADDY_IMAGE,
   caddyBlockAppend,
@@ -31,7 +32,7 @@ import {
   type EditAction,
   type NginxTarget,
 } from './web-edit.js';
-import { NAME_CLASH_REASON, containerNetwork, isNetworkName, type WebSurvey } from './web.js';
+import { NAME_CLASH_REASON, containerNetwork, isContainerId, isNetworkName, isSafePath, type WebSurvey } from './web.js';
 
 /**
  * The command plan (spec 6.7 steps 4–5). Every step is «check → do»: the check is a command whose exit code 0 means
@@ -155,8 +156,7 @@ export function addressFromEnv(env: Record<string, string>): { address: string; 
   const proxyPort = Number(env.RELAY_PROXY_PORT ?? '8787');
   if (!isValidDomain(domain) || !Number.isInteger(httpsPort) || httpsPort < 1 || httpsPort > 65535) return null;
   if (!Number.isInteger(proxyPort) || proxyPort < 1 || proxyPort > 65535) return null;
-  if (env.RELAY_MODE === 'proxy') return { address: domain, proxyPort };
-  return { address: httpsPort === 443 ? domain : `${domain}:${httpsPort}`, proxyPort: null };
+  return { address: httpsPort === 443 ? domain : `${domain}:${httpsPort}`, proxyPort: env.RELAY_MODE === 'proxy' ? proxyPort : null };
 }
 
 export const sslipName = (ip: string): string => `${ip.replace(/\./g, '-')}.sslip.io`;
@@ -177,6 +177,8 @@ export interface PlanContext {
   image: string;
   /** `remove` only: the person confirmed deleting the data volumes. */
   removeData?: boolean;
+  guestMode?: SetupInput['guestMode'];
+  guestOrigin?: string;
 }
 
 export interface Plan {
@@ -190,6 +192,10 @@ export interface Plan {
   proxy: { snippet: string; certificateHint: string } | null;
   /** What changes on the person's web server (spec 8.3). */
   web: RelayPlanWeb | null;
+  /** Expected after the run; a previous version may have an unknown mode. Never shown verbatim. */
+  guestMode?: string;
+  guestOrigins?: string[];
+  unchanged?: boolean;
 }
 
 const D = INSTALL_DIR;
@@ -604,19 +610,28 @@ function removeSteps(ctx: PlanContext, undo: PlanStep | null): PlanStep[] {
   ];
 }
 
+function probeBlocker(probe: ProbeResult): string | null {
+  if (!probe.os.supported) return `Unsupported system: ${probe.os.pretty}. Follow the manual instructions instead.`;
+  if (probe.arch === null) return 'Unsupported processor architecture (amd64 and arm64 only)';
+  if (probe.activeCommand !== null) {
+    return `A command of the previous run is still running on the server: ${probe.activeCommand.id}. Wait a minute and run the wizard again.`;
+  }
+  return null;
+}
+
 export function buildPlan(ctx: PlanContext): Plan {
   const { probe, decision } = ctx;
   const empty = (blocked: string): Plan => ({ intent: ctx.intent, steps: [], notes: [], blocked, mode: null, address: null, proxy: null, web: null });
-  if (!probe.os.supported) return empty(`Unsupported system: ${probe.os.pretty}. Follow the manual instructions instead.`);
-  if (probe.arch === null) return empty('Unsupported processor architecture (amd64 and arm64 only)');
-  if (probe.activeCommand !== null) {
-    return empty(`A command of the previous run is still running on the server: ${probe.activeCommand.id}. Wait a minute and run the wizard again.`);
-  }
+  const reason = probeBlocker(probe);
+  if (reason !== null) return empty(reason);
   if (ctx.intent === 'rollback') {
     if (probe.install === null || probe.previous === null) return empty('There is no previous version to roll back to');
     const different = rollbackBlock(probe);
     if (different !== null) return empty(different);
-    return { intent: 'rollback', steps: rollbackSteps(), notes: tailNotes(probe), blocked: null, mode: null, address: null, proxy: null, web: null };
+    const guestMode = probe.previous.RELAY_GUEST_MODE;
+    return { intent: 'rollback', steps: rollbackSteps(), notes: ['The previous configuration, including its guest settings, will be restored.', ...tailNotes(probe)], blocked: null, mode: null, address: null, proxy: null, web: null,
+      guestMode: guestMode ?? 'off',
+    };
   }
   if (ctx.intent === 'remove') {
     const prior = priorEdit(probe);
@@ -647,6 +662,16 @@ export function buildPlan(ctx: PlanContext): Plan {
     return empty('Docker is installed without the Compose plugin. Install docker-compose-plugin and run the wizard again.');
   }
   if (decision.mode === 'blocked') return empty(decision.reason);
+  const address = relayAddress(ctx.name, decision);
+  const guestMode = ctx.guestMode ?? probe.install?.RELAY_GUEST_MODE ?? 'off';
+  const invalidGuest = 'The guest configuration is not valid. Choose a guest mode and a trusted HTTPS origin before installing.';
+  if (guestMode !== 'off' && guestMode !== 'hosted' && guestMode !== 'external') return empty(invalidGuest);
+  const previousOrigins = probe.install?.RELAY_GUEST_ORIGINS;
+  let guestOrigins = ctx.guestMode === undefined && previousOrigins ? previousOrigins.split(',') : [];
+  if (ctx.guestMode === undefined && ((guestMode !== 'off' && guestOrigins.length === 0) || !guestOrigins.every(isGuestOrigin))) return empty(invalidGuest);
+  if (guestMode === 'hosted') guestOrigins = [`https://${address}`, ...guestOrigins.slice(1)];
+  else if (ctx.guestMode === 'external') guestOrigins = [ctx.guestOrigin ?? ''];
+  if (!guestOrigins.every(isGuestOrigin)) return empty(invalidGuest);
   const edit = decision.mode === 'caddy-site' ? caddyEdit(decision, ctx.name) : decision.mode === 'nginx-acme' ? nginxEdit(decision, ctx.name) : null;
   // Our site in the person's server is never moved by the wizard (spec 6.2): the person removes the relay first.
   const prior = priorEdit(probe);
@@ -662,18 +687,22 @@ export function buildPlan(ctx: PlanContext): Plan {
     httpPort: 80,
     httpsPort: decision.mode === 'caddy' ? decision.httpsPort : decision.mode === 'nginx-acme' ? NGINX_ACME_PORT : 443,
     proxyPort: decision.mode === 'caddy' || decision.mode === 'nginx-acme' ? 8787 : decision.relayPort,
+    guestMode,
+    guestOrigins,
     ...((decision.mode === 'caddy-site' || decision.mode === 'nginx-acme') && edit !== null ? { webRuntime: decision.runtime, webFile: edit.target, webEdit: edit.kind } : {}),
     ...(decision.mode === 'nginx-acme' && decision.acmePort !== null ? { acmePort: decision.acmePort } : {}),
     ...(network !== null ? { network } : {}),
   };
   const notes = [
+    guestMode === 'off' ? 'Guest connections: off.' : `Guest connections: ${guestMode}; trusted HTTPS origins: ${guestOrigins.join(', ')}.`,
+    ...(guestMode === 'hosted' ? ['The hosted guest page uses / and /assets/ on a dedicated relay virtual host.'] : []),
+    ...(guestMode === 'off' ? [] : ['Keep invitation secrets in the URL fragment; never put invitation links or sensitive parameters in access logs.']),
     decision.mode === 'caddy-site' || decision.mode === 'nginx-acme'
       ? 'Parley changes your web server as shown below and nothing else of it. The rest of the server is touched only in /opt/parley-relay, the firewall rules of this wizard and the Docker packages.'
       : 'Only /opt/parley-relay, firewall rules of this wizard and the Docker packages are touched on the server.',
     'If your hosting provider has a firewall in front of the server, open the ports there yourself; the wizard cannot see it.',
     ...tailNotes(probe),
   ];
-  const address = relayAddress(ctx.name, decision);
   const before = probe.install === null ? null : (addressFromEnv(probe.install)?.address ?? null);
   const wasProxy = probe.install?.RELAY_MODE === 'proxy';
   const wasPort = Number(probe.install?.RELAY_PROXY_PORT ?? '8787');
@@ -708,7 +737,7 @@ export function buildPlan(ctx: PlanContext): Plan {
     if (network !== null) notes.push(`The relay containers join the Docker network ${network} of your ${edit.serverName}; they answer there as parley-relay${decision.mode === 'nginx-acme' ? ' and parley-relay-acme' : ''}.`);
   } else if (decision.mode === 'proxy') {
     const upstream = network !== null ? 'parley-relay:8787' : undefined;
-    proxy = proxySnippet(decision.server, decision.relayPort, upstream);
+    proxy = proxySnippet(decision.server, decision.relayPort, upstream, guestMode === 'hosted');
     web = { summary: `Port 80 is used by ${decision.holder}${decision.reason !== null ? ` (${decision.reason})` : ''}. Parley does not change it.`, network, edits: [] };
     notes.push(
       network !== null
@@ -727,6 +756,8 @@ export function buildPlan(ctx: PlanContext): Plan {
     address,
     proxy,
     web,
+    guestMode,
+    guestOrigins,
   };
 }
 
@@ -752,3 +783,175 @@ function tailNotes(probe: ProbeResult): string[] {
 
 /** Is the host an IPv4 address (for the sslip name)? */
 export const isIPv4 = (host: string): boolean => net.isIPv4(host);
+
+/** Recognize only the historical shared-proxy layout; retain every original byte. */
+function sharedProxyCompose(text: string): string | null {
+  const guestLines = '      RELAY_GUEST_MODE: ${RELAY_GUEST_MODE:-off}\n      RELAY_GUEST_ORIGINS: ${RELAY_GUEST_ORIGINS:-}\n';
+  const trustProxy = '\n      TRUST_PROXY: "1"\n';
+  const body = text.replace(/^(?:[ \t]*(?:#[^\n]*)?\n)*/, '').replace(trustProxy + guestLines, trustProxy);
+  const key = /\n {6}([^\n]+):\n {8}aliases:\n/.exec(body)?.[1];
+  const name = /\n {4}name: ([^\n]+)\n/.exec(body)?.[1];
+  if (key === undefined || name === undefined || [key, name].some((value) => !isNetworkName(value) || ['host', 'bridge', 'none'].includes(value))) return null;
+  const expected = `services:
+  relay:
+    image: \${RELAY_IMAGE:?set RELAY_IMAGE}
+    restart: unless-stopped
+    environment:
+      TRUST_PROXY: "1"
+    volumes:
+      - relay-data:/data
+    expose:
+      - "8787"
+    networks:
+      ${key}:
+        aliases:
+          - parley-relay
+volumes:
+  relay-data:
+networks:
+  ${key}:
+    name: ${name}
+    external: true
+`;
+  if (body !== expected && body !== expected.slice(0, -1)) return null;
+  return text.includes(trustProxy + guestLines) ? text : text.replace(trustProxy, trustProxy + guestLines);
+}
+
+/** Updates use the recorded topology, never the fresh-install layout table. */
+export function buildUpdatePlan(ctx: {
+  probe: ProbeResult;
+  address: string;
+  image: string;
+  guestMode?: 'off' | 'hosted' | 'external';
+  guestOrigin?: string;
+}): Plan {
+  const { probe } = ctx;
+  const blocked = (reason: string): Plan => ({ intent: 'install', steps: [], notes: [], blocked: reason, mode: null, address: null, proxy: null, web: null });
+  const reason = probeBlocker(probe);
+  if (reason !== null) return blocked(reason);
+  const conflict = 'The installed Relay configuration differs from a supported Parley installation. Review the server files before updating.';
+  const raw = probe.installFiles;
+  if (probe.install === null || raw == null) return blocked('A compatible existing Relay installation was not found. Updating does not install a new server.');
+  if (!probe.docker || !probe.compose) return blocked('Updating requires the existing Docker installation and Compose plugin.');
+  if (!isValidImageRef(ctx.image)) return blocked('The Relay image reference is not valid.');
+  if (Object.values(raw).some((v) => v !== null && (v.length > 262144 || v.includes('\0')))) return blocked(conflict);
+  const env = parseEnv(raw.env);
+  const allowed = new Set(['RELAY_MODE', 'RELAY_DOMAIN', 'RELAY_IMAGE', 'RELAY_HTTP_PORT', 'RELAY_HTTPS_PORT', 'RELAY_PROXY_PORT',
+    'RELAY_WEB_RUNTIME', 'RELAY_WEB_FILE', 'RELAY_WEB_EDIT', 'RELAY_NETWORK', 'RELAY_ACME_PORT', 'RELAY_GUEST_MODE', 'RELAY_GUEST_ORIGINS']);
+  const seen = new Set<string>();
+  for (const line of raw.env.split('\n')) {
+    if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
+    const key = /^([A-Z][A-Z0-9_]*)=/.exec(line)?.[1];
+    if (key === undefined || !allowed.has(key) || seen.has(key)) return blocked(conflict);
+    seen.add(key);
+  }
+  if (Object.keys(env).length !== Object.keys(probe.install).length || Object.keys(env).some((key) => env[key] !== probe.install?.[key])) return blocked(conflict);
+  const mode = env.RELAY_MODE ?? 'caddy';
+  if (mode !== 'caddy' && mode !== 'caddy-site' && mode !== 'nginx-acme' && mode !== 'proxy') return blocked(conflict);
+  const address = addressFromEnv(env)?.address;
+  if (address === undefined || !isValidImageRef(env.RELAY_IMAGE ?? '')) return blocked(conflict);
+  if (address !== ctx.address) return blocked(`The installed Relay address is ${address}, which differs from the saved Relay address. Updating cannot change the address.`);
+  const port = (key: string, fallback: string): number | null => {
+    const value = env[key] ?? fallback;
+    return /^\d{1,5}$/.test(value) && Number(value) > 0 && Number(value) <= 65535 ? Number(value) : null;
+  };
+  const httpPort = port('RELAY_HTTP_PORT', '80');
+  const httpsPort = port('RELAY_HTTPS_PORT', '443');
+  const proxyPort = port('RELAY_PROXY_PORT', '8787');
+  const acmePort = env.RELAY_ACME_PORT === undefined ? undefined : port('RELAY_ACME_PORT', '18080');
+  if (httpPort === null || httpsPort === null || proxyPort === null || acmePort === null) return blocked(conflict);
+  const network = env.RELAY_NETWORK;
+  if (network !== undefined && (!isNetworkName(network) || ['host', 'none', 'bridge'].includes(network))) return blocked(conflict);
+  const managedWeb = mode === 'caddy-site' || mode === 'nginx-acme';
+  const runtime = env.RELAY_WEB_RUNTIME;
+  if (managedWeb) {
+    if ((runtime !== 'host' && runtime !== 'docker') || !isSafePath(env.RELAY_WEB_FILE ?? '') || !['file', 'block'].includes(env.RELAY_WEB_EDIT ?? '')) return blocked(conflict);
+    if ((runtime === 'docker') !== (network !== undefined) || (mode === 'nginx-acme' && runtime === 'host' && acmePort === undefined)) return blocked(conflict);
+  } else if (env.RELAY_WEB_RUNTIME !== undefined || env.RELAY_WEB_FILE !== undefined || env.RELAY_WEB_EDIT !== undefined || (mode === 'caddy' && network !== undefined)) return blocked(conflict);
+  if (mode !== 'nginx-acme' && acmePort !== undefined) return blocked(conflict);
+  const oldMode = env.RELAY_GUEST_MODE ?? 'off';
+  const oldOrigins = env.RELAY_GUEST_ORIGINS ? env.RELAY_GUEST_ORIGINS.split(',') : [];
+  if (!['off', 'hosted', 'external'].includes(oldMode) || !oldOrigins.every(isGuestOrigin) || (oldMode !== 'off' && oldOrigins.length === 0)) return blocked('The installed guest configuration is not valid. Review it before updating.');
+  const guestMode = (ctx.guestMode ?? oldMode) as 'off' | 'hosted' | 'external';
+  if (!['off', 'hosted', 'external'].includes(guestMode)) return blocked('The requested guest mode is not valid.');
+  let guestOrigins = oldOrigins;
+  if (guestMode === 'off' && ctx.guestMode !== undefined) guestOrigins = [];
+  else if (guestMode === 'external' && ctx.guestOrigin !== undefined) guestOrigins = [ctx.guestOrigin];
+  else if (guestMode === 'hosted' && oldMode !== 'hosted') guestOrigins = [`https://${address}`];
+  else if (guestMode !== oldMode) guestOrigins = [];
+  if (!guestOrigins.every(isGuestOrigin) || (guestMode !== 'off' && guestOrigins.length === 0)) return blocked('Choose a trusted HTTPS origin for the guest page.');
+  const values: EnvValues = { mode, domain: env.RELAY_DOMAIN!, image: ctx.image, httpPort, httpsPort, proxyPort, guestMode, guestOrigins,
+    ...(network === undefined ? {} : { network }), ...(acmePort === undefined ? {} : { acmePort }),
+    ...(managedWeb ? { webRuntime: runtime as 'host' | 'docker', webFile: env.RELAY_WEB_FILE!, webEdit: env.RELAY_WEB_EDIT as 'file' | 'block' } : {}) };
+  const sharedCompose = env.RELAY_MODE === 'caddy' && raw.caddyfile === null ? sharedProxyCompose(raw.compose) : null;
+  const files = managedFiles(values).filter((f) => sharedCompose === null || f.name !== 'Caddyfile')
+    .map((f) => sharedCompose !== null && f.name === 'compose.yml' ? { ...f, content: sharedCompose } : f);
+  const compose = files.find((f) => f.name === 'compose.yml')!.content;
+  // The previous release differs only by the guest variables and their explanatory comment.
+  const legacyCompose = compose.split('\n').filter((line) => !line.includes('RELAY_GUEST_') && !line.startsWith('# Guest sessions')).join('\n');
+  if (sharedCompose === null && raw.compose !== compose && raw.compose !== legacyCompose) return blocked('The installed compose.yml differs from the managed current and pre-guest templates. Manual changes must be reviewed before updating.');
+  if (raw.caddyfile !== (files.find((f) => f.name === 'Caddyfile')?.content ?? null)) return blocked('The installed Caddyfile differs from the managed template or belongs to a different Relay layout.');
+  const web = probe.web;
+  if (managedWeb) {
+    if (web === null || web.kind !== (mode === 'caddy-site' ? 'caddy' : 'nginx') || web.runtime !== runtime || web.ours === null ||
+      web.reasons.length > 0 || web.blockers.length > 0 || web.nameClash || web.ours.kind !== env.RELAY_WEB_EDIT || raw.web === null) return blocked(conflict);
+    if (runtime === 'docker') {
+      const holder = web.holder.kind === 'container' ? web.holder.container : null;
+      if (holder === null || !isContainerId(holder.id) || web.container?.id !== holder.id || !holder.networks.includes(network!) ||
+        probe.containers.some((c) => !isOurs(c) && c.networks.includes(network!) &&
+          ['parley-relay', 'parley-relay-acme'].some((name) => c.name === name || (c.networkAliases[network!] ?? []).includes(name)))) return blocked(conflict);
+    }
+    const upstream = runtime === 'docker' ? 'parley-relay:8787' : `127.0.0.1:${proxyPort}`;
+    if (web.ours.kind === 'file') {
+      const expected = mode === 'caddy-site' ? caddySiteFile(values.domain, upstream) : nginxSiteFile(values.domain, runtime as 'host' | 'docker', acmePort ?? null, httpsPort, web.ipv6);
+      if (web.ours.hostPath !== env.RELAY_WEB_FILE || raw.web !== expected || web.ours.sha256 !== sha256(raw.web)) return blocked('The managed web-server site differs from its recorded path or template. Updating will not overwrite manual changes.');
+    } else {
+      if (mode !== 'caddy-site' || web.config?.host !== env.RELAY_WEB_FILE || web.caddyfile?.text !== raw.web ||
+        replaceCaddyBlock(raw.web, values.domain, upstream) !== raw.web) return blocked(conflict);
+    }
+  }
+  let nextEnv = raw.env;
+  const changes = { RELAY_IMAGE: ctx.image, RELAY_GUEST_MODE: guestMode, RELAY_GUEST_ORIGINS: guestOrigins.join(',') };
+  for (const [key, value] of Object.entries(changes)) {
+    if (env[key] === value || (key === 'RELAY_GUEST_ORIGINS' && value === '' && env[key] === undefined)) continue;
+    const line = new RegExp(`^${key}=.*(?:\n|$)`, 'm');
+    if (key === 'RELAY_GUEST_ORIGINS' && value === '') nextEnv = nextEnv.replace(line, '');
+    else if (env[key] !== undefined) nextEnv = nextEnv.replace(line, `${key}=${value}\n`);
+    else nextEnv = `${nextEnv}${nextEnv.endsWith('\n') ? '' : '\n'}${key}=${value}\n`;
+  }
+  const changed = files.filter((f) => f.name === '.env' ? nextEnv !== raw.env : f.name === 'compose.yml' && compose !== raw.compose)
+    .map((f) => f.name === '.env' ? { ...f, content: nextEnv } : f);
+  const result: Plan = { intent: 'install', steps: [], notes: [], blocked: null, mode, address, proxy: null, web: null, guestMode, guestOrigins };
+  if (changed.length === 0) return { ...result, unchanged: true, notes: ['The Relay image and configuration already match. Nothing will restart.'] };
+  const beforeChecks = [`[ "$(sha256sum ${D}/.env | cut -d' ' -f1)" = ${shQuote(sha256(raw.env))} ]`,
+    `[ "$(sha256sum ${D}/compose.yml | cut -d' ' -f1)" = ${shQuote(sha256(raw.compose))} ]`,
+    raw.caddyfile === null ? `[ ! -e ${D}/Caddyfile ]` : `[ "$(sha256sum ${D}/Caddyfile | cut -d' ' -f1)" = ${shQuote(sha256(raw.caddyfile))} ]`,
+    ...(managedWeb ? [`[ "$(sha256sum ${shQuote(env.RELAY_WEB_FILE!)} | cut -d' ' -f1)" = ${shQuote(sha256(raw.web!))} ]`] : [])];
+  const script = [
+    'set -eu',
+    `${beforeChecks.join(' && ')} || { echo 'The Relay files changed; inspect the update again.' >&2; exit 3; }`,
+    `cd ${D}`, 'stage=$(mktemp -d .update.XXXXXX)', 'trap \'rm -rf "$stage"\' EXIT',
+    ...changed.map((f) => `printf %s ${shQuote(Buffer.from(f.content).toString('base64'))} | base64 -d > "$stage/${f.name}"\nchmod ${f.mode} "$stage/${f.name}"`),
+    'mkdir -p previous',
+    'for f in compose.yml Caddyfile .env; do if [ -f "$f" ]; then cp -p "$f" "previous/$f"; else rm -f "previous/$f"; fi; done',
+    ...changed.map((f) => `mv "$stage/${f.name}" ${shQuote(f.name)}`),
+  ].join('\n');
+  result.steps = [imageStep([ctx.image]), {
+    id: 'files', title: `Update ${changed.map((f) => f.name).join(', ')} (previous files kept in previous/)`, check: null, checkShow: null,
+    commands: [{ run: editCommand(script), show: `verify unchanged server files; back up compose.yml, Caddyfile and .env to ${D}/previous/; update ${changed.map((f) => f.name).join(', ')}\n${changed.filter((f) => f.showContent).map((f) => f.content).join('\n')}` }],
+  }, {
+    id: 'start', title: 'Update the relay service', check: null, checkShow: null,
+    commands: [plain(`${COMPOSE} up -d --no-deps --pull never ${network !== undefined || mode === 'nginx-acme' ? 'parley-relay' : 'relay'}`)],
+  }];
+  result.notes = [`A brief disconnect is expected while the Relay service updates. The address and device trust stay the same.`,
+    ...(env.RELAY_IMAGE !== ctx.image ? [`Relay image: ${env.RELAY_IMAGE} → ${ctx.image}.`] : []),
+    ...(oldMode !== guestMode || oldOrigins.join(',') !== guestOrigins.join(',') ? [`Guest connections: ${oldMode} → ${guestMode}; trusted HTTPS origins: ${guestOrigins.join(', ') || 'none'}.`] : []),
+    ...(guestMode === 'hosted' ? [`Guest page: https://${address}. The dedicated Relay virtual host forwards / and /assets/. Keep invitation secrets out of access logs.`] : []),
+    ...(managedWeb ? ['The managed web-server site already forwards all Relay routes; no web-server reload is needed.'] : [])];
+  if (sharedCompose !== null) result.notes.push('The external proxy remains unchanged. For hosted guests, it must forward / and /assets/ to the Relay; the guest page and its JavaScript are checked over HTTPS.');
+  if (mode === 'proxy' && guestMode === 'hosted' && oldMode !== 'hosted') {
+    result.proxy = proxySnippet(serverKind(holderOf(probe, 80), web), proxyPort, network !== undefined ? 'parley-relay:8787' : undefined, true);
+    result.notes.push('Your manual proxy must forward / and /assets/ as shown in the snippet for the guest page to work.');
+  }
+  return result;
+}

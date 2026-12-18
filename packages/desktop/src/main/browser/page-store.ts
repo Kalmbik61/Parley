@@ -53,7 +53,12 @@ export interface PageStore {
   patch(workKey: string, pageId: string, patch: { url?: string; viewport?: ViewportSpec | null; size?: { width: number; height: number } }): boolean;
   /** Панели нет — ничего не делает, как `setPanelPaused` окна. */
   setPaused(workKey: string, owner: BrowserOwner, paused: boolean): void;
+  /** Уходят и страницы панели, и источники, открытые в ней владельцем. */
   dropPanel(workKey: string, owner: BrowserOwner): void;
+  /** Источники, которые владелец сам открыл в панели (G51, S1): живут и без страниц, до `dropPanel`. */
+  origins(workKey: string, owner: BrowserOwner): string[];
+  /** `false` — такой уже есть или это не источник http(s). Помнятся последние 64. */
+  addOrigin(workKey: string, owner: BrowserOwner, origin: string): boolean;
   removeWork(workKey: string): void;
   retainWorks(workKeys: string[]): void;
   /**
@@ -78,6 +83,29 @@ export interface OpenPageStoreOptions {
 interface Work {
   counter: number;
   panels: Map<string, StoredPanel>;
+  /** Источники владельца по ключу хозяина. */
+  origins: Map<string, string[]>;
+}
+
+const MAX_ORIGINS = 64;
+
+const isOrigin = (value: unknown): value is string => {
+  if (typeof value !== 'string' || !/^https?:/.test(value)) return false;
+  try {
+    return new URL(value).origin === value;
+  } catch {
+    return false;
+  }
+};
+
+function parseOrigins(value: unknown): Map<string, string[]> {
+  const origins = new Map<string, string[]>();
+  for (const [key, list] of Object.entries(isRecord(value) ? value : {})) {
+    if (ownerOfKey(key) === null || !Array.isArray(list)) continue;
+    const kept = [...new Set(list.filter(isOrigin))].slice(-MAX_ORIGINS);
+    if (kept.length > 0) origins.set(key, kept);
+  }
+  return origins;
 }
 
 /** `Map`, а не объект: ключ работы `"__proto__"` на объекте пропал бы (см. `layout-store.ts`). */
@@ -157,7 +185,7 @@ function parseWork(rawCounter: unknown, rawPanels: unknown, seen: Set<string>): 
     }
     if (pages.length > 0) panels.set(key, { paused, pages });
   }
-  return { counter, panels };
+  return { counter, panels, origins: new Map() };
 }
 
 /** `works` файла нужной версии; другая версия и битый JSON — ни одной работы. */
@@ -175,7 +203,7 @@ function parseStoreFile(text: string): Works {
   const seen = new Set<string>();
   const works: Works = new Map();
   for (const [key, work] of worksOf(text, 1)) {
-    if (isRecord(work)) works.set(key, parseWork(work.counter, work.panels, seen));
+    if (isRecord(work)) works.set(key, { ...parseWork(work.counter, work.panels, seen), origins: parseOrigins(work.origins) });
   }
   return works;
 }
@@ -201,6 +229,7 @@ function serialize(works: Works): string {
         {
           counter: work.counter,
           panels: Object.fromEntries([...work.panels].map(([key, panel]) => [key, { ...(panel.paused ? { paused: true } : {}), pages: panel.pages }])),
+          ...(work.origins.size === 0 ? {} : { origins: Object.fromEntries(work.origins) }),
         },
       ]),
     ),
@@ -252,6 +281,12 @@ export async function openPageStore(options: OpenPageStoreOptions): Promise<Page
   const taken = (pageId: string): boolean =>
     [...works.values()].some((work) => [...work.panels.values()].some((panel) => panel.pages.some((page) => page.id === pageId)));
 
+  function workOf(workKey: string): Work {
+    const work = works.get(workKey) ?? { counter: 0, panels: new Map<string, StoredPanel>(), origins: new Map<string, string[]>() };
+    works.set(workKey, work);
+    return work;
+  }
+
   const panelOf = (workKey: string, owner: BrowserOwner): StoredPanel | undefined => works.get(workKey)?.panels.get(ownerKey(owner));
 
   function find(workKey: string, pageId: string): { key: string; owner: BrowserOwner; panel: StoredPanel; index: number; page: StoredPage } | null {
@@ -294,8 +329,7 @@ export async function openPageStore(options: OpenPageStoreOptions): Promise<Page
 
       let id = input.id ?? panelPageId(options.random);
       while (input.id === undefined && taken(id)) id = panelPageId(options.random);
-      const work = works.get(workKey) ?? { counter: 0, panels: new Map<string, StoredPanel>() };
-      works.set(workKey, work);
+      const work = workOf(workKey);
       work.counter += 1;
       const viewport = parseViewport(input.viewport);
       const page: StoredPage = {
@@ -349,7 +383,21 @@ export async function openPageStore(options: OpenPageStoreOptions): Promise<Page
     },
 
     dropPanel(workKey, owner) {
-      if (works.get(workKey)?.panels.delete(ownerKey(owner)) === true) commit(workKey);
+      const work = works.get(workKey);
+      const key = ownerKey(owner);
+      const panel = work?.panels.delete(key) === true;
+      if (work?.origins.delete(key) === true || panel) commit(workKey);
+    },
+
+    origins: (workKey, owner) => [...(works.get(workKey)?.origins.get(ownerKey(owner)) ?? [])],
+
+    addOrigin(workKey, owner, origin) {
+      const key = ownerKey(owner);
+      const known = works.get(workKey)?.origins.get(key) ?? [];
+      if (!isOrigin(origin) || known.includes(origin)) return false;
+      workOf(workKey).origins.set(key, [...known, origin].slice(-MAX_ORIGINS));
+      commit(workKey);
+      return true;
     },
 
     removeWork(workKey) {

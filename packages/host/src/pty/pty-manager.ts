@@ -28,8 +28,15 @@ import { createScreen } from './screen.js';
 import type { Screen } from './screen.js';
 
 export interface PtyHandle {
+  /** Set by the Host launch, never by a client request. */
+  guest?: true;
   ref: SessionRef;
   pid: number;
+  /**
+   * Процесс без настоящего экрана (`PtyProcess.headless`, структурированный адаптер): потока терминала нет —
+   * срок экрана старта по OSC к нему не применяется.
+   */
+  headless?: true;
   /**
    * Когда хост запустил этот процесс (мс, до spawn). События хуков раньше него — прошлого
    * процесса: без единого нового pty.send и будильник не печатают (fix-final-b).
@@ -60,9 +67,9 @@ export interface PtyManager {
   get(ref: SessionRef): PtyHandle | undefined;
   list(): PtyHandle[];
   /** Печать хоста (например, текст указателя) — черновик человека не трогает. */
-  write(ref: SessionRef, data: string): void;
-  /** Ввод человека — идёт через `DraftTracker`. */
-  input(ref: SessionRef, data: string): void;
+  write(ref: SessionRef, data: string, authorization?: typeof GUEST_INPUT): void;
+  /** Ввод человека — идёт через `DraftTracker`. Гостевой PTY принимает ввод только через `ownerPtyInput`. */
+  input(ref: SessionRef, data: string, authorization?: typeof OWNER_INPUT): void;
   resize(ref: SessionRef, cols: number, rows: number): void;
   snapshot(ref: SessionRef): { snapshot: string; cols: number; rows: number };
   /** Последние `rows` строк экрана сессии чистым текстом (`Screen.text`); `undefined` — сессии нет. */
@@ -100,6 +107,7 @@ const DEFAULT_GRACE_MS = 3000;
 const BATCH_INTERVAL_MS = 16;
 
 interface Session {
+  guest: boolean;
   ref: SessionRef;
   process: PtyProcess;
   startedAt: number;
@@ -141,7 +149,9 @@ function isSubmit(session: Session, data: string): boolean {
 function toHandle(session: Session): PtyHandle {
   return {
     ref: session.ref,
+    ...(session.guest ? { guest: true } : {}),
     pid: session.process.pid,
+    ...(session.process.headless === true ? { headless: true } : {}),
     startedAt: session.startedAt,
     cols: session.cols,
     rows: session.rows,
@@ -179,6 +189,19 @@ type PtyListener =
   | QwenStatusListener
   | TerminalStatusListener;
 
+const GUEST_INPUT = Symbol('verified guest PTY input');
+const OWNER_INPUT = Symbol('verified owner PTY input');
+
+/** Internal capability; only the journal sender and verified local permission replies may use it. */
+export function guestPtyWriter(pty: Pick<PtyManager, 'write'>): PtyManager['write'] {
+  return (ref, data) => pty.write(ref, data, GUEST_INPUT);
+}
+
+/** Internal capability; only the methods layer may hand a guest PTY to the attached local owner. */
+export function ownerPtyInput(pty: Pick<PtyManager, 'input'>): PtyManager['input'] {
+  return (ref, data) => pty.input(ref, data, OWNER_INPUT);
+}
+
 export function createPtyManager(host: HostContext, windowCounters?: WindowCounters): PtyManager {
   const sessions = new Map<string, Session>();
   const outputListeners = new Set<OutputListener>();
@@ -214,6 +237,7 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
     const provider = launch.provider ?? null;
     const app = programStatusApp(provider);
     const session: Session = {
+      guest: launch.guest !== undefined,
       ref,
       process: ptyProcess,
       startedAt,
@@ -223,7 +247,7 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
       cols: size.cols,
       rows: size.rows,
       provider,
-      ...(launch.provider === 'kimi' || launch.grokTerminal === true ? { generation: randomUUID() } : {}),
+      ...(launch.guest !== undefined || launch.provider === 'kimi' || launch.grokTerminal === true ? { generation: randomUUID() } : {}),
       ...(provider === 'codex' ? {
         codexHome: path.resolve(launch.cwd, launch.env['CODEX_HOME'] || path.join(launch.env['HOME'] ?? homedir(), '.codex')),
       } : {}),
@@ -433,15 +457,20 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
     get,
     list: () => Array.from(sessions.values()).map(toHandle),
 
-    write(ref, data) {
+    write(ref, data, authorization) {
       const session = requireSession(ref);
+      if (session.guest && authorization !== GUEST_INPUT) throw new Error('Guest PTY requires verified input');
       if (session.provider === 'grok' && !terminalOwnsInput(session)) return;
       if (isSubmit(session, data)) session.submittedAt = Date.now();
       session.process.write(data);
     },
 
-    input(ref, data) {
+    input(ref, data, authorization) {
       const session = requireSession(ref);
+      if (session.guest && authorization !== OWNER_INPUT) throw new Error('Guest PTY rejects raw input');
+      // Ввод владельца поверх неотправленной вставки хоста испортил бы письмо: его знаки и Enter
+      // ушли бы в чужой текст. Журнальная отправка заново проверит поле после снятия черновика.
+      if (session.guest && authorization === OWNER_INPUT && session.draft.hasHostDraft) return;
       if (session.provider === 'grok' && !terminalOwnsInput(session)) return;
       session.inputRevision++;
       session.rawInputRevision++;

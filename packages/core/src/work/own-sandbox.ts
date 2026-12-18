@@ -11,11 +11,13 @@
  */
 
 import { createHash } from 'node:crypto';
-import { realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, realpath, rm, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import path from 'node:path';
 
 export interface OwnSandboxInput {
+  /** Гостевой профиль: копия роли только для чтения или для правок, state всегда отдельный. */
+  guest?: { readOnly: boolean; previewPort?: number; previewSocket?: string; openCodePort?: number };
   /** Копия проекта: запись разрешена. Внутри `attempt`. */
   copy: string;
   /** Папка состояния запуска (дом и вход CLI): запись разрешена. Внутри `attempt`, рядом с копией. */
@@ -42,6 +44,13 @@ export interface OwnSandboxInput {
   /** Явный запретный список чтения (Р7): идёт последним и побеждает белый список. */
   readDeny: readonly string[];
   /**
+   * Точные файлы и папки попытки, которые хост подготовил для CLI этой попытки (корни CA, держимый вход, фиксированные
+   * настройки адаптера). Гостевой профиль открывает их после запретов PROJECT, PARLEY_STATE и `.parley/works`: иначе в
+   * настоящей раскладке копии внутри `project/.parley/works/...` CLI не читает их (EPERM). Только гость; каждый путь —
+   * строго внутри `attempt`, вне `copy` и `state`; запретный список побеждает и их.
+   */
+  guestFiles?: readonly string[];
+  /**
    * Проект-источник: закрыт на чтение целиком, и вне дома тоже (вложенные `.env`, код, история). Белый список может открыть
    * его части: в разработке код Parley для сервера MCP лежит в рабочей копии Parley, а она сама бывает проектом.
    */
@@ -55,6 +64,7 @@ export interface OwnSandboxInput {
   /**
    * Файл, который обёртка открывает CLI дескриптором `OWN_SANDBOX_INPUT_FD` и сразу удаляет (Claude по подписке, 12.11): вход,
    * которому нельзя быть ни в окружении, ни в аргументах, ни в файле. Лежит в папке попытки, вне `copy` и `state`.
+   * Guest допускает ту же обёртку дескриптора без терминала для stream-json CLI.
    */
   inputFile?: string;
   /** Куда будет записан профиль: внутри `attempt`, вне `copy` и `state`. */
@@ -170,6 +180,20 @@ const PREFLIGHT = [
   `if [ ! -f "$c" ] || ! /bin/rm "$c"; then echo 'parley own sandbox: preflight failed: a write into the copy was refused' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
 ].join('\n');
 
+function guestPreflight(readOnly: boolean): string {
+  return [
+    'm=$1 c=$2 s=$3; shift 3',
+    '(: >"$m") 2>/dev/null',
+    `if [ -e "$m" ]; then echo 'parley guest sandbox: preflight failed: a write outside the copy was allowed' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
+    '(: >"$s") 2>/dev/null',
+    `if [ ! -f "$s" ] || ! /bin/rm "$s"; then echo 'parley guest sandbox: preflight failed: a write into state was refused' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
+    ...readOnly ? [
+      '(: >"$c") 2>/dev/null',
+      `if [ -e "$c" ]; then echo 'parley guest sandbox: preflight failed: a write into the read-only copy was allowed' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
+    ] : PREFLIGHT.split('\n').slice(3),
+  ].join('\n');
+}
+
 const inside = (parent: string, child: string): boolean => {
   const rel = path.relative(parent, child);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
@@ -211,8 +235,12 @@ function port(name: string, value: number): string {
 
 /** Чего в профиле сколько: текст зависит только от этого, не от значений путей и портов. */
 interface ProfileShape {
+  guest?: { readOnly: boolean; previewPort?: number; previewSocket?: string; openCodePort?: number };
   allow: number;
   deny: number;
+  previewLinks?: number;
+  /** Точные файлы и папки попытки для CLI (`GUEST_FILE_<i>`): открываются после запретов проекта и состояния. */
+  guestFiles: number;
   /** Пути белого списка внутри папки состояния Parley (`READ_INNER_<i>`): открываются обратно после её закрытия. */
   inner: number;
   providerPort: boolean;
@@ -244,7 +272,7 @@ function profileText(shape: ProfileShape): string {
 ; Inside this sandbox too: the CLI got its sign-in or key in the starting environment, and a command of the agent would
 ; read it from there (kern.procargs2). Every process sees only itself.
 (deny process-info-pidinfo (require-not (target self)))
-
+${shape.guest === undefined ? `
 ; --- read (R7): the system yes; home, shared temporary folders, /Users/Shared, /Volumes no ---
 (allow file-read*)
 (deny file-read*
@@ -284,10 +312,44 @@ function profileText(shape: ProfileShape): string {
   innerCount ? `\n(allow file-read*                       ; allow-list paths inside it: this session's settings and MCP config${params('subpath', 'READ_INNER', innerCount)})` : ''
 }${
   denyCount ? `\n(deny file-read*                        ; explicit deny list: last, so it wins over the allow list${params('subpath', 'READ_DENY', denyCount)})` : ''
-}
+}` : `
+; --- guest read: only runtime files, the copy, safe state and incoming materials ---
+(allow file-read-metadata (literal "/etc"))
+(allow file-read*
+  (literal "/")                         ; libSystem initialization opens the root directory
+  (subpath "/bin") (subpath "/sbin")
+  (subpath "/usr/bin") (subpath "/usr/sbin") (subpath "/usr/lib") (subpath "/usr/share")
+  (subpath "/System/Library") (subpath "/System/Volumes/Preboot/Cryptexes/OS")
+  (subpath "/Library/Apple/System/Library") (subpath "/Library/Developer/CommandLineTools")
+  (subpath "/private/var/db/timezone")
+  (literal "/private/etc/localtime") (literal "/private/etc/passwd") (literal "/private/etc/group")
+  (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf")
+  (literal "/private/var/select/sh")
+  (literal "/private/var/db/xcode_select_link") (literal "/Library/Preferences/com.apple.dt.Xcode.plist")
+  (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom")
+  (literal "/dev/tty") (subpath "/dev/fd"))
+(deny iokit-get-properties)
+${allowCount ? `(allow file-read*${params('subpath', 'READ_ALLOW', allowCount)})
+(allow file-read-metadata${params('path-ancestors', 'READ_ALLOW', allowCount)})` : ''}
+${shape.project ? '(deny file-read* (subpath (param "PROJECT")))' : ''}
+${shape.parleyState ? '(deny file-read* (subpath (param "PARLEY_STATE")))' : ''}
+(deny file-read* (regex #"/\\.(parley|harnas)/(works|history|local)(/|$)"))
+(allow file-read-metadata
+  (path-ancestors (param "COPY")) (path-ancestors (param "STATE"))
+  (path-ancestors (param "GUEST_INPUT")) (literal (param "PREFLIGHT_MARKER")))
+(allow file-read* (subpath (param "COPY")) (subpath (param "STATE"))${shape.guest.previewPort === undefined ? ' (subpath (param "GUEST_INPUT"))' : ''})
+${shape.guest.previewPort === undefined ? '' : '(deny file-read* (regex #"/[.](env[^/]*|npmrc|netrc|git-credentials)(/|$)"))'}
+${shape.guest.previewPort === undefined ? '' : '(allow file-read-metadata (subpath "/opt/homebrew/opt") (subpath "/usr/local/opt"))'}
+${shape.previewLinks ? `(allow file-read-data file-read-metadata${params('literal', 'PREVIEW_LINK', shape.previewLinks)})` : ''}
+${shape.guest.previewPort === undefined ? '' : `(allow file-read* (literal (param "PREVIEW_PRELOAD")))
+(allow file-read-metadata (path-ancestors (param "PREVIEW_SOCKET")))
+(allow file-read* file-write* (literal (param "PREVIEW_SOCKET")))` }
+${shape.guestFiles ? `(allow file-read*                       ; exact files of this attempt prepared by the host for the CLI: CA roots, the held login, fixed settings; reopened after the project and state denies${params('subpath', 'GUEST_FILE', shape.guestFiles)})` : ''}
+${denyCount ? `(deny file-read*${params('subpath', 'READ_DENY', denyCount)})` : ''}
+`}
 
 ; --- write (R3): only the copy and state ---
-(allow file-write* (subpath (param "COPY")) (subpath (param "STATE")))
+${shape.guest?.readOnly === true ? '(allow file-write* (subpath (param "STATE")))' : '(allow file-write* (subpath (param "COPY")) (subpath (param "STATE")))'}
 ; Not the roots themselves: a copy renamed away and replaced by a link would make the host capture files from outside.
 ; A literal deny below the subpath allow wins for the root only (same operation, the last matching rule).
 (deny file-write* (literal (param "COPY")) (literal (param "STATE")))
@@ -306,11 +368,19 @@ function profileText(shape: ProfileShape): string {
   (global-name "com.apple.system.opendirectoryd.libinfo")   ; getpwuid: user name and home
   (global-name (param "RUN_SERVICE")))                      ; run label (R9): no such service; the host finds this run's processes by it
 
-; --- network (R6): only the host channel and the proxy on localhost ---
+${shape.guest?.previewPort === undefined ? `; --- network (R6): only the host channel and the proxy on localhost ---
 (allow network-outbound (remote ip (string-append "localhost:" (param "HOST_PORT"))))
 (allow network-outbound (remote ip (string-append "localhost:" (param "PROXY_PORT"))))${
   providerPort ? `\n(allow network-outbound (remote ip (string-append "localhost:" (param "PROVIDER_PORT"))))   ; the provider's own address on localhost` : ''
-}
+}${shape.guest?.openCodePort === undefined ? '' : `
+; Only the verified OpenCode serve listener; no added outbound grant.
+(allow network-bind (local ip (string-append "localhost:" (param "OPEN_CODE_PORT"))))
+(allow network-inbound (local ip (string-append "localhost:" (param "OPEN_CODE_PORT"))))`}` : `; --- guest preview: the Host owns TCP; the script can serve only this private Unix socket ---
+(deny network-bind (local ip "*:*"))
+(deny network-inbound (local ip "*:*"))
+(deny network-outbound (remote ip "*:*"))
+(allow network-bind (local unix-socket (literal (param "PREVIEW_SOCKET"))))
+(allow network-inbound (local unix-socket (literal (param "PREVIEW_SOCKET"))))`}
 `;
 }
 
@@ -319,7 +389,7 @@ function profileText(shape: ProfileShape): string {
  * необязательными правилами. Меняется с любым правилом профиля и не зависит от путей (они уходят только в `-D`).
  */
 export const OWN_SANDBOX_PROFILE_VERSION = createHash('sha256')
-  .update(profileText({ allow: 1, deny: 1, inner: 1, providerPort: true, tty: true, project: true, parleyState: true }))
+  .update(profileText({ allow: 1, deny: 1, guestFiles: 0, inner: 1, providerPort: true, tty: true, project: true, parleyState: true }))
   .digest('hex').slice(0, 16);
 
 /**
@@ -329,11 +399,30 @@ export const OWN_SANDBOX_PROFILE_VERSION = createHash('sha256')
  * Ничего не пишет: профиль записывает `writeOwnSandboxProfile`.
  */
 export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSandbox> {
+  if (input.guest !== undefined && typeof input.guest.readOnly !== 'boolean') throw new Error('own sandbox: guest readOnly must be boolean');
+  if (input.guest?.openCodePort !== undefined) {
+    const value = input.guest.openCodePort;
+    if (!Number.isInteger(value) || value < 1024 || value > 65535 || value === input.hostPort || value === input.proxyPort
+      || input.providerPort !== undefined || input.guest.previewPort !== undefined || input.guest.previewSocket !== undefined
+      || path.basename(input.cli) !== 'opencode' || input.args[0] !== 'serve'
+      || input.args[input.args.indexOf('--hostname') + 1] !== '127.0.0.1'
+      || input.args[input.args.indexOf('--port') + 1] !== String(value)) throw new Error('own sandbox: invalid guest openCodePort launch');
+  }
+  if (input.guest?.previewPort !== undefined) {
+    port('previewPort', input.guest.previewPort);
+    if (typeof input.guest.previewSocket !== 'string' || Buffer.byteLength(input.guest.previewSocket) > 100) throw new Error('own sandbox: preview needs a short private socket');
+    if (input.providerPort !== undefined || input.tty !== undefined || input.inputFile !== undefined) throw new Error('own sandbox: preview cannot have a provider, terminal or sign-in file');
+  }
   const attempt = await required('attempt', input.attempt);
   const copy = await required('copy', input.copy);
   const state = await required('state', input.state);
   if (!strictlyInside(attempt, copy) || !strictlyInside(attempt, state) || inside(copy, state) || inside(state, copy)) {
     throw new Error('own sandbox: copy and state must be separate folders inside the attempt folder');
+  }
+  const guestInput = input.guest === undefined ? undefined : await loose(path.join(attempt, 'guest-input'));
+  if (guestInput !== undefined && (guestInput !== path.join(attempt, 'guest-input') ||
+    [copy, state].some(folder => inside(folder, guestInput) || inside(guestInput, folder)))) {
+    throw new Error('own sandbox: guest-input must be separate from copy and state, without links');
   }
   const profileFile = await profilePath(input.profileFile);
   if (!strictlyInside(attempt, profileFile) || inside(copy, profileFile) || inside(state, profileFile)) {
@@ -343,15 +432,20 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
   const wrapper = input.tty === OWN_SANDBOX_TTY_FROM_WRAPPER;
   if (input.tty !== undefined && !wrapper && !TTY.test(input.tty)) throw new Error(`own sandbox: bad tty ${JSON.stringify(input.tty)}`);
   const inputFile = input.inputFile === undefined ? undefined : await required('input file', input.inputFile);
-  if (inputFile !== undefined && (!wrapper || !strictlyInside(attempt, inputFile) || inside(copy, inputFile) || inside(state, inputFile))) {
+  if (inputFile !== undefined && ((!wrapper && input.guest === undefined) || !strictlyInside(attempt, inputFile) || inside(copy, inputFile) || inside(state, inputFile))) {
     throw new Error('own sandbox: the input file needs the terminal wrapper and must lie in the attempt folder, outside the copy and state');
   }
   const home = await required('home', input.home ?? userInfo().homedir);
 
   const readAllow: string[] = [];
+  const previewLinks: string[] = [];
   for (const entry of input.readAllow) {
     const real = await realpath(entry).catch(() => undefined);
     if (real !== undefined && !readAllow.includes(real)) readAllow.push(real);
+    if (real !== undefined && input.guest?.previewPort !== undefined && (await lstat(entry)).isSymbolicLink()) {
+      const link = path.join(await realpath(path.dirname(entry)), path.basename(entry));
+      if (!previewLinks.includes(link)) previewLinks.push(link);
+    }
   }
   const readDeny: string[] = [];
   for (const entry of input.readDeny) {
@@ -359,6 +453,19 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
     // Запрет предка попытки закрыл бы и копию: CLI не стартует с непонятной причиной.
     if (inside(real, attempt)) throw new Error(`own sandbox: readDeny ${JSON.stringify(entry)} covers the attempt folder`);
     if (!readDeny.includes(real)) readDeny.push(real);
+  }
+  // Точные файлы попытки для CLI: строго внутри неё, вне копии и state; запретный список побеждает и их. Профилю
+  // preview они не передаются: процесс сайта не получает файлов из папки попытки.
+  if (input.guestFiles !== undefined && input.guest === undefined) throw new Error('own sandbox: guest files need the guest profile');
+  if ((input.guestFiles?.length ?? 0) > 0 && input.guest?.previewPort !== undefined) throw new Error('own sandbox: guest files are not for the preview profile');
+  const guestFiles: string[] = [];
+  for (const entry of input.guestFiles ?? []) {
+    const real = await required('guest file', entry);
+    if (!strictlyInside(attempt, real) || inside(copy, real) || inside(state, real)) {
+      throw new Error('own sandbox: guest files must lie in the attempt folder, outside the copy and state');
+    }
+    if (readDeny.some(denied => inside(denied, real))) throw new Error('own sandbox: guest files must not reopen a denied path');
+    if (!guestFiles.includes(real)) guestFiles.push(real);
   }
   // Проект и состояние Parley закрываются целиком, попытка внутри открывается обратно. Папка, в которой лежат системные,
   // закрыла бы саму систему: CLI не стартует с непонятной причиной.
@@ -370,6 +477,13 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
   };
   const project = await closed('project', input.project);
   const parleyState = await closed('parleyState', input.parleyState);
+  if (input.guest !== undefined) {
+    for (const entry of readAllow) {
+      if ([home, attempt, project, parleyState].some(folder => folder !== undefined && inside(entry, folder))) {
+        throw new Error('own sandbox: guest readAllow must not cover home, attempt, project or Parley state');
+      }
+    }
+  }
   const inner = parleyState === undefined ? [] : readAllow.filter(entry => strictlyInside(parleyState, entry));
 
   const defines: Array<[string, string]> = [
@@ -377,13 +491,25 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
     ['ATTEMPT', attempt],
     ['COPY', copy],
     ['STATE', state],
+    ...(input.guest === undefined ? [] : [
+      ['GUEST_INPUT', guestInput!] as [string, string],
+      ['PREFLIGHT_MARKER', path.join(attempt, marker)] as [string, string],
+    ]),
     ['RUN_SERVICE', input.runService],
     ['HOST_PORT', port('hostPort', input.hostPort)],
     ['PROXY_PORT', port('proxyPort', input.proxyPort)],
+    ...(input.guest?.openCodePort === undefined ? [] : [['OPEN_CODE_PORT', port('openCodePort', input.guest.openCodePort)] as [string, string]]),
+    ...(input.guest?.previewPort === undefined ? [] : [
+      ['PREVIEW_PORT', port('previewPort', input.guest.previewPort)] as [string, string],
+      ['PREVIEW_SOCKET', await profilePath(input.guest.previewSocket!)] as [string, string],
+      ['PREVIEW_PRELOAD', path.join(attempt, 'guest-preview-preload.cjs')] as [string, string],
+    ]),
     ...(input.providerPort === undefined ? [] : [['PROVIDER_PORT', port('providerPort', input.providerPort)] as [string, string]]),
     ...(input.tty === undefined || wrapper ? [] : [['TTY', input.tty] as [string, string]]),
     ...readAllow.map((value, i): [string, string] => [`READ_ALLOW_${i}`, value]),
+    ...previewLinks.map((value, i): [string, string] => [`PREVIEW_LINK_${i}`, value]),
     ...readDeny.map((value, i): [string, string] => [`READ_DENY_${i}`, value]),
+    ...(input.guest === undefined ? [] : guestFiles.map((value, i): [string, string] => [`GUEST_FILE_${i}`, value])),
     ...(project === undefined ? [] : [['PROJECT', project] as [string, string]]),
     ...(parleyState === undefined ? [] : [['PARLEY_STATE', parleyState] as [string, string]]),
     ...inner.map((value, i): [string, string] => [`READ_INNER_${i}`, value]),
@@ -394,15 +520,19 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
   const sandboxArgs = [
     '-f', profileFile,
     ...defines.flatMap(([key, value]) => ['-D', `${key}=${value}`]),
-    '/bin/sh', '-c', `${PREFLIGHT}${prelude} && exec "$@"`, 'sh',
+    '/bin/sh', '-c', `${input.guest === undefined ? PREFLIGHT : guestPreflight(input.guest.readOnly)}${prelude} && exec "$@"`, 'sh',
     path.join(attempt, marker), path.join(copy, marker),
+    ...(input.guest === undefined ? [] : [path.join(state, marker)]),
     input.cli, ...input.args,
   ];
-  const argv = !wrapper ? [SANDBOX_EXEC, ...sandboxArgs]
+  const argv = !wrapper ? inputFile === undefined ? [SANDBOX_EXEC, ...sandboxArgs]
+    : ['/bin/sh', '-c', `${INPUT_FILE_STEP}\nexec ${SANDBOX_EXEC} "$@"`, 'sh', inputFile, ...sandboxArgs]
     : inputFile === undefined ? ['/bin/sh', '-c', OWN_SANDBOX_TTY_WRAPPER, 'sh', ...sandboxArgs]
       : ['/bin/sh', '-c', `${INPUT_FILE_STEP}\n${OWN_SANDBOX_TTY_WRAPPER}`, 'sh', inputFile, ...sandboxArgs];
   const text = profileText({
-    allow: readAllow.length, deny: readDeny.length, inner: inner.length, providerPort: input.providerPort !== undefined,
+    ...(input.guest === undefined ? {} : { guest: input.guest }),
+    allow: readAllow.length, deny: readDeny.length, guestFiles: guestFiles.length, inner: inner.length, providerPort: input.providerPort !== undefined,
+    previewLinks: previewLinks.length,
     tty: input.tty !== undefined, project: project !== undefined, parleyState: parleyState !== undefined,
   });
   return { text, profileFile, argv, copy, state, attempt };

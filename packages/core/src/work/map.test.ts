@@ -40,6 +40,27 @@ const emptyV1 = (): Record<string, unknown> => {
   return map;
 };
 
+describe('guest marker normalization', () => {
+  it.each([null, false, {}, { state: 'invalid' }])('keeps a damaged guest marker closed: %j', (guest) => {
+    const map = emptyMap();
+    Object.assign(addSession(map, { provider: 'claude', label: '', task: '' }), { guest });
+    const normalized = parseMap(JSON.stringify(map), 'map.json');
+    expect(normalized.sessions[0]?.guest).toEqual({ state: 'closed' });
+    expect(parseMap(JSON.stringify(normalized), 'again.json')).toEqual(normalized);
+  });
+
+  it('preserves valid states and leaves ordinary sessions without guest markers', () => {
+    const map = emptyMap();
+    addSession(map, { provider: 'claude', label: '', task: '' });
+    for (const state of ['prepared', 'issued', 'pending', 'shared', 'revoked', 'closed']) {
+      Object.assign(addSession(map, { provider: 'claude', label: '', task: '' }), { guest: { state } });
+    }
+    const normalized = parseMap(JSON.stringify(map), 'map.json');
+    expect(normalized.sessions[0]).not.toHaveProperty('guest');
+    expect(normalized.sessions.slice(1).map((session) => session.guest?.state)).toEqual(['prepared', 'issued', 'pending', 'shared', 'revoked', 'closed']);
+  });
+});
+
 describe('private Codex thread binding normalization', () => {
   const proof = {
     launchRevision: '12345678-1234-1234-1234-123456789abc', pid: 42,

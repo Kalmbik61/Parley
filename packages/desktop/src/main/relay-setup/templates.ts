@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isValidImageRef } from './image.js';
+import { isGuestOrigin } from './input.js';
+import type { RelaySetupRequest } from '../../shared/relay-setup-types.js';
 
 /**
  * Files the wizard writes to `/opt/parley-relay/`. `COMPOSE_CADDY` and `CADDYFILE` are copies of
@@ -11,6 +13,7 @@ export const COMPOSE_CADDY = `# Parley relay behind Caddy. Usage:
 #   RELAY_DOMAIN=relay.example.com docker compose up -d
 # The relay port is not published: only Caddy listens on the host (80 for the certificate, 443 for the app).
 # RELAY_IMAGE, RELAY_HTTP_PORT and RELAY_HTTPS_PORT are optional; the setup wizard sets them in .env.
+# Guest sessions default to off; hosted/external require exact HTTPS RELAY_GUEST_ORIGINS.
 # The image is built from the repository root: docker build -f packages/relay/Dockerfile -t parley-relay .
 services:
   relay:
@@ -18,6 +21,8 @@ services:
     restart: unless-stopped
     environment:
       TRUST_PROXY: '1'
+      RELAY_GUEST_MODE: \${RELAY_GUEST_MODE:-off}
+      RELAY_GUEST_ORIGINS: \${RELAY_GUEST_ORIGINS:-}
     volumes:
       - relay-data:/data
     expose:
@@ -60,6 +65,8 @@ services:
     restart: unless-stopped
     environment:
       TRUST_PROXY: '1'
+      RELAY_GUEST_MODE: \${RELAY_GUEST_MODE:-off}
+      RELAY_GUEST_ORIGINS: \${RELAY_GUEST_ORIGINS:-}
     volumes:
       - relay-data:/data
     ports:
@@ -77,6 +84,8 @@ services:
     restart: unless-stopped
     environment:
       TRUST_PROXY: '1'
+      RELAY_GUEST_MODE: \${RELAY_GUEST_MODE:-off}
+      RELAY_GUEST_ORIGINS: \${RELAY_GUEST_ORIGINS:-}
     volumes:
       - relay-data:/data
     expose:
@@ -102,6 +111,8 @@ services:
     restart: unless-stopped
     environment:
       TRUST_PROXY: '1'
+      RELAY_GUEST_MODE: \${RELAY_GUEST_MODE:-off}
+      RELAY_GUEST_ORIGINS: \${RELAY_GUEST_ORIGINS:-}
     volumes:
       - relay-data:/data
     expose:
@@ -142,6 +153,8 @@ services:
     restart: unless-stopped
     environment:
       TRUST_PROXY: '1'
+      RELAY_GUEST_MODE: \${RELAY_GUEST_MODE:-off}
+      RELAY_GUEST_ORIGINS: \${RELAY_GUEST_ORIGINS:-}
     volumes:
       - relay-data:/data
     expose:
@@ -199,12 +212,19 @@ export interface EnvValues {
   /** Docker network of the person's web server the relay joins (`caddy-site` docker, `proxy` behind a container). */
   network?: string;
   acmePort?: number;
+  guestMode?: RelaySetupRequest['guestMode'];
+  guestOrigins?: readonly string[];
 }
 
 /** `.env` is also the wizard's memory of what it installed (read back by the next run's probe). */
 export function renderEnv(values: EnvValues): string {
   if (!isValidImageRef(values.image)) throw new Error('invalid image reference');
+  const guestMode = values.guestMode ?? 'off';
+  const origins = values.guestOrigins ?? [];
+  if (!['off', 'hosted', 'external'].includes(guestMode) || !origins.every(isGuestOrigin) || (guestMode !== 'off' && origins.length === 0)) throw new Error('invalid guest configuration');
   return [
+    `RELAY_GUEST_MODE=${guestMode}`,
+    ...(origins.length > 0 ? [`RELAY_GUEST_ORIGINS=${origins.join(',')}`] : []),
     `RELAY_DOMAIN=${values.domain}`,
     `RELAY_IMAGE=${values.image}`,
     `RELAY_MODE=${values.mode}`,
@@ -254,16 +274,21 @@ export const sha256 = (text: string): string => createHash('sha256').update(text
 export type ProxyServer = 'nginx' | 'apache' | 'other';
 
 /** Reverse-proxy snippet for the web server found on port 80. Only validated values are put into it. */
-export function proxySnippet(server: ProxyServer, port: number, upstream = `127.0.0.1:${port}`): { snippet: string; certificateHint: string } {
+export function proxySnippet(server: ProxyServer, port: number, upstream = `127.0.0.1:${port}`, hosted = false): { snippet: string; certificateHint: string } {
+  const route = hosted ? '/' : '/v1/';
   if (server === 'apache') {
     return {
       snippet: [
+        ...(hosted ? [
+          '# Use a dedicated VirtualHost for the relay host only.',
+          '# Keep full URIs, query parameters and request/response contents out of logs.',
+        ] : []),
         '# a2enmod proxy proxy_http proxy_wstunnel rewrite headers',
         'RewriteEngine On',
         'RewriteCond %{HTTP:Upgrade} =websocket [NC]',
         `RewriteRule ^/v1/(.*)$ ws://${upstream}/v1/$1 [P,L]`,
-        `ProxyPass /v1/ http://${upstream}/v1/`,
-        `ProxyPassReverse /v1/ http://${upstream}/v1/`,
+        `ProxyPass ${route} http://${upstream}${route}`,
+        `ProxyPassReverse ${route} http://${upstream}${route}`,
         'ProxyTimeout 120',
         'RequestHeader set X-Forwarded-For "%{REMOTE_ADDR}s"',
       ].join('\n'),
@@ -272,7 +297,11 @@ export function proxySnippet(server: ProxyServer, port: number, upstream = `127.
   }
   return {
     snippet: [
-      'location /v1/ {',
+      ...(hosted ? [
+        '# Use a dedicated server block (virtual host) for the relay host only.',
+        '# Keep full URIs, query parameters and request/response contents out of logs.',
+      ] : []),
+      `location ${route} {`,
       `    proxy_pass http://${upstream};`,
       '    proxy_http_version 1.1;',
       '    proxy_set_header Upgrade $http_upgrade;',

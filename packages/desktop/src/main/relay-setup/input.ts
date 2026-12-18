@@ -1,4 +1,6 @@
 import net from 'node:net';
+import { isValidRelayHost } from '@parley/protocol/remote';
+import type { RelaySetupRequest } from '../../shared/relay-setup-types.js';
 
 /**
  * Everything the person types into the relay setup wizard is checked here, before any connection is made
@@ -25,9 +27,12 @@ export interface SetupInput {
   /** Own domain, lower case, `null` → `<ip-with-dashes>.sslip.io`. */
   domain: string | null;
   intent: SetupIntent;
+  guestMode?: RelaySetupRequest['guestMode'];
+  guestOrigin?: string;
+  existing?: RelaySetupRequest['existing'];
 }
 
-export type InputErrors = Partial<Record<'host' | 'port' | 'user' | 'auth' | 'domain' | 'password' | 'passphrase' | 'sudoPassword' | 'intent', string>>;
+export type InputErrors = Partial<Record<'host' | 'port' | 'user' | 'auth' | 'domain' | 'password' | 'passphrase' | 'sudoPassword' | 'intent' | 'guestMode' | 'guestOrigin' | 'existing', string>>;
 export type InputResult = { ok: true; value: SetupInput } | { ok: false; errors: InputErrors };
 
 const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
@@ -56,6 +61,18 @@ export function isValidHost(host: string): boolean {
 
 export function isValidDomain(domain: string): boolean {
   return domain.length <= 253 && net.isIP(domain) === 0 && DOMAIN.test(domain) && !/^\d+(\.\d+)*$/.test(domain);
+}
+
+/** An exact origin also stays a literal value in Compose's .env (no interpolation or shell syntax). */
+export function isGuestOrigin(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 2048) return false;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
+    return url.protocol === 'https:' && url.origin === value && url.username === '' && url.password === '' && isValidHost(host);
+  } catch {
+    return false;
+  }
 }
 
 function secret(value: unknown, field: 'password' | 'passphrase' | 'sudoPassword', errors: InputErrors): string | undefined {
@@ -95,6 +112,27 @@ export function validateInput(raw: unknown): InputResult {
   const intent = r.intent === 'install' || r.intent === 'rollback' || r.intent === 'remove' ? r.intent : null;
   if (intent === null) errors.intent = 'Unknown action';
 
+  let existing: SetupInput['existing'];
+  if (r.existing !== undefined) {
+    const e = (typeof r.existing === 'object' && r.existing !== null ? r.existing : {}) as Record<string, unknown>;
+    if (intent !== 'install' || (e.action !== 'link' && e.action !== 'update') || typeof e.address !== 'string'
+      || /\s/.test(e.address) || !isValidRelayHost(e.address)) {
+      errors.existing = 'Choose link or update for an exact saved Relay address';
+    } else {
+      existing = { action: e.action, address: e.address };
+    }
+    if (r.domain !== undefined) errors.domain = 'The existing Relay address cannot be changed';
+    if (e.action === 'link' && (r.guestMode !== undefined || r.guestOrigin !== undefined)) {
+      errors.existing = 'Linking an existing Relay cannot change guest settings';
+    }
+  }
+
+  const guestMode = r.guestMode === 'off' || r.guestMode === 'hosted' || r.guestMode === 'external' ? r.guestMode : undefined;
+  if (r.guestMode !== undefined && (guestMode === undefined || intent !== 'install')) errors.guestMode = 'Choose a guest mode for installation only';
+  if (guestMode === 'external' ? !isGuestOrigin(r.guestOrigin) : r.guestOrigin !== undefined) {
+    errors.guestOrigin = 'Enter an exact HTTPS origin for external guest mode only, without a path, credentials or wildcards';
+  }
+
   let auth: SetupAuth = { kind: 'agent' };
   const rawAuth = (typeof r.auth === 'object' && r.auth !== null ? r.auth : {}) as Record<string, unknown>;
   if (rawAuth.kind === 'key' && typeof rawAuth.file === 'string' && KEY_FILE.test(rawAuth.file) && !rawAuth.file.endsWith('.pub')) {
@@ -116,5 +154,9 @@ export function validateInput(raw: unknown): InputResult {
   if (auth.kind === 'password' && password === undefined && errors.password === undefined) errors.password = 'Enter the SSH password';
 
   if (Object.keys(errors).length > 0 || intent === null) return { ok: false, errors };
-  return { ok: true, value: { host, port, user, auth, secrets, domain, intent } };
+  return { ok: true, value: { host, port, user, auth, secrets, domain, intent,
+    ...(guestMode !== undefined ? { guestMode } : {}),
+    ...(guestMode === 'external' ? { guestOrigin: r.guestOrigin as string } : {}),
+    ...(existing !== undefined ? { existing } : {}),
+  } };
 }

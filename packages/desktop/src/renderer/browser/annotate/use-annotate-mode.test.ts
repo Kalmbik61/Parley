@@ -148,7 +148,7 @@ function manualPicks(bridge: FakeBridge): Array<(pick: AnnotationPick | null) =>
 /** Режим Annotate в крошечной обвязке: без поверхности, но с настоящим хуком. */
 function mountMode(bridge: FakeBridge) {
   const urlRef = { current: PAGE };
-  return renderHook(({ on }: { on: boolean }) => useAnnotateMode({ bridge, tabId: TAB, webContentsId: 7, active: on, urlRef }), { initialProps: { on: true } });
+  return renderHook(({ on }: { on: boolean }) => useAnnotateMode({ bridge, tabId: TAB, webContentsId: 7, active: on, urlRef, off: () => {} }), { initialProps: { on: true } });
 }
 
 /** Дать цепочкам промисов (ответ скрипта, перерисовка, следующая итерация цикла) дойти до конца. */

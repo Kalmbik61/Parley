@@ -753,6 +753,7 @@ export {
   writeWorkSettings,
 } from './work/settings-file.js';
 export { isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
+export { isGuestSession, guestProviderGate, guestProviderProblem, guestResumedRelaunch, guestRoleProblem, guestLaunchRole } from './work/guest-session.js';
 export {
   OWN_SANDBOX_PREFLIGHT_EXIT,
   OWN_SANDBOX_PROFILE_VERSION,
@@ -1199,3 +1200,6 @@ export {
 export type {
   CardText, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchText, DispatchTrigger, RunObservation, RunVerdict, StartGate,
 } from './work/board-dispatch.js';
+
+export { createGuestStore, registerPreparedGuestSession, findGuestSession, findGuestAdmission, listBoundGuestRoutes } from './work/guest-store.js';
+export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissionProof, GuestAuthor, GuestMessageInput, GuestMessage, GuestQueueState, GuestAttachment, GuestResult } from './work/guest-store.js';

@@ -41,6 +41,8 @@ export interface AnnotationTrayProps {
   busy: boolean;
   /** Вкладка на экране: лоток скрытой вкладки тостам не мешает. По умолчанию — да. */
   visible?: boolean;
+  /** Цвет кружков номеров, если метки на странице не янтарные (участник, G50a). */
+  color?: string;
   onToggle(): void;
   onEdit(n: number): void;
   onDelete(n: number): void;
@@ -48,7 +50,7 @@ export interface AnnotationTrayProps {
   onAddToChat(): void;
 }
 
-export function AnnotationTray({ items, collapsed, busy, visible = true, onToggle, onEdit, onDelete, onClear, onAddToChat }: AnnotationTrayProps): JSX.Element {
+export function AnnotationTray({ items, collapsed, busy, color, visible = true, onToggle, onEdit, onDelete, onClear, onAddToChat }: AnnotationTrayProps): JSX.Element {
   const title = S.browser.annotate.tray(items.length);
   const root = useRef<HTMLDivElement>(null);
   useToastInsetAbove(root, visible);
@@ -81,7 +83,7 @@ export function AnnotationTray({ items, collapsed, busy, visible = true, onToggl
                   data-annotation={item.n}
                   className="group flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-accent focus-within:bg-accent"
                 >
-                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-amber-500 text-[10px] font-semibold text-white">{item.n}</span>
+                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-amber-500 text-[10px] font-semibold text-white" style={color === undefined ? undefined : { background: color }}>{item.n}</span>
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-mono text-[11px] text-foreground" title={target}>
                       {target}

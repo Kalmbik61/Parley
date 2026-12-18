@@ -7,7 +7,13 @@
 // значение строки — значение этого файла, промис, который Electron дождётся и отдаст main. По клику
 // человека — данные элемента, по Esc или отмене — null. Обычный клик сразу снимает перехватчики; ⇧-клик
 // оставляет их стоять до нового запуска или отмены из main (finish, cancel).
+//
+// В мире приглашённого участника (G50a, `globalThis.__parleyGuest`) перехватчиков нет: скрипт один раз на документ ставит
+// `__parleyGuestPick`, main зовёт его по долям вьюпорта. Рамка там снаружи элемента — вырезка из кадра остаётся чистой.
 (() => {
+  const guest = globalThis.__parleyGuest;
+  if (guest && globalThis.__parleyGuestPick) return null;
+
   // Новый выбор того же гостя снимает прежний: два оверлея и два набора перехватчиков не нужны.
   if (typeof globalThis.__parleyPickCancel === 'function') globalThis.__parleyPickCancel();
 
@@ -50,6 +56,11 @@
     'position:absolute;left:-2px;bottom:100%;padding:1px 4px;background:#3b82f6;color:#fff;' +
     'font:11px/16px system-ui,sans-serif;white-space:nowrap;';
   overlay.appendChild(label);
+  if (guest) {
+    overlay.style.border = '0';
+    overlay.style.outline = `2px solid ${guest.color}`;
+    label.style.background = guest.color;
+  }
 
   function shortName(el) {
     const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/)[0] : '';
@@ -100,6 +111,36 @@
   function fullyVisible(el) {
     const rect = el.getBoundingClientRect();
     return rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight && rect.right <= window.innerWidth;
+  }
+
+  if (guest) {
+    const hit = (fx, fy) => {
+      const x = fx * window.innerWidth;
+      const y = fy * window.innerHeight;
+      const el = document.elementFromPoint(x, y);
+      return el && el !== overlay && !overlay.contains(el) ? { el, x, y } : null;
+    };
+    globalThis.__parleyGuestPick = {
+      hover(fx, fy) {
+        const found = hit(fx, fy);
+        if (!found) {
+          overlay.remove();
+          return;
+        }
+        if (!overlay.isConnected) document.documentElement.appendChild(overlay);
+        highlight(found.el);
+      },
+      unhover() {
+        overlay.remove();
+      },
+      at(fx, fy) {
+        const found = hit(fx, fy);
+        return found ? dataOf(found.el, { clientX: found.x, clientY: found.y, shiftKey: false }, false) : null;
+      },
+    };
+    // Прокрутка уводит элемент из-под рамки; следующее движение нарисует её заново.
+    window.addEventListener('scroll', () => overlay.remove(), true);
+    return null;
   }
 
   return new Promise((resolve) => {

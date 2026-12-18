@@ -18,7 +18,7 @@ import type {
   AnnotationPosition,
   BrowserFavicon,
   BrowserOpenTab,
-  ContextInput,
+  ContextInput, ContextFileBytes,
   HumanResult,
   PageCommand,
   PageFrame,
@@ -303,6 +303,21 @@ function createWorksSyncBridge(ipc: Pick<IpcRenderer, 'on' | 'send'>): WorksSync
 
 const bridge = {
   worksSync: createWorksSyncBridge(ipcRenderer),
+  guest: {
+    previewStatus: (params: Parameters<ParleyBridge['guest']['previewStatus']>[0]) => ipcRenderer.invoke('guest:previewStatus', params),
+    previewStart: (params: Parameters<ParleyBridge['guest']['previewStart']>[0]) => ipcRenderer.invoke('guest:previewStart', params),
+    previewStop: (params: Parameters<ParleyBridge['guest']['previewStop']>[0]) => ipcRenderer.invoke('guest:previewStop', params),
+    availability: (params: Parameters<ParleyBridge['guest']['availability']>[0]) => ipcRenderer.invoke('guest:availability', params),
+    create: (params: Parameters<ParleyBridge['guest']['create']>[0]) => ipcRenderer.invoke('guest:create', params),
+    status: (params: Parameters<ParleyBridge['guest']['status']>[0]) => ipcRenderer.invoke('guest:status', params),
+    resume: (params: Parameters<ParleyBridge['guest']['resume']>[0]) => ipcRenderer.invoke('guest:resume', params),
+    finish: (params: Parameters<ParleyBridge['guest']['finish']>[0]) => ipcRenderer.invoke('guest:finish', params),
+    invite: (params: Parameters<ParleyBridge['guest']['invite']>[0]) => ipcRenderer.invoke('guest:invite', params),
+    replace: (params: Parameters<ParleyBridge['guest']['replace']>[0]) => ipcRenderer.invoke('guest:replace', params),
+    inviteStatus: (params: Parameters<ParleyBridge['guest']['inviteStatus']>[0]) => ipcRenderer.invoke('guest:inviteStatus', params),
+    revoke: (params: Parameters<ParleyBridge['guest']['revoke']>[0]) => ipcRenderer.invoke('guest:revoke', params),
+    request: (params: Parameters<ParleyBridge['guest']['request']>[0]) => ipcRenderer.invoke('guest:request', params),
+  },
   locale: (): unknown => ipcRenderer.sendSync('app:locale'),
   call: (method: MethodName, params: unknown) => ipcRenderer.invoke('host:call', method, params),
   notify: (method: NotificationName, params: unknown) => {
@@ -530,6 +545,7 @@ const bridge = {
       return () => browserFocusListeners.delete(listener);
     },
     saveContext: (input: ContextInput) => ipcRenderer.invoke('browser:save-context', input) as Promise<SavedContext>,
+    readContext: (filePath: string) => ipcRenderer.invoke('browser:read-context', filePath) as Promise<ContextFileBytes>,
     annotateStart: (webContentsId: number) => ipcRenderer.invoke('browser:annotate-start', webContentsId) as Promise<AnnotationPick | null>,
     annotateCancel: (webContentsId: number) => ipcRenderer.invoke('browser:annotate-cancel', webContentsId) as Promise<void>,
     annotateSync: (webContentsId: number, pins: AnnotationPin[]) =>

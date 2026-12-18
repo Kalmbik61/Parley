@@ -1,8 +1,11 @@
 import { readdir, readFile } from 'node:fs/promises';
+import { createReadStream, type ReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { Client } from 'ssh2';
+import { Client, type ClientChannel } from 'ssh2';
 import { describeHostKey, type HostKeyInfo, type HostKeyVerdict, type KnownHosts } from './known-hosts.js';
 import { shQuote, type SetupAuth, type SetupSecrets } from './input.js';
 import { ConnectionLostError, detachedCommand, interruptCommand, type RemoteShell, type RunOptions, type RunResult } from './shell.js';
@@ -25,7 +28,7 @@ export interface ConnectRequest {
 
 export interface SshConnection {
   /** `sudo` mode of the shell is decided later, after the probe. */
-  exec(command: string, options: { stdin?: string; onLine?: (line: string) => void; timeoutMs?: number }): Promise<RunResult>;
+  exec(command: string, options: { stdin?: string; stdinFile?: string; onLine?: (line: string) => void; timeoutMs?: number }): Promise<RunResult>;
   close(): void;
 }
 
@@ -77,31 +80,61 @@ export function wrapClient(connection: Pick<Client, 'exec' | 'end' | 'on'>): Ssh
   return {
     exec(command, options) {
       return new Promise<RunResult>((resolveRaw, rejectRaw) => {
+        let settled = false;
+        let channel: ClientChannel | undefined;
+        let file: ReadStream | undefined;
+        let input: Readable | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const transfer = options.stdinFile !== undefined;
+        const transferError = (): Error => new Error('The image archive could not be transferred');
+        const cleanup = (): void => {
+          clearTimeout(timer);
+          lost.delete(reject);
+          file?.destroy();
+          input?.destroy();
+        };
         const resolve = (result: RunResult): void => {
-          lost.delete(rejectRaw);
+          if (settled) return;
+          settled = true;
+          cleanup();
           resolveRaw(result);
         };
         const reject = (error: Error): void => {
-          lost.delete(rejectRaw);
+          if (settled) return;
+          settled = true;
+          cleanup();
+          channel?.close();
           rejectRaw(error);
         };
-        lost.add(rejectRaw);
+        lost.add(reject);
         connection.exec(command, (error, stream) => {
-          if (error) {
-            reject(/not connected|no response|closed/i.test(error.message) ? new ConnectionLostError() : error);
+          if (settled) {
+            stream?.close();
             return;
           }
+          if (error) {
+            reject(
+              /not connected|no response|closed/i.test(error.message)
+                ? new ConnectionLostError()
+                : transfer
+                  ? transferError()
+                  : error,
+            );
+            return;
+          }
+          channel = stream;
           let stdout = '';
           let stderr = '';
           const pending = { out: '', err: '' };
           // A multibyte character may be split between two chunks: one streaming decoder per stream.
           const decoders = { out: new StringDecoder('utf8'), err: new StringDecoder('utf8') };
-          let timedOut = false;
-          const timer = setTimeout(() => {
-            timedOut = true;
-            stream.close();
-          }, options.timeoutMs ?? COMMAND_TIMEOUT_MS);
+          timer = setTimeout(
+            () => reject(new ConnectionLostError()),
+            options.timeoutMs ?? COMMAND_TIMEOUT_MS,
+          );
           const feed = (kind: 'out' | 'err', chunk: Buffer): void => {
+            // A faulty receiver must not echo archive bytes or the password into the log/IPC.
+            if (settled || transfer) return;
             const text = decoders[kind].write(chunk);
             if (kind === 'out' && stdout.length < OUTPUT_CAP) stdout += text;
             if (kind === 'err' && stderr.length < OUTPUT_CAP) stderr += text;
@@ -113,17 +146,28 @@ export function wrapClient(connection: Pick<Client, 'exec' | 'end' | 'on'>): Ssh
           stream.on('data', (chunk: Buffer) => feed('out', chunk));
           stream.stderr.on('data', (chunk: Buffer) => feed('err', chunk));
           stream.on('close', (code: number | null) => {
-            clearTimeout(timer);
+            if (settled) return;
             pending.out += decoders.out.end();
             pending.err += decoders.err.end();
             for (const rest of [pending.out, pending.err]) if (rest !== '') options.onLine?.(rest);
-            // The view timed out: the command may well be running still, so this is «lost», not an exit code.
-            if (timedOut) reject(new ConnectionLostError());
+            if (transfer && code === 0 && !stream.writableFinished) reject(transferError());
             else resolve({ code: code ?? 255, stdout, stderr });
           });
-          stream.on('error', reject);
-          if (options.stdin !== undefined) stream.write(options.stdin);
-          stream.end();
+          stream.on('error', (error: Error) => reject(transfer ? transferError() : error));
+          if (options.stdinFile !== undefined) {
+            const archive = createReadStream(options.stdinFile);
+            file = archive;
+            input = Readable.from(
+              (async function* () {
+                if (options.stdin !== undefined) yield Buffer.from(options.stdin);
+                yield* archive;
+              })(),
+            );
+            void pipeline(input, stream).catch(() => reject(transferError()));
+          } else {
+            if (options.stdin !== undefined) stream.write(options.stdin);
+            stream.end();
+          }
         });
       });
     },
@@ -215,19 +259,38 @@ export type SudoMode = { kind: 'root' } | { kind: 'nopasswd' } | { kind: 'passwo
 
 /** Fixed wrapper: `sh -c <quoted command>`, under `sudo` when the step needs root and the user is not root. */
 export function createShell(connection: SshConnection, sudo: SudoMode): RemoteShell {
-  const execute = (command: string, options: RunOptions, timeoutMs?: number): Promise<RunResult> => {
-    // stdin of the command is closed: after `sudo -S` took the password line nothing else can read the rest.
-    const inner = `sh -c ${shQuote(`exec </dev/null; ${command}`)}`;
+  const execute = (
+    command: string,
+    options: RunOptions,
+    timeoutMs?: number,
+  ): Promise<RunResult> => {
     const elevate = options.sudo === true && sudo.kind !== 'root';
-    const line = !elevate ? inner : sudo.kind === 'password' ? `sudo -S -p '' ${inner}` : `sudo -n ${inner}`;
+    let body = options.stdinFile === undefined ? `exec </dev/null; ${command}` : command;
+    let stdin = elevate && sudo.kind === 'password' ? `${sudo.password}\n` : undefined;
+    if (options.stdinFile !== undefined && elevate && sudo.kind === 'password') {
+      // NOPASSWD may skip sudo's password read: consume the prefix in either case before accepting file bytes.
+      const boundary =
+        sudo.password === 'parley-relay-stdin' ? 'parley-relay-stdin-1' : 'parley-relay-stdin';
+      body = `IFS= read -r _parley_input || exit 1; [ "$_parley_input" = ${shQuote(boundary)} ] || { IFS= read -r _parley_input || exit 1; }; [ "$_parley_input" = ${shQuote(boundary)} ] || exit 1; unset _parley_input; ${command}`;
+      stdin += `${boundary}\n`;
+    }
+    const inner = `sh -c ${shQuote(body)}`;
+    const line = !elevate
+      ? inner
+      : sudo.kind === 'password'
+        ? `sudo ${options.stdinFile !== undefined ? '-k ' : ''}-S -p '' ${inner}`
+        : `sudo -n ${inner}`;
     return connection.exec(line, {
-      ...(elevate && sudo.kind === 'password' ? { stdin: `${sudo.password}\n` } : {}),
+      ...(stdin !== undefined ? { stdin } : {}),
+      ...(options.stdinFile !== undefined ? { stdinFile: options.stdinFile } : {}),
       ...(options.onLine !== undefined ? { onLine: options.onLine } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     });
   };
   return {
     run(command: string, options: RunOptions = {}): Promise<RunResult> {
+      if (options.stdinFile !== undefined && options.detach !== undefined)
+        throw new Error('An image transfer cannot be detached');
       if (options.detach === undefined) return execute(command, options);
       return execute(detachedCommand(command, options.detach), options, DETACHED_TIMEOUT_MS);
     },

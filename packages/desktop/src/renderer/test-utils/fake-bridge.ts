@@ -36,7 +36,7 @@ import type {
   ServicePagesSnapshot,
   ServicePageState,
 } from '../../shared/browser-types.js';
-import { contextLabel } from '../../shared/context-markdown.js';
+import { SCREENSHOT_SLOT, contextLabel } from '../../shared/context-markdown.js';
 import type { ActionId } from '../../shared/keybindings.js';
 import type {
   DiffFile,
@@ -473,7 +473,14 @@ export function createFakeBridge(): FakeBridge {
   const setupListeners = new Set<(event: RelaySetupEvent) => void>();
   const relaySetupCalls: Array<{ name: RelaySetupCallName; params: unknown }> = [];
   let setupSeq = 0;
+  const guestUnavailable = async (): Promise<never> => { throw new Error('No guest handler'); };
   const bridge: FakeBridge = {
+    guest: {
+      previewStatus: guestUnavailable, previewStart: guestUnavailable, previewStop: guestUnavailable,
+      availability: guestUnavailable, create: guestUnavailable, status: guestUnavailable,
+      finish: guestUnavailable, resume: guestUnavailable, invite: guestUnavailable, replace: guestUnavailable,
+      inviteStatus: guestUnavailable, revoke: guestUnavailable, request: guestUnavailable,
+    },
     // P4a: типизированный мост доступен, но fake не запускает renderer sync до P6.
     worksSync: { subscribe: () => () => {}, retry: () => {} },
     setRelaySetupHandler: (name, handler) => {
@@ -807,6 +814,13 @@ export function createFakeBridge(): FakeBridge {
         savedContexts += 1;
         const base = `/fake/drops/context/${input.kind}-${contextLabel(input.label)}-${savedContexts.toString(16).padStart(4, '0')}`;
         return { mdPath: `${base}.md`, pngPath: input.imagePath === null ? null : `${base}.png` };
+      },
+      readContext: async (filePath) => {
+        browserCalls.push({ method: 'readContext', args: [filePath] });
+        return filePath.endsWith('.png')
+          ? { mime: 'image/png' as const, data: new Uint8Array([137, 80, 78, 71]) }
+          // Как main: вместо пути снимка — слот, и только у видов со снимком.
+          : { mime: 'text/plain' as const, data: new TextEncoder().encode(`# context\n${/\/(element|annotations)-/.test(filePath) ? `Screenshot: ${SCREENSHOT_SLOT}\n` : ''}`) };
       },
       annotateStart: async (webContentsId) => {
         browserCalls.push({ method: 'annotateStart', args: [webContentsId] });

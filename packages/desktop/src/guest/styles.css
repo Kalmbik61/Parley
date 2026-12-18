@@ -1,0 +1,84 @@
+@import "tailwindcss";
+@import "../renderer/styles/tokens.css";
+@import "../renderer/styles/base.css";
+@source "../renderer/browser";
+@source "../renderer/ui";
+@source "../renderer/chat";
+@source "../renderer/shell/Resizer.tsx";
+@source "../renderer/components/rooms/PortableMarkdown.tsx";
+@source "../renderer/components/MarkdownBoundary.tsx";
+
+:root { color-scheme: light; }
+:root.dark { color-scheme: dark; }
+.guest-page {
+  --guest-bg: var(--background);
+  --guest-surface: var(--editor-surface);
+  --guest-text: var(--foreground);
+  --guest-muted: var(--muted-foreground);
+  --guest-line: var(--border);
+  --guest-accent: var(--primary);
+  background: var(--background);
+  color: var(--foreground);
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.guest-header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 56px; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--border); }
+.guest-brand { display: flex; min-width: 0; align-items: center; gap: var(--space-2); }
+.guest-brand strong, .guest-brand div > span { display: block; }
+.guest-brand strong { font-family: var(--font-heading); font-size: 16px; font-weight: 400; }
+.guest-brand div > span { font-size: 11px; color: var(--muted-foreground); }
+.guest-mark { width: 28px; height: 28px; flex: none; }
+.guest-preferences { display: flex; align-items: center; gap: var(--space-3); }
+.guest-preferences label { display: grid; gap: var(--space-1); font-size: 11px; color: var(--muted-foreground); }
+.guest-preferences select { min-height: 28px; max-width: 140px; border: 1px solid var(--input); background: var(--editor-surface); color: var(--foreground); border-radius: var(--radius-sm); padding: 2px var(--space-2); font: inherit; font-size: 12px; }
+.guest-header-active { min-height: 40px; padding: var(--space-1) var(--space-3); }
+.guest-header-active .guest-mark { width: 24px; height: 24px; }
+.guest-header-active .guest-brand > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--space-3); }
+.guest-header-active .guest-brand strong { font-size: 14px; }
+.guest-details { position: relative; flex: none; }
+.guest-details summary { cursor: pointer; list-style: none; }
+.guest-details summary::-webkit-details-marker { display: none; }
+.guest-details .guest-preferences { position: absolute; z-index: 50; right: 0; top: calc(100% + var(--space-2)); width: min(340px, calc(100vw - 24px)); max-height: calc(100dvh - 64px); overflow: auto; display: grid; grid-template-columns: 1fr 1fr; padding: var(--space-4); gap: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--popover); color: var(--popover-foreground); box-shadow: var(--shadow-md); }
+.guest-details .guest-disclosure, .guest-details .guest-leave { grid-column: 1 / -1; }
+.guest-details .guest-leave { justify-self: start; }
+.guest-status { margin: 0; padding: var(--space-1) var(--space-4); font-size: 11px; color: var(--muted-foreground); }
+.guest-header-active .guest-status { padding: 0; }
+.guest-status-connected::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--status-success); vertical-align: middle; }
+.guest-welcome { width: min(100%, 560px); margin: auto; padding: var(--space-8) var(--space-6); overflow: auto; }
+.guest-welcome h1 { font-family: var(--font-heading); font-size: 24px; line-height: 1.25; margin: 0 0 var(--space-6); font-weight: 400; }
+.guest-welcome p { line-height: 1.5; margin: var(--space-3) 0; }
+.guest-entry-disclosure { padding: var(--space-2) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--editor-surface); }
+.guest-entry-disclosure p { display: flex; align-items: flex-start; gap: var(--space-2); }
+.guest-entry-disclosure svg { flex: none; margin-top: 2px; color: var(--muted-foreground); }
+.guest-consent { color: var(--muted-foreground); font-size: 12px; }
+.guest-enter { margin-top: var(--space-2); }
+.guest-disclosure { display: grid; gap: var(--space-2); font-size: 12px; line-height: 1.5; color: var(--muted-foreground); }
+.guest-disclosure strong { color: var(--foreground); font-weight: 500; }
+.guest-tabs { display: flex; flex: none; gap: var(--space-1); padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--border); }
+.guest-tabs[hidden] { display: none; }
+.guest-tabs button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 6px; min-height: 36px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted-foreground); font: inherit; cursor: pointer; }
+.guest-tabs button[aria-pressed="true"] { background: var(--accent); color: var(--accent-foreground); }
+.guest-tabs button:hover { background: var(--accent); color: var(--accent-foreground); }
+.guest-workspace { display: flex; flex: 1; min-height: 0; background: var(--editor-surface); }
+.guest-panel { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
+.guest-chat { flex: none; border-right: 1px solid var(--border); }
+.guest-chat > :last-child { flex: 1; min-height: 0; }
+.guest-browser { flex: 1; }
+.guest-browser-empty { display: flex; flex-direction: column; align-items: center; margin: auto; padding: var(--space-6); text-align: center; max-width: 420px; color: var(--muted-foreground); }
+.guest-browser-empty p { margin-top: var(--space-3); }
+.guest-pending { margin: auto; padding: var(--space-6); color: var(--muted-foreground); }
+@media (max-width: 799px) {
+  .guest-header { gap: var(--space-2); padding-inline: var(--space-2); }
+  .guest-preferences { gap: var(--space-2); }
+  .guest-preferences select { max-width: 110px; }
+  .guest-workspace { display: block; padding-bottom: env(safe-area-inset-bottom); }
+  .guest-panel { height: 100%; width: 100%; border: 0; }
+  .guest-workspace[data-panel="chat"] .guest-browser, .guest-workspace[data-panel="browser"] .guest-chat { display: none; }
+  .guest-welcome { padding: var(--space-6) var(--space-4); }
+}
+@media (max-width: 480px) {
+  .guest-header:not(.guest-header-active) { flex-wrap: wrap; }
+  .guest-header > .guest-preferences { flex-wrap: wrap; margin-left: auto; }
+}

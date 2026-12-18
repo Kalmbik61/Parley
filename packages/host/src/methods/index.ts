@@ -9,7 +9,7 @@ import type { BacklogService } from '../backlog/backlog-service.js';
 import type { CapacityFeed } from '../capacity/capacity-feed.js';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { Client } from '../client.js';
-import type { AnyHandler, AnyNotificationHandler, RequestInfo } from '../context.js';
+import type { AnyHandler, AnyNotificationHandler, Handler, RequestInfo } from '../context.js';
 import type { CompactionService } from '../compaction/compaction-service.js';
 import type { ConsentsService } from '../consents/consents-service.js';
 import { createCompactionMethods } from '../compaction/compaction-methods.js';
@@ -194,6 +194,8 @@ export interface MethodDeps {
   log?: Log;
   /** Общий отправитель хоста (`createSender`): окно (`pty.send`) и помощник делят «свой Enter в полёте»; без него `pty.*` заводит свой. */
   send?: (params: { ref: SessionRef; text: string; submit: boolean }) => Promise<SendResult>;
+  isGuest?: (ref: SessionRef) => boolean;
+  guestSend?: Handler<'pty.send'>;
   kimiAllowRaw?: (ref: SessionRef, data: string) => boolean;
   /** Помощник на острове (спека 2026-10-14); без него методов `assistant.*` у хоста нет. */
   assistant?: AssistantService;

@@ -22,7 +22,7 @@ import { ChatView } from '../../chat/ChatView.js';
 import { useChatUiStore } from '../../chat/ui-store.js';
 import { FilePathLinksContext, type FilePathLinks } from '../../components/rooms/FilePathText.js';
 import { useHostFeature } from '../../lib/capabilities.js';
-import { effectiveView, useFeedAvailability, useHostHasFeed, useSessionStarted, type TerminalTab } from '../../lib/feed-view.js';
+import { effectiveView, guestOwnerView, useFeedAvailability, useGuestWithoutPty, useHostHasFeed, useSessionStarted, type TerminalTab } from '../../lib/feed-view.js';
 import { sessionCwd } from '../../terminal/links.js';
 import type { SendWithToastDeps } from '../../terminal/send.js';
 import { useDictationStore } from '../../voice/dictation-store.js';
@@ -49,7 +49,11 @@ export function TerminalBody({ workKey, tab, session, sessionRef, active, bridge
   // A host with the shared terminal has no ACP state of Grok to read.
   const grokShared = useHostFeature(GROK_SHARED_TERMINAL_FEATURE);
   const grokState = useGrokState(bridge, sessionRef, grok && available === true && !grokShared);
-  const view = effectiveView(tab, available, started);
+  // Гостевая сессия структурированного провайдера без PTY (G32): позиция «Terminal» — журнал и
+  // активность владельца внутри `GuestOwnerConversation`, поверхность xterm не монтируется никогда.
+  // Гостевой Codex с G34 — с настоящим PTY, как Claude: вид решает `effectiveView`.
+  const guestNoPty = useGuestWithoutPty(session);
+  const view = guestNoPty ? guestOwnerView(tab) : effectiveView(tab, available, started);
   const key = refKey(sessionRef);
   const chatDraft = available === true && session.provider !== 'kimi';
   useEffect(() => {
@@ -74,7 +78,7 @@ export function TerminalBody({ workKey, tab, session, sessionRef, active, bridge
   // уступает ей ширину, `TerminalSurface#reserveAnchor`).
   return (
     <PanelHost workKey={workKey} owner={{ kind: 'session', sessionId: session.id }}>
-      {view === 'chat' ? (
+      {view === 'chat' || guestNoPty ? (
         <FilePathLinksContext.Provider value={pathLinks}>
           <ChatView
             workKey={workKey}

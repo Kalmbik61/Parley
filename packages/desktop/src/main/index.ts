@@ -42,12 +42,19 @@ import { routeDownload, type AgentOps, type AgentOpsDeps } from './browser/agent
 import { createWindowAgentOps } from './browser/window-pages.js';
 import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
 import { createServicePages, PAGE_SWEEP_MS, pageSize } from './browser/service-pages.js';
+import { createGuestPanelProfiles } from './browser/guest-panel-profiles.js';
+import { createGuestPanels, type GuestPanels } from './browser/guest-panel.js';
+import { workKey as workKeyOf } from '../shared/work-keys.js';
+import type { BrowserOwner } from '../shared/layout-types.js';
+import { createGuestPresenter } from './browser/guest-presenter.js';
+import { createGuestScreencast } from './browser/guest-screencast.js';
+import { ownerKey } from '../shared/browser-panels.js';
 import { createHumanInput } from './browser/agent-input.js';
 import { createHumanFiles, routeHumanDownload } from './browser/human-files.js';
 import { createPageMirror } from './browser/page-mirror.js';
 import { createPagePresenter } from './browser/page-presenter.js';
 import { createPageHost, electronShell, eventTarget } from './browser/page-host.js';
-import { DISPLAY_P3_PROFILE } from './browser/frame-color.js';
+import { DISPLAY_P3_PROFILE, tagJpeg } from './browser/frame-color.js';
 import { createPageFeed, type PageFeed } from './browser/page-feed.js';
 import { createHumanPages } from './browser/human-pages.js';
 import { desktopPagesPath, openPageStore } from './browser/page-store.js';
@@ -104,8 +111,10 @@ import { testSwitches } from './test-switches.js';
 import { createUiStore, desktopUiPath } from './ui-store.js';
 import { createRemoteLauncher, bridgeEntryVersion, bridgePaths, resolveBridgeEntry } from './remote-launcher.js';
 import { createRemoteService, registerRemoteIpc } from './remote-ipc.js';
+import { createGuestBrowserLink } from './guest-browser-link.js';
 import { createPhoneActionNotifier } from './phone-actions.js';
 import { createAppRelaySetup, fakeSshModulePath, loadFakeSsh, registerRelaySetupIpc } from './relay-setup/ipc.js';
+import { loadPreviewImages } from './relay-setup/preview.js';
 import { BUILD_INFO, tildify } from './build-info.js';
 import { bundleOf } from './update-target.js';
 import { createUpdateChecker, updateCheckAllowed } from './update-check.js';
@@ -553,7 +562,25 @@ if (!gotLock) {
       });
       // Лента создаётся после реестра: замыкание `changed` читает её при вызове.
       let feed: PageFeed | null = null;
-      const pages = createServicePages({ store, host, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup: servicePopup({ store, agentWindow }), changed: (record) => feed?.changed(record), agentSeen: (workKey) => feed?.agentSeen(workKey) });
+      // Гостевая сессия получает в панели свой непостоянный профиль; признак и завершение — из карт хоста.
+      const profiles = createGuestPanelProfiles({
+        store,
+        snapshot: () => worksBinding.snapshotForLookup(),
+        closing: (workKey, sessionId) => {
+          for (const page of store.panels(workKey)[ownerKey({ kind: 'session', sessionId })]?.pages ?? []) pages.unload(workKey, page.id);
+        },
+      });
+      worksBinding.sync.onCommit(() => void profiles.reconcile());
+      connection.onEvent((message) => {
+        if (!worksBinding.supported && message.event === 'works.changed') void profiles.reconcile();
+      });
+      // Popup страницы, которую смотрит приглашённый участник, достаётся ему; остальные — агенту, как прежде.
+      let panels: GuestPanels | null = null;
+      const agentPopup = servicePopup({ store, agentWindow });
+      const popup: typeof agentPopup = (record, url) => {
+        if (panels?.popup(record, url) !== true) agentPopup(record, url);
+      };
+      const pages = createServicePages({ store, host, profiles, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup, changed: (record) => feed?.changed(record), agentSeen: (workKey) => feed?.agentSeen(workKey) });
       feed = createPageFeed({ store, pages, basicAuth, clientCert });
       setInterval(() => {
         try {
@@ -599,6 +626,10 @@ if (!gotLock) {
           if (record !== null) agentOps?.humanInput(record.workKey, record.pageId);
         },
       });
+      const scaleFactor = (): number => {
+        const window = mainWindow;
+        return window === null || window.isDestroyed() ? 1 : screen.getDisplayMatching(window.getBounds()).scaleFactor;
+      };
       const presenter = createPagePresenter({
         mirror,
         input: humanInput,
@@ -608,10 +639,7 @@ if (!gotLock) {
           if (record === null || stored === null) return null;
           return { guest: pages.live(record), size: pageSize(stored.page), area: stored.page.size ?? pageSize(stored.page) };
         },
-        scaleFactor: () => {
-          const window = mainWindow;
-          return window === null || window.isDestroyed() ? 1 : screen.getDisplayMatching(window.getBounds()).scaleFactor;
-        },
+        scaleFactor,
         send: (frame) => send('browser:page-frame', frame),
         unpresent: (workKey, pageId) => human.unpresent(workKey, pageId),
       });
@@ -625,7 +653,14 @@ if (!gotLock) {
           presenter.sync(state.workKey, state.pageId);
         },
       });
-      return { store, host, pages, feed, human, presenter, humanFiles, send };
+      panels = createGuestPanels({ store, pages, human, feed, profiles, screenDpr: scaleFactor });
+      return {
+        store, host, pages, profiles, feed, human, presenter, humanFiles, send, panels,
+        tag: (id: number, jpeg: Buffer): Buffer => {
+          const icc = host.wideGamut(id) ? displayProfile() : null;
+          return icc === null ? jpeg : (tagJpeg(jpeg, icc) as Buffer);
+        },
+      };
     };
     const service = pageStore === null ? null : serviceOf(pageStore);
     const agentDownloads = createAgentDownloads({ root: path.join(parleyHome(), 'desktop', 'agent-downloads') });
@@ -1148,7 +1183,7 @@ if (!gotLock) {
         return true;
       },
     });
-    const ops = service === null ? windowOps() : createServiceAgentOps({ ...opsDeps, store: service.store, pages: service.pages });
+    const ops = service === null ? windowOps() : createServiceAgentOps({ ...opsDeps, store: service.store, pages: service.pages, profiles: service.profiles });
     agentOps = ops;
     // Синхронный флаг выключателя для идущих операций: при старте и в `onUiSaved` (ниже).
     void uiStore.load().then((current) => ops.accessChanged(current.browser.agentsAllowed));
@@ -1189,6 +1224,35 @@ if (!gotLock) {
     // Settings → Remote access: the bridge is a separate process started like the host; the window talks to it only
     // through the local control socket (mobile spec 5.1, 12).
     const bridge = bridgePaths();
+    let guestBridgeRunning = false;
+    let guestHostConnected = false;
+    const guestBrowserLink = createGuestBrowserLink({
+      dir: bridge.dir,
+      verify: (grant, pageId) => connection.callGuest('guest.browser.verify', { grant, ...(pageId === undefined ? {} : { pageId }) }),
+      // Участник видит страницы панели своей сессии; без страниц сервиса общей панели нет — браузера участнику нет.
+      createPresenter: async ({ ref, ...options }) => {
+        if (service === null) throw new Error('The guest browser needs the browser panel of the service.');
+        // Клетка встаёт до первой команды участника и снимается после того, как его показ остановлен.
+        const release = await service.profiles.grant(workKeyOf(ref.projectPath, ref.workId), ref.sessionId, options.browser);
+        const lift = () => release().catch((error: unknown) => console.warn('[parley] failed to lift the guest network', error));
+        try {
+          const presenter = await createGuestPresenter({ ...options, panel: await service.panels.open(ref), mirror: createGuestScreencast({ inspector, tag: service.tag }), inspector });
+          return { command: presenter.command, dispose: async () => { try { await presenter.dispose(); } finally { await lift(); } } };
+        } catch (error) {
+          await lift();
+          throw error;
+        }
+      },
+    });
+    // Окончание гостевой сессии видно в картах: кэш разрешений её участника сбрасывается сразу (G53b, G53c).
+    worksBinding.sync.onCommit(change => guestBrowserLink.works(change.complete));
+    connection.onEvent((message) => {
+      if (!worksBinding.supported && message.event === 'works.changed') guestBrowserLink.works(message.data as WorksSnapshot);
+    });
+    const offGuestHost = connection.onStatus(status => {
+      guestHostConnected = status.state === 'connected';
+      guestBrowserLink.setEnabled(guestBridgeRunning && guestHostConnected);
+    });
     const phoneTexts = S.settings.remote.phoneAction;
     const confirmRevoke = async (deviceName: string): Promise<boolean> => {
       const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : null;
@@ -1250,6 +1314,10 @@ if (!gotLock) {
         await uiStore.save({ remoteAccess: enabled });
       },
       broadcast: (event) => {
+        if (event.event === 'state') {
+          guestBridgeRunning = event.data.enabled && event.data.process === 'running';
+          guestBrowserLink.setEnabled(guestBridgeRunning && guestHostConnected);
+        }
         for (const window of BrowserWindow.getAllWindows()) {
           if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('remote:event', event);
         }
@@ -1259,9 +1327,11 @@ if (!gotLock) {
     // Settings → Remote access → «Set up on my server…»: SSH from this process only (mobile spec 6.7).
     // E2E of the window screenshots: a scripted server instead of ssh2, never in a packaged app (spec 10).
     const fakeSsh = fakeSshModulePath(process.env, app.isPackaged);
+    const relayPreview = loadPreviewImages(process.env, app.isPackaged);
     const relaySetup = createAppRelaySetup({
       remoteDir: bridge.dir,
       net,
+      ...(relayPreview !== undefined ? { preview: relayPreview } : {}),
       ...(fakeSsh !== null ? { overrides: await loadFakeSsh(fakeSsh) } : {}),
       configureBridge: async (address) => {
         await remoteService.call('configure', { relayUrl: address });
@@ -1279,7 +1349,9 @@ if (!gotLock) {
     void remoteService.init();
     // Same reason: disposing on `before-quit` would leave a window that survives a cancelled exit without remote updates.
     app.on('quit', () => remoteService.dispose());
+    app.on('quit', () => { offGuestHost(); guestBrowserLink.dispose(); });
     registerIpc({
+      mainWindow: mainContents,
       ipcMain,
       connection,
       ...(worksBinding === null ? {} : { worksSync: worksBinding }),
@@ -1338,6 +1410,12 @@ if (!gotLock) {
                 mirror: service.presenter,
                 mainWindow: mainContents,
                 isPage: (id: number) => service.pages.recordOf(id) !== null,
+                // Адрес, который владелец открыл сам, открыт и участнику гостевой сессии (G48).
+                ownerOpened: async (workKey: string, target: { owner: BrowserOwner } | { pageId: string }, url: string) => {
+                  const owner = 'owner' in target ? target.owner : service.pages.record(workKey, target.pageId)?.owner;
+                  if (owner?.kind === 'session') await service.profiles.opened(workKey, owner.sessionId, url);
+                },
+                guestSessions: () => service.profiles.sessions(),
                 removeWork: (workKey: string) => {
                   service.store.removeWork(workKey);
                   service.pages.prune();

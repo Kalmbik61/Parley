@@ -3,6 +3,9 @@
  * агента, `S02 исполнитель`, слово состояния, значок ветки своего worktree и время последнего
  * события. Тултип — задача, сводка агента, итог, модель и метрики.
  *
+ * Гостевая сессия (план гостевых сессий, G54) — фиолетовая метка (`UserRound` и короткое состояние гостя, значок залит,
+ * пока гость в беседе) и полоса слева поверх любой заливки строки; у `revoked` и `closed` метка приглушена.
+ *
  * Облик Organic (спека окна 2026-09-29, 1.2): пилюля 26px, сдвиг на уровень `marginLeft: 20·depth` (заливка начинается
  * после изгиба линии дерева, `TreeGuides.tsx`) и `paddingLeft` 8, зазор 6, 12px; значок состояния 12, значок агента 13,
  * слово 11px строчными, GitBranch 11 (тултип `Own worktree · {branch} ← {base}`; у общей базы — свой цвет, `lib/branch-colors.ts`), время 10px шириной 22. Фон: `blocked` —
@@ -64,7 +67,7 @@
  */
 
 import { memo, useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
-import { GitBranch, Globe, Mail, Pause } from 'lucide-react';
+import { GitBranch, Globe, Mail, Pause, UserRound } from 'lucide-react';
 import { useDndContext, useDraggable } from '@dnd-kit/core';
 import type { WorkSession } from '@parley/core';
 import { sessionDotStateWithNeed } from '@parley/core/session-state';
@@ -265,10 +268,13 @@ export const SessionRow = memo(function SessionRow({
   // где `agentStatus` называет сессию `queued` (с итогом остаётся слово итога); тултип очереди — при любом итоге, как у сна.
   const queued = session.lifecycle === 'pending' || session.lifecycle === 'sleeping' ? (session.queued ?? null) : null;
   // Слово выбирает `sessionWord` (`lib/session-word.ts`): тот же выбор у карточки доски.
-  const word = sessionWord(session, live, now);
+  const word = session.guest?.state === 'closed' ? S.guestAccess.completed : sessionWord(session, live, now);
   const cliStatus = terminalStatusLabel(session, activity);
   const attention = sessionAttention(session, live);
   const closed = session.lifecycle === 'closed';
+  // `guestLaunch` без `guest` — копия уже есть, приглашения ещё нет: та же «подготовка».
+  const guest = session.guest?.state ?? (session.guestLaunch === undefined ? null : 'prepared');
+  const guestTitle = guest === null ? '' : S.guestAccess.mark(S.guestAccess.markState[guest]);
   const label = sessionRowLabel(session.id, session.label);
   const lastEventAt = live?.lastEventAt ?? session.resultAt ?? session.startedAt;
   const time = lastEventAt === null ? '' : relativeTime(lastEventAt, now);
@@ -351,6 +357,8 @@ export const SessionRow = memo(function SessionRow({
             // Кольцо внутрь: карточка режет выступающее (`overflow-hidden`). `relative` — для линий дерева.
             'relative flex h-[26px] min-w-0 items-center gap-1.5 rounded-full text-xs text-work-sidebar-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-work-sidebar-focus-ring',
             inRoom ? 'pr-0' : 'pr-1.5',
+            // Гостевая строка тесная: в узкой первыми уходят слово состояния и время, а метка остаётся целой.
+            guest !== null && '@container',
             // Текст строки на hover — основной цвет: `neutral-700` на заливке hover ниже 4.5:1. Явный `--color-text`, а не
             // подмена одной переменной другой: внутри `[data-dimmed]` они равны, а на самой закрытой строке
             // неслойное правило `dimmed.css` бьёт утилиту по `--work-sidebar-foreground` и сводит его к
@@ -391,9 +399,30 @@ export const SessionRow = memo(function SessionRow({
               <SessionInlineRename projectPath={projectPath} workId={workId} session={session} bridge={bridge} onDone={() => setRenaming(false)} />
             </span>
           ) : (
-            <span className={cn('min-w-[5ch] flex-1 truncate', selected && 'font-bold')}>{label}</span>
+            <span className={cn(guest === null ? 'min-w-[5ch]' : 'min-w-[4.5ch]', 'flex-1 truncate', selected && 'font-bold')}>{label}</span>
           )}
-          <RoleChip cwd={session.worktree?.path ?? projectPath} role={session.role} sessionRef={{ projectPath, workId, sessionId: session.id }} bridge={bridge} />
+          {/* В самой узкой гостевой строке чип роли уступает место метке. */}
+          <span className={cn('contents', guest !== null && '@max-[180px]:hidden')}>
+            <RoleChip cwd={session.worktree?.path ?? projectPath} role={session.role} sessionRef={{ projectPath, workId, sessionId: session.id }} bridge={bridge} />
+          </span>
+          {guest === null ? null : (
+            <span
+              data-guest-mark={guest}
+              role="img"
+              title={guestTitle}
+              aria-label={guestTitle}
+              // Мелкий текст чистым акцентом не дотягивает до 4.5:1 на заливках строки — он смешан с цветом текста.
+              className={cn(
+                '-ml-0.5 inline-flex shrink-0 items-center gap-0.5 text-[10px]',
+                guest === 'revoked' || guest === 'closed'
+                  ? 'text-[color-mix(in_srgb,var(--ai-action-accent)_30%,var(--work-sidebar-muted-foreground))]'
+                  : 'text-[color-mix(in_srgb,var(--ai-action-accent)_60%,var(--color-text))]',
+              )}
+            >
+              <UserRound className="size-[11px]" fill={guest === 'shared' ? 'currentColor' : 'none'} aria-hidden="true" />
+              {S.guestAccess.markState[guest]}
+            </span>
+          )}
           {lead ? (
             <span data-lead title={S.sidebar.lead} className="shrink-0 text-[11px] text-accent-700">
               ★
@@ -454,16 +483,20 @@ export const SessionRow = memo(function SessionRow({
               )}
             />
           ) : null}
-          <span
-            title={cliStatus ?? undefined}
-            className={cn(
-              'shrink-0 truncate text-[11px]',
-              cliStatus !== null && 'max-w-[48%]',
-              blocked ? 'text-accent-800' : unseen ? 'text-accent-2-800' : secondary,
-            )}
-          >
-            {cliStatus ?? word}
-          </span>
+          {/* У завершённого гостя «Completed» уже в метке — второй раз словом состояния не пишем. */}
+          {guest === 'closed' && cliStatus === null ? null : (
+            <span
+              title={cliStatus ?? undefined}
+              className={cn(
+                'truncate text-[11px]',
+                guest === null ? 'shrink-0' : 'min-w-0 @max-[195px]:hidden',
+                cliStatus !== null && 'max-w-[48%]',
+                blocked ? 'text-accent-800' : unseen ? 'text-accent-2-800' : secondary,
+              )}
+            >
+              {cliStatus ?? word}
+            </span>
+          )}
           {session.worktree !== null ? (
             <span
               data-worktree
@@ -474,7 +507,9 @@ export const SessionRow = memo(function SessionRow({
               <GitBranch className="size-[11px]" aria-hidden="true" />
             </span>
           ) : null}
-          {inRoom ? null : <span className={cn('w-[22px] shrink-0 text-right text-[10px] tabular-nums', secondary)}>{time}</span>}
+          {inRoom ? null : <span className={cn('w-[22px] shrink-0 text-right text-[10px] tabular-nums', guest !== null && '@max-[180px]:hidden', secondary)}>{time}</span>}
+          {/* Полоса гостя — поверх заливки строки, в левом отступе: значок состояния она не задевает. */}
+          {guest === null ? null : <span data-guest-stripe aria-hidden="true" className="pointer-events-none absolute inset-y-1.5 left-0.5 w-0.5 rounded-full bg-ai-action-accent" />}
           {/* Последним: вне потока (absolute), поэтому раскладку строки не двигает. */}
           {inRoom ? null : <TreeGuides guides={guides} depth={depth} />}
         </div>

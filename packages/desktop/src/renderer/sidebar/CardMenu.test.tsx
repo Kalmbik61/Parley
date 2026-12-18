@@ -81,6 +81,17 @@ afterEach(() => {
 });
 
 describe('CardMenu — закрепление (тест 1)', () => {
+  it('opens a guest session form and explains unsupported Host without a generic guest RPC', async () => {
+    window.parley = bridge;
+    bridge.setHandler('providers.list', () => ({ providers: [{ id: 'claude', label: 'Claude', available: true }] }));
+    bridge.setHandler('roles.list', () => ({ roles: [], diagnostics: [], partial: false }));
+    renderMenu();
+    openMenu();
+    fireEvent.click(screen.getByText('New guest session…'));
+    expect(await screen.findByText('Guest sessions are unavailable. Check Host, Relay and Remote access support.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(bridge.calls.some(call => call.method.startsWith('guest.'))).toBe(false);
+  });
   it('Pin кладёт работу в pinnedWorks, Unpin убирает', () => {
     renderMenu();
     openMenu();

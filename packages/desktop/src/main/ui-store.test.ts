@@ -18,6 +18,19 @@ describe('createUiStore', () => {
     await rm(home, { recursive: true, force: true });
   });
 
+  it('rotates the private access epoch atomically on explicit Remote access disable', async () => {
+    const store = createUiStore(file);
+    await store.save({ remoteAccess: true, appearance: 'dark' });
+    const enabled = await store.load();
+    await store.save({ remoteAccess: false });
+    const disabled = JSON.parse(await readFile(file, 'utf8'));
+    expect(disabled.remoteAccess).toBe(false);
+    expect(disabled.remoteAccessEpoch).toEqual(expect.any(String));
+    expect(disabled.remoteAccessEpoch).not.toBe(enabled.remoteAccessEpoch);
+    await store.save({ remoteAccess: true });
+    expect(await store.load()).toMatchObject({ remoteAccess: true, remoteAccessEpoch: disabled.remoteAccessEpoch, appearance: 'dark' });
+  });
+
   it('файла нет → load отдаёт DEFAULT_UI (тест 1)', async () => {
     const store = createUiStore(file);
     await expect(store.load()).resolves.toEqual(DEFAULT_UI);

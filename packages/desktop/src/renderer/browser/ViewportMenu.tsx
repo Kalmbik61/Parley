@@ -5,7 +5,6 @@
  * хранит раскладка (`TabSpec.viewport`), эмуляцию ставит поверхность. Подпись кнопки прячется на узкой строке:
  * `showName` ведёт `BrowserChrome` по ширине строки.
  */
-import { MonitorSmartphone } from 'lucide-react';
 import { useRef, useState } from 'react';
 import {
   DEVTOOLS_LIMITS,
@@ -17,7 +16,7 @@ import {
   type ViewportSpec,
 } from '../../shared/browser-devtools.js';
 import { S } from '../../shared/strings.js';
-import { cn } from '../lib/cn.js';
+import { BROWSER_VIEWPORT_BUTTON, BrowserViewportLabel } from './BrowserChromeParts.js';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -119,12 +118,9 @@ export function ViewportMenu({ viewport, disabled, showName = false, onChange }:
               aria-label={S.browser.viewport.menu}
               title={viewportName(viewport)}
               disabled={disabled}
-              className="flex h-6 shrink-0 items-center gap-1 rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-40"
+              className={BROWSER_VIEWPORT_BUTTON}
             >
-              <MonitorSmartphone className="size-3.5 shrink-0" aria-hidden="true" />
-              <span data-viewport-name className={cn('max-w-24 truncate', showName ? 'inline' : 'hidden')}>
-                {viewportName(viewport)}
-              </span>
+              <BrowserViewportLabel name={viewportName(viewport)} showName={showName} />
             </button>
           </DropdownMenuTrigger>
         </PopoverAnchor>

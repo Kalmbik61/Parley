@@ -48,7 +48,9 @@ const RESUMABLE: ReadonlySet<string> = new Set(['exited', 'done', 'failed']);
 /** «Resume» уместна: status exited, done или failed и lifecycle не closed — её же берёт меню сессии. */
 export function canResume(session: WorkSession): boolean {
   // У закрытой `sessions.resume` падает (host/sessions/sessions-service.ts).
-  return session.lifecycle !== 'closed' && RESUMABLE.has(liveStatus(session));
+  if (session.lifecycle === 'closed') return false;
+  if (session.guest !== undefined || session.guestLaunch !== undefined) return false;
+  return RESUMABLE.has(liveStatus(session));
 }
 
 /**

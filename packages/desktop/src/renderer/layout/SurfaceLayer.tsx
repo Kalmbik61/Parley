@@ -40,8 +40,9 @@ import { panelRuntimeKey, usePanelRuntime } from '../browser/panel/runtime.js';
 import { TAB_TOOLBAR_PX } from '../chat/ChatToolbar.js';
 import { FeedSubscription } from '../chat/use-feed.js';
 import { useHostFeature } from '../lib/capabilities.js';
-import { effectiveView, useFeedAvailability, useHostHasFeed, useStartedKeys } from '../lib/feed-view.js';
+import { effectiveView, guestOwnerView, guestProviderWithoutPty, useFeedAvailability, useHostHasFeed, useStartedKeys } from '../lib/feed-view.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
+import { useProvidersStore } from '../store/providers.js';
 import { useWorksStore } from '../store/works.js';
 import type { SendWithToastDeps } from '../terminal/send.js';
 import { TerminalSurface } from '../terminal/TerminalSurface.js';
@@ -73,6 +74,7 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
     state.entries.find((item) => workKeyOf(item.projectPath, item.map.work.id) === workKey),
   );
   const feedAvailable = useFeedAvailability();
+  const providerRecords = useProvidersStore((state) => state.providers);
   const grokShared = useHostFeature(GROK_SHARED_TERMINAL_FEATURE);
   const started = useStartedKeys();
   const topInset = useHostHasFeed() ? TAB_TOOLBAR_PX : 0;
@@ -118,6 +120,7 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
   const surfaces: SurfaceSpec[] = [];
   if (layout !== undefined && entry !== undefined) {
     const providers = new Map(entry.map.sessions.map((session) => [session.id, session.provider]));
+    const sessions = new Map(entry.map.sessions.map((session) => [session.id, session]));
     for (const group of groups(layout)) {
       for (const tab of group.tabs) {
         const visible = active && group.activeTabId === tab.id;
@@ -127,15 +130,20 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
         }
         if (tab.kind !== 'terminal') continue;
         const provider = providers.get(tab.sessionId);
-        if (provider === undefined) continue;
+        const session = sessions.get(tab.sessionId);
+        if (provider === undefined || session === undefined) continue;
+        // Гостевая сессия без PTY (G32): вместо поверхности xterm — журнал владельца в теле вкладки;
+        // подписка на ленту нужна в обеих позициях (чат и журнал читают локальную ленту). Гостевой
+        // Codex с G34 — с настоящим PTY, как Claude: штатный путь `effectiveView` и TerminalSurface.
+        const guestNoPty = session.guest !== undefined && guestProviderWithoutPty(provider, providerRecords.find((record) => record.id === provider)?.family ?? null);
         const available = feedAvailable(provider);
-        const view = effectiveView(tab, available, started(refKey(sessionRefOf(tab.sessionId))));
+        const view = guestNoPty ? guestOwnerView(tab) : effectiveView(tab, available, started(refKey(sessionRefOf(tab.sessionId))));
         if (view === null) continue;
         // The ACP runtime of an older host keeps the Grok feed beside its terminal.
-        if (view === 'chat' || (provider === 'grok' && available && !grokShared)) {
+        if (view === 'chat' || guestNoPty || (provider === 'grok' && available && !grokShared)) {
           surfaces.push({ kind: 'feed', tabId: tab.id, sessionId: tab.sessionId });
         }
-        if (view === 'chat') continue;
+        if (view === 'chat' || guestNoPty) continue;
         // Открытая панель сессии отнимает у терминала свою ширину (якорь `reserve` ставит `PanelHost`, когда участок рядом с видом).
         const owner: BrowserOwner = { kind: 'session', sessionId: tab.sessionId };
         const reserveAnchor = layout.panels?.[ownerKey(owner)]?.open === true ? panelAnchor(workKey, owner, 'reserve') : undefined;

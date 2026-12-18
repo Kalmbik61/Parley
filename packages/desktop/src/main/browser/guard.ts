@@ -9,13 +9,197 @@
  * - `installBrowserGuard` ставится внутри `whenReady` до первого окна: `session.fromPartition`
  *   до `ready` бросает, а `web-contents-created` окна приходит внутри `new BrowserWindow`.
  */
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import type { App, DownloadItem, Session, WebContents, WebPreferences } from 'electron';
+import type { App, Certificate, DownloadItem, Session, WebContents, WebPreferences } from 'electron';
 import { BROWSER_PARTITION, type BrowserOpenTab } from '../../shared/browser-types.js';
 import type { BasicAuth } from './basic-auth.js';
 import type { ClientCert } from './client-cert.js';
 
 export type NavVerdict = 'allow' | 'deny';
+
+/** Проверяется и перед CDP-вводом зеркала: CDP не проходит через before-input-event Electron. */
+export function guestInputAllowed(input: { key?: string; code?: string; modifiers?: number | readonly string[]; meta?: boolean; control?: boolean; alt?: boolean; shift?: boolean }): boolean {
+  const modifiers = input.modifiers ?? 0;
+  const systemModifier = typeof modifiers === 'number'
+    ? (modifiers & 7) !== 0
+    : modifiers.some((key) => /^(?:meta|control|ctrl|alt|command|cmd)$/i.test(key));
+  if (input.meta || input.control || input.alt || systemModifier) return false;
+  const shift = input.shift || (typeof modifiers === 'number' ? (modifiers & 8) !== 0 : modifiers.includes('shift'));
+  return ![input.key, input.code].some((key) => key !== undefined && (
+    /^(?:F\d{1,2}|Insert|Copy|Paste|Cut|ContextMenu|PrintScreen|Meta(?:Left|Right)?|Control(?:Left|Right)?|Alt(?:Left|Right)?)$/i.test(key) ||
+    (shift && key === 'Delete')
+  ));
+}
+
+/**
+ * Запреты временной сессии с чужим участником: страницы приглашённого и панель гостевой сессии
+ * (`guest-panel-profiles.ts`). Разрешения, устройства, показ экрана, файловая система и загрузки — отказ. Вернувшаяся
+ * функция снимает слушателей.
+ */
+export function protectGuestSession(ses: Session): () => void {
+  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+  ses.setDevicePermissionHandler(() => false);
+  ses.setDisplayMediaRequestHandler((_request, callback) => callback({}));
+  const download = (event: { preventDefault(): void }, item: { cancel(): void }): void => {
+    event.preventDefault();
+    item.cancel();
+  };
+  const fileAccess = (_event: unknown, _details: unknown, callback: (action: 'allow' | 'deny' | 'tryAgain') => void): void => callback('deny');
+  ses.on('will-download', download);
+  ses.on('file-system-access-restricted', fileAccess);
+  return () => {
+    ses.removeListener('will-download', download);
+    ses.removeListener('file-system-access-restricted', fileAccess);
+  };
+}
+
+/** Только страницы временного профиля: обычная клавиатура браузера остаётся прежней. */
+export function guardGuestPage(contents: WebContents): void {
+  contents.setIgnoreMenuShortcuts(true);
+  contents.on('before-input-event', (event, input) => {
+    if (!guestInputAllowed(input)) event.preventDefault();
+  });
+  contents.on('login', (event, _details, _auth, callback) => {
+    event.preventDefault();
+    callback();
+  });
+  contents.on('select-client-certificate', (event, _url, _list, callback) => {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    (callback as (certificate?: Certificate) => void)();
+  });
+  contents.on('certificate-error', (event, _url, _error, _certificate, callback) => {
+    event.preventDefault();
+    callback(false);
+  });
+}
+
+/** Строка консоли, которой документ гостевого профиля сообщает о созданном `RTCPeerConnection` (G51, S2). */
+export const GUEST_PEER_MARK = `parley-peer-${randomUUID()}`;
+const peers = new WeakSet<WebContents>();
+/** Какой-то фрейм нынешнего документа страницы создавал `RTCPeerConnection`. */
+export const hasGuestPeer = (contents: WebContents): boolean => peers.has(contents);
+
+/** До скриптов сайта, в основном мире каждого документа; document.open не снимает запрет. */
+const GUEST_CLIPBOARD_GUARD = `(() => {
+  'use strict';
+  const native = Document.prototype.execCommand;
+  const apply = Reflect.apply;
+  const stringify = String;
+  const lower = Function.prototype.call.bind(String.prototype.toLowerCase);
+  Object.defineProperty(Document.prototype, 'execCommand', {
+    configurable: false, writable: false,
+    value: function(command, ...args) {
+      const name = stringify(command);
+      switch (lower(name)) {
+        case 'copy': case 'cut': case 'paste': return false;
+        default: return apply(native, this, [name, ...args]);
+      }
+    }
+  });
+  const Peer = globalThis.RTCPeerConnection;
+  if (Peer) {
+    const construct = Reflect.construct;
+    const report = console.debug.bind(console);
+    let reported = false;
+    const Marked = new Proxy(Peer, { construct(target, args, made) {
+      if (!reported) { reported = true; report('${GUEST_PEER_MARK}'); }
+      return construct(target, args, made);
+    } });
+    Peer.prototype.constructor = Marked;
+    globalThis.RTCPeerConnection = Marked;
+    globalThis.webkitRTCPeerConnection = Marked;
+  }
+})();`;
+
+/** Цель самой страницы, к которой main привязывает вторую сессию (кадры участника, `guest-screencast.ts`). */
+const ownTargets = new WeakMap<WebContents, string>();
+export function allowPageSession(contents: WebContents, targetId: string): void {
+  ownTargets.set(contents, targetId);
+}
+
+/** Приватные фиксированные команды: публичный CDP и обычный браузер не получают этот путь. */
+export async function protectGuestDocuments(contents: WebContents, destroy: () => void, timeoutMs: number, isAlive: () => boolean): Promise<void> {
+  const debuggerHandle = contents.debugger;
+  type Child = { sessionId: string; frameId: string | undefined; parent: string | undefined; removed: boolean; cancel?: (error: Error) => void };
+  const children = new Map<string, Child>();
+  const timers = new Map<NodeJS.Timeout, (error: Error) => void>();
+  const command = async (method: string, params: Record<string, unknown>, child?: Child): Promise<void> => {
+    if (!isAlive() || contents.isDestroyed()) throw new Error('The guest page is closed.');
+    if (child?.removed) throw new Error('The guest frame was removed.');
+    let timer: NodeJS.Timeout | undefined;
+    const removed = child && new Promise<never>((_resolve, reject) => { child.cancel = reject; });
+    try {
+      await Promise.race([
+        ...(removed ? [removed] : []),
+        debuggerHandle.sendCommand(method, params, child?.sessionId),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => { destroy(); reject(new Error(`Guest protection timed out: ${method}`)); }, timeoutMs);
+          timers.set(timer, reject);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (timer !== undefined) timers.delete(timer);
+      if (child) delete child.cancel;
+    }
+  };
+  const autoAttach = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'iframe', exclude: false }, { exclude: true }] };
+  const protect = async (child?: Child): Promise<void> => {
+    await command('Page.addScriptToEvaluateOnNewDocument', { source: GUEST_CLIPBOARD_GUARD, runImmediately: true }, child);
+    await command('Target.setAutoAttach', autoAttach, child);
+    if (child !== undefined) {
+      await command('Page.enable', {}, child);
+      await command('Page.setInterceptFileChooserDialog', { enabled: true }, child);
+      await command('Runtime.runIfWaitingForDebugger', {}, child);
+    }
+  };
+  const remove = (child: Child): void => {
+    children.delete(child.sessionId);
+    child.removed = true;
+    child.cancel?.(new Error('The guest frame was removed.'));
+    // Удаление DOM-предка завершает всё поддерево, включая ожидающие барьеры.
+    for (const nested of children.values()) if (nested.parent === child.sessionId) remove(nested);
+  };
+  const message = (_event: unknown, method: string, params: { sessionId?: string; targetInfo?: { type?: string; targetId?: string }; frameId?: string; reason?: string }, parent?: string): void => {
+    if (method === 'Target.detachedFromTarget' && params.sessionId && children.has(params.sessionId)) {
+      // Потерянный Page agent снимает перехват файлов; ввод до восстановления не допускается.
+      destroy();
+      return;
+    }
+    parent = parent || undefined;
+    if (parent && !children.has(parent)) return;
+    // Вторая сессия самой страницы (`allowPageSession`) — не защищаемый фрейм: её отсоединение страницу не закрывает.
+    const own = ownTargets.get(contents);
+    if (method === 'Target.attachedToTarget' && !parent && own !== undefined && params.targetInfo?.targetId === own) return;
+    if (method === 'Target.attachedToTarget' && params.sessionId) {
+      const child: Child = { sessionId: params.sessionId, parent, frameId: params.targetInfo?.type === 'iframe' ? params.targetInfo.targetId : undefined, removed: false };
+      children.set(child.sessionId, child);
+      void protect(child).catch(() => { if (!child.removed) destroy(); });
+    } else if (method === 'Page.frameDetached' && params.reason === 'remove' && params.frameId) {
+      for (const child of children.values()) {
+        if (child.frameId === params.frameId && child.parent === parent) remove(child);
+      }
+    }
+  };
+  contents.on('console-message', (event) => {
+    if (event.message === GUEST_PEER_MARK) peers.add(contents);
+  });
+  contents.on('did-navigate', () => peers.delete(contents));
+  debuggerHandle.on('message', message);
+  contents.once('destroyed', () => {
+    debuggerHandle.removeListener('message', message);
+    for (const [timer, reject] of timers) {
+      clearTimeout(timer);
+      reject(new Error('The guest page is closed.'));
+    }
+    timers.clear();
+    children.clear();
+  });
+  await protect();
+}
 
 /**
  * Просмотрщик PDF Chromium: при открытии PDF гость грузит его подкадром. Отказ ему (и stop() в
@@ -113,16 +297,20 @@ export function guardPage(
     fetchFavicon(iconUrl: string, pageUrl: string): Promise<string | null>;
     /** Значок текущей страницы в data:. */
     favicon(dataUrl: string): void;
+    /** Дополнительная политика main для временного профиля, обычную клетку не заменяет. */
+    navigationAllowed?(url: string, frame: 'main' | 'sub'): boolean;
   },
 ): void {
+  const allowed = (url: string, frame: 'main' | 'sub'): boolean =>
+    navigationVerdict(url, frame) === 'allow' && (deps.navigationAllowed?.(url, frame) ?? true);
   contents.setWindowOpenHandler(({ url }) => {
     // about:blank вкладки не открывает: вкладка без адреса http(s) — заглушка, а не страница.
-    if (isHttpUrl(url) && navigationVerdict(url, 'main') === 'allow') deps.popup(url);
+    if (isHttpUrl(url) && allowed(url, 'main')) deps.popup(url);
     return { action: 'deny' };
   });
 
   const checkNavigation = (details: { url: string; isMainFrame: boolean; preventDefault(): void }): void => {
-    if (navigationVerdict(details.url, details.isMainFrame ? 'main' : 'sub') === 'deny') details.preventDefault();
+    if (!allowed(details.url, details.isMainFrame ? 'main' : 'sub')) details.preventDefault();
   };
   contents.on('will-navigate', checkNavigation);
   contents.on('will-redirect', checkNavigation);
@@ -132,7 +320,7 @@ export function guardPage(
   // `loadURL` — у неё нет инициатора, и `will-*` на неё не приходят), и уже после обработчика. Переходы самой страницы
   // отменяют `will-*`: `stop()` на отказ любому кадру оборвал бы и остальную загрузку страницы.
   contents.on('did-start-navigation', (details) => {
-    if (!details.isMainFrame || details.initiator != null || navigationVerdict(details.url, 'main') !== 'deny') return;
+    if (!details.isMainFrame || details.initiator != null || allowed(details.url, 'main')) return;
     setImmediate(() => {
       if (!contents.isDestroyed()) contents.stop();
     });
@@ -290,6 +478,7 @@ export function installBrowserGuard(deps: BrowserGuardDeps): void {
   // вкладкой (клиентский модуль решает: не гость — отказ, запомненный выбор — без вопроса); без модуля — отказ, как раньше
   // (спека 2026-11-18-browser-client-certificate-design.md).
   deps.app.on('select-client-certificate', (event, contents, url, list, callback) => {
+    if (event.defaultPrevented) return;
     event.preventDefault();
     if (deps.clientCert === undefined) callback();
     else deps.clientCert.select(contents, url, list, callback);

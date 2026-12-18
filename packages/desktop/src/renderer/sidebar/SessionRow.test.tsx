@@ -102,6 +102,36 @@ beforeEach(() => useNoticesStore.setState({ notices: [] }));
 afterEach(cleanup);
 
 describe('SessionRow — девять состояний таблицы 4.2 (тест 4)', () => {
+  it.each([
+    ['prepared', 'Preparing', 'Подготовка'],
+    ['issued', 'Invited', 'Приглашён'],
+    ['pending', 'Joined', 'Вошёл'],
+    ['shared', 'In chat', 'В беседе'],
+    ['revoked', 'Revoked', 'Отозван'],
+    ['closed', 'Completed', 'Завершена'],
+  ] as const)('G54 marks a %s guest with its state, filled only while in chat, muted once over', (state, en, ru) => {
+    const session = makeSession('s-01', 'guest', { guest: { state } });
+    for (const [locale, word, prefix] of [['en', en, 'Guest session'], ['ru', ru, 'Гостевая сессия']] as const) {
+      setAppLocale(locale);
+      const view = renderRow(session);
+      const mark = screen.getByRole('img', { name: `${prefix} · ${word}` });
+      expect(mark.textContent).toBe(word);
+      expect(mark.getAttribute('title')).toBe(`${prefix} · ${word}`);
+      expect(mark.querySelector('svg')?.getAttribute('fill')).toBe(state === 'shared' ? 'currentColor' : 'none');
+      expect(mark.className.includes('var(--work-sidebar-muted-foreground)')).toBe(state === 'revoked' || state === 'closed');
+      expect(view.container.querySelector('[data-guest-stripe]')?.className).toContain('bg-ai-action-accent');
+      view.unmount();
+    }
+    setAppLocale('en');
+  });
+
+  it('G54 shows Preparing for a guest launch without guest state and nothing on an ordinary row', () => {
+    const launch = renderRow(makeSession('s-01', 'guest', { guestLaunch: { copyId: 'copy', base: 'base' } }));
+    expect(screen.getByRole('img', { name: 'Guest session · Preparing' })).toBeTruthy();
+    launch.unmount();
+    const plain = renderRow(makeSession('s-02', 'plain'));
+    expect(plain.container.querySelector('[data-guest-mark], [data-guest-stripe]')).toBeNull();
+  });
   const cases: Array<{ name: string; session: WorkSession; activity: Activity | null; state: string; lifecycle?: string; word: string }> = [
     { name: 'работает', session: makeSession('s-01', 'a'), activity: 'working', state: 'working', word: S.states.working },
     { name: 'ждёт тебя', session: makeSession('s-01', 'a'), activity: 'blocked', state: 'blocked', word: S.states.blocked },
@@ -1428,4 +1458,11 @@ describe('SessionRow — отметки браузера хозяина', () => 
     expect(browsing()).toBeNull();
     expect(paused()).toBeNull();
   });
+});
+
+
+it('G27 shows Completed for a finished guest while its card remains active', () => {
+  setAppLocale('en');
+  renderRow(makeSession('s-guest', 'Synthetic guest', { lifecycle: 'active', guest: { state: 'closed' } }));
+  expect(screen.getByText('Completed')).toBeTruthy();
 });

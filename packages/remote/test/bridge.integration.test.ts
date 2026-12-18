@@ -310,14 +310,19 @@ describe('A22: the bridge as one process', () => {
     expect(first.sup.status.state).not.toBe('ready');
   }, 60_000);
 
-  it('6. net.Server.prototype.listen is called with a unix path only', async () => {
+  it('6. listens only on the two private Unix sockets and removes both on stop', async () => {
     const c = await running();
     const { sup } = await pairPhone(c);
     sup.start();
     await ready(sup);
+    const sockets = ['control.sock', 'guest.sock'].map(name => path.join(home, 'remote', name));
+    for (const socket of sockets) expect(existsSync(socket)).toBe(true);
+    await c.call('stop');
+    expect(await exit).toBe(0);
     const calls = readFileSync(spyFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    expect(calls.length).toBeGreaterThan(0);
-    for (const call of calls) expect(call).toEqual({ type: 'string', path: path.join(home, 'remote', 'control.sock') });
+    expect(calls).toHaveLength(2);
+    expect(calls).toEqual(expect.arrayContaining(sockets.map(socket => ({ type: 'string', path: socket }))));
+    for (const socket of sockets) expect(existsSync(socket)).toBe(false);
   }, 40_000);
 
   it('configure applies a new relay address without a restart and writes remote.json', async () => {

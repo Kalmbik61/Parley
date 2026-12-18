@@ -18,6 +18,8 @@
  */
 import type { WebContents } from 'electron';
 import type { BrowserAgentModifier } from '@parley/protocol';
+import type { GuestBrowserCommand } from '@parley/protocol/remote';
+import { guestInputAllowed } from './guard.js';
 import type { PageInputEvent } from '../../shared/browser-types.js';
 import type { Inspector } from './inspector.js';
 
@@ -375,6 +377,97 @@ export function createHumanInput(deps: {
         if (tails.get(id) === run) tails.delete(id);
       });
       return run;
+    },
+  };
+}
+
+/** Человеческий ввод гостя: только закрытые действия; проверка main перед каждой командой и при отпускании. */
+export function createGuestInput(deps: {
+  contents: WebContents;
+  inspector: Pick<Inspector, 'send'>;
+  size(): { width: number; height: number };
+  mobile(): boolean;
+  verify(): Promise<void>;
+  error(code: 'bad_request' | 'rate_limited'): void;
+}) {
+  const { contents } = deps;
+  const keys = new Map<string, Record<string, unknown>>();
+  let buttons = 0;
+  let touching = false;
+  let releasing = Promise.resolve();
+  let releaseBusy = false;
+  const reset = (): Promise<void> => {
+    if (releaseBusy || (!keys.size && !buttons && !touching)) return releasing;
+    releaseBusy = true;
+    releasing = (async () => {
+      const send = async (method: string, params: Record<string, unknown>) => {
+        await deps.verify();
+        await deps.inspector.send(contents.id, method, params);
+      };
+      for (const [key, params] of keys) { await send('Input.dispatchKeyEvent', { ...params, type: 'keyUp', modifiers: 0 }); keys.delete(key); }
+      for (const [button, bit] of [['left', 1], ['right', 2], ['middle', 4]] as const) {
+        if (!(buttons & bit)) continue;
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', button, buttons: buttons & ~bit, x: -1, y: -1, clickCount: 0, modifiers: 0 });
+        buttons &= ~bit;
+      }
+      if (touching) { await send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }); touching = false; }
+    })().catch(() => {}).finally(() => { releaseBusy = false; });
+    return releasing;
+  };
+
+  return {
+    reset,
+    async send(action: Extract<GuestBrowserCommand, { type: 'browser.input' }>['action'], verify: () => Promise<void>): Promise<void> {
+      await releasing;
+      await verify();
+      const modifiers = action.kind === 'key' && action.key === 'Shift' ? (action.phase === 'down' ? 8 : 0) : keys.has('Shift') ? 8 : 0;
+      if (action.kind === 'key' && action.phase === 'down' && !keys.has(action.key) && keys.size >= 32) { deps.error('rate_limited'); return; }
+      if (action.kind === 'reset') { await reset(); return; }
+      if (action.kind === 'key' && !guestInputAllowed({ key: action.key, modifiers })) { deps.error('bad_request'); return; }
+      if (('x' in action && (action.x >= deps.size().width || action.y >= deps.size().height)) || (action.kind === 'touch' && action.points.some(p => p.x >= deps.size().width || p.y >= deps.size().height))) { deps.error('bad_request'); return; }
+      const checked: Pick<Inspector, 'send'> = {
+        async send<T>(id: number, method: string, params?: Record<string, unknown>): Promise<T> {
+          await verify();
+          if (method === 'Input.dispatchKeyEvent' && params) {
+            if (!guestInputAllowed({ key: String(params.key), code: String(params.code ?? ''), modifiers: Number(params.modifiers ?? 0) })) throw new Error('bad_request');
+            if (params.type === 'keyDown') keys.set(String(params.key), params);
+          }
+          if (method === 'Input.dispatchMouseEvent' && params?.type === 'mousePressed' && typeof params.buttons === 'number') buttons |= params.buttons;
+          if (method === 'Input.dispatchTouchEvent' && params && params.type !== 'touchEnd' && params.type !== 'touchCancel') touching = true;
+          const result = await deps.inspector.send<T>(id, method, params);
+          if (method === 'Input.dispatchKeyEvent' && params?.type === 'keyUp') keys.delete(String(params.key));
+          if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') buttons &= ~([1, 4, 2][['left', 'middle', 'right'].indexOf(String(params.button))] ?? 0);
+          if (method === 'Input.dispatchTouchEvent' && (params?.type === 'touchEnd' || params?.type === 'touchCancel')) touching = false;
+          return result;
+        },
+      };
+      if (action.kind === 'touch') {
+        let point = (p: { x: number; y: number }) => ({ x: p.x / contents.getZoomFactor(), y: p.y / contents.getZoomFactor() });
+        if (deps.mobile()) {
+          const metrics = await checked.send<{ cssLayoutViewport?: { clientWidth: number; clientHeight: number } }>(contents.id, 'Page.getLayoutMetrics');
+          const view = metrics.cssLayoutViewport; if (!view) return;
+          point = p => inputPoint({ x: p.x / deps.size().width * view.clientWidth, y: p.y / deps.size().height * view.clientHeight }, { scale: 1, mobile: true }, contents.getZoomFactor());
+        }
+        // CDP touchEnd завершает все точки; touchMove с оставшимися генерирует частичный DOM touchend.
+        const type = action.phase === 'end' && action.points.length ? 'touchMove'
+          : { start: 'touchStart', move: 'touchMove', end: 'touchEnd', cancel: 'touchCancel' }[action.phase];
+        await checked.send(contents.id, 'Input.dispatchTouchEvent', {
+          type, touchPoints: type === 'touchEnd' || type === 'touchCancel' ? [] : action.points.map(p => ({ id: p.id, ...point(p) })), modifiers,
+        });
+        return;
+      }
+      let event: PageInputEvent;
+      if (action.kind === 'text') event = { kind: 'text', text: action.text };
+      else if (action.kind === 'key') {
+        const spec = action.key === 'Shift' ? { key: 'Shift', code: 'ShiftLeft', keyCode: 16 } : keySpec(action.key); if (!spec) { deps.error('bad_request'); return; }
+        event = { kind: 'key', type: action.phase, key: spec.key, code: spec.code, keyCode: spec.keyCode, modifiers };
+      } else if (action.kind === 'wheel') event = { kind: 'wheel', fx: action.x / deps.size().width, fy: action.y / deps.size().height, dx: action.deltaX, dy: action.deltaY, modifiers };
+      else {
+        const bit = [1, 4, 2][action.button]!;
+        const pressed = action.phase === 'down' ? buttons | bit : action.phase === 'up' ? buttons & ~bit : buttons;
+        event = { kind: 'mouse', type: action.phase, fx: action.x / deps.size().width, fy: action.y / deps.size().height, button: action.button as 0 | 1 | 2, buttons: pressed, clickCount: 1, modifiers };
+      }
+      await createHumanInput({ inspector: checked, viewSize: () => deps.size(), fitOf: () => deps.mobile() ? { scale: 1, mobile: true } : null, acted: () => {} }).send(contents, [event]);
     },
   };
 }

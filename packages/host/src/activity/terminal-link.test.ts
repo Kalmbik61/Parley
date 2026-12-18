@@ -178,6 +178,32 @@ describe('linkTerminalActivity', () => {
     expect(known(activity, ref)).toBe(true);
   }, 30_000);
 
+  it('headless-процесс codex без экрана: регистрация не ждёт OSC, ложного startup через срок нет', async () => {
+    const { ref, pty, activity, launch } = await rig('codex', {}, 300);
+    let finish = () => {};
+    const headless = {
+      pid: 42, headless: true as const,
+      write() {}, resize() {}, kill: () => finish(),
+      onData: () => () => {},
+      onExit(listener: (exit: { exitCode: number; signal: null }) => void) {
+        finish = () => listener({ exitCode: 0, signal: null });
+        return () => {};
+      },
+    };
+    pty.start(ref, launch({ process: headless }));
+    expect(pty.get(ref)?.headless).toBe(true);
+    // Срок экрана старта (300 мс) прошёл, а процесс ничего не показал: если бы регистрация шла как у
+    // терминала codex, хост уже поднял бы need «startup» и уведомление startup-wait.
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(activity.get(ref)?.activity.need?.kind).not.toBe('startup');
+    expect(state(activity, ref)).not.toBe('blocked');
+    expect(
+      broadcasts.some(
+        (entry) => entry.event === 'host.notice' && (entry.data as { kind: string }).kind === 'startup-wait',
+      ),
+    ).toBe(false);
+  }, 30_000);
+
   it('stops the silent scheduled startup through the PTY without publishing a human prompt', async () => {
     const onScheduledStartupTimeout = vi.fn((candidate: SessionRef) => {
       void pty.stop(candidate);

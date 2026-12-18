@@ -1653,7 +1653,7 @@ export async function sessionRoomPacket(context: McpContext, at: string = new Da
   if (context.sessionId === null) return null;
   const map = await readMap(context.projectPath, context.workId);
   const caller = map.sessions.find((session) => session.id === context.sessionId);
-  if (caller === undefined || isOwnSession(caller)) return null;
+  if (caller === undefined || isGuestSession(caller) || isOwnSession(caller)) return null;
   let target: PacketTarget;
   try {
     target = packetTarget(map, context.sessionId, undefined);
@@ -2439,6 +2439,9 @@ const staleCaller = (context: McpContext, caller: WorkSession | undefined): bool
   return current !== null && current !== context.agentRevision;
 };
 
+const isGuestSession = (session: WorkSession): boolean => Object.hasOwn(session, 'guestLaunch') || Object.hasOwn(session, 'guest');
+const GUEST_TOOL_REFUSED = 'Parley tools are unavailable to guest sessions.';
+
 export function createToolRunner(context: McpContext): ToolRunner {
   const navigator = context.skillNavigator === true ? skillNavigator(context) : null;
   // Тред Codex привязывается один раз за жизнь исполнителя — с первого вызова, где `_meta.threadId` есть.
@@ -2448,6 +2451,7 @@ export function createToolRunner(context: McpContext): ToolRunner {
   return {
     async list() {
       const caller = await callerSession(context);
+      if (caller !== undefined && isGuestSession(caller)) return [];
       if (context.toolProfile === 'own' || (caller !== undefined && isOwnSession(caller))) {
         return TOOLS.filter((tool) => ownToolAllowed(tool.name));
       }
@@ -2456,6 +2460,9 @@ export function createToolRunner(context: McpContext): ToolRunner {
     async call(name, args, meta, signal): Promise<CallToolResult> {
       try {
         const caller = await callerSession(context);
+        if (caller !== undefined && isGuestSession(caller)) {
+          return { content: [{ type: 'text', text: GUEST_TOOL_REFUSED }], isError: true };
+        }
         if (!AGENT_FENCE_FREE.has(name) && staleCaller(context, caller)) return { content: [{ type: 'text', text: STALE_AGENT }], isError: true };
         if (!ownToolAllowed(name) && caller !== undefined && isOwnSession(caller)) {
           return { content: [{ type: 'text', text: OWN_TOOL_REFUSED }], isError: true };
@@ -2542,6 +2549,12 @@ export function createParleyServer(context: McpContext, runner?: ToolRunner): Se
       // Профиль `own`: канал агента сервер не объявляет и сам не зовёт — отказ с той же причиной, что у хоста.
       if (ownProfile && (request.params.name.startsWith('browser_') || CHANNEL_TOOL_NAMES.has(request.params.name))) {
         return { content: [{ type: 'text', text: OWN_TOOL_REFUSED }], isError: true };
+      }
+      if (request.params.name.startsWith('browser_') || CHANNEL_TOOL_NAMES.has(request.params.name)) {
+        const listed = await tools.list();
+        if (!listed.some((tool) => !ownToolAllowed(tool.name))) {
+          return { content: [{ type: 'text', text: listed.length === 0 ? GUEST_TOOL_REFUSED : OWN_TOOL_REFUSED }], isError: true };
+        }
       }
       if (request.params.name.startsWith('browser_')) {
         return browser === null ? { content: [{ type: 'text', text: BROWSER_UNAVAILABLE }], isError: true } : browser.call(request.params.name, args);

@@ -47,6 +47,141 @@ describe('ownSandboxProfile: сборка (без sandbox-exec)', () => {
   beforeEach(async () => { root = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-own-sb-'))); });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
+  it('guest: закрытое чтение, только state и копия роли, без открытия всей попытки', async () => {
+    const dirs = await layout(root);
+    const planner = await ownSandboxProfile(input(dirs, { guest: { readOnly: true } }));
+    const debuggerRun = await ownSandboxProfile(input(dirs, { guest: { readOnly: false } }));
+    for (const sandbox of [planner, debuggerRun]) {
+      expect(sandbox.text).not.toMatch(/^\(allow file-read\*\)$/m);
+      expect(sandbox.text).not.toContain('(subpath (param "ATTEMPT"))');
+      expect(sandbox.text).toContain('(subpath (param "GUEST_INPUT"))');
+      expect(sandbox.argv).toContain(`GUEST_INPUT=${path.join(dirs.attempt, 'guest-input')}`);
+      expect(sandbox.argv.join('\n')).toContain('a write into state was refused');
+    }
+    expect(planner.text).not.toContain('(allow file-write* (subpath (param "COPY"))');
+    expect(debuggerRun.text).toContain('(allow file-write* (subpath (param "COPY"))');
+    expect(planner.argv.join('\n')).toContain('a write into the read-only copy was allowed');
+    expect(debuggerRun.argv.join('\n')).toContain('a write into the copy was refused');
+  });
+
+  it('guest preview: только точный loopback-порт, без Host, proxy, входа и доступа к guest-input', async () => {
+    const dirs = await layout(root);
+    const sandbox = await ownSandboxProfile(input(dirs, { guest: { readOnly: false, previewPort: 5173, previewSocket: path.join(root, 'site.sock') } }));
+    expect(sandbox.argv).toContain('PREVIEW_PORT=5173');
+    expect(sandbox.text).toContain('(deny network-bind (local ip "*:*"))');
+    expect(sandbox.text).toContain('(deny network-inbound (local ip "*:*"))');
+    expect(sandbox.text).toContain('(deny network-outbound (remote ip "*:*"))');
+    expect(sandbox.text).toContain('(allow network-bind (local unix-socket (literal (param "PREVIEW_SOCKET"))))');
+    expect(sandbox.text).not.toContain('(param "HOST_PORT")');
+    expect(sandbox.text).not.toContain('(param "PROXY_PORT")');
+    expect(sandbox.text).not.toContain('(subpath (param "GUEST_INPUT"))');
+    await expect(ownSandboxProfile(input(dirs, { guest: { readOnly: false, previewPort: 65536 } }))).rejects.toThrow('previewPort');
+  });
+
+  it('guest OpenCode serve: отдельный точный bind/inbound без outbound и несовместимых режимов', async () => {
+    const dirs = await layout(root);
+    const settings = { guest: { readOnly: false, openCodePort: 5174 }, cli: '/installed/opencode', args: ['serve', '--hostname', '127.0.0.1', '--port', '5174'] };
+    const sandbox = await ownSandboxProfile(input(dirs, settings));
+    expect(sandbox.argv).toContain('OPEN_CODE_PORT=5174');
+    expect(sandbox.text).toContain('(allow network-bind (local ip (string-append "localhost:" (param "OPEN_CODE_PORT"))))');
+    expect(sandbox.text).toContain('(allow network-inbound (local ip (string-append "localhost:" (param "OPEN_CODE_PORT"))))');
+    expect(sandbox.text).not.toContain('(allow network-outbound (remote ip (string-append "localhost:" (param "OPEN_CODE_PORT"))))');
+    expect((await ownSandboxProfile(input(dirs, { guest: { readOnly: false } }))).text).not.toContain('OPEN_CODE_PORT');
+    for (const openCodePort of [1023, 65536, 5174.5, 4100, 4101]) {
+      await expect(ownSandboxProfile(input(dirs, { ...settings, guest: { readOnly: false, openCodePort } }))).rejects.toThrow('openCodePort');
+    }
+    for (const over of [{ cli: '/installed/another-cli' }, { args: ['run'] }, { providerPort: 4444 }, { guest: { readOnly: false, openCodePort: 5174, previewPort: 5173, previewSocket: path.join(root, 'site.sock') } }]) {
+      await expect(ownSandboxProfile(input(dirs, { ...settings, ...over }))).rejects.toThrow('openCodePort');
+    }
+  });
+
+  it('guest: широкий allow не открывает дом, попытку или проект; формат роли проверяется', async () => {
+    const dirs = await layout(root);
+    const project = path.join(root, 'project');
+    await mkdir(project);
+    for (const entry of ['/', root, dirs.attempt, project]) {
+      await expect(ownSandboxProfile(input(dirs, { home: root, project, readAllow: [entry], guest: { readOnly: true } })))
+        .rejects.toThrow(/guest.*readAllow/);
+    }
+    await expect(ownSandboxProfile(input(dirs, { guest: { readOnly: undefined as unknown as boolean } })))
+      .rejects.toThrow(/guest.*readOnly/);
+  });
+
+  it('guest: точные файлы попытки открываются после запретов проекта и состояния; раскладка .parley/works', async () => {
+    // Настоящее место копии: попытка внутри проекта и его папки состояния Parley.
+    const project = path.join(root, 'source');
+    const dirs = await layout(path.join(project, '.parley', 'works', 'w-1', 'agent-copies', 'copy-1', '1'));
+    await mkdir(project, { recursive: true });
+    const ca = path.join(dirs.attempt, 'ca-roots.txt');
+    const login = path.join(dirs.attempt, 'login');
+    await writeFile(ca, 'roots');
+    await mkdir(login);
+    const sandbox = await ownSandboxProfile(input(dirs, { guest: { readOnly: true }, project, parleyState: path.join(project, '.parley'), guestFiles: [ca, login, ca] }));
+    // Правило идёт после запретов PROJECT, PARLEY_STATE и `.parley/works`, но до запретного списка: тот побеждает.
+    const denyProject = sandbox.text.indexOf('(deny file-read* (subpath (param "PROJECT")))');
+    const denyState = sandbox.text.indexOf('(deny file-read* (subpath (param "PARLEY_STATE")))');
+    const denyWorks = sandbox.text.indexOf('(regex #"/\\.(parley|harnas)/(works|history|local)(/|$)")');
+    const allowFile = sandbox.text.indexOf('(param "GUEST_FILE_0")');
+    const allowLogin = sandbox.text.indexOf('(param "GUEST_FILE_1")');
+    expect(denyProject).toBeGreaterThan(-1);
+    expect(denyState).toBeGreaterThan(denyProject);
+    expect(denyWorks).toBeGreaterThan(denyState);
+    expect(allowFile).toBeGreaterThan(denyWorks);
+    expect(allowLogin).toBeGreaterThan(allowFile);
+    expect(sandbox.text).not.toContain('(param "GUEST_FILE_2")');
+    expect(sandbox.argv).toContain(`GUEST_FILE_0=${ca}`);
+    expect(sandbox.argv).toContain(`GUEST_FILE_1=${login}`);
+    // Штатный own профиль без гостя правила не получает.
+    expect((await ownSandboxProfile(input(dirs, { project, parleyState: path.join(project, '.parley') }))).text).not.toContain('GUEST_FILE');
+
+    const neighbour = path.join(dirs.attempt, 'own-secrets');
+    await writeFile(neighbour, 'synthetic-private');
+    const outside = path.join(root, 'outside');
+    await writeFile(outside, 'outside');
+    await expect(ownSandboxProfile(input(dirs, { guest: { readOnly: true }, guestFiles: [outside] })))
+      .rejects.toThrow(/guest files/);
+    const inCopy = path.join(dirs.copy, 'file');
+    await writeFile(inCopy, 'in-copy');
+    const inState = path.join(dirs.state, 'file');
+    await writeFile(inState, 'in-state');
+    await expect(ownSandboxProfile(input(dirs, { guest: { readOnly: true }, guestFiles: [inCopy] })))
+      .rejects.toThrow(/guest files/);
+    await expect(ownSandboxProfile(input(dirs, { guest: { readOnly: true }, guestFiles: [inState] })))
+      .rejects.toThrow(/guest files/);
+    await expect(ownSandboxProfile(input(dirs, { guest: { readOnly: true }, guestFiles: [neighbour], readDeny: [neighbour] })))
+      .rejects.toThrow(/guest files/);
+    await expect(ownSandboxProfile(input(dirs, { guestFiles: [ca] }))).rejects.toThrow(/guest files/);
+    await expect(ownSandboxProfile(input(dirs, { guest: { readOnly: true, previewPort: 5173, previewSocket: path.join(root, 'site.sock') }, guestFiles: [ca] })))
+      .rejects.toThrow(/guest files/);
+    await expect(ownSandboxProfile(input(dirs, { guest: { readOnly: true }, guestFiles: [path.join(dirs.attempt, 'missing')] })))
+      .rejects.toThrow(/guest file/);
+  });
+
+  it('guest: токен дескриптором работает в трубах без терминала; штатный own требует pty', async () => {
+    const dirs = await layout(root);
+    const inputFile = path.join(dirs.attempt, 'token');
+    await writeFile(inputFile, 'synthetic-token');
+    const sandbox = await ownSandboxProfile(input(dirs, { guest: { readOnly: true }, inputFile }));
+    expect(sandbox.argv.slice(0, 2)).toEqual(['/bin/sh', '-c']);
+    expect(sandbox.argv[2]).toContain('exec /usr/bin/sandbox-exec "$@"');
+    expect(sandbox.argv[2]).not.toContain('/usr/bin/tty');
+    expect(sandbox.argv[4]).toBe(inputFile);
+    await expect(ownSandboxProfile(input(dirs, { inputFile }))).rejects.toThrow(/terminal wrapper/);
+  });
+
+  it('guest: профиль и самопроверка не зависят от временного корня; guest-input не может быть ссылкой', async () => {
+    const a = await layout(root, 'a');
+    const b = await layout(root, 'b');
+    for (const readOnly of [true, false]) {
+      const first = await ownSandboxProfile(input(a, { guest: { readOnly } }));
+      const second = await ownSandboxProfile(input(b, { guest: { readOnly } }));
+      expect(first.text).toBe(second.text);
+      expect(first.argv[first.argv.indexOf('-c') + 1]).toBe(second.argv[second.argv.indexOf('-c') + 1]);
+    }
+    await symlink(root, path.join(a.attempt, 'guest-input'));
+    await expect(ownSandboxProfile(input(a, { guest: { readOnly: true } }))).rejects.toThrow(/guest-input/);
+  });
+
   it('текст профиля не зависит от путей: они уходят только в -D, отдельными элементами argv', async () => {
     const a = await layout(root, 'a');
     const b = await layout(root, 'b b\'")\nb', 'co py\'")\nx');

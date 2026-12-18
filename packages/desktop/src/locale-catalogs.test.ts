@@ -57,6 +57,13 @@ describe('Основные области desktop', () => {
     expect(englishCopy(en).filter((message) => cyrillic.test(message))).toEqual([]);
   });
 
+  it.each(['en', 'ru'] as const)('выбирает гостевой каталог %s через S.guestAccess', (locale) => {
+    setAppLocale(locale);
+    expect(S.guestAccess).toBe(collaborationStrings[locale].guestAccess);
+    expect(S.guestAccess.markState.shared).toBe(locale === 'ru' ? 'В беседе' : 'In chat');
+    expect(S.guestAccess.results.published).toBe(locale === 'ru' ? 'Сохранено в локальную ветку' : 'Saved to local branch');
+  });
+
   it('сохраняет пользовательские имена, текст и английские фразы', () => {
     const workspace = 'Alpha / Отчёт';
     const author = 'Agent Иван';

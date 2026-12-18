@@ -10,6 +10,12 @@ import {
   BROWSER_AGENT_OP_FEATURE,
   BROWSER_AGENT_OPS,
   COMPACT_WORKS_FEATURE,
+  GUEST_FEATURE,
+  guestOwnerMethodSchemas,
+  guestOwnerResultSchemas,
+  type GuestOwnerMethodName,
+  type GuestOwnerParams,
+  type GuestOwnerResults,
   KIMI_LAUNCH_MODES_FEATURE,
   encodeLine,
   LineDecoder,
@@ -461,7 +467,7 @@ export class HostConnection {
           token,
           protocol: PROTOCOL_VERSION,
           client: 'desktop',
-          features: [COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE, BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE), BROWSER_AGENT_CANCEL_FEATURE, ASSISTANT_ACTIONS_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE, ...(this.worksSync ? [WORKS_SYNC_FEATURE] : [])],
+          features: [GUEST_FEATURE, COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE, BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE), BROWSER_AGENT_CANCEL_FEATURE, ASSISTANT_ACTIONS_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE, ...(this.worksSync ? [WORKS_SYNC_FEATURE] : [])],
         },
       }),
     );
@@ -613,7 +619,22 @@ export class HostConnection {
     }, delayMs);
   }
 
+  async callGuest<M extends GuestOwnerMethodName>(method: M, params: GuestOwnerParams<M>): Promise<GuestOwnerResults[M]> {
+    const parsed = guestOwnerMethodSchemas[method].safeParse(params);
+    if (!parsed.success) throw new HostError('bad_request', 'Invalid guest request');
+    if (this.status.state !== 'connected' || !this.status.features?.includes(GUEST_FEATURE) || !this.status.methods?.includes(method)) {
+      throw new HostError('unknown_method', 'The connected Host does not support this guest owner method');
+    }
+    const result = guestOwnerResultSchemas[method].safeParse(await this.rpc(method, parsed.data));
+    if (!result.success) throw new HostError('failed', 'Invalid guest response from Host');
+    return result.data as GuestOwnerResults[M];
+  }
+
   async call(method: MethodName, params: unknown): Promise<unknown> {
+    return this.rpc(method, params);
+  }
+
+  private async rpc(method: MethodName | GuestOwnerMethodName, params: unknown): Promise<unknown> {
     const ref = sessionIdOf(params);
     const startedAt = new Date().toISOString();
     if (!this.socket) {
@@ -637,7 +658,8 @@ export class HostConnection {
       this.pending.set(id, { resolve, reject, method, startedAt, startedMs, ...(timer === undefined ? {} : { timer }), ...(ref === undefined ? {} : { ref }) });
     });
     try {
-      this.socket.write(encodeLine({ id, method, params }));
+      // Owner guest methods deliberately live outside the ordinary RPC dictionary.
+      this.socket.write(encodeLine({ id, method, params } as Parameters<typeof encodeLine>[0]));
     } catch (error) {
       const pending = this.pending.get(id);
       this.pending.delete(id);

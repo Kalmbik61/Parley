@@ -14,6 +14,7 @@
 
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import type { WorkSession } from '@parley/core';
 import { CODEX_FEED_MIN_VERSION, FEED_CODEX_FEATURE, FEED_MIN_VERSION, FEED_OPENCODE_FEATURE, FEED_QWEN_FEATURE, GROK_CHAT_FEATURE, GROK_SHARED_TERMINAL_FEATURE, KIMI_SHARED_TERMINAL_FEATURE, OPENCODE_FEED_MIN_VERSION, QWEN_FEED_MIN_VERSION, isCustomProviderId, refKey, type SessionRef } from '@parley/protocol';
 import type { TabSpec, TerminalView } from '../../shared/layout-types.js';
 import { useActivityStore, type ActivityEntry } from '../store/activity.js';
@@ -117,6 +118,31 @@ export function effectiveView(
   if (tab.view !== undefined) return tab.view;
   if (started === null) return null;
   return started ? 'chat' : 'terminal';
+}
+
+/**
+ * Гостевые сессии структурированных провайдеров (G25: Kimi, Qwen, Grok, OpenCode, свои endpoints)
+ * живут без PTY. Гостевой Claude и GLM на Claude Code — с прежним интерактивным PTY; гостевой Codex
+ * с G34 тоже получает настоящий PTY хоста. Семейство записи провайдера; пока сведения не загружены
+ * (`null`), прочий не-Claude провайдер считается структурированным — пустой xterm хуже журнала без
+ * терминала.
+ */
+export function guestProviderWithoutPty(provider: string, family: string | null | undefined): boolean {
+  return provider !== 'claude' && provider !== 'glm' && provider !== 'codex' && family !== 'claude' && family !== 'codex';
+}
+
+/**
+ * Гостевая сессия без PTY: вид по умолчанию — чат (G32), а позиция «Terminal» — журнал и активность
+ * владельца вместо пустого xterm; явный выбор человека (`tab.view`) сохраняется в обеих позициях.
+ */
+export function guestOwnerView(tab: { view?: TerminalView }): TerminalView {
+  return tab.view ?? 'chat';
+}
+
+/** `guestProviderWithoutPty` по сессии карты работы — с семейством её записи из снимка провайдеров. */
+export function useGuestWithoutPty(session: WorkSession): boolean {
+  const family = useProvidersStore((state) => state.providers.find((entry) => entry.id === session.provider)?.family ?? null);
+  return session.guest !== undefined && guestProviderWithoutPty(session.provider, family);
 }
 
 /** Сессия стартовала: по её активности пришло хотя бы одно событие журнала. */

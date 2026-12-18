@@ -20,12 +20,13 @@
  * Страницей строка не управляет сама: всё — колбэками `BrowserSurface`, у которого `<webview>`.
  */
 
-import { ArrowLeft, ArrowRight, Crosshair, MoreHorizontal, PencilLine, RotateCw, SquareTerminal, X } from 'lucide-react';
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Crosshair, PencilLine, SquareTerminal } from 'lucide-react';
+import type { ReactNode } from 'react';
 import type { ViewportSpec } from '../../shared/browser-devtools.js';
 import { S } from '../../shared/strings.js';
 import { cn } from '../lib/cn.js';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
+import { DropdownMenuItem } from '../ui/dropdown-menu.js';
+import { BrowserChromeRow, BrowserModeButton, BrowserMoreMenu } from './BrowserChromeParts.js';
 import { AddressBar } from './AddressBar.js';
 import { AgentBadge } from './AgentBadge.js';
 import type { BrowserMode } from './store.js';
@@ -73,9 +74,6 @@ export interface BrowserChromeProps {
   onAgentStop?(): void;
 }
 
-/** Ширина содержимого строки (без отступов), с которой видна подпись кнопки размера: порог прежнего контейнерного запроса. */
-const VIEWPORT_NAME_MIN_WIDTH = 560;
-
 /** Выше этого значка счётчика пишут «999+»: число в журнале не ограничено, а строка 36px и так узка. */
 const BADGE_MAX = 999;
 
@@ -83,74 +81,20 @@ function badgeText(count: number): string {
   return count > BADGE_MAX ? `${BADGE_MAX}+` : String(count);
 }
 
-const ICON_BUTTON =
-  'flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-40';
-
-function IconButton({ label, disabled, onClick, children }: { label: string; disabled: boolean; onClick(): void; children: ReactNode }): JSX.Element {
-  return (
-    <button type="button" aria-label={label} title={label} disabled={disabled} onClick={onClick} className={ICON_BUTTON}>
-      {children}
-    </button>
-  );
-}
-
-function ModeButton({ label, title, pressed, disabled, onClick, children }: { label: string; title: string; pressed: boolean; disabled: boolean; onClick(): void; children: ReactNode }): JSX.Element {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={title}
-      aria-pressed={pressed}
-      disabled={disabled}
-      onClick={onClick}
-      className={pressed ? 'flex size-6 shrink-0 items-center justify-center rounded bg-blue-500/15 text-blue-600 dark:text-blue-400' : ICON_BUTTON}
-    >
-      {children}
-    </button>
-  );
-}
-
 export function BrowserChrome(props: BrowserChromeProps): JSX.Element {
   const { url, loading, canGoBack, canGoForward, live, counters } = props;
-  // Ширину строки меряет сам компонент: пересчёт стиля потомков не зависит от размера контейнера (см. шапку файла).
-  const rowRef = useRef<HTMLDivElement>(null);
-  const [wide, setWide] = useState(false);
-  useLayoutEffect(() => {
-    const row = rowRef.current;
-    if (row === null || typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver((entries) => {
-      // `contentRect` — содержимое без отступов, как мерил контейнерный запрос.
-      const width = entries[entries.length - 1]?.contentRect.width;
-      if (width !== undefined) setWide(width >= VIEWPORT_NAME_MIN_WIDTH);
-    });
-    observer.observe(row);
-    return () => observer.disconnect();
-  }, []);
   return (
-    <div ref={rowRef} data-testid="browser-chrome" className="relative flex h-9 shrink-0 items-center gap-1 border-b border-border bg-card px-1.5">
-      <IconButton label={S.actions.back} disabled={!live || !canGoBack} onClick={props.onBack}>
-        <ArrowLeft className="size-3.5" aria-hidden="true" />
-      </IconButton>
-      <IconButton label={S.actions.forward} disabled={!live || !canGoForward} onClick={props.onForward}>
-        <ArrowRight className="size-3.5" aria-hidden="true" />
-      </IconButton>
-      {loading ? (
-        <IconButton label={S.browser.stop} disabled={!live} onClick={props.onStop}>
-          <X className="size-3.5" aria-hidden="true" />
-        </IconButton>
-      ) : (
-        <IconButton label={S.browser.reload} disabled={!live} onClick={props.onReload}>
-          <RotateCw className="size-3.5" aria-hidden="true" />
-        </IconButton>
-      )}
-      <AddressBar url={url} onNavigate={props.onNavigate} autoFocus={props.focusAddress} />
-      <ViewportMenu viewport={props.viewport} disabled={!live} showName={wide} onChange={props.onViewport} />
-      <ModeButton label={S.browser.select.button} title={S.browser.select.title} pressed={props.mode === 'select'} disabled={!live} onClick={props.onSelect}>
+    <BrowserChromeRow loading={loading} live={live} canGoBack={canGoBack} canGoForward={canGoForward}
+      labels={{ back: S.actions.back, forward: S.actions.forward, reload: S.browser.reload, stop: S.browser.stop }}
+      onBack={props.onBack} onForward={props.onForward} onReload={props.onReload} onStop={props.onStop}
+      address={<AddressBar url={url} onNavigate={props.onNavigate} autoFocus={props.focusAddress} />}
+      viewport={wide => <ViewportMenu viewport={props.viewport} disabled={!live} showName={wide} onChange={props.onViewport} />}>
+      <BrowserModeButton label={S.browser.select.button} title={S.browser.select.title} pressed={props.mode === 'select'} disabled={!live} onClick={props.onSelect}>
         <Crosshair className="size-3.5" aria-hidden="true" />
-      </ModeButton>
-      <ModeButton label={S.browser.annotate.button} title={S.browser.annotate.title} pressed={props.mode === 'annotate'} disabled={!live} onClick={props.onAnnotate}>
+      </BrowserModeButton>
+      <BrowserModeButton label={S.browser.annotate.button} title={S.browser.annotate.title} pressed={props.mode === 'annotate'} disabled={!live} onClick={props.onAnnotate}>
         <PencilLine className="size-3.5" aria-hidden="true" />
-      </ModeButton>
+      </BrowserModeButton>
       {props.targetMenu}
       {props.agent != null ? <AgentBadge session={props.agent.session} recent={props.agent.recent} onStop={() => props.onAgentStop?.()} /> : null}
       <button
@@ -185,13 +129,7 @@ export function BrowserChrome(props: BrowserChromeProps): JSX.Element {
           </span>
         ) : null}
       </button>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button type="button" aria-label={S.browser.devtools.more} title={S.browser.devtools.more} disabled={!live} className={ICON_BUTTON}>
-            <MoreHorizontal className="size-3.5" aria-hidden="true" />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+      <BrowserMoreMenu label={S.browser.devtools.more} disabled={!live}>
           <DropdownMenuItem onSelect={props.onDevTools}>{S.browser.devtools.openFull}</DropdownMenuItem>
           <DropdownMenuItem onSelect={props.onClearDevtools}>{S.browser.devtools.clearAll}</DropdownMenuItem>
           {props.onPause === undefined ? null : (
@@ -200,9 +138,7 @@ export function BrowserChrome(props: BrowserChromeProps): JSX.Element {
             </DropdownMenuItem>
           )}
           {props.moveMenu}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {loading ? <div data-testid="browser-loading" className="absolute inset-x-0 -bottom-px h-0.5 animate-pulse bg-blue-500" /> : null}
-    </div>
+      </BrowserMoreMenu>
+    </BrowserChromeRow>
   );
 }

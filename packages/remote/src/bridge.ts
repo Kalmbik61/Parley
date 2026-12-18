@@ -12,6 +12,8 @@ import { RemoteConfigError, loadRemoteConfig, saveRemoteConfig } from './config.
 import { ControlError, createControlServer } from './control.js';
 import { createSessionHandler } from './dispatch.js';
 import { ensureDir } from './files.js';
+import { createGuestBridge } from './guest-link.js';
+import { createGuestBrowserBus } from './guest-browser.js';
 import { createHostLink } from './host-link.js';
 import type { HostLink } from './host-link.js';
 import { createLog } from './log.js';
@@ -108,7 +110,15 @@ async function assemble(options: BridgeProcessOptions, paths: RemotePaths, log: 
   let access!: RemoteAccess;
   let hostLink!: HostLink;
   let notifier!: ReturnType<typeof createPushNotifier>;
+  let guests: ReturnType<typeof createGuestBridge> | undefined;
+  let guestHost: HostLink | undefined;
   /* eslint-enable prefer-const */
+  const browser = createGuestBrowserBus(paths.dir);
+  const reconcileGuests = () => {
+    if (!guestHost || !hostLink || !access) return;
+    if (hostLink.status === 'online' && hostLink.guestSupported && access.relayState === 'connected' && access.guestSupport !== 'unknown') guestHost.start();
+    else { browser.clear(); guests?.invalidate(); void guestHost.stop(); }
+  };
   let stopped: Promise<void> | null = null;
   let resolveClosed!: () => void;
   const closed = new Promise<void>((resolve) => (resolveClosed = resolve));
@@ -134,6 +144,7 @@ async function assemble(options: BridgeProcessOptions, paths: RemotePaths, log: 
       async configure({ relayUrl }) {
         // Файл раньше памяти: перезапуск после сбоя не вернёт прежний адрес.
         await saveRemoteConfig(paths.remoteJson, { ...config, relay: relayUrl });
+        if (relayUrl === null) { browser.clear(); await guests?.disable(); }
         config.relay = relayUrl;
         await access.setRelay(relayUrl);
         log.info('bridge.relay_configured');
@@ -145,7 +156,7 @@ async function assemble(options: BridgeProcessOptions, paths: RemotePaths, log: 
         if (result === 'no-gateway') throw new ControlError('no_gateway', 'no push gateway is configured');
         if (result === 'failed') throw new ControlError('push_failed', 'the push gateway did not accept the request');
       },
-      stop: () => void stop(),
+      stop: () => void (async () => { browser.clear(); await guests?.disable(); await stop(); })(),
     },
   });
 
@@ -158,6 +169,8 @@ async function assemble(options: BridgeProcessOptions, paths: RemotePaths, log: 
     log,
     emit: (event, data) => control.emit(event, data),
     resolveRelayUrl,
+    onGuestIncoming: incoming => guests?.handleIncoming(incoming),
+    onRelayState: reconcileGuests,
     ...(options.relayBackoff ? { relayBackoff: options.relayBackoff } : {}),
   });
   undo.push(() => access.stop());
@@ -169,6 +182,10 @@ async function assemble(options: BridgeProcessOptions, paths: RemotePaths, log: 
     log,
     ...(hostPaths.backoff ? { backoff: hostPaths.backoff } : {}),
   });
+  guestHost = createHostLink({ socketPath: hostPaths.socketPath, tokenPath: hostPaths.tokenPath, log, guestRole: true, replyTimeoutMs: 10000, ...(hostPaths.backoff ? { backoff: hostPaths.backoff } : {}) });
+  guests = createGuestBridge({ host: guestHost, access, browser });
+  const unsubscribeGuestGate = hostLink.subscribe(reconcileGuests);
+  undo.push(() => { unsubscribeGuestGate(); guests?.close(); return guestHost!.stop(); });
   access.setSessionHandler(
     createSessionHandler({
       host: hostLink,
@@ -205,6 +222,10 @@ async function assemble(options: BridgeProcessOptions, paths: RemotePaths, log: 
       notifier.stop();
       try {
         // Перестать принимать, `session.closing shutdown`, закрыть relay, дописать устройства.
+        unsubscribeGuestGate();
+        guests?.close();
+        await browser.stop();
+        await guestHost?.stop();
         await access.stop();
         await hostLink.stop();
       } catch (error) {
@@ -225,6 +246,8 @@ async function assemble(options: BridgeProcessOptions, paths: RemotePaths, log: 
   // 2. Сокет управления (обработчики A7 уже зарегистрированы), затем хост и relay.
   await control.start();
   undo.push(() => control.close());
+  await browser.start();
+  undo.push(() => browser.stop());
   log.info('bridge.started', { version });
   hostLink.start();
   access.start();

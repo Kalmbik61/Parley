@@ -31,4 +31,19 @@ describe('relay image pin', () => {
     expect(isValidImageRef(pinnedImageRef())).toBe(true);
     expect(isValidImageRef(`${RELAY_IMAGE_REPOSITORY}@${REAL}`)).toBe(true);
   });
+
+  it('accepts the exact local preview reference without widening other tag rules', () => {
+    expect(isValidImageRef(`parley-relay:preview-${'a'.repeat(64)}`)).toBe(true);
+    for (const ref of [
+      `parley-relay:preview-${'a'.repeat(63)}`,
+      `parley-relay:preview-${'a'.repeat(65)}`,
+      `parley-relay:preview-${'A'.repeat(64)}`,
+      `parley-relay:preview-${'a'.repeat(64)}\n`,
+      `other-relay:preview-${'a'.repeat(64)}`,
+      `registry.example.com/parley-relay:preview-${'a'.repeat(64)}`,
+      `parley-relay:${'a'.repeat(65)}`,
+      `parley-relay:preview-${'a'.repeat(64)}@${REAL}`,
+    ]) expect(isValidImageRef(ref)).toBe(false);
+    expect(isValidImageRef(`other-relay:${'a'.repeat(64)}`)).toBe(true);
+  });
 });

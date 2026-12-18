@@ -46,9 +46,9 @@ export function createFeedHandlers(deps: FeedMethodDeps): FeedHandlers {
       deps.feed.unsubscribe(params.ref, request.client);
       return { ok: true };
     },
-    feedDecide: async (params) => deps.feed.decide(params.ref, params.cardId, params.decision),
-    feedInterrupt: async (params) => {
-      deps.feed.interrupt(params.ref);
+    feedDecide: async (params, request) => deps.feed.decide(params.ref, params.cardId, params.decision, request.client),
+    feedInterrupt: async (params, request) => {
+      deps.feed.interrupt(params.ref, request.client);
       return { ok: true };
     },
   };

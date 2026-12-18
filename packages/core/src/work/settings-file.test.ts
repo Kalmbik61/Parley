@@ -4,8 +4,10 @@
  * формы — мерж с настройками пользователя делает сам Claude Code.
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { chmod, link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -638,6 +640,31 @@ describe('все инструменты браузера разрешены за
 it('writes the audited sandbox block only for autonomous settings', () => {
   expect(workSettings().sandbox).toBeUndefined();
   expect(workSettings({ autonomous: true }).sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
+});
+
+it.each([200, 403])('передаёт гостевой SessionStart в аутентифицированный приёмник и учитывает HTTP %s', async status => {
+  const received: Array<{ headers: object; body: string }> = [];
+  const server = createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => { received.push({ headers: request.headers, body }); response.writeHead(status); response.end('{}'); });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const address = server.address() as { port: number };
+    const settings = workSettings({ hookUrl: `http://127.0.0.1:${address.port}/hooks`, guest: { readOnly: false } });
+    const hook = settings.hooks.SessionStart![0]!.hooks[0]!;
+    expect(hook.type).toBe('command');
+    if (hook.type !== 'command') throw new Error('SessionStart needs a command hook in Claude Code 2.1.347');
+    const child = spawn('/bin/sh', ['-c', hook.command], { env: { ...process.env, PARLEY_HOOK_TOKEN: 'synthetic-hook-token', PARLEY_SESSION_ID: 'synthetic-session' } });
+    expect(child.spawnargs.join(' ')).not.toContain('synthetic-hook-token');
+    const closed = once(child, 'close');
+    const body = JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'synthetic-provider-session' });
+    child.stdin.end(body);
+    expect((await closed)[0]).toBe(status === 200 ? 0 : 22);
+    expect(received).toEqual([{ headers: expect.objectContaining({ authorization: 'Bearer synthetic-hook-token', 'x-parley-session': 'synthetic-session', 'content-type': 'application/json' }), body }]);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
 });
 
 describe('запуск общей песочницы: без командных хуков и строки статуса (Р8, задача 12.4)', () => {

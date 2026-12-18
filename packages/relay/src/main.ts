@@ -1,6 +1,7 @@
 import { networkInterfaces } from 'node:os';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createLogger } from './log.js';
+import { loadGuestConfig, type GuestConfig } from './guest-config.js';
 import { createRelay } from './server.js';
 import { Store } from './store.js';
 
@@ -10,6 +11,7 @@ export interface Config {
   dataFile: string | null;
   trustProxy: boolean;
   dev: boolean;
+  guest?: GuestConfig;
 }
 
 /** Первый частный IPv4 Мака: en0 раньше остальных интерфейсов. */
@@ -36,7 +38,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, argv: string[], ifaces = netw
   }
   // Dev-relay держит состояние в памяти: мост сам шлёт hello и devices после перезапуска.
   const dataFile = env.DATA_FILE?.trim() || (dev ? null : './data/relay.json');
-  return { port, host, dataFile, trustProxy: env.TRUST_PROXY === '1', dev };
+  const guest = loadGuestConfig(env, fileURLToPath(new URL('../guest/', import.meta.url)));
+  return { port, host, dataFile, trustProxy: env.TRUST_PROXY === '1', dev, ...(guest ? { guest } : {}) };
 }
 
 function main(): void {
@@ -49,7 +52,7 @@ function main(): void {
   }
   const log = createLogger();
   const store = new Store(cfg.dataFile, Date.now, (code) => log('store_error', { code }));
-  const relay = createRelay({ store, log, trustProxy: cfg.trustProxy });
+  const relay = createRelay({ store, log, trustProxy: cfg.trustProxy, ...(cfg.guest ? { guest: cfg.guest } : {}) });
   relay.server.listen(cfg.port, cfg.host, () => {
     const addr = relay.server.address();
     const port = typeof addr === 'object' && addr ? addr.port : cfg.port;

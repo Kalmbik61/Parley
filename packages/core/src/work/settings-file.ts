@@ -95,6 +95,7 @@ export interface StatusLineSetting {
 }
 
 export interface SettingsFile {
+  autoMemoryEnabled?: false;
   /** `enabled: false` — только у запуска общей песочницы (`WorkSettingsOptions.sharedSandbox`). */
   sandbox?: { enabled: true; failIfUnavailable: true; allowUnsandboxedCommands: false; autoAllowBashIfSandboxed: true } | { enabled: false };
   model?: string;
@@ -170,6 +171,8 @@ const SESSION_ID_ENV = `${ENV_PREFIX}SESSION_ID`;
 export const OWN_PARLEY_TOOLS: readonly string[] = ['report', 'check_inbox', 'wait_for'].map(name => `mcp__${MCP_SERVER_NAME}__${name}`);
 
 export interface WorkSettingsOptions {
+  /** Guest Chat keeps native local permissions and questions, with no inherited configuration or MCP. */
+  guest?: { readOnly: boolean };
   /** Session-local automatic approval for an authorized Session timer. */
   scheduled?: { readOnly: boolean; mcpServers?: readonly string[]; base?: Record<string, unknown> };
   autonomous?: boolean;
@@ -281,7 +284,20 @@ export function workSettings({
   packetBridge,
   sharedSandbox = false,
   scheduled,
+  guest,
 }: WorkSettingsOptions = {}): SettingsFile {
+  if (guest !== undefined) {
+    const settings = sharedSandboxSettings({ hookUrl, hookEvents, hookTokenEnv, model, disablePlugins: [], own: undefined });
+    if (settings.hooks.SessionStart !== undefined) {
+      // Claude Code 2.1.347 пропускает HTTP SessionStart: пересылаем настоящее событие, агент не пишет журнал.
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(hookTokenEnv)) throw new Error('invalid-guest-hook-token-env');
+      const url = `'${hookUrl!.replaceAll("'", `'\\''`)}'`;
+      const command = `(printf 'header = "Authorization: Bearer %s"\\nheader = "X-Parley-Session: %s"\\n' "\${${hookTokenEnv}}" "\${${SESSION_ID_ENV}}" | /usr/bin/curl --disable --silent --show-error --fail --max-time 5 --noproxy '*' --request POST --header 'Content-Type: application/json' --data-binary @/dev/fd/3 --config - --output /dev/null ${url}) 3<&0`;
+      settings.hooks.SessionStart = [{ hooks: [{ type: 'command', command, timeout: 10 }] }];
+    }
+    return { ...settings, autoMemoryEnabled: false,
+      permissions: { allow: [], deny: guest.readOnly ? ['Edit', 'Write', 'NotebookEdit'] : [], blockWritesOutsideWorkingDirectories: true } };
+  }
   if (sharedSandbox) return sharedSandboxSettings({ hookUrl, hookEvents, hookTokenEnv, model, disablePlugins, own });
   const hooks: Record<string, HookMatcher[]> = {};
   for (const event of HOOK_EVENTS) {

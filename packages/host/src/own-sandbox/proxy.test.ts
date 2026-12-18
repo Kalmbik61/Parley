@@ -563,3 +563,291 @@ describe('startOwnProxy: обычный HTTP, журнал, закрытие', (
     expect(connects).toEqual([]);
   });
 });
+
+describe('гостевой режим точных адресов (G24)', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  });
+
+  async function serve(handler: (req: http.IncomingMessage, res: http.ServerResponse) => void): Promise<number> {
+    const server = http.createServer(handler);
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    cleanups.push(async () => await new Promise<void>((resolve) => server.close(() => resolve())));
+    return (server.address() as net.AddressInfo).port;
+  }
+
+  function getThroughProxy(port: number, url: string, body?: string): Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders }> {
+    return new Promise((resolve, reject) => {
+      const request = http.request({ host: '127.0.0.1', port, path: url, method: body === undefined ? 'GET' : 'POST' }, (response) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('end', () => resolve({ status: response.statusCode!, body: Buffer.concat(chunks).toString(), headers: response.headers }));
+      });
+      request.once('error', reject);
+      if (body !== undefined) request.write(body);
+      request.end();
+    });
+  }
+
+  it('пропускает открытый HTTP к явному 127.0.0.1:порту и отказывает в другом порте', async () => {
+    const sitePort = await serve((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end(`guest:${req.method}:${req.url}`);
+    });
+    const p = await startOwnProxy({
+      domains: [],
+      guest: { names: new Map(), literals: new Map([['127.0.0.1', new Set([sitePort])]]), anyPublic: false },
+    });
+    proxy = p;
+    const allowed = await getThroughProxy(p.port, `http://127.0.0.1:${sitePort}/page?q=1`);
+    expect(allowed.status).toBe(200);
+    expect(allowed.body).toBe('guest:GET:/page?q=1');
+    const refused = await getThroughProxy(p.port, `http://127.0.0.1:${sitePort + 1}/`);
+    expect(refused.status).toBe(403);
+    expect(refused.headers['x-parley-reason']).toBe('ip-literal');
+    expect(p.refusals().at(-1)).toMatchObject({ reason: 'ip-literal' });
+  });
+
+  it('форвардит тело POST к разрешённому локальному адресу', async () => {
+    const sitePort = await serve((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end(`echo:${Buffer.concat(chunks).toString()}`);
+      });
+    });
+    const p = await startOwnProxy({
+      domains: [],
+      guest: { names: new Map(), literals: new Map([['127.0.0.1', new Set([sitePort])]]), anyPublic: false },
+    });
+    proxy = p;
+    const reply = await getThroughProxy(p.port, `http://127.0.0.1:${sitePort}/submit`, 'synthetic-form=1');
+    expect(reply.status).toBe(200);
+    expect(reply.body).toBe('echo:synthetic-form=1');
+  });
+
+  it('разрешает CONNECT к литералу частной сети владельца на заявленном порту', async () => {
+    const p = await startOwnProxy({
+      domains: [],
+      lookup: lookupOf([['192.168.1.5']].map((a) => a)),
+      connect: fakeConnect,
+      guest: { names: new Map(), literals: new Map([['192.168.1.5', new Set([8080])]]), anyPublic: false },
+    });
+    proxy = p;
+    const reply = await connectThrough(p.port, '192.168.1.5:8080');
+    expect(reply.status).toBe(200);
+    expect(connects).toEqual([{ port: 8080, address: '192.168.1.5' }]);
+    reply.socket.destroy();
+    await expectRefused(p.port, '192.168.1.5:8081', 'ip-literal');
+    await expectRefused(p.port, '10.0.0.1:8080', 'ip-literal');
+  });
+
+  it('разрешает имя localhost по политике и требует петлевых ответов DNS', async () => {
+    const sitePort = await serve((req, res) => { res.writeHead(200); res.end('local-name'); });
+    const p = await startOwnProxy({
+      domains: [],
+      lookup: async (hostname) => (hostname === 'localhost' ? [{ address: '127.0.0.1', family: 4 }] : []),
+      guest: { names: new Map([['localhost', new Set([sitePort])]]), literals: new Map(), anyPublic: false },
+    });
+    proxy = p;
+    const reply = await getThroughProxy(p.port, `http://localhost:${sitePort}/`);
+    expect(reply.status).toBe(200);
+    expect(reply.body).toBe('local-name');
+    const tunnel = await connectThrough(p.port, `localhost:${sitePort}`);
+    expect(tunnel.status).toBe(200);
+    tunnel.socket.destroy();
+  });
+
+  it('в публичном режиме проверяет DNS и отказывает в смешанных и частных ответах', async () => {
+    const p = await startOwnProxy({
+      domains: [],
+      lookup: lookupOf([PUBLIC], [PUBLIC, '10.0.0.1'], []),
+      connect: fakeConnect,
+      guest: { names: new Map(), literals: new Map(), anyPublic: true },
+    });
+    proxy = p;
+    const ok = await connectThrough(p.port, 'any.example.test:443');
+    expect(ok.status).toBe(200);
+    expect(connects.at(-1)).toEqual({ port: 443, address: PUBLIC });
+    ok.socket.destroy();
+    await expectRefused(p.port, 'any.example.test:8443', 'domain');
+    await expectRefused(p.port, 'mixed.example.test:443', 'private-address');
+    await expectRefused(p.port, 'missing.example.test:443', 'dns');
+    await expectRefused(p.port, '93.184.215.14:443', 'ip-literal');
+  });
+
+  it('меняющийся DNS: имя из политики с частным ответом отказано, публичный туннель pinned к одному адресу', async () => {
+    const p = await startOwnProxy({
+      domains: [],
+      lookup: lookupOf([PUBLIC], ['172.16.0.1']),
+      connect: fakeConnect,
+      guest: { names: new Map([['site.example.test', new Set([443])]]), literals: new Map(), anyPublic: false },
+    });
+    proxy = p;
+    const first = await connectThrough(p.port, 'site.example.test:443', 'ping-1');
+    expect(first.status).toBe(200);
+    expect(await readExactly(first.socket, 6, first.rest)).toBe('ping-1');
+    first.socket.write('probe');
+    expect(await readExactly(first.socket, 5)).toBe('probe');
+    first.socket.destroy();
+    await expectRefused(p.port, 'site.example.test:443', 'private-address');
+  });
+
+  it('форвардит ws Upgrade к разрешённому адресу и отказывает в чужом', async () => {
+    let receivedHead = '';
+    const wsServer = net.createServer((socket) => {
+      socket.once('data', (chunk) => {
+        receivedHead = chunk.toString('latin1');
+        socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+        socket.pipe(socket);
+      });
+    });
+    await new Promise<void>((resolve) => wsServer.listen(0, '127.0.0.1', resolve));
+    cleanups.push(async () => await new Promise<void>((resolve) => wsServer.close(() => resolve())));
+    const sitePort = (wsServer.address() as net.AddressInfo).port;
+    const p = await startOwnProxy({
+      domains: [],
+      guest: { names: new Map(), literals: new Map([['127.0.0.1', new Set([sitePort])]]), anyPublic: false },
+    });
+    proxy = p;
+    const socket = net.connect({ host: '127.0.0.1', port: p.port });
+    const reply = new Promise<string>((resolve) => {
+      let buffer = '';
+      socket.on('data', (chunk: Buffer) => {
+        buffer += chunk.toString('latin1');
+        if (buffer.includes('\r\n\r\n')) resolve(buffer.split('\r\n\r\n')[0]!);
+      });
+    });
+    socket.write(`GET http://127.0.0.1:${sitePort}/socket HTTP/1.1\r\nHost: 127.0.0.1:${sitePort}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: synthetic\r\nProxy-Authorization: Basic synthetic\r\n\r\n`);
+    expect(await reply).toContain('101 Switching Protocols');
+    expect(receivedHead).toContain('GET /socket HTTP/1.1\r\n');
+    expect(receivedHead).toContain(`Host: 127.0.0.1:${sitePort}\r\n`);
+    expect(receivedHead).not.toContain('Proxy-Authorization');
+    const echoed = new Promise<string>((resolve) => socket.once('data', (chunk: Buffer) => resolve(chunk.toString())));
+    socket.write('ws-frame-payload');
+    expect(await echoed).toBe('ws-frame-payload');
+    socket.destroy();
+
+    const denied = await new Promise<string>((resolve) => {
+      const s = net.connect({ host: '127.0.0.1', port: p.port });
+      let buffer = '';
+      s.on('data', (chunk: Buffer) => {
+        buffer += chunk.toString('latin1');
+        if (buffer.includes('\r\n\r\n')) resolve(buffer.split('\r\n\r\n')[0]!);
+      });
+      s.write(`GET http://evil.example.test/socket HTTP/1.1\r\nHost: evil.example.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`);
+    });
+    expect(denied).toContain('403 Forbidden');
+  });
+
+  it('перебирает адреса localhost: сайт только на IPv4 получает запрос с Host из политики', async () => {
+    let seenHost = '';
+    const sitePort = await serve((req, res) => {
+      seenHost = req.headers.host ?? '';
+      res.writeHead(200);
+      res.end('v4-only');
+    });
+    const p = await startOwnProxy({
+      domains: [],
+      lookup: async (hostname) => hostname === 'localhost'
+        ? [{ address: '::1', family: 6 }, { address: '127.0.0.1', family: 4 }]
+        : [],
+      guest: { names: new Map([['localhost', new Set([sitePort])]]), literals: new Map(), anyPublic: false },
+    });
+    proxy = p;
+    const reply = await getThroughProxy(p.port, `http://localhost:${sitePort}/`);
+    expect(reply.status).toBe(200);
+    expect(reply.body).toBe('v4-only');
+    expect(seenHost).toBe(`localhost:${sitePort}`);
+  });
+
+  it('не открывает запрос к апстриму, если доступ отозван во время разрешения DNS', async () => {
+    let upstreamHits = 0;
+    const sitePort = await serve((req, res) => { upstreamHits += 1; res.writeHead(200); res.end('late'); });
+    let release: (value: { address: string; family: number }[]) => void = () => {};
+    let lookupStarted: () => void = () => {};
+    const lookupReady = new Promise<void>((resolve) => { lookupStarted = resolve; });
+    const slow: ProxyLookup = (hostname) => hostname === 'localhost'
+      ? new Promise((resolve) => { release = resolve; lookupStarted(); })
+      : Promise.resolve([]);
+    const p = await startOwnProxy({
+      domains: [],
+      lookup: slow,
+      guest: { names: new Map([['localhost', new Set([sitePort])]]), literals: new Map(), anyPublic: false },
+    });
+    proxy = p;
+    const reply = getThroughProxy(p.port, `http://localhost:${sitePort}/`);
+    const settled = reply.catch(() => ({ status: 0, body: '' }));
+    await lookupReady;
+    await p.close();
+    release([{ address: '127.0.0.1', family: 4 }]);
+    // Отзыв во время DNS: соединение закрыто без ответа (0) либо получен отказ — апстрим недостижим.
+    const outcome = await settled;
+    expect([0, 403, 502]).toContain(outcome.status);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(upstreamHits).toBe(0);
+  });
+
+  it('пропускает открытый HTTP к [::1] через гостевой литерал', async () => {
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('v6-loopback');
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '::1', resolve);
+    });
+    cleanups.push(async () => await new Promise<void>((resolve) => server.close(() => resolve())));
+    const sitePort = (server.address() as net.AddressInfo).port;
+    const p = await startOwnProxy({
+      domains: [],
+      guest: { names: new Map(), literals: new Map([['::1', new Set([sitePort])]]), anyPublic: false },
+    });
+    proxy = p;
+    const reply = await getThroughProxy(p.port, `http://[::1]:${sitePort}/`);
+    expect(reply.status).toBe(200);
+    expect(reply.body).toBe('v6-loopback');
+  });
+
+  it('принимает скобочную запись [::1] в гостевых правилах', async () => {
+    const p = await startOwnProxy({
+      domains: [],
+      lookup: lookupOf([['::1']].map((a) => a)),
+      connect: fakeConnect,
+      guest: { names: new Map(), literals: new Map([['[::1]', new Set([3000])]]), anyPublic: false },
+    });
+    proxy = p;
+    const tunnel = await connectThrough(p.port, '[::1]:3000');
+    expect(tunnel.status).toBe(200);
+    expect(connects).toEqual([{ port: 3000, address: '::1' }]);
+    tunnel.socket.destroy();
+  });
+
+  it('без гостевых правил открытый HTTP по-прежнему отказан целиком', async () => {
+    const p = await start();
+    proxy = p;
+    const reply = await getThroughProxy(p.port, 'http://api.example.com/');
+    expect(reply.status).toBe(403);
+    expect(reply.headers['x-parley-reason']).toBe('plain-http');
+  });
+
+  it('отвергает неканонические и выходящие за диапазон гостевые правила', async () => {
+    await expect(startOwnProxy({
+      domains: [],
+      guest: { names: new Map([['bad..name', new Set([80])]]), literals: new Map(), anyPublic: false },
+    })).rejects.toBeInstanceOf(OwnProxyConfigError);
+    await expect(startOwnProxy({
+      domains: [],
+      guest: { names: new Map(), literals: new Map([['127.0.0.1', new Set([70000])]]), anyPublic: false },
+    })).rejects.toBeInstanceOf(OwnProxyConfigError);
+    await expect(startOwnProxy({
+      domains: [],
+      guest: { names: new Map(), literals: new Map([['site.example.test', new Set([80])]]), anyPublic: false },
+    })).rejects.toBeInstanceOf(OwnProxyConfigError);
+  });
+});

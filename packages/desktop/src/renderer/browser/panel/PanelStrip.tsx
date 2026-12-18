@@ -13,7 +13,7 @@ import type { WindowWorkEntry } from '@parley/core';
 import type { BrowserOwner, BrowserPanelSpec } from '../../../shared/layout-types.js';
 import { S } from '../../../shared/strings.js';
 import { PANEL_LIMITS } from '../../layout/tree.js';
-import { cn } from '../../lib/cn.js';
+import { BROWSER_PANEL_STRIP, BROWSER_TAB_LIST, BrowserPageTab } from '../BrowserChromeParts.js';
 import { sessionRowLabel, sessionTag } from '../../lib/participant.js';
 import { useBrowserStore } from '../store.js';
 import { activatePage, addBlankPage, closePage, closePanel } from './actions.js';
@@ -58,7 +58,7 @@ export function PanelStrip({ workKey, owner, panel, entry, narrow }: PanelStripP
     activeRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [panel.active, panel.pages.length]);
   return (
-    <div data-testid="browser-panel-strip" className="flex h-9 shrink-0 items-center gap-1 border-b border-border bg-card px-1.5">
+    <div data-testid="browser-panel-strip" className={BROWSER_PANEL_STRIP}>
       {narrow ? (
         <button
           type="button"
@@ -73,22 +73,19 @@ export function PanelStrip({ workKey, owner, panel, entry, narrow }: PanelStripP
       <span data-testid="browser-panel-owner" title={title} className="min-w-0 max-w-[40%] shrink truncate text-xs font-medium text-foreground">
         {title}
       </span>
-      <div role="tablist" aria-label={S.browser.panel.pages} className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]">
+      <div role="tablist" aria-label={S.browser.panel.pages} className={BROWSER_TAB_LIST}>
         {panel.pages.map((page, index) => {
           const name = pageTitle(page.url, liveTitles[index] ?? null);
           const active = page.id === panel.active;
           return (
-            <div
+            <BrowserPageTab
+              active={active}
               key={page.id}
               ref={active ? activeRef : null}
               role="tab"
               aria-selected={active}
               data-page-id={page.id}
               title={page.url === '' ? name : `${name}\n${page.url}`}
-              className={cn(
-                'flex h-6 max-w-36 shrink-0 items-center rounded text-xs',
-                active ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:bg-accent/60',
-              )}
             >
               <button type="button" onClick={() => activatePage(workKey, owner, page.id)} className="min-w-0 flex-1 truncate px-2 text-left">
                 {name}
@@ -101,7 +98,7 @@ export function PanelStrip({ workKey, owner, panel, entry, narrow }: PanelStripP
               >
                 <X className="size-3" aria-hidden="true" />
               </button>
-            </div>
+            </BrowserPageTab>
           );
         })}
       </div>

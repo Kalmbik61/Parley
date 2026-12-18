@@ -8,6 +8,7 @@
   "exports": {
     ".": "./dist/index.js",
     "./mcp-elicitation": "./dist/remote/mcp-elicitation.js",
+    "./guest-perf": "./dist/guest-perf.js",
     "./remote": {
       "types": "./dist/remote/index.d.ts",
       "default": "./dist/remote/index.js"

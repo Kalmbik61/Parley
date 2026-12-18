@@ -29,16 +29,22 @@
 //   (проба Electron 44): рамку снимает main вызовом unhover(), увидев мышь у окна Parley (annotate.ts). У страницы
 //   сервиса окна-хозяина нет и main ухода не видит, зато зеркало шлёт движение в точку вне кадра, и страница получает
 //   mouseleave у <html>: на ней уход приходит событием (onLeave), как и вызов unhover — снимает рамку.
+//
+// Мир приглашённого участника (G50a) помечен `globalThis.__parleyGuest` — main кладёт его перед этим файлом. Перехватчиков
+// ввода там нет: миры слушают один window, и `stopImmediatePropagation` одного глушил бы другой, а клики участника и
+// владельца одинаково isTrusted. Main зовёт по долям вьюпорта `hover` и `at`; цвет номеров свой, номер — у правого
+// верхнего угла цели, чтобы не накрыть номер владельца на том же элементе.
 (() => {
   if (globalThis.__parleyAnnotate === undefined) {
     // Помощники DOM — guest-dom.js в той же строке перед этим файлом (задача 2).
     const dom = globalThis.__parleyDom;
+    const guest = globalThis.__parleyGuest;
     // HTML метки — CONTEXT_LIMITS.annotationHtml (1 КБ, спека 4.7): в пачке до 20 меток. main проверяет его заново.
     const MAX_HTML = 1024;
     const MAX_UNDER = 3;
     const DRAG_PX = 4;
     const BADGE_PX = 24;
-    const COLOR = '#f59e0b';
+    const COLOR = guest ? guest.color : '#f59e0b';
     // Ключевые стили метки (спека 4.7): короче, чем у Select.
     const STYLE_KEYS = ['display', 'position', 'width', 'height', 'margin', 'padding', 'color', 'background-color', 'font-size', 'font-weight'];
     // mousedown и mouseup ведут жест сами; остальное гасится, чтобы клик не сработал на странице.
@@ -66,7 +72,7 @@
     const hover = document.createElement('div');
     hover.style.cssText =
       `position:fixed;display:none;left:0;top:0;box-sizing:border-box;border:2px solid ${COLOR};border-radius:2px;` +
-      'background:rgba(245,158,11,0.08);z-index:2147483645;pointer-events:none;';
+      `background:${guest ? `${COLOR}14` : 'rgba(245,158,11,0.08)'};z-index:2147483645;pointer-events:none;`;
 
     const targets = new Map(); // ключ → { el } у элемента или { rect } у рамки (координаты документа)
     const nodes = new Map(); // ключ → { outline, badge } в shadow-корне
@@ -74,7 +80,8 @@
     let root = null;
     let pins = []; // [{ n, key }] — по лотку окна (sync)
     let provisional = null; // новая метка до ответа окна
-    let seq = 0;
+    // Участник присылает свои метки после смены документа: случайное начало не даёт старому ключу назвать новую цель.
+    let seq = guest ? Math.floor(Math.random() * 900000) : 0;
     let armed = false;
     let pending = null;
     let down = null;
@@ -123,7 +130,7 @@
      */
     function badgeAt(rect) {
       return {
-        x: Math.max(0, Math.min(rect.x - BADGE_PX / 2, window.innerWidth - BADGE_PX)),
+        x: Math.max(0, Math.min(rect.x + (guest ? rect.width : 0) - BADGE_PX / 2, window.innerWidth - BADGE_PX)),
         y: Math.max(0, Math.min(rect.y - BADGE_PX / 2, window.innerHeight - BADGE_PX)),
       };
     }
@@ -246,7 +253,7 @@
      */
     function showHover() {
       const el =
-        hoverAt === null || pending === null || down !== null || hitPin(hoverAt.x, hoverAt.y) !== null
+        hoverAt === null || (pending === null && !guest) || down !== null || hitPin(hoverAt.x, hoverAt.y) !== null
           ? null
           : document.elementFromPoint(hoverAt.x, hoverAt.y);
       if (!el || own(el)) {
@@ -420,6 +427,8 @@
     // Метки идут за элементами: прокрутка любого контейнера (capture) и ресайз — пересчёт в следующем кадре.
     window.addEventListener('scroll', requestUpdate, true);
     window.addEventListener('resize', requestUpdate);
+    // Без arm() за прокруткой под подсветкой участника следит этот слушатель: он ничего не гасит.
+    if (guest) window.addEventListener('scroll', onScroll, true);
 
     globalThis.__parleyAnnotate = {
       pick() {
@@ -463,7 +472,23 @@
         leftAt = performance.now();
         hideHover();
       },
+      // Входы мира участника: координаты — доли вьюпорта из кадра, разбор жеста — тот же, что у onUp.
+      hover(fx, fy) {
+        hoverAt = { x: fx * window.innerWidth, y: fy * window.innerHeight };
+        showHover();
+      },
+      at(fx0, fy0, fx1, fy1) {
+        const x0 = fx0 * window.innerWidth;
+        const y0 = fy0 * window.innerHeight;
+        const x1 = fx1 * window.innerWidth;
+        const y1 = fy1 * window.innerHeight;
+        hideHover();
+        if (Math.hypot(x1 - x0, y1 - y0) > DRAG_PX) return pinRegion(x0, y0, x1, y1);
+        const n = hitPin(x1, y1);
+        return n !== null ? { kind: 'edit', n } : pinElement(x1, y1);
+      },
     };
   }
-  return globalThis.__parleyAnnotate.pick();
+  // pick() ставит перехватчики — в мире участника его не зовут.
+  return globalThis.__parleyGuest ? null : globalThis.__parleyAnnotate.pick();
 })();

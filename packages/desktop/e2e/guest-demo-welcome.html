@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Локальная гостевая проба · Parley</title>
+<style>
+:root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;color:#302d29;background:#f6f2eb;color-scheme:light;--surface:#fffcf7;--muted:#655e55;--line:#d8cfc3;--accent:#98472f;--on-accent:#fffcf7}*{box-sizing:border-box}body{margin:0}header{padding:18px 24px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px}.mark{display:grid;place-items:center;width:36px;height:36px;border-radius:12px;background:var(--accent);color:var(--on-accent);font-weight:750}header strong,header small{display:block}small,.muted{color:var(--muted)}main{max-width:1040px;margin:auto;padding:32px 24px}h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.035em;margin:0 0 12px}h2{font-size:18px;margin-top:0}p,li{line-height:1.6}.intro{max-width:720px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:24px 0}section{border:1px solid var(--line);border-radius:14px;background:var(--surface);padding:24px;min-width:0}ol{padding-left:20px}li+li{margin-top:12px}label{display:block;font-size:13px;font-weight:600;margin:18px 0 8px}input,button{font:inherit;border-radius:8px;padding:11px 12px;border:1px solid var(--line);max-width:100%}input{width:100%;min-width:0;color:inherit;background:transparent}input[readonly]{font:13px ui-monospace,monospace}button{cursor:pointer;background:var(--accent);color:var(--on-accent);border-color:transparent}button.secondary{background:transparent;color:inherit;border-color:var(--line);font-size:13px}form button{margin-top:12px;width:100%}.address{display:flex;align-items:center;gap:8px}.address button{flex:none}code{font-size:.9em;overflow-wrap:anywhere}.notice{border-left:3px solid var(--accent);padding:0 0 0 16px;font-size:14px}.hint{font-size:13px}.status{font-size:13px;min-height:1.5em}:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+@media(prefers-color-scheme:dark){:root{color:#f2ece2;background:#242321;color-scheme:dark;--surface:#2e2b27;--muted:#c6bdb1;--line:#645b50;--accent:#f0b49c;--on-accent:#242321}}
+@media(max-width:720px){main{padding:24px 16px}.grid{grid-template-columns:1fr}section{padding:20px}.address{flex-wrap:wrap}.address button{width:100%}header{padding:14px 16px}}
+</style>
+<header><span class="mark" aria-hidden="true">P</span><div><strong>Parley</strong><small>Локальная гостевая проба</small></div></header>
+<main>
+<h1>Два окна, один разговор</h1>
+<p class="intro muted">Слева — Desktop владельца с временным Workspace. Это отдельное окно гостя. Все данные синтетические, ответы агента тестовые; настоящие аккаунты не нужны.</p>
+<div class="grid">
+<section><h2>1. Подготовьте приглашение</h2>
+<ol><li>В Desktop откройте временный Workspace. Создайте гостевую сессию: <strong>Claude → Debugger</strong>, задайте свой тестовый промпт.</li><li>Выпустите приглашение. В поле источника гостевой страницы укажите адрес ниже.</li><li>Для браузера задайте сайт <code>https://shop.example.test/</code> и разрешённый origin <code>https://shop.example.test</code>.</li></ol>
+<label for="origin">Источник страницы гостя (webOrigin)</label><div class="address"><input id="origin" readonly value="__WEB_ORIGIN__"><button type="button" class="secondary" id="copy">Скопировать адрес</button></div><p id="copy-status" class="status muted" aria-live="polite"></p>
+</section>
+<section><h2>2. Откройте общий разговор</h2><p class="muted">Вставьте ссылку, выданную в Desktop. После открытия нажмите «Войти» / Enter на странице гостя.</p>
+<form id="invitation-form"><label for="invitation">Ссылка приглашения</label><input id="invitation" type="password" required autocomplete="off" spellcheck="false" placeholder="Вставьте ссылку из окна владельца"><button>Открыть приглашение</button><p role="alert" class="status"></p></form>
+<p class="hint muted">Ссылка скрыта при вводе и не сохраняется стендом. Её фрагмент передаётся гостевому клиенту в памяти и сразу убирается из адреса. Не вставляйте ссылку в терминал и не включайте её в снимки.</p>
+</section>
+</div>
+<section><h2>3. Покажите ошибку в «Кабинете»</h2><ol><li>В панели браузера откройте <code>https://shop.example.test/</code>. Тестовый вход: <strong>demo / demo</strong>.</li><li>Включите запись Console и Network перед повтором. Нажмите <strong>Сохранить</strong>: появится ошибка POST 500 с маркером <code>DEMO-SAVE-500</code> и безопасной меткой <code>demo-safe-label</code>.</li><li>Выберите кнопку или ошибку, просмотрите материал и отправьте его в общий чат. Напишите <strong>«исправь»</strong>; тестовый агент предложит фиксированную правку в изолированной копии. Разрешение подтвердите в Desktop.</li></ol><p class="hint muted">Браузерные шаги доступны после подключения браузерной части текущей сборки. Тестовая правка меняет файл в копии проекта; учебный сайт намеренно продолжает выдавать ошибку.</p></section>
+<p class="notice muted">Всё работает на локальном стенде через HTTPS/WSS. Закрытие любого из двух окон или Ctrl+C в терминале завершает стенд и удаляет временную копию, профиль и сертификаты. Для повтора запустите ту же команду снова.</p>
+</main>
+<script>
+document.querySelector('#copy').onclick=async()=>{const status=document.querySelector('#copy-status');try{await navigator.clipboard.writeText(document.querySelector('#origin').value);status.textContent='Адрес скопирован';}catch{status.textContent='Выделите и скопируйте адрес из поля';}};
+document.querySelector('#invitation-form').onsubmit=(event)=>{event.preventDefault();const input=document.querySelector('#invitation');const value=input.value;input.value='';try{const url=new URL(value);if(url.origin!==location.origin||url.pathname!=='/'||url.search||!url.hash||url.username||url.password)throw Error();location.replace(url.href);}catch{document.querySelector('[role=alert]').textContent='Нужна полная ссылка этого локального стенда с фрагментом приглашения';}};
+</script>
+</html>

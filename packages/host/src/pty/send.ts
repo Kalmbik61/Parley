@@ -7,7 +7,7 @@
 
 import { hostText } from '../host-text.js';
 import { performance } from 'node:perf_hooks';
-import { byFamily, cleanMultiline, hookedSince } from '@parley/core';
+import { byFamily, cleanMultiline, hookedSince, isClaudeCode } from '@parley/core';
 import { refKey } from '@parley/protocol';
 import type { SendResult, SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
@@ -18,7 +18,10 @@ import type { Log } from '../log.js';
 import type { WakeService } from '../wake/wake-service.js';
 import { CODEX_SUBMIT_DELAY_MS, KEY_ENTER, KEY_TAB, codexSubmitKey } from './codex-input.js';
 import { choiceInProgress } from './effort-switch.js';
+import { guestPtyWriter } from './pty-manager.js';
 import type { PtyManager } from './pty-manager.js';
+import { guestTurnText } from '../guest/turns.js';
+import type { GuestSend } from '../guest/turns.js';
 import { typeAndSubmit } from './type-and-submit.js';
 import type { AttemptOutcome } from './type-and-submit.js';
 
@@ -57,6 +60,7 @@ export function createSender(deps: {
   wake: Pick<WakeService, 'inFlight' | 'enterDelayMs'>;
   /** Замок смены модели и effort этой сессии занят: клавиши смены идут в PTY, текст среди них не нужен. */
   switching?: (ref: SessionRef) => boolean;
+  isGuest?: (ref: SessionRef) => boolean;
   grokSubmit?: (ref: SessionRef, text: string) => 'submitted' | 'busy' | 'blocked';
   /** The journal of a native Grok TUI: the only judge of whether it can be typed into. */
   grokJournal?: Pick<GrokJournalSessions, 'state' | 'ready'>;
@@ -76,6 +80,7 @@ export function createSender(deps: {
     const queueMs = requestedAt === undefined ? null : Math.max(0, Date.now() - requestedAt);
     const handle = deps.pty.get(ref);
     if (handle === undefined) throw new HostError('not_found', hostText('sessionNotRunning'));
+    if (handle.guest === true || deps.isGuest?.(ref) === true) return refused('blocked');
     const codex = handle.provider === 'codex';
     const kimi = handle.kimiNative === true;
     const clean = sanitizeForSend(text);
@@ -228,4 +233,99 @@ export function createSender(deps: {
       waiting.delete(key);
     }
   };
+}
+
+/**
+ * Видимое поле ввода живого Codex: последняя строка с меткой `›` в нулевой колонке — пустой
+ * композер (одна метка или с подсказкой-заполнителем). Набранный текст, меню и варианты вопроса
+ * метку с текстом не проходят; строка модели под полем меткой не является, варианты диалогов
+ * идут с отступом. Экрана нет (TUI не поднялся) — поля нет.
+ */
+const CODEX_COMPOSER_READY = /^›(?: Ask Codex to do anything)? ?$/u;
+function codexComposerClean(lines: string[] | undefined): boolean {
+  if (lines === undefined) return false;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index]!.trimEnd();
+    if (!line.startsWith('›')) continue;
+    return CODEX_COMPOSER_READY.test(line);
+  }
+  return false;
+}
+
+/** Only journaled Host messages; a failed write can have delivered bytes and must never be retried blindly. */
+export function createGuestSender(deps: {
+  pty: PtyManager;
+  activity: Pick<ActivityService, 'get'>;
+  wake: Pick<WakeService, 'inFlight' | 'enterDelayMs'>;
+  switching?: (ref: SessionRef) => boolean;
+  isGuest(ref: SessionRef): boolean;
+  canDeliver?(ref: import('@parley/core').GuestSessionRef, input: import('../guest/turns.js').GuestTurnInput): boolean;
+}): GuestSend & { ready(ref: import('@parley/core').GuestSessionRef): boolean }{
+  const waiting = new Set<string>();
+  const uncertain = new Map<string, { pid: number; startedAt: number; generation?: string }>();
+  const pty = { ...deps.pty, write: guestPtyWriter(deps.pty) };
+  const ready = (ref: SessionRef, beforeEnter = false): boolean => {
+    const key = refKey(ref);
+    try {
+      const handle = deps.pty.get(ref);
+      const live = deps.activity.get(ref)?.activity;
+      const previous = uncertain.get(key);
+      const phaseReady = (live?.activity === 'idle' || live?.activity === 'unseen') && live.need == null && live.quietTurn !== true;
+      if (handle === undefined || handle.guest !== true || handle.provider === null ||
+          !deps.isGuest(ref) || !handle.bracketedPaste() || !phaseReady ||
+          deps.wake.inFlight(ref) || deps.switching?.(ref) === true) return false;
+      // Живой Codex (G35/G37) принимает общий ход в свой TUI: готовность до вставки — по сигналам
+      // активности, видимому чистому полю и bracketed paste, не по хукам Claude (их у Codex нет).
+      // Перед Enter чистое поле не требуется: там уже лежит наша вставка — перерисовка TUI его
+      // показывает. Процессу без экрана (headless) и любому другому провайдеру, кроме Claude Code,
+      // ввод не пишется.
+      const codex = handle.provider === 'codex';
+      if (codex) {
+        if (handle.headless === true || (!beforeEnter && !codexComposerClean(deps.pty.screenText(ref)))) return false;
+      } else if (!isClaudeCode(handle.provider) || !hookedSince(live, handle.startedAt)) {
+        return false;
+      }
+      return beforeEnter || (!handle.hasDraft() && !waiting.has(key) &&
+        !(previous && previous.pid === handle.pid && previous.startedAt === handle.startedAt && previous.generation === handle.generation));
+    } catch { return false; }
+  };
+  const send = async (ref: import('@parley/core').GuestSessionRef, input: import('../guest/turns.js').GuestTurnInput): Promise<import('../guest/turns.js').GuestSendOutcome> => {
+    const key = refKey(ref);
+    const handle = deps.pty.get(ref);
+    const previous = uncertain.get(key);
+    if (!handle || waiting.has(key) || !ready(ref) || handle.hasDraft() || deps.canDeliver?.(ref, input) === false ||
+      (previous && previous.pid === handle.pid && previous.startedAt === handle.startedAt && previous.generation === handle.generation)) return 'refused';
+    let text: string;
+    try {
+      if (typeof input.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(input.id) || !['owner', 'guest'].includes(input.author.kind)) return 'refused';
+      text = guestTurnText(input);
+      if (Buffer.byteLength(text, 'utf8') > MAX_SEND_BYTES) return 'refused';
+    } catch { return 'refused'; }
+    waiting.add(key);
+    try {
+      const attempt = typeAndSubmit({ pty, enterDelayMs: deps.wake.enterDelayMs }, ref, text, true, {
+        hostDraft: true,
+        // Codex — вставка по его правилам (sanitize `/ ! $` и меню-токенов) и его пауза; Enter всегда
+        // Enter: Tab-очередь и steer для гостевого хода не используются.
+        wrap: handle.provider === 'codex' ? 'codex' : 'paste',
+        multiline: true,
+        beforeEnter: () => ready(ref, true) && deps.canDeliver?.(ref, input) !== false,
+        ...(handle.provider === 'codex' ? { delayMs: CODEX_SUBMIT_DELAY_MS, submitKey: () => KEY_ENTER } : {}),
+      });
+      if (await attempt.done === 'submitted') return 'submitted';
+    } catch { /* A failed write gives no proof that the PTY received no bytes. */ }
+    finally {
+      waiting.delete(key);
+      // Отменённая попытка оставляет в поле вставленный текст под флагом черновика хоста: без
+      // снятия владелец потерял бы клавиатуру навсегда (даже Esc). Флаг снимаем только тому же
+      // процессу и поколению; повтор этого хода по-прежнему закрыт записью uncertain ниже.
+      const current = deps.pty.get(ref);
+      if (current !== undefined && current.pid === handle.pid && current.generation === handle.generation) {
+        deps.pty.setHostDraft(ref, false);
+      }
+    }
+    uncertain.set(key, { pid: handle.pid, startedAt: handle.startedAt, ...(handle.generation === undefined ? {} : { generation: handle.generation }) });
+    return 'unknown';
+  };
+  return Object.assign(send, { ready: (ref: import('@parley/core').GuestSessionRef): boolean => ready(ref) });
 }

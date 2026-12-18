@@ -121,6 +121,11 @@ export interface BrowserOpenTab {
   openerWebContentsId: number;
 }
 
+export interface ContextFileBytes {
+  mime: 'text/plain' | 'image/png';
+  data: Uint8Array;
+}
+
 /** Файл-контекст для `saveContext` (спека браузера 3.6): готовый Markdown и снимок в `drops/` (или нет). */
 export interface ContextInput {
   kind: ContextKind;
@@ -277,6 +282,8 @@ export interface BrowserApi {
   onFocus(listener: (e: { webContentsId: number }) => void): () => void;
   /** Файл-контекст в `drops/context/` (спека браузера 3.6): main проверяет форму и снимок, сам выбирает имя. */
   saveContext(input: ContextInput): Promise<SavedContext>;
+  /** Байты файла, который `saveContext` записал для этого окна; любой другой путь — `bad_request`. */
+  readContext(filePath: string): Promise<ContextFileBytes>;
   /** Одна метка аннотаций (спека браузера 4.7); окно зовёт снова, пока режим включён. null — Esc, навигация, отмена. */
   annotateStart(webContentsId: number): Promise<AnnotationPick | null>;
   annotateCancel(webContentsId: number): Promise<void>;

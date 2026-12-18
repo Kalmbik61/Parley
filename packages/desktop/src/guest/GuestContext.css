@@ -1,0 +1,14 @@
+.guest-context-tools { display: flex; flex: none; align-items: center; gap: 4px; }
+.guest-context-tools > button { position: relative; }
+.guest-context-count { position: absolute; top: -4px; right: -4px; min-width: 12px; padding: 0 2px; border-radius: 8px; background: var(--muted); color: var(--foreground); font-size: 9px; line-height: 12px; font-variant-numeric: tabular-nums; }
+.guest-context-recording { display: flex; color: var(--destructive); }
+.guest-browser-view { position: relative; }
+.guest-context { position: static; display: flex; flex-direction: column; order: 1; flex: 0 0 0; height: 0; min-height: 0; min-width: 0; box-sizing: border-box; color: var(--foreground); font-size: 12px; }
+.guest-context[data-diagnostics=true] { flex: 0 0 auto; height: auto; }
+.guest-context-diagnostics { display: flex; flex-direction: column; min-height: 0; }
+/* Высоту панель задаёт сама; в низком окне странице остаётся место. */
+.guest-context-diagnostics > section { max-height: 45dvh; }
+.guest-context button:disabled { opacity: .4; cursor: default; }
+.guest-context p.guest-context-hint { flex: none; margin: 0; padding: 3px 8px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 11px; }
+.guest-context-notice { position: absolute; bottom: 8px; left: 8px; z-index: 40; pointer-events: none; max-width: calc(100% - 16px); padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--popover); box-shadow: 0 4px 12px rgb(0 0 0 / .12); }
+@media (max-width: 479px) { .guest-context-tools { gap: 2px; } }

@@ -10,13 +10,13 @@
  * может зависнуть) → эмуляция фокуса (без неё скрытая страница не рисует кадры и молча теряет первую клавишу) →
  * перехват выбора файла (окно страницы скрыто: системный диалог человеку не показать, `human-files.ts`).
  */
-import { BaseWindow, screen, WebContentsView, type WebContents, type WebPreferences } from 'electron';
+import { BaseWindow, screen, WebContentsView, type Session, type WebContents, type WebPreferences } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { BROWSER_PARTITION } from '../../shared/browser-types.js';
 import type { BasicAuth } from './basic-auth.js';
 import type { ClientCert } from './client-cert.js';
 import { wideGamut } from './frame-color.js';
-import { guardPage, sanitizeWebviewAttach } from './guard.js';
+import { guardGuestPage, guardPage, protectGuestDocuments, sanitizeWebviewAttach } from './guard.js';
 import type { Inspector } from './inspector.js';
 
 export interface ServicePage {
@@ -27,9 +27,18 @@ export interface ServicePage {
   destroy(): void;
 }
 
+/** Временный профиль страницы с чужим участником: своя сессия Electron и усиленная клетка. Только main, не renderer. */
+export interface GuestPageProfile {
+  session: Session;
+  navigationAllowed(url: string, frame: 'main' | 'sub'): boolean;
+}
+
 export interface PageHost {
-  /** Страница на `about:blank`: клетка стоит, журнал включён, фокус эмулируется. Адрес грузит вызывающий. */
-  create(options: { size: { width: number; height: number }; popup(url: string): void; favicon(dataUrl: string): void }): Promise<ServicePage>;
+  /**
+   * Страница на `about:blank`: клетка стоит, журнал включён, фокус эмулируется. Адрес грузит вызывающий. Без `guest` —
+   * раздел обычного браузера.
+   */
+  create(options: { size: { width: number; height: number }; popup(url: string): void; favicon(dataUrl: string): void; guest?: GuestPageProfile }): Promise<ServicePage>;
   /** Гость создан этим хозяином и ещё жив. */
   isServicePage(webContentsId: number): boolean;
   /** Окно живого гостя стоит на дисплее широкого охвата; чужой или уничтоженный гость — `false`. */
@@ -62,29 +71,44 @@ export function createPageHost(deps: PageHostDeps): PageHost {
     wideGamut: (webContentsId) => alive.get(webContentsId)?.wideGamut() ?? false,
 
     async create(options) {
+      const { guest } = options;
       // Раздел называет сама фабрика, а не вызывающий: отказ в разрешениях и страж загрузок стоят на сессии этого
       // раздела, а страница в чужой сессии получала бы камеру и микрофон по умолчанию Electron.
-      const webPreferences: WebPreferences & { partition: string } = { partition: BROWSER_PARTITION, backgroundThrottling: false };
-      if (!sanitizeWebviewAttach(webPreferences, { partition: webPreferences.partition, src: 'about:blank' })) {
+      const webPreferences: WebPreferences = { partition: BROWSER_PARTITION, backgroundThrottling: false };
+      if (!sanitizeWebviewAttach(webPreferences, { partition: BROWSER_PARTITION, src: 'about:blank' })) {
         throw new Error('The browser page settings were rejected.');
+      }
+      if (guest !== undefined) {
+        delete webPreferences.partition;
+        webPreferences.session = guest.session;
+        webPreferences.navigateOnDragDrop = false;
+        webPreferences.spellcheck = false;
+        webPreferences.plugins = false;
       }
       const shell = deps.shell(webPreferences, options.size);
       const { contents } = shell;
+      const guestDebugger = guest === undefined ? undefined : contents.debugger;
       // id читается сразу: у уничтоженного гостя спрашивать уже нечего.
       const id = contents.id;
       alive.set(id, shell);
 
       let destroyed = false;
+      let rejectClosed: (error: Error) => void = () => {};
+      const closed = new Promise<never>((_resolve, reject) => { rejectClosed = reject; });
+      // Клетка может отказать ещё до Promise.race; закрытие тогда тоже имеет потребителя.
+      void closed.catch(() => {});
       /** Отписка от `Page.fileChooserOpened`; до подписки — пустая. */
       let unsubscribeChooser = (): void => {};
       const destroy = (): void => {
         if (destroyed) return;
         destroyed = true;
+        rejectClosed(new Error('The browser page was closed while it was being created.'));
         alive.delete(id);
         unsubscribeChooser();
-        // Сначала гость: `destroy()` окна без `close()` оставляет живую страницу с процессом (проба 0.1).
-        if (!contents.isDestroyed()) contents.close();
-        shell.destroy();
+        guestDebugger?.removeListener('detach', destroy);
+        // Сначала гость: destroy окна без close оставляет страницу с процессом (проба 0.1).
+        try { if (!contents.isDestroyed()) contents.close(); }
+        finally { shell.destroy(); }
       };
 
       /** Страницу могли уничтожить, пока шаг ждал: по сроку или сам гость. Дальше с ней ничего не делаем. */
@@ -98,14 +122,20 @@ export function createPageHost(deps: PageHostDeps): PageHost {
         deps.inspector.attach(contents);
         await deps.inspector.ready(id);
         stillAlive();
+        if (guest !== undefined) await protectGuestDocuments(contents, destroy, createMs, () => alive.has(id));
+        stillAlive();
         // Окна-хозяина у страницы нет: пароль и сертификат ждут человека, а не получают отказ.
-        deps.basicAuth?.attach(contents, { hostless: true });
-        deps.clientCert?.attach(contents, { hostless: true });
+        if (guest === undefined) {
+          deps.basicAuth?.attach(contents, { hostless: true });
+          deps.clientCert?.attach(contents, { hostless: true });
+        }
         await deps.inspector.send(id, 'Emulation.setFocusEmulationEnabled', { enabled: true });
         stillAlive();
-        // Перехват выбора файла включается один раз и больше не снимается: окно операции агента его не трогает
+        // Гостевая страница при detach уничтожается; обычная включает перехват один раз: окно операции агента его не трогает
         // (`keepFileChooser`). Подписка раньше команды, чтобы не пропустить первое событие.
-        unsubscribeChooser = deps.inspector.onEvent(id, 'Page.fileChooserOpened', (params) => deps.fileChooser?.(contents, params));
+        unsubscribeChooser = deps.inspector.onEvent(id, 'Page.fileChooserOpened', (params) => {
+          if (guest === undefined) deps.fileChooser?.(contents, params);
+        });
         await deps.inspector.send(id, 'Page.setInterceptFileChooserDialog', { enabled: true });
         stillAlive();
       };
@@ -115,16 +145,24 @@ export function createPageHost(deps: PageHostDeps): PageHost {
         // Гость умер сам — его невидимое окно уходит вместе с ним: вызывающий, забывший `destroy()`, окон не копит.
         contents.once('destroyed', destroy);
         // До любого loadURL, включая about:blank.
+        if (guest !== undefined) {
+          // WebRTC не обходит прокси сетевой клетки прямым UDP и не достаёт до локальных устройств.
+          contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+          guestDebugger!.on('detach', destroy);
+          guardGuestPage(contents);
+        }
         guardPage(contents, {
           popup: (url) => options.popup(url),
-          fetchFavicon: deps.fetchFavicon,
+          // Значок временного профиля не качается: `deps.fetchFavicon` пошёл бы с куки основного браузера и мимо сетевой клетки.
+          fetchFavicon: guest === undefined ? deps.fetchFavicon : async () => null,
           favicon: (dataUrl) => options.favicon(dataUrl),
+          ...(guest === undefined ? {} : { navigationAllowed: guest.navigationAllowed }),
         });
         const deadline = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => reject(new Error(`The browser page was not ready within ${createMs} ms.`)), createMs);
           timer.unref();
         });
-        await Promise.race([load(), deadline]);
+        await Promise.race([load(), deadline, closed]);
       } catch (error) {
         destroy();
         throw error;

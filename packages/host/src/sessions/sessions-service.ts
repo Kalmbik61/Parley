@@ -16,7 +16,7 @@ import { hostText, type HostText } from '../host-text.js';
 import { scheduledClaudeMcpServers, scheduledLaunchTrust, scheduledSessionProblem } from '../parley-agents/scheduled-session.js';
 import { ownCopyBlockText, ownLoginProblemText, ownProjectFileText, ownSandboxText } from '../parley-agents/agent-modes.js';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
-import { lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import type { GrokJournalSessions } from '../grok/journal-session.js';
@@ -24,6 +24,9 @@ import { grokProfilePath, prepareGrokTerminal, type NativeGrokTerminal } from '.
 import type { GrokRuntimeState, GrokSessions } from '../grok/sessions.js';
 import {
   addSystemMessage,
+  findGuestSession,
+  createGuestStore,
+  ownSandboxRunService,
   appendAgentBinding,
   applyAgentSwitch,
   BRANCH_PREFIX,
@@ -114,6 +117,8 @@ import {
   readSecret,
   readParleyAgent,
   isOwnSession,
+  isGuestSession,
+  claudeTokenAdapter,
   ownCopyBlock,
   ownCopyKind,
   ownCopyEnv,
@@ -173,7 +178,7 @@ import { serialized } from '../methods/custom-providers.js';
 import { createCodexToolsProbe, type CodexToolsProbe } from '../own-sandbox/codex-tools.js';
 import { cliErrorLine, OWN_FIRST_TURN_MS, OWN_OUTPUT_TAIL, type OwnRunFault } from '../own-sandbox/run-fault.js';
 import {
-  dropPreparedRun, OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, parleyCodeRoots, prepareOwnSandboxRun,
+  dropPreparedRun, OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, ownSandboxRunId, parleyCodeRoots, prepareOwnSandboxRun,
   type OwnSandboxGate, type OwnSandboxRun, type OwnSandboxRunInput,
 } from '../own-sandbox/run.js';
 import { STATE_HOME_DIR } from '../agents-copy/own-copy.js';
@@ -204,6 +209,11 @@ import { admitSwarmSession, swarmBudgetRefusal, swarmMemberRefusal } from '../sw
 import type { SwarmSpawn } from '../swarms/spawn.js';
 import { createSkillInstaller } from './agent-skills.js';
 import { findInterrupted } from './interrupted.js';
+import { createGuestSession, guestAvailability, guestRole, guestUnavailable, resumeGuestSession, verifyGuestSession, type GuestSessionRuntime } from '../guest/session.js';
+import { guestCopyPath } from '../guest/lifecycle.js';
+import { reapOwnSandbox } from '../pty/own-reaper.js';
+import type { GuestSessionRef } from '@parley/core';
+import type { GuestSessionChoice, GuestSessionCreate, GuestSessionAvailability } from '@parley/protocol';
 import { resolveModelChoice } from './model-choice.js';
 import { LOOPBACK_KEY_PLACEHOLDER, providerLaunchEnv } from './provider-env.js';
 import { copyTranscript, discardCopy, hasConversation, isClaudeAccount, removeForkCopy, type CarriedTranscript } from './transcript-carry.js';
@@ -404,6 +414,12 @@ export interface SessionsService {
   /** Проверка после удаления worktree, включая сессии без живого процесса. */
   checkWorktreeGit(ref: SessionRef): Promise<void>;
   create(input: CreateSessionInput): Promise<CreatedSession>;
+  guestAvailability(input: GuestSessionChoice): Promise<GuestSessionAvailability>;
+  createGuest(input: GuestSessionCreate): Promise<SessionRef>;
+  resumeGuest(ref: SessionRef): Promise<SessionRef>;
+  verifyGuest(ref: SessionRef): Promise<void>;
+  /** Fail closed unless the current and previous Host's sandbox writers are proved absent. */
+  stopGuestWriters(ref: GuestSessionRef): Promise<void>;
   /**
    * `prompt` — указатель первым ходом `resume`; `model` и `effort` перекрывают выбор из карты. `held` — запуск Codex
    * остановлен до согласия на папку (карточка заведена, бюджет не занят, ничего не создано); `queued` — машине тесно:
@@ -514,6 +530,7 @@ export interface SessionsTakeoverOptions {
  * необязательны — без них сессии запускаются как до ленты: файл настроек без HTTP-хуков, токена нет.
  */
 export interface SessionsFeedOptions {
+  guestRuntime?: GuestSessionRuntime;
   freezeHistoryForSwitch?: (ref: SessionRef, outgoing: WorkSession, endedAt: string) => Promise<void>;
   /**
    * Общая песочница `own` (задача 12.4 плана этапа 12): реестр адаптеров CLI (по умолчанию пустой — `OWN_SANDBOX_ADAPTERS`),
@@ -1155,16 +1172,17 @@ export function createSessionsService(
     if (exit.reap !== undefined && !exit.reap.ok) ownReapFailures.set(key, exit.reap.error);
     if (sandboxRun !== undefined) {
       ownSandboxRuns.delete(key);
-      void sandboxRun.finish(exit).then((reason) => {
+    }
+    const sandboxFinished = sandboxRun?.finish(exit).then((reason) => {
         if (reason === null) return;
         host.log.warn('own sandbox run refused', { ref, reason });
         host.broadcast('host.notice', {
           kind: 'launch-failed', ref, text: `session ${ref.sessionId}: ${reason}`, at: new Date().toISOString(),
         });
       }, (error: unknown) => host.log.warn('own sandbox run did not finish cleanly', { ref, error: String(error) }));
-    }
     const done = (starting.get(key) ?? Promise.resolve())
       .then(async () => {
+        await sandboxFinished;
         // OpenCode: the server goes with its TUI (spec 4.2, Stop) — the last poll, then the group; never left behind.
         opencodeEvents?.detach(ref);
         await opencode?.stop(ref).catch((error: unknown) => {
@@ -1350,6 +1368,9 @@ export function createSessionsService(
   ): Promise<{ outcome: LaunchOutcome; heldKind?: 'folder-trust' | 'project-mcp' }> {
     const key = refKey(ref);
     await afterSweep(ref);
+    const preparedGuest = findGuestSession(ref);
+    if (preparedGuest && createGuestStore(preparedGuest).state().state === 'closed') throw guestUnavailable('Finish has closed this guest session');
+    if (preparedGuest && createGuestStore(preparedGuest).operation() && !guestCreating.has(key)) throw guestUnavailable('A guest lifecycle operation is in progress');
     if (launching.has(key) || closing.has(key) || grokTransfers.has(key)) return { outcome: 'started' };
     const live = pty.get(ref);
     if (live !== undefined) {
@@ -1425,6 +1446,8 @@ export function createSessionsService(
       if (session.lifecycle === 'closed') {
         throw new Error(`session ${ref.sessionId} is closed`);
       }
+      const guest = session.guest !== undefined || session.guestLaunch !== undefined || findGuestSession(ref) !== null;
+      if (guest) await verifyGuestSession(ref, guestChecks, 'launch', !guestCreating.has(key));
       const scheduled = session.scheduledAgent === true;
       if (scheduled && (session.origin !== 'board' || session.workspace !== undefined)) throw new ScheduledBoardStartRefused();
       scheduledFromQueue = scheduled && session.queued != null;
@@ -1584,7 +1607,8 @@ export function createSessionsService(
       let trusted = false;
       // Qwen Code has folder trust off by default (Q10): no consent screen to replace.
       // Codex под общей песочницей (12.7) доверяет только папке копии, из своего `config.toml`: спрашивать не о чем.
-      if (sandboxAdapter === undefined && byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })) {
+      // Guest trust is confined to its verified clone; its runtime never grants trust to the source folder.
+      if (!guest && sandboxAdapter === undefined && byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })) {
         trusted = await timer.step('trust', () => isTrusted(ref.projectPath));
         if (!trusted && scheduled) throw new ScheduledBoardStartRefused(hostText('scheduledSessionTrust'));
         if (!trusted && feed.consents !== undefined) {
@@ -1799,17 +1823,19 @@ export function createSessionsService(
 
       // Скилл ставится после worktree: его корень к этому моменту уже на диске. Сбой установки запуск не
       // останавливает — `installSkill` его не бросает.
-      await timer.step('skill', () => installSkill(ref, session.worktree?.path ?? null));
+      if (!guest) await timer.step('skill', () => installSkill(ref, session.worktree?.path ?? null));
       try {
-        const result = await timer.step('parleyMd', () => ensureParleyMd(ref.projectPath));
-        if (result.receiptError && !creationWarnings.has(ref.projectPath)) {
-          creationWarnings.add(ref.projectPath);
-          host.log.warn('PARLEY.md accounting could not be completed; automatic recreation is suppressed', { projectPath: ref.projectPath });
+        if (!guest) {
+          const result = await timer.step('parleyMd', () => ensureParleyMd(ref.projectPath));
+          if (result.receiptError && !creationWarnings.has(ref.projectPath)) {
+            creationWarnings.add(ref.projectPath);
+            host.log.warn('PARLEY.md accounting could not be completed; automatic recreation is suppressed', { projectPath: ref.projectPath });
+          }
+          if (result.created) host.broadcast('host.notice', {
+            kind: 'parley-md-created', ref,
+            text: hostText('teamRulesAdded').in(host.locale?.()), at: new Date().toISOString(),
+          });
         }
-        if (result.created) host.broadcast('host.notice', {
-          kind: 'parley-md-created', ref,
-          text: hostText('teamRulesAdded').in(host.locale?.()), at: new Date().toISOString(),
-        });
       } catch {
         if (!creationWarnings.has(ref.projectPath)) {
           creationWarnings.add(ref.projectPath);
@@ -1818,6 +1844,7 @@ export function createSessionsService(
       }
 
       const { hookUrl, codexHookCommand, packetBridge } = await timer.step('hooks', async () => {
+        if (guest) return { hookUrl: hooks?.url() ?? undefined, codexHookCommand: undefined, packetBridge: undefined };
         // Codex под общей песочницей хуков не получает (им нужно доверие человека): сигналы — терминал и журнал.
         // Kimi в режиме `-p` хуков не зовёт: сигналы — его журнал (`kimi-run.ts`).
         if (sandboxAdapter?.signals === 'codex-bridge' || sandboxAdapter?.signals === 'kimi-wire') return { hookUrl: undefined, codexHookCommand: undefined, packetBridge: undefined };
@@ -1826,7 +1853,7 @@ export function createSessionsService(
           ? await feed.codexHookCommand?.() : undefined;
         // Мост пакета — только провайдер `claude` и только при действующей регистрации хуков (есть адрес приёмника).
         // Опыт: плечо «контроль» моста не получает никогда, сессия без плеча — только пока опыт не идёт (`packetGate`).
-        const bridge = url !== undefined && session.provider === 'claude' && feed.packetHook !== undefined &&
+        const bridge = !guest && url !== undefined && session.provider === 'claude' && feed.packetHook !== undefined &&
           packetGate(session, (await loadConfig()).config.roomPacketTrial).ok
           ? await feed.packetHook() : undefined;
         return { hookUrl: url, codexHookCommand: codexCommand, packetBridge: bridge };
@@ -1843,7 +1870,7 @@ export function createSessionsService(
       // Канал агента к браузеру (спека браузера 3.7): свой токен на каждый запуск, у всех провайдеров. Адрес и токен
       // уходят только в конфиг MCP-сервера, в окружение процесса — нет.
       const agentUrl = feed.agent?.url() ?? null;
-      if (agentUrl !== null && feed.agent !== undefined) agentChannel = { url: agentUrl, token: feed.agent.register(ref) };
+      if (!guest && agentUrl !== null && feed.agent !== undefined) agentChannel = { url: agentUrl, token: feed.agent.register(ref) };
       // Решения о серверах MCP — уже по настоящей папке сессии (worktree создан). Включённые человеком идут в `enabled`;
       // всё остальное, чего человек не решал (файл в worktree отличается от проекта), — в `disabled`: ни один сервер без
       // решения не включается, а вопрос Claude из-за этого не возникает. Только Claude-семейство.
@@ -1852,7 +1879,7 @@ export function createSessionsService(
       const launchCwd = session.workspace?.path ?? session.worktree?.path ?? ref.projectPath;
       // `.mcp.json` decisions go into Claude's `--settings` file; Qwen Code reads project MCP servers itself (its own
       // one-time approval, Q4), and Codex has no such file.
-      if (byFamily(entry, {
+      if (!guest && byFamily(entry, {
         claude: scheduled || entry.runner.command === 'claude',
         codex: false,
         qwen: false,
@@ -1917,7 +1944,7 @@ export function createSessionsService(
         ...(opencodeLeanServers === undefined || opencodeLeanServers.length === 0 ? {} : { leanMcpServers: opencodeLeanServers }),
         ...(roleCatalog === undefined ? {} : { roleCatalog }),
         ...(hookUrl === undefined ? {} : { hookUrl }),
-        ...(sandboxAdapter === undefined ? {} : { ownSandbox: true as const }),
+        ...(sandboxAdapter === undefined && !guest ? {} : { ownSandbox: true as const }),
         ...(directTools === false ? { ownToolsDeferred: true as const } : {}),
         ...(codexHookCommand === undefined ? {} : { codexHookCommand }),
         ...(packetBridge === undefined ? {} : { packetBridge }),
@@ -1968,7 +1995,7 @@ export function createSessionsService(
       // провайдеров 6.2, К17–К18; спека подписок 5.3): посев, ссылки, доверие к cwd сессии и, только у провайдера с
       // адресом, подтверждение ключа. Сбой — отказ запуска, не падение хоста.
       // Под общей песочницей дом CLI — в `state` (засев адаптера), папка провайдера не нужна и не трогается (12.5).
-      const record = sandboxAdapter === undefined ? managedRecord(entry) : undefined;
+      const record = !guest && sandboxAdapter === undefined ? managedRecord(entry) : undefined;
       if (record !== undefined) {
         try {
           // Шаги своих провайдеров идут по одному: два запуска одного провайдера не пишут его файл состояния
@@ -2001,7 +2028,7 @@ export function createSessionsService(
       }
       // История своего провайдера и аккаунта пишется в `<папка>/projects` (создана `prepareCustomProviderDir`): индекс
       // логов встаёт на неё наблюдателем до старта процесса (спека 5.6). Сбой наблюдателя запуск не отказывает.
-      if (sandboxAdapter === undefined && isManagedEntry(entry) && entry.runner.configDir !== undefined) {
+      if (!guest && sandboxAdapter === undefined && isManagedEntry(entry) && entry.runner.configDir !== undefined) {
         try {
           activity.watchClaudeRoot(path.join(entry.runner.configDir, 'projects'));
         } catch (error) {
@@ -2023,6 +2050,7 @@ export function createSessionsService(
       // Свой токен приёмника на каждый запуск (решение А): с ним HTTP-хуки из файла настроек находят
       // сессию. Только при `hookUrl` — без него в файле настроек HTTP-хуков нет, и токен не нужен.
       if (hookUrl !== undefined && hooks !== undefined) {
+        if (guest) await mkdir(workPaths(ref.projectPath, ref.workId).events, { recursive: true });
         // Тот же признак, что у `launch.ts` в файле настроек: имя переменной в файле и в окружении не разойдутся (К13).
         const name = ownsHookToken(entry) ? 'PARLEY_HOOK_CAPABILITY' : 'PARLEY_HOOK_TOKEN';
         // Мост хука Codex (`codex-hook-bin`) читает адрес и токен из окружения процесса — у Claude они в файле настроек.
@@ -2035,7 +2063,8 @@ export function createSessionsService(
           plan.env['PARLEY_AGENT_REVISION'],
           {
             // Общая песочница: журнал событий за процесс CLI пишет хост (`hook-journal.ts`).
-            ...(sandboxAdapter === undefined ? {} : { journal: true as const }),
+            ...(sandboxAdapter === undefined && !guest ? {} : { journal: true as const }),
+            ...(guest ? { guest: true as const } : {}),
             ...(entry.custom?.toolsUpFront === true ? { holdFirstTurn: true as const } : {}),
           },
         );
@@ -2199,6 +2228,26 @@ export function createSessionsService(
       try {
         // The hook token and inherited host environment are now final. No PTY starts on guard failure.
         handle = await timer.step('spawn', async () => {
+          if (guest) {
+            await verifyGuestSession(ref, guestChecks, 'launch', !guestCreating.has(key));
+            if (hookUrl === undefined) throw guestUnavailable('Guest Chat needs its authenticated hook receiver');
+            const preparing = new Promise<void>(resolve => { ownStartEnded = resolve; });
+            ownStarts.add(preparing);
+            void preparing.then(() => ownStarts.delete(preparing));
+            sandboxRun = await feed.guestRuntime!.prepareLaunch({ ref, session, mode, entry, command, args, env, hookUrl,
+              providerSessionId: plan.providerSessionId, ...(roleCatalog === undefined ? {} : { roleCatalog }) });
+            ownSandboxRuns.set(key, sandboxRun);
+            if (sandboxRun.process === undefined) {
+              const root = claudeTokenAdapter.feedRoot({ state: sandboxRun.state, home: path.join(sandboxRun.state, STATE_HOME_DIR) });
+              ownFeeds.set(key, { root, unwatch: activity.watchOwnRoot(root) });
+              ownTokenRuns.add(key);
+            }
+            await verifyGuestSession(ref, guestChecks, 'launch', !guestCreating.has(key));
+            if (stoppedWhileStarting.has(key) || closing.has(key)) throw guestUnavailable('Guest startup was stopped');
+            command = sandboxRun.command;
+            args = sandboxRun.args;
+            env = sandboxRun.env;
+          }
           const launchTrust = scheduled && !scheduledClaude ? await verifyScheduledTrust(plan.cwd) : undefined;
           if (launchTrust?.qwenTrust !== undefined) {
             const dir = await mkdtemp(path.join(tmpdir(), 'parley-scheduled-trust-'));
@@ -2214,6 +2263,8 @@ export function createSessionsService(
             env.QWEN_CODE_TRUSTED_FOLDERS_PATH = file;
           }
           validateSpawnBudget(command, args, env, await spawnLimits());
+          if (guest && (stoppedWhileStarting.has(key) || closing.has(key)
+            || findGuestSession(ref) && createGuestStore(findGuestSession(ref)!).state().state === 'closed')) throw guestUnavailable('Guest startup was stopped');
           if (timerStart) await verifyTimer();
           gitWriteGrants.set(key, Boolean(session.provider === 'codex' && !session.workspace && session.worktree &&
             plan.args.some(arg => arg.startsWith('sandbox_workspace_write.writable_roots='))));
@@ -2290,15 +2341,16 @@ export function createSessionsService(
           }
           refuseShuttingDown();
           const spawned = pty.start(ref, {
-            ...(grokOpened === undefined ? {} : { process: grokOpened.process }),
+            ...(sandboxRun?.process === undefined ? grokOpened === undefined ? {} : { process: grokOpened.process } : { process: sandboxRun.process }),
             ...(kimiBinding === undefined ? {} : { kimiNative: true }),
             // Сессия `own`: остановка — всей группой процессов (`PtyLaunch.killGroup`).
-            ...(isOwnSession(session) ? { killGroup: true as const } : {}),
+            ...(isOwnSession(session) || guest ? { killGroup: true as const } : {}),
+            ...(guest ? { guest: true as const } : {}),
             // Общая песочница: после группы хост добивает процессы этого запуска по его метке (Р9, `own-reaper.ts`).
             ...(sandboxRun === undefined ? {} : { ownSandboxRunService: sandboxRun.runService }),
             command,
             args,
-            cwd: kimiBinding?.cwd ?? plan.cwd,
+            cwd: guest ? sandboxRun!.cwd : kimiBinding?.cwd ?? plan.cwd,
             env,
             provider: session.provider,
           });
@@ -2315,6 +2367,7 @@ export function createSessionsService(
         if (kimiBinding !== undefined) { feed.kimiNative?.abort(ref); kimiClaims.delete(key); }
         if (sandboxRun !== undefined) {
           ownSandboxRuns.delete(key);
+          ownTokenRuns.delete(key);
           void ownRuns.get(key)?.kimi?.finish();
           ownRuns.delete(key);
           releaseOwnFeed(key);
@@ -2538,6 +2591,28 @@ export function createSessionsService(
     if (brief && planned) await writeBrief(ref.projectPath, updated, ref.sessionId);
   }
 
+  const guestCreating = new Set<string>();
+  const guestChecks = {
+    live: (ref: SessionRef) => pty.get(ref) !== undefined,
+    ready: (ref: SessionRef) => feed.guestRuntime?.isReady(ref) === true,
+    async check(choice: GuestSessionChoice, phase: 'create' | 'launch' | 'invite') {
+      refuseShuttingDown();
+      const entry = await readyProvider(choice.provider, true);
+      const cliVersion = feed.providerVersions === undefined ? null : await feed.providerVersions.fresh(entry.runner.command);
+      if (cliVersion === null) throw guestUnavailable('Chat is unavailable for this provider version');
+      const role = await prepareSessionRole(choice.projectPath, entry, {
+        roleId: roleId(guestRole(choice)), provider: choice.provider, mode: 'create',
+        ...(choice.model === undefined ? {} : { model: choice.model }),
+        ...(choice.effort === undefined ? {} : { effort: choice.effort }),
+      }, feed.roleCatalog ? await feed.roleCatalog(choice.projectPath) : undefined);
+      await resolveModelChoice(choice.provider, role.model ?? undefined, role.effort ?? undefined);
+      if (!feed.guestRuntime) throw guestUnavailable('The isolated interactive guest adapter is not ready');
+      const readiness = await feed.guestRuntime.check({ choice, phase, entry, cliVersion, role });
+      if (!readiness.available) throw guestUnavailable(readiness.reason);
+      if (hooks?.url() == null) throw guestUnavailable('Chat is unavailable without the local authenticated receiver');
+    },
+  };
+
   async function create(input: CreateSessionInput): Promise<CreatedSession> {
     const timer = createStepTimer();
     const logged: { sessionId?: string } = {};
@@ -2759,6 +2834,7 @@ export function createSessionsService(
   }
 
   async function stop(ref: SessionRef, cause?: 'human', preserveTransfer = false): Promise<void> {
+    if (guestCreating.has(refKey(ref)) && launching.has(refKey(ref))) stoppedWhileStarting.add(refKey(ref));
     if (!preserveTransfer) {
       const transfer = grokTransfers.get(refKey(ref));
       if (transfer !== undefined) transfer.cancelled = true;
@@ -2936,6 +3012,7 @@ export function createSessionsService(
       if (session === undefined) {
         throw new HostError('not_found', hostText('sessionNotInWorkspace', { sessionId: ref.sessionId, workId: ref.workId }));
       }
+      if (isGuestSession(session)) throw guestUnavailable('The guest agent model and effort cannot change; create a new guest session');
       const entry = (await loadProviders())[session.provider];
       if (entry === undefined || !isClaudeCode(entry)) {
         throw new HostError('bad_request', hostText('modelChangeClaudeOnly'));
@@ -3262,6 +3339,7 @@ export function createSessionsService(
     if (session === undefined) {
       throw new HostError('not_found', `session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
     }
+    if (isGuestSession(session)) throw guestUnavailable('The guest agent cannot switch provider or role; create a new guest session');
     if (session.scheduledAgent === true || (session.origin === 'board' && !isOwnSession(session) && feed.legacyScheduledSession?.(ref, session))) {
       throw new HostError('bad_request', hostText('scheduledSessionSwitch'));
     }
@@ -3656,6 +3734,15 @@ export function createSessionsService(
   }
 
   async function close(ref: SessionRef, by?: 'human'): Promise<void> {
+    const current = (await readMap(ref.projectPath, ref.workId)).sessions.find(s => s.id === ref.sessionId);
+    const guest = findGuestSession(ref);
+    const guestStore = guest ? createGuestStore(guest) : undefined;
+    let guestCloseToken: string | undefined;
+    if (guest) {
+      // G26: a finished guest card is closed like an ordinary one; the preserved result and history stay.
+      try { guestCloseToken = guestStore!.claimOperation('close'); }
+      catch { throw guestUnavailable('Finish and preserve the guest result before closing the session; another lifecycle operation may be in progress'); }
+    } else if (current && isGuestSession(current)) throw guestUnavailable('The guest result must remain available for recovery');
     const key = refKey(ref);
     closing.add(key);
     try {
@@ -3672,11 +3759,19 @@ export function createSessionsService(
       kimiClaims.delete(key);
     } finally {
       closing.delete(key);
+      if (guestCloseToken) guestStore!.releaseOperation(guestCloseToken);
     }
     if (by === 'human') await endings?.closedByHuman(ref);
   }
 
   async function del(ref: SessionRef, force = false): Promise<void> {
+    const guest = findGuestSession(ref);
+    const current = (await readMap(ref.projectPath, ref.workId)).sessions.find(s => s.id === ref.sessionId);
+    if (!guest && current && isGuestSession(current)) throw guestUnavailable('The guest result must remain available for recovery');
+    if (guest) {
+      const result = createGuestStore(guest).state().result;
+      if (!['published', 'empty'].includes(result.state) || result.cleanup !== 'done') throw guestUnavailable('Finish and preserve the guest result before deleting the session');
+    }
     await afterSweep(ref);
     await stop(ref);
     // Worktree — рабочая копия на диске, а не только запись в карте: грязную
@@ -3697,7 +3792,10 @@ export function createSessionsService(
         throw error;
       }
     }
-    await deleteSession(ref.projectPath, ref.workId, ref.sessionId);
+    await deleteSession(ref.projectPath, ref.workId, ref.sessionId).catch(error => {
+      if (error instanceof Error && error.message === 'guest-result-pending') throw guestUnavailable('Finish and preserve the guest result before deleting the session');
+      throw error;
+    });
     kimiClaims.delete(refKey(ref));
     if (check) await checkGit(ref);
     gitWriteGrants.delete(refKey(ref));
@@ -3743,6 +3841,44 @@ export function createSessionsService(
   }
 
   return {
+    guestAvailability: input => guestAvailability(input, guestChecks),
+    createGuest: input => createGuestSession(input, {
+      ...guestChecks, stop, waitUntilReady: ref => feed.guestRuntime!.waitUntilReady(ref), reapFailure: ref => ownReapFailures.get(refKey(ref)) ?? null,
+      launch: async (ref, mode) => {
+        const key = refKey(ref);
+        guestCreating.add(key);
+        try { return await launch(ref, mode); } finally { guestCreating.delete(key); }
+      },
+    }),
+    verifyGuest: async ref => { await verifyGuestSession(ref, guestChecks); },
+    resumeGuest: ref => resumeGuestSession(ref, {
+      ...guestChecks, stop, waitUntilReady: ref => feed.guestRuntime!.waitUntilReady(ref), reapFailure: ref => ownReapFailures.get(refKey(ref)) ?? null,
+      launch: async (ref, mode) => {
+        const key = refKey(ref);
+        guestCreating.add(key);
+        try { return await launch(ref, mode); } finally { guestCreating.delete(key); }
+      },
+    }),
+    async stopGuestWriters(ref) {
+      const key = refKey(ref);
+      const copy = guestCopyPath(ref);
+      if (createGuestStore(ref).state().state !== 'closed') throw guestUnavailable('The guest write gate is still open');
+      closing.add(key);
+      try {
+        if (launching.has(key)) stoppedWhileStarting.add(key);
+        await stop(ref);
+        if (launching.has(key) || pty.get(ref) !== undefined || ownSandboxRuns.has(key) || feed.guestRuntime?.hasRun?.(ref) === true) throw guestUnavailable('Guest writers are still active');
+        // Derive the same run label even when a previous capture already removed the attempt.
+        const root = await realpath(workPaths(ref.projectPath, ref.workId).dir);
+        const attempt = path.join(root, path.relative(workPaths(ref.projectPath, ref.workId).dir, path.dirname(copy)));
+        const reaped = await reapOwnSandbox(ownSandboxRunService(ownSandboxRunId(attempt)));
+        if (!reaped.ok) { ownReapFailures.set(key, reaped.error); throw guestUnavailable('Guest writers could not be reaped'); }
+        ownReapFailures.delete(key);
+        if (launching.has(key) || pty.get(ref) !== undefined || feed.guestRuntime?.hasRun?.(ref) === true) throw guestUnavailable('Guest writers are still active');
+        // G26: Finish closes the guest card (map marker via the store trigger), not the session lifecycle;
+        // the owner closes the card manually, and Resume reopens it from the preserved result.
+      } finally { closing.delete(key); }
+    },
     grokSetOwner,
     checkWorktreeGit,
     ownReapFailure: (ref) => ownReapFailures.get(refKey(ref)) ?? null,

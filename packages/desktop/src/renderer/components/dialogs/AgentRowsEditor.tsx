@@ -105,6 +105,10 @@ export interface AgentRowsEditorProps {
   groupLocked: boolean;
   /** Ниже скольки строк удалять нельзя. */
   minRows: number;
+  /** Один агент в гостевой сессии. Остальные диалоги число не ограничивают. */
+  maxRows?: number;
+  /** Перенос провайдеров и полного имени роли в узком гостевом окне. */
+  guestLayout?: boolean;
   /** Открытая карточка провайдера (в диалоге: Escape закрывает сначала её). */
   providerCard: { row: number; provider: string } | null;
   onProviderCard(card: { row: number; provider: string } | null): void;
@@ -119,7 +123,7 @@ export interface AgentRowsEditorProps {
 
 export function AgentRowsEditor({
   agents, env, results, lead, showRowWorktree, worktreeAvailable, worktree, busy, groupLocked, minRows, providerCard,
-  onProviderCard, reloadProviders, onLead, onUpdate, onRemove, onAdd, onClearError,
+  onProviderCard, reloadProviders, onLead, onUpdate, onRemove, onAdd, onClearError, maxRows, guestLayout = false,
 }: AgentRowsEditorProps): JSX.Element {
   const text = S.dialogs.newSession;
   const { kimiPermission } = S;
@@ -158,7 +162,7 @@ export function AgentRowsEditor({
                     ...(selectedRole && (!roleIsPortable(selectedRole.source) || (selectedRole.source !== 'parley' && !row.providerTouched)) ? { provider: selectedRole.provider } : {}) };
                   onUpdate(row.key, { ...patch, ...(providerIdOf(env, { ...row, ...patch }) === chosenId ? {} : { kimiPermissionMode: undefined }) });
                 }}>
-                  <SelectTrigger aria-label={text.roleField} className="min-w-[132px] max-w-[180px]"><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={text.roleField} className={guestLayout ? 'min-h-9 h-auto max-w-full [&>span]:whitespace-normal [&>span]:break-all [&>span]:text-left' : 'min-w-[132px] max-w-[180px]'}><SelectValue /></SelectTrigger>
                   <SelectContent className={LIST_HEIGHT}>
                     <SelectItem value="none">{text.noRole}</SelectItem>
                     {env.roles.map(item => {
@@ -183,7 +187,7 @@ export function AgentRowsEditor({
                     {isLead ? '★' : '☆'}
                   </button>
                 ) : null}
-                <div role="radiogroup" aria-label={text.agentGroup(index + 1)} onKeyDown={radioGroupKeyDown} className="flex shrink-0 gap-1">
+                <div role="radiogroup" aria-label={text.agentGroup(index + 1)} onKeyDown={radioGroupKeyDown} className={guestLayout ? 'flex min-w-0 w-full flex-wrap gap-1' : 'flex shrink-0 gap-1'}>
                   {(env.providers ?? []).map((provider) => {
                     const on = provider.id === chosenId;
                     const readOnlyOnQwen = provider.family === 'qwen' && role?.readOnly === true;
@@ -375,10 +379,10 @@ export function AgentRowsEditor({
             </div>
           );
         })}
-        <Button type="button" variant="outline" disabled={groupLocked} onClick={onAdd} className="self-start">
+        {maxRows === undefined || agents.length < maxRows ? <Button type="button" variant="outline" disabled={groupLocked} onClick={onAdd} className="self-start">
           <Plus className="size-[13px]" aria-hidden="true" />
           {text.addAgent}
-        </Button>
+        </Button> : null}
       </div>
     </div>
   );

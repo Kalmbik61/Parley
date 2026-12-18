@@ -294,6 +294,20 @@ export const FRAME_EXCEPTIONS: readonly FrameException[] = [
     reason:
       'цель пробы отказа под sandbox-exec (12.2): Parley открывает путь только изнутри песочницы и ждёт отказа, содержимое не читает; связка ключей — временная фикстура, не связка человека',
   },
+  {
+    file: 'packages/host/src/guest/adapters.ts',
+    rule: 'API провайдеров',
+    line: "anthropic: ['api.anthropic.com'], openai: ['api.openai.com', 'chatgpt.com'], google: ['generativelanguage.googleapis.com'],",
+    reason:
+      'план гостевых сессий (2026-12-14), задача G56: изолированный гостевой агент; только адреса API в списке доменов прокси песочницы, Parley по ним не обращается',
+  },
+  {
+    file: 'packages/host/src/guest/claude-login.ts',
+    rule: 'учётные данные агентов',
+    line: "return await ownLoginText(claudeTokenAdapter, { from: path.join(folder, '.credentials.json'), to: 'unused',",
+    reason:
+      'план гостевых сессий (2026-12-14), задача G56: изолированный гостевой агент; из файла входа берётся только токен доступа, токен обновления в песочницу не попадает',
+  },
 ];
 
 /** Снимает ли явное исключение эту находку: файл, правило и строка (после `trim`) совпадают. */

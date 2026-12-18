@@ -10,6 +10,7 @@ import {
   BROWSER_AGENT_FEATURE,
   COMPACT_WORKS_FEATURE,
   METHODS,
+  guestOwnerMethodSchemas,
   NOTIFICATIONS,
   PROTOCOL_VERSION,
   ROOMS_MAIL_FEATURE,
@@ -74,6 +75,17 @@ describe('рукопожатие', () => {
     const response = await hello(client, token);
     expect((response.result as { features: string[] }).features).toContain('feed-codex');
     client.close();
+  });
+
+  it('local Desktop negotiates the guest feature with owner methods', async () => {
+    const { home, token } = await boot();
+    const client = connectRaw(hostPaths(home).socket);
+    await waitConnected(client.socket);
+    try {
+      const response = await hello(client, token, { client: 'desktop', features: ['guest-sessions-v1'] });
+      expect(response.result).toMatchObject({ features: expect.arrayContaining(['guest-sessions-v1']),
+        methods: expect.arrayContaining(Object.keys(guestOwnerMethodSchemas)) });
+    } finally { client.close(); }
   });
 
   it('hello.features contains feed-opencode (the OpenCode Chat gate)', async () => {
@@ -281,7 +293,7 @@ describe('уведомления', () => {
 });
 
 /** Хост больше не объявляет снятые методы: настройки Kimi через ACP и чат Grok. */
-const protocolMethods = (): string[] => [...Object.keys(METHODS), ...Object.keys(NOTIFICATIONS)]
+const protocolMethods = (): string[] => [...Object.keys(METHODS), ...Object.keys(NOTIFICATIONS), ...Object.keys(guestOwnerMethodSchemas)]
   .filter((name) => name !== 'kimi.getState' && name !== 'kimi.setConfig' && !name.startsWith('grok.'))
   .sort();
 

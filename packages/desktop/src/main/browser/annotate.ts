@@ -123,7 +123,7 @@ function usable(contents: WebContents | null): contents is WebContents {
   return contents !== null && !contents.isDestroyed() && !contents.isCrashed();
 }
 
-function readPositions(raw: unknown, pins: readonly AnnotationPin[]): AnnotationPosition[] {
+export function readPositions(raw: unknown, pins: readonly AnnotationPin[]): AnnotationPosition[] {
   const answers: unknown[] = Array.isArray(raw) ? raw : [];
   return pins.map(({ n }) => {
     const found = answers.find((item) => isRecord(item) && item.n === n);

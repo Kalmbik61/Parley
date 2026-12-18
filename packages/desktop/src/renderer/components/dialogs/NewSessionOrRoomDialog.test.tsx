@@ -118,14 +118,14 @@ async function renderDialog(
   return { onOpenChange };
 }
 
-const dialog = (): HTMLElement => screen.getByRole('dialog', { name: /^(New (sessions?|room)|Save as recipe)$/ });
+const dialog = (): HTMLElement => screen.getByRole('dialog', { name: /^(New (sessions?|room)|Save as recipe|Новая сессия)$/ });
 const rows = (): HTMLElement[] => [...dialog().querySelectorAll<HTMLElement>('[data-agent-row]')];
 const button = (name: string | RegExp): HTMLButtonElement => screen.getByRole('button', { name }) as HTMLButtonElement;
 const providerRadio = (row: number, name: string): HTMLElement =>
-  within(within(rows()[row] as HTMLElement).getByRole('radiogroup', { name: `Agent ${row + 1}` })).getByRole('radio', { name });
+  within(within(rows()[row] as HTMLElement).getByRole('radiogroup', { name: S.dialogs.newSession.agentGroup(row + 1) })).getByRole('radio', { name });
 /** Список уровней effort строки (нормалайзер модели и effort 2026-10-06): Radix Select, у кнопки роль combobox. */
 const effortSelect = (row: number): HTMLElement => within(rows()[row] as HTMLElement).getByRole('combobox', { name: 'Effort' });
-const modelSelect = (row: number): HTMLElement => within(rows()[row] as HTMLElement).getByRole('combobox', { name: 'Model' });
+const modelSelect = (row: number): HTMLElement => within(rows()[row] as HTMLElement).getByRole('combobox', { name: S.dialogs.newSession.modelField });
 /** Имена пунктов открытого списка: пункт Radix связан со своим `ItemText`, описание уровня второй строкой в имя не входит. */
 async function optionNames(trigger: HTMLElement): Promise<string[]> {
   fireEvent.keyDown(trigger, { key: 'ArrowDown' });
@@ -2970,4 +2970,56 @@ describe('Qwen Code in the dialog', () => {
     await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
     expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'qwen', model: 'qwen3-coder-plus' });
   });
+});
+
+
+describe('G27 guest mode', () => {
+  it.each(['en', 'ru'] as const)('creates a guest from the existing workspace, name and agent row (%s)', async locale => {
+    setAppLocale(locale);
+    const create = vi.fn().mockResolvedValue({ ref: { projectPath: PROJECT, workId: 'w-01', sessionId: 's-guest' } });
+    Object.assign(bridge.guest, { availability: vi.fn().mockResolvedValue({ available: true }), create });
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: [...REQUIRED_METHODS, 'guest.sessions.create'] } });
+    const { onOpenChange } = await renderDialog();
+    fireEvent.change(screen.getByLabelText(S.dialogs.newSession.sessionNameField), { target: { value: 'Synthetic guest' } });
+    fireEvent.click(providerRadio(0, 'Codex'));
+    await chooseOption(modelSelect(0), 'GPT-6 Astra');
+    fireEvent.click(screen.getByRole('switch', { name: locale === 'en' ? 'Guest session' : 'Гостевая сессия' }));
+    expect(screen.queryByRole('button', { name: S.dialogs.newSession.addAgent })).toBeNull();
+    expect((screen.getByLabelText(S.dialogs.newSession.sessionNameField) as HTMLInputElement).value).toBe('Synthetic guest');
+    fireEvent.change(screen.getByLabelText(locale === 'en' ? 'Private preparation prompt' : 'Приватный промпт подготовки'), { target: { value: 'Synthetic preparation' } });
+    await waitFor(() => expect(button(S.dialogs.newSession.submitSession).disabled).toBe(false));
+    fireEvent.click(button(S.dialogs.newSession.submitSession));
+    await waitFor(() => expect(create).toHaveBeenCalledWith({ projectPath: PROJECT, workId: 'w-01', provider: 'codex', role: null, model: 'gpt-6-astra', label: 'Synthetic guest', prompt: 'Synthetic preparation' }));
+    expect(callsOf('sessions.create')).toHaveLength(0);
+    expect(callsOf('rooms.create')).toHaveLength(0);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('explains incompatible multi-agent mode without dropping the rows', async () => {
+    await renderDialog();
+    await addAgent();
+    const guest = screen.getByRole('switch', { name: 'Guest session' });
+    expect(guest.getAttribute('aria-disabled') ?? guest.hasAttribute('disabled').toString()).toBe('true');
+    expect(screen.getByText(/Guest sessions use one agent/)).toBeTruthy();
+    expect(rows()).toHaveLength(2);
+  });
+});
+
+
+it('G27 explains an incompatible worktree and keeps it selected', async () => {
+  await renderDialog();
+  fireEvent.click(screen.getByRole('switch', { name: S.dialogs.newSession.inOwnWorktree }));
+  expect(screen.getByRole('switch', { name: 'Guest session' }).hasAttribute('disabled')).toBe(true);
+  expect(screen.getByText(/Guest sessions use one agent/)).toBeTruthy();
+  expect(isChecked(screen.getByRole('switch', { name: S.dialogs.newSession.inOwnWorktree }))).toBe(true);
+});
+
+it('G27 displays the exact availability reason and never creates an unavailable guest', async () => {
+  const create = vi.fn();
+  Object.assign(bridge.guest, { availability: vi.fn().mockResolvedValue({ available: false, reason: 'Synthetic provider unavailable' }), create });
+  await renderDialog();
+  fireEvent.click(screen.getByRole('switch', { name: 'Guest session' }));
+  await screen.findByText('Synthetic provider unavailable');
+  expect(button(S.dialogs.newSession.submitSession).disabled).toBe(true);
+  expect(create).not.toHaveBeenCalled();
 });

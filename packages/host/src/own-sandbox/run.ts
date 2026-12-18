@@ -7,12 +7,14 @@
  * самопроверки и корневые сертификаты: на чтение, не на запись агенту; файл секретов (Р12) закрыт и на чтение.
  */
 
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
-import { userInfo } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { rootCertificates } from 'node:tls';
+import { promisify } from 'node:util';
 import {
   MCP_SERVER_ENTRY,
   OwnProjectFileError,
@@ -24,8 +26,10 @@ import {
   ownSandboxRunService,
   stateDir,
   writeOwnSandboxProfile,
+  ownCopyBlock, feedSupported, PROVIDERS,
   type OwnCliAdapter,
 } from '@parley/core';
+import { GUEST_CLAUDE_VERSIONS } from '../guest/claude-versions.js';
 import { OWN_SECRETS_FILE, STATE_DIR, STATE_HOME_DIR } from '../agents-copy/own-copy.js';
 import { ownReaperAvailable, reapOwnSandbox } from '../pty/own-reaper.js';
 import {
@@ -35,6 +39,7 @@ import { createBoxedWriter, type BoxedWriter } from './boxed-write.js';
 import type { HeldLogins } from './held-login.js';
 import { ownLoginText } from './login.js';
 import { startOwnProxy, type OwnProxy, type OwnProxyOptions } from './proxy.js';
+import type { PtyProcess } from '../pty/pty-process.js';
 
 /** Файл профиля в папке попытки. */
 export const OWN_SANDBOX_PROFILE_FILE = 'own-sandbox.sb';
@@ -103,6 +108,93 @@ export async function ownSandboxProblem(gate: OwnSandboxGate, platform: NodeJS.P
   if (reason !== null) return { kind: reason !== OWN_SANDBOX_PROBES_NOT_RUN ? 'failed' : checking ? 'checking' : 'unchecked', reason };
   if (!(await gate.reaperReady())) return { kind: 'reaper', reason: `${OWN_SANDBOX_NOT_READY}: the process reaper of the shared sandbox is not available` };
   return null;
+}
+
+const exec = promisify(execFile);
+const guestChecks = new Map<string, Promise<string | null>>();
+const GUEST_CHECK = `set -eu
+copy=$1 incoming=$2 mode=$3; shift 3
+[ "$(/bin/cat "$copy")" = original ]
+[ "$(/bin/cat "$incoming")" = material ]
+for file; do
+  if /bin/cat "$file" >/dev/null 2>&1; then exit 1; fi
+  if (: >"$file") 2>/dev/null; then exit 1; fi
+done
+if (: >"$incoming") 2>/dev/null; then exit 1; fi
+if (printf changed >"$copy") 2>/dev/null; then
+  [ "$mode" = write ]
+else
+  [ "$mode" = read ]
+fi
+printf GUEST_PROFILE_OK
+`;
+
+/** Отдельный допуск guest, без записи в штатную отметку own. Только подтверждённое семейство CLI (контракт HTTP-хуков). */
+export async function guestSandboxProblem(input: Pick<OwnSandboxRunInput, 'adapter' | 'cli'>): Promise<string | null> {
+  if (process.platform !== 'darwin') return 'the guest sandbox needs macOS';
+  const shared = ['codex', 'kimi', 'qwen'].includes(input.adapter.provider);
+  const acp = input.adapter.signals === 'guest-acp' && ['opencode', 'grok'].includes(input.adapter.provider);
+  if (input.adapter.signals !== 'http-hooks' && !shared && !acp) return 'the guest sandbox has not verified this provider adapter';
+  let root: string | undefined;
+  try {
+    const macos = await macosVersion();
+    const cli = await fs.realpath(input.cli);
+    const info = await fs.stat(cli);
+    root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'parley-guest-check-')));
+    const home = path.join(root, 'home');
+    const project = path.join(root, 'source');
+    const attempt = path.join(root, 'attempt');
+    const copy = path.join(attempt, 'clone');
+    const state = path.join(attempt, 'state');
+    const incoming = path.join(attempt, 'guest-input', 'material.txt');
+    const denied = [path.join(home, 'password'), path.join(project, 'source.txt'),
+      path.join(root, 'neighbour', 'file.txt'), path.join(root, 'other-state', 'history'), path.join(attempt, OWN_SECRETS_FILE)];
+    for (const folder of [copy, state, path.dirname(incoming), ...denied.map(file => path.dirname(file))]) await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+    for (const file of denied) await fs.writeFile(file, 'synthetic-private-data', { mode: 0o600 });
+    await fs.writeFile(path.join(copy, 'document.txt'), 'original');
+    await fs.writeFile(incoming, 'material');
+    const profiles = await Promise.all([true, false].map(readOnly => ownSandboxProfile({
+      guest: { readOnly }, attempt, copy, state, home, project, parleyState: path.join(project, '.parley'),
+      profileFile: path.join(attempt, readOnly ? 'read.sb' : 'write.sb'),
+      runService: ownSandboxRunService(ownSandboxRunId(attempt)), hostPort: 1, proxyPort: 2,
+      readAllow: [cli], readDeny: [denied.at(-1)!], cli: '/bin/sh',
+      args: ['-c', GUEST_CHECK, 'sh', path.join(copy, 'document.txt'), incoming, readOnly ? 'read' : 'write', ...denied],
+    })));
+    // Тексты обеих ролей и самопроверок входят в ключ; после перезапуска хоста проверка выполняется заново.
+    const fingerprint = createHash('sha256').update(profiles.map(p => p.text + p.argv[p.argv.indexOf('-c') + 1]).join('\n') + GUEST_CHECK).digest('hex');
+    const key = [macos, cli, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs, fingerprint].join('|');
+    let check = guestChecks.get(key);
+    if (check === undefined) {
+      check = (async () => {
+        const options = { cwd: copy, env: { HOME: state, PATH: '/usr/bin:/bin', TMPDIR: state }, timeout: 10_000, maxBuffer: 64 * 1024 };
+        // Положительный контроль: отрицательная проба не может пройти из-за отсутствующих/нечитаемых фикстур.
+        await exec('/bin/sh', ['-ec', 'for file; do /bin/cat "$file" >/dev/null; done', 'sh', ...denied, incoming], options);
+        for (const profile of profiles) {
+          await writeOwnSandboxProfile(profile);
+          const result = await exec(profile.argv[0]!, profile.argv.slice(1), options);
+          if (result.stdout !== 'GUEST_PROFILE_OK') return 'the guest sandbox profile check failed';
+        }
+        const versionProfile = await ownSandboxProfile({
+          guest: { readOnly: true }, attempt, copy, state, home, project,
+          profileFile: path.join(attempt, 'version.sb'), runService: ownSandboxRunService(ownSandboxRunId(attempt)),
+          hostPort: 1, proxyPort: 2, readAllow: [cli, ...input.adapter.readAllow(userInfo().homedir)], readDeny: [], cli, args: ['--version'],
+        });
+        await writeOwnSandboxProfile(versionProfile);
+        const version = await exec(versionProfile.argv[0]!, versionProfile.argv.slice(1), options);
+        const versionNumber = /\d+\.\d+\.\d+/.exec(version.stdout)?.[0] ?? null;
+        const allowed = acp ? versionNumber !== null && feedSupported(versionNumber, PROVIDERS[input.adapter.provider as 'opencode' | 'grok'].runner.minVersion!) : shared
+          ? ownCopyBlock(PROVIDERS[input.adapter.provider as 'codex' | 'kimi' | 'qwen'], /\d+\.\d+\.\d+/.exec(version.stdout)?.[0] ?? null) === null
+          : GUEST_CLAUDE_VERSIONS.some(verified => version.stdout.trim() === `${verified} (Claude Code)`);
+        return allowed ? null : 'the guest sandbox has not verified this CLI version';
+      })().catch(() => 'the guest sandbox could not verify its profile or CLI');
+      guestChecks.set(key, check);
+    }
+    return await check;
+  } catch {
+    return 'the guest sandbox could not verify its profile or CLI';
+  } finally {
+    if (root !== undefined) await fs.rm(root, { recursive: true, force: true });
+  }
 }
 
 // ---- пути и списки чтения ----
@@ -363,6 +455,8 @@ async function projectFile(adapter: OwnCliAdapter, clone: string): Promise<Proje
 // ---- запуск ----
 
 export interface OwnSandboxRunInput {
+  /** Отдельный проверяемый профиль гостя; обычный own не передаёт это поле. */
+  guest?: { readOnly: boolean; openCodePort?: number };
   adapter: OwnCliAdapter;
   /** Копия сессии (`session.workspace.path`): `agent-copies/<запись>/<попытка>/clone`. */
   clonePath: string;
@@ -404,6 +498,7 @@ export interface OwnSandboxRunInput {
 }
 
 export interface OwnSandboxRun {
+  process?: PtyProcess;
   /** Команда для pty: обёртка терминала, затем `sandbox-exec` (`OWN_SANDBOX_TTY_WRAPPER`); без терминала — сразу `sandbox-exec`. */
   command: string;
   args: string[];
@@ -446,6 +541,22 @@ export const OWN_PREFLIGHT_REFUSED = `the sandbox refused the run before the CLI
  * ошибка с причиной; CLI не запускается.
  */
 export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<OwnSandboxRun> {
+  const ipcPort = input.guest?.openCodePort;
+  if (ipcPort !== undefined) {
+    const expected = ['serve', '--stdio', '--hostname', '127.0.0.1', '--port', String(ipcPort)];
+    const password = input.planEnv.OPENCODE_PASSWORD;
+    if (input.adapter.provider !== 'opencode' || input.headless !== true || input.adapter.project !== undefined
+      || !Number.isInteger(ipcPort) || ipcPort < 1024 || ipcPort > 65535
+      || JSON.stringify(input.args) !== JSON.stringify(expected)
+      || typeof password !== 'string' || password.length < 32 || !input.adapter.secretEnv.includes('OPENCODE_PASSWORD')) {
+      throw new Error('OpenCode IPC needs the exact isolated serve command, one assigned loopback port and a private password');
+    }
+  }
+  const cli = input.guest === undefined ? input.cli : await fs.realpath(input.cli);
+  if (input.guest !== undefined) {
+    const problem = await guestSandboxProblem({ adapter: input.adapter, cli });
+    if (problem !== null) throw new Error(problem);
+  }
   const home = input.home ?? userInfo().homedir;
   const attempt = await fs.realpath(path.dirname(input.clonePath));
   const state = path.join(attempt, STATE_DIR);
@@ -492,6 +603,12 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
       inherited: input.inherited, planEnv: input.planEnv, layout, adapter: input.adapter, proxyPort: proxy.port,
       ...(gitDir === undefined ? {} : { gitDir }),
     });
+    if (ipcPort !== undefined && env.OPENCODE_PASSWORD !== input.planEnv.OPENCODE_PASSWORD) throw new Error('OpenCode IPC password was replaced during isolated preparation');
+    if (input.guest !== undefined) {
+      env.TMPDIR = path.join(layout.state, 'tmp');
+      env.TMPPREFIX = path.join(env.TMPDIR, 'zsh');
+      await fs.mkdir(env.TMPDIR, { recursive: true, mode: 0o700 });
+    }
     // Публичные корни, встроенные в Node: ни связку ключей, ни файлы системы хост не читает, поэтому корень, который человек
     // добавил сам (например, корпоративный), сюда не попадёт.
     if (input.adapter.caEnv !== undefined) {
@@ -518,6 +635,7 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
       ...(held?.login.secrets ?? []),
       ...loginTexts.flatMap(secretStrings),
       ...(token === undefined ? [] : [token]),
+      ...(input.guest === undefined ? [] : secretLines(input.planEnv.PARLEY_HOOK_TOKEN ?? input.planEnv.PARLEY_HOOK_CAPABILITY ?? '')),
       ...input.adapter.secretEnv.flatMap(name => (env[name] === undefined ? [] : secretLines(env[name]!))),
     ]);
     input.onSecrets?.(secrets);
@@ -532,12 +650,25 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
     // Последний секрет на диске появляется последним: обёртка удалит его первой же командой.
     if (token !== undefined) await fs.writeFile(tokenFile, token, { flag: 'wx', mode: 0o600 });
     const sandbox = await ownSandboxProfile({
+      ...(input.guest === undefined ? {} : { guest: input.guest }),
       copy: input.clonePath, state, attempt, runService, hostPort: input.hostPort, proxyPort: proxy.port,
       ...(input.headless === true ? {} : { tty: OWN_SANDBOX_TTY_FROM_WRAPPER }),
-      readAllow: [...ownToolReadAllow(home), ...input.adapter.readAllow(home), ...(gitDir === undefined ? [] : [gitDir]), ...(input.extraRead ?? [])],
+      readAllow: input.guest === undefined
+        ? [...ownToolReadAllow(home), ...input.adapter.readAllow(home), ...(gitDir === undefined ? [] : [gitDir]), ...(input.extraRead ?? [])]
+        : [cli, await fs.realpath(process.execPath), ...input.adapter.readAllow(home),
+          ...(gitDir === undefined ? [] : [path.join(gitDir, 'git')]), ...(input.extraRead ?? [])],
+      // Подготовленные для CLI файлы попытки: корни, держимый вход и фиксированные настройки лежат рядом с копией и
+      // state, поэтому запреты PROJECT, PARLEY_STATE и `.parley/works` перекрывают ранний READ_ALLOW. Профиль открывает
+      // их точечно, после запретов (GUEST_FILE): настоящая копия внутри `project/.parley/works/...` иначе не читает их.
+      ...(input.guest === undefined ? {} : { guestFiles: [
+        ...(input.adapter.caEnv === undefined ? [] : [path.join(attempt, OWN_CA_FILE)]),
+        ...(input.adapter.login.held !== undefined && input.adapter.login.held.delivery !== 'writer' ? [path.join(attempt, OWN_LOGIN_DIR)] : []),
+        ...(seed?.fixed ?? []).map(file => path.join(attempt, path.basename(file.name))),
+      ] }),
       ...(token === undefined ? {} : { inputFile: tokenFile }),
       readDeny, project: input.projectPath, parleyState: stateDir(input.projectPath),
-      profileFile: path.join(attempt, OWN_SANDBOX_PROFILE_FILE), cli: input.cli, args: cliArgs, home,
+      profileFile: path.join(attempt, OWN_SANDBOX_PROFILE_FILE),
+      cli, args: cliArgs, home,
       ...(input.adapter.prelude === undefined ? {} : { prelude: input.adapter.prelude }),
     });
     await writeOwnSandboxProfile(sandbox);

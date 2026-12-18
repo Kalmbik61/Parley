@@ -300,15 +300,15 @@ function headerValue(headers: ReadonlyArray<[string, string]>, name: string): st
 }
 
 /** Тело с маской и пределом; JSON, который не разобрался, не идёт вовсе — его маской не закрыть (спека 6). */
-function bodyText(text: string, mimeType: string | null): string {
-  return unmaskableJson(text, mimeType) ? S.contextFile.bodyNotMaskable : redactBody(text, mimeType, CONTEXT_LIMITS.body);
+function bodyText(text: string, mimeType: string | null, masked?: boolean): string {
+  return !masked && unmaskableJson(text, mimeType) ? S.contextFile.bodyNotMaskable : redactBody(text, mimeType, CONTEXT_LIMITS.body);
 }
 
 function responseText(body: ResponseBody | null, mimeType: string | null): string {
   if (body === null) return S.contextFile.bodyGone;
   if (body.base64) return S.contextFile.binaryBody;
   if (body.text === '') return S.contextFile.noBody;
-  return bodyText(body.text, mimeType);
+  return bodyText(body.text, mimeType, body.masked);
 }
 
 export function requestContext(input: { pageUrl: string; entry: NetworkEntry; responseBody: ResponseBody | null }): BuiltContext {
@@ -322,7 +322,7 @@ export function requestContext(input: { pageUrl: string; entry: NetworkEntry; re
   if (entry.remoteAddress !== null) lines.push(S.contextFile.remote(entry.remoteAddress));
   lines.push(...headersBlock(S.contextFile.requestHeaders, entry.requestHeaders), ...headersBlock(S.contextFile.responseHeaders, entry.responseHeaders));
   if (entry.hasPostData) {
-    const body = entry.postData === null ? S.contextFile.bodyNotCaptured : bodyText(entry.postData, headerValue(entry.requestHeaders, 'content-type'));
+    const body = entry.postData === null ? S.contextFile.bodyNotCaptured : bodyText(entry.postData, headerValue(entry.requestHeaders, 'content-type'), entry.masked);
     lines.push(S.contextFile.requestBody, body);
   }
   // Ответа нет (CORS, сеть, отмена) — и тела ответа нет.

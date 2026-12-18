@@ -25,6 +25,8 @@ import { cutCodePoints, documentPoint, finite, isRecord, readPoint, readRect } f
 
 /** Мир скрипта выбора: не 0 (мир страницы) и не занятые Electron. */
 export const PICK_WORLD_ID = 1001;
+/** Мир тех же скриптов для приглашённого участника (G50a): его метки и выбор не пересекаются с миром владельца. */
+export const GUEST_WORLD_ID = 1002;
 
 /**
  * Пределы данных элемента (спека 12.3, «Числа» плана; спека браузера 8). `selector` спека ограничивает только звеньями,

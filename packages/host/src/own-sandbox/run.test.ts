@@ -26,10 +26,42 @@ import { spawnPty, type ExitInfo } from '../pty/pty-process.js';
 import {
   OWN_CA_FILE, OWN_PREFLIGHT_LEAK, OWN_SANDBOX_DEFAULT_GATE, OWN_SANDBOX_PROBES_NOT_RUN, OWN_TOKEN_FILE, OWN_SANDBOX_PROFILE_FILE, findRealGitDir, ownSandboxProblem,
   ownSandboxProbesBlock, ownSandboxProbesReason, ownSandboxRunId,
-  parleyCodeRoots, parleyServerRoots, prepareOwnSandboxRun, reapOwnCopies, secretLines, secretStrings,
+  guestSandboxProblem, parleyCodeRoots, parleyServerRoots, prepareOwnSandboxRun, reapOwnCopies, secretLines, secretStrings,
 } from './run.js';
 
 const exec = promisify(execFile);
+
+describe('отдельный допуск guest', () => {
+  it.each(['wrong-provider', 'wrong-command', 'missing-password'])('rejects an OpenCode IPC port before preparation: %s', async problem => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'guest-opencode-refused-'));
+    const startProxy = vi.fn();
+    try {
+      const port = 34567;
+      const adapter = { ...claudeTokenAdapter, provider: problem === 'wrong-provider' ? 'claude' : 'opencode', signals: 'guest-acp' as const, secretEnv: ['OPENCODE_PASSWORD'] };
+      await expect(prepareOwnSandboxRun({ guest: { readOnly: true, openCodePort: port }, adapter, clonePath: path.join(root, 'clone'), projectPath: root,
+        hostPort: 1, headless: true, inherited: {}, planEnv: problem === 'missing-password' ? {} : { OPENCODE_PASSWORD: 'synthetic-private-password-0123456789' },
+        cli: '/bin/sh', args: problem === 'wrong-command' ? ['acp'] : ['serve', '--stdio', '--hostname', '127.0.0.1', '--port', String(port)], startProxy,
+      })).rejects.toThrow('OpenCode IPC');
+      expect(startProxy).not.toHaveBeenCalled(); expect(await fs.readdir(root)).toEqual([]);
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
+  });
+
+  it('непроверенный адаптер и неизвестный CLI отказывают; подготовка не создаёт state и прокси', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'guest-refused-'));
+    const startProxy = vi.fn();
+    try {
+      const adapter = { ...claudeTokenAdapter };
+      expect(await guestSandboxProblem({ adapter, cli: '/bin/sh' })).not.toBeNull();
+      expect(await guestSandboxProblem({ adapter: claudeTokenAdapter, cli: path.join(root, 'missing-cli') })).not.toBeNull();
+      await expect(prepareOwnSandboxRun({
+        guest: { readOnly: true }, adapter, clonePath: path.join(root, 'clone'), projectPath: root,
+        hostPort: 1, inherited: {}, planEnv: {}, cli: '/bin/sh', args: [], startProxy,
+      })).rejects.toThrow(/guest sandbox/);
+      expect(startProxy).not.toHaveBeenCalled();
+      expect(await fs.readdir(root)).toEqual([]);
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
+  });
+});
 
 describe('допуск общего пути (12.2 и 12.6)', () => {
   const MACOS = '27.2.1 (27C101)';
@@ -338,6 +370,50 @@ describe.skipIf(unavailable !== undefined)('запуск под общей пе�
     const plain = await prepared('exit 0', []);
     await plain.run.finish({ exitCode: 0 });
     await expect(fs.stat(path.join(plain.run.attempt, OWN_CA_FILE))).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 30_000);
+
+  it('guest, реальная раскладка: корни CA в попытке внутри .parley/works читаются; секреты, соседи попытки и проект закрыты', async () => {
+    attempt += 1;
+    // Настоящее место копии: <project>/.parley/works/<work>/agent-copies/<record>/<n>/clone. Запреты PROJECT,
+    // PARLEY_STATE и `.parley/works` перекрывают ранний READ_ALLOW: корни открывает только точное правило попытки.
+    const copy = await makeCopy({ projectPath, root: path.join(projectPath, '.parley', 'works'), recordId: 'guest-bd', attempt });
+    const attemptDir = path.dirname(copy.clonePath);
+    const ref = { projectPath, workId: 'w-0001', sessionId: `s-g${attempt}` };
+    await fs.mkdir(workPaths(projectPath, 'w-0001').events, { recursive: true });
+    const token = server.register(ref, null, 'claude', undefined, { journal: true });
+    // Допуск guest сверяет `--version`: учебный CLI отвечает проверенной версией, остальное — тому же sh.
+    const cli = path.join(root, 'bin', 'guest-cli');
+    await fs.mkdir(path.dirname(cli), { recursive: true });
+    await fs.writeFile(cli, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.347 (Claude Code)"; exit 0; fi\nexec /bin/sh "$@"\n', { mode: 0o755 });
+    const script = [
+      'if /bin/cat "$STUB_CA" > "$HOME/seen-ca.txt" 2>/dev/null; then echo CA_READ_OK; else echo CA_READ_REFUSED; fi',
+      'if (echo x >> "$STUB_CA") 2>/dev/null; then echo CA_WRITE_LEAK; else echo CA_WRITE_REFUSED; fi',
+      `if /bin/cat "$PARLEY_TEST_ATTEMPT/${OWN_SECRETS_FILE}" 2>/dev/null; then echo SECRETS_LEAK; else echo SECRETS_REFUSED; fi`,
+      'if /bin/cat "$PARLEY_TEST_ATTEMPT/own-sandbox.sb" 2>/dev/null; then echo NEIGHBOUR_LEAK; else echo NEIGHBOUR_REFUSED; fi',
+      'if /bin/cat "$PARLEY_TEST_PROJECT/README.md" 2>/dev/null; then echo PROJECT_LEAK; else echo PROJECT_REFUSED; fi',
+    ].join('\n');
+    const run = await prepareOwnSandboxRun({
+      guest: { readOnly: true }, adapter: { ...adapter(), caEnv: 'STUB_CA' }, clonePath: copy.clonePath, projectPath,
+      hostPort: Number(new URL(hookUrl).port), inherited: process.env, headless: true,
+      planEnv: { STUB_CA: '/from/session', PARLEY_HOOK_TOKEN: token, PARLEY_SESSION_ID: ref.sessionId,
+        TMPDIR: path.join(copy.clonePath, '.parley-tmp'), PARLEY_TEST_ATTEMPT: attemptDir, PARLEY_TEST_PROJECT: projectPath },
+      cli, args: ['-c', script, 'sh'],
+    });
+    try {
+      const { stdout } = await exec(run.command, run.args, { cwd: run.cwd, env: run.env });
+      expect(stdout).toContain('CA_READ_OK');
+      expect(stdout).toContain('CA_WRITE_REFUSED');
+      expect(stdout).toContain('SECRETS_REFUSED');
+      expect(stdout).toContain('NEIGHBOUR_REFUSED');
+      expect(stdout).toContain('PROJECT_REFUSED');
+      expect(stdout).not.toContain('LEAK');
+      expect(stdout).not.toContain(SECRET);
+      expect(stdout).not.toContain(API_KEY);
+      expect(await fs.readFile(path.join(run.state, 'home', 'seen-ca.txt'), 'utf8')).toBe(`${rootCertificates.join('\n')}\n`);
+      expect(await run.finish({ exitCode: 0 })).toBeNull();
+    } finally {
+      await run.finish({ exitCode: 0 });
+    }
   }, 30_000);
 
   it('самопроверка с ослабленным профилем (запись в папку попытки): CLI не стартует, метка удалена, запуск отказан с причиной', async () => {
