@@ -1,7 +1,7 @@
 import type { Session } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import type { GuestBrowserPolicy } from '@parley/protocol';
-import { guestProxyAccess, guestUrlAllowed, installGuestNetwork } from './guest-network.js';
+import { createGuestCage, guestProxyAccess, guestUrlAllowed, installGuestNetwork } from './guest-network.js';
 
 // Use the real proxy source until the coordinator rebuilds the Host export.
 vi.mock('@parley/host', () => import('../../../../host/src/own-sandbox/proxy.js'));
@@ -265,5 +265,86 @@ describe('installGuestNetwork', () => {
     h.session.isPersistent = () => true;
     await expect(h.install()).rejects.toThrow(/persistent/i);
     expect(h.startProxy).not.toHaveBeenCalled();
+  });
+});
+
+describe('снимаемая клетка общего профиля (G48)', () => {
+  const RULES = { allowedOrigins: ['http://127.0.0.1:5173'] };
+
+  function page() {
+    let navigated: (() => void) | undefined;
+    return { reload: vi.fn(), isDestroyed: () => false, once: vi.fn((_event: string, listener: () => void) => { navigated = listener; }), navigate: () => navigated?.() };
+  }
+
+  function caged() {
+    const h = harness();
+    let beforeRequest!: (details: object, callback: (response: Electron.CallbackResponse) => void) => void;
+    h.session.webRequest.onBeforeRequest = (handler: unknown) => { beforeRequest = handler as typeof beforeRequest; };
+    const cage = createGuestCage(h.session as unknown as Session, h.startProxy);
+    const send = (url: string, contents?: ReturnType<typeof page>, resourceType = 'webSocket') => {
+      const reply = vi.fn();
+      beforeRequest({ url, resourceType, webContents: contents }, reply);
+      return (reply.mock.calls[0]![0] as { cancel: boolean }).cancel;
+    };
+    return { ...h, cage, send };
+  }
+
+  it('без клетки пропускает всё и заголовки не трогает; после снятия — снова', async () => {
+    const h = caged();
+    for (const round of [0, 1]) {
+      expect(h.send('http://10.0.0.7:9000/', undefined, 'mainFrame'), `round ${round}`).toBe(false);
+      expect(h.headers({ Authorization: 'NTLM x' })).toEqual({});
+      expect(h.response({ 'alt-svc': ['h3=":443"'] })).toEqual({});
+      await h.cage.apply(RULES);
+      expect(h.send('http://10.0.0.7:9000/', undefined, 'mainFrame')).toBe(true);
+      expect(h.send('http://127.0.0.1:5173/', undefined, 'mainFrame')).toBe(false);
+      await h.cage.apply(null);
+    }
+    expect(h.session.setProxy).toHaveBeenLastCalledWith({ mode: 'system' });
+    expect(h.proxy.close).toHaveBeenCalledTimes(2);
+  });
+
+  it('расширение не рвёт соединения, сужение закрывает прежний прокси', async () => {
+    const h = caged();
+    await h.cage.apply(RULES);
+    const connections = h.session.closeAllConnections.mock.calls.length;
+    await h.cage.apply({ allowedOrigins: [...RULES.allowedOrigins, 'http://127.0.0.1:6000'] });
+    expect(h.proxy.close).not.toHaveBeenCalled();
+    expect(h.session.closeAllConnections).toHaveBeenCalledTimes(connections);
+    await h.cage.apply(RULES);
+    // Оба прежних прокси (первый и расширенный) закрыты вместе с соединениями сессии.
+    expect(h.proxy.close).toHaveBeenCalledTimes(2);
+    expect(h.session.closeAllConnections).toHaveBeenCalledTimes(connections + 1);
+  });
+
+  it('при появлении клетки перезагружается только страница с WebSocket на адрес вне правил', async () => {
+    const h = caged();
+    const outside = page();
+    const inside = page();
+    const gone = page();
+    h.send('ws://127.0.0.1:9000/socket', outside);
+    h.send('ws://127.0.0.1:5173/hmr', inside);
+    h.send('ws://127.0.0.1:9000/socket', gone);
+    gone.navigate();
+    await h.cage.apply(RULES);
+    expect(outside.reload).toHaveBeenCalledOnce();
+    expect(inside.reload).not.toHaveBeenCalled();
+    expect(gone.reload).not.toHaveBeenCalled();
+    // Смена правил под клеткой идёт через прокси — перезагрузок нет.
+    await h.cage.apply({ allowedOrigins: ['http://127.0.0.1:6000'] });
+    expect(outside.reload).toHaveBeenCalledOnce();
+    expect(inside.reload).not.toHaveBeenCalled();
+  });
+
+  it('отказ установки оставляет сессию закрытой до снятия; печать — навсегда', async () => {
+    const h = caged();
+    h.startProxy.mockRejectedValueOnce(new Error('synthetic proxy failure'));
+    await expect(h.cage.apply(RULES)).rejects.toThrow('synthetic proxy failure');
+    expect(h.send('http://127.0.0.1:5173/', undefined, 'mainFrame')).toBe(true);
+    await h.cage.apply(null);
+    expect(h.send('http://127.0.0.1:5173/', undefined, 'mainFrame')).toBe(false);
+    await h.cage.seal();
+    expect(h.send('http://127.0.0.1:5173/', undefined, 'mainFrame')).toBe(true);
+    await expect(h.cage.apply(RULES)).rejects.toThrow();
   });
 });

@@ -174,6 +174,7 @@ function fakeServicePages() {
     guestSessions: vi.fn<() => Array<{ clearStorageData(): Promise<void>; clearCache(): Promise<void> }>>(() => []),
     removeWork: vi.fn<(workKey: string) => void>(),
     retainWorks: vi.fn<(workKeys: string[]) => void>(),
+    ownerOpened: vi.fn<(workKey: string, target: unknown, url: string) => Promise<void>>(async () => {}),
   };
 }
 
@@ -2532,7 +2533,7 @@ describe('страницы сервиса: каналы чтения (план 2
     const setMainWindow = (next: unknown): void => {
       current = next;
     };
-    return { feed, human: pages.human, mirror: pages.mirror, main, call, setMainWindow };
+    return { feed, pages, human: pages.human, mirror: pages.mirror, main, call, setMainWindow };
   }
 
   it('главное окно получает снимок ленты и состояние страницы с ждущим запросом пароля', async () => {
@@ -2699,6 +2700,21 @@ describe('страницы сервиса: каналы чтения (план 2
         { id: P, url, viewport: { width: 800, height: 600, mobile: false, dpr: 2 } },
       ]);
       expect(human.open.mock.calls[1]?.[2]).not.toBe(sent);
+    });
+
+    it('адрес, который владелец открыл сам, записывается до загрузки: новая вкладка и адресная строка; отказ записи команду не отменяет', async () => {
+      const { human, pages, main, call } = pagesSetup();
+      const order: string[] = [];
+      pages.ownerOpened.mockImplementation(async () => { order.push('note'); });
+      human.open.mockImplementation(() => { order.push('open'); return { ok: true }; });
+      await call(main, 'browser:page-open', W, 'session:s-02', { id: P, url });
+      await call(main, 'browser:page-command', W, P, { kind: 'navigate', url });
+      await call(main, 'browser:page-command', W, P, { kind: 'reload' });
+      expect(pages.ownerOpened.mock.calls).toEqual([[W, { owner: session }, url], [W, { pageId: P }, url]]);
+      expect(order).toEqual(['note', 'open', 'note']);
+      pages.ownerOpened.mockRejectedValueOnce(new Error('synthetic'));
+      await call(main, 'browser:page-command', W, P, { kind: 'navigate', url });
+      expect(human.command).toHaveBeenCalledTimes(3);
     });
 
     it('page-command: неизвестный kind, navigate без url и негодный viewport — bad_request до human', async () => {

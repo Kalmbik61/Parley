@@ -44,6 +44,8 @@ import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
 import { createServicePages, PAGE_SWEEP_MS, pageSize } from './browser/service-pages.js';
 import { createGuestPanelProfiles } from './browser/guest-panel-profiles.js';
 import { createGuestPanels, type GuestPanels } from './browser/guest-panel.js';
+import { workKey as workKeyOf } from '../shared/work-keys.js';
+import type { BrowserOwner } from '../shared/layout-types.js';
 import { createGuestPresenter } from './browser/guest-presenter.js';
 import { ownerKey } from '../shared/browser-panels.js';
 import { createHumanInput } from './browser/agent-input.js';
@@ -1228,7 +1230,16 @@ if (!gotLock) {
       // Участник видит страницы панели своей сессии; без страниц сервиса общей панели нет — браузера участнику нет.
       createPresenter: async ({ ref, ...options }) => {
         if (service === null) throw new Error('The guest browser needs the browser panel of the service.');
-        return createGuestPresenter({ ...options, panel: await service.panels.open(ref), mirror: service.mirror, inspector, tag: service.tag });
+        // Клетка встаёт до первой команды участника и снимается после того, как его показ остановлен.
+        const release = await service.profiles.grant(workKeyOf(ref.projectPath, ref.workId), ref.sessionId, options.browser);
+        const lift = () => release().catch((error: unknown) => console.warn('[parley] failed to lift the guest network', error));
+        try {
+          const presenter = await createGuestPresenter({ ...options, panel: await service.panels.open(ref), mirror: service.mirror, inspector, tag: service.tag });
+          return { command: presenter.command, dispose: async () => { try { await presenter.dispose(); } finally { await lift(); } } };
+        } catch (error) {
+          await lift();
+          throw error;
+        }
       },
     });
     const offGuestHost = connection.onStatus(status => {
@@ -1392,6 +1403,11 @@ if (!gotLock) {
                 mirror: service.presenter,
                 mainWindow: mainContents,
                 isPage: (id: number) => service.pages.recordOf(id) !== null,
+                // Адрес, который владелец открыл сам, открыт и участнику гостевой сессии (G48).
+                ownerOpened: async (workKey: string, target: { owner: BrowserOwner } | { pageId: string }, url: string) => {
+                  const owner = 'owner' in target ? target.owner : service.pages.record(workKey, target.pageId)?.owner;
+                  if (owner?.kind === 'session') await service.profiles.opened(workKey, owner.sessionId, url);
+                },
                 guestSessions: () => service.profiles.sessions(),
                 removeWork: (workKey: string) => {
                   service.store.removeWork(workKey);

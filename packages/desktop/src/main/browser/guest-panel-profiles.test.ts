@@ -1,10 +1,11 @@
 /** Профили панелей гостевых сессий (G46): один непостоянный профиль на сессию, запреты, закрытие по картам хоста. */
 import { EventEmitter } from 'node:events';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { session, type Session } from 'electron';
 import type { WorksSnapshot } from '@parley/protocol';
 import { workKey } from '../../shared/work-keys.js';
 import { createGuestPanelProfiles } from './guest-panel-profiles.js';
+import type { GuestCage } from './guest-network.js';
 import { protectGuestSession } from './guard.js';
 
 vi.mock('electron', () => ({ session: { fromPartition: vi.fn() } }));
@@ -45,7 +46,13 @@ function setup(rows: Row[]) {
     return { entries: [{ projectPath: '/p', map: { work: { id: 'w-01' }, sessions: state.rows } }], branches: {} } as unknown as WorksSnapshot;
   });
   const closing = vi.fn((_work: string, sessionId: string) => void log.push(`closing ${sessionId}`));
-  return { log, state, made, snapshot, closing, profiles: createGuestPanelProfiles({ snapshot, closing }) };
+  const cages: Array<{ apply: Mock<GuestCage['apply']>; seal: Mock<GuestCage['seal']> }> = [];
+  const cage = () => {
+    const made = { apply: vi.fn<GuestCage['apply']>(async () => {}), seal: vi.fn<GuestCage['seal']>(async () => void log.push('seal')) };
+    cages.push(made);
+    return made;
+  };
+  return { log, state, made, cages, snapshot, closing, profiles: createGuestPanelProfiles({ snapshot, closing, cage }) };
 }
 
 const guest = (id: string, state = 'prepared'): Row => ({ id, lifecycle: 'active', guest: { state } });
@@ -123,7 +130,7 @@ describe('профиль панели гостевой сессии', () => {
     t.state.rows = after;
     await t.profiles.reconcile();
     await settle();
-    expect(t.log).toEqual(['closing s-01', 'clearStorageData', 'clearAuthCache', 'closeAllConnections', 'clearCache']);
+    expect(t.log).toEqual(['closing s-01', 'seal', 'clearStorageData', 'clearAuthCache', 'closeAllConnections', 'clearCache']);
     expect(t.profiles.sessions()).toEqual([]);
   });
 
@@ -173,4 +180,70 @@ it('запреты временной сессии: разрешения, уст
   expect(item.cancel).toHaveBeenCalledOnce();
   release();
   expect(ses.listenerCount('will-download') + ses.listenerCount('file-system-access-restricted')).toBe(0);
+});
+
+describe('сетевая клетка профиля панели (G48)', () => {
+  const policy = { allowedOrigins: ['https://invited.example'] };
+  const open = { allowedOrigins: ['https://invited.example'], allowPublicSites: true };
+
+  it('стоит, пока есть хоть один допуск; снимается с последним, повторное освобождение ничего не делает', async () => {
+    const t = setup([guest('s-01')]);
+    const first = await t.profiles.grant(WORK, 's-01', policy);
+    const second = await t.profiles.grant(WORK, 's-01', open);
+    const apply = t.cages[0]!.apply;
+    expect(apply.mock.calls.map(([rules]) => rules)).toEqual([
+      { allowedOrigins: ['https://invited.example'], allowPublicSites: false },
+      { allowedOrigins: ['https://invited.example'], allowPublicSites: true },
+    ]);
+    await second();
+    await second();
+    expect(apply).toHaveBeenCalledTimes(3);
+    expect(apply).toHaveBeenLastCalledWith({ allowedOrigins: ['https://invited.example'], allowPublicSites: false });
+    await first();
+    expect(apply).toHaveBeenLastCalledWith(null);
+  });
+
+  it('добавляет источники, открытые владельцем до и во время допуска; служебные адреса не открывает', async () => {
+    const t = setup([guest('s-01')]);
+    await t.profiles.opened(WORK, 's-01', 'http://localhost:5173/page?q=1');
+    expect(t.cages).toEqual([]);
+    const release = await t.profiles.grant(WORK, 's-01', policy);
+    const apply = t.cages[0]!.apply;
+    expect(apply).toHaveBeenLastCalledWith({ allowedOrigins: ['https://invited.example', 'http://localhost:5173'], allowPublicSites: false });
+    await t.profiles.opened(WORK, 's-01', 'https://user:secret@docs.example/start');
+    expect(apply).toHaveBeenLastCalledWith({ allowedOrigins: ['https://invited.example', 'http://localhost:5173', 'https://docs.example'], allowPublicSites: false });
+    for (const url of ['http://169.254.169.254/', 'file:///etc/hosts', 'about:blank', 'not an address', 'http://localhost:5173/again']) {
+      await t.profiles.opened(WORK, 's-01', url);
+    }
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(t.profiles.ownerAllows(WORK, 's-01', 'ws://localhost:5173/socket')).toBe(true);
+    expect(t.profiles.ownerAllows(WORK, 's-01', 'http://localhost:5174/')).toBe(false);
+    expect(t.profiles.ownerAllows(WORK, 's-02', 'http://localhost:5173/')).toBe(false);
+    await release();
+    await t.profiles.opened(WORK, 's-01', 'http://localhost:6000/');
+    expect(apply).toHaveBeenLastCalledWith(null);
+  });
+
+  it('клетка не встала — допуска нет, и клетка снята', async () => {
+    const t = setup([guest('s-01')]);
+    await t.profiles.session(WORK, 's-01');
+    t.cages[0]!.apply.mockRejectedValueOnce(new Error('synthetic proxy failure'));
+    await expect(t.profiles.grant(WORK, 's-01', policy)).rejects.toThrow('synthetic proxy failure');
+    expect(t.cages[0]!.apply).toHaveBeenLastCalledWith(null);
+    await expect(t.profiles.grant(WORK, 's-03', policy)).rejects.toThrow();
+  });
+
+  it('конец сессии запечатывает клетку до очистки профиля и забывает адреса владельца', async () => {
+    const t = setup([guest('s-01')]);
+    await t.profiles.opened(WORK, 's-01', 'http://localhost:5173/');
+    const release = await t.profiles.grant(WORK, 's-01', policy);
+    t.state.rows = [guest('s-01', 'closed')];
+    await t.profiles.reconcile();
+    await settle();
+    expect(t.log.indexOf('seal')).toBeGreaterThanOrEqual(0);
+    expect(t.log.indexOf('seal')).toBeLessThan(t.log.indexOf('clearStorageData'));
+    expect(t.profiles.ownerAllows(WORK, 's-01', 'http://localhost:5173/')).toBe(false);
+    await release();
+    expect(t.cages[0]!.apply).toHaveBeenCalledOnce();
+  });
 });

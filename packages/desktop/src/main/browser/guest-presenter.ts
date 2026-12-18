@@ -122,7 +122,7 @@ export async function createGuestPresenter(options: {
     if (!closed) options.emit({ type: 'browser.error', code });
   };
   // Единственная проверка адреса участника: переходы, новые вкладки и popup.
-  const allowed = (url: string): boolean => url === 'about:blank' || guestUrlAllowed(url, options.browser);
+  const allowed = (url: string): boolean => url === 'about:blank' || guestUrlAllowed(url, options.browser) || panel.allows(url);
   const owned = (e: Entry) => !closed && entries.get(e.id) === e;
   const current = (e: Entry, geometryId: string) => owned(e) && visible && active === e.id && e.geometryId === geometryId && !e.loading && e.page !== null && !e.page.contents.isDestroyed();
 

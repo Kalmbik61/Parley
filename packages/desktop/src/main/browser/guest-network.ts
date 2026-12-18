@@ -1,4 +1,4 @@
-import type { Session } from 'electron';
+import type { Session, WebContents } from 'electron';
 import {
   guestBrowserAllowsUrl, guestBrowserPolicySchema, parseGuestSiteAddress,
   type GuestBrowserPolicy,
@@ -14,12 +14,16 @@ export function guestUrlAllowed(url: string, policy: GuestBrowserPolicy): boolea
   }
 }
 
-/** Правила прокси из политики: точные имена и IP-литералы с портами и опциональный публичный режим. */
-export function guestProxyAccess(policy: GuestBrowserPolicy): GuestProxyAccess {
-  const parsed = guestBrowserPolicySchema.parse(policy);
+/** Адреса, открытые клетке: записи приглашения и источники, открытые владельцем (их может быть больше, чем в приглашении). */
+export interface GuestCageRules {
+  allowedOrigins: readonly string[];
+  allowPublicSites?: boolean | undefined;
+}
+
+function accessFor(rules: GuestCageRules): GuestProxyAccess {
   const names = new Map<string, Set<number>>();
   const literals = new Map<string, Set<number>>();
-  for (const entry of parsed.allowedOrigins) {
+  for (const entry of rules.allowedOrigins) {
     const site = parseGuestSiteAddress(entry);
     if (site === null) throw new Error('Guest network requires exact site addresses');
     // Канонический ключ литерала для прокси: без скобок WHATWG-URL (`[::1]` → `::1`).
@@ -29,84 +33,195 @@ export function guestProxyAccess(policy: GuestBrowserPolicy): GuestProxyAccess {
     ports.add(site.port);
     table.set(host, ports);
   }
-  return { names, literals, anyPublic: parsed.allowPublicSites === true };
+  return { names, literals, anyPublic: rules.allowPublicSites === true };
 }
 
-/** Install on a fresh in-memory session before creating pages. The caller owns permissions and WebRTC per WebContents. */
+/** Правила прокси из политики: точные имена и IP-литералы с портами и опциональный публичный режим. */
+export function guestProxyAccess(policy: GuestBrowserPolicy): GuestProxyAccess {
+  return accessFor(guestBrowserPolicySchema.parse(policy));
+}
+
+/** Все адреса `old` есть в `next`: расширение не рвёт уже открытые соединения. */
+const covers = (next: GuestCageRules, old: GuestCageRules): boolean =>
+  old.allowedOrigins.every((origin) => next.allowedOrigins.includes(origin)) && (old.allowPublicSites !== true || next.allowPublicSites === true);
+
+export interface GuestCage {
+  /**
+   * Ставит или меняет клетку; `null` снимает её, и сессия снова ходит напрямую. Отказ установки оставляет сессию
+   * закрытой — вызывающий сам решает, снимать ли клетку. Вызовы исполняются по порядку.
+   *
+   * Уже открытый прямой WebSocket `closeAllConnections` не рвёт, поэтому при появлении клетки страница, открывавшая
+   * WebSocket на адрес вне правил, перезагружается.
+   */
+  apply(rules: GuestCageRules | null): Promise<void>;
+  /** Конец сессии: соединения закрыты, запросы запрещены навсегда. */
+  seal(): Promise<void>;
+}
+
+/** Caller owns permissions and WebRTC per WebContents. */
+export function createGuestCage(session: Session, startProxy: typeof startOwnProxy = startOwnProxy): GuestCage {
+  if (session.isPersistent()) throw new Error('Guest network cannot use a persistent session');
+  /** Что разрешено сейчас: `open` — клетки нет, `null` — запрещено всё. Фильтры стоят всегда и при `open` пропускают. */
+  let rules: GuestCageRules | 'open' | null = 'open';
+  /** Адреса WebSocket, открытые текущим документом каждой страницы. */
+  const sockets = new Map<WebContents, Set<string>>();
+  let proxies: Array<Awaited<ReturnType<typeof startOwnProxy>>> = [];
+  let tail: Promise<void> = Promise.resolve();
+  let sealing: Promise<void> | undefined;
+  const serial = (work: () => Promise<void>): Promise<void> => {
+    const run = tail.then(work);
+    tail = run.catch(() => {});
+    return run;
+  };
+  const blocked = (url: string): boolean => {
+    if (rules === 'open') return false;
+    try {
+      return rules === null || !guestBrowserAllowsUrl(rules, url);
+    } catch {
+      return true;
+    }
+  };
+  function remember(contents: WebContents, url: string): void {
+    let urls = sockets.get(contents);
+    if (urls === undefined) {
+      sockets.set(contents, urls = new Set());
+      contents.once('did-navigate', () => sockets.delete(contents));
+    }
+    urls.add(url);
+  }
+  function reloadHolders(): void {
+    for (const [contents, urls] of sockets) {
+      if (contents.isDestroyed()) sockets.delete(contents);
+      else if ([...urls].some(blocked)) contents.reload();
+    }
+  }
+
+  function guard(): void {
+    session.webRequest.onBeforeRequest((details, callback) => {
+      const cancel = blocked(details.url);
+      if (!cancel && details.resourceType === 'webSocket' && details.webContents !== undefined) remember(details.webContents, details.url);
+      callback({ cancel });
+    });
+    session.webRequest.onBeforeSendHeaders((details, callback) => {
+      if (rules === 'open') return callback({});
+      if (blocked(details.url)) return callback({ cancel: true });
+      const requestHeaders = { ...details.requestHeaders };
+      for (const name of Object.keys(requestHeaders)) {
+        const lower = name.toLowerCase();
+        if (lower === 'proxy-authorization' ||
+          (lower === 'authorization' && /^(?:NTLM|Negotiate)\b/i.test(requestHeaders[name]!))) {
+          delete requestHeaders[name];
+        }
+      }
+      callback({ requestHeaders });
+    });
+    session.webRequest.onHeadersReceived((details, callback) => {
+      if (rules === 'open') return callback({});
+      if (blocked(details.url)) return callback({ cancel: true });
+      const responseHeaders = { ...details.responseHeaders };
+      for (const name of Object.keys(responseHeaders)) {
+        const lower = name.toLowerCase();
+        // Do not negotiate another transport or use the Mac's integrated credentials.
+        if (lower === 'alt-svc' || lower === 'proxy-authenticate' || lower === 'x-dns-prefetch-control') {
+          delete responseHeaders[name];
+        }
+        if (lower === 'www-authenticate') {
+          const challenges = responseHeaders[name]!.filter(value => !/(?:^|,)\s*(?:NTLM|Negotiate)\b/i.test(value));
+          if (challenges.length === 0) delete responseHeaders[name];
+          else responseHeaders[name] = challenges;
+        }
+      }
+      responseHeaders['X-DNS-Prefetch-Control'] = ['off'];
+      callback({ responseHeaders });
+    });
+  }
+
+  /** Туннели прокси и соединения сессии рвутся: это «закрыть соединения гостя» при отзыве. */
+  async function cut(old: typeof proxies): Promise<void> {
+    await Promise.all([session.closeAllConnections(), ...old.map((proxy) => proxy.close())]);
+  }
+
+  async function set(next: GuestCageRules): Promise<void> {
+    // Парсим первым делом: недопустимые правила не должны оставлять полуоткрытую клетку.
+    const access = accessFor(next);
+    const old = proxies;
+    const caged = rules === 'open' || rules === null ? null : rules;
+    const widening = caged !== null && covers(next, caged);
+    if (widening && covers(caged, next)) return;
+    const appearing = rules === 'open';
+    // Сужение действует в фильтрах сразу; пока клетка только ставится, запрещено всё.
+    if (!widening) rules = caged === null ? null : next;
+    let proxy: (typeof proxies)[number] | undefined;
+    try {
+      if (old.length === 0) {
+        session.allowNTLMCredentialsForDomains('');
+        await session.clearAuthCache();
+      }
+      proxy = await startProxy({ domains: [], guest: access });
+      await session.setProxy({
+        mode: 'fixed_servers',
+        // A single proxy covers every scheme (including WS and WSS), with no DIRECT fallback.
+        proxyRules: `http://127.0.0.1:${proxy.port}`,
+        proxyBypassRules: '<-loopback>',
+      });
+      // При расширении прежние прокси живут дальше: их правила строже, а соединения владельца не рвутся.
+      proxies = widening ? [...old, proxy] : [proxy];
+      if (!widening) await cut(old);
+      rules = next;
+      if (appearing) reloadHolders();
+    } catch (error) {
+      rules = null;
+      const all = [...old, ...(proxy === undefined ? [] : [proxy])];
+      proxies = [];
+      try {
+        await cut(all);
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], 'Guest network installation and cleanup failed');
+      }
+      throw error;
+    }
+  }
+
+  async function lift(): Promise<void> {
+    if (rules === 'open') return;
+    rules = null;
+    const old = proxies;
+    proxies = [];
+    await cut(old);
+    await session.setProxy({ mode: 'system' });
+    // Соединения, открытые, пока прокси менялся, шли бы в закрытый порт.
+    await session.closeAllConnections();
+    rules = 'open';
+  }
+
+  guard();
+  return {
+    apply(next) {
+      if (sealing !== undefined) return Promise.reject(new Error('The guest network is closed.'));
+      // Копия: вызывающий не меняет правила, пока они ждут очереди.
+      const snapshot = next === null ? null : { ...next, allowedOrigins: [...next.allowedOrigins] };
+      return serial(() => (snapshot === null ? lift() : set(snapshot)));
+    },
+    seal() {
+      rules = null;
+      sealing ??= serial(async () => {
+        rules = null;
+        const old = proxies;
+        proxies = [];
+        await cut(old);
+      });
+      return sealing;
+    },
+  };
+}
+
+/** Клетка на всю жизнь новой временной сессии: ставится до первой страницы, снимается только вместе с сессией. */
 export async function installGuestNetwork(
   session: Session,
   policy: GuestBrowserPolicy,
   startProxy: typeof startOwnProxy = startOwnProxy,
 ): Promise<() => Promise<void>> {
-  if (session.isPersistent()) throw new Error('Guest network cannot use a persistent session');
-  // Снапшот: последующая правка политики вызывающим не расширяет права уже открытой сессии.
-  const snapshot: GuestBrowserPolicy = { ...policy, allowedOrigins: [...policy.allowedOrigins] };
-  // Парсим здесь: недопустимая политика не должна оставлять полуоткрытую сетевую клетку.
-  const access = guestProxyAccess(snapshot);
-
-  let ready = false;
-  const blocked = (url: string) => !ready || !guestUrlAllowed(url, snapshot);
-  // Keep the deny-all guards after disposal: removing them could reopen the session.
-  session.webRequest.onBeforeRequest((details, callback) => {
-    callback({ cancel: blocked(details.url) });
-  });
-  session.webRequest.onBeforeSendHeaders((details, callback) => {
-    if (blocked(details.url)) return callback({ cancel: true });
-    const requestHeaders = { ...details.requestHeaders };
-    for (const name of Object.keys(requestHeaders)) {
-      const lower = name.toLowerCase();
-      if (lower === 'proxy-authorization' ||
-        (lower === 'authorization' && /^(?:NTLM|Negotiate)\b/i.test(requestHeaders[name]!))) {
-        delete requestHeaders[name];
-      }
-    }
-    callback({ requestHeaders });
-  });
-  session.webRequest.onHeadersReceived((details, callback) => {
-    if (blocked(details.url)) return callback({ cancel: true });
-    const responseHeaders = { ...details.responseHeaders };
-    for (const name of Object.keys(responseHeaders)) {
-      const lower = name.toLowerCase();
-      // Do not negotiate another transport or use the Mac's integrated credentials.
-      if (lower === 'alt-svc' || lower === 'proxy-authenticate' || lower === 'x-dns-prefetch-control') {
-        delete responseHeaders[name];
-      }
-      if (lower === 'www-authenticate') {
-        const challenges = responseHeaders[name]!.filter(value => !/(?:^|,)\s*(?:NTLM|Negotiate)\b/i.test(value));
-        if (challenges.length === 0) delete responseHeaders[name];
-        else responseHeaders[name] = challenges;
-      }
-    }
-    responseHeaders['X-DNS-Prefetch-Control'] = ['off'];
-    callback({ responseHeaders });
-  });
-
-  let proxy: Awaited<ReturnType<typeof startOwnProxy>> | undefined;
-  let closing: Promise<void> | undefined;
-  const close = (): Promise<void> => {
-    ready = false;
-    closing ??= Promise.all([session.closeAllConnections(), proxy?.close()]).then(() => {});
-    return closing;
-  };
-  try {
-    session.allowNTLMCredentialsForDomains('');
-    await session.clearAuthCache();
-    proxy = await startProxy({ domains: [], guest: access });
-    await session.setProxy({
-      mode: 'fixed_servers',
-      // A single proxy covers every scheme (including WS and WSS), with no DIRECT fallback.
-      proxyRules: `http://127.0.0.1:${proxy.port}`,
-      proxyBypassRules: '<-loopback>',
-    });
-    await session.closeAllConnections();
-    ready = true;
-    return close;
-  } catch (error) {
-    try {
-      await close();
-    } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], 'Guest network installation and cleanup failed');
-    }
-    throw error;
-  }
+  const cage = createGuestCage(session, startProxy);
+  await cage.apply(guestBrowserPolicySchema.parse(policy));
+  return () => cage.seal();
 }

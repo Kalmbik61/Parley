@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import type { Session } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
 import { startOwnProxy } from '../../../../host/src/own-sandbox/proxy.js';
-import { installGuestNetwork } from './guest-network.js';
+import { createGuestCage, installGuestNetwork } from './guest-network.js';
 
 vi.mock('@parley/host', () => import('../../../../host/src/own-sandbox/proxy.js'));
 
@@ -211,4 +211,54 @@ it('serves an allowed [::1] HTTP request through the installed proxy', async () 
   expect(allowed.status).toBe(200);
   expect(allowed.body).toBe('v6:/page');
   await close();
+});
+
+it('the shared profile cage: owner-opened origin widens without cutting tunnels, revoke of a grant cuts them', async () => {
+  const sockets = new Set<net.Socket>();
+  const echo = net.createServer(socket => { sockets.add(socket); socket.pipe(socket); });
+  cleanups.push(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>(resolve => echo.close(() => resolve()));
+  });
+  await new Promise<void>((resolve, reject) => { echo.once('error', reject); echo.listen(0, '127.0.0.1', resolve); });
+  const invited = await serve((_req, res) => res.end('invited'));
+  const typed = await serve((_req, res) => res.end('typed'));
+  const echoPort = (echo.address() as net.AddressInfo).port;
+
+  const ports: number[] = [];
+  const session = {
+    isPersistent: () => false,
+    allowNTLMCredentialsForDomains: () => {}, clearAuthCache: async () => {},
+    closeAllConnections: vi.fn(async () => {}),
+    setProxy: async (config: Electron.ProxyConfig) => { ports.push(config.proxyRules === undefined ? 0 : Number(new URL(config.proxyRules).port)); },
+    webRequest: { onBeforeRequest: () => {}, onBeforeSendHeaders: () => {}, onHeadersReceived: () => {} },
+  } as unknown as Session;
+  const cage = createGuestCage(session, options => startOwnProxy(options));
+  cleanups.push(() => cage.seal());
+
+  const origin = (port: number) => `http://127.0.0.1:${port}`;
+  await cage.apply({ allowedOrigins: [origin(invited), origin(echoPort)] });
+  const first = ports.at(-1)!;
+  expect((await getThroughProxy(first, `${origin(invited)}/`)).body).toBe('invited');
+  expect((await getThroughProxy(first, `${origin(typed)}/`)).status).toBe(403);
+  const tunnel = await connect(first, `127.0.0.1:${echoPort}`);
+  expect(tunnel.status).toBe(200);
+  let closed = false;
+  tunnel.socket.once('close', () => { closed = true; });
+  tunnel.socket.on('error', () => {});
+  tunnel.socket.resume();
+
+  await cage.apply({ allowedOrigins: [origin(invited), origin(echoPort), origin(typed)] });
+  expect((await getThroughProxy(ports.at(-1)!, `${origin(typed)}/`)).body).toBe('typed');
+  expect(closed).toBe(false);
+
+  await cage.apply({ allowedOrigins: [origin(invited)] });
+  await vi.waitFor(() => expect(closed).toBe(true));
+  expect((await getThroughProxy(ports.at(-1)!, `${origin(typed)}/`)).status).toBe(403);
+  await expect(getThroughProxy(first, `${origin(invited)}/`)).rejects.toThrow();
+
+  const last = ports.at(-1)!;
+  await cage.apply(null);
+  expect(ports.at(-1)).toBe(0);
+  await expect(getThroughProxy(last, `${origin(invited)}/`)).rejects.toThrow();
 });

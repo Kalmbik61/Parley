@@ -352,6 +352,8 @@ export interface RegisterIpcOptions {
       mainWindow(): WebContents | null;
       /** Гость — страница сервиса из реестра: такого мост `browser:*` пускает наравне с `<webview>`. */
       isPage(webContentsId: number): boolean;
+      /** Владелец сам открыл адрес в панели (адресная строка, новая вкладка): у гостевой сессии он открыт и участнику. */
+      ownerOpened(workKey: string, target: { owner: BrowserOwner } | { pageId: string }, url: string): Promise<void>;
       /** Живые профили панелей гостевых сессий: их страницы мост пускает, а clear-data чистит. */
       guestSessions(): ReadonlyArray<Pick<Session, 'clearStorageData' | 'clearCache'>>;
       /** Работа удалена вместе с раскладкой: её страницы забываются. */
@@ -1334,6 +1336,14 @@ export function registerIpc(options: RegisterIpcOptions): void {
     if (!isValidWorkKey(workKey)) throw new HostError('bad_request', 'invalid work key');
     return { pages: browser.pages, workKey };
   };
+  /** Отказ клетки команду владельца не отменяет: страница загрузится или получит отказ сети. */
+  const noteOwnerAddress = async (pages: NonNullable<RegisterIpcOptions['browser']['pages']>, workKey: string, target: Parameters<typeof pages.ownerOpened>[1], url: string): Promise<void> => {
+    try {
+      await pages.ownerOpened(workKey, target, url);
+    } catch (error) {
+      console.warn('[parley] failed to open the owner address to the guest', error);
+    }
+  };
   const checkedPageId = (value: unknown): string => {
     if (!isServicePageId(value)) throw new HostError('bad_request', 'invalid page id');
     return value;
@@ -1372,6 +1382,8 @@ export function registerIpc(options: RegisterIpcOptions): void {
       const owner = checkedOwner(ownerKey);
       const page = parseNewPage(rawPage);
       if (page === null) throw new HostError('bad_request', 'invalid page');
+      // Клетка расширяется до загрузки, иначе свой же адрес владельца получил бы отказ.
+      await noteOwnerAddress(pages, workKey, { owner }, page.url);
       return pages.human.open(workKey, owner, page);
     }),
   );
@@ -1391,6 +1403,7 @@ export function registerIpc(options: RegisterIpcOptions): void {
       const id = checkedPageId(pageId);
       const command = parsePageCommand(rawCommand);
       if (command === null) throw new HostError('bad_request', 'invalid page command');
+      if (command.kind === 'navigate') await noteOwnerAddress(pages, workKey, { pageId: id }, command.url);
       return pages.human.command(workKey, id, command);
     }),
   );

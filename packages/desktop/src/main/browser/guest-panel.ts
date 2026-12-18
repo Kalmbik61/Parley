@@ -45,6 +45,8 @@ export interface GuestPanel {
   command(pageId: string, command: PageCommand): Promise<HumanResult>;
   /** Размер страницы общий с владельцем: ставится вьюпортом, поэтому панель владельца показывает тот же. */
   resize(pageId: string, size: { width: number; height: number; mobile: boolean }): Promise<HumanResult>;
+  /** Адрес из источников, которые владелец сам открыл в этой панели: участнику он тоже открыт. */
+  allows(url: string): boolean;
   /** Участник смотрит страницу: она не выгружается, её popup достаётся ему. Возвращает отпускание. */
   hold(pageId: string): () => void;
   subscribe(listener: GuestPanelListener): () => void;
@@ -62,7 +64,7 @@ export function createGuestPanels(deps: {
   pages: Pick<ServicePages, 'record' | 'ensureLive' | 'live' | 'stateOf' | 'hold'>;
   human: Pick<HumanPages, 'open' | 'close' | 'command'>;
   feed: Pick<PageFeed, 'subscribe'>;
-  profiles: Pick<GuestPanelProfiles, 'session'>;
+  profiles: Pick<GuestPanelProfiles, 'session' | 'ownerAllows'>;
   /**
    * DPR экрана окна. Эмуляция размера с другим DPR на Retina срабатывает не всегда (ср. `Emulation.withTemporary`):
    * клик участника попадал в точку вдвое дальше, а страница слала лишние кадры.
@@ -146,6 +148,7 @@ export function createGuestPanels(deps: {
             },
           });
         },
+        allows: (url) => deps.profiles.ownerAllows(workKey, ref.sessionId, url),
         hold(pageId) {
           const release = pages.hold(workKey, pageId);
           const key = keyOf(workKey, pageId);
