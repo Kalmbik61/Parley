@@ -161,7 +161,8 @@ export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start
     const route = peerRoute({ ...grant, guestKey: peer.guestKey });
     const browser = browsers.get(grant.admissionId);
     if (!browser || route.store.state().state !== 'shared') throw unavailable();
-    return { route, browser };
+    const { projectPath, workId, sessionId } = route.ref;
+    return { route, browser, ref: { projectPath, workId, sessionId } };
   };
   const presence = (ref: SessionRef): 'connected' | 'disconnected' => {
     const instanceId = findGuestSession(ref)?.instanceId;
@@ -253,8 +254,8 @@ export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start
         try {
           const { route } = browserGrant(grant);
           const checked = verify(route.ref); if (checked) await checked;
-          const { browser } = browserGrant(grant);
-          return { ok: true, browser: { ...browser, allowedOrigins: [...browser.allowedOrigins] } };
+          const { browser, ref } = browserGrant(grant);
+          return { ok: true, ref, browser: { ...browser, allowedOrigins: [...browser.allowedOrigins] } };
         } catch { return { ok: false, code: 'unavailable' }; }
       }
       if (method === 'guest.sessions.availability') {
@@ -418,8 +419,8 @@ export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start
           }
           if (!peer?.connected) throw unavailable();
           peer.grant ??= { admissionId: proof.admissionId, generation: proof.generation, channelId: proof.channelId, grantId: randomUUID(), expiresAt: route.admission.expiresAt };
-          browserGrant(peer.grant);
-          return { ok: true, grant: { ...peer.grant } };
+          const { ref } = browserGrant(peer.grant);
+          return { ok: true, ref, grant: { ...peer.grant } };
         } catch { return { ok: false, code: 'unavailable' }; }
       }
       if (method === 'guest.chat.request') {

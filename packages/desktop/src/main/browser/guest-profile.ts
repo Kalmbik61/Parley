@@ -56,8 +56,9 @@ export async function createGuestProfile(
   // Копия: последующая правка списка вызывающим не расширяет права уже выданного профиля.
   const policy: GuestBrowserPolicy = { ...browser, allowedOrigins: [...browser.allowedOrigins] };
   const urlAllowed = (url: string): boolean => guestUrlAllowed(url, policy);
-  if (!urlAllowed(browser.startUrl)) throw new Error(BLOCKED);
   const startUrl = browser.startUrl;
+  if (startUrl === undefined) throw new Error('The guest browser has no start address.');
+  if (!urlAllowed(startUrl)) throw new Error(BLOCKED);
   const ses = session.fromPartition(`guest-session:${randomUUID()}`, { cache: false });
   ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   ses.setPermissionCheckHandler(() => false);

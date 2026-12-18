@@ -237,6 +237,7 @@ describe('временный профиль', () => {
     expect(page.state().error).toBeNull();
   });
   it('проверяет начальный адрес до создания Session и не принимает file или незаданный origin', async () => {
+    await expect(createGuestProfile({ allowedOrigins: BROWSER.allowedOrigins })).rejects.toThrow('no start address');
     for (const startUrl of ['file:///tmp/synthetic', 'https://other.example/', 'wss://site.example/']) {
       await expect(createGuestProfile({ ...BROWSER, startUrl })).rejects.toThrow('not allowed');
     }

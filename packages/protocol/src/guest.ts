@@ -100,10 +100,11 @@ export function guestBrowserAllowsUrl(policy: GuestBrowserPolicyInput, raw: stri
 }
 
 export const guestBrowserPolicySchema = z.strictObject({
-  startUrl: z.string().min(1).max(8192),
+  startUrl: z.string().min(1).max(8192).optional(),
   allowedOrigins: z.array(guestBrowserOriginSchema).min(1).max(32),
   allowPublicSites: z.boolean().optional(),
 }).refine(({ startUrl, allowedOrigins, allowPublicSites }) => {
+  if (startUrl === undefined) return true;
   // Стартовый адрес — страница, а не сокет: ws/wss разрешены записи только для внутристраничных соединений.
   try { if (startUrl !== startUrl.trim() || !['http:', 'https:'].includes(new URL(startUrl).protocol)) return false; }
   catch { return false; }
@@ -193,7 +194,7 @@ export const guestOwnerResultSchemas = {
   'guest.preview.status': guestPreviewStatusSchema,
   'guest.preview.start': guestPreviewStatusSchema,
   'guest.preview.stop': guestPreviewStatusSchema,
-  'guest.browser.verify': z.union([z.strictObject({ ok: z.literal(true), browser: guestBrowserPolicySchema }), failure]),
+  'guest.browser.verify': z.union([z.strictObject({ ok: z.literal(true), ref, browser: guestBrowserPolicySchema }), failure]),
   'guest.chat.request': guestServerMessageSchema,
   'guest.sessions.availability': guestSessionAvailabilitySchema,
   'guest.sessions.create': z.strictObject({ ref }),
@@ -230,7 +231,7 @@ export const guestBridgeMethodSchemas = {
 } as const;
 export const guestBridgeResultSchemas = {
   'guest.peer.state': z.union([acknowledgement, failure]),
-  'guest.browser.grant': z.union([z.strictObject({ ok: z.literal(true), grant: guestBrowserGrantSchema }), failure]),
+  'guest.browser.grant': z.union([z.strictObject({ ok: z.literal(true), ref, grant: guestBrowserGrantSchema }), failure]),
   'guest.chat.request': guestServerMessageSchema,
   // Only bound routes survive restart. A lost unbound PSK requires replacement, never reconstruction.
   'guest.bridge.status': z.strictObject({ routes: z.array(z.strictObject({ ...route, guestKey: guestPublicKeySchema })).max(256) }),

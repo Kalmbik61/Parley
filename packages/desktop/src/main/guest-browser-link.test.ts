@@ -12,6 +12,7 @@ let bus: ReturnType<typeof createGuestBrowserBus>;
 const links: ReturnType<typeof createGuestBrowserLink>[] = [];
 const grant = (): GuestBrowserGrant => ({ admissionId: 'admission-1', generation: 1, channelId: 'channel-1', grantId: 'grant-1', expiresAt: Date.now() + 60_000 });
 const policy = { startUrl: 'https://site.example/', allowedOrigins: ['https://site.example'] };
+const ref = { projectPath: '/synthetic/project', workId: 'work', sessionId: 'session' };
 const sink = () => ({ event: vi.fn(), frame: vi.fn(), closed: vi.fn() });
 const presenter = () => ({ command: vi.fn(), dispose: vi.fn() });
 beforeEach(async () => {
@@ -25,7 +26,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 async function connect(options: Partial<Parameters<typeof createGuestBrowserLink>[0]> = {}) {
-  const link = createGuestBrowserLink({ dir, verify: async () => ({ ok: true, browser: policy }), createPresenter: async () => presenter(), ...options });
+  const link = createGuestBrowserLink({ dir, verify: async () => ({ ok: true, ref, browser: policy }), createPresenter: async () => presenter(), ...options });
   links.push(link);
   link.setEnabled(true);
   await vi.waitFor(() => expect(bus.available()).toBe(true));
@@ -62,7 +63,7 @@ it('verifies input and output, delivers only this grant, and closes both sides o
   let allowed = true;
   const page = presenter();
   let callbacks!: Parameters<NonNullable<Parameters<typeof createGuestBrowserLink>[0]['createPresenter']>>[0];
-  const verify = vi.fn(async () => allowed ? { ok: true as const, browser: policy } : { ok: false as const, code: 'unavailable' as const });
+  const verify = vi.fn(async () => allowed ? { ok: true as const, ref, browser: policy } : { ok: false as const, code: 'unavailable' as const });
   await connect({ verify, createPresenter: async options => { callbacks = options; return page; } });
   const receiver = sink();
   const channel = bus.attach(grant(), receiver);
@@ -120,7 +121,7 @@ it('closes a grant on expiry and rechecks Host while idle', async () => {
   const page = presenter();
   let allowed = true;
   const factory = vi.fn(async () => page);
-  await connect({ verify: async () => allowed ? { ok: true, browser: policy } : { ok: false, code: 'unavailable' }, createPresenter: factory });
+  await connect({ verify: async () => allowed ? { ok: true, ref, browser: policy } : { ok: false, code: 'unavailable' }, createPresenter: factory });
   const receiver = sink();
   bus.attach({ ...grant(), expiresAt: Date.now() + 150 }, receiver);
   await vi.waitFor(() => expect(receiver.closed).toHaveBeenCalledOnce());
@@ -151,7 +152,7 @@ it('refuses to deliver pixels after Host revokes a previously verified grant', a
   let allowed = true;
   let emitFrame!: Parameters<NonNullable<Parameters<typeof createGuestBrowserLink>[0]['createPresenter']>>[0]['frame'];
   await connect({
-    verify: async () => allowed ? { ok: true, browser: policy } : { ok: false, code: 'unavailable' },
+    verify: async () => allowed ? { ok: true, ref, browser: policy } : { ok: false, code: 'unavailable' },
     createPresenter: async options => { emitFrame = options.frame; return presenter(); },
   });
   const receiver = sink();
@@ -166,7 +167,7 @@ it('refuses to deliver pixels after Host revokes a previously verified grant', a
 it('waits safely for an absent Bridge without creating a profile', async () => {
   await bus.stop();
   const factory = vi.fn(async () => presenter());
-  const link = createGuestBrowserLink({ dir, verify: async () => ({ ok: true, browser: policy }), createPresenter: factory });
+  const link = createGuestBrowserLink({ dir, verify: async () => ({ ok: true, ref, browser: policy }), createPresenter: factory });
   links.push(link);
   link.setEnabled(true);
   expect(factory).not.toHaveBeenCalled();
@@ -188,7 +189,7 @@ it('does not remove the socket or token owned by another live bus', async () => 
 
 it('checks only the grant before the presenter validates an incoming page id', async () => {
   const page = presenter();
-  const verify = vi.fn(async () => ({ ok: true as const, browser: policy }));
+  const verify = vi.fn(async () => ({ ok: true as const, ref, browser: policy }));
   const factory = vi.fn(async () => page);
   await connect({ verify, createPresenter: factory });
   const channel = bus.attach(grant(), sink());
