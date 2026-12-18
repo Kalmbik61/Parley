@@ -138,15 +138,15 @@ it('validates an optional working-site policy separately from the guest client o
   }
 });
 
-it('requires the guest session ref in browser verification and grant results', () => {
+it('requires the guest session ref in browser verification but not grant results', () => {
   const browser = { allowedOrigins: ['https://site.example.test'] };
   const grant = { ...admission, channelId: 'channel-1', grantId: 'grant-1', expiresAt: 1000 };
   const verify = protocol.guestOwnerResultSchemas['guest.browser.verify'];
   const issuedGrant = protocol.guestBridgeResultSchemas['guest.browser.grant'];
   expect(verify.parse({ ok: true, ref, browser })).toEqual({ ok: true, ref, browser });
-  expect(issuedGrant.parse({ ok: true, ref, grant })).toEqual({ ok: true, ref, grant });
+  expect(issuedGrant.parse({ ok: true, grant })).toEqual({ ok: true, grant });
   expect(verify.safeParse({ ok: true, browser }).success).toBe(false);
-  expect(issuedGrant.safeParse({ ok: true, grant }).success).toBe(false);
+  expect(issuedGrant.safeParse({ ok: true, ref, grant }).success).toBe(false);
 });
 
 it('accepts exact local and LAN site addresses with protocol and port', () => {

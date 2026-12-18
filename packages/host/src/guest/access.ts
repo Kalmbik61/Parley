@@ -419,8 +419,8 @@ export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start
           }
           if (!peer?.connected) throw unavailable();
           peer.grant ??= { admissionId: proof.admissionId, generation: proof.generation, channelId: proof.channelId, grantId: randomUUID(), expiresAt: route.admission.expiresAt };
-          const { ref } = browserGrant(peer.grant);
-          return { ok: true, ref, grant: { ...peer.grant } };
+          browserGrant(peer.grant);
+          return { ok: true, grant: { ...peer.grant } };
         } catch { return { ok: false, code: 'unavailable' }; }
       }
       if (method === 'guest.chat.request') {

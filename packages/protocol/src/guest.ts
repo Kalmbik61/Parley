@@ -231,7 +231,7 @@ export const guestBridgeMethodSchemas = {
 } as const;
 export const guestBridgeResultSchemas = {
   'guest.peer.state': z.union([acknowledgement, failure]),
-  'guest.browser.grant': z.union([z.strictObject({ ok: z.literal(true), ref, grant: guestBrowserGrantSchema }), failure]),
+  'guest.browser.grant': z.union([z.strictObject({ ok: z.literal(true), grant: guestBrowserGrantSchema }), failure]),
   'guest.chat.request': guestServerMessageSchema,
   // Only bound routes survive restart. A lost unbound PSK requires replacement, never reconstruction.
   'guest.bridge.status': z.strictObject({ routes: z.array(z.strictObject({ ...route, guestKey: guestPublicKeySchema })).max(256) }),

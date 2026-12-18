@@ -126,7 +126,7 @@ async function fixture(
       }
       if (method === 'guest.bridge.status') return { routes: [] };
       if (method === 'guest.browser.grant' && !browserEnabled) return { ok: false, code: 'unavailable' };
-      if (method === 'guest.browser.grant') return { ok: true, ref: { projectPath: '/synthetic/project', workId: 'work', sessionId: 'session' }, grant: { admissionId: p.admissionId, generation: p.generation, channelId: (params as {channelId:string}).channelId, grantId: 'grant', expiresAt: Date.now() + 60000 } };
+      if (method === 'guest.browser.grant') return { ok: true, grant: { admissionId: p.admissionId, generation: p.generation, channelId: (params as {channelId:string}).channelId, grantId: 'grant', expiresAt: Date.now() + 60000 } };
       if (method === 'guest.chat.request' && options.application) {
         expect(p.guestKey).toBe(key);
         expect(params).not.toHaveProperty('ref');

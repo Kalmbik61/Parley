@@ -428,7 +428,7 @@ it('issues a channel-bound browser grant only after binding, activation and pres
   const grant = await browserGrant(proof);
   expect(grant).toEqual({ admissionId: proof.admissionId, generation: proof.generation, channelId, grantId: expect.any(String), expiresAt: store.currentAdmission()!.expiresAt });
   expect(await browserGrant(proof)).toEqual(grant);
-  expect(await access.bridge('guest.browser.grant', proof, bridge)).toEqual({ ok: true, ref, grant });
+  expect(await access.bridge('guest.browser.grant', proof, bridge)).toEqual({ ok: true, grant });
   expect(await access.owner('guest.browser.verify', { grant, pageId: 'page-1' })).toEqual({ ok: true, ref, browser: browserPolicy });
   expect(await access.owner('guest.browser.verify', { grant: { ...grant, grantId: 'forged' } })).toEqual(denied);
   expect(await access.owner('guest.browser.verify', { grant: { ...grant, admissionId: 'foreign-admission' } })).toEqual(denied);
