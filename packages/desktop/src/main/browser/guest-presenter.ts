@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { nativeImage, type WebContents } from 'electron';
 import type { GuestBrowserPolicy } from '@parley/protocol';
+import { guestPerf, guestPerfNow } from '@parley/protocol/guest-perf';
 import {
   GUEST_FRAME_MAX_BYTES, guestClientMessageSchema, guestServerMessageSchema,
   type GuestBrowserCommand, type GuestBrowserEvent, type GuestBrowserFrame,
@@ -116,6 +117,8 @@ export async function createGuestPresenter(options: {
   let stateDirty = false;
   let stateSending = false;
   const entries = new Map<string, Entry>();
+  /** Только замер: когда снимок дошёл до презентера. */
+  const capturedAt = new WeakMap<Buffer, number>();
   const jobs: Array<{ msg: GuestBrowserCommand; resolve(): void }> = [];
   let working = false;
   let ready = false;
@@ -197,7 +200,9 @@ export async function createGuestPresenter(options: {
     const geometryId = e.geometryId;
     e.delivering = true;
     try {
+      const flushAt = guestPerf && guestPerfNow();
       await authorize(e, geometryId);
+      const authorizedAt = guestPerf && guestPerfNow();
       const pending = e.pending; e.pending = null;
       if (!pending || !e.page) return;
       // Кадр общего потока бывает крупнее (его смотрит и окно), а снимок — в DPR дисплея; участнику всегда CSS 1×.
@@ -212,9 +217,11 @@ export async function createGuestPresenter(options: {
       e.ackTimer = setTimeout(() => {
         e.ackTimer = undefined;
         if (e.unacked !== seq) return;
+        guestPerf?.({ at: 'presenter.ackTimeout', pageId: e.id, seq });
         e.unacked = null; void flush(e);
       }, FRAME_ACK_MS);
       e.ackTimer.unref();
+      guestPerf?.({ at: 'presenter.frame', pageId: e.id, seq, capture: capturedAt.get(pending), flush: flushAt, authorized: authorizedAt, encoded: guestPerfNow(), bytes: jpeg.byteLength, sourceBytes: pending.byteLength, source: `${size.width}x${size.height}`, target: `${e.size.width}x${e.size.height}` });
       options.frame({ type: 'browser.frame', pageId: e.id, geometryId, seq, ...e.size, mime: 'image/jpeg', byteLength: jpeg.byteLength }, jpeg);
     } catch { /* Отзыв или новая геометрия отбрасывают кадр. */ }
     finally {
@@ -224,6 +231,7 @@ export async function createGuestPresenter(options: {
   };
   const frame = (e: Entry, token: object, bytes: Buffer) => {
     if (e.stream !== token || !current(e, e.geometryId) || !bytes.byteLength || bytes.byteLength > 8 * 1024 * 1024) return;
+    if (guestPerf) { capturedAt.set(bytes, guestPerfNow()); guestPerf({ at: 'presenter.capture', pageId: e.id, t: guestPerfNow(), bytes: bytes.byteLength }); }
     e.pending = bytes;
     void flush(e);
   };
@@ -475,6 +483,7 @@ export async function createGuestPresenter(options: {
     if (msg.type === 'browser.ack') {
       const e = entries.get(msg.pageId);
       if (e && current(e, msg.geometryId) && e.unacked === msg.seq) {
+        guestPerf?.({ at: 'presenter.ack', pageId: e.id, seq: msg.seq, t: guestPerfNow() });
         clearTimeout(e.ackTimer); e.ackTimer = undefined; e.unacked = null; void flush(e);
       }
       return Promise.resolve();

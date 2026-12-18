@@ -9,7 +9,7 @@ import { createGuestDemoNetwork } from './guest-demo-network.mjs';
 import { installGuestDemoCabinet, launchGuestDemoBrowser } from './guest-demo-browser.mjs';
 import { stopApp } from './stop-app.js';
 
-export interface GuestDemoOptions { manualDemo?: boolean; cabinet?: boolean; guestDist?: string; headless?: boolean; executablePath?: string; locale?: string }
+export interface GuestDemoOptions { manualDemo?: boolean; cabinet?: boolean; guestDist?: string; headless?: boolean; executablePath?: string; locale?: string; proxy?: string }
 
 /** Two real, independent clients. Session preparation and invitation remain explicit actions of the caller. */
 export async function startGuestDemo(options: GuestDemoOptions = {}) {

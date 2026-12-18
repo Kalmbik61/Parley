@@ -4,6 +4,7 @@ import {
   createGuestBrowserWire, guestBrowserLocalPaths,
   type GuestBrowserGrant, type GuestBrowserPolicy, type GuestOwnerResults,
 } from '@parley/protocol';
+import { guestPerf, guestPerfNow } from '@parley/protocol/guest-perf';
 import type { GuestBrowserCommand, GuestBrowserEvent, GuestBrowserFrame } from '@parley/protocol/remote';
 
 type Presenter = { command(msg: GuestBrowserCommand): void | Promise<void>; dispose(): void | Promise<void> };
@@ -48,6 +49,8 @@ export function createGuestBrowserLink(options: Options) {
   let socket: net.Socket | undefined;
   let wire: ReturnType<typeof createGuestBrowserWire> | undefined;
   let retry: NodeJS.Timeout | undefined;
+  /** Только замер: когда презентер отдал кадр. */
+  const queuedAt = new WeakMap<GuestBrowserFrame, number>();
   const dispose = (presenter: Presenter) => { void Promise.resolve().then(() => presenter.dispose()).catch(() => {}); };
   const closeEntry = (entry: Entry, notify = true) => {
     if (!entry.alive) return;
@@ -90,7 +93,12 @@ export function createGuestBrowserLink(options: Options) {
         const latest = entry.latest;
         delete entry.latest;
         if (!latest) break;
-        if (await verify(entry, latest.frame.pageId)) wire?.send({ type: 'frame', id: entry.grant.grantId, frame: latest.frame }, latest.payload);
+        const startAt = guestPerf && guestPerfNow();
+        if (await verify(entry, latest.frame.pageId)) {
+          const verifiedAt = guestPerf && guestPerfNow();
+          wire?.send({ type: 'frame', id: entry.grant.grantId, frame: latest.frame }, latest.payload);
+          guestPerf?.({ at: 'link.frame', pageId: latest.frame.pageId, seq: latest.frame.seq, queued: queuedAt.get(latest.frame), start: startAt, verified: verifiedAt, sent: guestPerfNow() });
+        }
       }
     } catch { closeEntry(entry); }
     finally { entry.busy = false; }
@@ -127,6 +135,7 @@ export function createGuestBrowserLink(options: Options) {
         frame: (frame, payload) => {
           if (!live(entry)) return;
           if (payload.byteLength > 512 * 1024 || payload.byteLength !== frame.byteLength) return closeEntry(entry);
+          if (guestPerf) queuedAt.set(frame, guestPerfNow());
           entry.latest = { frame, payload: Uint8Array.from(payload) };
           void pump(entry);
         },
@@ -172,8 +181,13 @@ export function createGuestBrowserLink(options: Options) {
             if (message.type === 'browser.move') wire?.send({ type: 'event', id: packet.id, message: { type: 'browser.moved', pageId: message.pageId, geometryId: message.geometryId, seq: message.seq, rect: null } });
             return;
           }
+          const arrivedAt = guestPerf && guestPerfNow();
           enqueue(entry, Buffer.byteLength(JSON.stringify(message)), async () => {
-            if (await verify(entry)) await entry.presenter?.command(message);
+            const startAt = guestPerf && guestPerfNow();
+            if (!await verify(entry)) return;
+            const verifiedAt = guestPerf && guestPerfNow();
+            await entry.presenter?.command(message);
+            guestPerf?.({ at: 'link.command', type: message.type, seq: 'seq' in message ? message.seq : undefined, arrived: arrivedAt, start: startAt, verified: verifiedAt, done: guestPerfNow() });
           });
         } else connection.close();
       });

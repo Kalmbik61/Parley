@@ -55,6 +55,8 @@ export async function launchGuestDemoBrowser(network, options = {}) {
     headless: options.headless ?? false,
     ...(executablePath ? { executablePath } : {}),
     args: [`--ignore-certificate-errors-spki-list=${network.spki}`],
+    // Замер G53a: сеть участника идёт через прокси стенда (loopback Playwright тоже направляет в него).
+    ...(options.proxy ? { proxy: { server: options.proxy } } : {}),
   });
   try {
     const context = await browser.newContext({ viewport: { width: 1100, height: 820 }, ...(options.locale ? { locale: options.locale } : {}) });

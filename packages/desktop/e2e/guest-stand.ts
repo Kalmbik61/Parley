@@ -55,6 +55,8 @@ export async function startGuestStand(options: GuestStandOptions = {}): Promise<
     PARLEY_LOGIN_SHELL: 'skip', PARLEY_UPDATE_CHECK: 'off', PARLEY_ISLAND: 'off', PARLEY_TERMINAL_RENDERER: 'dom',
     PARLEY_NOTIFICATIONS: 'log', PARLEY_SHELL: 'log', PARLEY_DROPS: 'fake', PARLEY_DOWNLOADS: 'log', PARLEY_DIALOGS: 'log',
     PARLEY_REMOTE_DEV_LOOPBACK: '1',
+    // Замер потока кадров (G53a): Host, Bridge и Desktop пишут в `PARLEY_HOME/guest-perf.jsonl`.
+    ...(process.env.PARLEY_GUEST_PERF === '1' ? { PARLEY_GUEST_PERF: '1' } : {}),
   };
   const child = spawn(process.execPath, ['--import', createRequire(import.meta.url).resolve('tsx'), fileURLToPath(new URL('./guest-stand-host.mjs', import.meta.url))], {
     cwd: root, env: { ...electronEnv, ...(manualDemo ? { PARLEY_GUEST_STAND_SCENARIO: 'manual-ru' } : {}), ...(options.hostedGuest ? { PARLEY_GUEST_STAND_HOSTED: JSON.stringify(options.hostedGuest) } : {}) }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],

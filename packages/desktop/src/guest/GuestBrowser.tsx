@@ -54,6 +54,9 @@ const dimension = (n: number) => Math.max(1, Math.min(4096, Math.round(n)));
 const basicMoveInterval = 100;
 // Every command costs several Host checks on its way to the page; an unmerged trackpad stream closes the connection.
 const wheelInterval = 50;
+/** Только замер (G53a): стенд с `PARLEY_GUEST_PERF=1` ставит этот приёмник до загрузки страницы. */
+const perf = (stage: 'arrive' | 'decoded' | 'drawn' | 'shown', frame: GuestFramePayload['frame']) =>
+  (globalThis as { parleyGuestPerf?: (entry: Record<string, unknown>) => void }).parleyGuestPerf?.({ at: `guest.${stage}`, pageId: frame.pageId, seq: frame.seq, t: performance.timeOrigin + performance.now() });
 
 /** Guest input uses the displayed CSS geometry; Desktop's Mac window shortcuts stay in MirrorPage. */
 export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
@@ -232,6 +235,7 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     if (!shown) pendingFrame.current = null;
     const receive = (value: GuestFramePayload) => {
       const { frame, payload } = value;
+      perf('arrive', frame);
       if (!active || !shown) return;
       // State and JPEG can arrive before React commits the new canvas geometry.
       if (!same(page, frame)) { if (same(announcedPage.current, frame)) pendingFrame.current = value; return; }
@@ -241,6 +245,7 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
       if (typeof createImageBitmap !== 'function') { failed(); return; }
       void createImageBitmap(blob).then(bitmap => {
         if (!active || current !== ticket || !live.current.shown || !same(live.current.page, frame) || !same(announcedPage.current, frame)) { bitmap.close(); return; }
+        perf('decoded', frame);
         bitmaps.add(bitmap);
         nextPaint(() => {
           const target = canvas.current; const context = target?.getContext('2d');
@@ -249,10 +254,14 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
           target.width = bitmap.width; target.height = bitmap.height;
           try { context.drawImage(bitmap, 0, 0); } catch { close(bitmap); failed(); return; }
           close(bitmap); setError(null);
+          perf('drawn', frame);
           if (pendingGeometry.current && !same(pendingGeometry.current, frame)) { pendingGeometry.current = null; setGeometryChanging(false); }
           live.current.displayed = value; setDisplayed(value);
           nextPaint(() => {
-            if (current === ticket && live.current.shown && same(live.current.page, frame) && same(announcedPage.current, frame)) send({ type: 'browser.ack', pageId: frame.pageId, geometryId: frame.geometryId, seq: frame.seq });
+            if (current === ticket && live.current.shown && same(live.current.page, frame) && same(announcedPage.current, frame)) {
+              perf('shown', frame);
+              send({ type: 'browser.ack', pageId: frame.pageId, geometryId: frame.geometryId, seq: frame.seq });
+            }
           });
         });
       }).catch(() => {
