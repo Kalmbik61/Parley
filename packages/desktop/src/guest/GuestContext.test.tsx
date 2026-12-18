@@ -2,9 +2,10 @@
 import { readFileSync } from 'node:fs';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { guestClientMessageSchema, type GuestServerMessage } from '@parley/protocol/remote';
+import { guestClientMessageSchema, type GuestClientMessage, type GuestServerMessage } from '@parley/protocol/remote';
 import type { GuestAdapter, GuestConnectionState, GuestFramePayload } from './platform.js';
 import { GuestContext, type GuestContextProps } from './GuestContext.js';
+import { GuestConversation, type GuestDraftAttachment } from '../renderer/chat/GuestConversation.js';
 
 const page = { pageId: 'page_one', geometryId: 'geometry_one' };
 const image: GuestFramePayload = { frame: { type: 'browser.frame', ...page, seq: 1, width: 800, height: 600, mime: 'image/jpeg', byteLength: 3 }, payload: new Uint8Array([1, 2, 3]) };
@@ -36,7 +37,12 @@ function fixture(language: 'en' | 'ru' = 'en', chrome: Pick<GuestContextProps, '
     diagnostics(entries = [entry], enabled = true) { act(() => events.forEach(fn => fn({ type: 'browser.diagnostics', ...page, enabled, entries }))); },
   };
 }
-async function preview() { fireEvent.click(screen.getByRole('button', { name: 'Preview material' })); await screen.findByRole('dialog', { name: 'Browser material preview' }); }
+async function addToChat(f: ReturnType<typeof fixture>) {
+  fireEvent.click(screen.getByRole('button', { name: 'Add to chat' }));
+  await waitFor(() => expect(f.onDraftAttachments).toHaveBeenCalled());
+  return f.onDraftAttachments.mock.lastCall![0] as GuestDraftAttachment[];
+}
+const content = (material: GuestDraftAttachment) => new TextDecoder().decode(material.data);
 
 function startRecording() {
   fireEvent.click(screen.getByRole('button', { name: 'Console / Network' }));
@@ -54,7 +60,7 @@ it('places icon tools in the browser chrome and keeps empty panels out of the pa
     expect(tool.textContent).toBe('');
     expect(tool.title).not.toBe('');
   }
-  expect(screen.queryByRole('button', { name: 'Preview material' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Add to chat' })).toBeNull();
   expect(screen.queryByRole('tablist')).toBeNull();
 });
 
@@ -71,8 +77,8 @@ it('opens diagnostics without capture and preserves recording and selected mater
   expect(screen.queryByRole('tablist')).toBeNull();
   expect(f.adapter.send).toHaveBeenLastCalledWith({ type: 'browser.capture', ...page, enabled: true });
   fireEvent.click(screen.getByRole('button', { name: 'Browser materials (1)' }));
-  await preview();
-  expect(screen.getByRole('dialog').textContent).toContain('Synthetic failure');
+  const [material] = await addToChat(f);
+  expect(content(material!)).toContain('Synthetic failure');
 });
 
 it('reserves a bottom dock only while diagnostics is open', () => {
@@ -116,7 +122,7 @@ it('does not capture or accept unsolicited data before an explicit action', () =
   const f = fixture(); f.diagnostics(); f.event(element);
   expect(f.adapter.send).not.toHaveBeenCalled();
   expect(screen.queryByText('Synthetic failure')).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Preview material' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Add to chat' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Select' }));
   expect(f.onPickModeChange).toHaveBeenLastCalledWith(true, 'select');
   f.event(element);
@@ -124,7 +130,7 @@ it('does not capture or accept unsolicited data before an explicit action', () =
   expect(f.onPickModeChange).toHaveBeenLastCalledWith(false);
   expect(f.adapter.send).not.toHaveBeenCalled();
 });
-it('records only on demand and sends one confirmed linked PNG/Markdown bundle with selected events', async () => {
+it('records only on demand and adds one linked PNG/Markdown bundle with selected events in one click', async () => {
   const f = fixture();
   startRecording();
   expect(f.adapter.send).toHaveBeenLastCalledWith({ type: 'browser.capture', ...page, enabled: true });
@@ -133,42 +139,79 @@ it('records only on demand and sends one confirmed linked PNG/Markdown bundle wi
   fireEvent.click(screen.getByRole('button', { name: 'Annotate' })); f.event(element);
   fireEvent.change(screen.getByRole('textbox', { name: 'Comment 1' }), { target: { value: 'Broken save' } });
   f.event({ ...element, x: 150, text: 'Second mark' });
-  await preview();
-  expect(draw).toHaveBeenCalled(); expect(text.mock.calls.map(call => call[0])).toEqual(['1', '2']);
   expect(f.onDraftAttachments).not.toHaveBeenCalled();
-  const add = screen.getByRole('button', { name: 'Add to chat draft' }); expect(add).toHaveProperty('disabled', true);
-  fireEvent.click(screen.getByRole('checkbox', { name: 'I checked the material visible to the owner and agent' }));
-  fireEvent.click(add);
+  const [md, png] = await addToChat(f);
+  expect(draw).toHaveBeenCalled(); expect(text.mock.calls.map(call => call[0])).toEqual(['1', '2']);
   expect(f.onDraftAttachments).toHaveBeenCalledOnce();
-  const [md, png] = f.onDraftAttachments.mock.calls[0][0];
-  expect(md.mime).toBe('text/plain'); expect(png.mime).toBe('image/png'); expect(md.screenshotId).toBe(png.attachmentId);
-  const content = new TextDecoder().decode(md.data);
-  expect(content).toContain('{{parley:screenshot}}'); expect(content).toContain('Broken save'); expect(content).toContain('POST');
-  expect(content).not.toContain('Do not share this'); expect(content).not.toContain('SYNTHETIC_SECRET');
+  expect(md!.mime).toBe('text/plain'); expect(png!.mime).toBe('image/png'); expect(md!.screenshotId).toBe(png!.attachmentId);
+  expect(content(md!)).toContain('{{parley:screenshot}}'); expect(content(md!)).toContain('Broken save'); expect(content(md!)).toContain('POST');
+  expect(content(md!)).not.toContain('Do not share this'); expect(content(md!)).not.toContain('SYNTHETIC_SECRET');
+});
+it('puts a selected element into the draft with one click, without a dialog or a confirmation', async () => {
+  const f = fixture(); fireEvent.click(screen.getByRole('button', { name: 'Select' })); f.event(element);
+  const attachments = await addToChat(f);
+  expect(attachments.map(value => value.name)).toEqual(['browser-material.md', 'browser-screenshot.png']);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('checkbox', { name: /I checked/ })).toBeNull();
+  expect(screen.queryByText('1. Save')).toBeNull();
+  expect(screen.queryByRole('button', { name: /^Browser materials/ })).toBeNull();
+  expect(screen.getByRole('status').textContent).toContain('Material added to the chat draft');
+});
+it('keeps marks and selection after a rate_limited error', () => {
+  const f = fixture(); startRecording(); f.diagnostics();
+  fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Annotate' })); f.event(element);
+  f.event({ type: 'browser.error', code: 'rate_limited' });
+  expect(screen.getByText('1. Save')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Browser materials (2)' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Add to chat' })).toHaveProperty('disabled', false);
+});
+it('sends added material after the page, the browser and the connection change', async () => {
+  const f = fixture();
+  const sent: GuestClientMessage[] = [];
+  const exchange = async (message: GuestClientMessage): Promise<GuestServerMessage> => {
+    sent.push(message);
+    if (message.type === 'chat.history') return { type: 'chat.history', messages: [], nextSeq: 0, hasMore: false };
+    if (message.type === 'chat.send') return { type: 'chat.ack', clientMsgId: message.clientMsgId, id: 'server_1', seq: 1 };
+    if ('attachmentId' in message) return { type: 'attachment.ack', attachmentId: message.attachmentId, index: message.type === 'attachment.start' ? 0 : 1 };
+    throw new Error('unexpected request');
+  };
+  fireEvent.click(screen.getByRole('button', { name: 'Select' })); f.event(element);
+  const drafts = await addToChat(f);
+  const chat = render(<GuestConversation exchange={exchange} language="en" author="guest" draftAttachments={drafts} />);
+  f.changePage();
+  f.event({ type: 'browser.error', code: 'stale_page' });
+  f.rerender(<GuestContext {...f} visible={false} frame={null} />);
+  f.rerender(<GuestContext {...f} />);
+  f.state({ status: 'connected', browser: true, connectionId: 2 });
+  fireEvent.click(chat.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(sent.some(message => message.type === 'chat.send')).toBe(true));
+  expect(sent.filter(message => message.type === 'attachment.complete')).toHaveLength(2);
+  expect(sent.find(message => message.type === 'chat.send')).toMatchObject({ attachmentIds: drafts.map(value => value.attachmentId) });
 });
 it('can omit body, screenshot and the whole material before transfer', async () => {
   const f = fixture(); startRecording(); f.diagnostics();
   fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500/ }));
   fireEvent.click(screen.getByRole('checkbox', { name: 'Include body request_one' }));
   fireEvent.click(screen.getByRole('checkbox', { name: 'Include screenshot' }));
-  await preview();
-  expect(screen.queryByRole('img', { name: 'Screenshot with numbered marks' })).toBeNull();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'I checked the material visible to the owner and agent' })); fireEvent.click(screen.getByRole('button', { name: 'Add to chat draft' }));
-  const [md] = f.onDraftAttachments.mock.calls[0][0];
-  expect(f.onDraftAttachments.mock.calls[0][0]).toHaveLength(1);
-  expect(md.screenshotId).toBeUndefined(); expect(new TextDecoder().decode(md.data)).not.toContain('{{parley:screenshot}}');
-  expect(new TextDecoder().decode(md.data)).not.toContain('demo');
+  const attachments = await addToChat(f);
+  expect(attachments).toHaveLength(1);
+  const [md] = attachments;
+  expect(md!.screenshotId).toBeUndefined(); expect(content(md!)).not.toContain('{{parley:screenshot}}');
+  expect(content(md!)).not.toContain('demo');
+  fireEvent.click(screen.getByRole('button', { name: 'Console / Network' }));
+  expect(screen.getByRole('checkbox', { name: /POST.*500/ })).toHaveProperty('checked', false);
+  fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Remove material' }));
-  expect(screen.queryByRole('button', { name: 'Preview material' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Add to chat' })).toBeNull();
 });
-it.each(['page', 'stale', 'connection', 'eviction'] as const)('invalidates preview and pending material after %s changes', async reason => {
+it.each(['page', 'stale', 'connection'] as const)('drops pending marks and selection after %s changes', reason => {
   const f = fixture(); startRecording(); f.diagnostics();
-  fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500/ })); await preview();
+  fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500/ }));
   if (reason === 'page') f.changePage();
   if (reason === 'stale') f.event({ type: 'browser.error', code: 'stale_page' });
   if (reason === 'connection') f.state({ status: 'reconnecting', browser: false, connectionId: 1 });
-  if (reason === 'eviction') f.diagnostics([]);
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.queryByRole('button', { name: /^Browser materials/ })).toBeNull();
   expect(f.onDraftAttachments).not.toHaveBeenCalled();
 });
 it('stops capture and rejects delayed entries after turning recording off', () => {
@@ -181,7 +224,7 @@ it('rejects asynchronous PNG completion from a stale target', async () => {
   let finish!: (value: ImageBitmap) => void;
   vi.stubGlobal('createImageBitmap', vi.fn(() => new Promise<ImageBitmap>(resolve => { finish = resolve; })));
   const f = fixture(); fireEvent.click(screen.getByRole('button', { name: 'Select' })); f.event(element);
-  fireEvent.click(screen.getByRole('button', { name: 'Preview material' })); f.event({ type: 'browser.error', code: 'stale_page' });
+  fireEvent.click(screen.getByRole('button', { name: 'Add to chat' })); f.event({ type: 'browser.error', code: 'stale_page' });
   await act(async () => finish({ close: vi.fn() } as unknown as ImageBitmap));
   expect(screen.queryByRole('dialog')).toBeNull(); expect(f.onDraftAttachments).not.toHaveBeenCalled();
 });
@@ -191,23 +234,11 @@ it('localizes the explicit tools in Russian', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Console / Network' }));
   expect(screen.getByRole('button', { name: 'Записать Console / Network' })).toBeTruthy();
 });
-it('prepares a standalone screenshot without capturing diagnostics', async () => {
-  const f = fixture(); fireEvent.click(screen.getByRole('button', { name: 'Take screenshot' })); await preview();
-  expect(screen.getByRole('img', { name: 'Screenshot with numbered marks' })).toBeTruthy();
-  expect(f.adapter.send).not.toHaveBeenCalled(); expect(f.onDraftAttachments).not.toHaveBeenCalled();
-});
-it('keeps a confirmed bundle valid when moving to chat, and revokes it on a real target change', async () => {
-  const f = fixture(); startRecording(); f.diagnostics();
-  fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500/ })); await preview();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'I checked the material visible to the owner and agent' }));
-  // Unselected records must not erase the confirmation of an unchanged selection.
-  f.diagnostics([entry, { ...entry, id: 'unselected', text: 'New unrelated record' }]);
-  fireEvent.click(screen.getByRole('button', { name: 'Add to chat draft' }));
-  const [material] = f.onDraftAttachments.mock.calls[0][0]; expect(material.isCurrent()).toBe(true);
-  f.rerender(<GuestContext {...f} visible={false} frame={null} />); f.diagnostics([], false);
-  expect(material.isCurrent()).toBe(true);
-  f.event({ type: 'browser.state', activePageId: page.pageId, pages: [{ ...page, geometryId: 'geometry_two', url: 'https://example.test/next', title: 'Next', error: null }] });
-  expect(material.isCurrent()).toBe(false);
+it('adds a standalone screenshot without capturing diagnostics', async () => {
+  const f = fixture(); fireEvent.click(screen.getByRole('button', { name: 'Take screenshot' }));
+  const attachments = await addToChat(f);
+  expect(attachments.map(value => value.name)).toEqual(['browser-material.md', 'browser-screenshot.png']);
+  expect(f.adapter.send).not.toHaveBeenCalled();
 });
 it('rejects responses for another geometry and clears capture on unmount', () => {
   const f = fixture(); fireEvent.click(screen.getByRole('button', { name: 'Select' }));

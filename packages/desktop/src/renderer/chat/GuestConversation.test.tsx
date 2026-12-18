@@ -352,56 +352,6 @@ describe('GuestConversation — portable common journal', () => {
     expect(sends(data.calls)[0]).toMatchObject({ text: 'Private prompt', attachmentIds: ['private_file'] });
   });
 
-  it('rejects a browser draft that became stale before submit and keeps ordinary files', async () => {
-    const data = server(); let current = true;
-    const attachments = [
-      { attachmentId: 'browser_report', name: 'Browser.md', mime: 'text/plain', data: new TextEncoder().encode('Synthetic context'), isCurrent: () => current },
-      { attachmentId: 'ordinary_file', name: 'Notes.txt', mime: 'text/plain', data: new Uint8Array([65]) },
-    ];
-    render(<GuestConversation exchange={data.exchange} language="en" author="guest" draftAttachments={attachments} />);
-    await screen.findByRole('button', { name: 'Remove Browser.md' }); current = false;
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await screen.findByText('Browser material is out of date. Remove it or select it again.');
-    expect(data.uploads.size).toBe(0); expect(sends(data.calls)).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Browser.md' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(sends(data.calls)).toHaveLength(1));
-    expect(sends(data.calls)[0]?.attachmentIds).toEqual(['ordinary_file']);
-  });
-  it('rechecks browser validity before each chunk and chat publication', async () => {
-    const data = server(); let current = true;
-    const exchange = vi.fn(async (message: GuestClientMessage) => {
-      const response = await data.exchange(message);
-      if (message.type === 'attachment.start') current = false;
-      return response;
-    });
-    render(<GuestConversation exchange={exchange} language="en" author="guest" draftAttachments={[
-      { attachmentId: 'browser_report', name: 'Browser.md', mime: 'text/plain', data: new Uint8Array([65]), isCurrent: () => current },
-    ]} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Send' }));
-    await screen.findByText('Browser material is out of date. Remove it or select it again.');
-    expect(data.calls.filter(message => ['attachment.chunk', 'attachment.complete', 'chat.send'].includes(message.type))).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: 'Remove queued message' }));
-    send('Ordinary message after stale material');
-    await waitFor(() => expect(sends(data.calls)).toHaveLength(1));
-    expect(sends(data.calls)[0]?.attachmentIds).toEqual([]);
-    expect(data.calls.filter(message => message.type === 'attachment.start')).toHaveLength(1);
-  });
-  it('blocks publication when browser material expires after its upload completed', async () => {
-    const data = server(); let current = true;
-    const exchange = vi.fn(async (message: GuestClientMessage) => {
-      const response = await data.exchange(message);
-      if (message.type === 'attachment.complete') current = false;
-      return response;
-    });
-    render(<GuestConversation exchange={exchange} language="en" author="guest" draftAttachments={[
-      { attachmentId: 'browser_report', name: 'Browser.md', mime: 'text/plain', data: new Uint8Array([65]), isCurrent: () => current },
-    ]} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Send' }));
-    await screen.findByRole('button', { name: 'Remove queued message' });
-    expect(data.calls.some(message => message.type === 'attachment.complete')).toBe(true);
-    expect(sends(data.calls)).toHaveLength(0);
-  });
   it.each(['owner', 'guest'] as const)('uses the same server order and trusted authors for %s', async author => {
     const data = server([row(1, 'Shared boundary', 'system'), row(2, 'Owner text', 'owner'), row(3, 'Guest text', 'guest'), row(4, 'Confirmed answer')]);
     render(<GuestConversation exchange={data.exchange} language="en" author={author} />);

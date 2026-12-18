@@ -87,16 +87,7 @@ async function browserMaterial(demo: Awaited<ReturnType<typeof startGuestDemo>>)
   await clickSite('#save');
   await context.getByRole('textbox', { name: 'Комментарий 1', exact: true }).fill('Synthetic save failure annotation');
   await expect(context.getByRole('checkbox', { name: 'Включить снимок', exact: true })).toBeChecked();
-  await context.getByRole('button', { name: 'Предпросмотр материала', exact: true }).click();
-  const preview = guest.getByRole('dialog', { name: 'Предпросмотр материала браузера', exact: true });
-  await expect(preview).toContainText('DEMO-SAVE-500');
-  await expect(preview).toContainText('demo-safe-label');
-  await expect(preview).toContainText('Synthetic save failure annotation');
-  await expect(preview.getByRole('img')).toBeVisible();
-  const add = preview.getByRole('button', { name: 'Добавить в черновик чата', exact: true });
-  await expect(add).toBeDisabled();
-  await preview.getByRole('checkbox', { name: 'Я проверил материал, который увидят владелец и агент', exact: true }).check();
-  await add.click();
+  await context.getByRole('button', { name: 'Добавить в чат', exact: true }).click();
   await expect(guest.getByRole('button', { name: 'Предпросмотр browser-material.md', exact: true })).toBeVisible();
   await expect(guest.getByRole('button', { name: 'Предпросмотр browser-screenshot.png', exact: true })).toBeVisible();
 }

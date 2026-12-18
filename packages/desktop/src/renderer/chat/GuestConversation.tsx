@@ -16,7 +16,6 @@ export interface GuestDraftAttachment {
   data: Uint8Array;
   screenshotId?: string;
   attachmentId?: string;
-  isCurrent?: () => boolean;
 }
 export interface GuestConversationProps {
   exchange: (message: GuestClientMessage) => Promise<GuestServerMessage>;
@@ -35,18 +34,18 @@ export interface GuestConversationProps {
 type Draft = GuestDraftAttachment & { attachmentId: string };
 type Send = Extract<GuestClientMessage, { type: 'chat.send' }>;
 type Upload = Parameters<ReturnType<typeof createGuestAttachments>['upload']>[0];
-type Outgoing = { message: Send; attachments: Draft[]; state: 'waiting' | 'sending' | 'failed' | 'stale' | 'accepted'; serverId?: string; delivery?: GuestChatMessage['delivery'] };
+type Outgoing = { message: Send; attachments: Draft[]; state: 'waiting' | 'sending' | 'failed' | 'accepted'; serverId?: string; delivery?: GuestChatMessage['delivery'] };
 type ReplyPreview = { replyTo: string; text: string };
 const COPY = {
   en: { joined: (name: string) => `${name} joined the conversation`, ended: 'Guest access ended', started: 'Shared conversation started', resumed: 'Private conversation resumed', private: 'Private conversation', privateMessage: 'Only you and the agent', search: 'Search loaded messages', closeSearch: 'Close search', again: 'Send again', code: 'Copy code', invalidMessage: 'The message is too long or invalid (up to 16 KiB of UTF-8 text).', title: 'Shared conversation', message: 'Message', send: 'Send', files: 'Attach files', reply: 'Reply', copy: 'Copy message', copied: 'Copied',
     clearQuote: 'Remove quote', preview: 'Preview', remove: 'Remove', retry: 'Retry', refresh: 'Refresh history', more: 'Load more',
-    error: 'Could not complete the request. Check the connection and retry.', stale: 'Browser material is out of date. Remove it or select it again.', invalid: 'Use PNG, JPEG, plain text or JSON files, up to 8 MiB each and 16 attachments per message.',
+    error: 'Could not complete the request. Check the connection and retry.', invalid: 'Use PNG, JPEG, plain text or JSON files, up to 8 MiB each and 16 attachments per message.',
     queued: 'Waiting to send', sending: 'Sending', failed: 'Send not confirmed', accepted: 'Accepted', removeQueued: 'Remove queued message',
     owner: 'Owner', guest: 'Guest', agent: 'Agent', system: 'System', close: 'Close preview', attachment: 'Attachment', loading: 'Loading history', working: 'Agent is responding',
     delivery: { queued: 'Queued', sending: 'Sending to agent', submitted: 'Submitted', done: 'Done', cancelled: 'Cancelled', interrupted: 'Interrupted', unknown: 'Delivery unknown', refused: 'Refused' } },
   ru: { joined: (name: string) => `${name} присоединился к переписке`, ended: 'Гостевой доступ завершён', started: 'Началась общая переписка', resumed: 'Продолжение приватной переписки', private: 'Приватная переписка', privateMessage: 'Только вам и агенту', search: 'Поиск по загруженным сообщениям', closeSearch: 'Закрыть поиск', again: 'Отправить снова', code: 'Копировать код', invalidMessage: 'Сообщение слишком длинное или некорректно (до 16 КиБ текста UTF-8).', title: 'Общая переписка', message: 'Сообщение', send: 'Отправить', files: 'Прикрепить файлы', reply: 'Ответить', copy: 'Копировать сообщение', copied: 'Скопировано',
     clearQuote: 'Убрать цитату', preview: 'Предпросмотр', remove: 'Убрать', retry: 'Повторить', refresh: 'Обновить историю', more: 'Загрузить ещё',
-    error: 'Не удалось выполнить запрос. Проверьте связь и повторите.', stale: 'Материал браузера устарел. Уберите его или выберите повторно.', invalid: 'Допустимы PNG, JPEG, обычный текст и JSON: до 8 МиБ на файл и 16 вложений на сообщение.',
+    error: 'Не удалось выполнить запрос. Проверьте связь и повторите.', invalid: 'Допустимы PNG, JPEG, обычный текст и JSON: до 8 МиБ на файл и 16 вложений на сообщение.',
     queued: 'Ожидает отправки', sending: 'Отправка', failed: 'Отправка не подтверждена', accepted: 'Принято', removeQueued: 'Убрать из очереди',
     owner: 'Владелец', guest: 'Гость', agent: 'Агент', system: 'Система', close: 'Закрыть предпросмотр', attachment: 'Вложение', loading: 'Загрузка истории', working: 'Агент отвечает',
     delivery: { queued: 'В очереди', sending: 'Передаётся агенту', submitted: 'Передано', done: 'Завершено', cancelled: 'Отменено', interrupted: 'Прервано', unknown: 'Доставка неизвестна', refused: 'Отклонено' } },
@@ -71,15 +70,6 @@ function resolvePreview(candidate: ReplyPreview | undefined, rows: ReadonlyMap<s
   }
   return candidate;
 }
-class StaleBrowserMaterial extends Error {}
-function checkCurrent(attachments: readonly GuestDraftAttachment[]): void {
-  for (const attachment of attachments) {
-    if (!attachment.isCurrent) continue;
-    try { if (attachment.isCurrent()) continue; } catch { /* A disposed source is stale. */ }
-    throw new StaleBrowserMaterial();
-  }
-}
-
 function draft(value: GuestDraftAttachment): Draft {
   if (!MIME.has(value.mime) || value.data.byteLength === 0 || value.data.byteLength > GUEST_ATTACHMENT_MAX_BYTES) throw new Error('invalid attachment');
   const result = { ...value, attachmentId: value.attachmentId ?? crypto.randomUUID(), data: value.data.slice() };
@@ -138,7 +128,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const [existingIds, setExistingIds] = useState<string[]>([]);
   const [quote, setQuote] = useState<{ id: string; text: string }>();
   const [preview, setPreview] = useState<GuestDraftAttachment & { screenshot?: GuestDraftAttachment }>();
-  const [error, setError] = useState<'request' | 'attachment' | 'message' | 'stale' | null>(null);
+  const [error, setError] = useState<'request' | 'attachment' | 'message' | null>(null);
   const [search, setSearch] = useState<string>();
   const searchInput = useRef<HTMLInputElement>(null);
   const [historyAt, setHistoryAt] = useState<number>();
@@ -180,11 +170,10 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const transport = useMemo(() => {
     // Один порядок для истории, сообщений и чанков: exchange может читать один Noise-канал.
     let queue = Promise.resolve();
-    const request = (message: GuestClientMessage, beforeWrite?: () => void): Promise<GuestServerMessage> => {
+    const request = (message: GuestClientMessage): Promise<GuestServerMessage> => {
       const result = queue.then(async () => {
         const readOnly = message.type === 'chat.history' || message.type === 'attachment.get';
         if (!alive.current || exchangeRef.current !== exchange || (!enabled.current && !readOnly)) throw new Error('inactive conversation');
-        if (!readOnly) beforeWrite?.();
         return guestServerMessageSchema.parse(await exchange(guestClientMessageSchema.parse(message)));
       });
       queue = result.then(() => {}, () => {});
@@ -314,20 +303,17 @@ export function GuestConversation({ exchange, recoverTransport, language, author
     void (async () => {
       try {
         // PNG должен уже существовать к моменту проверки Markdown со screenshotId.
-        const check = () => checkCurrent(item.attachments);
         let files = transport.uploads.get(item.message.clientMsgId);
-        if (!files) { files = createGuestAttachments(message => transport.request(message, check)); transport.uploads.set(item.message.clientMsgId, files); }
+        if (!files) { files = createGuestAttachments(transport.request); transport.uploads.set(item.message.clientMsgId, files); }
         const uploads = [...item.attachments].sort((left, right) => Number(left.screenshotId !== undefined) - Number(right.screenshotId !== undefined));
         for (const attachment of uploads) await files.upload(attachment as Upload);
-        const response = await transport.request(item.message, check);
+        const response = await transport.request(item.message);
         if (response.type !== 'chat.ack' || response.clientMsgId !== item.message.clientMsgId) throw new Error('send response mismatch');
         transport.uploads.delete(item.message.clientMsgId);
         update({ state: 'accepted', serverId: response.id, ...(response.delivery === undefined ? {} : { delivery: response.delivery }) });
         void refreshRef.current();
-      } catch (error) {
-        const stale = error instanceof StaleBrowserMaterial;
-        if (stale && alive.current && transportRef.current === transport) setError('stale');
-        update({ state: stale ? 'stale' : 'failed' });
+      } catch {
+        update({ state: 'failed' });
       }
       finally {
         if (working.current === token) { working.current = undefined; if (alive.current) setOutbox(current => [...current]); }
@@ -354,14 +340,13 @@ export function GuestConversation({ exchange, recoverTransport, language, author
     if (disabled || (text.trim() === '' && attachments.length === 0 && existingIds.length === 0)) return;
     if (existingIds.length + attachments.length > 16) { setError('attachment'); return; }
     try {
-      checkCurrent(attachments);
       const message = guestClientMessageSchema.parse({ type: 'chat.send', clientMsgId: crypto.randomUUID(),
         text: quote ? withQuote(quote.text, text) : text, attachmentIds: [...existingIds, ...attachments.map(item => item.attachmentId)], ...(quote ? { replyTo: quote.id } : {}) }) as Send;
       setOutbox(current => [...current, { message, attachments, state: 'waiting' }]);
       setText(''); setHistoryAt(undefined); setAttachments([]); setExistingIds([]); setQuote(undefined); setPreview(undefined); setError(null);
       atBottom.current = true;
       input.current?.focus();
-    } catch (error) { setError(error instanceof StaleBrowserMaterial ? 'stale' : 'message'); }
+    } catch { setError('message'); }
   };
   const removeAttachment = (id: string): void => {
     setAttachments(current => {
@@ -473,7 +458,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         <div className="flex flex-wrap gap-1">{item.attachments.map(value => <button type="button" className={PILL} key={value.attachmentId} onClick={() => { const screenshot = item.attachments.find(candidate => candidate.attachmentId === value.screenshotId); setPreview({ ...value, ...(screenshot ? { screenshot } : {}) }); }}>{value.name}</button>)}</div>
         {item.state === 'accepted' && item.delivery ? <DeliveryLabel value={item.delivery} labels={labels} /> : <span role="status" className="text-xs text-muted-foreground">{item.state === 'accepted' ? <IconHint label={labels.accepted} icon={Check} /> : item.state === 'waiting' ? labels.queued : item.state === 'sending' ? labels.sending : labels.failed}</span>}
         {item.state === 'failed' && <Button type="button" size="xs" variant="outline" disabled={disabled} onClick={() => void retry(item)}>{labels.retry}</Button>}
-        {(item.state === 'waiting' || item.state === 'stale') && <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.removeQueued} title={labels.removeQueued} onClick={() => { transport.uploads.delete(item.message.clientMsgId); setOutbox(current => current.filter(value => value !== item)); }}><X className="size-3.5" aria-hidden="true" /></Button>}
+        {item.state === 'waiting' && <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.removeQueued} title={labels.removeQueued} onClick={() => { transport.uploads.delete(item.message.clientMsgId); setOutbox(current => current.filter(value => value !== item)); }}><X className="size-3.5" aria-hidden="true" /></Button>}
       </div>)}
       {activePreview && !search && <article data-author="agent" data-preview="true" aria-busy="true" className={bubbleClass('agent', false, false)}>
         <div className="flex min-w-0 flex-col gap-1">
@@ -488,7 +473,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
       {historyBusy && messages.length === 0 && <span role="status" className="text-xs text-muted-foreground">{labels.loading}</span>}
     </div>
     <div className="border-t border-border p-3">
-      {error && <div role="alert" className="mb-2 text-sm text-destructive">{error === 'attachment' ? labels.invalid : error === 'message' ? labels.invalidMessage : error === 'stale' ? labels.stale : labels.error}</div>}
+      {error && <div role="alert" className="mb-2 text-sm text-destructive">{error === 'attachment' ? labels.invalid : error === 'message' ? labels.invalidMessage : labels.error}</div>}
       {quote && <div className="mb-2 flex items-start gap-2 border-l-[3px] border-border pl-2 text-xs text-muted-foreground"><span className="line-clamp-3 flex-1 whitespace-pre-wrap">{quote.text}</span><Button type="button" size="icon-xs" variant="ghost" aria-label={labels.clearQuote} title={labels.clearQuote} onClick={() => { setQuote(undefined); input.current?.focus(); }}><X className="size-3.5" aria-hidden="true" /></Button></div>}
       {preview && <AttachmentPreview value={preview} labels={labels} onClose={() => { setPreview(undefined); input.current?.focus(); }} />}
       <div className="mb-2 flex flex-wrap gap-2">{existingIds.map(id => <div key={id} className={PILL}>
