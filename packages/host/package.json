@@ -7,7 +7,8 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": "./dist/index.js",
-    "./main": "./dist/main.js"
+    "./main": "./dist/main.js",
+    "./own-proxy": "./dist/own-sandbox/proxy.js"
   },
   "bin": {
     "parley-host": "./dist/main.js"

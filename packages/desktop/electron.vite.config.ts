@@ -72,7 +72,10 @@ function gitBuildInfo(): { commit: string | null; commitDate: string | null; dir
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()],
+    // @parley/host и @parley/remote в app.asar не едут (electron-builder.yml): у них свои процессы в Resources.
+    // Что main берёт из них во время работы, вшивается в бандл — узкими подпутями (`@parley/host/own-proxy`,
+    // `@parley/remote/config`); внешний импорт ронял упакованное окно при запуске (0.45.0).
+    plugins: [externalizeDepsPlugin({ exclude: ['@parley/host', '@parley/remote'] })],
     // Дайджест образа relay: release.yml кладёт его в env сборки; без него в бандле остаётся заглушка (image.ts).
     define: {
       __PARLEY_RELAY_IMAGE_DIGEST__: JSON.stringify(process.env.PARLEY_RELAY_IMAGE_DIGEST ?? ''),

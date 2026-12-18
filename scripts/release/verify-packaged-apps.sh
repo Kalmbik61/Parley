@@ -93,6 +93,10 @@ check_app() {
   for license in NOTICE licenses/Figtree-OFL.txt licenses/Caprasimo-OFL.txt; do
     [ -f "$resources/$license" ] || fail "$app has no Contents/Resources/$license"
   done
+  # Каждый пакет, который main-бандл берёт по имени, лежит в самом app.asar: иначе окно падает при запуске
+  # с ERR_MODULE_NOT_FOUND (0.45.0 брал значения из @parley/host и @parley/remote, а они едут вне asar).
+  node "$root/scripts/release/verify-main-imports.mjs" "$resources/app.asar" ||
+    fail "$app: out/main imports packages that are not in app.asar"
   echo "$out: ok"
 }
 

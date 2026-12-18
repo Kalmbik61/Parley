@@ -48,11 +48,47 @@ function put(file: string, content: string, mode = 0o644): void {
   chmodSync(file, mode);
 }
 
+interface AsarDir {
+  files: Record<string, AsarDir | { size: number; offset: string }>;
+}
+
+/** Крошечный app.asar: заголовок (размеры и JSON-дерево файлов), за ним содержимое файлов подряд. */
+function putAsar(file: string, files: Record<string, string>): void {
+  const tree: AsarDir = { files: {} };
+  const chunks: Buffer[] = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.from(content);
+    const parts = name.split('/');
+    let dir = tree;
+    for (const part of parts.slice(0, -1)) {
+      const next = (dir.files[part] ??= { files: {} });
+      if (!('files' in next)) throw new Error(`${part} is a file`);
+      dir = next;
+    }
+    dir.files[parts[parts.length - 1] ?? ''] = { size: data.length, offset: String(offset) };
+    chunks.push(data);
+    offset += data.length;
+  }
+  const json = Buffer.from(JSON.stringify(tree));
+  const padded = Math.ceil(json.length / 4) * 4;
+  const header = Buffer.alloc(16 + padded);
+  header.writeUInt32LE(4, 0);
+  header.writeUInt32LE(8 + padded, 4);
+  header.writeUInt32LE(4 + padded, 8);
+  header.writeUInt32LE(json.length, 12);
+  json.copy(header, 16);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, Buffer.concat([header, ...chunks]));
+}
+
 interface AppOptions {
   /** Версия, которую встроенный node называет на `--version`. */
   nodeVersion?: string;
   /** `require('node-pty')` под встроенным node отказывает. */
   loadFails?: boolean;
+  /** Ещё строка в начале `out/main/index.js` из app.asar — например, импорт пакета, которого в asar нет. */
+  mainImport?: string;
 }
 
 let work = '';
@@ -105,6 +141,12 @@ function makeApp(arch: Arch, options: AppOptions = {}): string {
   for (const license of ['NOTICE', 'licenses/Figtree-OFL.txt', 'licenses/Caprasimo-OFL.txt']) {
     put(path.join(resources, license), 'license\n');
   }
+  // main-бандл берёт по имени встроенные модули, Electron и пакет из asar; `ObjC.import(…)` — текст скрипта JXA.
+  putAsar(path.join(resources, 'app.asar'), {
+    'out/main/index.js': `${options.mainImport ?? ''}\nimport path from "node:path";\nimport { app } from "electron";\nimport { toDataURL } from "qrcode";\nimport { grep } from "./grep-worker.js";\nconst SCRIPT = \`ObjC.import("AppKit")\`;\n`,
+    'out/main/grep-worker.js': 'import { parentPort } from "node:worker_threads";\n',
+    'node_modules/qrcode/package.json': '{"name":"qrcode"}\n',
+  });
   return resources;
 }
 
@@ -192,6 +234,21 @@ describe.skipIf(process.platform === 'win32')('verify-packaged-apps.sh', () => {
       path.join(dist, 'mac', 'Parley.app', 'Contents', 'Resources', 'node', 'bin', 'node'),
     );
     expect(calls).not.toContain(path.join(dist, 'mac-arm64'));
+  });
+
+  it.each([
+    ['import { startOwnProxy } from "@parley/host";', '@parley/host'],
+    ['export { remoteConfigSchema } from "@parley/remote/config";', '@parley/remote'],
+    ['const pty = await import("node-pty");', 'node-pty'],
+  ])('main-бандл берёт пакет, которого нет в app.asar (%s), — отказ: окно упало бы при запуске', (line, name) => {
+    makeApp('arm64', { mainImport: line });
+    makeApp('x64');
+
+    const { status, out } = run();
+
+    expect(status).toBe(1);
+    expect(out).toContain(`out/main/index.js imports ${name}, which is not in app.asar`);
+    expect(out).toContain('mac-arm64/Parley.app: out/main imports packages that are not in app.asar');
   });
 
   it('x64 под Rosetta whisper-cli не запускает: он собран с AVX2, а Rosetta его не исполняет', () => {
