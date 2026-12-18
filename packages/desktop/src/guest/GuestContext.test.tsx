@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { guestClientMessageSchema, type GuestClientMessage, type GuestServerMessage } from '@parley/protocol/remote';
 import type { GuestAdapter, GuestConnectionState, GuestFramePayload } from './platform.js';
 import { GuestContext, type GuestContextProps } from './GuestContext.js';
 import { useAnnotateStore } from '../renderer/browser/annotate/store.js';
+import { useDevtoolsStore } from '../renderer/browser/devtools/store.js';
 import { GuestConversation, type GuestDraftAttachment } from '../renderer/chat/GuestConversation.js';
 
 const page = { pageId: 'page_one', geometryId: 'geometry_one' };
@@ -14,7 +15,12 @@ const viewport = { width: 800, height: 600, dpr: 2 };
 const data = { selector: 'main > button.save', text: 'Save', html: '<button class="save">Save</button>', styles: { color: 'red' } };
 const marked = (key: string, seq = 1): GuestServerMessage => ({ type: 'browser.marked', ...page, seq, target: { kind: 'element', key, ...data, anchor: { fx: .1, fy: .2 }, viewport } });
 const element: GuestServerMessage = { type: 'browser.marked', ...page, seq: 1, target: { kind: 'select', ...data, rect: { x: .1, y: .2, width: .25, height: .1 }, viewport } };
-const entry = { id: 'request_one', kind: 'network' as const, method: 'POST', url: 'https://example.test/save', status: 500, durationMs: 12, text: 'Synthetic failure', body: '{"password":"SYNTHETIC_SECRET","name":"demo"}' };
+const request = {
+  id: 'request_one', epoch: 1, ts: 1, method: 'POST', url: 'https://example.test/save', kind: 'fetch' as const, status: 500, statusText: 'Synthetic failure', failure: null,
+  mimeType: 'application/json', encodedBytes: 40, durationMs: 12, fromCache: false, remoteAddress: null, requestHeaders: [['Content-Type', 'application/json']] as Array<[string, string]>,
+  responseHeaders: [] as Array<[string, string]>, hasPostData: true, postData: '{\n  "password": "<redacted>",\n  "name": "demo"\n}', masked: true as const,
+};
+const line = { id: 1, epoch: 1, ts: 2, level: 'error' as const, origin: 'console' as const, text: 'Console failure', location: null, stack: [], count: 1 };
 let draw: ReturnType<typeof vi.fn>;
 let text: ReturnType<typeof vi.fn>;
 beforeEach(() => {
@@ -24,9 +30,11 @@ beforeEach(() => {
   vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ close: vi.fn() })));
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('URL', class extends URL { static createObjectURL = vi.fn(() => 'blob:synthetic'); static revokeObjectURL = vi.fn(); });
+  // virtual-core мерит прокрутчик Network `offsetHeight` (в jsdom — 0, и список был бы пуст).
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.getAttribute('data-testid') === 'network-scroll' ? 600 : 0; });
   vi.spyOn(Blob.prototype, 'arrayBuffer').mockImplementation(async () => new Uint8Array([137, 80, 78, 71]).buffer);
 });
-afterEach(() => { cleanup(); document.body.innerHTML = ''; useAnnotateStore.setState({ tabs: {} }); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); document.body.innerHTML = ''; useAnnotateStore.setState({ tabs: {} }); useDevtoolsStore.setState({ tabs: {} }); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 function fixture(language: 'en' | 'ru' = 'en', chrome: Pick<GuestContextProps, 'renderChrome'> = {}) {
   let state: GuestConnectionState = { status: 'connected', browser: true, connectionId: 1 };
   const events = new Set<(message: GuestServerMessage) => void>();
@@ -49,13 +57,9 @@ function fixture(language: 'en' | 'ru' = 'en', chrome: Pick<GuestContextProps, '
       const last = this.pins().at(-1)!;
       act(() => events.forEach(fn => fn({ type: 'browser.pinned', pageId: last.pageId, geometryId: last.geometryId, seq: last.seq, frameSeq, positions: last.pins.map(({ n }) => ({ n, rect: gone ? null : { x: .1, y: .2, width: .25, height: .1 } })) })));
     },
-    diagnostics(entries = [entry], enabled = true) { act(() => events.forEach(fn => fn({ type: 'browser.diagnostics', ...page, enabled, entries }))); },
+    diagnostics(network = [request], console = [line], enabled = true) { act(() => events.forEach(fn => fn({ type: 'browser.diagnostics', ...page, enabled, epoch: 1, console, network }))); },
+    bodies() { return this.sent().filter(message => message.type === 'browser.body'); },
   };
-}
-async function addToChat(f: ReturnType<typeof fixture>) {
-  fireEvent.click(screen.getByRole('button', { name: 'Add to chat' }));
-  await waitFor(() => expect(f.onDraftAttachments).toHaveBeenCalled());
-  return f.onDraftAttachments.mock.lastCall![0] as GuestDraftAttachment[];
 }
 const content = (material: GuestDraftAttachment) => new TextDecoder().decode(material.data);
 const tick = () => act(async () => { await new Promise(resolve => setTimeout(resolve)); });
@@ -68,11 +72,13 @@ async function annotate(f: ReturnType<typeof fixture>, key: string, comment: str
   await tick();
 }
 
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+const networkTab = () => fireEvent.mouseDown(screen.getByRole('tab', { name: 'Network' }), { button: 0, ctrlKey: false });
 function startRecording() {
-  fireEvent.click(screen.getByRole('button', { name: 'Console / Network' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Record Console / Network' }));
-  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Network (0)' }), { button: 0, ctrlKey: false });
+  click('Console / Network');
+  click('Record Console / Network');
 }
+const row = () => document.querySelector('[data-network-row]') as HTMLElement | null;
 
 it('places icon tools in the browser chrome and keeps empty panels out of the page', () => {
   fixture('en', { renderChrome: tools => <nav aria-label="Browser chrome">{tools}</nav> });
@@ -88,21 +94,53 @@ it('places icon tools in the browser chrome and keeps empty panels out of the pa
   expect(screen.queryByRole('tablist')).toBeNull();
 });
 
-it('opens diagnostics without capture and preserves recording and selected material when closed', async () => {
+it('shows the owner Console and Network panel; nothing is recorded until Record and closing keeps the recording', async () => {
   const f = fixture();
-  fireEvent.click(screen.getByRole('button', { name: 'Console / Network' }));
+  click('Console / Network');
+  expect(screen.getByTestId('devtools-panel')).toBeTruthy();
+  expect(screen.getByText('Recording starts when you choose Record. Only what you add goes to chat.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Preserve log' })).toBeNull();
   expect(f.adapter.send).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Record Console / Network' }));
-  f.diagnostics([entry, { ...entry, id: 'console_one', kind: 'console', text: 'Console failure' }]);
+  click('Record Console / Network');
+  f.diagnostics();
   expect(screen.getByRole('status', { name: 'Recording Console / Network' })).toBeTruthy();
-  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Network (1)' }), { button: 0, ctrlKey: false });
-  fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500.*Synthetic failure/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'Close diagnostics' }));
-  expect(screen.queryByRole('tablist')).toBeNull();
+  expect(screen.getByText('Console failure')).toBeTruthy();
+  networkTab();
+  expect(row()!.textContent).toContain('500');
+  click('Close panel');
+  expect(screen.queryByTestId('devtools-panel')).toBeNull();
   expect(f.adapter.send).toHaveBeenLastCalledWith({ type: 'browser.capture', ...page, enabled: true });
-  fireEvent.click(screen.getByRole('button', { name: 'Browser materials (1)' }));
-  const [material] = await addToChat(f);
-  expect(content(material!)).toContain('Synthetic failure');
+  click('Console / Network');
+  expect(row()).toBeTruthy();
+  click('Stop recording');
+  expect(f.adapter.send).toHaveBeenLastCalledWith({ type: 'browser.capture', ...page, enabled: false });
+  expect(row()).toBeNull();
+});
+
+it('adds a console line, a request with its response body and all errors to the chat in the owner format', async () => {
+  const f = fixture(); startRecording(); f.diagnostics();
+  const drafts = () => f.onDraftAttachments.mock.lastCall![0] as GuestDraftAttachment[];
+  click('Add to chat');
+  await waitFor(() => expect(f.onDraftAttachments).toHaveBeenCalledOnce());
+  expect(drafts()).toHaveLength(1);
+  expect(drafts()[0]!.name).toMatch(/^console-.*\.md$/);
+  expect(content(drafts()[0]!)).toContain('# Console message'); expect(content(drafts()[0]!)).toContain('Console failure');
+  expect(drafts()[0]!.screenshotId).toBeUndefined();
+
+  networkTab(); fireEvent.click(row()!);
+  fireEvent.click(within(screen.getByTestId('request-details')).getByRole('button', { name: 'Add to chat' }));
+  await tick();
+  const asked = f.bodies().at(-1)!;
+  expect(asked).toMatchObject({ ...page, entryId: 'request_one' });
+  f.event({ type: 'browser.bodied', ...page, seq: asked.seq, body: { text: '{\n  "error": "DEMO-500"\n}', base64: false, truncated: true, masked: true } });
+  await waitFor(() => expect(f.onDraftAttachments).toHaveBeenCalledTimes(2));
+  const text = content(drafts()[0]!);
+  expect(drafts()[0]!.name).toMatch(/^request-.*\.md$/);
+  expect(text).toContain('POST https://example.test/save'); expect(text).toContain('DEMO-500'); expect(text).toContain('"name": "demo"');
+
+  click('Add errors to chat');
+  await waitFor(() => expect(f.onDraftAttachments).toHaveBeenCalledTimes(3));
+  expect(content(drafts()[0]!)).toContain('Console failure'); expect(content(drafts()[0]!)).toContain('POST https://example.test/save');
 });
 
 it('reserves a bottom dock only while diagnostics is open', () => {
@@ -114,16 +152,12 @@ it('reserves a bottom dock only while diagnostics is open', () => {
     const dock = f.container.querySelector('[data-guest-browser-dock]');
     expect(dock).not.toBeNull();
     expect(getComputedStyle(dock!).height).toBe('0px');
-    fireEvent.click(screen.getByRole('button', { name: 'Console / Network' }));
-    const panel = screen.getByRole('tablist').parentElement!.parentElement!;
-    expect(dock!.contains(panel)).toBe(true);
+    click('Console / Network');
+    expect(dock!.contains(screen.getByTestId('devtools-panel'))).toBe(true);
     expect(getComputedStyle(dock!).order).toBe('1');
     expect(getComputedStyle(dock!).flexBasis).toBe('auto');
-    expect(getComputedStyle(dock!).boxSizing).toBe('border-box');
-    expect(getComputedStyle(dock!).borderTopWidth).toBe('1px');
-    expect(getComputedStyle(panel).position).toBe('static');
-    expect(getComputedStyle(panel).boxShadow).toBe('none');
-    fireEvent.click(screen.getByRole('button', { name: 'Close diagnostics' }));
+    expect(getComputedStyle(dock!).height).toBe('auto');
+    click('Close panel');
     expect(getComputedStyle(dock!).height).toBe('0px');
     fireEvent.click(screen.getByRole('button', { name: 'Take screenshot' }));
     expect(getComputedStyle(dock!).height).toBe('0px');
@@ -131,21 +165,23 @@ it('reserves a bottom dock only while diagnostics is open', () => {
 });
 
 it.each([
-  ['en', 'Record Console / Network', 'Stop recording', 'Recording. Only selected events will be added to chat.'],
-  ['ru', 'Записать Console / Network', 'Остановить запись', 'Идёт запись. В чат попадут только выбранные события.'],
+  ['en', 'Record Console / Network', 'Stop recording', 'Recording. Only what you add goes to chat.'],
+  ['ru', 'Записать Console / Network', 'Остановить запись', 'Идёт запись. В чат попадёт только то, что вы добавите.'],
 ] as const)('shows the active recording hint in %s', (language, record, stop, hint) => {
   fixture(language);
-  fireEvent.click(screen.getByRole('button', { name: 'Console / Network' }));
-  fireEvent.click(screen.getByRole('button', { name: record }));
+  click('Console / Network');
+  expect(screen.queryByText(hint)).toBeNull();
+  click(record);
   expect(screen.getByText(hint)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: stop }));
+  click(stop);
   expect(screen.queryByText(hint)).toBeNull();
 });
 
 it('does not capture or accept unsolicited data before an explicit action', async () => {
   const f = fixture(); f.diagnostics(); f.event(element); await tick();
   expect(f.adapter.send).not.toHaveBeenCalled();
-  expect(screen.queryByText('Synthetic failure')).toBeNull();
+  click('Console / Network');
+  expect(screen.queryByText('Console failure')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Add to chat' })).toBeNull();
   expect(f.onDraftAttachments).not.toHaveBeenCalled();
 });
@@ -206,14 +242,13 @@ it('puts a selected element into the draft with one click, without a dialog or a
   expect(screen.queryByRole('button', { name: 'Add to chat' })).toBeNull();
   expect(screen.getByRole('status').textContent).toContain('Material added to the chat draft');
 });
-it('keeps marks and selection after a rate_limited error', async () => {
+it('keeps marks and the log after a rate_limited error', async () => {
   const f = fixture(); startRecording(); f.diagnostics();
-  fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'Annotate' })); await tick();
+  click('Annotate'); await tick();
   await annotate(f, 'a7', 'Broken save');
   f.event({ type: 'browser.error', code: 'rate_limited' });
   expect(screen.getByRole('button', { name: /1 annotation/ })).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Browser materials (1)' })).toBeTruthy();
+  expect(screen.getByText('Console failure')).toBeTruthy();
 });
 it('sends added material after the page, the browser and the connection change', async () => {
   const f = fixture();
@@ -239,32 +274,22 @@ it('sends added material after the page, the browser and the connection change',
   expect(sent.filter(message => message.type === 'attachment.complete')).toHaveLength(2);
   expect(sent.find(message => message.type === 'chat.send')).toMatchObject({ attachmentIds: drafts.map(value => value.attachmentId) });
 });
-it('can omit body, screenshot and the whole material before transfer', async () => {
-  const f = fixture(); startRecording(); f.diagnostics();
-  fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500/ }));
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Include body request_one' }));
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Include screenshot' }));
-  const attachments = await addToChat(f);
-  expect(attachments).toHaveLength(1);
-  const [md] = attachments;
-  expect(md!.screenshotId).toBeUndefined(); expect(content(md!)).not.toContain('{{parley:screenshot}}');
-  expect(content(md!)).not.toContain('demo');
-  fireEvent.click(screen.getByRole('button', { name: 'Console / Network' }));
-  expect(screen.getByRole('checkbox', { name: /POST.*500/ })).toHaveProperty('checked', false);
-  fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'Remove material' }));
+it('puts a screenshot of the frame into the draft with one click', async () => {
+  const f = fixture(); click('Take screenshot');
+  await waitFor(() => expect(f.onDraftAttachments).toHaveBeenCalledOnce());
+  expect(f.onDraftAttachments.mock.lastCall![0]).toMatchObject([{ name: 'browser-screenshot.png', mime: 'image/png' }]);
   expect(screen.queryByRole('button', { name: 'Add to chat' })).toBeNull();
 });
-it.each(['page', 'stale', 'connection'] as const)('drops the selected material after %s changes; marks stay until the connection changes', async reason => {
+it.each(['page', 'stale', 'connection'] as const)('drops the recorded log after %s changes; marks stay until the connection changes', async reason => {
   const f = fixture(); startRecording(); f.diagnostics();
-  fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'Annotate' })); await tick();
+  click('Annotate'); await tick();
   await annotate(f, 'a7', 'Broken save');
   if (reason === 'page') f.changePage();
   if (reason === 'stale') f.event({ type: 'browser.error', code: 'stale_page' });
   if (reason === 'connection') f.state({ status: 'reconnecting', browser: false, connectionId: 1 });
   await tick();
-  expect(screen.queryByRole('button', { name: /^Browser materials/ })).toBeNull();
+  expect(screen.queryByText('Console failure')).toBeNull();
+  expect(screen.queryByRole('status', { name: 'Recording Console / Network' })).toBeNull();
   expect(screen.queryByRole('button', { name: /1 annotation/ }) === null).toBe(reason === 'connection');
   expect(f.onDraftAttachments).not.toHaveBeenCalled();
 });

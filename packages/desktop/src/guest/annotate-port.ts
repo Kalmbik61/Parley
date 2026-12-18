@@ -1,10 +1,13 @@
 /**
- * Страница для общего лотка меток (G50a): то, что у владельца делает `ParleyBridge`, у участника — сообщения `browser.*`.
+ * Страница для общих лотка меток и панели Console | Network (G50a, G50b): то, что у владельца делает `ParleyBridge`, у
+ * участника — сообщения `browser.*`.
  * Жест по кадру шлёт `GuestBrowser` (`browser.mark`), ответ приходит сюда и достаётся ожидающему `annotateStart`.
  */
 import type { GuestBrowserEvent } from '@parley/protocol/remote';
+import type { ResponseBody } from '../shared/browser-devtools.js';
 import type { AnnotationPick, AnnotationPosition } from '../shared/browser-types.js';
 import type { AnnotateBridge } from '../renderer/browser/annotate/use-annotate-mode.js';
+import type { DevtoolsBridge } from '../renderer/browser/devtools/RequestDetails.js';
 import type { GuestAdapter, GuestFramePayload } from './platform.js';
 
 const REPLY_MS = 10_000;
@@ -12,6 +15,7 @@ type Geometry = { pageId: string; geometryId: string };
 const same = (a: Geometry, b: Geometry) => a.pageId === b.pageId && a.geometryId === b.geometryId;
 
 export interface GuestAnnotatePort extends AnnotateBridge {
+  browser: AnnotateBridge['browser'] & DevtoolsBridge['browser'];
   /** Подписка на ответы и кадры; отписка отпускает всё ожидающее. */
   connect(): () => void;
   /** Кадр последнего `annotateCapture`: метки перерисовки на нём уже стоят. */
@@ -28,6 +32,7 @@ export function createGuestAnnotatePort(options: {
   let seq = 0;
   let waiter: ((pick: AnnotationPick | null) => void) | null = null;
   const syncs = new Map<number, (positions: AnnotationPosition[] | null) => void>();
+  const bodies = new Map<number, (body: ResponseBody | null) => void>();
   let synced: { geometry: Geometry; frameSeq: number; positions: AnnotationPosition[] } | null = null;
   let latest: GuestFramePayload | null = null;
   let captured: GuestFramePayload | null = null;
@@ -40,10 +45,12 @@ export function createGuestAnnotatePort(options: {
   };
   const failSyncs = () => {
     for (const finish of [...syncs.values()]) finish(null);
+    for (const finish of [...bodies.values()]) finish(null);
   };
   const receive = (message: GuestBrowserEvent) => {
     if (message.type === 'browser.error') failSyncs();
     const page = options.page();
+    if (message.type === 'browser.bodied') bodies.get(message.seq)?.(message.body);
     if (message.type === 'browser.marked') {
       // Пустое место — режим ждёт дальше; выбор Select разбирает панель.
       if (!page || !same(page, message) || message.target === null || message.target.kind === 'select') return;
@@ -115,6 +122,20 @@ export function createGuestAnnotatePort(options: {
         });
         return { path: captured ? 'browser-screenshot.png' : null };
       },
+      responseBody: (_id, entryId) => new Promise(resolve => {
+        const page = options.page();
+        if (!page) { resolve(null); return; }
+        const current = ++seq;
+        const finish = (body: ResponseBody | null) => {
+          clearTimeout(timer);
+          bodies.delete(current);
+          resolve(body);
+        };
+        const timer = setTimeout(() => finish(null), REPLY_MS);
+        bodies.set(current, finish);
+        try { adapter.send({ type: 'browser.body', pageId: page.pageId, geometryId: page.geometryId, seq: current, entryId }); }
+        catch { finish(null); }
+      }),
     },
   };
 }

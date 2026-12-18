@@ -70,17 +70,41 @@ async function browserMaterial(demo: Awaited<ReturnType<typeof startGuestDemo>>)
   }
   await select.click();
   await expect.poll(highlight).toBeNull();
-  await tools.getByRole('button', { name: 'Console / Network', exact: true }).click();
+  // Панель Console | Network — та же, что у владельца: записи после «Записать», «Add to chat» строки и запроса.
+  const diagnostics = tools.getByRole('button', { name: 'Console / Network', exact: true });
+  await diagnostics.click();
+  const panel = context.getByTestId('devtools-panel');
+  await expect(panel.locator('[data-console-row], [data-network-row]')).toHaveCount(0);
   await context.getByRole('button', { name: 'Записать Console / Network', exact: true }).click();
+  await expect(context.getByRole('button', { name: 'Остановить запись', exact: true })).toBeVisible();
   await clickSite('#save');
-  await context.getByRole('tab', { name: /^Network \(/ }).click();
-  const request = context.getByRole('checkbox', { name: /network POST 500 .*https:\/\/shop\.example\.test\/api\/profile/ });
-  await expect(request).toBeVisible({ timeout: 15_000 });
-  await request.check();
-  await context.getByRole('checkbox', { name: /^Включить тело / }).check();
-  await context.getByRole('tab', { name: /^Console \(/ }).click();
-  await context.getByRole('checkbox', { name: /console .*DEMO-SAVE-500.*demo-safe-label/ }).check();
-  await context.getByRole('button', { name: 'Закрыть диагностику', exact: true }).click();
+  const consoleRow = panel.locator('[data-console-row]').filter({ hasText: 'DEMO-SAVE-500: ошибка POST' });
+  await expect(consoleRow).toBeVisible({ timeout: 15_000 });
+  await panel.getByRole('tab', { name: /^(Network|Сеть)$/ }).click();
+  const request = panel.locator('[data-network-row]').filter({ hasText: '/api/profile' });
+  await expect(request).toContainText('500', { timeout: 15_000 });
+  await request.click();
+  const details = panel.getByTestId('request-details');
+  await expect(details).toContainText(CABINET_ORIGIN + '/api/profile');
+  await expect(details).not.toContainText('synthetic-demo-token');
+  await details.getByRole('tab').nth(2).click();
+  await expect(details.getByTestId('response-body')).toContainText('synthetic_save_failure', { timeout: 15_000 });
+  const shots = process.env.PARLEY_GUEST_SHOTS ?? test.info().outputPath();
+  const viewport = guest.viewportSize();
+  for (const size of [{ width: 1280, height: 900 }, { width: 800, height: 600 }]) {
+    await guest.setViewportSize(size);
+    await expect(details).toBeVisible();
+    await guest.screenshot({ path: path.join(shots, `network-${size.width}x${size.height}.png`) });
+  }
+  if (viewport) await guest.setViewportSize(viewport);
+  await details.getByRole('button', { name: /^(Add to chat|Добавить в чат)$/ }).click();
+  await expect(guest.getByRole('button', { name: /^Предпросмотр request-.*\.md$/ })).toBeVisible();
+  await panel.getByRole('tab', { name: /^(Console|Консоль)$/ }).click();
+  await consoleRow.hover();
+  await consoleRow.getByRole('button', { name: /^(Add to chat|Добавить в чат)$/ }).click();
+  await expect(guest.getByRole('button', { name: /^Предпросмотр console-.*\.md$/ })).toBeVisible();
+  await diagnostics.click();
+  await expect(panel).toHaveCount(0);
   await tools.getByRole('button', { name: 'Аннотации', exact: true }).click();
   await clickSite('#save');
   const comment = guest.getByRole('textbox', { name: 'Комментарий к аннотации 1', exact: true });
@@ -89,11 +113,6 @@ async function browserMaterial(demo: Awaited<ReturnType<typeof startGuestDemo>>)
   await guest.getByRole('button', { name: 'Добавить в чат', exact: true }).click();
   await expect(guest.getByRole('button', { name: /^Предпросмотр annotations-.*\.md$/ })).toBeVisible();
   await expect(guest.getByRole('button', { name: 'Предпросмотр browser-screenshot.png', exact: true })).toBeVisible();
-  // Записи Console / Network — прежним материалом; снимок уже есть у аннотаций.
-  await tools.getByRole('button', { name: /^Материалы браузера \(/ }).click();
-  await context.getByRole('checkbox', { name: 'Включить снимок', exact: true }).uncheck();
-  await context.getByRole('button', { name: 'Добавить в чат', exact: true }).click();
-  await expect(guest.getByRole('button', { name: 'Предпросмотр browser-material.md', exact: true })).toBeVisible();
 }
 
 for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: 'planner', browser: false }, { role: 'debugger', browser: true }] as const) {
@@ -180,14 +199,18 @@ for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: '
         if (history.type !== 'chat.history') throw new Error('Shared history is unavailable');
         const reports = history.messages.filter(message => message.author.kind === 'guest' && message.text === question);
         expect(reports).toHaveLength(1);
-        expect(reports[0]!.attachmentIds).toHaveLength(3);
+        expect(reports[0]!.attachmentIds).toHaveLength(4);
         const files = createGuestAttachments(message => demo.stand.rpc('guest.chat.request', { ref, message }));
         const materials = await Promise.all(reports[0]!.attachmentIds.map(id => files.get(id)));
-        const [annotations, diagnostics] = materials.filter(value => value.mime === 'text/plain');
+        const markdown = materials.filter(value => value.mime === 'text/plain').map(value => ({ screenshotId: value.screenshotId, text: new TextDecoder().decode(value.data) }));
+        const annotations = markdown.find(value => value.screenshotId !== undefined)!;
         const screenshot = materials.find(value => value.mime === 'image/png')!;
-        expect(annotations!.screenshotId).toBe(screenshot.attachmentId);
-        const text = new TextDecoder().decode(annotations!.data) + new TextDecoder().decode(diagnostics!.data);
-        expect(text).toContain('POST ' + CABINET_ORIGIN + '/api/profile 500');
+        expect(annotations.screenshotId).toBe(screenshot.attachmentId);
+        const text = markdown.map(value => value.text).join('\n');
+        expect(text).toContain('# Console message');
+        expect(text).toContain('synthetic_save_failure');
+        expect(text).toContain('POST ' + CABINET_ORIGIN + '/api/profile');
+        expect(text).toContain('Status: 500 Internal Server Error');
         expect(text).toContain('DEMO-SAVE-500');
         expect(text).toContain('demo-safe-label');
         expect(text).toContain('Synthetic save failure annotation');
@@ -195,7 +218,7 @@ for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: '
         expect(text).not.toContain('synthetic-demo-token');
         expect(text).not.toContain('guest_demo_login');
         expect([...screenshot.data.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
-        for (const log of [ownerLog, guestLog]) await expect(log.locator('[data-author="guest"]').filter({ hasText: question }).getByRole('button', { name: /^(Attachment|Вложение) / })).toHaveCount(3);
+        for (const log of [ownerLog, guestLog]) await expect(log.locator('[data-author="guest"]').filter({ hasText: question }).getByRole('button', { name: /^(Attachment|Вложение) / })).toHaveCount(4);
       }
       for (const log of [ownerLog, guestLog]) await expect(log.locator('[data-author="agent"]').filter({ hasText: question })).toHaveCount(1, { timeout: 45_000 });
       await send(demo.guest.page, 'исправь tracked.txt');

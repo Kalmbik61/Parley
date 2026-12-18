@@ -64,6 +64,8 @@ export interface NetworkEntry {
   responseHeaders: Array<[string, string]>;
   hasPostData: boolean;
   postData: string | null;
+  /** Уже замаскировано main — записи участника гостевой сессии: вторая маска приняла бы обрезанный JSON за немаскируемый. */
+  masked?: true;
 }
 
 /** Упавший: ответ 4xx–5xx или отказ, кроме отмены. Для «Failed only», красного счётчика и агента (спека 3.4). */
@@ -91,6 +93,7 @@ export interface ResponseBody {
   text: string;
   base64: boolean;
   truncated: boolean;
+  masked?: true;
 }
 
 export type ViewportPreset = 'mobile-s' | 'mobile-m' | 'mobile-l' | 'tablet' | 'laptop' | 'desktop';

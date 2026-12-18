@@ -67,7 +67,7 @@ async function setup(signal?: AbortSignal, initial: string[] = [BROWSER.startUrl
   const inspector = {
     send: vi.fn<(id: number, method: string, params?: unknown) => Promise<unknown>>(async (_id, method) => method === 'Page.getLayoutMetrics'
       ? { cssLayoutViewport: { clientWidth: 390, clientHeight: 844 } } : {}),
-    startCapture: vi.fn(async () => {}), snapshot: vi.fn(() => null), onBatch: vi.fn(() => () => {}),
+    startCapture: vi.fn(async () => {}), snapshot: vi.fn(() => null), responseBody: vi.fn(async () => null), onBatch: vi.fn(() => () => {}),
   };
   const sinks: Array<(bytes: Buffer) => void> = [];
   const mirror = {

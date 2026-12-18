@@ -12,14 +12,21 @@ const commands = [
   { type: 'browser.emulate', ...geometry, mobile: true, width: 390, height: 844 },
   { type: 'browser.input', ...geometry, action: { kind: 'touch', phase: 'start', points: [{ id: 0, x: 12, y: 20 }] } },
   { type: 'browser.capture', ...geometry, enabled: true },
+  { type: 'browser.body', ...geometry, seq: 3, entryId: '1000.1' },
   { type: 'browser.unhover', ...geometry },
   { type: 'browser.mark', ...geometry, seq: 1, mode: 'annotate', x: 12, y: 20, toX: 40, toY: 60 },
   { type: 'browser.pins', ...geometry, seq: 2, pins: [{ n: 1, key: 'a7' }] },
   { type: 'browser.ack', ...geometry, seq: 1 },
 ];
 const page = { ...geometry, url: 'https://example.test/', title: 'Demo', error: null };
-const entry = { id: 'e1', kind: 'network', method: 'POST', url: 'https://example.test/api', status: 400, durationMs: 1.5, text: 'Failure', body: '{"synthetic":true}' };
-const diagnostics = { type: 'browser.diagnostics', ...geometry, entries: [entry], enabled: true };
+const entry = {
+  id: '1000.1', epoch: 1, ts: 1, method: 'POST', url: 'https://example.test/api', kind: 'fetch', status: 400, statusText: 'Bad Request', failure: null,
+  mimeType: 'application/json', encodedBytes: 20, durationMs: 1.5, fromCache: false, remoteAddress: null,
+  requestHeaders: [['Content-Type', 'application/json']], responseHeaders: [], hasPostData: true, postData: '{"synthetic":true}', masked: true,
+};
+const line = { id: 2, epoch: 1, ts: 1, level: 'error', origin: 'console', text: 'Synthetic error', location: { url: 'https://example.test/app.js', line: 3, column: 4 }, stack: [{ fn: 'save', url: 'https://example.test/app.js', line: 3, column: 4 }], count: 1 };
+const diagnostics = { type: 'browser.diagnostics', ...geometry, enabled: true, epoch: 1, console: [line], network: [entry] };
+const bodied = { type: 'browser.bodied', ...geometry, seq: 3, body: { text: '{}', base64: false, truncated: false, masked: true } };
 const viewport = { width: 800, height: 600, dpr: 2 };
 const data = { selector: '#submit', text: 'Submit', html: '<button id="submit">Submit</button>', styles: { color: 'rgb(0, 0, 0)' }, role: 'button', name: 'Submit', react: [{ name: 'SubmitButton', source: null, approx: false }] };
 const marked = { type: 'browser.marked', ...geometry, seq: 1, target: { kind: 'element', key: 'a7', ...data, anchor: { fx: 0.1, fy: 0.2 }, viewport } };
@@ -98,7 +105,7 @@ it('describes only pages in a bounded state and uses guest error codes', () => {
 });
 
 it('keeps diagnostics and mark replies separate from capture and mark commands', () => {
-  for (const event of [diagnostics, { ...diagnostics, entries: [{ id: 'e2', kind: 'console', text: 'Synthetic error' }] }, marked, ...targets, pinned]) {
+  for (const event of [diagnostics, { ...diagnostics, console: [], network: [] }, bodied, { ...bodied, body: null }, marked, ...targets, pinned]) {
     expect(remote.guestServerMessageSchema.parse(event)).toEqual(event);
     expect(remote.guestClientMessageSchema.safeParse(event).success).toBe(false);
     for (const field of ['pageId', 'geometryId']) {
@@ -108,12 +115,17 @@ it('keeps diagnostics and mark replies separate from capture and mark commands',
     }
   }
   for (const event of [
-    { ...diagnostics, entries: [{ ...entry, headers: { cookie: 'synthetic' } }] },
-    { ...diagnostics, entries: [{ ...entry, kind: 'cdp' }] },
-    { ...diagnostics, entries: [{ ...entry, status: 600 }] },
-    { ...diagnostics, entries: [{ ...entry, durationMs: -1 }] },
-    { ...diagnostics, entries: [{ ...entry, body: 'я'.repeat(remote.GUEST_TEXT_MAX_BYTES) }] },
-    { ...diagnostics, entries: Array(101).fill(entry) },
+    { ...diagnostics, network: [{ ...entry, cookies: 'synthetic' }] },
+    { ...diagnostics, network: [{ ...entry, masked: undefined }] },
+    { ...diagnostics, network: [{ ...entry, remoteAddress: '192.0.2.1' }] },
+    { ...diagnostics, network: [{ ...entry, kind: 'cdp' }] },
+    { ...diagnostics, network: [{ ...entry, status: 600 }] },
+    { ...diagnostics, network: [{ ...entry, durationMs: -1 }] },
+    { ...diagnostics, network: [{ ...entry, url: 'file:///synthetic' }] },
+    { ...diagnostics, network: [{ ...entry, postData: 'я'.repeat(remote.GUEST_TEXT_MAX_BYTES) }] },
+    { ...diagnostics, network: Array(101).fill(entry) },
+    { ...diagnostics, console: [{ ...line, location: { ...line.location, url: 'file:///synthetic' } }] },
+    { ...bodied, body: { ...bodied.body, masked: false } },
     { ...marked, target: { ...marked.target, key: 'b1' } },
     { ...marked, target: { ...marked.target, point: { x: 1, y: 1 } } },
     { ...marked, target: { ...marked.target, react: [{ name: 'A', source: '/synthetic/file.tsx', approx: false }] } },
@@ -125,9 +137,9 @@ it('keeps diagnostics and mark replies separate from capture and mark commands',
 });
 
 it('applies the JSON byte limit to diagnostics after escaping', () => {
-  const small = { ...diagnostics, entries: [{ id: 'e1', kind: 'console', text: '\u0000'.repeat(9000) }] };
+  const small = { ...diagnostics, network: [], console: [{ ...line, text: '\u0000'.repeat(9000) }] };
   expect(remote.guestServerMessageSchema.safeParse(small).success).toBe(true);
-  expect(remote.guestServerMessageSchema.safeParse({ ...small, entries: [...small.entries, ...small.entries] }).success).toBe(false);
+  expect(remote.guestServerMessageSchema.safeParse({ ...small, console: [...small.console, ...small.console] }).success).toBe(false);
 });
 
 it('exports browser-only command and non-frame event unions from the remote entry', () => {

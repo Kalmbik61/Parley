@@ -74,12 +74,28 @@ const markTarget = () => z.discriminatedUnion('kind', [
   // `rect` выбранного элемента — в долях вьюпорта: по нему участник вырезает снимок из своего кадра.
   z.strictObject({ kind: z.literal('select'), ...elementData(), rect: box, viewport }),
 ]);
-const diagnosticEntry = z.strictObject({
-  id: guestOpaqueIdSchema, kind: z.enum(['network', 'console']),
-  method: z.string().min(1).max(32).optional(), url: webUrl.optional(),
-  status: z.number().int().min(0).max(599).optional(),
-  durationMs: z.number().min(0).max(86400000).optional(), text: text.optional(), body: text.optional(),
+// Console и Network участника (G50b) — записи той же формы, что у владельца (`ConsoleEntry`, `NetworkEntry` Desktop),
+// но только уже замаскированные main: `masked` отличает их от записей окна владельца.
+const count = z.number().int().min(0).max(1e9);
+const stamp = z.number().min(0).max(1e15);
+const place = () => ({ url: webUrl, line: count, column: count });
+const headers = z.array(z.tuple([z.string().max(128), text])).max(32);
+const consoleEntry = z.strictObject({
+  id: count, epoch: count, ts: stamp, level: z.enum(['error', 'warning', 'info', 'debug']),
+  origin: z.enum(['console', 'exception', 'network', 'browser']), text, location: z.strictObject(place()).nullable(),
+  stack: z.array(z.strictObject({ fn: z.string().max(256), ...place() })).max(20), count,
 });
+const networkId = z.string().min(1).max(128);
+const networkEntry = z.strictObject({
+  id: networkId, epoch: count, ts: stamp, method: z.string().min(1).max(32), url: webUrl,
+  kind: z.enum(['document', 'fetch', 'xhr', 'script', 'stylesheet', 'image', 'font', 'media', 'websocket', 'other']),
+  status: z.number().int().min(0).max(599).nullable(), statusText: z.string().max(512),
+  failure: z.strictObject({ reason: z.enum(['net', 'cors', 'blocked', 'canceled']), text }).nullable(),
+  mimeType: z.string().max(128).nullable(), encodedBytes: stamp.nullable(), durationMs: stamp.nullable(), fromCache: z.boolean(),
+  remoteAddress: z.null(), requestHeaders: headers, responseHeaders: headers, hasPostData: z.boolean(), postData: text.nullable(),
+  masked: z.literal(true),
+});
+const responseBody = z.strictObject({ text, base64: z.boolean(), truncated: z.boolean(), masked: z.literal(true) });
 const attachment = { attachmentId: guestOpaqueIdSchema };
 const mime = z.enum(['image/png', 'image/jpeg', 'text/plain', 'application/json']);
 const input = z.discriminatedUnion('kind', [
@@ -126,6 +142,8 @@ export const guestClientMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('browser.mark'), ...geometry, seq, mode: pickMode, ...position, toX: coordinate, toY: coordinate }),
   z.strictObject({ type: z.literal('browser.pins'), ...geometry, seq, pins: z.array(z.strictObject({ n: pinNumber, key: pinKey })).max(20) }),
   z.strictObject({ type: z.literal('browser.capture'), ...geometry, enabled: z.boolean() }),
+  // Тело ответа записанного запроса — по клику участника, как у владельца.
+  z.strictObject({ type: z.literal('browser.body'), ...geometry, seq, entryId: networkId }),
   z.strictObject({ type: z.literal('browser.visibility'), visible: z.boolean() }),
   z.strictObject({ type: z.literal('browser.ack'), ...geometry, seq }),
 ]).refine(fitsPayload, 'Guest JSON payload exceeds 60000 bytes');
@@ -174,7 +192,9 @@ export const guestServerMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('browser.error'), code: guestErrorCodeSchema }),
   z.strictObject({ type: z.literal('browser.moved'), ...geometry, seq, rect: rect.nullable() }),
   // Capture and pick are explicit human actions; their replies stay bound to the displayed geometry.
-  z.strictObject({ type: z.literal('browser.diagnostics'), ...geometry, entries: z.array(diagnosticEntry).max(100), enabled: z.boolean() }),
+  // Пачка новых и изменившихся записей; участник складывает их по id.
+  z.strictObject({ type: z.literal('browser.diagnostics'), ...geometry, enabled: z.boolean(), epoch: count, console: z.array(consoleEntry).max(100), network: z.array(networkEntry).max(100) }),
+  z.strictObject({ type: z.literal('browser.bodied'), ...geometry, seq, body: responseBody.nullable() }),
   z.strictObject({ type: z.literal('browser.marked'), ...geometry, seq, target: markTarget().nullable() }),
   // Положения меток после перерисовки; `frameSeq` — первый кадр, на котором они уже стоят.
   z.strictObject({ type: z.literal('browser.pinned'), ...geometry, seq, frameSeq: seq, positions: z.array(z.strictObject({ n: pinNumber, rect: box.nullable() })).max(20) }),

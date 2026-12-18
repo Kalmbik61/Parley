@@ -2,7 +2,8 @@
 import type { WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { guestServerMessageSchema, type GuestBrowserEvent } from '@parley/protocol/remote';
-import type { DevtoolsBatch, DevtoolsSnapshot, NetworkEntry } from '../../shared/browser-devtools.js';
+import type { DevtoolsBatch, DevtoolsSnapshot, NetworkEntry, ResponseBody } from '../../shared/browser-devtools.js';
+import { requestContext } from '../../shared/context-markdown.js';
 import { createGuestContext } from './guest-context.js';
 import annotateScript from './guest-annotate.js?raw';
 import domScript from './guest-dom.js?raw';
@@ -11,6 +12,7 @@ import type { GuestInspector, GuestPage } from './guest-presenter.js';
 const geometry = { pageId: 'synthetic-page', geometryId: 'synthetic-geometry' };
 const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 const pending = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
+type Diagnostic = Extract<GuestBrowserEvent, { type: 'browser.diagnostics' }>;
 const live: Array<ReturnType<typeof createGuestContext>> = [];
 // jsdom держит один мир: глобальные имена скриптов меняются местами, а слушатели window общие, как у миров Chromium.
 const NAMES = ['__parleyAnnotate', '__parleyGuest', '__parleyGuestPick', '__parleyDom', '__parleyPickCancel'];
@@ -38,7 +40,7 @@ function setup() {
   const inspector = {
     startCapture: vi.fn(async () => {}), stopCapture: vi.fn(async () => {}),
     clear: vi.fn(() => { snapshot = { ...snapshot, console: [], network: [] }; }),
-    snapshot: vi.fn(() => snapshot), send: vi.fn(async () => ({})), onBatch: vi.fn((fn: (batch: DevtoolsBatch) => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; }),
+    snapshot: vi.fn(() => snapshot), send: vi.fn(async () => ({})), responseBody: vi.fn(async (): Promise<ResponseBody | null> => null), onBatch: vi.fn((fn: (batch: DevtoolsBatch) => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; }),
   };
   const execute = vi.fn(async (world: number, scripts: Array<{ code: string }>): Promise<unknown> => inWorld(world, scripts[0]!.code));
   const page = { id: geometry.pageId, contents: { id: 42, isDestroyed: () => false, executeJavaScriptInIsolatedWorld: execute } as unknown as WebContents } as GuestPage;
@@ -52,6 +54,17 @@ function setup() {
     move: (seq = 7, x = 40, y = 30, inspect: 'select' | 'annotate' = 'annotate') => context.command({ type: 'browser.move', ...geometry, seq, x, y, inspect }, target),
     pins: (pins: Array<{ n: number; key: string }>) => context.command({ type: 'browser.pins', ...geometry, seq: 4, pins }, target),
     marked: () => { const last = events.at(-1); return last?.type === 'browser.marked' ? last.target : undefined; },
+    /** Всё, что участник сложил бы по id из присланных пачек. */
+    logged: () => {
+      const console = new Map<number, Diagnostic['console'][number]>(), network = new Map<string, Diagnostic['network'][number]>();
+      for (const event of events) {
+        if (event.type !== 'browser.diagnostics') continue;
+        for (const entry of event.console) console.set(entry.id, entry);
+        for (const entry of event.network) network.set(entry.id, entry);
+      }
+      return { console: [...console.values()], network: [...network.values()] };
+    },
+    body: (entryId: string) => context.command({ type: 'browser.body', ...geometry, seq: 8, entryId }, target),
     batch: async (data: Partial<DevtoolsSnapshot>, webContentsId = 42) => {
       snapshot = { ...snapshot, ...data };
       for (const fn of listeners) fn({ ...snapshot, webContentsId, reset: false });
@@ -186,14 +199,16 @@ describe('guest context', () => {
     expect((t.marked() as { key: string }).key).toBe(`a${Number(first.key.slice(1)) + 1}`);
   });
 
+  const line = (id: number, text: string, count = 1) => ({ id, epoch: 1, ts: 1, level: 'error' as const, origin: 'console' as const, text, location: null, stack: [], count });
+
   it('участнику идут только записи после включения: журнал владельца не очищается и не выключается', async () => {
     const t = setup();
-    const line = (id: number, text: string, count = 1) => ({ id, epoch: 1, ts: 1, level: 'error' as const, origin: 'console' as const, text, location: null, stack: [], count });
-    await t.batch({ console: [line(1, 'owner history'), line(2, 'repeated')], network: [request({ id: 'owner-request' })] });
+    await t.batch({ console: [line(1, 'owner history'), line(2, 'repeated', 3)], network: [request({ id: 'owner-request' })] });
     await t.capture();
-    expect(t.events.at(-1)).toMatchObject({ enabled: true, entries: [] });
-    await t.batch({ console: [line(1, 'owner history'), line(2, 'repeated', 2), line(3, 'fresh')], network: [request({ id: 'owner-request' }), request({ id: 'new-request' })] });
-    expect(t.events.at(-1)).toMatchObject({ entries: [{ text: 'repeated' }, { text: 'fresh' }, { kind: 'network' }] });
+    expect(t.events.at(-1)).toMatchObject({ enabled: true, epoch: 1, console: [], network: [] });
+    expect(t.logged()).toEqual({ console: [], network: [] });
+    await t.batch({ console: [line(1, 'owner history'), line(2, 'repeated', 5), line(3, 'fresh')], network: [request({ id: 'owner-request' }), request({ id: 'new-request' })] });
+    expect(t.logged()).toMatchObject({ console: [{ text: 'repeated', count: 2 }, { text: 'fresh', count: 1 }], network: [{ id: 'new-request' }] });
     await t.capture(false);
     expect(t.inspector.clear).not.toHaveBeenCalled(); expect(t.inspector.stopCapture).not.toHaveBeenCalled();
   });
@@ -204,29 +219,99 @@ describe('guest context', () => {
     await t.capture();
     expect(t.inspector.startCapture).toHaveBeenCalledWith(42);
     await t.batch({ network: [request()] }, 999);
-    expect(t.events.flatMap(e => e.type === 'browser.diagnostics' ? e.entries : [])).toEqual([]);
+    expect(t.logged().network).toEqual([]);
     await t.batch({ network: [request()] });
-    expect(t.events.at(-1)).toMatchObject({ type: 'browser.diagnostics', ...geometry, enabled: true, entries: [{ kind: 'network', status: 500 }] });
+    expect(t.events.at(-1)).toMatchObject({ type: 'browser.diagnostics', ...geometry, enabled: true, network: [{ status: 500 }] });
+    // Без изменений участнику ничего не идёт.
+    const sent = t.events.length;
+    await t.batch({ network: [request()] });
+    expect(t.events).toHaveLength(sent);
     await t.capture(false);
     expect(t.listeners.size).toBe(0); expect(t.inspector.stopCapture).not.toHaveBeenCalled();
-    expect(t.events.at(-1)).toMatchObject({ type: 'browser.diagnostics', enabled: false, entries: [] });
+    expect(t.events.at(-1)).toMatchObject({ type: 'browser.diagnostics', enabled: false, console: [], network: [] });
   });
 
-  it('выдаёт завершённые записи с маской, без заголовков, адресных секретов и неизвестного тела', async () => {
+  it('маскирует записи той же формы, что у владельца: без секретных заголовков, query, адреса сервера и неизвестного тела', async () => {
     const t = setup(); await t.capture();
-    await t.batch({ console: [{ id: 1, epoch: 1, ts: 1, level: 'error', origin: 'console', text: 'Bearer console-secret https://site.example/?token=url-secret#fragment-secret', location: null, stack: [], count: 1 }], network: [
-      request(), request({ id: 'in-flight', status: null, durationMs: null }),
-      request({ id: 'unknown', requestHeaders: [['Content-Type', 'application/octet-stream']], postData: 'unknown-secret' }),
-      request({ id: 'broken', postData: '{"password":"broken-secret' }),
-    ] });
+    await t.batch({
+      console: [{
+        id: 1, epoch: 1, ts: 1, level: 'error', origin: 'console', count: 1,
+        text: 'Bearer console-secret https://site.example/?token=url-secret#fragment-secret',
+        location: { url: 'https://site.example/app.js?v=query-secret', line: 3, column: 4 },
+        stack: [{ fn: 'save', url: 'https://site.example/app.js?v=stack-secret', line: 3, column: 4 }, { fn: 'ext', url: 'file:///synthetic/secret.js', line: 1, column: 1 }],
+      }],
+      network: [
+        request({
+          requestHeaders: [['Content-Type', 'application/json'], ['Cookie', 'cookie-secret'], ['Authorization', 'auth-secret'], ['X-Api-Key', 'key-secret'], ['Referer', 'https://site.example/from?code=referer-secret']],
+          responseHeaders: [['Set-Cookie', 'response-cookie-secret'], ['Location', 'next?state=location-secret'], ['Server', 'synthetic']],
+        }),
+        request({ id: 'in-flight', status: null, durationMs: null }),
+        request({ id: 'unknown', requestHeaders: [['Content-Type', 'application/octet-stream']], postData: 'unknown-secret' }),
+        request({ id: 'broken', postData: '{"password":"broken-secret' }),
+      ],
+    });
+    const { console, network } = t.logged();
+    expect(console).toMatchObject([{
+      text: 'Bearer <redacted> https://site.example/', location: { url: 'https://site.example/app.js', line: 3 },
+      stack: [{ fn: 'save', url: 'https://site.example/app.js' }],
+    }]);
+    expect(network.map(value => value.id)).toEqual(['request', 'unknown', 'broken']);
+    expect(network[0]).toMatchObject({
+      url: 'https://site.example/api', remoteAddress: null, masked: true, postData: expect.stringContaining('<redacted>'),
+      requestHeaders: [['Content-Type', 'application/json'], ['Referer', 'https://site.example/from']],
+      responseHeaders: [['Location', 'next'], ['Server', 'synthetic']],
+    });
+    expect(network[1]!.postData).toContain('omitted'); expect(network[2]!.postData).toContain('omitted');
+    expect(JSON.stringify([console, network])).not.toMatch(/(?:query|hash|cookie|body|console|url|fragment|unknown|broken|auth|key|referer|location|stack)-secret|synthetic\/secret|192\.0\.2\.1/);
+  });
+
+  it('тело ответа — только записанного запроса и только JSON или форма с маской; чужой id не читается', async () => {
+    const t = setup();
+    await t.batch({ network: [request({ id: 'owner-request' })] });
+    await t.capture();
+    await t.batch({ network: [request({ id: 'owner-request' }), request({ id: 'mine', mimeType: 'application/json' }), request({ id: 'html', mimeType: 'text/html' })] });
+    const last = () => { const event = t.events.at(-1); return event?.type === 'browser.bodied' ? event.body : undefined; };
+    await t.body('owner-request');
+    expect(last()).toBeNull(); expect(t.inspector.responseBody).not.toHaveBeenCalled();
+    t.inspector.responseBody.mockResolvedValueOnce({ text: '{"error":"DEMO","token":"response-secret"}', base64: false, truncated: false });
+    await t.body('mine');
+    expect(t.inspector.responseBody).toHaveBeenLastCalledWith(42, 'mine', expect.any(Number));
+    expect(last()).toMatchObject({ text: expect.stringContaining('DEMO'), masked: true, truncated: false });
+    expect(JSON.stringify(last())).not.toContain('response-secret');
+    t.inspector.responseBody.mockResolvedValueOnce({ text: '<input value="field-secret">', base64: false, truncated: false });
+    await t.body('html');
+    expect(last()!.text).toContain('omitted'); expect(last()!.text).not.toContain('field-secret');
+    t.inspector.responseBody.mockResolvedValueOnce({ text: 'YmluYXJ5', base64: true, truncated: false });
+    await t.body('mine');
+    expect(last()).toMatchObject({ text: '', base64: true });
+    await t.capture(false);
+    await t.body('mine');
+    expect(last()).toBeNull();
+  });
+
+  it('отзыв допуска, пока читалось тело, не отдаёт участнику ничего', async () => {
+    const t = setup(); await t.capture();
+    await t.batch({ network: [request({ mimeType: 'application/json' })] });
+    const gate = pending<ResponseBody | null>(); t.inspector.responseBody.mockReturnValueOnce(gate.promise);
+    const asked = t.body('request'); await tick();
+    t.target.verify.mockResolvedValue(false);
+    t.events.length = 0;
+    gate.resolve({ text: '{"marker":"late"}', base64: false, truncated: false }); await asked;
+    expect(t.events).toEqual([]);
+  });
+
+  it('длинное JSON-тело обрезается до протокола и в файле чата остаётся замаскированным, а не пропадает', async () => {
+    const t = setup(); await t.capture();
+    await t.batch({ network: [request({ mimeType: 'application/json', postData: JSON.stringify({ password: 'long-secret', note: '😀'.repeat(10_000) }) })] });
+    t.inspector.responseBody.mockResolvedValueOnce({ text: JSON.stringify({ token: 'long-secret', rows: Array(3000).fill('row-value') }), base64: false, truncated: false });
+    await t.body('request');
     const event = t.events.at(-1)!;
-    expect(event).toMatchObject({ entries: [
-      { kind: 'console', text: 'Bearer <redacted> https://site.example/' },
-      { kind: 'network', url: 'https://site.example/api', body: expect.stringContaining('<redacted>') },
-      { kind: 'network', body: expect.stringContaining('omitted') },
-      { kind: 'network', body: expect.stringContaining('omitted') },
-    ] });
-    expect(JSON.stringify(event)).not.toMatch(/(?:query|hash|cookie|body|console|url|fragment|unknown|broken)-secret|Headers|in-flight/);
+    expect(event).toMatchObject({ body: { truncated: true } });
+    const entry = t.logged().network[0]!;
+    expect(Buffer.byteLength(entry.postData!)).toBeLessThanOrEqual(16 * 1024);
+    const built = requestContext({ pageUrl: 'https://site.example/', entry, responseBody: event.type === 'browser.bodied' ? event.body : null });
+    expect(built.markdown).toContain('row-value'); expect(built.markdown).toContain('😀');
+    expect(built.markdown).not.toContain('long-secret');
   });
 
   it.each(['disable', 'invalidate', 'dispose', 'revoke'] as const)('не выдаёт старую диагностику после await: %s', async mode => {
@@ -238,7 +323,7 @@ describe('guest context', () => {
     if (mode === 'invalidate') t.context.invalidate(geometry.pageId);
     if (mode === 'dispose') await t.context.dispose();
     gate.resolve(mode !== 'revoke'); await update; await tick();
-    expect(t.events.flatMap(e => e.type === 'browser.diagnostics' ? e.entries : [])).toEqual([]);
+    expect(t.logged().network).toEqual([]);
     if (mode !== 'disable') expect(t.listeners.size).toBe(0);
   });
 
@@ -251,13 +336,18 @@ describe('guest context', () => {
     expect(t.events.at(-1)).toMatchObject({ geometryId: next.geometryId, enabled: true });
   });
 
-  it('срезает уже очищенные записи до 60000 байт и отмечает срез', async () => {
+  it('раскладывает много записей по сообщениям до 60000 байт, ничего не теряя', async () => {
     const t = setup(); await t.capture();
-    await t.batch({ network: Array.from({ length: 150 }, (_, i) => request({ id: `r-${i}`, postData: JSON.stringify({ title: '😀'.repeat(3000), token: 'long-secret' }) })) });
-    const event = t.events.at(-1)!;
-    expect(Buffer.byteLength(JSON.stringify(event))).toBeLessThanOrEqual(60_000);
-    expect(JSON.stringify(event)).toContain('truncated'); expect(JSON.stringify(event)).not.toContain('long-secret');
-    expect(event.type === 'browser.diagnostics' && event.entries.length).toBeLessThanOrEqual(100);
+    await t.batch({ network: Array.from({ length: 250 }, (_, i) => request({ id: `r-${i}`, postData: JSON.stringify({ title: '😀'.repeat(300), token: 'long-secret' }) })) });
+    for (const event of t.events) expect(Buffer.byteLength(JSON.stringify(event))).toBeLessThanOrEqual(60_000);
+    expect(t.logged().network.map(value => value.id)).toEqual(Array.from({ length: 250 }, (_, i) => `r-${i}`));
+    expect(JSON.stringify(t.events)).not.toContain('long-secret');
+  });
+
+  it('запись с непомерными заголовками идёт без них, а не пропадает', async () => {
+    const t = setup(); await t.capture();
+    await t.batch({ network: [request({ requestHeaders: Array.from({ length: 32 }, (_, i): [string, string] => [`X-Big-${i}`, '😀'.repeat(400)]), responseHeaders: Array.from({ length: 32 }, (_, i): [string, string] => [`X-More-${i}`, '😀'.repeat(400)]) })] });
+    expect(t.logged().network).toMatchObject([{ id: 'request', requestHeaders: [], responseHeaders: [] }]);
   });
 
   it('неудача старого включения не выключает новую геометрию', async () => {
@@ -269,18 +359,17 @@ describe('guest context', () => {
     reject(new Error('old synthetic failure')); await old;
     expect(t.listeners.size).toBe(1);
     await t.batch({ network: [request()] });
-    expect(t.events.at(-1)).toMatchObject({ geometryId: next.geometryId, entries: [{ kind: 'network' }] });
+    expect(t.events.at(-1)).toMatchObject({ geometryId: next.geometryId, network: [{ id: 'request' }] });
   });
 
-  it('полное JSON и форма маскируются; обрезанное/неизвестное тело не передаётся', async () => {
+  it('тело формы маскируется; обрезанное источником не передаётся', async () => {
     const t = setup(); await t.capture();
     await t.batch({ network: [
       request({ id: 'form', requestHeaders: [['Content-Type', 'application/x-www-form-urlencoded']], postData: 'title=demo&%70assword=form-secret' }),
       request({ id: 'encoded', requestHeaders: [], postData: 'token=encoded-secret&title=demo' }),
       request({ id: 'large', postData: JSON.stringify({ password: 'boundary-secret', title: 'x'.repeat(65_536) }) }),
     ] });
-    const result = t.events.at(-1)!;
-    expect(result).toMatchObject({ entries: [{ body: expect.stringContaining('title=demo') }, { body: expect.stringContaining('<redacted>') }, { body: expect.stringContaining('omitted') }] });
-    expect(JSON.stringify(result)).not.toMatch(/form-secret|encoded-secret|boundary-secret/);
+    expect(t.logged().network).toMatchObject([{ postData: expect.stringContaining('title=demo') }, { postData: expect.stringContaining('<redacted>') }, { postData: expect.stringContaining('omitted') }]);
+    expect(JSON.stringify(t.events)).not.toMatch(/form-secret|encoded-secret|boundary-secret/);
   });
 });

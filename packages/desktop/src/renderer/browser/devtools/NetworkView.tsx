@@ -11,13 +11,12 @@
  */
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useMemo, useRef, type CSSProperties } from 'react';
-import type { ParleyBridge } from '../../../shared/bridge.js';
 import { isFailed, type NetworkEntry } from '../../../shared/browser-devtools.js';
 import { S } from '../../../shared/strings.js';
 import { cn } from '../../lib/cn.js';
 import { FilterInput, FilterToggle } from './controls.js';
 import { nameParts, sizeText, statusCell } from './format.js';
-import { RequestDetails } from './RequestDetails.js';
+import { RequestDetails, type DevtoolsBridge } from './RequestDetails.js';
 import { EMPTY_DEVTOOLS, useDevtoolsStore, visibleNetwork, type NetworkFilter } from './store.js';
 
 const FILTERS: readonly NetworkFilter[] = ['all', 'fetch', 'doc', 'js', 'css', 'img', 'other'];
@@ -78,7 +77,7 @@ export interface NetworkViewProps {
   /** Адрес страницы вкладки: у запросов её origin хост в Name не пишется. */
   pageUrl: string;
   webContentsId: number | null;
-  bridge: ParleyBridge;
+  bridge: DevtoolsBridge;
   /** Узкая панель: детали — поверх списка (спека 4.4). */
   narrow: boolean;
   /** Тесная панель (уже ~480 px): столбцы Status | Name | Size (раздел 4.11). */

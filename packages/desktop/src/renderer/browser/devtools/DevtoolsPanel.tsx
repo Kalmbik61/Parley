@@ -7,8 +7,7 @@
  * - «Add errors to chat» и «Add to chat» строк и запросов — слоты этапа B.
  */
 import { Ban, X } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
-import type { ParleyBridge } from '../../../shared/bridge.js';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { ConsoleEntry, NetworkEntry } from '../../../shared/browser-devtools.js';
 import { S } from '../../../shared/strings.js';
 import { DEVTOOLS_PANEL } from '../../../shared/ui-types.js';
@@ -17,6 +16,7 @@ import { ConsoleView } from './ConsoleView.js';
 import { FilterToggle, PanelIconButton } from './controls.js';
 import { HeightResizer } from './HeightResizer.js';
 import { NetworkView } from './NetworkView.js';
+import type { DevtoolsBridge } from './RequestDetails.js';
 import { devtoolsCounters, EMPTY_DEVTOOLS, useDevtoolsStore } from './store.js';
 
 /** Уже этой ширины детали запроса ложатся поверх списка (спека 4.4). */
@@ -30,7 +30,7 @@ export interface DevtoolsPanelProps {
   tabId: string;
   webContentsId: number | null;
   pageUrl: string;
-  bridge: ParleyBridge;
+  bridge: DevtoolsBridge;
   /** Высота в пределах (`stage.ts#panelHeight`). */
   height: number;
   maxHeight: number;
@@ -43,6 +43,10 @@ export interface DevtoolsPanelProps {
   onAddConsoleToChat?: ((entry: ConsoleEntry) => void) | undefined;
   onAddRequestToChat?: ((entry: NetworkEntry) => void) | undefined;
   onAddErrorsToChat?: (() => void) | undefined;
+  /** Свои кнопки шапки перед «Clear»: у участника гостевой сессии — «Record». */
+  headerActions?: ReactNode;
+  /** false — без «Preserve log»: у участника запись кончается вместе со страницей. */
+  preserveToggle?: boolean;
 }
 
 export function DevtoolsPanel(props: DevtoolsPanelProps): JSX.Element {
@@ -112,12 +116,15 @@ export function DevtoolsPanel(props: DevtoolsPanelProps): JSX.Element {
                 {S.browser.devtools.addErrorsToChat}
               </button>
             ) : null}
-            <FilterToggle
-              pressed={tab.preserve}
-              onClick={() => store.patch(tabId, { preserve: !tab.preserve })}
-            >
-              {S.browser.devtools.preserveLog}
-            </FilterToggle>
+            {props.preserveToggle === false ? null : (
+              <FilterToggle
+                pressed={tab.preserve}
+                onClick={() => store.patch(tabId, { preserve: !tab.preserve })}
+              >
+                {S.browser.devtools.preserveLog}
+              </FilterToggle>
+            )}
+            {props.headerActions}
             <PanelIconButton label={S.browser.devtools.clear} onClick={() => props.onClear()}>
               <Ban className="size-3" aria-hidden="true" />
             </PanelIconButton>

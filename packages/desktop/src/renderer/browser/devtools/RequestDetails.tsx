@@ -85,10 +85,13 @@ function ResponseView({ entry, body }: { entry: NetworkEntry; body: ResponseBody
   );
 }
 
+/** Всё, что панели нужно от моста: у владельца это `ParleyBridge`, у участника гостевой сессии — сообщения `browser.*`. */
+export type DevtoolsBridge = { browser: Pick<ParleyBridge['browser'], 'responseBody'> };
+
 export interface RequestDetailsProps {
   entry: NetworkEntry;
   webContentsId: number | null;
-  bridge: ParleyBridge;
+  bridge: DevtoolsBridge;
   onClose(): void;
   /** «Add to chat» запроса — этап B (спека 4.4, 4.5); нет колбэка — нет кнопки. */
   onAddToChat?: ((entry: NetworkEntry) => void) | undefined;
@@ -148,7 +151,8 @@ export function RequestDetails({ entry, webContentsId, bridge, onClose, onAddToC
         }}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <div className="flex h-7 shrink-0 items-center gap-1 border-b border-border px-1.5">
+        {/* Узкая панель: кнопки переносятся строкой ниже, а не уходят за край. */}
+        <div className="flex min-h-7 shrink-0 flex-wrap items-center gap-1 border-b border-border px-1.5 py-0.5">
           <TabsList className="h-6 p-0.5">
             <TabsTrigger value="headers" className={TRIGGER}>
               {details.headers}

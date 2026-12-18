@@ -34,13 +34,13 @@ export interface GuestContextTarget {
   refresh(): Promise<number>;
 }
 export interface GuestContextHandler {
-  command(msg: Extract<GuestBrowserCommand, { type: 'browser.capture' | 'browser.move' | 'browser.unhover' | 'browser.mark' | 'browser.pins' }>, target: GuestContextTarget): void | Promise<void>;
+  command(msg: Extract<GuestBrowserCommand, { type: 'browser.capture' | 'browser.body' | 'browser.move' | 'browser.unhover' | 'browser.mark' | 'browser.pins' }>, target: GuestContextTarget): void | Promise<void>;
   invalidate(pageId: string): void;
   dispose(): void | Promise<void>;
 }
 
 /** Общий инспектор main: участнику не нужны ни подключение, ни произвольные скрипты. */
-export type GuestInspector = Pick<Inspector, 'send' | 'startCapture' | 'snapshot' | 'onBatch'>;
+export type GuestInspector = Pick<Inspector, 'send' | 'startCapture' | 'snapshot' | 'responseBody' | 'onBatch'>;
 
 const VERIFY_MS = 2_000;
 const COMMAND_MS = 10_000;
@@ -418,7 +418,7 @@ export async function createGuestPresenter(options: {
     switch (msg.type) {
       case 'browser.input': await page.input.send(msg.action, () => authorize(e, msg.geometryId)); break;
       case 'browser.find': if (msg.text) page.contents.findInPage(msg.text, { forward: msg.forward }); else page.contents.stopFindInPage('clearSelection'); break;
-      case 'browser.capture': case 'browser.move': case 'browser.unhover': case 'browser.mark': case 'browser.pins':
+      case 'browser.capture': case 'browser.body': case 'browser.move': case 'browser.unhover': case 'browser.mark': case 'browser.pins':
         if (msg.type === 'browser.mark' && (Math.max(msg.x, msg.toX) >= e.size.width || Math.max(msg.y, msg.toY) >= e.size.height)) { error('bad_request'); break; }
         if (msg.type === 'browser.move') {
           if (msg.x >= e.size.width || msg.y >= e.size.height) { error('bad_request'); break; }

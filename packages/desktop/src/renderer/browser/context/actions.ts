@@ -5,7 +5,6 @@
  * читается в момент клика (`responseBody`): Chromium мог его уже вытеснить — тогда в файле пометка.
  */
 
-import type { ParleyBridge } from '../../../shared/bridge.js';
 import { isFailed, type ConsoleEntry, type NetworkEntry } from '../../../shared/browser-devtools.js';
 import {
   consoleContext,
@@ -15,6 +14,7 @@ import {
   type BuiltContext,
   type ElementContextInput,
 } from '../../../shared/context-markdown.js';
+import type { DevtoolsBridge } from '../devtools/RequestDetails.js';
 import type { TabDevtools } from '../devtools/store.js';
 import type { ContextDraft, Delivered } from './deliver.js';
 
@@ -26,7 +26,7 @@ export interface PageContextActions {
 }
 
 export interface PageContextDeps {
-  bridge: ParleyBridge;
+  bridge: DevtoolsBridge;
   /** Гость вкладки сейчас; `null` — страницы нет. */
   webContentsId(): number | null;
   /** Адрес страницы сейчас (`TabSpec.url`). */

@@ -3,7 +3,6 @@
  * общий с окном владельца, поэтому журнал здесь не очищается и запись не выключается — участнику идут только записи,
  * появившиеся после его включения.
  */
-import { randomUUID } from 'node:crypto';
 import type { WebContents } from 'electron';
 import { guestClientMessageSchema, guestServerMessageSchema, type GuestBrowserCommand, type GuestBrowserEvent } from '@parley/protocol/remote';
 import annotateScript from './guest-annotate.js?raw';
@@ -14,8 +13,8 @@ import { GUEST_WORLD_ID, PICK_LIMITS, validatePick } from './design-mode.js';
 import { elementInfo, withTimeout, type ElementInfo } from './element-info.js';
 import { cutCodePoints, documentPoint, finite, type Point } from './guest-data.js';
 import type { GuestContextHandler, GuestContextTarget, GuestInspector, GuestPage } from './guest-presenter.js';
-import { DEVTOOLS_LIMITS, type NetworkEntry } from '../../shared/browser-devtools.js';
-import { redactBody, redactSecretsInText, unmaskableJson } from '../../shared/redact.js';
+import { DEVTOOLS_LIMITS, type ConsoleEntry, type NetworkEntry, type ResponseBody } from '../../shared/browser-devtools.js';
+import { isSecretName, redactBody, redactSecretsInText, unmaskableJson } from '../../shared/redact.js';
 
 /** Номера и рамки участника — своим цветом: у владельца они #f59e0b, у Select #3b82f6. */
 const GUEST_MARK_COLOR = '#7c3aed';
@@ -28,9 +27,12 @@ const UNHOVER = 'globalThis.__parleyAnnotate?.unhover(), globalThis.__parleyGues
 type Mark = Extract<GuestBrowserEvent, { type: 'browser.marked' }>['target'];
 type MarkCommand = Extract<GuestBrowserCommand, { type: 'browser.move' | 'browser.unhover' | 'browser.mark' | 'browser.pins' }>;
 type Diagnostic = Extract<GuestBrowserEvent, { type: 'browser.diagnostics' }>;
-type Entry = Diagnostic['entries'][number];
+type SentConsole = Diagnostic['console'][number];
+type SentNetwork = Diagnostic['network'][number];
 const OMITTED = '[body omitted: unsupported, unavailable or incomplete]';
 const TRUNCATED = '[truncated]';
+/** Тело в одном сообщении: предел строки протокола — 16 КиБ, с запасом на пометку обрезки. */
+const BODY_BYTES = 15_000;
 
 function clipped(text: string, limit: number): string {
   const result = cutCodePoints(text.replace(/[\uD800-\uDFFF]/gu, '\uFFFD'), limit);
@@ -54,16 +56,67 @@ function safeText(value: string, limit = 2000): string {
     .replace(/(^|[\s'"`(])(\/[^\s'"`<>?#]*)(?:[?#](?:<redacted>|[^\s'"`<>])*)/g, '$1$2'), limit);
 }
 
-function requestBody(entry: NetworkEntry): string | undefined {
-  if (!entry.hasPostData) return undefined;
-  const body = entry.postData;
-  const mime = entry.requestHeaders.find(([name]) => name.toLowerCase() === 'content-type')?.[1] ?? null;
-  if (body === null || body.length >= DEVTOOLS_LIMITS.postData || unmaskableJson(body, mime)) return OMITTED;
+/** `clipped` по байтам: строка протокола считает UTF-8, а не символы. */
+function fit(value: string, bytes = BODY_BYTES): string {
+  let limit = bytes;
+  let result = clipped(value, limit);
+  while (Buffer.byteLength(result) > bytes + TRUNCATED.length) { limit = Math.floor(limit / 2); result = clipped(value, limit); }
+  return result;
+}
+
+/** Тело запроса или ответа участнику: только JSON и формы — их значения секретных полей маска видит; прочее не идёт. */
+function maskedBody(body: string, mime: string | null): string {
+  if (unmaskableJson(body, mime)) return OMITTED;
   const json = /^\s*[[{]/.test(body) || (mime !== null && /json/i.test(mime));
   const form = (mime !== null && /^application\/x-www-form-urlencoded(?:\s*;|$)/i.test(mime)) ||
     ((mime === null || /^text\/plain(?:\s*;|$)/i.test(mime)) && /^[^=&\s]+=[^&\s]*(&[^=&\s]+=[^&\s]*)*$/.test(body));
   if (!json && !form) return OMITTED;
-  return safeText(redactBody(body, mime), 8000);
+  return fit(safeText(redactBody(body, mime), BODY_BYTES));
+}
+
+const contentType = (headers: NetworkEntry['requestHeaders']) => headers.find(([name]) => name.toLowerCase() === 'content-type')?.[1] ?? null;
+
+/** Без cookies, авторизации и прочих секретных заголовков; у остальных значений — без query и локальных адресов. */
+function safeHeaders(headers: NetworkEntry['requestHeaders']): SentNetwork['requestHeaders'] {
+  return headers.filter(([name]) => !isSecretName(name)).slice(0, 32).map(([name, value]) => {
+    const plain = /^(?:referer|location|content-location)$/i.test(name) ? value.split(/[?#]/)[0]! : value;
+    return [clipped(name, 100), fit(safeText(plain, 500), 1000)];
+  });
+}
+
+function safePlace(place: { url: string; line: number; column: number }): { url: string; line: number; column: number } | null {
+  const url = safeUrl(place.url);
+  return url && url.length <= 4096 ? { url, line: Math.max(0, place.line), column: Math.max(0, place.column) } : null;
+}
+
+function safeConsole(entry: ConsoleEntry, count: number): SentConsole {
+  return {
+    id: entry.id, epoch: entry.epoch, ts: entry.ts, level: entry.level, origin: entry.origin,
+    text: fit(safeText(entry.text, 4000), 8000), location: entry.location && safePlace(entry.location), count,
+    stack: entry.stack.slice(0, DEVTOOLS_LIMITS.stackFrames).flatMap(frame => {
+      const place = safePlace(frame);
+      return place ? [{ fn: clipped(safeText(frame.fn, 200), 200), ...place }] : [];
+    }),
+  };
+}
+
+function safeNetwork(entry: NetworkEntry): SentNetwork | null {
+  const url = safeUrl(entry.url);
+  if (!url || url.length > 4096) return null;
+  const body = entry.postData;
+  return {
+    id: entry.id, epoch: entry.epoch, ts: entry.ts, method: clipped(entry.method, 20), url, kind: entry.kind,
+    status: entry.status, statusText: clipped(safeText(entry.statusText, 200), 200),
+    failure: entry.failure && { reason: entry.failure.reason, text: fit(safeText(entry.failure.text, 500), 1000) },
+    mimeType: entry.mimeType === null ? null : clipped(entry.mimeType, 100),
+    encodedBytes: entry.encodedBytes, durationMs: entry.durationMs, fromCache: entry.fromCache,
+    // Адрес сервера — сеть компьютера владельца.
+    remoteAddress: null,
+    requestHeaders: safeHeaders(entry.requestHeaders), responseHeaders: safeHeaders(entry.responseHeaders),
+    hasPostData: entry.hasPostData,
+    postData: !entry.hasPostData ? null : body === null || body.length >= DEVTOOLS_LIMITS.postData ? OMITTED : maskedBody(body, contentType(entry.requestHeaders)),
+    masked: true,
+  };
 }
 
 interface State {
@@ -72,7 +125,8 @@ interface State {
   remove: (() => void) | undefined;
   busy: boolean;
   dirty: boolean;
-  ids: Map<string, string>;
+  /** Отданные участнику записи: ключ — запись, значение — её вид на момент отправки. Тело ответа — только у них. */
+  sent: Map<string, string>;
   /** Записи, бывшие в журнале до включения: ключ — запись, значение — сколько раз она повторилась. */
   before: Map<string, number>;
 }
@@ -98,7 +152,7 @@ export function createGuestContext(options: {
   const invalidate = (pageId: string) => {
     const s = states.get(pageId);
     if (!s) return;
-    states.delete(pageId); s.enabled = false; s.remove?.(); s.ids.clear(); s.before.clear();
+    states.delete(pageId); s.enabled = false; s.remove?.(); s.sent.clear(); s.before.clear();
     // Подсветка под курсором участника не остаётся на странице, которую он уже не ведёт.
     if (touched.has(s.target.page.contents)) void run(s.target.page.contents, UNHOVER);
   };
@@ -114,45 +168,45 @@ export function createGuestContext(options: {
     const parsed = guestServerMessageSchema.safeParse(value);
     if (parsed.success) options.emit(parsed.data as GuestBrowserEvent);
   };
-  const diagnostics = (s: State): Diagnostic => {
-    const entries: Entry[] = [];
-    let truncated = false;
-    const message: Diagnostic = { type: 'browser.diagnostics', pageId: s.target.page.id, geometryId: s.target.geometryId, enabled: true, entries };
+  /** Новые и изменившиеся записи после включения — сообщениями не длиннее предела протокола. */
+  const diagnostics = (s: State): Diagnostic[] => {
     const snapshot = inspector.snapshot(s.target.page.contents.id);
-    const seen = new Set<string>();
-    const id = (key: string) => {
-      seen.add(key);
-      let value = s.ids.get(key);
-      if (!value) { value = randomUUID(); s.ids.set(key, value); }
-      return value;
+    const empty = (): Diagnostic => ({ type: 'browser.diagnostics', pageId: s.target.page.id, geometryId: s.target.geometryId, enabled: true, epoch: snapshot?.epoch ?? 0, console: [], network: [] });
+    const messages = [empty()];
+    const add = <K extends 'console' | 'network'>(kind: K, entry: Diagnostic[K][number]) => {
+      let message = messages.at(-1)!;
+      (message[kind] as unknown[]).push(entry);
+      if (guestServerMessageSchema.safeParse(message).success) return;
+      message[kind].pop();
+      message = empty();
+      (message[kind] as unknown[]).push(entry);
+      // Запись, которая не влезает и одна, не идёт вовсе: пустую пачку она не займёт.
+      if (guestServerMessageSchema.safeParse(message).success) messages.push(message);
     };
-    const add = (entry: Entry) => {
-      if (entries.length >= 99) { truncated = true; return; }
-      entries.push(entry);
-      if (!guestServerMessageSchema.safeParse(message).success) { entries.pop(); truncated = true; }
+    const changed = (key: string, mark: string) => {
+      if (s.sent.get(key) === mark) return false;
+      s.sent.set(key, mark);
+      return true;
     };
+    const live = new Set<string>();
     for (const entry of snapshot?.console ?? []) {
-      if (entry.epoch !== snapshot?.epoch || entry.count <= (s.before.get(`c:${entry.epoch}:${entry.id}`) ?? 0)) continue;
-      add({ id: id(`c:${entry.epoch}:${entry.id}`), kind: 'console', text: safeText(entry.text) });
+      const key = `c:${entry.epoch}:${entry.id}`;
+      const count = entry.count - (s.before.get(key) ?? 0);
+      live.add(key);
+      if (entry.epoch !== snapshot?.epoch || count <= 0 || !changed(key, String(count))) continue;
+      add('console', safeConsole(entry, count));
     }
     for (const entry of snapshot?.network ?? []) {
-      if (entry.epoch !== snapshot?.epoch || s.before.has(`n:${entry.epoch}:${entry.id}`) || (entry.durationMs === null && entry.failure === null)) continue;
-      const url = safeUrl(entry.url);
-      if (!url) continue;
-      add({ id: id(`n:${entry.epoch}:${entry.id}`), kind: 'network', method: entry.method, url,
-        ...(entry.status === null ? {} : { status: entry.status }),
-        ...(entry.durationMs === null ? {} : { durationMs: entry.durationMs }),
-        text: safeText(entry.failure?.text ?? entry.statusText),
-        ...(entry.hasPostData ? { body: requestBody(entry) } : {}),
-      });
+      const key = `n:${entry.epoch}:${entry.id}`;
+      live.add(key);
+      if (entry.epoch !== snapshot?.epoch || s.before.has(key) || (entry.durationMs === null && entry.failure === null) ||
+        !changed(key, `${entry.status}:${entry.durationMs}:${entry.encodedBytes}:${entry.postData?.length}`)) continue;
+      const safe = safeNetwork(entry);
+      // Слишком длинные заголовки и тело не должны уронить саму запись.
+      if (safe) add('network', guestServerMessageSchema.safeParse({ ...empty(), network: [safe] }).success ? safe : { ...safe, requestHeaders: [], responseHeaders: [], postData: safe.hasPostData ? OMITTED : null });
     }
-    for (const key of s.ids.keys()) if (!seen.has(key)) s.ids.delete(key);
-    if (truncated) {
-      const marker: Entry = { id: 'truncated', kind: 'console', text: '[truncated: entries omitted]' };
-      entries.push(marker);
-      while (!guestServerMessageSchema.safeParse(message).success && entries.length > 1) entries.splice(entries.length - 2, 1);
-    }
-    return message;
+    for (const key of s.sent.keys()) if (!live.has(key)) s.sent.delete(key);
+    return messages.filter(message => message.console.length > 0 || message.network.length > 0);
   };
   const flush = async (s: State) => {
     if (s.busy) return;
@@ -161,11 +215,30 @@ export function createGuestContext(options: {
       while (s.dirty && s.enabled && owned(s)) {
         s.dirty = false;
         if (!await verify(s) || !s.enabled) return;
-        const message = diagnostics(s);
-        if (!await verify(s) || !s.enabled) return;
-        emit(message);
+        const messages = diagnostics(s);
+        for (const message of messages) {
+          if (!await verify(s) || !s.enabled) return;
+          emit(message);
+        }
       }
     } finally { s.busy = false; }
+  };
+  /** Тело ответа записанного запроса: читается в момент клика участника, маска — та же, что у тела запроса. */
+  const body = async (s: State, msg: Extract<GuestBrowserCommand, { type: 'browser.body' }>) => {
+    if (!await verify(s)) return;
+    const { id } = s.target.page.contents;
+    const reply = (result: Extract<GuestBrowserEvent, { type: 'browser.bodied' }>['body']) =>
+      emit({ type: 'browser.bodied', pageId: msg.pageId, geometryId: msg.geometryId, seq: msg.seq, body: result });
+    const entry = s.enabled ? inspector.snapshot(id)?.network.find(value => value.id === msg.entryId &&
+      s.sent.has(`n:${value.epoch}:${value.id}`) && safeUrl(value.url) !== undefined) : undefined;
+    if (!entry) return reply(null);
+    const raw: ResponseBody | null = await inspector.responseBody(id, entry.id, DEVTOOLS_LIMITS.panelBody);
+    // Допуск отозвали или запись выключили, пока тело читалось, — участнику ничего не идёт.
+    if (!await verify(s) || !s.enabled) return;
+    if (!raw) return reply(null);
+    if (raw.base64) return reply({ text: '', base64: true, truncated: true, masked: true });
+    const text = raw.text === '' ? '' : maskedBody(raw.text, entry.mimeType);
+    reply({ text, base64: false, truncated: raw.truncated || text.endsWith(TRUNCATED), masked: true });
   };
 
   // Всё со страницы уходит другому человеку: значения полей и секреты закрыты, путей исходников нет.
@@ -246,7 +319,7 @@ export function createGuestContext(options: {
       let s = states.get(msg.pageId);
       if (s && s.target.geometryId !== msg.geometryId) { invalidate(msg.pageId); s = undefined; }
       if (!s) {
-        s = { target, enabled: false, remove: undefined, busy: false, dirty: false, ids: new Map(), before: new Map() };
+        s = { target, enabled: false, remove: undefined, busy: false, dirty: false, sent: new Map(), before: new Map() };
         states.set(msg.pageId, s);
       }
       if (msg.type === 'browser.capture') {
@@ -255,7 +328,7 @@ export function createGuestContext(options: {
           const disabled = s;
           // Проверка разрешения перед пустым подтверждением; старые записи уже уничтожены.
           if (!closed && await target.verify() && !closed && !states.has(msg.pageId) && options.page(msg.pageId) === target.page) {
-            emit({ type: 'browser.diagnostics', pageId: msg.pageId, geometryId: disabled.target.geometryId, enabled: false, entries: [] });
+            emit({ type: 'browser.diagnostics', pageId: msg.pageId, geometryId: disabled.target.geometryId, enabled: false, epoch: 0, console: [], network: [] });
           }
           return;
         }
@@ -273,9 +346,12 @@ export function createGuestContext(options: {
           if (batch.webContentsId !== target.page.contents.id || !s.enabled || !owned(s)) return;
           s.dirty = true; void flush(s).catch(() => { if (owned(s)) invalidate(msg.pageId); });
         });
+        // Подтверждение включения — пустая пачка: записи до него участнику не идут.
+        emit({ type: 'browser.diagnostics', pageId: msg.pageId, geometryId: msg.geometryId, enabled: true, epoch: inspector.snapshot(target.page.contents.id)?.epoch ?? 0, console: [], network: [] });
         s.dirty = true; await flush(s);
         return;
       }
+      if (msg.type === 'browser.body') { await body(s, msg); return; }
       await markCommand(s, msg);
     },
   };
