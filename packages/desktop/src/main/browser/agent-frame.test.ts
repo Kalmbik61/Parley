@@ -79,12 +79,12 @@ describe('рамочные: агент в браузере', () => {
     expect(index.slice(Math.max(0, at - 400), at)).toContain('__parleySaveAnswer');
   });
 
-  it('executeJavaScript( нет нигде в main; executeJavaScriptInIsolatedWorld( — только с PICK_WORLD_ID (design-mode.test.ts)', () => {
+  it('executeJavaScript( нет нигде в main; executeJavaScriptInIsolatedWorld( — только с PICK_WORLD_ID, у участника с GUEST_WORLD_ID (design-mode.test.ts)', () => {
     for (const { file, source } of mainSources()) expect(source, file).not.toMatch(/\.executeJavaScript\(/);
     const calls = mainSources().flatMap(({ file, source }) =>
       [...source.matchAll(/executeJavaScriptInIsolatedWorld\(\s*([^,\s)]+)/g)].map((match) => ({ file, world: match[1] })),
     );
-    for (const { file, world } of calls) expect(world, file).toBe('PICK_WORLD_ID');
+    for (const { file, world } of calls) expect(world, file).toBe(file === 'browser/guest-context.ts' ? 'GUEST_WORLD_ID' : 'PICK_WORLD_ID');
   });
 
   it('Page.navigate нет в CDP_ALLOWED; Runtime.evaluate нет в CDP_ALLOWED, есть в CDP_AGENT_SCRIPT', () => {

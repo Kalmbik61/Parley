@@ -12,11 +12,13 @@ import './GuestBrowser.css';
 type BrowserState = Extract<GuestBrowserEvent, { type: 'browser.state' }>;
 type Input = Extract<GuestBrowserCommand, { type: 'browser.input' }>['action'];
 type Move = Extract<GuestBrowserCommand, { type: 'browser.move' }>;
-type HoverRect = NonNullable<Extract<GuestBrowserEvent, { type: 'browser.moved' }>['rect']>;
 type PickMode = 'select' | 'annotate';
-const contains = (rect: HoverRect | null, point: { x: number; y: number } | null) => !!rect && !!point && point.x >= rect.x && point.y >= rect.y && point.x < rect.x + rect.width && point.y < rect.y + rect.height;
+/** Рамка области рисуется у участника, пока кнопка нажата: на страницу уходит только готовый жест (`browser.mark`). */
+type Box = { left: number; top: number; width: number; height: number };
 export interface GuestBrowserContextSlotProps extends Pick<GuestBrowserSlotProps, 'adapter' | 'language' | 'onDraftAttachments'> {
-  page: Pick<BrowserState['pages'][number], 'pageId' | 'geometryId'> | null;
+  page: Pick<BrowserState['pages'][number], 'pageId' | 'geometryId' | 'url'> | null;
+  layer: HTMLElement | null;
+  anchorAt(anchor: { fx: number; fy: number }): { left: number; top: number };
   frame: GuestFramePayload | null;
   visible: boolean;
   selecting: boolean;
@@ -77,28 +79,32 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
   const [displayed, setDisplayed] = useState<GuestFramePayload | null>(null);
   const [pickMode, setPickMode] = useState<PickMode | null>(null);
   const selecting = pickMode !== null;
-  const [hover, setHover] = useState<HoverRect | null>(null);
-  const movement = useRef<{ seq: number; epoch: number; flight: { command: Move; epoch: number } | null; pending: Omit<Move, 'seq'> | null; point: { x: number; y: number } | null; rect: HoverRect | null }>({ seq: 0, epoch: 0, flight: null, pending: null, point: null, rect: null });
+  const [drag, setDrag] = useState<Box | null>(null);
+  const gesture = useRef<{ pointerId: number; x: number; y: number; clientX: number; clientY: number } | null>(null);
+  const hovering = useRef(false);
+  const markSeq = useRef(0);
+  const movement = useRef<{ seq: number; flight: Move | null; pending: Omit<Move, 'seq'> | null }>({ seq: 0, flight: null, pending: null });
   const basicMove = useRef<{ position: { x: number; y: number } | null; sentAt: number; timer: ReturnType<typeof setTimeout> | null }>({ position: null, sentAt: 0, timer: null });
   const wheel = useRef<{ pending: { pageId: string; geometryId: string; x: number; y: number; dx: number; dy: number } | null; sentAt: number; timer: ReturnType<typeof setTimeout> | null }>({ pending: null, sentAt: 0, timer: null });
   const cancelWheel = () => {
     if (wheel.current.timer !== null) clearTimeout(wheel.current.timer);
     wheel.current.timer = null; wheel.current.pending = null;
   };
-  const showHover = (rect: HoverRect | null) => { movement.current.rect = rect; setHover(rect); };
   const cancelBasicMove = () => {
     if (basicMove.current.timer !== null) clearTimeout(basicMove.current.timer);
     basicMove.current.timer = null; basicMove.current.position = null;
   };
   const invalidateMovement = () => {
-    movement.current.epoch++; movement.current.pending = null; movement.current.point = null; cancelBasicMove(); showHover(null);
+    movement.current.pending = null; cancelBasicMove(); gesture.current = null; setDrag(null);
   };
   const [geometryChanging, setGeometryChanging] = useState(false);
   const pendingGeometry = useRef<{ pageId: string; geometryId: string } | null>(null);
   const controlsReady = shown && !geometryChanging;
   const [size, setSize] = useState({ width: 0, height: 0 });
   const canvas = useRef<HTMLCanvasElement>(null);
-  const stage = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement | null>(null);
+  const [layer, setLayer] = useState<HTMLDivElement | null>(null);
+  const stageRef = useCallback((node: HTMLDivElement | null) => { stage.current = node; setLayer(node); }, []);
   const keyboard = useRef<HTMLTextAreaElement>(null);
   const focusButton = useRef<HTMLButtonElement>(null);
   const composing = useRef(false);
@@ -123,11 +129,12 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     const queue = movement.current;
     if (queue.flight || !queue.pending || !ready()) return;
     const command = { ...queue.pending, seq: ++queue.seq }; queue.pending = null;
-    queue.flight = { command, epoch: queue.epoch }; send(command);
+    queue.flight = command; send(command);
   };
   const input = (action: Input) => {
     const current = live.current.page;
-    if (current && ready() && (!live.current.selecting || action.kind === 'reset')) {
+    // В режимах Select и Annotate участника прокрутка идёт на страницу, клики и клавиши — нет.
+    if (current && ready() && (!live.current.selecting || action.kind === 'reset' || action.kind === 'wheel')) {
       // The page must scroll before the click or key that followed the scrolling.
       if (action.kind !== 'wheel' && action.kind !== 'reset') { while (wheel.current.pending) sendWheel(); cancelWheel(); }
       invalidateMovement(); send({ type: 'browser.input', pageId: current.pageId, geometryId: current.geometryId, action });
@@ -189,11 +196,8 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     if (message.type === 'browser.error') { invalidateMovement(); movement.current.flight = null; pendingGeometry.current = null; setGeometryChanging(false); setError(message.code); if (message.code === 'stale_page') setPickMode(null); }
     if (message.type === 'browser.moved') {
       const queue = movement.current, flight = queue.flight;
-      if (!flight || flight.command.seq !== message.seq || !same(flight.command, message)) return;
+      if (!flight || flight.seq !== message.seq || !same(flight, message)) return;
       queue.flight = null;
-      if (flight.epoch === queue.epoch && flight.command.inspect && live.current.selecting && ready() && same(live.current.page, message) && same(announcedPage.current, message)) {
-        showHover(contains(message.rect, queue.point) ? message.rect : null);
-      }
       flushMovement();
     }
   }), [adapter]);
@@ -279,6 +283,12 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     touches.current.clear(); pointers.current.clear(); heldKeys.current.clear(); composing.current = false; compositionEnd.current = null;
     if (keyboard.current) keyboard.current.value = '';
   }, [shown, page?.pageId, page?.geometryId]);
+  // Режим сняли, а страница та же: подсветка под курсором уходит. Новую геометрию main чистит сам.
+  useEffect(() => {
+    if (!pickMode) return;
+    const started = live.current.page;
+    return () => { gesture.current = null; setDrag(null); if (same(live.current.page, started)) unhover(); };
+  }, [pickMode]);
   useEffect(() => {
     const blur = () => reset(); window.addEventListener('blur', blur);
     return () => window.removeEventListener('blur', blur);
@@ -322,8 +332,8 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
       event.preventDefault();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? live.current.displayed!.frame.height : 1;
       const current = live.current.page;
-      if (!current || live.current.selecting) return;
-      invalidateMovement();
+      if (!current || gesture.current) return;
+      movement.current.pending = null; cancelBasicMove();
       const previous = same(wheel.current.pending, current) ? wheel.current.pending : null;
       wheel.current.pending = { pageId: current.pageId, geometryId: current.geometryId, ...position, dx: (previous?.dx ?? 0) + event.deltaX * unit, dy: (previous?.dy ?? 0) + event.deltaY * unit };
       flushWheel();
@@ -342,27 +352,50 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     target.addEventListener('beforeinput', beforeInput);
     return () => target.removeEventListener('beforeinput', beforeInput);
   }, [adapter, available]);
+  const unhover = () => {
+    const current = live.current.page;
+    movement.current.pending = null;
+    if (!hovering.current || !current || !ready()) return;
+    hovering.current = false;
+    send({ type: 'browser.unhover', pageId: current.pageId, geometryId: current.geometryId });
+  };
+  /** Жест режима: на страницу он не идёт, main ставит метку или выбирает элемент по точкам кадра. */
+  const mark = (event: PointerEvent<HTMLCanvasElement>, phase: 'down' | 'move' | 'up' | 'cancel', position: { x: number; y: number }, mode: PickMode) => {
+    const current = live.current.page!;
+    const held = gesture.current;
+    if (phase === 'down') {
+      if (held || event.isPrimary === false || event.button > 0) return;
+      unhover();
+      gesture.current = { pointerId: event.pointerId, ...position, clientX: event.clientX, clientY: event.clientY };
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      return;
+    }
+    if (held?.pointerId === event.pointerId) {
+      if (phase === 'move') {
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (mode === 'annotate') setDrag({ left: Math.min(held.clientX, event.clientX) - rect.left, top: Math.min(held.clientY, event.clientY) - rect.top, width: Math.abs(event.clientX - held.clientX), height: Math.abs(event.clientY - held.clientY) });
+        return;
+      }
+      gesture.current = null; setDrag(null);
+      if (phase === 'up') send({ type: 'browser.mark', pageId: current.pageId, geometryId: current.geometryId, seq: ++markSeq.current, mode, x: held.x, y: held.y, toX: position.x, toY: position.y });
+      return;
+    }
+    if (phase === 'move' && event.pointerType !== 'touch' && connection.extendedInput !== false) {
+      hovering.current = true;
+      movement.current.pending = { type: 'browser.move', pageId: current.pageId, geometryId: current.geometryId, ...position, inspect: mode };
+      flushMovement();
+    }
+  };
   const pointer = (event: PointerEvent<HTMLCanvasElement>, phase: 'down' | 'move' | 'up' | 'cancel') => {
     const position = point(event); if (!position) return;
     event.preventDefault();
+    if (pickMode) { mark(event, phase, position, pickMode); return; }
     if (phase === 'move' && event.pointerType !== 'touch') {
-      if (event.buttons > 0 && !live.current.selecting && !same(pointers.current.get(event.pointerId) ?? null, live.current.page)) return;
-      if (connection.extendedInput === false) {
-        if (!live.current.selecting) moveBasic(position);
-        return;
-      }
+      if (event.buttons > 0 && !same(pointers.current.get(event.pointerId) ?? null, live.current.page)) return;
+      if (connection.extendedInput === false) { moveBasic(position); return; }
       const current = live.current.page!;
-      const queue = movement.current; queue.point = position;
-      if (!contains(queue.rect, position)) showHover(null);
-      queue.pending = { type: 'browser.move', pageId: current.pageId, geometryId: current.geometryId, ...position, inspect: live.current.selecting };
+      movement.current.pending = { type: 'browser.move', pageId: current.pageId, geometryId: current.geometryId, ...position, inspect: false };
       flushMovement(); return;
-    }
-    if (live.current.selecting) {
-      invalidateMovement();
-      if (phase === 'down' && event.isPrimary !== false && live.current.page) {
-        send({ type: 'browser.pick', pageId: live.current.page.pageId, geometryId: live.current.page.geometryId, ...position });
-      }
-      return;
     }
     if (phase !== 'down' && (phase !== 'move' || event.buttons > 0) && !same(pointers.current.get(event.pointerId) ?? null, live.current.page)) return;
     if (phase === 'down' && live.current.page) pointers.current.set(event.pointerId, live.current.page);
@@ -431,7 +464,11 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
   const errorText = error === 'url' ? copy.invalid : error === 'decode' ? copy.failed : error === 'stale_page' ? copy.changed : error === 'rate_limited' ? copy.limited : error ? copy.denied : null;
   const currentFrame = same(page, displayed?.frame ?? null) ? displayed?.frame : null;
   const scale = currentFrame && size.width && size.height ? Math.min(1, size.width / currentFrame.width, size.height / currentFrame.height) : 1;
-  const contextProps: GuestBrowserContextSlotProps = { adapter, language, page: page ? { pageId: page.pageId, geometryId: page.geometryId } : null, frame: controlsReady && currentFrame ? displayed : null, visible: controlsReady, selecting, onSelectingChange, onDraftAttachments: props.onDraftAttachments };
+  const anchorAt = (anchor: { fx: number; fy: number }) => {
+    const view = canvas.current?.getBoundingClientRect(), box = stage.current?.getBoundingClientRect();
+    return view && box ? { left: view.left - box.left + anchor.fx * view.width, top: view.top - box.top + anchor.fy * view.height } : { left: 0, top: 0 };
+  };
+  const contextProps: GuestBrowserContextSlotProps = { adapter, language, layer, anchorAt, page: page ? { pageId: page.pageId, geometryId: page.geometryId, url: page.url } : null, frame: controlsReady && currentFrame ? displayed : null, visible: controlsReady, selecting, onSelectingChange, onDraftAttachments: props.onDraftAttachments };
   const renderChrome = (tools?: ReactNode) => <BrowserChromeRow loading={false} live={controlsReady} canGoBack={!!page} canGoForward={!!page}
     labels={{ back: copy.back, forward: copy.forward, reload: copy.reload, stop: copy.reload }}
     onBack={() => command('browser.back')} onForward={() => command('browser.forward')} onReload={() => command('browser.reload')} onStop={() => command('browser.reload')}
@@ -483,12 +520,12 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     </div>
     {props.renderContext ? <>{renderChrome()}{props.renderContext(contextProps)}</> : <GuestContext {...contextProps} onPickModeChange={onSelectingChange} renderChrome={tools => renderChrome(tools)} />}
     {(errorText || page?.error) && <p className="guest-browser-error" role="alert">{errorText || page?.error}{error && !['url', 'decode'].includes(error) && <small> ({error})</small>}</p>}
-    <div className="guest-browser-stage" id="guest-browser-page" role="tabpanel" aria-label={page?.title || copy.page} ref={stage} data-selecting={selecting}>
+    <div className="guest-browser-stage" id="guest-browser-page" role="tabpanel" aria-label={page?.title || copy.page} ref={stageRef} data-selecting={selecting}>
       {findOpen && <BrowserFindBar query={find} onChange={setFind} onStep={findMatch} onClose={closeFind} disabled={!page || !controlsReady}
         labels={{ find: copy.find, placeholder: copy.find, previous: copy.previous, next: copy.next, close: copy.closeFind }} />}
       <div className="guest-browser-surface">
-        <canvas ref={canvas} role="img" aria-label={copy.page} style={{ width: currentFrame ? currentFrame.width * scale : 0, height: currentFrame ? currentFrame.height * scale : 0 }} onPointerDown={event => pointer(event, 'down')} onPointerMove={event => pointer(event, 'move')} onPointerUp={event => pointer(event, 'up')} onPointerCancel={event => { invalidateMovement(); pointer(event, 'cancel'); }} onPointerLeave={invalidateMovement} onLostPointerCapture={event => { if (pointers.current.has(event.pointerId)) reset(); }} onContextMenu={event => event.preventDefault()} />
-        {hover && selecting && controlsReady && currentFrame && <div className="guest-browser-hover" data-mode={pickMode} aria-hidden="true" style={{ left: hover.x * scale, top: hover.y * scale, width: hover.width * scale, height: hover.height * scale }} />}
+        <canvas ref={canvas} role="img" aria-label={copy.page} style={{ width: currentFrame ? currentFrame.width * scale : 0, height: currentFrame ? currentFrame.height * scale : 0 }} onPointerDown={event => pointer(event, 'down')} onPointerMove={event => pointer(event, 'move')} onPointerUp={event => pointer(event, 'up')} onPointerCancel={event => { pointer(event, 'cancel'); invalidateMovement(); }} onPointerLeave={() => { if (gesture.current) return; if (selecting) unhover(); else invalidateMovement(); }} onLostPointerCapture={event => { if (pointers.current.has(event.pointerId)) reset(); }} onContextMenu={event => event.preventDefault()} />
+        {drag && selecting && <div className="guest-browser-drag" aria-hidden="true" style={drag} />}
       </div>
       {!currentFrame && <p role="status">{page ? copy.waiting : copy.noPages}</p>}
       <textarea ref={keyboard} className="guest-browser-keyboard" aria-label={copy.keyboard} aria-describedby="guest-browser-keyboard-help" disabled={!controlsReady || !currentFrame || selecting} autoCapitalize="none" autoCorrect="off" spellCheck={false}

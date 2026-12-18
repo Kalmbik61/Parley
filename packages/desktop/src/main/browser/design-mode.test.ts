@@ -657,11 +657,11 @@ describe('рамочный: скрипты страницы — только в 
     for (const { file, source } of mainSources()) expect(source, file).not.toMatch(/\.executeJavaScript\(/);
   });
 
-  it('каждый вызов executeJavaScriptInIsolatedWorld( берёт мир PICK_WORLD_ID: мир 0 — сама страница, и прежняя проверка его не видит', () => {
+  it('каждый вызов executeJavaScriptInIsolatedWorld( берёт изолированный мир (участник — свой, GUEST_WORLD_ID): мир 0 — сама страница, и прежняя проверка его не видит', () => {
     const calls = mainSources().flatMap(({ file, source }) =>
       [...source.matchAll(/executeJavaScriptInIsolatedWorld\(\s*([^,\s)]+)/g)].map((match) => ({ file, world: match[1] })),
     );
     expect(calls.length).toBeGreaterThan(0);
-    for (const { file, world } of calls) expect(world, file).toBe('PICK_WORLD_ID');
+    for (const { file, world } of calls) expect(world, file).toBe(file === 'browser/guest-context.ts' ? 'GUEST_WORLD_ID' : 'PICK_WORLD_ID');
   });
 });

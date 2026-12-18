@@ -51,27 +51,25 @@ async function browserMaterial(demo: Awaited<ReturnType<typeof startGuestDemo>>)
   await clickSite('#login-form button');
   const tools = guest.getByRole('toolbar', { name: 'Материалы браузера', exact: true });
   const context = guest.getByRole('region', { name: 'Материалы браузера', exact: true });
-  const hover = guest.locator('.guest-browser-hover');
-  for (const [mode, color] of [['Выбрать элемент', 'rgb(59, 130, 246)'], ['Аннотации', 'rgb(245, 158, 11)']] as const) {
-    const tool = tools.getByRole('button', { name: mode, exact: true });
-    await tool.click();
-    for (const selector of ['#save', '#display-name']) {
-      const { position, screen } = await siteGeometry(selector);
-      await image.hover({ position });
-      await expect(hover).toBeVisible();
-      await expect(hover).toHaveCSS('border-top-style', 'solid');
-      await expect(hover).toHaveCSS('border-color', color);
-      await expect.poll(async () => {
-        const box = await hover.boundingBox();
-        return box ? Math.max(Math.abs(box.x - screen.x), Math.abs(box.y - screen.y), Math.abs(box.width - screen.width), Math.abs(box.height - screen.height)) : Infinity;
-      }, { message: `${mode}: hover follows scaled ${selector} geometry` }).toBeLessThanOrEqual(2);
-      await expect(context.getByRole('textbox', { name: /^Комментарий / })).toHaveCount(0);
-      await expect(tools.getByRole('button', { name: /^Материалы браузера \(/ })).toHaveCount(0);
-    }
-    await tool.hover();
-    await expect(hover).toBeHidden();
-    await tool.click();
+  // Подсветку рисует сама страница в мире участника; у Select это рамка в документе вокруг элемента.
+  const highlight = () => demo.owner.evaluate(async ({ webContents }, origin) => {
+    const contents = webContents.getAllWebContents().find(value => value.getURL() === origin + '/');
+    return contents ? await contents.executeJavaScript(`(() => { const node = [...document.documentElement.children].find(n => n.style?.outlineColor === 'rgb(124, 58, 237)'); if (!node) return null; const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`) as { x: number; y: number; width: number; height: number } | null : null;
+  }, CABINET_ORIGIN);
+  const select = tools.getByRole('button', { name: 'Выбрать элемент', exact: true });
+  await select.click();
+  for (const selector of ['#save', '#display-name']) {
+    const { position, screen } = await siteGeometry(selector);
+    await image.hover({ position });
+    const box = (await image.boundingBox())!;
+    await expect.poll(async () => {
+      const rect = await highlight();
+      return rect ? Math.max(Math.abs(rect.x * box.width / 1280 - (screen.x - box.x)), Math.abs(rect.width * box.width / 1280 - screen.width)) : Infinity;
+    }, { message: `the page highlights ${selector} under the guest pointer` }).toBeLessThanOrEqual(2);
+    await expect(tools.getByRole('button', { name: /^Материалы браузера \(/ })).toHaveCount(0);
   }
+  await select.click();
+  await expect.poll(highlight).toBeNull();
   await tools.getByRole('button', { name: 'Console / Network', exact: true }).click();
   await context.getByRole('button', { name: 'Записать Console / Network', exact: true }).click();
   await clickSite('#save');
@@ -85,11 +83,17 @@ async function browserMaterial(demo: Awaited<ReturnType<typeof startGuestDemo>>)
   await context.getByRole('button', { name: 'Закрыть диагностику', exact: true }).click();
   await tools.getByRole('button', { name: 'Аннотации', exact: true }).click();
   await clickSite('#save');
-  await context.getByRole('textbox', { name: 'Комментарий 1', exact: true }).fill('Synthetic save failure annotation');
-  await expect(context.getByRole('checkbox', { name: 'Включить снимок', exact: true })).toBeChecked();
+  const comment = guest.getByRole('textbox', { name: 'Комментарий к аннотации 1', exact: true });
+  await comment.fill('Synthetic save failure annotation');
+  await comment.press('Enter');
+  await guest.getByRole('button', { name: 'Добавить в чат', exact: true }).click();
+  await expect(guest.getByRole('button', { name: /^Предпросмотр annotations-.*\.md$/ })).toBeVisible();
+  await expect(guest.getByRole('button', { name: 'Предпросмотр browser-screenshot.png', exact: true })).toBeVisible();
+  // Записи Console / Network — прежним материалом; снимок уже есть у аннотаций.
+  await tools.getByRole('button', { name: /^Материалы браузера \(/ }).click();
+  await context.getByRole('checkbox', { name: 'Включить снимок', exact: true }).uncheck();
   await context.getByRole('button', { name: 'Добавить в чат', exact: true }).click();
   await expect(guest.getByRole('button', { name: 'Предпросмотр browser-material.md', exact: true })).toBeVisible();
-  await expect(guest.getByRole('button', { name: 'Предпросмотр browser-screenshot.png', exact: true })).toBeVisible();
 }
 
 for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: 'planner', browser: false }, { role: 'debugger', browser: true }] as const) {
@@ -176,13 +180,13 @@ for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: '
         if (history.type !== 'chat.history') throw new Error('Shared history is unavailable');
         const reports = history.messages.filter(message => message.author.kind === 'guest' && message.text === question);
         expect(reports).toHaveLength(1);
-        expect(reports[0]!.attachmentIds).toHaveLength(2);
+        expect(reports[0]!.attachmentIds).toHaveLength(3);
         const files = createGuestAttachments(message => demo.stand.rpc('guest.chat.request', { ref, message }));
         const materials = await Promise.all(reports[0]!.attachmentIds.map(id => files.get(id)));
-        const markdown = materials.find(value => value.mime === 'text/plain')!;
+        const [annotations, diagnostics] = materials.filter(value => value.mime === 'text/plain');
         const screenshot = materials.find(value => value.mime === 'image/png')!;
-        expect(markdown.screenshotId).toBe(screenshot.attachmentId);
-        const text = new TextDecoder().decode(markdown.data);
+        expect(annotations!.screenshotId).toBe(screenshot.attachmentId);
+        const text = new TextDecoder().decode(annotations!.data) + new TextDecoder().decode(diagnostics!.data);
         expect(text).toContain('POST ' + CABINET_ORIGIN + '/api/profile 500');
         expect(text).toContain('DEMO-SAVE-500');
         expect(text).toContain('demo-safe-label');
@@ -191,7 +195,7 @@ for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: '
         expect(text).not.toContain('synthetic-demo-token');
         expect(text).not.toContain('guest_demo_login');
         expect([...screenshot.data.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
-        for (const log of [ownerLog, guestLog]) await expect(log.locator('[data-author="guest"]').filter({ hasText: question }).getByRole('button', { name: /^(Attachment|Вложение) / })).toHaveCount(2);
+        for (const log of [ownerLog, guestLog]) await expect(log.locator('[data-author="guest"]').filter({ hasText: question }).getByRole('button', { name: /^(Attachment|Вложение) / })).toHaveCount(3);
       }
       for (const log of [ownerLog, guestLog]) await expect(log.locator('[data-author="agent"]').filter({ hasText: question })).toHaveCount(1, { timeout: 45_000 });
       await send(demo.guest.page, 'исправь tracked.txt');

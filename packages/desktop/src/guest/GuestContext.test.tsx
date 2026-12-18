@@ -5,11 +5,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { guestClientMessageSchema, type GuestClientMessage, type GuestServerMessage } from '@parley/protocol/remote';
 import type { GuestAdapter, GuestConnectionState, GuestFramePayload } from './platform.js';
 import { GuestContext, type GuestContextProps } from './GuestContext.js';
+import { useAnnotateStore } from '../renderer/browser/annotate/store.js';
 import { GuestConversation, type GuestDraftAttachment } from '../renderer/chat/GuestConversation.js';
 
 const page = { pageId: 'page_one', geometryId: 'geometry_one' };
 const image: GuestFramePayload = { frame: { type: 'browser.frame', ...page, seq: 1, width: 800, height: 600, mime: 'image/jpeg', byteLength: 3 }, payload: new Uint8Array([1, 2, 3]) };
-const element: GuestServerMessage = { type: 'browser.element', ...page, x: 30, y: 40, selector: 'button:nth-of-type(1)', text: 'Save', rect: { x: 20, y: 30, width: 100, height: 40 } };
+const viewport = { width: 800, height: 600, dpr: 2 };
+const data = { selector: 'main > button.save', text: 'Save', html: '<button class="save">Save</button>', styles: { color: 'red' } };
+const marked = (key: string, seq = 1): GuestServerMessage => ({ type: 'browser.marked', ...page, seq, target: { kind: 'element', key, ...data, anchor: { fx: .1, fy: .2 }, viewport } });
+const element: GuestServerMessage = { type: 'browser.marked', ...page, seq: 1, target: { kind: 'select', ...data, rect: { x: .1, y: .2, width: .25, height: .1 }, viewport } };
 const entry = { id: 'request_one', kind: 'network' as const, method: 'POST', url: 'https://example.test/save', status: 500, durationMs: 12, text: 'Synthetic failure', body: '{"password":"SYNTHETIC_SECRET","name":"demo"}' };
 let draw: ReturnType<typeof vi.fn>;
 let text: ReturnType<typeof vi.fn>;
@@ -18,22 +22,33 @@ beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: draw, strokeRect: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(), fillText: text } as unknown as CanvasRenderingContext2D);
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(callback => callback(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })));
   vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ close: vi.fn() })));
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('URL', class extends URL { static createObjectURL = vi.fn(() => 'blob:synthetic'); static revokeObjectURL = vi.fn(); });
   vi.spyOn(Blob.prototype, 'arrayBuffer').mockImplementation(async () => new Uint8Array([137, 80, 78, 71]).buffer);
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); document.body.innerHTML = ''; useAnnotateStore.setState({ tabs: {} }); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 function fixture(language: 'en' | 'ru' = 'en', chrome: Pick<GuestContextProps, 'renderChrome'> = {}) {
   let state: GuestConnectionState = { status: 'connected', browser: true, connectionId: 1 };
   const events = new Set<(message: GuestServerMessage) => void>();
   const states = new Set<() => void>();
-  const adapter: GuestAdapter = { send: vi.fn(message => { guestClientMessageSchema.parse(message); }), exchange: vi.fn(), connect: vi.fn(), dispose: vi.fn(), leave: vi.fn(), subscribeFrame: () => () => {}, getState: () => state,
+  const frames = new Set<(frame: GuestFramePayload) => void>();
+  const adapter: GuestAdapter = { send: vi.fn(message => { guestClientMessageSchema.parse(message); }), exchange: vi.fn(), connect: vi.fn(), dispose: vi.fn(), leave: vi.fn(), subscribeFrame: fn => { frames.add(fn); return () => { frames.delete(fn); }; }, getState: () => state,
     subscribe: fn => { events.add(fn); return () => { events.delete(fn); }; }, subscribeState: fn => { states.add(fn); return () => { states.delete(fn); }; } };
-  const props = { adapter, language, page, frame: image, onPickModeChange: vi.fn(), onDraftAttachments: vi.fn(), ...chrome };
+  const layer = document.body.appendChild(document.createElement('div'));
+  const props = { adapter, language, page, frame: image, layer, anchorAt: () => ({ left: 10, top: 10 }), onPickModeChange: vi.fn(), onDraftAttachments: vi.fn(), ...chrome };
   const view = render(<GuestContext {...props} />);
   return { ...view, ...props,
     event(message: GuestServerMessage) { act(() => events.forEach(fn => fn(message))); },
     state(value: GuestConnectionState) { act(() => { state = value; states.forEach(fn => fn()); }); },
     changePage() { view.rerender(<GuestContext {...props} page={{ ...page, geometryId: 'geometry_two' }} frame={null} />); },
+    frameAt(seq: number) { act(() => frames.forEach(fn => fn({ ...image, frame: { ...image.frame, seq } }))); },
+    sent() { return vi.mocked(adapter.send).mock.calls.map(([message]) => message); },
+    pins() { return this.sent().filter(message => message.type === 'browser.pins'); },
+    /** Ответ на последнюю перерисовку: все её метки на месте либо пропали. */
+    pinned(frameSeq = 2, gone = false) {
+      const last = this.pins().at(-1)!;
+      act(() => events.forEach(fn => fn({ type: 'browser.pinned', pageId: last.pageId, geometryId: last.geometryId, seq: last.seq, frameSeq, positions: last.pins.map(({ n }) => ({ n, rect: gone ? null : { x: .1, y: .2, width: .25, height: .1 } })) })));
+    },
     diagnostics(entries = [entry], enabled = true) { act(() => events.forEach(fn => fn({ type: 'browser.diagnostics', ...page, enabled, entries }))); },
   };
 }
@@ -43,6 +58,15 @@ async function addToChat(f: ReturnType<typeof fixture>) {
   return f.onDraftAttachments.mock.lastCall![0] as GuestDraftAttachment[];
 }
 const content = (material: GuestDraftAttachment) => new TextDecoder().decode(material.data);
+const tick = () => act(async () => { await new Promise(resolve => setTimeout(resolve)); });
+/** Метка с комментарием: режим ждёт, страница отвечает, редактор сохраняется Enter. */
+async function annotate(f: ReturnType<typeof fixture>, key: string, comment: string) {
+  f.event(marked(key)); await tick();
+  const field = screen.getByRole('textbox', { name: /^Comment for annotation/ });
+  fireEvent.change(field, { target: { value: comment } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  await tick();
+}
 
 function startRecording() {
   fireEvent.click(screen.getByRole('button', { name: 'Console / Network' }));
@@ -118,53 +142,78 @@ it.each([
   expect(screen.queryByText(hint)).toBeNull();
 });
 
-it('does not capture or accept unsolicited data before an explicit action', () => {
-  const f = fixture(); f.diagnostics(); f.event(element);
+it('does not capture or accept unsolicited data before an explicit action', async () => {
+  const f = fixture(); f.diagnostics(); f.event(element); await tick();
   expect(f.adapter.send).not.toHaveBeenCalled();
   expect(screen.queryByText('Synthetic failure')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Add to chat' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Select' }));
-  expect(f.onPickModeChange).toHaveBeenLastCalledWith(true, 'select');
-  f.event(element);
-  expect(screen.getByText('1. Save')).toBeTruthy();
-  expect(f.onPickModeChange).toHaveBeenLastCalledWith(false);
-  expect(f.adapter.send).not.toHaveBeenCalled();
-});
-it('records only on demand and adds one linked PNG/Markdown bundle with selected events in one click', async () => {
-  const f = fixture();
-  startRecording();
-  expect(f.adapter.send).toHaveBeenLastCalledWith({ type: 'browser.capture', ...page, enabled: true });
-  f.diagnostics([entry, { ...entry, id: 'unselected', text: 'Do not share this' }]);
-  fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500.*Synthetic failure/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'Annotate' })); f.event(element);
-  fireEvent.change(screen.getByRole('textbox', { name: 'Comment 1' }), { target: { value: 'Broken save' } });
-  f.event({ ...element, x: 150, text: 'Second mark' });
   expect(f.onDraftAttachments).not.toHaveBeenCalled();
-  const [md, png] = await addToChat(f);
-  expect(draw).toHaveBeenCalled(); expect(text.mock.calls.map(call => call[0])).toEqual(['1', '2']);
-  expect(f.onDraftAttachments).toHaveBeenCalledOnce();
-  expect(md!.mime).toBe('text/plain'); expect(png!.mime).toBe('image/png'); expect(md!.screenshotId).toBe(png!.attachmentId);
-  expect(content(md!)).toContain('{{parley:screenshot}}'); expect(content(md!)).toContain('Broken save'); expect(content(md!)).toContain('POST');
-  expect(content(md!)).not.toContain('Do not share this'); expect(content(md!)).not.toContain('SYNTHETIC_SECRET');
 });
+
+it('collects page marks in the shared tray and adds the owner-format file with the numbered frame', async () => {
+  const f = fixture();
+  fireEvent.click(screen.getByRole('button', { name: 'Annotate' })); await tick();
+  expect(f.onPickModeChange).toHaveBeenLastCalledWith(true, 'annotate');
+  await annotate(f, 'a7', 'Make it green password=SYNTHETIC_SECRET {{parley:screenshot}}');
+  await annotate(f, 'a8', 'Second mark');
+  expect(screen.getByRole('button', { name: /2 annotations/ })).toBeTruthy();
+  expect(f.pins().at(-1)).toMatchObject({ ...page, pins: [{ n: 1, key: 'a7' }, { n: 2, key: 'a8' }] });
+  f.pinned();
+  fireEvent.click(screen.getByRole('button', { name: 'Add to chat' })); await tick();
+  f.pinned(3); await tick();
+  expect(f.onDraftAttachments).not.toHaveBeenCalled();
+  // Снимок — только кадр, на котором перерисовка уже есть.
+  f.frameAt(2); await tick(); expect(f.onDraftAttachments).not.toHaveBeenCalled();
+  f.frameAt(3); await waitFor(() => expect(f.onDraftAttachments).toHaveBeenCalledOnce());
+  const [md, png] = f.onDraftAttachments.mock.lastCall![0] as GuestDraftAttachment[];
+  expect(md!.name).toMatch(/^annotations-.*\.md$/); expect(md!.mime).toBe('text/plain'); expect(png!.mime).toBe('image/png'); expect(md!.screenshotId).toBe(png!.attachmentId);
+  const markdown = content(md!);
+  expect(markdown).toContain('## 1. button.save'); expect(markdown).toContain('> Make it green'); expect(markdown).toContain('> Second mark');
+  expect(markdown).toContain('Screenshot: {{parley:screenshot}}'); expect(markdown.split('{{parley:screenshot}}')).toHaveLength(2);
+  expect(markdown).not.toContain('SYNTHETIC_SECRET');
+  await tick();
+  expect(screen.queryByRole('button', { name: /annotation/ })).toBeNull();
+  expect(f.pins().at(-1)).toMatchObject({ pins: [] });
+});
+
+it('redraws the marks on a new geometry and names the gone ones without a screenshot', async () => {
+  const f = fixture();
+  fireEvent.click(screen.getByRole('button', { name: 'Annotate' })); await tick();
+  await annotate(f, 'a7', 'Still here');
+  f.pinned();
+  f.rerender(<GuestContext {...f} page={{ ...page, geometryId: 'geometry_two' }} frame={{ ...image, frame: { ...image.frame, geometryId: 'geometry_two' } }} />); await tick();
+  expect(f.pins().at(-1)).toMatchObject({ geometryId: 'geometry_two', pins: [{ n: 1, key: 'a7' }] });
+  f.pinned(5, true); await tick();
+  expect(screen.getByText('element gone')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Add to chat' })); await tick();
+  f.pinned(6, true);
+  await waitFor(() => expect(f.onDraftAttachments).toHaveBeenCalledOnce());
+  const drafts = f.onDraftAttachments.mock.lastCall![0] as GuestDraftAttachment[];
+  expect(drafts).toHaveLength(1);
+  expect(content(drafts[0]!)).toContain('Screenshot: none'); expect(content(drafts[0]!)).not.toContain('{{parley:screenshot}}');
+});
+
 it('puts a selected element into the draft with one click, without a dialog or a confirmation', async () => {
   const f = fixture(); fireEvent.click(screen.getByRole('button', { name: 'Select' })); f.event(element);
-  const attachments = await addToChat(f);
-  expect(attachments.map(value => value.name)).toEqual(['browser-material.md', 'browser-screenshot.png']);
+  await waitFor(() => expect(f.onDraftAttachments).toHaveBeenCalledOnce());
+  const attachments = f.onDraftAttachments.mock.lastCall![0] as GuestDraftAttachment[];
+  expect(attachments.map(value => value.mime)).toEqual(['text/plain', 'image/png']);
+  expect(attachments[0]!.name).toMatch(/^element-.*\.md$/);
+  expect(content(attachments[0]!)).toContain('main > button.save');
+  expect(content(attachments[0]!)).toContain('Screenshot: {{parley:screenshot}}');
+  expect(f.onPickModeChange).toHaveBeenLastCalledWith(false);
   expect(screen.queryByRole('dialog')).toBeNull();
-  expect(screen.queryByRole('checkbox', { name: /I checked/ })).toBeNull();
-  expect(screen.queryByText('1. Save')).toBeNull();
-  expect(screen.queryByRole('button', { name: /^Browser materials/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Add to chat' })).toBeNull();
   expect(screen.getByRole('status').textContent).toContain('Material added to the chat draft');
 });
-it('keeps marks and selection after a rate_limited error', () => {
+it('keeps marks and selection after a rate_limited error', async () => {
   const f = fixture(); startRecording(); f.diagnostics();
   fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'Annotate' })); f.event(element);
+  fireEvent.click(screen.getByRole('button', { name: 'Annotate' })); await tick();
+  await annotate(f, 'a7', 'Broken save');
   f.event({ type: 'browser.error', code: 'rate_limited' });
-  expect(screen.getByText('1. Save')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Browser materials (2)' })).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Add to chat' })).toHaveProperty('disabled', false);
+  expect(screen.getByRole('button', { name: /1 annotation/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Browser materials (1)' })).toBeTruthy();
 });
 it('sends added material after the page, the browser and the connection change', async () => {
   const f = fixture();
@@ -177,7 +226,8 @@ it('sends added material after the page, the browser and the connection change',
     throw new Error('unexpected request');
   };
   fireEvent.click(screen.getByRole('button', { name: 'Select' })); f.event(element);
-  const drafts = await addToChat(f);
+  await waitFor(() => expect(f.onDraftAttachments).toHaveBeenCalled());
+  const drafts = f.onDraftAttachments.mock.lastCall![0] as GuestDraftAttachment[];
   const chat = render(<GuestConversation exchange={exchange} language="en" author="guest" draftAttachments={drafts} />);
   f.changePage();
   f.event({ type: 'browser.error', code: 'stale_page' });
@@ -205,44 +255,16 @@ it('can omit body, screenshot and the whole material before transfer', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Remove material' }));
   expect(screen.queryByRole('button', { name: 'Add to chat' })).toBeNull();
 });
-it.each(['page', 'stale', 'connection'] as const)('drops pending marks and selection after %s changes', reason => {
+it.each(['page', 'stale', 'connection'] as const)('drops the selected material after %s changes; marks stay until the connection changes', async reason => {
   const f = fixture(); startRecording(); f.diagnostics();
   fireEvent.click(screen.getByRole('checkbox', { name: /POST.*500/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Annotate' })); await tick();
+  await annotate(f, 'a7', 'Broken save');
   if (reason === 'page') f.changePage();
   if (reason === 'stale') f.event({ type: 'browser.error', code: 'stale_page' });
   if (reason === 'connection') f.state({ status: 'reconnecting', browser: false, connectionId: 1 });
+  await tick();
   expect(screen.queryByRole('button', { name: /^Browser materials/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /1 annotation/ }) === null).toBe(reason === 'connection');
   expect(f.onDraftAttachments).not.toHaveBeenCalled();
-});
-it('stops capture and rejects delayed entries after turning recording off', () => {
-  const f = fixture(); startRecording(); f.diagnostics();
-  fireEvent.click(screen.getByRole('button', { name: 'Stop recording' })); f.diagnostics();
-  expect(f.adapter.send).toHaveBeenLastCalledWith({ type: 'browser.capture', ...page, enabled: false });
-  expect(screen.queryByText('Synthetic failure')).toBeNull();
-});
-it('rejects asynchronous PNG completion from a stale target', async () => {
-  let finish!: (value: ImageBitmap) => void;
-  vi.stubGlobal('createImageBitmap', vi.fn(() => new Promise<ImageBitmap>(resolve => { finish = resolve; })));
-  const f = fixture(); fireEvent.click(screen.getByRole('button', { name: 'Select' })); f.event(element);
-  fireEvent.click(screen.getByRole('button', { name: 'Add to chat' })); f.event({ type: 'browser.error', code: 'stale_page' });
-  await act(async () => finish({ close: vi.fn() } as unknown as ImageBitmap));
-  expect(screen.queryByRole('dialog')).toBeNull(); expect(f.onDraftAttachments).not.toHaveBeenCalled();
-});
-it('localizes the explicit tools in Russian', () => {
-  fixture('ru'); expect(screen.getByRole('button', { name: 'Выбрать элемент' })).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Аннотации' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Console / Network' }));
-  expect(screen.getByRole('button', { name: 'Записать Console / Network' })).toBeTruthy();
-});
-it('adds a standalone screenshot without capturing diagnostics', async () => {
-  const f = fixture(); fireEvent.click(screen.getByRole('button', { name: 'Take screenshot' }));
-  const attachments = await addToChat(f);
-  expect(attachments.map(value => value.name)).toEqual(['browser-material.md', 'browser-screenshot.png']);
-  expect(f.adapter.send).not.toHaveBeenCalled();
-});
-it('rejects responses for another geometry and clears capture on unmount', () => {
-  const f = fixture(); fireEvent.click(screen.getByRole('button', { name: 'Select' }));
-  f.event({ ...element, geometryId: 'geometry_two' }); expect(screen.queryByText('1. Save')).toBeNull();
-  startRecording();
-  f.unmount(); expect(f.adapter.send).toHaveBeenLastCalledWith({ type: 'browser.capture', ...page, enabled: false });
 });

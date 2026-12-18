@@ -205,15 +205,15 @@ it('validates the optional chat.history preview contract without breaking legacy
 
 it('validates strict movement commands and geometry-only acknowledgements', () => {
   const geometry = { pageId: 'p1', geometryId: 'g1', seq: 23 };
-  const move = { type: 'browser.move', ...geometry, x: 12, y: 34, inspect: true };
+  const move = { type: 'browser.move', ...geometry, x: 12, y: 34, inspect: 'annotate' };
   const moved = { type: 'browser.moved', ...geometry, rect: { x: 1, y: 2, width: 30, height: 40 } };
-  for (const inspect of [true, false]) expect(remote.guestClientMessageSchema.parse({ ...move, inspect })).toEqual({ ...move, inspect });
+  for (const inspect of ['select', 'annotate', false]) expect(remote.guestClientMessageSchema.parse({ ...move, inspect })).toEqual({ ...move, inspect });
   for (const rect of [moved.rect, null]) expect(remote.guestServerMessageSchema.parse({ ...moved, rect })).toEqual({ ...moved, rect });
   for (const key of Object.keys(move)) {
     const invalid = { ...move } as Record<string, unknown>; delete invalid[key];
     expect(remote.guestClientMessageSchema.safeParse(invalid).success, key).toBe(false);
   }
-  for (const invalid of [{ seq: -1 }, { seq: 1.5 }, { seq: Number.MAX_SAFE_INTEGER + 1 }, { x: -1 }, { y: 4097 }, { x: Infinity }, { inspect: 'true' }, { selector: 'button' }]) {
+  for (const invalid of [{ seq: -1 }, { seq: 1.5 }, { seq: Number.MAX_SAFE_INTEGER + 1 }, { x: -1 }, { y: 4097 }, { x: Infinity }, { inspect: true }, { inspect: 'true' }, { selector: 'button' }]) {
     expect(remote.guestClientMessageSchema.safeParse({ ...move, ...invalid }).success).toBe(false);
   }
   for (const invalid of [{ seq: -1 }, { seq: 0.5 }, { rect: undefined }, { text: 'unexpected' },

@@ -110,7 +110,7 @@ describe('guest presenter', () => {
     expect(t.frames[0]!.frame.seq).toBe(1);
   });
 
-  it.each([false, true])('rejects stale, hidden, foreign and out-of-frame movement, inspect=%s', async inspect => {
+  it.each([false, 'annotate'] as const)('rejects stale, hidden, foreign and out-of-frame movement, inspect=%s', async inspect => {
     const t = await setup(); const geometry = t.geometry(); t.inspector.send.mockClear(); t.verify.mockClear();
     for (const change of [{ geometryId: 'stale' }, { pageId: 'foreign-page' }, { x: 1280 }, { y: 800 }]) {
       await t.command({ type: 'browser.move', ...geometry, seq: 1, x: 10, y: 10, inspect, ...change });
@@ -121,9 +121,35 @@ describe('guest presenter', () => {
     expect(t.inspector.send).not.toHaveBeenCalled(); expect(t.events.some(e => e.type === 'browser.moved')).toBe(false);
   });
 
+  it('rejects mark commands with foreign geometry or a point outside the frame', async () => {
+    const t = await setup(); const geometry = t.geometry();
+    const mark = { type: 'browser.mark', ...geometry, seq: 1, mode: 'annotate', x: 10, y: 10, toX: 20, toY: 20 } as const;
+    for (const change of [{ geometryId: 'stale' }, { pageId: 'foreign-page' }, { x: 1280 }, { toY: 800 }]) await t.command({ ...mark, ...change });
+    for (const change of [{ geometryId: 'stale' }, { pageId: 'foreign-page' }]) {
+      await t.command({ type: 'browser.pins', ...geometry, seq: 2, pins: [], ...change });
+      await t.command({ type: 'browser.unhover', ...geometry, ...change });
+    }
+    expect(t.context.command).not.toHaveBeenCalled();
+    await t.command(mark);
+    expect(t.context.command).toHaveBeenCalledOnce();
+  });
+
+  it('refresh after a redraw screenshots the page and names the frame that carries it', async () => {
+    const t = await setup(); const geometry = t.geometry();
+    t.frame('before redraw'); await tick();
+    t.inspector.send.mockImplementation(async (_id, method) => method === 'Page.captureScreenshot' ? { data: Buffer.from('after redraw').toString('base64') } : {});
+    await t.command({ type: 'browser.pins', ...geometry, seq: 2, pins: [] });
+    const target = t.context.command.mock.calls[0]![1];
+    const frameSeq = await target.refresh();
+    expect(frameSeq).toBe(t.frames.at(-1)!.frame.seq + 1);
+    await t.command({ type: 'browser.ack', ...geometry, seq: t.frames.at(-1)!.frame.seq }); await tick();
+    expect(t.frames.at(-1)!.frame.seq).toBe(frameSeq);
+    expect(Buffer.from(t.frames.at(-1)!.payload).toString()).toContain('after redraw');
+  });
+
   it('routes inspection through current authorization without sending pointer input', async () => {
     const t = await setup(); const geometry = t.geometry(); t.inspector.send.mockClear();
-    const message = { type: 'browser.move', ...geometry, seq: 5, x: 40, y: 50, inspect: true } as const;
+    const message = { type: 'browser.move', ...geometry, seq: 5, x: 40, y: 50, inspect: 'annotate' } as const;
     await t.command(message);
     expect(t.context.command).toHaveBeenCalledOnce();
     const [received, target] = t.context.command.mock.calls[0]!;
@@ -446,7 +472,7 @@ describe('guest presenter', () => {
     const before = t.events.length;
     vi.mocked(createGuestContext).mock.calls.at(-1)![0].emit({ type: 'browser.diagnostics', ...geometry, enabled: true, entries: [] });
     expect(t.events).toHaveLength(before);
-    await t.command({ type: 'browser.pick', ...geometry, x: 10, y: 10 });
+    await t.command({ type: 'browser.mark', ...geometry, seq: 1, mode: 'annotate', x: 10, y: 10, toX: 10, toY: 10 });
     expect(t.context.command).toHaveBeenCalledOnce();
     await t.presenter.dispose(); expect(t.context.dispose).toHaveBeenCalledOnce();
   });

@@ -30,9 +30,11 @@ export interface GuestContextTarget {
   geometryId: string;
   size: { width: number; height: number };
   verify(): Promise<boolean>;
+  /** Отдать свежий кадр после перерисовки меток; ответ — номер кадра, на котором она уже есть. */
+  refresh(): Promise<number>;
 }
 export interface GuestContextHandler {
-  command(msg: Extract<GuestBrowserCommand, { type: 'browser.capture' | 'browser.pick' | 'browser.move' }>, target: GuestContextTarget): void | Promise<void>;
+  command(msg: Extract<GuestBrowserCommand, { type: 'browser.capture' | 'browser.move' | 'browser.unhover' | 'browser.mark' | 'browser.pins' }>, target: GuestContextTarget): void | Promise<void>;
   invalidate(pageId: string): void;
   dispose(): void | Promise<void>;
 }
@@ -225,6 +227,16 @@ export async function createGuestPresenter(options: {
     e.pending = bytes;
     void flush(e);
   };
+  const shoot = async (e: Entry, geometryId: string, token: object) => {
+    const id = e.page!.contentsId;
+    const shot = await inspector.send<{ data?: string }>(id, 'Page.captureScreenshot', { format: 'jpeg', quality: MIRROR.quality, captureBeyondViewport: false });
+    if (typeof shot.data === 'string' && current(e, geometryId)) frame(e, token, tag(id, Buffer.from(shot.data, 'base64')));
+  };
+  /** Номер следующего кадра: неподвижная страница сама новый кадр не даст, поэтому он снимается здесь. */
+  const refresh = async (e: Entry, geometryId: string): Promise<number> => {
+    if (e.stream && current(e, geometryId)) await shoot(e, geometryId, e.stream).catch(() => {});
+    return e.seq + 1;
+  };
   const startOne = async (e: Entry) => {
     const geometryId = e.geometryId;
     try {
@@ -238,8 +250,7 @@ export async function createGuestPresenter(options: {
         return;
       }
       await authorize(e, geometryId);
-      const shot = await inspector.send<{ data?: string }>(id, 'Page.captureScreenshot', { format: 'jpeg', quality: MIRROR.quality, captureBeyondViewport: false });
-      if (typeof shot.data === 'string' && current(e, geometryId)) frame(e, token, tag(id, Buffer.from(shot.data, 'base64')));
+      await shoot(e, geometryId, token);
     } catch { /* Следующая навигация/visibility попробует снова. */ }
   };
   const start = (e: Entry): Promise<void> => {
@@ -407,7 +418,8 @@ export async function createGuestPresenter(options: {
     switch (msg.type) {
       case 'browser.input': await page.input.send(msg.action, () => authorize(e, msg.geometryId)); break;
       case 'browser.find': if (msg.text) page.contents.findInPage(msg.text, { forward: msg.forward }); else page.contents.stopFindInPage('clearSelection'); break;
-      case 'browser.capture': case 'browser.pick': case 'browser.move':
+      case 'browser.capture': case 'browser.move': case 'browser.unhover': case 'browser.mark': case 'browser.pins':
+        if (msg.type === 'browser.mark' && (Math.max(msg.x, msg.toX) >= e.size.width || Math.max(msg.y, msg.toY) >= e.size.height)) { error('bad_request'); break; }
         if (msg.type === 'browser.move') {
           if (msg.x >= e.size.width || msg.y >= e.size.height) { error('bad_request'); break; }
           if (!msg.inspect) {
@@ -418,7 +430,11 @@ export async function createGuestPresenter(options: {
           }
         }
         if (!context) { error('unavailable'); break; }
-        await context.command(msg, { page, geometryId: msg.geometryId, size: { ...e.size }, verify: async () => current(e, msg.geometryId) && await verify(e) && current(e, msg.geometryId) }); break;
+        await context.command(msg, {
+          page, geometryId: msg.geometryId, size: { ...e.size },
+          verify: async () => current(e, msg.geometryId) && await verify(e) && current(e, msg.geometryId),
+          refresh: () => refresh(e, msg.geometryId),
+        }); break;
       case 'browser.resize': case 'browser.emulate': case 'browser.zoom': {
         invalidate(e); changed(); const geometryId = e.geometryId;
         await page.input.reset(); await authorize(e, geometryId);

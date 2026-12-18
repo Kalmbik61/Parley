@@ -4,15 +4,29 @@
  * появившиеся после его включения.
  */
 import { randomUUID } from 'node:crypto';
-import { guestClientMessageSchema, guestServerMessageSchema, type GuestBrowserEvent } from '@parley/protocol/remote';
+import type { WebContents } from 'electron';
+import { guestClientMessageSchema, guestServerMessageSchema, type GuestBrowserCommand, type GuestBrowserEvent } from '@parley/protocol/remote';
+import annotateScript from './guest-annotate.js?raw';
 import domScript from './guest-dom.js?raw';
-import { PICK_LIMITS, PICK_WORLD_ID } from './design-mode.js';
-import { withTimeout } from './element-info.js';
-import { finite, isRecord, readRect, cutCodePoints } from './guest-data.js';
+import pickScript from './guest-pick.js?raw';
+import { readPositions, validateAnnotationPick } from './annotate.js';
+import { GUEST_WORLD_ID, PICK_LIMITS, validatePick } from './design-mode.js';
+import { elementInfo, withTimeout, type ElementInfo } from './element-info.js';
+import { cutCodePoints, documentPoint, finite, type Point } from './guest-data.js';
 import type { GuestContextHandler, GuestContextTarget, GuestInspector, GuestPage } from './guest-presenter.js';
 import { DEVTOOLS_LIMITS, type NetworkEntry } from '../../shared/browser-devtools.js';
 import { redactBody, redactSecretsInText, unmaskableJson } from '../../shared/redact.js';
 
+/** Номера и рамки участника — своим цветом: у владельца они #f59e0b, у Select #3b82f6. */
+const GUEST_MARK_COLOR = '#7c3aed';
+// Один мир и один префикс на оба скрипта: по `__parleyGuest` они не ставят перехватчиков ввода.
+const GUEST_SCRIPT = `globalThis.__parleyGuest = ${JSON.stringify({ color: GUEST_MARK_COLOR })};\n${domScript}\n`;
+const ANNOTATE_SCRIPT = `${GUEST_SCRIPT}${annotateScript}\n;`;
+const PICK_SCRIPT = `${GUEST_SCRIPT}${pickScript}\n;`;
+const UNHOVER = 'globalThis.__parleyAnnotate?.unhover(), globalThis.__parleyGuestPick?.unhover()';
+
+type Mark = Extract<GuestBrowserEvent, { type: 'browser.marked' }>['target'];
+type MarkCommand = Extract<GuestBrowserCommand, { type: 'browser.move' | 'browser.unhover' | 'browser.mark' | 'browser.pins' }>;
 type Diagnostic = Extract<GuestBrowserEvent, { type: 'browser.diagnostics' }>;
 type Entry = Diagnostic['entries'][number];
 const OMITTED = '[body omitted: unsupported, unavailable or incomplete]';
@@ -58,7 +72,6 @@ interface State {
   remove: (() => void) | undefined;
   busy: boolean;
   dirty: boolean;
-  pick: number;
   ids: Map<string, string>;
   /** Записи, бывшие в журнале до включения: ключ — запись, значение — сколько раз она повторилась. */
   before: Map<string, number>;
@@ -71,13 +84,23 @@ export function createGuestContext(options: {
 }): GuestContextHandler {
   const { inspector } = options;
   const states = new Map<string, State>();
+  /** Страницы, где работали скрипты участника: конец показа снимает с них его метки. */
+  const touched = new Set<WebContents>();
   let closed = false;
+  const run = async (contents: WebContents, code: string): Promise<unknown> => {
+    if (contents.isDestroyed()) return null;
+    touched.add(contents);
+    try { return await withTimeout<unknown>(contents.executeJavaScriptInIsolatedWorld(GUEST_WORLD_ID, [{ code }]), PICK_LIMITS.scriptMs, null); }
+    catch { return null; }
+  };
   const owned = (s: State) => !closed && states.get(s.target.page.id) === s &&
     options.page(s.target.page.id) === s.target.page && !s.target.page.contents.isDestroyed();
   const invalidate = (pageId: string) => {
     const s = states.get(pageId);
     if (!s) return;
     states.delete(pageId); s.enabled = false; s.remove?.(); s.ids.clear(); s.before.clear();
+    // Подсветка под курсором участника не остаётся на странице, которую он уже не ведёт.
+    if (touched.has(s.target.page.contents)) void run(s.target.page.contents, UNHOVER);
   };
   const verify = async (s: State) => {
     if (!owned(s)) return false;
@@ -145,16 +168,85 @@ export function createGuestContext(options: {
     } finally { s.busy = false; }
   };
 
+  // Всё со страницы уходит другому человеку: значения полей и секреты закрыты, путей исходников нет.
+  const maskedHtml = (value: string) => safeText(value
+    .replace(/\svalue="[^"]*("|$)/gi, ' value=""')
+    .replace(/(<textarea\b[^>]*>)[\s\S]*?(<\/textarea>|$)/gi, '$1$2'), 8000);
+  const elementData = (
+    data: { selector: string; text: string; html: string; styles: Record<string, string> },
+    info: ElementInfo,
+  ) => ({
+    selector: safeText(data.selector, 1024), text: safeText(data.text, 500), html: maskedHtml(data.html),
+    styles: Object.fromEntries(Object.entries(data.styles).map(([name, value]) => [name, safeText(value, 500)])),
+    ...(info.role === undefined ? {} : { role: safeText(info.role, 100) }),
+    ...(info.name === undefined ? {} : { name: safeText(info.name, 500) }),
+    ...(info.react === undefined ? {} : { react: info.react.map(item => ({ name: safeText(item.name, 100), source: null, approx: false as const })) }),
+  });
+  const info = (contents: WebContents, point: Point | null, scroll: Point, selector: string) =>
+    withTimeout<ElementInfo>(elementInfo(inspector, contents.id, documentPoint(point, scroll), selector), PICK_LIMITS.infoMs, {});
+
+  const mark = async (contents: WebContents, mode: 'select' | 'annotate', at: number[]): Promise<Mark> => {
+    if (mode === 'select') {
+      const pick = validatePick(await run(contents, `${PICK_SCRIPT}globalThis.__parleyGuestPick.at(${at[2]}, ${at[3]})`));
+      if (!pick) return null;
+      const { width, height } = pick.viewport;
+      return {
+        kind: 'select', ...elementData(pick, await info(contents, pick.point, pick.scroll, pick.selector)),
+        rect: { x: pick.rect.x / width, y: pick.rect.y / height, width: pick.rect.width / width, height: pick.rect.height / height },
+        viewport: pick.viewport,
+      };
+    }
+    const pick = validateAnnotationPick(await run(contents, `${ANNOTATE_SCRIPT}globalThis.__parleyAnnotate.at(${at.join(', ')})`));
+    if (!pick || pick.kind === 'edit') return pick;
+    if (pick.kind === 'region') {
+      return { ...pick, elements: pick.elements.map(item => ({ selector: safeText(item.selector, 1024), text: safeText(item.text, 500) })) };
+    }
+    const { point, scroll, key, anchor, viewport } = pick;
+    return { kind: 'element', key, anchor, viewport, ...elementData(pick, await info(contents, point, scroll, pick.selector)) };
+  };
+
+  /** Команды режимов участника: на страницу они не идут — main зовёт скрипты мира участника по долям кадра. */
+  const markCommand = async (s: State, msg: MarkCommand) => {
+    const { contents } = s.target.page;
+    const { width, height } = s.target.size;
+    const reply = { pageId: msg.pageId, geometryId: msg.geometryId };
+    if ((msg.type === 'browser.move' && !msg.inspect) || !await verify(s)) return;
+    if (msg.type === 'browser.unhover') { await run(contents, UNHOVER); return; }
+    if (msg.type === 'browser.move') {
+      if (msg.x >= width || msg.y >= height) return;
+      const [script, api] = msg.inspect === 'select' ? [PICK_SCRIPT, '__parleyGuestPick'] : [ANNOTATE_SCRIPT, '__parleyAnnotate'];
+      await run(contents, `${script}globalThis.${api}.hover(${msg.x / width}, ${msg.y / height})`);
+      if (await verify(s)) emit({ type: 'browser.moved', ...reply, seq: msg.seq, rect: null });
+      return;
+    }
+    if (msg.type === 'browser.mark') {
+      if (msg.x >= width || msg.y >= height || msg.toX >= width || msg.toY >= height) return;
+      const target = await mark(contents, msg.mode, [msg.x / width, msg.y / height, msg.toX / width, msg.toY / height]);
+      if (await verify(s)) emit({ type: 'browser.marked', ...reply, seq: msg.seq, target });
+      return;
+    }
+    // Номера и ключи прошли схему протокола — JSON в коде скрипта безопасен. Новый документ без скрипта отвечает null.
+    const positions = readPositions(await run(contents, `${UNHOVER}, globalThis.__parleyAnnotate?.sync(${JSON.stringify(msg.pins)}) ?? null`), msg.pins);
+    if (!await verify(s)) return;
+    const frameSeq = await s.target.refresh();
+    if (await verify(s)) emit({ type: 'browser.pinned', ...reply, seq: msg.seq, frameSeq, positions });
+  };
+
   return {
     invalidate,
-    dispose() { for (const id of states.keys()) invalidate(id); closed = true; },
+    dispose() {
+      for (const id of states.keys()) invalidate(id);
+      closed = true;
+      for (const contents of touched) void run(contents, `globalThis.__parleyAnnotate?.sync([]), ${UNHOVER}`);
+      touched.clear();
+    },
     async command(msg, target) {
       if (closed || !guestClientMessageSchema.safeParse(msg).success || msg.pageId !== target.page.id || msg.geometryId !== target.geometryId ||
         options.page(msg.pageId) !== target.page || !finite(target.size.width) || !finite(target.size.height) || target.size.width <= 0 || target.size.height <= 0) return;
       let s = states.get(msg.pageId);
       if (s && s.target.geometryId !== msg.geometryId) { invalidate(msg.pageId); s = undefined; }
       if (!s) {
-        s = { target, enabled: false, remove: undefined, busy: false, dirty: false, pick: 0, ids: new Map(), before: new Map() };
+        s = { target, enabled: false, remove: undefined, busy: false, dirty: false, ids: new Map(), before: new Map() };
         states.set(msg.pageId, s);
       }
       if (msg.type === 'browser.capture') {
@@ -184,62 +276,7 @@ export function createGuestContext(options: {
         s.dirty = true; await flush(s);
         return;
       }
-      const inspecting = msg.type === 'browser.move';
-      if (inspecting && !msg.inspect) return;
-      const pick = inspecting ? undefined : ++s.pick;
-      if (msg.x >= target.size.width || msg.y >= target.size.height || !await verify(s)) return;
-      // Только фиксированный код и числовые координаты; нет DOM событий, HTML, значений полей или id/class в метках.
-      const code = `${inspecting ? '' : domScript}\n(() => {
-        const width = window.innerWidth, height = window.innerHeight;
-        const x = ${msg.x} / ${target.size.width} * width, y = ${msg.y} / ${target.size.height} * height;
-        const el = document.elementFromPoint(x, y);
-        if (!el || !el.isConnected) return null;
-        const bounds = el.getBoundingClientRect();
-        const rect = {
-          x: Math.max(0, bounds.x) / width * ${target.size.width}, y: Math.max(0, bounds.y) / height * ${target.size.height},
-          width: Math.max(0, Math.min(width, bounds.x + bounds.width) - Math.max(0, bounds.x)) / width * ${target.size.width},
-          height: Math.max(0, Math.min(height, bounds.y + bounds.height) - Math.max(0, bounds.y)) / height * ${target.size.height}
-        };
-        ${inspecting ? 'return rect;' : `
-        const path = [];
-        for (let node = el; node && path.length < 12; node = node.parentElement) {
-          const tag = node.tagName.toLowerCase();
-          if (!/^[a-z][a-z0-9-]*$/.test(tag)) return null;
-          let n = 1; for (let prev = node.previousElementSibling; prev; prev = prev.previousElementSibling) if (prev.tagName === node.tagName) n++;
-          path.unshift(tag + ':nth-of-type(' + n + ')');
-        }
-        const fields = 'input,textarea,select,option,[contenteditable],script,style,noscript,template';
-        let text = '';
-        if (!el.closest(fields)) {
-          const copy = document.createElement('div');
-          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-          let length = 0;
-          for (let node = walker.nextNode(), seen = 0; node && seen < 80 && length < 500; node = walker.nextNode(), seen++) {
-            if (node.parentElement?.closest(fields)) continue;
-            const value = (node.nodeValue || '').slice(0, 500 - length);
-            copy.appendChild(document.createTextNode(value)); length += value.length;
-          }
-          text = globalThis.__parleyDom.textOf(copy);
-        }
-        return { selector: path.join(' > '), text, rect };`}
-      })()`;
-      let result: unknown = null;
-      try { result = await withTimeout(target.page.contents.executeJavaScriptInIsolatedWorld(PICK_WORLD_ID, [{ code }]), PICK_LIMITS.scriptMs, null); }
-      catch { /* Ошибка измерения подтверждается пустыми границами только при действующем допуске. */ }
-      if (msg.type === 'browser.move') {
-        if (!await verify(s)) return;
-        const measured = readRect(result);
-        const rect = measured && measured.width > 0 && measured.height > 0 && measured.x >= 0 && measured.y >= 0 &&
-          measured.x <= target.size.width && measured.y <= target.size.height &&
-          measured.width <= target.size.width && measured.height <= target.size.height ? measured : null;
-        emit({ type: 'browser.moved', pageId: msg.pageId, geometryId: msg.geometryId, seq: msg.seq, rect });
-        return;
-      }
-      if (!owned(s) || s.pick !== pick || !isRecord(result) || typeof result.selector !== 'string' || typeof result.text !== 'string') return;
-      const rect = readRect(result.rect);
-      if (!rect || rect.width <= 0 || rect.height <= 0 || !await verify(s) || s.pick !== pick) return;
-      emit({ type: 'browser.element', pageId: msg.pageId, geometryId: msg.geometryId, x: msg.x, y: msg.y,
-        selector: safeText(result.selector, 1024), text: safeText(result.text, 500), rect });
+      await markCommand(s, msg);
     },
   };
 }

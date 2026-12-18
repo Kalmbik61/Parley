@@ -4,12 +4,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { guestServerMessageSchema, type GuestBrowserEvent } from '@parley/protocol/remote';
 import type { DevtoolsBatch, DevtoolsSnapshot, NetworkEntry } from '../../shared/browser-devtools.js';
 import { createGuestContext } from './guest-context.js';
+import annotateScript from './guest-annotate.js?raw';
+import domScript from './guest-dom.js?raw';
 import type { GuestInspector, GuestPage } from './guest-presenter.js';
 
 const geometry = { pageId: 'synthetic-page', geometryId: 'synthetic-geometry' };
 const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 const pending = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
 const live: Array<ReturnType<typeof createGuestContext>> = [];
+// jsdom держит один мир: глобальные имена скриптов меняются местами, а слушатели window общие, как у миров Chromium.
+const NAMES = ['__parleyAnnotate', '__parleyGuest', '__parleyGuestPick', '__parleyDom', '__parleyPickCancel'];
+const worlds = new Map<number, Record<string, unknown>>();
+function inWorld(world: number, code: string): unknown {
+  const names = globalThis as unknown as Record<string, unknown>;
+  for (const name of NAMES) { delete names[name]; const value = worlds.get(world)?.[name]; if (value !== undefined) names[name] = value; }
+  try { return (0, eval)(code); }
+  finally { worlds.set(world, Object.fromEntries(NAMES.map(name => [name, names[name]]))); for (const name of NAMES) delete names[name]; }
+}
 
 function request(extra: Partial<NetworkEntry> = {}): NetworkEntry {
   return {
@@ -27,18 +38,20 @@ function setup() {
   const inspector = {
     startCapture: vi.fn(async () => {}), stopCapture: vi.fn(async () => {}),
     clear: vi.fn(() => { snapshot = { ...snapshot, console: [], network: [] }; }),
-    snapshot: vi.fn(() => snapshot), onBatch: vi.fn((fn: (batch: DevtoolsBatch) => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; }),
+    snapshot: vi.fn(() => snapshot), send: vi.fn(async () => ({})), onBatch: vi.fn((fn: (batch: DevtoolsBatch) => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; }),
   };
-  const execute = vi.fn(async (_world: number, scripts: Array<{ code: string }>): Promise<unknown> => (0, eval)(scripts[0]!.code));
+  const execute = vi.fn(async (world: number, scripts: Array<{ code: string }>): Promise<unknown> => inWorld(world, scripts[0]!.code));
   const page = { id: geometry.pageId, contents: { id: 42, isDestroyed: () => false, executeJavaScriptInIsolatedWorld: execute } as unknown as WebContents } as GuestPage;
   const events: GuestBrowserEvent[] = [];
   const context = createGuestContext({ page: (id: string) => id === page.id ? page : null, inspector: inspector as unknown as GuestInspector, emit: event => { expect(guestServerMessageSchema.safeParse(event).success).toBe(true); events.push(event); } });
   live.push(context);
-  const target = { page, geometryId: geometry.geometryId, size: { width: 400, height: 300 }, verify: vi.fn(async () => true) };
+  const target = { page, geometryId: geometry.geometryId, size: { width: 400, height: 300 }, verify: vi.fn(async () => true), refresh: vi.fn(async () => 9) };
   return { context, target, events, inspector, execute, listeners,
     capture: (enabled = true) => context.command({ type: 'browser.capture', ...geometry, enabled }, target),
-    pick: (x = 40, y = 30) => context.command({ type: 'browser.pick', ...geometry, x, y }, target),
-    move: (seq = 7, x = 40, y = 30) => context.command({ type: 'browser.move', ...geometry, seq, x, y, inspect: true }, target),
+    mark: (mode: 'select' | 'annotate', x = 40, y = 30, toX = x, toY = y) => context.command({ type: 'browser.mark', ...geometry, seq: 3, mode, x, y, toX, toY }, target),
+    move: (seq = 7, x = 40, y = 30, inspect: 'select' | 'annotate' = 'annotate') => context.command({ type: 'browser.move', ...geometry, seq, x, y, inspect }, target),
+    pins: (pins: Array<{ n: number; key: string }>) => context.command({ type: 'browser.pins', ...geometry, seq: 4, pins }, target),
+    marked: () => { const last = events.at(-1); return last?.type === 'browser.marked' ? last.target : undefined; },
     batch: async (data: Partial<DevtoolsSnapshot>, webContentsId = 42) => {
       snapshot = { ...snapshot, ...data };
       for (const fn of listeners) fn({ ...snapshot, webContentsId, reset: false });
@@ -47,69 +60,130 @@ function setup() {
   };
 }
 
-afterEach(async () => { await Promise.all(live.splice(0).map(c => c.dispose())); document.body.innerHTML = ''; vi.restoreAllMocks(); });
+afterEach(async () => {
+  await Promise.all(live.splice(0).map(c => c.dispose())); worlds.clear(); document.body.innerHTML = '';
+  for (const node of [...document.documentElement.children]) if (node !== document.head && node !== document.body) node.remove();
+  vi.restoreAllMocks();
+});
+/** Страница 800 × 600 с кнопкой: попадание по точке всегда в неё. */
+function button(html = 'Send') {
+  document.body.innerHTML = `<button id="send">${html}</button>`;
+  const el = document.querySelector('button')!;
+  const hit = vi.fn(() => el); Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: hit });
+  Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [el] });
+  vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(800); vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(600);
+  const rect = vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ x: 20, y: 40, left: 20, top: 40, right: 120, bottom: 120, width: 100, height: 80 } as DOMRect);
+  // jsdom не считает раскладку: без прямоугольников метка на элементе числилась бы пропавшей.
+  vi.spyOn(el, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  return { el, hit, rect };
+}
 
 describe('guest context', () => {
-  it.each([
-    { width: 800, height: 600 }, { width: 200, height: 150 }, { width: 980, height: 2120 },
-  ])('наведение измеряет и ограничивает только rect в координатах кадра при $width × $height', async ({ width, height }) => {
-    const t = setup(); document.body.innerHTML = '<button>synthetic label<input value="synthetic-secret"></button>';
-    const el = document.querySelector('button')!;
-    const hit = vi.fn(() => el); Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: hit });
-    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(width); vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(height);
-    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ x: -width / 10, y: height / 10, width, height } as DOMRect);
+  it('подсветка в режиме идёт в мир участника по долям кадра и не ставит перехватчиков ввода', async () => {
+    const t = setup(); const { el, hit } = button(); const added = vi.spyOn(window, 'addEventListener');
     const pageEvent = vi.fn(); for (const name of ['click', 'mousemove', 'pointermove']) el.addEventListener(name, pageEvent);
-    await t.move();
-    expect(hit).toHaveBeenCalledWith(width / 10, height / 10);
-    expect(t.execute.mock.calls[0]![0]).toBe(1001);
-    expect(t.execute.mock.calls[0]![1][0]!.code).not.toMatch(/selector|textOf|createTreeWalker|dispatchEvent/);
-    expect(t.events).toEqual([{ type: 'browser.moved', ...geometry, seq: 7, rect: { x: 0, y: 30, width: 360, height: 270 } }]);
-    expect(pageEvent).not.toHaveBeenCalled(); expect(t.inspector.startCapture).not.toHaveBeenCalled(); expect(t.inspector.snapshot).not.toHaveBeenCalled();
+    await t.move(7, 100, 75, 'annotate'); await t.move(8, 100, 75, 'select');
+    expect(hit).toHaveBeenCalledWith(200, 150);
+    expect(t.execute.mock.calls.map(call => call[0])).toEqual([1002, 1002]);
+    expect(added.mock.calls.map(call => call[0]).filter(type => /pointer|mouse|click|key|contextmenu/.test(type))).toEqual([]);
+    expect(t.events).toEqual([7, 8].map(seq => ({ type: 'browser.moved', ...geometry, seq, rect: null })));
+    expect(pageEvent).not.toHaveBeenCalled(); expect(t.inspector.startCapture).not.toHaveBeenCalled();
   });
 
-  it.each(['miss', 'throw', 'invalid'] as const)('подтверждает null при неудаче измерения: %s', async mode => {
-    const t = setup();
-    if (mode === 'throw') t.execute.mockRejectedValueOnce(new Error('synthetic failure'));
-    else t.execute.mockResolvedValueOnce(mode === 'miss' ? null : { x: 0, y: 0, width: -1, height: 10 });
-    await t.move();
-    expect(t.events).toEqual([{ type: 'browser.moved', ...geometry, seq: 7, rect: null }]);
-    expect(t.target.verify).toHaveBeenCalledTimes(2);
-  });
-
-  it('сохраняет рамку у края при дробном пересчёте мобильного viewport', async () => {
-    const t = setup(); t.target.size = { width: 390, height: 844 }; document.body.innerHTML = '<button>Demo</button>';
-    const el = document.querySelector('button')!;
-    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => el });
-    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(980); vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(2120);
-    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ x: 6, y: 0, width: 974, height: 2120 } as DOMRect);
-    await t.move();
-    expect(t.events).toEqual([{ type: 'browser.moved', ...geometry, seq: 7, rect: { x: 6 / 980 * 390, y: 0, width: 974 / 980 * 390, height: 844 } }]);
-  });
-
-  it('не измеряет при закрытом допуске или чужой странице', async () => {
-    const t = setup();
-    await t.context.command({ type: 'browser.move', ...geometry, pageId: 'foreign-page', seq: 1, x: 1, y: 1, inspect: true }, t.target);
+  it('не трогает страницу при закрытом допуске, чужой странице и точке вне кадра', async () => {
+    const t = setup(); button();
+    await t.context.command({ type: 'browser.mark', ...geometry, pageId: 'foreign-page', seq: 1, mode: 'annotate', x: 1, y: 1, toX: 1, toY: 1 }, t.target);
     expect(t.target.verify).not.toHaveBeenCalled();
-    t.target.verify.mockResolvedValueOnce(false); await t.move();
+    await t.mark('annotate', 40, 30, 400, 30); await t.move(1, 40, 300);
+    t.target.verify.mockResolvedValue(false);
+    await t.mark('annotate'); await t.move(); await t.pins([]);
     expect(t.execute).not.toHaveBeenCalled(); expect(t.events).toEqual([]);
   });
 
-  it.each(['invalidate', 'dispose', 'revoke'] as const)('не подтверждает измерение после await при %s', async mode => {
-    const t = setup(); const gate = pending<unknown>(); t.execute.mockReturnValueOnce(gate.promise);
-    const move = t.move(); await tick(); expect(t.execute).toHaveBeenCalledOnce();
+  it.each(['invalidate', 'dispose', 'revoke'] as const)('не отдаёт метку после await при %s', async mode => {
+    const t = setup(); button(); const gate = pending<unknown>(); t.execute.mockReturnValueOnce(gate.promise);
+    const mark = t.mark('annotate'); await tick(); expect(t.execute).toHaveBeenCalledOnce();
     if (mode === 'invalidate') t.context.invalidate(geometry.pageId);
     if (mode === 'dispose') await t.context.dispose();
     if (mode === 'revoke') t.target.verify.mockResolvedValueOnce(false);
-    gate.resolve({ x: 0, y: 0, width: 20, height: 20 }); await move;
+    gate.resolve({ kind: 'edit', n: 1 }); await mark;
     expect(t.events).toEqual([]);
   });
 
-  it('наведение и промах сохраняют отложенный настоящий выбор', async () => {
-    const t = setup(); const gate = pending<unknown>(); t.execute.mockReturnValueOnce(gate.promise);
-    const pick = t.pick(); await tick(); t.execute.mockResolvedValueOnce(null); await t.move();
-    expect(t.events).toEqual([{ type: 'browser.moved', ...geometry, seq: 7, rect: null }]);
-    gate.resolve({ selector: 'button', text: 'synthetic selection', rect: { x: 0, y: 0, width: 20, height: 20 } }); await pick;
-    expect(t.events.at(-1)).toEqual({ type: 'browser.element', ...geometry, x: 40, y: 30, selector: 'button', text: 'synthetic selection', rect: { x: 0, y: 0, width: 20, height: 20 } });
+  it('метка на элементе: данные с маской, значения полей и пути исходников не уходят, страница клика не видит', async () => {
+    const t = setup(); const { el } = button('Send<input value="field-secret"><textarea>textarea-secret</textarea><span>token=label-secret</span>');
+    const click = vi.fn(); el.addEventListener('click', click);
+    await t.mark('annotate');
+    expect(t.marked()).toMatchObject({ kind: 'element', key: expect.stringMatching(/^a\d{1,6}$/), text: 'Send token=<redacted>', viewport: { width: 800, height: 600 } });
+    expect(JSON.stringify(t.events)).not.toMatch(/field-secret|textarea-secret|label-secret/);
+    expect(click).not.toHaveBeenCalled();
+    expect(t.execute.mock.calls[0]![0]).toBe(1002);
+  });
+
+  it('рамка области, повторный клик по номеру и перерисовка с положениями', async () => {
+    const t = setup(); const { rect } = button();
+    await t.mark('annotate', 40, 30, 200, 100);
+    const region = t.marked(); expect(region).toMatchObject({ kind: 'region', rect: { x: 80, y: 60, width: 320, height: 140 } });
+    await t.mark('annotate', 30, 50);
+    const element = t.marked(); expect(element).toMatchObject({ kind: 'element' });
+    const keys = [region, element].map(mark => (mark as { key: string }).key);
+    await t.pins(keys.map((key, i) => ({ n: i + 1, key })));
+    expect(t.events.at(-1)).toMatchObject({ type: 'browser.pinned', seq: 4, frameSeq: 9, positions: [{ n: 1, rect: expect.anything() }, { n: 2, rect: { x: 20 / 800, y: 40 / 600, width: 100 / 800, height: 80 / 600 } }] });
+    // Страницу прокрутили: метка остаётся у своего элемента; номер участника — у правого верхнего угла.
+    rect.mockReturnValue({ x: 20, y: -60, left: 20, top: -60, right: 120, bottom: 20, width: 100, height: 80 } as DOMRect);
+    await t.pins(keys.map((key, i) => ({ n: i + 1, key })));
+    expect(t.events.at(-1)).toMatchObject({ positions: [{ n: 1 }, { n: 2, rect: { y: -60 / 600 } }] });
+    rect.mockReturnValue({ x: 20, y: 40, left: 20, top: 40, right: 120, bottom: 120, width: 100, height: 80 } as DOMRect);
+    await t.mark('annotate', 60, 20);
+    expect(t.marked()).toEqual({ kind: 'edit', n: 2 });
+  });
+
+  it.each([{ width: 400, height: 300 }, { width: 200, height: 150 }, { width: 980, height: 2120 }])('Select: выбор по точке кадра при viewport $width × $height — рамка в долях', async ({ width, height }) => {
+    const t = setup(); const { el, hit, rect } = button();
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(width); vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(height);
+    rect.mockReturnValue({ x: width / 10, y: height / 10, width: width / 2, height: height / 2 } as DOMRect);
+    const click = vi.fn(); el.addEventListener('click', click);
+    await t.mark('select', 100, 75);
+    expect(hit).toHaveBeenCalledWith(width / 4, height / 4);
+    expect(t.marked()).toMatchObject({ kind: 'select', text: 'Send', rect: { x: .1, y: .1, width: .5, height: .5 } });
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it('пустое место в Select отвечает null', async () => {
+    const t = setup(); button(); Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => null });
+    await t.mark('select');
+    expect(t.events).toEqual([{ type: 'browser.marked', ...geometry, seq: 3, target: null }]);
+  });
+
+  it('метка участника и метка владельца на одной странице не стирают друг друга', async () => {
+    const t = setup(); button();
+    const owner = `${domScript}\n${annotateScript}`;
+    void inWorld(1001, owner);
+    const own = inWorld(1001, 'globalThis.__parleyAnnotate.at(0.05, 0.1, 0.05, 0.1)') as { key: string };
+    await t.mark('annotate', 40, 30);
+    const guest = t.marked() as { key: string };
+    await t.pins([{ n: 1, key: guest.key }]);
+    expect(inWorld(1001, 'globalThis.__parleyAnnotate.count()')).toBe(0);
+    inWorld(1001, `globalThis.__parleyAnnotate.sync([{ n: 1, key: '${own.key}' }])`);
+    await t.pins([{ n: 1, key: guest.key }]);
+    expect(t.events.at(-1)).toMatchObject({ positions: [{ n: 1, rect: expect.anything() }] });
+    expect(inWorld(1001, 'globalThis.__parleyAnnotate.count()')).toBe(1);
+    // Конец показа снимает только метки участника.
+    await t.context.dispose(); await tick();
+    expect(inWorld(1002, 'globalThis.__parleyAnnotate.count()')).toBe(0);
+    expect(inWorld(1001, 'globalThis.__parleyAnnotate.count()')).toBe(1);
+  });
+
+  it('клик владельца во время Annotate участника доходит до страницы и не становится меткой участника', async () => {
+    const t = setup(); const { el } = button(); const click = vi.fn(); el.addEventListener('click', click);
+    await t.move(); await t.mark('annotate');
+    const first = t.marked() as { key: string };
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 30, clientY: 60 });
+    for (const type of ['pointerdown', 'pointerup']) el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+    el.dispatchEvent(event);
+    expect(click).toHaveBeenCalledOnce(); expect(event.defaultPrevented).toBe(false);
+    await t.mark('annotate', 40, 30, 200, 100);
+    expect((t.marked() as { key: string }).key).toBe(`a${Number(first.key.slice(1)) + 1}`);
   });
 
   it('участнику идут только записи после включения: журнал владельца не очищается и не выключается', async () => {
@@ -208,43 +282,5 @@ describe('guest context', () => {
     const result = t.events.at(-1)!;
     expect(result).toMatchObject({ entries: [{ body: expect.stringContaining('title=demo') }, { body: expect.stringContaining('<redacted>') }, { body: expect.stringContaining('omitted') }] });
     expect(JSON.stringify(result)).not.toMatch(/form-secret|encoded-secret|boundary-secret/);
-  });
-
-  it.each([
-    { width: 400, height: 300, frame: { width: 400, height: 300 } },
-    { width: 200, height: 150, frame: { width: 400, height: 300 } },
-    { width: 980, height: 2120, frame: { width: 390, height: 844 } },
-  ])('выбор при viewport $width × $height возвращает координаты кадра', async ({ width, height, frame }) => {
-    const t = setup(); t.target.size = frame; document.body.innerHTML = '<button>Demo</button>';
-    const el = document.querySelector('button')!;
-    const hit = vi.fn(() => el); Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: hit });
-    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(width); vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(height);
-    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ x: width / 10, y: height / 10, width: width / 2, height: height / 2 } as DOMRect);
-    await t.pick(frame.width / 4, frame.height / 4);
-    expect(hit).toHaveBeenCalledWith(width / 4, height / 4);
-    expect(t.events.at(-1)).toMatchObject({ rect: { x: frame.width / 10, y: frame.height / 10, width: frame.width / 2, height: frame.height / 2 } });
-  });
-
-  it('выбор по CSS координатам использует isolated world и не нажимает кнопку; поля не читаются', async () => {
-    const t = setup(); document.body.innerHTML = '<button id="secret-id">Send<input value="field-secret"><textarea>textarea-secret</textarea><span contenteditable="true">editable-secret</span><span>token=label-secret</span></button>';
-    const el = document.querySelector('button')!; const click = vi.fn(); el.addEventListener('click', click);
-    const hit = vi.fn(() => el); Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: hit });
-    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(800); vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(600);
-    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ x: 20, y: 40, width: 100, height: 80 } as DOMRect);
-    await t.pick();
-    expect(t.execute.mock.calls[0]![0]).toBe(1001); expect(hit).toHaveBeenCalledWith(80, 60); expect(click).not.toHaveBeenCalled();
-    expect(t.events.at(-1)).toMatchObject({ type: 'browser.element', ...geometry, x: 40, y: 30, text: 'Send token=<redacted>', rect: { x: 10, y: 20, width: 50, height: 40 } });
-    expect(JSON.stringify(t.events)).not.toMatch(/field-secret|textarea-secret|editable-secret|secret-id|label-secret/);
-  });
-
-  it('не выдаёт исчезнувший элемент, чужую страницу и старый ответ выбора', async () => {
-    const t = setup(); Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => null });
-    await t.pick(); expect(t.events).toEqual([]);
-    await t.context.command({ type: 'browser.pick', ...geometry, pageId: 'foreign-page', x: 1, y: 1 }, t.target);
-    expect(t.execute).toHaveBeenCalledTimes(1);
-    const gate = pending<unknown>(); t.execute.mockReturnValueOnce(gate.promise);
-    const pick = t.pick(); await tick(); t.context.invalidate(geometry.pageId);
-    gate.resolve({ selector: 'button', text: 'old', rect: { x: 0, y: 0, width: 20, height: 20 } }); await pick;
-    expect(t.events).toEqual([]);
   });
 });

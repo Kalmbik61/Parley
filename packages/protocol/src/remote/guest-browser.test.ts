@@ -12,13 +12,24 @@ const commands = [
   { type: 'browser.emulate', ...geometry, mobile: true, width: 390, height: 844 },
   { type: 'browser.input', ...geometry, action: { kind: 'touch', phase: 'start', points: [{ id: 0, x: 12, y: 20 }] } },
   { type: 'browser.capture', ...geometry, enabled: true },
-  { type: 'browser.pick', ...geometry, x: 12, y: 20 },
+  { type: 'browser.unhover', ...geometry },
+  { type: 'browser.mark', ...geometry, seq: 1, mode: 'annotate', x: 12, y: 20, toX: 40, toY: 60 },
+  { type: 'browser.pins', ...geometry, seq: 2, pins: [{ n: 1, key: 'a7' }] },
   { type: 'browser.ack', ...geometry, seq: 1 },
 ];
 const page = { ...geometry, url: 'https://example.test/', title: 'Demo', error: null };
 const entry = { id: 'e1', kind: 'network', method: 'POST', url: 'https://example.test/api', status: 400, durationMs: 1.5, text: 'Failure', body: '{"synthetic":true}' };
 const diagnostics = { type: 'browser.diagnostics', ...geometry, entries: [entry], enabled: true };
-const element = { type: 'browser.element', ...geometry, x: 12, y: 20, selector: '#submit', text: 'Submit', rect: { x: 10, y: 15, width: 80, height: 30 } };
+const viewport = { width: 800, height: 600, dpr: 2 };
+const data = { selector: '#submit', text: 'Submit', html: '<button id="submit">Submit</button>', styles: { color: 'rgb(0, 0, 0)' }, role: 'button', name: 'Submit', react: [{ name: 'SubmitButton', source: null, approx: false }] };
+const marked = { type: 'browser.marked', ...geometry, seq: 1, target: { kind: 'element', key: 'a7', ...data, anchor: { fx: 0.1, fy: 0.2 }, viewport } };
+const targets = [
+  { kind: 'region', key: 'a8', rect: { x: -5, y: 4800, width: 300, height: 20 }, elements: [{ selector: 'main', text: 'Synthetic' }], anchor: { fx: 0, fy: 1 }, viewport },
+  { kind: 'edit', n: 20 },
+  { kind: 'select', ...data, rect: { x: 0.1, y: 0.2, width: 0.5, height: 0.25 }, viewport },
+  null,
+].map(target => ({ ...marked, target }));
+const pinned = { type: 'browser.pinned', ...geometry, seq: 2, frameSeq: 9, positions: [{ n: 1, rect: { x: 0.1, y: -2, width: 0.2, height: 0.1 } }, { n: 2, rect: null }] };
 
 it.each(commands)('accepts the geometry-bound command $type', command => {
   expect(remote.guestClientMessageSchema.parse(command)).toEqual(command);
@@ -50,14 +61,20 @@ it('accepts bounded touch phases and rejects malformed or arbitrary input', () =
   ]) expect(remote.guestClientMessageSchema.safeParse({ type: 'browser.input', ...geometry, action }).success).toBe(false);
 });
 
-it('bounds navigation, zoom, search, emulation and pick fields', () => {
+it('bounds navigation, zoom, search, emulation and mark fields', () => {
   for (const command of [
     { type: 'browser.zoom', factor: 0 }, { type: 'browser.zoom', factor: 5.01 },
     { type: 'browser.find', text: 'я'.repeat(remote.GUEST_TEXT_MAX_BYTES), forward: true },
     { type: 'browser.find', text: 'query', forward: 'true' },
     { type: 'browser.emulate', mobile: true, width: 4097, height: 800 },
     { type: 'browser.navigate', url: 'https://user:secret@example.test/' },
-    { type: 'browser.pick', x: Infinity, y: 0 }, { type: 'browser.pick', x: 0, y: -1 },
+    { type: 'browser.mark', seq: 1, mode: 'annotate', x: Infinity, y: 0, toX: 0, toY: 0 },
+    { type: 'browser.mark', seq: 1, mode: 'annotate', x: 0, y: 0, toX: 0, toY: -1 },
+    { type: 'browser.mark', seq: 1, mode: 'script', x: 0, y: 0, toX: 0, toY: 0 },
+    { type: 'browser.pins', seq: 1, pins: [{ n: 21, key: 'a1' }] },
+    { type: 'browser.pins', seq: 1, pins: [{ n: 1, key: '"); alert(1); ("' }] },
+    { type: 'browser.pins', seq: 1, pins: Array(21).fill({ n: 1, key: 'a1' }) },
+    { type: 'browser.pick', x: 0, y: 0 },
     { type: 'browser.capture', enabled: 'true' }, { type: 'browser.cdp', method: 'Page.navigate' },
   ]) expect(remote.guestClientMessageSchema.safeParse({ ...geometry, ...command }).success).toBe(false);
 });
@@ -80,8 +97,8 @@ it('describes only pages in a bounded state and uses guest error codes', () => {
   ]) expect(remote.guestServerMessageSchema.safeParse(value).success).toBe(false);
 });
 
-it('keeps diagnostics and element replies separate from capture and pick commands', () => {
-  for (const event of [diagnostics, { ...diagnostics, entries: [{ id: 'e2', kind: 'console', text: 'Synthetic error' }] }, element]) {
+it('keeps diagnostics and mark replies separate from capture and mark commands', () => {
+  for (const event of [diagnostics, { ...diagnostics, entries: [{ id: 'e2', kind: 'console', text: 'Synthetic error' }] }, marked, ...targets, pinned]) {
     expect(remote.guestServerMessageSchema.parse(event)).toEqual(event);
     expect(remote.guestClientMessageSchema.safeParse(event).success).toBe(false);
     for (const field of ['pageId', 'geometryId']) {
@@ -97,11 +114,13 @@ it('keeps diagnostics and element replies separate from capture and pick command
     { ...diagnostics, entries: [{ ...entry, durationMs: -1 }] },
     { ...diagnostics, entries: [{ ...entry, body: 'я'.repeat(remote.GUEST_TEXT_MAX_BYTES) }] },
     { ...diagnostics, entries: Array(101).fill(entry) },
-    { ...element, rect: { ...element.rect, width: -1 } },
-    { ...element, rect: { ...element.rect, path: '/synthetic/file' } },
-    { ...element, selector: 'x'.repeat(4097) },
+    { ...marked, target: { ...marked.target, key: 'b1' } },
+    { ...marked, target: { ...marked.target, point: { x: 1, y: 1 } } },
+    { ...marked, target: { ...marked.target, react: [{ name: 'A', source: '/synthetic/file.tsx', approx: false }] } },
+    { ...marked, target: { ...marked.target, anchor: { fx: 2, fy: 0 } } },
+    { ...pinned, positions: [{ n: 1, rect: { x: 0, y: 0, width: -1, height: 1 } }] },
     { type: 'browser.capture', ...geometry, enabled: true },
-    { type: 'browser.pick', ...geometry, x: 1, y: 2 },
+    { type: 'browser.mark', ...geometry, seq: 1, mode: 'select', x: 1, y: 2, toX: 1, toY: 2 },
   ]) expect(remote.guestServerMessageSchema.safeParse(event).success).toBe(false);
 });
 

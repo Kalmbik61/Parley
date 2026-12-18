@@ -139,61 +139,65 @@ it('keeps dragging through acknowledged moves and does not send its queued tail 
   expect(f.messages()).toHaveLength(count);
 });
 
-it.each([['Select', 'select', 'rgb(59, 130, 246)'], ['Annotate', 'annotate', 'rgb(245, 158, 11)']])('shows scaled %s hover continuously inside the element and clears it outside', async (tool, mode, color) => {
+const modeMessages = (f: Awaited<ReturnType<typeof shown>>) => f.messages().filter(m => ['browser.move', 'browser.unhover', 'browser.mark', 'browser.input'].includes(m.type));
+const press = { clientX: 100, clientY: 100, button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+
+it.each([['Select', 'select'], ['Annotate', 'annotate']] as const)('asks the page to highlight and pick in %s mode instead of sending it input', async (tool, mode) => {
+  const f = await shown(), canvas = mouseCanvas();
+  fireEvent.click(screen.getByRole('button', { name: tool }));
+  const before = modeMessages(f).length;
+  fireEvent.pointerMove(canvas, { ...press, pointerId: 7 });
+  fireEvent.pointerDown(canvas, press);
+  fireEvent.pointerUp(canvas, press);
+  const geometry = { pageId: page.pageId, geometryId: page.geometryId };
+  expect(modeMessages(f).slice(before)).toEqual([
+    { type: 'browser.move', ...geometry, seq: 1, x: 160, y: 140, inspect: mode },
+    { type: 'browser.unhover', ...geometry },
+    { type: 'browser.mark', ...geometry, seq: 1, mode, x: 160, y: 140, toX: 160, toY: 140 },
+  ]);
+});
+
+it('shows the region while it is dragged and sends one mark with both corners', async () => {
   const f = await shown(), canvas = mouseCanvas();
   const style = document.createElement('style'); style.textContent = readFileSync('src/guest/GuestBrowser.css', 'utf8'); document.head.append(style);
   try {
-    act(() => resize([{ contentRect: { width: 400, height: 300 } } as ResizeObserverEntry], {} as ResizeObserver));
-    fireEvent.click(screen.getByRole('button', { name: tool }));
-    fireEvent.pointerMove(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse' });
-    expect(f.messages().at(-1)).toMatchObject({ type: 'browser.move', inspect: true });
-    fireEvent.pointerMove(canvas, { clientX: 110, clientY: 100, pointerType: 'mouse' });
-    moved(f, 1);
-    const box = document.querySelector('.guest-browser-hover') as HTMLElement;
-    expect(box).not.toBeNull(); expect(box.dataset.mode).toBe(mode);
-    expect([box.style.left, box.style.top, box.style.width, box.style.height]).toEqual(['50px', '50px', '100px', '50px']);
-    expect(getComputedStyle(box).borderColor).toBe(color);
+    fireEvent.click(screen.getByRole('button', { name: 'Annotate' }));
+    fireEvent.pointerDown(canvas, press);
+    fireEvent.pointerMove(canvas, { ...press, clientX: 140, clientY: 130, buttons: 1 });
+    const box = document.querySelector('.guest-browser-drag') as HTMLElement;
+    expect([box.style.left, box.style.top, box.style.width, box.style.height]).toEqual(['80px', '70px', '40px', '30px']);
     expect(getComputedStyle(box).pointerEvents).toBe('none');
-    fireEvent.pointerMove(canvas, { clientX: 120, clientY: 100, pointerType: 'mouse' });
-    expect(document.querySelector('.guest-browser-hover')).not.toBeNull();
-    fireEvent.pointerMove(canvas, { clientX: 220, clientY: 100, pointerType: 'mouse' });
-    expect(document.querySelector('.guest-browser-hover')).toBeNull();
-    moved(f, 2);
-    expect(document.querySelector('.guest-browser-hover')).toBeNull();
-    expect(f.messages().some(m => m.type === 'browser.pick')).toBe(false);
-    moved(f, 3, null);
-    expect(document.querySelector('.guest-browser-hover')).toBeNull();
+    fireEvent.pointerUp(canvas, { ...press, clientX: 140, clientY: 130 });
+    expect(document.querySelector('.guest-browser-drag')).toBeNull();
+    expect(f.messages().filter(m => m.type === 'browser.mark')).toEqual([expect.objectContaining({ x: 160, y: 140, toX: 240, toY: 200 })]);
+    expect(f.messages().filter(m => m.type === 'browser.input' && m.action.kind !== 'reset')).toEqual([]);
   } finally { style.remove(); }
 });
 
-it.each(['leave', 'disable', 'switch', 'escape', 'blur', 'hide', 'disconnect', 'geometry', 'page', 'error', 'click', 'release', 'cancel'])('invalidates hover and late replies on %s', async action => {
+it.each(['leave', 'disable', 'escape'] as const)('removes the highlight from the page on %s', async action => {
   const f = await shown(), canvas = mouseCanvas();
   fireEvent.click(screen.getByRole('button', { name: 'Annotate' }));
-  const move = () => fireEvent.pointerMove(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse' });
-  move(); moved(f, 1); expect(document.querySelector('.guest-browser-hover')).not.toBeNull();
-  move(); move();
+  fireEvent.pointerMove(canvas, press);
   if (action === 'leave') fireEvent.pointerLeave(canvas);
   if (action === 'disable') fireEvent.click(screen.getByRole('button', { name: 'Annotate' }));
-  if (action === 'switch') fireEvent.click(screen.getByRole('button', { name: 'Select' }));
   if (action === 'escape') fireEvent.keyDown(screen.getByRole('button', { name: 'Annotate' }), { key: 'Escape' });
-  if (action === 'blur') fireEvent.blur(window);
-  if (action === 'release') fireEvent.pointerUp(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse' });
-  if (action === 'cancel') fireEvent.pointerCancel(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse' });
-  if (action === 'hide') f.show(false);
-  if (action === 'disconnect') f.state({ status: 'reconnecting', browser: true, connectionId: 1 });
+  expect(f.messages().filter(m => m.type === 'browser.unhover')).toEqual([{ type: 'browser.unhover', pageId: page.pageId, geometryId: page.geometryId }]);
+  if (action === 'escape') expect(screen.getByRole('button', { name: 'Annotate' }).getAttribute('aria-pressed')).toBe('false');
+});
+
+it.each(['geometry', 'page', 'cancel', 'error'] as const)('drops a held mode gesture on %s and sends no command for the old geometry', async action => {
+  const f = await shown(), canvas = mouseCanvas();
+  fireEvent.click(screen.getByRole('button', { name: 'Annotate' }));
+  fireEvent.pointerDown(canvas, press);
+  fireEvent.pointerMove(canvas, { ...press, clientX: 140, buttons: 1 });
+  const before = f.messages().length;
   if (action === 'geometry') f.pages([{ ...page, geometryId: 'geometry_two' }]);
   if (action === 'page') f.pages([{ ...page, pageId: 'page_two' }], 'page_two');
+  if (action === 'cancel') fireEvent.pointerCancel(canvas, press);
   if (action === 'error') f.event({ type: 'browser.error', code: 'stale_page' });
-  if (action === 'click') {
-    fireEvent.pointerDown(canvas, { clientX: 100, clientY: 100, button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true });
-    expect(f.messages().at(-1)).toMatchObject({ type: 'browser.pick', x: 160, y: 140 });
-  }
-  expect(document.querySelector('.guest-browser-hover')).toBeNull();
-  const count = f.messages().filter(m => m.type === 'browser.move').length;
-  moved(f, 2);
-  expect(document.querySelector('.guest-browser-hover')).toBeNull();
-  expect(f.messages().filter(m => m.type === 'browser.move')).toHaveLength(count);
-  if (action === 'escape') expect(screen.getByRole('button', { name: 'Annotate' }).getAttribute('aria-pressed')).toBe('false');
+  fireEvent.pointerUp(canvas, press);
+  expect(document.querySelector('.guest-browser-drag')).toBeNull();
+  expect(f.messages().slice(before).filter(m => m.type === 'browser.mark' || m.type === 'browser.unhover')).toEqual([]);
 });
 
 it('acknowledges only after decoding and painting the current frame', async () => {
@@ -387,11 +391,11 @@ it('exposes only the displayed frame to G18 and routes Select without remote cli
   const before = f.messages().filter(m => m.type === 'browser.input').length;
   fireEvent.pointerDown(canvas, { clientX: 100, clientY: 150, button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true });
   fireEvent.pointerUp(canvas, { clientX: 100, clientY: 150, button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true });
-  expect(f.messages()).toContainEqual({ type: 'browser.pick', pageId: page.pageId, geometryId: page.geometryId, x: 200, y: 300 });
+  expect(f.messages()).toContainEqual({ type: 'browser.mark', pageId: page.pageId, geometryId: page.geometryId, seq: 1, mode: 'select', x: 200, y: 300, toX: 200, toY: 300 });
   expect(f.messages().filter(m => m.type === 'browser.input')).toHaveLength(before);
   expect(context.mock.lastCall?.[0].selecting).toBe(true);
   f.show(false); expect(context.mock.lastCall?.[0].frame).toBeNull();
-  expect(context.mock.lastCall?.[0].page).toEqual({ pageId: page.pageId, geometryId: page.geometryId }); expect(context.mock.lastCall?.[0].visible).toBe(false);
+  expect(context.mock.lastCall?.[0].page).toEqual({ pageId: page.pageId, geometryId: page.geometryId, url: page.url }); expect(context.mock.lastCall?.[0].visible).toBe(false);
 });
 it('accepts virtual keyboard deletion and Enter through beforeinput without text duplication', async () => {
   const f = await shown(); const input = screen.getByRole('textbox', { name: 'Page keyboard' });
@@ -412,9 +416,11 @@ it('supports arrow-key browser tab navigation and blocks page input while select
   const canvas = screen.getByRole('img', { name: 'Remote page' });
   vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 800, height: 600 } as DOMRect);
   const before = f.messages().length;
-  fireEvent.wheel(canvas, { clientX: 1, clientY: 1, deltaY: 100 });
   fireEvent.input(screen.getByRole('textbox', { name: 'Page keyboard' }), { target: { value: 'no input' } });
   expect(f.messages()).toHaveLength(before);
+  // Прокрутка в режиме идёт на страницу: метки ставят и ниже первого экрана.
+  fireEvent.wheel(canvas, { clientX: 1, clientY: 1, deltaY: 100 });
+  expect(f.messages().slice(before)).toEqual([expect.objectContaining({ type: 'browser.input', action: expect.objectContaining({ kind: 'wheel', deltaY: 100 }) })]);
   f.event({ type: 'browser.error', code: 'stale_page' });
   expect((screen.getByRole('textbox', { name: 'Page keyboard' }) as HTMLTextAreaElement).disabled).toBe(false);
 });
@@ -649,16 +655,16 @@ it.each(['leave', 'hide', 'page', 'geometry', 'disconnect', 'reconnect', 'blur',
   } finally { vi.useRealTimers(); }
 });
 
-it.each(['Select', 'Annotate'] as const)('sends no hover input in basic %s mode and still picks on click', async tool => {
+it.each(['Select', 'Annotate'] as const)('sends no hover input in basic %s mode and still marks on click', async tool => {
   const f = await shown(false), canvas = mouseCanvas();
   fireEvent.click(screen.getByRole('button', { name: tool }));
   const before = f.messages().length;
   fireEvent.pointerMove(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse' });
   fireEvent.pointerMove(canvas, { clientX: 120, clientY: 100, pointerType: 'mouse' });
   expect(f.messages().slice(before)).toEqual([]);
-  expect(document.querySelector('.guest-browser-hover')).toBeNull();
-  fireEvent.pointerDown(canvas, { clientX: 100, clientY: 100, button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true });
-  expect(f.messages().at(-1)).toEqual({ type: 'browser.pick', pageId: page.pageId, geometryId: page.geometryId, x: 160, y: 140 });
+  fireEvent.pointerDown(canvas, press);
+  fireEvent.pointerUp(canvas, press);
+  expect(f.messages().at(-1)).toMatchObject({ type: 'browser.mark', x: 160, y: 140 });
   expect(f.messages().some(m => m.type === 'browser.move')).toBe(false);
 });
 

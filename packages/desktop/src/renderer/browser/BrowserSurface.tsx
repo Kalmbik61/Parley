@@ -284,7 +284,14 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
 
   // Annotate (спека браузера 4.7): цикл меток и метки страницы — по лотку; лоток вкладки живёт, пока жива вкладка.
   const annotate = useAnnotateStore((store) => store.tabs[tabId]) ?? EMPTY_ANNOTATE;
-  useAnnotateMode({ bridge, tabId, webContentsId: state.webContentsId, active: state.mode === 'annotate', urlRef });
+  useAnnotateMode({
+    bridge,
+    tabId,
+    webContentsId: state.webContentsId,
+    active: state.mode === 'annotate',
+    urlRef,
+    off: () => useBrowserStore.getState().update(tabId, { mode: 'off' }),
+  });
   useEffect(() => () => useAnnotateStore.getState().drop(tabId), [tabId]);
   const [annotateBusy, setAnnotateBusy] = useState(false);
   const pageId = (): number | null => useBrowserStore.getState().tabs[tabId]?.webContentsId ?? null;

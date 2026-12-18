@@ -53,6 +53,27 @@ const dimensions = { width: z.number().int().min(1).max(4096), height: z.number(
 const coordinate = z.number().min(0).max(4096);
 const position = { x: coordinate, y: coordinate };
 const rect = z.strictObject({ ...position, width: coordinate, height: coordinate });
+// Метки и выбор участника (G50a). Всё, кроме координат жеста и номеров, main берёт со страницы и маскирует.
+const pinNumber = z.number().int().min(1).max(20);
+const pinKey = z.string().regex(/^a\d{1,6}$/);
+const offset = z.number().min(-1e7).max(1e7);
+const extent = z.number().min(0).max(1e7);
+const box = z.strictObject({ x: offset, y: offset, width: extent, height: extent });
+const viewport = z.strictObject({ width: z.number().positive().max(1e7), height: z.number().positive().max(1e7), dpr: z.number().positive().max(100) });
+const anchor = z.strictObject({ fx: z.number().min(0).max(1), fy: z.number().min(0).max(1) });
+const elementData = () => ({
+  selector: text, text, html: text, styles: z.record(z.string().max(64), text), role: text.optional(), name: text.optional(),
+  // Без путей исходников: это файлы компьютера владельца.
+  react: z.array(z.strictObject({ name: text, source: z.null(), approx: z.literal(false) })).max(3).optional(),
+});
+const pickMode = z.enum(['select', 'annotate']);
+const markTarget = () => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('element'), key: pinKey, ...elementData(), anchor, viewport }),
+  z.strictObject({ kind: z.literal('region'), key: pinKey, rect: box, elements: z.array(z.strictObject({ selector: text, text })).max(3), anchor, viewport }),
+  z.strictObject({ kind: z.literal('edit'), n: pinNumber }),
+  // `rect` выбранного элемента — в долях вьюпорта: по нему участник вырезает снимок из своего кадра.
+  z.strictObject({ kind: z.literal('select'), ...elementData(), rect: box, viewport }),
+]);
 const diagnosticEntry = z.strictObject({
   id: guestOpaqueIdSchema, kind: z.enum(['network', 'console']),
   method: z.string().min(1).max(32).optional(), url: webUrl.optional(),
@@ -99,9 +120,12 @@ export const guestClientMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('browser.zoom'), ...geometry, factor: z.number().min(0.25).max(5) }),
   z.strictObject({ type: z.literal('browser.emulate'), ...geometry, mobile: z.boolean(), ...dimensions }),
   z.strictObject({ type: z.literal('browser.input'), ...geometry, action: input }),
-  z.strictObject({ type: z.literal('browser.move'), ...geometry, seq, ...position, inspect: z.boolean() }),
+  // `inspect` — подсветка режима под точкой, на страницу движение не идёт; false — обычное движение мыши.
+  z.strictObject({ type: z.literal('browser.move'), ...geometry, seq, ...position, inspect: z.union([z.literal(false), pickMode]) }),
+  z.strictObject({ type: z.literal('browser.unhover'), ...geometry }),
+  z.strictObject({ type: z.literal('browser.mark'), ...geometry, seq, mode: pickMode, ...position, toX: coordinate, toY: coordinate }),
+  z.strictObject({ type: z.literal('browser.pins'), ...geometry, seq, pins: z.array(z.strictObject({ n: pinNumber, key: pinKey })).max(20) }),
   z.strictObject({ type: z.literal('browser.capture'), ...geometry, enabled: z.boolean() }),
-  z.strictObject({ type: z.literal('browser.pick'), ...geometry, ...position }),
   z.strictObject({ type: z.literal('browser.visibility'), visible: z.boolean() }),
   z.strictObject({ type: z.literal('browser.ack'), ...geometry, seq }),
 ]).refine(fitsPayload, 'Guest JSON payload exceeds 60000 bytes');
@@ -151,10 +175,9 @@ export const guestServerMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('browser.moved'), ...geometry, seq, rect: rect.nullable() }),
   // Capture and pick are explicit human actions; their replies stay bound to the displayed geometry.
   z.strictObject({ type: z.literal('browser.diagnostics'), ...geometry, entries: z.array(diagnosticEntry).max(100), enabled: z.boolean() }),
-  z.strictObject({
-    type: z.literal('browser.element'), ...geometry, ...position, selector: text.max(4096), text,
-    rect,
-  }),
+  z.strictObject({ type: z.literal('browser.marked'), ...geometry, seq, target: markTarget().nullable() }),
+  // Положения меток после перерисовки; `frameSeq` — первый кадр, на котором они уже стоят.
+  z.strictObject({ type: z.literal('browser.pinned'), ...geometry, seq, frameSeq: seq, positions: z.array(z.strictObject({ n: pinNumber, rect: box.nullable() })).max(20) }),
 ]).refine(fitsPayload, 'Guest JSON payload exceeds 60000 bytes');
 export type GuestClientMessage = z.infer<typeof guestClientMessageSchema>;
 export type GuestServerMessage = z.infer<typeof guestServerMessageSchema>;
