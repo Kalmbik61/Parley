@@ -23,7 +23,7 @@ type Parley = {
   parley: {
     call: (method: string, params: unknown) => Promise<unknown>;
     notify: (method: string, params: unknown) => void;
-    browser: { pageOpen(workKey: string, owner: string, page: { id: string; url: string }): Promise<{ ok: boolean }> };
+    browser: { openDevTools(webContentsId: number): Promise<void>; pageOpen(workKey: string, owner: string, page: { id: string; url: string }): Promise<{ ok: boolean }> };
   };
 };
 
@@ -171,6 +171,16 @@ test.describe('панель гостевой сессии: отдельный п
       () => electronApp.evaluate(({ webContents }, id) => webContents.fromId(id)?.mainFrame.framesInSubtree.length ?? 0, first!.id),
       { timeout: 20_000 },
     ).toBe(2);
+
+    // Отсоединение отладчика закрывает страницу временного профиля: DevTools не должны его отсоединять.
+    await window.evaluate((id) => (globalThis as unknown as Parley).parley.browser.openDevTools(id), first!.id);
+    const devTools = (): Promise<boolean> => electronApp.evaluate(({ webContents }, id) => webContents.fromId(id)?.isDevToolsOpened() === true, first!.id);
+    await expect.poll(devTools, { timeout: 20_000 }).toBe(true);
+    await window.waitForTimeout(1500);
+    expect((await view(electronApp, url))?.id).toBe(first!.id);
+    expect(await electronApp.evaluate(({ webContents }, id) => webContents.fromId(id)?.debugger.isAttached(), first!.id)).toBe(true);
+    await electronApp.evaluate(({ webContents }, id) => webContents.fromId(id)?.closeDevTools(), first!.id);
+    await expect.poll(devTools, { timeout: 20_000 }).toBe(false);
 
     // Инструменты владельца: выбор элемента и аннотация пишут файл-контекст и снимок. Чат гостевой сессии эти черновики
     // пока не показывает (не G46), поэтому проверяются файлы.
