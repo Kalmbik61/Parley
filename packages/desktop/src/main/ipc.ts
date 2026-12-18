@@ -13,6 +13,7 @@ import { ownerOfKey, parseViewport } from '../shared/browser-panels.js';
 import type { AgentOpenTabResult, AgentPageRegistration, ContextInput, PageCommand, PageInputEvent, SavedContext } from '../shared/browser-types.js';
 import type { BrowserOwner } from '../shared/layout-types.js';
 import type { Appearance, UiFile } from '../shared/ui-types.js';
+import { createSavedContexts } from './browser/context-files.js';
 import { DropTooLargeError, importDropImage } from './drops.js';
 import { HostError } from './host-connection.js';
 import type { HostConnection } from './host-connection.js';
@@ -1119,9 +1120,19 @@ export function registerIpc(options: RegisterIpcOptions): void {
   );
 
   // Файл-контекст браузера (спека браузера 3.6): форма — до записи; снимок и имя проверяет saveContextFile.
+  const savedContexts = createSavedContexts();
   ipcMain.handle(
     'browser:save-context',
-    withIpcError(async (_event, input: unknown) => browser.saveContext(parseContextInput(input))),
+    withIpcError(async (event, input: unknown) => {
+      const saved = await browser.saveContext(parseContextInput(input));
+      savedContexts.remember((event as { sender: { id: number } }).sender.id, saved);
+      return saved;
+    }),
+  );
+  // Байты своего файла-контекста — черновику гостевой сессии; другие пути отклоняются.
+  ipcMain.handle(
+    'browser:read-context',
+    withIpcError(async (event, filePath: unknown) => savedContexts.read((event as { sender: { id: number } }).sender.id, filePath)),
   );
 
   // Аннотации (спека браузера 4.7): тот же страж гостя, что у выбора; метки — проверенной формы.

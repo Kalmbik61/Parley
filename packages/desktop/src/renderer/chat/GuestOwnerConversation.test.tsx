@@ -9,6 +9,9 @@ import { useFeedStore, resetFeedStoreForTests } from './store.js';
 import { useHostStore } from '../store/host.js';
 import { useUiStore } from '../store/ui.js';
 import { GuestOwnerConversation } from './GuestOwnerConversation.js';
+import { addContext, resetDeliveryForTests } from '../browser/context/deliver.js';
+import type { WindowWorkEntry } from '@parley/core';
+import { useChatUiStore } from './ui-store.js';
 
 const conversation = vi.hoisted(() => ({ real: false, props: null as null | {
   exchange: (message: GuestClientMessage) => Promise<GuestServerMessage>;
@@ -367,5 +370,38 @@ describe('структурированный агент без PTY и Codex с P
     // Поля agent нет — общий блок подсказывает про ручную отправку; второй запрос истории не делает.
     expect(screen.getByTestId('guest-agent-status').textContent).toContain('ready');
     expect(request.mock.calls.every(([input]) => input.message.type === 'chat.history')).toBe(true);
+  });
+
+  it('takes panel "Add to chat" material into the owner draft and sends both files', async () => {
+    conversation.real = true;
+    resetDeliveryForTests();
+    request.mockImplementation(async ({ message }: { message: GuestClientMessage }): Promise<GuestServerMessage> => {
+      if (message.type === 'chat.history') return { type: 'chat.history', messages: [], nextSeq: 0, hasMore: false };
+      if (message.type === 'chat.send') return { type: 'chat.ack', clientMsgId: message.clientMsgId, id: 'accepted', seq: 1 };
+      if (message.type === 'attachment.chunk') return { type: 'attachment.ack', attachmentId: message.attachmentId, index: message.index + 1 };
+      return { type: 'attachment.ack', attachmentId: (message as { attachmentId: string }).attachmentId, index: message.type === 'attachment.complete' ? 1 : 0 };
+    });
+    render(view());
+    await screen.findByRole('textbox');
+    const entry = { projectPath: REF.projectPath, map: { work: { id: REF.workId }, sessions: [{ id: REF.sessionId, provider: 'grok', guest: {} }] } } as unknown as WindowWorkEntry;
+    await act(async () => {
+      await expect(addContext({ kind: 'annotations', label: 'page', markdown: '# x', imagePath: '/fake/drops/annotate.png', count: 1 },
+        { entry, bridge, target: { kind: 'session', sessionId: REF.sessionId }, sendDeps: {} as never, chatAvailable: () => false })).resolves.toBe('chat');
+    });
+    await screen.findByRole('button', { name: /^Preview .*\.md$/ });
+    expect(screen.getByRole('button', { name: /^Preview .*\.png$/ })).toBeTruthy();
+    expect(useChatUiStore.getState().attachments[refKey(REF)] ?? []).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(request.mock.calls.some(([call]) => call.message.type === 'chat.send')).toBe(true));
+    const sent = request.mock.calls.map(([call]) => call.message as GuestClientMessage);
+    const starts = sent.filter((message) => message.type === 'attachment.start');
+    expect(starts.map((message) => message.mime)).toEqual(['image/png', 'text/plain']);
+    expect(starts[1]?.screenshotId).toBe(starts[0]?.attachmentId);
+    const chunk = sent.find((message) => message.type === 'attachment.chunk' && message.attachmentId === starts[1]?.attachmentId);
+    const uploaded = atob((chunk as { data: string }).data);
+    expect(uploaded).toContain('Screenshot: {{parley:screenshot}}');
+    expect(uploaded).not.toContain('/fake/drops');
+    const chat = sent.find((message) => message.type === 'chat.send');
+    expect(chat).toMatchObject({ attachmentIds: [starts[1]?.attachmentId, starts[0]?.attachmentId] });
   });
 });

@@ -815,6 +815,12 @@ export function createFakeBridge(): FakeBridge {
         const base = `/fake/drops/context/${input.kind}-${contextLabel(input.label)}-${savedContexts.toString(16).padStart(4, '0')}`;
         return { mdPath: `${base}.md`, pngPath: input.imagePath === null ? null : `${base}.png` };
       },
+      readContext: async (filePath) => {
+        browserCalls.push({ method: 'readContext', args: [filePath] });
+        return filePath.endsWith('.png')
+          ? { mime: 'image/png' as const, data: new Uint8Array([137, 80, 78, 71]) }
+          : { mime: 'text/plain' as const, data: new TextEncoder().encode(`# context\nScreenshot: ${filePath.replace(/md$/, 'png')}\n`) };
+      },
       annotateStart: async (webContentsId) => {
         browserCalls.push({ method: 'annotateStart', args: [webContentsId] });
         const next = annotatePicks.shift();

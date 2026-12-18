@@ -2,6 +2,7 @@
  * Доставка файла-контекста в цель «To» (спека браузера 4.5). Ничего не уходит агенту само:
  * - сессия с видом Chat (`feedAvailableNow(provider)`) — путь `.md` во вложения её поля (`useChatUiStore.attachments`);
  *   при Send `composePrompt` допишет снимок;
+ * - гостевая сессия — те же вложения, их читает черновик `GuestOwnerConversation`; «Undo» нет, убирает карточка черновика;
  * - сессия без Chat — одна строка в ввод CLI без Enter (`sendWithToast(…, submit: false)`); отказы (`blocked` и прочие) —
  *   тостами `sendWithToast`, как у любой отправки окна (таблица 8.6 спеки окна);
  * - комната — путь во вложения поля комнаты (`composerAttachments`), при отправке — список «Attachments:».
@@ -193,11 +194,13 @@ export async function deliverContext(item: ContextItem, deps: DeliverDeps): Prom
   const session = entry.map.sessions.find((candidate) => candidate.id === target.sessionId);
   if (session === undefined) return 'failed';
   const ref: SessionRef = { projectPath, workId, sessionId: session.id };
-  if ((deps.chatAvailable ?? feedAvailableNow)(session.provider)) {
+  // Гостевой общий чат забирает пути в свой черновик сразу: «Undo» по путям убирать уже нечего.
+  const guest = Object.hasOwn(session, 'guest');
+  if (guest || (deps.chatAvailable ?? feedAvailableNow)(session.provider)) {
     const sessionKey = refKey(ref);
     const chat = useChatUiStore.getState();
     chat.setAttachments(sessionKey, addAttachments(chat.attachments[sessionKey] ?? [], [item.mdPath]));
-    announce(item, deps, () => removeFromChat(sessionKey, item.mdPath), { kind: 'session', ref, chat: true });
+    announce(item, deps, guest ? null : () => removeFromChat(sessionKey, item.mdPath), { kind: 'session', ref, chat: true });
     return 'chat';
   }
   const line = S.contextFile.terminalLine(item.kind, item.label, quoted(item.mdPath), item.pngPath === null ? null : quoted(item.pngPath));

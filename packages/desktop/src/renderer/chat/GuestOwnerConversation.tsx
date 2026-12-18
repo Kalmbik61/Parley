@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Lock } from 'lucide-react';
+import { toast } from 'sonner';
 import { refKey, type SessionRef } from '@parley/protocol';
 import type { GuestChatMessage, GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { appI18n } from '../../shared/app-locale.js';
+import { SCREENSHOT_SLOT } from '../../shared/context-markdown.js';
+import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
 import { guestProviderWithoutPty } from '../lib/feed-view.js';
 import { useProvidersStore } from '../store/providers.js';
@@ -13,10 +16,12 @@ import { GuestAccessBar } from '../components/dialogs/GuestAccess.js';
 import { ChatEnvContext, type ChatEnv } from './chat-env.js';
 import { ChatToolbar } from './ChatToolbar.js';
 import { FeedList } from './FeedList.js';
-import { GuestConversation } from './GuestConversation.js';
+import { contextImageOf } from './context-attachments.js';
+import { GuestConversation, type GuestDraftAttachment } from './GuestConversation.js';
 import { GuestOwnerJournal } from './GuestOwnerJournal.js';
 import { ImagePreviewHost } from './ImagePreview.js';
 import { useFeedStore } from './store.js';
+import { useChatUiStore } from './ui-store.js';
 import { useFeed } from './use-feed.js';
 
 type Status = Awaited<ReturnType<ParleyBridge['guest']['status']>>;
@@ -35,6 +40,23 @@ interface Props {
 const NO_ITEMS: readonly never[] = [];
 const NO_MESSAGES: readonly GuestChatMessage[] = [];
 const unavailable = (): GuestServerMessage => ({ type: 'guest.error', code: 'unavailable' });
+const NO_PATHS: readonly string[] = [];
+const NO_DRAFTS: readonly GuestDraftAttachment[] = [];
+const fileName = (filePath: string): string => filePath.slice(filePath.search(/[^\\/]*$/));
+
+/** Файл-контекст браузера → вложения общего чата: путь снимка в тексте меняется на слот, локальный путь гостю не уходит. */
+async function contextDrafts(bridge: ParleyBridge, mdPath: string): Promise<GuestDraftAttachment[]> {
+  const md = await bridge.browser.readContext(mdPath);
+  const pngPath = contextImageOf(mdPath);
+  const png = pngPath === null ? null : await bridge.browser.readContext(pngPath);
+  const screenshotId = png === null ? undefined : crypto.randomUUID();
+  // Слот из данных страницы убираем: хост принимает его только вместе со снимком.
+  const text = new TextDecoder().decode(md.data).replaceAll(SCREENSHOT_SLOT, '');
+  const note: GuestDraftAttachment = { name: fileName(mdPath), mime: md.mime, attachmentId: crypto.randomUUID(),
+    data: new TextEncoder().encode(pngPath === null ? text : text.replaceAll(pngPath, SCREENSHOT_SLOT)),
+    ...(screenshotId === undefined ? {} : { screenshotId }) };
+  return png === null || pngPath === null ? [note] : [note, { name: fileName(pngPath), mime: png.mime, data: png.data, attachmentId: screenshotId! }];
+}
 
 /** The owner reads the full G10 journal; raw tools and approval controls stay local. */
 export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provider, visible, live }: Props): JSX.Element {
@@ -64,6 +86,32 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
     scope.ready = next.sharedSeq !== undefined && next.closedSeq !== undefined;
     setSnapshot({ scope, status: next, error: !scope.ready });
   }, [scope]);
+
+  // «Добавить в чат» панели браузера пишет пути в общий стор (`deliver.ts`) — забираем их в черновик карточками.
+  const contextPaths = useChatUiStore((state) => state.attachments[key] ?? NO_PATHS);
+  const [drafts, setDrafts] = useState(NO_DRAFTS);
+  const draftsReady = status !== null && status.sharedSeq !== undefined && status.closedSeq !== undefined;
+  useEffect(() => {
+    if (!draftsReady || contextPaths.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      const loaded: GuestDraftAttachment[] = [];
+      for (const path of contextPaths) {
+        try {
+          loaded.push(...await contextDrafts(bridge, path));
+        } catch (error) {
+          if (cancelled) return;
+          console.warn('[parley] readContext', decodeIpcError(error).message);
+          toast.error(S.errors.actions.addToChat);
+        }
+      }
+      if (cancelled) return;
+      setDrafts((current) => [...current, ...loaded]);
+      const store = useChatUiStore.getState();
+      store.setAttachments(key, (store.attachments[key] ?? NO_PATHS).filter((path) => !contextPaths.includes(path)));
+    })();
+    return () => { cancelled = true; };
+  }, [bridge, key, contextPaths, draftsReady]);
 
   useEffect(() => {
     useUiStore.getState().setSessionVisible(key, visible);
@@ -183,7 +231,8 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
           {status !== null && status.sharedSeq !== undefined && status.closedSeq !== undefined ? (
             <div className="min-h-0 flex-1">
               <GuestConversation key={phase} exchange={exchange} recoverTransport={recoverTransport} language={language} author="owner" visible={visible && !journal} disabled={!writable}
-                sharedSeq={status.sharedSeq} closedSeq={status.closedSeq} onHistory={acceptHistory} />
+                sharedSeq={status.sharedSeq} closedSeq={status.closedSeq} onHistory={acceptHistory}
+                draftAttachments={drafts} onDraftConsumed={() => setDrafts((current) => current.filter((item) => !drafts.includes(item)))} />
             </div>
           ) : null}
           <ChatEnvContext.Provider value={env}>

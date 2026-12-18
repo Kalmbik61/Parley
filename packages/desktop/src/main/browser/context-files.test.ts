@@ -2,9 +2,10 @@ import { lstat, mkdir, mkdtemp, open, readdir, readFile, rm, stat, symlink, writ
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GUEST_ATTACHMENT_MAX_BYTES } from '@parley/protocol/remote';
 import { CONTEXT_LIMITS, SCREENSHOT_SLOT } from '../../shared/context-markdown.js';
 import { S } from '../../shared/strings.js';
-import { contextDir, parseContextInput, saveContextFile } from './context-files.js';
+import { contextDir, createSavedContexts, parseContextInput, saveContextFile } from './context-files.js';
 
 // `open` — обёртка над настоящим: по умолчанию зовёт его, а тест отказа записи подменяет `writeFile` дескриптора одного вызова.
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -157,5 +158,38 @@ describe('parseContextInput', () => {
       }
       expect(code, JSON.stringify(bad)).toBe('bad_request');
     }
+  });
+});
+
+describe('createSavedContexts', () => {
+  const save = () => saveContextFile({ kind: 'element', label: 'button.save', markdown: MD, imagePath: null, dir, dropsDir: drops, random: () => 0 });
+
+  it('отдаёт байты только записанного для этого окна пути', async () => {
+    const image = path.join(drops, 'shot.png');
+    await writeFile(image, 'png-bytes');
+    const saved = await saveContextFile({ kind: 'element', label: 'a', markdown: MD, imagePath: image, dir, dropsDir: drops });
+    const contexts = createSavedContexts();
+    contexts.remember(1, saved);
+    expect((await contexts.read(1, saved.mdPath)).mime).toBe('text/plain');
+    const png = await contexts.read(1, saved.pngPath);
+    expect([png.mime, new TextDecoder().decode(png.data)]).toEqual(['image/png', 'png-bytes']);
+    const outside = path.join(base, 'secret.md');
+    await writeFile(outside, 'secret');
+    for (const filePath of [outside, `${dir}/../context/${path.basename(saved.mdPath)}`, path.join(dir, 'other.md'), undefined]) {
+      expect(await codeOf(contexts.read(1, filePath)), String(filePath)).toBe('bad_request');
+    }
+    expect(await codeOf(contexts.read(2, saved.mdPath))).toBe('bad_request');
+  });
+
+  it('подменённый ссылкой или слишком большой файл не отдаёт', async () => {
+    const saved = await save();
+    const contexts = createSavedContexts();
+    contexts.remember(1, saved);
+    await writeFile(saved.mdPath, Buffer.alloc(GUEST_ATTACHMENT_MAX_BYTES + 1));
+    expect(await codeOf(contexts.read(1, saved.mdPath))).toBe('bad_request');
+    await rm(saved.mdPath);
+    await writeFile(path.join(base, 'secret.md'), 'secret');
+    await symlink(path.join(base, 'secret.md'), saved.mdPath);
+    expect(await codeOf(contexts.read(1, saved.mdPath))).toBe('bad_request');
   });
 });

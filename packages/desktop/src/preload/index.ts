@@ -18,7 +18,7 @@ import type {
   AnnotationPosition,
   BrowserFavicon,
   BrowserOpenTab,
-  ContextInput,
+  ContextInput, ContextFileBytes,
   HumanResult,
   PageCommand,
   PageFrame,
@@ -545,6 +545,7 @@ const bridge = {
       return () => browserFocusListeners.delete(listener);
     },
     saveContext: (input: ContextInput) => ipcRenderer.invoke('browser:save-context', input) as Promise<SavedContext>,
+    readContext: (filePath: string) => ipcRenderer.invoke('browser:read-context', filePath) as Promise<ContextFileBytes>,
     annotateStart: (webContentsId: number) => ipcRenderer.invoke('browser:annotate-start', webContentsId) as Promise<AnnotationPick | null>,
     annotateCancel: (webContentsId: number) => ipcRenderer.invoke('browser:annotate-cancel', webContentsId) as Promise<void>,
     annotateSync: (webContentsId: number, pins: AnnotationPin[]) =>

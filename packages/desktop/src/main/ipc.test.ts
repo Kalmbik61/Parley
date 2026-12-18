@@ -1856,11 +1856,20 @@ describe('мост browser:* (тест 8 куска 9.1)', () => {
     saveContext.mockClear();
     const { ipcMain } = browserSetup();
     const good = { kind: 'console', label: 'error-boom', markdown: '# x\n', imagePath: null };
+    const event = { sender: { id: 1 } };
     expect(await codeOf(ipcMain.invoke('browser:save-context', { ...good, kind: 'cookie' }))).toBe('bad_request');
     expect(await codeOf(ipcMain.invoke('browser:save-context', { ...good, imagePath: 'relative.png' }))).toBe('bad_request');
     expect(saveContext).not.toHaveBeenCalled();
-    expect(await ipcMain.invoke('browser:save-context', good)).toEqual({ mdPath: '/h/drops/context/console-x-0000.md', pngPath: null });
+    expect(await ipcMain.invokeWithEvent('browser:save-context', event, good)).toEqual({ mdPath: '/h/drops/context/console-x-0000.md', pngPath: null });
     expect(saveContext).toHaveBeenCalledWith(good);
+  });
+
+  it('read-context: путь, который окно не сохраняло, — bad_request', async () => {
+    const { ipcMain } = browserSetup();
+    const event = { sender: { id: 1 } };
+    for (const filePath of ['/etc/hosts', '/h/drops/context/console-x-0000.md', 7, null]) {
+      expect(await codeOf(ipcMain.invokeWithEvent('browser:read-context', event, filePath)), String(filePath)).toBe('bad_request');
+    }
   });
 
   it('annotate-* (этап B): не гость раздела — bad_request; неверные метки — bad_request; гость — annotate.*', async () => {

@@ -5,11 +5,14 @@
  * Как у `drops.ts#saveImage`: права 0600, `open(…, 'wx')` — занятое имя (и подложенная ссылка) не перезаписывается,
  * берётся новое. Снимок принимается только обычным файлом `.png` прямо в `drops/`: так окно не перенесёт чужой файл.
  * Путь снимка в шапку подставляет main (`fillScreenshot`): имя файла знает только он.
+ * Обратно окно читает (`createSavedContexts`) только то, что main сам записал по его же просьбе.
  */
 
+import { constants } from 'node:fs';
 import { chmod, lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { parleyHome } from '@parley/core';
+import { GUEST_ATTACHMENT_MAX_BYTES } from '@parley/protocol/remote';
 import { CONTEXT_LIMITS, contextLabel, fillScreenshot, isContextKind, type ContextKind } from '../../shared/context-markdown.js';
 import { CONTEXT_SUBDIR, dropsDir } from '../drops.js';
 import { HostError } from '../host-connection.js';
@@ -19,6 +22,8 @@ const MAX_ATTEMPTS = 32;
 /** Метка из окна до чистки: длиннее не бывает у своих шаблонов, это страж формы, а не предел спеки. */
 const MAX_RAW_LABEL = 400;
 const MAX_PATH = 4096;
+/** Записанных путей помним не больше: первыми уходят старые. */
+const MAX_SAVED = 1000;
 
 /** `~/.parley/desktop/drops/context` — рядом со скриншотами `drops/`. */
 export function contextDir(home: string = parleyHome()): string {
@@ -103,4 +108,39 @@ export async function saveContextFile(input: {
     return { mdPath, pngPath };
   }
   throw new Error(`no free file name in ${input.dir}`);
+}
+
+/**
+ * Чтение своих файлов-контекстов обратно (черновик гостевой сессии). Разрешён только путь, дословно совпадающий с тем,
+ * что `remember` получил для этого окна: чужой путь, обход `..` и соседний файл не проходят. Ссылку на месте файла
+ * не открываем (`O_NOFOLLOW`).
+ */
+export function createSavedContexts(): {
+  remember(owner: number, saved: { mdPath: string; pngPath: string | null }): void;
+  read(owner: number, filePath: unknown): Promise<{ mime: 'text/plain' | 'image/png'; data: Uint8Array }>;
+} {
+  const saved = new Set<string>();
+  const key = (owner: number, filePath: string): string => `${owner}\n${filePath}`;
+  return {
+    remember(owner, { mdPath, pngPath }) {
+      for (const filePath of [mdPath, pngPath]) {
+        if (filePath === null) continue;
+        saved.add(key(owner, filePath));
+        if (saved.size > MAX_SAVED) saved.delete(saved.values().next().value as string);
+      }
+    },
+    async read(owner, filePath) {
+      if (typeof filePath !== 'string' || !saved.has(key(owner, filePath))) throw badRequest('not a context file of this window');
+      const handle = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => {
+        throw badRequest('context file cannot be opened');
+      });
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() || info.size === 0 || info.size > GUEST_ATTACHMENT_MAX_BYTES) throw badRequest('context file cannot be attached');
+        return { mime: filePath.endsWith('.png') ? 'image/png' : 'text/plain', data: new Uint8Array(await handle.readFile()) };
+      } finally {
+        await handle.close();
+      }
+    },
+  };
 }
