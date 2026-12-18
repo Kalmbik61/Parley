@@ -140,7 +140,7 @@ test('New session or room → real loopback → revoke → Finish → same-card 
       await expect(dialog).toHaveAccessibleName('Issue invitation');
       await dialog.getByLabel('Guest name', { exact: true }).fill(name);
       await dialog.getByLabel('Guest connection address (HTTPS)', { exact: true }).fill(current.network.webOrigin);
-      await expect(dialog.getByRole('radio', { name: 'Chat only', exact: true })).toBeChecked();
+      await expect(dialog.getByRole('radio', { name: 'Session browser', exact: true })).toBeChecked();
       if (preview) {
         await dialog.getByRole('radio', { name: 'Start from the guest copy', exact: true }).check();
         const controls = dialog.getByRole('group', { name: 'Site from the guest copy', exact: true });
@@ -149,12 +149,12 @@ test('New session or room → real loopback → revoke → Finish → same-card 
         await controls.getByRole('button', { name: 'Start npm run dev', exact: true }).click();
         await expect(controls.getByRole('status')).toHaveText('Site running', { timeout: 30_000 });
         await expect(controls.locator('code')).toHaveText(preview.origin);
-        await expect(dialog.getByLabel('Starting site URL', { exact: true })).toHaveCount(0);
+        await expect(dialog.getByLabel('Site to open (optional)', { exact: true })).toHaveCount(0);
         await expect(dialog.getByRole('checkbox', { name: 'Any public sites', exact: true })).toHaveCount(0);
         await expect.poll(async () => (await fetch(preview.origin)).text()).toBe(preview.text);
       } else {
-        await dialog.getByRole('radio', { name: 'Ready site at a URL', exact: true }).check();
-        await dialog.getByLabel('Starting site URL', { exact: true }).fill(site.origin + '/');
+        await dialog.getByRole('radio', { name: 'Session browser', exact: true }).check();
+        await dialog.getByLabel('Site to open (optional)', { exact: true }).fill(site.origin + '/');
         const advanced = dialog.locator('details').filter({ hasText: 'Advanced' });
         await expect(advanced).toHaveJSProperty('open', false);
         await advanced.locator('summary').click();

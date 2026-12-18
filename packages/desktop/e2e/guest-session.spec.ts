@@ -131,10 +131,10 @@ for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: '
       const invitation = owner.getByRole('dialog');
       await invitation.getByLabel(/^(Guest name|Имя гостя)$/).fill('Synthetic visitor');
       await invitation.getByLabel(/^(Guest connection address \(HTTPS\)|Адрес подключения гостя \(HTTPS\))$/).fill(demo.network.webOrigin);
-      await expect(invitation.getByRole('radio', { name: /Chat only|Только чат/ })).toBeChecked();
-      if (browser) {
-        await invitation.getByRole('radio', { name: /Ready site at a URL|Готовый сайт по адресу/ }).check();
-        await invitation.getByLabel(/^(Starting site URL|Начальный адрес сайта)$/).fill(CABINET_ORIGIN + '/');
+      await expect(invitation.getByRole('radio', { name: /Session browser|Браузер сессии/ })).toBeChecked();
+      if (!browser) await invitation.getByRole('radio', { name: /Chat only|Только чат/ }).check();
+      else {
+        await invitation.getByLabel(/^(Site to open \(optional\)|Сайт для открытия \(необязательно\))$/).fill(CABINET_ORIGIN + '/');
       }
       // Always forget the secret before a failure can produce a diagnostic DOM snapshot.
       try {

@@ -17,9 +17,9 @@ export interface GuestBrowserSlotProps {
 const words = {
   ru: {
     title: 'Гостевая сессия', language: 'Язык', theme: 'Тема', system: 'Системная', light: 'Светлая', dark: 'Тёмная',
-    introduction: 'Рабочая сессия по приглашению', computer: 'Браузер работает на компьютере владельца Workspace.',
+    introduction: 'Рабочая сессия по приглашению', computer: 'Если в сессии есть браузер, он общий с владельцем Workspace и работает на компьютере владельца. Входы из основного браузера Parley владельца вам не передаются.',
     recipients: 'Отправленные сообщения, файлы и материалы браузера увидят владелец Workspace и его агент.',
-    ownerVisibility: 'Владелец компьютера технически может видеть вашу работу в браузере, включая материалы, ещё не отправленные в чат.',
+    ownerVisibility: 'Владелец видит те же вкладки и может управлять ими. Он также технически может видеть вашу работу в браузере, включая материалы, ещё не отправленные в чат.',
     consent: 'Нажав «Войти», вы привяжете эту вкладку к приглашению и откроете общий разговор. Возвращайтесь в этой же вкладке.',
     details: 'О сессии', leave: 'Выйти и очистить эту вкладку', forget: 'Забыть приглашение', left: 'Вы вышли из сессии',
     enter: 'Войти', chat: 'Чат', browser: 'Браузер', shared: 'Общий разговор с владельцем и агентом',
@@ -31,9 +31,9 @@ const words = {
   },
   en: {
     title: 'Guest workspace', language: 'Language', theme: 'Theme', system: 'System', light: 'Light', dark: 'Dark',
-    introduction: 'An invitation to work together', computer: 'The browser runs on the Workspace owner’s computer.',
+    introduction: 'An invitation to work together', computer: 'If the session has a browser, you share it with the Workspace owner and it runs on their computer. Sign-ins from the owner’s main Parley browser are not shared with you.',
     recipients: 'The Workspace owner and their agent will see the messages, files and browser materials you send.',
-    ownerVisibility: 'The computer owner can technically see your browser activity, including material you have not sent to the chat.',
+    ownerVisibility: 'The owner sees the same tabs and can control them. They can also technically see your browser activity, including material you have not sent to the chat.',
     consent: 'Choosing Enter binds this tab to the invitation and opens the shared conversation. Return using this same tab.',
     details: 'Session details', leave: 'Leave and clear this tab', forget: 'Forget invitation', left: 'You left the session',
     enter: 'Enter', chat: 'Chat', browser: 'Browser', shared: 'Shared conversation with the owner and agent',

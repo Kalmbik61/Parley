@@ -3,9 +3,10 @@ import { ruCount, ruNumber, type LocalizedMessages } from './desktop-messages.js
 
 const en = {
   guestAccess: {
-    siteChoice: 'Guest site', chatOnly: 'Chat only', readySite: 'Ready site at a URL', copySite: 'Start from the guest copy',
-    advanced: 'Advanced', readyNotSet: 'Enter the site URL.', guestSite: 'Guest site:',
-    readyHelp: 'Enter the site URL, for example http://localhost:3000 on this Mac. The agent works in a separate copy.',
+    siteChoice: 'Guest site', chatOnly: 'Chat only', readySite: 'Session browser', copySite: 'Start from the guest copy',
+    advanced: 'Advanced', openTabs: 'Tabs already open in the session browser.',
+    sharedBrowser: 'The guest shares this session’s browser panel with you: you both see and can control the same tabs, and sign-ins made in that panel work for the guest. Sign-ins from your main Parley browser are not shared.', guestSite: 'Guest site:',
+    readyHelp: 'Optional: a site to open as a tab when the guest connects, for example http://localhost:3000 on this Mac. The agent works in a separate copy.',
     copyNotReady: 'Start the copy site to issue a link. Its address is filled automatically.',
     preview: {
       manualDependencies: 'To prepare dependencies yourself, use your project’s package manager in a local terminal in this guest copy. Installation is never started here:',
@@ -28,13 +29,13 @@ const en = {
     completed: 'Completed', resume: 'Resume', close: 'Close', previousResult: 'Previous result',
     guestModeHint: 'Guest sessions use one agent, without recipes, rooms, backlog tasks or an additional worktree.',
     publicHelp: 'Public mode allows HTTP/HTTPS sites on ports 80/443. Local sites and other ports still need exact addresses.',
-    publicSites: 'Any public sites', specifiedSites: 'Only specified addresses',
+    publicSites: 'Any public sites', specifiedSites: 'Only specified addresses and sites you open in this panel yourself',
     localWarning: 'Local addresses are opened on this Mac. Allow the exact scheme, address and port.',
     prepare: 'Prepare session', preparing: 'Preparing', issue: 'Issue invitation', issueLink: 'Issue link',
     replace: 'Replace unused link', replaceLink: 'Replace link', revoke: 'Revoke access', finish: 'Finish',
     name: 'Guest name', label: 'Session name', prompt: 'Private preparation prompt',
     origin: 'Guest connection address (HTTPS)', connectionHelp: 'Guest connection page. Separate from the chosen site.', expiry: 'Access duration (hours)',
-    connected: 'Connected', disconnected: 'Connection lost', startUrl: 'Starting site URL', allowedOrigins: 'Additional exact site addresses (one per line)', browserInvalid: 'Use an HTTP/HTTPS starting URL and exact HTTP/HTTPS addresses with ports, without credentials or wildcards.', browser: 'Browser', noBrowser: 'No browser. Guest browsing is unavailable until isolated browser support is ready.',
+    connected: 'Connected', disconnected: 'Connection lost', startUrl: 'Site to open (optional)', allowedOrigins: 'Additional exact site addresses (one per line)', browserInvalid: 'Use an HTTP/HTTPS site URL and exact HTTP/HTTPS addresses with ports, without credentials or wildcards.', browser: 'Browser', noBrowser: 'No browser. Guest browsing is unavailable until isolated browser support is ready.',
     privacy: 'The agent sees the project copy, preparation prompt and shared messages. Do not include credentials or private data. The guest sees shared messages and materials you send. Browser login data can be visible to the model.',
     preparation: 'Preparation is private. The shared conversation begins when the guest enters.',
     shared: 'Shared conversation', private: 'Access has ended. Input is disabled. Shared history stays on this Mac.',
@@ -951,9 +952,10 @@ const en = {
 
 const ru = {
   guestAccess: {
-    siteChoice: 'Сайт для гостя', chatOnly: 'Только чат', readySite: 'Готовый сайт по адресу', copySite: 'Запустить из гостевой копии',
-    advanced: 'Дополнительно', readyNotSet: 'Укажите адрес сайта.', guestSite: 'Сайт для гостя:',
-    readyHelp: 'Укажите адрес сайта на этом Mac, например http://localhost:3000. Агент работает в отдельной копии.',
+    siteChoice: 'Сайт для гостя', chatOnly: 'Только чат', readySite: 'Браузер сессии', copySite: 'Запустить из гостевой копии',
+    advanced: 'Дополнительно', openTabs: 'Уже открытые вкладки браузера сессии.',
+    sharedBrowser: 'Браузер этой сессии общий с гостем: вы оба видите одни и те же вкладки и можете управлять ими, а входы, выполненные в этой панели, действуют и для гостя. Входы из основного браузера Parley не передаются.', guestSite: 'Сайт для гостя:',
+    readyHelp: 'Необязательно: сайт, который откроется вкладкой при подключении гостя, например http://localhost:3000 на этом Mac. Агент работает в отдельной копии.',
     copyNotReady: 'Для выдачи ссылки запустите сайт из копии. Адрес подставится автоматически.',
     preview: {
       manualDependencies: 'Для самостоятельной подготовки зависимостей используйте менеджер пакетов проекта в локальном терминале в этой гостевой копии. Здесь установка не запускается:',
@@ -976,13 +978,13 @@ const ru = {
     completed: 'Завершено', resume: 'Возобновить', close: 'Закрыть', previousResult: 'Предыдущий результат',
     guestModeHint: 'Гостевая сессия — один агент, без рецепта, комнаты, задачи из списка и дополнительного worktree.',
     publicHelp: 'Публичный режим разрешает HTTP/HTTPS на портах 80/443. Для локальных сайтов и других портов нужны точные адреса.',
-    publicSites: 'Любые публичные сайты', specifiedSites: 'Только указанные адреса',
+    publicSites: 'Любые публичные сайты', specifiedSites: 'Только указанные адреса и сайты, которые вы сами открыли в этой панели',
     localWarning: 'Локальный адрес открывается на этом Mac. Разрешайте точный протокол, адрес и порт.',
     prepare: 'Подготовить сессию', preparing: 'Подготовка', issue: 'Выдать приглашение', issueLink: 'Выдать ссылку',
     replace: 'Заменить неиспользованную ссылку', replaceLink: 'Заменить ссылку', revoke: 'Отозвать доступ', finish: 'Завершить',
     name: 'Имя гостя', label: 'Название сессии', prompt: 'Приватный промпт подготовки',
     origin: 'Адрес подключения гостя (HTTPS)', connectionHelp: 'Страница входа гостя. Его сайт выбирается отдельно.', expiry: 'Срок доступа (часы)',
-    connected: 'Подключён', disconnected: 'Связь потеряна', startUrl: 'Начальный адрес сайта', allowedOrigins: 'Дополнительные точные адреса сайтов (по одному в строке)', browserInvalid: 'Укажите начальный HTTP/HTTPS URL и точные адреса HTTP/HTTPS с портом, без паролей и масок.', browser: 'Браузер', noBrowser: 'Без браузера. Гостевой браузер недоступен до готовности изолированного профиля.',
+    connected: 'Подключён', disconnected: 'Связь потеряна', startUrl: 'Сайт для открытия (необязательно)', allowedOrigins: 'Дополнительные точные адреса сайтов (по одному в строке)', browserInvalid: 'Укажите HTTP/HTTPS URL сайта и точные адреса HTTP/HTTPS с портом, без паролей и масок.', browser: 'Браузер', noBrowser: 'Без браузера. Гостевой браузер недоступен до готовности изолированного профиля.',
     privacy: 'Агент видит копию проекта, промпт подготовки и общие сообщения. Не включайте секреты и личные данные. Гость видит общую переписку и отправленные материалы. Данные входа в браузере могут быть видны модели.',
     preparation: 'Подготовка приватна. Общая переписка начинается после входа гостя.',
     shared: 'Общая переписка', private: 'Доступ завершён. Ввод отключён. Общая история остаётся на этом Mac.',

@@ -88,7 +88,9 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddre
   const relayEpoch = useRef(0);
   const [hours, setHours] = useState('1');
   const browserAvailable = useHostSupports('guest.browser.verify');
-  const [siteMode, setSiteMode] = useState<'chat' | 'ready' | 'copy'>('chat');
+  const [siteChoice, setSiteMode] = useState<'chat' | 'ready' | 'copy'>();
+  // Браузер гостя по умолчанию — браузер этой сессии (G49).
+  const siteMode = siteChoice ?? (browserAvailable ? 'ready' : 'chat');
   const browser = siteMode !== 'chat';
   const [preview, setPreview] = useState<GuestPreviewStatus>({ state: 'stopped' });
   const previewEpoch = useRef(0);
@@ -112,7 +114,7 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddre
   const [error, setError] = useState<string | null>(null);
   const live = useRef(true);
   const submitting = useRef(false);
-  const changeSiteMode = (next: typeof siteMode): void => {
+  const changeSiteMode = (next: 'chat' | 'ready' | 'copy'): void => {
     ++selectionEpoch.current;
     setSiteMode(next);
     acceptPreview({ state: 'stopped' });
@@ -161,10 +163,11 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddre
     if (browser) {
       try {
         if (!browserAvailable) throw new Error();
-        if (!copyReady || !siteUrl) throw new Error();
-        const start = new URL(siteUrl);
+        if (!copyReady) throw new Error();
+        // Без адреса гость видит уже открытые вкладки панели; с адресом main открывает его вкладкой.
+        const startUrl = siteUrl || undefined;
         const origins = siteMode === 'ready' ? allowedOrigins.split('\n').map(value => value.trim()).filter(Boolean) : [];
-        const parsed = guestBrowserPolicySchema.safeParse({ startUrl: siteUrl, allowedOrigins: [...new Set([start.origin, ...origins])], allowPublicSites: siteMode === 'ready' && allowPublicSites });
+        const parsed = guestBrowserPolicySchema.safeParse({ ...(startUrl ? { startUrl } : {}), allowedOrigins: [...new Set([...(startUrl ? [new URL(startUrl).origin] : []), ...origins])], allowPublicSites: siteMode === 'ready' && allowPublicSites });
         if (!parsed.success) throw new Error();
         browserChoice = parsed.data;
       } catch { setError(text.browserInvalid); return; }
@@ -250,7 +253,8 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddre
           <p className="text-xs text-muted-foreground">{allowPublicSites ? text.publicHelp : text.specifiedSites}</p>
         </> : null}
         {siteMode === 'copy' ? <GuestPreview sessionRef={sessionRef} disabled={busy || !browserAvailable} stopDisabled={busy} onStatus={acceptPreview} /> : null}
-        {siteMode !== 'copy' || !copyReady ? <p className="break-all text-xs"><span>{text.guestSite}</span> {siteMode === 'chat' ? text.chatOnly : siteUrl || (siteMode === 'ready' ? text.readyNotSet : text.copyNotReady)}</p> : null}
+        {siteMode !== 'copy' || !copyReady ? <p className="break-all text-xs"><span>{text.guestSite}</span> {siteMode === 'chat' ? text.chatOnly : siteUrl || (siteMode === 'ready' ? text.openTabs : text.copyNotReady)}</p> : null}
+        {browser ? <p className="text-xs text-muted-foreground">{text.sharedBrowser}</p> : null}
         {error === null ? null : <p role="alert">{error}</p>}
         <DialogFooter><Button variant="outline" type="button" onClick={close}>{S.common.cancel}</Button><Button type="submit" disabled={busy || remoteReason !== null || mode === 'off' || !copyReady || (browser && !browserAvailable)}><Link className="size-4" aria-hidden="true" />{replace ? text.replaceLink : text.issueLink}</Button></DialogFooter>
       </form> : <>
@@ -265,7 +269,7 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddre
         {error === null ? null : <p role="alert">{error}</p>}
         {copied ? <p role="status">{text.copied}</p> : null}
         <DialogFooter><Button variant="outline" onClick={close}><X className="size-4" aria-hidden="true" />{text.forget}</Button></DialogFooter>
-        {siteMode !== 'copy' || siteUrl !== issuedBrowser?.startUrl ? <p className="break-all text-xs"><span>{text.guestSite}</span> {issuedBrowser?.startUrl ?? text.chatOnly}</p> : null}
+        {siteMode !== 'copy' || siteUrl !== issuedBrowser?.startUrl ? <p className="break-all text-xs"><span>{text.guestSite}</span> {issuedBrowser ? issuedBrowser.startUrl ?? text.openTabs : text.chatOnly}</p> : null}
         {issuedBrowser?.allowPublicSites ? <p className="text-xs">{text.publicHelp}</p> : null}
         {siteMode === 'copy' ? <GuestPreview sessionRef={sessionRef} onStatus={acceptPreview} /> : null}
       </>}

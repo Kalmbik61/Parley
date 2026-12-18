@@ -28,8 +28,8 @@ it('explains the remote computer and recipients before explicit entry', () => {
 it.each(['en', 'ru'] as const)('discloses the computer owner can see unsent browser work before entry in %s', language => {
   const f = fixture(); render(<GuestPage adapter={f.adapter} language={language} />);
   expect(screen.getByText(language === 'en'
-    ? 'The computer owner can technically see your browser activity, including material you have not sent to the chat.'
-    : 'Владелец компьютера технически может видеть вашу работу в браузере, включая материалы, ещё не отправленные в чат.')).toBeTruthy();
+    ? 'The owner sees the same tabs and can control them. They can also technically see your browser activity, including material you have not sent to the chat.'
+    : 'Владелец видит те же вкладки и может управлять ими. Он также технически может видеть вашу работу в браузере, включая материалы, ещё не отправленные в чат.')).toBeTruthy();
   expect(f.adapter.connect).not.toHaveBeenCalled();
 });
 it.each(['en', 'ru'] as const)('uses the compact session header before entry and forgets the invitation in %s', language => {
@@ -40,12 +40,12 @@ it.each(['en', 'ru'] as const)('uses the compact session header before entry and
   const details = summary.closest('details')!;
   expect(details.open).toBe(false);
   const warnings = language === 'en' ? [
-    'The browser runs on the Workspace owner’s computer.',
-    'The computer owner can technically see your browser activity, including material you have not sent to the chat.',
+    'If the session has a browser, you share it with the Workspace owner and it runs on their computer. Sign-ins from the owner’s main Parley browser are not shared with you.',
+    'The owner sees the same tabs and can control them. They can also technically see your browser activity, including material you have not sent to the chat.',
     'The Workspace owner and their agent will see the messages, files and browser materials you send.',
   ] : [
-    'Браузер работает на компьютере владельца Workspace.',
-    'Владелец компьютера технически может видеть вашу работу в браузере, включая материалы, ещё не отправленные в чат.',
+    'Если в сессии есть браузер, он общий с владельцем Workspace и работает на компьютере владельца. Входы из основного браузера Parley владельца вам не передаются.',
+    'Владелец видит те же вкладки и может управлять ими. Он также технически может видеть вашу работу в браузере, включая материалы, ещё не отправленные в чат.',
     'Отправленные сообщения, файлы и материалы браузера увидят владелец Workspace и его агент.',
   ];
   const main = screen.getByRole('main');

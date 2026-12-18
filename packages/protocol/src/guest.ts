@@ -101,7 +101,8 @@ export function guestBrowserAllowsUrl(policy: GuestBrowserPolicyInput, raw: stri
 
 export const guestBrowserPolicySchema = z.strictObject({
   startUrl: z.string().min(1).max(8192).optional(),
-  allowedOrigins: z.array(guestBrowserOriginSchema).min(1).max(32),
+  // Пустой список — адресов из приглашения нет: участник видит вкладки, открытые владельцем (G49).
+  allowedOrigins: z.array(guestBrowserOriginSchema).max(32),
   allowPublicSites: z.boolean().optional(),
 }).refine(({ startUrl, allowedOrigins, allowPublicSites }) => {
   if (startUrl === undefined) return true;

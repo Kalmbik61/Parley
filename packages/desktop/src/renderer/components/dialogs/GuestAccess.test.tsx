@@ -263,12 +263,12 @@ it('uses one standard agent row, the actual copy base, and rechecks availability
 it('keeps browser support gated by Host methods and separates site origins from the guest client origin', async () => {
   render(<GuestAccessBar sessionRef={ref} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
-  expect((screen.getByRole('radio', { name: 'Ready site at a URL' }) as HTMLInputElement).disabled).toBe(true);
+  expect((screen.getByRole('radio', { name: 'Session browser' }) as HTMLInputElement).disabled).toBe(true);
   act(() => useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: ['guest.browser.verify'] } }));
-  fireEvent.click(screen.getByRole('radio', { name: 'Ready site at a URL' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'Session browser' }));
   fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
   fireEvent.change(screen.getByLabelText('Guest connection address (HTTPS)'), { target: { value: 'https://guest.example.test:8443' } });
-  fireEvent.change(screen.getByLabelText('Starting site URL'), { target: { value: 'https://site.example.test/path' } });
+  fireEvent.change(screen.getByLabelText('Site to open (optional)'), { target: { value: 'https://site.example.test/path' } });
   fireEvent.click(screen.getByText('Advanced'));
   fireEvent.change(screen.getByLabelText('Additional exact site addresses (one per line)'), { target: { value: 'https://assets.example.test\nhttps://site.example.test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
@@ -672,8 +672,8 @@ it.each(['en', 'ru'] as const)('issues exact local addresses and a public-site p
   fireEvent.click(await screen.findByRole('button', { name: ru ? 'Выдать приглашение' : 'Issue invitation' }));
   fireEvent.change(screen.getByLabelText(ru ? 'Имя гостя' : 'Guest name'), { target: { value: 'Synthetic' } });
   fireEvent.change(screen.getByLabelText(ru ? 'Адрес подключения гостя (HTTPS)' : 'Guest connection address (HTTPS)'), { target: { value: 'https://guest.example.test' } });
-  fireEvent.click(screen.getByRole('radio', { name: ru ? 'Готовый сайт по адресу' : 'Ready site at a URL' }));
-  fireEvent.change(screen.getByLabelText(ru ? 'Начальный адрес сайта' : 'Starting site URL'), { target: { value: 'http://localhost:3100/demo' } });
+  fireEvent.click(screen.getByRole('radio', { name: ru ? 'Браузер сессии' : 'Session browser' }));
+  fireEvent.change(screen.getByLabelText(ru ? 'Сайт для открытия (необязательно)' : 'Site to open (optional)'), { target: { value: 'http://localhost:3100/demo' } });
   const advanced = screen.getByText(ru ? 'Дополнительно' : 'Advanced');
   expect(advanced.closest('details')).toHaveProperty('open', false);
   fireEvent.click(advanced);
@@ -739,8 +739,8 @@ it.each(['http://169.254.169.254', 'https://user:pass@site.example.test', 'https
   fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
   fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
   fireEvent.change(screen.getByLabelText('Guest connection address (HTTPS)'), { target: { value: 'https://guest.example.test' } });
-  fireEvent.click(screen.getByRole('radio', { name: 'Ready site at a URL' }));
-  fireEvent.change(screen.getByLabelText('Starting site URL'), { target: { value: startUrl } });
+  fireEvent.click(screen.getByRole('radio', { name: 'Session browser' }));
+  fireEvent.change(screen.getByLabelText('Site to open (optional)'), { target: { value: startUrl } });
   fireEvent.submit(screen.getByRole('button', { name: 'Issue link' }).closest('form')!);
   await screen.findByRole('alert');
   expect(guest.invite).not.toHaveBeenCalled();
@@ -765,7 +765,7 @@ it('keeps preview Stop available in active-session details after the invitation 
 });
 
 
-it('offers three explicit site choices, defaults to chat and keeps copy launch visible', async () => {
+it('offers three explicit site choices, defaults to the session browser and keeps copy launch visible', async () => {
   useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: ['guest.browser.verify'] } });
   window.parley.guest.previewStatus = vi.fn().mockResolvedValue({ state: 'stopped' });
   window.parley.guest.previewStart = vi.fn();
@@ -773,12 +773,29 @@ it('offers three explicit site choices, defaults to chat and keeps copy launch v
   fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
   const choices = screen.getByRole('group', { name: 'Guest site' });
   expect(within(choices).getAllByRole('radio')).toHaveLength(3);
-  expect(screen.getByRole('radio', { name: 'Chat only' })).toHaveProperty('checked', true);
+  expect(screen.getByRole('radio', { name: 'Session browser' })).toHaveProperty('checked', true);
   expect(window.parley.guest.previewStatus).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('radio', { name: 'Start from the guest copy' }));
   expect(screen.getByRole('button', { name: 'Start npm run dev' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Issue link' })).toHaveProperty('disabled', true);
   expect(window.parley.guest.previewStart).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['en', 'Issue invitation', 'Guest name', 'Guest connection address (HTTPS)', 'Issue link', 'Tabs already open in the session browser.', /Sign-ins from your main Parley browser are not shared/],
+  ['ru', 'Выдать приглашение', 'Имя гостя', 'Адрес подключения гостя (HTTPS)', 'Выдать ссылку', 'Уже открытые вкладки браузера сессии.', /Входы из основного браузера Parley не передаются/],
+] as const)('issues the shared session browser without an address in %s', async (locale, issue, name, origin, submit, tabs, shared) => {
+  setAppLocale(locale);
+  useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: ['guest.browser.verify'] } });
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: issue }));
+  fireEvent.change(screen.getByLabelText(name), { target: { value: 'Synthetic' } });
+  fireEvent.change(screen.getByLabelText(origin), { target: { value: 'https://guest.example.test' } });
+  expect(screen.getByText(shared)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: submit }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledTimes(1));
+  expect(guest.invite.mock.calls[0]![0].browser).toEqual({ allowedOrigins: [], allowPublicSites: false });
+  expect(await screen.findByText(tabs)).toBeTruthy();
 });
 
 it('automatically issues only a running copy URL without carrying ready-site permissions', async () => {
@@ -794,13 +811,13 @@ it('automatically issues only a running copy URL without carrying ready-site per
   fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
   fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Synthetic' } });
   fireEvent.change(screen.getByLabelText('Guest connection address (HTTPS)'), { target: { value: 'https://guest.example.test' } });
-  fireEvent.click(screen.getByRole('radio', { name: 'Ready site at a URL' }));
-  fireEvent.change(screen.getByLabelText('Starting site URL'), { target: { value: 'http://localhost:3000/project' } });
+  fireEvent.click(screen.getByRole('radio', { name: 'Session browser' }));
+  fireEvent.change(screen.getByLabelText('Site to open (optional)'), { target: { value: 'http://localhost:3000/project' } });
   fireEvent.click(screen.getByText('Advanced'));
   fireEvent.change(screen.getByLabelText('Additional exact site addresses (one per line)'), { target: { value: 'https://assets.example.test' } });
   fireEvent.click(screen.getByRole('checkbox', { name: 'Any public sites' }));
   fireEvent.click(screen.getByRole('radio', { name: 'Start from the guest copy' }));
-  expect(screen.queryByLabelText('Starting site URL')).toBeNull();
+  expect(screen.queryByLabelText('Site to open (optional)')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Start npm run dev' }));
   await waitFor(() => expect(screen.getByRole('button', { name: 'Issue link' })).toHaveProperty('disabled', false));
   expect(screen.getByRole('dialog').textContent?.split(running.url)).toHaveLength(2);
@@ -855,14 +872,14 @@ it.each(['stopped', 'missing-url', 'malformed', 'rejected'])(
   },
 );
 
-it.each(['Chat only', 'Ready site at a URL'])(
+it.each(['Chat only', 'Session browser'])(
   'discards a late copy launch after switching to %s and clears prior permissions', async choice => {
     window.parley.guest.previewStatus = vi.fn().mockResolvedValue({ state: 'stopped' });
     let finish!: (status: { state: string; url: string }) => void;
     window.parley.guest.previewStart = vi.fn().mockImplementation(() => new Promise(resolve => { finish = resolve; }));
     await openCopyInvitation();
-    fireEvent.click(screen.getByRole('radio', { name: 'Ready site at a URL' }));
-    fireEvent.change(screen.getByLabelText('Starting site URL'), { target: { value: 'http://localhost:3000/ready' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'Session browser' }));
+    fireEvent.change(screen.getByLabelText('Site to open (optional)'), { target: { value: 'http://localhost:3000/ready' } });
     fireEvent.click(screen.getByText('Advanced'));
     fireEvent.change(screen.getByLabelText('Additional exact site addresses (one per line)'), { target: { value: 'https://assets.example.test' } });
     fireEvent.click(screen.getByRole('checkbox', { name: 'Any public sites' }));
@@ -871,8 +888,8 @@ it.each(['Chat only', 'Ready site at a URL'])(
     fireEvent.click(screen.getByRole('radio', { name: choice }));
     await act(async () => { finish({ state: 'running', url: 'http://127.0.0.1:5173' }); });
     expect(screen.getByRole('radio', { name: choice })).toHaveProperty('checked', true);
-    if (choice === 'Ready site at a URL') {
-      expect(screen.getByLabelText('Starting site URL')).toHaveProperty('value', 'http://localhost:3000/ready');
+    if (choice === 'Session browser') {
+      expect(screen.getByLabelText('Site to open (optional)')).toHaveProperty('value', 'http://localhost:3000/ready');
       fireEvent.click(screen.getByText('Advanced'));
       expect(screen.getByRole('checkbox', { name: 'Any public sites' })).toHaveProperty('checked', false);
       expect(screen.getByLabelText('Additional exact site addresses (one per line)')).toHaveProperty('value', '');
@@ -953,7 +970,7 @@ it('replaces a link with the selected copy policy and keeps the issued site dist
   window.parley.guest.previewStatus = vi.fn().mockResolvedValue({ state: 'running', url: 'http://127.0.0.1:5173' });
   render(<GuestAccessBar sessionRef={ref} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Replace unused link' }));
-  expect(screen.getByRole('radio', { name: 'Chat only' })).toHaveProperty('checked', true);
+  expect(screen.getByRole('radio', { name: 'Session browser' })).toHaveProperty('checked', true);
   fireEvent.click(screen.getByRole('radio', { name: 'Start from the guest copy' }));
   await waitFor(() => expect(screen.getByRole('button', { name: 'Replace link' })).toHaveProperty('disabled', false));
   fireEvent.click(screen.getByRole('button', { name: 'Replace link' }));

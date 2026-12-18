@@ -133,7 +133,8 @@ it('validates an optional working-site policy separately from the guest client o
     expect(schema.safeParse({ ...params, browser: { ...browser, allowedOrigins: [] } }).success).toBe(false);
     const noStart = { allowedOrigins: browser.allowedOrigins };
     expect(schema.parse({ ...params, browser: noStart })).toEqual({ ...params, browser: noStart });
-    expect(schema.safeParse({ ...params, browser: { ...noStart, allowedOrigins: [] } }).success).toBe(false);
+    // Общий браузер сессии без адресов приглашения: только вкладки владельца.
+    expect(schema.safeParse({ ...params, browser: { allowedOrigins: [] } }).success).toBe(true);
     expect(schema.safeParse({ ...params, browser: { ...browser, startUrl: '' } }).success).toBe(false);
   }
 });
