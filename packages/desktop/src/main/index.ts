@@ -47,6 +47,7 @@ import { createGuestPanels, type GuestPanels } from './browser/guest-panel.js';
 import { workKey as workKeyOf } from '../shared/work-keys.js';
 import type { BrowserOwner } from '../shared/layout-types.js';
 import { createGuestPresenter } from './browser/guest-presenter.js';
+import { createGuestScreencast } from './browser/guest-screencast.js';
 import { ownerKey } from '../shared/browser-panels.js';
 import { createHumanInput } from './browser/agent-input.js';
 import { createHumanFiles, routeHumanDownload } from './browser/human-files.js';
@@ -654,7 +655,7 @@ if (!gotLock) {
       });
       panels = createGuestPanels({ store, pages, human, feed, profiles, screenDpr: scaleFactor });
       return {
-        store, host, pages, profiles, feed, human, presenter, humanFiles, send, panels, mirror,
+        store, host, pages, profiles, feed, human, presenter, humanFiles, send, panels,
         tag: (id: number, jpeg: Buffer): Buffer => {
           const icc = host.wideGamut(id) ? displayProfile() : null;
           return icc === null ? jpeg : (tagJpeg(jpeg, icc) as Buffer);
@@ -1235,13 +1236,18 @@ if (!gotLock) {
         const release = await service.profiles.grant(workKeyOf(ref.projectPath, ref.workId), ref.sessionId, options.browser);
         const lift = () => release().catch((error: unknown) => console.warn('[parley] failed to lift the guest network', error));
         try {
-          const presenter = await createGuestPresenter({ ...options, panel: await service.panels.open(ref), mirror: service.mirror, inspector, tag: service.tag });
+          const presenter = await createGuestPresenter({ ...options, panel: await service.panels.open(ref), mirror: createGuestScreencast({ inspector, tag: service.tag }), inspector });
           return { command: presenter.command, dispose: async () => { try { await presenter.dispose(); } finally { await lift(); } } };
         } catch (error) {
           await lift();
           throw error;
         }
       },
+    });
+    // Отзыв и окончание доступа меняют карты: кэш разрешений браузера участника сбрасывается сразу (G53b).
+    worksBinding.sync.onCommit(() => guestBrowserLink.invalidate());
+    connection.onEvent((message) => {
+      if (!worksBinding.supported && message.event === 'works.changed') guestBrowserLink.invalidate();
     });
     const offGuestHost = connection.onStatus(status => {
       guestHostConnected = status.state === 'connected';

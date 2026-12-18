@@ -5,7 +5,7 @@ import {
   type GuestBrowserGrant, type GuestBrowserPolicy, type GuestOwnerResults,
 } from '@parley/protocol';
 import { guestPerf, guestPerfNow } from '@parley/protocol/guest-perf';
-import type { GuestBrowserCommand, GuestBrowserEvent, GuestBrowserFrame } from '@parley/protocol/remote';
+import { guestContinuousInput, type GuestBrowserCommand, type GuestBrowserEvent, type GuestBrowserFrame } from '@parley/protocol/remote';
 
 type Presenter = { command(msg: GuestBrowserCommand): void | Promise<void>; dispose(): void | Promise<void> };
 /** Сессия гостевого допуска: по ней Desktop находит панель. */
@@ -14,7 +14,8 @@ export type PresenterOptions = {
   ref: GuestBrowserRef;
   browser: GuestBrowserPolicy;
   signal: AbortSignal;
-  verify: (pageId?: string) => Promise<boolean>;
+  /** `cached` — для кадров, ack и непрерывного ввода годится разрешение не старше `VERDICT_MS`. */
+  verify: (pageId?: string, cached?: boolean) => Promise<boolean>;
   emit: (msg: GuestBrowserEvent) => void;
   frame: (frame: GuestBrowserFrame, payload: Uint8Array) => void;
 };
@@ -30,15 +31,19 @@ type Entry = {
   /** Сессия первой проверки; другая в следующей — отказ. */
   ref?: GuestBrowserRef;
   presenter?: Presenter;
-  busy: boolean;
-  tasks: Array<{ size: number; run: () => Promise<void> }>;
+  /** Когда спрошено последнее разрешение Host (он проверяет допуск, не вкладку). */
+  verifiedAt?: number;
+  /** Команды участника и исходящее идут своими очередями: кадр не ждёт, пока команды выполнятся (G53b). */
+  commands: Lane;
+  out: Lane;
   bytes: number;
   latest?: { frame: GuestBrowserFrame; payload: Uint8Array };
   timer: NodeJS.Timeout;
 };
 
-const droppable = (message: GuestBrowserCommand) => message.type === 'browser.move'
-  || message.type === 'browser.input' && (message.action.kind === 'wheel' || message.action.kind === 'pointer' && message.action.phase === 'move');
+type Lane = { busy: boolean; tasks: Array<{ size: number; run: () => Promise<void> }> };
+/** Сколько после запроса годится разрешение для кадров, ack и непрерывного ввода: отзыв без события останавливает их не позже. */
+const VERDICT_MS = 250;
 
 /** Main-only link. No renderer IPC, phone control handlers or Desktop broadcasts enter this path. */
 export function createGuestBrowserLink(options: Options) {
@@ -51,6 +56,8 @@ export function createGuestBrowserLink(options: Options) {
   let retry: NodeJS.Timeout | undefined;
   /** Только замер: когда презентер отдал кадр. */
   const queuedAt = new WeakMap<GuestBrowserFrame, number>();
+  /** Растёт при изменении карт: ответ Host, спрошенный раньше, отметкой не становится. */
+  let generation = 0;
   const dispose = (presenter: Presenter) => { void Promise.resolve().then(() => presenter.dispose()).catch(() => {}); };
   const closeEntry = (entry: Entry, notify = true) => {
     if (!entry.alive) return;
@@ -58,7 +65,9 @@ export function createGuestBrowserLink(options: Options) {
     entry.controller.abort();
     entries.delete(entry.grant.grantId);
     clearTimeout(entry.timer);
-    entry.tasks.length = 0;
+    entry.commands.tasks.length = 0;
+    entry.out.tasks.length = 0;
+    delete entry.verifiedAt;
     entry.bytes = 0;
     delete entry.latest;
     if (entry.presenter) dispose(entry.presenter);
@@ -74,41 +83,49 @@ export function createGuestBrowserLink(options: Options) {
     entry.ref ??= ref;
     return entry.ref.projectPath === ref.projectPath && entry.ref.workId === ref.workId && entry.ref.sessionId === ref.sessionId;
   };
-  const verify = async (entry: Entry, pageId?: string): Promise<boolean> => {
+  const verify = async (entry: Entry, pageId?: string, cached = false): Promise<boolean> => {
     if (!live(entry)) { closeEntry(entry); return false; }
+    const at = Date.now();
+    if (cached && entry.verifiedAt !== undefined && at - entry.verifiedAt < VERDICT_MS) return true;
+    const asked = generation;
     try {
       const result = await options.verify(entry.grant, pageId);
-      if (result.ok && sameSession(entry, result.ref) && live(entry)) return true;
+      if (result.ok && sameSession(entry, result.ref) && live(entry)) {
+        if (asked === generation) entry.verifiedAt = Math.max(entry.verifiedAt ?? 0, at);
+        return true;
+      }
     } catch { /* Host unavailable means the grant cannot be used. */ }
     closeEntry(entry);
     return false;
   };
-  const pump = async (entry: Entry) => {
-    if (entry.busy || !entry.presenter || !live(entry)) return;
-    entry.busy = true;
+  /** События уходят раньше кадра, выпущенного после них; кадр — когда событий не осталось. */
+  const pump = async (entry: Entry, lane: Lane) => {
+    if (lane.busy || !entry.presenter || !live(entry)) return;
+    lane.busy = true;
     try {
       while (live(entry)) {
-        const task = entry.tasks.shift();
+        const task = lane.tasks.shift();
         if (task) { entry.bytes -= task.size; await task.run(); continue; }
+        if (lane !== entry.out) break;
         const latest = entry.latest;
         delete entry.latest;
         if (!latest) break;
         const startAt = guestPerf && guestPerfNow();
-        if (await verify(entry, latest.frame.pageId)) {
+        if (await verify(entry, latest.frame.pageId, true)) {
           const verifiedAt = guestPerf && guestPerfNow();
           wire?.send({ type: 'frame', id: entry.grant.grantId, frame: latest.frame }, latest.payload);
           guestPerf?.({ at: 'link.frame', pageId: latest.frame.pageId, seq: latest.frame.seq, queued: queuedAt.get(latest.frame), start: startAt, verified: verifiedAt, sent: guestPerfNow() });
         }
       }
     } catch { closeEntry(entry); }
-    finally { entry.busy = false; }
+    finally { lane.busy = false; }
   };
-  const enqueue = (entry: Entry, size: number, run: () => Promise<void>) => {
+  const enqueue = (entry: Entry, lane: Lane, size: number, run: () => Promise<void>) => {
     if (!live(entry)) return;
-    if (entry.tasks.length >= 128 || entry.bytes + size > 256 * 1024) return closeEntry(entry);
-    entry.tasks.push({ size, run });
+    if (entry.commands.tasks.length + entry.out.tasks.length >= 128 || entry.bytes + size > 256 * 1024) return closeEntry(entry);
+    lane.tasks.push({ size, run });
     entry.bytes += size;
-    void pump(entry);
+    void pump(entry, lane);
   };
   const attach = async (grant: GuestBrowserGrant) => {
     const existing = entries.get(grant.grantId);
@@ -117,7 +134,7 @@ export function createGuestBrowserLink(options: Options) {
       wire?.send({ type: 'close', id: grant.grantId });
       return;
     }
-    const entry: Entry = { grant, controller: new AbortController(), alive: true, busy: false, tasks: [], bytes: 0,
+    const entry: Entry = { grant, controller: new AbortController(), alive: true, commands: { busy: false, tasks: [] }, out: { busy: false, tasks: [] }, bytes: 0,
       timer: setTimeout(() => closeEntry(entry), Math.min(grant.expiresAt - Date.now(), 2_147_483_647)) };
     entry.timer.unref();
     entries.set(grant.grantId, entry);
@@ -128,21 +145,23 @@ export function createGuestBrowserLink(options: Options) {
         ref: result.ref,
         browser: result.browser,
         signal: entry.controller.signal,
-        verify: pageId => verify(entry, pageId),
-        emit: message => enqueue(entry, Buffer.byteLength(JSON.stringify(message)), async () => {
-          if (await verify(entry, 'pageId' in message ? message.pageId : undefined)) wire?.send({ type: 'event', id: grant.grantId, message });
+        verify: (pageId, cached) => verify(entry, pageId, cached),
+        emit: message => enqueue(entry, entry.out, Buffer.byteLength(JSON.stringify(message)), async () => {
+          // `browser.moved` — эхо движения участника, идёт с той же проверкой, что само движение.
+          if (await verify(entry, 'pageId' in message ? message.pageId : undefined, message.type === 'browser.moved')) wire?.send({ type: 'event', id: grant.grantId, message });
         }),
         frame: (frame, payload) => {
           if (!live(entry)) return;
           if (payload.byteLength > 512 * 1024 || payload.byteLength !== frame.byteLength) return closeEntry(entry);
           if (guestPerf) queuedAt.set(frame, guestPerfNow());
           entry.latest = { frame, payload: Uint8Array.from(payload) };
-          void pump(entry);
+          void pump(entry, entry.out);
         },
       });
       if (!live(entry)) { dispose(presenter); return; }
       entry.presenter = presenter;
-      void pump(entry);
+      void pump(entry, entry.commands);
+      void pump(entry, entry.out);
     } catch { closeEntry(entry); }
   };
   const schedule = (attempt: number) => {
@@ -176,19 +195,23 @@ export function createGuestBrowserLink(options: Options) {
           if (!entry) return;
           const message = packet.message as GuestBrowserCommand;
           // A backlog of continuous input loses that input, not the whole browser access.
-          if (entry.tasks.length >= 32 && droppable(message)) {
+          const continuous = guestContinuousInput(message);
+          if (entry.commands.tasks.length >= 32 && continuous) {
             // The guest waits for this answer before sending the next movement. It only echoes its own request.
             if (message.type === 'browser.move') wire?.send({ type: 'event', id: packet.id, message: { type: 'browser.moved', pageId: message.pageId, geometryId: message.geometryId, seq: message.seq, rect: null } });
             return;
           }
           const arrivedAt = guestPerf && guestPerfNow();
-          enqueue(entry, Buffer.byteLength(JSON.stringify(message)), async () => {
+          const run = async () => {
             const startAt = guestPerf && guestPerfNow();
-            if (!await verify(entry)) return;
+            if (!await verify(entry, undefined, continuous || message.type === 'browser.ack')) return;
             const verifiedAt = guestPerf && guestPerfNow();
             await entry.presenter?.command(message);
             guestPerf?.({ at: 'link.command', type: message.type, seq: 'seq' in message ? message.seq : undefined, arrived: arrivedAt, start: startAt, verified: verifiedAt, done: guestPerfNow() });
-          });
+          };
+          // Ack только освобождает окно кадров: выполняющуюся перед ним команду он не ждёт.
+          if (message.type === 'browser.ack') void run().catch(() => closeEntry(entry));
+          else enqueue(entry, entry.commands, Buffer.byteLength(JSON.stringify(message)), run);
         } else connection.close();
       });
       wire = connection;
@@ -204,7 +227,7 @@ export function createGuestBrowserLink(options: Options) {
     } catch { schedule(attempt); }
   };
   const recheck = setInterval(() => {
-    for (const entry of entries.values()) if (!entry.busy && entry.presenter) enqueue(entry, 0, async () => { await verify(entry); });
+    for (const entry of entries.values()) if (!entry.commands.busy && entry.presenter) enqueue(entry, entry.commands, 0, async () => { await verify(entry); });
   }, 1000);
   recheck.unref();
   const setEnabled = (value: boolean) => {
@@ -220,5 +243,7 @@ export function createGuestBrowserLink(options: Options) {
     previous?.destroy();
     if (enabled) void connect(epoch);
   };
-  return { setEnabled, clear, dispose() { setEnabled(false); clearInterval(recheck); } };
+  /** Карты изменились (снимок работ): отзыв мог уже случиться, разрешения спрашиваются заново. */
+  const invalidate = () => { generation++; for (const entry of entries.values()) delete entry.verifiedAt; };
+  return { setEnabled, clear, invalidate, dispose() { setEnabled(false); clearInterval(recheck); } };
 }

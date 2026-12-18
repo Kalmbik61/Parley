@@ -215,6 +215,32 @@ function mainFrame(loaderId: string, url = 'http://localhost:5173/next', extra: 
   return { type: 'Navigation', frame: { id: 'F1', loaderId, url }, ...extra };
 }
 
+describe('отдельная сессия страницы (кадры участника)', () => {
+  it('кадры идут своему получателю по sessionId и не попадают слушателям страницы; close отсоединяет', async () => {
+    const guest = fakeGuest(7);
+    let attached = 0;
+    guest.dbg.sendCommand.mockImplementation(async (method) => method === 'Target.getTargetInfo' ? { targetInfo: { targetId: 'self' } }
+      : method === 'Target.attachToTarget' ? { sessionId: `session-${++attached}` } : {});
+    const inspector = createInspector({ fromId: () => guest.contents as unknown as WebContents, capture: false });
+    inspector.attach(guest.contents as unknown as WebContents);
+    const root = vi.fn(); const own = vi.fn();
+    inspector.onEvent(7, 'Page.screencastFrame', root);
+    const session = await inspector.openSession(7);
+    session.onFrame(own);
+    await session.send('Page.startScreencast', { quality: 50 });
+    expect(guest.dbg.sendCommand).toHaveBeenLastCalledWith('Page.startScreencast', { quality: 50 }, 'session-1');
+    guest.dbg.emit('message', {}, 'Page.screencastFrame', { data: 'own' }, 'session-1');
+    guest.dbg.emit('message', {}, 'Page.screencastFrame', { data: 'other' }, 'unknown');
+    guest.dbg.emit('message', {}, 'Page.screencastFrame', { data: 'root' }, '');
+    expect(own.mock.calls).toEqual([[{ data: 'own' }]]);
+    expect(root.mock.calls).toEqual([[{ data: 'root' }]]);
+    session.close();
+    expect(guest.dbg.sendCommand).toHaveBeenLastCalledWith('Target.detachFromTarget', { sessionId: 'session-1' });
+    guest.dbg.emit('message', {}, 'Page.screencastFrame', { data: 'late' }, 'session-1');
+    expect(own).toHaveBeenCalledOnce();
+  });
+});
+
 describe('подключение (спека 3.3, спайк 0.1 — вариант D: к пустому гостю, страницу открывает окно после ready)', () => {
   it('гость: debugger.attach(1.3), enable Runtime, Log, Page и Network с буферами раздела 8', () => {
     const { dbg, inspector } = setup();

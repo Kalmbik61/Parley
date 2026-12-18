@@ -47,7 +47,7 @@ import {
 } from './cdp-entries.js';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { PAGE_FNS } from './page-fns.js';
-import { GUEST_PEER_MARK } from './guard.js';
+import { allowPageSession, GUEST_PEER_MARK } from './guard.js';
 
 export type CdpMethod = string;
 
@@ -136,8 +136,18 @@ export const CDP_COMMAND_MS = 10_000;
 /** Срок команды скрипта агента: главный таймер `evalMs` в `agent-evaluate.ts` срабатывает раньше (решения плана D). */
 export const AGENT_SCRIPT_COMMAND_MS = AGENT_LIMITS.evalMs + 5_000;
 
+/** Отдельная сессия той же страницы: только свой screencast (кадры участника, G53b), рядом с сессией инспектора. */
+export interface CdpSession {
+  send(method: 'Page.startScreencast' | 'Page.stopScreencast' | 'Page.screencastFrameAck', params?: Record<string, unknown>): Promise<unknown>;
+  /** Один слушатель кадров сессии; следующий заменяет прежнего. */
+  onFrame(listener: (params: unknown) => void): void;
+  /** Отцепить сессию: её screencast кончается. Не бросает. */
+  close(): void;
+}
+
 export interface Inspector {
   attach(contents: WebContents): void;
+  openSession(id: number): Promise<CdpSession>;
   /** Явное действие человека: включает диагностику только этой страницы отложенного инспектора. */
   startCapture(id: number): Promise<void>;
   /** Отзыв согласия: сразу очищает журнал и отменяет незавершённое включение, сохраняя Page. */
@@ -272,19 +282,22 @@ export function createInspector(deps: {
   const batchListeners = new Set<(batch: DevtoolsBatch) => void>();
   const destroyedListeners = new Set<(id: number) => void>();
   const eventListeners = new Map<number, Map<string, Set<(params: unknown) => void>>>();
+  /** Кадры отдельных сессий по их `sessionId`. */
+  const sessionFrames = new Map<string, (params: unknown) => void>();
 
   /** Проверка и срок — параметрами: у `send` это `cdpCallAllowed` и `CDP_COMMAND_MS`, у `sendAgentScript` — свои. */
   function command<T>(
     contents: WebContents,
     method: CdpMethod,
     params?: Record<string, unknown>,
-    options: { allowed: boolean; timeoutMs: number } = { allowed: cdpCallAllowed(method, params), timeoutMs: CDP_COMMAND_MS },
+    options: { allowed: boolean; timeoutMs: number; sessionId?: string } = { allowed: cdpCallAllowed(method, params), timeoutMs: CDP_COMMAND_MS },
   ): Promise<T> {
     if (!options.allowed) return Promise.reject(new Error(`CDP method not allowed: ${method}`));
     const timeoutMs = options.timeoutMs;
     return new Promise<T>((resolve, reject) => {
       const cancel = setTimer(() => reject(new Error(`CDP command timed out: ${method}`)), timeoutMs);
-      contents.debugger.sendCommand(method, params).then(
+      const sent = options.sessionId === undefined ? contents.debugger.sendCommand(method, params) : contents.debugger.sendCommand(method, params, options.sessionId);
+      sent.then(
         (result: unknown) => {
           cancel();
           resolve(result as T);
@@ -576,7 +589,11 @@ export function createInspector(deps: {
     };
     journals.set(contents.id, journal);
     const debuggerHandle = contents.debugger;
-    const message = (_event: unknown, method: string, params: unknown): void => receive(journal, method, params);
+    const message = (_event: unknown, method: string, params: unknown, sessionId?: string): void => {
+      // События отдельных сессий в журнал и поток окна не идут: у них свой получатель.
+      if (!sessionId) receive(journal, method, params);
+      else if (method === 'Page.screencastFrame') guarded('session frame', () => sessionFrames.get(sessionId)?.(params));
+    };
     const detached = (_event: unknown, reason: string): void => {
       journal.attached = false;
       console.warn('[parley] devtools detached', reason);
@@ -710,6 +727,25 @@ export function createInspector(deps: {
         // Chromium уже вытеснил тело из буфера, запрос ещё идёт или страница ушла — тела нет.
         return null;
       }
+    },
+    async openSession(id) {
+      const contents = live(id);
+      if (contents === null) throw new Error(`no browser guest: ${id}`);
+      if (journals.get(id)?.attached !== true) throw new Error(`capture unavailable: ${id}`);
+      // `Target.*` нужны только здесь и в закрытый список не входят: привязка — лишь к самой этой странице.
+      const own = { allowed: true, timeoutMs: CDP_COMMAND_MS };
+      const { targetInfo } = await command<{ targetInfo: { targetId: string } }>(contents, 'Target.getTargetInfo', undefined, own);
+      allowPageSession(contents, targetInfo.targetId);
+      const { sessionId } = await command<{ sessionId: string }>(contents, 'Target.attachToTarget', { targetId: targetInfo.targetId, flatten: true }, own);
+      return {
+        send: (method, params) => contents.isDestroyed() ? Promise.reject(new Error(`no browser guest: ${id}`))
+          : command(contents, method, params, { ...own, sessionId }),
+        onFrame: (listener) => { sessionFrames.set(sessionId, listener); },
+        close() {
+          sessionFrames.delete(sessionId);
+          if (!contents.isDestroyed()) void command(contents, 'Target.detachFromTarget', { sessionId }, own).catch(() => {});
+        },
+      };
     },
     send<T>(id: number, method: CdpMethod, params?: Record<string, unknown>): Promise<T> {
       if (!cdpCallAllowed(method, params)) return Promise.reject(new Error(`CDP method not allowed: ${method}`));

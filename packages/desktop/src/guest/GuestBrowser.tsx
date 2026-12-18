@@ -52,8 +52,8 @@ const words = {
 const same = (a: { pageId: string; geometryId: string } | null, b: { pageId: string; geometryId: string } | null) => !!a && !!b && a.pageId === b.pageId && a.geometryId === b.geometryId;
 const dimension = (n: number) => Math.max(1, Math.min(4096, Math.round(n)));
 const basicMoveInterval = 100;
-// Every command costs several Host checks on its way to the page; an unmerged trackpad stream closes the connection.
-const wheelInterval = 50;
+// An unmerged trackpad stream closes the connection. 30 per second: each step may bring a new frame of the page.
+const wheelInterval = 33;
 /** Только замер (G53a): стенд с `PARLEY_GUEST_PERF=1` ставит этот приёмник до загрузки страницы. */
 const perf = (stage: 'arrive' | 'decoded' | 'drawn' | 'shown', frame: GuestFramePayload['frame']) =>
   (globalThis as { parleyGuestPerf?: (entry: Record<string, unknown>) => void }).parleyGuestPerf?.({ at: `guest.${stage}`, pageId: frame.pageId, seq: frame.seq, t: performance.timeOrigin + performance.now() });
@@ -219,8 +219,11 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
   useEffect(() => {
     let active = true;
     let latest = -1;
+    let drawn = -1;
+    // Растёт при отказе декодирования: начатое раньше не рисуется.
     let ticket = 0;
     const scheduled = new Set<number>();
+    const timers = new Set<ReturnType<typeof setTimeout>>();
     const bitmaps = new Set<ImageBitmap>();
     const close = (bitmap: ImageBitmap) => { bitmaps.delete(bitmap); bitmap.close(); };
     const failed = () => {
@@ -232,6 +235,11 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     const nextPaint = (fn: () => void) => {
       const id = requestAnimationFrame(() => { scheduled.delete(id); if (active) fn(); }); scheduled.add(id);
     };
+    // A task queued from an animation frame runs right after it is painted; a second animation frame would add 16 ms
+    // to every acknowledgement, and the frame window of the sender turns that into fewer frames per second.
+    const afterPaint = (fn: () => void) => {
+      const id = setTimeout(() => { timers.delete(id); if (active) fn(); }, 0); timers.add(id);
+    };
     if (!shown) pendingFrame.current = null;
     const receive = (value: GuestFramePayload) => {
       const { frame, payload } = value;
@@ -240,38 +248,41 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
       // State and JPEG can arrive before React commits the new canvas geometry.
       if (!same(page, frame)) { if (same(announcedPage.current, frame)) pendingFrame.current = value; return; }
       if (!same(announcedPage.current, frame) || frame.seq <= latest) return;
-      latest = frame.seq; const current = ++ticket;
+      latest = frame.seq; const current = ticket;
+      // Следующий кадр окна не отменяет этот: рисуется всё, что новее уже нарисованного, иначе поток не успевал бы показаться.
+      const outdated = () => current !== ticket || frame.seq < drawn;
       const blob = new Blob([payload as BlobPart], { type: 'image/jpeg' });
       if (typeof createImageBitmap !== 'function') { failed(); return; }
       void createImageBitmap(blob).then(bitmap => {
-        if (!active || current !== ticket || !live.current.shown || !same(live.current.page, frame) || !same(announcedPage.current, frame)) { bitmap.close(); return; }
+        if (!active || outdated() || !live.current.shown || !same(live.current.page, frame) || !same(announcedPage.current, frame)) { bitmap.close(); return; }
         perf('decoded', frame);
         bitmaps.add(bitmap);
         nextPaint(() => {
           const target = canvas.current; const context = target?.getContext('2d');
-          if (current !== ticket || !same(live.current.page, frame) || !same(announcedPage.current, frame)) { close(bitmap); return; }
+          if (outdated() || !same(live.current.page, frame) || !same(announcedPage.current, frame)) { close(bitmap); return; }
           if (!target || !context) { close(bitmap); failed(); return; }
           target.width = bitmap.width; target.height = bitmap.height;
           try { context.drawImage(bitmap, 0, 0); } catch { close(bitmap); failed(); return; }
-          close(bitmap); setError(null);
+          close(bitmap); setError(null); drawn = frame.seq;
           perf('drawn', frame);
           if (pendingGeometry.current && !same(pendingGeometry.current, frame)) { pendingGeometry.current = null; setGeometryChanging(false); }
           live.current.displayed = value; setDisplayed(value);
-          nextPaint(() => {
+          afterPaint(() => {
             if (current === ticket && live.current.shown && same(live.current.page, frame) && same(announcedPage.current, frame)) {
+              // Ack подтверждает и все более ранние кадры: окно Desktop не держит пропущенные.
               perf('shown', frame);
               send({ type: 'browser.ack', pageId: frame.pageId, geometryId: frame.geometryId, seq: frame.seq });
             }
           });
         });
       }).catch(() => {
-        if (active && current === ticket) failed();
+        if (active && !outdated()) failed();
       });
     };
     const unsubscribe = adapter.subscribeFrame(receive);
     const pending = pendingFrame.current; pendingFrame.current = null;
     if (pending && same(page, pending.frame)) receive(pending);
-    return () => { active = false; ticket++; scheduled.forEach(cancelAnimationFrame); bitmaps.forEach(bitmap => bitmap.close()); bitmaps.clear(); unsubscribe(); };
+    return () => { active = false; ticket++; scheduled.forEach(cancelAnimationFrame); timers.forEach(clearTimeout); bitmaps.forEach(bitmap => bitmap.close()); bitmaps.clear(); unsubscribe(); };
   }, [adapter, shown, page?.pageId, page?.geometryId, connection.connectionId]);
   useEffect(() => {
     if (!shown) { pendingGeometry.current = null; setGeometryChanging(false); }

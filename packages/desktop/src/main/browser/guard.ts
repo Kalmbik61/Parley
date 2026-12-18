@@ -114,6 +114,12 @@ const GUEST_CLIPBOARD_GUARD = `(() => {
   }
 })();`;
 
+/** Цель самой страницы, к которой main привязывает вторую сессию (кадры участника, `guest-screencast.ts`). */
+const ownTargets = new WeakMap<WebContents, string>();
+export function allowPageSession(contents: WebContents, targetId: string): void {
+  ownTargets.set(contents, targetId);
+}
+
 /** Приватные фиксированные команды: публичный CDP и обычный браузер не получают этот путь. */
 export async function protectGuestDocuments(contents: WebContents, destroy: () => void, timeoutMs: number, isAlive: () => boolean): Promise<void> {
   const debuggerHandle = contents.debugger;
@@ -165,6 +171,9 @@ export async function protectGuestDocuments(contents: WebContents, destroy: () =
     }
     parent = parent || undefined;
     if (parent && !children.has(parent)) return;
+    // Вторая сессия самой страницы (`allowPageSession`) — не защищаемый фрейм: её отсоединение страницу не закрывает.
+    const own = ownTargets.get(contents);
+    if (method === 'Target.attachedToTarget' && !parent && own !== undefined && params.targetInfo?.targetId === own) return;
     if (method === 'Target.attachedToTarget' && params.sessionId) {
       const child: Child = { sessionId: params.sessionId, parent, frameId: params.targetInfo?.type === 'iframe' ? params.targetInfo.targetId : undefined, removed: false };
       children.set(child.sessionId, child);

@@ -203,4 +203,7 @@ export type GuestClientMessage = z.infer<typeof guestClientMessageSchema>;
 export type GuestServerMessage = z.infer<typeof guestServerMessageSchema>;
 export type GuestChatMessage = z.infer<typeof guestChatMessageSchema>;
 export type GuestBrowserCommand = Extract<GuestClientMessage, { type: `browser.${string}` }>;
+/** Непрерывный ввод: колесо и движения. Его можно отбросить под нагрузкой и проверить по свежему (G53b) разрешению. */
+export const guestContinuousInput = (message: GuestClientMessage): boolean => message.type === 'browser.move'
+  || message.type === 'browser.input' && (message.action.kind === 'wheel' || message.action.kind === 'pointer' && message.action.phase === 'move');
 export type GuestBrowserEvent = Exclude<Extract<GuestServerMessage, { type: `browser.${string}` }>, GuestBrowserFrame>;

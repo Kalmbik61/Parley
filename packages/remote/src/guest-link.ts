@@ -7,7 +7,7 @@ import {
   type GuestBrowserGrant,
 } from '@parley/protocol';
 import { guestPerf, guestPerfNow } from '@parley/protocol/guest-perf';
-import { encodeGuestFrame, guestBrowserFramePayloadSchema, type GuestBrowserCommand, type GuestBrowserFrame, b64urlEncode, b64urlDecode, GUEST_PAYLOAD_MAX_BYTES, guestClientMessageSchema, guestServerMessageSchema } from '@parley/protocol/remote';
+import { encodeGuestFrame, guestBrowserFramePayloadSchema, type GuestBrowserCommand, type GuestBrowserFrame, b64urlEncode, b64urlDecode, GUEST_PAYLOAD_MAX_BYTES, guestClientMessageSchema, guestContinuousInput, guestServerMessageSchema } from '@parley/protocol/remote';
 import type { WebSocket, RawData } from 'ws';
 import { MAX_IN_FLIGHT, MAX_QUEUE_BYTES } from './limits.js';
 import { HostCallError, type HostLink } from './host-link.js';
@@ -19,6 +19,8 @@ const empty = new Uint8Array();
 /** Отбрасывается под нагрузкой только непрерывный ввод не крупнее этого и не больше стольких кадров подряд. */
 const DROPPABLE_BYTES = 2048;
 const MAX_DROPPED_RUN = 512;
+/** Кадры, `browser.ack` и непрерывный ввод идут по разрешению, спрошенному не раньше этого срока назад (G53b). */
+const VERDICT_MS = 250;
 type Route = GuestBridgeEvents['guest.route.register'] & {
   psk?: Uint8Array;
   guestKey?: string;
@@ -315,10 +317,11 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
     let latest: { frame: GuestBrowserFrame; payload: Uint8Array } | undefined;
     /** Только замер: приход кадра и накопленные по его кускам времена. */
     const arrived = new WeakMap<object, number>();
-    let perf: { at: 'bridge.frame'; pageId: string; seq: number; arrived: number | undefined; start: number; sent: number; chunks: number; bytes: number; checkMs: number; grantMs: number; sealMs: number; writeMs: number } | undefined;
+    let perf: { at: 'bridge.frame'; pageId: string; seq: number; arrived: number | undefined; start: number; sent: number; chunks: number; bytes: number; checkMs: number; sealMs: number; writeMs: number } | undefined;
     const closeBrowser = () => {
       browserEpoch++;
       browserGrant = undefined;
+      verdict = undefined;
       const peer = browserPeer;
       browserPeer = undefined;
       clearInterval(browserTimer);
@@ -366,6 +369,18 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
           result.grant.generation === route.generation && result.grant.expiresAt > Date.now();
       } catch { return false; }
     };
+    /** Когда спрошено последнее разрешение и для какого показа. Отказ и закрытие показа его сбрасывают. */
+    let verdict: { at: number; version: number } | undefined;
+    /** `cached` — годится свежее разрешение; иначе Host спрашивается заново, и ответ обновляет отметку. */
+    const browserGranted = async (version: number, cached: boolean): Promise<boolean> => {
+      if (cached && verdict?.version === version && Date.now() - verdict.at < VERDICT_MS) return browserCurrent(version) === true;
+      const at = Date.now();
+      const active = await check(route, guestKey, 'guest.admission.check');
+      const allowed = active.state === 'active' && await browserAllowed(version) === true;
+      if (!allowed) verdict = undefined;
+      else if (verdict?.version !== version || verdict.at < at) verdict = { at, version };
+      return allowed;
+    };
     const unavailableBrowser = () => {
       closeBrowser();
       if (!disconnected) void send(enc.encode('{"type":"browser.error","code":"unavailable"}')).catch(() => stop());
@@ -382,7 +397,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
           if (job) outputBytes -= job.bytes.byteLength;
           else {
             if (!frame && latest) {
-              if (guestPerf) perf = { at: 'bridge.frame', pageId: latest.frame.pageId, seq: latest.frame.seq, arrived: arrived.get(latest), start: guestPerfNow(), sent: 0, chunks: 0, bytes: latest.payload.byteLength, checkMs: 0, grantMs: 0, sealMs: 0, writeMs: 0 };
+              if (guestPerf) perf = { at: 'bridge.frame', pageId: latest.frame.pageId, seq: latest.frame.seq, arrived: arrived.get(latest), start: guestPerfNow(), sent: 0, chunks: 0, bytes: latest.payload.byteLength, checkMs: 0, sealMs: 0, writeMs: 0 };
               frame = encodeGuestFrame(latest.frame, latest.payload);
               latest = undefined;
             }
@@ -393,17 +408,17 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
             }
             job = { bytes: part.value, browserEpoch, resolve: chunkDone, reject() {} };
           }
-          // Кадр — только куски генератора: события и ответы чата в счёт кадра не идут.
-          const measured = perf && job.browserEpoch !== undefined && job.resolve === chunkDone ? perf : undefined;
+          // Куски кадра проверяются по свежему разрешению; события и ответы — каждый.
+          const chunk = job.resolve === chunkDone;
+          const measured = chunk ? perf : undefined;
           const checkAt = measured ? guestPerfNow() : 0;
-          const result = await check(route, guestKey, 'guest.admission.check');
+          let allowed = true;
+          if (job.browserEpoch === undefined) await check(route, guestKey, 'guest.admission.check');
+          else allowed = await browserGranted(job.browserEpoch, chunk);
           if (measured) measured.checkMs += guestPerfNow() - checkAt;
           if (disconnected || socket.readyState !== 1) throw new Error('guest unavailable');
           if (job.browserEpoch !== undefined) {
             const version = job.browserEpoch;
-            const grantAt = measured ? guestPerfNow() : 0;
-            const allowed = result.state === 'active' && await browserAllowed(version);
-            if (measured) measured.grantMs += guestPerfNow() - grantAt;
             if (disconnected || !current(route) || socket.readyState !== 1) throw new Error('guest unavailable');
             if (!allowed) {
               if (version === browserEpoch) unavailableBrowser();
@@ -507,7 +522,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
           void send(enc.encode(JSON.stringify({ type: 'browser.moved', pageId: message.pageId, geometryId: message.geometryId, seq: message.seq, rect: null })), browserEpoch).catch(() => {});
         return true;
       }
-      return message.type === 'browser.input' && (message.action.kind === 'wheel' || message.action.kind === 'pointer' && message.action.phase === 'move');
+      return guestContinuousInput(message);
     };
     const receive = async (data: RawData, binary: boolean, opened: Uint8Array | undefined, arrivedAt: number | undefined) => {
       const receiveAt = guestPerf && guestPerfNow();
@@ -598,15 +613,16 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
           ),
         );
       } else {
-        await check(route, guestKey, 'guest.admission.check');
+        const message = onFrame ? undefined : guestClientMessageSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)));
+        // Ack и непрерывный ввод идут по свежему разрешению; остальные сообщения проверяются каждое.
+        const cached = message !== undefined && (message.type === 'browser.ack' || guestContinuousInput(message));
+        if (!cached) await check(route, guestKey, 'guest.admission.check');
         if (onFrame) await onFrame(routeId, plaintext, send);
-        else {
-          const message = guestClientMessageSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)));
+        else if (message) {
           if (message.type.startsWith('browser.')) {
-            const active = await check(route, guestKey, 'guest.admission.check');
             const peer = browserPeer;
             const version = browserEpoch;
-            if (active.state === 'active' && peer && await browserAllowed(version) && browserPeer === peer &&
+            if (peer && await browserGranted(version, cached) && browserPeer === peer &&
                 browserCurrent(version) && current(route)) {
               guestPerf?.({ at: 'bridge.command', type: message.type, seq: 'seq' in message ? message.seq : undefined, arrived: arrivedAt, start: receiveAt, out: guestPerfNow() });
               peer.command(message as GuestBrowserCommand);

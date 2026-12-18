@@ -828,6 +828,65 @@ it('does not block a new geometry forever when the old frame was not acknowledge
     if (received) { expect(received.frame.geometryId).toBe('new_geometry'); break; }
   }
 });
+async function nextFrame(f: Awaited<ReturnType<typeof browserFixture>>) {
+  while (true) { const received = f.channel.receiveFrame!(await f.channel.receive(1000)); if (received) return received.frame.seq; }
+}
+const target = { pageId: 'page', geometryId: 'geometry' };
+const click = { type: 'browser.input' as const, ...target, action: { kind: 'pointer' as const, phase: 'down' as const, x: 1, y: 1, button: 0 as const } };
+const wheel = { type: 'browser.input' as const, ...target, action: { kind: 'wheel' as const, x: 1, y: 1, deltaX: 0, deltaY: 10 } };
+
+it('takes frames, ACK and wheel on a verdict no older than 250 ms and checks every discrete command', async () => {
+  const f = await browserFixture();
+  let clock = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  const checks = () => f.calls.filter(method => method === 'guest.admission.check').length;
+  f.sinks[0]!.frame(descriptor, jpeg);
+  expect(await nextFrame(f)).toBe(1);
+  const before = checks();
+  f.channel.sendMessage({ type: 'browser.ack', ...target, seq: 1 });
+  f.channel.sendMessage(wheel);
+  f.sinks[0]!.frame({ ...descriptor, seq: 2 }, jpeg);
+  expect(await nextFrame(f)).toBe(2);
+  await vi.waitFor(() => expect(f.command).toHaveBeenCalledTimes(2));
+  expect(checks()).toBe(before);
+  f.channel.sendMessage(click);
+  await vi.waitFor(() => expect(f.command).toHaveBeenCalledTimes(3));
+  expect(checks()).toBeGreaterThan(before);
+  const after = checks();
+  clock += 250;
+  f.channel.sendMessage(wheel);
+  await vi.waitFor(() => expect(f.command).toHaveBeenCalledTimes(4));
+  expect(checks()).toBeGreaterThan(after);
+  vi.mocked(Date.now).mockRestore();
+});
+
+it('stops a running stream 250 ms after a revocation that sends no route removal', async () => {
+  const f = await browserFixture();
+  let clock = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  f.sinks[0]!.frame(descriptor, jpeg);
+  expect(await nextFrame(f)).toBe(1);
+  f.revoke();
+  clock += 249;
+  f.sinks[0]!.frame({ ...descriptor, seq: 2 }, jpeg);
+  expect(await nextFrame(f)).toBe(2);
+  clock += 1;
+  f.sinks[0]!.frame({ ...descriptor, seq: 3 }, jpeg);
+  await expect(nextFrame(f)).rejects.toThrow('guest');
+  expect(f.close).toHaveBeenCalledOnce();
+  vi.mocked(Date.now).mockRestore();
+});
+
+it('rejects a click right after a revocation although the frame verdict is still fresh', async () => {
+  const f = await browserFixture();
+  f.sinks[0]!.frame(descriptor, jpeg);
+  expect(await nextFrame(f)).toBe(1);
+  f.revoke();
+  f.channel.sendMessage(click);
+  await vi.waitFor(() => expect(f.close).toHaveBeenCalledOnce());
+  expect(f.command).not.toHaveBeenCalled();
+});
+
 it('does not publish connected presence after a transport closes during delayed binding', async () => {
   const f = await fixture();
   const release = f.pauseChecks();

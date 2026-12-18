@@ -26,6 +26,7 @@ async function startSite() {
   };
 }
 
+type GuestWindow = typeof globalThis & { frameArrivals: number[]; parleyGuestPerf(entry: { at: string; t: number }): void };
 interface Snapshot { panels: Record<string, { pages: Array<{ id: string; url: string }> }> }
 type OwnerWindow = typeof globalThis & {
   parley: { browser: { pageOpen(workKey: string, owner: string, page: { id: string; url: string }): Promise<{ ok: boolean }>; pagesOf(workKey: string): Promise<Snapshot> } };
@@ -68,6 +69,12 @@ test('the guest shares the pages of the owner panel; revocation leaves them to t
       ref, guestName: 'Synthetic shared guest', expiresAt: Date.now() + 300_000, webOrigin: current.network.webOrigin,
       browser: { allowedOrigins: [site.origin] },
     });
+    // Отметки прихода кадров (только стенд): по ним видно, когда поток остановился после отзыва.
+    await current.guest.context.addInitScript(() => {
+      const target = globalThis as GuestWindow;
+      target.frameArrivals = [];
+      target.parleyGuestPerf = entry => { if (entry.at === 'guest.arrive') target.frameArrivals.push(entry.t); };
+    });
     await current.openInvitation(invitation.url);
     const page = current.guest.page;
     await expect.poll(() => page.evaluate(() => window.location.hash === '')).toBe(true);
@@ -102,8 +109,28 @@ test('the guest shares the pages of the owner panel; revocation leaves them to t
     await expect(page.getByRole('tab', { name: 'Guest page' })).toHaveAttribute('aria-selected', 'true', { timeout: 20_000 });
     await expect(control).toBeEnabled({ timeout: 20_000 });
 
+    // Отзыв посреди непрерывной прокрутки: кадры приходят не дольше 250 мс после него и больше не приходят.
+    const arrivals = () => page.evaluate(() => (globalThis as GuestWindow).frameArrivals);
+    await image.hover({ position: { x: 60, y: 60 } });
+    let scrolling = true;
+    const scroll = (async () => {
+      for (let step = 0; scrolling; step++) {
+        // Туда и обратно: страница движется всё время, пока идёт проверка.
+        await page.mouse.wheel(0, Math.floor(step / 40) % 2 ? -40 : 40);
+        await page.waitForTimeout(16);
+      }
+    })();
+    const before = (await arrivals()).length;
+    await expect.poll(async () => (await arrivals()).length - before, { timeout: 20_000 }).toBeGreaterThan(10);
+
     // Отзыв закрывает браузер участника; вкладки владельца остаются и работают.
     await current.stand.rpc('guest.invite.revoke', { ref });
+    const revokedAt = Date.now();
+    await page.waitForTimeout(1500);
+    scrolling = false;
+    await scroll;
+    const late = (await arrivals()).map(at => at - revokedAt);
+    expect(Math.max(...late)).toBeLessThanOrEqual(250);
     await expect(page.getByRole('status').filter({ hasText: /^Access closed$/ })).toBeVisible({ timeout: 15_000 });
     expect(await ownerUrls()).toEqual([`${site.origin}/next`, `${site.origin}/guest`]);
     expect(await inPage('/guest', 'document.title')).toBe('Guest page');

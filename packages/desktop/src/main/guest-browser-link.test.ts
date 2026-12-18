@@ -72,9 +72,9 @@ it('verifies input and output, delivers only this grant, and closes both sides o
   await vi.waitFor(() => expect(page.command).toHaveBeenCalledOnce());
   callbacks.frame({ type: 'browser.frame', pageId: 'page-1', geometryId: 'geo-1', seq: 1, width: 1, height: 1, mime: 'image/jpeg', byteLength: 2 }, new Uint8Array([1, 2]));
   await vi.waitFor(() => expect(receiver.frame).toHaveBeenCalledOnce());
-  expect(verify).toHaveBeenLastCalledWith(expect.objectContaining({ grantId: 'grant-1' }), 'page-1');
   allowed = false;
-  channel.command({ type: 'browser.visibility', visible: false });
+  // Дискретная команда проверяется всегда, и при свежем разрешении после кадра.
+  channel.command({ type: 'browser.input', pageId: 'page_one', geometryId: 'geometry_one', action: { kind: 'pointer', phase: 'down', x: 1, y: 1, button: 0 } });
   await vi.waitFor(() => expect(receiver.closed).toHaveBeenCalledOnce());
   expect(page.command).toHaveBeenCalledOnce();
   expect(page.dispose).toHaveBeenCalledOnce();
@@ -188,6 +188,67 @@ it('refuses to deliver pixels after Host revokes a previously verified grant', a
   emitFrame({ type: 'browser.frame', pageId: 'page-1', geometryId: 'geo-1', seq: 1, width: 1, height: 1, mime: 'image/jpeg', byteLength: 2 }, new Uint8Array([1, 2]));
   await vi.waitFor(() => expect(receiver.closed).toHaveBeenCalledOnce());
   expect(receiver.frame).not.toHaveBeenCalled();
+});
+
+it('delivers frames and takes ACKs while a participant command is still running', async () => {
+  const page = presenter();
+  let release!: () => void;
+  page.command.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+  let emitFrame!: Parameters<NonNullable<Parameters<typeof createGuestBrowserLink>[0]['createPresenter']>>[0]['frame'];
+  await connect({ createPresenter: async options => { emitFrame = options.frame; return page; } });
+  const receiver = sink();
+  const channel = bus.attach(grant(), receiver);
+  await vi.waitFor(() => expect(emitFrame).toBeDefined());
+  channel.command({ type: 'browser.visibility', visible: true });
+  await vi.waitFor(() => expect(page.command).toHaveBeenCalledOnce());
+  emitFrame({ type: 'browser.frame', pageId: 'page-1', geometryId: 'geo-1', seq: 1, width: 1, height: 1, mime: 'image/jpeg', byteLength: 2 }, new Uint8Array([1, 2]));
+  await vi.waitFor(() => expect(receiver.frame).toHaveBeenCalledOnce());
+  const ack = { type: 'browser.ack' as const, pageId: 'page_one', geometryId: 'geometry_one', seq: 1 };
+  channel.command(ack);
+  await vi.waitFor(() => expect(page.command).toHaveBeenLastCalledWith(ack));
+  release();
+});
+
+it('lets frames and continuous input use a verdict no older than 250 ms, and drops it on a works change', async () => {
+  let clock = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  let allowed = true;
+  const page = presenter();
+  let callbacks!: Parameters<NonNullable<Parameters<typeof createGuestBrowserLink>[0]['createPresenter']>>[0];
+  const verify = vi.fn(async () => allowed ? { ok: true as const, ref, browser: policy } : { ok: false as const, code: 'unavailable' as const });
+  const link = await connect({ verify, createPresenter: async options => { callbacks = options; return page; } });
+  const frame = (seq: number) => callbacks.frame({ type: 'browser.frame', pageId: 'page-1', geometryId: 'geo-1', seq, width: 1, height: 1, mime: 'image/jpeg', byteLength: 2 }, new Uint8Array([1, 2]));
+  const wheel = { type: 'browser.input' as const, pageId: 'page_one', geometryId: 'geometry_one', action: { kind: 'wheel' as const, x: 1, y: 1, deltaX: 0, deltaY: 10 } };
+  const open = async () => {
+    const receiver = sink();
+    const channel = bus.attach(grant(), receiver);
+    await vi.waitFor(() => expect(callbacks).toBeDefined());
+    clock += 1000;
+    channel.command({ type: 'browser.visibility', visible: true });
+    await vi.waitFor(() => expect(page.command).toHaveBeenCalled());
+    return { receiver, channel };
+  };
+
+  const first = await open();
+  allowed = false;
+  verify.mockClear(); page.command.mockClear();
+  clock += 249;
+  frame(1); first.channel.command(wheel);
+  await vi.waitFor(() => expect(first.receiver.frame).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(page.command).toHaveBeenCalledWith(wheel));
+  expect(verify).not.toHaveBeenCalled();
+  clock += 1;
+  frame(2);
+  await vi.waitFor(() => expect(first.receiver.closed).toHaveBeenCalledOnce());
+  expect(first.receiver.frame).toHaveBeenCalledOnce();
+
+  allowed = true; callbacks = undefined as never; page.command.mockClear();
+  const second = await open();
+  allowed = false;
+  link.invalidate();
+  frame(3);
+  await vi.waitFor(() => expect(second.receiver.closed).toHaveBeenCalledOnce());
+  expect(second.receiver.frame).not.toHaveBeenCalled();
 });
 
 it('waits safely for an absent Bridge without creating a profile', async () => {

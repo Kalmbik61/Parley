@@ -23,7 +23,9 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 async function paint() {
   await act(async () => { await Promise.resolve(); });
-  for (let i = 0; i < 2; i++) await act(async () => { const callbacks = [...animation.values()]; animation.clear(); callbacks.forEach(fn => fn(0)); });
+  await act(async () => { const callbacks = [...animation.values()]; animation.clear(); callbacks.forEach(fn => fn(0)); });
+  // The acknowledgement is a task queued from that animation frame.
+  await act(async () => { if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0); else await new Promise(resolve => setTimeout(resolve, 0)); });
 }
 function fixture(visible = true, context?: (props: GuestBrowserContextSlotProps) => React.ReactNode, extendedInput?: boolean) {
   let state: GuestConnectionState = { status: 'connected', browser: true, connectionId: 1, ...(extendedInput === undefined ? {} : { extendedInput }) };
@@ -206,6 +208,21 @@ it('acknowledges only after decoding and painting the current frame', async () =
   await paint();
   expect(draws).toHaveBeenCalledOnce();
   expect(f.messages()).toContainEqual({ type: 'browser.ack', pageId: page.pageId, geometryId: page.geometryId, seq: 1 });
+});
+it('paints and acknowledges every frame of a burst, but never one older than the painted frame', async () => {
+  const decodes: Array<(bitmap: ImageBitmap) => void> = [];
+  vi.stubGlobal('createImageBitmap', vi.fn(() => new Promise<ImageBitmap>(resolve => { decodes.push(resolve); })));
+  const f = fixture(); f.pages();
+  const acked = () => f.messages().flatMap(m => m.type === 'browser.ack' ? [m.seq] : []);
+  const decode = async (index: number) => { await act(async () => decodes[index]!({ width: 800, height: 600, close: vi.fn() } as unknown as ImageBitmap)); };
+  f.frame({ ...frame, seq: 1 }); f.frame({ ...frame, seq: 2 });
+  await decode(0); await paint();
+  await decode(1); await paint();
+  expect(acked()).toEqual([1, 2]);
+  f.frame({ ...frame, seq: 3 }); f.frame({ ...frame, seq: 4 });
+  await decode(3); await paint();
+  await decode(2); await paint();
+  expect(acked()).toEqual([1, 2, 4]); expect(draws).toHaveBeenCalledTimes(3);
 });
 it('stops the stream while hidden and drops a decode from the old geometry', async () => {
   let decode!: (bitmap: ImageBitmap) => void;
@@ -708,7 +725,7 @@ it('keeps touch input unchanged in basic mode', async () => {
 
 const wheels = (f: Awaited<ReturnType<typeof shown>>) => f.messages().flatMap(m => m.type === 'browser.input' && m.action.kind === 'wheel' ? [m.action] : []);
 
-it('coalesces a wheel stream to one command per 50 ms, keeping the whole distance at the last point', async () => {
+it('coalesces a wheel stream to one command per 33 ms, keeping the whole distance at the last point', async () => {
   vi.useFakeTimers();
   try {
     const f = await shown(), canvas = mouseCanvas();
@@ -717,7 +734,7 @@ it('coalesces a wheel stream to one command per 50 ms, keeping the whole distanc
       act(() => vi.advanceTimersByTime(5));
     }
     act(() => vi.advanceTimersByTime(100));
-    expect(wheels(f).length).toBeLessThanOrEqual(21);
+    expect(wheels(f).length).toBeLessThanOrEqual(32);
     expect(wheels(f).reduce((sum, a) => sum + a.deltaX, 0)).toBe(200);
     expect(wheels(f).reduce((sum, a) => sum + a.deltaY, 0)).toBe(600);
     expect(wheels(f).at(-1)).toMatchObject({ x: 180 });

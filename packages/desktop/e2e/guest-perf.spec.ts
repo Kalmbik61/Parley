@@ -76,7 +76,7 @@ const frameStages: Array<[string, string, string]> = [
   ['ack: total, shown to presenter', 'g.shown', 'a.t'],
   ['full cycle: capture to ack', 'p.capture', 'a.t'],
 ];
-const bridgeParts = ['checkMs', 'grantMs', 'sealMs', 'writeMs'];
+const bridgeParts = ['checkMs', 'sealMs', 'writeMs'];
 
 function report(lines: Line[], scroll: [number, number], downs: number[], clicks: number[], ownerDpr: number, reencode: number[]) {
   const frames = new Map<string, Record<string, unknown>>();
@@ -115,7 +115,6 @@ function report(lines: Line[], scroll: [number, number], downs: number[], clicks
     return frame ? [{ toPage: at! - down, toShown: Number(frame['g.shown']) - down }] : [];
   });
   const commands = (at: string, type: string, from: string, to: string) => span(lines.filter(line => line.at === at && line.type === type), from, to);
-  const sources = [...new Set(scrolled.filter(row => row['p.source']).map(row => `${String(row['p.source'])} -> ${String(row['p.target'])}`))];
   return [
     `| Stage (ms, median / p95) | scroll, ${scrolled.length} frames | clicks, ${clicked.length} frames |`,
     '| --- | --- | --- |',
@@ -128,7 +127,6 @@ function report(lines: Line[], scroll: [number, number], downs: number[], clicks
     `| owner window devicePixelRatio | ${ownerDpr} |`,
     `| re-encode 2560x1600 -> 1280x800, separate probe in Desktop main | ${cell(reencode)} |`,
     `| frames sent by presenter -> sent by link -> shown to guest | ${scrolled.length} -> ${scrolled.filter(row => number(row['l.sent'])).length} -> ${scrolled.filter(row => number(row['g.shown'])).length} |`,
-    `| frame size, source -> guest | ${sources.join(', ')} |`,
     `| captured frames per second | ${(count('presenter.capture') / (SCROLL_MS / 1000)).toFixed(1)} |`,
     `| guest shown frames per second | ${(shownTimes.length / (SCROLL_MS / 1000)).toFixed(1)} |`,
     `| gap between shown frames | ${cell(gaps)} |`,

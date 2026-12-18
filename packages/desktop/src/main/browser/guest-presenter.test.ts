@@ -1,19 +1,13 @@
 import { EventEmitter } from 'node:events';
-import { nativeImage, type WebContents } from 'electron';
+import type { WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GuestBrowserCommand, GuestBrowserEvent, GuestBrowserFrame } from '@parley/protocol/remote';
 import type { GuestPanel, GuestPanelListener, GuestPanelPage } from './guest-panel.js';
-import type { PageMirror } from './page-mirror.js';
+import type { GuestScreencast } from './guest-screencast.js';
 import { createGuestContext } from './guest-context.js';
 import { createGuestPresenter, type GuestContextHandler } from './guest-presenter.js';
 
 vi.mock('./guest-context.js', () => ({ createGuestContext: vi.fn() }));
-vi.mock('./page-mirror.js', () => ({ MIRROR: { quality: 80 } }));
-vi.mock('electron', () => ({ nativeImage: { createFromBuffer: vi.fn((bytes: Buffer) => ({
-  isEmpty: () => false, getSize: () => ({ width: 1280, height: 800 }),
-  resize: () => ({ toJPEG: () => bytes }), toJPEG: () => bytes,
-})) } }));
-
 const BROWSER = { startUrl: 'https://site.example/', allowedOrigins: ['https://site.example'] };
 const live: Array<Awaited<ReturnType<typeof createGuestPresenter>>> = [];
 const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
@@ -71,8 +65,8 @@ async function setup(signal?: AbortSignal, initial: string[] = [BROWSER.startUrl
   };
   const sinks: Array<(bytes: Buffer) => void> = [];
   const mirror = {
-    start: vi.fn<PageMirror['start']>(async (_id, _size, sink) => { sinks.push(sink); }),
-    stop: vi.fn<PageMirror['stop']>(async () => {}), running: () => false,
+    start: vi.fn<GuestScreencast['start']>(async (_id, _size, sink) => { sinks.push(sink); }),
+    stop: vi.fn<GuestScreencast['stop']>(async () => {}), refresh: vi.fn<GuestScreencast['refresh']>(async () => {}),
   };
   const events: GuestBrowserEvent[] = [];
   const frames: Array<{ frame: GuestBrowserFrame; payload: Uint8Array }> = [];
@@ -134,10 +128,10 @@ describe('guest presenter', () => {
     expect(t.context.command).toHaveBeenCalledOnce();
   });
 
-  it('refresh after a redraw screenshots the page and names the frame that carries it', async () => {
+  it('refresh after a redraw captures the page and names the frame that carries it', async () => {
     const t = await setup(); const geometry = t.geometry();
     t.frame('before redraw'); await tick();
-    t.inspector.send.mockImplementation(async (_id, method) => method === 'Page.captureScreenshot' ? { data: Buffer.from('after redraw').toString('base64') } : {});
+    t.mirror.refresh.mockImplementation(async () => { t.frame('after redraw'); });
     await t.command({ type: 'browser.pins', ...geometry, seq: 2, pins: [] });
     const target = t.context.command.mock.calls[0]![1];
     const frameSeq = await target.refresh();
@@ -188,14 +182,26 @@ describe('guest presenter', () => {
     expect(t.events.at(-1)).toEqual({ type: 'browser.error', code: 'stale_page' });
   });
 
-  it('retains only the newest waiting frame and accepts only the current ACK', async () => {
-    const t = await setup(); t.frame('first'); await tick();
+  it('keeps three frames in flight and only the newest waiting one; an ACK covers the earlier frames', async () => {
+    const t = await setup();
+    for (const name of ['a', 'b', 'c']) { t.frame(name); await tick(); }
     for (let i = 0; i < 500; i++) t.frame(`frame-${i}`);
-    await tick(); expect(t.frames).toHaveLength(1);
+    await tick(); expect(t.frames).toHaveLength(3);
     await t.command({ type: 'browser.ack', ...t.geometry(), seq: 999 }); await tick();
-    expect(t.frames).toHaveLength(1);
+    expect(t.frames).toHaveLength(3);
     await t.command({ type: 'browser.ack', ...t.geometry(), seq: t.frames[0]!.frame.seq }); await tick();
-    expect(t.frames).toHaveLength(2); expect(Buffer.from(t.frames[1]!.payload).toString()).toBe('frame-499');
+    expect(t.frames).toHaveLength(4); expect(Buffer.from(t.frames[3]!.payload).toString()).toBe('frame-499');
+    await t.command({ type: 'browser.ack', ...t.geometry(), seq: t.frames[3]!.frame.seq }); await tick();
+    for (const name of ['d', 'e', 'f', 'g']) { t.frame(name); await tick(); }
+    expect(t.frames.slice(4).map(f => Buffer.from(f.payload).toString())).toEqual(['d', 'e', 'f']);
+  });
+
+  it('holds back a frame that would put more than 1 MB in flight', async () => {
+    const t = await setup();
+    for (const fill of [1, 2, 3]) { t.sinks.at(-1)!(Buffer.alloc(400 * 1024, fill)); await tick(); }
+    expect(t.frames).toHaveLength(2);
+    await t.command({ type: 'browser.ack', ...t.geometry(), seq: t.frames[0]!.frame.seq }); await tick();
+    expect(t.frames.map(f => f.payload[0])).toEqual([1, 2, 3]);
   });
 
   it('drops deferred input and frames when verification loses the grant', async () => {
@@ -209,14 +215,15 @@ describe('guest presenter', () => {
 
   it('times out an ACK without growing the frame queue, and clears it on close', async () => {
     vi.useFakeTimers(); const t = await setup();
-    t.frame('first'); await tick();
+    for (const name of ['first', 'second', 'third']) { t.frame(name); await tick(); }
     for (let i = 0; i < 1000; i++) t.frame(`pending-${i}`);
     await tick(); await vi.advanceTimersByTimeAsync(1000);
-    expect(t.frames.map(f => Buffer.from(f.payload).toString())).toEqual(['first', 'pending-999']);
-    t.frame('never'); await tick(); const old = t.geometry();
+    expect(t.frames.map(f => Buffer.from(f.payload).toString())).toEqual(['first', 'second', 'third', 'pending-999']);
+    for (const name of ['fifth', 'sixth', 'never']) { t.frame(name); await tick(); }
+    const old = t.geometry();
     await t.command({ type: 'browser.close', ...old }); await tick();
-    await t.command({ type: 'browser.ack', ...old, seq: 2 });
-    await vi.advanceTimersByTimeAsync(2000); expect(t.frames).toHaveLength(2);
+    await t.command({ type: 'browser.ack', ...old, seq: 4 });
+    await vi.advanceTimersByTimeAsync(2000); expect(t.frames).toHaveLength(6);
     expect(t.state().pages).toEqual([]); expect(t.state().activePageId).toBeNull();
   });
 
@@ -236,14 +243,14 @@ describe('guest presenter', () => {
 
   it('visibility stops delivery and returning requests a fresh frame with new geometry', async () => {
     const t = await setup(); const old = t.geometry(); const sink = t.sinks.at(-1)!;
-    t.frame('first'); await tick(); t.frame('waiting');
+    t.frame('first'); await tick();
     await t.command({ type: 'browser.visibility', visible: false }); await tick();
     sink(Buffer.from('hidden')); await tick(); expect(t.frames).toHaveLength(1);
-    expect(t.mirror.stop).toHaveBeenCalledWith(1, expect.anything());
-    const shots = t.inspector.send.mock.calls.filter(c => c[1] === 'Page.captureScreenshot').length;
+    expect(t.mirror.stop).toHaveBeenCalledWith(1);
+    const shots = t.mirror.refresh.mock.calls.length;
     await t.command({ type: 'browser.visibility', visible: true }); await tick();
     expect(t.geometry().geometryId).not.toBe(old.geometryId);
-    expect(t.inspector.send.mock.calls.filter(c => c[1] === 'Page.captureScreenshot').length).toBeGreaterThan(shots);
+    expect(t.mirror.refresh.mock.calls.length).toBeGreaterThan(shots);
     t.frame('fresh'); await tick(); expect(t.frames.map(f => Buffer.from(f.payload).toString())).toEqual(['first', 'fresh']);
   });
 
@@ -270,7 +277,7 @@ describe('guest presenter', () => {
     const t = await setup(); const old = t.geometry();
     await t.command({ type: 'browser.emulate', ...old, mobile: true, width: 390, height: 844 }); await tick();
     expect(t.panel.resize).toHaveBeenCalledWith(t.first, { width: 390, height: 844, mobile: true });
-    expect(t.mirror.start).toHaveBeenLastCalledWith(1, { width: 390, height: 844, dpr: 1 }, expect.any(Function), expect.anything());
+    expect(t.mirror.start).toHaveBeenLastCalledWith(1, { width: 390, height: 844 }, expect.any(Function));
     await t.command({ type: 'browser.input', ...t.geometry(), action: { kind: 'touch', phase: 'start', points: [{ id: 0, x: 195, y: 422 }] } });
     expect(t.inspector.send).toHaveBeenCalledWith(1, 'Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 0, x: 195, y: 422 }], modifiers: 0 });
     const before = t.inspector.send.mock.calls.length;
@@ -309,8 +316,8 @@ describe('guest presenter', () => {
     sink(Buffer.from('late')); await t.command({ type: 'browser.ack', ...geometry, seq: 1 }); await tick();
     expect(t.frames).toHaveLength(0); expect(t.panel.command).not.toHaveBeenCalled(); expect(t.panel.close).not.toHaveBeenCalled();
     expect(t.inspector.send).not.toHaveBeenCalledWith(1, 'Input.insertText', expect.anything());
-    // Снимается только подписка участника: поток окна владельца живёт.
-    expect(t.mirror.stop).toHaveBeenCalledWith(1, t.mirror.start.mock.calls[0]![3]);
+    // Снимается только сессия участника: поток окна владельца — отдельный и живёт.
+    expect(t.mirror.stop).toHaveBeenCalledWith(1);
     expect(t.released).toEqual([t.first]);
   });
 
@@ -355,11 +362,9 @@ describe('guest presenter', () => {
     expect(panel.subscribe).not.toHaveBeenCalled(); expect(panel.open).not.toHaveBeenCalled();
   });
 
-  it('normalizes fallback pixels and refuses a JPEG beyond the wire limit', async () => {
-    const t = await setup(); const resize = vi.fn(() => ({ toJPEG: vi.fn(() => Buffer.from('CSS1')) }));
-    vi.mocked(nativeImage.createFromBuffer).mockReturnValueOnce({ isEmpty: () => false, getSize: () => ({ width: 2560, height: 1600 }), resize } as unknown as Electron.NativeImage);
-    t.frame('DPR2'); await tick();
-    expect(resize).toHaveBeenCalledWith({ width: 1280, height: 800, quality: 'good' });
+  it('sends the captured bytes as they are and refuses a JPEG beyond the wire limit', async () => {
+    const t = await setup();
+    t.frame('CSS1'); await tick();
     expect(t.frames[0]!.frame).toMatchObject({ width: 1280, height: 800, byteLength: 4 });
     expect(Buffer.from(t.frames[0]!.payload).toString()).toBe('CSS1');
     await t.command({ type: 'browser.ack', ...t.geometry(), seq: t.frames[0]!.frame.seq });
@@ -396,7 +401,7 @@ describe('guest presenter', () => {
     const before = t.geometry(created);
     t.infos.set(created, { ...t.infos.get(created)!, size: { width: 800, height: 600 } }); t.changed(); await tick();
     expect(t.geometry(created).geometryId).not.toBe(before.geometryId);
-    expect(t.mirror.start).toHaveBeenLastCalledWith(expect.any(Number), { width: 800, height: 600, dpr: 1 }, expect.any(Function), expect.anything());
+    expect(t.mirror.start).toHaveBeenLastCalledWith(expect.any(Number), { width: 800, height: 600 }, expect.any(Function));
     t.close(created); await tick();
     // Закрытая вкладка участника сменяется той, что показывает владелец.
     expect(t.state().activePageId).toBe(shown);

@@ -10,7 +10,7 @@ import {
   installBrowserGuard,
   navigationVerdict,
   promptDownload,
-  protectGuestDocuments,
+  allowPageSession, protectGuestDocuments,
   sanitizeWebviewAttach,
 } from './guard.js';
 
@@ -822,6 +822,17 @@ describe('обязательные барьеры гостевых докуме�
     expect(doc.execCommand({ toString: () => ++calls === 1 ? 'selectAll' : 'copy' })).toBe(true);
     expect(calls).toBe(1);
     expect(native).toHaveBeenCalledWith('selectAll');
+    t.destroy();
+  });
+
+  it('вторая сессия самой страницы — не фрейм: не настраивается и не закрывает страницу отсоединением', async () => {
+    const t = target(); await t.install();
+    allowPageSession(t.contents as unknown as WebContents, 'self');
+    const sent = t.debuggerApi.sendCommand.mock.calls.length;
+    t.debuggerApi.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'cast', targetInfo: { type: 'page', targetId: 'self' } });
+    t.debuggerApi.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'cast' });
+    expect(t.debuggerApi.sendCommand).toHaveBeenCalledTimes(sent);
+    expect(t.destroy).not.toHaveBeenCalled();
     t.destroy();
   });
 

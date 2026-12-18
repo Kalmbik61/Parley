@@ -4,20 +4,20 @@
  * снова проверяют допуск и геометрию. Конец допуска останавливает поток и ввод, страницы остаются владельцу.
  */
 import { randomUUID } from 'node:crypto';
-import { nativeImage, type WebContents } from 'electron';
+import type { WebContents } from 'electron';
 import type { GuestBrowserPolicy } from '@parley/protocol';
 import { guestPerf, guestPerfNow } from '@parley/protocol/guest-perf';
 import {
   GUEST_FRAME_MAX_BYTES, guestClientMessageSchema, guestServerMessageSchema,
-  type GuestBrowserCommand, type GuestBrowserEvent, type GuestBrowserFrame,
+  guestContinuousInput, type GuestBrowserCommand, type GuestBrowserEvent, type GuestBrowserFrame,
 } from '@parley/protocol/remote';
 import type { PageCommand } from '../../shared/browser-types.js';
 import { createGuestInput } from './agent-input.js';
 import { createGuestContext } from './guest-context.js';
 import { guestUrlAllowed } from './guest-network.js';
 import type { GuestPanel, GuestPanelPage } from './guest-panel.js';
+import type { GuestScreencast } from './guest-screencast.js';
 import type { Inspector } from './inspector.js';
-import { MIRROR, type PageMirror } from './page-mirror.js';
 import { FRAME_ACK_MS } from './page-presenter.js';
 
 /** Страница глазами участника: id вкладки и её нынешний гость. */
@@ -49,6 +49,9 @@ const COMMAND_MS = 10_000;
 const NAVIGATE_MS = 8_000;
 const MAX_COMMANDS = 64;
 const MAX_PAGES = 32;
+/** Окно кадров без ack (G53b): не больше стольких и не больше стольких байт; одному кадру место есть всегда. */
+const WINDOW_FRAMES = 3;
+const WINDOW_BYTES = 1024 * 1024;
 const BLOCKED = 'The guest destination is not allowed.';
 const stale = () => new Error('stale_page');
 class CommandTimeout extends Error {}
@@ -78,8 +81,8 @@ interface Entry {
   loading: boolean;
   seq: number;
   pending: Buffer | null;
-  unacked: number | null;
-  ackTimer: NodeJS.Timeout | undefined;
+  /** Отданные без ack кадры по номерам. */
+  inFlight: Map<number, { bytes: number; timer: NodeJS.Timeout }>;
   delivering: boolean;
   stream: object | null;
   starting: Promise<void> | null;
@@ -95,20 +98,16 @@ interface Entry {
 export async function createGuestPresenter(options: {
   browser: GuestBrowserPolicy;
   signal?: AbortSignal;
-  verify(pageId?: string): Promise<boolean>;
+  verify(pageId?: string, cached?: boolean): Promise<boolean>;
   emit(msg: GuestBrowserEvent): void;
   frame(frame: GuestBrowserFrame, payload: Uint8Array): void;
   panel: GuestPanel;
-  mirror: PageMirror;
+  /** Кадры участника: своя сессия screencast, сразу в его размере. */
+  mirror: GuestScreencast;
   inspector: GuestInspector;
-  /** Цветовой профиль кадрам, пересжатым здесь или снятым не зеркалом; нет — как есть. */
-  tag?(contentsId: number, jpeg: Buffer): Buffer;
 }): Promise<{ command(msg: GuestBrowserCommand): Promise<void>; dispose(): Promise<void> }> {
   options.signal?.throwIfAborted();
   const { panel, mirror, inspector } = options;
-  const tag = options.tag ?? ((_id: number, jpeg: Buffer) => jpeg);
-  /** Получатель этого участника в общем потоке кадров. */
-  const receiver = {};
   let context: GuestContextHandler | undefined;
   let unsubscribe: (() => void) | undefined;
   let closed = false;
@@ -131,14 +130,20 @@ export async function createGuestPresenter(options: {
   const owned = (e: Entry) => !closed && entries.get(e.id) === e;
   const current = (e: Entry, geometryId: string) => owned(e) && visible && active === e.id && e.geometryId === geometryId && !e.loading && e.page !== null && !e.page.contents.isDestroyed();
 
+  /** Ack кадра подтверждает и все более ранние: пропущенный по дороге или у участника кадр окно не держит. */
+  const release = (e: Entry, upTo: number) => {
+    for (const [seq, sent] of e.inFlight) if (seq <= upTo) { clearTimeout(sent.timer); e.inFlight.delete(seq); }
+  };
+  const room = (e: Entry, bytes: number) => e.inFlight.size === 0
+    || e.inFlight.size < WINDOW_FRAMES && [...e.inFlight.values()].reduce((total, sent) => total + sent.bytes, bytes) <= WINDOW_BYTES;
   const clearFrames = (e: Entry) => {
-    clearTimeout(e.ackTimer); e.ackTimer = undefined;
-    e.pending = null; e.unacked = null; e.stream = null; e.restart = false;
+    release(e, Infinity);
+    e.pending = null; e.stream = null; e.restart = false;
   };
   const stop = (e: Entry) => {
     const streaming = e.stream !== null;
     clearFrames(e);
-    if (streaming && e.page) void mirror.stop(e.page.contentsId, receiver).catch(() => {});
+    if (streaming && e.page) void mirror.stop(e.page.contentsId).catch(() => {});
   };
   const detach = (e: Entry) => {
     stop(e);
@@ -164,16 +169,16 @@ export async function createGuestPresenter(options: {
     entries.clear();
     return Promise.resolve().then(() => context?.dispose());
   };
-  const verify = async (e?: Entry): Promise<boolean> => {
+  const verify = async (e?: Entry, cached = false): Promise<boolean> => {
     if (closed || (e && !owned(e))) return false;
     let granted = false;
-    try { granted = await deadline(options.verify(e?.id), VERIFY_MS); } catch { /* Закрыто при недоступном Host. */ }
+    try { granted = await deadline(options.verify(e?.id, cached), VERIFY_MS); } catch { /* Закрыто при недоступном Host. */ }
     if (!granted) { void dispose().catch(() => {}); return false; }
     return !closed && (!e || owned(e));
   };
-  const authorize = async (e: Entry, geometryId?: string) => {
+  const authorize = async (e: Entry, geometryId?: string, cached = false) => {
     if (!owned(e) || (geometryId !== undefined && !current(e, geometryId))) throw stale();
-    if (!await verify(e)) throw stale();
+    if (!await verify(e, cached)) throw stale();
     if (geometryId !== undefined && !current(e, geometryId)) throw stale();
   };
 
@@ -196,37 +201,31 @@ export async function createGuestPresenter(options: {
   const changed = () => { stateDirty = true; void sendState().catch(() => { error('unavailable'); }); };
 
   const flush = async (e: Entry) => {
-    if (e.delivering || e.unacked !== null || !e.pending) return;
+    if (e.delivering || !e.pending || !room(e, e.pending.byteLength)) return;
     const geometryId = e.geometryId;
     e.delivering = true;
     try {
       const flushAt = guestPerf && guestPerfNow();
-      await authorize(e, geometryId);
+      await authorize(e, geometryId, true);
       const authorizedAt = guestPerf && guestPerfNow();
-      const pending = e.pending; e.pending = null;
-      if (!pending || !e.page) return;
-      // Кадр общего потока бывает крупнее (его смотрит и окно), а снимок — в DPR дисплея; участнику всегда CSS 1×.
-      const image = nativeImage.createFromBuffer(pending);
-      if (image.isEmpty()) return;
-      const size = image.getSize();
-      const jpeg = size.width === e.size.width && size.height === e.size.height ? pending
-        : tag(e.page.contentsId, image.resize({ ...e.size, quality: 'good' }).toJPEG(MIRROR.quality));
-      if (!jpeg.byteLength || jpeg.byteLength > GUEST_FRAME_MAX_BYTES || !current(e, geometryId)) return;
+      // Кадр уже в размере участника: screencast его сессии снят с этим размером.
+      const jpeg = e.pending; e.pending = null;
+      if (!jpeg || !e.page || jpeg.byteLength > GUEST_FRAME_MAX_BYTES || !current(e, geometryId)) return;
+      // Пока шла проверка, пришёл кадр крупнее и в окно не влез: ждёт ack.
+      if (!room(e, jpeg.byteLength)) { e.pending = jpeg; return; }
       const seq = ++e.seq;
-      e.unacked = seq;
-      e.ackTimer = setTimeout(() => {
-        e.ackTimer = undefined;
-        if (e.unacked !== seq) return;
+      const timer = setTimeout(() => {
         guestPerf?.({ at: 'presenter.ackTimeout', pageId: e.id, seq });
-        e.unacked = null; void flush(e);
+        release(e, seq); void flush(e);
       }, FRAME_ACK_MS);
-      e.ackTimer.unref();
-      guestPerf?.({ at: 'presenter.frame', pageId: e.id, seq, capture: capturedAt.get(pending), flush: flushAt, authorized: authorizedAt, encoded: guestPerfNow(), bytes: jpeg.byteLength, sourceBytes: pending.byteLength, source: `${size.width}x${size.height}`, target: `${e.size.width}x${e.size.height}` });
+      timer.unref();
+      e.inFlight.set(seq, { bytes: jpeg.byteLength, timer });
+      guestPerf?.({ at: 'presenter.frame', pageId: e.id, seq, capture: capturedAt.get(jpeg), flush: flushAt, authorized: authorizedAt, encoded: guestPerfNow(), bytes: jpeg.byteLength, sourceBytes: jpeg.byteLength });
       options.frame({ type: 'browser.frame', pageId: e.id, geometryId, seq, ...e.size, mime: 'image/jpeg', byteLength: jpeg.byteLength }, jpeg);
     } catch { /* Отзыв или новая геометрия отбрасывают кадр. */ }
     finally {
       e.delivering = false;
-      if (e.pending && e.unacked === null && current(e, e.geometryId)) void flush(e);
+      if (e.pending && room(e, e.pending.byteLength) && current(e, e.geometryId)) void flush(e);
     }
   };
   const frame = (e: Entry, token: object, bytes: Buffer) => {
@@ -235,14 +234,9 @@ export async function createGuestPresenter(options: {
     e.pending = bytes;
     void flush(e);
   };
-  const shoot = async (e: Entry, geometryId: string, token: object) => {
-    const id = e.page!.contentsId;
-    const shot = await inspector.send<{ data?: string }>(id, 'Page.captureScreenshot', { format: 'jpeg', quality: MIRROR.quality, captureBeyondViewport: false });
-    if (typeof shot.data === 'string' && current(e, geometryId)) frame(e, token, tag(id, Buffer.from(shot.data, 'base64')));
-  };
   /** Номер следующего кадра: неподвижная страница сама новый кадр не даст, поэтому он снимается здесь. */
   const refresh = async (e: Entry, geometryId: string): Promise<number> => {
-    if (e.stream && current(e, geometryId)) await shoot(e, geometryId, e.stream).catch(() => {});
+    if (e.stream && current(e, geometryId)) await mirror.refresh(e.page!.contentsId).catch(() => {});
     return e.seq + 1;
   };
   const startOne = async (e: Entry) => {
@@ -251,14 +245,14 @@ export async function createGuestPresenter(options: {
       await authorize(e, geometryId);
       const id = e.page!.contentsId;
       const token = {}; e.stream = token;
-      await mirror.start(id, { ...e.size, dpr: 1 }, bytes => frame(e, token, bytes), receiver);
+      await mirror.start(id, e.size, bytes => frame(e, token, bytes));
       // Пока поток запускался, участник ушёл со страницы: подписку снимаем сами.
       if (!current(e, geometryId) || e.stream !== token) {
-        if (e.stream === null) void mirror.stop(id, receiver).catch(() => {});
+        if (e.stream === null) void mirror.stop(id).catch(() => {});
         return;
       }
       await authorize(e, geometryId);
-      await shoot(e, geometryId, token);
+      await mirror.refresh(id);
     } catch { /* Следующая навигация/visibility попробует снова. */ }
   };
   const start = (e: Entry): Promise<void> => {
@@ -353,7 +347,7 @@ export async function createGuestPresenter(options: {
       let e = entries.get(info.pageId);
       if (!e) {
         e = { id: info.pageId, info, page: null, geometryId: randomUUID(), size: info.size, mobile: info.mobile, loading: false, seq: 0, pending: null,
-          unacked: null, ackTimer: undefined, delivering: false, stream: null, starting: null, restart: false, reviving: false, sizing: false, releasing: false, release: null };
+          inFlight: new Map(), delivering: false, stream: null, starting: null, restart: false, reviving: false, sizing: false, releasing: false, release: null };
         entries.set(info.pageId, e);
         // Новая вкладка, чья бы она ни была, становится вкладкой участника.
         if (ready) opened = info.pageId;
@@ -398,7 +392,8 @@ export async function createGuestPresenter(options: {
     if (!('pageId' in msg)) return;
     const e = entries.get(msg.pageId);
     if (!e || e.geometryId !== msg.geometryId || (msg.type !== 'browser.select' && msg.type !== 'browser.close' && active !== e.id)) { error('stale_page'); return; }
-    if (!await verify(e) || e.geometryId !== msg.geometryId) return;
+    const continuous = guestContinuousInput(msg);
+    if (!await verify(e, continuous) || e.geometryId !== msg.geometryId) return;
     if (msg.type === 'browser.select') {
       if (active === e.id) { update(e, true); revive(e); } else { activate(e.id); changed(); }
       return;
@@ -422,17 +417,17 @@ export async function createGuestPresenter(options: {
     }
     const page = e.page;
     if (!page) throw new Error('The guest page is not loaded.');
-    await authorize(e, msg.geometryId);
+    await authorize(e, msg.geometryId, continuous);
     switch (msg.type) {
-      case 'browser.input': await page.input.send(msg.action, () => authorize(e, msg.geometryId)); break;
+      case 'browser.input': await page.input.send(msg.action, () => authorize(e, msg.geometryId, continuous)); break;
       case 'browser.find': if (msg.text) page.contents.findInPage(msg.text, { forward: msg.forward }); else page.contents.stopFindInPage('clearSelection'); break;
       case 'browser.capture': case 'browser.body': case 'browser.move': case 'browser.unhover': case 'browser.mark': case 'browser.pins':
         if (msg.type === 'browser.mark' && (Math.max(msg.x, msg.toX) >= e.size.width || Math.max(msg.y, msg.toY) >= e.size.height)) { error('bad_request'); break; }
         if (msg.type === 'browser.move') {
           if (msg.x >= e.size.width || msg.y >= e.size.height) { error('bad_request'); break; }
           if (!msg.inspect) {
-            await page.input.send({ kind: 'pointer', phase: 'move', x: msg.x, y: msg.y, button: 0 }, () => authorize(e, msg.geometryId));
-            await authorize(e, msg.geometryId);
+            await page.input.send({ kind: 'pointer', phase: 'move', x: msg.x, y: msg.y, button: 0 }, () => authorize(e, msg.geometryId, true));
+            await authorize(e, msg.geometryId, true);
             options.emit({ type: 'browser.moved', pageId: msg.pageId, geometryId: msg.geometryId, seq: msg.seq, rect: null });
             break;
           }
@@ -440,7 +435,7 @@ export async function createGuestPresenter(options: {
         if (!context) { error('unavailable'); break; }
         await context.command(msg, {
           page, geometryId: msg.geometryId, size: { ...e.size },
-          verify: async () => current(e, msg.geometryId) && await verify(e) && current(e, msg.geometryId),
+          verify: async () => current(e, msg.geometryId) && await verify(e, continuous) && current(e, msg.geometryId),
           refresh: () => refresh(e, msg.geometryId),
         }); break;
       case 'browser.resize': case 'browser.emulate': case 'browser.zoom': {
@@ -482,9 +477,9 @@ export async function createGuestPresenter(options: {
     if (!parsed.success || !parsed.data.type.startsWith('browser.')) { error('bad_request'); return Promise.resolve(); }
     if (msg.type === 'browser.ack') {
       const e = entries.get(msg.pageId);
-      if (e && current(e, msg.geometryId) && e.unacked === msg.seq) {
+      if (e && current(e, msg.geometryId) && e.inFlight.has(msg.seq)) {
         guestPerf?.({ at: 'presenter.ack', pageId: e.id, seq: msg.seq, t: guestPerfNow() });
-        clearTimeout(e.ackTimer); e.ackTimer = undefined; e.unacked = null; void flush(e);
+        release(e, msg.seq); void flush(e);
       }
       return Promise.resolve();
     }
