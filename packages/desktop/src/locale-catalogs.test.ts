@@ -60,7 +60,7 @@ describe('Основные области desktop', () => {
   it.each(['en', 'ru'] as const)('выбирает гостевой каталог %s через S.guestAccess', (locale) => {
     setAppLocale(locale);
     expect(S.guestAccess).toBe(collaborationStrings[locale].guestAccess);
-    expect(S.guestAccess.badge).toBe(locale === 'ru' ? 'Гость' : 'Guest');
+    expect(S.guestAccess.markState.shared).toBe(locale === 'ru' ? 'В беседе' : 'In chat');
     expect(S.guestAccess.results.published).toBe(locale === 'ru' ? 'Сохранено в локальную ветку' : 'Saved to local branch');
   });
 

@@ -25,7 +25,8 @@ const en = {
       },
     },
 
-    badge: 'Guest', create: 'New guest session…', title: 'Guest session', manage: 'Guest access…',
+    markState: { prepared: 'Preparing', issued: 'Invited', pending: 'Joined', shared: 'In chat', revoked: 'Revoked', closed: 'Completed' },
+    mark: (state: string): string => `Guest session · ${state}`, create: 'New guest session…', title: 'Guest session', manage: 'Guest access…',
     completed: 'Completed', resume: 'Resume', close: 'Close', previousResult: 'Previous result',
     guestModeHint: 'Guest sessions use one agent, without recipes, rooms, backlog tasks or an additional worktree.',
     publicHelp: 'Public mode allows HTTP/HTTPS sites on ports 80/443. Local sites and other ports still need exact addresses.',
@@ -974,7 +975,8 @@ const ru = {
       },
     },
 
-    badge: 'Гость', create: 'Новая гостевая сессия…', title: 'Гостевая сессия', manage: 'Гостевой доступ…',
+    markState: { prepared: 'Подготовка', issued: 'Приглашён', pending: 'Вошёл', shared: 'В беседе', revoked: 'Отозван', closed: 'Завершена' },
+    mark: (state: string): string => `Гостевая сессия · ${state}`, create: 'Новая гостевая сессия…', title: 'Гостевая сессия', manage: 'Гостевой доступ…',
     completed: 'Завершено', resume: 'Возобновить', close: 'Закрыть', previousResult: 'Предыдущий результат',
     guestModeHint: 'Гостевая сессия — один агент, без рецепта, комнаты, задачи из списка и дополнительного worktree.',
     publicHelp: 'Публичный режим разрешает HTTP/HTTPS на портах 80/443. Для локальных сайтов и других портов нужны точные адреса.',
