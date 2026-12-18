@@ -22,6 +22,8 @@ export const GUEST_ERROR_CODES = [
 export const guestErrorCodeSchema = z.enum(GUEST_ERROR_CODES);
 export type GuestErrorCode = z.infer<typeof guestErrorCodeSchema>;
 export const guestStateSchema = z.enum(['prepared', 'invited', 'pending', 'active', 'revoked', 'expired', 'replacement_required']);
+export const guestAgentStateSchema = z.enum(['ready', 'working', 'stopped']);
+export type GuestAgentState = z.infer<typeof guestAgentStateSchema>;
 
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
@@ -116,7 +118,7 @@ export const guestClientMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('guest.hello'), protocol: z.literal(GUEST_PROTOCOL) }),
   z.strictObject({ type: z.literal('guest.enter') }),
   z.strictObject({ type: z.literal('guest.resume'), afterSeq: seq }),
-  z.strictObject({ type: z.literal('chat.history'), afterSeq: seq, limit: z.number().int().min(1).max(100), includePreview: z.literal(true).optional() }),
+  z.strictObject({ type: z.literal('chat.history'), afterSeq: seq, limit: z.number().int().min(1).max(100), includePreview: z.literal(true).optional(), includeAgent: z.literal(true).optional() }),
   z.strictObject({ type: z.literal('chat.send'), clientMsgId: guestOpaqueIdSchema, text, attachmentIds: ids, replyTo: guestOpaqueIdSchema.optional() }).refine(value => value.text.length > 0 || value.attachmentIds.length > 0, 'message requires text or attachments'),
   z.strictObject({ type: z.literal('attachment.start'), ...attachment, mime, size: z.number().int().min(1).max(GUEST_ATTACHMENT_MAX_BYTES), screenshotId: guestOpaqueIdSchema.optional() })
     .refine(value => value.screenshotId === undefined || (value.mime === 'text/plain' && value.screenshotId !== value.attachmentId), 'screenshot requires a separate PNG reference in Markdown'),
@@ -173,6 +175,8 @@ export const guestServerMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('chat.history'), messages: z.array(guestChatMessageSchema).max(100), nextSeq: seq, hasMore: z.boolean(),
     preview: z.strictObject({ replyTo: guestOpaqueIdSchema, text: text.min(1) }).optional(),
+    // Только по `includeAgent`: старый строгий клиент не знает поле. Причина остановки гостю не передаётся.
+    agent: guestAgentStateSchema.optional(),
   }),
   z.strictObject({ type: z.literal('chat.ack'), clientMsgId: guestOpaqueIdSchema, id: guestOpaqueIdSchema, seq: seq.refine(value => value > 0), delivery: delivery.optional() }),
   // Only a durable acceptance gets chat.ack; overload is rejected before acceptance and retried with the same id.

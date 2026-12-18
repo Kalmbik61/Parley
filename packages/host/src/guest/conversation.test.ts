@@ -639,3 +639,30 @@ it.each([false, true])('rejects owner continuation after revoke (attachment: %s)
  expect(store.history()).toEqual(history); expect(config.send).not.toHaveBeenCalled();
  expect(await conversation.request(ref, {type: 'attachment.start', attachmentId: 'late-upload', mime: 'text/plain', size: 1})).toEqual({type: 'guest.error', code: 'unavailable'});
 });
+
+it('reports the agent state in chat.history only when asked', async () => {
+  let running = true;
+  let status: 'ready' | 'working' | 'stopped' | undefined;
+  const config = options();
+  const conversation = createGuestConversation({ ...config, hasRun: () => running, agentState: () => status });
+  const { guest } = bind(conversation);
+  const read = (extra: { includeAgent?: true } = { includeAgent: true }) => conversation.request(ref, { type: 'chat.history', afterSeq: 0, limit: 100, ...extra }, guest);
+  expect(await read({})).not.toHaveProperty('agent');
+  expect(await read()).toMatchObject({ agent: 'ready' });
+  // Claude в PTY своего состояния не отдаёт: ход в очереди и живой процесс.
+  await conversation.request(ref, sendMessage('working', 'Question'), guest);
+  await vi.waitFor(() => expect(config.send).toHaveBeenCalledTimes(1));
+  expect(await read()).toMatchObject({ agent: 'working' });
+  conversation.onHook(ref, { hook_event_name: 'UserPromptSubmit', prompt_id: 'turn', prompt: guestTurnText(config.send.mock.calls[0]![1]) });
+  conversation.onHook(ref, { hook_event_name: 'Stop', prompt_id: 'turn', last_assistant_message: 'Answer' });
+  const done = await read();
+  expect(done).toMatchObject({ agent: 'ready' });
+  expect(guestServerMessageSchema.safeParse(done).success).toBe(true);
+  running = false;
+  expect(await read()).toMatchObject({ agent: 'stopped' });
+  // Состояние структурного адаптера важнее вывода из очереди.
+  for (const value of ['ready', 'working', 'stopped'] as const) {
+    status = value;
+    expect(await read()).toMatchObject({ agent: value });
+  }
+});

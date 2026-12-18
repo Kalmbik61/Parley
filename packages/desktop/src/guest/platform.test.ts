@@ -225,6 +225,22 @@ describe('guest adapter', () => {
     f.adapter.dispose();
   });
 
+  it('strips an agent-state read for a peer that refused it', async () => {
+    const f = fixture();
+    const clock = fakeClock(f);
+    await clock.ready();
+    const probe = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includeAgent: true });
+    await clock.step();
+    await clock.push({ type: 'guest.error', code: 'bad_request' });
+    await probe;
+    const legacy = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includeAgent: true });
+    await clock.step();
+    expect(f.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100 });
+    await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
+    await legacy;
+    f.adapter.dispose();
+  });
+
   it('downgrades extended reads already queued when the first probe is refused', async () => {
     const f = fixture(); await f.ready();
     const clock = fakeClock(f);

@@ -115,6 +115,65 @@ async function browserMaterial(demo: Awaited<ReturnType<typeof startGuestDemo>>)
   await expect(guest.getByRole('button', { name: 'Предпросмотр browser-screenshot.png', exact: true })).toBeVisible();
 }
 
+test('the guest sees that the message is accepted and that the agent is working until the reply is ready', async () => {
+  test.setTimeout(240_000);
+  const demo = await startGuestDemo({ headless: true, locale: 'ru-RU' });
+  try {
+    const ref = await demo.stand.prepare({ label: 'Synthetic feedback' });
+    const issued = await demo.stand.rpc('guest.invite.create', { ref, guestName: 'Synthetic visitor', expiresAt: Date.now() + 300_000, webOrigin: demo.network.webOrigin });
+    await demo.openInvitation(issued.url);
+    const page = demo.guest.page;
+    page.setDefaultTimeout(30_000);
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
+    await expect(page.getByRole('status').first()).toHaveText('Подключено', { timeout: 30_000 });
+    const log = page.getByRole('log');
+    // «Отправлено» живёт один обмен с Host: записываем все подписи своего сообщения по мере смены.
+    await page.evaluate(() => {
+      const seen: string[] = [];
+      (window as unknown as { seenStatuses: string[] }).seenStatuses = seen;
+      new MutationObserver(() => {
+        const text = document.querySelector('[role="log"] [data-author="guest"] [role="status"]')?.textContent;
+        if (text && seen.at(-1) !== text) seen.push(text);
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await send(page, 'SYNTHETIC_SLOW_REPLY question');
+    const own = log.locator('[data-author="guest"]').filter({ hasText: 'SYNTHETIC_SLOW_REPLY question' });
+    const status = own.getByRole('status');
+    const bubble = log.locator('article[data-preview="true"]');
+    await expect(status).toHaveText('У агента', { timeout: 15_000 });
+    await expect(bubble).toHaveText('Агент работает…');
+    const dots = bubble.locator('[data-typing] > span');
+    await expect(dots).toHaveCount(3);
+    await bubble.evaluate(node => { node.setAttribute('data-first-bubble', 'true'); });
+
+    const shots = process.env.PARLEY_GUEST_SHOTS ?? test.info().outputPath();
+    const shoot = async (state: string) => {
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme });
+        for (const size of [{ width: 800, height: 600 }, { width: 1280, height: 900 }]) {
+          await page.setViewportSize(size);
+          await page.screenshot({ path: path.join(shots, `${state}-${size.width}x${size.height}-${colorScheme}.png`) });
+        }
+      }
+    };
+    await shoot('working');
+    const animation = () => dots.first().evaluate(node => getComputedStyle(node).animationName);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    expect(await animation()).not.toBe('none');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    expect(await animation()).toBe('none');
+
+    const sameBubble = log.locator('article[data-first-bubble="true"]');
+    await expect(sameBubble).toContainText('Slow reply, first part.', { timeout: 20_000 });
+    await expect(sameBubble).toContainText('Агент работает…');
+    await expect(status).toHaveText('Ответ готов', { timeout: 30_000 });
+    await expect(bubble).toHaveCount(0);
+    await expect(log.locator('article[data-author="agent"][data-message-id]').filter({ hasText: 'Slow reply, last part.' })).toHaveCount(1);
+    expect(await page.evaluate(() => (window as unknown as { seenStatuses: string[] }).seenStatuses)).toEqual(['Отправляется', 'Отправлено', 'У агента', 'Ответ готов']);
+    await shoot('answered');
+  } finally { await demo.close(); }
+});
+
 for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: 'planner', browser: false }, { role: 'debugger', browser: true }] as const) {
   test(`Workspace → private preparation → two authors → ${role} → revoke → local result, ${browser ? 'with' : 'without'} browser`, async () => {
     test.setTimeout(browser ? 300_000 : 240_000);
@@ -231,6 +290,7 @@ for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: '
       }
       const reply = role === 'debugger' ? 'Fixed tracked.txt in the isolated copy.' : 'Read-only Planner: I can discuss the requested fix; files stay unchanged.';
       for (const log of [ownerLog, guestLog]) await expect(log.locator('[data-author="agent"]').filter({ hasText: reply })).toHaveCount(1, { timeout: 45_000 });
+      await expect(guestLog.locator('article[data-preview="true"]')).toHaveCount(0, { timeout: 45_000 });
       const shared = await guestLog.locator('article').evaluateAll(nodes => nodes.map(node => ({ id: node.getAttribute('data-message-id'), author: node.getAttribute('data-author') })));
       expect(new Set(shared.filter(message => message.author !== 'system').map(message => message.author))).toEqual(new Set(['owner', 'guest', 'agent']));
       await expect.poll(async () => ownerLog.locator('article').evaluateAll((nodes, ids) => nodes.filter(node => ids.includes(node.getAttribute('data-message-id'))).map(node => ({ id: node.getAttribute('data-message-id'), author: node.getAttribute('data-author') })), shared.map(message => message.id))).toEqual(shared);

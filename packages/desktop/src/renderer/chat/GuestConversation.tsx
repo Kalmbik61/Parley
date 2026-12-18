@@ -1,10 +1,10 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   GUEST_ATTACHMENT_MAX_BYTES, guestClientMessageSchema, guestServerMessageSchema,
-  type GuestChatMessage, type GuestClientMessage, type GuestServerMessage,
+  type GuestAgentState, type GuestChatMessage, type GuestClientMessage, type GuestServerMessage,
 } from '@parley/protocol/remote';
 import { createGuestAttachments } from '@parley/remote-client/guest';
-import { ArrowUp, Bot, Check, Copy, Crown, FileText, Info, LoaderCircle, LockKeyhole, Paperclip, RefreshCw, Reply, RotateCcw, Search, UserRound, X } from 'lucide-react';
+import { ArrowUp, Ban, Bot, Check, CheckCheck, CircleHelp, CircleStop, Clock, Copy, Crown, FileText, Hourglass, Info, LoaderCircle, LockKeyhole, Paperclip, RefreshCw, Reply, RotateCcw, Search, UserRound, X } from 'lucide-react';
 import { Button } from '../ui/button.js';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover.js';
 import { PortableMarkdown } from '../components/rooms/PortableMarkdown.js';
@@ -42,12 +42,14 @@ const COPY = {
     error: 'Could not complete the request. Check the connection and retry.', invalid: 'Use PNG, JPEG, plain text or JSON files, up to 8 MiB each and 16 attachments per message.',
     queued: 'Waiting to send', sending: 'Sending', failed: 'Send not confirmed', accepted: 'Accepted', removeQueued: 'Remove queued message',
     owner: 'Owner', guest: 'Guest', agent: 'Agent', system: 'System', close: 'Close preview', attachment: 'Attachment', loading: 'Loading history', working: 'Agent is responding',
+    outgoing: 'Sending', sent: 'Sent', withAgent: 'With the agent', answered: 'Reply ready', agentWorking: 'Agent is working…', unavailable: 'The agent is unavailable right now',
     delivery: { queued: 'Queued', sending: 'Sending to agent', submitted: 'Submitted', done: 'Done', cancelled: 'Cancelled', interrupted: 'Interrupted', unknown: 'Delivery unknown', refused: 'Refused' } },
   ru: { joined: (name: string) => `${name} присоединился к переписке`, ended: 'Гостевой доступ завершён', started: 'Началась общая переписка', resumed: 'Продолжение приватной переписки', private: 'Приватная переписка', privateMessage: 'Только вам и агенту', search: 'Поиск по загруженным сообщениям', closeSearch: 'Закрыть поиск', again: 'Отправить снова', code: 'Копировать код', invalidMessage: 'Сообщение слишком длинное или некорректно (до 16 КиБ текста UTF-8).', title: 'Общая переписка', message: 'Сообщение', send: 'Отправить', files: 'Прикрепить файлы', reply: 'Ответить', copy: 'Копировать сообщение', copied: 'Скопировано',
     clearQuote: 'Убрать цитату', preview: 'Предпросмотр', remove: 'Убрать', retry: 'Повторить', refresh: 'Обновить историю', more: 'Загрузить ещё',
     error: 'Не удалось выполнить запрос. Проверьте связь и повторите.', invalid: 'Допустимы PNG, JPEG, обычный текст и JSON: до 8 МиБ на файл и 16 вложений на сообщение.',
     queued: 'Ожидает отправки', sending: 'Отправка', failed: 'Отправка не подтверждена', accepted: 'Принято', removeQueued: 'Убрать из очереди',
     owner: 'Владелец', guest: 'Гость', agent: 'Агент', system: 'Система', close: 'Закрыть предпросмотр', attachment: 'Вложение', loading: 'Загрузка истории', working: 'Агент отвечает',
+    outgoing: 'Отправляется', sent: 'Отправлено', withAgent: 'У агента', answered: 'Ответ готов', agentWorking: 'Агент работает…', unavailable: 'Агент сейчас недоступен',
     delivery: { queued: 'В очереди', sending: 'Передаётся агенту', submitted: 'Передано', done: 'Завершено', cancelled: 'Отменено', interrupted: 'Прервано', unknown: 'Доставка неизвестна', refused: 'Отклонено' } },
 } as const;
 type Labels = (typeof COPY)[keyof typeof COPY];
@@ -55,6 +57,7 @@ const PILL = 'inline-flex min-w-0 max-w-[min(16rem,100%)] items-center gap-1.5 r
 const MIME = new Set(['image/png', 'image/jpeg', 'text/plain', 'application/json']);
 const NO_DRAFTS: readonly GuestDraftAttachment[] = [];
 const pendingDelivery = (value: GuestChatMessage['delivery']): boolean => value !== undefined && ['queued', 'sending', 'submitted', 'unknown'].includes(value);
+const withAgent = (value: GuestChatMessage['delivery']): value is 'sending' | 'submitted' => value === 'sending' || value === 'submitted';
 function sameMessage(left: GuestChatMessage, right: GuestChatMessage): boolean {
   return left.id === right.id && left.seq === right.seq && left.text === right.text && left.delivery === right.delivery
     && left.replyTo === right.replyTo && left.author.kind === right.author.kind && left.author.name === right.author.name
@@ -118,6 +121,22 @@ function DeliveryLabel({ value, labels }: { value: NonNullable<GuestChatMessage[
   return <span role="status" className="inline-flex items-center text-xs text-muted-foreground">{value === 'done' ? <IconHint label={labels.delivery.done} icon={Check} /> : labels.delivery[value]}</span>;
 }
 
+function OwnStatus({ icon: Icon, label }: { icon: typeof Check; label: string }): JSX.Element {
+  return <span role="status" className="inline-flex items-center gap-1 self-end text-xs text-muted-foreground"><Icon className="size-3.5 shrink-0" aria-hidden="true" />{label}</span>;
+}
+const OUTCOME_ICON = { queued: Hourglass, cancelled: Ban, interrupted: CircleStop, refused: Ban, unknown: CircleHelp };
+/** Статус своего сообщения у гостя, как в мессенджере; `busy` — агент занят другим. */
+function GuestStatus({ value, busy, labels }: { value: GuestChatMessage['delivery']; busy: boolean; labels: Labels }): JSX.Element {
+  if (value === undefined || (value === 'queued' && !busy)) return <OwnStatus icon={Check} label={labels.sent} />;
+  if (withAgent(value)) return <OwnStatus icon={Bot} label={labels.withAgent} />;
+  if (value === 'done') return <OwnStatus icon={CheckCheck} label={labels.answered} />;
+  return <OwnStatus icon={OUTCOME_ICON[value]} label={labels.delivery[value]} />;
+}
+function TypingDots(): JSX.Element {
+  return <span data-typing="true" className="inline-flex items-center gap-1" aria-hidden="true">{[0, 200, 400].map(delay =>
+    <span key={delay} className="size-1.5 animate-pulse rounded-full bg-current motion-reduce:animate-none" style={{ animationDelay: `${delay}ms` }} />)}</span>;
+}
+
 /** Журнал G10; сервер ограничивает гостевую выдачу, обвязка владельца задаёт фазу. */
 export function GuestConversation({ exchange, recoverTransport, language, author, disabled = false, visible = true, draftAttachments = NO_DRAFTS, onDraftConsumed, sharedSeq, closedSeq, onHistory }: GuestConversationProps): JSX.Element {
   const labels = COPY[language];
@@ -137,6 +156,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const [historyBusy, setHistoryBusy] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [replyPreview, setReplyPreview] = useState<ReplyPreview>();
+  const [agent, setAgent] = useState<GuestAgentState>();
   const history = useRef({ rows: new Map<string, GuestChatMessage>(), pendingPages: new Set<number>(), nextSeq: 0, initialized: false });
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -148,7 +168,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const canPreview = !disabled && (author === 'guest' || (sharedSeq != null && closedSeq == null));
   const canPreviewRef = useRef(canPreview);
   canPreviewRef.current = canPreview;
-  const previewUnsupported = useRef(false);
+  const extrasUnsupported = useRef(false);
   const previewEpoch = useRef(0);
   const previewScope = useRef(`${canPreview}:${sharedSeq}:${closedSeq}`);
   if (previewScope.current !== `${canPreview}:${sharedSeq}:${closedSeq}`) {
@@ -206,11 +226,14 @@ export function GuestConversation({ exchange, recoverTransport, language, author
       const rows = new Map(cached.rows);
       const pendingPages = new Set(cached.pendingPages);
       let tailPreview: ReplyPreview | undefined;
+      let tailAgent: GuestAgentState | undefined;
       const readPage = async (afterSeq: number) => {
-        const withPreview = canPreviewRef.current && epoch === previewEpoch.current && !previewUnsupported.current;
-        let response = await transport.request({ type: 'chat.history', afterSeq, limit: 100, ...(withPreview ? { includePreview: true } : {}) });
-        if (withPreview && response.type === 'guest.error' && (response.code === 'bad_request' || response.code === 'unsupported_version')) {
-          previewUnsupported.current = true;
+        const withPreview = canPreviewRef.current && epoch === previewEpoch.current && !extrasUnsupported.current;
+        // Состояние агента нужно только гостю: окно владельца видит его в своей сессии.
+        const withStatus = author === 'guest' && !extrasUnsupported.current;
+        let response = await transport.request({ type: 'chat.history', afterSeq, limit: 100, ...(withPreview ? { includePreview: true } : {}), ...(withStatus ? { includeAgent: true } : {}) });
+        if ((withPreview || withStatus) && response.type === 'guest.error' && (response.code === 'bad_request' || response.code === 'unsupported_version')) {
+          extrasUnsupported.current = true;
           response = await transport.request({ type: 'chat.history', afterSeq, limit: 100 });
         }
         if (!alive.current || transportRef.current !== transport) throw new Error('inactive history');
@@ -220,6 +243,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         if (response.messages.some(item => pendingDelivery(item.delivery))) pendingPages.add(afterSeq);
         else pendingPages.delete(afterSeq);
         tailPreview = response.hasMore ? undefined : response.preview;
+        tailAgent = response.agent;
         return response;
       };
       let latest: Extract<GuestServerMessage, { type: 'chat.history' }> | undefined;
@@ -242,6 +266,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
       latestHistory.current = nextMessages;
       onHistoryRef.current?.(nextMessages, true);
       setHasMore(more);
+      setAgent(tailAgent);
       setOutbox(current => {
         const next = current.filter(item => item.serverId === undefined || !rows.has(item.serverId));
         return next.length === current.length ? current : next;
@@ -250,6 +275,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
     } catch {
       if (alive.current && transportRef.current === transport) {
         setReplyPreview(undefined);
+        setAgent(undefined);
         setError('request');
       }
     } finally {
@@ -267,6 +293,14 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const awaitingReply = messages.some(item => pendingDelivery(item.delivery))
     || outbox.some(item => item.state === 'waiting' || item.state === 'sending' || (item.state === 'accepted' && pendingDelivery(item.delivery)));
   const activePreview = canPreview ? replyPreview : undefined;
+  const guest = author === 'guest';
+  // Принятое Host, но ещё не дошедшее до истории, новее любой её строки.
+  const lastOwn = [...messages.filter(item => item.author.kind === 'guest'), ...outbox.filter(item => item.state === 'accepted')].at(-1);
+  const agentBusy = guest && !disabled && error !== 'request' && agent !== 'stopped'
+    && (agent === 'working' || lastOwn?.delivery === 'queued' || withAgent(lastOwn?.delivery));
+  const busyElsewhere = agent === 'working' || messages.some(item => withAgent(item.delivery));
+  // Первое непринятое уйдёт следующим: для гостя оно уже «Отправляется», без мига «Ожидает отправки».
+  const nextToSend = disabled ? undefined : outbox.find(item => item.state !== 'accepted');
   useEffect(() => { if (!canPreview) setReplyPreview(undefined); }, [canPreview]);
   useEffect(() => {
     if (disabled) return;
@@ -274,19 +308,20 @@ export function GuestConversation({ exchange, recoverTransport, language, author
     let timer: number;
     const schedule = () => {
       window.clearTimeout(timer);
-      if (!cancelled) timer = window.setTimeout(() => { void refresh().finally(schedule); }, visible && !document.hidden && (awaitingReply || activePreview) ? (activePreview ? 350 : 750) : 2000);
+      if (!cancelled) timer = window.setTimeout(() => { void refresh().finally(schedule); }, visible && !document.hidden && (awaitingReply || activePreview || agent === 'working') ? (activePreview ? 350 : 750) : 2000);
     };
     schedule();
     document.addEventListener('visibilitychange', schedule);
     return () => { cancelled = true; window.clearTimeout(timer); document.removeEventListener('visibilitychange', schedule); };
-  }, [refresh, disabled, visible, awaitingReply, activePreview]);
+  }, [refresh, disabled, visible, awaitingReply, activePreview, agent]);
   useEffect(() => {
     if (atBottom.current && feed.current) feed.current.scrollTop = feed.current.scrollHeight;
-  }, [messages, outbox, activePreview]);
+  }, [messages, outbox, activePreview, agentBusy]);
   useEffect(() => {
     working.current = undefined;
-    previewUnsupported.current = false;
+    extrasUnsupported.current = false;
     setReplyPreview(undefined);
+    setAgent(undefined);
     setOutbox(current => current.map(item => item.state === 'sending' ? { ...item, state: 'waiting' } : item));
   }, [transport]);
 
@@ -415,6 +450,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         // Core's shared interval is [sharedSeq, closedSeq); the closing notice is still shared.
         const privateMessage = author === 'owner' && (sharedSeq == null || message.seq < sharedSeq || (closedSeq != null && message.seq >= closedSeq));
         const prompt = human ? splitQuote(message.text) : undefined;
+        const ownGuest = guest && message.author.kind === 'guest';
         const name = message.author.name.trim();
         const showRole = name !== '' && name.toLocaleLowerCase(language) !== message.author.kind && name.toLocaleLowerCase(language) !== labels[message.author.kind].toLocaleLowerCase(language);
         const systemEvent = message.author.kind !== 'system' ? null : message.text === 'Guest access ended' ? labels.ended
@@ -428,7 +464,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                   <span className={message.author.kind === 'owner' ? 'text-accent-800' : message.author.kind === 'guest' ? 'text-accent-2-800' : 'text-muted-foreground'}><IconHint label={showRole ? `${labels[message.author.kind]} · ${name}` : labels[message.author.kind]} icon={ROLE_ICON[message.author.kind]} /></span>
                   {privateMessage && <IconHint label={labels.privateMessage} icon={LockKeyhole} />}
-                  {message.delivery && <DeliveryLabel value={message.delivery} labels={labels} />}
+                  {message.delivery && !ownGuest && <DeliveryLabel value={message.delivery} labels={labels} />}
                 </div>
                 <div className="absolute right-0 top-full z-10 flex items-center gap-0.5 rounded-md border border-border bg-background p-0.5 text-foreground opacity-0 pointer-events-none transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:ml-auto [@media(hover:none)]:border-0 [@media(hover:none)]:bg-transparent [@media(hover:none)]:p-0 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 motion-reduce:transition-none">
                   <Button type="button" size="icon-xs" variant="ghost" aria-label={copied === message.id ? labels.copied : labels.copy} title={copied === message.id ? labels.copied : labels.copy} onClick={() => void copy(message.text, message.id)}>
@@ -447,6 +483,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
                 {prompt.quote !== null && <span title={prompt.quote} className="line-clamp-3 whitespace-pre-wrap border-l-[3px] border-muted-foreground/50 pl-2 text-xs opacity-75 [overflow-wrap:anywhere]">{prompt.quote}</span>}
                 {prompt.text !== '' && <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{prompt.text}</span>}
               </> : <PortableMarkdown text={message.text} copyLabel={labels.code} onCopy={value => void copy(value)} />}
+              {ownGuest && message.delivery && <GuestStatus value={message.delivery} busy={busyElsewhere} labels={labels} />}
             </div>}
           </article>}
       </Fragment>;
@@ -456,19 +493,23 @@ export function GuestConversation({ exchange, recoverTransport, language, author
       {outbox.filter(item => matches(item.message.text) && !messages.some(message => message.id === item.serverId)).map(item => <div key={item.message.clientMsgId} data-author={author} data-state={item.state} className={bubbleClass(author, true, privatePhase)}>
         <div className="mb-1 flex flex-wrap items-center gap-1 text-xs"><span className={author === 'owner' ? 'text-accent-800' : 'text-accent-2-800'}><IconHint label={labels[author]} icon={ROLE_ICON[author]} /></span>{privatePhase && <IconHint label={labels.privateMessage} icon={LockKeyhole} />}</div><span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.message.text}</span>
         <div className="flex flex-wrap gap-1">{item.attachments.map(value => <button type="button" className={PILL} key={value.attachmentId} onClick={() => { const screenshot = item.attachments.find(candidate => candidate.attachmentId === value.screenshotId); setPreview({ ...value, ...(screenshot ? { screenshot } : {}) }); }}>{value.name}</button>)}</div>
-        {item.state === 'accepted' && item.delivery ? <DeliveryLabel value={item.delivery} labels={labels} /> : <span role="status" className="text-xs text-muted-foreground">{item.state === 'accepted' ? <IconHint label={labels.accepted} icon={Check} /> : item.state === 'waiting' ? labels.queued : item.state === 'sending' ? labels.sending : labels.failed}</span>}
+        {guest && item.state !== 'failed' ? <div className="flex justify-end">{item.state === 'accepted' ? <GuestStatus value={item.delivery} busy={busyElsewhere} labels={labels} />
+          : <OwnStatus icon={Clock} label={item.state === 'sending' || item === nextToSend ? labels.outgoing : labels.queued} />}</div>
+        : item.state === 'accepted' && item.delivery ? <DeliveryLabel value={item.delivery} labels={labels} /> : <span role="status" className="text-xs text-muted-foreground">{item.state === 'accepted' ? <IconHint label={labels.accepted} icon={Check} /> : item.state === 'waiting' ? labels.queued : item.state === 'sending' ? labels.sending : labels.failed}</span>}
         {item.state === 'failed' && <Button type="button" size="xs" variant="outline" disabled={disabled} onClick={() => void retry(item)}>{labels.retry}</Button>}
         {item.state === 'waiting' && <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.removeQueued} title={labels.removeQueued} onClick={() => { transport.uploads.delete(item.message.clientMsgId); setOutbox(current => current.filter(value => value !== item)); }}><X className="size-3.5" aria-hidden="true" /></Button>}
       </div>)}
-      {activePreview && !search && <article data-author="agent" data-preview="true" aria-busy="true" className={bubbleClass('agent', false, false)}>
+      {(activePreview || agentBusy) && !search && <article data-author="agent" data-preview="true" aria-busy="true" className={bubbleClass('agent', false, false)}>
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
             <Bot className="size-3.5 shrink-0" role="img" aria-label={labels.agent} />
-            <LoaderCircle className="size-3 shrink-0 animate-spin motion-reduce:animate-none" role="img" aria-label={labels.working} />
+            {guest ? <><span>{labels.agentWorking}</span><TypingDots /></>
+              : <LoaderCircle className="size-3 shrink-0 animate-spin motion-reduce:animate-none" role="img" aria-label={labels.working} />}
           </div>
-          <PortableMarkdown text={activePreview.text} />
+          {activePreview && <PortableMarkdown text={activePreview.text} />}
         </div>
       </article>}
+      {guest && !disabled && agent === 'stopped' && <p role="status" className="mb-3 text-center text-xs text-muted-foreground">{labels.unavailable}</p>}
       {hasMore && <Button type="button" size="xs" variant="outline" disabled={historyBusy} onClick={() => void refresh(true)}>{labels.more}</Button>}
       {historyBusy && messages.length === 0 && <span role="status" className="text-xs text-muted-foreground">{labels.loading}</span>}
     </div>

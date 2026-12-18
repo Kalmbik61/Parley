@@ -115,6 +115,11 @@ try {
       return answer;
     }
     if (!input) return { text: 'Private preparation ready. SYNTHETIC_PRIVATE_AGENT_REPLY' };
+    if (prompt.includes('SYNTHETIC_SLOW_REPLY')) {
+      // Медленный ответ: гость видит ожидание без текста, затем часть ответа в том же пузыре.
+      await new Promise(resolve => globalThis.setTimeout(resolve, 8000));
+      return { stream: { parts: ['Slow reply, first part.\n', 'Slow reply, last part.'], partDelayMs: 8000 } };
+    }
     if (manualDemo) {
       const count = input.attachmentIds.length;
       const form = count === 1 ? 'вложение' : count >= 2 && count <= 4 ? 'вложения' : 'вложений';

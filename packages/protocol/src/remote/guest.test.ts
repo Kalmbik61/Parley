@@ -167,6 +167,16 @@ it('rejects wildcard HTTPS origins and accepts one exact origin with an explicit
   }
   expect(remote.guestWebOriginSchema.parse('https://guest.example.test:8443')).toBe('https://guest.example.test:8443');
 });
+it('carries only the agent state in chat.history, never its stop reason', () => {
+  const request = { type: 'chat.history', afterSeq: 0, limit: 100, includeAgent: true };
+  expect(remote.guestClientMessageSchema.parse(request)).toEqual(request);
+  expect(remote.guestClientMessageSchema.safeParse({ ...request, includeAgent: false }).success).toBe(false);
+  const page = { type: 'chat.history', messages: [message], nextSeq: 3, hasMore: false };
+  for (const agent of ['ready', 'working', 'stopped']) expect(remote.guestServerMessageSchema.parse({ ...page, agent })).toEqual({ ...page, agent });
+  for (const extra of [{ agent: { state: 'stopped', issue: 'authentication' } }, { agent: 'stopped', issue: 'authentication' }, { agent: 'busy' }]) {
+    expect(remote.guestServerMessageSchema.safeParse({ ...page, ...extra }).success).toBe(false);
+  }
+});
 it('validates the optional chat.history preview contract without breaking legacy frames', () => {
   const legacyRequest = { type: 'chat.history', afterSeq: 0, limit: 100 };
   const request = { ...legacyRequest, includePreview: true };

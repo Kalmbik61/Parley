@@ -3,7 +3,7 @@ import type { GuestAdmissionProof, GuestMessage, GuestSessionRef } from '@parley
 import { refKey } from '@parley/protocol';
 import type { SessionRef } from '@parley/protocol';
 import { guestClientMessageSchema, GUEST_PAYLOAD_MAX_BYTES } from '@parley/protocol/remote';
-import type { GuestChatMessage, GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
+import type { GuestAgentState, GuestChatMessage, GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
 import { createGuestTurns, guestFinalText, type GuestSend } from './turns.js';
 import type { GuestConversation } from './access.js';
 import { createGuestAttachmentStore } from './attachments.js';
@@ -16,7 +16,7 @@ const wire = ({ seq, id, author, text, attachmentIds, replyTo, delivery }: Guest
 });
 const unavailable = (): GuestServerMessage => ({ type: 'guest.error', code: 'unavailable' });
 
-export function createGuestConversation(options: { send: GuestSend; ownerName: (ref: GuestSessionRef) => string; agentName: (ref: GuestSessionRef) => string; containsSecret?: (ref: SessionRef, bytes: Uint8Array) => boolean; protectedSuffix?: (ref: SessionRef, bytes: Uint8Array) => number; hasRun?: (ref: SessionRef) => boolean; canSend?: (ref: GuestSessionRef) => boolean; onError?: (ref: GuestSessionRef, error: unknown) => void }) {
+export function createGuestConversation(options: { send: GuestSend; ownerName: (ref: GuestSessionRef) => string; agentName: (ref: GuestSessionRef) => string; containsSecret?: (ref: SessionRef, bytes: Uint8Array) => boolean; protectedSuffix?: (ref: SessionRef, bytes: Uint8Array) => number; hasRun?: (ref: SessionRef) => boolean; agentState?: (ref: SessionRef) => GuestAgentState | undefined; canSend?: (ref: GuestSessionRef) => boolean; onError?: (ref: GuestSessionRef, error: unknown) => void }) {
   const states = new Map<string, State>();
   const byRef = new Map<string, State>();
   const early = new Map<string, Record<string, unknown>[]>();
@@ -43,6 +43,9 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
     for (const body of buffered ?? []) turns.onHook(body);
     return state;
   };
+  // Claude в PTY своего состояния не отдаёт: его говорят процесс и ход в очереди.
+  const agentState = (state: State): GuestAgentState => options.agentState?.(state.ref)
+    ?? (options.hasRun?.(state.ref) === false ? 'stopped' : ['sending', 'submitted'].includes(state.turns.current()?.outcome ?? '') ? 'working' : 'ready');
   const service = {
     onBound(ref: GuestSessionRef, proof: GuestAdmissionProof, guestKey: string): void {
       const state = stateFor(ref);
@@ -81,7 +84,8 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
         } else if (message.type === 'chat.history' || message.type === 'guest.resume') {
           const limit = message.type === 'chat.history' ? message.limit : 100;
           const rows = guest ? store.guestHistory(guest.proof, guest.guestKey, message.afterSeq, limit) : store.history(message.afterSeq, limit);
-          const page: Extract<GuestServerMessage, { type: 'chat.history' }> = { type: 'chat.history', messages: [], nextSeq: message.afterSeq, hasMore: false };
+          const page: Extract<GuestServerMessage, { type: 'chat.history' }> = { type: 'chat.history', messages: [], nextSeq: message.afterSeq, hasMore: false,
+            ...(message.type === 'chat.history' && message.includeAgent === true ? { agent: agentState(state) } : {}) };
           for (const row of rows) {
             const item = wire(row);
             const candidate = { ...page, messages: [...page.messages, item], nextSeq: row.seq, hasMore: false };

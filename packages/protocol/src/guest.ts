@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { SessionRef } from './types.js';
 import {
-  GUEST_FEATURE, guestErrorCodeSchema, guestExpirySchema, guestGenerationSchema,
+  GUEST_FEATURE, guestAgentStateSchema, guestErrorCodeSchema, guestExpirySchema, guestGenerationSchema,
   guestOpaqueIdSchema, guestStateSchema, guestWebOriginSchema, isPrivateIpv4,
   guestClientMessageSchema, guestServerMessageSchema,
 } from './remote/guest.js';
@@ -147,7 +147,7 @@ export type GuestSessionAvailability = z.infer<typeof guestSessionAvailabilitySc
 const guestResultViewSchema = z.strictObject({ state: z.enum(['none', 'capturing', 'recoverable', 'published', 'empty']),
   branch: z.string().min(1).max(256).optional(), error: z.string().min(1).max(256).optional(), cleanup: z.enum(['pending', 'done']).optional() });
 export const guestAgentStatusSchema = z.strictObject({
-  state: z.enum(['ready', 'working', 'stopped']),
+  state: guestAgentStateSchema,
   issue: z.enum(['network', 'authentication', 'rate_limit', 'model', 'provider', 'interrupted', 'disconnected']).optional(),
 });
 export type GuestAgentStatus = z.infer<typeof guestAgentStatusSchema>;

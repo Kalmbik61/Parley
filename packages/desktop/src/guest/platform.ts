@@ -99,7 +99,7 @@ function matches(request: GuestClientMessage, response: GuestServerMessage): boo
 }
 
 function isExtendedHistory(request: GuestClientMessage): request is Extract<GuestClientMessage, { type: 'chat.history' }> {
-  return request.type === 'chat.history' && request.includePreview === true;
+  return request.type === 'chat.history' && (request.includePreview === true || request.includeAgent === true);
 }
 
 /** One transport reader; uncorrelated guest.error requires serial request/response operations. */

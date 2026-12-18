@@ -15,7 +15,7 @@ function server(initial: GuestChatMessage[] = []) {
   const uploads = new Map<string, Extract<GuestClientMessage, { type: 'attachment.start' }>>();
   const bytes = new Map<string, string>();
   const accepted = new Map<string, GuestChatMessage>();
-  const state = { preview: undefined as { replyTo: string; text: string } | undefined };
+  const state = { preview: undefined as { replyTo: string; text: string } | undefined, agent: undefined as 'ready' | 'working' | 'stopped' | undefined };
   const exchange = vi.fn(async (message: GuestClientMessage): Promise<GuestServerMessage> => {
     calls.push(message);
     if (message.type === 'chat.history') {
@@ -23,7 +23,8 @@ function server(initial: GuestChatMessage[] = []) {
       const nextSeq = messages.at(-1)?.seq ?? message.afterSeq;
       const hasMore = rows.some(item => item.seq > nextSeq);
       return { type: 'chat.history', messages, nextSeq, hasMore,
-        ...(message.includePreview && state.preview && !hasMore ? { preview: state.preview } : {}) };
+        ...(message.includePreview && state.preview && !hasMore ? { preview: state.preview } : {}),
+        ...(message.includeAgent && state.agent ? { agent: state.agent } : {}) };
     }
     if (message.type === 'chat.send') {
       let item = accepted.get(message.clientMsgId);
@@ -856,7 +857,10 @@ describe('GuestConversation — live reply preview', () => {
     expect(preview.getAttribute('data-author')).toBe('agent');
     expect(preview.textContent).toContain('First part');
     expect(preview.querySelector('svg.lucide-bot')).not.toBeNull();
-    expect(preview.querySelector('svg.lucide-loader-circle')).not.toBeNull();
+    // Гость видит подпись и точки, окно владельца — прежний значок.
+    expect(preview.querySelector('svg.lucide-loader-circle') !== null).toBe(author === 'owner');
+    expect(preview.querySelector('[data-typing]') !== null).toBe(author === 'guest');
+    expect(preview.textContent!.includes('Agent is working…')).toBe(author === 'guest');
     expect(within(preview as HTMLElement).queryByRole('button')).toBeNull();
     expect(data.calls.some(message => message.type === 'chat.history' && message.includePreview === true)).toBe(true);
 
@@ -1102,5 +1106,111 @@ describe('GuestConversation — журнал владельца (G32b)', () => {
     await waitFor(() => expect(onHistory).toHaveBeenLastCalledWith(
       [expect.objectContaining({ id: 'server_1' }), expect.objectContaining({ id: 'server_2', delivery: 'interrupted' })], false));
     expect(data.calls.filter(item => item.type === 'chat.history')).toHaveLength(1);
+  });
+});
+
+describe('GuestConversation — guest feedback (G55)', () => {
+  const tick = async (ms = 0) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+  const bubble = () => document.querySelector('article[data-preview="true"]');
+  const own = (delivery: NonNullable<GuestChatMessage['delivery']>) => ({ ...row(1, 'Question', 'guest'), delivery });
+
+  it.each([
+    ['queued', 'ready', 'Отправлено', 'Sent'],
+    ['queued', 'working', 'В очереди', 'Queued'],
+    ['sending', 'working', 'У агента', 'With the agent'],
+    ['submitted', 'working', 'У агента', 'With the agent'],
+    ['done', 'ready', 'Ответ готов', 'Reply ready'],
+    ['cancelled', 'ready', 'Отменено', 'Cancelled'],
+    ['interrupted', 'ready', 'Прервано', 'Interrupted'],
+    ['unknown', 'ready', 'Доставка неизвестна', 'Delivery unknown'],
+    ['refused', 'ready', 'Отклонено', 'Refused'],
+  ] as const)('labels the guest own %s message while the agent is %s', async (delivery, agent, ru, en) => {
+    for (const [language, label] of [['ru', ru], ['en', en]] as const) {
+      const data = server([own(delivery)]);
+      data.state.agent = agent;
+      render(<GuestConversation exchange={data.exchange} language={language} author="guest" />);
+      const status = await within(await screen.findByRole('article', { busy: false })).findByRole('status');
+      expect(status.textContent).toBe(label);
+      expect(status.querySelector('svg')).not.toBeNull();
+      cleanup();
+    }
+  });
+
+  it('keeps one agent bubble from the first wait to the reply and drops it after done', async () => {
+    vi.useFakeTimers();
+    const data = server([own('submitted')]);
+    data.state.agent = 'working';
+    render(<GuestConversation exchange={data.exchange} language="ru" author="guest" />);
+    await tick();
+    const waiting = bubble()!;
+    expect(waiting.textContent).toBe('Агент работает…');
+    expect(waiting.querySelectorAll('[data-typing] > span.motion-reduce\\:animate-none')).toHaveLength(3);
+
+    data.state.preview = { replyTo: 'server_1', text: 'Partial' };
+    await tick(750);
+    expect(bubble()).toBe(waiting);
+    expect(waiting.textContent).toContain('Partial');
+
+    data.state.preview = undefined;
+    data.state.agent = 'ready';
+    data.rows[0] = own('done');
+    data.rows.push({ ...row(2, 'Final answer'), replyTo: 'server_1' });
+    await tick(350);
+    expect(bubble()).toBeNull();
+    expect(screen.getByText('Ответ готов')).toBeTruthy();
+  });
+
+  it('shows the bubble for another turn of the agent and polls it quickly', async () => {
+    vi.useFakeTimers();
+    const data = server([own('done')]);
+    data.state.agent = 'working';
+    render(<GuestConversation exchange={data.exchange} language="en" author="guest" />);
+    await tick();
+    expect(bubble()?.textContent).toBe('Agent is working…');
+    const calls = data.calls.length;
+    data.state.agent = 'ready';
+    await tick(750);
+    expect(data.calls.length).toBe(calls + 1);
+    expect(bubble()).toBeNull();
+  });
+
+  it('goes from sending to sent and waits for the agent before the message reaches history', async () => {
+    const data = server();
+    let release = (): void => {};
+    let accepted = false;
+    const exchange = async (message: GuestClientMessage): Promise<GuestServerMessage> => {
+      if (message.type === 'chat.history') return { type: 'chat.history', messages: [], nextSeq: 0, hasMore: false };
+      if (message.type !== 'chat.send') return data.exchange(message);
+      await new Promise<void>(resolve => { release = resolve; });
+      accepted = true;
+      return { type: 'chat.ack', clientMsgId: message.clientMsgId, id: 'accepted_1', seq: 1, delivery: 'queued' };
+    };
+    render(<GuestConversation exchange={exchange} language="en" author="guest" />);
+    send('Question');
+    expect((await screen.findByRole('status')).textContent).toBe('Sending');
+    expect(bubble()).toBeNull();
+    await act(async () => { release(); });
+    expect(accepted).toBe(true);
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Sent'));
+    expect(bubble()?.textContent).toBe('Agent is working…');
+  });
+
+  it('says only that a stopped agent is unavailable', async () => {
+    const data = server([own('queued')]);
+    data.state.agent = 'stopped';
+    render(<GuestConversation exchange={data.exchange} language="ru" author="guest" />);
+    await screen.findByText('Агент сейчас недоступен');
+    expect(screen.getByText('Отправлено')).toBeTruthy();
+    expect(bubble()).toBeNull();
+  });
+
+  it('leaves the owner window as before and does not ask for the agent state', async () => {
+    const data = server([{ ...row(1, 'Question', 'owner'), delivery: 'submitted' }]);
+    data.state.agent = 'working';
+    render(<GuestConversation exchange={data.exchange} language="en" author="owner" sharedSeq={1} />);
+    await screen.findByText('Question');
+    expect(screen.getByRole('status').textContent).toBe('Submitted');
+    expect(bubble()).toBeNull();
+    expect(data.calls.some(message => message.type === 'chat.history' && message.includeAgent === true)).toBe(false);
   });
 });

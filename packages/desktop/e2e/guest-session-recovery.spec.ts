@@ -58,7 +58,7 @@ for (const entryWidth of [375, 1280]) {
       await expect(status(page)).toHaveText('Connected', { timeout: 30_000 });
       await send(page, 'Synthetic first browser message');
       await send(page, 'Synthetic second browser message');
-      await expect(log(page).locator('[data-author="agent"]')).toHaveCount(2, { timeout: 45_000 });
+      await expect(log(page).locator('[data-author="agent"][data-message-id]')).toHaveCount(2, { timeout: 45_000 });
       await page.setViewportSize({ width: 1280, height: 800 });
       const image = page.getByRole('img', { name: 'Remote page', exact: true });
       await expect(image).toBeVisible({ timeout: 15_000 });
