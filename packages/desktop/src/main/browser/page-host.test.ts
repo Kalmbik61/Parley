@@ -4,7 +4,7 @@ import type { Session, WebContents, WebPreferences } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { BROWSER_PARTITION } from '../../shared/browser-types.js';
 import { sanitizeWebviewAttach } from './guard.js';
-import { createPageHost, eventTarget, type PageHostDeps } from './page-host.js';
+import { createPageHost, eventTarget, type GuestPageProfile, type PageHostDeps } from './page-host.js';
 
 // Настоящее окно (`electronShell`) нужно только в Electron: тесты подставляют свою оболочку.
 vi.mock('electron', () => ({ BaseWindow: class {}, WebContentsView: class {}, screen: {} }));
@@ -80,7 +80,7 @@ function fakeGuest(id: number, log: string[]) {
   return guest;
 }
 
-function setup(options: { createMs?: number; guest?: PageHostDeps['guest'] } = {}) {
+function setup(options: { createMs?: number; guest?: GuestPageProfile } = {}) {
   const log: string[] = [];
   const guest = fakeGuest(7, log);
   const setBounds = vi.fn();
@@ -135,12 +135,11 @@ function setup(options: { createMs?: number; guest?: PageHostDeps['guest'] } = {
     clientCert,
     fetchFavicon,
     fileChooser,
-    ...(options.guest === undefined ? {} : { guest: options.guest }),
     ...(options.createMs === undefined ? {} : { createMs: options.createMs }),
   });
   const popup = vi.fn();
   const favicon = vi.fn();
-  const create = () => host.create({ size: SIZE, popup, favicon });
+  const create = () => host.create({ size: SIZE, popup, favicon, ...(options.guest === undefined ? {} : { guest: options.guest }) });
   return { log, guest, setBounds, windowGamut, destroyWindow, shell, inspector, basicAuth, clientCert, fetchFavicon, fileChooser, emitCdp, listeners, host, popup, favicon, create };
 }
 
@@ -151,7 +150,7 @@ afterEach(() => {
 describe('клетка страницы сервиса', () => {
   it.each(['Page.addScriptToEvaluateOnNewDocument', 'Target.setAutoAttach'])('отказ обязательного %s не открывает гостевую страницу', async (method) => {
     const t = setup({ guest: { session: {} as Session, navigationAllowed: () => true } });
-    Object.assign(t.guest, { setIgnoreMenuShortcuts: vi.fn() });
+    Object.assign(t.guest, { setIgnoreMenuShortcuts: vi.fn(), setWebRTCIPHandlingPolicy: vi.fn() });
     t.guest.debugger.sendCommand.mockImplementation(async (name) => {
       if (name === method) throw new Error('synthetic protection failure');
       return {};
@@ -159,6 +158,17 @@ describe('клетка страницы сервиса', () => {
     await expect(t.create()).rejects.toThrow('synthetic protection failure');
     expect(t.guest.isDestroyed()).toBe(true);
     expect(t.host.isServicePage(t.guest.id)).toBe(false);
+  });
+
+  it('временный профиль: WebRTC только через прокси, значок не качается основной сессией', async () => {
+    const t = setup({ guest: { session: {} as Session, navigationAllowed: () => true } });
+    const setWebRTCIPHandlingPolicy = vi.fn();
+    Object.assign(t.guest, { setIgnoreMenuShortcuts: vi.fn(), setWebRTCIPHandlingPolicy });
+    await t.create();
+    expect(setWebRTCIPHandlingPolicy).toHaveBeenCalledWith('disable_non_proxied_udp');
+    t.guest.emit('page-favicon-updated', {}, ['http://127.0.0.1:5173/favicon.ico']);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(t.fetchFavicon).not.toHaveBeenCalled();
   });
 
   it('обычная страница не получает гостевые скрипты и остаётся живой при detach', async () => {
@@ -171,7 +181,7 @@ describe('клетка страницы сервиса', () => {
   it('временный профиль задаётся только main; обычный webview не получает право подменить partition', async () => {
     const session = {} as Session;
     const t = setup({ guest: { session, navigationAllowed: (url) => url === 'about:blank' || url.startsWith('https://site.example/') } });
-    Object.assign(t.guest, { setIgnoreMenuShortcuts: vi.fn() });
+    Object.assign(t.guest, { setIgnoreMenuShortcuts: vi.fn(), setWebRTCIPHandlingPolicy: vi.fn() });
     await t.create();
     const [prefs] = t.shell.mock.calls[0]!;
     expect(prefs.session).toBe(session);
@@ -450,7 +460,7 @@ describe('создание страницы сервиса', () => {
 describe('жизнь страницы сервиса', () => {
   it('native destroyed не читает debugger у уже уничтоженного гостя', async () => {
     const t = setup({ guest: { session: {} as Session, navigationAllowed: () => true } });
-    Object.assign(t.guest, { setIgnoreMenuShortcuts: vi.fn() });
+    Object.assign(t.guest, { setIgnoreMenuShortcuts: vi.fn(), setWebRTCIPHandlingPolicy: vi.fn() });
     await t.create();
     const debuggerHandle = t.guest.debugger;
     Object.defineProperty(t.guest, 'debugger', { get() { throw new Error('Object has been destroyed'); } });

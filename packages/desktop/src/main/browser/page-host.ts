@@ -27,9 +27,18 @@ export interface ServicePage {
   destroy(): void;
 }
 
+/** Временный профиль страницы с чужим участником: своя сессия Electron и усиленная клетка. Только main, не renderer. */
+export interface GuestPageProfile {
+  session: Session;
+  navigationAllowed(url: string, frame: 'main' | 'sub'): boolean;
+}
+
 export interface PageHost {
-  /** Страница на `about:blank`: клетка стоит, журнал включён, фокус эмулируется. Адрес грузит вызывающий. */
-  create(options: { size: { width: number; height: number }; popup(url: string): void; favicon(dataUrl: string): void }): Promise<ServicePage>;
+  /**
+   * Страница на `about:blank`: клетка стоит, журнал включён, фокус эмулируется. Адрес грузит вызывающий. Без `guest` —
+   * раздел обычного браузера.
+   */
+  create(options: { size: { width: number; height: number }; popup(url: string): void; favicon(dataUrl: string): void; guest?: GuestPageProfile }): Promise<ServicePage>;
   /** Гость создан этим хозяином и ещё жив. */
   isServicePage(webContentsId: number): boolean;
   /** Окно живого гостя стоит на дисплее широкого охвата; чужой или уничтоженный гость — `false`. */
@@ -50,8 +59,6 @@ export interface PageHostDeps {
   fileChooser?(contents: WebContents, params: unknown): void;
   /** Срок `about:blank` и подключения журнала; по умолчанию `AGENT_LIMITS.openMs`. Тестам — меньше. */
   createMs?: number;
-  /** Только main: изолированная сессия, никогда не параметры renderer или webview. */
-  guest?: { session: Session; navigationAllowed(url: string, frame: 'main' | 'sub'): boolean };
 }
 
 export function createPageHost(deps: PageHostDeps): PageHost {
@@ -64,22 +71,23 @@ export function createPageHost(deps: PageHostDeps): PageHost {
     wideGamut: (webContentsId) => alive.get(webContentsId)?.wideGamut() ?? false,
 
     async create(options) {
+      const { guest } = options;
       // Раздел называет сама фабрика, а не вызывающий: отказ в разрешениях и страж загрузок стоят на сессии этого
       // раздела, а страница в чужой сессии получала бы камеру и микрофон по умолчанию Electron.
       const webPreferences: WebPreferences = { partition: BROWSER_PARTITION, backgroundThrottling: false };
       if (!sanitizeWebviewAttach(webPreferences, { partition: BROWSER_PARTITION, src: 'about:blank' })) {
         throw new Error('The browser page settings were rejected.');
       }
-      if (deps.guest !== undefined) {
+      if (guest !== undefined) {
         delete webPreferences.partition;
-        webPreferences.session = deps.guest.session;
+        webPreferences.session = guest.session;
         webPreferences.navigateOnDragDrop = false;
         webPreferences.spellcheck = false;
         webPreferences.plugins = false;
       }
       const shell = deps.shell(webPreferences, options.size);
       const { contents } = shell;
-      const guestDebugger = deps.guest === undefined ? undefined : contents.debugger;
+      const guestDebugger = guest === undefined ? undefined : contents.debugger;
       // id читается сразу: у уничтоженного гостя спрашивать уже нечего.
       const id = contents.id;
       alive.set(id, shell);
@@ -114,10 +122,10 @@ export function createPageHost(deps: PageHostDeps): PageHost {
         deps.inspector.attach(contents);
         await deps.inspector.ready(id);
         stillAlive();
-        if (deps.guest !== undefined) await protectGuestDocuments(contents, destroy, createMs, () => alive.has(id));
+        if (guest !== undefined) await protectGuestDocuments(contents, destroy, createMs, () => alive.has(id));
         stillAlive();
         // Окна-хозяина у страницы нет: пароль и сертификат ждут человека, а не получают отказ.
-        if (deps.guest === undefined) {
+        if (guest === undefined) {
           deps.basicAuth?.attach(contents, { hostless: true });
           deps.clientCert?.attach(contents, { hostless: true });
         }
@@ -126,7 +134,7 @@ export function createPageHost(deps: PageHostDeps): PageHost {
         // Гостевая страница при detach уничтожается; обычная включает перехват один раз: окно операции агента его не трогает
         // (`keepFileChooser`). Подписка раньше команды, чтобы не пропустить первое событие.
         unsubscribeChooser = deps.inspector.onEvent(id, 'Page.fileChooserOpened', (params) => {
-          if (deps.guest === undefined) deps.fileChooser?.(contents, params);
+          if (guest === undefined) deps.fileChooser?.(contents, params);
         });
         await deps.inspector.send(id, 'Page.setInterceptFileChooserDialog', { enabled: true });
         stillAlive();
@@ -137,15 +145,18 @@ export function createPageHost(deps: PageHostDeps): PageHost {
         // Гость умер сам — его невидимое окно уходит вместе с ним: вызывающий, забывший `destroy()`, окон не копит.
         contents.once('destroyed', destroy);
         // До любого loadURL, включая about:blank.
-        if (deps.guest !== undefined) {
+        if (guest !== undefined) {
+          // WebRTC не обходит прокси сетевой клетки прямым UDP и не достаёт до локальных устройств.
+          contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
           guestDebugger!.on('detach', destroy);
           guardGuestPage(contents);
         }
         guardPage(contents, {
           popup: (url) => options.popup(url),
-          fetchFavicon: deps.fetchFavicon,
+          // Значок временного профиля не качается: `deps.fetchFavicon` пошёл бы с куки основного браузера и мимо сетевой клетки.
+          fetchFavicon: guest === undefined ? deps.fetchFavicon : async () => null,
           favicon: (dataUrl) => options.favicon(dataUrl),
-          ...(deps.guest === undefined ? {} : { navigationAllowed: deps.guest.navigationAllowed }),
+          ...(guest === undefined ? {} : { navigationAllowed: guest.navigationAllowed }),
         });
         const deadline = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => reject(new Error(`The browser page was not ready within ${createMs} ms.`)), createMs);

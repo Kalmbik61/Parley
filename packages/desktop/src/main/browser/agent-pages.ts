@@ -59,7 +59,8 @@ export interface PageRegistry {
   /** Stop на значке: ставит паузу панели страницы с этим гостем и отдаёт запись; гостя в реестре нет — `null`. */
   pauseFor(webContentsId: number): PageRecord | null;
   /** Страницы запроса для `tabs`: своей работы, доступные хозяину, не на паузе, по порядку id; `known` — работа реестру известна. */
-  listed(request: BrowserAgentOpEvent): { records: PageRecord[]; known: boolean };
+  /** `note` — почему часть страниц в список не вошла. */
+  listed(request: BrowserAgentOpEvent): { records: PageRecord[]; known: boolean; note?: string };
 }
 
 /** Длина заголовка страницы в `tabs`. */
@@ -211,7 +212,7 @@ async function viewportOf(deps: ListTabsDeps, id: number): Promise<BrowserAgentT
 }
 
 export async function listTabs(registry: PageRegistry, deps: ListTabsDeps, request: BrowserAgentOpEvent): Promise<{ tabs: BrowserAgentTabInfo[]; notes: string[] }> {
-  const { records, known } = registry.listed(request);
+  const { records, known, note } = registry.listed(request);
   const tabs = await Promise.all(
     records.map(async (record): Promise<BrowserAgentTabInfo> => {
       // Гость без документа (первая загрузка ждёт человека) — страница не загружена: показывать у него нечего, а отладчик
@@ -236,5 +237,5 @@ export async function listTabs(registry: PageRegistry, deps: ListTabsDeps, reque
       };
     }),
   );
-  return { tabs, notes: tabs.length === 0 && !known ? [UNKNOWN_WORK_NOTE] : [] };
+  return { tabs, notes: [...(tabs.length === 0 && !known ? [UNKNOWN_WORK_NOTE] : []), ...(note === undefined ? [] : [note])] };
 }

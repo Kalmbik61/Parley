@@ -42,6 +42,8 @@ import { routeDownload, type AgentOps, type AgentOpsDeps } from './browser/agent
 import { createWindowAgentOps } from './browser/window-pages.js';
 import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
 import { createServicePages, PAGE_SWEEP_MS, pageSize } from './browser/service-pages.js';
+import { createGuestPanelProfiles } from './browser/guest-panel-profiles.js';
+import { ownerKey } from '../shared/browser-panels.js';
 import { createHumanInput } from './browser/agent-input.js';
 import { createHumanFiles, routeHumanDownload } from './browser/human-files.js';
 import { createPageMirror } from './browser/page-mirror.js';
@@ -555,7 +557,18 @@ if (!gotLock) {
       });
       // Лента создаётся после реестра: замыкание `changed` читает её при вызове.
       let feed: PageFeed | null = null;
-      const pages = createServicePages({ store, host, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup: servicePopup({ store, agentWindow }), changed: (record) => feed?.changed(record), agentSeen: (workKey) => feed?.agentSeen(workKey) });
+      // Гостевая сессия получает в панели свой непостоянный профиль; признак и завершение — из карт хоста.
+      const profiles = createGuestPanelProfiles({
+        snapshot: () => worksBinding.snapshotForLookup(),
+        closing: (workKey, sessionId) => {
+          for (const page of store.panels(workKey)[ownerKey({ kind: 'session', sessionId })]?.pages ?? []) pages.unload(workKey, page.id);
+        },
+      });
+      worksBinding.sync.onCommit(() => void profiles.reconcile());
+      connection.onEvent((message) => {
+        if (!worksBinding.supported && message.event === 'works.changed') void profiles.reconcile();
+      });
+      const pages = createServicePages({ store, host, profiles, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup: servicePopup({ store, agentWindow }), changed: (record) => feed?.changed(record), agentSeen: (workKey) => feed?.agentSeen(workKey) });
       feed = createPageFeed({ store, pages, basicAuth, clientCert });
       setInterval(() => {
         try {
@@ -627,7 +640,7 @@ if (!gotLock) {
           presenter.sync(state.workKey, state.pageId);
         },
       });
-      return { store, host, pages, feed, human, presenter, humanFiles, send };
+      return { store, host, pages, profiles, feed, human, presenter, humanFiles, send };
     };
     const service = pageStore === null ? null : serviceOf(pageStore);
     const agentDownloads = createAgentDownloads({ root: path.join(parleyHome(), 'desktop', 'agent-downloads') });
@@ -1150,7 +1163,7 @@ if (!gotLock) {
         return true;
       },
     });
-    const ops = service === null ? windowOps() : createServiceAgentOps({ ...opsDeps, store: service.store, pages: service.pages });
+    const ops = service === null ? windowOps() : createServiceAgentOps({ ...opsDeps, store: service.store, pages: service.pages, profiles: service.profiles });
     agentOps = ops;
     // Синхронный флаг выключателя для идущих операций: при старте и в `onUiSaved` (ниже).
     void uiStore.load().then((current) => ops.accessChanged(current.browser.agentsAllowed));
@@ -1358,6 +1371,7 @@ if (!gotLock) {
                 mirror: service.presenter,
                 mainWindow: mainContents,
                 isPage: (id: number) => service.pages.recordOf(id) !== null,
+                guestSessions: () => service.profiles.sessions(),
                 removeWork: (workKey: string) => {
                   service.store.removeWork(workKey);
                   service.pages.prune();

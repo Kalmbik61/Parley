@@ -39,7 +39,8 @@ import { CLIENT_CERT_HINT, humanWait } from './client-cert.js';
 import type { Emulation } from './emulation.js';
 import type { Inspector } from './inspector.js';
 import type { PageStore, StoredPage } from './page-store.js';
-import { PAGES_BUSY, pageSize, type ServicePages } from './service-pages.js';
+import type { GuestPanelProfiles } from './guest-panel-profiles.js';
+import { GUEST_PANEL, PAGES_BUSY, pageSize, type ServicePages } from './service-pages.js';
 
 /** Заметка агенту: страницу открыли, а человеку она сейчас не показана. */
 export const BACKGROUND_NOTE = 'Opened in the background: the human sees this page only after opening the browser panel.';
@@ -170,6 +171,7 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
     const workKey = workKeyOf(request.ref.projectPath, request.ref.workId);
     // Человек приостановил агентов в этой панели: страницу в ней не открываем.
     if (pages.isPaused(workKey, owner)) throw new AgentOpError('access_denied', PAUSED);
+    if (pages.isGuestPanel(workKey, owner)) throw new AgentOpError('access_denied', GUEST_PANEL);
     const same = store.sameUrl(workKey, owner, target.href);
     const reused = same !== null;
     const page = same ?? addPage(workKey, owner, target.href);
@@ -302,7 +304,20 @@ export function servicePopup(deps: { store: Pick<PageStore, 'add'>; agentWindow:
 }
 
 /** Исполнитель со страницами сервиса — сборка одним вызовом, как `createWindowAgentOps`. */
-export function createServiceAgentOps(deps: Omit<AgentOpsDeps, 'pages'> & ServicePortDeps): AgentOps {
+export function createServiceAgentOps(deps: Omit<AgentOpsDeps, 'pages'> & ServicePortDeps & { profiles?: Pick<GuestPanelProfiles, 'isGuest'> }): AgentOps {
   // Перехват выбора файла страницы сервиса стоит с её создания (`page-host.ts`); окно операции его не снимает.
-  return createAgentOps({ ...deps, keepFileChooser: true, pages: createServicePort(deps) });
+  const ops = createAgentOps({ ...deps, keepFileChooser: true, pages: createServicePort(deps) });
+  const { profiles } = deps;
+  if (profiles === undefined) return ops;
+  return {
+    ...ops,
+    async run(request) {
+      const workKey = workKeyOf(request.ref.projectPath, request.ref.workId);
+      // Реестр отвечает о гостевой панели без ожидания — спрашиваем хост заранее. Не ответил — панель для агента закрыта.
+      for (const owner of request.owners) {
+        if (owner.kind === 'session') await profiles.isGuest(workKey, owner.sessionId).catch(() => undefined);
+      }
+      return ops.run(request);
+    },
+  };
 }

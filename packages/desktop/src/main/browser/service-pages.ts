@@ -9,7 +9,7 @@
  * Упавшего гостя заменяет только переход агента (задача 1.6b, `PageRestart`): прочие операции получают отказ, а не
  * молча перезагруженную страницу.
  */
-import type { WebContents } from 'electron';
+import type { Session, WebContents } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { viewportSize } from '../../shared/browser-devtools.js';
 import { ownerKey, ownerOfKey, PAGE_LEASE_MS } from '../../shared/browser-panels.js';
@@ -21,6 +21,7 @@ import type { PageRestart } from './agent-ops.js';
 import { accessiblePage, byAgentId, entitled, noPage, pageEmpty, pageKey, panelKey, type PageRecord, type PageRegistry } from './agent-pages.js';
 import { originOf, type BasicAuth } from './basic-auth.js';
 import type { Emulation } from './emulation.js';
+import type { GuestPanelProfiles } from './guest-panel-profiles.js';
 import type { PageHost, ServicePage } from './page-host.js';
 import type { PageStore, StoredPage } from './page-store.js';
 
@@ -38,6 +39,8 @@ export const PAGES_BUSY = 'All browser pages Parley can keep loaded are in use. 
 /** Отказ операции на упавшей странице: поднимает её только переход. */
 export const pageCrashed = (id: string): string => `Page ${id} crashed: load it again with browser_navigate (reload: true, or a url), or close it with browser_close.`;
 export { pageEmpty };
+/** Отказ агенту в панели гостевой сессии: её профиль общий с гостем. */
+export const GUEST_PANEL = 'This is the browser of a guest session: the guest shares it with the human, so agents cannot use it.';
 
 /** Размер страницы без временного размера снимка: `viewport`, иначе последний размер показанной области, иначе `DEFAULT_PAGE_SIZE` (Р7). */
 export function pageSize(page: Pick<StoredPage, 'viewport' | 'size'>): { width: number; height: number } {
@@ -54,6 +57,8 @@ export interface ServicePagesDeps {
   loadMs?: number;
   /** Предел живых страниц; по умолчанию `SERVICE_LIVE_PAGES`. */
   livePages?: number;
+  /** Профили панелей гостевых сессий; нет поля — все страницы в разделе обычного браузера. */
+  profiles?: Pick<GuestPanelProfiles, 'session' | 'known'>;
   /** Страница просит окно (Р15, задача 1.7). */
   popup?(record: PageRecord, url: string): void;
   favicon?(record: PageRecord, dataUrl: string): void;
@@ -84,6 +89,8 @@ export interface ServicePages extends PageRegistry {
    * создание гостя без адреса — нет: он нужен только этой операции.
    */
   ensureLive(record: PageRecord, signal: AbortSignal, restart?: PageRestart): Promise<void>;
+  /** Панель гостевой сессии, закрытая для агентов. Сессия, про которую ещё не спрашивали, тоже закрыта. */
+  isGuestPanel(workKey: string, owner: BrowserOwner): boolean;
   /** «Загружена заново»: истина один раз после оживления, затем ложь. */
   takeReloaded(record: PageRecord): boolean;
   /** Операция агента на странице: аренда `PAGE_LEASE_MS` считается от неё, время запоминается и у панели. */
@@ -261,6 +268,8 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
   }
 
   const isPaused = (workKey: string, owner: BrowserOwner): boolean => store.panels(workKey)[ownerKey(owner)]?.paused === true;
+  const isGuestPanel = (workKey: string, owner: BrowserOwner): boolean =>
+    deps.profiles !== undefined && owner.kind === 'session' && deps.profiles.known(workKey, owner.sessionId) !== false;
 
   const recordOf = (webContentsId: number): PageRecord | null =>
     [...entries.values()].find((entry) => entry.record.webContentsId === webContentsId)?.record ?? null;
@@ -378,9 +387,15 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     /** Гость этого вызова — для значка: значок прежнего гостя в состояние страницы не идёт. */
     let own: ServicePage | null = null;
     let guest: ServicePage;
+    let profile: Session | null = null;
     try {
+      // Профиль — до гостя: страница гостевой сессии не должна существовать в разделе основного браузера даже пустой.
+      if (deps.profiles !== undefined && record.owner.kind === 'session') profile = await deps.profiles.session(record.workKey, record.owner.sessionId);
+      // Пока хост отвечал, страницу могли выгрузить или закрыть.
+      if (stop.aborted || removed()) throw lost();
       guest = await deps.host.create({
         size,
+        ...(profile === null ? {} : { guest: { session: profile, navigationAllowed: () => true } }),
         popup: (url) => deps.popup?.(record, url),
         favicon: (dataUrl) => {
           deps.favicon?.(record, dataUrl);
@@ -390,7 +405,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
         },
       });
     } catch (error) {
-      throw failed(error);
+      throw error instanceof AgentOpError ? error : failed(error);
     }
     if (stop.aborted || removed() || guest.contents.isDestroyed()) {
       guest.destroy();
@@ -403,7 +418,8 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     watch(entry, guest);
     deps.changed?.(record);
     // Оба шага — до адреса: пара нужна уже первому запросу, а размер — первой вёрстке.
-    deps.basicAuth?.claimPage(guest.contents.id, page.id);
+    // Во временном профиле basic-auth нет: пару из адреса отдавать некому.
+    if (profile === null) deps.basicAuth?.claimPage(guest.contents.id, page.id);
     if (page.viewport !== undefined && deps.emulation !== undefined) {
       try {
         await deps.emulation.set(guest.contents.id, page.viewport, size);
@@ -524,7 +540,9 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     register: () => undefined,
     pageOf(request, agentId) {
       const record = recordsOf(workKeyOf(request.ref.projectPath, request.ref.workId)).find((candidate) => candidate.agentId === agentId);
-      return accessiblePage(request, agentId, record, isPaused);
+      const found = accessiblePage(request, agentId, record, isPaused);
+      if (isGuestPanel(found.workKey, found.owner)) throw new AgentOpError('access_denied', GUEST_PANEL);
+      return found;
     },
     live(record) {
       const contents = stateOf(record)?.guest?.contents;
@@ -546,12 +564,14 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       return record;
     },
     listed(request) {
-      const records = recordsOf(workKeyOf(request.ref.projectPath, request.ref.workId))
-        .filter((record) => entitled(request, record) && !isPaused(record.workKey, record.owner))
-        .sort(byAgentId);
+      const workKey = workKeyOf(request.ref.projectPath, request.ref.workId);
+      const open = recordsOf(workKey).filter((record) => entitled(request, record) && !isPaused(record.workKey, record.owner));
+      const records = open.filter((record) => !isGuestPanel(record.workKey, record.owner)).sort(byAgentId);
       // Список берётся из хранилища: пустой значит «страниц нет».
-      return { records, known: true };
+      return { records, known: true, ...(records.length < open.length ? { note: GUEST_PANEL } : {}) };
     },
+
+    isGuestPanel,
 
     ensureLive,
     takeReloaded(record) {

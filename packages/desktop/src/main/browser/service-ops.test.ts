@@ -23,7 +23,7 @@ import type { Inspector } from './inspector.js';
 import type { PageHost } from './page-host.js';
 import { desktopPagesPath, openPageStore, type PageStore, type StoredPage } from './page-store.js';
 import { BACKGROUND_NOTE, createServiceAgentOps, createServicePort, POPUP_NO_ROOM, popupOpened, servicePopup } from './service-ops.js';
-import { createServicePages, PAGES_BUSY, pageCrashed, pageEmpty } from './service-pages.js';
+import { createServicePages, GUEST_PANEL, PAGES_BUSY, pageCrashed, pageEmpty, type ServicePagesDeps } from './service-pages.js';
 
 const REF = { projectPath: '/proj', workId: 'w-1', sessionId: 's-02' };
 const WORK = workKey(REF.projectPath, REF.workId);
@@ -139,7 +139,7 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-function setup(options: { livePages?: number; loadMs?: number; tailMs?: number; clientCert?: Pick<ClientCert, 'isPending' | 'onPending'> } = {}) {
+function setup(options: { livePages?: number; loadMs?: number; tailMs?: number; clientCert?: Pick<ClientCert, 'isPending' | 'onPending'>; profiles?: NonNullable<ServicePagesDeps['profiles']> & { isGuest(workKey: string, sessionId: string): Promise<boolean> } } = {}) {
   /** Порядок событий: что делали с гостем, CDP и basic-auth. */
   const log: string[] = [];
   const host = fakeHost(log);
@@ -208,6 +208,7 @@ function setup(options: { livePages?: number; loadMs?: number; tailMs?: number; 
     basicAuth,
     ...(options.livePages === undefined ? {} : { livePages: options.livePages }),
     ...(options.loadMs === undefined ? {} : { loadMs: options.loadMs }),
+    ...(options.profiles === undefined ? {} : { profiles: options.profiles }),
   });
   const state = { allowed: true };
   const deps = {
@@ -217,6 +218,7 @@ function setup(options: { livePages?: number; loadMs?: number; tailMs?: number; 
     emulation,
     basicAuth,
     agentWindow,
+    ...(options.profiles === undefined ? {} : { profiles: options.profiles }),
     ...(options.clientCert === undefined ? {} : { clientCert: options.clientCert }),
     agentsAllowed: async () => state.allowed,
     activity: () => undefined,
@@ -1374,5 +1376,38 @@ describe('страница, ждущая человека (доработка 1.
       result: { loaded: withoutWaits, notes: [BASIC_AUTH_HINT] },
     });
     expect(ctx.guest.loadURL.mock.calls).toEqual([[PAGE], [PAGE]]);
+  });
+});
+
+describe('операции агента над панелью гостевой сессии (G46)', () => {
+  /** Все сессии гостевые; ответ известен только после вопроса хосту. */
+  function guestProfiles(fail = false) {
+    const asked = new Set<string>();
+    return {
+      isGuest: vi.fn(async (_work: string, sessionId: string) => {
+        if (fail) throw new Error('works sync not ready');
+        asked.add(sessionId);
+        return true;
+      }),
+      known: (_work: string, sessionId: string) => (asked.has(sessionId) ? true : undefined),
+      session: async () => null,
+    };
+  }
+
+  it.each([false, true])('open, операции страницы и close — отказ с причиной, tabs страницу не показывает (хост молчит: %s)', async (fail) => {
+    const { open, run, host } = setup({ profiles: guestProfiles(fail) });
+    const denied = { ok: false, error: { code: 'access_denied', message: GUEST_PANEL } };
+
+    await expect(open()).resolves.toStrictEqual(denied);
+    expect(stored()).toStrictEqual([]);
+
+    const added = store.add(WORK, OWN, { url: PAGE });
+    if (!added.ok) throw new Error(added.reason);
+    const tab = added.page.agentId;
+    for (const [op, args] of [['snapshot', { tab }], ['screenshot', { tab }], ['navigate', { tab, url: PAGE }], ['cookies', { tab, action: 'list' }], ['close', { tab }]] as const) {
+      await expect(run(op, args), op).resolves.toStrictEqual(denied);
+    }
+    await expect(run('tabs')).resolves.toStrictEqual({ ok: true, result: { tabs: [], notes: [GUEST_PANEL] } });
+    expect(host.create).not.toHaveBeenCalled();
   });
 });

@@ -31,6 +31,29 @@ export function guestInputAllowed(input: { key?: string; code?: string; modifier
   ));
 }
 
+/**
+ * Запреты временной сессии с чужим участником: страницы приглашённого (`guest-profile.ts`) и панель гостевой сессии
+ * (`guest-panel-profiles.ts`). Разрешения, устройства, показ экрана, файловая система и загрузки — отказ. Вернувшаяся
+ * функция снимает слушателей.
+ */
+export function protectGuestSession(ses: Session): () => void {
+  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+  ses.setDevicePermissionHandler(() => false);
+  ses.setDisplayMediaRequestHandler((_request, callback) => callback({}));
+  const download = (event: { preventDefault(): void }, item: { cancel(): void }): void => {
+    event.preventDefault();
+    item.cancel();
+  };
+  const fileAccess = (_event: unknown, _details: unknown, callback: (action: 'allow' | 'deny' | 'tryAgain') => void): void => callback('deny');
+  ses.on('will-download', download);
+  ses.on('file-system-access-restricted', fileAccess);
+  return () => {
+    ses.removeListener('will-download', download);
+    ses.removeListener('file-system-access-restricted', fileAccess);
+  };
+}
+
 /** Только страницы временного профиля: обычная клавиатура браузера остаётся прежней. */
 export function guardGuestPage(contents: WebContents): void {
   contents.setIgnoreMenuShortcuts(true);

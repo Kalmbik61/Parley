@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { session, type WebContents } from 'electron';
 import { AGENT_LIMITS, type GuestBrowserPolicy } from '@parley/protocol';
+import { protectGuestSession } from './guard.js';
 import { guestUrlAllowed, installGuestNetwork } from './guest-network.js';
 import { createInspector, type Inspector } from './inspector.js';
 import { createPageHost, electronShell, type PageHostDeps, type ServicePage } from './page-host.js';
@@ -60,17 +61,7 @@ export async function createGuestProfile(
   if (startUrl === undefined) throw new Error('The guest browser has no start address.');
   if (!urlAllowed(startUrl)) throw new Error(BLOCKED);
   const ses = session.fromPartition(`guest-session:${randomUUID()}`, { cache: false });
-  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  ses.setPermissionCheckHandler(() => false);
-  ses.setDevicePermissionHandler(() => false);
-  ses.setDisplayMediaRequestHandler((_request, callback) => callback({}));
-  const download = (event: { preventDefault(): void }, item: { cancel(): void }): void => {
-    event.preventDefault();
-    item.cancel();
-  };
-  const fileAccess = (_event: unknown, _details: unknown, callback: (action: 'allow' | 'deny' | 'tryAgain') => void): void => callback('deny');
-  ses.on('will-download', download);
-  ses.on('file-system-access-restricted', fileAccess);
+  const unprotect = protectGuestSession(ses);
 
   let removeNetwork: (() => Promise<void>) | undefined;
   let closed = false;
@@ -92,14 +83,9 @@ export async function createGuestProfile(
       const contentsId = c.id;
       contentsById.set(contentsId, c);
       c.once('destroyed', () => contentsById.delete(contentsId));
-      // WebRTC не обходит HTTPS/WSS-прокси прямым UDP или доступом к локальным устройствам.
-      try { c.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); }
-      catch (error) { c.close(); shell.destroy(); throw error; }
       return shell;
     },
     inspector,
-    guest: { session: ses, navigationAllowed: (url) => url === 'about:blank' || urlAllowed(url) },
-    // Значок не нужен зеркалу; отдельного fetch вне сетевой политики нет.
     fetchFavicon: async () => null,
     ...(deps.createMs === undefined ? {} : { createMs: deps.createMs }),
   });
@@ -126,6 +112,7 @@ export async function createGuestProfile(
           void profile.open(address, size).catch(() => { error = 'The guest popup could not be opened.'; });
         },
         favicon: () => {},
+        guest: { session: ses, navigationAllowed: (url) => url === 'about:blank' || urlAllowed(url) },
       });
       if (closed) { native.destroy(); requireOpen(); }
       const c = native.contents;
@@ -232,8 +219,7 @@ export async function createGuestProfile(
         for (const clean of [() => removeNetwork?.(), () => ses.clearStorageData(), () => ses.clearAuthCache(), () => ses.closeAllConnections(), () => ses.clearCache()]) {
           try { await clean(); } catch (error) { errors.push(error); }
         }
-        ses.removeListener('will-download', download);
-        ses.removeListener('file-system-access-restricted', fileAccess);
+        unprotect();
         if (errors.length > 0) throw new AggregateError(errors, 'The guest profile could not be fully cleared.');
       })();
       return disposing;

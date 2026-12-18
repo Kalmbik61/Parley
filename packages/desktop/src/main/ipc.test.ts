@@ -171,6 +171,7 @@ function fakeServicePages() {
     },
     mainWindow: (): WebContents | null => null,
     isPage: vi.fn<(webContentsId: number) => boolean>(() => false),
+    guestSessions: vi.fn<() => Array<{ clearStorageData(): Promise<void>; clearCache(): Promise<void> }>>(() => []),
     removeWork: vi.fn<(workKey: string) => void>(),
     retainWorks: vi.fn<(workKeys: string[]) => void>(),
   };
@@ -2971,6 +2972,27 @@ describe('страницы сервиса: гость моста и раскла
     const found = ipcMain.invoke('browser:find', 20, 'abc', true) as Promise<unknown>;
     page.emit('found-in-page', {}, { requestId: 1, matches: 2, activeMatchOrdinal: 1, finalUpdate: true });
     expect(await found).toEqual({ matches: 2, active: 1 });
+  });
+
+  it('страница панели гостевой сессии: мост пускает её из профиля сессии, clear-data чистит и его; webview этого профиля — отказ', async () => {
+    const profile = { clearStorageData: vi.fn(async () => {}), clearCache: vi.fn(async () => {}) };
+    const page = fakeBrowserContents(20, 'window', profile);
+    const guest = fakeBrowserContents(7, 'webview', profile);
+    const pages = fakeServicePages();
+    pages.isPage.mockImplementation((id) => id === 20);
+    pages.guestSessions.mockReturnValue([profile]);
+    annotate.start.mockClear();
+    const { ipcMain } = setup({ pages, webContents: new Map<number, unknown>([[20, page], [7, guest]]) });
+
+    await ipcMain.invoke('browser:annotate-start', 20);
+    expect(annotate.start).toHaveBeenCalledWith(20);
+    await ipcMain.invoke('browser:zoom', 20, 1);
+    expect(page.setZoomLevel).toHaveBeenCalledWith(2);
+    expect(await codeOf(ipcMain.invoke('browser:annotate-start', 7))).toBe('bad_request');
+
+    await ipcMain.invoke('browser:clear-data');
+    expect(profile.clearStorageData).toHaveBeenCalledTimes(1);
+    expect(profile.clearCache).toHaveBeenCalledTimes(1);
   });
 
   it('open-devtools: страница сервиса — отдельным окном (detach), гость webview — без аргументов', async () => {

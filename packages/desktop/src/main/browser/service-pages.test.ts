@@ -13,10 +13,11 @@ import type { BrowserAgentOpEvent } from '@parley/protocol';
 import type { BrowserOwner } from '../../shared/layout-types.js';
 import { workKey } from '../../shared/work-keys.js';
 import type { PageRecord } from './agent-pages.js';
+import type { BasicAuth } from './basic-auth.js';
 import type { PageHost } from './page-host.js';
 import { desktopPagesPath, openPageStore, type PageStore, type StoredPage } from './page-store.js';
 import type { PageRestart } from './agent-ops.js';
-import { AGENT_SEEN_MS, createServicePages, DEFAULT_PAGE_SIZE, PAGE_LEASE_MS, PAGES_BUSY, pageCrashed, pageEmpty, pageSize, SERVICE_LIVE_PAGES, type ServicePages, type ServicePagesDeps } from './service-pages.js';
+import { AGENT_SEEN_MS, createServicePages, DEFAULT_PAGE_SIZE, GUEST_PANEL, PAGE_LEASE_MS, PAGES_BUSY, pageCrashed, pageEmpty, pageSize, SERVICE_LIVE_PAGES, type ServicePages, type ServicePagesDeps } from './service-pages.js';
 
 const SESSION: BrowserOwner = { kind: 'session', sessionId: 's-01' };
 const OTHER: BrowserOwner = { kind: 'session', sessionId: 's-02' };
@@ -1648,5 +1649,61 @@ describe('реестр сервиса: состояние страницы дл�
     host.create.mock.calls[0]![0].favicon(ICON);
     expect(changed).not.toHaveBeenCalled();
     expect(pages.stateOf(WORK, page.id)).toStrictEqual({ ...EMPTY, webContentsId: 101 });
+  });
+});
+
+describe('реестр сервиса: панель гостевой сессии (G46)', () => {
+  const profile = {} as import('electron').Session;
+  /** s-01 — гостевая сессия, остальные — обычные. */
+  const profiles = (): NonNullable<ServicePagesDeps['profiles']> => {
+    const asked = new Set<string>();
+    return {
+      session: vi.fn(async (_work: string, sessionId: string) => {
+        asked.add(sessionId);
+        return sessionId === 's-01' ? profile : null;
+      }),
+      known: (_work, sessionId) => (asked.has(sessionId) ? sessionId === 's-01' : undefined),
+    };
+  };
+  const revive = async (pages: ServicePages, page: StoredPage): Promise<void> => pages.ensureLive(pages.record(WORK, page.id)!, signal());
+
+  it('гость панели гостевой сессии создаётся в её профиле и без basic-auth; обычной сессии и комнаты — в обычном разделе', async () => {
+    const claimPage = vi.fn<BasicAuth['claimPage']>();
+    const source = profiles();
+    const { pages, host } = setup({ profiles: source, basicAuth: { claimPage } });
+    await revive(pages, added(SESSION));
+    await revive(pages, added(OTHER));
+    await revive(pages, added(ROOM));
+
+    const [guestPage, ordinary, room] = host.create.mock.calls.map(([options]) => options.guest);
+    expect(guestPage?.session).toBe(profile);
+    expect(ordinary).toBeUndefined();
+    expect(room).toBeUndefined();
+    expect(source.session).toHaveBeenCalledTimes(2);
+    expect(claimPage).toHaveBeenCalledTimes(2);
+  });
+
+  it('профиль не дался — гостя нет вовсе, а не гость в обычном разделе', async () => {
+    const { pages, host } = setup({ profiles: { session: async () => { throw new Error('works sync not ready'); }, known: () => undefined } });
+    await expect(revive(pages, added(SESSION))).rejects.toThrow('works sync not ready');
+    expect(host.create).not.toHaveBeenCalled();
+  });
+
+  it('агенту панель закрыта с причиной: pageOf отказывает, listed не показывает и говорит почему; комната доступна', async () => {
+    const { pages } = setup({ profiles: profiles() });
+    const own = added(SESSION);
+    const room = added(ROOM);
+    await revive(pages, own);
+    const both = request([SESSION, ROOM]);
+
+    expect(() => pages.pageOf(both, own.agentId)).toThrow(expect.objectContaining({ code: 'access_denied', message: GUEST_PANEL }));
+    expect(pages.listed(both)).toMatchObject({ records: [{ agentId: room.agentId }], note: GUEST_PANEL });
+    expect(pages.isGuestPanel(WORK, ROOM)).toBe(false);
+  });
+
+  it('про сессию ещё не спрашивали — агенту её панель тоже закрыта', () => {
+    const { pages } = setup({ profiles: profiles() });
+    const own = added(SESSION);
+    expect(() => pages.pageOf(request(), own.agentId)).toThrow(expect.objectContaining({ code: 'access_denied' }));
   });
 });

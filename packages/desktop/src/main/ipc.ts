@@ -320,7 +320,7 @@ export interface RegisterIpcOptions {
   answerClose: (sender: WebContents, answer: CloseAnswer) => void;
   /** Мост встроенного браузера (кусок 9.1, спека 12.5). */
   browser: {
-    /** webContents.fromId(id) ?? null; мост пускает только живого гостя webview раздела BROWSER_PARTITION. */
+    /** webContents.fromId(id) ?? null; мост пускает только живого гостя раздела BROWSER_PARTITION или панели гостевой сессии. */
     fromId(id: number): WebContents | null;
     /** Сессия раздела BROWSER_PARTITION: clearData и сверка раздела гостя. */
     session: Pick<Session, 'clearStorageData' | 'clearCache'>;
@@ -351,6 +351,8 @@ export interface RegisterIpcOptions {
       mainWindow(): WebContents | null;
       /** Гость — страница сервиса из реестра: такого мост `browser:*` пускает наравне с `<webview>`. */
       isPage(webContentsId: number): boolean;
+      /** Живые профили панелей гостевых сессий: их страницы мост пускает, а clear-data чистит. */
+      guestSessions(): ReadonlyArray<Pick<Session, 'clearStorageData' | 'clearCache'>>;
       /** Работа удалена вместе с раскладкой: её страницы забываются. */
       removeWork(workKey: string): void;
       /** Остаются страницы только этих работ. */
@@ -480,17 +482,17 @@ function pageArea(value: unknown): { width: number; height: number } | null {
 const FIND_TIMEOUT_MS = 2000;
 
 /**
- * Гость моста `browser:*`: целый id, живой, тип `webview` или страница сервиса из реестра, раздел — наша сессия. Иначе
- * `bad_request`: DevTools главного окна и гостя чужого раздела рендерер не откроет.
+ * Гость моста `browser:*`: целый id, живой, тип `webview` или страница сервиса из реестра, раздел — наша сессия, а у
+ * страницы сервиса — ещё и профиль панели гостевой сессии. Иначе `bad_request`: DevTools главного окна и гостя чужого
+ * раздела рендерер не откроет.
  */
 function browserGuest(browser: RegisterIpcOptions['browser'], id: unknown): WebContents {
   const contents = Number.isInteger(id) ? browser.fromId(id as number) : null;
-  if (
-    contents === null ||
-    contents.isDestroyed() ||
-    (contents.getType() !== 'webview' && browser.pages?.isPage(contents.id) !== true) ||
-    contents.session !== (browser.session as unknown)
-  ) {
+  if (contents === null || contents.isDestroyed()) throw new HostError('bad_request', `not a browser guest: ${String(id)}`);
+  const page = browser.pages?.isPage(contents.id) === true;
+  const ownProfile =
+    contents.session === (browser.session as unknown) || (page && (browser.pages?.guestSessions() as readonly unknown[]).includes(contents.session));
+  if ((contents.getType() !== 'webview' && !page) || !ownProfile) {
     throw new HostError('bad_request', `not a browser guest: ${String(id)}`);
   }
   return contents;
@@ -1150,8 +1152,10 @@ export function registerIpc(options: RegisterIpcOptions): void {
   ipcMain.handle(
     'browser:clear-data',
     withIpcError(async () => {
-      await browser.session.clearStorageData();
-      await browser.session.clearCache();
+      for (const profile of [browser.session, ...(browser.pages?.guestSessions() ?? [])]) {
+        await profile.clearStorageData();
+        await profile.clearCache();
+      }
       // Выборы клиентского сертификата «для сайта» (файл main): стираются вместе с данными раздела. Выбор, на который Chromium
       // уже ответил в этом запуске, он помнит до перезапуска — сбросить его нельзя.
       await browser.clientCert.clear();
