@@ -587,8 +587,11 @@ export function onMapWritten(listener: (event: MapWrittenEvent) => void): () => 
   };
 }
 
-/** Слушатель, который бросил, уже записанного не откатывает: падение писателя заставило бы вызывающего повторить мутацию. */
-function emitMapWritten(event: MapWrittenEvent): void {
+/**
+ * Слушатель, который бросил, уже записанного не откатывает: падение писателя заставило бы вызывающего повторить мутацию.
+ * Наружу — для записей этого процесса мимо `updateMap` (гостевые таблицы): опрос `data_version` их не видит.
+ */
+export function emitMapWritten(event: MapWrittenEvent): void {
   for (const listener of [...writeListeners]) {
     try {
       listener(event);

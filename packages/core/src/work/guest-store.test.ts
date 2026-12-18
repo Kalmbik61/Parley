@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { closeWorkDb, workDb, WORK_DB_FILE } from './db.js';
 import { addSession } from './map.js';
-import { createWork, readMap, updateMap, insertMigratedMap, deleteWorkFiles, workPaths } from './store.js';
+import { createWork, readMap, updateMap, insertMigratedMap, deleteWorkFiles, workPaths, onMapWritten, type MapWrittenEvent } from './store.js';
 import { deleteSession } from './launch.js';
 import { createGuestStore, registerPreparedGuestSession, findGuestSession, findGuestAdmission, listBoundGuestRoutes } from './guest-store.js';
 
@@ -244,6 +244,23 @@ it('separates create and replacement, rejects ordinary forged map flags and vali
   expect(store.bind(second, key).firstBinding).toBe(false);
   expect(() => store.issue(invitation(), 'replace')).toThrow();
   expect(() => store.bind(second, otherKey)).toThrow('key-denied');
+});
+
+it('reports every guest state change of this process to map subscribers, and nothing else', () => {
+  const events: MapWrittenEvent[] = [];
+  const off = onMapWritten(event => { events.push(event); });
+  try {
+    const { store } = setup();
+    expect(events).toHaveLength(1);
+    store.issue(invitation());
+    expect(events).toHaveLength(2);
+    store.append(ownerMessage('private'));
+    expect(events).toHaveLength(2);
+    store.revoke();
+    expect(events).toHaveLength(3);
+    expect(events[2]).toMatchObject({ projectPath: ref.projectPath, workId: ref.workId, prevVersion: events[1]!.version });
+    expect(events[2]!.version).toBeGreaterThan(events[1]!.version);
+  } finally { off(); }
 });
 
 it('checks all admission fields, key encoding, revoke and expiration at commit; rolls bind back', () => {

@@ -2,7 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { SQLInputValue } from 'node:sqlite';
 import { workDb } from './db.js';
-import { readTransaction } from './store.js';
+import { emitMapWritten, readTransaction } from './store.js';
 import type { WorkSession } from './types.js';
 
 export interface GuestSessionTarget { projectPath: string; workId: string; sessionId: string }
@@ -60,11 +60,23 @@ interface GuestOperation {
   resume?: { copyId: string; session: Pick<WorkSession, 'guestLaunch' | 'workspace' | 'lifecycle'>; snapshot: GuestRoundSnapshot };
 }
 
+const workVersion = (projectPath: string, workId: string) => workDb()
+  .prepare('SELECT version, incarnation FROM works WHERE project_path = ? AND id = ?').get(projectPath, workId) as { version: number; incarnation: number } | undefined;
+
+/** Триггер гостевого состояния поднял версию работы внутри транзакции — после коммита о ней узнают подписчики. */
+function announce(projectPath: string, workId: string, before: ReturnType<typeof workVersion>, after: ReturnType<typeof workVersion>): void {
+  if (!before || !after || after.version === before.version) return;
+  emitMapWritten({ projectPath, workId, version: after.version, incarnation: after.incarnation, prevVersion: before.version });
+}
+
 /** G08 calls this only after preparing its isolated session. A map flag alone never grants admission. */
 export function registerPreparedGuestSession(target: GuestSessionTarget, recovery?: { instanceId: string; session: WorkSession }): GuestSessionRef {
   const db = workDb();
   db.exec('BEGIN IMMEDIATE');
+  let before: ReturnType<typeof workVersion>, after: ReturnType<typeof workVersion>;
+  let instanceId: string;
   try {
+    before = workVersion(target.projectPath, target.workId);
     const exists = db.prepare("SELECT json FROM entries WHERE project_path = ? AND work_id = ? AND kind = 'session' AND key = ?")
       .get(target.projectPath, target.workId, target.sessionId);
     if (!exists) fail('session-missing');
@@ -79,13 +91,15 @@ export function registerPreparedGuestSession(target: GuestSessionTarget, recover
         .get(current.guestLaunch.copyId, target.projectPath, target.workId, target.sessionId);
       if (duplicate) fail('copy-conflict');
     }
-    const instanceId = recovery?.instanceId ?? randomUUID();
+    instanceId = recovery?.instanceId ?? randomUUID();
     const result: GuestResult = recovery ? { state: 'none', preparedRecovery: true } : { state: 'none' };
     db.prepare('INSERT INTO guest_sessions(instance_id, project_path, work_id, session_id, state, result_json) VALUES (?, ?, ?, ?, ?, ?)')
       .run(instanceId, target.projectPath, target.workId, target.sessionId, recovery ? 'closed' : 'prepared', JSON.stringify(result));
+    after = workVersion(target.projectPath, target.workId);
     db.exec('COMMIT');
-    return { ...target, instanceId };
   } catch (error) { db.exec('ROLLBACK'); throw error; }
+  announce(target.projectPath, target.workId, before, after);
+  return { ...target, instanceId };
 }
 
 /** Full owner ref resolves only an explicitly prepared current instance. */
@@ -125,8 +139,13 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
   const atomic = <T>(body: () => T, beforeCommit?: () => void): T => {
     // Refuse nesting: success must mean that the admission passed at the actual commit boundary.
     db.exec('BEGIN IMMEDIATE');
-    try { session(); const value = body(); beforeCommit?.(); db.exec('COMMIT'); return value; }
-    catch (error) { db.exec('ROLLBACK'); throw error; }
+    let value: T, before: ReturnType<typeof workVersion>, after: ReturnType<typeof workVersion>;
+    try {
+      session(); before = workVersion(ref.projectPath, ref.workId); value = body(); beforeCommit?.();
+      after = workVersion(ref.projectPath, ref.workId); db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    announce(ref.projectPath, ref.workId, before, after);
+    return value;
   };
   const currentAdmission = (): GuestAdmission | null => {
     session();
