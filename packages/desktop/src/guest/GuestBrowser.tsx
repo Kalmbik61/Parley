@@ -50,6 +50,8 @@ const words = {
 const same = (a: { pageId: string; geometryId: string } | null, b: { pageId: string; geometryId: string } | null) => !!a && !!b && a.pageId === b.pageId && a.geometryId === b.geometryId;
 const dimension = (n: number) => Math.max(1, Math.min(4096, Math.round(n)));
 const basicMoveInterval = 100;
+// Every command costs several Host checks on its way to the page; an unmerged trackpad stream closes the connection.
+const wheelInterval = 50;
 
 /** Guest input uses the displayed CSS geometry; Desktop's Mac window shortcuts stay in MirrorPage. */
 export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
@@ -78,6 +80,11 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
   const [hover, setHover] = useState<HoverRect | null>(null);
   const movement = useRef<{ seq: number; epoch: number; flight: { command: Move; epoch: number } | null; pending: Omit<Move, 'seq'> | null; point: { x: number; y: number } | null; rect: HoverRect | null }>({ seq: 0, epoch: 0, flight: null, pending: null, point: null, rect: null });
   const basicMove = useRef<{ position: { x: number; y: number } | null; sentAt: number; timer: ReturnType<typeof setTimeout> | null }>({ position: null, sentAt: 0, timer: null });
+  const wheel = useRef<{ pending: { pageId: string; geometryId: string; x: number; y: number; dx: number; dy: number } | null; sentAt: number; timer: ReturnType<typeof setTimeout> | null }>({ pending: null, sentAt: 0, timer: null });
+  const cancelWheel = () => {
+    if (wheel.current.timer !== null) clearTimeout(wheel.current.timer);
+    wheel.current.timer = null; wheel.current.pending = null;
+  };
   const showHover = (rect: HoverRect | null) => { movement.current.rect = rect; setHover(rect); };
   const cancelBasicMove = () => {
     if (basicMove.current.timer !== null) clearTimeout(basicMove.current.timer);
@@ -139,7 +146,21 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     if (delay === 0) flushBasicMove();
     else basicMove.current.timer = setTimeout(flushBasicMove, delay);
   };
+  const flushWheel = () => {
+    const queue = wheel.current, pending = queue.pending;
+    if (queue.timer !== null || !pending) return;
+    const delay = wheelInterval - (Date.now() - queue.sentAt);
+    if (delay > 0) { queue.timer = setTimeout(() => { queue.timer = null; flushWheel(); }, delay); return; }
+    if (!same(live.current.page, pending)) { queue.pending = null; return; }
+    const clamp = (value: number) => Math.max(-4096, Math.min(4096, value));
+    const deltaX = clamp(pending.dx), deltaY = clamp(pending.dy);
+    queue.sentAt = Date.now();
+    queue.pending = pending.dx === deltaX && pending.dy === deltaY ? null : { ...pending, dx: pending.dx - deltaX, dy: pending.dy - deltaY };
+    input({ kind: 'wheel', x: pending.x, y: pending.y, deltaX, deltaY });
+    flushWheel();
+  };
   const reset = () => {
+    cancelWheel();
     invalidateMovement();
     input({ kind: 'reset' }); touches.current.clear(); pointers.current.clear(); heldKeys.current.clear();
     composing.current = false; compositionEnd.current = null;
@@ -237,7 +258,7 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     if (!shown) { pendingGeometry.current = null; setGeometryChanging(false); }
     if (available) send({ type: 'browser.visibility', visible: shown });
     return () => {
-      cancelBasicMove();
+      cancelBasicMove(); cancelWheel();
       if (available) {
         if (page) send({ type: 'browser.input', pageId: page.pageId, geometryId: page.geometryId, action: { kind: 'reset' } });
         send({ type: 'browser.visibility', visible: false });
@@ -246,7 +267,7 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     };
   }, [adapter, available, shown, connection.connectionId]);
   useEffect(() => {
-    invalidateMovement(); setPickMode(null);
+    cancelWheel(); invalidateMovement(); setPickMode(null);
     // An invalidated surface may never acknowledge its old movement. Sequences stay monotonic.
     movement.current.flight = null;
     touches.current.clear(); pointers.current.clear(); heldKeys.current.clear(); composing.current = false; compositionEnd.current = null;
@@ -290,15 +311,19 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
   useEffect(() => {
     const target = canvas.current;
     if (!target) return;
-    const wheel = (event: WheelEvent) => {
+    const onWheel = (event: WheelEvent) => {
       const position = point(event); if (!position || event.ctrlKey || event.metaKey || event.altKey) return;
       event.preventDefault();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? live.current.displayed!.frame.height : 1;
-      const delta = (value: number) => Math.max(-4096, Math.min(4096, value * unit));
-      input({ kind: 'wheel', ...position, deltaX: delta(event.deltaX), deltaY: delta(event.deltaY) });
+      const current = live.current.page;
+      if (!current || live.current.selecting) return;
+      invalidateMovement();
+      const previous = same(wheel.current.pending, current) ? wheel.current.pending : null;
+      wheel.current.pending = { pageId: current.pageId, geometryId: current.geometryId, ...position, dx: (previous?.dx ?? 0) + event.deltaX * unit, dy: (previous?.dy ?? 0) + event.deltaY * unit };
+      flushWheel();
     };
-    target.addEventListener('wheel', wheel, { passive: false });
-    return () => target.removeEventListener('wheel', wheel);
+    target.addEventListener('wheel', onWheel, { passive: false });
+    return () => target.removeEventListener('wheel', onWheel);
   }, [adapter, available]);
   useEffect(() => {
     const target = keyboard.current; if (!target) return;

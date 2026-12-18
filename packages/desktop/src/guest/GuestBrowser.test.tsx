@@ -699,3 +699,48 @@ it('keeps touch input unchanged in basic mode', async () => {
   fireEvent.pointerMove(canvas, { clientX: 30, clientY: 50, buttons: 1, pointerId: 45, pointerType: 'touch' });
   expect(f.messages().at(-1)).toEqual({ type: 'browser.input', pageId: page.pageId, geometryId: page.geometryId, action: { kind: 'touch', phase: 'move', points: [{ id: 0, x: 30, y: 50 }] } });
 });
+
+const wheels = (f: Awaited<ReturnType<typeof shown>>) => f.messages().flatMap(m => m.type === 'browser.input' && m.action.kind === 'wheel' ? [m.action] : []);
+
+it('coalesces a wheel stream to one command per 50 ms, keeping the whole distance at the last point', async () => {
+  vi.useFakeTimers();
+  try {
+    const f = await shown(), canvas = mouseCanvas();
+    for (let i = 0; i < 200; i++) {
+      fireEvent.wheel(canvas, { clientX: 100 + (i === 199 ? 10 : 0), clientY: 100, deltaX: 1, deltaY: 3 });
+      act(() => vi.advanceTimersByTime(5));
+    }
+    act(() => vi.advanceTimersByTime(100));
+    expect(wheels(f).length).toBeLessThanOrEqual(21);
+    expect(wheels(f).reduce((sum, a) => sum + a.deltaX, 0)).toBe(200);
+    expect(wheels(f).reduce((sum, a) => sum + a.deltaY, 0)).toBe(600);
+    expect(wheels(f).at(-1)).toMatchObject({ x: 180 });
+  } finally { vi.useRealTimers(); }
+});
+
+it('limits one wheel command to 4096 per axis and sends the rest later', async () => {
+  vi.useFakeTimers();
+  try {
+    const f = await shown(), canvas = mouseCanvas();
+    for (let i = 0; i < 4; i++) fireEvent.wheel(canvas, { clientX: 100, clientY: 100, deltaY: -3000 });
+    act(() => vi.advanceTimersByTime(500));
+    expect(wheels(f).map(a => a.deltaY)).toEqual([-3000, -4096, -4096, -808]);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['blur', 'geometry', 'page', 'hide', 'select', 'unmount'])('discards the accumulated wheel distance on %s', async boundary => {
+  vi.useFakeTimers();
+  try {
+    const f = await shown(), canvas = mouseCanvas();
+    fireEvent.wheel(canvas, { clientX: 100, clientY: 100, deltaY: 10 });
+    fireEvent.wheel(canvas, { clientX: 100, clientY: 100, deltaY: 20 });
+    if (boundary === 'blur') fireEvent.blur(window);
+    if (boundary === 'geometry') f.pages([{ ...page, geometryId: 'geometry_two' }]);
+    if (boundary === 'page') f.pages([{ ...page, pageId: 'page_two' }], 'page_two');
+    if (boundary === 'hide') f.show(false);
+    if (boundary === 'select') fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    if (boundary === 'unmount') f.unmount();
+    act(() => vi.advanceTimersByTime(500));
+    expect(wheels(f).map(a => a.deltaY)).toEqual([10]);
+  } finally { vi.useRealTimers(); }
+});

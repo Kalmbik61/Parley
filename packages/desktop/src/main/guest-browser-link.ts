@@ -31,6 +31,9 @@ type Entry = {
   timer: NodeJS.Timeout;
 };
 
+const droppable = (message: GuestBrowserCommand) => message.type === 'browser.move'
+  || message.type === 'browser.input' && (message.action.kind === 'wheel' || message.action.kind === 'pointer' && message.action.phase === 'move');
+
 /** Main-only link. No renderer IPC, phone control handlers or Desktop broadcasts enter this path. */
 export function createGuestBrowserLink(options: Options) {
   const paths = guestBrowserLocalPaths(options.dir);
@@ -150,8 +153,16 @@ export function createGuestBrowserLink(options: Options) {
           if (entry) closeEntry(entry, false);
         } else if (packet.type === 'command') {
           const entry = entries.get(packet.id);
-          if (entry) enqueue(entry, Buffer.byteLength(JSON.stringify(packet.message)), async () => {
-            if (await verify(entry)) await entry.presenter?.command(packet.message as GuestBrowserCommand);
+          if (!entry) return;
+          const message = packet.message as GuestBrowserCommand;
+          // A backlog of continuous input loses that input, not the whole browser access.
+          if (entry.tasks.length >= 32 && droppable(message)) {
+            // The guest waits for this answer before sending the next movement. It only echoes its own request.
+            if (message.type === 'browser.move') wire?.send({ type: 'event', id: packet.id, message: { type: 'browser.moved', pageId: message.pageId, geometryId: message.geometryId, seq: message.seq, rect: null } });
+            return;
+          }
+          enqueue(entry, Buffer.byteLength(JSON.stringify(message)), async () => {
+            if (await verify(entry)) await entry.presenter?.command(message);
           });
         } else connection.close();
       });

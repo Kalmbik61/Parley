@@ -148,6 +148,32 @@ it('bounds queued commands while profile creation is pending', async () => {
   expect(page.command).not.toHaveBeenCalled();
 });
 
+it('drops wheel and movement while the presenter is busy instead of closing access', async () => {
+  const page = presenter();
+  let release!: () => void;
+  page.command.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+  await connect({ createPresenter: async () => page });
+  const receiver = sink();
+  const channel = bus.attach(grant(), receiver);
+  const target = { pageId: 'page_one', geometryId: 'geometry_one' };
+  channel.command({ type: 'browser.visibility', visible: true });
+  await vi.waitFor(() => expect(page.command).toHaveBeenCalledOnce());
+  for (let i = 0; i < 500; i++) {
+    const kind = i % 3;
+    channel.command(kind === 0 ? { type: 'browser.input', ...target, action: { kind: 'wheel', x: 1, y: 1, deltaX: 0, deltaY: 10 } }
+      : kind === 1 ? { type: 'browser.input', ...target, action: { kind: 'pointer', phase: 'move', x: 1, y: 1, button: 0 } }
+      : { type: 'browser.move', ...target, seq: i, x: 1, y: 1, inspect: false });
+  }
+  channel.command({ type: 'browser.input', ...target, action: { kind: 'text', text: 'kept' } });
+  // A dropped browser.move is still answered, otherwise the guest never sends the next one.
+  await vi.waitFor(() => expect(receiver.event).toHaveBeenCalledWith({ type: 'browser.moved', ...target, seq: 497, rect: null }));
+  release();
+  await vi.waitFor(() => expect(page.command).toHaveBeenCalledWith({ type: 'browser.input', ...target, action: { kind: 'text', text: 'kept' } }));
+  expect(receiver.closed).not.toHaveBeenCalled();
+  expect(page.dispose).not.toHaveBeenCalled();
+  expect(page.command.mock.calls.length).toBeLessThanOrEqual(40);
+});
+
 it('refuses to deliver pixels after Host revokes a previously verified grant', async () => {
   let allowed = true;
   let emitFrame!: Parameters<NonNullable<Parameters<typeof createGuestBrowserLink>[0]['createPresenter']>>[0]['frame'];
