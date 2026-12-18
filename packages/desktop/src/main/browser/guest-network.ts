@@ -3,7 +3,7 @@ import {
   guestBrowserAllowsUrl, guestBrowserPolicySchema, parseGuestSiteAddress,
   type GuestBrowserPolicy,
 } from '@parley/protocol';
-import { startOwnProxy, type GuestProxyAccess } from '@parley/host';
+import { startOwnProxy, type GuestProxyAccess } from '@parley/host/own-proxy';
 import { hasGuestPeer } from './guard.js';
 
 /** Сколько ждём ухода воркеров после `about:blank`. */

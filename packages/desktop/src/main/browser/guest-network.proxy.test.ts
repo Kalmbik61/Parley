@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { startOwnProxy } from '../../../../host/src/own-sandbox/proxy.js';
 import { createGuestCage, installGuestNetwork } from './guest-network.js';
 
-vi.mock('@parley/host', () => import('../../../../host/src/own-sandbox/proxy.js'));
+vi.mock('@parley/host/own-proxy', () => import('../../../../host/src/own-sandbox/proxy.js'));
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {

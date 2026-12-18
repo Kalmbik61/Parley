@@ -4,6 +4,12 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## 0.45.1
+
+### Fixed
+
+- **Parley starts again after the update to 0.45.0.** On launch, 0.45.0 stopped with "A JavaScript error occurred in the main process" and `Cannot find package '@parley/host'`, so the window never opened. If you installed 0.45.0, the app cannot update itself: download this version from GitHub Releases and replace Parley in Applications. Your works, sessions and settings are not affected.
+
 ## 0.45.0
 
 ### Added

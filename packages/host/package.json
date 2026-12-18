@@ -1,13 +1,14 @@
 {
   "name": "@parley/host",
-  "version": "0.45.0",
+  "version": "0.45.1",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": "./dist/index.js",
-    "./main": "./dist/main.js"
+    "./main": "./dist/main.js",
+    "./own-proxy": "./dist/own-sandbox/proxy.js"
   },
   "bin": {
     "parley-host": "./dist/main.js"

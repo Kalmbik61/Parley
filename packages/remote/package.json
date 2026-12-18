@@ -1,13 +1,14 @@
 {
   "name": "@parley/remote",
-  "version": "0.45.0",
+  "version": "0.45.1",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": "./dist/index.js",
-    "./main": "./dist/main.js"
+    "./main": "./dist/main.js",
+    "./config": "./dist/config.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

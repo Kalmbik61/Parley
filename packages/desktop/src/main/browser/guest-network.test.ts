@@ -5,7 +5,7 @@ import { createGuestCage, guestProxyAccess, guestUrlAllowed, installGuestNetwork
 import { hasGuestPeer } from './guard.js';
 
 // Use the real proxy source until the coordinator rebuilds the Host export.
-vi.mock('@parley/host', () => import('../../../../host/src/own-sandbox/proxy.js'));
+vi.mock('@parley/host/own-proxy', () => import('../../../../host/src/own-sandbox/proxy.js'));
 vi.mock('./guard.js', () => ({ hasGuestPeer: vi.fn(() => false) }));
 
 const POLICY: GuestBrowserPolicy = {

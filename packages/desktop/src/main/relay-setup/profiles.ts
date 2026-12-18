@@ -3,7 +3,7 @@ import { open } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { isValidRelayHost } from '@parley/protocol/remote';
-import { remoteConfigSchema } from '@parley/remote';
+import { remoteConfigSchema } from '@parley/remote/config';
 import type { RelayConnection } from '../../shared/relay-setup-types.js';
 import { createFileQueue, writeAtomic } from '../atomic-file.js';
 import { isGuestOrigin, validateInput } from './input.js';
