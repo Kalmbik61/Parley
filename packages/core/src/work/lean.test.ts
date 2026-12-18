@@ -132,15 +132,21 @@ describe('флаги и окружение lean', () => {
     expect(CLAUDE_LEAN_ENV).toEqual({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
   });
 
-  it('Codex: пара -c на каждый сервер, кроме parley', () => {
+  it('Codex: пара -c на каждый сервер, кроме parley, и отключение приложений и плагинов даже без серверов', () => {
     expect(codexLeanFlags(['chrome-devtools', 'parley', 'nx-mcp'])).toEqual([
       '-c', 'mcp_servers.chrome-devtools.enabled=false',
       '-c', 'mcp_servers.nx-mcp.enabled=false',
+      '-c', 'features.apps=false',
+      '-c', 'features.plugins=false',
     ]);
-    expect(codexLeanFlags([])).toEqual([]);
+    expect(codexLeanFlags([])).toEqual(['-c', 'features.apps=false', '-c', 'features.plugins=false']);
   });
 
   it('Codex: id не из простых ключей TOML пропускается, сервер остаётся включённым', () => {
-    expect(codexLeanFlags(['my.server', 'a b', 'ok_1-x'])).toEqual(['-c', 'mcp_servers.ok_1-x.enabled=false']);
+    expect(codexLeanFlags(['my.server', 'a b', 'ok_1-x'])).toEqual([
+      '-c', 'mcp_servers.ok_1-x.enabled=false',
+      '-c', 'features.apps=false',
+      '-c', 'features.plugins=false',
+    ]);
   });
 });

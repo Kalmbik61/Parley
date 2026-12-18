@@ -64,6 +64,7 @@ function opencodeBranches(file: string): Array<string | null> {
  * The chosen branch per call site. OpenCode is neutral at most sites (no Claude hooks, no inline mail, no `/compact`, typed like a
  * plain terminal); the feed polls its own server (O8), so the feed sites that serve Qwen's polled feed name `true` for it. `log-index` gives it its own key so its
  * native id never evicts another family's.
+ * Lean OpenCode launch names `true`, because only OpenCode needs the server names from the host.
  */
 const SITES: Record<string, string[]> = {
   'core/src/work/agents.ts': ['null'],
@@ -80,7 +81,7 @@ const SITES: Record<string, string[]> = {
   'host/src/wake/wake-service.ts': ["'opencode'", 'false'],
   'host/src/hooks/inline-mail.ts': ['true'],
   'host/src/hooks/hook-server.ts': ['NO_EVENTS'],
-  'host/src/sessions/sessions-service.ts': ['null', 'false', 'false', 'false', 'false', 'false'],
+  'host/src/sessions/sessions-service.ts': ['null', 'false', 'false', 'false', 'true', 'false', 'false'],
   'host/src/feed/feed-service.ts': ['true', 'false', 'null', 'false', '() => seedOpencode(feed, foreground)', 'false', 'false', 'true', 'true', 'false', 'true', 'true'],
 };
 

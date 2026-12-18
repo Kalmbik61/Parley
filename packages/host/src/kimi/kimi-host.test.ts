@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { KIMI_LAUNCH_MODES_FEATURE, KIMI_PTY_GENERATION_FEATURE, KIMI_SHARED_TERMINAL_FEATURE, type MethodName, type Params, type Result } from '@parley/protocol';
@@ -94,6 +95,25 @@ it('starts native and keeps one PTY across compatibility view calls', async () =
   const json = await readFile(path.join(data, 'mcp.json'), 'utf8');
   expect(JSON.parse(json)).toMatchObject({ mcpServers: { parley: { args: expect.arrayContaining(['--kimi-native']) } } });
   expect(json).not.toMatch(/TOKEN|CAPABILITY|WORK_DIR|SESSION_ID/);
+}, 15_000);
+
+it('lean: the process gets the overlay home while the binding and registration stay on the real home', async () => {
+  const { projectPath, data, trace } = await setup();
+  const { ref } = await call('sessions.create', { ...input(projectPath), lean: true, kimiPermissionMode: 'auto' });
+  const launch = () => readFile(trace, 'utf8').then(text => text.trim().split('\n').map(line => JSON.parse(line)));
+  const overlay = path.join(home!, 'kimi-lean', createHash('sha256').update(await realpath(data)).digest('hex').slice(0, 16));
+  await expect.poll(launch, { timeout: 5000 }).toMatchObject([{ args: ['--auto'], cwd: await realpath(projectPath), home: overlay }]);
+  const session = async () => (await readMap(ref.projectPath, ref.workId)).sessions.find(item => item.id === ref.sessionId);
+  // Привязка — на настоящем доме (решение 3).
+  expect((await session())?.kimiNativeBinding?.home).toBe(await realpath(data));
+  // Надстройка: ссылки на настоящий дом и `mcp.json` ровно с одним `parley`.
+  expect(await realpath(path.join(overlay, 'config.toml'))).toBe(await realpath(path.join(data, 'config.toml')));
+  const overlayMcp = JSON.parse(await readFile(path.join(overlay, 'mcp.json'), 'utf8'));
+  expect(Object.keys(overlayMcp.mcpServers)).toEqual(['parley']);
+  expect(overlayMcp).toMatchObject({ mcpServers: { parley: { args: expect.arrayContaining(['--kimi-native']) } } });
+  // Регистрация по-прежнему пишет в настоящий дом, его записи целы.
+  const realMcp = JSON.parse(await readFile(path.join(data, 'mcp.json'), 'utf8'));
+  expect(realMcp).toMatchObject({ mcpServers: { parley: { args: expect.arrayContaining(['--kimi-native']) } } });
 }, 15_000);
 
 it('rejects non-Kimi and invalid wire preferences', async () => {

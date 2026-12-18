@@ -45,6 +45,23 @@ it('prepares one private native Terminal with the same profile and scoped MCP', 
   await expect(access(home)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+it('lean: disables Cursor-compatible MCP configs without touching the Claude-compatible ones', async () => {
+  const terminal = await prepareGrokTerminal({ ...input, lean: true });
+  try {
+    expect(terminal.launch.env.GROK_CURSOR_MCPS_ENABLED).toBe('0');
+    // `GROK_CLAUDE_MCPS_ENABLED=0` would cut the private `.claude.json` — the only route of `parley`.
+    expect(terminal.launch.env.GROK_CLAUDE_MCPS_ENABLED).toBeUndefined();
+  } finally {
+    await terminal.dispose();
+  }
+  const plain = await prepareGrokTerminal(input);
+  try {
+    expect(plain.launch.env.GROK_CURSOR_MCPS_ENABLED).toBeUndefined();
+  } finally {
+    await plain.dispose();
+  }
+});
+
 it('passes a new conversation id on the leader socket instead of --resume', async () => {
   const sessionId = '11111111-1111-4111-8111-111111111111';
   const terminal = await prepareGrokTerminal({ ...input, bind: 'new', sessionId });

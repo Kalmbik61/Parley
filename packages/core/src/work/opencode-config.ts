@@ -39,7 +39,7 @@ export interface OpencodePermission {
 }
 
 export interface OpencodeConfig {
-  mcp: Record<string, { type: 'local'; command: string[]; environment: Record<string, string> } | { enabled: false }>;
+  mcp: Record<string, { type: 'local'; command: string[]; environment: Record<string, string> } | { type: 'local'; command: string[]; enabled: false }>;
   /** Ordered, the last match wins. */
   permissions: OpencodePermission[];
   model?: string;
@@ -85,7 +85,10 @@ export function buildOpencodeConfig({ mcp, disableMcpServers, readOnly = false, 
   }
   return {
     mcp: {
-      ...Object.fromEntries((disableMcpServers ?? []).map((id) => [id, { enabled: false as const }])),
+      // A bare `{ enabled: false }` without `type` and `command` is ignored by OpenCode 2.4.6 and the server starts.
+      ...Object.fromEntries((disableMcpServers ?? [])
+        .filter((id) => id !== MCP_SERVER_NAME)
+        .map((id) => [id, { type: 'local' as const, command: ['parley-lean-disabled'], enabled: false as const }])),
       [MCP_SERVER_NAME]: { type: 'local', command, environment: { ...server.env } },
     },
     permissions: opencodePermissions(readOnly),

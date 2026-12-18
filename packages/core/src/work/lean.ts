@@ -6,7 +6,8 @@
  * - Claude Code, GLM: `--strict-mcp-config` оставляет только сервер из `--mcp-config` (`parley`);
  *   `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` убирает автопамять проекта; плагины пользователя выключает
  *   `enabledPlugins` со значением `false` в файле настроек сессии (`settings-file.ts`).
- * - Codex: `-c mcp_servers.<id>.enabled=false` для чужих серверов из его `config.toml`.
+ * - Codex: `-c mcp_servers.<id>.enabled=false` для чужих серверов из его `config.toml`, а также
+ *   `-c features.apps=false -c features.plugins=false` (приложения и MCP плагинов Codex).
  * Хуки Parley, `--append-system-prompt`, `PARLEY.md` и `CLAUDE.md` проекта не затрагиваются.
  */
 
@@ -66,12 +67,17 @@ export async function readCodexMcpServerIds(codexHome: string): Promise<string[]
 const BARE_KEY = /^[A-Za-z0-9_-]+$/;
 
 /**
- * Значение подстановки `{leanFlags}` у Codex: пара `-c mcp_servers.<id>.enabled=false` на каждый чужой сервер.
- * Свой `parley` остаётся. Id не из простых ключей (точка, пробел) пропускается: как Codex разбирает такой путь в
- * `-c`, не проверено, а лишний включённый сервер безопаснее неверной пары.
+ * Значение подстановки `{leanFlags}` у Codex: пара `-c mcp_servers.<id>.enabled=false` на каждый чужой сервер,
+ * затем `-c features.apps=false -c features.plugins=false`. Свой `parley` остаётся. Id не из простых ключей
+ * (точка, пробел) пропускается: как Codex разбирает такой путь в `-c`, не проверено, а лишний включённый сервер
+ * безопаснее неверной пары.
  */
 export function codexLeanFlags(serverIds: readonly string[]): string[] {
-  return [...new Set(serverIds)]
-    .filter((id) => id !== MCP_SERVER_NAME && BARE_KEY.test(id))
-    .flatMap((id) => ['-c', `mcp_servers.${id}.enabled=false`]);
+  return [
+    ...[...new Set(serverIds)]
+      .filter((id) => id !== MCP_SERVER_NAME && BARE_KEY.test(id))
+      .flatMap((id) => ['-c', `mcp_servers.${id}.enabled=false`]),
+    '-c', 'features.apps=false',
+    '-c', 'features.plugins=false',
+  ];
 }
