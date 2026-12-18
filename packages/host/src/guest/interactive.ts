@@ -26,6 +26,7 @@ export interface GuestInteractiveOptions {
   readToken?: typeof readClaudeToken;
   prepare?: typeof prepareOwnSandboxRun;
   sandboxProblem?: typeof guestSandboxProblem;
+  findBinary?: typeof findRunnerBinary;
   readyTimeoutMs?: number;
   logins?: HeldLogins;
 }
@@ -43,6 +44,7 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
   const adapterFor = (entry: Parameters<typeof guestClaudeFileToken>[0], model: string | null) => entry.account === undefined
     ? guestSandboxAdapter(entry, model) : { ...claudeTokenAdapter, provider: entry.id };
   const sandboxProblem = options.sandboxProblem ?? guestSandboxProblem;
+  const findBinary = options.findBinary ?? findRunnerBinary;
   const runtime: GuestSessionRuntime & {
     onHook(ref: SessionRef, body: Record<string, unknown>): void;
     isReady(ref: SessionRef): boolean;
@@ -68,7 +70,7 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
       } catch (error) { return { available: false, reason: `${input.entry.label}: ${(error as Error).message}` }; }
       const ordinary = await ownSandboxProblem(options.gate ?? OWN_SANDBOX_DEFAULT_GATE);
       if (ordinary !== null) return { available: false, reason: ordinary.reason };
-      const cli = await findRunnerBinary(input.entry.runner.command);
+      const cli = await findBinary(input.entry.runner.command);
       let adapter;
       try { adapter = adapterFor(input.entry, input.role.model); }
       catch (error) { return { available: false, reason: (error as Error).message }; }

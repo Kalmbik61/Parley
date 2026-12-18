@@ -70,7 +70,7 @@ beforeEach(async () => {
   sandboxProblem.mockResolvedValue(null);
 });
 afterEach(async () => { closeWorkDb(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
-const runtime = (extra = {}) => createGuestInteractiveRuntime({ gate, home: path.join(root, 'user-home'), readToken: async () => token, prepare, sandboxProblem, readyTimeoutMs: 20, ...extra });
+const runtime = (extra = {}) => createGuestInteractiveRuntime({ gate, home: path.join(root, 'user-home'), readToken: async () => token, prepare, sandboxProblem, findBinary: async () => process.execPath, readyTimeoutMs: 20, ...extra });
 
 it.each(['2.1.347', '2.1.348', '2.1.350', '2.1.351'])('requires both sandbox gates, a verified CLI %s, role and separate token', async cliVersion => {
   check = { ...check, cliVersion };
