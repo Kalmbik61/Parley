@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createConnection, type Socket } from 'node:net';
@@ -9,7 +9,7 @@ import { WebSocket } from 'ws';
 // @ts-expect-error ws exports Receiver at runtime; @types/ws omits it.
 import { Receiver } from 'ws';
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports -- Integration fixture intentionally uses the real temporary SQLite store.
-import { addSession, closeWorkDb, createGuestStore, createWork, registerPreparedGuestSession, updateMap } from '@parley/core';
+import { addSession, closeWorkDb, createGuestStore, createWork, registerPreparedGuestSession, updateMap, workPaths } from '@parley/core';
 import type { GuestSessionRef } from '@parley/core';
 import { startHost, type RunningHost } from '@parley/host';
 import { PROTOCOL_VERSION } from '@parley/protocol';
@@ -148,7 +148,17 @@ beforeEach(async () => {
   await mkdir(projectPath);
   const work = await createWork(projectPath, { title: 'Synthetic guest integration' });
   let sessionId = '';
-  await updateMap(projectPath, work.work.id, map => { sessionId = addSession(map, { provider: 'codex', label: 'Synthetic', task: '' }).id; });
+  await updateMap(projectPath, work.work.id, map => {
+    const session = addSession(map, { provider: 'codex', label: 'Synthetic', task: '' });
+    sessionId = session.id;
+    // Revoke also stops the preview, which needs the Host-assigned copy metadata; no files are read.
+    const copyId = `guest-${randomUUID()}`;
+    const base = '0'.repeat(40);
+    session.guest = { state: 'prepared' };
+    session.guestLaunch = { version: 1, copyId, base };
+    session.workspace = { kind: 'clone', sha: base, branch: `parley/guest/${copyId}`,
+      path: path.join(workPaths(projectPath, work.work.id).dir, 'agent-copies', copyId, '1', 'clone') };
+  });
   ref = registerPreparedGuestSession({ projectPath, workId: work.work.id, sessionId });
   await connectOwner();
   await startActualBridge();
