@@ -128,6 +128,8 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
   const input = (action: Input) => {
     const current = live.current.page;
     if (current && ready() && (!live.current.selecting || action.kind === 'reset')) {
+      // The page must scroll before the click or key that followed the scrolling.
+      if (action.kind !== 'wheel' && action.kind !== 'reset') { while (wheel.current.pending) sendWheel(); cancelWheel(); }
       invalidateMovement(); send({ type: 'browser.input', pageId: current.pageId, geometryId: current.geometryId, action });
     }
   };
@@ -151,13 +153,17 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
     if (queue.timer !== null || !pending) return;
     const delay = wheelInterval - (Date.now() - queue.sentAt);
     if (delay > 0) { queue.timer = setTimeout(() => { queue.timer = null; flushWheel(); }, delay); return; }
+    sendWheel(); flushWheel();
+  };
+  const sendWheel = () => {
+    const queue = wheel.current, pending = queue.pending;
+    if (!pending) return;
     if (!same(live.current.page, pending)) { queue.pending = null; return; }
     const clamp = (value: number) => Math.max(-4096, Math.min(4096, value));
     const deltaX = clamp(pending.dx), deltaY = clamp(pending.dy);
     queue.sentAt = Date.now();
     queue.pending = pending.dx === deltaX && pending.dy === deltaY ? null : { ...pending, dx: pending.dx - deltaX, dy: pending.dy - deltaY };
     input({ kind: 'wheel', x: pending.x, y: pending.y, deltaX, deltaY });
-    flushWheel();
   };
   const reset = () => {
     cancelWheel();

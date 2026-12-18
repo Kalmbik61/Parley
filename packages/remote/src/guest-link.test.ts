@@ -846,3 +846,22 @@ it('does not publish connected presence after a transport closes during delayed 
   await new Promise<void>(resolve => setImmediate(resolve));
   expect(f.details.filter(call => call.method === 'guest.peer.state' && (call.params as {connected:boolean}).connected)).toEqual([]);
 });
+
+it('drops wheel and movement behind a delayed Host check instead of closing the socket', async () => {
+  const f = await browserFixture();
+  const release = f.pauseChecks();
+  const target = { pageId: 'page', geometryId: 'geometry' };
+  const wheel = { type: 'browser.input' as const, ...target, action: { kind: 'wheel' as const, x: 1, y: 1, deltaX: 0, deltaY: 10 } };
+  const click = { type: 'browser.input' as const, ...target, action: { kind: 'pointer' as const, phase: 'down' as const, x: 1, y: 1, button: 0 } };
+  for (let i = 0; i < 8; i++) f.channel.sendMessage(wheel);
+  f.channel.sendMessage({ type: 'browser.move', ...target, seq: 7, x: 1, y: 1, inspect: false });
+  for (let i = 0; i < 100; i++) f.channel.sendMessage(i % 2 ? wheel : { ...click, action: { ...click.action, phase: 'move' } });
+  f.channel.sendMessage(click);
+  // Let the Bridge take every frame in while its first check is still pending.
+  await new Promise(resolve => setTimeout(resolve, 200));
+  release();
+  await vi.waitFor(() => expect(f.command).toHaveBeenLastCalledWith(click));
+  expect(f.command).toHaveBeenCalledTimes(9);
+  expect(await f.channel.receiveMessage()).toEqual({ type: 'browser.moved', ...target, seq: 7, rect: null });
+  expect(f.close).not.toHaveBeenCalled();
+});

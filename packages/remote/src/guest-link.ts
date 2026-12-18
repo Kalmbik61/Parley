@@ -293,6 +293,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
     let chain = Promise.resolve();
     let queuedFrames = 0;
     let queuedBytes = 0;
+    let sealedFrames = 0;
     const channelId = b64urlEncode(randomBytes(24));
     let disconnected = false;
     let presence = false;
@@ -458,15 +459,29 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
         return true;
       } catch { closeBrowser(); return false; }
     };
-    const receive = async (data: RawData, binary: boolean) => {
+    const toBytes = (data: RawData) => new Uint8Array(
+      Buffer.isBuffer(data)
+        ? data
+        : data instanceof ArrayBuffer
+          ? Buffer.from(data)
+          : Buffer.concat(data),
+    );
+    // Under backlog continuous input is lost rather than the connection. Nothing is performed, so nothing is checked.
+    const discard = (plaintext: Uint8Array): boolean => {
+      let message;
+      try { message = guestClientMessageSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext))); }
+      catch { return false; }
+      if (message.type === 'browser.move') {
+        // The guest waits for this answer before sending the next movement.
+        if (browserPeer && priority.length + events.length < MAX_IN_FLIGHT / 2)
+          void send(enc.encode(JSON.stringify({ type: 'browser.moved', pageId: message.pageId, geometryId: message.geometryId, seq: message.seq, rect: null })), browserEpoch).catch(() => {});
+        return true;
+      }
+      return message.type === 'browser.input' && (message.action.kind === 'wheel' || message.action.kind === 'pointer' && message.action.phase === 'move');
+    };
+    const receive = async (data: RawData, binary: boolean, opened: Uint8Array | undefined) => {
       if (disconnected || !current(route) || socket.readyState !== 1) throw new Error('guest unavailable');
-      const bytes = new Uint8Array(
-        Buffer.isBuffer(data)
-          ? data
-          : data instanceof ArrayBuffer
-            ? Buffer.from(data)
-            : Buffer.concat(data),
-      );
+      const bytes = toBytes(data);
       if (!binary || bytes.length > 65535) throw new Error('guest unavailable');
       if (stage === 'msg1') {
         const mode = bytes[0] === 0 ? 'IKpsk0' : bytes[0] === 1 ? 'IK' : null;
@@ -516,7 +531,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
         stage = 'confirm';
         return;
       }
-      const plaintext = ciphers.receive.decryptWithAd(empty, bytes);
+      const plaintext = opened ?? ciphers.receive.decryptWithAd(empty, bytes);
       if (plaintext.length > GUEST_PAYLOAD_MAX_BYTES) throw new Error('guest unavailable');
       if (stage === 'confirm') {
         if (
@@ -581,23 +596,31 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
       const size = Array.isArray(data)
         ? data.reduce((total, chunk) => total + chunk.length, 0)
         : data.byteLength;
-      if (
-        !binary ||
-        size > 65535 ||
-        queuedFrames >= MAX_IN_FLIGHT ||
-        queuedBytes + size > MAX_QUEUE_BYTES
-      ) {
+      if (!binary || size > 65535) {
         socket.close();
         return;
       }
+      // Noise nonces follow arrival order: open on arrival only when no sealed frame waits ahead.
+      let opened: Uint8Array | undefined;
+      if (stage === 'bound' && !sealedFrames && !onFrame) {
+        try { opened = ciphers.receive.decryptWithAd(empty, toBytes(data)); }
+        catch { stop(); return; }
+        if (queuedFrames >= MAX_IN_FLIGHT / 2 && discard(opened)) return;
+      }
+      if (queuedFrames >= MAX_IN_FLIGHT || queuedBytes + size > MAX_QUEUE_BYTES) {
+        socket.close();
+        return;
+      }
+      if (!opened) sealedFrames++;
       queuedFrames++;
       queuedBytes += size;
       chain = chain
-        .then(() => receive(data, binary))
+        .then(() => receive(data, binary, opened))
         .catch(() => {
           stop();
         })
         .finally(() => {
+          if (!opened) sealedFrames--;
           queuedFrames--;
           queuedBytes -= size;
         });

@@ -744,3 +744,18 @@ it.each(['blur', 'geometry', 'page', 'hide', 'select', 'unmount'])('discards the
     expect(wheels(f).map(a => a.deltaY)).toEqual([10]);
   } finally { vi.useRealTimers(); }
 });
+
+it.each(['click', 'key'] as const)('sends the whole accumulated wheel distance before a %s', async action => {
+  vi.useFakeTimers();
+  try {
+    const f = await shown(), canvas = mouseCanvas();
+    fireEvent.wheel(canvas, { clientX: 100, clientY: 100, deltaY: 10 });
+    for (let i = 0; i < 2; i++) fireEvent.wheel(canvas, { clientX: 100, clientY: 100, deltaY: 3000 });
+    if (action === 'click') fireEvent.pointerDown(canvas, { clientX: 100, clientY: 100, pointerType: 'mouse', pointerId: 1, button: 0 });
+    else fireEvent.keyDown(screen.getByRole('textbox', { name: 'Page keyboard' }), { key: 'Enter' });
+    const actions = f.messages().flatMap(m => m.type === 'browser.input' ? [m.action] : []);
+    expect(actions.map(a => a.kind === 'wheel' ? a.deltaY : a.kind)).toEqual([10, 4096, 1904, action === 'click' ? 'pointer' : 'key']);
+    act(() => vi.advanceTimersByTime(500));
+    expect(wheels(f)).toHaveLength(3);
+  } finally { vi.useRealTimers(); }
+});
