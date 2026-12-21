@@ -10,8 +10,8 @@ import { createGuestAttachmentStore } from './attachments.js';
 
 type Guest = { proof: GuestAdmissionProof; guestKey: string };
 type State = { ref: GuestSessionRef; store: ReturnType<typeof createGuestStore>; turns: ReturnType<typeof createGuestTurns>; attachments?: ReturnType<typeof createGuestAttachmentStore>; guest?: Guest };
-const wire = ({ seq, id, author, text, attachmentIds, replyTo, delivery }: GuestMessage): GuestChatMessage => ({
-  type: 'chat.message', seq, id, author, text, attachmentIds,
+const wire = ({ seq, id, author, text, attachmentIds, replyTo, delivery, own }: GuestMessage, participant = false): GuestChatMessage => ({
+  type: 'chat.message', seq, id, author: participant && own ? { ...author, self: true } : author, text, attachmentIds,
   ...(replyTo === undefined ? {} : { replyTo }), ...(delivery === undefined ? {} : { delivery }),
 });
 const unavailable = (): GuestServerMessage => ({ type: 'guest.error', code: 'unavailable' });
@@ -21,7 +21,8 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
   const byRef = new Map<string, State>();
   const early = new Map<string, Record<string, unknown>[]>();
   const open = (state: State) => {
-    if (!state.guest || state.turns.busy() || state.store.queue().length !== 0) return;
+    // Only the first opening waits for the private preparation; a later guest joins a shared round at once.
+    if (!state.guest || state.store.state().sharedSeq === null && (state.turns.busy() || state.store.queue().length !== 0)) return;
     try { state.store.openShared(state.guest.proof, state.guest.guestKey); } catch { /* Admission may have expired or been revoked. */ }
   };
   const stateFor = (ref: GuestSessionRef): State => {
@@ -87,7 +88,7 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
           const page: Extract<GuestServerMessage, { type: 'chat.history' }> = { type: 'chat.history', messages: [], nextSeq: message.afterSeq, hasMore: false,
             ...(message.type === 'chat.history' && message.includeAgent === true ? { agent: agentState(state) } : {}) };
           for (const row of rows) {
-            const item = wire(row);
+            const item = wire(row, message.type === 'chat.history' && message.includeParticipant === true);
             const candidate = { ...page, messages: [...page.messages, item], nextSeq: row.seq, hasMore: false };
             if (Buffer.byteLength(JSON.stringify(candidate)) > GUEST_PAYLOAD_MAX_BYTES) break;
             page.messages.push(item); page.nextSeq = row.seq;

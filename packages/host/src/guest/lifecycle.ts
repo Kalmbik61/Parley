@@ -30,6 +30,8 @@ export function createGuestLifecycle(options: {
   stopWriters(ref: GuestSessionRef): Promise<void>;
   interrupt(ref: GuestSessionRef, turnId: string): 'requested' | 'not-active' | 'unknown';
   canContinue(ref: GuestSessionRef): boolean;
+  /** Lets a waiting queue move once the owner settles an uncertain delivery. */
+  resumeQueue?(ref: GuestSessionRef): void;
 }) {
   const requests = new Map<string, 'requested' | 'not-active' | 'unknown'>();
   const pending = new Map<string, string>();
@@ -85,8 +87,18 @@ export function createGuestLifecycle(options: {
       onTurnChanged(ref);
     }
   };
+  /** One guest leaves: only that guest's turn is interrupted; other guests and the owner continue. */
+  const revokeGuest = (target: GuestSessionRef, admissionId: string): void => {
+    const ref = resolve(target);
+    const store = createGuestStore(ref);
+    const { guestKey } = store.revokeAdmission(admissionId);
+    const turn = store.turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome));
+    if (guestKey !== null && turn?.author.kind === 'guest' && turn.sender === guestKey && !requests.has(turn.id)) pending.set(ref.instanceId, turn.id);
+    onTurnChanged(ref);
+  };
   const service = {
     revoke,
+    revokeGuest,
     onTurnChanged,
     status(target: SessionRef) {
       const ref = resolve(target);
@@ -120,8 +132,8 @@ export function createGuestLifecycle(options: {
           await recoverOperation(ref);
           const token = store.claimOperation('finish');
           try {
-            // Restart never proves whether a previously accepted command reached the CLI.
-            store.revoke();
+            // Restart ends the links, not the round; it never proves whether an accepted command reached the CLI.
+            store.revokeAdmissions();
             for (const turn of store.turns()) if (turn.outcome === 'sending' || turn.outcome === 'submitted') store.setTurnOutcome(turn.id, 'unknown', true);
             store.recover();
             options.cleanup(ref);
@@ -129,6 +141,19 @@ export function createGuestLifecycle(options: {
         } catch { incomplete = true; }
       }
       if (incomplete) throw new HostError('conflict', 'Guest recovery incomplete; access remains closed');
+    },
+    reopen(target: SessionRef) {
+      const ref = resolve(target);
+      try { createGuestStore(ref).reopen(); }
+      catch { throw new HostError('conflict', 'The guest session cannot be reopened'); }
+      return service.status(target);
+    },
+    dismissTurn(target: SessionRef, turnId: string) {
+      const ref = resolve(target);
+      try { createGuestStore(ref).dismissTurn(turnId); }
+      catch { throw new HostError('conflict', 'This delivery is not uncertain'); }
+      options.resumeQueue?.(ref);
+      return service.status(target);
     },
     async finish(target: SessionRef) {
       const ref = resolve(target);

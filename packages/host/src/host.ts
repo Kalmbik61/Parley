@@ -1427,6 +1427,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       guestConversation.cleanupAttachments(ref, { allDrafts: true });
     },
     stopWriters: async ref => { await guestPreview.stop(ref); await sessionsService.stopGuestWriters(ref); },
+    resumeQueue: ref => guestConversation.onReady(ref),
     canContinue(ref) {
       const handle = ptyManager.get(ref);
       const turn = createGuestStore(ref).turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome));

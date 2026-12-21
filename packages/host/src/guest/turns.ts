@@ -79,7 +79,8 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
       const turn = current();
       if (turn?.id !== id || !['sending', 'submitted'].includes(turn.outcome) || ['closed', 'revoked'].includes(store.state().state) || store.operation()) return false;
       if (turn.author.kind === 'guest') {
-        const admission = store.currentAdmission();
+        // The author's own link decides; another guest's live link never carries this turn.
+        const admission = store.senderAdmission(turn.sender);
         if (!admission?.guestKey || store.state().state !== 'shared') return false;
         store.resume(admission, admission.guestKey);
       }
@@ -134,9 +135,8 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
     const turn = current();
     if (!turn || turn.outcome !== 'submitted' || turn.promptId !== promptId || ambiguousTurns.has(turn.id)) return null;
     const state = store.state();
+    // A shared round is enough: each reader's own link is checked by guestHistory.
     if (state.state !== 'shared' || state.sharedSeq === null || state.closedSeq !== null || turn.seq < state.sharedSeq) return null;
-    const admission = store.currentAdmission();
-    if (!admission?.guestKey || admission.state !== 'bound' || admission.expiresAt <= Date.now()) return null;
     const source = store.history(turn.seq - 1, 1, 'guest')[0];
     return source?.id === turn.id && (source.author.kind === 'owner' || source.author.kind === 'guest') ? turn : null;
   };

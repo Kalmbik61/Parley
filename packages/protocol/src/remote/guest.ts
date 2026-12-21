@@ -118,7 +118,7 @@ export const guestClientMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('guest.hello'), protocol: z.literal(GUEST_PROTOCOL) }),
   z.strictObject({ type: z.literal('guest.enter') }),
   z.strictObject({ type: z.literal('guest.resume'), afterSeq: seq }),
-  z.strictObject({ type: z.literal('chat.history'), afterSeq: seq, limit: z.number().int().min(1).max(100), includePreview: z.literal(true).optional(), includeAgent: z.literal(true).optional() }),
+  z.strictObject({ type: z.literal('chat.history'), afterSeq: seq, limit: z.number().int().min(1).max(100), includePreview: z.literal(true).optional(), includeAgent: z.literal(true).optional(), includeParticipant: z.literal(true).optional() }),
   z.strictObject({ type: z.literal('chat.send'), clientMsgId: guestOpaqueIdSchema, text, attachmentIds: ids, replyTo: guestOpaqueIdSchema.optional() }).refine(value => value.text.length > 0 || value.attachmentIds.length > 0, 'message requires text or attachments'),
   z.strictObject({ type: z.literal('attachment.start'), ...attachment, mime, size: z.number().int().min(1).max(GUEST_ATTACHMENT_MAX_BYTES), screenshotId: guestOpaqueIdSchema.optional() })
     .refine(value => value.screenshotId === undefined || (value.mime === 'text/plain' && value.screenshotId !== value.attachmentId), 'screenshot requires a separate PNG reference in Markdown'),
@@ -152,7 +152,8 @@ export const guestClientMessageSchema = z.discriminatedUnion('type', [
 
 export const guestChatMessageSchema = z.strictObject({
   type: z.literal('chat.message'), seq: seq.refine(value => value > 0), id: guestOpaqueIdSchema,
-  author: z.strictObject({ kind: z.enum(['owner', 'guest', 'agent', 'system']), name: z.string().min(1).max(128) }),
+  // `self` only by `includeParticipant`: the asking guest's own message; an old strict client never receives it.
+  author: z.strictObject({ kind: z.enum(['owner', 'guest', 'agent', 'system']), name: z.string().min(1).max(128), self: z.literal(true).optional() }),
   text, attachmentIds: ids, replyTo: guestOpaqueIdSchema.optional(), delivery: delivery.optional(),
 });
 
