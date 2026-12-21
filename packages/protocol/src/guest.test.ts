@@ -118,6 +118,21 @@ it('owner availability and lifecycle results accept only validated commit and co
   }
 });
 
+it('owner creation chooses copy or here; a here result is in-place without a branch', () => {
+  const choice = { projectPath: '/synthetic/project', workId: 'work1', provider: 'claude' };
+  for (const name of ['guest.sessions.availability', 'guest.sessions.create'] as const) {
+    const schema = protocol.guestOwnerMethodSchemas[name];
+    const input = name === 'guest.sessions.create' ? { ...choice, label: 'Guest', prompt: '' } : choice;
+    expect(schema.parse(input)).not.toHaveProperty('mode');
+    for (const mode of ['copy', 'here'] as const) expect(schema.parse({ ...input, mode })).toMatchObject({ mode });
+    expect(schema.safeParse({ ...input, mode: 'elsewhere' }).success).toBe(false);
+  }
+  const status = protocol.guestOwnerResultSchemas['guest.sessions.finish'];
+  const inPlace = { state: 'closed', result: { state: 'in-place', cleanup: 'done' }, previousResult: { state: 'in-place', cleanup: 'done' }, continuation: { available: false } };
+  expect(status.parse(inPlace)).toEqual(inPlace);
+  expect(status.safeParse({ ...inPlace, result: { state: 'in-folder' } }).success).toBe(false);
+});
+
 it('validates an optional working-site policy separately from the guest client origin', () => {
   const browser = { startUrl: 'https://site.example.test/path', allowedOrigins: ['https://site.example.test'] };
   const params = { ref, guestName: 'Guest', expiresAt: 1000, webOrigin: invitation.webOrigin, browser };

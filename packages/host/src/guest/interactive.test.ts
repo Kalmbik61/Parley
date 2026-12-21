@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   accountProviderEntry, buildRoleCatalog, claudeTokenAdapter, createPendingSession, createWork, planLaunch, PROVIDERS, workSettingsJson,
-  readMap, resolveRoleChoice, updateMap, closeWorkDb,
+  readMap, resolveRoleChoice, updateMap, closeWorkDb, workPaths,
 } from '@parley/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHookServer } from '../hooks/hook-server.js';
@@ -72,11 +72,11 @@ beforeEach(async () => {
 afterEach(async () => { closeWorkDb(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 const runtime = (extra = {}) => createGuestInteractiveRuntime({ gate, home: path.join(root, 'user-home'), readToken: async () => token, prepare, sandboxProblem, findBinary: async () => process.execPath, readyTimeoutMs: 20, ...extra });
 
-it.each(['2.1.347', '2.1.348', '2.1.350', '2.1.351'])('requires both sandbox gates, a verified CLI %s, role and separate token', async cliVersion => {
+it.each(['2.1.347', '2.1.349', '2.1.353', '2.2.0', '3.0.0'])('requires both sandbox gates, a supported CLI %s, role and separate token', async cliVersion => {
   check = { ...check, cliVersion };
   expect(await runtime().check(check)).toEqual({ available: true });
   expect(sandboxProblem).toHaveBeenCalledWith({ adapter: claudeTokenAdapter, cli: process.execPath });
-  for (const cliVersion of [null, '', '2.1.346', '2.1.349', '2.1.352', '2.1.348-beta', '2.1.350-beta']) {
+  for (const cliVersion of [null, '', '2.1.346', '2.0.999', 'abc']) {
     expect(await runtime().check({ ...check, cliVersion })).toMatchObject({ available: false, reason: expect.stringContaining('2.1.347') });
   }
   // Читающая роль из штатного каталога — допустима, как и любая переносимая; родная роль CLI — нет.
@@ -123,6 +123,22 @@ it('uses the shared token adapter without dontAsk, secrets in env, MCP or broad 
   await run.finish({ exitCode: 0 });
   await run.finish({ exitCode: 0 });
   expect(finish).toHaveBeenCalledOnce();
+});
+
+it('here: runs in the project folder with its own attempt folder and the here profile; a here card with a copy is refused', async () => {
+  const session = { ...input.session, guestLaunch: { version: 1 as const, copyId: 'guest-synthetic', mode: 'here' as const } };
+  delete session.workspace;
+  const run = await runtime().prepareLaunch({ ...input, session });
+  expect(prepared).toMatchObject({ clonePath: input.ref.projectPath, guest: { readOnly: false, here: true },
+    attemptPath: path.join(workPaths(input.ref.projectPath, input.ref.workId).dir, 'agent-copies', 'guest-synthetic', '1') });
+  await run.finish({ exitCode: 0 });
+  prepared = undefined;
+  await expect(runtime().prepareLaunch({ ...input, session: { ...session, workspace: input.session.workspace! } })).rejects.toMatchObject({ data: { reason: expect.stringContaining('cannot restart') } });
+  expect(prepared).toBeUndefined();
+  // A copy card never gets the here profile or an attempt path.
+  await (await runtime().prepareLaunch(input)).finish({ exitCode: 0 });
+  expect(prepared!.guest).toEqual({ readOnly: false });
+  expect(prepared!.attemptPath).toBeUndefined();
 });
 
 it('uses the native Claude file sign-in when no separate agent token is connected', async () => {

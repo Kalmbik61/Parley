@@ -2372,7 +2372,8 @@ export function createSessionsService(
           ownRuns.delete(key);
           releaseOwnFeed(key);
           await sandboxRun.finish({ exitCode: -1 }).catch(() => null);
-          if (shuttingDown) await dropOwnPrepared(ref, session.workspace!.path);
+          // A guest here run has no workspace: the nominal clone in its attempt keeps the project folder out of the cleanup.
+          if (shuttingDown) await dropOwnPrepared(ref, session.workspace?.path ?? path.join(sandboxRun.attempt, 'clone'));
         }
         if (previousGitGrant === undefined) gitWriteGrants.delete(key);
         else gitWriteGrants.set(key, previousGitGrant);
@@ -3770,7 +3771,7 @@ export function createSessionsService(
     if (!guest && current && isGuestSession(current)) throw guestUnavailable('The guest result must remain available for recovery');
     if (guest) {
       const result = createGuestStore(guest).state().result;
-      if (!['published', 'empty'].includes(result.state) || result.cleanup !== 'done') throw guestUnavailable('Finish and preserve the guest result before deleting the session');
+      if (!['published', 'empty', 'in-place'].includes(result.state) || result.cleanup !== 'done') throw guestUnavailable('Finish and preserve the guest result before deleting the session');
     }
     await afterSweep(ref);
     await stop(ref);

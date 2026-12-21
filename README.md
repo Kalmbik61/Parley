@@ -396,9 +396,13 @@ actions the bridge handled. Turning the switch off stops the bridge.
 
 Invite one person to a single session through **New guest session…** in the workspace menu. Choose the
 agent, provider, model, role and prompt. Parley checks whether that combination supports the guest
-sandbox. Local checks exercised the sandbox and Host/Bridge/Relay integration with Claude Code
-2.1.347, 2.1.348 and 2.1.350 using synthetic API replies. Other provider combinations remain unverified.
-The agent works from committed Git `HEAD` in an isolated copy. Your uncommitted changes are not copied.
+sandbox. Claude Code 2.1.347 or newer is required. Local checks exercised the sandbox and Host/Bridge/Relay
+integration with Claude Code 2.1.347, 2.1.348 and 2.1.350 using synthetic API replies. Other provider combinations remain unverified.
+When you start the session, choose where the agent works. **In a copy** — the agent works from committed Git
+`HEAD` in an isolated copy, your uncommitted changes are not copied, and the result comes back as a branch.
+**Right here, without a copy** — the agent edits the session folder itself, which does not have to be a Git repository;
+its edits are not rolled back. The sandbox still keeps your sign-ins, `.env` files and Parley state closed,
+and a folder inside such an area (for example `~/.ssh`) cannot be chosen for this mode.
 Requests use the owner's provider account and its usage limits or charges.
 
 Enable Remote access and prepare a compatible Relay using the [guest setup instructions](packages/relay/README.md#guest-page-modes-unreleased).

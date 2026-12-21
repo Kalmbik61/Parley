@@ -7,7 +7,7 @@ import { fileURLToPath, URL } from 'node:url';
 import { promisify } from 'node:util';
 import { closeWorkDb, createWork } from '@parley/core';
 import { startHost } from '../../host/dist/host.js';
-import { GUEST_CLAUDE_VERSIONS } from '../../host/dist/guest/claude-versions.js';
+import { GUEST_CLAUDE_MIN_VERSION, guestClaudeVersionSupported } from '../../host/dist/guest/claude-versions.js';
 import { prepareOwnSandboxRun } from '../../host/dist/own-sandbox/run.js';
 import { ensureOwnSandboxChecked } from '../../host/dist/own-sandbox/check.js';
 import { runOwnProbes } from '../../host/dist/own-sandbox/probes.js';
@@ -48,8 +48,9 @@ for (const event of ['SIGTERM', 'SIGINT', 'disconnect']) process.once(event, () 
 
 try {
   const version = (await exec(process.env.PARLEY_CLAUDE_BIN, ['--version'])).stdout.trim();
-  if (!GUEST_CLAUDE_VERSIONS.some(verified => version === `${verified} (Claude Code)`)) {
-    throw new Error(`Guest stand requires Claude Code ${GUEST_CLAUDE_VERSIONS.join(' or ')}; got ${version}`);
+  const claudeVersion = /^(\d+\.\d+\.\d+) \(Claude Code\)$/.exec(version)?.[1] ?? null;
+  if (!guestClaudeVersionSupported(claudeVersion)) {
+    throw new Error(`Guest stand requires Claude Code ${GUEST_CLAUDE_MIN_VERSION} or newer; got ${version}`);
   }
   const checked = await ensureOwnSandboxChecked({ run: () => runOwnProbes({
     base: path.join(root, 'probes'), targets: 'fixture', profileHome: 'fixtures', humanReads: [],

@@ -20,8 +20,9 @@ export interface GuestMessage extends Omit<GuestMessageInput, 'queued' | 'client
 type TurnOutcome = 'sending' | 'submitted' | 'refused' | 'unknown' | 'done' | 'interrupted';
 interface TurnRow { id: string; message_seq: number; prompt_id: string | null; outcome: TurnOutcome }
 export interface GuestAttachment { id: string; mime: string; size: number; storageKey: string }
+/** `in-place`: a here session has no copy to capture; its edits are already in the project folder. */
 export type GuestResult = {
-  state: 'none' | 'capturing' | 'recoverable' | 'published' | 'empty'; copyPath?: string; branch?: string; error?: string;
+  state: 'none' | 'capturing' | 'recoverable' | 'published' | 'empty' | 'in-place'; copyPath?: string; branch?: string; error?: string;
   captureAt?: string; commit?: string | null; cleanup?: 'pending' | 'done';
   preparedRecovery?: true;
 };
@@ -31,6 +32,8 @@ interface MessageRow { seq: number; id: string; author_json: string; text: strin
 function fail(code: string): never { throw new Error(`guest-${code}`); }
 const opaqueId = (value: string): boolean => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const nonempty = (value: string): boolean => typeof value === 'string' && value.length > 0;
+/** Saved round results: the result is preserved and only its cleanup may remain. */
+const preserved = (state: GuestResult['state']): boolean => state === 'published' || state === 'empty' || state === 'in-place';
 const admission = (row: AdmissionRow): GuestAdmission => ({ admissionId: row.admission_id, generation: row.generation, routeId: row.route_id,
   guestName: row.guest_name, expiresAt: row.expires_at, webOrigin: row.web_origin, guestKey: row.guest_key, state: row.state, accessEpoch: row.access_epoch });
 const delivery = (row: MessageRow): NonNullable<GuestMessage['delivery']> => {
@@ -297,7 +300,7 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
         if (operation()) fail('operation-conflict');
         const saved = snapshot();
         const current = mapSession();
-        if (kind !== 'finish' && (saved.state !== 'closed' || !['published', 'empty'].includes(saved.result.state) || saved.result.cleanup !== 'done')) fail('result-incomplete');
+        if (kind !== 'finish' && (saved.state !== 'closed' || !preserved(saved.result.state) || saved.result.cleanup !== 'done')) fail('result-incomplete');
         if (kind === 'resume' && (!resume || current.lifecycle === 'closed'
           || ['guestLaunch', 'workspace', 'lifecycle'].some(key => JSON.stringify(current[key as keyof WorkSession]) !== JSON.stringify(resume.session[key as keyof WorkSession])))) fail('operation-conflict');
         const value: GuestOperation = { token: randomUUID(), pid: process.pid, kind,
@@ -400,7 +403,7 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
         const s = session();
         if (s.state !== 'closed') fail('not-closed');
         const previous = JSON.parse(s.result_json) as GuestResult;
-        if (!['published', 'empty'].includes(previous.state) || previous.cleanup !== 'done') fail('result-incomplete');
+        if (!preserved(previous.state) || previous.cleanup !== 'done') fail('result-incomplete');
         if (operation()) {
           const value = token ? ownedOperation(token) : fail('operation-conflict');
           const current = mapSession();
@@ -555,13 +558,13 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     saveResult(result: GuestResult): GuestResult {
       return atomic(() => {
         const old = JSON.parse(session().result_json) as GuestResult;
-        if (old.state === 'published' || old.state === 'empty') return old;
-        if (!['capturing', 'recoverable'].includes(old.state) || !['recoverable', 'published', 'empty'].includes(result.state) ||
+        if (preserved(old.state)) return old;
+        if (!['capturing', 'recoverable'].includes(old.state) || !['recoverable', 'published', 'empty', 'in-place'].includes(result.state) ||
             (result.state === 'published' && !nonempty(result.branch ?? '')) || result.copyPath !== old.copyPath) fail('invalid-result');
         const saved: GuestResult = { ...old, state: result.state, ...(result.branch === undefined ? {} : { branch: result.branch }) };
         delete saved.error;
         if (result.error !== undefined) saved.error = result.error;
-        if (result.state === 'published' || result.state === 'empty') saved.cleanup = 'pending';
+        if (preserved(result.state)) saved.cleanup = 'pending';
         run('UPDATE guest_sessions SET result_json = ? WHERE instance_id = ?', JSON.stringify(saved), ref.instanceId);
         return saved;
       });
@@ -569,7 +572,7 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     saveResultCleanup(cleanup: 'pending' | 'done'): GuestResult {
       return atomic(() => {
         const old = JSON.parse(session().result_json) as GuestResult;
-        if (!['published', 'empty'].includes(old.state) || !['pending', 'done'].includes(cleanup)) fail('invalid-result');
+        if (!preserved(old.state) || !['pending', 'done'].includes(cleanup)) fail('invalid-result');
         if (old.cleanup === 'done') return old;
         const saved = { ...old, cleanup };
         delete saved.error;

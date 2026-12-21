@@ -4,6 +4,16 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Added
+
+- A guest session can work right in the session folder without a copy. The owner picks "In a copy" or "Right here, without a copy" when starting it, and here mode also works in folders that are not Git repositories.
+
+### Changed
+
+- Guest sessions accept Claude Code 2.1.347 or newer instead of a fixed list of versions.
+
 ## 0.45.1
 
 ### Fixed

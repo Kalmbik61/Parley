@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { createGuestStore, findGuestSession, viewMap, workPaths } from '@parley/core';
+import { createGuestStore, findGuestSession, guestLaunchShapeOk, viewMap, workPaths } from '@parley/core';
 import type { GuestAdmissionProof, GuestMessage, GuestSessionRef } from '@parley/core';
 import { GUEST_ATTACHMENT_MAX_BYTES, GUEST_CHUNK_MAX_BYTES, guestClientMessageSchema, guestOpaqueIdSchema } from '@parley/protocol/remote';
 import type { GuestServerMessage } from '@parley/protocol/remote';
@@ -272,15 +272,18 @@ export function createGuestAttachmentStore(ref: GuestSessionRef, options: {
         const session = map.sessions.find(item => item.id === ref.sessionId);
         const launch = session?.guestLaunch;
         if (!session?.guest || session.lifecycle === 'closed' || map.work.status === 'archived' || launch?.version !== 1 ||
-            !/^guest-[0-9a-f-]{36}$/.test(launch.copyId) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(launch.base)) return fail('attempt');
+            !/^guest-[0-9a-f-]{36}$/.test(launch.copyId) || !guestLaunchShapeOk(session)) return fail('attempt');
         const attempt = path.join(base, 'agent-copies', launch.copyId, '1');
-        if (session.workspace?.kind !== 'clone' || session.workspace.path !== path.join(attempt, 'clone') || session.workspace.sha !== launch.base || session.workspace.branch !== `parley/guest/${launch.copyId}` || expectedAttempt !== undefined && expectedAttempt !== attempt) fail('attempt');
-        return { path: attempt, copyId: launch.copyId };
+        // Here has no clone and no workspace: the attempt folder alone receives the materials.
+        if (launch.mode !== 'here' && (session.workspace?.kind !== 'clone' || session.workspace.path !== path.join(attempt, 'clone') || session.workspace.branch !== `parley/guest/${launch.copyId}`)
+          || expectedAttempt !== undefined && expectedAttempt !== attempt) fail('attempt');
+        return { path: attempt, copyId: launch.copyId, here: launch.mode === 'here' };
       });
       const attempts = directory(directory(realpathSync(base), 'agent-copies', false), attempt.copyId, false);
       const checked = directory(attempts, '1', false);
       if (realpathSync(attempt.path) !== checked) fail('path');
-      directory(checked, 'clone', false); directory(checked, 'state', false);
+      if (!attempt.here) directory(checked, 'clone', false);
+      directory(checked, 'state', false);
       const destination = directory(checked, 'guest-input');
       const materials = message.attachmentIds.map(id => {
         const row = load(id) ?? fail('missing');

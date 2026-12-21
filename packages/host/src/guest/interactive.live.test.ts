@@ -21,7 +21,7 @@ import { OWN_TOKEN_FILE, prepareOwnSandboxRun, type OwnSandboxRun } from '../own
 import { createPtyManager } from '../pty/pty-manager.js';
 import { typeAndSubmit } from '../pty/type-and-submit.js';
 import { createGuestInteractiveRuntime } from './interactive.js';
-import { GUEST_CLAUDE_VERSIONS } from './claude-versions.js';
+import { guestClaudeVersionSupported } from './claude-versions.js';
 
 const exec = promisify(execFile);
 describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy with synthetic Claude API', () => {
@@ -48,7 +48,8 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     expect(process.platform).toBe('darwin');
     cli = await realpath(await findRunnerBinary('claude'));
     const versionOutput = (await exec(cli, ['--version'])).stdout.trim();
-    expect(GUEST_CLAUDE_VERSIONS.map(version => `${version} (Claude Code)`)).toContain(versionOutput);
+    expect(versionOutput).toMatch(/^\d+\.\d+\.\d+ \(Claude Code\)$/);
+    expect(guestClaudeVersionSupported(versionOutput.split(' ')[0]!)).toBe(true);
     cliVersion = versionOutput.split(' ')[0]!;
     root = await realpath(await mkdtemp(path.join(tmpdir(), 'guest-runtime-live-')));
     vi.stubEnv('PARLEY_HOME', path.join(root, 'parley-home'));

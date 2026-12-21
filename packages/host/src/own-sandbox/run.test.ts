@@ -26,7 +26,7 @@ import { spawnPty, type ExitInfo } from '../pty/pty-process.js';
 import {
   OWN_CA_FILE, OWN_PREFLIGHT_LEAK, OWN_SANDBOX_DEFAULT_GATE, OWN_SANDBOX_PROBES_NOT_RUN, OWN_TOKEN_FILE, OWN_SANDBOX_PROFILE_FILE, findRealGitDir, ownSandboxProblem,
   ownSandboxProbesBlock, ownSandboxProbesReason, ownSandboxRunId,
-  guestSandboxProblem, parleyCodeRoots, parleyServerRoots, prepareOwnSandboxRun, reapOwnCopies, secretLines, secretStrings,
+  guestSandboxProblem, hereFolderProblem, parleyCodeRoots, parleyServerRoots, prepareOwnSandboxRun, reapOwnCopies, secretLines, secretStrings,
 } from './run.js';
 
 const exec = promisify(execFile);
@@ -414,6 +414,60 @@ describe.skipIf(unavailable !== undefined)('запуск под общей пе�
     } finally {
       await run.finish({ exitCode: 0 });
     }
+  }, 30_000);
+
+  it('guest here: без копии CLI работает в папке проекта и пишет в неё; корни CA читаются; секреты, профиль попытки и .env закрыты', async () => {
+    attempt += 1;
+    const attemptDir = path.join(projectPath, '.parley', 'works', 'w-0001', 'agent-copies', `guest-here-${attempt}`, '1');
+    await fs.mkdir(attemptDir, { recursive: true });
+    const ref = { projectPath, workId: 'w-0001', sessionId: `s-h${attempt}` };
+    await fs.mkdir(workPaths(projectPath, 'w-0001').events, { recursive: true });
+    const token = server.register(ref, null, 'claude', undefined, { journal: true });
+    const cli = path.join(root, 'bin', 'guest-cli');
+    await fs.mkdir(path.dirname(cli), { recursive: true });
+    await fs.writeFile(cli, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.353 (Claude Code)"; exit 0; fi\nexec /bin/sh "$@"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(projectPath, '.env'), 'synthetic-env');
+    const script = [
+      'if /bin/cat "$STUB_CA" >/dev/null 2>&1; then echo CA_READ_OK; else echo CA_READ_REFUSED; fi',
+      'if printf here > "$PWD/here-edit.txt"; then echo EDIT_OK; else echo EDIT_REFUSED; fi',
+      `if /bin/cat "$PARLEY_TEST_ATTEMPT/${OWN_SECRETS_FILE}" 2>/dev/null; then echo SECRETS_LEAK; else echo SECRETS_REFUSED; fi`,
+      'if /bin/cat "$PARLEY_TEST_ATTEMPT/own-sandbox.sb" 2>/dev/null; then echo NEIGHBOUR_LEAK; else echo NEIGHBOUR_REFUSED; fi',
+      'if /bin/cat "$PWD/.env" 2>/dev/null; then echo ENV_LEAK; else echo ENV_REFUSED; fi',
+    ].join('\n');
+    const run = await prepareOwnSandboxRun({
+      guest: { readOnly: false, here: true }, adapter: { ...adapter(), caEnv: 'STUB_CA' }, clonePath: projectPath, attemptPath: attemptDir, projectPath,
+      hostPort: Number(new URL(hookUrl).port), inherited: process.env, headless: true,
+      planEnv: { STUB_CA: '/from/session', PARLEY_HOOK_TOKEN: token, PARLEY_SESSION_ID: ref.sessionId, PARLEY_TEST_ATTEMPT: attemptDir },
+      cli, args: ['-c', script, 'sh'],
+    });
+    try {
+      expect(run.cwd).toBe(await fs.realpath(projectPath));
+      const { stdout } = await exec(run.command, run.args, { cwd: run.cwd, env: run.env });
+      for (const line of ['CA_READ_OK', 'EDIT_OK', 'SECRETS_REFUSED', 'NEIGHBOUR_REFUSED', 'ENV_REFUSED']) expect(stdout).toContain(line);
+      expect(stdout).not.toContain('LEAK');
+      expect(await fs.readFile(path.join(projectPath, 'here-edit.txt'), 'utf8')).toBe('here');
+      expect(await run.finish({ exitCode: 0 })).toBeNull();
+    } finally {
+      await run.finish({ exitCode: 0 });
+      await fs.rm(path.join(projectPath, 'here-edit.txt'), { force: true });
+      await fs.rm(path.join(projectPath, '.env'), { force: true });
+    }
+    await expect(prepareOwnSandboxRun({
+      guest: { readOnly: false, here: true }, adapter: adapter(), clonePath: projectPath, projectPath,
+      hostPort: 1, inherited: process.env, headless: true, planEnv: {}, cli, args: [],
+    })).rejects.toThrow('own attempt folder');
+    // Папка в закрытой области: её запрет — предок попытки, профиль снял бы его. Такой запуск не готовится.
+    const fakeHome = path.join(root, 'here-home');
+    for (const inside of ['.ssh', path.join('.ssh', 'keys'), path.join('.codex', 'auth.json')]) {
+      expect(hereFolderProblem(path.join(fakeHome, inside), fakeHome)).toContain(fakeHome);
+    }
+    for (const fine of ['', 'project', '.sshx']) expect(hereFolderProblem(path.join(fakeHome, fine), fakeHome)).toBeNull();
+    await fs.mkdir(path.join(fakeHome, '.ssh', '.parley', 'works', 'w', 'agent-copies', 'g', '1'), { recursive: true });
+    await expect(prepareOwnSandboxRun({
+      guest: { readOnly: false, here: true }, adapter: adapter(), clonePath: path.join(fakeHome, '.ssh'), projectPath: path.join(fakeHome, '.ssh'),
+      attemptPath: path.join(fakeHome, '.ssh', '.parley', 'works', 'w', 'agent-copies', 'g', '1'), home: fakeHome,
+      hostPort: 1, inherited: process.env, headless: true, planEnv: {}, cli, args: [],
+    })).rejects.toThrow('holds sign-ins');
   }, 30_000);
 
   it('самопроверка с ослабленным профилем (запись в папку попытки): CLI не стартует, метка удалена, запуск отказан с причиной', async () => {

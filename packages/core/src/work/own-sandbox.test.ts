@@ -483,6 +483,118 @@ describe.skipIf(unavailable !== undefined)('ownSandboxProfile под sandbox-exe
     }
   });
 
+  it('guest here: папка сессии на чтение и запись, включая .git и .claude; .env, состояние Parley, попытка и запретный список — нет', async () => {
+    const home = path.join(root, 'here-home');
+    // Папка — сначала проект внутри дома, затем сам дом: попытка всегда в `<папка>/.parley/works/...`.
+    for (const folder of [path.join(home, 'project'), home]) {
+      const attempt = path.join(folder, '.parley', 'works', 'w-1', 'agent-copies', 'guest-1', '1');
+      const state = path.join(attempt, 'state');
+      const secrets = path.join(attempt, 'own-secrets');
+      const files = {
+        code: path.join(folder, 'src', 'a.ts'), env: path.join(folder, 'app', '.env.local'), other: path.join(folder, '.parley', 'works', 'w-2', 'map.json'),
+        secrets, key: path.join(home, '.ssh', 'id_ed25519'),
+      };
+      await mkdir(path.join(state, 'home'), { recursive: true });
+      for (const file of Object.values(files)) {
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, 'synthetic');
+      }
+      const d = { attempt, copy: folder, state, profileFile: path.join(attempt, 'profile.sb') };
+      const over = (readOnly: boolean, args: string[]): Partial<OwnSandboxInput> => ({
+        guest: { readOnly, here: true }, parleyState: path.join(folder, '.parley'), readDeny: [secrets, path.join(home, '.ssh')], args,
+      });
+      const run = async (readOnly: boolean, script: string, ...args: string[]) => sh('', over(readOnly, ['-c', script, 'sh', ...args]), d);
+      const name = path.relative(root, folder);
+
+      const edits = 'printf x >"$1/src/a.ts" && mkdir -p "$1/.git/hooks" "$1/.claude" && printf x >"$1/.git/config" && printf x >"$1/.claude/settings.json" && : >"$2/ok"';
+      const written = await run(false, edits, folder, state);
+      expect(written.stderr, name).toBe('');
+      expect(written.status, name).toBe(0);
+      expect(await readFile(files.code, 'utf8')).toBe('x');
+      for (const file of [files.env, files.other, files.secrets, files.key, d.profileFile]) {
+        for (const [readOnly, script] of [[false, '/bin/cat "$1"'], [false, ': >"$1"'], [true, '/bin/cat "$1"']] as const) {
+          const result = await run(readOnly, script, file);
+          expect(result.status, `${name}: ${script} ${path.relative(root, file)}`).not.toBe(0);
+          expect(result.stderr).toMatch(DENIED);
+        }
+      }
+      const reader = await run(true, '/bin/cat "$1" && ! (: >"$1") 2>/dev/null', files.code);
+      expect(reader.stdout, name).toBe('x');
+      expect(reader.status, name).toBe(0);
+    }
+    // Ревью: предок закрытого пути и корень состояния Parley не переименовываются и не создаются заново.
+    const attempt = path.join(home, '.parley', 'works', 'w-1', 'agent-copies', 'guest-1', '1');
+    const auth = path.join(home, '.codex', 'auth.json');
+    await mkdir(path.dirname(auth), { recursive: true });
+    await writeFile(auth, 'synthetic');
+    await mkdir(path.join(home, 'legacy', '.harnas', 'works'), { recursive: true });
+    // `~/.ssh` — ссылка на папку синхронизации: запрет снимается по цели, саму ссылку подменить тоже нельзя.
+    await mkdir(path.join(home, 'sync', 'ssh'), { recursive: true });
+    await writeFile(path.join(home, 'sync', 'ssh', 'authorized_keys'), 'synthetic');
+    await rm(path.join(home, '.ssh'), { recursive: true, force: true });
+    await symlink(path.join(home, 'sync', 'ssh'), path.join(home, '.ssh'));
+    // Ссылка — промежуточная папка (`~/.kimi` → sync/kimi) и цепочка из 16 ссылок до файла.
+    await mkdir(path.join(home, 'sync', 'kimi'), { recursive: true });
+    await writeFile(path.join(home, 'sync', 'kimi', 'creds'), 'synthetic');
+    await symlink(path.join(home, 'sync', 'kimi'), path.join(home, '.kimi'));
+    await mkdir(path.join(home, 'deep'), { recursive: true });
+    await writeFile(path.join(home, 'deep', 'secret'), 'synthetic');
+    for (let i = 15; i >= 0; i -= 1) await symlink(i === 15 ? path.join(home, 'deep', 'secret') : path.join(home, `l${i + 1}`), path.join(home, `l${i}`));
+    // Цель ссылки `stage/inner/..`: ядро идёт по stage/inner в elsewhere/sub и поднимается в elsewhere, а не в stage.
+    await mkdir(path.join(home, 'elsewhere', 'sub'), { recursive: true });
+    await writeFile(path.join(home, 'elsewhere', 'token'), 'synthetic');
+    await mkdir(path.join(home, 'stage'), { recursive: true });
+    await symlink(path.join(home, 'elsewhere', 'sub'), path.join(home, 'stage', 'inner'));
+    await symlink('stage/inner/..', path.join(home, '.dots'));
+    const closed = [auth, path.join(home, '.ssh'), path.join(home, '.kimi', 'creds'), path.join(home, 'l0'), path.join(home, '.dots', 'token')];
+    const frozen = async (script: string, ...args: string[]) => sh('', {
+      guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), readDeny: closed, args: ['-c', script, 'sh', ...args],
+    }, { attempt, copy: home, state: path.join(attempt, 'state'), profileFile: path.join(attempt, 'profile.sb') });
+    for (const [script, ...args] of [
+      ['/bin/mv "$1" "$2"', path.join(home, '.codex'), path.join(home, 'codex-moved')],
+      ['/bin/mv "$1" "$2"', path.join(home, 'project', '.parley'), path.join(home, 'project', 'state-moved')],
+      ['/bin/mkdir "$1"', path.join(home, 'legacy', '.parley')],
+      ['/bin/mkdir "$1"', path.join(home, 'legacy', '.PARLEY')],
+      ['/bin/cat "$1"', path.join(home, '.CODEX', 'AUTH.JSON')],
+      ['/bin/rm "$1"', path.join(home, '.ssh')],
+      ['/bin/mv "$1" "$2"', path.join(home, '.ssh'), path.join(home, 'ssh-moved')],
+      ['/bin/cat "$1"', path.join(home, '.ssh', 'authorized_keys')],
+      ['/bin/rm "$1"', path.join(home, '.kimi')],
+      ['/bin/mv "$1" "$2"', path.join(home, 'deep'), path.join(home, 'deep-moved')],
+      ['/bin/rm "$1"', path.join(home, 'l7')],
+      ['/bin/cat "$1"', path.join(home, 'l0')],
+      ['/bin/mv "$1" "$2"', path.join(home, 'elsewhere'), path.join(home, 'elsewhere-moved')],
+      ['/bin/rm "$1"', path.join(home, 'stage', 'inner')],
+      ['/bin/cat "$1"', path.join(home, '.dots', 'token')],
+      ['/bin/rm -rf "$1"', path.join(home, 'legacy', '.harnas')],
+      // Жёсткая ссылка — новый путь к тому же inode: песочница сверяет путь.
+      ['/bin/ln "$1" "$2" && /bin/cat "$2"', auth, path.join(home, 'auth-link')],
+      ['/bin/ln "$1" "$2" && /bin/cat "$2"', path.join(home, 'project', 'app', '.env.local'), path.join(home, 'env-link')],
+      ['/bin/ln "$1" "$2" && /bin/cat "$2"', path.join(attempt, 'own-secrets'), path.join(home, 'secrets-link')],
+    ]) {
+      const result = await frozen(script!, ...args);
+      expect(result.status, `${script} ${args.map(arg => path.relative(home, arg)).join(' ')}`).not.toBe(0);
+      expect(result.stderr, script).toMatch(DENIED);
+      expect(existsSync(args[0]!), `${args[0]} stays`).toBe(!script!.startsWith('/bin/mkdir'));
+    }
+    expect(existsSync(auth) && existsSync(path.join(home, 'project', '.parley', 'works')) && existsSync(path.join(home, 'legacy', '.harnas', 'works'))).toBe(true);
+    expect(existsSync(path.join(home, 'legacy', '.parley'))).toBe(false);
+    expect((await lstat(path.join(home, '.ssh'))).isSymbolicLink()).toBe(true);
+    // Петля ссылок не раскрывается: профиль не собирается, а не теряет запрет молча.
+    await symlink(path.join(home, 'loop-b'), path.join(home, 'loop-a'));
+    await symlink(path.join(home, 'loop-a'), path.join(home, 'loop-b'));
+    await expect(ownSandboxProfile(input({ attempt, copy: home, state: path.join(attempt, 'state'), profileFile: path.join(attempt, 'profile.sb') }, {
+      guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), readDeny: [path.join(home, 'loop-a', 'x')],
+    }))).rejects.toThrow('too many links');
+    expect((await frozen('/bin/mv "$1" "$2" && /bin/mv "$2" "$1"', path.join(home, 'src'), path.join(home, 'src-moved'))).status).toBe(0);
+    const zshrc = path.join(home, '.zshrc');
+    expect((await sh('', { guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), args: ['-c', ': >"$1"', 'sh', zshrc] },
+      { attempt: path.join(home, '.parley', 'works', 'w-1', 'agent-copies', 'guest-1', '1'), copy: home,
+        state: path.join(home, '.parley', 'works', 'w-1', 'agent-copies', 'guest-1', '1', 'state'),
+        profileFile: path.join(home, '.parley', 'works', 'w-1', 'agent-copies', 'guest-1', '1', 'profile.sb') })).status).toBe(0);
+    expect(existsSync(zshrc)).toBe(true);
+  });
+
   it('сеть: только порты хоста, прокси и (если задан) провайдера на localhost', async () => {
     const listen = () => new Promise<number>((resolve) => {
       const server = createServer(socket => socket.destroy()).listen(0, '127.0.0.1', () => {

@@ -249,6 +249,7 @@ it('uses one standard agent row, the actual copy base, and rechecks availability
   expect(screen.queryByRole('button', { name: 'Add agent' })).toBeNull();
   await chooseOption(screen.getByRole('combobox', { name: 'Role' }), /^Executor/);
   fireEvent.change(screen.getByLabelText('Private preparation prompt'), { target: { value: 'Synthetic preparation' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement).disabled).toBe(false));
   guest.availability.mockResolvedValue({ available: false, reason: 'Synthetic adapter unavailable' });
   fireEvent.click(screen.getByRole('button', { name: 'Prepare session' }));
   expect(await screen.findByText('Synthetic adapter unavailable')).toBeTruthy();
@@ -258,6 +259,45 @@ it('uses one standard agent row, the actual copy base, and rechecks availability
   await waitFor(() => expect((screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: 'Prepare session' }));
   await waitFor(() => expect(guest.create).toHaveBeenCalledWith({ projectPath: ref.projectPath, workId: ref.workId, provider: 'claude', role: { source: 'builtin', name: 'executor' }, label: '', prompt: 'Synthetic preparation' }));
+});
+
+function setupCreate(): ReturnType<typeof createFakeBridge> {
+  const bridge = Object.assign(createFakeBridge(), { guest });
+  window.parley = bridge;
+  bridge.setRemoteHandler('state', () => remoteReady);
+  bridge.setHandler('providers.list', () => ({ providers: [{ id: 'claude', label: 'Claude', available: true }] }));
+  bridge.setHandler('roles.list', () => ({ roles: [], partial: false, diagnostics: [] }));
+  return bridge;
+}
+
+it('sends mode "here" only when the owner picks it, and shows the warning with the folder', async () => {
+  const bridge = setupCreate();
+  guest.availability.mockResolvedValue({ available: true, baseCommit: 'b'.repeat(40) });
+  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={() => {}} />);
+  expect(await screen.findByText('b'.repeat(40))).toBeTruthy();
+  expect((screen.getByRole('radio', { name: 'In a copy' }) as HTMLInputElement).checked).toBe(true);
+  expect(screen.queryByText(/reads and changes the real files/)).toBeNull();
+  fireEvent.click(screen.getByRole('radio', { name: 'Right here, without a copy' }));
+  expect((await screen.findByText(/reads and changes the real files/)).textContent).toContain(ref.projectPath);
+  await waitFor(() => expect(guest.availability).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'here' })));
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare session' }));
+  await waitFor(() => expect(guest.create).toHaveBeenCalledWith(expect.objectContaining({ mode: 'here' })));
+});
+
+it('disables "In a copy" with the host reason and defaults to "here" when a copy is unavailable', async () => {
+  const bridge = setupCreate();
+  guest.availability.mockImplementation(async (input: { mode?: string }) => input.mode === 'here' ? { available: true } : { available: false, reason: 'Synthetic: not a git folder' });
+  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={() => {}} />);
+  expect(await screen.findByText('Synthetic: not a git folder')).toBeTruthy();
+  expect((screen.getByRole('radio', { name: 'In a copy' }) as HTMLInputElement).disabled).toBe(true);
+  expect((screen.getByRole('radio', { name: 'Right here, without a copy' }) as HTMLInputElement).checked).toBe(true);
+});
+
+it('shows an in-place result as edits made directly in the folder', async () => {
+  guest.status.mockResolvedValue({ ...status, state: 'closed', result: { state: 'in-place', cleanup: 'done' } });
+  render(<GuestAccessBar sessionRef={ref} />);
+  expect(await screen.findByText('Changes were made directly in the folder')).toBeTruthy();
 });
 
 it('keeps browser support gated by Host methods and separates site origins from the guest client origin', async () => {

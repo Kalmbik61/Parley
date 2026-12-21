@@ -377,7 +377,7 @@ export const DELETE_ENTRY =
 function requireSavedGuestResults(db: DatabaseSync, projectPath: string, workId: string, sessionId?: string): void {
   const pending = sql(db, `SELECT 1 FROM guest_sessions WHERE project_path = ? AND work_id = ?
     AND (? IS NULL OR session_id = ?)
-    AND (COALESCE(json_extract(result_json, '$.state'), '') NOT IN ('published', 'empty')
+    AND (COALESCE(json_extract(result_json, '$.state'), '') NOT IN ('published', 'empty', 'in-place')
       OR COALESCE(json_extract(result_json, '$.cleanup'), '') != 'done') LIMIT 1`)
     .get(projectPath, workId, sessionId ?? null, sessionId ?? null);
   if (pending) throw new Error('guest-result-pending');

@@ -80,7 +80,7 @@ export function createWorksDelete(history?: Pick<HistoryService, 'removeWork'>):
     const guest = findGuestSession({ ...params, sessionId: session.id });
     if (!guest && !isGuestSession(session)) continue;
     const result = guest ? createGuestStore(guest).state().result : null;
-    if (!result || !['published', 'empty'].includes(result.state) || result.cleanup !== 'done') {
+    if (!result || !['published', 'empty', 'in-place'].includes(result.state) || result.cleanup !== 'done') {
       throw new HostError('conflict', 'Finish and preserve the guest result before deleting the workspace');
     }
   }

@@ -11,14 +11,17 @@
  */
 
 import { createHash } from 'node:crypto';
-import { lstat, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import path from 'node:path';
 
 export interface OwnSandboxInput {
-  /** Гостевой профиль: копия роли только для чтения или для правок, state всегда отдельный. */
-  guest?: { readOnly: boolean; previewPort?: number; previewSocket?: string; openCodePort?: number };
-  /** Копия проекта: запись разрешена. Внутри `attempt`. */
+  /**
+   * Гостевой профиль: копия роли только для чтения или для правок, state всегда отдельный. `here` — без копии: `copy` —
+   * сама папка сессии (вне `attempt`, обычно попытка лежит в её `.parley`); владелец принял риск правок в ней.
+   */
+  guest?: { readOnly: boolean; previewPort?: number; previewSocket?: string; openCodePort?: number; here?: boolean };
+  /** Копия проекта: запись разрешена. Внутри `attempt`; у гостя `here` — папка сессии. */
   copy: string;
   /** Папка состояния запуска (дом и вход CLI): запись разрешена. Внутри `attempt`, рядом с копией. */
   state: string;
@@ -93,6 +96,8 @@ export interface OwnSandbox {
   argv: string[];
   /** Настоящие пути папок запуска. */
   copy: string;
+  /** Гость без копии: `copy` — папка сессии, попытка внутри её закрытого состояния Parley. */
+  here?: boolean;
   state: string;
   attempt: string;
 }
@@ -180,7 +185,7 @@ const PREFLIGHT = [
   `if [ ! -f "$c" ] || ! /bin/rm "$c"; then echo 'parley own sandbox: preflight failed: a write into the copy was refused' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
 ].join('\n');
 
-function guestPreflight(readOnly: boolean): string {
+function guestPreflight(readOnly: boolean, here: boolean): string {
   return [
     'm=$1 c=$2 s=$3; shift 3',
     '(: >"$m") 2>/dev/null',
@@ -190,7 +195,8 @@ function guestPreflight(readOnly: boolean): string {
     ...readOnly ? [
       '(: >"$c") 2>/dev/null',
       `if [ -e "$c" ]; then echo 'parley guest sandbox: preflight failed: a write into the read-only copy was allowed' >&2; exit ${OWN_SANDBOX_PREFLIGHT_EXIT}; fi`,
-    ] : PREFLIGHT.split('\n').slice(3),
+    // Без копии пробный файл лёг бы в папку владельца, а `/` не даст его создать и без песочницы.
+    ] : here ? [] : PREFLIGHT.split('\n').slice(3),
   ].join('\n');
 }
 
@@ -222,6 +228,32 @@ async function loose(value: string): Promise<string> {
   }
 }
 
+/**
+ * Настоящий путь, как у `realpath`, по одному компоненту: каждая встреченная ссылка (настоящий путь её узла) уходит в
+ * `links`. Цель ссылки разбирается так же, а `..` берётся от уже настоящей папки: `ссылка/..` — родитель цели ссылки,
+ * не лексический. Несуществующий остаток добавляется как есть. Ссылок больше, чем раскрывает ядро, — ошибка, а не пропуск.
+ */
+async function linkedPath(file: string, links: string[]): Promise<string> {
+  const rest = (path.isAbsolute(file) ? file : `${process.cwd()}${path.sep}${file}`).split(path.sep).filter(Boolean);
+  let current: string = path.sep;
+  for (let hops = 0; rest.length > 0;) {
+    const part = rest.shift()!;
+    if (part === '.') continue;
+    if (part === '..') { current = path.dirname(current); continue; }
+    const next = path.join(current, part);
+    const stat = await lstat(next).catch(() => undefined);
+    if (stat === undefined) return path.join(next, ...rest);
+    if (!stat.isSymbolicLink()) { current = next; continue; }
+    hops += 1;
+    if (hops > 32) throw new Error(`own sandbox: too many links on the way to ${JSON.stringify(file)}`);
+    links.push(next);
+    const target = await readlink(next);
+    if (path.isAbsolute(target)) current = path.sep;
+    rest.unshift(...target.split(path.sep).filter(Boolean));
+  }
+  return current;
+}
+
 /** Настоящий путь файла профиля: папка — по `realpath`, имя — как есть (ссылку на месте файла не раскрываем). */
 async function profilePath(value: string): Promise<string> {
   const absolute = path.resolve(value);
@@ -235,12 +267,14 @@ function port(name: string, value: number): string {
 
 /** Чего в профиле сколько: текст зависит только от этого, не от значений путей и портов. */
 interface ProfileShape {
-  guest?: { readOnly: boolean; previewPort?: number; previewSocket?: string; openCodePort?: number };
+  guest?: { readOnly: boolean; previewPort?: number; previewSocket?: string; openCodePort?: number; here?: boolean };
   allow: number;
   deny: number;
   previewLinks?: number;
   /** Точные файлы и папки попытки для CLI (`GUEST_FILE_<i>`): открываются после запретов проекта и состояния. */
   guestFiles: number;
+  /** Гость here: предки запретного списка внутри папки (`HERE_FREEZE_<i>`) — без переименования, иначе запрет по пути отстанет. */
+  freeze?: number;
   /** Пути белого списка внутри папки состояния Parley (`READ_INNER_<i>`): открываются обратно после её закрытия. */
   inner: number;
   providerPort: boolean;
@@ -248,6 +282,9 @@ interface ProfileShape {
   project: boolean;
   parleyState: boolean;
 }
+
+/** Файлы входа и ключей по имени в любой папке: без копии гость видит их на месте. */
+const HERE_SECRETS = '(deny file-read* (regex #"/[.](env[^/]*|npmrc|netrc|git-credentials)(/|$)"))';
 
 /** Текст профиля. Зависит только от `ProfileShape`, не от значений путей и портов. */
 function profileText(shape: ProfileShape): string {
@@ -331,13 +368,15 @@ ${shape.guest === undefined ? `
 (deny iokit-get-properties)
 ${allowCount ? `(allow file-read*${params('subpath', 'READ_ALLOW', allowCount)})
 (allow file-read-metadata${params('path-ancestors', 'READ_ALLOW', allowCount)})` : ''}
+${shape.guest.here ? `(allow file-read* (subpath (param "COPY")))   ; here: the session folder itself; the denies below close Parley state and secrets in it
+${HERE_SECRETS}` : ''}
 ${shape.project ? '(deny file-read* (subpath (param "PROJECT")))' : ''}
 ${shape.parleyState ? '(deny file-read* (subpath (param "PARLEY_STATE")))' : ''}
 (deny file-read* (regex #"/\\.(parley|harnas)/(works|history|local)(/|$)"))
 (allow file-read-metadata
   (path-ancestors (param "COPY")) (path-ancestors (param "STATE"))
   (path-ancestors (param "GUEST_INPUT")) (literal (param "PREFLIGHT_MARKER")))
-(allow file-read* (subpath (param "COPY")) (subpath (param "STATE"))${shape.guest.previewPort === undefined ? ' (subpath (param "GUEST_INPUT"))' : ''})
+(allow file-read*${shape.guest.here ? '' : ' (subpath (param "COPY"))'} (subpath (param "STATE"))${shape.guest.previewPort === undefined ? ' (subpath (param "GUEST_INPUT"))' : ''})
 ${shape.guest.previewPort === undefined ? '' : '(deny file-read* (regex #"/[.](env[^/]*|npmrc|netrc|git-credentials)(/|$)"))'}
 ${shape.guest.previewPort === undefined ? '' : '(allow file-read-metadata (subpath "/opt/homebrew/opt") (subpath "/usr/local/opt"))'}
 ${shape.previewLinks ? `(allow file-read-data file-read-metadata${params('literal', 'PREVIEW_LINK', shape.previewLinks)})` : ''}
@@ -349,7 +388,15 @@ ${denyCount ? `(deny file-read*${params('subpath', 'READ_DENY', denyCount)})` : 
 `}
 
 ; --- write (R3): only the copy and state ---
-${shape.guest?.readOnly === true ? '(allow file-write* (subpath (param "STATE")))' : '(allow file-write* (subpath (param "COPY")) (subpath (param "STATE")))'}
+${shape.guest?.readOnly === true ? '(allow file-write* (subpath (param "STATE")))' : '(allow file-write* (subpath (param "COPY")) (subpath (param "STATE")))'}${
+  shape.guest?.here === true && shape.guest.readOnly !== true ? `
+; here: the owner accepted edits in the folder, not in Parley state, this attempt or the secrets
+(deny file-write* (regex #"/\\.(parley|harnas)/(works|history|local)(/|$)"))${shape.parleyState ? '\n(deny file-write* (subpath (param "PARLEY_STATE")))' : ''}
+; the state roots themselves: no rename away from the name rules and no new .parley beside a legacy .harnas (stateDir would switch)
+(deny file-write* (regex #"/\\.([pP][aA][rR][lL][eE][yY]|[hH][aA][rR][nN][aA][sS])$"))   ; any case: APFS finds .PARLEY as .parley${shape.freeze ? `\n(deny file-write*${params('literal', 'HERE_FREEZE', shape.freeze)})` : ''}
+${HERE_SECRETS.replace('file-read*', 'file-write*')}${denyCount ? `\n(deny file-write*${params('subpath', 'READ_DENY', denyCount)})` : ''}
+(allow file-write* (subpath (param "STATE")))` : ''
+}
 ; Not the roots themselves: a copy renamed away and replaced by a link would make the host capture files from outside.
 ; A literal deny below the subpath allow wins for the root only (same operation, the last matching rule).
 (deny file-write* (literal (param "COPY")) (literal (param "STATE")))
@@ -416,23 +463,30 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
   const attempt = await required('attempt', input.attempt);
   const copy = await required('copy', input.copy);
   const state = await required('state', input.state);
-  if (!strictlyInside(attempt, copy) || !strictlyInside(attempt, state) || inside(copy, state) || inside(state, copy)) {
+  const here = input.guest?.here === true;
+  if (here) {
+    if (inside(attempt, copy) || !strictlyInside(attempt, state) || inside(state, copy) || input.guest!.previewPort !== undefined || input.project !== undefined) {
+      throw new Error('own sandbox: here needs state inside the attempt, the session folder outside it, no preview and no closed project');
+    }
+  } else if (!strictlyInside(attempt, copy) || !strictlyInside(attempt, state) || inside(copy, state) || inside(state, copy)) {
     throw new Error('own sandbox: copy and state must be separate folders inside the attempt folder');
   }
+  // Без копии попытка лежит в папке сессии: её файлы закрыты не копией, а этим.
+  const apart = (file: string): boolean => here || !inside(copy, file);
   const guestInput = input.guest === undefined ? undefined : await loose(path.join(attempt, 'guest-input'));
   if (guestInput !== undefined && (guestInput !== path.join(attempt, 'guest-input') ||
-    [copy, state].some(folder => inside(folder, guestInput) || inside(guestInput, folder)))) {
+    (here ? [state] : [copy, state]).some(folder => inside(folder, guestInput) || inside(guestInput, folder)))) {
     throw new Error('own sandbox: guest-input must be separate from copy and state, without links');
   }
   const profileFile = await profilePath(input.profileFile);
-  if (!strictlyInside(attempt, profileFile) || inside(copy, profileFile) || inside(state, profileFile)) {
+  if (!strictlyInside(attempt, profileFile) || !apart(profileFile) || inside(state, profileFile)) {
     throw new Error('own sandbox: the profile must lie in the attempt folder, outside the copy and state');
   }
   const marker = markerName(input.runService);
   const wrapper = input.tty === OWN_SANDBOX_TTY_FROM_WRAPPER;
   if (input.tty !== undefined && !wrapper && !TTY.test(input.tty)) throw new Error(`own sandbox: bad tty ${JSON.stringify(input.tty)}`);
   const inputFile = input.inputFile === undefined ? undefined : await required('input file', input.inputFile);
-  if (inputFile !== undefined && ((!wrapper && input.guest === undefined) || !strictlyInside(attempt, inputFile) || inside(copy, inputFile) || inside(state, inputFile))) {
+  if (inputFile !== undefined && ((!wrapper && input.guest === undefined) || !strictlyInside(attempt, inputFile) || !apart(inputFile) || inside(state, inputFile))) {
     throw new Error('own sandbox: the input file needs the terminal wrapper and must lie in the attempt folder, outside the copy and state');
   }
   const home = await required('home', input.home ?? userInfo().homedir);
@@ -461,7 +515,7 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
   const guestFiles: string[] = [];
   for (const entry of input.guestFiles ?? []) {
     const real = await required('guest file', entry);
-    if (!strictlyInside(attempt, real) || inside(copy, real) || inside(state, real)) {
+    if (!strictlyInside(attempt, real) || !apart(real) || inside(state, real)) {
       throw new Error('own sandbox: guest files must lie in the attempt folder, outside the copy and state');
     }
     if (readDeny.some(denied => inside(denied, real))) throw new Error('own sandbox: guest files must not reopen a denied path');
@@ -477,6 +531,9 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
   };
   const project = await closed('project', input.project);
   const parleyState = await closed('parleyState', input.parleyState);
+  if (here && (parleyState === undefined || !strictlyInside(parleyState, attempt))) {
+    throw new Error('own sandbox: here needs the attempt inside the closed Parley state');
+  }
   if (input.guest !== undefined) {
     for (const entry of readAllow) {
       if ([home, attempt, project, parleyState].some(folder => folder !== undefined && inside(entry, folder))) {
@@ -485,6 +542,21 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
     }
   }
   const inner = parleyState === undefined ? [] : readAllow.filter(entry => strictlyInside(parleyState, entry));
+  // Запрет списка — по абсолютному пути: переименованный предок увёл бы закрытое из-под него внутрь открытой папки, а
+  // подменённая ссылка на пути (`~/.ssh` → папка синхронизации) — увела бы сам путь от закрытой цели.
+  const freeze: string[] = [];
+  const hold = (file: string): void => {
+    for (let dir = file; strictlyInside(copy, dir); dir = path.dirname(dir)) if (!freeze.includes(dir)) freeze.push(dir);
+  };
+  for (const entry of here && input.guest?.readOnly !== true ? input.readDeny : []) {
+    const links: string[] = [];
+    // Цель закрыта самим READ_DENY; заморожены все ссылки на пути к ней и их предки в папке.
+    const target = await linkedPath(entry, links);
+    const real = await realpath(entry).catch(() => undefined);
+    if (real !== undefined && real !== target) throw new Error(`own sandbox: ${JSON.stringify(entry)} resolves to ${JSON.stringify(real)}, not ${JSON.stringify(target)}`);
+    hold(path.dirname(target));
+    for (const link of links) hold(link);
+  }
 
   const defines: Array<[string, string]> = [
     ['HOME', home],
@@ -513,6 +585,7 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
     ...(project === undefined ? [] : [['PROJECT', project] as [string, string]]),
     ...(parleyState === undefined ? [] : [['PARLEY_STATE', parleyState] as [string, string]]),
     ...inner.map((value, i): [string, string] => [`READ_INNER_${i}`, value]),
+    ...freeze.map((value, i): [string, string] => [`HERE_FREEZE_${i}`, value]),
   ];
   const words = input.prelude ?? [];
   if (!words.every(word => /^[a-z-]+$/.test(word))) throw new Error('own sandbox: bad prelude');
@@ -520,7 +593,7 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
   const sandboxArgs = [
     '-f', profileFile,
     ...defines.flatMap(([key, value]) => ['-D', `${key}=${value}`]),
-    '/bin/sh', '-c', `${input.guest === undefined ? PREFLIGHT : guestPreflight(input.guest.readOnly)}${prelude} && exec "$@"`, 'sh',
+    '/bin/sh', '-c', `${input.guest === undefined ? PREFLIGHT : guestPreflight(input.guest.readOnly, here)}${prelude} && exec "$@"`, 'sh',
     path.join(attempt, marker), path.join(copy, marker),
     ...(input.guest === undefined ? [] : [path.join(state, marker)]),
     input.cli, ...input.args,
@@ -531,11 +604,11 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
       : ['/bin/sh', '-c', `${INPUT_FILE_STEP}\n${OWN_SANDBOX_TTY_WRAPPER}`, 'sh', inputFile, ...sandboxArgs];
   const text = profileText({
     ...(input.guest === undefined ? {} : { guest: input.guest }),
-    allow: readAllow.length, deny: readDeny.length, guestFiles: guestFiles.length, inner: inner.length, providerPort: input.providerPort !== undefined,
+    allow: readAllow.length, deny: readDeny.length, guestFiles: guestFiles.length, freeze: freeze.length, inner: inner.length, providerPort: input.providerPort !== undefined,
     previewLinks: previewLinks.length,
     tty: input.tty !== undefined, project: project !== undefined, parleyState: parleyState !== undefined,
   });
-  return { text, profileFile, argv, copy, state, attempt };
+  return { text, profileFile, argv, copy, state, attempt, ...(here ? { here } : {}) };
 }
 
 /**
@@ -544,7 +617,7 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
  */
 export async function writeOwnSandboxProfile(sandbox: OwnSandbox): Promise<void> {
   const real = await profilePath(sandbox.profileFile);
-  if (real !== sandbox.profileFile || inside(sandbox.copy, real) || inside(sandbox.state, real)) {
+  if (real !== sandbox.profileFile || (sandbox.here !== true && inside(sandbox.copy, real)) || inside(sandbox.state, real)) {
     throw new Error('own sandbox: the profile path moved inside the copy or state');
   }
   await rm(real, { force: true });

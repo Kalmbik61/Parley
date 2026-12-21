@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { createGuestStore, findGuestSession, viewMap, workPaths } from '@parley/core';
+import { createGuestStore, findGuestSession, guestLaunchShapeOk, viewMap, workPaths } from '@parley/core';
 import type { GuestResult, GuestSessionRef } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
@@ -15,10 +15,10 @@ export function guestCopyPath(ref: GuestSessionRef): string {
     const session = map.sessions.find(s => s.id === ref.sessionId);
     const launch = session?.guestLaunch;
     const expected = path.join(workPaths(ref.projectPath, ref.workId).dir, 'agent-copies', launch?.copyId ?? '', '1', 'clone');
+    // Here has no clone: the same nominal path still names its attempt folder through `dirname`.
     if (!session?.guest || launch?.version !== 1 || !/^guest-[0-9a-f-]{36}$/.test(launch.copyId)
-      || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(launch.base) || session.worktree != null
-      || session.workspace?.kind !== 'clone' || session.workspace.sha !== launch.base || session.workspace.path !== expected
-      || session.workspace.branch !== `parley/guest/${launch.copyId}`) throw new HostError('conflict', 'The guest copy does not match this session');
+      || !guestLaunchShapeOk(session) || session.worktree != null
+      || launch.mode !== 'here' && (session.workspace?.kind !== 'clone' || session.workspace.path !== expected || session.workspace.branch !== `parley/guest/${launch.copyId}`)) throw new HostError('conflict', 'The guest copy does not match this session');
     return expected;
   });
 }
@@ -149,7 +149,7 @@ export function createGuestLifecycle(options: {
       } catch { failure = 'writers-not-stopped'; }
       if (failure) {
         const result = store.state().result;
-        if (result.state === 'published' || result.state === 'empty') throw new HostError('conflict', 'The guest result is retained; writer cleanup could not be verified', { reason: failure });
+        if (result.state === 'published' || result.state === 'empty' || result.state === 'in-place') throw new HostError('conflict', 'The guest result is retained; writer cleanup could not be verified', { reason: failure });
         return store.saveResult({ ...result, state: 'recoverable', error: failure });
       }
       return capture();

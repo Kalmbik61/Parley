@@ -1,6 +1,6 @@
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { createGuestStore, findGuestSession, readMap, workPaths } from '@parley/core';
+import { createGuestStore, findGuestSession, guestLaunchShapeOk, readMap, workPaths } from '@parley/core';
 import type { GuestResult, GuestSessionRef } from '@parley/core';
 import { captureCopy, OWN_SECRETS_FILE, OwnCopyError, publishBranch, removeCopy } from '../agents-copy/own-copy.js';
 import { guestUnavailable, verifyPreparedGuestRecovery } from './session.js';
@@ -40,29 +40,31 @@ async function verify(ref: GuestSessionRef, result: GuestResult) {
   const session = map.sessions.find(s => s.id === ref.sessionId);
   const launch = session?.guestLaunch;
   if (!session?.guest || launch?.version !== 1 || !copyIdentity.test(launch.copyId)
-    || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(launch.base) || session.workspace?.kind !== 'clone'
-    || session.workspace.sha !== launch.base || session.worktree != null) throw guestUnavailable('The isolated guest result is not prepared');
+    || !guestLaunchShapeOk(session) || session.worktree != null) throw guestUnavailable('The isolated guest result is not prepared');
   const root = workPaths(ref.projectPath, ref.workId).dir;
   const record = path.join(root, 'agent-copies', launch.copyId);
   const attempt = path.join(record, '1');
+  // Here has no clone; its capture checkpoint still names this nominal path.
   const clonePath = path.join(attempt, 'clone');
   const gitDir = path.join(record, 'engine.git');
   const branch = `guest/${launch.copyId.slice('guest-'.length)}`;
-  if (session.workspace.path !== clonePath || session.workspace.branch !== `parley/guest/${launch.copyId}`
-    || result.copyPath !== undefined && result.copyPath !== clonePath
-    || result.branch !== undefined && result.branch !== branch) throw guestUnavailable('The guest result does not match its prepared copy');
-  await directory(gitDir);
-  const terminal = result.state === 'published' || result.state === 'empty';
+  const here = launch.mode === 'here';
+  if ((here ? result.branch !== undefined || result.commit !== undefined || result.state === 'published' || result.state === 'empty'
+    : session.workspace?.kind !== 'clone' || session.workspace.path !== clonePath || session.workspace.branch !== `parley/guest/${launch.copyId}` || result.state === 'in-place'
+      || result.branch !== undefined && result.branch !== branch)
+    || result.copyPath !== undefined && result.copyPath !== clonePath) throw guestUnavailable('The guest result does not match its prepared copy');
+  await directory(here ? record : gitDir);
+  const terminal = result.state === 'published' || result.state === 'empty' || result.state === 'in-place';
   if (result.preparedRecovery) await verifyPreparedGuestRecovery(ref, ref.instanceId, terminal);
   if (await directory(attempt, terminal)) {
-    await directory(clonePath, terminal);
+    if (!here) await directory(clonePath, terminal);
     await directory(path.join(attempt, 'state'), true);
   }
   const latest = (await readMap(ref.projectPath, ref.workId)).sessions.find(s => s.id === ref.sessionId);
   if (!latest?.guest || findGuestSession(ref)?.instanceId !== ref.instanceId || ['guestLaunch', 'workspace', 'worktree'].some(
     key => JSON.stringify(latest[key as keyof typeof latest]) !== JSON.stringify(session[key as keyof typeof session]),
   )) throw guestUnavailable('The guest session changed during result verification');
-  return { root, attempt, clonePath, gitDir, base: launch.base, recordId: launch.copyId, branch };
+  return { root, attempt, clonePath, gitDir, base: launch.base, recordId: launch.copyId, branch, here };
 }
 
 async function requireSecrets(attempt: string): Promise<string> {
@@ -85,7 +87,9 @@ export function createGuestResultService(deps: {
     return deps.withStoppedWriters(ref, async () => {
       let result = store.state().result;
       let paths = await verify(ref, result);
-      if (result.state !== 'published' && result.state !== 'empty') {
+      // Here has nothing to capture or publish: the edits are already in the project folder.
+      if (paths.here && result.state !== 'in-place') result = store.saveResult({ state: 'in-place', copyPath: store.beginResultCapture(paths.clonePath).copyPath! });
+      if (result.state !== 'published' && result.state !== 'empty' && result.state !== 'in-place') {
         result = store.beginResultCapture(paths.clonePath);
         let stage = 'secrets-unavailable';
         try {
@@ -98,7 +102,7 @@ export function createGuestResultService(deps: {
           paths = await verify(ref, result);
           stage = 'capture-failed';
           if (result.commit === undefined) {
-            const captured = await io.capture({ gitDir: paths.gitDir, clonePath: paths.clonePath, base: paths.base,
+            const captured = await io.capture({ gitDir: paths.gitDir, clonePath: paths.clonePath, base: paths.base!,
               message: `Guest result: ${paths.recordId}`, date: new Date(result.captureAt!) });
             result = store.saveResultCapture(captured.commit);
           }
