@@ -26,7 +26,7 @@ import { spawnPty, type ExitInfo } from '../pty/pty-process.js';
 import {
   OWN_CA_FILE, OWN_PREFLIGHT_LEAK, OWN_SANDBOX_DEFAULT_GATE, OWN_SANDBOX_PROBES_NOT_RUN, OWN_TOKEN_FILE, OWN_SANDBOX_PROFILE_FILE, findRealGitDir, ownSandboxProblem,
   ownSandboxProbesBlock, ownSandboxProbesReason, ownSandboxRunId,
-  guestSandboxProblem, parleyCodeRoots, parleyServerRoots, prepareOwnSandboxRun, reapOwnCopies, secretLines, secretStrings,
+  guestSandboxProblem, hereFolderProblem, parleyCodeRoots, parleyServerRoots, prepareOwnSandboxRun, reapOwnCopies, secretLines, secretStrings,
 } from './run.js';
 
 const exec = promisify(execFile);
@@ -456,6 +456,18 @@ describe.skipIf(unavailable !== undefined)('запуск под общей пе�
       guest: { readOnly: false, here: true }, adapter: adapter(), clonePath: projectPath, projectPath,
       hostPort: 1, inherited: process.env, headless: true, planEnv: {}, cli, args: [],
     })).rejects.toThrow('own attempt folder');
+    // Папка в закрытой области: её запрет — предок попытки, профиль снял бы его. Такой запуск не готовится.
+    const fakeHome = path.join(root, 'here-home');
+    for (const inside of ['.ssh', path.join('.ssh', 'keys'), path.join('.codex', 'auth.json')]) {
+      expect(hereFolderProblem(path.join(fakeHome, inside), fakeHome)).toContain(fakeHome);
+    }
+    for (const fine of ['', 'project', '.sshx']) expect(hereFolderProblem(path.join(fakeHome, fine), fakeHome)).toBeNull();
+    await fs.mkdir(path.join(fakeHome, '.ssh', '.parley', 'works', 'w', 'agent-copies', 'g', '1'), { recursive: true });
+    await expect(prepareOwnSandboxRun({
+      guest: { readOnly: false, here: true }, adapter: adapter(), clonePath: path.join(fakeHome, '.ssh'), projectPath: path.join(fakeHome, '.ssh'),
+      attemptPath: path.join(fakeHome, '.ssh', '.parley', 'works', 'w', 'agent-copies', 'g', '1'), home: fakeHome,
+      hostPort: 1, inherited: process.env, headless: true, planEnv: {}, cli, args: [],
+    })).rejects.toThrow('holds sign-ins');
   }, 30_000);
 
   it('самопроверка с ослабленным профилем (запись в папку попытки): CLI не стартует, метка удалена, запуск отказан с причиной', async () => {

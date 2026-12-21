@@ -247,6 +247,8 @@ interface ProfileShape {
   previewLinks?: number;
   /** Точные файлы и папки попытки для CLI (`GUEST_FILE_<i>`): открываются после запретов проекта и состояния. */
   guestFiles: number;
+  /** Гость here: предки запретного списка внутри папки (`HERE_FREEZE_<i>`) — без переименования, иначе запрет по пути отстанет. */
+  freeze?: number;
   /** Пути белого списка внутри папки состояния Parley (`READ_INNER_<i>`): открываются обратно после её закрытия. */
   inner: number;
   providerPort: boolean;
@@ -364,6 +366,8 @@ ${shape.guest?.readOnly === true ? '(allow file-write* (subpath (param "STATE"))
   shape.guest?.here === true && shape.guest.readOnly !== true ? `
 ; here: the owner accepted edits in the folder, not in Parley state, this attempt or the secrets
 (deny file-write* (regex #"/\\.(parley|harnas)/(works|history|local)(/|$)"))${shape.parleyState ? '\n(deny file-write* (subpath (param "PARLEY_STATE")))' : ''}
+; the state roots themselves: no rename away from the name rules and no new .parley beside a legacy .harnas (stateDir would switch)
+(deny file-write* (regex #"/\\.(parley|harnas)$"))${shape.freeze ? `\n(deny file-write*${params('literal', 'HERE_FREEZE', shape.freeze)})` : ''}
 ${HERE_SECRETS.replace('file-read*', 'file-write*')}${denyCount ? `\n(deny file-write*${params('subpath', 'READ_DENY', denyCount)})` : ''}
 (allow file-write* (subpath (param "STATE")))` : ''
 }
@@ -512,6 +516,11 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
     }
   }
   const inner = parleyState === undefined ? [] : readAllow.filter(entry => strictlyInside(parleyState, entry));
+  // Запрет списка — по абсолютному пути: переименованный предок увёл бы закрытое из-под него внутрь открытой папки.
+  const freeze: string[] = [];
+  for (const entry of here && input.guest?.readOnly !== true ? readDeny : []) {
+    for (let dir = path.dirname(entry); strictlyInside(copy, dir); dir = path.dirname(dir)) if (!freeze.includes(dir)) freeze.push(dir);
+  }
 
   const defines: Array<[string, string]> = [
     ['HOME', home],
@@ -540,6 +549,7 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
     ...(project === undefined ? [] : [['PROJECT', project] as [string, string]]),
     ...(parleyState === undefined ? [] : [['PARLEY_STATE', parleyState] as [string, string]]),
     ...inner.map((value, i): [string, string] => [`READ_INNER_${i}`, value]),
+    ...freeze.map((value, i): [string, string] => [`HERE_FREEZE_${i}`, value]),
   ];
   const words = input.prelude ?? [];
   if (!words.every(word => /^[a-z-]+$/.test(word))) throw new Error('own sandbox: bad prelude');
@@ -558,7 +568,7 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
       : ['/bin/sh', '-c', `${INPUT_FILE_STEP}\n${OWN_SANDBOX_TTY_WRAPPER}`, 'sh', inputFile, ...sandboxArgs];
   const text = profileText({
     ...(input.guest === undefined ? {} : { guest: input.guest }),
-    allow: readAllow.length, deny: readDeny.length, guestFiles: guestFiles.length, inner: inner.length, providerPort: input.providerPort !== undefined,
+    allow: readAllow.length, deny: readDeny.length, guestFiles: guestFiles.length, freeze: freeze.length, inner: inner.length, providerPort: input.providerPort !== undefined,
     previewLinks: previewLinks.length,
     tty: input.tty !== undefined, project: project !== undefined, parleyState: parleyState !== undefined,
   });

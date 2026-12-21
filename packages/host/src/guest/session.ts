@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { constants, writeFileSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises';
+import { userInfo } from 'node:os';
 import path from 'node:path';
 import {
   createGuestStore, createPendingSession, deleteSession, findGuestSession, guestLaunchShapeOk, readMap, registerPreparedGuestSession,
@@ -11,7 +12,7 @@ import type { GuestLaunch, GuestSessionRef, ProviderEntry, ResolvedRoleChoice, R
 import { guestSessionChoiceSchema, guestSessionCreateSchema } from '@parley/protocol';
 import type { GuestAgentStatus, GuestSessionAvailability, GuestSessionChoice, GuestSessionCreate, SessionRef } from '@parley/protocol';
 import { checkCopySource, makeCopy, removeCopy } from '../agents-copy/own-copy.js';
-import type { OwnSandboxRun } from '../own-sandbox/run.js';
+import { hereFolderProblem, type OwnSandboxRun } from '../own-sandbox/run.js';
 import type { CodexSignal } from '../pty/codex-terminal.js';
 import type { GuestSendOutcome, GuestTurnInput } from './turns.js';
 import type { LaunchMode } from '../sessions/sessions-service.js';
@@ -175,6 +176,8 @@ export async function guestAvailability(raw: GuestSessionChoice, checks: GuestSe
     const map = await readMap(choice.projectPath, choice.workId);
     if (map.work.status === 'archived') throw guestUnavailable('The workspace is archived');
     // Here works in the folder itself: no copy source and no base to report.
+    const closedFolder = choice.mode === 'here' ? hereFolderProblem(await realpath(choice.projectPath), userInfo().homedir) : null;
+    if (closedFolder !== null) throw guestUnavailable(closedFolder);
     const baseCommit = choice.mode === 'here' ? undefined : await checkCopySource({ projectPath: choice.projectPath, root: workPaths(choice.projectPath, choice.workId).dir });
     await checks.check(choice, 'create');
     return { available: true, ...(baseCommit === undefined ? {} : { baseCommit }) };

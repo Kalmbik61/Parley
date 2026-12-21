@@ -522,6 +522,33 @@ describe.skipIf(unavailable !== undefined)('ownSandboxProfile под sandbox-exe
       expect(reader.stdout, name).toBe('x');
       expect(reader.status, name).toBe(0);
     }
+    // Ревью: предок закрытого пути и корень состояния Parley не переименовываются и не создаются заново.
+    const attempt = path.join(home, '.parley', 'works', 'w-1', 'agent-copies', 'guest-1', '1');
+    const auth = path.join(home, '.codex', 'auth.json');
+    await mkdir(path.dirname(auth), { recursive: true });
+    await writeFile(auth, 'synthetic');
+    await mkdir(path.join(home, 'legacy', '.harnas', 'works'), { recursive: true });
+    const frozen = async (script: string, ...args: string[]) => sh('', {
+      guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), readDeny: [auth], args: ['-c', script, 'sh', ...args],
+    }, { attempt, copy: home, state: path.join(attempt, 'state'), profileFile: path.join(attempt, 'profile.sb') });
+    for (const [script, ...args] of [
+      ['/bin/mv "$1" "$2"', path.join(home, '.codex'), path.join(home, 'codex-moved')],
+      ['/bin/mv "$1" "$2"', path.join(home, 'project', '.parley'), path.join(home, 'project', 'state-moved')],
+      ['/bin/mkdir "$1"', path.join(home, 'legacy', '.parley')],
+      ['/bin/rm -rf "$1"', path.join(home, 'legacy', '.harnas')],
+      // Жёсткая ссылка — новый путь к тому же inode: песочница сверяет путь.
+      ['/bin/ln "$1" "$2" && /bin/cat "$2"', auth, path.join(home, 'auth-link')],
+      ['/bin/ln "$1" "$2" && /bin/cat "$2"', path.join(home, 'project', 'app', '.env.local'), path.join(home, 'env-link')],
+      ['/bin/ln "$1" "$2" && /bin/cat "$2"', path.join(attempt, 'own-secrets'), path.join(home, 'secrets-link')],
+    ]) {
+      const result = await frozen(script!, ...args);
+      expect(result.status, `${script} ${args.map(arg => path.relative(home, arg)).join(' ')}`).not.toBe(0);
+      expect(result.stderr, script).toMatch(DENIED);
+      expect(existsSync(args[0]!), `${args[0]} stays`).toBe(!script!.startsWith('/bin/mkdir'));
+    }
+    expect(existsSync(auth) && existsSync(path.join(home, 'project', '.parley', 'works')) && existsSync(path.join(home, 'legacy', '.harnas', 'works'))).toBe(true);
+    expect(existsSync(path.join(home, 'legacy', '.parley'))).toBe(false);
+    expect((await frozen('/bin/mv "$1" "$2" && /bin/mv "$2" "$1"', path.join(home, 'src'), path.join(home, 'src-moved'))).status).toBe(0);
     const zshrc = path.join(home, '.zshrc');
     expect((await sh('', { guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), args: ['-c', ': >"$1"', 'sh', zshrc] },
       { attempt: path.join(home, '.parley', 'works', 'w-1', 'agent-copies', 'guest-1', '1'), copy: home,

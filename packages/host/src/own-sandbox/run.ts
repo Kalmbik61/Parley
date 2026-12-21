@@ -271,6 +271,18 @@ export function ownReadDeny(home: string): string[] {
 }
 
 /**
+ * Гость here в папке внутри закрытой области (`~/.ssh`, `~/.parley`, …): её запрет — предок попытки, профиль его снял бы,
+ * и папка открылась бы целиком. Такой запуск не готовится. `null` — папка годится.
+ */
+export function hereFolderProblem(folder: string, home: string): string | null {
+  const closed = [...ownReadDeny(home), parleyHome(), path.join(home, '.harnas')].find(entry => {
+    const rel = path.relative(entry, folder);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  });
+  return closed === undefined ? null : `This folder lies in ${closed}, which holds sign-ins or Parley state; choose another folder or work in a copy`;
+}
+
+/**
  * Код Parley, который читает сервер MCP сессии изнутри песочницы (Р8): в разработке это рабочая копия Parley (корень с
  * `pnpm-workspace.yaml` над скриптом сервера, часто под `$HOME`), в установленном приложении — его папка в `/Applications`
  * (вне дома, читается и так). Плюс папка установки node, которым запущен хост (под `~/.nvm` — уже в белом списке).
@@ -578,6 +590,8 @@ export async function prepareOwnSandboxRun(input: OwnSandboxRunInput): Promise<O
   const home = input.home ?? userInfo().homedir;
   const here = input.guest?.here === true;
   if (here !== (input.attemptPath !== undefined)) throw new Error('the guest here run needs its own attempt folder');
+  const closedFolder = here ? hereFolderProblem(await fs.realpath(input.clonePath), input.home ?? userInfo().homedir) : null;
+  if (closedFolder !== null) throw new Error(closedFolder);
   const attempt = await fs.realpath(input.attemptPath ?? path.dirname(input.clonePath));
   const state = path.join(attempt, STATE_DIR);
   const stateHome = path.join(state, STATE_HOME_DIR);
