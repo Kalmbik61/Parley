@@ -169,6 +169,8 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const canPreviewRef = useRef(canPreview);
   canPreviewRef.current = canPreview;
   const extrasUnsupported = useRef(false);
+  // A Host from before `includeParticipant` refuses only that field: the agent state and preview stay with it.
+  const participantUnsupported = useRef(false);
   const previewEpoch = useRef(0);
   const previewScope = useRef(`${canPreview}:${sharedSeq}:${closedSeq}`);
   if (previewScope.current !== `${canPreview}:${sharedSeq}:${closedSeq}`) {
@@ -231,8 +233,15 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         const withPreview = canPreviewRef.current && epoch === previewEpoch.current && !extrasUnsupported.current;
         // Состояние агента нужно только гостю: окно владельца видит его в своей сессии.
         const withStatus = author === 'guest' && !extrasUnsupported.current;
-        let response = await transport.request({ type: 'chat.history', afterSeq, limit: 100, ...(withPreview ? { includePreview: true } : {}), ...(withStatus ? { includeAgent: true, includeParticipant: true } : {}) });
-        if ((withPreview || withStatus) && response.type === 'guest.error' && (response.code === 'bad_request' || response.code === 'unsupported_version')) {
+        const withParticipant = withStatus && !participantUnsupported.current;
+        const page = (participant: boolean) => transport.request({ type: 'chat.history', afterSeq, limit: 100, ...(withPreview ? { includePreview: true } : {}), ...(withStatus ? { includeAgent: true } : {}), ...(participant ? { includeParticipant: true } : {}) });
+        const refused = (reply: GuestServerMessage) => reply.type === 'guest.error' && (reply.code === 'bad_request' || reply.code === 'unsupported_version');
+        let response = await page(withParticipant);
+        if (withParticipant && refused(response)) {
+          participantUnsupported.current = true;
+          response = await page(false);
+        }
+        if ((withPreview || withStatus) && refused(response)) {
           extrasUnsupported.current = true;
           response = await transport.request({ type: 'chat.history', afterSeq, limit: 100 });
         }
@@ -295,7 +304,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const activePreview = canPreview ? replyPreview : undefined;
   const guest = author === 'guest';
   // Старый Host `self` не присылает (extrasUnsupported): тогда любой гостевой автор считается своим, как раньше.
-  const isOwn = (message: GuestChatMessage): boolean => message.author.kind === author && (author !== 'guest' || message.author.self === true || extrasUnsupported.current);
+  const isOwn = (message: GuestChatMessage): boolean => message.author.kind === author && (author !== 'guest' || message.author.self === true || extrasUnsupported.current || participantUnsupported.current);
   // Принятое Host, но ещё не дошедшее до истории, новее любой её строки.
   const lastOwn = [...messages.filter(isOwn), ...outbox.filter(item => item.state === 'accepted')].at(-1);
   const agentBusy = guest && !disabled && error !== 'request' && agent !== 'stopped'
@@ -322,6 +331,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   useEffect(() => {
     working.current = undefined;
     extrasUnsupported.current = false;
+    participantUnsupported.current = false;
     setReplyPreview(undefined);
     setAgent(undefined);
     setOutbox(current => current.map(item => item.state === 'sending' ? { ...item, state: 'waiting' } : item));

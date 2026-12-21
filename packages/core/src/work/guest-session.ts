@@ -29,6 +29,12 @@ export function guestResumedRelaunch(target: GuestSessionTarget): boolean {
   return state.state === 'prepared' && state.roundSeq !== null;
 }
 
+/** The round continues an earlier one (G26): its agent has a new conversation and no owner preparation to repeat. */
+export function guestRoundContinued(target: GuestSessionTarget): boolean {
+  const ref = findGuestSession(target);
+  return ref !== null && createGuestStore(ref).state().roundSeq !== null;
+}
+
 const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /**
  * The launch matches its mode: a copy has a base and a clone workspace, `here` has neither. A `null` workspace comes

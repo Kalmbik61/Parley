@@ -93,9 +93,10 @@ export function createGuestLifecycle(options: {
   const revokeGuest = (target: GuestSessionRef, admissionId: string): void => {
     const ref = resolve(target);
     const store = createGuestStore(ref);
-    const { guestKey } = store.revokeAdmission(admissionId);
+    const { guestKey, ended } = store.revokeAdmission(admissionId);
     const turn = store.turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome));
-    if (guestKey !== null && turn?.author.kind === 'guest' && turn.sender === guestKey && !requests.has(turn.id)) pending.set(ref.instanceId, turn.id);
+    // A link that had already ended speaks for nobody now: its key may be a newer link's.
+    if (ended && guestKey !== null && turn?.author.kind === 'guest' && turn.sender === guestKey && !requests.has(turn.id)) pending.set(ref.instanceId, turn.id);
     onTurnChanged(ref);
   };
   const service = {
@@ -112,6 +113,7 @@ export function createGuestLifecycle(options: {
       const interrupting = turns.some(t => t.author.kind === 'guest' && ['sending', 'submitted'].includes(t.outcome) && requests.get(t.id) === 'requested');
       const available = !uncertain && !interrupting && !['closed', 'revoked'].includes(state) && !store.operation() && result.state === 'none' && options.canContinue(ref);
       const turn = turns.filter(t => t.author.kind === 'guest').at(-1);
+      const unknownTurn = turns.filter(t => t.outcome === 'unknown').at(-1);
       const outcome = turn && (['done', 'interrupted', 'refused', 'unknown'].includes(turn.outcome) ? turn.outcome : requests.get(turn.id) ?? turn.outcome);
       let reason = 'This CLI cannot be restored; its history and result remain available';
       if (state === 'closed') reason = 'The guest session has ended; its history and result remain available';
@@ -123,6 +125,7 @@ export function createGuestLifecycle(options: {
         ...(previousResults.length === 0 ? {} : { previousResult: roundResult(previousResults.at(-1)!) }),
         continuation: available ? { available: true as const } : { available: false as const, reason },
         ...(turn === undefined ? {} : { interruption: { turnId: turn.id, outcome: outcome! } }),
+        ...(unknownTurn === undefined ? {} : { uncertainTurnId: unknownTurn.id }),
       };
     },
     async recover() {

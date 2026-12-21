@@ -3881,12 +3881,18 @@ export function createSessionsService(
       ...guestChecks, stop, waitUntilReady: ref => feed.guestRuntime!.waitUntilReady(ref), reapFailure: ref => ownReapFailures.get(refKey(ref)) ?? null,
       launch: launchGuest,
     }),
-    restartGuest: ref => restartGuestSession(ref, { ...guestChecks, waitUntilReady: ref => feed.guestRuntime!.waitUntilReady(ref), launch }),
+    // A restart keeps every check of an ordinary launch (unlike a creation); only a held start drops its consent card.
+    restartGuest: ref => restartGuestSession(ref, { ...guestChecks, waitUntilReady: ref => feed.guestRuntime!.waitUntilReady(ref), launch: async (ref, mode) => {
+      const outcome = await launch(ref, mode);
+      if (outcome === 'held') feed.consents?.release?.(ref);
+      return outcome;
+    } }),
     async stopGuestWriters(ref) {
       const key = refKey(ref);
       const copy = guestCopyPath(ref);
       if (createGuestStore(ref).state().state !== 'closed') throw guestUnavailable('The guest write gate is still open');
-      const trustedGuest = (await readMap(ref.projectPath, ref.workId)).sessions.find(row => row.id === ref.sessionId)?.guestLaunch?.trusted === true;
+      const row = (await readMap(ref.projectPath, ref.workId)).sessions.find(item => item.id === ref.sessionId);
+      const trustedGuest = row !== undefined && isTrustedGuest(row);
       closing.add(key);
       try {
         if (launching.has(key)) stoppedWhileStarting.add(key);

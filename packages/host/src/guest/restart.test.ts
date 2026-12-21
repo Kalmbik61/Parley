@@ -58,3 +58,25 @@ it('refuses a sandboxed guest, a live agent, a revoked round and a held start', 
   await expect(restartGuestSession(ref, revoked)).rejects.toMatchObject({ code: 'conflict' });
   expect(revoked.launch).not.toHaveBeenCalled();
 });
+
+it('ends the turn the dead process held, so the next message is delivered after restart', async () => {
+  await markTrusted(true);
+  const prepared = findGuestSession(ref)!;
+  const send = vi.fn(async () => 'submitted' as const);
+  const { createGuestConversation } = await import('./conversation.js');
+  const { guestTurnText } = await import('./turns.js');
+  const conversation = createGuestConversation({ send, ownerName: () => 'Owner', agentName: () => 'Agent' });
+  const store = createGuestStore(prepared);
+  const key = Buffer.alloc(32, 1).toString('base64url');
+  const proof = store.issue({ guestName: 'Ann', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
+  store.bind(proof, key); conversation.onBound(prepared, proof, key);
+  const guest = { proof, guestKey: key };
+  await conversation.request(prepared, { type: 'chat.send', clientMsgId: 'g-1', text: 'first', attachmentIds: [] }, guest);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  conversation.onHook(prepared, { hook_event_name: 'UserPromptSubmit', prompt_id: 'p-1', prompt: guestTurnText(send.mock.calls[0]![1]) });
+  // The agent dies with no Stop; the owner restarts it.
+  await restartGuestSession(ref, deps());
+  expect(store.turns().map(t => t.outcome)).toEqual(['interrupted']);
+  await conversation.request(prepared, { type: 'chat.send', clientMsgId: 'g-2', text: 'second', attachmentIds: [] }, guest);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+});

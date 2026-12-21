@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { byFamily, hookedSince, workPaths } from '@parley/core';
-import type { WorkSession } from '@parley/core';
+import { byFamily, findGuestSession, hookedSince, workPaths } from '@parley/core';
+import type { GuestSessionRef, WorkSession } from '@parley/core';
 import { refKey } from '@parley/protocol';
 import type { GuestAgentStatus, SendResult, SessionRef } from '@parley/protocol';
 import { OWN_SECRETS_FILE } from '../agents-copy/own-copy.js';
@@ -43,6 +43,8 @@ export interface TrustedGuestRuntimeDeps {
   session(ref: SessionRef): WorkSession | undefined;
   /** What a source without ordinary hooks heard: the same events the ordinary hooks would have brought to the guest conversation. */
   deliver(ref: SessionRef, body: Record<string, unknown>): void;
+  /** Kimi and Grok have no hooks: their own native session says when this process can be typed into. */
+  nativeReady?(ref: SessionRef): boolean;
   readyTimeoutMs?: number;
 }
 
@@ -94,13 +96,13 @@ export function createTrustedGuestRuntime(deps: TrustedGuestRuntimeDeps): Truste
       state = { id, ready: false };
       runs.set(key, state);
       refs.set(key, ref);
-      if (source(ref) === 'feed') listen(ref, state);
+      if (source(ref) === 'feed') listen(ref, state, handle.startedAt);
     }
     return state;
   };
   /** Holds the feed of this session for as long as its process lives: its polling runs on subscribers alone, and the window may be shut. */
-  const listen = (ref: SessionRef, state: Run): void => {
-    const answers = createFeedAnswers(body => deps.deliver(ref, body));
+  const listen = (ref: SessionRef, state: Run, startedAt: number): void => {
+    const answers = createFeedAnswers(body => deps.deliver(ref, body), startedAt);
     state.feed = answers;
     try {
       deps.feed.subscribe(ref, listener);
@@ -135,14 +137,18 @@ export function createTrustedGuestRuntime(deps: TrustedGuestRuntimeDeps): Truste
   };
   /**
    * The process has given its first sign of life since it began: that is all «ready» means to the checks of a guest, which run
-   * on every request, so a turn in work must not fail them. (Kimi and Grok have no hooks: their activity record is the sign.)
+   * on every request, so a turn in work must not fail them. Kimi and Grok have no hooks: the first time their native session
+   * of this process can take input is the sign, and it holds for the rest of the process (an activity record alone may be the
+   * previous process's).
    */
   const started = (ref: SessionRef): boolean => {
     const handle = deps.pty.get(ref);
+    const state = run(ref);
     const live = deps.activity.get(ref)?.activity;
-    if (handle === undefined || live === undefined) return false;
+    if (handle === undefined || state === undefined || live === undefined) return false;
     const provider = deps.session(ref)?.provider;
-    return provider === 'kimi' || provider === 'grok' || hookedSince(live, handle.startedAt);
+    if ((provider === 'kimi' || provider === 'grok') && !state.ready && deps.nativeReady?.(ref) === true) state.ready = true;
+    return state.ready || hookedSince(live, handle.startedAt);
   };
   /** The ordinary sender's own gate for typing: the agent started, at rest and asking for nothing. */
   const idle = (ref: SessionRef): boolean => {
@@ -163,7 +169,7 @@ export function createTrustedGuestRuntime(deps: TrustedGuestRuntimeDeps): Truste
       const state = run(ref);
       if (state === undefined || source(ref) !== 'feed') return undefined;
       return (async () => {
-        if (canSend(ref) !== true) return 'refused';
+        if (canSend(ref) !== true) return 'deferred';
         let text: string;
         try {
           if (!ROUND_ID.test(input.id) || !['owner', 'guest'].includes(input.author.kind)) return 'refused';
@@ -173,7 +179,8 @@ export function createTrustedGuestRuntime(deps: TrustedGuestRuntimeDeps): Truste
         try {
           const result = await deps.sender({ ref, text, submit: true, proceed: () => deps.canDeliver(ref, input.id, true) });
           if (result.submitted) return 'submitted';
-          if (!result.inserted) return 'refused';
+          // Refused before a byte was typed (no Kimi target yet, Grok journal not ready, wake, a dialog): not now, not never.
+          if (!result.inserted) return 'deferred';
         } catch { /* A failed write gives no proof that the PTY received no bytes. */ }
         // The round may sit in the terminal: no second one until a new process.
         state.blind = true;
@@ -203,6 +210,23 @@ export function createTrustedGuestRuntime(deps: TrustedGuestRuntimeDeps): Truste
       }
     },
   };
+}
+
+/**
+ * The delivery check of a trusted round as the host wires it: the guest conversation of the session, the pasted window passed
+ * on. The conversation is read on each call: the host builds it after this runtime.
+ */
+export function trustedCanDeliver(conversation: () => { canDeliver(ref: GuestSessionRef, id: string, pasted?: boolean): boolean }): TrustedGuestRuntimeDeps['canDeliver'] {
+  return (ref, id, pasted) => { const guest = findGuestSession(ref); return guest !== null && conversation().canDeliver(guest, id, pasted); };
+}
+
+/**
+ * The key that stops a turn of a trusted guest's agent, the one the owner's own Stop sends: Esc, and for the native Grok
+ * TUI Ctrl+C only while a turn is open (outside a turn it would close the TUI). `null`: nothing to stop.
+ */
+export function trustedInterruptKey(provider: string | null | undefined, grokTurnOpen: () => boolean): string | null {
+  if (provider === 'grok') return grokTurnOpen() ? '\x03' : null;
+  return '\x1b';
 }
 
 /** Sends a call to the trusted runtime for a trusted guest and to the sandboxed one for everyone else; the sandboxed path is untouched. */

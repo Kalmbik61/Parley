@@ -380,6 +380,8 @@ export async function restartGuestSession(target: SessionRef, deps: GuestSession
   const session = (await readMap(target.projectPath, target.workId)).sessions.find(s => s.id === target.sessionId);
   if (!session || !isTrustedGuest(session)) throw guestUnavailable('Only a trusted guest agent can be restarted');
   if (deps.live(target)) throw guestUnavailable('The guest agent is already running');
+  // The dead process never answers its turn in flight: end it, or the queue would wait on it forever.
+  for (const turn of store.turns()) if (['sending', 'submitted', 'unknown'].includes(turn.outcome)) store.setTurnOutcome(turn.id, 'interrupted', true);
   const outcome = await deps.launch(target, 'resume');
   refuseUnstarted(outcome);
   if (outcome !== 'started' || !deps.live(target)) throw guestUnavailable('The guest agent did not start');

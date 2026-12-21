@@ -608,6 +608,8 @@ describe('GuestConversation — portable common journal', () => {
     data.state.legacy = true;
     render(<GuestConversation exchange={data.exchange} language="en" author="guest" />);
     await screen.findByText('Old guest text');
+    // Only the unknown field is dropped: the agent state is still asked for.
+    expect(data.calls.some(item => item.type === 'chat.history' && item.includeAgent === true && item.includeParticipant === undefined)).toBe(true);
     expect(screen.getAllByRole('button', { name: 'Send again' })).toHaveLength(1);
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'ArrowUp' });
     expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('Old guest text');
@@ -1017,11 +1019,12 @@ describe('GuestConversation — live reply preview', () => {
     await tick();
     expect(screen.getByText('Legacy question')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(rejected).toBe(1);
+    // Fallback goes step by step: first without includeParticipant, then without every extra; then never again.
+    expect(rejected).toBe(2);
     await tick(2100);
-    expect(rejected).toBe(1);
+    expect(rejected).toBe(2);
     const polls = legacyExchange.mock.calls.map(([message]) => message).filter(message => message.type === 'chat.history');
-    expect(polls.slice(2).every(message => message.includePreview === undefined)).toBe(true);
+    expect(polls.slice(3).every(message => message.includePreview === undefined)).toBe(true);
   });
 
   it.each(['revoked', 'expired', 'unavailable'] as const)('does not retry or hide %s from the server behind a legacy fallback', async code => {

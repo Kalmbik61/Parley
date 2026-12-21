@@ -200,9 +200,11 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     insertMessage({ author: { kind: 'system', name: 'Parley' }, clientMsgId, text, attachmentIds: [] }, 'boundary');
   };
   /** Ends one link only; the round stays open. A bound guest of a shared round leaves a public note. */
-  const endAdmission = (row: GuestAdmission) => {
-    if (run("UPDATE guest_admissions SET state = 'revoked' WHERE admission_id = ? AND state IN ('issued','bound')", row.admissionId).changes !== 1) return;
+  /** Whether this call ended a live link: an ended one is left as it was. */
+  const endAdmission = (row: GuestAdmission): boolean => {
+    if (run("UPDATE guest_admissions SET state = 'revoked' WHERE admission_id = ? AND state IN ('issued','bound')", row.admissionId).changes !== 1) return false;
     if (row.state === 'bound' && session().state === 'shared') systemMessage(`guest-left-${row.admissionId}`, `${row.guestName} disconnected`);
+    return true;
   };
   const close = (state: 'closed' | 'revoked') => {
     run("UPDATE guest_admissions SET state = 'revoked' WHERE instance_id = ? AND state IN ('issued','bound')", ref.instanceId);
@@ -449,12 +451,13 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     admissions: (): GuestAdmission[] => { session(); return liveAdmissions(); },
     expire,
     /** One guest leaves: its link ends and its unsent messages are cancelled; the round and other guests stay. */
-    revokeAdmission(admissionId: string): GuestAdmission {
+    /** `ended`: this call ended a live link. Only then its sender's unsent messages go: a later link may hold the same key. */
+    revokeAdmission(admissionId: string): GuestAdmission & { ended: boolean } {
       return atomic(() => {
         const a = admissionById(admissionId) ?? fail('admission-missing');
-        endAdmission(a);
-        if (a.guestKey !== null) run("UPDATE guest_messages SET queue_state = CASE WHEN queue_state = 'running' THEN 'interrupted' ELSE 'cancelled' END WHERE instance_id = ? AND sender = ? AND queue_state IN ('queued','running')", ref.instanceId, a.guestKey);
-        return admissionById(admissionId)!;
+        const ended = endAdmission(a);
+        if (ended && a.guestKey !== null) run("UPDATE guest_messages SET queue_state = CASE WHEN queue_state = 'running' THEN 'interrupted' ELSE 'cancelled' END WHERE instance_id = ? AND sender = ? AND queue_state IN ('queued','running')", ref.instanceId, a.guestKey);
+        return { ...admissionById(admissionId)!, ended };
       });
     },
     /** Every live link ends (Host restart, Bridge off); the round stays open. */
@@ -560,6 +563,15 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
         if (!turn || (collision && collision['id'] !== id) || (turn.prompt_id !== null && turn.prompt_id !== promptId)) fail('prompt-conflict');
         if (!['sending','submitted','unknown'].includes(turn.outcome)) return;
         run("UPDATE guest_turns SET prompt_id = ?, outcome = 'submitted' WHERE instance_id = ? AND id = ?", promptId, ref.instanceId, id);
+      });
+    },
+    /** Not a byte reached the agent: the turn goes back to the head of the queue for a later attempt. */
+    deferTurn(id: string) {
+      return atomic(() => {
+        const turn = db.prepare('SELECT * FROM guest_turns WHERE instance_id = ? AND id = ?').get(ref.instanceId, id) as unknown as TurnRow | undefined;
+        if (turn?.outcome !== 'sending' || turn.prompt_id !== null) fail('queue-conflict');
+        run('DELETE FROM guest_turns WHERE instance_id = ? AND id = ?', ref.instanceId, id);
+        run("UPDATE guest_messages SET queue_state = 'queued' WHERE instance_id = ? AND seq = ? AND queue_state = 'running'", ref.instanceId, turn!.message_seq);
       });
     },
     setTurnOutcome(id: string, outcome: 'submitted' | 'refused' | 'unknown' | 'interrupted', lostProcess = false) {

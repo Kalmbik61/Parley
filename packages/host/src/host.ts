@@ -124,7 +124,7 @@ import { startOwnSandboxCheck, type OwnSandboxCheckOptions } from './own-sandbox
 import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxGate } from './own-sandbox/run.js';
 import { createGuestInteractiveRuntime } from './guest/interactive.js';
 import { wakeTerminal } from './guest/wake-input.js';
-import { createTrustedGuestRuntime, routeGuestRuntime, trustedAnswerSource } from './guest/trusted-runtime.js';
+import { createTrustedGuestRuntime, routeGuestRuntime, trustedAnswerSource, trustedCanDeliver, trustedInterruptKey } from './guest/trusted-runtime.js';
 import { createAuthService } from './providers/auth-service.js';
 import type { AuthServiceOptions } from './providers/auth-service.js';
 import { createCustomCheckService } from './providers/custom-check.js';
@@ -1213,8 +1213,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const trustedGuestRuntime = createTrustedGuestRuntime({
     pty: ptyManager, activity: activityService, feed: feedService, session: promptSession,
     // The ordinary sender of the host, built for trusted guests alone (below).
-    sender: params => feedGuestSend(params), canDeliver: (ref, id, pasted) => { const guest = findGuestSession(ref); return guest !== null && guestConversation.canDeliver(guest, id, pasted); },
+    sender: params => feedGuestSend(params), canDeliver: trustedCanDeliver(() => guestConversation),
     deliver: (ref, body) => { guestConversation.onHook(ref, body); if (findGuestSession(ref)) guestLifecycle.onTurnChanged(ref); },
+    nativeReady: ref => ptyManager.get(ref)?.provider === 'kimi' ? kimiNative.ready(ref) : grokJournal.ready(ref),
   });
   const guestRuntime = routeGuestRuntime(sandboxedGuestRuntime, trustedGuestRuntime, isTrustedGuest);
   handle.context.onShutdown(async () => ownLogins.stop());
@@ -1442,7 +1443,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       const turn = guestConversation.currentTurn(ref);
       if (turn?.id !== id || turn.author.kind !== 'guest' || turn.promptId === null || turn.outcome !== 'submitted'
         || ptyManager.get(ref)?.guest !== true || guestRuntime.hasRun?.(ref) !== true) return 'not-active';
-      guestPtyWriter(ptyManager)(ref, '\x03');
+      // A trusted agent is an ordinary TUI: Ctrl+C would close Kimi or an idle Grok rather than stop the turn.
+      const key = isTrustedGuest(ref) ? trustedInterruptKey(ptyManager.get(ref)?.provider, () => grokJournal.interrupt(ref)) : '\x03';
+      if (key === null) return 'not-active';
+      guestPtyWriter(ptyManager)(ref, key);
       return 'requested';
     },
   });
@@ -2140,7 +2144,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   health.start();
   handle.context.onShutdown(async () => health.stop());
   // Нечитаемая база остаётся в прежнем режиме диагностики: гостевые маршруты нельзя загружать или выдавать.
-  const guestAccess = migration.unreadable === null ? createGuestAccess({ preview: guestPreview, sessions: sessionsService, lifecycle: guestLifecycle, agent: ref => guestRuntime.agentStatus?.(ref), recoveryReady: () => guestRecoveryReady, recoveryPending: () => guestRecoveryPending, ...(options.guestPreparedFixture === undefined ? { conversation: guestConversation } : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) }) : undefined;
+  const guestAccess = migration.unreadable === null ? createGuestAccess({ preview: guestPreview, sessions: sessionsService, lifecycle: guestLifecycle,
+    // A trusted agent without a process is told as stopped, so the owner's window offers Restart for it alone.
+    agent: ref => guestRuntime.agentStatus?.(ref) ?? (isTrustedGuest(ref) && ptyManager.get(ref) === undefined ? { state: 'stopped' as const } : undefined), recoveryReady: () => guestRecoveryReady, recoveryPending: () => guestRecoveryPending, ...(options.guestPreparedFixture === undefined ? { conversation: guestConversation } : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) }) : undefined;
   if (guestAccess) {
     guestAccessRef.current = guestAccess;
     handle.context.onShutdown(async () => guestAccess.stop());

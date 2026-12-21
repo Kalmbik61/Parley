@@ -703,3 +703,36 @@ it('lets a second guest join a shared round at once and marks own messages only 
   const ownerPage = await conversation.request(ref, { type: 'chat.history', afterSeq: 0, limit: 100, includeParticipant: true });
   expect((ownerPage as Extract<typeof ownerPage, { type: 'chat.history' }>).messages.some(m => 'self' in m.author)).toBe(false);
 });
+
+it('keeps a deferred message queued and sends it on the next readiness signal', async () => {
+  const send = vi.fn<GuestSend>().mockResolvedValueOnce('deferred').mockResolvedValue('submitted');
+  const conversation = createGuestConversation(options(send));
+  const { store, guest } = bind(conversation);
+  await conversation.request(ref, sendMessage('g-1', 'one'), guest);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(store.turns()).toEqual([]);
+  expect(store.history().filter(m => m.author.kind === 'guest').map(m => m.delivery)).toEqual(['queued']);
+  conversation.onReady(ref);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  expect(send.mock.calls[1]![1].text).toBe('one');
+  expect(store.turns().map(t => t.outcome)).toEqual(['submitted']);
+});
+
+it('opens the round for the other bound guests when the last one to ask was revoked during preparation', async () => {
+  const conversation = createGuestConversation(options());
+  createGuestStore(ref).delete();
+  conversation.onHook(ref, { hook_event_name: 'UserPromptSubmit', prompt_id: 'prep', prompt: 'Private setup' });
+  ref = registerPreparedGuestSession(ref);
+  const store = createGuestStore(ref);
+  const bobKey = Buffer.alloc(32, 2).toString('base64url');
+  const bob = store.issue({ guestName: 'Bob', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
+  store.bind(bob, bobKey); conversation.onBound(ref, bob, bobKey);
+  const ann = store.issue({ guestName: 'Ann', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
+  store.bind(ann, key); conversation.onBound(ref, ann, key);
+  expect(store.state().state).toBe('pending');
+  store.revokeAdmission(ann.admissionId);
+  conversation.onHook(ref, { hook_event_name: 'Stop', prompt_id: 'prep', last_assistant_message: 'Private result' });
+  await vi.waitFor(() => expect(store.state().state).toBe('shared'));
+});

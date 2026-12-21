@@ -126,3 +126,25 @@ it('treats a damaged trusted marker as a sandboxed guest, not a trusted one', as
   expect(isTrustedGuest(await make('claude', 'plain'))).toBe(false);
   expect(isTrustedGuest(await make('claude', false))).toBe(false);
 });
+
+it('never repeats the owner preparation when a continued trusted round restarts its agent before the first message', async () => {
+  const { createGuestStore, registerPreparedGuestSession } = await import('./guest-store.js');
+  const { planResume } = await import('./launch.js');
+  const made = await make('claude', 'here');
+  await updateMap(project, workId, map => { map.sessions.find(row => row.id === made.id)!.task = 'SYNTHETIC_OWNER_PREPARATION'; });
+  const store = createGuestStore(registerPreparedGuestSession({ projectPath: project, workId, sessionId: made.id }));
+  // The first round has its preparation; a restart of its agent still may resume it.
+  const first = (await readMap(project, workId)).sessions.find(row => row.id === made.id)!;
+  expect((await planLaunch(project, workId, first, {})).args.join('\n')).toContain('SYNTHETIC_OWNER_PREPARATION');
+  store.beginResultCapture(project);
+  store.saveResultCapture(null);
+  store.saveResult({ ...store.state().result, state: 'in-place' });
+  store.saveResultCleanup('done');
+  store.resumeRound();
+  // The continued round has moved on (an invitation is out) when its agent dies; it has no conversation yet.
+  store.issue({ guestName: 'Ann', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
+  expect(store.state().state).toBe('issued');
+  const resumed = (await readMap(project, workId)).sessions.find(row => row.id === made.id)!;
+  expect(resumed.providerSessionId).toBeNull();
+  expect((await planResume(project, workId, resumed, {})).args.join('\n')).not.toContain('SYNTHETIC_OWNER_PREPARATION');
+});

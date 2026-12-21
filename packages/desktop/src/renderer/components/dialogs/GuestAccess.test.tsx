@@ -1113,6 +1113,17 @@ it('shows the full-access warning of a trusted guest on every link issue and nev
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('note')).toBeNull());
   }
+  // The first link of an open round and the replacement of an unused one warn the same way.
+  cleanup();
+  guest.status.mockResolvedValue({ ...sharedWith(), trusted: true });
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  expect((await screen.findByRole('note')).textContent).toMatch(warning);
+  cleanup();
+  guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice', 'invited')), trusted: true });
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Replace the unused link of Alice' }));
+  expect((await screen.findByRole('note')).textContent).toMatch(warning);
   cleanup();
   guest.status.mockResolvedValue(sharedWith(link('a-1', 'Alice')));
   render(<GuestAccessBar sessionRef={ref} />);
@@ -1150,6 +1161,15 @@ it('lets the owner treat an uncertain delivery as interrupted', async () => {
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Treat the delivery as interrupted' })).toBeNull());
 });
 
+it('lets the owner dismiss their own uncertain delivery while the last guest turn is settled', async () => {
+  openMethods('guest.turns.dismiss');
+  guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice')), interruption: { turnId: 't-guest', outcome: 'done' }, uncertainTurnId: 't-owner' });
+  guest.dismiss = vi.fn().mockResolvedValue(sharedWith(link('a-1', 'Alice')));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Treat the delivery as interrupted' }));
+  await waitFor(() => expect(guest.dismiss).toHaveBeenCalledWith({ ref, turnId: 't-owner' }));
+});
+
 it('offers to restart the agent of a trusted guest without a process, and reports a refusal', async () => {
   openMethods('guest.sessions.restart');
   const stopped = { ...sharedWith(link('a-1', 'Alice')), trusted: true as const, agent: { state: 'stopped' as const } };
@@ -1164,6 +1184,15 @@ it('offers to restart the agent of a trusted guest without a process, and report
   await waitFor(() => expect(guest.restart).toHaveBeenCalledTimes(2));
   expect(guest.restart).toHaveBeenLastCalledWith({ ref });
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Restart the agent' })).toBeNull());
+});
+
+it('never offers a restart to a live trusted agent whose delivery is only uncertain', async () => {
+  openMethods('guest.sessions.restart');
+  guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice')), trusted: true as const, agent: { state: 'ready' as const },
+    continuation: { available: false, reason: 'The last delivery or terminal draft is uncertain' } });
+  render(<GuestAccessBar sessionRef={ref} />);
+  await screen.findByRole('list', { name: 'Guests' });
+  expect(screen.queryByRole('button', { name: 'Restart the agent' })).toBeNull();
 });
 
 it('never offers an agent restart for a sandboxed guest', async () => {

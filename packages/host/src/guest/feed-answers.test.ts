@@ -79,3 +79,16 @@ it('a second reader of the same session starts with ids of its own', () => {
   second.answers.apply([prompt('p#1', 'q')], []);
   expect(first.events[0]!.prompt_id).not.toBe(second.events[0]!.prompt_id);
 });
+
+it('skips the prompts a resumed transcript retells from before this process began', () => {
+  const events: Array<Record<string, unknown>> = [];
+  const answers = createFeedAnswers(body => events.push(body), Date.parse(at) + 1001);
+  // Within the second of slack: a journal that keeps whole seconds still counts this prompt as this process's own.
+  const later = new Date(Date.parse(at) + 2).toISOString();
+  answers.prime([prompt('p1', 'old task'), text('t1', 'old answer'), turn('e1'),
+    { kind: 'prompt', id: 'p2', text: 'new', images: 0, at: later } as FeedItem, { kind: 'turn', id: 'e2', durationMs: 1, at: later } as FeedItem]);
+  expect(named(events)).toEqual([
+    { hook_event_name: 'UserPromptSubmit', prompt_id: 'n0', prompt: 'new' },
+    { hook_event_name: 'Stop', prompt_id: 'n0', last_assistant_message: '' },
+  ]);
+});

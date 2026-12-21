@@ -298,6 +298,8 @@ it('keeps a delivery uncertain while the same process may still hold its paste',
     interrupt: vi.fn(() => 'requested' as const), canContinue: () => true, resumeQueue, senderBlocked: () => blocked });
   const owner = store.append({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: 'stuck', text: 'Stuck', attachmentIds: [], queued: true });
   store.beginTurn(owner.seq); store.setTurnOutcome(owner.id, 'unknown');
+  // The owner's own uncertain delivery is named for Dismiss, not only the last guest's.
+  expect(lifecycle.status(ref).uncertainTurnId).toBe(owner.id);
   expect(() => lifecycle.dismissTurn(ownerRef(), owner.id)).toThrow('may still hold');
   expect(store.history().find(m => m.id === owner.id)!.delivery).toBe('unknown');
   expect(resumeQueue).not.toHaveBeenCalled();

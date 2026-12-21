@@ -22,8 +22,12 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
   const early = new Map<string, Record<string, unknown>[]>();
   const open = (state: State) => {
     // Only the first opening waits for the private preparation; a later guest joins a shared round at once.
-    if (!state.guest || state.store.state().sharedSeq === null && (state.turns.busy() || state.store.queue().length !== 0)) return;
-    try { state.store.openShared(state.guest.proof, state.guest.guestKey); } catch { /* Admission may have expired or been revoked. */ }
+    if (state.store.state().sharedSeq === null && (state.turns.busy() || state.store.queue().length !== 0)) return;
+    // The last guest who asked comes first; if that link has ended, any other bound guest opens the round.
+    const bound = state.store.admissions().filter(a => a.state === 'bound' && a.guestKey !== null).map(a => ({ proof: a, guestKey: a.guestKey! }));
+    for (const guest of state.guest ? [state.guest, ...bound] : bound) {
+      try { state.store.openShared(guest.proof, guest.guestKey); return; } catch { /* Admission may have expired or been revoked. */ }
+    }
   };
   const stateFor = (ref: GuestSessionRef): State => {
     if (findGuestSession(ref)?.instanceId !== ref.instanceId) throw new Error('guest-session-missing');

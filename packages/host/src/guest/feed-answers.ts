@@ -13,7 +13,7 @@ type Json = Record<string, unknown>;
  * new process). So the `prompt_id` told is not the item's id: it is a number of this reader under its own random scope, and
  * a prompt that shows up under a known id with other text is a new prompt of a feed that began anew.
  */
-export function createFeedAnswers(deliver: (body: Json) => void) {
+export function createFeedAnswers(deliver: (body: Json) => void, since?: number) {
   // Updates keep their place in a Map, so it stays in feed order.
   const items = new Map<string, FeedItem>();
   const scope = randomUUID();
@@ -29,6 +29,9 @@ export function createFeedAnswers(deliver: (body: Json) => void) {
     for (const item of items.values()) {
       if (item.kind === 'prompt') {
         text = ''; failed = false;
+        // A resumed transcript retells what an earlier process heard: only this process's own prompts are turns.
+        // A second of slack: vendor journals may keep whole seconds.
+        if (since !== undefined && Date.parse(item.at) < since - 1000) { open = null; continue; }
         let known = told.get(item.id);
         if (known?.text !== item.text) {
           known = { text: item.text, promptId: `${scope}:${++sequence}` };

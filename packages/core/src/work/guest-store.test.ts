@@ -829,6 +829,12 @@ it('lets one guest key speak through one link only', () => {
   later.setQueue(queued.seq, 'queued', 'cancelled');
   expect(later.bind(second, key).firstBinding).toBe(true);
   expect(later.senderAdmission(key)!.admissionId).toBe(second.admissionId);
+  // Revoking the old, already ended link again leaves the new link of the same key and its messages alone.
+  const next = later.append({ author: { kind: 'guest', name: 'Bob' }, clientMsgId: 'bob-queued', text: 'queued', attachmentIds: [], queued: true }, second, key);
+  expect(later.revokeAdmission(first.admissionId)).toMatchObject({ state: 'revoked', ended: false });
+  expect(later.history().find(m => m.id === next.id)!.delivery).toBe('queued');
+  expect(later.revokeAdmission(second.admissionId)).toMatchObject({ ended: true });
+  expect(later.history().find(m => m.id === next.id)!.delivery).toBe('cancelled');
 });
 
 it('dismisses only an uncertain turn of the open round outside an operation', () => {

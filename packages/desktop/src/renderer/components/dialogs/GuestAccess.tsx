@@ -384,8 +384,11 @@ export function GuestAccessBar({ sessionRef, onOpenSettings, ownerStatus, onStat
   const canReplace = links === undefined && !shared && (invitation?.state === 'invited' || invitation?.state === 'replacement_required');
   const issueOffered = !closed && (links === undefined ? status?.state === 'prepared' && invitation?.state === 'none' : roundOpen && links.length === 0);
   const offeringLink = !closed && (canReplace || issueOffered);
-  const uncertain = status?.interruption?.outcome === 'unknown' && !completed;
-  const agentGone = trusted && roundOpen && (status.agent?.state === 'stopped' || !status.continuation.available);
+  // The owner's own delivery may be the uncertain one; a Host without `uncertainTurnId` names only the last guest's.
+  const uncertainTurnId = status?.uncertainTurnId ?? (status?.interruption?.outcome === 'unknown' ? status.interruption.turnId : undefined);
+  const uncertain = uncertainTurnId !== undefined && !completed;
+  // Restart is for an agent without a process; a live one that holds an uncertain delivery is stopped in its terminal first.
+  const agentGone = trusted && roundOpen && status.agent?.state === 'stopped';
   const priorOf = (link: { admissionId: string; guestName: string }): Prior => invitation && invitation.state !== 'none' && invitation.admissionId === link.admissionId
     ? { guestName: link.guestName, webOrigin: invitation.webOrigin } : { guestName: link.guestName };
   return <section aria-label={text.title} className="flex min-w-0 shrink-0 flex-col gap-1.5 border-b border-border px-2 py-1.5 text-xs">
@@ -426,7 +429,7 @@ export function GuestAccessBar({ sessionRef, onOpenSettings, ownerStatus, onStat
     {status?.result.cleanup === 'pending' ? <p role="status">{text.cleanupPending}</p> : null}
     {status && !closed && !status.continuation.available ? <p role="status">{text.continuationUnavailable}</p> : null}
     {status?.state === 'revoked' && status.result.state === 'none' && canReopen ? <p className="text-muted-foreground">{text.reopenHelp}</p> : null}
-    {uncertain && canDismiss ? <div className="flex min-w-0 flex-wrap items-center gap-2"><p role="status" className="min-w-0 flex-1">{text.dismissHelp}</p><Button size="xs" variant="outline" disabled={busy || error !== null} onClick={() => void act('dismiss', status!.interruption!.turnId)}>{text.dismissDelivery}</Button></div> : null}
+    {uncertain && canDismiss ? <div className="flex min-w-0 flex-wrap items-center gap-2"><p role="status" className="min-w-0 flex-1">{text.dismissHelp}</p><Button size="xs" variant="outline" disabled={busy || error !== null} onClick={() => void act('dismiss', uncertainTurnId)}>{text.dismissDelivery}</Button></div> : null}
     {agentGone && canRestart ? <div className="flex min-w-0 flex-wrap items-center gap-2"><p role="status" className="min-w-0 flex-1">{text.restartHelp}</p><Button size="xs" variant="outline" disabled={busy || error !== null} onClick={() => void act('restart')}>{text.restartAgent}</Button></div> : null}
     {error ? <p role="alert">{error}</p> : null}
     {!closed ? <RemoteAccessNotice reason={remoteReason} onOpenSettings={onOpenSettings} /> : null}

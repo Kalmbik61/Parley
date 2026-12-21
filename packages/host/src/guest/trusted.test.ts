@@ -189,6 +189,23 @@ it('a trusted Codex guest held for the folder trust leaves no consent card behin
   } finally { consents.stop(); }
 });
 
+it('a restart of a trusted agent held for the folder trust leaves no consent card behind', async () => {
+  const consents = createConsentsService({
+    home: path.join(root, 'home'), host: { broadcast: vi.fn(), log: host.log }, trust: { grant: async () => {} },
+    continueLaunch: async () => {}, refuseLaunch: async () => {}, isLive: async () => false,
+    switchAgent: async () => undefined, tellRequester: async () => {}, noticeFailure: () => {},
+  });
+  try {
+    service = buildService(runtime, undefined, consents);
+    const ref = await service.createGuest({ ...choice('here'), label: 'Trusted', prompt: '' });
+    // The agent is gone, and its next start (Codex in an untrusted folder) waits for a decision.
+    await updateMap(projectPath, workId, map => { map.sessions.find(s => s.id === ref.sessionId)!.provider = 'codex'; });
+    active = undefined;
+    await expect(service.restartGuest(ref)).rejects.toMatchObject({ code: 'conflict' });
+    expect(consents.list()).toEqual([]);
+  } finally { consents.stop(); }
+});
+
 // Every provider keeps its own conversation fields in the session record; a resumed round must use none of them.
 const conversations = {
   claude: { providerSessionId: '11111111-1111-4111-8111-111111111111' },

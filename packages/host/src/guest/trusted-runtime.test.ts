@@ -11,7 +11,7 @@ import type { ActivityService } from '../activity/activity-service.js';
 import { fakePty, type FakePty } from '../../test/fake-pty.js';
 import { createGuestSender } from '../pty/send.js';
 import { createGuestConversation } from './conversation.js';
-import { createTrustedGuestRuntime, routeGuestRuntime, trustedAnswerSource, type TrustedGuestRuntime } from './trusted-runtime.js';
+import { createTrustedGuestRuntime, routeGuestRuntime, trustedAnswerSource, trustedCanDeliver, trustedInterruptKey, type TrustedGuestRuntime } from './trusted-runtime.js';
 import { writeTrustedSecrets } from './trusted-secrets.js';
 import type { GuestSessionRuntime } from './session.js';
 
@@ -183,20 +183,59 @@ it('a feed vendor takes a round only when its prompt is free; text left in the t
   const activity = { get: () => ({ activity: { activity: 'idle', lastEventAt: new Date(1000).toISOString(), need: null } }), logFile: () => null } as unknown as ActivityService;
   const outcomes = [{ inserted: false, submitted: false, reason: 'blocked' }, { inserted: true, submitted: true }, { inserted: true, submitted: false }] as const;
   const typed: string[] = [];
+  let nativeReady = false;
   const fed = createTrustedGuestRuntime({ pty: pty.manager, activity, feed: noFeed, session: record, deliver: () => {}, canDeliver: () => true,
-    sender: async params => { typed.push(params.text); return outcomes[typed.length - 1]!; } });
+    sender: async params => { typed.push(params.text); return outcomes[typed.length - 1]!; }, nativeReady: () => nativeReady });
   const input = (id: string) => ({ id, author: { kind: 'guest' as const, name: 'Guest' }, text: 'hi', attachmentIds: [] });
   expect(fed.hasRun(ref)).toBe(true);
   expect(await fed.send(ref, input('bad id'))).toBe('refused');
   expect(typed).toEqual([]);
-  // Kimi needs no hook to be known as free; the sender answers in turn.
+  // Kimi has no hooks: an activity record of an earlier process is no sign; its native session of this process is.
   provider = 'kimi'; pty.provider = 'kimi';
+  pty.startedAt = 5000;
+  expect(fed.canSend(ref)).toBe(false);
+  expect(await fed.send(ref, input('r0'))).toBe('deferred');
+  nativeReady = true;
   expect(fed.canSend(ref)).toBe(true);
-  expect(await fed.send(ref, input('r1'))).toBe('refused');
+  // Once seen, the sign holds while this process works (its native session is busy then).
+  nativeReady = false;
+  expect(fed.canSend(ref)).toBe(true);
+  // A refusal before a byte was typed is «not yet», not the end of the message.
+  expect(await fed.send(ref, input('r1'))).toBe('deferred');
   expect(await fed.send(ref, input('r2'))).toBe('submitted');
   expect(await fed.send(ref, input('r3'))).toBe('unknown');
   expect(fed.canSend(ref)).toBe(false);
-  expect(await fed.send(ref, input('r4'))).toBe('refused');
+  expect(await fed.send(ref, input('r4'))).toBe('deferred');
   expect(typed).toHaveLength(3);
   expect(JSON.parse(typed[1]!)).toMatchObject({ type: 'parley.guest.turn', id: 'r2', text: 'hi' });
+});
+
+it('stops a trusted turn with the key of its vendor, never with a Ctrl+C that would close an idle TUI', () => {
+  for (const vendor of ['claude', 'codex', 'kimi', 'qwen', 'opencode']) expect(trustedInterruptKey(vendor, () => true)).toBe('\x1b');
+  expect(trustedInterruptKey('grok', () => true)).toBe('\x03');
+  expect(trustedInterruptKey('grok', () => false)).toBeNull();
+});
+
+it('asks the pasted delivery check before Enter, and the host wiring lets a pasted round of a revoked link finish in a shared round', async () => {
+  provider = 'qwen'; pty.provider = 'qwen';
+  const activity = { get: () => ({ activity: { activity: 'idle', lastEventAt: new Date(1000).toISOString(), need: null } }), logFile: () => null } as unknown as ActivityService;
+  const store = createGuestStore(ref);
+  const proof = store.issue({ guestName: 'Ann', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
+  store.bind(proof, key); conversation.onBound(ref, proof, key);
+  expect(store.state().state).toBe('shared');
+  const message = store.append({ author: { kind: 'guest', name: 'Ann' }, clientMsgId: 'g-1', text: 'hi', attachmentIds: [], queued: true }, proof, key);
+  const turn = store.beginTurn(message.seq);
+  // The link ends while the round sits pasted in the terminal.
+  store.revokeAdmission(proof.admissionId);
+  const checks: Array<boolean | undefined> = [];
+  const wired = trustedCanDeliver(() => conversation);
+  let proceeded: boolean | undefined;
+  const fed = createTrustedGuestRuntime({ pty: pty.manager, activity, feed: noFeed, session: record, deliver: () => {},
+    canDeliver: (target, id, pasted) => { checks.push(pasted); return wired(target, id, pasted); },
+    sender: async params => { proceeded = params.proceed(); return { inserted: true, submitted: proceeded, reason: null }; } });
+  expect(await fed.send(ref, { id: turn.id, author: { kind: 'guest', name: 'Ann' }, text: 'hi', attachmentIds: [] })).toBe('submitted');
+  expect(checks).toEqual([true]);
+  expect(proceeded).toBe(true);
+  // Before a paste the same link is refused.
+  expect(wired(ref, turn.id)).toBe(false);
 });

@@ -180,6 +180,8 @@ export const guestSessionStatusSchema = z.strictObject({
   previousResult: guestResultViewSchema.optional(),
   continuation: z.strictObject({ available: z.boolean(), reason: z.string().min(1).max(4096).optional() }),
   interruption: z.strictObject({ turnId: guestOpaqueIdSchema, outcome: z.enum(['sending', 'submitted', 'refused', 'unknown', 'done', 'interrupted', 'requested', 'not-active']) }).optional(),
+  /** The latest delivery of any author whose outcome is unknown: the one the owner may dismiss. */
+  uncertainTurnId: guestOpaqueIdSchema.optional(),
 });
 
 export const guestPreviewStatusSchema = z.strictObject({

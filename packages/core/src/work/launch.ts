@@ -65,7 +65,7 @@ import { CLAUDE_MCP_AUTO_BACKGROUND_MS, mcpConfig, mcpConfigValue, writeMcpConfi
 import { finishSession, linkProviderSession, type FinishOptions, type MetricsRoots } from './metrics.js';
 import { packetBridgeCommand, readClaudeSettings, writeSessionSettings, writeWorkSettings } from './settings-file.js';
 import { isOwnSession, OWN_GUIDANCE, ownDenyRules } from './own-session.js';
-import { isSandboxedGuest, isTrustedGuest, guestResumedRelaunch, planGuestLaunch } from './guest-session.js';
+import { isSandboxedGuest, isTrustedGuest, guestResumedRelaunch, guestRoundContinued, planGuestLaunch } from './guest-session.js';
 import { assertScheduledPromptPosition, scheduledClaudeProfile, scheduledClaudeProjectTrusted, scheduledRunnerTemplate } from './scheduled-session.js';
 import { OWN_SANDBOX_ENV } from './own-adapter.js';
 
@@ -452,8 +452,9 @@ async function plan(
   // Тихий старт: задачи у сессии нет — бриф уходит контекстом в системный
   // промпт, а не первым сообщением, и агент ждёт запроса пользователя
   // (план от 2026-09-06, раздел B).
-  // A resumed trusted round (G26) starts a new conversation and never repeats the owner preparation, like the sandboxed guest.
-  const trustedRelaunch = trustedGuest && mode === 'launch' && guestResumedRelaunch({ projectPath, workId, sessionId: session.id });
+  // A resumed trusted round (G26) starts a new conversation and never repeats the owner preparation, like the sandboxed guest:
+  // neither its first launch nor a restart of its agent later in the round.
+  const trustedRelaunch = trustedGuest && mode !== 'new' && guestRoundContinued({ projectPath, workId, sessionId: session.id });
   const quiet = !scheduled && (session.task === '' || trustedRelaunch);
 
   // Продолжать нечего, пока id сессии у провайдера неизвестен: такой запуск —

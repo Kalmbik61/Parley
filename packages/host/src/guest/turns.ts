@@ -4,7 +4,8 @@ import type { GuestAttachmentLocator } from './attachments.js';
 import { hasUnpairedSurrogate } from './redact.js';
 
 export interface GuestTurnInput { id: string; author: GuestAuthor; text: string; attachmentIds: string[]; materials?: GuestAttachmentLocator[] }
-export type GuestSendOutcome = 'submitted' | 'refused' | 'unknown';
+/** `deferred`: nothing was typed and the agent is not ready for it yet; the turn waits in the queue. */
+export type GuestSendOutcome = 'submitted' | 'refused' | 'unknown' | 'deferred';
 export type GuestSend = (ref: GuestSessionRef, input: GuestTurnInput) => Promise<GuestSendOutcome>;
 
 export function guestTurnText(input: GuestTurnInput): string {
@@ -118,13 +119,15 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
           if (!canDeliver(item.id)) outcome = 'refused';
           else { try { outcome = await options.send(ref, input); } catch { outcome = 'unknown'; } }
         }
-        store.setTurnOutcome(item.id, outcome);
+        if (outcome === 'deferred') { store.deferTurn(item.id); queued = true; }
+        else store.setTurnOutcome(item.id, outcome);
       }
     } finally {
       sending = false;
       options.changed();
     }
-    if (!current()) await drain();
+    // A deferred turn waits for the next readiness signal instead of spinning on the same refusal.
+    if (outcome !== 'deferred' && !current()) await drain();
   };
   const resume = () => { void drain().catch(options.failed); };
   const clearPreview = () => {
