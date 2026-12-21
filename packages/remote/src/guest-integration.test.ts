@@ -246,11 +246,13 @@ it('does not revive a bound key after Remote access is disabled while Bridge is 
   await expect(channel.receive(2000)).rejects.toThrow('guest');
   expect(createGuestStore(ref).currentAdmission()).toMatchObject({ state: 'bound' });
   await writeFile(path.join(home, 'desktop/ui.json'), JSON.stringify({ remoteAccess: false, remoteAccessEpoch: 'disabled-in-test' }));
-  await vi.waitFor(async () => expect(await rpc('guest.invite.status', { ref: sessionRef() })).toMatchObject({ state: 'revoked' }), { timeout: 5000 });
+  // The link ends and the round stays open: no live link is left to show, and the bound row is revoked.
+  await vi.waitFor(() => expect(createGuestStore(ref).currentAdmission()).toMatchObject({ admissionId: invitation.admissionId, state: 'revoked' }), { timeout: 5000 });
+  expect(await rpc('guest.invite.status', { ref: sessionRef() })).toMatchObject({ state: 'none' });
   await writeFile(path.join(home, 'desktop/ui.json'), JSON.stringify({ remoteAccess: true, remoteAccessEpoch: 'disabled-in-test' }));
   await startActualBridge();
   await expect(connectGuest(client, first.store, record, origin)).rejects.toThrow('guest');
-  expect(createGuestStore(ref).currentAdmission()).toMatchObject({ state: 'revoked' });
+  expect(createGuestStore(ref).currentAdmission()).toMatchObject({ admissionId: invitation.admissionId, state: 'revoked' });
 }, 20000);
 
 it('restores only the bound key after a Host-only restart on the same Relay control connection', async () => {
