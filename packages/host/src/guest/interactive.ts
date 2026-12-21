@@ -25,7 +25,7 @@ export interface GuestInteractiveOptions {
   gate?: OwnSandboxGate;
   home?: string;
   readToken?: typeof readClaudeToken;
-  /** Claude Code's macOS keychain; by default only for the real home, so a test home never reads the machine's sign-in. */
+  /** Claude Code's macOS keychain; by default only for the real home: a test home never reads the machine's sign-in or its CLAUDE_CONFIG_DIR. */
   keychain?: ClaudeKeychain;
   prepare?: typeof prepareOwnSandboxRun;
   sandboxProblem?: typeof guestSandboxProblem;
@@ -43,8 +43,9 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
   const lastAgentStatus = new Map<string, GuestAgentStatus>();
   const readToken = options.readToken ?? readClaudeToken;
   const keychain = options.keychain ?? (options.home === undefined ? readClaudeKeychain : undefined);
+  const claudeEnv = options.home === undefined ? process.env : {};
   const tokenFor = async (entry: Parameters<typeof guestClaudeFileToken>[0]) => entry.account === undefined
-    ? await readToken() ?? await guestClaudeFileToken(entry, options.home, keychain) : await guestClaudeFileToken(entry, options.home, keychain);
+    ? await readToken() ?? await guestClaudeFileToken(entry, options.home, keychain, claudeEnv) : await guestClaudeFileToken(entry, options.home, keychain, claudeEnv);
   const adapterFor = (entry: Parameters<typeof guestClaudeFileToken>[0], model: string | null) => entry.account === undefined
     ? guestSandboxAdapter(entry, model) : { ...claudeTokenAdapter, provider: entry.id };
   const sandboxProblem = options.sandboxProblem ?? guestSandboxProblem;

@@ -304,9 +304,23 @@ export const FRAME_EXCEPTIONS: readonly FrameException[] = [
   {
     file: 'packages/host/src/guest/claude-login.ts',
     rule: 'учётные данные агентов',
-    line: "return await ownLoginText(claudeTokenAdapter, { from: path.join(folder, '.credentials.json'), to: 'unused',",
+    line: "const from = path.join(configDir ?? path.join(home, '.claude'), '.credentials.json');",
     reason:
       'план гостевых сессий (2026-12-14), задача G56: изолированный гостевой агент; из файла входа берётся только токен доступа, токен обновления в песочницу не попадает',
+  },
+  {
+    file: 'packages/host/src/guest/claude-login.ts',
+    rule: 'учётные данные агентов',
+    line: "const { stdout } = await exec('/usr/bin/security', ['find-generic-password', '-a', process.env.USER || userInfo().username, '-s', service, '-w'], { timeout: 10_000, killSignal: 'SIGKILL' });",
+    reason:
+      'гостевой агент Claude (21.12, решение человека): на macOS Claude Code держит вход в связке ключей; хост читает запись своей папки и отдаёт гостю только токен доступа, вывод security в ошибки не попадает',
+  },
+  {
+    file: 'packages/host/src/guest/claude-login.ts',
+    rule: 'учётные данные агентов',
+    line: "const item = await keychain(`Claude Code-credentials${configDir === undefined ? '' : `-${createHash('sha256').update(configDir).digest('hex').slice(0, 8)}`}`);",
+    reason:
+      'гостевой агент Claude (21.12, решение человека): имя записи связки ключей Claude Code для папки CLAUDE_CONFIG_DIR выбранного аккаунта, не основного',
   },
 ];
 

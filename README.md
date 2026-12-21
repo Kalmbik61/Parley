@@ -405,7 +405,7 @@ its edits are not rolled back. The sandbox still keeps your sign-ins, `.env` fil
 and a folder inside such an area (for example `~/.ssh`) cannot be chosen for this mode.
 Requests use the owner's provider account and its usage limits or charges. A Claude guest gets only an access
 token: the token of `claude setup-token` if you connected one in Settings, otherwise the access token from Claude Code's
-own sign-in, read from its credentials file or, on macOS, its keychain item. The refresh token never leaves your Mac,
+own sign-in for that account's folder, read from its macOS keychain item or its credentials file. The refresh token never leaves your Mac,
 so a guest session that outlives that access token stops getting answers; the `claude setup-token` token avoids that.
 
 Enable Remote access and prepare a compatible Relay using the [guest setup instructions](packages/relay/README.md#guest-page-modes-unreleased).
