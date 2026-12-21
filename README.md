@@ -420,13 +420,13 @@ page, or your explicitly trusted HTTPS client origin in external mode. Include a
 when used, and omit paths and the trailing slash. This address serves Parley's guest page.
 Set the website to debug and its allowed destinations in the separate browser settings.
 Send the generated invitation privately. Its fragment is a credential. The guest clicks **Enter**
-to bind it to that browser's key. The same key can reconnect. Another device needs a new session
+to bind it to that browser's key. The same key can reconnect. Another device needs a new link
 after access has been used. Replace an unused link to invalidate the previous invitation.
 A link ends by itself when it expires, but that does not close the round: the round ends only when you press
 **Finish** or **Close access for everyone**. In an open round you can create a new link at any time, and
 **Reopen** brings back a round closed under the older rules. Up to 8 links can be active in one shared chat,
 each guest with a unique name; the guest's client marks their own messages, and presence is shown per guest.
-For a trusted guest, the owner can also clear a stuck delivery and use **Restart agent**.
+For any guest, the owner can clear a stuck delivery; **Restart agent** is available only for a trusted guest.
 
 - Preparation stays private. Once the guest enters, subsequent messages and agent replies are
   shared, including while the guest is disconnected. Ordinary permission requests go only to the
