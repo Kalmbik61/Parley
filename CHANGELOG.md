@@ -4,6 +4,12 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Fixed
+
+- A Claude guest session starts when Claude Code keeps its sign-in only in the macOS keychain, as it does by default on a Mac. Before, the guest asked for a credentials file or a `claude setup-token` token. The guest still receives only the access token.
+
 ## 0.46.0
 
 ### Added

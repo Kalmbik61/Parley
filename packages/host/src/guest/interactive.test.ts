@@ -155,6 +155,21 @@ it('uses the native Claude file sign-in when no separate agent token is connecte
   await run.finish({ exitCode: 0 });
 });
 
+it('uses the Claude Code keychain sign-in when there is neither a separate token nor a credentials file', async () => {
+  const keychain = vi.fn(async () => JSON.stringify({ claudeAiOauth: {
+    accessToken: 'synthetic-keychain-access-token', refreshToken: 'synthetic-refresh-must-stay-local', expiresAt: Date.now() + 3600000,
+  } }));
+  const agent = runtime({ home: path.join(root, 'keychain-user'), readToken: async () => null, keychain });
+  expect(await agent.check(check)).toEqual({ available: true });
+  const run = await agent.prepareLaunch(input);
+  expect(keychain).toHaveBeenCalledWith('Claude Code-credentials');
+  expect(prepared!.token).toBe('synthetic-keychain-access-token');
+  expect(JSON.stringify(prepared)).not.toContain('synthetic-refresh-must-stay-local');
+  await run.finish({ exitCode: 0 });
+  expect(await runtime({ readToken: async () => null, keychain: async () => null }).check(check))
+    .toMatchObject({ available: false, reason: expect.stringContaining('macOS keychain') });
+});
+
 it('uses the selected subscription account instead of the separate Claude token', async () => {
   const entry = accountProviderEntry({ kind: 'claude-account', id: 'custom-synthetic-account', label: 'Synthetic account', link: false }, PROVIDERS, path.join(root, 'profiles'));
   await mkdir(entry.runner.configDir!, { recursive: true });

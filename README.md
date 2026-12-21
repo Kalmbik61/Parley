@@ -77,8 +77,8 @@ link your `CLAUDE.md`, skills and agents. It is a full provider: sessions, rooms
 assistant and `create_session` for agents all work with it, and the status bar shows its own
 limits. When a room participant hits a usage limit, the lead's letter lists the other signed-in
 accounts of the same CLI and the lead asks you before starting a replacement. It needs Claude Code
-2.1.304 or newer; Parley asks `claude auth status` for the sign-in state and never reads the keychain
-or any credential file.
+2.1.304 or newer; Parley asks `claude auth status` for the sign-in state and does not read the keychain
+or any credential file for it. A guest session is the one exception (see below).
 
 ## Agents that start on their own
 
@@ -403,7 +403,10 @@ When you start the session, choose where the agent works. **In a copy** — the 
 **Right here, without a copy** — the agent edits the session folder itself, which does not have to be a Git repository;
 its edits are not rolled back. The sandbox still keeps your sign-ins, `.env` files and Parley state closed,
 and a folder inside such an area (for example `~/.ssh`) cannot be chosen for this mode.
-Requests use the owner's provider account and its usage limits or charges.
+Requests use the owner's provider account and its usage limits or charges. A Claude guest gets only an access
+token: the token of `claude setup-token` if you connected one in Settings, otherwise the access token from Claude Code's
+own sign-in, read from its credentials file or, on macOS, its keychain item. The refresh token never leaves your Mac,
+so a guest session that outlives that access token stops getting answers; the `claude setup-token` token avoids that.
 
 Enable Remote access and prepare a compatible Relay using the [guest setup instructions](packages/relay/README.md#guest-page-modes-unreleased).
 No phone or QR pairing is needed. Open the session's **Guest access…** controls to create a link.
