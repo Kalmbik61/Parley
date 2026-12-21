@@ -133,11 +133,12 @@ it('collects only provider keys and tokens of the launch environment for the pub
   }).sort()).toEqual(['hook-synthetic-0123456789', 'sk-synthetic-0123456789abcdef']);
 });
 
-it('creating a trusted guest passes the real waitUntilReady and invite checks once the ordinary session has spoken, and refuses a vendor without an answer source', async () => {
+it('creating a trusted guest passes the real waitUntilReady and invite checks once the ordinary session has spoken', async () => {
   const session = (ref: SessionRef) => viewMap(ref.projectPath, ref.workId, map => map.sessions.find(row => row.id === ref.sessionId));
   let lastEventAt = new Date(0).toISOString();
   const activity = { get: () => ({ activity: { lastEventAt } }), logFile: () => null } as unknown as ActivityService;
-  const trusted = createTrustedGuestRuntime({ pty, activity, session, deliver: () => {} });
+  const trusted = createTrustedGuestRuntime({ pty, activity, feed: { subscribe: () => {}, unsubscribe: () => {}, snapshot: async () => ({ items: [] }) } as never,
+    sender: async () => ({ inserted: false, submitted: false, reason: 'blocked' }), canDeliver: () => true, session, deliver: () => {} });
   service = buildService(routeGuestRuntime(runtime, trusted, ref => session(ref)?.guestLaunch?.trusted === true), () => lastEventAt);
   // The stub process starts now; the first hook of the ordinary session arrives a moment later.
   setTimeout(() => { lastEventAt = new Date(Date.now() + 60_000).toISOString(); }, 150);
@@ -145,5 +146,4 @@ it('creating a trusted guest passes the real waitUntilReady and invite checks on
   expect(trusted.isReady(ref)).toBe(true);
   await service.verifyGuest(ref);
   expect((await card(ref)).guestLaunch).toMatchObject({ trusted: true });
-  expect(await service.guestAvailability({ ...choice(), provider: 'kimi' })).toEqual({ available: false, reason: 'Guest Chat for this provider is not ready yet' });
 });

@@ -105,6 +105,33 @@ describe('createSender', () => {
     expect(pty.writes).toEqual([]);
   });
 
+  it('a sender built for trusted guests types into a guest; one that does not list it still refuses', async () => {
+    const get = pty.manager.get;
+    pty.manager.get = target => ({ ...get(target)!, guest: true });
+    pty.provider = 'claude';
+    pty.paste = true;
+    const activity = { get: () => ({ activity: { activity: activityState, lastEventAt } }), qwenBlocked: () => qwenBlocked } as unknown as ActivityService;
+    const build = (allowGuest: () => boolean) => createSender({ pty: pty.manager, activity, wake: { inFlight: () => false, enterDelayMs: 500 }, isGuest: () => true, allowGuest });
+    expect(await build(() => false)({ ref, text: 'hi', submit: true })).toEqual({ inserted: false, submitted: false, reason: 'blocked' });
+    expect(pty.writes).toEqual([]);
+    const sending = build(() => true)({ ref, text: 'hi', submit: true });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await sending).toMatchObject({ inserted: true, submitted: true });
+    expect(pty.writes).toEqual(['\x1b[200~hi\x1b[201~', '\r']);
+  });
+
+  it('proceed is asked again before Enter: a text it withdraws stays typed but is not submitted', async () => {
+    pty.provider = 'claude';
+    pty.paste = true;
+    let go = true;
+    const sending = sender()({ ref, text: 'hi', submit: true, proceed: () => go });
+    go = false;
+    await vi.advanceTimersByTimeAsync(500);
+    const result = await sending;
+    expect(result.submitted).toBe(false);
+    expect(pty.writes).not.toContain('\r');
+  });
+
   it('сессии без PTY — not_found', async () => {
     pty.live = false;
     await expect(sender()({ ref, text: 'hi', submit: true })).rejects.toMatchObject({

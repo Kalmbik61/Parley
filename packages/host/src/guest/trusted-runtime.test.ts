@@ -31,6 +31,7 @@ let pty: FakePty;
 let lastEventAt: string | null;
 let logFile: string | null;
 let runtime: TrustedGuestRuntime;
+const noFeed = { subscribe: () => {}, unsubscribe: () => {}, snapshot: async () => ({ items: [] }) } as never;
 let conversation: ReturnType<typeof createGuestConversation>;
 /** What the agent stub does with the text a guest round pasted into the terminal once Enter submits it. */
 let agent: (text: string) => void;
@@ -66,7 +67,7 @@ beforeEach(async () => {
     if (data === '\r') agent(PASTE.exec(pty.writes.findLast(item => PASTE.test(item))!)![1]!);
   };
   const activity = { get: () => ({ activity: { activity: 'idle', lastEventAt } }), logFile: () => logFile } as unknown as ActivityService;
-  runtime = createTrustedGuestRuntime({ pty: pty.manager, activity, session: record, deliver: (target, body) => conversation.onHook(target, body), readyTimeoutMs: 400 });
+  runtime = createTrustedGuestRuntime({ pty: pty.manager, activity, feed: noFeed, sender: async () => ({ inserted: false, submitted: false, reason: 'blocked' }), canDeliver: () => true, session: record, deliver: (target, body) => conversation.onHook(target, body), readyTimeoutMs: 400 });
   const sender = createGuestSender({ pty: pty.manager, activity, wake: { inFlight: () => false, enterDelayMs: 5 }, isGuest: () => true,
     canDeliver: (target, input) => conversation.canDeliver(target, input.id) });
   conversation = createGuestConversation({
@@ -150,10 +151,11 @@ it('waits for the first hook of the ordinary session and fails when it never com
   await expect(runtime.waitUntilReady(ref)).rejects.toMatchObject({ data: { reason: 'The agent did not become ready' } });
 });
 
-it('has an answer source only for Claude-family and Codex vendors; a vendor without one is refused, not hung', async () => {
-  expect(['claude', 'glm', 'custom-mine', 'codex'].map(trustedAnswerSource)).toEqual(['hooks', 'hooks', 'hooks', 'rollout']);
-  expect(['kimi', 'qwen', 'opencode', 'grok'].map(trustedAnswerSource)).toEqual([null, null, null, null]);
-  provider = 'kimi';
+it('names the answer source of every vendor; one it does not know is refused, not hung', async () => {
+  expect(['claude', 'glm', 'custom-mine', 'codex', 'kimi', 'qwen', 'opencode', 'grok'].map(trustedAnswerSource))
+    .toEqual(['hooks', 'hooks', 'hooks', 'rollout', 'feed', 'feed', 'feed', 'feed']);
+  expect(trustedAnswerSource('codex-account')).toBeNull();
+  provider = 'codex-account';
   await expect(runtime.waitUntilReady(ref)).rejects.toMatchObject({ data: { reason: 'Guest Chat for this provider is not ready yet' } });
 });
 
@@ -167,10 +169,34 @@ it('routes only a trusted guest to the trusted runtime and leaves the sandboxed 
   const routed = routeGuestRuntime(sandboxed, runtime, target => refKey(target) === refKey(ref));
   routed.onHook?.(ref, {}); routed.onHook?.(other, {});
   expect(calls).toEqual(['sandbox-hook']);
+  // A trusted Claude has no feed source: the host keeps the PTY sender of guests for it.
   expect(routed.canSend?.(ref)).toBeUndefined();
   expect(routed.send?.(ref, { id: 'x', author: { kind: 'owner', name: 'Owner' }, text: 't', attachmentIds: [] })).toBeUndefined();
   expect(routed.canSend?.(other)).toBe(true);
   expect(routed.containsSecret(other, Buffer.from('anything'))).toBe(true);
   expect(routed.containsSecret(ref, Buffer.from('anything'))).toBe(false);
   expect(routed.hasRun?.(other)).toBe(true);
+});
+
+it('a feed vendor takes a round only when its prompt is free; text left in the terminal blocks the next round', async () => {
+  provider = 'qwen'; pty.provider = 'qwen';
+  const activity = { get: () => ({ activity: { activity: 'idle', lastEventAt: new Date(1000).toISOString(), need: null } }), logFile: () => null } as unknown as ActivityService;
+  const outcomes = [{ inserted: false, submitted: false, reason: 'blocked' }, { inserted: true, submitted: true }, { inserted: true, submitted: false }] as const;
+  const typed: string[] = [];
+  const fed = createTrustedGuestRuntime({ pty: pty.manager, activity, feed: noFeed, session: record, deliver: () => {}, canDeliver: () => true,
+    sender: async params => { typed.push(params.text); return outcomes[typed.length - 1]!; } });
+  const input = (id: string) => ({ id, author: { kind: 'guest' as const, name: 'Guest' }, text: 'hi', attachmentIds: [] });
+  expect(fed.hasRun(ref)).toBe(true);
+  expect(await fed.send(ref, input('bad id'))).toBe('refused');
+  expect(typed).toEqual([]);
+  // Kimi needs no hook to be known as free; the sender answers in turn.
+  provider = 'kimi'; pty.provider = 'kimi';
+  expect(fed.canSend(ref)).toBe(true);
+  expect(await fed.send(ref, input('r1'))).toBe('refused');
+  expect(await fed.send(ref, input('r2'))).toBe('submitted');
+  expect(await fed.send(ref, input('r3'))).toBe('unknown');
+  expect(fed.canSend(ref)).toBe(false);
+  expect(await fed.send(ref, input('r4'))).toBe('refused');
+  expect(typed).toHaveLength(3);
+  expect(JSON.parse(typed[1]!)).toMatchObject({ type: 'parley.guest.turn', id: 'r2', text: 'hi' });
 });

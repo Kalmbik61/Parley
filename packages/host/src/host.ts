@@ -123,7 +123,7 @@ import type { GlmCheckOptions } from './limits/glm-check.js';
 import { startOwnSandboxCheck, type OwnSandboxCheckOptions } from './own-sandbox/check.js';
 import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxGate } from './own-sandbox/run.js';
 import { createGuestInteractiveRuntime } from './guest/interactive.js';
-import { createTrustedGuestRuntime, routeGuestRuntime } from './guest/trusted-runtime.js';
+import { createTrustedGuestRuntime, routeGuestRuntime, trustedAnswerSource } from './guest/trusted-runtime.js';
 import { createAuthService } from './providers/auth-service.js';
 import type { AuthServiceOptions } from './providers/auth-service.js';
 import { createCustomCheckService } from './providers/custom-check.js';
@@ -944,7 +944,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       if (request.journal === true || (request.body.hook_event_name === 'Notification'
         && promptSession(request.ref)?.scheduledAgent === true)) void hookJournal.append(request.ref, request.body);
       if (guestRuntime.hasRun?.(request.ref) === true) {
-        guestConversation.onHook(request.ref, request.body);
+        // A trusted guest whose CLI has no such hooks hears its rounds from the feed (`deliver` above), not from hooks it may send.
+        const answerer = promptSession(request.ref);
+        if (answerer?.guestLaunch?.trusted !== true || trustedAnswerSource(answerer.provider) === 'hooks') guestConversation.onHook(request.ref, request.body);
         if (findGuestSession(request.ref)) guestLifecycle.onTurnChanged(request.ref);
         // A trusted guest is an ordinary session: its owner's feed, mail and readiness go on below.
         if (!isTrustedGuest(request.ref)) {
@@ -1208,7 +1210,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   // A trusted guest is an ordinary session with a guest chat on top: its own runtime, the sandboxed one is untouched.
   const guestRuntime = routeGuestRuntime(sandboxedGuestRuntime, createTrustedGuestRuntime({
-    pty: ptyManager, activity: activityService, session: promptSession,
+    pty: ptyManager, activity: activityService, feed: feedService, session: promptSession,
+    // The ordinary sender of the host, built for trusted guests alone (below).
+    sender: params => feedGuestSend(params), canDeliver: (ref, id) => { const guest = findGuestSession(ref); return guest !== null && guestConversation.canDeliver(guest, id); },
     deliver: (ref, body) => { guestConversation.onHook(ref, body); if (findGuestSession(ref)) guestLifecycle.onTurnChanged(ref); },
   }), isTrustedGuest);
   handle.context.onShutdown(async () => ownLogins.stop());
@@ -1377,6 +1381,18 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const guestSender = createGuestSender({ pty: ptyManager, activity: activityService, wake: wakeService, isGuest,
     canDeliver: (ref, input) => { guestAccessRef.current?.refresh(); return guestConversation.canDeliver(ref, input.id); },
     switching: ref => sessionsService.exclusive.held(ref) });
+  // A trusted guest of a vendor without hooks gets its rounds typed like an owner's message; it alone may write to the guest PTY.
+  const feedGuestSend = createSender({
+    pty: { ...ptyManager, write: guestPtyWriter(ptyManager) },
+    activity: activityService,
+    wake: wakeService,
+    isGuest,
+    allowGuest: isTrustedGuest,
+    switching: (ref: SessionRef) => sessionsService.exclusive.held(ref),
+    kimiSendTarget: kimiNative.sendTarget,
+    grokSubmit: grok.submit,
+    grokJournal,
+  });
   const guestConversation = createGuestConversation({
     send: (ref, input) => {
       if (guestRuntime.canSend?.(ref) === undefined) return guestSender(ref, input);

@@ -3,29 +3,43 @@ import path from 'node:path';
 import { byFamily, hookedSince, workPaths } from '@parley/core';
 import type { WorkSession } from '@parley/core';
 import { refKey } from '@parley/protocol';
-import type { GuestAgentStatus, SessionRef } from '@parley/protocol';
+import type { GuestAgentStatus, SendResult, SessionRef } from '@parley/protocol';
 import { OWN_SECRETS_FILE } from '../agents-copy/own-copy.js';
 import type { ActivityService } from '../activity/activity-service.js';
+import type { Client } from '../client.js';
+import type { FeedService } from '../feed/feed-service.js';
 import type { CodexSignal } from '../pty/codex-terminal.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { watchGuestCodex } from './codex-rollout.js';
+import { createFeedAnswers } from './feed-answers.js';
 import { protectedSuffixLength } from './redact.js';
 import { guestUnavailable, type GuestSessionRuntime } from './session.js';
+import { guestTurnText, type GuestSendOutcome, type GuestTurnInput } from './turns.js';
 
 /**
  * Where a trusted guest's answers come from. This is the one place a vendor picks its source:
  * - `hooks`: the ordinary Claude hooks carry `prompt_id` and the final text, and reach the guest conversation as they are;
  * - `rollout`: the agent has no such hooks, so its rollout (the file its ordinary feed is bound to) is read for them;
+ * - `feed`: neither has the CLI, so the ordinary feed of the session is the source (its own journal, read the way the owner's Chat reads it),
+ *   and the round is typed by the ordinary sender;
  * - `null`: no source yet, so a trusted guest of this vendor is refused before anything starts.
  */
-export type TrustedAnswerSource = 'hooks' | 'rollout';
+export type TrustedAnswerSource = 'hooks' | 'rollout' | 'feed';
 export function trustedAnswerSource(provider: string): TrustedAnswerSource | null {
-  return byFamily(provider, { claude: 'hooks', codex: 'rollout', qwen: null, opencode: null, neutral: null, grok: null });
+  // Kimi has no trusted family of its own, so `byFamily` would call it neutral.
+  if (provider === 'kimi') return 'feed';
+  return byFamily(provider, { claude: 'hooks', codex: 'rollout', qwen: 'feed', opencode: 'feed', grok: 'feed', neutral: null });
 }
 
 export interface TrustedGuestRuntimeDeps {
   pty: Pick<PtyManager, 'get' | 'on'>;
   activity: Pick<ActivityService, 'get' | 'logFile'>;
+  /** The feed of the session: the source of a `feed` vendor, read for as long as its process lives, with or without the owner's window. */
+  feed: Pick<FeedService, 'subscribe' | 'unsubscribe' | 'snapshot'>;
+  /** The ordinary sender with a trusted guest allowed; `proceed` is asked once more just before Enter. */
+  sender(params: { ref: SessionRef; text: string; submit: true; proceed(): boolean }): Promise<SendResult>;
+  /** Whether the guest conversation still stands behind this round. */
+  canDeliver(ref: SessionRef, id: string): boolean;
   session(ref: SessionRef): WorkSession | undefined;
   /** What a source without ordinary hooks heard: the same events the ordinary hooks would have brought to the guest conversation. */
   deliver(ref: SessionRef, body: Record<string, unknown>): void;
@@ -34,15 +48,36 @@ export interface TrustedGuestRuntimeDeps {
 
 type Codex = ReturnType<typeof watchGuestCodex>;
 /** The state of one live process: a new process of the same session starts it afresh. */
-interface Run { id: string; ready: boolean; codex?: Codex; secrets?: Buffer[] }
+interface Run { id: string; ready: boolean; codex?: Codex; secrets?: Buffer[]; feed?: ReturnType<typeof createFeedAnswers>; blind?: true }
 
 type Routed = 'onCodexSignal' | 'hasRun' | 'containsSecret' | 'protectedSuffixBytes' | 'isReady' | 'agentStatus' | 'waitUntilReady';
-export type TrustedGuestRuntime = Required<Pick<GuestSessionRuntime, Routed>>;
+export type TrustedGuestRuntime = Required<Pick<GuestSessionRuntime, Routed | 'canSend' | 'send'>>;
+const ROUND_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const MAX_ROUND_BYTES = 64 * 1024;
 
 /** The guest runtime of a trusted guest, which is an ordinary session: its process, readiness and sources are the ordinary ones. */
 export function createTrustedGuestRuntime(deps: TrustedGuestRuntimeDeps): TrustedGuestRuntime {
   const runs = new Map<string, Run>();
-  const drop = (key: string): void => { runs.get(key)?.codex?.close(); runs.delete(key); };
+  const refs = new Map<string, SessionRef>();
+  // One client for every session: a feed change names its session, and each run keeps its own account of it.
+  const listener: Client = {
+    id: 'trusted-guest', name: 'trusted-guest', features: new Set<string>(),
+    send(message) {
+      if ('event' in message && message.event === 'feed.changed') {
+        const data = message.data as { ref: SessionRef; upsert: Parameters<ReturnType<typeof createFeedAnswers>['apply']>[0]; removed: string[] };
+        runs.get(refKey(data.ref))?.feed?.apply(data.upsert, data.removed);
+      }
+      return true;
+    },
+    writableLength: () => 0,
+    close: () => undefined,
+  };
+  const drop = (key: string): void => {
+    const state = runs.get(key);
+    state?.codex?.close();
+    if (state?.feed !== undefined) try { deps.feed.unsubscribe(refs.get(key)!, listener); } catch { /* The session is already gone. */ }
+    runs.delete(key); refs.delete(key);
+  };
   deps.pty.on('exit', ref => drop(refKey(ref)));
   /** The record of the live process; `undefined` when there is none (the previous process's record is dropped). */
   const run = (ref: SessionRef): Run | undefined => {
@@ -55,8 +90,19 @@ export function createTrustedGuestRuntime(deps: TrustedGuestRuntimeDeps): Truste
       drop(key);
       state = { id, ready: false };
       runs.set(key, state);
+      refs.set(key, ref);
+      if (source(ref) === 'feed') listen(ref, state);
     }
     return state;
+  };
+  /** Holds the feed of this session for as long as its process lives: its polling runs on subscribers alone, and the window may be shut. */
+  const listen = (ref: SessionRef, state: Run): void => {
+    const answers = createFeedAnswers(body => deps.deliver(ref, body));
+    state.feed = answers;
+    try {
+      deps.feed.subscribe(ref, listener);
+      void deps.feed.snapshot(ref).then(snapshot => { if (runs.get(refKey(ref)) === state) answers.prime(snapshot.items); }, () => {});
+    } catch { delete state.feed; }
   };
   const secrets = (ref: SessionRef): Buffer[] => {
     const state = run(ref);
@@ -71,21 +117,58 @@ export function createTrustedGuestRuntime(deps: TrustedGuestRuntimeDeps): Truste
     })();
     return state.secrets;
   };
-  const source = (ref: SessionRef): TrustedAnswerSource | null => {
+  function source(ref: SessionRef): TrustedAnswerSource | null {
     const provider = deps.session(ref)?.provider;
     return provider === undefined ? null : trustedAnswerSource(provider);
-  };
+  }
   const isReady = (ref: SessionRef): boolean => {
     const state = run(ref);
     const handle = deps.pty.get(ref);
     if (state === undefined || handle === undefined) return false;
     // The ordinary Claude start: its first hook event after this process began (Claude Code skips the HTTP SessionStart, so the journal says it).
     if (source(ref) === 'hooks') return hookedSince(deps.activity.get(ref)?.activity, handle.startedAt);
+    if (source(ref) === 'feed') return idle(ref);
     return state.ready;
+  };
+  /** The ordinary sender's own gate for typing: the agent at rest and asking for nothing, and (but for Kimi and Grok) its hooks alive since this process began. */
+  const idle = (ref: SessionRef): boolean => {
+    const handle = deps.pty.get(ref);
+    const live = deps.activity.get(ref)?.activity;
+    if (handle === undefined || live === undefined) return false;
+    const provider = deps.session(ref)?.provider;
+    return (live.activity === 'idle' || live.activity === 'unseen') && live.need == null && live.quietTurn !== true
+      && (provider === 'kimi' || provider === 'grok' || hookedSince(live, handle.startedAt));
+  };
+  const canSend = (ref: SessionRef): boolean | undefined => {
+    if (source(ref) !== 'feed') return undefined;
+    const state = run(ref);
+    return state !== undefined && state.blind !== true && deps.pty.get(ref)?.hasDraft() === false && idle(ref);
   };
   return {
     hasRun: ref => run(ref) !== undefined,
     isReady,
+    canSend,
+    send(ref, input: GuestTurnInput): Promise<GuestSendOutcome> | undefined {
+      const state = run(ref);
+      if (state === undefined || source(ref) !== 'feed') return undefined;
+      return (async () => {
+        if (canSend(ref) !== true) return 'refused';
+        let text: string;
+        try {
+          if (!ROUND_ID.test(input.id) || !['owner', 'guest'].includes(input.author.kind)) return 'refused';
+          text = guestTurnText(input);
+          if (Buffer.byteLength(text, 'utf8') > MAX_ROUND_BYTES) return 'refused';
+        } catch { return 'refused'; }
+        try {
+          const result = await deps.sender({ ref, text, submit: true, proceed: () => deps.canDeliver(ref, input.id) });
+          if (result.submitted) return 'submitted';
+          if (!result.inserted) return 'refused';
+        } catch { /* A failed write gives no proof that the PTY received no bytes. */ }
+        // The round may sit in the terminal: no second one until a new process.
+        state.blind = true;
+        return 'unknown';
+      })();
+    },
     onCodexSignal(ref, signal: CodexSignal) {
       const state = run(ref);
       if (state === undefined || source(ref) !== 'rollout') return;
@@ -124,9 +207,9 @@ export function routeGuestRuntime(sandboxed: GuestSessionRuntime, trusted: Trust
     agentStatus: ref => isTrusted(ref) ? trusted.agentStatus(ref) : sandboxed.agentStatus?.(ref),
     containsSecret: (ref, bytes) => isTrusted(ref) ? trusted.containsSecret(ref, bytes) : sandboxed.containsSecret(ref, bytes),
     protectedSuffixBytes: (ref, bytes) => isTrusted(ref) ? trusted.protectedSuffixBytes(ref, bytes) : sandboxed.protectedSuffixBytes?.(ref, bytes) ?? 0,
-    // A trusted guest types through the ordinary PTY sender (`createGuestSender`), which the host picks when these are undefined.
-    canSend: ref => isTrusted(ref) ? undefined : sandboxed.canSend?.(ref),
-    send: (ref, input) => isTrusted(ref) ? undefined : sandboxed.send?.(ref, input),
+    // A trusted Claude or Codex types through the PTY sender of guests (`createGuestSender`), which the host picks while `canSend` is undefined.
+    canSend: ref => isTrusted(ref) ? trusted.canSend(ref) : sandboxed.canSend?.(ref),
+    send: (ref, input) => isTrusted(ref) ? trusted.send(ref, input) : sandboxed.send?.(ref, input),
     waitUntilReady: ref => isTrusted(ref) ? trusted.waitUntilReady(ref) : sandboxed.waitUntilReady(ref),
   };
 }
