@@ -1104,7 +1104,7 @@ it.each([['name_taken', 'A live link with this name already exists. Choose anoth
 });
 
 it('shows the full-access warning of a trusted guest on every link issue and never for a sandboxed one', async () => {
-  const warning = /gets access to the files and keys on this Mac/;
+  const warning = /the guest can reach the files and keys on this Mac/;
   guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice')), trusted: true });
   render(<GuestAccessBar sessionRef={ref} />);
   for (let round = 0; round < 2; round += 1) {

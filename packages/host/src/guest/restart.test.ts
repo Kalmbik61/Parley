@@ -26,7 +26,7 @@ afterEach(async () => { vi.unstubAllEnvs(); closeWorkDb(); await rm(root, { recu
 
 const markTrusted = (trusted: boolean) => updateMap(ref.projectPath, ref.workId, map => {
   const session = map.sessions.find(s => s.id === ref.sessionId)!;
-  session.guestLaunch = { version: 1, mode: 'copy', copyId: `guest-${'0'.repeat(8)}-0000-4000-8000-${'0'.repeat(12)}`, base: 'x', trusted } as never;
+  session.guestLaunch = { version: 1, mode: 'here', copyId: `guest-${'0'.repeat(8)}-0000-4000-8000-${'0'.repeat(12)}`, ...(trusted ? { trusted: true as const } : {}) };
 });
 const deps = (live = false) => {
   let running = live;
