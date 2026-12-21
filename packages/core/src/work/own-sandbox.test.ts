@@ -533,8 +533,16 @@ describe.skipIf(unavailable !== undefined)('ownSandboxProfile под sandbox-exe
     await writeFile(path.join(home, 'sync', 'ssh', 'authorized_keys'), 'synthetic');
     await rm(path.join(home, '.ssh'), { recursive: true, force: true });
     await symlink(path.join(home, 'sync', 'ssh'), path.join(home, '.ssh'));
+    // Ссылка — промежуточная папка (`~/.kimi` → sync/kimi) и цепочка из 16 ссылок до файла.
+    await mkdir(path.join(home, 'sync', 'kimi'), { recursive: true });
+    await writeFile(path.join(home, 'sync', 'kimi', 'creds'), 'synthetic');
+    await symlink(path.join(home, 'sync', 'kimi'), path.join(home, '.kimi'));
+    await mkdir(path.join(home, 'deep'), { recursive: true });
+    await writeFile(path.join(home, 'deep', 'secret'), 'synthetic');
+    for (let i = 15; i >= 0; i -= 1) await symlink(i === 15 ? path.join(home, 'deep', 'secret') : path.join(home, `l${i + 1}`), path.join(home, `l${i}`));
+    const closed = [auth, path.join(home, '.ssh'), path.join(home, '.kimi', 'creds'), path.join(home, 'l0')];
     const frozen = async (script: string, ...args: string[]) => sh('', {
-      guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), readDeny: [auth, path.join(home, '.ssh')], args: ['-c', script, 'sh', ...args],
+      guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), readDeny: closed, args: ['-c', script, 'sh', ...args],
     }, { attempt, copy: home, state: path.join(attempt, 'state'), profileFile: path.join(attempt, 'profile.sb') });
     for (const [script, ...args] of [
       ['/bin/mv "$1" "$2"', path.join(home, '.codex'), path.join(home, 'codex-moved')],
@@ -545,6 +553,10 @@ describe.skipIf(unavailable !== undefined)('ownSandboxProfile под sandbox-exe
       ['/bin/rm "$1"', path.join(home, '.ssh')],
       ['/bin/mv "$1" "$2"', path.join(home, '.ssh'), path.join(home, 'ssh-moved')],
       ['/bin/cat "$1"', path.join(home, '.ssh', 'authorized_keys')],
+      ['/bin/rm "$1"', path.join(home, '.kimi')],
+      ['/bin/mv "$1" "$2"', path.join(home, 'deep'), path.join(home, 'deep-moved')],
+      ['/bin/rm "$1"', path.join(home, 'l7')],
+      ['/bin/cat "$1"', path.join(home, 'l0')],
       ['/bin/rm -rf "$1"', path.join(home, 'legacy', '.harnas')],
       // Жёсткая ссылка — новый путь к тому же inode: песочница сверяет путь.
       ['/bin/ln "$1" "$2" && /bin/cat "$2"', auth, path.join(home, 'auth-link')],
@@ -559,6 +571,12 @@ describe.skipIf(unavailable !== undefined)('ownSandboxProfile под sandbox-exe
     expect(existsSync(auth) && existsSync(path.join(home, 'project', '.parley', 'works')) && existsSync(path.join(home, 'legacy', '.harnas', 'works'))).toBe(true);
     expect(existsSync(path.join(home, 'legacy', '.parley'))).toBe(false);
     expect((await lstat(path.join(home, '.ssh'))).isSymbolicLink()).toBe(true);
+    // Петля ссылок не раскрывается: профиль не собирается, а не теряет запрет молча.
+    await symlink(path.join(home, 'loop-b'), path.join(home, 'loop-a'));
+    await symlink(path.join(home, 'loop-a'), path.join(home, 'loop-b'));
+    await expect(ownSandboxProfile(input({ attempt, copy: home, state: path.join(attempt, 'state'), profileFile: path.join(attempt, 'profile.sb') }, {
+      guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), readDeny: [path.join(home, 'loop-a', 'x')],
+    }))).rejects.toThrow('too many links');
     expect((await frozen('/bin/mv "$1" "$2" && /bin/mv "$2" "$1"', path.join(home, 'src'), path.join(home, 'src-moved'))).status).toBe(0);
     const zshrc = path.join(home, '.zshrc');
     expect((await sh('', { guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), args: ['-c', ': >"$1"', 'sh', zshrc] },

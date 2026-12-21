@@ -228,6 +228,26 @@ async function loose(value: string): Promise<string> {
   }
 }
 
+/**
+ * Настоящий путь, как у `realpath`, по одному компоненту: каждая встреченная ссылка (настоящий путь её узла) уходит в
+ * `links`. Несуществующий остаток добавляется как есть. Цепочка длиннее, чем раскрывает ядро, — ошибка, а не пропуск.
+ */
+async function linkedPath(file: string, links: string[], depth = 0): Promise<string> {
+  if (depth > 32) throw new Error(`own sandbox: too many links on the way to ${JSON.stringify(file)}`);
+  const parts = path.resolve(file).split(path.sep).filter(Boolean);
+  let current = path.sep;
+  for (let i = 0; i < parts.length; i += 1) {
+    const next = path.join(current, parts[i]!);
+    const stat = await lstat(next).catch(() => undefined);
+    if (stat === undefined) return path.join(next, ...parts.slice(i + 1));
+    if (stat.isSymbolicLink()) {
+      links.push(next);
+      current = await linkedPath(path.resolve(current, await readlink(next)), links, depth + 1);
+    } else current = next;
+  }
+  return current;
+}
+
 /** Настоящий путь файла профиля: папка — по `realpath`, имя — как есть (ссылку на месте файла не раскрываем). */
 async function profilePath(value: string): Promise<string> {
   const absolute = path.resolve(value);
@@ -523,15 +543,10 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
     for (let dir = file; strictlyInside(copy, dir); dir = path.dirname(dir)) if (!freeze.includes(dir)) freeze.push(dir);
   };
   for (const entry of here && input.guest?.readOnly !== true ? input.readDeny : []) {
-    // Каждое звено цепочки ссылок — по настоящему пути его папки; цель закрыта самим READ_DENY.
-    let node = path.join(await loose(path.dirname(path.resolve(entry))), path.basename(entry));
-    for (let hop = 0; hop < 16; hop += 1) {
-      hold(path.dirname(node));
-      if ((await lstat(node).catch(() => undefined))?.isSymbolicLink() !== true) break;
-      hold(node);
-      const target = path.resolve(path.dirname(node), await readlink(node));
-      node = path.join(await loose(path.dirname(target)), path.basename(target));
-    }
+    const links: string[] = [];
+    // Цель закрыта самим READ_DENY; заморожены все ссылки на пути к ней и их предки в папке.
+    hold(path.dirname(await linkedPath(entry, links)));
+    for (const link of links) hold(link);
   }
 
   const defines: Array<[string, string]> = [
