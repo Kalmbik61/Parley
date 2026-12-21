@@ -239,3 +239,21 @@ it('asks the pasted delivery check before Enter, and the host wiring lets a past
   // Before a paste the same link is refused.
   expect(wired(ref, turn.id)).toBe(false);
 });
+
+it('hears from the feed only the prompts of this process, not those its resumed transcript retells', async () => {
+  provider = 'qwen'; pty.provider = 'qwen';
+  pty.startedAt = Date.parse('2030-01-01T00:01:00.000Z');
+  const at = (iso: string) => ({ at: iso });
+  const snapshot = [
+    { kind: 'prompt', id: 'p1', text: 'old', images: 0, ...at('2030-01-01T00:00:00.000Z') },
+    { kind: 'turn', id: 'e1', durationMs: 1, ...at('2030-01-01T00:00:01.000Z') },
+    { kind: 'prompt', id: 'p2', text: 'new', images: 0, ...at('2030-01-01T00:01:05.000Z') },
+  ];
+  const feed = { subscribe: () => {}, unsubscribe: () => {}, snapshot: async () => ({ items: snapshot }) } as never;
+  const heard: Array<Record<string, unknown>> = [];
+  const activity = { get: () => ({ activity: { activity: 'idle', lastEventAt: null, need: null } }), logFile: () => null } as unknown as ActivityService;
+  const fed = createTrustedGuestRuntime({ pty: pty.manager, activity, feed, session: record, deliver: (_target, body) => heard.push(body), canDeliver: () => true,
+    sender: async () => ({ inserted: false, submitted: false, reason: 'blocked' }) });
+  expect(fed.hasRun(ref)).toBe(true);
+  await vi.waitFor(() => expect(heard.map(body => body.prompt)).toEqual(['new']));
+});

@@ -7,7 +7,7 @@ import { addSession, closeWorkDb, createGuestStore, createWork, registerPrepared
 import type { GuestSessionRef } from '@parley/core';
 import { createGuestConversation } from './conversation.js';
 import * as guestAttachments from './attachments.js';
-import { guestTurnText } from './turns.js';
+import { GUEST_DEFER_LIMIT_MS, GUEST_DEFER_RETRY_MS, guestTurnText } from './turns.js';
 import type { GuestSend, GuestTurnInput } from './turns.js';
 import { protectedSuffixLength } from './redact.js';
 import { GUEST_ATTACHMENT_MAX_BYTES, GUEST_CHUNK_MAX_BYTES, guestServerMessageSchema } from '@parley/protocol/remote';
@@ -27,9 +27,9 @@ beforeEach(async () => {
 afterEach(async () => { vi.useRealTimers(); closeWorkDb(); vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 const sendMessage = (clientMsgId: string, text = 'same') => ({ type: 'chat.send' as const, clientMsgId, text, attachmentIds: [] });
 const options = (send = vi.fn<GuestSend>(async () => 'submitted')) => ({ send, ownerName: () => 'Server owner', agentName: () => 'Server agent' });
-const bind = (conversation: ReturnType<typeof createGuestConversation>) => {
+const bind = (conversation: ReturnType<typeof createGuestConversation>, ttlMs = 60000) => {
   const store = createGuestStore(ref);
-  const proof = store.issue({ guestName: 'Server guest', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
+  const proof = store.issue({ guestName: 'Server guest', expiresAt: Date.now() + ttlMs, webOrigin: 'https://guest.example.test' });
   store.bind(proof, key); conversation.onBound(ref, proof, key);
   return { store, guest: { proof, guestKey: key } };
 };
@@ -704,20 +704,32 @@ it('lets a second guest join a shared round at once and marks own messages only 
   expect((ownerPage as Extract<typeof ownerPage, { type: 'chat.history' }>).messages.some(m => 'self' in m.author)).toBe(false);
 });
 
-it('keeps a deferred message queued and sends it on the next readiness signal', async () => {
-  const send = vi.fn<GuestSend>().mockResolvedValueOnce('deferred').mockResolvedValue('submitted');
+it('keeps a deferred message queued, tries it again after a pause, and refuses it once the agent refuses input for too long', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const send = vi.fn<GuestSend>().mockResolvedValueOnce('deferred').mockResolvedValueOnce('submitted').mockResolvedValue('deferred');
   const conversation = createGuestConversation(options(send));
-  const { store, guest } = bind(conversation);
+  const { store, guest } = bind(conversation, 10 * GUEST_DEFER_LIMIT_MS);
   await conversation.request(ref, sendMessage('g-1', 'one'), guest);
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-  await new Promise(resolve => setTimeout(resolve, 20));
-  expect(send).toHaveBeenCalledTimes(1);
   expect(store.turns()).toEqual([]);
   expect(store.history().filter(m => m.author.kind === 'guest').map(m => m.delivery)).toEqual(['queued']);
-  conversation.onReady(ref);
+  // Events of the agent within the pause do not retry it.
+  conversation.onReady(ref); conversation.onReady(ref);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(send).toHaveBeenCalledTimes(1);
+  // The pause ends: the same message goes, with no other event.
+  await vi.advanceTimersByTimeAsync(GUEST_DEFER_RETRY_MS);
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
   expect(send.mock.calls[1]![1].text).toBe('one');
   expect(store.turns().map(t => t.outcome)).toEqual(['submitted']);
+  conversation.onHook(ref, { hook_event_name: 'UserPromptSubmit', prompt_id: 'p-1', prompt: guestTurnText(send.mock.calls[1]![1]) });
+  conversation.onHook(ref, { hook_event_name: 'Stop', prompt_id: 'p-1', last_assistant_message: 'done' });
+  // A message the agent keeps refusing is refused after the limit, and the one behind it gets its turn.
+  await conversation.request(ref, sendMessage('g-2', 'two'), guest);
+  await conversation.request(ref, sendMessage('g-3', 'three'), guest);
+  for (let waited = 0; waited <= GUEST_DEFER_LIMIT_MS + GUEST_DEFER_RETRY_MS; waited += GUEST_DEFER_RETRY_MS) await vi.advanceTimersByTimeAsync(GUEST_DEFER_RETRY_MS);
+  await vi.waitFor(() => expect(store.history().filter(m => m.author.kind === 'guest').map(m => m.delivery).slice(1, 2)).toEqual(['refused']));
+  expect(send.mock.calls.map(call => call[1].text)).toContain('three');
 });
 
 it('opens the round for the other bound guests when the last one to ask was revoked during preparation', async () => {

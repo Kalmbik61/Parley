@@ -152,7 +152,11 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
       if (options.containsSecret) createGuestAttachmentStore(ref, { containsSecret: options.containsSecret }).cleanup(input);
     },
     onReady(ref: SessionRef): void {
-      byRef.get(refKey(ref))?.turns.drain();
+      const state = byRef.get(refKey(ref));
+      if (!state) return;
+      // A preparation that ended without its Stop (a restart interrupted it) leaves nothing else to open the round.
+      if (state.store.state().sharedSeq === null) open(state);
+      state.turns.drain();
     },
   };
   service satisfies GuestConversation;

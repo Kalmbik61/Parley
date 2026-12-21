@@ -30,7 +30,8 @@ type Prior = { guestName: string; webOrigin?: string };
 // Guest errors may contain a secret URL. Neither render nor log the raw IPC error.
 function failureText(error: unknown): string {
   const { code, data } = decodeIpcError(error);
-  if (code === 'conflict') return data?.reason === 'name_taken' ? S.guestAccess.nameTaken : data?.reason === 'guest_limit' ? S.guestAccess.guestLimit : S.guestAccess.conflict;
+  if (code === 'conflict') return data?.reason === 'name_taken' ? S.guestAccess.nameTaken : data?.reason === 'guest_limit' ? S.guestAccess.guestLimit
+    : data?.reason === 'sender_blocked' ? S.guestAccess.senderBlocked : S.guestAccess.conflict;
   return code === 'bad_request' ? S.guestAccess.invalid : S.guestAccess.failed;
 }
 

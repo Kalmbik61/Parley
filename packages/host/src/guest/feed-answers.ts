@@ -31,7 +31,11 @@ export function createFeedAnswers(deliver: (body: Json) => void, since?: number)
         text = ''; failed = false;
         // A resumed transcript retells what an earlier process heard: only this process's own prompts are turns.
         // A second of slack: vendor journals may keep whole seconds.
-        if (since !== undefined && Date.parse(item.at) < since - 1000) { open = null; continue; }
+        // It is still known, untold: a feed read anew that reuses its id must look restarted.
+        if (since !== undefined && Date.parse(item.at) < since - 1000) {
+          if (told.get(item.id)?.text !== item.text) told.set(item.id, { text: item.text, promptId: `${scope}:${++sequence}` });
+          open = null; continue;
+        }
         let known = told.get(item.id);
         if (known?.text !== item.text) {
           known = { text: item.text, promptId: `${scope}:${++sequence}` };

@@ -1161,6 +1161,15 @@ it('lets the owner treat an uncertain delivery as interrupted', async () => {
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Treat the delivery as interrupted' })).toBeNull());
 });
 
+it('tells the owner to stop and restart a live agent whose terminal may still hold the delivery', async () => {
+  openMethods('guest.turns.dismiss');
+  guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice')), trusted: true as const, agent: { state: 'ready' as const }, uncertainTurnId: 't-owner' });
+  guest.dismiss = vi.fn().mockRejectedValue(encodeIpcError({ code: 'conflict', message: 'Guest request failed', data: { reason: 'sender_blocked' } }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Treat the delivery as interrupted' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('The agent terminal may still hold this delivery. Stop the agent in its terminal, then restart it here.');
+});
+
 it('lets the owner dismiss their own uncertain delivery while the last guest turn is settled', async () => {
   openMethods('guest.turns.dismiss');
   guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice')), interruption: { turnId: 't-guest', outcome: 'done' }, uncertainTurnId: 't-owner' });

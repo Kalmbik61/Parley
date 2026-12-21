@@ -80,3 +80,20 @@ it('ends the turn the dead process held, so the next message is delivered after 
   await conversation.request(prepared, { type: 'chat.send', clientMsgId: 'g-2', text: 'second', attachmentIds: [] }, guest);
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
 });
+
+it('opens the round for a bound guest once a restart has ended the private preparation', async () => {
+  await markTrusted(true);
+  const prepared = findGuestSession(ref)!;
+  const { createGuestConversation } = await import('./conversation.js');
+  const conversation = createGuestConversation({ send: vi.fn(async () => 'submitted' as const), ownerName: () => 'Owner', agentName: () => 'Agent' });
+  conversation.onHook(prepared, { hook_event_name: 'UserPromptSubmit', prompt_id: 'prep', prompt: 'Private setup' });
+  const store = createGuestStore(prepared);
+  const key = Buffer.alloc(32, 1).toString('base64url');
+  const proof = store.issue({ guestName: 'Ann', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
+  store.bind(proof, key); conversation.onBound(prepared, proof, key);
+  expect(store.state().state).toBe('pending');
+  // The agent dies during the preparation; the owner restarts it, and the new process speaks.
+  await restartGuestSession(ref, deps());
+  conversation.onReady(prepared);
+  expect(store.state().state).toBe('shared');
+});

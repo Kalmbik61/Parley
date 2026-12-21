@@ -92,3 +92,13 @@ it('skips the prompts a resumed transcript retells from before this process bega
     { hook_event_name: 'Stop', prompt_id: 'n0', last_assistant_message: '' },
   ]);
 });
+
+it('never closes a new prompt with the answer of a skipped one whose id a feed read anew reuses', () => {
+  const events: Array<Record<string, unknown>> = [];
+  const answers = createFeedAnswers(body => events.push(body), Date.parse(at) + 60_000);
+  answers.prime([prompt('p1', 'old question'), text('t1', 'OLD PRIVATE ANSWER'), turn('e1')]);
+  expect(events).toEqual([]);
+  const later = new Date(Date.parse(at) + 65_000).toISOString();
+  answers.apply([{ kind: 'prompt', id: 'p1', text: 'new question', images: 0, at: later } as FeedItem], []);
+  expect(named(events)).toEqual([{ hook_event_name: 'UserPromptSubmit', prompt_id: 'n0', prompt: 'new question' }]);
+});

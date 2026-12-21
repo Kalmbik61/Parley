@@ -63,6 +63,11 @@ interface PreviewStream {
   retired: Set<string>;
 }
 
+/** A deferred turn is tried again after this pause, not on every event of the agent. */
+export const GUEST_DEFER_RETRY_MS = 2000;
+/** An agent that refuses input for this long gets the message refused, not a queue that waits forever. */
+export const GUEST_DEFER_LIMIT_MS = 60_000;
+
 export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSend; agentName: () => string; changed: () => void; containsSecret?: (bytes: Uint8Array) => boolean; canSend?: () => boolean; failed: (error: unknown) => void;
   materialize?: (input: GuestTurnInput) => Promise<GuestAttachmentLocator[]>; redact?: (text: string) => string; secretSuffix?: (bytes: Uint8Array) => number; pathSuffix?: (bytes: Uint8Array) => number; active?: () => boolean }) {
   const store = createGuestStore(ref);
@@ -70,6 +75,8 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
   let starting = store.preparationPending();
   let queued = false;
   let previewStream: PreviewStream | null = null;
+  /** The message at the head of the queue that the agent keeps refusing, since when, and when to try it again. */
+  let deferred: { seq: number; since: number; retryAt: number; timer: ReturnType<typeof setTimeout> } | null = null;
   const ambiguousTurns = new Set<string>();
   // A process restart supplies no proof that a previously started delivery did or did not reach the CLI.
   for (const turn of store.turns()) if (turn.outcome === 'sending' || turn.outcome === 'submitted') store.setTurnOutcome(turn.id, 'unknown', true);
@@ -93,6 +100,7 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
   };
   const drain = async (): Promise<void> => {
     if (!queued || sending || starting || current() || options.canSend?.() === false) return;
+    if (deferred !== null && Date.now() < deferred.retryAt) return;
     const waiting = store.queue().filter(item => item.queueState === 'queued');
     const next = waiting[0];
     queued = waiting.length > 1;
@@ -119,8 +127,16 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
           if (!canDeliver(item.id)) outcome = 'refused';
           else { try { outcome = await options.send(ref, input); } catch { outcome = 'unknown'; } }
         }
-        if (outcome === 'deferred') { store.deferTurn(item.id); queued = true; }
-        else store.setTurnOutcome(item.id, outcome);
+        const since = deferred?.seq === next.seq ? deferred.since : Date.now();
+        if (deferred !== null) { clearTimeout(deferred.timer); deferred = null; }
+        // Refused for too long: the agent does not take input, and the queue behind it must not wait forever.
+        if (outcome === 'deferred' && Date.now() - since >= GUEST_DEFER_LIMIT_MS) outcome = 'refused';
+        if (outcome === 'deferred') {
+          store.deferTurn(item.id); queued = true;
+          const timer = setTimeout(resume, GUEST_DEFER_RETRY_MS);
+          timer.unref?.();
+          deferred = { seq: next.seq, since, retryAt: Date.now() + GUEST_DEFER_RETRY_MS, timer };
+        } else store.setTurnOutcome(item.id, outcome);
       }
     } finally {
       sending = false;

@@ -78,6 +78,7 @@ const en = {
     dismissDelivery: 'Treat the delivery as interrupted', dismissHelp: 'The last delivery to the agent is uncertain, so the queue is waiting.',
     restartAgent: 'Restart the agent', restartHelp: 'The agent process is not running. Restarting resumes its provider session.',
     nameTaken: 'A live link with this name already exists. Choose another name.', guestLimit: 'A session holds at most 8 live links. Revoke one first.',
+    senderBlocked: 'The agent terminal may still hold this delivery. Stop the agent in its terminal, then restart it here.',
   },
   plans: {
     workClosed: 'Reopen this workspace to change the plan.',
@@ -1042,6 +1043,7 @@ const ru = {
     dismissDelivery: 'Считать доставку прерванной', dismissHelp: 'Последняя доставка агенту неопределённа, поэтому очередь ждёт.',
     restartAgent: 'Перезапустить агента', restartHelp: 'Процесс агента не запущен. Перезапуск продолжает его сессию у провайдера.',
     nameTaken: 'Живая ссылка с таким именем уже есть. Выберите другое имя.', guestLimit: 'В сессии не больше 8 живых ссылок. Сначала отзовите одну.',
+    senderBlocked: 'Терминал агента может ещё держать эту доставку. Остановите агента в его терминале, затем перезапустите его здесь.',
   },
   plans: {
     workClosed: 'Откройте работу снова, чтобы изменить план.',
