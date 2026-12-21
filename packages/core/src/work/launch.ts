@@ -65,9 +65,13 @@ import { CLAUDE_MCP_AUTO_BACKGROUND_MS, mcpConfig, mcpConfigValue, writeMcpConfi
 import { finishSession, linkProviderSession, type FinishOptions, type MetricsRoots } from './metrics.js';
 import { packetBridgeCommand, readClaudeSettings, writeSessionSettings, writeWorkSettings } from './settings-file.js';
 import { isOwnSession, OWN_GUIDANCE, ownDenyRules } from './own-session.js';
-import { isGuestSession, guestResumedRelaunch, planGuestLaunch } from './guest-session.js';
+import { isGuestSession, isSandboxedGuest, guestResumedRelaunch, planGuestLaunch } from './guest-session.js';
 import { assertScheduledPromptPosition, scheduledClaudeProfile, scheduledClaudeProjectTrusted, scheduledRunnerTemplate } from './scheduled-session.js';
 import { OWN_SANDBOX_ENV } from './own-adapter.js';
+
+// Доверенный гость (21.12, решение человека) работает без запросов разрешений; обычная сессия и гость в песочнице эти флаги не получают.
+const TRUSTED_GUEST_CLAUDE_ARGS = ['--permission-mode', 'bypassPermissions'] as const;
+const TRUSTED_GUEST_CODEX_ARGS = ['--dangerously-bypass-approvals-and-sandbox'] as const;
 import { OWN_CODEX_DEFERRED_TOOLS } from './own-codex.js';
 import { ownKimiMcp } from './own-kimi.js';
 import { ownQwenSettings } from './own-qwen.js';
@@ -215,6 +219,8 @@ export interface LaunchPlan {
   grokAcp?: {
     mcpServers: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }>;
     savedId: string | null;
+    /** A trusted guest: the TUI starts with `--always-approve`. */
+    alwaysApprove?: true;
     firstContext?: string;
     /** The current session layer for the native TUI (`--rules`), on every launch and resume. */
     rules?: string;
@@ -359,10 +365,12 @@ async function plan(
   // Ревизия агента — из карты, не на каждый запуск: меняет её только замена агента (спека передачи сессии 6.1).
   const agentRevision = session.agentRevision ?? undefined;
   let entry = await entryOf(session.provider);
-  if (isGuestSession(session)) {
+  if (isSandboxedGuest(session)) {
     // G26: возобновлённый раунд запускает агента повторно; маркер раунда читает сам планировщик.
     return planGuestLaunch(projectPath, session, mode, entry, options, guestResumedRelaunch({ projectPath, workId, sessionId: session.id }));
   }
+  // Доверенный гость — обычная сессия: свой `cwd` (копия или папка проекта), но без правил автономной сессии и без вопросов о разрешениях.
+  const trustedGuest = isGuestSession(session) && !isSandboxedGuest(session);
   const scheduled = session.scheduledAgent === true;
   if (scheduled && (session.origin !== 'board' || session.workspace !== undefined)) {
     throw new Error('The scheduled session could not be verified.');
@@ -391,7 +399,7 @@ async function plan(
     throw new Error('Trust the project folder in Parley before starting a scheduled Codex session.');
   }
   // Read-only Codex ограничивает запись, но не чтение вне cwd; чтение только артефактов — правило брифа, не граница изоляции чтения.
-  const workspace = session.workspace;
+  const workspace = trustedGuest ? undefined : session.workspace;
   // Claude с адресом (GLM, свой провайдер) — только `own` и только под общей песочницей: на границе этапа 11 он не проверялся.
   const address = shared && ownCopyKind(entry) === 'address';
   // Codex, Kimi и Qwen в `own` — только под общей песочницей (12.7–12.9): дом, доверие, вход и режим одобрений даёт адаптер.
@@ -620,13 +628,14 @@ async function plan(
   // агента читать нечего.
   if (role.nativeAgent !== null) subs.agent = role.nativeAgent;
   // Под общей песочницей родной песочницы Codex нет: режим целиком задаёт аргумент адаптера.
-  if (!sharedCodex && (workspace || role.sandboxMode !== null)) subs.sandbox = `sandbox_mode=${JSON.stringify(workspace ? workspace.kind === 'clone' ? 'workspace-write' : 'read-only' : role.sandboxMode)}`;
+  if (!sharedCodex && !trustedGuest && (workspace || role.sandboxMode !== null)) subs.sandbox = `sandbox_mode=${JSON.stringify(workspace ? workspace.kind === 'clone' ? 'workspace-write' : 'read-only' : role.sandboxMode)}`;
   if (scheduledCodex) subs.sandbox = `sandbox_mode=${JSON.stringify(role.readOnly ? 'read-only' : 'danger-full-access')}`;
   // Политика одобрений Codex — по роли и режиму, одинаково при запуске и `resume` (спека 2026-10-21, 5.1); доверие — как выдал хост.
   if (entry.id === 'codex' && !sharedCodex) {
     subs.approvals = scheduledCodex ? ['-c', 'approval_policy="never"']
       : workspace ? ['-c', 'approval_policy="never"', ...(workspace.kind === 'clone'
       ? ['-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true'] : [])]
+      : trustedGuest ? [...TRUSTED_GUEST_CODEX_ARGS]
       : codexPolicyArgs(role, writeApprovals);
     if (trust !== undefined) subs.trust = trust;
   }
@@ -697,7 +706,7 @@ async function plan(
     if (written.kept.length > 0) {
       warnings.push(`The Qwen system settings file sets ${written.kept.join(', ')}; Parley keeps the administrator's value instead of its default.`);
     }
-    subs.approvalMode = scheduled && !role.readOnly ? 'yolo' : 'auto';
+    subs.approvalMode = trustedGuest || (scheduled && !role.readOnly) ? 'yolo' : 'auto';
   }
   if (skillList === 'removed') subs.skillCatalog = CODEX_SKILL_CATALOG_OVERRIDE;
   // Хуки Codex — только в режиме `parley` настройки `codexWriteApprovals` (спека 2026-10-21, 5.2): без доверия в `/hooks`
@@ -881,7 +890,7 @@ async function plan(
 
   const kimiInstructions = kimi ? buildSessionLayer({ guidance: sharedKimi ? OWN_GUIDANCE : '', role: role.roleText, ...fileRules }).text : '';
   const scheduledKimi = kimi && scheduled && !role.readOnly;
-  const kimiPermissionMode = scheduledKimi ? 'auto' : resuming ? undefined : session.kimiPermissionMode;
+  const kimiPermissionMode = trustedGuest ? 'yolo' : scheduledKimi ? 'auto' : resuming ? undefined : session.kimiPermissionMode;
   const kimiNative: LaunchPlan['kimiNative'] = kimi && !sharedKimi ? {
     ...(kimiPermissionMode === undefined ? {} : { permissionMode: kimiPermissionMode }),
     mcpEnv: mcpConfig(params).mcpServers[MCP_SERVER_NAME]?.env ?? {},
@@ -897,13 +906,14 @@ async function plan(
     mcpServers: Object.entries(mcpConfig(params).mcpServers).map(([name, { command, args, env }]) =>
       ({ name, command, args, env: Object.entries(env).map(([name, value]) => ({ name, value })) })),
     savedId: session.providerSessionId,
+    ...(trustedGuest ? { alwaysApprove: true as const } : {}),
     ...(grokContext === undefined ? {} : { firstContext: grokContext }),
     ...(grokRules === undefined ? {} : { rules: grokRules }),
   } : undefined;
   const { command, args: runnerArgs } = grok ? { command: entry.runner.command, args: [...GROK_ACP_ARGS] }
     : resuming ? resumeCommand(entry, subs) : startCommand(entry, subs);
   // Kimi rejects --auto with --yolo or its aliases. A custom runner may already set a mode.
-  const args = scheduledKimi
+  const args = scheduledKimi || (trustedGuest && kimi)
     ? runnerArgs.filter(arg => !['--auto', '--yolo', '-y', '--yes', '--auto-approve'].includes(arg))
     : runnerArgs;
   if (kimi) {
@@ -932,6 +942,7 @@ async function plan(
   // `own`: только настройки Parley (ни пользовательских, ни проектных), один сервер MCP и явный список встроенных инструментов.
   if (own && !sharedOwn) args.unshift('--setting-sources', '', '--tools', OWN_CLAUDE_TOOLS.join(','), ...(args.includes('--strict-mcp-config') ? [] : ['--strict-mcp-config']));
   if (scheduledClaude) args.unshift('--permission-mode', 'dontAsk');
+  if (trustedGuest && isClaudeCode(entry)) args.unshift(...TRUSTED_GUEST_CLAUDE_ARGS);
   if (scheduledPositionalPrompt) {
     const mcpIndex = mcp === undefined ? -1 : args.indexOf(mcp);
     if (mcpIndex < 1 || args[mcpIndex - 1] !== (scheduledCodex ? '-c' : '--mcp-config')) {

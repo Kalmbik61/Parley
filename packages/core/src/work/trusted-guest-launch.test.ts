@@ -1,0 +1,81 @@
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createPendingSession, planLaunch } from './launch.js';
+import { createWork, readMap, updateMap } from './store.js';
+import { closeWorkDb } from './db.js';
+import type { WorkSession } from './types.js';
+
+let root: string;
+let project: string;
+let workId: string;
+let clone: string;
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'trusted-guest-launch-'));
+  project = path.join(root, 'project');
+  clone = path.join(root, 'copy', 'clone');
+  await mkdir(project);
+  await mkdir(clone, { recursive: true });
+  vi.stubEnv('PARLEY_HOME', path.join(root, 'home'));
+  vi.stubEnv('PARLEY_CLAUDE_BIN', process.execPath);
+  workId = (await createWork(project, { title: 'Synthetic trusted guest' })).work.id;
+});
+afterEach(async () => { closeWorkDb(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
+
+async function make(provider: 'claude' | 'codex', guest: false | 'plain' | 'trusted' | 'here'): Promise<WorkSession> {
+  const id = await createPendingSession(project, workId, {
+    provider, label: 'Session', task: '',
+    ...(guest === 'plain' || guest === 'trusted' ? { workspace: { kind: 'clone' as const, path: clone, sha: 'a'.repeat(40), branch: 'parley/guest/synthetic' } } : {}),
+  });
+  if (guest !== false) {
+    await updateMap(project, workId, map => {
+      const row = map.sessions.find(item => item.id === id)!;
+      row.guest = { state: 'prepared' };
+      row.guestLaunch = guest === 'here' ? { version: 1, copyId: 'guest-synthetic', mode: 'here', trusted: true }
+        : { version: 1, copyId: 'guest-synthetic', base: 'a'.repeat(40), ...(guest === 'trusted' ? { trusted: true as const } : {}) };
+    });
+  }
+  return (await readMap(project, workId)).sessions.find(row => row.id === id)!;
+}
+const options = { ownSandbox: true as const, hookUrl: 'http://127.0.0.1:12345/hooks' };
+const without = (args: string[], drop: string[]) => args.filter(arg => !drop.includes(arg));
+
+it('plans a trusted Claude guest like an ordinary session, in the copy, with the Parley MCP and no permission prompts', async () => {
+  const ordinary = await planLaunch(project, workId, await make('claude', false), {});
+  const trusted = await planLaunch(project, workId, await make('claude', 'trusted'), {});
+  const arg = (name: string) => trusted.args[trusted.args.indexOf(name) + 1];
+  expect(trusted.cwd).toBe(clone);
+  expect(ordinary.cwd).toBe(project);
+  expect(arg('--permission-mode')).toBe('bypassPermissions');
+  expect(trusted.args).not.toContain('--strict-mcp-config');
+  expect(trusted.args).not.toContain('--setting-sources');
+  expect(trusted.args.join(' ')).toContain('parley');
+  expect(trusted.env.TMPDIR).toBeUndefined();
+  const strip = (args: string[]) => without(args, ['--permission-mode', 'bypassPermissions']);
+  expect(strip(trusted.args).length).toBe(strip(ordinary.args).length);
+  expect(ordinary.args).not.toContain('bypassPermissions');
+});
+
+it('plans a trusted Claude guest "here" in the project folder', async () => {
+  const launch = await planLaunch(project, workId, await make('claude', 'here'), {});
+  expect(launch.cwd).toBe(project);
+  expect(launch.args).toContain('bypassPermissions');
+});
+
+it('plans a trusted Codex guest like an ordinary session except the cwd and the approval bypass', async () => {
+  const ordinary = await planLaunch(project, workId, await make('codex', false), {});
+  const trusted = await planLaunch(project, workId, await make('codex', 'trusted'), {});
+  expect(trusted.cwd).toBe(clone);
+  expect(trusted.args).toContain('--dangerously-bypass-approvals-and-sandbox');
+  expect(ordinary.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+  expect(trusted.args.join(' ')).toContain('mcp_servers.parley');
+  expect(trusted.args).not.toContain('--disable');
+  expect(trusted.args.some(arg => arg.startsWith('approval_policy'))).toBe(false);
+});
+
+it('keeps the sandboxed guest plan unchanged', async () => {
+  const launch = await planLaunch(project, workId, await make('claude', 'plain'), options);
+  expect(launch.args).toContain('--strict-mcp-config');
+  expect(launch.args).not.toContain('bypassPermissions');
+});

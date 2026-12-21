@@ -323,6 +323,8 @@ describe('исключения рамки: statusline.ts среди них бо�
       'packages/host/src/own-sandbox/run.ts | учётные данные агентов',
       'packages/host/src/own-sandbox/run.ts | запись в каталоги агентов',
       'packages/core/src/work/own-codex.ts | YOLO-флаги',
+      'packages/core/src/work/launch.ts | YOLO-флаги',
+      'packages/core/src/work/launch.ts | YOLO-флаги',
       'packages/host/src/own-sandbox/probe-script.ts | учётные данные агентов',
       'packages/host/src/own-sandbox/probes.ts | запись в каталоги агентов',
       'packages/host/src/own-sandbox/probes.ts | учётные данные агентов',
@@ -417,7 +419,8 @@ describe('Codex под общей песочницей: флаг и файл в�
     expect(scanSource('packages/core/src/work/own-codex.ts', `args.push(${BYPASS.slice(0, -1)});`)).toHaveLength(1);
     const named = (await sources()).filter(({ text }) => text.includes('dangerously-bypass-approvals-and-sandbox')).map(({ file }) => file);
     // `agents.ts` — список флагов, которые мешают забрать чужую сессию: он флаг узнаёт, а не передаёт.
-    expect(named.sort()).toEqual(['packages/core/src/work/agents.ts', 'packages/core/src/work/own-codex.ts']);
+    // `launch.ts` — флаг доверенного гостя (21.12, решение человека): исключение в `frame-scan.ts`.
+    expect(named.sort()).toEqual(['packages/core/src/work/agents.ts', 'packages/core/src/work/launch.ts', 'packages/core/src/work/own-codex.ts']);
   });
 
   it('файл входа Codex назван только в адаптере, запретном списке чтения, пробах и одном комментарии', async () => {

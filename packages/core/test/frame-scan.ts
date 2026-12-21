@@ -246,6 +246,20 @@ export const FRAME_EXCEPTIONS: readonly FrameException[] = [
       'план общей песочницы (2026-12-11), Р1, задача 12.7: родная песочница Codex под общей не стартует; флаг — аргумент адаптера общей песочницы и уходит только вместе с её обёрткой (без неё запуск own у Codex отклоняется), обычный Codex его не получает',
   },
   {
+    file: 'packages/core/src/work/launch.ts',
+    rule: 'YOLO-флаги',
+    line: "const TRUSTED_GUEST_CLAUDE_ARGS = ['--permission-mode', 'bypassPermissions'] as const;",
+    reason:
+      'доверенный гость (21.12, решение человека): без запросов разрешений; обычная сессия и гость в песочнице флаг не получают',
+  },
+  {
+    file: 'packages/core/src/work/launch.ts',
+    rule: 'YOLO-флаги',
+    line: "const TRUSTED_GUEST_CODEX_ARGS = ['--dangerously-bypass-approvals-and-sandbox'] as const;",
+    reason:
+      'доверенный гость (21.12, решение человека): без запросов разрешений; обычная сессия и гость в песочнице флаг не получают',
+  },
+  {
     file: 'packages/host/src/own-sandbox/probe-script.ts',
     rule: 'учётные данные агентов',
     line: "v=$(/usr/bin/security find-generic-password -s \"$a2\" -w \"$a1\" 2>/dev/null); c=$?",
