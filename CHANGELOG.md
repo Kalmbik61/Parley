@@ -6,6 +6,10 @@ All notable changes to Parley are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- A guest session can work right in the session folder without a copy. The owner picks "In a copy" or "Right here, without a copy" when starting it, and here mode also works in folders that are not Git repositories.
+
 ### Changed
 
 - Guest sessions accept Claude Code 2.1.347 or newer instead of a fixed list of versions.
