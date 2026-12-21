@@ -18,6 +18,7 @@ import { Input } from '../../ui/input.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select.js';
 import { Textarea } from '../../ui/textarea.js';
 import { TooltipProvider } from '../../ui/tooltip.js';
+import { GuestModeChoice, checkGuestModes, withGuestMode, type GuestMode } from './GuestModeChoice.js';
 import { AgentRowsEditor } from './AgentRowsEditor.js';
 import { chosenEffort, chosenModel, infoOf, providerIdOf, roleOf, roleSource, useAgentRows, useDialogProviders, useProjectRoles } from './agent-rows.js';
 
@@ -352,7 +353,7 @@ export function GuestAccessBar({ sessionRef, onOpenSettings, ownerStatus, onStat
   const closed = status?.state === 'closed' || status?.state === 'revoked' || invitation?.state === 'expired' || invitation?.state === 'revoked';
   const shared = status?.state === 'shared';
   const completed = status?.state === 'closed';
-  const resultSaved = status?.result.state === 'published' || status?.result.state === 'empty';
+  const resultSaved = status?.result.state === 'published' || status?.result.state === 'empty' || status?.result.state === 'in-place';
   const canFinish = status && (!completed || !resultSaved || status.result.cleanup === 'pending');
   const cardOpen = session?.lifecycle !== 'closed';
   const state = error ? text.statusUnknown : completed ? text.completed : closed ? text.closed : shared ? status.presence === 'connected' ? text.connected : status.presence === 'disconnected' ? text.disconnected : text.shared : status?.state === 'issued' ? text.issued : status?.state === 'pending' ? text.pending : status?.state === 'prepared' ? text.prepared : text.unknown;
@@ -419,6 +420,9 @@ export function GuestCreateDialog({ bridge, work, onOpenChange, onCloseAutoFocus
   const [label, setLabel] = useState('');
   const [prompt, setPrompt] = useState('');
   const [availability, setAvailability] = useState<GuestSessionAvailability | null>(null);
+  const [mode, setMode] = useState<GuestMode>('copy');
+  const [copyReason, setCopyReason] = useState<string | null>(null);
+  const modeTouched = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<SessionRef | null>(null);
@@ -431,7 +435,7 @@ export function GuestCreateDialog({ bridge, work, onOpenChange, onCloseAutoFocus
     ...(row.modelTouched ? { model: chosenModel(row, info) } : {}),
     ...(row.effortTouched ? { effort: chosenEffort(row, info) } : {}),
   };
-  const choiceKey = JSON.stringify(choice);
+  const choiceKey = JSON.stringify(choice) + mode;
   const choiceRef = useRef(choice);
   choiceRef.current = choice;
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
@@ -442,8 +446,12 @@ export function GuestCreateDialog({ bridge, work, onOpenChange, onCloseAutoFocus
       const input = choiceRef.current;
       if (input === null || created !== null) return;
       try {
-        const next = window.parley.guest ? await window.parley.guest.availability(input) : { available: false, reason: S.guestAccess.unsupported };
-        if (!stale) setAvailability(next);
+        if (!window.parley.guest) { if (!stale) setAvailability({ available: false, reason: S.guestAccess.unsupported }); return; }
+        const { copy, selected } = await checkGuestModes(window.parley.guest.availability, input, mode);
+        if (stale) return;
+        setCopyReason(copy.available ? null : copy.reason);
+        if (!copy.available && !modeTouched.current && mode === 'copy') { setMode('here'); return; }
+        setAvailability(selected);
       } catch { if (!stale) setAvailability({ available: false, reason: S.guestAccess.unsupported }); }
     };
     void check();
@@ -456,11 +464,11 @@ export function GuestCreateDialog({ bridge, work, onOpenChange, onCloseAutoFocus
     if (choice === null || submitting.current || !live.current || availability?.available !== true) return;
     submitting.current = true; setBusy(true); setError(null);
     try {
-      const available = await window.parley.guest.availability(choice);
+      const available = await window.parley.guest.availability(withGuestMode(choice, mode));
       if (!live.current) return;
       setAvailability(available);
       if (!available.available) return;
-      const result = await window.parley.guest.create({ ...choice, label, prompt });
+      const result = await window.parley.guest.create({ ...withGuestMode(choice, mode), label, prompt });
       if (live.current) setCreated(result.ref);
     } catch (error) { if (live.current) setError(failureText(error)); }
     finally { submitting.current = false; if (live.current) setBusy(false); }
@@ -473,6 +481,7 @@ export function GuestCreateDialog({ bridge, work, onOpenChange, onCloseAutoFocus
     </> : <><form id={`${id}-create`} className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto" onSubmit={event => { event.preventDefault(); void submit(); }}>
       <RemoteAccessNotice reason={remoteReason} onOpenSettings={close} />
       <TooltipProvider><AgentRowsEditor guestLayout agents={agents} env={env} results={{}} lead={null} showRowWorktree={false} worktreeAvailable={false} worktree={false} busy={busy} groupLocked={busy} minRows={1} maxRows={1} providerCard={providerCard} onProviderCard={setProviderCard} reloadProviders={reloadProviders} onLead={() => {}} onUpdate={updateAgent} onRemove={removeAgent} onAdd={addAgent} onClearError={() => setError(null)} /></TooltipProvider>
+      <GuestModeChoice mode={mode} copyReason={copyReason} path={work.projectPath} disabled={busy} onMode={next => { modeTouched.current = true; setMode(next); }} />
       <p className="break-all text-xs">{text.role}: {role?.name ?? text.defaultRole} · {role?.readOnly ? text.readOnly : text.writable}</p>
       <details className="group min-w-0 text-xs">
         <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden"><ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />{text.details}</summary>

@@ -104,6 +104,7 @@ import { useWorksStore } from '../../store/works.js';
 import { Button } from '../../ui/button.js';
 import { Checkbox } from '../../ui/checkbox.js';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '../../ui/dialog.js';
+import { GuestModeChoice, checkGuestModes, withGuestMode, type GuestMode } from './GuestModeChoice.js';
 import { Textarea } from '../../ui/textarea.js';
 import { Input } from '../../ui/input.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select.js';
@@ -171,6 +172,9 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
   const [guestMode, setGuestMode] = useState(false);
   const [guestPrompt, setGuestPrompt] = useState('');
   const [guestAvailability, setGuestAvailability] = useState<GuestSessionAvailability | null>(null);
+  const [guestHere, setGuestHere] = useState<GuestMode>('copy');
+  const [copyReason, setCopyReason] = useState<string | null>(null);
+  const modeTouched = useRef(false);
   const [worktree, setWorktree] = useState(false);
   const [worktreeAvailable, setWorktreeAvailable] = useState(false);
   // Корень git для Autonomous: null — ответа нет (ждём, сбой, старый хост без gitRoot) и подсказки тоже нет.
@@ -228,7 +232,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
     setName(''); setTask(backlog?.task ?? ''); setCreatedTarget(null);
     setWorkChoice(work === null ? null : workKey(work.projectPath, work.workId));
     setWorktree(false);
-    setGuestMode(false); setGuestPrompt('');
+    setGuestMode(false); setGuestPrompt(''); setGuestHere('copy'); modeTouched.current = false;
     setLean(false);
     leanTouchedRef.current = false;
     setRecipeId(null);
@@ -284,7 +288,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
     ...(guestRow.modelTouched ? { model: chosenModel(guestRow, guestInfo) } : {}),
     ...(guestRow.effortTouched ? { effort: chosenEffort(guestRow, guestInfo) } : {}),
   };
-  const guestChoiceKey = JSON.stringify(guestChoice);
+  const guestChoiceKey = JSON.stringify(guestChoice) + guestHere;
   const guestChoiceRef = useRef(guestChoice);
   guestChoiceRef.current = guestChoice;
   useEffect(() => {
@@ -293,8 +297,11 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
     let stale = false;
     const check = async (): Promise<void> => {
       try {
-        const available = await bridge.guest.availability(guestChoiceRef.current!);
-        if (!stale) setGuestAvailability(available);
+        const { copy, selected: available } = await checkGuestModes(bridge.guest.availability, guestChoiceRef.current!, guestHere);
+        if (stale) return;
+        setCopyReason(copy.available ? null : copy.reason);
+        if (!copy.available && !modeTouched.current && guestHere === 'copy') { setGuestHere('here'); return; }
+        setGuestAvailability(available);
       } catch { if (!stale) setGuestAvailability({ available: false, reason: S.guestAccess.unsupported }); }
     };
     void check();
@@ -437,11 +444,11 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
       if (guestMode) {
         if (guestIncompatible || guestChoice === null || guestAvailability?.available !== true) return;
         try {
-          const available = await bridge.guest.availability(guestChoice);
+          const available = await bridge.guest.availability(withGuestMode(guestChoice, guestHere));
           if (launch.cancelled) return;
           setGuestAvailability(available);
           if (!available.available) return;
-          const { ref } = await bridge.guest.create({ ...guestChoice, label: name.trim(), prompt: guestPrompt });
+          const { ref } = await bridge.guest.create({ ...withGuestMode(guestChoice, guestHere), label: name.trim(), prompt: guestPrompt });
           if (launch.cancelled) return;
           openWhenListed(ref.projectPath, ref.workId, { kind: 'session', sessionId: ref.sessionId }, pendingRef.current);
           finish();
@@ -666,6 +673,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
           />
 
           {guestMode ? <>
+            {guestChoice !== null ? <GuestModeChoice mode={guestHere} copyReason={copyReason} path={guestChoice.projectPath} disabled={groupLocked} onMode={mode => { modeTouched.current = true; setGuestHere(mode); }} /> : null}
             <label>{S.guestAccess.prompt}<Textarea value={guestPrompt} maxLength={16384} disabled={groupLocked} onChange={event => setGuestPrompt(event.target.value)} /></label>
             <p role="status" className="text-xs text-muted-foreground">{guestAvailability === null ? S.guestAccess.checking : guestAvailability.available ? S.guestAccess.preparation : guestAvailability.reason}</p>
           </> : null}

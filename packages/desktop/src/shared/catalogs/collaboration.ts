@@ -3,6 +3,8 @@ import { ruCount, ruNumber, type LocalizedMessages } from './desktop-messages.js
 
 const en = {
   guestAccess: {
+    modeLabel: 'Where the guest works', modeCopy: 'In a copy', modeHere: 'Right here, without a copy',
+    hereWarning: (path: string): string => `The guest agent reads and changes the real files in ${path}. Changes are not rolled back. Only credentials and Parley’s own data are closed.`,
     siteChoice: 'Guest site', chatOnly: 'Chat only', readySite: 'Session browser', copySite: 'Start from the guest copy',
     advanced: 'Advanced', openTabs: 'Tabs already open in the session browser.',
     sharedBrowser: 'The guest shares this session’s browser panel with you: you both see and can control the same tabs, and sign-ins made in that panel work for the guest. Sign-ins from your main Parley browser are not shared.', guestSite: 'Guest site:',
@@ -62,7 +64,7 @@ const en = {
     replaceWarning: 'Replacing invalidates the previous unused link.',
     finishWarning: 'Getting the result closes guest access first and stops the agent. History and saved results remain available.',
     openChat: 'Open conversation', result: 'Copy result', details: 'Session details',
-    results: { none: 'No result saved yet', capturing: 'Saving result…', recoverable: 'Result can be recovered; retry saving', published: 'Saved to local branch', empty: 'No changes' },
+    results: { none: 'No result saved yet', capturing: 'Saving result…', recoverable: 'Result can be recovered; retry saving', published: 'Saved to local branch', empty: 'No changes', 'in-place': 'Changes were made directly in the folder' },
     continuationUnavailable: 'Private continuation is unavailable', cleanupPending: 'Temporary data cleanup is pending',
   },
   plans: {
@@ -953,6 +955,8 @@ const en = {
 
 const ru = {
   guestAccess: {
+    modeLabel: 'Где работает гость', modeCopy: 'В копии', modeHere: 'Прямо здесь, без копии',
+    hereWarning: (path: string): string => `Агент гостя читает и меняет настоящие файлы в ${path}. Правки не откатываются. Закрыты только учётные данные и служебные данные Parley.`,
     siteChoice: 'Сайт для гостя', chatOnly: 'Только чат', readySite: 'Браузер сессии', copySite: 'Запустить из гостевой копии',
     advanced: 'Дополнительно', openTabs: 'Уже открытые вкладки браузера сессии.',
     sharedBrowser: 'Браузер этой сессии общий с гостем: вы оба видите одни и те же вкладки и можете управлять ими, а входы, выполненные в этой панели, действуют и для гостя. Входы из основного браузера Parley не передаются.', guestSite: 'Сайт для гостя:',
@@ -1012,7 +1016,7 @@ const ru = {
     replaceWarning: 'Замена делает прежнюю неиспользованную ссылку недействительной.',
     finishWarning: 'Получение результата сначала закрывает доступ гостя и останавливает агента. История и сохранённые результаты остаются доступны.',
     openChat: 'Открыть разговор', result: 'Результат копии', details: 'Подробности сессии',
-    results: { none: 'Результат ещё не сохранён', capturing: 'Сохранение результата…', recoverable: 'Результат можно восстановить; повторите сохранение', published: 'Сохранено в локальную ветку', empty: 'Правок нет' },
+    results: { none: 'Результат ещё не сохранён', capturing: 'Сохранение результата…', recoverable: 'Результат можно восстановить; повторите сохранение', published: 'Сохранено в локальную ветку', empty: 'Правок нет', 'in-place': 'Правки внесены прямо в папку' },
     continuationUnavailable: 'Приватное продолжение недоступно', cleanupPending: 'Очистка временных данных ещё не завершена',
   },
   plans: {
