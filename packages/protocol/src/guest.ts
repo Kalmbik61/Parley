@@ -135,6 +135,8 @@ const sessionChoice = {
   effort: z.string().max(128).regex(/^[a-zA-Z0-9_-]*$/).nullable().optional(),
   /** `here` — the agent works in the project folder without a copy; absent means a copy. */
   mode: z.enum(['copy', 'here']).optional(),
+  /** The guest agent runs with the owner's own permissions instead of the guest sandbox. */
+  trusted: z.literal(true).optional(),
 };
 export const guestSessionChoiceSchema = z.strictObject(sessionChoice);
 export const guestSessionCreateSchema = z.strictObject({ ...sessionChoice, label: z.string().max(256), prompt: z.string().max(16384).refine(value => new TextEncoder().encode(value).length <= 16384, 'The preparation prompt exceeds 16 KiB') });
@@ -159,6 +161,7 @@ export const guestSessionStatusSchema = z.strictObject({
   sharedSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
   closedSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
   presence: z.enum(['connected', 'disconnected']).optional(),
+  trusted: z.literal(true).optional(),
   agent: guestAgentStatusSchema.optional(),
   result: guestResultViewSchema,
   /** The last preserved result of a finished round before the owner resumed the card (G26). */

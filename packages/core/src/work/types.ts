@@ -250,8 +250,8 @@ export const isDamagedTrial = (value: SessionTrial | DamagedTrial | undefined): 
  * workspace: the agent works in the project folder, and only the attempt folder `agent-copies/<copyId>/1` exists.
  */
 export type GuestLaunch =
-  | { version: 1; copyId: string; base: string; mode?: undefined }
-  | { version: 1; copyId: string; mode: 'here'; base?: undefined };
+  | { version: 1; copyId: string; base: string; mode?: undefined; trusted?: true }
+  | { version: 1; copyId: string; mode: 'here'; base?: undefined; trusted?: true };
 
 export interface WorkSession {
   /** Host-assigned copy identity; no login data or invitation credentials. */

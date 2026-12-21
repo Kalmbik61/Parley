@@ -42,6 +42,13 @@ function turn(store: ReturnType<typeof createGuestStore>, proof: GuestAdmission,
   return item;
 }
 
+it('owner status marks a trusted guest and leaves the field out otherwise', async () => {
+  const { lifecycle } = fixture();
+  expect(lifecycle.status(ownerRef())).not.toHaveProperty('trusted');
+  await updateMap(ref.projectPath, ref.workId, m => { m.sessions.find(s => s.id === ref.sessionId)!.guestLaunch = { version: 1, copyId: 'guest-synthetic', mode: 'here', trusted: true }; });
+  expect(lifecycle.status(ownerRef())).toMatchObject({ trusted: true });
+});
+
 it('owner status exposes the durable conversation boundaries without inventing presence', () => {
   const { store, lifecycle } = fixture();
   const shared = store.state();

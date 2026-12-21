@@ -103,7 +103,8 @@ export function createGuestLifecycle(options: {
       if (state === 'closed') reason = 'The guest session has ended; its history and result remain available';
       else if (uncertain) reason = 'The last delivery or terminal draft is uncertain; its history and result remain available';
       else if (interrupting) reason = 'The guest interruption is awaiting a confirmed outcome; its history and result remain available';
-      return { state, sharedSeq, closedSeq,
+      const trusted = viewMap(ref.projectPath, ref.workId, map => map.sessions.find(s => s.id === ref.sessionId)?.guestLaunch?.trusted === true);
+      return { state, sharedSeq, closedSeq, ...(trusted ? { trusted: true as const } : {}),
         result: roundResult(result),
         ...(previousResults.length === 0 ? {} : { previousResult: roundResult(previousResults.at(-1)!) }),
         continuation: available ? { available: true as const } : { available: false as const, reason },

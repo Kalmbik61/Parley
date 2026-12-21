@@ -37,6 +37,7 @@ const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export function guestLaunchShapeOk(session: Pick<WorkSession, 'guestLaunch' | 'workspace'>): boolean {
   const launch = session.guestLaunch;
   if (launch?.version !== 1) return false;
+  if ('trusted' in launch && launch.trusted !== true) return false;
   if (launch.mode === 'here') return launch.base === undefined && session.workspace == null;
   return launch.mode === undefined && commitPattern.test(launch.base) && session.workspace?.kind === 'clone' && session.workspace.sha === launch.base;
 }
@@ -44,6 +45,10 @@ export function guestLaunchShapeOk(session: Pick<WorkSession, 'guestLaunch' | 'w
 /** Presence, including a damaged marker, never falls back to an unrestricted launch. */
 export const isGuestSession = (session: Pick<WorkSession, 'guest' | 'guestLaunch'>): boolean =>
   session.guest !== undefined || session.guestLaunch !== undefined;
+
+/** A guest that keeps the restricted launch: a trusted guest is the only guest without it. */
+export const isSandboxedGuest = (session: Pick<WorkSession, 'guest' | 'guestLaunch'>): boolean =>
+  isGuestSession(session) && session.guestLaunch?.trusted !== true;
 
 /**
  * Допуск штатной команды выбранной записи; вход, профиль и структурированный диалог проверяет Host.

@@ -9,6 +9,16 @@ const routeId = b64urlEncode(new Uint8Array(16).fill(3));
 const admission = { admissionId: 'a1', generation: 1 };
 const invitation = { ...admission, routeId, expiresAt: 1000, webOrigin: 'https://guest.example.test' };
 
+it('carries trusted only as the literal true in the session choice and the owner status', () => {
+  const choice = { projectPath: '/synthetic/project', workId: 'work1', provider: 'claude' };
+  expect(protocol.guestSessionChoiceSchema.parse({ ...choice, trusted: true })).toEqual({ ...choice, trusted: true });
+  expect(protocol.guestSessionChoiceSchema.parse(choice)).toEqual(choice);
+  for (const bad of [false, 'true', 1, null]) expect(protocol.guestSessionChoiceSchema.safeParse({ ...choice, trusted: bad }).success).toBe(false);
+  const status = { state: 'prepared', result: { state: 'none' }, continuation: { available: true } };
+  expect(protocol.guestSessionStatusSchema.parse({ ...status, trusted: true })).toEqual({ ...status, trusted: true });
+  expect(protocol.guestSessionStatusSchema.safeParse({ ...status, trusted: false }).success).toBe(false);
+});
+
 it('restricts guest lifecycle status and finish to strict owner refs with no local copy paths', () => {
   for (const name of ['guest.sessions.status', 'guest.sessions.finish'] as const) {
     const schema = protocol.guestOwnerMethodSchemas[name];

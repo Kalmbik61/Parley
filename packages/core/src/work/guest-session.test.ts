@@ -6,7 +6,7 @@ import { PROVIDERS } from '../providers.js';
 import { accountProviderEntry, customProviderEntry, type CustomEndpointRecord } from '../custom-providers.js';
 import { BUILTIN_ROLES } from '../roles/builtin.js';
 import { resolveRoleChoice, type ResolvedRoleChoice } from '../roles/catalog.js';
-import { guestProviderGate, guestRoleProblem, guestLaunchRole } from './guest-session.js';
+import { guestProviderGate, guestRoleProblem, guestLaunchRole, guestLaunchShapeOk, isSandboxedGuest } from './guest-session.js';
 import { createPendingSession, planLaunch, planNew, planResume } from './launch.js';
 import { createWork, readMap, updateMap } from './store.js';
 import { closeWorkDb } from './db.js';
@@ -265,4 +265,21 @@ it('retains native read-only restrictions when disallowed tools remove its only 
   const role = { id: 'claude:synthetic', source: 'claude' as const, provider: 'claude' as const, name: 'synthetic', description: 'Synthetic',
     path: file, nativeAgent: 'synthetic', readOnly: false };
   expect((await guestLaunchRole({ ...resolved('builtin:executor'), role, nativeAgent: 'synthetic' })).role.readOnly).toBe(true);
+});
+
+it('accepts trusted only as true on a copy and on here, and tells a sandboxed guest from a trusted one', () => {
+  const base = 'a'.repeat(40);
+  const copy = { kind: 'clone', path: '/synthetic/clone', sha: base } as WorkSession['workspace'];
+  const launch = (extra: object) => ({ guestLaunch: { version: 1, copyId: 'guest-synthetic', base, ...extra } as WorkSession['guestLaunch'], workspace: copy });
+  expect(guestLaunchShapeOk(launch({ trusted: true }))).toBe(true);
+  expect(guestLaunchShapeOk(launch({}))).toBe(true);
+  for (const bad of [false, 'true', 1, null]) expect(guestLaunchShapeOk(launch({ trusted: bad }))).toBe(false);
+  const here = (extra: object) => ({ guestLaunch: { version: 1, copyId: 'guest-synthetic', mode: 'here', ...extra } as WorkSession['guestLaunch'], workspace: null });
+  expect(guestLaunchShapeOk(here({ trusted: true }))).toBe(true);
+  expect(guestLaunchShapeOk(here({ trusted: false }))).toBe(false);
+
+  expect(isSandboxedGuest({})).toBe(false);
+  expect(isSandboxedGuest({ guest: { state: 'prepared' }, ...launch({}) })).toBe(true);
+  expect(isSandboxedGuest({ guest: { state: 'prepared' }, ...launch({ trusted: true }) })).toBe(false);
+  expect(isSandboxedGuest({ guest: { state: 'prepared' } })).toBe(true);
 });
