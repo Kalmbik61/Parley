@@ -4,6 +4,12 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Changed
+
+- Guest sessions accept Claude Code 2.1.347 or newer instead of a fixed list of versions.
+
 ## 0.45.1
 
 ### Fixed

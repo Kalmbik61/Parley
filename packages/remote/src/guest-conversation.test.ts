@@ -20,7 +20,7 @@ import { WebSocket } from 'ws';
 // @ts-expect-error ws exports Receiver at runtime; @types/ws omits it.
 import { Receiver } from 'ws';
 import { prepareOwnSandboxRun, type OwnSandboxRun } from '../../host/src/own-sandbox/run.js';
-import { GUEST_CLAUDE_VERSIONS } from '../../host/src/guest/claude-versions.js';
+import { guestClaudeVersionSupported } from '../../host/src/guest/claude-versions.js';
 import { probeCliVersion } from '../../host/src/providers/versions.js';
 import { FAKE_TOKEN, claudeOutputs, claudeShell, claudeTools, startClaudeLab, type ClaudeLab } from '../../host/test/claude-lab.js';
 import { startBridge, type RunningBridge } from './bridge.js';
@@ -69,7 +69,8 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('guest conversation th
     for (const name of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) vi.stubEnv(name, undefined);
     await mkdir(userHome);
     const versionOutput = (await exec(cli, ['--version'])).stdout.trim();
-    expect(GUEST_CLAUDE_VERSIONS.map(version => `${version} (Claude Code)`)).toContain(versionOutput);
+    expect(versionOutput).toMatch(/^\d+\.\d+\.\d+ \(Claude Code\)$/);
+    expect(guestClaudeVersionSupported(versionOutput.split(' ')[0]!)).toBe(true);
     const projectPath = path.join(root, 'project');
     await mkdir(projectPath);
     const git = (...args: string[]) => exec('git', ['-C', projectPath, '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', ...args]);

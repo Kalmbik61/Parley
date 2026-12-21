@@ -10,7 +10,7 @@ import {
   type OwnSandboxGate, type OwnSandboxRunInput,
 } from '../own-sandbox/run.js';
 import { guestUnavailable, type GuestSessionRuntime } from './session.js';
-import { GUEST_CLAUDE_VERSIONS } from './claude-versions.js';
+import { GUEST_CLAUDE_MIN_VERSION, guestClaudeVersionSupported } from './claude-versions.js';
 import { protectedSuffixLength } from './redact.js';
 import { createGuestStructuredProcess, GuestProviderError } from './structured.js';
 import { watchGuestCodex } from './codex-rollout.js';
@@ -57,8 +57,8 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
         ?? (input.entry.id === 'opencode' || input.entry.id === 'grok'
           ? (feedSupported(input.cliVersion, PROVIDERS[input.entry.id].runner.minVersion!) ? null : `${input.entry.label}: unsupported isolated CLI version`)
           : ownCopyKind(input.entry) === 'shared' ? (ownCopyBlock(input.entry, input.cliVersion) === null ? null : `${input.entry.label}: unsupported isolated CLI version`)
-          : GUEST_CLAUDE_VERSIONS.includes(input.cliVersion ?? '') ? null
-          : `Guest Chat is verified only with Claude Code ${GUEST_CLAUDE_VERSIONS.join(' or ')}`);
+          : guestClaudeVersionSupported(input.cliVersion) ? null
+          : `Guest Chat needs Claude Code ${GUEST_CLAUDE_MIN_VERSION} or newer`);
       if (problem !== null) return { available: false, reason: problem };
       try { await guestLaunchRole(input.role); }
       catch (error) { return { available: false, reason: (error as Error).message }; }

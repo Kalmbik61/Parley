@@ -396,8 +396,8 @@ actions the bridge handled. Turning the switch off stops the bridge.
 
 Invite one person to a single session through **New guest session…** in the workspace menu. Choose the
 agent, provider, model, role and prompt. Parley checks whether that combination supports the guest
-sandbox. Local checks exercised the sandbox and Host/Bridge/Relay integration with Claude Code
-2.1.347, 2.1.348 and 2.1.350 using synthetic API replies. Other provider combinations remain unverified.
+sandbox. Claude Code 2.1.347 or newer is required. Local checks exercised the sandbox and Host/Bridge/Relay
+integration with Claude Code 2.1.347, 2.1.348 and 2.1.350 using synthetic API replies. Other provider combinations remain unverified.
 The agent works from committed Git `HEAD` in an isolated copy. Your uncommitted changes are not copied.
 Requests use the owner's provider account and its usage limits or charges.
 

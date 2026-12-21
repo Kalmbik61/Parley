@@ -29,7 +29,7 @@ import {
   ownCopyBlock, feedSupported, PROVIDERS,
   type OwnCliAdapter,
 } from '@parley/core';
-import { GUEST_CLAUDE_VERSIONS } from '../guest/claude-versions.js';
+import { guestClaudeVersionSupported } from '../guest/claude-versions.js';
 import { OWN_SECRETS_FILE, STATE_DIR, STATE_HOME_DIR } from '../agents-copy/own-copy.js';
 import { ownReaperAvailable, reapOwnSandbox } from '../pty/own-reaper.js';
 import {
@@ -184,7 +184,7 @@ export async function guestSandboxProblem(input: Pick<OwnSandboxRunInput, 'adapt
         const versionNumber = /\d+\.\d+\.\d+/.exec(version.stdout)?.[0] ?? null;
         const allowed = acp ? versionNumber !== null && feedSupported(versionNumber, PROVIDERS[input.adapter.provider as 'opencode' | 'grok'].runner.minVersion!) : shared
           ? ownCopyBlock(PROVIDERS[input.adapter.provider as 'codex' | 'kimi' | 'qwen'], /\d+\.\d+\.\d+/.exec(version.stdout)?.[0] ?? null) === null
-          : GUEST_CLAUDE_VERSIONS.some(verified => version.stdout.trim() === `${verified} (Claude Code)`);
+          : guestClaudeVersionSupported(/^(\d+\.\d+\.\d+) \(Claude Code\)$/.exec(version.stdout.trim())?.[1] ?? null);
         return allowed ? null : 'the guest sandbox has not verified this CLI version';
       })().catch(() => 'the guest sandbox could not verify its profile or CLI');
       guestChecks.set(key, check);
