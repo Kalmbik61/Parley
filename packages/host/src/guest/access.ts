@@ -37,7 +37,7 @@ const conversationReply = (raw: unknown): GuestServerMessage => {
 };
 
 /** Host authority; neither invitation URLs nor PSKs are retained here. */
-export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start' | 'stop' | 'status'>; home?: string; timeoutMs?: number; sessions?: Pick<SessionsService, 'guestAvailability' | 'createGuest' | 'verifyGuest' | 'resumeGuest'>; conversation?: GuestConversation; lifecycle?: Pick<GuestLifecycle, 'revoke' | 'revokeGuest' | 'status' | 'finish' | 'reopen' | 'dismissTurn'>; agent?: (ref: SessionRef) => GuestAgentStatus | undefined; recoveryReady?: () => boolean; recoveryPending?: () => boolean; verifyPreparedFixture?: (ref: SessionRef) => void | Promise<void>; audit?: (outcome: string, admissionId: string) => void } = {}) {
+export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start' | 'stop' | 'status'>; home?: string; timeoutMs?: number; sessions?: Pick<SessionsService, 'guestAvailability' | 'createGuest' | 'verifyGuest' | 'resumeGuest' | 'restartGuest'>; conversation?: GuestConversation; lifecycle?: Pick<GuestLifecycle, 'revoke' | 'revokeGuest' | 'status' | 'finish' | 'reopen' | 'dismissTurn'>; agent?: (ref: SessionRef) => GuestAgentStatus | undefined; recoveryReady?: () => boolean; recoveryPending?: () => boolean; verifyPreparedFixture?: (ref: SessionRef) => void | Promise<void>; audit?: (outcome: string, admissionId: string) => void } = {}) {
   const verify = (ref: SessionRef) => {
     if (options.recoveryReady?.() === false) throw unavailable();
     if (options.verifyPreparedFixture) return options.verifyPreparedFixture(ref);
@@ -301,6 +301,14 @@ export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start
           : options.lifecycle.dismissTurn(ref, guestOwnerMethodSchemas['guest.turns.dismiss'].parse(raw).turnId);
         const agent = options.agent?.(ref);
         return { ...status, presence: presence(ref), guests: guests(ref), ...(agent === undefined ? {} : { agent }) };
+      }
+      if (method === 'guest.sessions.restart') {
+        if (options.recoveryReady?.() === false) throw unavailable();
+        if (!options.sessions?.restartGuest || !options.lifecycle) throw unavailable();
+        const { ref } = guestOwnerMethodSchemas[method].parse(raw);
+        await options.sessions.restartGuest(ref);
+        const agent = options.agent?.(ref);
+        return { ...options.lifecycle.status(ref), presence: presence(ref), guests: guests(ref), ...(agent === undefined ? {} : { agent }) };
       }
       if (method === 'guest.sessions.resume') {
         if (options.recoveryReady?.() === false) throw unavailable();

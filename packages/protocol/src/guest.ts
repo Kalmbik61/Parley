@@ -203,6 +203,8 @@ export const guestOwnerMethodSchemas = {
   'guest.sessions.status': z.strictObject({ ref }),
   'guest.sessions.finish': z.strictObject({ ref }),
   'guest.sessions.resume': z.strictObject({ ref }),
+  /** Trusted guest in an open round without an agent process: starts it again with `--resume`. */
+  'guest.sessions.restart': z.strictObject({ ref }),
   /** A round closed for everyone opens again with the same agent; new links are issued separately. */
   'guest.sessions.reopen': z.strictObject({ ref }),
   /** Settles a delivery a Host restart left `unknown` as interrupted, so the queue moves on. */
@@ -224,6 +226,7 @@ export const guestOwnerResultSchemas = {
   'guest.sessions.status': guestSessionStatusSchema,
   'guest.sessions.finish': guestSessionStatusSchema,
   'guest.sessions.resume': z.strictObject({ ref }),
+  'guest.sessions.restart': guestSessionStatusSchema,
   'guest.sessions.reopen': guestSessionStatusSchema,
   'guest.turns.dismiss': guestSessionStatusSchema,
   'guest.invite.create': issued,

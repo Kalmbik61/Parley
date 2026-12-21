@@ -332,6 +332,28 @@ export async function verifyGuestSession(ref: SessionRef, deps: GuestSessionChec
   return session;
 }
 
+/** Trusted guest only: the round is still open but its agent process is gone; relaunch it with `--resume`. */
+export async function restartGuestSession(target: SessionRef, deps: GuestSessionChecks & {
+  launch(ref: SessionRef, mode: LaunchMode): Promise<string>;
+  waitUntilReady(ref: SessionRef): Promise<void>;
+}): Promise<SessionRef> {
+  const prepared = findGuestSession(target);
+  if (!prepared) throw guestUnavailable('The guest session is not prepared');
+  const store = createGuestStore(prepared);
+  const snapshot = store.state();
+  if (['revoked', 'closed'].includes(snapshot.state) || snapshot.result.state !== 'none' || store.operation()) {
+    throw guestUnavailable('The guest round is not open for a restart');
+  }
+  const session = (await readMap(target.projectPath, target.workId)).sessions.find(s => s.id === target.sessionId);
+  if (session?.guestLaunch?.trusted !== true) throw guestUnavailable('Only a trusted guest agent can be restarted');
+  if (deps.live(target)) throw guestUnavailable('The guest agent is already running');
+  const outcome = await deps.launch(target, 'resume');
+  refuseUnstarted(outcome);
+  if (outcome !== 'started' || !deps.live(target)) throw guestUnavailable('The guest agent did not start');
+  await deps.waitUntilReady(target);
+  return target;
+}
+
 /**
  * Owner-only G26: a finished card re-enters `prepared` with a fresh isolated copy based on the preserved
  * result commit (or the original base), the same provider and role, no repeated task prompt, and a guest

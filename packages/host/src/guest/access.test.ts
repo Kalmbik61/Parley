@@ -6,6 +6,7 @@ import { addSession, closeWorkDb, createGuestStore, createWork, findGuestSession
 import { guestBridgeMethodSchemas } from '@parley/protocol';
 import type { SessionRef } from '@parley/protocol';
 import type { Client } from '../client.js';
+import { HostError } from '../errors.js';
 import { createGuestAccess, type GuestConversation } from './access.js';
 
 let root: string;
@@ -694,3 +695,14 @@ async function issueAs(guestName: string) {
   await pending;
   return { admissionId: data.admissionId, generation: data.generation, guestKey: key };
 }
+
+it('forwards a restart of the guest agent and returns the round status with the agent state', async () => {
+  access.stop();
+  const restartGuest = vi.fn(async () => ref);
+  const status = { state: 'prepared' as const, sharedSeq: null, closedSeq: null, trusted: true as const, result: { state: 'none' as const }, continuation: { available: true as const } };
+  access = createGuestAccess({ sessions: { verifyGuest: vi.fn(), guestAvailability: vi.fn(), createGuest: vi.fn(), resumeGuest: vi.fn(), restartGuest }, lifecycle: { revoke: vi.fn(), status: () => status, finish: vi.fn(), reopen: vi.fn(), dismissTurn: vi.fn() }, agent: () => ({ state: 'ready' }) as never });
+  expect(await access.owner('guest.sessions.restart', { ref })).toMatchObject({ trusted: true, agent: { state: 'ready' }, presence: 'disconnected' });
+  expect(restartGuest).toHaveBeenCalledWith(ref);
+  restartGuest.mockRejectedValueOnce(new HostError('conflict', 'Guest session unavailable'));
+  await expect(access.owner('guest.sessions.restart', { ref })).rejects.toMatchObject({ code: 'conflict' });
+});

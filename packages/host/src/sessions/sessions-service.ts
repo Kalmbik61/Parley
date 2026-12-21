@@ -209,7 +209,7 @@ import { admitSwarmSession, swarmBudgetRefusal, swarmMemberRefusal } from '../sw
 import type { SwarmSpawn } from '../swarms/spawn.js';
 import { createSkillInstaller } from './agent-skills.js';
 import { findInterrupted } from './interrupted.js';
-import { createGuestSession, guestAvailability, guestRole, guestUnavailable, resumeGuestSession, verifyGuestSession, type GuestSessionRuntime } from '../guest/session.js';
+import { createGuestSession, guestAvailability, guestRole, guestUnavailable, restartGuestSession, resumeGuestSession, verifyGuestSession, type GuestSessionRuntime } from '../guest/session.js';
 import { guestCopyPath } from '../guest/lifecycle.js';
 import { writeTrustedSecrets } from '../guest/trusted-secrets.js';
 import { trustedAnswerSource } from '../guest/trusted-runtime.js';
@@ -419,6 +419,8 @@ export interface SessionsService {
   guestAvailability(input: GuestSessionChoice): Promise<GuestSessionAvailability>;
   createGuest(input: GuestSessionCreate): Promise<SessionRef>;
   resumeGuest(ref: SessionRef): Promise<SessionRef>;
+  /** Trusted guest in an open round: starts the agent again with its provider session. */
+  restartGuest(ref: SessionRef): Promise<SessionRef>;
   verifyGuest(ref: SessionRef): Promise<void>;
   /** Fail closed unless the current and previous Host's sandbox writers are proved absent. */
   stopGuestWriters(ref: GuestSessionRef): Promise<void>;
@@ -3873,6 +3875,7 @@ export function createSessionsService(
         try { return await launch(ref, mode); } finally { guestCreating.delete(key); }
       },
     }),
+    restartGuest: ref => restartGuestSession(ref, { ...guestChecks, waitUntilReady: ref => feed.guestRuntime!.waitUntilReady(ref), launch }),
     async stopGuestWriters(ref) {
       const key = refKey(ref);
       const copy = guestCopyPath(ref);
