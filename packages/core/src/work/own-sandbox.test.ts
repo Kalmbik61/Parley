@@ -528,13 +528,23 @@ describe.skipIf(unavailable !== undefined)('ownSandboxProfile под sandbox-exe
     await mkdir(path.dirname(auth), { recursive: true });
     await writeFile(auth, 'synthetic');
     await mkdir(path.join(home, 'legacy', '.harnas', 'works'), { recursive: true });
+    // `~/.ssh` — ссылка на папку синхронизации: запрет снимается по цели, саму ссылку подменить тоже нельзя.
+    await mkdir(path.join(home, 'sync', 'ssh'), { recursive: true });
+    await writeFile(path.join(home, 'sync', 'ssh', 'authorized_keys'), 'synthetic');
+    await rm(path.join(home, '.ssh'), { recursive: true, force: true });
+    await symlink(path.join(home, 'sync', 'ssh'), path.join(home, '.ssh'));
     const frozen = async (script: string, ...args: string[]) => sh('', {
-      guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), readDeny: [auth], args: ['-c', script, 'sh', ...args],
+      guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), readDeny: [auth, path.join(home, '.ssh')], args: ['-c', script, 'sh', ...args],
     }, { attempt, copy: home, state: path.join(attempt, 'state'), profileFile: path.join(attempt, 'profile.sb') });
     for (const [script, ...args] of [
       ['/bin/mv "$1" "$2"', path.join(home, '.codex'), path.join(home, 'codex-moved')],
       ['/bin/mv "$1" "$2"', path.join(home, 'project', '.parley'), path.join(home, 'project', 'state-moved')],
       ['/bin/mkdir "$1"', path.join(home, 'legacy', '.parley')],
+      ['/bin/mkdir "$1"', path.join(home, 'legacy', '.PARLEY')],
+      ['/bin/cat "$1"', path.join(home, '.CODEX', 'AUTH.JSON')],
+      ['/bin/rm "$1"', path.join(home, '.ssh')],
+      ['/bin/mv "$1" "$2"', path.join(home, '.ssh'), path.join(home, 'ssh-moved')],
+      ['/bin/cat "$1"', path.join(home, '.ssh', 'authorized_keys')],
       ['/bin/rm -rf "$1"', path.join(home, 'legacy', '.harnas')],
       // Жёсткая ссылка — новый путь к тому же inode: песочница сверяет путь.
       ['/bin/ln "$1" "$2" && /bin/cat "$2"', auth, path.join(home, 'auth-link')],
@@ -548,6 +558,7 @@ describe.skipIf(unavailable !== undefined)('ownSandboxProfile под sandbox-exe
     }
     expect(existsSync(auth) && existsSync(path.join(home, 'project', '.parley', 'works')) && existsSync(path.join(home, 'legacy', '.harnas', 'works'))).toBe(true);
     expect(existsSync(path.join(home, 'legacy', '.parley'))).toBe(false);
+    expect((await lstat(path.join(home, '.ssh'))).isSymbolicLink()).toBe(true);
     expect((await frozen('/bin/mv "$1" "$2" && /bin/mv "$2" "$1"', path.join(home, 'src'), path.join(home, 'src-moved'))).status).toBe(0);
     const zshrc = path.join(home, '.zshrc');
     expect((await sh('', { guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), args: ['-c', ': >"$1"', 'sh', zshrc] },

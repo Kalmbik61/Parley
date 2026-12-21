@@ -11,7 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { lstat, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import path from 'node:path';
 
@@ -367,7 +367,7 @@ ${shape.guest?.readOnly === true ? '(allow file-write* (subpath (param "STATE"))
 ; here: the owner accepted edits in the folder, not in Parley state, this attempt or the secrets
 (deny file-write* (regex #"/\\.(parley|harnas)/(works|history|local)(/|$)"))${shape.parleyState ? '\n(deny file-write* (subpath (param "PARLEY_STATE")))' : ''}
 ; the state roots themselves: no rename away from the name rules and no new .parley beside a legacy .harnas (stateDir would switch)
-(deny file-write* (regex #"/\\.(parley|harnas)$"))${shape.freeze ? `\n(deny file-write*${params('literal', 'HERE_FREEZE', shape.freeze)})` : ''}
+(deny file-write* (regex #"/\\.([pP][aA][rR][lL][eE][yY]|[hH][aA][rR][nN][aA][sS])$"))   ; any case: APFS finds .PARLEY as .parley${shape.freeze ? `\n(deny file-write*${params('literal', 'HERE_FREEZE', shape.freeze)})` : ''}
 ${HERE_SECRETS.replace('file-read*', 'file-write*')}${denyCount ? `\n(deny file-write*${params('subpath', 'READ_DENY', denyCount)})` : ''}
 (allow file-write* (subpath (param "STATE")))` : ''
 }
@@ -516,10 +516,22 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
     }
   }
   const inner = parleyState === undefined ? [] : readAllow.filter(entry => strictlyInside(parleyState, entry));
-  // Запрет списка — по абсолютному пути: переименованный предок увёл бы закрытое из-под него внутрь открытой папки.
+  // Запрет списка — по абсолютному пути: переименованный предок увёл бы закрытое из-под него внутрь открытой папки, а
+  // подменённая ссылка на пути (`~/.ssh` → папка синхронизации) — увела бы сам путь от закрытой цели.
   const freeze: string[] = [];
-  for (const entry of here && input.guest?.readOnly !== true ? readDeny : []) {
-    for (let dir = path.dirname(entry); strictlyInside(copy, dir); dir = path.dirname(dir)) if (!freeze.includes(dir)) freeze.push(dir);
+  const hold = (file: string): void => {
+    for (let dir = file; strictlyInside(copy, dir); dir = path.dirname(dir)) if (!freeze.includes(dir)) freeze.push(dir);
+  };
+  for (const entry of here && input.guest?.readOnly !== true ? input.readDeny : []) {
+    // Каждое звено цепочки ссылок — по настоящему пути его папки; цель закрыта самим READ_DENY.
+    let node = path.join(await loose(path.dirname(path.resolve(entry))), path.basename(entry));
+    for (let hop = 0; hop < 16; hop += 1) {
+      hold(path.dirname(node));
+      if ((await lstat(node).catch(() => undefined))?.isSymbolicLink() !== true) break;
+      hold(node);
+      const target = path.resolve(path.dirname(node), await readlink(node));
+      node = path.join(await loose(path.dirname(target)), path.basename(target));
+    }
   }
 
   const defines: Array<[string, string]> = [
