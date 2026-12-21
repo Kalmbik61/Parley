@@ -4,12 +4,12 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
-## Unreleased
+## 0.47.0
 
 ### Added
 
-- **Ordinary session for a trusted guest.** When starting a guest session, choose "ordinary session (I trust the guest)": any vendor, all Parley tools, no sandbox and no permission prompts, in a copy or right here. The read-only role is still enforced, and the launch window states what the guest can reach.
-- **Re-share and several guests.** A guest link ends by itself, and the round ends only on Finish or "Close access for everyone". You can create a new link in an open round, Reopen a round closed under the old rules, clear a stuck delivery and use Restart agent for a trusted guest. One shared chat takes up to 8 links with unique names; each guest is revoked on their own and has their own presence, and the guest client tells their own messages apart.
+- **Ordinary session for a trusted guest.** When starting a guest session, choose "ordinary session (I trust the guest)": any vendor, all Parley tools, no sandbox and no permission prompts, in a copy or right here. The read-only role is still enforced, and the launch window states what the guest can reach. Grok is not offered for it on Windows.
+- **Re-share and several guests.** A guest link ends by itself, and the round ends only on Finish or "Close access for everyone". You can create a new link in an open round, Reopen a round closed under the old rules, clear a stuck delivery and use Restart agent for a trusted guest. One shared chat takes up to 8 links with unique names; each guest is revoked on their own and has their own presence, and the guest client tells their own messages apart once the Relay serves the new guest page.
 
 ### Changed
 
