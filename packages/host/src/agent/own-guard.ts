@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { isOwnSession, readMap } from '@parley/core';
+import { isOwnSession, isTrustedGuest, readMap } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { hostText } from '../host-text.js';
 
@@ -26,7 +26,7 @@ export async function isGuestSessionRef(ref: SessionRef): Promise<boolean> {
 }
 
 /** Гость в песочнице: доверенный гость (решение владельца при запуске) работает с инструментами как обычная сессия. */
-const isSandboxed = (session: Awaited<ReturnType<typeof sessionOf>>): boolean => isGuest(session) && session.guestLaunch?.trusted !== true;
+const isSandboxed = (session: Awaited<ReturnType<typeof sessionOf>>): boolean => isGuest(session) && !isTrustedGuest(session);
 
 export async function isSandboxedGuestRef(ref: SessionRef): Promise<boolean> {
   return isSandboxed(await sessionOf(ref));

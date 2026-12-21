@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { closeWorkDb, findGuestSession, readMap, viewMap, workPaths } from '@parley/core';
+import { closeWorkDb, createPendingSession, findGuestSession, readMap, updateMap, viewMap, workPaths } from '@parley/core';
 import type { WorkSession } from '@parley/core';
 import type { GuestSessionChoice, SessionRef } from '@parley/protocol';
 import type { HostContext } from '../context.js';
@@ -15,9 +15,10 @@ import { createPtyManager } from '../pty/pty-manager.js';
 import { createSessionsService, type SessionsFeedOptions } from '../sessions/sessions-service.js';
 import { createWork } from '@parley/core';
 import { createGuestLifecycle, guestCopyPath } from './lifecycle.js';
-import { createGuestSession, type GuestSessionRuntime } from './session.js';
+import { createGuestSession, restoreConversation, startFreshConversation, type GuestSessionRuntime } from './session.js';
 import { trustedSecrets } from './trusted-secrets.js';
 import { createTrustedGuestRuntime, routeGuestRuntime } from './trusted-runtime.js';
+import { createConsentsService } from '../consents/consents-service.js';
 
 const exec = promisify(execFile);
 // Synthetic wiring only: the agent is a stub PTY; no sandbox probe may run for a trusted guest.
@@ -65,8 +66,8 @@ beforeEach(async () => {
 afterEach(async () => { closeWorkDb(); vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 
 /** The sessions service over the given guest runtime and the stub PTY above; `activity` says whether the agent has spoken since its process began. */
-function buildService(guestRuntime: GuestSessionRuntime, spoken?: () => string): ReturnType<typeof createSessionsService> {
-  const feed: SessionsFeedOptions = { guestRuntime, hooks: { url: () => 'http://127.0.0.1:12345/hooks', register: () => 'synthetic-hook-token-0123456789', unregister: vi.fn() },
+function buildService(guestRuntime: GuestSessionRuntime, spoken?: () => string, consents?: SessionsFeedOptions['consents']): ReturnType<typeof createSessionsService> {
+  const feed: SessionsFeedOptions = { guestRuntime, ...(consents === undefined ? {} : { consents }), hooks: { url: () => 'http://127.0.0.1:12345/hooks', register: () => 'synthetic-hook-token-0123456789', unregister: vi.fn() },
     providerVersions: { ready: Promise.resolve(), get: () => null, fresh: async () => null } };
   const works = { snapshot: () => ({ entries: [], branches: {} }), onChange: () => () => {} } as unknown as WorksService;
   const activity = { markSeen: vi.fn(), get: () => spoken === undefined ? undefined : { activity: { lastEventAt: spoken() } }, logFile: () => undefined, ownLogIndex: () => undefined,
@@ -171,4 +172,65 @@ it('creating a trusted guest passes the real waitUntilReady and invite checks on
   expect(trusted.isReady(ref)).toBe(true);
   await service.verifyGuest(ref);
   expect((await card(ref)).guestLaunch).toMatchObject({ trusted: true });
+});
+
+it('a trusted Codex guest held for the folder trust leaves no consent card behind', async () => {
+  const consents = createConsentsService({
+    home: path.join(root, 'home'), host: { broadcast: vi.fn(), log: host.log }, trust: { grant: async () => {} },
+    continueLaunch: async () => {}, refuseLaunch: async () => {}, isLive: async () => false,
+    switchAgent: async () => undefined, tellRequester: async () => {}, noticeFailure: () => {},
+  });
+  try {
+    service = buildService(runtime, undefined, consents);
+    await expect(service.createGuest({ projectPath, workId, provider: 'codex', trusted: true, mode: 'here', label: 'Trusted', prompt: '' }))
+      .rejects.toMatchObject({ data: { reason: expect.stringContaining('waits for a decision') } });
+    expect(consents.list()).toEqual([]);
+    expect((await readMap(projectPath, workId)).sessions).toEqual([]);
+  } finally { consents.stop(); }
+});
+
+// Every provider keeps its own conversation fields in the session record; a resumed round must use none of them.
+const conversations = {
+  claude: { providerSessionId: '11111111-1111-4111-8111-111111111111' },
+  codex: { providerSessionId: '22222222-2222-4222-8222-222222222222', codexThreadBinding: { threadId: '22222222-2222-4222-8222-222222222222', source: 'mcp' }, codexHistoryThreadId: '22222222-2222-4222-8222-222222222222' },
+  kimi: { providerSessionId: 'kimi-old', kimiNativeBinding: { cwd: '/synthetic/old-copy', home: '/synthetic/home' }, kimiTerminal: { archive: '33333333-3333-4333-8333-333333333333', cwd: '/synthetic/old-copy', home: '/synthetic/home' }, kimiChatCheckpoint: { archive: '33333333-3333-4333-8333-333333333333', priorArchive: '44444444-4444-4444-8444-444444444444', cwd: '/synthetic/old-copy', home: '/synthetic/home' } },
+  qwen: { providerSessionId: 'qwen-old', qwenTranscript: { path: '/synthetic/old-copy/qwen.jsonl', cwd: '/synthetic/old-copy' } },
+  grok: { providerSessionId: 'grok-old', grokBinding: { cwd: '/synthetic/old-copy', home: '/synthetic/home' } },
+  opencode: { providerSessionId: 'ses_old' },
+} as const;
+
+it.each(Object.entries(conversations))('starts a new %s conversation: its id and bindings go, the old one stays in the history, a failed resume puts them back', async (provider, fields) => {
+  const id = await createPendingSession(projectPath, workId, { provider, label: 'Trusted', task: '' });
+  const ref = { projectPath, workId, sessionId: id };
+  await updateMap(projectPath, workId, map => { Object.assign(map.sessions.find(row => row.id === id)!, fields); });
+  const before = await card(ref);
+  const saved = await startFreshConversation(ref);
+  const row = await card(ref);
+  expect(row.providerSessionId).toBeNull();
+  for (const key of ['codexThreadBinding', 'codexHistoryThreadId', 'kimiNativeBinding', 'kimiTerminal', 'kimiChatCheckpoint', 'qwenTranscript', 'grokBinding'] as const) expect(row).not.toHaveProperty(key);
+  expect(row.previousConversations).toEqual([expect.objectContaining({ provider, providerSessionId: fields.providerSessionId, boundary: 'rotation' })]);
+  await restoreConversation(ref, saved);
+  expect(await card(ref)).toEqual(before);
+});
+
+it('resuming a finished trusted guest launches a new conversation without the owner preparation', async () => {
+  const ref = await service.createGuest({ ...choice(), label: 'Trusted', prompt: 'Synthetic owner preparation' });
+  const first = vi.mocked(pty.start).mock.calls[0]![1].args;
+  expect(first.join('\n')).toContain('Synthetic owner preparation');
+  const oldId = (await card(ref)).providerSessionId!;
+  expect(first).toContain(oldId);
+  const lifecycle = createGuestLifecycle({
+    refs: () => [], copyPath: guestCopyPath, cleanup: () => {}, stopWriters: ref => service.stopGuestWriters(ref), interrupt: () => 'not-active', canContinue: () => false,
+  });
+  await writeFile(path.join((await card(ref)).workspace!.path, 'note.txt'), 'edited\n');
+  await lifecycle.finish(ref);
+  vi.mocked(pty.start).mockClear();
+  await service.resumeGuest(ref);
+  const args = vi.mocked(pty.start).mock.calls[0]![1].args;
+  expect(args.join('\n')).not.toContain('Synthetic owner preparation');
+  expect(args).not.toContain(oldId);
+  expect(args).not.toContain('--resume');
+  const row = await card(ref);
+  expect(row.providerSessionId).not.toBe(oldId);
+  expect(row.previousConversations).toEqual([expect.objectContaining({ providerSessionId: oldId, boundary: 'rotation' })]);
 });

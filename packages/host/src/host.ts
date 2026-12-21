@@ -87,7 +87,7 @@ import { createGuestPreview } from './guest/preview.js';
 import { createGuestConversation } from './guest/conversation.js';
 import { createGuestLifecycle, guestCopyPath } from './guest/lifecycle.js';
 import { recoverPreparedGuestSessions } from './guest/session.js';
-import { createGuestStore, findGuestSession, isGuestSession } from '@parley/core';
+import { createGuestStore, findGuestSession, isGuestSession, isTrustedGuest as isTrustedGuestSession } from '@parley/core';
 import { guestPtyWriter } from './pty/pty-manager.js';
 import { createHostServer } from './server.js';
 import { HostError } from './errors.js';
@@ -544,7 +544,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   } = {};
   const closingScheduled = new Set<string>();
   const promptSession = (ref: SessionRef) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find(session => session.id === ref.sessionId);
-  const isTrustedGuest = (ref: SessionRef): boolean => promptSession(ref)?.guestLaunch?.trusted === true;
+  const isTrustedGuest = (ref: SessionRef): boolean => { const session = promptSession(ref); return session !== undefined && isTrustedGuestSession(session); };
   const isScheduledSession = (ref: SessionRef): boolean => {
     const session = promptSession(ref);
     if (session !== undefined) return session.origin === 'board' && session.scheduledAgent === true;
@@ -947,7 +947,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       if (guestRuntime.hasRun?.(request.ref) === true) {
         // A trusted guest whose CLI has no such hooks hears its rounds from the feed (`deliver` above), not from hooks it may send.
         const answerer = promptSession(request.ref);
-        if (answerer?.guestLaunch?.trusted !== true || trustedAnswerSource(answerer.provider) === 'hooks') guestConversation.onHook(request.ref, request.body);
+        if (answerer === undefined || !isTrustedGuestSession(answerer) || trustedAnswerSource(answerer.provider) === 'hooks') guestConversation.onHook(request.ref, request.body);
         if (findGuestSession(request.ref)) guestLifecycle.onTurnChanged(request.ref);
         // A trusted guest is an ordinary session: its owner's feed, mail and readiness go on below.
         if (!isTrustedGuest(request.ref)) {

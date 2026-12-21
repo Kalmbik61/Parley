@@ -65,7 +65,7 @@ import { CLAUDE_MCP_AUTO_BACKGROUND_MS, mcpConfig, mcpConfigValue, writeMcpConfi
 import { finishSession, linkProviderSession, type FinishOptions, type MetricsRoots } from './metrics.js';
 import { packetBridgeCommand, readClaudeSettings, writeSessionSettings, writeWorkSettings } from './settings-file.js';
 import { isOwnSession, OWN_GUIDANCE, ownDenyRules } from './own-session.js';
-import { isGuestSession, isSandboxedGuest, guestResumedRelaunch, planGuestLaunch } from './guest-session.js';
+import { isSandboxedGuest, isTrustedGuest, guestResumedRelaunch, planGuestLaunch } from './guest-session.js';
 import { assertScheduledPromptPosition, scheduledClaudeProfile, scheduledClaudeProjectTrusted, scheduledRunnerTemplate } from './scheduled-session.js';
 import { OWN_SANDBOX_ENV } from './own-adapter.js';
 
@@ -370,7 +370,7 @@ async function plan(
     return planGuestLaunch(projectPath, session, mode, entry, options, guestResumedRelaunch({ projectPath, workId, sessionId: session.id }));
   }
   // Доверенный гость — обычная сессия: свой `cwd` (копия или папка проекта), но без правил автономной сессии и без вопросов о разрешениях.
-  const trustedGuest = isGuestSession(session) && !isSandboxedGuest(session);
+  const trustedGuest = isTrustedGuest(session);
   const scheduled = session.scheduledAgent === true;
   if (scheduled && (session.origin !== 'board' || session.workspace !== undefined)) {
     throw new Error('The scheduled session could not be verified.');
@@ -424,6 +424,8 @@ async function plan(
     ...(options.effort === undefined && session.effort === undefined ? {} : { effort: options.effort === undefined ? session.effort! : options.effort }),
     ...(!workspace && options.requiredPermissions ? { requiredPermissions: options.requiredPermissions } : {}),
   }, options.roleCatalog);
+  // A trusted guest works without permission prompts, except under a read-only role: that role keeps the planned-session limits.
+  const trustedWrite = trustedGuest && !role.readOnly;
   const grok = entry.family === 'grok';
   if (grok && options.grokAcp !== true) throw new Error('Grok Build sessions require the Parley host ACP runtime.');
   if (grok && role.readOnly) throw new Error('Grok Build does not support read-only roles.');
@@ -450,7 +452,9 @@ async function plan(
   // Тихий старт: задачи у сессии нет — бриф уходит контекстом в системный
   // промпт, а не первым сообщением, и агент ждёт запроса пользователя
   // (план от 2026-09-06, раздел B).
-  const quiet = !scheduled && session.task === '';
+  // A resumed trusted round (G26) starts a new conversation and never repeats the owner preparation, like the sandboxed guest.
+  const trustedRelaunch = trustedGuest && mode === 'launch' && guestResumedRelaunch({ projectPath, workId, sessionId: session.id });
+  const quiet = !scheduled && (session.task === '' || trustedRelaunch);
 
   // Продолжать нечего, пока id сессии у провайдера неизвестен: такой запуск —
   // новый процесс по тому же брифу, запись в карте остаётся прежней. Id Claude Code харнесс выдаёт
@@ -628,14 +632,14 @@ async function plan(
   // агента читать нечего.
   if (role.nativeAgent !== null) subs.agent = role.nativeAgent;
   // Под общей песочницей родной песочницы Codex нет: режим целиком задаёт аргумент адаптера.
-  if (!sharedCodex && !trustedGuest && (workspace || role.sandboxMode !== null)) subs.sandbox = `sandbox_mode=${JSON.stringify(workspace ? workspace.kind === 'clone' ? 'workspace-write' : 'read-only' : role.sandboxMode)}`;
+  if (!sharedCodex && !trustedWrite && (workspace || role.sandboxMode !== null)) subs.sandbox = `sandbox_mode=${JSON.stringify(workspace ? workspace.kind === 'clone' ? 'workspace-write' : 'read-only' : role.sandboxMode)}`;
   if (scheduledCodex) subs.sandbox = `sandbox_mode=${JSON.stringify(role.readOnly ? 'read-only' : 'danger-full-access')}`;
   // Политика одобрений Codex — по роли и режиму, одинаково при запуске и `resume` (спека 2026-10-21, 5.1); доверие — как выдал хост.
   if (entry.id === 'codex' && !sharedCodex) {
     subs.approvals = scheduledCodex ? ['-c', 'approval_policy="never"']
       : workspace ? ['-c', 'approval_policy="never"', ...(workspace.kind === 'clone'
       ? ['-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true'] : [])]
-      : trustedGuest ? [...TRUSTED_GUEST_CODEX_ARGS]
+      : trustedWrite ? [...TRUSTED_GUEST_CODEX_ARGS]
       : codexPolicyArgs(role, writeApprovals);
     if (trust !== undefined) subs.trust = trust;
   }
@@ -657,12 +661,13 @@ async function plan(
     subs.settingsFile = await writeWorkSettings(projectPath, workId, {
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
       // Файл с мостом пакета — свой у сессии: общий файл работы отдал бы мост сессиям, которым он не положен.
-      ...(skillNavigator || lean || scheduledClaude || workspace || hasProjectMcp || packetBridge !== undefined ? { sessionId: session.id } : {}),
+      ...(skillNavigator || lean || scheduledClaude || workspace || trustedGuest || hasProjectMcp || packetBridge !== undefined ? { sessionId: session.id } : {}),
       // Сессия `own` не берёт серверы `.mcp.json`: у неё один сервер Parley и `--strict-mcp-config`.
       ...(hasProjectMcp && !own ? { projectMcp: options.projectMcp } : {}),
       // Только провайдер `claude`: GLM и прочие аккаунты на том же CLI срез не затрагивает.
       ...(packetBridge === undefined ? {} : { packetBridge: packetBridgeCommand(packetBridge.launcher, packetBridge.url, 'PARLEY_HOOK_TOKEN') }),
       ...(workspace ? { autonomous: true } : {}),
+      ...(trustedGuest && isClaudeCode(entry) ? { trusted: { readOnly: role.readOnly } } : {}),
       ...(scheduledClaude ? { scheduled: {
         readOnly: role.readOnly,
         ...(options.scheduledClaudeMcpServers === undefined ? {} : { mcpServers: options.scheduledClaudeMcpServers }),
@@ -706,7 +711,7 @@ async function plan(
     if (written.kept.length > 0) {
       warnings.push(`The Qwen system settings file sets ${written.kept.join(', ')}; Parley keeps the administrator's value instead of its default.`);
     }
-    subs.approvalMode = trustedGuest || (scheduled && !role.readOnly) ? 'yolo' : 'auto';
+    subs.approvalMode = trustedWrite || (scheduled && !role.readOnly) ? 'yolo' : 'auto';
   }
   if (skillList === 'removed') subs.skillCatalog = CODEX_SKILL_CATALOG_OVERRIDE;
   // Хуки Codex — только в режиме `parley` настройки `codexWriteApprovals` (спека 2026-10-21, 5.2): без доверия в `/hooks`
@@ -758,7 +763,7 @@ async function plan(
   const fileRules = { globalParleyMd: globalParley?.text ?? '', parleyMd: parley?.text ?? '' };
   if (hasSessionLayer) {
     const map = await readMap(projectPath, workId);
-    const brief = quiet ? await writtenBrief(projectPath, workId, session.id) : null;
+    const brief = quiet && !trustedRelaunch ? await writtenBrief(projectPath, workId, session.id) : null;
     let memoryItems: MemoryItem[] = [];
     try { memoryItems = (await readProjectMemory(projectPath)).items; }
     catch (error) {
@@ -890,7 +895,7 @@ async function plan(
 
   const kimiInstructions = kimi ? buildSessionLayer({ guidance: sharedKimi ? OWN_GUIDANCE : '', role: role.roleText, ...fileRules }).text : '';
   const scheduledKimi = kimi && scheduled && !role.readOnly;
-  const kimiPermissionMode = trustedGuest ? 'yolo' : scheduledKimi ? 'auto' : resuming ? undefined : session.kimiPermissionMode;
+  const kimiPermissionMode = trustedWrite ? 'yolo' : scheduledKimi ? 'auto' : resuming ? undefined : session.kimiPermissionMode;
   const kimiNative: LaunchPlan['kimiNative'] = kimi && !sharedKimi ? {
     ...(kimiPermissionMode === undefined ? {} : { permissionMode: kimiPermissionMode }),
     mcpEnv: mcpConfig(params).mcpServers[MCP_SERVER_NAME]?.env ?? {},
@@ -913,7 +918,7 @@ async function plan(
   const { command, args: runnerArgs } = grok ? { command: entry.runner.command, args: [...GROK_ACP_ARGS] }
     : resuming ? resumeCommand(entry, subs) : startCommand(entry, subs);
   // Kimi rejects --auto with --yolo or its aliases. A custom runner may already set a mode.
-  const args = scheduledKimi || (trustedGuest && kimi)
+  const args = scheduledKimi || (trustedWrite && kimi)
     ? runnerArgs.filter(arg => !['--auto', '--yolo', '-y', '--yes', '--auto-approve'].includes(arg))
     : runnerArgs;
   if (kimi) {
@@ -942,7 +947,7 @@ async function plan(
   // `own`: только настройки Parley (ни пользовательских, ни проектных), один сервер MCP и явный список встроенных инструментов.
   if (own && !sharedOwn) args.unshift('--setting-sources', '', '--tools', OWN_CLAUDE_TOOLS.join(','), ...(args.includes('--strict-mcp-config') ? [] : ['--strict-mcp-config']));
   if (scheduledClaude) args.unshift('--permission-mode', 'dontAsk');
-  if (trustedGuest && isClaudeCode(entry)) args.unshift(...TRUSTED_GUEST_CLAUDE_ARGS);
+  if (trustedGuest && isClaudeCode(entry)) args.unshift(...(role.readOnly ? ['--permission-mode', 'dontAsk'] : TRUSTED_GUEST_CLAUDE_ARGS));
   if (scheduledPositionalPrompt) {
     const mcpIndex = mcp === undefined ? -1 : args.indexOf(mcp);
     if (mcpIndex < 1 || args[mcpIndex - 1] !== (scheduledCodex ? '-c' : '--mcp-config')) {

@@ -5,7 +5,7 @@ import { lstat, mkdir, open, readdir, realpath, writeFile } from 'node:fs/promis
 import { userInfo } from 'node:os';
 import path from 'node:path';
 import {
-  createGuestStore, createPendingSession, deleteSession, findGuestSession, guestLaunchShapeOk, readMap, registerPreparedGuestSession,
+  closeConversation, createGuestStore, createPendingSession, deleteSession, findGuestSession, guestLaunchShapeOk, readMap, registerPreparedGuestSession,
   sessionRole, updateMap, workPaths,
 } from '@parley/core';
 import type { GuestLaunch, GuestSessionRef, ProviderEntry, ResolvedRoleChoice, RoleCatalog, WorkMap, WorkSession } from '@parley/core';
@@ -332,6 +332,39 @@ export async function verifyGuestSession(ref: SessionRef, deps: GuestSessionChec
   return session;
 }
 
+const CONVERSATION_FIELDS = [
+  'providerSessionId', 'codexThreadBinding', 'codexHistoryThreadId', 'qwenTranscript', 'kimiNativeBinding', 'kimiTerminal',
+  'kimiChatCheckpoint', 'kimiNativeBootstrap', 'grokBinding', 'previousConversations',
+] as const satisfies readonly (keyof WorkSession)[];
+type SavedConversation = Pick<WorkSession, typeof CONVERSATION_FIELDS[number]>;
+
+/**
+ * A resumed trusted round is a new provider conversation: the old id and every binding of it (Codex thread, Kimi, Qwen,
+ * Grok) would make the provider continue it, or refuse it in the new copy's folder. The old conversation stays in the
+ * session history. Returns the cleared values so a failed resume can put them back.
+ */
+export async function startFreshConversation(target: SessionRef): Promise<SavedConversation> {
+  let saved: SavedConversation = { providerSessionId: null };
+  await updateMap(target.projectPath, target.workId, map => {
+    const row = map.sessions.find(s => s.id === target.sessionId);
+    if (!row) return;
+    saved = Object.fromEntries(CONVERSATION_FIELDS.filter(key => row[key] !== undefined).map(key => [key, row[key]])) as SavedConversation;
+    if (row.providerSessionId !== null) row.previousConversations = closeConversation(row, new Date().toISOString(), 'rotation');
+    row.providerSessionId = null;
+    for (const key of CONVERSATION_FIELDS) if (key !== 'providerSessionId' && key !== 'previousConversations') delete row[key];
+  });
+  return saved;
+}
+
+export async function restoreConversation(target: SessionRef, saved: SavedConversation): Promise<void> {
+  await updateMap(target.projectPath, target.workId, map => {
+    const row = map.sessions.find(s => s.id === target.sessionId);
+    if (!row) return;
+    for (const key of CONVERSATION_FIELDS) delete row[key];
+    Object.assign(row, saved);
+  });
+}
+
 /**
  * Owner-only G26: a finished card re-enters `prepared` with a fresh isolated copy based on the preserved
  * result commit (or the original base), the same provider and role, no repeated task prompt, and a guest
@@ -374,6 +407,7 @@ export async function resumeGuestSession(target: SessionRef, deps: GuestSessionC
   let resumed = false;
   let launching = false;
   let retained = false;
+  let conversation: SavedConversation | undefined;
   try {
     await deps.check(guestChoice(target, session), 'create');
     await mkdir(path.join(root, 'agent-copies'), { recursive: true });
@@ -387,6 +421,7 @@ export async function resumeGuestSession(target: SessionRef, deps: GuestSessionC
     // The copy and the durable round checkpoint change in the same SQLite transaction.
     store.resumeRound(token, { guestLaunch, ...(workspace === undefined ? {} : { workspace }) });
     resumed = true;
+    if (launch.trusted === true) conversation = await startFreshConversation(target);
     await verifyGuestSession(target, deps, 'launch', false);
     if (deps.live(target)) throw guestUnavailable('Another isolated agent is already running');
     launching = true;
@@ -413,6 +448,7 @@ export async function resumeGuestSession(target: SessionRef, deps: GuestSessionC
         });
       }
       store.rollbackResume(token);
+      if (conversation !== undefined) await restoreConversation(target, conversation);
     }
     if (ownsCopy) await removeCopy({ root, path: copyRoot });
     throw error;

@@ -46,9 +46,13 @@ export function guestLaunchShapeOk(session: Pick<WorkSession, 'guestLaunch' | 'w
 export const isGuestSession = (session: Pick<WorkSession, 'guest' | 'guestLaunch'>): boolean =>
   session.guest !== undefined || session.guestLaunch !== undefined;
 
-/** A guest that keeps the restricted launch: a trusted guest is the only guest without it. */
-export const isSandboxedGuest = (session: Pick<WorkSession, 'guest' | 'guestLaunch'>): boolean =>
-  isGuestSession(session) && session.guestLaunch?.trusted !== true;
+/** The one check of a trusted guest: a well-formed guest launch that carries `trusted === true`. A damaged marker is not trusted. */
+export const isTrustedGuest = (session: Pick<WorkSession, 'guest' | 'guestLaunch' | 'workspace'>): boolean =>
+  isGuestSession(session) && guestLaunchShapeOk(session) && session.guestLaunch?.trusted === true;
+
+/** A guest that keeps the restricted launch: every guest that is not a trusted one, a damaged marker included. */
+export const isSandboxedGuest = (session: Pick<WorkSession, 'guest' | 'guestLaunch' | 'workspace'>): boolean =>
+  isGuestSession(session) && !isTrustedGuest(session);
 
 /**
  * Допуск штатной команды выбранной записи; вход, профиль и структурированный диалог проверяет Host.

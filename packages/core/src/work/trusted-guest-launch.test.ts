@@ -1,10 +1,11 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPendingSession, planLaunch } from './launch.js';
 import { createWork, readMap, updateMap } from './store.js';
 import { closeWorkDb } from './db.js';
+import { isSandboxedGuest, isTrustedGuest } from './guest-session.js';
 import type { WorkSession } from './types.js';
 
 let root: string;
@@ -23,7 +24,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { closeWorkDb(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 
-async function make(provider: 'claude' | 'codex', guest: false | 'plain' | 'trusted' | 'here'): Promise<WorkSession> {
+async function make(provider: 'claude' | 'codex' | 'qwen' | 'kimi', guest: false | 'plain' | 'trusted' | 'here'): Promise<WorkSession> {
   const id = await createPendingSession(project, workId, {
     provider, label: 'Session', task: '',
     ...(guest === 'plain' || guest === 'trusted' ? { workspace: { kind: 'clone' as const, path: clone, sha: 'a'.repeat(40), branch: 'parley/guest/synthetic' } } : {}),
@@ -50,7 +51,9 @@ it('plans a trusted Claude guest like an ordinary session, in the copy, with the
   expect(arg('--permission-mode')).toBe('bypassPermissions');
   expect(trusted.args).not.toContain('--strict-mcp-config');
   expect(trusted.args).not.toContain('--setting-sources');
-  expect(trusted.args.join(' ')).toContain('parley');
+  // The Parley server is in the MCP config the plan points at, not just anywhere in the argument list (the state folder is named `.parley`).
+  const mcp = JSON.parse(await readFile(trusted.args[trusted.args.indexOf('--mcp-config') + 1]!, 'utf8')) as { mcpServers: Record<string, unknown> };
+  expect(Object.keys(mcp.mcpServers)).toContain('parley');
   expect(trusted.env.TMPDIR).toBeUndefined();
   const strip = (args: string[]) => without(args, ['--permission-mode', 'bypassPermissions']);
   expect(strip(trusted.args).length).toBe(strip(ordinary.args).length);
@@ -78,4 +81,48 @@ it('keeps the sandboxed guest plan unchanged', async () => {
   const launch = await planLaunch(project, workId, await make('claude', 'plain'), options);
   expect(launch.args).toContain('--strict-mcp-config');
   expect(launch.args).not.toContain('bypassPermissions');
+});
+
+const readOnly = { requiredPermissions: { readOnly: true as const } };
+const settingsOf = async (args: string[]) => JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8')) as Record<string, unknown>;
+
+it('plans a read-only trusted Codex guest with the read-only sandbox and no approvals, not the bypass flag', async () => {
+  const trusted = await planLaunch(project, workId, await make('codex', 'trusted'), readOnly);
+  expect(trusted.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+  expect(trusted.args).toEqual(expect.arrayContaining(['approval_policy="never"', 'sandbox_mode="read-only"']));
+});
+
+it('plans a read-only trusted Claude guest in dontAsk mode with the planned-session permissions, not the bypass mode', async () => {
+  const trusted = await planLaunch(project, workId, await make('claude', 'trusted'), readOnly);
+  expect(trusted.args[trusted.args.indexOf('--permission-mode') + 1]).toBe('dontAsk');
+  expect(trusted.args).not.toContain('bypassPermissions');
+  expect(trusted.args[trusted.args.indexOf('--disallowedTools') + 1]).toBe('Edit,Write,NotebookEdit');
+  const settings = await settingsOf(trusted.args);
+  expect(settings['permissions']).toMatchObject({ defaultMode: 'dontAsk', deny: expect.arrayContaining(['Bash', 'Edit', 'Write']) });
+  expect(settings).not.toHaveProperty('skipDangerousModePermissionPrompt');
+});
+
+it.each(['qwen', 'kimi'] as const)('refuses a read-only role for a trusted %s guest instead of starting it in yolo mode', async provider => {
+  const session = await make(provider, 'trusted');
+  await expect(planLaunch(project, workId, session, readOnly)).rejects.toMatchObject({ code: 'role-permissions-unavailable' });
+  const writable = await planLaunch(project, workId, session, {});
+  expect(writable.args.join(' ')).toMatch(provider === 'qwen' ? /yolo/ : /--yolo/);
+});
+
+it('skips the one-time bypass dialog for a trusted Claude guest only, in a settings file of its own', async () => {
+  const trusted = await planLaunch(project, workId, await make('claude', 'trusted'), {});
+  const ordinary = await planLaunch(project, workId, await make('claude', false), {});
+  expect(await settingsOf(trusted.args)).toMatchObject({ skipDangerousModePermissionPrompt: true });
+  expect(await settingsOf(ordinary.args)).not.toHaveProperty('skipDangerousModePermissionPrompt');
+  expect(trusted.args[trusted.args.indexOf('--settings') + 1]).not.toBe(ordinary.args[ordinary.args.indexOf('--settings') + 1]);
+});
+
+it('treats a damaged trusted marker as a sandboxed guest, not a trusted one', async () => {
+  const session = await make('claude', 'trusted');
+  expect(isTrustedGuest(session)).toBe(true);
+  expect(isTrustedGuest({ ...session, workspace: undefined })).toBe(false);
+  expect(isSandboxedGuest({ ...session, workspace: undefined })).toBe(true);
+  expect(isTrustedGuest({ ...session, guestLaunch: { ...session.guestLaunch!, base: 'bad' } as never })).toBe(false);
+  expect(isTrustedGuest(await make('claude', 'plain'))).toBe(false);
+  expect(isTrustedGuest(await make('claude', false))).toBe(false);
 });

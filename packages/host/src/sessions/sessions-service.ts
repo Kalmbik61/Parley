@@ -158,6 +158,7 @@ import {
   workPaths,
   writeBrief,
   writeLettersAsync,
+  isTrustedGuest,
   type CodexWriteApprovals,
   type EffortLevel,
   type OwnCliAdapter,
@@ -579,7 +580,7 @@ export interface SessionsFeedOptions {
    * Согласия человека на папку (спека 2026-10-21, 4.2): запуск Codex в проекте без записи в `trust.json` останавливается
    * и заводит карточку. Без сервиса (изолированные тесты) такой запуск не удерживается.
    */
-  consents?: Pick<ConsentsService, 'request'> & Partial<Pick<ConsentsService, 'requestProjectMcp'>>;
+  consents?: Pick<ConsentsService, 'request'> & Partial<Pick<ConsentsService, 'requestProjectMcp' | 'release'>>;
   /**
    * Серверы MCP из `.mcp.json` (спека 2026-11-02, 7): запуск Claude с серверами без решения удерживается карточкой
    * `project-mcp`, решение человека уходит в файл `--settings` сессии. Без сервиса (изолированные тесты) ключей нет.
@@ -1450,7 +1451,7 @@ export function createSessionsService(
       }
       const guest = session.guest !== undefined || session.guestLaunch !== undefined || findGuestSession(ref) !== null;
       // A trusted guest launches like an ordinary session; only the sandboxed one takes the restricted guest branches below.
-      const sandboxed = guest && session.guestLaunch?.trusted !== true;
+      const sandboxed = guest && !isTrustedGuest(session);
       if (guest) await verifyGuestSession(ref, guestChecks, 'launch', !guestCreating.has(key));
       const scheduled = session.scheduledAgent === true;
       if (scheduled && (session.origin !== 'board' || session.workspace !== undefined)) throw new ScheduledBoardStartRefused();
@@ -3856,24 +3857,27 @@ export function createSessionsService(
     return session?.lifecycle === 'sleeping';
   }
 
+  // A guest start that waits for a decision is refused by the caller and its session removed: the card must not keep the hold.
+  async function launchGuest(ref: SessionRef, mode: LaunchMode): Promise<string> {
+    const key = refKey(ref);
+    guestCreating.add(key);
+    try {
+      const outcome = await launch(ref, mode);
+      if (outcome === 'held') feed.consents?.release?.(ref);
+      return outcome;
+    } finally { guestCreating.delete(key); }
+  }
+
   return {
     guestAvailability: input => guestAvailability(input, guestChecks),
     createGuest: input => createGuestSession(input, {
       ...guestChecks, stop, waitUntilReady: ref => feed.guestRuntime!.waitUntilReady(ref), reapFailure: ref => ownReapFailures.get(refKey(ref)) ?? null,
-      launch: async (ref, mode) => {
-        const key = refKey(ref);
-        guestCreating.add(key);
-        try { return await launch(ref, mode); } finally { guestCreating.delete(key); }
-      },
+      launch: launchGuest,
     }),
     verifyGuest: async ref => { await verifyGuestSession(ref, guestChecks); },
     resumeGuest: ref => resumeGuestSession(ref, {
       ...guestChecks, stop, waitUntilReady: ref => feed.guestRuntime!.waitUntilReady(ref), reapFailure: ref => ownReapFailures.get(refKey(ref)) ?? null,
-      launch: async (ref, mode) => {
-        const key = refKey(ref);
-        guestCreating.add(key);
-        try { return await launch(ref, mode); } finally { guestCreating.delete(key); }
-      },
+      launch: launchGuest,
     }),
     async stopGuestWriters(ref) {
       const key = refKey(ref);

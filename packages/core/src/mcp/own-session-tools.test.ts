@@ -251,7 +251,7 @@ describe('гостевая сессия: инструменты недоступ
   });
 
   it.each([
-    { guestLaunch: { version: 1, copyId: 'copy-test', base: 'a'.repeat(40), trusted: true }, guest: { state: 'shared' } },
+    { guestLaunch: { version: 1, copyId: 'copy-test', base: 'a'.repeat(40), trusted: true }, guest: { state: 'shared' }, origin: 'human', workspace: { kind: 'clone', path: '/synthetic/copy', sha: 'a'.repeat(40), branch: 'parley/guest/copy-test' } },
     { guestLaunch: { version: 1, copyId: 'copy-test', mode: 'here', trusted: true }, guest: { state: 'shared' } },
   ])('доверенный гость получает инструменты как обычная сессия: %j', async (marker) => {
     const map = readStoredMap(project, workId);
