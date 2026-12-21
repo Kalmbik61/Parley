@@ -31,7 +31,7 @@ export function GuestModeChoice({ mode, onMode, copyReason, path, disabled, trus
     {item('copy', text.modeCopy, copyReason !== null)}
     {copyReason !== null ? <p className="pl-6 text-xs text-muted-foreground">{copyReason}</p> : null}
     {item('here', text.modeHere, false)}
-    {mode === 'here' && !trusted ? <p role="note" className="break-all pl-6 text-xs text-muted-foreground">{text.hereWarning(path)}</p> : null}
+    {mode === 'here' ? <p role="note" className="break-all pl-6 text-xs text-muted-foreground">{trusted ? text.hereTrustedNote : text.hereWarning(path)}</p> : null}
   </fieldset>
   <fieldset className="flex min-w-0 flex-col gap-1 text-sm">
     <legend className="sr-only">{text.trustLabel}</legend>
