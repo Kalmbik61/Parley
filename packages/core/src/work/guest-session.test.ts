@@ -151,6 +151,28 @@ it('G26: a resumed round relaunches without repeating the owner preparation; a m
   expect(launch.args.join(' ')).not.toContain('Owner preparation');
 });
 
+it('here: plans the agent in the project folder without a copy; a mixed launch shape is refused', async () => {
+  const options = { ownSandbox: true as const, hookUrl: 'http://127.0.0.1:12345/hooks' };
+  const here: WorkSession = { ...session, guestLaunch: { version: 1, copyId: 'guest-synthetic', mode: 'here' } };
+  delete here.workspace;
+  const launch = await planLaunch(project, workId, here, options);
+  expect(launch.cwd).toBe(project);
+  const prompt = launch.args[launch.args.indexOf('--append-system-prompt') + 1]!;
+  expect(prompt).toContain('Work in this project folder.');
+  expect(prompt).not.toContain('isolated project copy');
+  const codex = await planLaunch(project, workId, { ...here, provider: 'codex', model: 'synthetic-model', effort: 'high' }, options);
+  expect(codex.cwd).toBe(project);
+  // A resumed here round stores its absent workspace as null.
+  expect((await planLaunch(project, workId, { ...here, workspace: null }, options)).cwd).toBe(project);
+  for (const mixed of [
+    { ...session, guestLaunch: { version: 1, copyId: 'guest-synthetic', mode: 'here' } },
+    { ...here, guestLaunch: { version: 1, copyId: 'guest-synthetic', mode: 'here', base: 'a'.repeat(40) } },
+    { ...here, guestLaunch: { version: 1, copyId: 'guest-synthetic', base: 'a'.repeat(40) } },
+    { ...session, guestLaunch: { version: 1, copyId: 'guest-synthetic' } },
+    { ...session, guestLaunch: { version: 1, copyId: 'guest-synthetic', base: 'a'.repeat(40), mode: 'copy' } },
+  ]) await expect(planLaunch(project, workId, mixed as unknown as WorkSession, options)).rejects.toThrow(/cannot restart/);
+});
+
 // ---- G25: матрица допуска провайдеров и ролей гостя (штатный каталог вместо привязки к Claude) ----
 
 const endpoint = (baseUrl = 'https://api.synthetic.example/anthropic'): CustomEndpointRecord => ({

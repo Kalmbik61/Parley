@@ -194,6 +194,9 @@ export function createGuestPreview(options: { gate?: OwnSandboxGate; home?: stri
         throw new HostError('conflict', 'The guest preview is already starting or running');
       if (!Number.isInteger(port) || port < 1024 || port > 65535)
         throw new HostError('bad_request', 'Invalid preview port');
+      // The sandbox profile has no here + preview shape: the owner runs the site from the folder.
+      if (viewMap(ref.projectPath, ref.workId, (map) => map.sessions.find((session) => session.id === ref.sessionId)?.guestLaunch?.mode === 'here'))
+        throw new HostError('conflict', 'In here mode the agent edits your folder directly; run the site from it yourself');
       const clone = guestCopyPath(ref);
       let prepareDone!: () => void;
       const run: Run = {

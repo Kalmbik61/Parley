@@ -263,19 +263,32 @@ it('refuses symlink and hardlink payload replacement and a linked storage direct
   expect(await readFile(outside, 'utf8')).toBe('outside data');
 });
 
-async function attempt() {
+async function attempt(here = false) {
   const copyId = `guest-${randomUUID()}`;
   const directory = path.join(workPaths(ref.projectPath, ref.workId).dir, 'agent-copies', copyId, '1');
-  await mkdir(path.join(directory, 'clone'), { recursive: true });
-  await mkdir(path.join(directory, 'state'));
+  await mkdir(path.join(directory, here ? 'state' : 'clone'), { recursive: true });
+  if (!here) await mkdir(path.join(directory, 'state'));
   await updateMap(ref.projectPath, ref.workId, map => {
     const session = map.sessions.find(value => value.id === ref.sessionId)!;
     session.guest = { state: 'prepared' };
+    if (here) { session.guestLaunch = { version: 1, copyId, mode: 'here' }; return; }
     session.guestLaunch = { version: 1, copyId, base: 'a'.repeat(40) };
     session.workspace = { kind: 'clone', path: path.join(directory, 'clone'), sha: 'a'.repeat(40), branch: `parley/guest/${copyId}` };
   });
   return directory;
 }
+
+it('here: materializes into the attempt without a clone; a here card with a copy workspace is refused', async () => {
+  const directory = await attempt(true);
+  const files = await upload('material', Buffer.from('synthetic material'));
+  const message = await publish(files, ['material']);
+  const [locator] = await files.materialize(message, directory);
+  expect(path.dirname(locator!.path)).toBe(path.join(directory, 'guest-input'));
+  await updateMap(ref.projectPath, ref.workId, map => {
+    map.sessions.find(value => value.id === ref.sessionId)!.workspace = { kind: 'clone', path: path.join(directory, 'clone'), sha: 'a'.repeat(40), branch: 'parley/guest/x' };
+  });
+  await expect(files.materialize(message, directory)).rejects.toThrow('attempt');
+});
 
 it('gives the CLI only Host-named files from a journaled message in its own guest-input', async () => {
   const directory = await attempt();

@@ -1,8 +1,9 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { userInfo } from 'node:os';
+import path from 'node:path';
 import {
   buildRoleCatalog, claudeTokenAdapter, findRunnerBinary, guestProviderGate, guestResumedRelaunch, guestRoleProblem, guestLaunchRole, isClaudeCode, ownCopyKind,
-  ownCopyBlock, feedSupported, OwnLoginError, PROVIDERS, readClaudeToken, resolveRoleChoice, roleId, sessionRole, workSettingsJson,
+  ownCopyBlock, feedSupported, OwnLoginError, PROVIDERS, readClaudeToken, resolveRoleChoice, roleId, sessionRole, workPaths, workSettingsJson,
 } from '@parley/core';
 import { refKey, type GuestAgentStatus, type SessionRef } from '@parley/protocol';
 import {
@@ -81,7 +82,11 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
       return guest === null ? { available: true } : { available: false, reason: guest };
     },
     async prepareLaunch({ ref, session, mode, entry, command, args, env, hookUrl, roleCatalog, providerSessionId }) {
-      if (mode !== 'launch' || session.workspace?.kind !== 'clone' || (!guestResumedRelaunch(ref) && session.lifecycle !== 'pending')) {
+      // Here runs in the project folder; its attempt folder holds the run files a copy keeps beside its clone.
+      const launch = session.guestLaunch;
+      const here = launch?.mode === 'here';
+      if (mode !== 'launch' || (here ? session.workspace != null : session.workspace?.kind !== 'clone')
+        || (!guestResumedRelaunch(ref) && session.lifecycle !== 'pending')) {
         throw guestUnavailable('The guest agent cannot restart or change mode');
       }
       const gate = guestProviderGate(entry);
@@ -148,11 +153,12 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
           for (const value of [openCode.password, Buffer.from(`opencode:${openCode.password}`).toString('base64')]) state.secrets.push(Buffer.from(value));
         }
         const input: OwnSandboxRunInput = {
-          adapter, clonePath: session.workspace.path, projectPath: ref.projectPath,
+          adapter, clonePath: here ? ref.projectPath : session.workspace!.path, projectPath: ref.projectPath,
+          ...(here ? { attemptPath: path.join(workPaths(ref.projectPath, ref.workId).dir, 'agent-copies', launch.copyId, '1') } : {}),
           hostPort: Number(receiver.port),
           inherited: process.env, planEnv,
           cli: command, args: openCode === undefined ? args : ['serve', '--stdio', '--hostname', '127.0.0.1', '--port', String(openCode.port)],
-          ...(subscription ? { token: token! } : {}), guest: { readOnly, ...(openCode === undefined ? {} : { openCodePort: openCode.port }) },
+          ...(subscription ? { token: token! } : {}), guest: { readOnly, ...(here ? { here: true } : {}), ...(openCode === undefined ? {} : { openCodePort: openCode.port }) },
           ...(structured ? { headless: true, logins: options.logins } : {}),
           ...(entry.id === 'qwen' ? { mcp: JSON.stringify({ disableAllHooks: true, mcp: { allowed: [] }, tools: { exclude: ['agent', 'send_message', 'cron_create', 'web_search', 'web_fetch'] }, security: { auth: { selectedType: 'qwen-subscription' } } }) } : {}),
           extraRead: [startupConfig],

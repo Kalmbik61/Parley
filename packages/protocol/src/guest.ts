@@ -133,6 +133,8 @@ const sessionChoice = {
   agent: z.string().min(1).max(4096).optional(),
   model: z.string().max(256).regex(/^(?!-)[^\s]*$/).nullable().optional(),
   effort: z.string().max(128).regex(/^[a-zA-Z0-9_-]*$/).nullable().optional(),
+  /** `here` — the agent works in the project folder without a copy; absent means a copy. */
+  mode: z.enum(['copy', 'here']).optional(),
 };
 export const guestSessionChoiceSchema = z.strictObject(sessionChoice);
 export const guestSessionCreateSchema = z.strictObject({ ...sessionChoice, label: z.string().max(256), prompt: z.string().max(16384).refine(value => new TextEncoder().encode(value).length <= 16384, 'The preparation prompt exceeds 16 KiB') });
@@ -144,7 +146,7 @@ export type GuestSessionChoice = z.infer<typeof guestSessionChoiceSchema>;
 export type GuestSessionCreate = z.infer<typeof guestSessionCreateSchema>;
 export type GuestSessionAvailability = z.infer<typeof guestSessionAvailabilitySchema>;
 
-const guestResultViewSchema = z.strictObject({ state: z.enum(['none', 'capturing', 'recoverable', 'published', 'empty']),
+const guestResultViewSchema = z.strictObject({ state: z.enum(['none', 'capturing', 'recoverable', 'published', 'empty', 'in-place']),
   branch: z.string().min(1).max(256).optional(), error: z.string().min(1).max(256).optional(), cleanup: z.enum(['pending', 'done']).optional() });
 export const guestAgentStatusSchema = z.strictObject({
   state: guestAgentStateSchema,

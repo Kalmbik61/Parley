@@ -245,11 +245,13 @@ export interface DamagedTrial { damaged: true }
 export const isDamagedTrial = (value: SessionTrial | DamagedTrial | undefined): value is DamagedTrial =>
   value !== undefined && 'damaged' in value;
 
-export interface GuestLaunch {
-  version: 1;
-  copyId: string;
-  base: string;
-}
+/**
+ * Host-assigned guest launch. A copy (no `mode`) has a clone with its base commit; `here` has no copy, base or
+ * workspace: the agent works in the project folder, and only the attempt folder `agent-copies/<copyId>/1` exists.
+ */
+export type GuestLaunch =
+  | { version: 1; copyId: string; base: string; mode?: undefined }
+  | { version: 1; copyId: string; mode: 'here'; base?: undefined };
 
 export interface WorkSession {
   /** Host-assigned copy identity; no login data or invitation credentials. */

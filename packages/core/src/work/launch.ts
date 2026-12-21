@@ -361,7 +361,7 @@ async function plan(
   let entry = await entryOf(session.provider);
   if (isGuestSession(session)) {
     // G26: возобновлённый раунд запускает агента повторно; маркер раунда читает сам планировщик.
-    return planGuestLaunch(session, mode, entry, options, guestResumedRelaunch({ projectPath, workId, sessionId: session.id }));
+    return planGuestLaunch(projectPath, session, mode, entry, options, guestResumedRelaunch({ projectPath, workId, sessionId: session.id }));
   }
   const scheduled = session.scheduledAgent === true;
   if (scheduled && (session.origin !== 'board' || session.workspace !== undefined)) {

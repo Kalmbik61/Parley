@@ -464,6 +464,27 @@ it('resumeRound reopens a finished round: old proof and old messages stay closed
   expect(store.state().previousResults).toEqual([]);
 });
 
+it('in-place is a saved result: it needs cleanup, gates resume and work deletion like a published one', async () => {
+  const { store } = setup();
+  const started = store.beginResultCapture('synthetic-copy');
+  expect(store.saveResult({ state: 'in-place', copyPath: started.copyPath! })).toMatchObject({ state: 'in-place', cleanup: 'pending' });
+  // A saved result never moves again.
+  expect(store.saveResult({ state: 'recoverable', copyPath: started.copyPath!, error: 'late' })).toMatchObject({ state: 'in-place' });
+  expect(() => store.resumeRound()).toThrow('guest-result-incomplete');
+  await expect(deleteWorkFiles(project, ref.workId)).rejects.toThrow('guest-result-pending');
+  expect(store.saveResultCleanup('done')).toMatchObject({ state: 'in-place', cleanup: 'done' });
+  store.resumeRound();
+  expect(store.state()).toMatchObject({ state: 'prepared', result: { state: 'none' } });
+  expect(store.state().previousResults.at(-1)).toMatchObject({ state: 'in-place', cleanup: 'done' });
+});
+
+it('a cleaned in-place result lets the workspace be deleted', async () => {
+  const { store } = setup();
+  store.saveResult({ state: 'in-place', copyPath: store.beginResultCapture('synthetic-copy').copyPath! });
+  store.saveResultCleanup('done');
+  await expect(deleteWorkFiles(project, ref.workId)).resolves.not.toThrow();
+});
+
 it('revoke cancels queued owner and guest work; close refuses all writes and preserves history', () => {
   const { store } = setup();
   const privateOwner = store.append(ownerMessage('private-owner', true));

@@ -4,10 +4,10 @@ import { constants, writeFileSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  createGuestStore, createPendingSession, deleteSession, findGuestSession, readMap, registerPreparedGuestSession,
+  createGuestStore, createPendingSession, deleteSession, findGuestSession, guestLaunchShapeOk, readMap, registerPreparedGuestSession,
   sessionRole, updateMap, workPaths,
 } from '@parley/core';
-import type { GuestSessionRef, ProviderEntry, ResolvedRoleChoice, RoleCatalog, WorkMap, WorkSession } from '@parley/core';
+import type { GuestLaunch, GuestSessionRef, ProviderEntry, ResolvedRoleChoice, RoleCatalog, WorkMap, WorkSession } from '@parley/core';
 import { guestSessionChoiceSchema, guestSessionCreateSchema } from '@parley/protocol';
 import type { GuestAgentStatus, GuestSessionAvailability, GuestSessionChoice, GuestSessionCreate, SessionRef } from '@parley/protocol';
 import { checkCopySource, makeCopy, removeCopy } from '../agents-copy/own-copy.js';
@@ -57,7 +57,8 @@ const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12
 const identity = new RegExp(`^${uuid}$`);
 const preparedFields = (session: WorkSession) => ({
   provider: session.provider, role: session.role, agent: session.agent, model: session.model, effort: session.effort,
-  task: session.task, guestLaunch: session.guestLaunch, workspace: session.workspace,
+  // A resumed here round stores its absent workspace as JSON null: both spellings hash the same.
+  task: session.task, guestLaunch: session.guestLaunch, workspace: session.workspace ?? undefined,
 });
 const preparationHash = (session: WorkSession) => createHash('sha256').update(JSON.stringify(preparedFields(session))).digest('hex');
 
@@ -94,15 +95,15 @@ export async function verifyPreparedGuestRecovery(target: SessionRef, instanceId
   const session = map.sessions.find(s => s.id === target.sessionId);
   const launch = session?.guestLaunch;
   if (!session?.guest || session.worktree != null || launch?.version !== 1 || !new RegExp(`^guest-${uuid}$`).test(launch.copyId)
-    || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(launch.base) || session.workspace?.kind !== 'clone'
-    || session.workspace.sha !== launch.base) throw guestUnavailable('Invalid guest preparation');
+    || !guestLaunchShapeOk(session)) throw guestUnavailable('Invalid guest preparation');
   const root = workPaths(target.projectPath, target.workId).dir;
   const record = path.join(root, 'agent-copies', launch.copyId);
   const attempt = path.join(record, '1');
   const clone = path.join(attempt, 'clone');
   const gitDir = path.join(record, 'engine.git');
-  if (session.workspace.path !== clone || session.workspace.branch !== `parley/guest/${launch.copyId}`) throw guestUnavailable('The guest preparation copy does not match');
-  await recoveryDirectory(gitDir);
+  const here = launch.mode === 'here';
+  if (!here && (session.workspace?.kind !== 'clone' || session.workspace.path !== clone || session.workspace.branch !== `parley/guest/${launch.copyId}`)) throw guestUnavailable('The guest preparation copy does not match');
+  await recoveryDirectory(here ? record : gitDir);
   const receipt = JSON.parse(await regularFile(path.join(record, preparationFile))) as {
     version: number; ref: GuestSessionRef; sessionHash: string;
   };
@@ -110,6 +111,15 @@ export async function verifyPreparedGuestRecovery(target: SessionRef, instanceId
     || receipt.ref.projectPath !== target.projectPath || receipt.ref.workId !== target.workId || receipt.ref.sessionId !== target.sessionId
     || instanceId !== undefined && receipt.ref.instanceId !== instanceId
     || receipt.sessionHash !== preparationHash(session)) throw guestUnavailable('The guest preparation receipt does not match');
+  if (launch.mode === 'here') {
+    // No copy, engine or base: the receipt and the attempt folder are the whole preparation.
+    if (!terminal) {
+      await recoveryDirectory(attempt);
+      try { await recoveryDirectory(path.join(attempt, 'state')); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    }
+    return { ref: receipt.ref, session, attempt };
+  }
   await privateGitTree(gitDir);
   // Do not use the clone's Git configuration or inherit Git variables from the Host environment.
   const git = (args: string[], input?: string) => new Promise<string>((resolve, reject) => {
@@ -164,13 +174,29 @@ export async function guestAvailability(raw: GuestSessionChoice, checks: GuestSe
     guestRole(choice);
     const map = await readMap(choice.projectPath, choice.workId);
     if (map.work.status === 'archived') throw guestUnavailable('The workspace is archived');
-    const baseCommit = await checkCopySource({ projectPath: choice.projectPath, root: workPaths(choice.projectPath, choice.workId).dir });
+    // Here works in the folder itself: no copy source and no base to report.
+    const baseCommit = choice.mode === 'here' ? undefined : await checkCopySource({ projectPath: choice.projectPath, root: workPaths(choice.projectPath, choice.workId).dir });
     await checks.check(choice, 'create');
-    return { available: true, baseCommit };
+    return { available: true, ...(baseCommit === undefined ? {} : { baseCommit }) };
   } catch (error) {
     const reason = error instanceof HostError && typeof error.data?.reason === 'string' ? error.data.reason : error instanceof Error ? error.message : 'The guest profile is unavailable';
     return { available: false, reason };
   }
+}
+/**
+ * The attempt of a new round: a copy gets its clone from `base` (HEAD by default); here gets only the empty attempt
+ * folder, without a workspace, because the agent works in the project folder.
+ */
+async function prepareAttempt(projectPath: string, root: string, copyRoot: string, here: boolean, base?: string)
+  : Promise<{ guestLaunch: GuestLaunch; workspace?: NonNullable<WorkSession['workspace']> }> {
+  const copyId = path.basename(copyRoot);
+  if (here) {
+    await mkdir(path.join(copyRoot, '1'), { mode: 0o700 });
+    return { guestLaunch: { version: 1, copyId, mode: 'here' } };
+  }
+  const copy = await makeCopy({ projectPath, root, recordId: copyId, attempt: 1, ...(base === undefined ? {} : { base }) });
+  return { guestLaunch: { version: 1, copyId, base: copy.base },
+    workspace: { kind: 'clone', path: copy.clonePath, sha: copy.base, branch: `parley/guest/${copyId}` } };
 }
 /** Host alone assigns the copy identity, base and workspace. No existing session can enter this path. */
 export async function createGuestSession(raw: GuestSessionCreate, deps: GuestSessionChecks & {
@@ -195,19 +221,19 @@ export async function createGuestSession(raw: GuestSessionCreate, deps: GuestSes
     if (!(await lstat(path.join(root, 'agent-copies'))).isDirectory()) throw guestUnavailable('The guest copy root is unavailable');
     await mkdir(copyRoot);
     ownsCopy = true;
-    const copy = await makeCopy({ projectPath: input.projectPath, root, recordId: copyId, attempt: 1 });
+    const copy = await prepareAttempt(input.projectPath, root, copyRoot, choice.mode === 'here');
     await deps.check(choice, 'create');
     const sessionId = await createPendingSession(input.projectPath, input.workId, {
       provider: input.provider, label, task: prompt, role: guestRole(choice),
       ...(input.model === undefined ? {} : { model: input.model }),
       ...(input.effort === undefined ? {} : { effort: input.effort }),
-      workspace: { kind: 'clone', path: copy.clonePath, sha: copy.base, branch: `parley/guest/${copyId}` },
+      ...(copy.workspace === undefined ? {} : { workspace: copy.workspace }),
     }, (map, id) => {
       if (map.work.status === 'archived') throw guestUnavailable('The workspace is archived');
       ref = { projectPath: input.projectPath, workId: input.workId, sessionId: id };
       const session = map.sessions.find(s => s.id === id)!;
       session.guest = { state: 'prepared' };
-      session.guestLaunch = { version: 1, copyId, base: copy.base };
+      session.guestLaunch = copy.guestLaunch;
       writeFileSync(path.join(copyRoot, preparationFile), JSON.stringify({ version: 1, ref: { ...ref, instanceId }, sessionHash: preparationHash(session) }), { flag: 'wx', mode: 0o600 });
     });
     ref = { projectPath: input.projectPath, workId: input.workId, sessionId };
@@ -262,16 +288,18 @@ export async function verifyGuestSession(ref: SessionRef, deps: GuestSessionChec
   const launch = session?.guestLaunch;
   if (map.work.status === 'archived' || !session?.guest || session.lifecycle === 'closed'
     || ['revoked', 'closed'].includes(session.guest.state) || launch?.version !== 1
-    || !/^guest-[0-9a-f-]{36}$/.test(launch.copyId) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(launch.base)
-    || session.workspace?.kind !== 'clone' || session.workspace.sha !== launch.base
+    || !/^guest-[0-9a-f-]{36}$/.test(launch.copyId) || !guestLaunchShapeOk(session)
     || session.worktree != null || registered && !findGuestSession(ref)) throw guestUnavailable('The isolated guest session is not prepared');
   const root = workPaths(ref.projectPath, ref.workId).dir;
   const clone = path.join(root, 'agent-copies', launch.copyId, '1', 'clone');
-  if (session.workspace.path !== clone || session.workspace.branch !== `parley/guest/${launch.copyId}`) throw guestUnavailable('The guest copy does not match this session');
-  for (const dir of ['agent-copies', `agent-copies/${launch.copyId}`, `agent-copies/${launch.copyId}/1`, `agent-copies/${launch.copyId}/1/clone`]) {
+  const here = launch.mode === 'here';
+  if (!here && (session.workspace?.kind !== 'clone' || session.workspace.path !== clone || session.workspace.branch !== `parley/guest/${launch.copyId}`)) throw guestUnavailable('The guest copy does not match this session');
+  // Here has no clone: the attempt folder is the deepest Host-owned directory.
+  const deepest = here ? `agent-copies/${launch.copyId}/1` : `agent-copies/${launch.copyId}/1/clone`;
+  for (const dir of ['agent-copies', `agent-copies/${launch.copyId}`, `agent-copies/${launch.copyId}/1`, ...(here ? [] : [deepest])]) {
     if (!(await lstat(path.join(root, dir))).isDirectory()) throw guestUnavailable('The guest copy is unavailable');
   }
-  if (await realpath(clone) !== path.join(await realpath(root), 'agent-copies', launch.copyId, '1', 'clone')) throw guestUnavailable('The guest copy was replaced');
+  if (await realpath(path.join(root, deepest)) !== path.join(await realpath(root), deepest)) throw guestUnavailable('The guest copy was replaced');
   await deps.check(guestChoice(ref, session), phase);
   const latest = await readMap(ref.projectPath, ref.workId);
   const current = latest.sessions.find(s => s.id === ref.sessionId);
@@ -299,20 +327,21 @@ export async function resumeGuestSession(target: SessionRef, deps: GuestSessionC
   if (!prepared) throw guestUnavailable('The guest session is not prepared');
   const store = createGuestStore(prepared);
   const snapshot = store.state();
-  if (snapshot.state !== 'closed' || !['published', 'empty'].includes(snapshot.result.state) || snapshot.result.cleanup !== 'done') {
+  if (snapshot.state !== 'closed' || !['published', 'empty', 'in-place'].includes(snapshot.result.state) || snapshot.result.cleanup !== 'done') {
     throw guestUnavailable('Finish and preserve the guest result before resuming it');
   }
   const map = await readMap(target.projectPath, target.workId);
   const session = map.sessions.find(s => s.id === target.sessionId);
   const launch = session?.guestLaunch;
   if (map.work.status === 'archived' || !session?.guest || session.guest.state !== 'closed' || session.lifecycle === 'closed'
-    || launch?.version !== 1 || !/^guest-[0-9a-f-]{36}$/.test(launch.copyId) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(launch.base)
-    || session.workspace?.kind !== 'clone' || session.workspace.sha !== launch.base || session.worktree != null
+    || launch?.version !== 1 || !/^guest-[0-9a-f-]{36}$/.test(launch.copyId) || !guestLaunchShapeOk(session)
+    // Only here finishes in place, and here never captures a copy.
+    || (launch.mode === 'here') !== (snapshot.result.state === 'in-place') || session.worktree != null
     || deps.live(target) || deps.reapFailure(target) !== null) {
     throw guestUnavailable('The finished guest session cannot be resumed');
   }
   const result = snapshot.result;
-  const base = result.state === 'published' && result.commit ? result.commit : launch.base;
+  const base = launch.mode === 'here' ? undefined : result.state === 'published' && result.commit ? result.commit : launch.base;
   const root = workPaths(target.projectPath, target.workId).dir;
   const copyId = `guest-${randomUUID()}`;
   const copyRoot = path.join(root, 'agent-copies', copyId);
@@ -329,14 +358,12 @@ export async function resumeGuestSession(target: SessionRef, deps: GuestSessionC
     if (!(await lstat(path.join(root, 'agent-copies'))).isDirectory()) throw guestUnavailable('The guest copy root is unavailable');
     await mkdir(copyRoot);
     ownsCopy = true;
-    const copy = await makeCopy({ projectPath: target.projectPath, root, recordId: copyId, attempt: 1, base });
-    const guestLaunch = { version: 1 as const, copyId, base: copy.base };
-    const workspace = { kind: 'clone' as const, path: copy.clonePath, sha: copy.base, branch: `parley/guest/${copyId}` };
+    const { guestLaunch, workspace } = await prepareAttempt(target.projectPath, root, copyRoot, launch.mode === 'here', base);
     writeFileSync(path.join(copyRoot, preparationFile), JSON.stringify({
-      version: 1, ref: prepared, sessionHash: preparationHash({ ...session, guestLaunch, workspace }),
+      version: 1, ref: prepared, sessionHash: preparationHash({ ...session, guestLaunch, ...(workspace === undefined ? {} : { workspace }) }),
     }), { flag: 'wx', mode: 0o600 });
     // The copy and the durable round checkpoint change in the same SQLite transaction.
-    store.resumeRound(token, { guestLaunch, workspace });
+    store.resumeRound(token, { guestLaunch, ...(workspace === undefined ? {} : { workspace }) });
     resumed = true;
     await verifyGuestSession(target, deps, 'launch', false);
     if (deps.live(target)) throw guestUnavailable('Another isolated agent is already running');

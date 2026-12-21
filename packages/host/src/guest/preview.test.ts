@@ -372,6 +372,22 @@ it('refuses an occupied port and refuses owner dependency links outside node_mod
   expect(await readFile(path.join(project, 'owner-secret'), 'utf8')).toBe('synthetic-owner-secret');
 });
 
+it('here: refuses preview because the agent edits the owner folder directly', async () => {
+  const here = await createGuestSession(
+    { projectPath: project, workId: ref.workId, provider: 'claude', role: null, label: 'Here', prompt: '', mode: 'here' },
+    {
+      check: async () => {}, live: () => true, ready: () => true, stop: async () => {}, reapFailure: () => null, waitUntilReady: async () => {},
+      launch: async (target) => {
+        await updateMap(project, ref.workId, (map) => { transitionSession(map, target.sessionId, 'active'); });
+        return 'started';
+      },
+    },
+  );
+  await expect(preview.start(here, port)).rejects.toMatchObject({ code: 'conflict', message: 'In here mode the agent edits your folder directly; run the site from it yourself' });
+  expect(preview.status(here)).toEqual({ state: 'stopped' });
+  expect(await preview.stop(here)).toEqual({ state: 'stopped' });
+});
+
 it('refuses preview launch after revoke and while a lifecycle operation owns the session', async () => {
   const store = createGuestStore(findGuestSession(ref)!);
   const token = store.claimOperation('finish');

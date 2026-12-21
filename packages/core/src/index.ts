@@ -753,7 +753,7 @@ export {
   writeWorkSettings,
 } from './work/settings-file.js';
 export { isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
-export { isGuestSession, guestProviderGate, guestProviderProblem, guestResumedRelaunch, guestRoleProblem, guestLaunchRole } from './work/guest-session.js';
+export { isGuestSession, guestLaunchShapeOk, guestProviderGate, guestProviderProblem, guestResumedRelaunch, guestRoleProblem, guestLaunchRole } from './work/guest-session.js';
 export {
   OWN_SANDBOX_PREFLIGHT_EXIT,
   OWN_SANDBOX_PROFILE_VERSION,
@@ -911,6 +911,7 @@ export type {
   WorktreeSeed,
   CloneWorkspace,
   ArtifactsWorkspace,
+  GuestLaunch,
 } from './work/types.js';
 
 export { createParleyMd, ensureParleyMd, readGlobalParleyMd } from './work/parley-md.js';

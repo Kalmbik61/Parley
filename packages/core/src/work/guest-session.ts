@@ -29,6 +29,18 @@ export function guestResumedRelaunch(target: GuestSessionTarget): boolean {
   return state.state === 'prepared' && state.roundSeq !== null;
 }
 
+const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/**
+ * The launch matches its mode: a copy has a base and a clone workspace, `here` has neither. A `null` workspace comes
+ * from a resumed here round. Callers check the copy identity and the worktree themselves.
+ */
+export function guestLaunchShapeOk(session: Pick<WorkSession, 'guestLaunch' | 'workspace'>): boolean {
+  const launch = session.guestLaunch;
+  if (launch?.version !== 1) return false;
+  if (launch.mode === 'here') return launch.base === undefined && session.workspace == null;
+  return launch.mode === undefined && commitPattern.test(launch.base) && session.workspace?.kind === 'clone' && session.workspace.sha === launch.base;
+}
+
 /** Presence, including a damaged marker, never falls back to an unrestricted launch. */
 export const isGuestSession = (session: Pick<WorkSession, 'guest' | 'guestLaunch'>): boolean =>
   session.guest !== undefined || session.guestLaunch !== undefined;
@@ -146,11 +158,13 @@ const CODEX_GUEST_TEMPLATE: readonly string[] = [
 ];
 
 /** The ordinary Chat/PTy receives only this role, the owner prompt and authenticated HTTP hooks.
- * `relaunch` (G26): a resumed round starts the agent again without repeating the owner preparation. */
-export async function planGuestLaunch(session: WorkSession,
+ * `relaunch` (G26): a resumed round starts the agent again without repeating the owner preparation.
+ * A `here` session has no copy: the agent works in `projectPath` itself. */
+export async function planGuestLaunch(projectPath: string, session: WorkSession,
   mode: 'launch' | 'resume' | 'new', entry: ProviderEntry, options: LaunchOptions, relaunch = false): Promise<LaunchPlan> {
+  const here = session.guestLaunch?.mode === 'here';
   if (mode !== 'launch' || (!relaunch && session.lifecycle !== 'pending') || options.ownSandbox !== true
-    || session.guest?.state !== 'prepared' || session.guestLaunch?.version !== 1 || session.workspace?.kind !== 'clone'
+    || session.guest?.state !== 'prepared' || !guestLaunchShapeOk(session)
     || session.worktree != null || options.forkFrom !== undefined || options.prompt !== undefined || options.handover !== undefined
     || options.model !== undefined && options.model !== session.model || options.effort !== undefined && options.effort !== session.effort) {
     throw new Error('The guest agent cannot restart, change mode or replace its saved launch choice');
@@ -162,21 +176,23 @@ export async function planGuestLaunch(session: WorkSession,
   const { role, agents } = await guestLaunchRole(resolved);
   if (options.hookUrl === undefined) throw new Error('Guest Chat needs its authenticated hook receiver');
   if (role.effort !== null && !EFFORT_TOKEN.test(role.effort)) throw new Error('Invalid guest role effort');
+  const cwd = here ? projectPath : session.workspace!.path;
+  const where = here ? 'Work in this project folder.' : 'Work only in this isolated project copy.';
   if (entry.id === 'codex') {
-    const instructions = `${role.roleText}\n\nWork only in this isolated project copy. Reply in this chat; Parley tools and other sessions are unavailable.`;
+    const instructions = `${role.roleText}\n\n${where} Reply in this chat; Parley tools and other sessions are unavailable.`;
     const args = substituteArgs(CODEX_GUEST_TEMPLATE, {
       approvals: codexPolicyArgs(role, 'terminal'),
-      trust: trustArgs({ project: session.workspace.path, cwd: session.workspace.path }),
+      trust: trustArgs({ project: cwd, cwd }),
       developerInstructions: developerInstructions(instructions),
       ...(role.model === null ? {} : { model: role.model }),
       ...(role.effort === null ? {} : { effort: role.effort }),
       ...(relaunch || session.task === '' ? {} : { prompt: `Owner preparation:\n${session.task}` }),
     });
-    return { command: entry.runner.command, cwd: session.workspace.path, providerSessionId: randomUUID(), warnings: [],
+    return { command: entry.runner.command, cwd, providerSessionId: randomUUID(), warnings: [],
       args, env: { PARLEY_SESSION_ID: session.id, PARLEY_SKILL_NAVIGATOR: '0' } };
   }
   if (ownCopyKind(entry) === 'shared' || entry.id === 'opencode' || entry.id === 'grok') {
-    return { command: entry.runner.command, cwd: session.workspace.path, providerSessionId: randomUUID(), warnings: [],
+    return { command: entry.runner.command, cwd, providerSessionId: randomUUID(), warnings: [],
       args: entry.id === 'kimi' ? ['--skills-dir', '/var/empty', 'acp']
         : entry.id === 'opencode' ? ['serve', '--stdio', '--hostname', '127.0.0.1'] : entry.id === 'grok' ? [...GROK_ACP_ARGS] : ['--acp'],
       env: { PARLEY_SESSION_ID: session.id, PARLEY_SKILL_NAVIGATOR: '0' } };
@@ -184,12 +200,12 @@ export async function planGuestLaunch(session: WorkSession,
   const settings = workSettingsJson({ guest: { readOnly: role.readOnly }, hookUrl: options.hookUrl, hookTokenEnv: gate.hookTokenEnv });
   const providerSessionId = randomUUID();
   return {
-    command: entry.runner.command, cwd: session.workspace.path, providerSessionId, warnings: [],
+    command: entry.runner.command, cwd, providerSessionId, warnings: [],
     args: ['--session-id', providerSessionId, '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
       '--settings', settings, '--permission-mode', 'default', '--tools', 'Read,Grep,Glob,Bash,Edit,Write,NotebookEdit,AskUserQuestion',
       ...(role.readOnly ? ['--disallowedTools', 'Edit,Write,NotebookEdit'] : []),
       ...(agents === undefined ? [] : ['--agents', agents, '--agent', role.nativeAgent!]),
-      '--append-system-prompt', `${role.roleText}\n\nWork only in this isolated project copy. Reply in this chat; Parley tools and other sessions are unavailable.`,
+      '--append-system-prompt', `${role.roleText}\n\n${where} Reply in this chat; Parley tools and other sessions are unavailable.`,
       ...(role.model === null ? [] : ['--model', role.model]), ...(role.effort === null ? [] : ['--effort', role.effort]),
       ...(relaunch || session.task === '' ? [] : ['--', `Owner preparation:\n${session.task}`])],
     env: { PARLEY_SESSION_ID: session.id, PARLEY_SKILL_NAVIGATOR: '0' },
