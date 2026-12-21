@@ -218,6 +218,11 @@ describe('guestProviderWithoutPty', () => {
     expect(guestProviderWithoutPty('opencode', 'opencode')).toBe(true);
     expect(guestProviderWithoutPty('custom-x', null)).toBe(true);
   });
+  it('a trusted guest has a PTY with every vendor', () => {
+    for (const [id, family] of [['kimi', null], ['qwen', 'qwen'], ['opencode', 'opencode'], ['grok', null], ['custom-x', null]] as const) {
+      expect(guestProviderWithoutPty(id, family, true)).toBe(false);
+    }
+  });
 });
 
 describe('sessionStartedOrUnknown', () => {

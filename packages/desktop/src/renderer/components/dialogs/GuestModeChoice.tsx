@@ -17,18 +17,26 @@ export async function checkGuestModes(
   return { copy, selected: mode === 'copy' ? copy : await availability(withGuestMode(choice, 'here')) };
 }
 
-export function GuestModeChoice({ mode, onMode, copyReason, path, disabled }: {
+export function GuestModeChoice({ mode, onMode, copyReason, path, disabled, trusted, onTrusted }: {
   mode: GuestMode; onMode: (mode: GuestMode) => void; copyReason: string | null; path: string; disabled?: boolean;
+  trusted: boolean; onTrusted: (trusted: boolean) => void;
 }): JSX.Element {
   const name = useId();
+  const trustName = useId();
   const text = S.guestAccess;
   const item = (value: GuestMode, label: string, off: boolean): JSX.Element =>
     <label className="flex items-center gap-2"><input type="radio" name={name} value={value} checked={mode === value} disabled={disabled === true || off} onChange={() => onMode(value)} />{label}</label>;
-  return <fieldset className="flex min-w-0 flex-col gap-1 text-sm">
+  return <><fieldset className="flex min-w-0 flex-col gap-1 text-sm">
     <legend className="sr-only">{text.modeLabel}</legend>
     {item('copy', text.modeCopy, copyReason !== null)}
     {copyReason !== null ? <p className="pl-6 text-xs text-muted-foreground">{copyReason}</p> : null}
     {item('here', text.modeHere, false)}
-    {mode === 'here' ? <p role="note" className="break-all pl-6 text-xs text-muted-foreground">{text.hereWarning(path)}</p> : null}
-  </fieldset>;
+    {mode === 'here' && !trusted ? <p role="note" className="break-all pl-6 text-xs text-muted-foreground">{text.hereWarning(path)}</p> : null}
+  </fieldset>
+  <fieldset className="flex min-w-0 flex-col gap-1 text-sm">
+    <legend className="sr-only">{text.trustLabel}</legend>
+    {([[false, text.trustSandbox], [true, text.trustTrusted]] as const).map(([value, label]) =>
+      <label key={String(value)} className="flex items-center gap-2"><input type="radio" name={trustName} checked={trusted === value} disabled={disabled === true} onChange={() => onTrusted(value)} />{label}</label>)}
+    {trusted ? <p role="note" className="pl-6 text-xs text-destructive">{text.trustedWarning}</p> : null}
+  </fieldset></>;
 }

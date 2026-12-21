@@ -74,8 +74,8 @@ function RemoteAccessNotice({ reason, onOpenSettings }: { reason: string | null;
 }
 
 /** The URL lives only in this dialog's state; dismissing also discards late IPC responses. */
-function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddress, onOpenSettings, onClose, onCloseAutoFocus }: {
-  sessionRef: SessionRef; replace: boolean; prior: InviteStatus | null; remoteReason: string | null; relayAddress: string | null | undefined; onOpenSettings?: (() => void) | undefined; onClose(): void; onCloseAutoFocus(event: Event): void;
+function InvitationDialog({ sessionRef, trusted, replace, prior, remoteReason, relayAddress, onOpenSettings, onClose, onCloseAutoFocus }: {
+  sessionRef: SessionRef; trusted: boolean; replace: boolean; prior: InviteStatus | null; remoteReason: string | null; relayAddress: string | null | undefined; onOpenSettings?: (() => void) | undefined; onClose(): void; onCloseAutoFocus(event: Event): void;
 }): JSX.Element {
   const text = S.guestAccess;
   const id = useId();
@@ -230,7 +230,7 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddre
             {([
               ['chat', text.chatOnly, MessageSquare],
               ['ready', text.readySite, Globe],
-              ['copy', text.copySite, Server],
+              ...(trusted ? [] : [['copy', text.copySite, Server] as const]),
             ] as const).map(([value, label, Icon]) => <label key={value} className="relative flex min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-border p-2 pr-6 text-sm transition-colors hover:bg-accent focus-within:ring-2 focus-within:ring-primary/50 has-[:checked]:border-primary/50 has-[:checked]:bg-primary/10 has-[:checked]:text-primary has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 sm:flex-col sm:justify-start sm:px-2 sm:text-center">
               <input className="absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed" type="radio" name={`${id}-site`} value={value} checked={siteMode === value} disabled={busy || (value !== 'chat' && !browserAvailable)} onChange={() => changeSiteMode(value)} />
               <Icon className="size-4 shrink-0" aria-hidden="true" />
@@ -242,7 +242,7 @@ function InvitationDialog({ sessionRef, replace, prior, remoteReason, relayAddre
         {!browserAvailable ? <p className="text-xs text-muted-foreground">{text.noBrowser}</p> : null}
         {siteMode === 'ready' ? <>
           <label htmlFor={`${id}-start`}>{text.startUrl}<Input id={`${id}-start`} type="url" value={startUrl} disabled={busy || !browserAvailable} onChange={event => setStartUrl(event.target.value)} placeholder="http://localhost:3000" /></label>
-          <p className="text-xs text-muted-foreground">{text.readyHelp}</p>
+          <p className="text-xs text-muted-foreground">{trusted ? text.readyHelpTrusted : text.readyHelp}</p>
           <details className="group min-w-0">
             <summary className="flex w-fit cursor-pointer items-center gap-1 text-sm text-muted-foreground"><ChevronDown className="size-3.5 group-open:rotate-180" aria-hidden="true" />{text.advanced}</summary>
             <div className="space-y-2 pt-2">
@@ -294,6 +294,7 @@ export function GuestAccessBar({ sessionRef, onOpenSettings, ownerStatus, onStat
   const status = controlled ? ownerStatus : localStatus;
   const source = useRef({ ownerStatus, onStatusChange });
   source.current = { ownerStatus, onStatusChange };
+  const trusted = status?.trusted === true || session?.guestLaunch?.trusted === true;
   const [invitation, setInvitation] = useState<InviteStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -371,7 +372,7 @@ export function GuestAccessBar({ sessionRef, onOpenSettings, ownerStatus, onStat
       {!closed && status ? <Button size="icon-xs" variant="ghost" aria-label={text.revoke} title={text.revoke} disabled={busy || error !== null} onClick={() => void act('revoke')}><UserX className="size-3.5" aria-hidden="true" /></Button> : null}
       <Button ref={refreshButton} size="icon-xs" variant="ghost" aria-label={text.refresh} title={text.refresh} disabled={busy} onClick={() => void refresh()}><RefreshCw className="size-3.5" aria-hidden="true" /></Button>
     </div>
-    <p className="text-muted-foreground">{closed ? text.private : shared ? text.privacy : text.preparation}</p>
+    <p className="text-muted-foreground">{closed ? text.private : shared ? (trusted ? text.privacyTrusted : text.privacy) : text.preparation}</p>
     <details className="group min-w-0" onToggle={event => setShowPreview(event.currentTarget.open)}>
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden"><ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />{text.details}</summary>
       <dl className="flex min-w-0 flex-col gap-1 break-words py-2">
@@ -389,13 +390,14 @@ export function GuestAccessBar({ sessionRef, onOpenSettings, ownerStatus, onStat
     {status && !closed && !status.continuation.available ? <p role="status">{text.continuationUnavailable}</p> : null}
     {error ? <p role="alert">{error}</p> : null}
     {!closed ? <RemoteAccessNotice reason={remoteReason} onOpenSettings={onOpenSettings} /> : null}
-    {dialog === null ? null : <InvitationDialog key={`${ref.sessionId}-${dialog}`} sessionRef={ref} replace={dialog === 'replace'} prior={invitation} remoteReason={remoteReason} relayAddress={relayAddress} onOpenSettings={onOpenSettings} onClose={() => { setDialog(null); void refresh(); }} onCloseAutoFocus={event => { event.preventDefault(); (invitationButton.current ?? refreshButton.current)?.focus(); }} />}
+    {dialog === null ? null : <InvitationDialog key={`${ref.sessionId}-${dialog}`} sessionRef={ref} trusted={trusted} replace={dialog === 'replace'} prior={invitation} remoteReason={remoteReason} relayAddress={relayAddress} onOpenSettings={onOpenSettings} onClose={() => { setDialog(null); void refresh(); }} onCloseAutoFocus={event => { event.preventDefault(); (invitationButton.current ?? refreshButton.current)?.focus(); }} />}
   </section>;
 }
 
 export function GuestAccessDialog({ sessionRef, onOpenChange, onCloseAutoFocus }: { sessionRef: SessionRef; onOpenChange(open: boolean): void; onCloseAutoFocus?(event: Event): void }): JSX.Element {
+  const trusted = useGuestSession(sessionRef)?.guestLaunch?.trusted === true;
   return <Dialog open onOpenChange={onOpenChange}><DialogContent onCloseAutoFocus={onCloseAutoFocus} className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
-    <DialogTitle className="flex items-center gap-2 pr-6"><Users className="size-5 shrink-0" aria-hidden="true" />{S.guestAccess.title}</DialogTitle><DialogDescription>{S.guestAccess.privacy}</DialogDescription>
+    <DialogTitle className="flex items-center gap-2 pr-6"><Users className="size-5 shrink-0" aria-hidden="true" />{S.guestAccess.title}</DialogTitle><DialogDescription>{trusted ? S.guestAccess.privacyTrusted : S.guestAccess.privacy}</DialogDescription>
     <GuestAccessBar sessionRef={sessionRef} onOpenSettings={() => onOpenChange(false)} />
     <DialogFooter><DialogClose asChild><Button variant="outline">{S.common.close}</Button></DialogClose></DialogFooter>
   </DialogContent></Dialog>;
@@ -421,6 +423,7 @@ export function GuestCreateDialog({ bridge, work, onOpenChange, onCloseAutoFocus
   const [prompt, setPrompt] = useState('');
   const [availability, setAvailability] = useState<GuestSessionAvailability | null>(null);
   const [mode, setMode] = useState<GuestMode>('copy');
+  const [trusted, setTrusted] = useState(false);
   const [copyReason, setCopyReason] = useState<string | null>(null);
   const modeTouched = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -434,6 +437,7 @@ export function GuestCreateDialog({ bridge, work, onOpenChange, onCloseAutoFocus
     ...(row.role === null ? { role: null } : { role: { source: roleSource(env, row), name: row.role.slice(row.role.indexOf(':') + 1) } }),
     ...(row.modelTouched ? { model: chosenModel(row, info) } : {}),
     ...(row.effortTouched ? { effort: chosenEffort(row, info) } : {}),
+    ...(trusted ? { trusted: true as const } : {}),
   };
   const choiceKey = JSON.stringify(choice) + mode;
   const choiceRef = useRef(choice);
@@ -474,14 +478,14 @@ export function GuestCreateDialog({ bridge, work, onOpenChange, onCloseAutoFocus
     finally { submitting.current = false; if (live.current) setBusy(false); }
   };
   return <Dialog open onOpenChange={open => { if (!open) close(); }}><DialogContent onCloseAutoFocus={onCloseAutoFocus} className="max-h-[85vh] sm:max-w-2xl">
-    <DialogTitle className="flex items-center gap-2 pr-6"><Lock className="size-5 shrink-0" aria-hidden="true" />{text.title}</DialogTitle><DialogDescription>{text.privacy}</DialogDescription>
+    <DialogTitle className="flex items-center gap-2 pr-6"><Lock className="size-5 shrink-0" aria-hidden="true" />{text.title}</DialogTitle><DialogDescription>{trusted ? text.privacyTrusted : text.privacy}</DialogDescription>
     {created ? <>
       <div className="min-h-0 min-w-0 overflow-y-auto"><GuestAccessBar sessionRef={created} onOpenSettings={close} /></div>
       <DialogFooter><Button onClick={() => { openWhenListed(created.projectPath, created.workId, { kind: 'session', sessionId: created.sessionId }, pending.current); onOpenChange(false); }}><MessageSquare className="size-4" aria-hidden="true" />{text.openChat}</Button></DialogFooter>
     </> : <><form id={`${id}-create`} className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto" onSubmit={event => { event.preventDefault(); void submit(); }}>
       <RemoteAccessNotice reason={remoteReason} onOpenSettings={close} />
       <TooltipProvider><AgentRowsEditor guestLayout agents={agents} env={env} results={{}} lead={null} showRowWorktree={false} worktreeAvailable={false} worktree={false} busy={busy} groupLocked={busy} minRows={1} maxRows={1} providerCard={providerCard} onProviderCard={setProviderCard} reloadProviders={reloadProviders} onLead={() => {}} onUpdate={updateAgent} onRemove={removeAgent} onAdd={addAgent} onClearError={() => setError(null)} /></TooltipProvider>
-      <GuestModeChoice mode={mode} copyReason={copyReason} path={work.projectPath} disabled={busy} onMode={next => { modeTouched.current = true; setMode(next); }} />
+      <GuestModeChoice mode={mode} copyReason={copyReason} path={work.projectPath} disabled={busy} trusted={trusted} onTrusted={setTrusted} onMode={next => { modeTouched.current = true; setMode(next); }} />
       <p className="break-all text-xs">{text.role}: {role?.name ?? text.defaultRole} · {role?.readOnly ? text.readOnly : text.writable}</p>
       <details className="group min-w-0 text-xs">
         <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden"><ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />{text.details}</summary>

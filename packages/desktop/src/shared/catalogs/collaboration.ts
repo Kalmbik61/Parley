@@ -4,6 +4,10 @@ import { ruCount, ruNumber, type LocalizedMessages } from './desktop-messages.js
 const en = {
   guestAccess: {
     modeLabel: 'Where the guest works', modeCopy: 'In a copy', modeHere: 'Right here, without a copy',
+    trustLabel: 'How the guest agent runs', trustSandbox: 'In a sandbox', trustTrusted: 'Ordinary session (I trust the guest)',
+    trustedWarning: 'Through the agent the guest gets access to the files and keys on this Mac, to git push in your name and to the Parley workspace. The agent runs without permission prompts.',
+    privacyTrusted: 'The agent has the same access as an ordinary session on this Mac, and runs without permission prompts. The guest sees shared messages and materials you send. Do not issue the link to anyone you do not trust.',
+    readyHelpTrusted: 'Optional: a site to open as a tab when the guest connects, for example http://localhost:3000 on this Mac.',
     hereWarning: (path: string): string => `The guest agent reads and changes the real files in ${path}. Changes are not rolled back. Only credentials and Parley’s own data are closed.`,
     siteChoice: 'Guest site', chatOnly: 'Chat only', readySite: 'Session browser', copySite: 'Start from the guest copy',
     advanced: 'Advanced', openTabs: 'Tabs already open in the session browser.',
@@ -956,6 +960,10 @@ const en = {
 const ru = {
   guestAccess: {
     modeLabel: 'Где работает гость', modeCopy: 'В копии', modeHere: 'Прямо здесь, без копии',
+    trustLabel: 'Как работает агент гостя', trustSandbox: 'В песочнице', trustTrusted: 'Обычная сессия (доверяю гостю)',
+    trustedWarning: 'Через агента гость получает доступ к файлам и ключам на этом Mac, к git push от вашего имени и к рабочему пространству Parley. Агент работает без запросов разрешений.',
+    privacyTrusted: 'У агента тот же доступ, что у обычной сессии на этом Mac, и он работает без запросов разрешений. Гость видит общую переписку и отправленные материалы. Не выдавайте ссылку тому, кому не доверяете.',
+    readyHelpTrusted: 'Необязательно: сайт, который откроется вкладкой при подключении гостя, например http://localhost:3000 на этом Mac.',
     hereWarning: (path: string): string => `Агент гостя читает и меняет настоящие файлы в ${path}. Правки не откатываются. Закрыты только учётные данные и служебные данные Parley.`,
     siteChoice: 'Сайт для гостя', chatOnly: 'Только чат', readySite: 'Браузер сессии', copySite: 'Запустить из гостевой копии',
     advanced: 'Дополнительно', openTabs: 'Уже открытые вкладки браузера сессии.',
