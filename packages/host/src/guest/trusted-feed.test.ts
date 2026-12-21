@@ -12,6 +12,7 @@ import { fakePty, type FakePty } from '../../test/fake-pty.js';
 import { createFeedService, type FeedService } from '../feed/feed-service.js';
 import { projectKimiWire } from '../kimi/native-wire.js';
 import { createSender } from '../pty/send.js';
+import { verifyGuestSession } from './session.js';
 import { createGuestConversation } from './conversation.js';
 import { createTrustedGuestRuntime, type TrustedGuestRuntime } from './trusted-runtime.js';
 import { writeTrustedSecrets } from './trusted-secrets.js';
@@ -38,6 +39,8 @@ let guest: { proof: ReturnType<ReturnType<typeof createGuestStore>['issue']>; gu
 /** What the agent stub does with the text a round typed into the terminal once Enter submitted it. */
 let agent: (text: string) => Promise<void> | void;
 let rounds = 0;
+/** What the agent's activity says: the round under way keeps it at work, which the guest's own checks must outlast. */
+let activityNow = 'idle';
 
 /** Brings up the whole chain for one vendor: a registered guest, the ordinary feed, the ordinary sender and the trusted runtime. */
 async function setup(provider: Vendor): Promise<void> {
@@ -49,6 +52,7 @@ async function setup(provider: Vendor): Promise<void> {
   await updateMap(projectPath, map.work.id, m => {
     const session = addSession(m, { provider, label: 'Synthetic', task: '' });
     session.guest = { state: 'prepared' };
+    session.lifecycle = 'active';
     session.guestLaunch = { version: 1, copyId, mode: 'here', trusted: true };
     sessionId = session.id;
   });
@@ -74,7 +78,7 @@ async function setup(provider: Vendor): Promise<void> {
     const typed = pty.writes.findLast(item => item !== '\r')!;
     void Promise.resolve(agent(PASTE.exec(typed)?.[1] ?? typed));
   };
-  const activity = { get: () => ({ activity: { activity: 'idle', lastEventAt: new Date(1000).toISOString(), need: null } }), logFile: () => null, qwenBlocked: () => false } as unknown as ActivityService;
+  const activity = { get: () => ({ activity: { activity: activityNow, lastEventAt: new Date(1000).toISOString(), need: null } }), logFile: () => null, qwenBlocked: () => false } as unknown as ActivityService;
   const sender = createSender({
     pty: pty.manager, activity, wake: { inFlight: () => false, enterDelayMs: 5 }, isGuest: () => true, allowGuest: () => true,
     kimiSendTarget: () => ({ id: null, mode: 'idle' }), grokJournal: { state: () => undefined, ready: () => true } as never,
@@ -96,7 +100,7 @@ async function setup(provider: Vendor): Promise<void> {
   store.bind(proof, key);
   guest = { proof, guestKey: key };
   conversation.onBound(ref, proof, key);
-  rounds = 0;
+  rounds = 0; activityNow = 'idle';
 }
 afterEach(async () => {
   await service?.stop();
@@ -173,10 +177,17 @@ const vendors: Record<Vendor, () => Promise<(text: string, reply: string) => Pro
 it.each(['kimi', 'qwen', 'opencode', 'grok'] as const)('%s: a guest asks, the answer comes from the ordinary feed of the session, and a key is kept out of it', async vendor => {
   await setup(vendor);
   const reply = await vendors[vendor]();
-  agent = text => {
+  const checks = { check: async () => {}, live: (target: GuestSessionRef) => pty.manager.get(target) !== undefined, ready: (target: GuestSessionRef) => runtime.isReady(target) };
+  agent = async text => {
     // The ordinary sender typed the round as one framed JSON line.
     expect(JSON.parse(text.trim())).toMatchObject({ type: 'parley.guest.turn', text: expect.stringMatching(/^(What is the answer\?|Show me the key)$/) });
-    return reply(text, text.includes('Show me the key') ? `Your key is ${SECRET}` : 'The answer is 42.');
+    // The agent is at work on the round: it is no longer free to take another, but it is still a ready, running guest agent.
+    activityNow = 'working';
+    expect(runtime.canSend(ref)).toBe(false);
+    expect(runtime.isReady(ref)).toBe(true);
+    await expect(verifyGuestSession(ref, checks, 'invite')).resolves.toBeDefined();
+    await reply(text, text.includes('Show me the key') ? `Your key is ${SECRET}` : 'The answer is 42.');
+    activityNow = 'idle';
   };
   expect(runtime.hasRun(ref)).toBe(true);
   expect(runtime.isReady(ref)).toBe(true);

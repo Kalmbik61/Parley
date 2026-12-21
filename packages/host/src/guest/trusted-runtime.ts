@@ -127,17 +127,24 @@ export function createTrustedGuestRuntime(deps: TrustedGuestRuntimeDeps): Truste
     if (state === undefined || handle === undefined) return false;
     // The ordinary Claude start: its first hook event after this process began (Claude Code skips the HTTP SessionStart, so the journal says it).
     if (source(ref) === 'hooks') return hookedSince(deps.activity.get(ref)?.activity, handle.startedAt);
-    if (source(ref) === 'feed') return idle(ref);
+    if (source(ref) === 'feed') return started(ref);
     return state.ready;
   };
-  /** The ordinary sender's own gate for typing: the agent at rest and asking for nothing, and (but for Kimi and Grok) its hooks alive since this process began. */
-  const idle = (ref: SessionRef): boolean => {
+  /**
+   * The process has given its first sign of life since it began: that is all «ready» means to the checks of a guest, which run
+   * on every request, so a turn in work must not fail them. (Kimi and Grok have no hooks: their activity record is the sign.)
+   */
+  const started = (ref: SessionRef): boolean => {
     const handle = deps.pty.get(ref);
     const live = deps.activity.get(ref)?.activity;
     if (handle === undefined || live === undefined) return false;
     const provider = deps.session(ref)?.provider;
-    return (live.activity === 'idle' || live.activity === 'unseen') && live.need == null && live.quietTurn !== true
-      && (provider === 'kimi' || provider === 'grok' || hookedSince(live, handle.startedAt));
+    return provider === 'kimi' || provider === 'grok' || hookedSince(live, handle.startedAt);
+  };
+  /** The ordinary sender's own gate for typing: the agent started, at rest and asking for nothing. */
+  const idle = (ref: SessionRef): boolean => {
+    const live = deps.activity.get(ref)?.activity;
+    return started(ref) && live !== undefined && (live.activity === 'idle' || live.activity === 'unseen') && live.need == null && live.quietTurn !== true;
   };
   const canSend = (ref: SessionRef): boolean | undefined => {
     if (source(ref) !== 'feed') return undefined;

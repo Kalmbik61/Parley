@@ -123,6 +123,7 @@ import type { GlmCheckOptions } from './limits/glm-check.js';
 import { startOwnSandboxCheck, type OwnSandboxCheckOptions } from './own-sandbox/check.js';
 import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxGate } from './own-sandbox/run.js';
 import { createGuestInteractiveRuntime } from './guest/interactive.js';
+import { wakeTerminal } from './guest/wake-input.js';
 import { createTrustedGuestRuntime, routeGuestRuntime, trustedAnswerSource } from './guest/trusted-runtime.js';
 import { createAuthService } from './providers/auth-service.js';
 import type { AuthServiceOptions } from './providers/auth-service.js';
@@ -1323,7 +1324,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     handle.context,
     worksService,
     activityService,
-    ptyManager,
+    // The mail pointer of a trusted guest goes through the guest writer, never into a guest round.
+    wakeTerminal(ptyManager, { isTrusted: isTrustedGuest, busy: ref => guestConversation.busy(ref) }),
     sessionsService,
     {
       compacting: (ref) => compactionService?.holds(ref) === true,

@@ -2610,6 +2610,8 @@ export function createSessionsService(
       if (choice.trusted === true) {
         if (hooks?.url() == null) throw guestUnavailable('Chat is unavailable without the local authenticated receiver');
         if (trustedAnswerSource(choice.provider) === null) throw guestUnavailable('Guest Chat for this provider is not ready yet');
+        // Windows runs Grok as its ACP child, which takes neither the always-approve flag nor the typed rounds of the ordinary sender.
+        if (entry.family === 'grok' && process.platform === 'win32') throw guestUnavailable('Guest Chat for Grok is not available on Windows');
         return;
       }
       const cliVersion = feed.providerVersions === undefined ? null : await feed.providerVersions.fresh(entry.runner.command);

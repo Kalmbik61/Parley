@@ -140,6 +140,8 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
     canDeliver(ref: GuestSessionRef, id: string): boolean {
       try { return stateFor(ref).turns.canDeliver(id); } catch { return false; }
     },
+    /** A round of the guest is being sent or answered: nothing else may be typed into its terminal. */
+    busy(ref: SessionRef): boolean { return byRef.get(refKey(ref))?.turns.busy() === true; },
     interrupt(ref: GuestSessionRef) { return stateFor(ref).turns.interrupt(); },
     cleanupAttachments(ref: GuestSessionRef, input: { allDrafts?: boolean } = {}): void {
       if (options.containsSecret) createGuestAttachmentStore(ref, { containsSecret: options.containsSecret }).cleanup(input);

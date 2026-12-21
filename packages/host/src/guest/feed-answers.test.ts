@@ -12,6 +12,11 @@ function rig() {
   const events: Array<Record<string, unknown>> = [];
   return { events, answers: createFeedAnswers(body => events.push(body)) };
 }
+/** The events with each `prompt_id` named by the order it first appeared in: the ids themselves are random. */
+const named = (events: Array<Record<string, unknown>>) => {
+  const ids = [...new Set(events.map(event => event.prompt_id))];
+  return events.map(event => ({ ...event, prompt_id: `n${ids.indexOf(event.prompt_id)}` }));
+};
 
 it('tells a prompt once and its end once, with the last thing the agent said', () => {
   const { events, answers } = rig();
@@ -20,9 +25,9 @@ it('tells a prompt once and its end once, with the last thing the agent said', (
   answers.apply([text('t1', 'draft and more')], []);
   answers.apply([turn('e1')], []);
   answers.apply([turn('e1')], []);
-  expect(events).toEqual([
-    { hook_event_name: 'UserPromptSubmit', prompt_id: 'p1', prompt: 'q' },
-    { hook_event_name: 'Stop', prompt_id: 'p1', last_assistant_message: 'draft and more' },
+  expect(named(events)).toEqual([
+    { hook_event_name: 'UserPromptSubmit', prompt_id: 'n0', prompt: 'q' },
+    { hook_event_name: 'Stop', prompt_id: 'n0', last_assistant_message: 'draft and more' },
   ]);
 });
 
@@ -30,8 +35,8 @@ it('keeps two turns apart and ignores tools and a retried error', () => {
   const { events, answers } = rig();
   answers.apply([prompt('p1', 'a'), error('r1', { retry: { attempt: 1 } }), text('t1', 'one'), turn('e1')], []);
   answers.apply([prompt('p2', 'b'), text('t2', 'two'), turn('e2')], []);
-  expect(events.map(event => [event.hook_event_name, event.prompt_id, event.last_assistant_message])).toEqual([
-    ['UserPromptSubmit', 'p1', undefined], ['Stop', 'p1', 'one'], ['UserPromptSubmit', 'p2', undefined], ['Stop', 'p2', 'two'],
+  expect(named(events).map(event => [event.hook_event_name, event.prompt_id, event.last_assistant_message])).toEqual([
+    ['UserPromptSubmit', 'n0', undefined], ['Stop', 'n0', 'one'], ['UserPromptSubmit', 'n1', undefined], ['Stop', 'n1', 'two'],
   ]);
 });
 
@@ -39,9 +44,9 @@ it('an interrupted turn, and a failed one without an answer, end as a failure', 
   const { events, answers } = rig();
   answers.apply([prompt('p1', 'a'), text('t1', 'half'), turn('e1', { interrupted: true })], []);
   answers.apply([prompt('p2', 'b'), error('x1'), turn('e2')], []);
-  expect(events.filter(event => event.hook_event_name === 'StopFailure')).toEqual([
-    { hook_event_name: 'StopFailure', prompt_id: 'p1', error: 'interrupted' },
-    { hook_event_name: 'StopFailure', prompt_id: 'p2', error: 'provider' },
+  expect(named(events).filter(event => event.hook_event_name === 'StopFailure')).toEqual([
+    { hook_event_name: 'StopFailure', prompt_id: 'n0', error: 'interrupted' },
+    { hook_event_name: 'StopFailure', prompt_id: 'n1', error: 'provider' },
   ]);
 });
 
@@ -50,7 +55,27 @@ it('a snapshot that arrives late is not told twice, and a delta that came first 
   answers.apply([prompt('p2', 'b')], []);
   answers.prime([prompt('p1', 'a'), text('t1', 'one'), turn('e1'), prompt('p2', 'b')]);
   answers.apply([text('t2', 'two'), turn('e2')], []);
-  expect(events.map(event => [event.hook_event_name, event.prompt_id])).toEqual([
-    ['UserPromptSubmit', 'p2'], ['UserPromptSubmit', 'p1'], ['Stop', 'p1'], ['Stop', 'p2'],
+  expect(named(events).map(event => [event.hook_event_name, event.prompt_id])).toEqual([
+    ['UserPromptSubmit', 'n0'], ['UserPromptSubmit', 'n1'], ['Stop', 'n1'], ['Stop', 'n0'],
   ]);
+});
+
+it('tells each prompt under an id of its own: the feed counter starting again does not repeat one', () => {
+  const { events, answers } = rig();
+  answers.apply([prompt('p#1', 'one'), text('t#2', 'first'), turn('e#3')], []);
+  // The feed was read anew (another transcript): the same ids stand for other prompts.
+  answers.apply([prompt('p#1', 'two'), text('t#2', 'second'), turn('e#3')], []);
+  const told = events.map(event => [event.hook_event_name, event.prompt_id, event.last_assistant_message ?? event.prompt]);
+  expect(told.map(row => row[0])).toEqual(['UserPromptSubmit', 'Stop', 'UserPromptSubmit', 'Stop']);
+  expect(told[0]![1]).toBe(told[1]![1]);
+  expect(told[2]![1]).toBe(told[3]![1]);
+  expect(told[0]![1]).not.toBe(told[2]![1]);
+  expect(told.map(row => row[2])).toEqual(['one', 'first', 'two', 'second']);
+});
+
+it('a second reader of the same session starts with ids of its own', () => {
+  const first = rig(), second = rig();
+  first.answers.apply([prompt('p#1', 'q')], []);
+  second.answers.apply([prompt('p#1', 'q')], []);
+  expect(first.events[0]!.prompt_id).not.toBe(second.events[0]!.prompt_id);
 });

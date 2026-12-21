@@ -133,6 +133,31 @@ it('collects only provider keys and tokens of the launch environment for the pub
   }).sort()).toEqual(['hook-synthetic-0123456789', 'sk-synthetic-0123456789abcdef']);
 });
 
+it.each([['win32', false], ['linux', true]])('a trusted Grok guest on %s is offered: %s', async (platform, available) => {
+  const real = process.platform;
+  Object.defineProperty(process, 'platform', { value: platform });
+  try {
+    const result = await service.guestAvailability({ ...choice(), provider: 'grok' });
+    expect(result.available).toBe(available);
+    if (!available) expect(result).toMatchObject({ reason: 'Guest Chat for Grok is not available on Windows' });
+  } finally { Object.defineProperty(process, 'platform', { value: real }); }
+});
+
+it('keeps out the secrets of cloud and database variables and of well-known key shapes, and nothing else', () => {
+  const secrets = trustedSecrets({
+    AWS_SECRET_ACCESS_KEY: 'aws-synthetic-secret-0123456789', AWS_ACCESS_KEY_ID: 'AKIASYNTHETIC012345', STRIPE_SECRET_KEY: 'stripe-synthetic-0123456789',
+    DEPLOY_PRIVATE_KEY: 'private-synthetic-0123456789', DATABASE_URL: 'postgres://synthetic-user:synthetic-pass@db.example.test/app',
+    SENTRY_DSN: 'https://synthetic-key-0123456789@sentry.example.test/1', CUSTOM_NAME: 'ghp_syntheticSyntheticSynthetic01',
+    OTHER_NAME: 'https://user:synthetic-pass@host.example.test/x',
+    LANG: 'en_US.UTF-8-synthetic-long', EDITOR: 'a-long-synthetic-editor-name', PUBLIC_URL: 'https://example.test/public-address',
+  });
+  expect(secrets.sort()).toEqual([
+    'AKIASYNTHETIC012345', 'aws-synthetic-secret-0123456789', 'ghp_syntheticSyntheticSynthetic01', 'https://synthetic-key-0123456789@sentry.example.test/1',
+    'https://user:synthetic-pass@host.example.test/x', 'postgres://synthetic-user:synthetic-pass@db.example.test/app', 'private-synthetic-0123456789',
+    'stripe-synthetic-0123456789',
+  ].sort());
+});
+
 it('creating a trusted guest passes the real waitUntilReady and invite checks once the ordinary session has spoken', async () => {
   const session = (ref: SessionRef) => viewMap(ref.projectPath, ref.workId, map => map.sessions.find(row => row.id === ref.sessionId));
   let lastEventAt = new Date(0).toISOString();
