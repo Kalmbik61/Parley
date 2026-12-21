@@ -483,6 +483,53 @@ describe.skipIf(unavailable !== undefined)('ownSandboxProfile под sandbox-exe
     }
   });
 
+  it('guest here: папка сессии на чтение и запись, включая .git и .claude; .env, состояние Parley, попытка и запретный список — нет', async () => {
+    const home = path.join(root, 'here-home');
+    // Папка — сначала проект внутри дома, затем сам дом: попытка всегда в `<папка>/.parley/works/...`.
+    for (const folder of [path.join(home, 'project'), home]) {
+      const attempt = path.join(folder, '.parley', 'works', 'w-1', 'agent-copies', 'guest-1', '1');
+      const state = path.join(attempt, 'state');
+      const secrets = path.join(attempt, 'own-secrets');
+      const files = {
+        code: path.join(folder, 'src', 'a.ts'), env: path.join(folder, 'app', '.env.local'), other: path.join(folder, '.parley', 'works', 'w-2', 'map.json'),
+        secrets, key: path.join(home, '.ssh', 'id_ed25519'),
+      };
+      await mkdir(path.join(state, 'home'), { recursive: true });
+      for (const file of Object.values(files)) {
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, 'synthetic');
+      }
+      const d = { attempt, copy: folder, state, profileFile: path.join(attempt, 'profile.sb') };
+      const over = (readOnly: boolean, args: string[]): Partial<OwnSandboxInput> => ({
+        guest: { readOnly, here: true }, parleyState: path.join(folder, '.parley'), readDeny: [secrets, path.join(home, '.ssh')], args,
+      });
+      const run = async (readOnly: boolean, script: string, ...args: string[]) => sh('', over(readOnly, ['-c', script, 'sh', ...args]), d);
+      const name = path.relative(root, folder);
+
+      const edits = 'printf x >"$1/src/a.ts" && mkdir -p "$1/.git/hooks" "$1/.claude" && printf x >"$1/.git/config" && printf x >"$1/.claude/settings.json" && : >"$2/ok"';
+      const written = await run(false, edits, folder, state);
+      expect(written.stderr, name).toBe('');
+      expect(written.status, name).toBe(0);
+      expect(await readFile(files.code, 'utf8')).toBe('x');
+      for (const file of [files.env, files.other, files.secrets, files.key, d.profileFile]) {
+        for (const [readOnly, script] of [[false, '/bin/cat "$1"'], [false, ': >"$1"'], [true, '/bin/cat "$1"']] as const) {
+          const result = await run(readOnly, script, file);
+          expect(result.status, `${name}: ${script} ${path.relative(root, file)}`).not.toBe(0);
+          expect(result.stderr).toMatch(DENIED);
+        }
+      }
+      const reader = await run(true, '/bin/cat "$1" && ! (: >"$1") 2>/dev/null', files.code);
+      expect(reader.stdout, name).toBe('x');
+      expect(reader.status, name).toBe(0);
+    }
+    const zshrc = path.join(home, '.zshrc');
+    expect((await sh('', { guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), args: ['-c', ': >"$1"', 'sh', zshrc] },
+      { attempt: path.join(home, '.parley', 'works', 'w-1', 'agent-copies', 'guest-1', '1'), copy: home,
+        state: path.join(home, '.parley', 'works', 'w-1', 'agent-copies', 'guest-1', '1', 'state'),
+        profileFile: path.join(home, '.parley', 'works', 'w-1', 'agent-copies', 'guest-1', '1', 'profile.sb') })).status).toBe(0);
+    expect(existsSync(zshrc)).toBe(true);
+  });
+
   it('сеть: только порты хоста, прокси и (если задан) провайдера на localhost', async () => {
     const listen = () => new Promise<number>((resolve) => {
       const server = createServer(socket => socket.destroy()).listen(0, '127.0.0.1', () => {
