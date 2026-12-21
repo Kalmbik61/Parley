@@ -6,8 +6,18 @@ All notable changes to Parley are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **Ordinary session for a trusted guest.** When starting a guest session, choose "ordinary session (I trust the guest)": any vendor, all Parley tools, no sandbox and no permission prompts, in a copy or right here. The read-only role is still enforced, and the launch window states what the guest can reach.
+- **Re-share and several guests.** A guest link ends by itself, and the round ends only on Finish or "Close access for everyone". You can create a new link in an open round, Reopen a round closed under the old rules, clear a stuck delivery and use Restart agent for a trusted guest. One shared chat takes up to 8 links with unique names; each guest is revoked on their own and has their own presence, and the guest client tells their own messages apart.
+
+### Changed
+
+- "Revoke" now removes a single guest; the previous behaviour is "Close access for everyone". An expired link no longer closes the round.
+
 ### Fixed
 
+- Auto-sleep no longer puts guest sessions to sleep.
 - A Claude guest session starts when Claude Code keeps its sign-in only in the macOS keychain, as it does by default on a Mac. Before, the guest asked for a credentials file or a `claude setup-token` token. The guest still receives only the access token.
 
 ## 0.46.0

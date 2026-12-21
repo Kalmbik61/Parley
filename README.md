@@ -403,6 +403,11 @@ When you start the session, choose where the agent works. **In a copy** — the 
 **Right here, without a copy** — the agent edits the session folder itself, which does not have to be a Git repository;
 its edits are not rolled back. The sandbox still keeps your sign-ins, `.env` files and Parley state closed,
 and a folder inside such an area (for example `~/.ssh`) cannot be chosen for this mode.
+You also choose how far the guest is trusted. The default runs the agent in the guest
+sandbox described here, without Parley's own tools. **Ordinary session (I trust the guest)** works with any
+vendor and gives the agent every Parley tool, with no sandbox and no permission prompts, in a copy or right here;
+only the read-only role is still enforced. Parley says this plainly before you start: the guest can do through the
+agent whatever the agent can do on your Mac. Choose it only for a person you trust.
 Requests use the owner's provider account and its usage limits or charges. A Claude guest gets only an access
 token: the token of `claude setup-token` if you connected one in Settings, otherwise the access token from Claude Code's
 own sign-in for that account's folder, read from its macOS keychain item or its credentials file. The refresh token never leaves your Mac,
@@ -417,6 +422,11 @@ Set the website to debug and its allowed destinations in the separate browser se
 Send the generated invitation privately. Its fragment is a credential. The guest clicks **Enter**
 to bind it to that browser's key. The same key can reconnect. Another device needs a new session
 after access has been used. Replace an unused link to invalidate the previous invitation.
+A link ends by itself when it expires, but that does not close the round: the round ends only when you press
+**Finish** or **Close access for everyone**. In an open round you can create a new link at any time, and
+**Reopen** brings back a round closed under the older rules. Up to 8 links can be active in one shared chat,
+each guest with a unique name; the guest's client marks their own messages, and presence is shown per guest.
+For a trusted guest, the owner can also clear a stuck delivery and use **Restart agent**.
 
 - Preparation stays private. Once the guest enters, subsequent messages and agent replies are
   shared, including while the guest is disconnected. Ordinary permission requests go only to the
@@ -424,14 +434,16 @@ after access has been used. Replace an unused link to invalidate the previous in
   it knows. Keep secrets out of prompts and shared materials.
 - The guest can ask the agent to edit immediately within its role and prompt. There is no extra
   per-edit approval switch. The sandbox and the provider's ordinary permissions still apply.
-  A guest cannot use phone administration, the terminal, owner files or other workspaces and sessions.
+  A guest cannot use phone administration, the terminal, owner files or other workspaces and sessions;
+  in a trusted session the agent itself is not sandboxed, so what the guest can reach is what the agent can reach.
 - The optional browser runs on the owner's Mac in a temporary profile. The guest signs into the
   website again. Cookies from their own browser are not copied. The website sees the Mac's connection.
   The owner technically controls that machine. Frames and diagnostics are not automatically sent
   to the owner or model. The guest selects, reviews and sends materials in chat. Screenshots and
   text can still contain secrets. Only allowed destinations are reachable. Local files, the Mac's
   private network and arbitrary DevTools commands are unavailable.
-- **Revoke access** stops guest access and returns the owner to private work without discarding
+- **Revoke** removes one guest and leaves the others connected. **Close access for everyone** stops all
+  guest access and returns the owner to private work without discarding
   edits. **Get result** finishes work with the copy and returns changes in one local branch when
   there are any. It does not merge, push or deploy them, and does not update the live website.
   Turning Remote access off stops both phone and guest connections. Disabling only guests on Relay
