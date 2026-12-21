@@ -153,6 +153,14 @@ describe('autoSleepVerdict: причины не спать — по одной �
     }
   });
 
+  it('guest: гость в песочнице и доверенный гость не засыпают', () => {
+    const launch = { version: 1, copyId: 'guest-synthetic', mode: 'here' } as const;
+    for (const guestLaunch of [launch, { ...launch, trusted: true as const }]) {
+      const session = { id: 's-01', lifecycle: 'active', guest: { state: 'prepared' }, guestLaunch } as const;
+      expect(autoSleepVerdict({ ...base, session })).toEqual(blocked('guest'));
+    }
+  });
+
   it('keep-awake: человек запретил сон', () => {
     const session = { id: 's-01', lifecycle: 'active', keepAwake: true } as const;
     expect(autoSleepVerdict({ ...base, session })).toEqual(blocked('keep-awake'));

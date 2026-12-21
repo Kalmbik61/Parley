@@ -34,6 +34,8 @@ interface OpenOptions {
   mcpServers: readonly GrokMcpServer[];
   savedId: string | null;
   replayHistory?: boolean;
+  /** A trusted guest on Windows: the ACP agent approves every tool call itself. */
+  alwaysApprove?: true;
   handoff?: number;
   /** Unix shared TUI. When set, connect resumes or loads `savedId` and never calls session/new. */
   leaderSocket?: string;
@@ -195,6 +197,7 @@ export function createGrokSessions(options: Options) {
         const client = transport({
           command: spec.command, cwd: spec.cwd, env: spec.env, mcpServers: spec.mcpServers,
           ...(spec.leaderSocket === undefined ? {} : { leaderSocket: spec.leaderSocket }),
+          ...(spec.alwaysApprove === true ? { alwaysApprove: true as const } : {}),
           ...(spec.savedId === null ? {} : { restore: { sessionId: spec.savedId, ...(replayHistoryOnOpen ? { replayHistory: true } : {}) } }),
           onUpdate(update) {
             if (!owns(run) || run.stopping) return;

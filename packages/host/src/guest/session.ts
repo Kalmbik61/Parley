@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { constants, writeFileSync } from 'node:fs';
-import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import path from 'node:path';
 import {
@@ -11,7 +11,7 @@ import {
 import type { GuestLaunch, GuestSessionRef, ProviderEntry, ResolvedRoleChoice, RoleCatalog, WorkMap, WorkSession } from '@parley/core';
 import { guestSessionChoiceSchema, guestSessionCreateSchema } from '@parley/protocol';
 import type { GuestAgentStatus, GuestSessionAvailability, GuestSessionChoice, GuestSessionCreate, SessionRef } from '@parley/protocol';
-import { checkCopySource, makeCopy, removeCopy } from '../agents-copy/own-copy.js';
+import { checkCopySource, makeCopy, OWN_SECRETS_FILE, removeCopy, STATE_DIR } from '../agents-copy/own-copy.js';
 import { hereFolderProblem, type OwnSandboxRun } from '../own-sandbox/run.js';
 import type { CodexSignal } from '../pty/codex-terminal.js';
 import type { GuestSendOutcome, GuestTurnInput } from './turns.js';
@@ -167,7 +167,8 @@ export function guestRole(choice: GuestSessionChoice) {
 export function guestChoice(ref: SessionRef, session: WorkSession): GuestSessionChoice {
   return { projectPath: ref.projectPath, workId: ref.workId, provider: session.provider,
     role: sessionRole(session), ...(session.model === undefined ? {} : { model: session.model }),
-    ...(session.effort === undefined ? {} : { effort: session.effort }) };
+    ...(session.effort === undefined ? {} : { effort: session.effort }),
+    ...(session.guestLaunch?.trusted === true ? { trusted: true as const } : {}) };
 }
 export async function guestAvailability(raw: GuestSessionChoice, checks: GuestSessionChecks): Promise<GuestSessionAvailability> {
   const choice = guestSessionChoiceSchema.parse(raw);
@@ -176,7 +177,8 @@ export async function guestAvailability(raw: GuestSessionChoice, checks: GuestSe
     const map = await readMap(choice.projectPath, choice.workId);
     if (map.work.status === 'archived') throw guestUnavailable('The workspace is archived');
     // Here works in the folder itself: no copy source and no base to report.
-    const closedFolder = choice.mode === 'here' ? hereFolderProblem(await realpath(choice.projectPath), userInfo().homedir) : null;
+    // A trusted guest works in the owner's own folders by the owner's choice: the sandbox folder rules do not apply.
+    const closedFolder = choice.mode === 'here' && choice.trusted !== true ? hereFolderProblem(await realpath(choice.projectPath), userInfo().homedir) : null;
     if (closedFolder !== null) throw guestUnavailable(closedFolder);
     const baseCommit = choice.mode === 'here' ? undefined : await checkCopySource({ projectPath: choice.projectPath, root: workPaths(choice.projectPath, choice.workId).dir });
     await checks.check(choice, 'create');
@@ -190,16 +192,31 @@ export async function guestAvailability(raw: GuestSessionChoice, checks: GuestSe
  * The attempt of a new round: a copy gets its clone from `base` (HEAD by default); here gets only the empty attempt
  * folder, without a workspace, because the agent works in the project folder.
  */
-async function prepareAttempt(projectPath: string, root: string, copyRoot: string, here: boolean, base?: string)
+async function prepareAttempt(projectPath: string, root: string, copyRoot: string, here: boolean, base?: string, trusted = false)
   : Promise<{ guestLaunch: GuestLaunch; workspace?: NonNullable<WorkSession['workspace']> }> {
   const copyId = path.basename(copyRoot);
+  const mark = trusted ? { trusted: true as const } : {};
+  // A trusted guest has no sandbox run to make these: the `state` folder (guest input) and an empty secrets file
+  // (the launch fills it) exist from the start, so the result and attachment checks see the same attempt as for a sandboxed one.
+  const trustedFiles = async (attempt: string) => {
+    if (!trusted) return;
+    await mkdir(path.join(attempt, STATE_DIR), { mode: 0o700 });
+    await writeFile(path.join(attempt, OWN_SECRETS_FILE), '', { flag: 'wx', mode: 0o600 });
+  };
   if (here) {
     await mkdir(path.join(copyRoot, '1'), { mode: 0o700 });
-    return { guestLaunch: { version: 1, copyId, mode: 'here' } };
+    await trustedFiles(path.join(copyRoot, '1'));
+    return { guestLaunch: { version: 1, copyId, mode: 'here', ...mark } };
   }
   const copy = await makeCopy({ projectPath, root, recordId: copyId, attempt: 1, ...(base === undefined ? {} : { base }) });
-  return { guestLaunch: { version: 1, copyId, base: copy.base },
+  await trustedFiles(path.dirname(copy.clonePath));
+  return { guestLaunch: { version: 1, copyId, base: copy.base, ...mark },
     workspace: { kind: 'clone', path: copy.clonePath, sha: copy.base, branch: `parley/guest/${copyId}` } };
+}
+/** A trusted guest starts like an ordinary session, which may wait for a decision or a free slot: the guest chat cannot wait, so it says why. */
+function refuseUnstarted(outcome: string): void {
+  if (outcome === 'held') throw guestUnavailable('The agent waits for a decision (folder trust or project servers). Answer it in an ordinary session first, then start the trusted guest again');
+  if (outcome === 'queued') throw guestUnavailable('The machine is at its session limit. Close an unused session and start the trusted guest again');
 }
 /** Host alone assigns the copy identity, base and workspace. No existing session can enter this path. */
 export async function createGuestSession(raw: GuestSessionCreate, deps: GuestSessionChecks & {
@@ -224,7 +241,7 @@ export async function createGuestSession(raw: GuestSessionCreate, deps: GuestSes
     if (!(await lstat(path.join(root, 'agent-copies'))).isDirectory()) throw guestUnavailable('The guest copy root is unavailable');
     await mkdir(copyRoot);
     ownsCopy = true;
-    const copy = await prepareAttempt(input.projectPath, root, copyRoot, choice.mode === 'here');
+    const copy = await prepareAttempt(input.projectPath, root, copyRoot, choice.mode === 'here', undefined, choice.trusted === true);
     await deps.check(choice, 'create');
     const sessionId = await createPendingSession(input.projectPath, input.workId, {
       provider: input.provider, label, task: prompt, role: guestRole(choice),
@@ -241,7 +258,9 @@ export async function createGuestSession(raw: GuestSessionCreate, deps: GuestSes
     });
     ref = { projectPath: input.projectPath, workId: input.workId, sessionId };
     await verifyGuestSession(ref, deps, 'launch', false);
-    if (await deps.launch(ref, 'launch') !== 'started' || !deps.live(ref)) throw guestUnavailable('The isolated agent did not start');
+    const outcome = await deps.launch(ref, 'launch');
+    if (choice.trusted === true) refuseUnstarted(outcome);
+    if (outcome !== 'started' || !deps.live(ref)) throw guestUnavailable('The isolated agent did not start');
     await deps.waitUntilReady(ref);
     await verifyGuestSession(ref, deps, 'invite', false);
     prepared = registerPreparedGuestSession(ref);
@@ -361,7 +380,7 @@ export async function resumeGuestSession(target: SessionRef, deps: GuestSessionC
     if (!(await lstat(path.join(root, 'agent-copies'))).isDirectory()) throw guestUnavailable('The guest copy root is unavailable');
     await mkdir(copyRoot);
     ownsCopy = true;
-    const { guestLaunch, workspace } = await prepareAttempt(target.projectPath, root, copyRoot, launch.mode === 'here', base);
+    const { guestLaunch, workspace } = await prepareAttempt(target.projectPath, root, copyRoot, launch.mode === 'here', base, launch.trusted === true);
     writeFileSync(path.join(copyRoot, preparationFile), JSON.stringify({
       version: 1, ref: prepared, sessionHash: preparationHash({ ...session, guestLaunch, ...(workspace === undefined ? {} : { workspace }) }),
     }), { flag: 'wx', mode: 0o600 });
@@ -371,7 +390,9 @@ export async function resumeGuestSession(target: SessionRef, deps: GuestSessionC
     await verifyGuestSession(target, deps, 'launch', false);
     if (deps.live(target)) throw guestUnavailable('Another isolated agent is already running');
     launching = true;
-    if (await deps.launch(target, 'launch') !== 'started' || !deps.live(target)) throw guestUnavailable('The isolated agent did not start');
+    const outcome = await deps.launch(target, 'launch');
+    if (launch.trusted === true) refuseUnstarted(outcome);
+    if (outcome !== 'started' || !deps.live(target)) throw guestUnavailable('The isolated agent did not start');
     await deps.waitUntilReady(target);
     await verifyGuestSession(target, deps, 'invite', false);
     return target;

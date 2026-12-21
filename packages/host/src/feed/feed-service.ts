@@ -32,6 +32,7 @@ import { performance } from 'node:perf_hooks';
 import { Readable } from 'node:stream';
 import {
   isGuestSession,
+  isSandboxedGuest,
   applyDecision,
   applyHookEvent,
   applyCodexHookEvent,
@@ -1662,7 +1663,7 @@ export function createFeedService(
    * повторит следующий снимок или изменение журналов (`seedAside`).
    */
   function seed(feed: SessionFeed, provider: string, foreground = false): Promise<void> {
-    if (isGuestSession(sessionOf(feed.ref))) return Promise.resolve();
+    if (isSandboxedGuest(sessionOf(feed.ref))) return Promise.resolve();
     if (stopped) return Promise.resolve();
     if (provider === 'grok') {
       return (feed.seeding ??= seedGrok(feed).finally(() => { feed.seeding = undefined; }));
@@ -2248,7 +2249,7 @@ export function createFeedService(
   }
 
   function startCodexPoll(feed: SessionFeed): void {
-    if (isGuestSession(sessionOf(feed.ref))) return;
+    if (isSandboxedGuest(sessionOf(feed.ref))) return;
     if (feed.codexPoll !== undefined || stopped) return;
     const timer = setInterval(() => {
       if (deps.pty.get(feed.ref) === undefined) return;

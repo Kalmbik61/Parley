@@ -18,6 +18,8 @@ interface NativeOptions {
   mcp: GrokMcpServer;
   /** The Parley session layer, passed as `--rules`. Empty or absent: no flag. */
   rules?: string;
+  /** A trusted guest: the TUI approves every tool call itself. */
+  alwaysApprove?: true;
   /** Lean launch: keeps the project's Cursor-compatible MCP configs (`.cursor/mcp.json`) out of the TUI. */
   lean?: boolean;
 }
@@ -57,6 +59,7 @@ export async function prepareGrokTerminal(options: NativeOptions): Promise<Nativ
   const socket = join(temporaryHome, 'leader.sock');
   const args = ['--no-auto-update', '--leader-socket', socket, bind === 'new' ? '--session-id' : '--resume', sessionId];
   if (options.rules) args.push('--rules', options.rules);
+  if (options.alwaysApprove === true) args.push('--always-approve');
   return {
     launch: { cwd, command, args, env, provider: 'grok', grokTerminal: true },
     socket,
