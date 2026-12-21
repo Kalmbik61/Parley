@@ -5,7 +5,7 @@ import { lstat, mkdir, open, readdir, realpath, writeFile } from 'node:fs/promis
 import { userInfo } from 'node:os';
 import path from 'node:path';
 import {
-  closeConversation, createGuestStore, createPendingSession, deleteSession, findGuestSession, guestLaunchShapeOk, readMap, registerPreparedGuestSession,
+  closeConversation, createGuestStore, createPendingSession, deleteSession, findGuestSession, guestLaunchShapeOk, isTrustedGuest, readMap, registerPreparedGuestSession,
   sessionRole, updateMap, workPaths,
 } from '@parley/core';
 import type { GuestLaunch, GuestSessionRef, ProviderEntry, ResolvedRoleChoice, RoleCatalog, WorkMap, WorkSession } from '@parley/core';
@@ -363,6 +363,28 @@ export async function restoreConversation(target: SessionRef, saved: SavedConver
     for (const key of CONVERSATION_FIELDS) delete row[key];
     Object.assign(row, saved);
   });
+}
+
+/** Trusted guest only: the round is still open but its agent process is gone; relaunch it with `--resume`. */
+export async function restartGuestSession(target: SessionRef, deps: GuestSessionChecks & {
+  launch(ref: SessionRef, mode: LaunchMode): Promise<string>;
+  waitUntilReady(ref: SessionRef): Promise<void>;
+}): Promise<SessionRef> {
+  const prepared = findGuestSession(target);
+  if (!prepared) throw guestUnavailable('The guest session is not prepared');
+  const store = createGuestStore(prepared);
+  const snapshot = store.state();
+  if (['revoked', 'closed'].includes(snapshot.state) || snapshot.result.state !== 'none' || store.operation()) {
+    throw guestUnavailable('The guest round is not open for a restart');
+  }
+  const session = (await readMap(target.projectPath, target.workId)).sessions.find(s => s.id === target.sessionId);
+  if (!session || !isTrustedGuest(session)) throw guestUnavailable('Only a trusted guest agent can be restarted');
+  if (deps.live(target)) throw guestUnavailable('The guest agent is already running');
+  const outcome = await deps.launch(target, 'resume');
+  refuseUnstarted(outcome);
+  if (outcome !== 'started' || !deps.live(target)) throw guestUnavailable('The guest agent did not start');
+  await deps.waitUntilReady(target);
+  return target;
 }
 
 /**

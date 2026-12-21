@@ -223,16 +223,69 @@ it('rejects private owner RPC after revoke while keeping history readable', asyn
   } finally { access.stop(); }
 });
 
-it('interrupts an expired guest turn even when a status read already closed the admission', () => {
+it('expiry ends only the link: the running guest turn, the queue and the round stay', () => {
   const { store, proof, lifecycle, deps } = fixture();
-  turn(store, proof, 'guest');
+  const active = turn(store, proof, 'guest');
   store.append({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: 'expiry-owner', text: 'Queued before expiry', attachmentIds: [], queued: true });
   vi.spyOn(Date, 'now').mockReturnValue(proof.expiresAt + 1);
   try {
-    expect(lifecycle.status(ref)).toMatchObject({ state: 'revoked', continuation: { available: false } });
-    expect(store.queue()).toEqual([]);
+    expect(lifecycle.status(ref)).toMatchObject({ state: 'shared' });
+    expect(store.queue()).toHaveLength(2);
+    expect(store.turns()[0]).toMatchObject({ id: active.id, outcome: 'submitted' });
+    expect(deps.interrupt).not.toHaveBeenCalled();
+    // A later explicit «close access for everyone» still interrupts the guest turn once.
     lifecycle.revoke(ref);
     lifecycle.revoke(ref);
     expect(deps.interrupt).toHaveBeenCalledTimes(1);
   } finally { vi.restoreAllMocks(); }
+});
+
+it('revoking one guest interrupts only that guest turn and leaves the other guest and the round', () => {
+  const { store, proof, lifecycle, deps } = fixture();
+  const otherKey = Buffer.alloc(32, 2).toString('base64url');
+  const other = store.issue({ guestName: 'Other', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
+  store.bind(other, otherKey); store.openShared(other, otherKey);
+  const active = turn(store, proof, 'guest');
+  const mine = store.append({ author: { kind: 'guest', name: 'x' }, clientMsgId: 'other-1', text: 'Mine', attachmentIds: [], queued: true }, other, otherKey);
+  // Revoking the guest that is not speaking leaves the running turn alone.
+  lifecycle.revokeGuest(ref, other.admissionId);
+  expect(deps.interrupt).not.toHaveBeenCalled();
+  expect(store.history().find(m => m.id === mine.id)!.delivery).toBe('cancelled');
+  expect(store.turns()[0]).toMatchObject({ id: active.id, outcome: 'submitted' });
+  expect(() => store.resume(other, otherKey)).toThrow('admission-denied');
+  expect(store.resume(proof, key).admissionId).toBe(proof.admissionId);
+  // Revoking the speaking guest interrupts its turn only.
+  lifecycle.revokeGuest(ref, proof.admissionId);
+  expect(deps.interrupt).toHaveBeenCalledWith(ref, active.id);
+  expect(lifecycle.status(ref)).toMatchObject({ state: 'shared', interruption: { turnId: active.id, outcome: 'requested' } });
+  expect(deps.cleanup).not.toHaveBeenCalled();
+});
+
+it('restart recovery ends the links, keeps the round, and the owner settles the unknown delivery', async () => {
+  const { store, proof, lifecycle } = fixture();
+  const resumeQueue = vi.fn();
+  const deps = { refs: () => [ref], copyPath: () => path.join(root, 'clone'), cleanup: vi.fn(), stopWriters: vi.fn(async () => {}), interrupt: vi.fn(() => 'requested' as const), canContinue: () => true, resumeQueue };
+  const restarted = createGuestLifecycle(deps);
+  const active = turn(store, proof, 'guest');
+  await restarted.recover();
+  expect(store.state()).toMatchObject({ state: 'shared', closedSeq: null });
+  expect(store.admissions()).toEqual([]);
+  expect(() => store.resume(proof, key)).toThrow('admission-denied');
+  expect(restarted.status(ref)).toMatchObject({ interruption: { turnId: active.id, outcome: 'unknown' }, continuation: { available: false } });
+  const waiting = store.append({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: 'after-restart', text: 'Next', attachmentIds: [], queued: true });
+  expect(() => store.beginTurn(waiting.seq)).toThrow('queue-conflict');
+  expect(() => restarted.dismissTurn(ownerRef(), waiting.id)).toThrow();
+  expect(restarted.dismissTurn(ownerRef(), active.id)).toMatchObject({ state: 'shared', interruption: { turnId: active.id, outcome: 'interrupted' }, continuation: { available: true } });
+  expect(resumeQueue).toHaveBeenCalledWith(ref);
+  expect(store.beginTurn(waiting.seq)).toMatchObject({ id: waiting.id });
+  expect(lifecycle.status(ref).state).toBe('shared');
+});
+
+it('reopens a round closed for everyone with the same history boundary', () => {
+  const { store, lifecycle } = fixture();
+  const sharedSeq = store.state().sharedSeq;
+  lifecycle.revoke(ref);
+  expect(lifecycle.status(ref)).toMatchObject({ state: 'revoked', closedSeq: expect.any(Number) });
+  expect(lifecycle.reopen(ownerRef())).toMatchObject({ state: 'shared', sharedSeq, closedSeq: null, continuation: { available: true } });
+  expect(() => lifecycle.reopen(ownerRef())).toThrow('cannot be reopened');
 });

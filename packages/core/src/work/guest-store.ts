@@ -16,7 +16,8 @@ export type GuestAdmissionProof = Pick<GuestAdmission, 'admissionId' | 'generati
 export type GuestAuthor = { kind: 'owner' | 'guest' | 'agent' | 'system'; name: string };
 export type GuestQueueState = 'none' | 'queued' | 'running' | 'done' | 'cancelled' | 'interrupted';
 export interface GuestMessageInput { author: GuestAuthor; clientMsgId: string; text: string; attachmentIds: string[]; replyTo?: string; queued?: boolean; private?: boolean }
-export interface GuestMessage extends Omit<GuestMessageInput, 'queued' | 'clientMsgId' | 'private'> { seq: number; id: string; queueState: GuestQueueState; delivery?: 'queued' | 'cancelled' | TurnOutcome }
+/** `own`: set only by guestHistory for the asking guest's own messages. */
+export interface GuestMessage extends Omit<GuestMessageInput, 'queued' | 'clientMsgId' | 'private'> { seq: number; id: string; queueState: GuestQueueState; delivery?: 'queued' | 'cancelled' | TurnOutcome; own?: true }
 type TurnOutcome = 'sending' | 'submitted' | 'refused' | 'unknown' | 'done' | 'interrupted';
 interface TurnRow { id: string; message_seq: number; prompt_id: string | null; outcome: TurnOutcome }
 export interface GuestAttachment { id: string; mime: string; size: number; storageKey: string }
@@ -28,12 +29,14 @@ export type GuestResult = {
 };
 interface SessionRow { state: 'prepared' | 'issued' | 'pending' | 'shared' | 'revoked' | 'closed'; next_seq: number; shared_seq: number | null; closed_seq: number | null; round_seq: number | null; previous_results_json: string; result_json: string; operation_json: string | null }
 interface AdmissionRow { admission_id: string; generation: number; route_id: string; guest_name: string; expires_at: number; web_origin: string; access_epoch: string; guest_key: string | null; state: GuestAdmission['state'] }
-interface MessageRow { seq: number; id: string; author_json: string; text: string | Uint8Array; attachment_ids: string; reply_to: string | null; queue_state: GuestQueueState; is_public: number; turn_outcome?: TurnOutcome | null }
+interface MessageRow { seq: number; id: string; sender: string; author_json: string; text: string | Uint8Array; attachment_ids: string; reply_to: string | null; queue_state: GuestQueueState; is_public: number; turn_outcome?: TurnOutcome | null }
 function fail(code: string): never { throw new Error(`guest-${code}`); }
 const opaqueId = (value: string): boolean => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const nonempty = (value: string): boolean => typeof value === 'string' && value.length > 0;
 /** Saved round results: the result is preserved and only its cleanup may remain. */
 const preserved = (state: GuestResult['state']): boolean => state === 'published' || state === 'empty' || state === 'in-place';
+/** Live links per session stay below the Relay and Bridge limits of 16 routes. */
+const GUEST_LIVE_ADMISSIONS_MAX = 8;
 const admission = (row: AdmissionRow): GuestAdmission => ({ admissionId: row.admission_id, generation: row.generation, routeId: row.route_id,
   guestName: row.guest_name, expiresAt: row.expires_at, webOrigin: row.web_origin, guestKey: row.guest_key, state: row.state, accessEpoch: row.access_epoch });
 const delivery = (row: MessageRow): NonNullable<GuestMessage['delivery']> => {
@@ -155,11 +158,23 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     const row = db.prepare('SELECT * FROM guest_admissions WHERE instance_id = ? ORDER BY generation DESC LIMIT 1').get(ref.instanceId) as unknown as AdmissionRow | undefined;
     return row ? admission(row) : null;
   };
+  const admissionById = (admissionId: string): GuestAdmission | null => {
+    const row = db.prepare('SELECT * FROM guest_admissions WHERE instance_id = ? AND admission_id = ?').get(ref.instanceId, admissionId) as unknown as AdmissionRow | undefined;
+    return row ? admission(row) : null;
+  };
+  /** The newest bound link of a guest key in this session, live or not; `access` decides whether it still admits. */
+  const senderAdmission = (guestKey: string): GuestAdmission | null => {
+    const row = db.prepare("SELECT * FROM guest_admissions WHERE instance_id = ? AND guest_key = ? ORDER BY (state = 'bound') DESC, generation DESC LIMIT 1")
+      .get(ref.instanceId, guestKey) as unknown as AdmissionRow | undefined;
+    return row ? admission(row) : null;
+  };
   const access = (proof: GuestAdmissionProof, guestKey: string, allowUnbound = false): GuestAdmission => {
     const s = session();
     if (s.state === 'revoked' || s.state === 'closed') fail('revoked');
     if (!/^[A-Za-z0-9_-]{43}$/.test(guestKey) || Buffer.from(guestKey, 'base64url').toString('base64url') !== guestKey) fail('invalid-key');
-    const a = currentAdmission();
+    const row = db.prepare('SELECT * FROM guest_admissions WHERE instance_id = ? AND admission_id = ? AND generation = ?')
+      .get(ref.instanceId, proof.admissionId, proof.generation) as unknown as AdmissionRow | undefined;
+    const a = row ? admission(row) : null;
     if (!a || a.admissionId !== proof.admissionId || a.generation !== proof.generation || a.routeId !== proof.routeId ||
         a.expiresAt !== proof.expiresAt || a.webOrigin !== proof.webOrigin || a.expiresAt <= now() ||
         (a.state !== 'issued' && a.state !== 'bound')) fail('admission-denied');
@@ -168,6 +183,8 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
   };
   const setState = (state: SessionRow['state']) => run('UPDATE guest_sessions SET state = ? WHERE instance_id = ?', state, ref.instanceId);
   const cancelQueue = (all: boolean) => run("UPDATE guest_messages SET queue_state = CASE WHEN queue_state = 'running' THEN 'interrupted' ELSE 'cancelled' END WHERE instance_id = ? AND queue_state IN ('queued','running') AND (? = 1 OR json_extract(author_json, '$.kind') = 'guest')", ref.instanceId, all ? 1 : 0);
+  const liveAdmissions = (): GuestAdmission[] => (db.prepare("SELECT * FROM guest_admissions WHERE instance_id = ? AND state IN ('issued','bound') AND expires_at > ? ORDER BY generation")
+    .all(ref.instanceId, now()) as unknown as AdmissionRow[]).map(admission);
   const insertMessage = (input: GuestMessageInput, sender: string, author = input.author): GuestMessage => {
     const seq = session().next_seq;
     if (!Number.isSafeInteger(seq) || seq >= Number.MAX_SAFE_INTEGER) fail('sequence-exhausted');
@@ -177,6 +194,15 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
       ref.instanceId, seq, id, sender, input.clientMsgId, JSON.stringify(author), input.text, JSON.stringify(input.attachmentIds), input.replyTo ?? null, queueState, !input.private && session().state === 'shared' ? 1 : 0);
     run('UPDATE guest_sessions SET next_seq = next_seq + 1 WHERE instance_id = ?', ref.instanceId);
     return { seq, id, author, text: input.text, attachmentIds: [...input.attachmentIds], queueState, ...(input.queued ? { delivery: 'queued' as const } : {}), ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }) };
+  };
+  const systemMessage = (clientMsgId: string, text: string) => {
+    if (db.prepare("SELECT 1 FROM guest_messages WHERE instance_id = ? AND sender = 'boundary' AND client_msg_id = ?").get(ref.instanceId, clientMsgId)) return;
+    insertMessage({ author: { kind: 'system', name: 'Parley' }, clientMsgId, text, attachmentIds: [] }, 'boundary');
+  };
+  /** Ends one link only; the round stays open. A bound guest of a shared round leaves a public note. */
+  const endAdmission = (row: GuestAdmission) => {
+    if (run("UPDATE guest_admissions SET state = 'revoked' WHERE admission_id = ? AND state IN ('issued','bound')", row.admissionId).changes !== 1) return;
+    if (row.state === 'bound' && session().state === 'shared') systemMessage(`guest-left-${row.admissionId}`, `${row.guestName} disconnected`);
   };
   const close = (state: 'closed' | 'revoked') => {
     run("UPDATE guest_admissions SET state = 'revoked' WHERE instance_id = ? AND state IN ('issued','bound')", ref.instanceId);
@@ -199,16 +225,17 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     return { state: s.state, sharedSeq: s.shared_seq, closedSeq: s.closed_seq, roundSeq: s.round_seq,
       result: JSON.parse(s.result_json) as GuestResult, previousResults: JSON.parse(s.previous_results_json) as GuestResult[] };
   };
+  const expiredRows = () => (db.prepare("SELECT * FROM guest_admissions WHERE instance_id = ? AND state IN ('issued','bound') AND expires_at <= ? ORDER BY generation")
+    .all(ref.instanceId, now()) as unknown as AdmissionRow[]).map(admission);
+  /** An expired link ends alone; the round, its agent and the owner's input stay. */
   const expire = () => {
-    if (!['issued', 'pending', 'shared'].includes(session().state)) return;
-    const a = currentAdmission();
-    if (a && a.expiresAt <= now()) atomic(() => { close('revoked'); });
+    session();
+    if (expiredRows().length > 0) atomic(() => { for (const row of expiredRows()) endAdmission(row); });
   };
   const assertInput = () => {
     const s = session();
     if (s.state === 'closed' || s.state === 'revoked') fail(s.state);
     if (operation()) fail('operation-conflict');
-    if (['issued', 'pending', 'shared'].includes(s.state) && (currentAdmission()?.expiresAt ?? Infinity) <= now()) fail('admission-denied');
   };
   const mapSession = (): WorkSession => {
     const row = db.prepare("SELECT json FROM entries WHERE project_path = ? AND work_id = ? AND kind = 'session' AND key = ?")
@@ -267,13 +294,14 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
   };
 
   // Local owner read/preview only. Guest delivery must use guestHistory with admission proof.
-  const history = (afterSeq = 0, limit = 100, audience: 'owner' | 'guest' = 'owner'): GuestMessage[] => readTransaction(db, () => {
+  const history = (afterSeq = 0, limit = 100, audience: 'owner' | 'guest' = 'owner', self?: string): GuestMessage[] => readTransaction(db, () => {
     const s = session();
     if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100 || !['owner', 'guest'].includes(audience)) fail('invalid-page');
     if (audience === 'guest' && s.shared_seq === null) return [];
     // node:sqlite's TEXT reader truncates at NUL; reading the same UTF-8 bytes as BLOB preserves message data.
     return (db.prepare(`${messageSelect} WHERE m.instance_id = ? AND m.seq > ? AND m.seq >= ? AND m.seq < ? AND (? = 0 OR m.is_public = 1) ORDER BY m.seq LIMIT ?`)
-      .all(ref.instanceId, afterSeq, audience === 'guest' ? s.shared_seq! : 0, audience === 'guest' ? s.closed_seq ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER, audience === 'guest' ? 1 : 0, limit) as unknown as MessageRow[]).map(message);
+      .all(ref.instanceId, afterSeq, audience === 'guest' ? s.shared_seq! : 0, audience === 'guest' ? s.closed_seq ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER, audience === 'guest' ? 1 : 0, limit) as unknown as MessageRow[])
+      .map(row => self !== undefined && row.sender === self ? { ...message(row), own: true as const } : message(row));
   });
   // Local owner read/preview only. Guest delivery must use guestAttachment with admission proof.
   const attachment = (id: string, audience: 'owner' | 'guest' = 'owner'): GuestAttachment | null => readTransaction(db, () => {
@@ -293,6 +321,8 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
   };
   return {
     currentAdmission,
+    admission: admissionById,
+    senderAdmission,
     preparationPending: () => unboundPreparation() !== undefined,
     operation,
     claimOperation(kind: GuestOperation['kind'], resume?: { session: WorkSession; copyId: string }): string {
@@ -349,27 +379,34 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
       });
     },
     state: () => { expire(); return snapshot(); },
-    issue(input: Pick<GuestAdmission, 'guestName' | 'expiresAt' | 'webOrigin'> & { accessEpoch?: string }, mode: 'create' | 'replace' = 'create'): GuestAdmission {
+    issue(input: Pick<GuestAdmission, 'guestName' | 'expiresAt' | 'webOrigin'> & { accessEpoch?: string }, mode: 'create' | 'replace' = 'create', replace?: string): GuestAdmission {
+      expire();
       return atomic(() => {
         assertInput();
         const s = session();
-        if (!['prepared', 'issued'].includes(s.state)) fail('cannot-issue');
-        const previous = currentAdmission();
-        if (previous?.guestKey && previous.state !== 'revoked') fail('already-bound');
-        // A finished round revoked its admission: the owner creates a fresh link for the new round.
-        const reissue = previous !== null && previous.state === 'revoked';
-        if ((mode === 'create' && previous !== null && !reissue) || (mode === 'replace' && previous === null) || !['create', 'replace'].includes(mode)) fail('invitation-conflict');
+        if (!['prepared', 'issued', 'pending', 'shared'].includes(s.state) || (JSON.parse(s.result_json) as GuestResult).state !== 'none') fail('cannot-issue');
+        if (!['create', 'replace'].includes(mode)) fail('invitation-conflict');
+        // Replace swaps one unused link; without an id it names the newest link, as before several guests.
+        const target = mode === 'replace' ? (replace === undefined ? currentAdmission() : admissionById(replace)) : null;
+        if (mode === 'replace' && target === null) fail('invitation-conflict');
+        if (target?.guestKey && target.state !== 'revoked') fail('already-bound');
         let origin: URL;
         try { origin = new URL(input.webOrigin); } catch { return fail('invalid-origin'); }
         if (input.webOrigin.length > 2048 || origin.protocol !== 'https:' || origin.hostname.includes('*') || origin.origin !== input.webOrigin) fail('invalid-origin');
         if (!nonempty(input.guestName) || input.guestName.length > 128 || !Number.isSafeInteger(input.expiresAt) || input.expiresAt <= now()) fail('invalid-invitation');
         if (typeof (input.accessEpoch ?? '') !== 'string' || (input.accessEpoch?.length ?? 0) > 128) fail('invalid-access-epoch');
-        if (previous) run("UPDATE guest_admissions SET state = 'replaced' WHERE admission_id = ?", previous.admissionId);
-        if (!Number.isSafeInteger((previous?.generation ?? 0) + 1)) fail('generation-exhausted');
-        const a: GuestAdmission = { guestName: input.guestName, expiresAt: input.expiresAt, webOrigin: input.webOrigin, admissionId: randomUUID(), routeId: randomBytes(16).toString('base64url'), generation: (previous?.generation ?? 0) + 1, guestKey: null, state: 'issued', accessEpoch: input.accessEpoch ?? '' };
+        const others = liveAdmissions().filter(a => a.admissionId !== target?.admissionId);
+        if (others.some(a => a.guestName.toLowerCase() === input.guestName.toLowerCase())) fail('name-taken');
+        if (others.length >= GUEST_LIVE_ADMISSIONS_MAX) fail('admission-limit');
+        if (target) run("UPDATE guest_admissions SET state = 'replaced' WHERE admission_id = ? AND state IN ('issued','revoked')", target.admissionId);
+        const generation = Number(db.prepare('SELECT COALESCE(MAX(generation), 0) + 1 AS g FROM guest_admissions WHERE instance_id = ?').get(ref.instanceId)!['g']);
+        if (!Number.isSafeInteger(generation)) fail('generation-exhausted');
+        const a: GuestAdmission = { guestName: input.guestName, expiresAt: input.expiresAt, webOrigin: input.webOrigin, admissionId: randomUUID(), routeId: randomBytes(16).toString('base64url'), generation, guestKey: null, state: 'issued', accessEpoch: input.accessEpoch ?? '' };
         run("INSERT INTO guest_admissions(admission_id,instance_id,generation,route_id,guest_name,expires_at,web_origin,access_epoch,state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'issued')",
           a.admissionId, ref.instanceId, a.generation, a.routeId, a.guestName, a.expiresAt, a.webOrigin, a.accessEpoch);
-        setState('issued'); return a;
+        // A link never moves an open round back: a shared round stays shared for the guests already in it.
+        if (s.state === 'prepared') setState('issued');
+        return a;
       }, () => { if (input.expiresAt <= now()) fail('admission-denied'); });
     },
     gate(proof: GuestAdmissionProof, guestKey: string) { return atomic(() => access(proof, guestKey, true), () => { access(proof, guestKey, true); }); },
@@ -378,9 +415,9 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
         const a = access(proof, guestKey, true);
         if (a.guestKey === null) {
           run("UPDATE guest_admissions SET guest_key = ?, state = 'bound' WHERE admission_id = ?", guestKey, a.admissionId);
-          setState('pending');
+          if (session().state === 'issued') setState('pending');
         }
-        return { ...currentAdmission()!, firstBinding: a.guestKey === null };
+        return { ...admissionById(a.admissionId)!, firstBinding: a.guestKey === null };
       }, () => { access(proof, guestKey); });
     },
     resume(proof: GuestAdmissionProof, guestKey: string) { return atomic(() => access(proof, guestKey), () => { access(proof, guestKey); }); },
@@ -389,14 +426,53 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
       return atomic(() => {
         const a = access(proof, guestKey);
         const s = session();
-        if (s.shared_seq !== null) return s.shared_seq;
-        if (db.prepare("SELECT 1 FROM guest_messages WHERE instance_id = ? AND queue_state IN ('queued','running') LIMIT 1").get(ref.instanceId)) fail('private-queue-pending');
-        run("UPDATE guest_sessions SET shared_seq = next_seq, state = 'shared' WHERE instance_id = ?", ref.instanceId);
-        insertMessage({ author: { kind: 'system', name: 'Parley' }, clientMsgId: `guest-open-${session().next_seq}`, text: `${a.guestName} joined`, attachmentIds: [] }, 'boundary');
+        if (s.shared_seq === null) {
+          if (db.prepare("SELECT 1 FROM guest_messages WHERE instance_id = ? AND queue_state IN ('queued','running') LIMIT 1").get(ref.instanceId)) fail('private-queue-pending');
+          run("UPDATE guest_sessions SET shared_seq = next_seq, state = 'shared' WHERE instance_id = ?", ref.instanceId);
+          // Every guest bound during the private preparation joins together with the opener.
+          for (const other of liveAdmissions()) if (other.state === 'bound') systemMessage(`guest-join-${other.admissionId}`, `${other.guestName} joined`);
+        }
+        systemMessage(`guest-join-${a.admissionId}`, `${a.guestName} joined`);
         return session().shared_seq!;
       }, () => { access(proof, guestKey); });
     },
+    /** Close access for everyone: the round leaves input until the owner reopens or finishes it. */
     revoke() { return atomic(() => { if (session().state !== 'closed') close('revoked'); }); },
+    /** Live links: issued or bound and not expired, oldest first. */
+    admissions: (): GuestAdmission[] => { session(); return liveAdmissions(); },
+    expire,
+    /** One guest leaves: its link ends and its unsent messages are cancelled; the round and other guests stay. */
+    revokeAdmission(admissionId: string): GuestAdmission {
+      return atomic(() => {
+        const a = admissionById(admissionId) ?? fail('admission-missing');
+        endAdmission(a);
+        if (a.guestKey !== null) run("UPDATE guest_messages SET queue_state = CASE WHEN queue_state = 'running' THEN 'interrupted' ELSE 'cancelled' END WHERE instance_id = ? AND sender = ? AND queue_state IN ('queued','running')", ref.instanceId, a.guestKey);
+        return admissionById(admissionId)!;
+      });
+    },
+    /** Every live link ends (Host restart, Bridge off); the round stays open. */
+    revokeAdmissions(): void {
+      return atomic(() => { for (const a of liveAdmissions().concat(expiredRows())) endAdmission(a); });
+    },
+    /** A round closed by «close access for everyone» or by the old link rules opens again without a new agent. */
+    reopen(): void {
+      return atomic(() => {
+        const s = session();
+        if (s.state !== 'revoked' || (JSON.parse(s.result_json) as GuestResult).state !== 'none' || operation()) fail('cannot-reopen');
+        if (db.prepare('SELECT status FROM works WHERE project_path = ? AND id = ?').get(ref.projectPath, ref.workId)?.['status'] === 'archived') fail('cannot-reopen');
+        // Never `prepared`: with a round marker it would permit a sandboxed relaunch inside the round.
+        run('UPDATE guest_sessions SET state = ?, closed_seq = NULL WHERE instance_id = ?', s.shared_seq === null ? 'issued' : 'shared', ref.instanceId);
+      });
+    },
+    /** The owner settles a delivery that a restart left uncertain, so the queue can move on. */
+    dismissTurn(id: string): void {
+      return atomic(() => {
+        const turn = db.prepare('SELECT * FROM guest_turns WHERE instance_id = ? AND id = ?').get(ref.instanceId, id) as unknown as TurnRow | undefined;
+        if (turn?.outcome !== 'unknown') fail('turn-not-uncertain');
+        run("UPDATE guest_turns SET outcome = 'interrupted' WHERE instance_id = ? AND id = ?", ref.instanceId, id);
+        run("UPDATE guest_messages SET queue_state = 'interrupted' WHERE instance_id = ? AND seq = ? AND queue_state = 'running'", ref.instanceId, turn!.message_seq);
+      });
+    },
     /** Owner-initiated new round after Finish (G26): same card and instance, fresh guest boundary. */
     resumeRound(token?: string, next?: Pick<WorkSession, 'guestLaunch' | 'workspace'>): void {
       return atomic(() => {
@@ -429,15 +505,15 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     append,
     history,
     guestHistory(proof: GuestAdmissionProof, guestKey: string, afterSeq = 0, limit = 100) {
-      return atomic(() => { access(proof, guestKey); return history(afterSeq, limit, 'guest'); }, () => { access(proof, guestKey); });
+      return atomic(() => { access(proof, guestKey); return history(afterSeq, limit, 'guest', guestKey); }, () => { access(proof, guestKey); });
     },
     queue(): GuestMessage[] { expire(); return (db.prepare(`${messageSelect} WHERE m.instance_id = ? AND m.queue_state IN ('queued','running') ORDER BY m.seq`).all(ref.instanceId) as unknown as MessageRow[]).map(message); },
     turns() {
       session();
       // The round boundary hides finished-round turns from the new round's queue and status.
-      return (db.prepare(`SELECT t.*, m.author_json FROM guest_turns t JOIN guest_messages m ON m.instance_id = t.instance_id AND m.seq = t.message_seq
-        WHERE t.instance_id = ? AND t.message_seq >= COALESCE((SELECT round_seq FROM guest_sessions WHERE instance_id = ?), 0) ORDER BY message_seq`).all(ref.instanceId, ref.instanceId) as unknown as (TurnRow & { author_json: string })[])
-        .map(t => ({ id: t.id, seq: t.message_seq, author: JSON.parse(t.author_json) as GuestAuthor, promptId: t.prompt_id, outcome: t.outcome }));
+      return (db.prepare(`SELECT t.*, m.author_json, m.sender FROM guest_turns t JOIN guest_messages m ON m.instance_id = t.instance_id AND m.seq = t.message_seq
+        WHERE t.instance_id = ? AND t.message_seq >= COALESCE((SELECT round_seq FROM guest_sessions WHERE instance_id = ?), 0) ORDER BY message_seq`).all(ref.instanceId, ref.instanceId) as unknown as (TurnRow & { author_json: string; sender: string })[])
+        .map(t => ({ id: t.id, seq: t.message_seq, author: JSON.parse(t.author_json) as GuestAuthor, sender: t.sender, promptId: t.prompt_id, outcome: t.outcome }));
     },
     beginTurn(seq: number) {
       expire();
@@ -448,7 +524,8 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
         const row = db.prepare("SELECT *, CAST(text AS BLOB) AS text FROM guest_messages WHERE instance_id = ? AND seq = ? AND queue_state = 'queued'").get(ref.instanceId, seq) as unknown as MessageRow | undefined;
         if (!row || db.prepare("SELECT 1 FROM guest_turns WHERE instance_id = ? AND message_seq >= ? AND outcome IN ('sending','submitted','unknown') LIMIT 1").get(ref.instanceId, boundary)) fail('queue-conflict');
         if ((JSON.parse(row.author_json) as GuestAuthor).kind === 'guest') {
-          guest = currentAdmission();
+          // The author's own link, never another guest's: a guest whose link ended loses its unsent turns.
+          guest = senderAdmission(row.sender);
           if (!guest?.guestKey) fail('admission-denied');
           access(guest, guest.guestKey);
         }

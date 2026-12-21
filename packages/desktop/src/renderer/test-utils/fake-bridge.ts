@@ -478,7 +478,7 @@ export function createFakeBridge(): FakeBridge {
     guest: {
       previewStatus: guestUnavailable, previewStart: guestUnavailable, previewStop: guestUnavailable,
       availability: guestUnavailable, create: guestUnavailable, status: guestUnavailable,
-      finish: guestUnavailable, resume: guestUnavailable, invite: guestUnavailable, replace: guestUnavailable,
+      finish: guestUnavailable, resume: guestUnavailable, reopen: guestUnavailable, restart: guestUnavailable, dismiss: guestUnavailable, invite: guestUnavailable, replace: guestUnavailable,
       inviteStatus: guestUnavailable, revoke: guestUnavailable, request: guestUnavailable,
     },
     // P4a: типизированный мост доступен, но fake не запускает renderer sync до P6.

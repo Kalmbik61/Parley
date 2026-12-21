@@ -666,3 +666,28 @@ it('reports the agent state in chat.history only when asked', async () => {
     expect(await read()).toMatchObject({ agent: value });
   }
 });
+
+it('lets a second guest join a shared round at once and marks own messages only on request', async () => {
+  const config = options(); const conversation = createGuestConversation(config);
+  const { store, guest } = bind(conversation);
+  expect(store.state().state).toBe('shared');
+  const otherKey = Buffer.alloc(32, 2).toString('base64url');
+  const proof = store.issue({ guestName: 'Second guest', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
+  store.bind(proof, otherKey);
+  const second = { proof, guestKey: otherKey };
+  await conversation.request(ref, sendMessage('first-busy', 'Busy turn'), guest);
+  expect(store.turns()).toHaveLength(1);
+  // The running turn of the first guest does not hold the second guest at the door.
+  conversation.onBound(ref, proof, otherKey);
+  await conversation.request(ref, sendMessage('second-1', 'Hello from second'), second);
+  const page = await conversation.request(ref, { type: 'chat.history', afterSeq: 0, limit: 100, includeParticipant: true }, second);
+  expect(guestServerMessageSchema.parse(page)).toMatchObject({ type: 'chat.history' });
+  const messages = (page as Extract<typeof page, { type: 'chat.history' }>).messages;
+  expect(messages.filter(m => m.author.kind === 'system').map(m => m.text)).toEqual(['Server guest joined', 'Second guest joined']);
+  expect(messages.filter(m => m.author.self === true).map(m => m.text)).toEqual(['Hello from second']);
+  expect(messages.find(m => m.text === 'Busy turn')!.author).toEqual({ kind: 'guest', name: 'Server guest' });
+  const plain = await conversation.request(ref, { type: 'chat.history', afterSeq: 0, limit: 100 }, second);
+  expect((plain as Extract<typeof plain, { type: 'chat.history' }>).messages.some(m => 'self' in m.author)).toBe(false);
+  const ownerPage = await conversation.request(ref, { type: 'chat.history', afterSeq: 0, limit: 100, includeParticipant: true });
+  expect((ownerPage as Extract<typeof ownerPage, { type: 'chat.history' }>).messages.some(m => 'self' in m.author)).toBe(false);
+});
