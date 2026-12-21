@@ -28,6 +28,17 @@ it('follows CLAUDE_CONFIG_DIR of the default entry to its hashed item and folder
   expect(keychain).toHaveBeenCalledWith('Claude Code-credentials-ec0cdc61');
 });
 
+it('treats an empty CLAUDE_CONFIG_DIR as unset and falls back to the file when the keychain fails', async () => {
+  const keychain = vi.fn(async () => null);
+  expect(await guestClaudeFileToken(PROVIDERS.claude, home, keychain, { CLAUDE_CONFIG_DIR: '' })).toBeNull();
+  expect(keychain).toHaveBeenCalledWith('Claude Code-credentials');
+  const locked = async () => { throw new Error('synthetic keychain timeout'); };
+  await expect(guestClaudeFileToken(PROVIDERS.claude, home, locked, {})).rejects.toThrow('synthetic keychain timeout');
+  await mkdir(path.join(home, '.claude'), { recursive: true });
+  await writeFile(path.join(home, '.claude', '.credentials.json'), item('synthetic-file-access'));
+  expect(await guestClaudeFileToken(PROVIDERS.claude, home, locked, {})).toBe('synthetic-file-access');
+});
+
 it.each([false, true])('reads the item of the account folder by the first 8 hex digits of its SHA-256, never the main one (link %s)', async link => {
   const entry = accountProviderEntry({ kind: 'claude-account', id: 'custom-synthetic-account', label: 'Synthetic account', link }, PROVIDERS, '/synthetic');
   expect(entry.runner.configDir).toBe('/synthetic/providers/custom-synthetic-account');

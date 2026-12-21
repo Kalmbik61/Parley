@@ -318,7 +318,7 @@ export const FRAME_EXCEPTIONS: readonly FrameException[] = [
   {
     file: 'packages/host/src/guest/claude-login.ts',
     rule: 'учётные данные агентов',
-    line: "const item = await keychain(`Claude Code-credentials${configDir === undefined ? '' : `-${createHash('sha256').update(configDir).digest('hex').slice(0, 8)}`}`);",
+    line: "const item = await keychain(`Claude Code-credentials${configDir === undefined ? '' : `-${createHash('sha256').update(configDir).digest('hex').slice(0, 8)}`}`)",
     reason:
       'гостевой агент Claude (21.12, решение человека): имя записи связки ключей Claude Code для папки CLAUDE_CONFIG_DIR выбранного аккаунта, не основного',
   },

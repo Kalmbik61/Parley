@@ -36,7 +36,8 @@ export const readClaudeKeychain: ClaudeKeychain = async service => {
 export async function guestClaudeFileToken(
   entry: ProviderEntry, home = userInfo().homedir, keychain: ClaudeKeychain = async () => null, env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | null> {
-  const configDir = claudeConfigDirFor(entry, env);
+  // An empty CLAUDE_CONFIG_DIR is unset for Claude Code too.
+  const configDir = claudeConfigDirFor(entry, env) || undefined;
   const prepare = (text: string, now: number): string => {
     let value: { claudeAiOauth?: { accessToken?: unknown; expiresAt?: unknown } };
     try { value = JSON.parse(text); } catch { throw new OwnLoginError('unsupported', 'The selected Claude sign-in is invalid'); }
@@ -50,11 +51,16 @@ export async function guestClaudeFileToken(
     throw error;
   };
   // Claude Code names the item after CLAUDE_CONFIG_DIR: the first 8 hex digits of its SHA-256; none without the variable.
-  const item = await keychain(`Claude Code-credentials${configDir === undefined ? '' : `-${createHash('sha256').update(configDir).digest('hex').slice(0, 8)}`}`);
+  let failure: unknown;
+  const item = await keychain(`Claude Code-credentials${configDir === undefined ? '' : `-${createHash('sha256').update(configDir).digest('hex').slice(0, 8)}`}`)
+    .catch((error: unknown) => { failure = error; return null; });
   if (item !== null) {
     const token = (() => { try { return prepare(item, Date.now()); } catch (error) { return missing(error); } })();
     if (token !== null) return token;
   }
   const from = path.join(configDir ?? path.join(home, '.claude'), '.credentials.json');
-  return await ownLoginText(claudeTokenAdapter, { from, to: 'unused', prepare }, { home, env: {} }).catch(missing);
+  const token = await ownLoginText(claudeTokenAdapter, { from, to: 'unused', prepare }, { home, env: {} }).catch(missing);
+  // A keychain that did not answer, like Claude Code, falls back to the file; without one its reason is the answer.
+  if (token === null && failure !== undefined) throw failure;
+  return token;
 }
