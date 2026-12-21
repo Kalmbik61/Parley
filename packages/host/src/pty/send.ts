@@ -264,8 +264,8 @@ export function createGuestSender(deps: {
   wake: Pick<WakeService, 'inFlight' | 'enterDelayMs'>;
   switching?: (ref: SessionRef) => boolean;
   isGuest(ref: SessionRef): boolean;
-  canDeliver?(ref: import('@parley/core').GuestSessionRef, input: import('../guest/turns.js').GuestTurnInput): boolean;
-}): GuestSend & { ready(ref: import('@parley/core').GuestSessionRef): boolean }{
+  canDeliver?(ref: import('@parley/core').GuestSessionRef, input: import('../guest/turns.js').GuestTurnInput, pasted?: boolean): boolean;
+}): GuestSend & { ready(ref: import('@parley/core').GuestSessionRef): boolean; blocked(ref: SessionRef): boolean }{
   const waiting = new Set<string>();
   const uncertain = new Map<string, { pid: number; startedAt: number; generation?: string }>();
   const pty = { ...deps.pty, write: guestPtyWriter(deps.pty) };
@@ -314,7 +314,7 @@ export function createGuestSender(deps: {
         // Enter: Tab-очередь и steer для гостевого хода не используются.
         wrap: handle.provider === 'codex' ? 'codex' : 'paste',
         multiline: true,
-        beforeEnter: () => ready(ref, true) && deps.canDeliver?.(ref, input) !== false,
+        beforeEnter: () => ready(ref, true) && deps.canDeliver?.(ref, input, true) !== false,
         ...(handle.provider === 'codex' ? { delayMs: CODEX_SUBMIT_DELAY_MS, submitKey: () => KEY_ENTER } : {}),
       });
       if (await attempt.done === 'submitted') return 'submitted';
@@ -332,5 +332,15 @@ export function createGuestSender(deps: {
     uncertain.set(key, { pid: handle.pid, startedAt: handle.startedAt, ...(handle.generation === undefined ? {} : { generation: handle.generation }) });
     return 'unknown';
   };
-  return Object.assign(send, { ready: (ref: import('@parley/core').GuestSessionRef): boolean => ready(ref) });
+  /** The live process may still hold an uncertain paste; a record of a gone process is dropped. */
+  const blocked = (ref: SessionRef): boolean => {
+    const key = refKey(ref);
+    const previous = uncertain.get(key);
+    if (!previous) return false;
+    const handle = deps.pty.get(ref);
+    if (handle && previous.pid === handle.pid && previous.startedAt === handle.startedAt && previous.generation === handle.generation) return true;
+    uncertain.delete(key);
+    return false;
+  };
+  return Object.assign(send, { ready: (ref: import('@parley/core').GuestSessionRef): boolean => ready(ref), blocked });
 }

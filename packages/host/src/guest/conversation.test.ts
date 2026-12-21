@@ -385,6 +385,18 @@ it('allows delivery only for the proved live turn and rechecks guest revocation'
   expect(restarted.canDeliver(ref, id)).toBe(false);
 });
 
+it('lets a pasted turn reach Enter after its own link ends, but not after access closes for everyone', async () => {
+  const config = options(); const conversation = createGuestConversation(config); const { store, guest } = bind(conversation);
+  const ack = await conversation.request(ref, sendMessage('pasted'), guest);
+  const id = (ack as { id: string }).id;
+  store.revokeAdmission(guest.proof.admissionId);
+  // Before the paste the author's link decides; after it, the round does (lifecycle interrupts the turn).
+  expect(conversation.canDeliver(ref, id)).toBe(false);
+  expect(conversation.canDeliver(ref, id, true)).toBe(true);
+  store.revoke();
+  expect(conversation.canDeliver(ref, id, true)).toBe(false);
+});
+
 it('blocks an owner turn after guest revocation and at session close', async () => {
   const conversation = createGuestConversation(options()); const { store } = bind(conversation);
   const ack = await conversation.request(ref, sendMessage('owner-gated'));

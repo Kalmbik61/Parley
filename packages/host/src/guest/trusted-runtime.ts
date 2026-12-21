@@ -39,7 +39,7 @@ export interface TrustedGuestRuntimeDeps {
   /** The ordinary sender with a trusted guest allowed; `proceed` is asked once more just before Enter. */
   sender(params: { ref: SessionRef; text: string; submit: true; proceed(): boolean }): Promise<SendResult>;
   /** Whether the guest conversation still stands behind this round. */
-  canDeliver(ref: SessionRef, id: string): boolean;
+  canDeliver(ref: SessionRef, id: string, pasted?: boolean): boolean;
   session(ref: SessionRef): WorkSession | undefined;
   /** What a source without ordinary hooks heard: the same events the ordinary hooks would have brought to the guest conversation. */
   deliver(ref: SessionRef, body: Record<string, unknown>): void;
@@ -51,7 +51,10 @@ type Codex = ReturnType<typeof watchGuestCodex>;
 interface Run { id: string; ready: boolean; codex?: Codex; secrets?: Buffer[]; feed?: ReturnType<typeof createFeedAnswers>; blind?: true }
 
 type Routed = 'onCodexSignal' | 'hasRun' | 'containsSecret' | 'protectedSuffixBytes' | 'isReady' | 'agentStatus' | 'waitUntilReady';
-export type TrustedGuestRuntime = Required<Pick<GuestSessionRuntime, Routed | 'canSend' | 'send'>>;
+export type TrustedGuestRuntime = Required<Pick<GuestSessionRuntime, Routed | 'canSend' | 'send'>> & {
+  /** This process may still hold an uncertain round in its terminal. */
+  blocked(ref: SessionRef): boolean;
+};
 const ROUND_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_ROUND_BYTES = 64 * 1024;
 
@@ -152,6 +155,7 @@ export function createTrustedGuestRuntime(deps: TrustedGuestRuntimeDeps): Truste
     return state !== undefined && state.blind !== true && deps.pty.get(ref)?.hasDraft() === false && idle(ref);
   };
   return {
+    blocked: ref => run(ref)?.blind === true,
     hasRun: ref => run(ref) !== undefined,
     isReady,
     canSend,
@@ -167,7 +171,7 @@ export function createTrustedGuestRuntime(deps: TrustedGuestRuntimeDeps): Truste
           if (Buffer.byteLength(text, 'utf8') > MAX_ROUND_BYTES) return 'refused';
         } catch { return 'refused'; }
         try {
-          const result = await deps.sender({ ref, text, submit: true, proceed: () => deps.canDeliver(ref, input.id) });
+          const result = await deps.sender({ ref, text, submit: true, proceed: () => deps.canDeliver(ref, input.id, true) });
           if (result.submitted) return 'submitted';
           if (!result.inserted) return 'refused';
         } catch { /* A failed write gives no proof that the PTY received no bytes. */ }

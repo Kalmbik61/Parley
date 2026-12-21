@@ -706,3 +706,35 @@ it('forwards a restart of the guest agent and returns the round status with the 
   restartGuest.mockRejectedValueOnce(new HostError('conflict', 'Guest session unavailable'));
   await expect(access.owner('guest.sessions.restart', { ref })).rejects.toMatchObject({ code: 'conflict' });
 });
+
+it('reports a registration refusal at the Relay route limit of the Mac as guest_limit', async () => {
+  const sessions: SessionRef[] = [];
+  await updateMap(ref.projectPath, ref.workId, current => {
+    for (let i = 0; i < 2; i++) sessions.push({ ...ref, sessionId: addSession(current, { provider: 'codex', label: `Synthetic ${i}`, task: '' }).id });
+  });
+  for (const session of sessions) registerPreparedGuestSession(session);
+  const register = async (target: SessionRef, guestName: string) => {
+    const pending = access.owner('guest.invite.create', { ...invite(), ref: target, guestName });
+    const data = events.at(-1)!.data;
+    await access.bridge('guest.route.registered', { requestId: data.requestId, admissionId: data.admissionId, generation: data.generation, routeId: data.routeId, url: 'https://guest.example.test/#secret' }, bridge);
+    await pending;
+  };
+  for (let i = 0; i < 8; i++) { await register(ref, `A${i}`); await register(sessions[0]!, `B${i}`); }
+  const pending = access.owner('guest.invite.create', { ...invite(), ref: sessions[1]!, guestName: 'C' });
+  const failure = expect(pending).rejects.toMatchObject({ code: 'conflict', data: { reason: 'guest_limit' } });
+  await access.bridge('guest.route.failed', { requestId: events.at(-1)!.data.requestId, code: 'unavailable' }, bridge);
+  await failure;
+});
+
+it('legacy replace without an id swaps the newest live link and leaves the other route alone', async () => {
+  const ann = await issueAs('Ann');
+  const bob = await issueAs('Bob');
+  await access.owner('guest.invite.revoke', { ref, admissionId: bob.admissionId });
+  const removed = events.filter(e => e.event === 'guest.route.remove').length;
+  const pending = access.owner('guest.invite.replace', { ...invite(), guestName: 'Ann' });
+  const data = events.at(-1)!.data;
+  expect(events.filter(e => e.event === 'guest.route.remove').map(e => e.data.admissionId).slice(removed)).toEqual([ann.admissionId]);
+  await access.bridge('guest.route.registered', { requestId: data.requestId, admissionId: data.admissionId, generation: data.generation, routeId: data.routeId, url: 'https://guest.example.test/#secret' }, bridge);
+  await pending;
+  expect(createGuestStore(findGuestSession(ref)!).admissions().map(a => a.admissionId)).toEqual([data.admissionId]);
+});

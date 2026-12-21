@@ -787,3 +787,76 @@ it('a peer process cannot acquire or release another operation on the same guest
     expect(store.operation()).toMatchObject({ token, pid: process.pid, kind: 'finish' });
   } finally { child.kill(); store.releaseOperation(token); }
 });
+
+it('reopens only an unarchived round without a lifecycle operation', async () => {
+  const { store } = setup();
+  const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
+  store.revoke();
+  const token = store.claimOperation('finish');
+  expect(() => store.reopen()).toThrow('cannot-reopen');
+  store.releaseOperation(token);
+  await updateMap(project, ref.workId, map => { map.work.status = 'archived'; });
+  expect(() => store.reopen()).toThrow('cannot-reopen');
+  await updateMap(project, ref.workId, map => { map.work.status = 'active'; });
+  store.reopen();
+  expect(store.state().state).toBe('shared');
+});
+
+it('replace without an id takes the newest live link, the one the owner sees', () => {
+  const { store } = setup();
+  const ann = store.issue({ ...invitation(), guestName: 'Ann' });
+  const bob = store.issue({ ...invitation(), guestName: 'Bob' });
+  store.revokeAdmission(bob.admissionId);
+  const next = store.issue({ ...invitation(), guestName: 'Ann' }, 'replace');
+  expect(findGuestAdmission(ann.admissionId, ann.generation)!.admission.state).toBe('replaced');
+  expect(findGuestAdmission(bob.admissionId, bob.generation)!.admission.state).toBe('revoked');
+  expect(store.admissions().map(x => x.admissionId)).toEqual([next.admissionId]);
+  store.revokeAdmission(next.admissionId);
+  expect(() => store.issue(invitation(), 'replace')).toThrow('invitation-conflict');
+});
+
+it('lets one guest key speak through one link only', () => {
+  const { prepared, store } = setup();
+  const first = store.issue({ ...invitation(), guestName: 'Ann', expiresAt: Date.now() + 30000 });
+  const second = store.issue({ ...invitation(), guestName: 'Bob' });
+  store.bind(first, key); store.openShared(first, key);
+  expect(() => store.bind(second, key)).toThrow('key-denied');
+  const queued = store.append({ author: { kind: 'guest', name: 'Ann' }, clientMsgId: 'ann-queued', text: 'queued', attachmentIds: [], queued: true }, first, key);
+  // An expired link's unsent message never starts under another link of the same key.
+  const later = createGuestStore(prepared, { now: () => first.expiresAt });
+  expect(() => later.bind(second, key)).toThrow('key-denied');
+  expect(() => later.beginTurn(queued.seq)).toThrow('admission-denied');
+  later.setQueue(queued.seq, 'queued', 'cancelled');
+  expect(later.bind(second, key).firstBinding).toBe(true);
+  expect(later.senderAdmission(key)!.admissionId).toBe(second.admissionId);
+});
+
+it('dismisses only an uncertain turn of the open round outside an operation', () => {
+  const { store } = setup();
+  const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
+  const owner = store.append(ownerMessage('uncertain', true));
+  store.beginTurn(owner.seq);
+  store.setTurnOutcome(owner.id, 'unknown', true);
+  const token = store.claimOperation('finish');
+  expect(() => store.dismissTurn(owner.id)).toThrow('turn-not-uncertain');
+  store.releaseOperation(token);
+  completeEmptyResult(store);
+  expect(() => store.dismissTurn(owner.id)).toThrow('turn-not-uncertain');
+  store.resumeRound();
+  // A finished round's turn stays as it was after the next round begins.
+  expect(() => store.dismissTurn(owner.id)).toThrow('turn-not-uncertain');
+  expect(store.history().find(m => m.id === owner.id)!.delivery).toBe('unknown');
+});
+
+it('keeps the answer to a public question public when it lands while access is closed', () => {
+  const { store } = setup();
+  const a = store.issue(invitation()); store.bind(a, key); store.openShared(a, key);
+  const owner = store.append(ownerMessage('public-question', true));
+  store.beginTurn(owner.seq); store.bindTurn(owner.id, 'prompt-public');
+  store.revoke();
+  store.finishTurn('prompt-public', 'late answer', 'Agent');
+  store.reopen();
+  const next = store.issue({ ...invitation(), guestName: 'Late' });
+  store.bind(next, otherKey);
+  expect(store.guestHistory(next, otherKey).map(m => m.text)).toEqual(expect.arrayContaining(['public-question', 'late answer']));
+});

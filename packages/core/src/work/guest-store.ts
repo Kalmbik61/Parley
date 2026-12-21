@@ -387,7 +387,8 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
         if (!['prepared', 'issued', 'pending', 'shared'].includes(s.state) || (JSON.parse(s.result_json) as GuestResult).state !== 'none') fail('cannot-issue');
         if (!['create', 'replace'].includes(mode)) fail('invitation-conflict');
         // Replace swaps one unused link; without an id it names the newest link, as before several guests.
-        const target = mode === 'replace' ? (replace === undefined ? currentAdmission() : admissionById(replace)) : null;
+        // Without an id, replace takes the newest live link: the one guest.invite.status shows.
+        const target = mode === 'replace' ? (replace === undefined ? liveAdmissions().at(-1) ?? null : admissionById(replace)) : null;
         if (mode === 'replace' && target === null) fail('invitation-conflict');
         if (target?.guestKey && target.state !== 'revoked') fail('already-bound');
         let origin: URL;
@@ -411,9 +412,15 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     },
     gate(proof: GuestAdmissionProof, guestKey: string) { return atomic(() => access(proof, guestKey, true), () => { access(proof, guestKey, true); }); },
     bind(proof: GuestAdmissionProof, guestKey: string): GuestAdmission & { firstBinding: boolean } {
+      expire();
       return atomic(() => {
         const a = access(proof, guestKey, true);
         if (a.guestKey === null) {
+          // One key, one speaking link: no other bound link and no unsent message of an ended one, so a
+          // message's sender names exactly one admission. A finished round has neither.
+          if (db.prepare(`SELECT 1 FROM guest_admissions WHERE instance_id = ? AND guest_key = ? AND admission_id <> ? AND state = 'bound'
+            UNION ALL SELECT 1 FROM guest_messages WHERE instance_id = ? AND sender = ? AND queue_state IN ('queued','running') LIMIT 1`)
+            .get(ref.instanceId, guestKey, a.admissionId, ref.instanceId, guestKey)) fail('key-denied');
           run("UPDATE guest_admissions SET guest_key = ?, state = 'bound' WHERE admission_id = ?", guestKey, a.admissionId);
           if (session().state === 'issued') setState('pending');
         }
@@ -468,7 +475,9 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
     dismissTurn(id: string): void {
       return atomic(() => {
         const turn = db.prepare('SELECT * FROM guest_turns WHERE instance_id = ? AND id = ?').get(ref.instanceId, id) as unknown as TurnRow | undefined;
-        if (turn?.outcome !== 'unknown') fail('turn-not-uncertain');
+        const s = session();
+        // Only the open round's own uncertain turn, and never under a lifecycle operation.
+        if (turn?.outcome !== 'unknown' || turn.message_seq < (s.round_seq ?? 0) || s.state === 'closed' || operation()) fail('turn-not-uncertain');
         run("UPDATE guest_turns SET outcome = 'interrupted' WHERE instance_id = ? AND id = ?", ref.instanceId, id);
         run("UPDATE guest_messages SET queue_state = 'interrupted' WHERE instance_id = ? AND seq = ? AND queue_state = 'running'", ref.instanceId, turn!.message_seq);
       });
@@ -572,6 +581,8 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
         if (Buffer.byteLength(text) > 16 * 1024 || !nonempty(name) || name.length > 128) fail('invalid-message');
         const source = db.prepare('SELECT * FROM guest_messages WHERE instance_id = ? AND seq = ?').get(ref.instanceId, turn.message_seq) as unknown as MessageRow;
         const final = text ? insertMessage({ author: { kind: 'agent', name }, clientMsgId: turn.id, text, attachmentIds: [], private: source.is_public !== 1, replyTo: source.id }, 'turn-final') : null;
+        // A public question keeps a public answer even when it arrives while access is closed for everyone.
+        if (final && source.is_public === 1) run('UPDATE guest_messages SET is_public = 1 WHERE instance_id = ? AND seq = ?', ref.instanceId, final.seq);
         run("UPDATE guest_turns SET outcome = 'done' WHERE instance_id = ? AND id = ?", ref.instanceId, turn.id);
         run("UPDATE guest_messages SET queue_state = 'done' WHERE instance_id = ? AND seq = ? AND queue_state IN ('running','interrupted')", ref.instanceId, turn.message_seq);
         return final;

@@ -21,6 +21,8 @@ type Store = ReturnType<typeof createGuestStore>;
 type Route = { registration?: { requestId: string; client: Client; epoch: number }; confirmed?: boolean; ref: GuestSessionRef; admission: GuestAdmission; store: Store };
 type Pending = { route: Route; epoch: number; client: Client; resolve: (url: string) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 const unavailable = () => new HostError('conflict', 'Guest access unavailable', { reason: 'unavailable' });
+/** Relay keeps at most this many guest routes per Host; Bridge reports its refusal only as `unavailable`. */
+const RELAY_GUEST_ROUTES = 16;
 const routeFields = (a: GuestAdmission) => ({ admissionId: a.admissionId, generation: a.generation, routeId: a.routeId, expiresAt: a.expiresAt, webOrigin: a.webOrigin });
 
 export interface GuestConversation {
@@ -366,7 +368,7 @@ export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start
       if (tracked.size >= 256 && !replacing) throw unavailable();
       const { guestName, expiresAt, webOrigin, browser, admissionId: replaced } = guestOwnerMethodSchemas['guest.invite.replace'].parse(raw);
       if (!replacing && replaced !== undefined) throw new HostError('bad_request', 'Invalid guest request');
-      const before = replacing ? replaced === undefined ? target.store.currentAdmission() : target.store.admission(replaced) : null;
+      const before = replacing ? replaced === undefined ? target.store.admissions().at(-1) ?? null : target.store.admission(replaced) : null;
       let admission: GuestAdmission;
       try { admission = target.store.issue({ guestName, expiresAt, webOrigin, accessEpoch }, replacing ? 'replace' : 'create', replaced); }
       catch (error) {
@@ -429,7 +431,10 @@ export function createGuestAccess(options: { preview?: Pick<GuestPreview, 'start
         const p = pending.get(requestId);
         if (p) {
           if (p.client !== sender || p.epoch !== epoch) throw unavailable();
-          settle(requestId, unavailable()); remove(p.route);
+          // A refusal while every Relay slot of this Host is taken is the route limit, not an outage.
+          const live = [...tracked.values()].filter(r => r.admission.admissionId !== p.route.admission.admissionId && r.admission.expiresAt > Date.now()).length;
+          settle(requestId, live >= RELAY_GUEST_ROUTES ? new HostError('conflict', 'This Mac already has the maximum number of guest links', { reason: 'guest_limit' }) : unavailable());
+          remove(p.route);
           return { ok: true };
         }
         const route = [...routes.values()].find(route => route.confirmed && route.registration?.requestId === requestId && route.registration.client === sender && route.registration.epoch === epoch);

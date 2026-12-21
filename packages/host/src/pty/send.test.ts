@@ -835,7 +835,7 @@ describe('createGuestSender', () => {
     need = null; quietTurn = false;
   });
   afterEach(() => vi.useRealTimers());
-  function sender(canDeliver?: () => boolean) {
+  function sender(canDeliver?: (target: unknown, turn: unknown, pasted?: boolean) => boolean) {
     return createGuestSender({ pty: pty.manager,
       activity: { get: () => ({ activity: { activity: state, lastEventAt, need, ...(quietTurn ? { quietTurn: true } : {}) } }) } as unknown as ActivityService,
       wake: { inFlight: () => wake, enterDelayMs: 500 },
@@ -852,6 +852,18 @@ describe('createGuestSender', () => {
     await expect(pending).resolves.toBe('unknown');
     expect(pty.writes).toHaveLength(1);
     await expect(send(guestRef, { ...input, id: 'new-turn' })).resolves.toBe('refused');
+  });
+  it('asks for the pasted check only before Enter and reports a blocked sender until a new process', async () => {
+    const calls: boolean[] = [];
+    const send = sender((_target, _input, pasted) => { calls.push(pasted === true); return !pasted; });
+    expect(send.blocked(guestRef)).toBe(false);
+    const pending = send(guestRef, input);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(pending).resolves.toBe('unknown');
+    expect(calls).toEqual([false, true]);
+    expect(send.blocked(guestRef)).toBe(true);
+    pty.pid++;
+    expect(send.blocked(guestRef)).toBe(false);
   });
   it('refuses a stale turn before pasting any bytes', async () => {
     await expect(sender(() => false)(guestRef, input)).resolves.toBe('refused');

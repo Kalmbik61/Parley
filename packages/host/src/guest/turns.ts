@@ -74,11 +74,14 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
   for (const turn of store.turns()) if (turn.outcome === 'sending' || turn.outcome === 'submitted') store.setTurnOutcome(turn.id, 'unknown', true);
   for (const item of store.queue()) if (item.queueState === 'queued') store.setQueue(item.seq, 'queued', 'cancelled');
   const current = () => store.turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome)) ?? null;
-  const canDeliver = (id: string): boolean => {
+  /** `pasted`: the turn is already in the composer. Its author's link is then not rechecked: a link that ends
+   *  before Enter must not strand the paste and stop the whole round; a revoked guest's turn is interrupted after. */
+  const canDeliver = (id: string, pasted = false): boolean => {
     try {
       const turn = current();
       if (turn?.id !== id || !['sending', 'submitted'].includes(turn.outcome) || ['closed', 'revoked'].includes(store.state().state) || store.operation()) return false;
       if (turn.author.kind === 'guest') {
+        if (pasted) return store.state().state === 'shared';
         // The author's own link decides; another guest's live link never carries this turn.
         const admission = store.senderAdmission(turn.sender);
         if (!admission?.guestKey || store.state().state !== 'shared') return false;

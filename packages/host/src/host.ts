@@ -1210,12 +1210,13 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     ...(options.ownSandbox?.prepare === undefined ? {} : { prepare: options.ownSandbox.prepare }),
   });
   // A trusted guest is an ordinary session with a guest chat on top: its own runtime, the sandboxed one is untouched.
-  const guestRuntime = routeGuestRuntime(sandboxedGuestRuntime, createTrustedGuestRuntime({
+  const trustedGuestRuntime = createTrustedGuestRuntime({
     pty: ptyManager, activity: activityService, feed: feedService, session: promptSession,
     // The ordinary sender of the host, built for trusted guests alone (below).
-    sender: params => feedGuestSend(params), canDeliver: (ref, id) => { const guest = findGuestSession(ref); return guest !== null && guestConversation.canDeliver(guest, id); },
+    sender: params => feedGuestSend(params), canDeliver: (ref, id, pasted) => { const guest = findGuestSession(ref); return guest !== null && guestConversation.canDeliver(guest, id, pasted); },
     deliver: (ref, body) => { guestConversation.onHook(ref, body); if (findGuestSession(ref)) guestLifecycle.onTurnChanged(ref); },
-  }), isTrustedGuest);
+  });
+  const guestRuntime = routeGuestRuntime(sandboxedGuestRuntime, trustedGuestRuntime, isTrustedGuest);
   handle.context.onShutdown(async () => ownLogins.stop());
   sessionsService = createSessionsService(
     handle.context,
@@ -1381,7 +1382,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     return ptyManager.get(ref)?.guest === true || (session !== undefined && isGuestSession(session));
   };
   const guestSender = createGuestSender({ pty: ptyManager, activity: activityService, wake: wakeService, isGuest,
-    canDeliver: (ref, input) => { guestAccessRef.current?.refresh(); return guestConversation.canDeliver(ref, input.id); },
+    canDeliver: (ref, input, pasted) => { guestAccessRef.current?.refresh(); return guestConversation.canDeliver(ref, input.id, pasted); },
     switching: ref => sessionsService.exclusive.held(ref) });
   // A trusted guest of a vendor without hooks gets its rounds typed like an owner's message; it alone may write to the guest PTY.
   const feedGuestSend = createSender({
@@ -1430,6 +1431,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
     stopWriters: async ref => { await guestPreview.stop(ref); await sessionsService.stopGuestWriters(ref); },
     resumeQueue: ref => guestConversation.onReady(ref),
+    senderBlocked: ref => guestSender.blocked(ref) || isTrustedGuest(ref) && trustedGuestRuntime.blocked(ref),
     canContinue(ref) {
       const handle = ptyManager.get(ref);
       const turn = createGuestStore(ref).turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome));

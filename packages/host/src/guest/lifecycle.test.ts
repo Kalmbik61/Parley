@@ -289,3 +289,22 @@ it('reopens a round closed for everyone with the same history boundary', () => {
   expect(lifecycle.reopen(ownerRef())).toMatchObject({ state: 'shared', sharedSeq, closedSeq: null, continuation: { available: true } });
   expect(() => lifecycle.reopen(ownerRef())).toThrow('cannot be reopened');
 });
+
+it('keeps a delivery uncertain while the same process may still hold its paste', async () => {
+  const { store } = fixture();
+  let blocked = true;
+  const resumeQueue = vi.fn();
+  const lifecycle = createGuestLifecycle({ refs: () => [ref], copyPath: () => path.join(root, 'clone'), cleanup: vi.fn(), stopWriters: vi.fn(async () => {}),
+    interrupt: vi.fn(() => 'requested' as const), canContinue: () => true, resumeQueue, senderBlocked: () => blocked });
+  const owner = store.append({ author: { kind: 'owner', name: 'Owner' }, clientMsgId: 'stuck', text: 'Stuck', attachmentIds: [], queued: true });
+  store.beginTurn(owner.seq); store.setTurnOutcome(owner.id, 'unknown');
+  expect(() => lifecycle.dismissTurn(ownerRef(), owner.id)).toThrow('may still hold');
+  expect(store.history().find(m => m.id === owner.id)!.delivery).toBe('unknown');
+  expect(resumeQueue).not.toHaveBeenCalled();
+  // A new process frees its sender; the record is settled and the queue resumes.
+  blocked = false;
+  expect(lifecycle.dismissTurn(ownerRef(), owner.id)).toMatchObject({ continuation: { available: true } });
+  expect(resumeQueue).toHaveBeenCalledWith(ref);
+  blocked = true;
+  expect(lifecycle.status(ref).continuation).toMatchObject({ available: false });
+});

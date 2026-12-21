@@ -32,6 +32,8 @@ export function createGuestLifecycle(options: {
   canContinue(ref: GuestSessionRef): boolean;
   /** Lets a waiting queue move once the owner settles an uncertain delivery. */
   resumeQueue?(ref: GuestSessionRef): void;
+  /** The sender of this process may still hold an uncertain paste; only a new process clears it. */
+  senderBlocked?(ref: GuestSessionRef): boolean;
 }) {
   const requests = new Map<string, 'requested' | 'not-active' | 'unknown'>();
   const pending = new Map<string, string>();
@@ -105,7 +107,7 @@ export function createGuestLifecycle(options: {
       const store = createGuestStore(ref);
       const { state, result, sharedSeq, closedSeq, previousResults } = store.state();
       const turns = store.turns();
-      const uncertain = turns.some(t => t.outcome === 'unknown' || ['sending', 'submitted'].includes(t.outcome) && requests.get(t.id) === 'unknown'
+      const uncertain = options.senderBlocked?.(ref) === true || turns.some(t => t.outcome === 'unknown' || ['sending', 'submitted'].includes(t.outcome) && requests.get(t.id) === 'unknown'
         || state === 'revoked' && t.author.kind === 'guest' && ['sending', 'submitted'].includes(t.outcome) && t.promptId === null);
       const interrupting = turns.some(t => t.author.kind === 'guest' && ['sending', 'submitted'].includes(t.outcome) && requests.get(t.id) === 'requested');
       const available = !uncertain && !interrupting && !['closed', 'revoked'].includes(state) && !store.operation() && result.state === 'none' && options.canContinue(ref);
@@ -150,6 +152,8 @@ export function createGuestLifecycle(options: {
     },
     dismissTurn(target: SessionRef, turnId: string) {
       const ref = resolve(target);
+      // The same process may still hold the paste in its terminal: settling the record would not free its sender.
+      if (options.senderBlocked?.(ref) === true) throw new HostError('conflict', 'The agent terminal may still hold this delivery', { reason: 'sender_blocked' });
       try { createGuestStore(ref).dismissTurn(turnId); }
       catch { throw new HostError('conflict', 'This delivery is not uncertain'); }
       options.resumeQueue?.(ref);
