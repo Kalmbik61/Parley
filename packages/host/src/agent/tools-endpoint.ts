@@ -15,7 +15,7 @@ import { refKey, type SessionRef } from '@parley/protocol';
 import type { ConsentsService } from '../consents/consents-service.js';
 import type { Log } from '../log.js';
 import { createSessionMcpBroker } from '../mcp-broker/session-tools.js';
-import { GUEST_TOOL_REFUSED, isGuestSessionRef } from './own-guard.js';
+import { GUEST_TOOL_REFUSED, isSandboxedGuestRef } from './own-guard.js';
 import type { WorksService } from '../works/works-service.js';
 
 /**
@@ -319,7 +319,7 @@ export function createToolsEndpoint(options: {
             // Проверка записи предшествует даже воспроизведению сохранённого ответа.
             let guest: boolean;
             try {
-              guest = await isGuestSessionRef(ref);
+              guest = await isSandboxedGuestRef(ref);
             } catch (error) {
               if (request.op === 'list') throw error;
               reply({ ok: true, result: toolFailure(error) });

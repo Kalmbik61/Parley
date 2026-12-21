@@ -2439,7 +2439,9 @@ const staleCaller = (context: McpContext, caller: WorkSession | undefined): bool
   return current !== null && current !== context.agentRevision;
 };
 
-const isGuestSession = (session: WorkSession): boolean => Object.hasOwn(session, 'guestLaunch') || Object.hasOwn(session, 'guest');
+// Гость в песочнице: доверенный гость (решение владельца при запуске) получает инструменты как обычная сессия.
+const isGuestSession = (session: WorkSession): boolean =>
+  (Object.hasOwn(session, 'guestLaunch') || Object.hasOwn(session, 'guest')) && session.guestLaunch?.trusted !== true;
 const GUEST_TOOL_REFUSED = 'Parley tools are unavailable to guest sessions.';
 
 export function createToolRunner(context: McpContext): ToolRunner {

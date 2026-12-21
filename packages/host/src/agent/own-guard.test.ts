@@ -129,6 +129,7 @@ describe('гостевая запись на маршрутах канала а�
     { guest: { state: 'shared' } },
     { guestLaunch: null },
     { guest: false },
+    { guestLaunch: { version: 1, copyId: 'copy-test', base: 'a'.repeat(40), trusted: false } },
   ])('запрещает инструменты, создание сессий и браузер при %j', async (marker) => {
     const { post, callTool, tokens, create } = await boot();
     // Исполнитель уже закэширован, но решение всегда следует за текущей записью.
@@ -148,6 +149,21 @@ describe('гостевая запись на маршрутах канала а�
     expect((await post(AGENT_SESSIONS_PATH, tokens.plain, CREATE)).status).toBe(403);
     expect((await post(AGENT_BROWSER_PATH, tokens.plain, { op: 'open', args: { url: 'https://example.com' } })).status).toBe(403);
     expect(create).not.toHaveBeenCalled();
+  });
+});
+
+describe('доверенный гость на маршрутах канала агента', () => {
+  it('получает инструменты и создаёт сессии, как обычная сессия', async () => {
+    const { post, callTool, tokens, create } = await boot();
+    const map = readStoredMap(project, workId);
+    Object.assign(map.sessions.find((session) => session.id === 's-02')!,
+      { guestLaunch: { version: 1, copyId: 'copy-test', mode: 'here', trusted: true }, guest: { state: 'shared' } });
+    replaceStoredMap(project, workId, map);
+    const listed = JSON.parse((await post(AGENT_TOOLS_PATH, tokens.plain, { op: 'list', launch: {} })).body);
+    expect(listed.result.tools.map((tool: { name: string }) => tool.name)).toEqual(expect.arrayContaining(['get_map', 'report', 'send_message']));
+    expect((await callTool(tokens.plain, 'get_map', {})).isError).toBe(false);
+    expect((await post(AGENT_SESSIONS_PATH, tokens.plain, CREATE)).status).not.toBe(403);
+    expect(create).toHaveBeenCalled();
   });
 });
 

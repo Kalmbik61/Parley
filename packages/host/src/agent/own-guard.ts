@@ -25,10 +25,17 @@ export async function isGuestSessionRef(ref: SessionRef): Promise<boolean> {
   return isGuest(await sessionOf(ref));
 }
 
-/** Прямые маршруты недоступны гостю и штатному own; неизвестные права дают отказ. */
+/** Гость в песочнице: доверенный гость (решение владельца при запуске) работает с инструментами как обычная сессия. */
+const isSandboxed = (session: Awaited<ReturnType<typeof sessionOf>>): boolean => isGuest(session) && session.guestLaunch?.trusted !== true;
+
+export async function isSandboxedGuestRef(ref: SessionRef): Promise<boolean> {
+  return isSandboxed(await sessionOf(ref));
+}
+
+/** Прямые маршруты недоступны гостю в песочнице и штатному own; неизвестные права дают отказ. */
 export async function isRestrictedSessionRef(ref: SessionRef): Promise<boolean> {
   const session = await sessionOf(ref);
-  return isGuest(session) || isOwnSession(session);
+  return isSandboxed(session) || isOwnSession(session);
 }
 
 /**
