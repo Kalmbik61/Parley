@@ -230,20 +230,26 @@ async function loose(value: string): Promise<string> {
 
 /**
  * Настоящий путь, как у `realpath`, по одному компоненту: каждая встреченная ссылка (настоящий путь её узла) уходит в
- * `links`. Несуществующий остаток добавляется как есть. Цепочка длиннее, чем раскрывает ядро, — ошибка, а не пропуск.
+ * `links`. Цель ссылки разбирается так же, а `..` берётся от уже настоящей папки: `ссылка/..` — родитель цели ссылки,
+ * не лексический. Несуществующий остаток добавляется как есть. Ссылок больше, чем раскрывает ядро, — ошибка, а не пропуск.
  */
-async function linkedPath(file: string, links: string[], depth = 0): Promise<string> {
-  if (depth > 32) throw new Error(`own sandbox: too many links on the way to ${JSON.stringify(file)}`);
-  const parts = path.resolve(file).split(path.sep).filter(Boolean);
-  let current = path.sep;
-  for (let i = 0; i < parts.length; i += 1) {
-    const next = path.join(current, parts[i]!);
+async function linkedPath(file: string, links: string[]): Promise<string> {
+  const rest = (path.isAbsolute(file) ? file : `${process.cwd()}${path.sep}${file}`).split(path.sep).filter(Boolean);
+  let current: string = path.sep;
+  for (let hops = 0; rest.length > 0;) {
+    const part = rest.shift()!;
+    if (part === '.') continue;
+    if (part === '..') { current = path.dirname(current); continue; }
+    const next = path.join(current, part);
     const stat = await lstat(next).catch(() => undefined);
-    if (stat === undefined) return path.join(next, ...parts.slice(i + 1));
-    if (stat.isSymbolicLink()) {
-      links.push(next);
-      current = await linkedPath(path.resolve(current, await readlink(next)), links, depth + 1);
-    } else current = next;
+    if (stat === undefined) return path.join(next, ...rest);
+    if (!stat.isSymbolicLink()) { current = next; continue; }
+    hops += 1;
+    if (hops > 32) throw new Error(`own sandbox: too many links on the way to ${JSON.stringify(file)}`);
+    links.push(next);
+    const target = await readlink(next);
+    if (path.isAbsolute(target)) current = path.sep;
+    rest.unshift(...target.split(path.sep).filter(Boolean));
   }
   return current;
 }
@@ -545,7 +551,10 @@ export async function ownSandboxProfile(input: OwnSandboxInput): Promise<OwnSand
   for (const entry of here && input.guest?.readOnly !== true ? input.readDeny : []) {
     const links: string[] = [];
     // Цель закрыта самим READ_DENY; заморожены все ссылки на пути к ней и их предки в папке.
-    hold(path.dirname(await linkedPath(entry, links)));
+    const target = await linkedPath(entry, links);
+    const real = await realpath(entry).catch(() => undefined);
+    if (real !== undefined && real !== target) throw new Error(`own sandbox: ${JSON.stringify(entry)} resolves to ${JSON.stringify(real)}, not ${JSON.stringify(target)}`);
+    hold(path.dirname(target));
     for (const link of links) hold(link);
   }
 

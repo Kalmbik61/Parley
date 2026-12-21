@@ -540,7 +540,13 @@ describe.skipIf(unavailable !== undefined)('ownSandboxProfile под sandbox-exe
     await mkdir(path.join(home, 'deep'), { recursive: true });
     await writeFile(path.join(home, 'deep', 'secret'), 'synthetic');
     for (let i = 15; i >= 0; i -= 1) await symlink(i === 15 ? path.join(home, 'deep', 'secret') : path.join(home, `l${i + 1}`), path.join(home, `l${i}`));
-    const closed = [auth, path.join(home, '.ssh'), path.join(home, '.kimi', 'creds'), path.join(home, 'l0')];
+    // Цель ссылки `stage/inner/..`: ядро идёт по stage/inner в elsewhere/sub и поднимается в elsewhere, а не в stage.
+    await mkdir(path.join(home, 'elsewhere', 'sub'), { recursive: true });
+    await writeFile(path.join(home, 'elsewhere', 'token'), 'synthetic');
+    await mkdir(path.join(home, 'stage'), { recursive: true });
+    await symlink(path.join(home, 'elsewhere', 'sub'), path.join(home, 'stage', 'inner'));
+    await symlink('stage/inner/..', path.join(home, '.dots'));
+    const closed = [auth, path.join(home, '.ssh'), path.join(home, '.kimi', 'creds'), path.join(home, 'l0'), path.join(home, '.dots', 'token')];
     const frozen = async (script: string, ...args: string[]) => sh('', {
       guest: { readOnly: false, here: true }, parleyState: path.join(home, '.parley'), readDeny: closed, args: ['-c', script, 'sh', ...args],
     }, { attempt, copy: home, state: path.join(attempt, 'state'), profileFile: path.join(attempt, 'profile.sb') });
@@ -557,6 +563,9 @@ describe.skipIf(unavailable !== undefined)('ownSandboxProfile под sandbox-exe
       ['/bin/mv "$1" "$2"', path.join(home, 'deep'), path.join(home, 'deep-moved')],
       ['/bin/rm "$1"', path.join(home, 'l7')],
       ['/bin/cat "$1"', path.join(home, 'l0')],
+      ['/bin/mv "$1" "$2"', path.join(home, 'elsewhere'), path.join(home, 'elsewhere-moved')],
+      ['/bin/rm "$1"', path.join(home, 'stage', 'inner')],
+      ['/bin/cat "$1"', path.join(home, '.dots', 'token')],
       ['/bin/rm -rf "$1"', path.join(home, 'legacy', '.harnas')],
       // Жёсткая ссылка — новый путь к тому же inode: песочница сверяет путь.
       ['/bin/ln "$1" "$2" && /bin/cat "$2"', auth, path.join(home, 'auth-link')],
