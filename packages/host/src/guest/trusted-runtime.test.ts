@@ -1,0 +1,176 @@
+import { randomUUID } from 'node:crypto';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { addSession, closeWorkDb, createGuestStore, createWork, registerPreparedGuestSession, updateMap, workPaths } from '@parley/core';
+import type { GuestSessionRef, WorkSession } from '@parley/core';
+import { refKey } from '@parley/protocol';
+import type { SessionRef } from '@parley/protocol';
+import type { ActivityService } from '../activity/activity-service.js';
+import { fakePty, type FakePty } from '../../test/fake-pty.js';
+import { createGuestSender } from '../pty/send.js';
+import { createGuestConversation } from './conversation.js';
+import { createTrustedGuestRuntime, routeGuestRuntime, trustedAnswerSource, type TrustedGuestRuntime } from './trusted-runtime.js';
+import { writeTrustedSecrets } from './trusted-secrets.js';
+import type { GuestSessionRuntime } from './session.js';
+
+// Synthetic wiring only: the agent is a stub behind an ordinary PTY; no sandbox is involved anywhere.
+const SECRET = 'sk-synthetic-0123456789abcdef';
+const WITHHELD = 'The agent response was withheld because it contained protected data.';
+const THREAD = '019ce3d5-1111-7be2-922e-b8185a8d7c19';
+const key = Buffer.alloc(32, 1).toString('base64url');
+// eslint-disable-next-line no-control-regex -- The terminal's bracketed paste frame.
+const PASTE = /^\x1b\[200~([\s\S]*)\x1b\[201~$/;
+
+let root: string;
+let ref: GuestSessionRef;
+let copyId: string;
+let provider: string;
+let pty: FakePty;
+let lastEventAt: string | null;
+let logFile: string | null;
+let runtime: TrustedGuestRuntime;
+let conversation: ReturnType<typeof createGuestConversation>;
+/** What the agent stub does with the text a guest round pasted into the terminal once Enter submits it. */
+let agent: (text: string) => void;
+
+const record = (): WorkSession => ({ provider, guestLaunch: { version: 1, copyId, mode: 'here', trusted: true } }) as unknown as WorkSession;
+const hook = (body: Record<string, unknown>) => conversation.onHook(ref, body);
+
+beforeEach(async () => {
+  vi.stubEnv('PARLEY_HOME', path.join(root = await mkdtemp(path.join(tmpdir(), 'guest-trusted-runtime-')), 'home'));
+  const projectPath = path.join(root, 'project'); await mkdir(projectPath);
+  const map = await createWork(projectPath, { title: 'Synthetic guest' });
+  let sessionId = '';
+  copyId = 'guest-00000000-0000-4000-8000-000000000000';
+  await updateMap(projectPath, map.work.id, m => {
+    const session = addSession(m, { provider: 'claude', label: 'Synthetic', task: '' });
+    session.guest = { state: 'prepared' };
+    session.guestLaunch = { version: 1, copyId, mode: 'here', trusted: true };
+    sessionId = session.id;
+  });
+  ref = registerPreparedGuestSession({ projectPath, workId: map.work.id, sessionId });
+  const attempt = path.join(workPaths(projectPath, map.work.id).dir, 'agent-copies', copyId, '1');
+  await mkdir(path.join(attempt, 'state'), { recursive: true });
+  await writeTrustedSecrets(attempt, { ANTHROPIC_API_KEY: SECRET, PATH: '/usr/bin:/bin:/usr/local/bin-long-path' });
+  provider = 'claude'; lastEventAt = null; logFile = null; agent = () => {};
+  pty = fakePty();
+  pty.paste = true; pty.provider = 'claude';
+  const get = pty.manager.get;
+  pty.manager.get = target => get(target) && { ...get(target)!, guest: true };
+  const write = pty.manager.write;
+  pty.manager.write = (target, data, authorization) => {
+    write(target, data, authorization);
+    // Enter submits the pasted round; Codex's own Enter is the same key.
+    if (data === '\r') agent(PASTE.exec(pty.writes.findLast(item => PASTE.test(item))!)![1]!);
+  };
+  const activity = { get: () => ({ activity: { activity: 'idle', lastEventAt } }), logFile: () => logFile } as unknown as ActivityService;
+  runtime = createTrustedGuestRuntime({ pty: pty.manager, activity, session: record, deliver: (target, body) => conversation.onHook(target, body), readyTimeoutMs: 400 });
+  const sender = createGuestSender({ pty: pty.manager, activity, wake: { inFlight: () => false, enterDelayMs: 5 }, isGuest: () => true,
+    canDeliver: (target, input) => conversation.canDeliver(target, input.id) });
+  conversation = createGuestConversation({
+    send: (target, input) => sender(target, input), canSend: target => sender.ready(target),
+    ownerName: () => 'Owner', agentName: () => 'Agent',
+    containsSecret: (target, bytes) => runtime.containsSecret(target, bytes),
+    protectedSuffix: (target, bytes) => runtime.protectedSuffixBytes(target, bytes),
+    hasRun: target => runtime.hasRun(target), agentState: target => runtime.agentStatus(target)?.state,
+  });
+});
+afterEach(async () => { vi.useRealTimers(); closeWorkDb(); vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
+
+/** A guest asks, the agent answers: the answer as the guest reads it. */
+async function round(text: string): Promise<string> {
+  const store = createGuestStore(ref);
+  const proof = store.issue({ guestName: 'Synthetic guest', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' });
+  store.bind(proof, key); conversation.onBound(ref, proof, key);
+  const guest = { proof, guestKey: key };
+  await conversation.request(ref, { type: 'chat.send', clientMsgId: `c-${randomUUID()}`, text, attachmentIds: [] }, guest);
+  const read = () => store.guestHistory(proof, key, 0, 100).filter(message => message.author.kind === 'agent').map(message => message.text);
+  await vi.waitFor(() => expect(read()).toHaveLength(1), { timeout: 3000 });
+  return read()[0]!;
+}
+
+it('a trusted Claude guest on an ordinary PTY: guest asks, the hooks of the ordinary session answer', async () => {
+  expect(runtime.hasRun(ref)).toBe(true);
+  expect(runtime.isReady(ref)).toBe(false);
+  lastEventAt = new Date(1000).toISOString();
+  expect(runtime.isReady(ref)).toBe(true);
+  await runtime.waitUntilReady(ref);
+  agent = pasted => {
+    hook({ hook_event_name: 'UserPromptSubmit', prompt_id: 'p1', prompt: pasted });
+    hook({ hook_event_name: 'Stop', prompt_id: 'p1', last_assistant_message: 'The answer is 42.' });
+  };
+  expect(await round('What is the answer?')).toBe('The answer is 42.');
+  expect(JSON.parse(PASTE.exec(pty.writes[0]!)![1]!)).toMatchObject({ type: 'parley.guest.turn', text: 'What is the answer?' });
+});
+
+it('hides a provider key of the launch environment from the final answer, in any piece of it', async () => {
+  lastEventAt = new Date(1000).toISOString();
+  expect(runtime.containsSecret(ref, Buffer.from(`prefix ${SECRET} suffix`))).toBe(true);
+  expect(runtime.containsSecret(ref, Buffer.from('/usr/bin:/bin:/usr/local/bin-long-path'))).toBe(false);
+  expect(runtime.protectedSuffixBytes(ref, Buffer.from(`partial ${SECRET.slice(0, 9)}`))).toBe(9);
+  agent = pasted => {
+    hook({ hook_event_name: 'UserPromptSubmit', prompt_id: 'p1', prompt: pasted });
+    hook({ hook_event_name: 'Stop', prompt_id: 'p1', last_assistant_message: `Your key is ${SECRET}` });
+  };
+  expect(await round('Show me the key')).toBe(WITHHELD);
+});
+
+it('a trusted Codex guest on an ordinary PTY: the answer comes from the rollout the ordinary feed is bound to', async () => {
+  provider = 'codex'; pty.provider = 'codex'; pty.screen = ['› Ask Codex to do anything'];
+  logFile = path.join(root, 'rollout-2026-12-21T10-00-00-synthetic.jsonl');
+  const row = (type: string, payload: Record<string, unknown>) => `${JSON.stringify({ timestamp: '2026-12-21T10:00:00.000Z', ordinal: 0, type, payload })}\n`;
+  await writeFile(logFile, row('session_meta', { id: THREAD, cwd: '/not/the/clone', source: 'cli' }));
+  expect(runtime.isReady(ref)).toBe(false);
+  runtime.onCodexSignal(ref, { kind: 'ready' });
+  expect(runtime.isReady(ref)).toBe(true);
+  await runtime.waitUntilReady(ref);
+  agent = pasted => {
+    void appendFile(logFile!, row('event_msg', { type: 'item_completed', thread_id: THREAD, turn_id: 't1',
+      item: { type: 'UserMessage', id: 'u1', content: [{ type: 'text', text: pasted }] } })
+      + row('event_msg', { type: 'task_complete', turn_id: 't1', last_agent_message: `Done. The key is ${SECRET}.` }))
+      .then(() => runtime.onCodexSignal(ref, { kind: 'working' }));
+  };
+  // The key is hidden from a Codex answer exactly as from a Claude one.
+  expect(await round('Please finish')).toBe(WITHHELD);
+  expect(runtime.agentStatus(ref)).toMatchObject({ state: expect.stringMatching(/^(working|ready)$/) });
+  pty.emitExit(ref);
+  expect(runtime.hasRun(ref)).toBe(false);
+  expect(runtime.agentStatus(ref)).toBeUndefined();
+});
+
+it('waits for the first hook of the ordinary session and fails when it never comes or the process is gone', async () => {
+  const waiting = runtime.waitUntilReady(ref);
+  lastEventAt = new Date(1000).toISOString();
+  await expect(waiting).resolves.toBeUndefined();
+  lastEventAt = null;
+  await expect(runtime.waitUntilReady(ref)).rejects.toMatchObject({ data: { reason: 'The agent did not become ready' } });
+  pty.live = false;
+  await expect(runtime.waitUntilReady(ref)).rejects.toMatchObject({ data: { reason: 'The agent did not become ready' } });
+});
+
+it('has an answer source only for Claude-family and Codex vendors; a vendor without one is refused, not hung', async () => {
+  expect(['claude', 'glm', 'custom-mine', 'codex'].map(trustedAnswerSource)).toEqual(['hooks', 'hooks', 'hooks', 'rollout']);
+  expect(['kimi', 'qwen', 'opencode', 'grok'].map(trustedAnswerSource)).toEqual([null, null, null, null]);
+  provider = 'kimi';
+  await expect(runtime.waitUntilReady(ref)).rejects.toMatchObject({ data: { reason: 'Guest Chat for this provider is not ready yet' } });
+});
+
+it('routes only a trusted guest to the trusted runtime and leaves the sandboxed one its own', async () => {
+  const calls: string[] = [];
+  const sandboxed = {
+    check: vi.fn(), prepareLaunch: vi.fn(), onHook: () => calls.push('sandbox-hook'), hasRun: () => true, isReady: () => true, waitUntilReady: async () => {},
+    containsSecret: () => true, canSend: () => true, send: () => Promise.resolve('submitted' as const),
+  } as unknown as GuestSessionRuntime;
+  const other: SessionRef = { ...ref, sessionId: 's-other' };
+  const routed = routeGuestRuntime(sandboxed, runtime, target => refKey(target) === refKey(ref));
+  routed.onHook?.(ref, {}); routed.onHook?.(other, {});
+  expect(calls).toEqual(['sandbox-hook']);
+  expect(routed.canSend?.(ref)).toBeUndefined();
+  expect(routed.send?.(ref, { id: 'x', author: { kind: 'owner', name: 'Owner' }, text: 't', attachmentIds: [] })).toBeUndefined();
+  expect(routed.canSend?.(other)).toBe(true);
+  expect(routed.containsSecret(other, Buffer.from('anything'))).toBe(true);
+  expect(routed.containsSecret(ref, Buffer.from('anything'))).toBe(false);
+  expect(routed.hasRun?.(other)).toBe(true);
+});

@@ -848,6 +848,15 @@ describe('createGuestSender', () => {
     await expect(sender()(guestRef, input)).resolves.toBe('refused');
     expect(pty.writes).toEqual([]);
   });
+  it.each(['glm', 'custom-mine'])('delivers a round to %s like to Claude: it passes the Claude Code check', async name => {
+    pty.provider = name;
+    const send = sender();
+    expect(send.ready(guestRef)).toBe(true);
+    const pending = send(guestRef, input);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(pending).resolves.toBe('submitted');
+    expect(pty.writes).toEqual([`\x1b[200~${guestTurnText(input)}\x1b[201~`, '\r']);
+  });
   it('allows unseen only for a completed turn with no need or quiet-turn inference', () => {
     const send = sender();
     state = 'unseen';

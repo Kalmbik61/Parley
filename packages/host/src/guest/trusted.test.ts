@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { closeWorkDb, findGuestSession, readMap, workPaths } from '@parley/core';
+import { closeWorkDb, findGuestSession, readMap, viewMap, workPaths } from '@parley/core';
 import type { WorkSession } from '@parley/core';
 import type { GuestSessionChoice, SessionRef } from '@parley/protocol';
 import type { HostContext } from '../context.js';
@@ -17,6 +17,7 @@ import { createWork } from '@parley/core';
 import { createGuestLifecycle, guestCopyPath } from './lifecycle.js';
 import { createGuestSession, type GuestSessionRuntime } from './session.js';
 import { trustedSecrets } from './trusted-secrets.js';
+import { createTrustedGuestRuntime, routeGuestRuntime } from './trusted-runtime.js';
 
 const exec = promisify(execFile);
 // Synthetic wiring only: the agent is a stub PTY; no sandbox probe may run for a trusted guest.
@@ -27,6 +28,7 @@ let active: PtyHandle | undefined;
 let service: ReturnType<typeof createSessionsService>;
 let runtime: GuestSessionRuntime;
 let pty: ReturnType<typeof createPtyManager>;
+let host: HostContext;
 
 beforeEach(async () => {
   root = await realpath(await mkdtemp(path.join(tmpdir(), 'guest-trusted-')));
@@ -40,7 +42,7 @@ beforeEach(async () => {
   vi.stubEnv('PARLEY_CLAUDE_BIN', process.execPath);
   vi.stubEnv('PARLEY_SKILL_NAVIGATOR', '0');
   workId = (await createWork(projectPath, { title: 'Synthetic' })).work.id;
-  const host = { version: 'test', log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, broadcast: vi.fn(), busy: vi.fn(), onShutdown: vi.fn(), clients: () => [] } as unknown as HostContext;
+  host = { version: 'test', log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, broadcast: vi.fn(), busy: vi.fn(), onShutdown: vi.fn(), clients: () => [] } as unknown as HostContext;
   active = undefined;
   pty = createPtyManager(host);
   vi.spyOn(pty, 'on').mockImplementation(() => () => {});
@@ -58,13 +60,19 @@ beforeEach(async () => {
     check: vi.fn(async () => ({ available: false, reason: 'sandbox probes must not run for a trusted guest' })),
     prepareLaunch: vi.fn(async () => { throw new Error('the sandbox must not prepare a trusted guest'); }),
   };
-  const feed: SessionsFeedOptions = { guestRuntime: runtime, hooks: { url: () => 'http://127.0.0.1:12345/hooks', register: () => 'synthetic-hook-token-0123456789', unregister: vi.fn() },
-    providerVersions: { ready: Promise.resolve(), get: () => null, fresh: async () => null } };
-  const works = { snapshot: () => ({ entries: [], branches: {} }), onChange: () => () => {} } as unknown as WorksService;
-  const activity = { markSeen: vi.fn(), get: () => undefined, logFile: () => undefined, ownLogIndex: () => undefined, onChange: () => () => {}, watchOwnRoot: vi.fn(() => vi.fn()) } as unknown as ActivityService;
-  service = createSessionsService(host, works, pty, activity, feed);
+  service = buildService(runtime);
 });
 afterEach(async () => { closeWorkDb(); vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
+
+/** The sessions service over the given guest runtime and the stub PTY above; `activity` says whether the agent has spoken since its process began. */
+function buildService(guestRuntime: GuestSessionRuntime, spoken?: () => string): ReturnType<typeof createSessionsService> {
+  const feed: SessionsFeedOptions = { guestRuntime, hooks: { url: () => 'http://127.0.0.1:12345/hooks', register: () => 'synthetic-hook-token-0123456789', unregister: vi.fn() },
+    providerVersions: { ready: Promise.resolve(), get: () => null, fresh: async () => null } };
+  const works = { snapshot: () => ({ entries: [], branches: {} }), onChange: () => () => {} } as unknown as WorksService;
+  const activity = { markSeen: vi.fn(), get: () => spoken === undefined ? undefined : { activity: { lastEventAt: spoken() } }, logFile: () => undefined, ownLogIndex: () => undefined,
+    onChange: () => () => {}, watchOwnRoot: vi.fn(() => vi.fn()) } as unknown as ActivityService;
+  return createSessionsService(host, works, pty, activity, feed);
+}
 
 const choice = (mode?: 'copy' | 'here'): GuestSessionChoice => ({ projectPath, workId, provider: 'claude', trusted: true, ...(mode === undefined ? {} : { mode }) });
 const card = async (ref: SessionRef): Promise<WorkSession> => (await readMap(projectPath, workId)).sessions.find(s => s.id === ref.sessionId)!;
@@ -123,4 +131,19 @@ it('collects only provider keys and tokens of the launch environment for the pub
     ANTHROPIC_API_KEY: 'sk-synthetic-0123456789abcdef', PARLEY_HOOK_TOKEN: 'hook-synthetic-0123456789', PATH: '/usr/bin:/bin:/usr/local/bin-long-path',
     SHORT_TOKEN: 'short', HOME: '/Users/synthetic-home-folder-long',
   }).sort()).toEqual(['hook-synthetic-0123456789', 'sk-synthetic-0123456789abcdef']);
+});
+
+it('creating a trusted guest passes the real waitUntilReady and invite checks once the ordinary session has spoken, and refuses a vendor without an answer source', async () => {
+  const session = (ref: SessionRef) => viewMap(ref.projectPath, ref.workId, map => map.sessions.find(row => row.id === ref.sessionId));
+  let lastEventAt = new Date(0).toISOString();
+  const activity = { get: () => ({ activity: { lastEventAt } }), logFile: () => null } as unknown as ActivityService;
+  const trusted = createTrustedGuestRuntime({ pty, activity, session, deliver: () => {} });
+  service = buildService(routeGuestRuntime(runtime, trusted, ref => session(ref)?.guestLaunch?.trusted === true), () => lastEventAt);
+  // The stub process starts now; the first hook of the ordinary session arrives a moment later.
+  setTimeout(() => { lastEventAt = new Date(Date.now() + 60_000).toISOString(); }, 150);
+  const ref = await service.createGuest({ ...choice('here'), label: 'Trusted', prompt: '' });
+  expect(trusted.isReady(ref)).toBe(true);
+  await service.verifyGuest(ref);
+  expect((await card(ref)).guestLaunch).toMatchObject({ trusted: true });
+  expect(await service.guestAvailability({ ...choice(), provider: 'kimi' })).toEqual({ available: false, reason: 'Guest Chat for this provider is not ready yet' });
 });

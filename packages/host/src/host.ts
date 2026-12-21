@@ -123,6 +123,7 @@ import type { GlmCheckOptions } from './limits/glm-check.js';
 import { startOwnSandboxCheck, type OwnSandboxCheckOptions } from './own-sandbox/check.js';
 import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxGate } from './own-sandbox/run.js';
 import { createGuestInteractiveRuntime } from './guest/interactive.js';
+import { createTrustedGuestRuntime, routeGuestRuntime } from './guest/trusted-runtime.js';
 import { createAuthService } from './providers/auth-service.js';
 import type { AuthServiceOptions } from './providers/auth-service.js';
 import { createCustomCheckService } from './providers/custom-check.js';
@@ -542,6 +543,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   } = {};
   const closingScheduled = new Set<string>();
   const promptSession = (ref: SessionRef) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find(session => session.id === ref.sessionId);
+  const isTrustedGuest = (ref: SessionRef): boolean => promptSession(ref)?.guestLaunch?.trusted === true;
   const isScheduledSession = (ref: SessionRef): boolean => {
     const session = promptSession(ref);
     if (session !== undefined) return session.origin === 'board' && session.scheduledAgent === true;
@@ -944,8 +946,11 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       if (guestRuntime.hasRun?.(request.ref) === true) {
         guestConversation.onHook(request.ref, request.body);
         if (findGuestSession(request.ref)) guestLifecycle.onTurnChanged(request.ref);
-        feedService.onHook(request);
-        return;
+        // A trusted guest is an ordinary session: its owner's feed, mail and readiness go on below.
+        if (!isTrustedGuest(request.ref)) {
+          feedService.onHook(request);
+          return;
+        }
       }
       void qwenBinding.onHook(request);
       readyJournal.onHook(request.ref);
@@ -1197,10 +1202,15 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const ownLogins = createHeldLogins({
     root: path.join(paths.dir, 'own-login'), context: ownLoginContext, log: handle.context.log, ...options.ownSandbox?.logins,
   });
-  const guestRuntime = options.guestRuntime ?? createGuestInteractiveRuntime({ gate: ownSandboxGate, logins: ownLogins,
+  const sandboxedGuestRuntime = options.guestRuntime ?? createGuestInteractiveRuntime({ gate: ownSandboxGate, logins: ownLogins,
     ...(options.ownSandbox?.userHome === undefined ? {} : { home: options.ownSandbox.userHome }),
     ...(options.ownSandbox?.prepare === undefined ? {} : { prepare: options.ownSandbox.prepare }),
   });
+  // A trusted guest is an ordinary session with a guest chat on top: its own runtime, the sandboxed one is untouched.
+  const guestRuntime = routeGuestRuntime(sandboxedGuestRuntime, createTrustedGuestRuntime({
+    pty: ptyManager, activity: activityService, session: promptSession,
+    deliver: (ref, body) => { guestConversation.onHook(ref, body); if (findGuestSession(ref)) guestLifecycle.onTurnChanged(ref); },
+  }), isTrustedGuest);
   handle.context.onShutdown(async () => ownLogins.stop());
   sessionsService = createSessionsService(
     handle.context,

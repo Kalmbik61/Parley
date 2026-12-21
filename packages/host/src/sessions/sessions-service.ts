@@ -212,6 +212,7 @@ import { findInterrupted } from './interrupted.js';
 import { createGuestSession, guestAvailability, guestRole, guestUnavailable, resumeGuestSession, verifyGuestSession, type GuestSessionRuntime } from '../guest/session.js';
 import { guestCopyPath } from '../guest/lifecycle.js';
 import { writeTrustedSecrets } from '../guest/trusted-secrets.js';
+import { trustedAnswerSource } from '../guest/trusted-runtime.js';
 import { reapOwnSandbox } from '../pty/own-reaper.js';
 import type { GuestSessionRef } from '@parley/core';
 import type { GuestSessionChoice, GuestSessionCreate, GuestSessionAvailability } from '@parley/protocol';
@@ -2608,6 +2609,7 @@ export function createSessionsService(
       // A trusted guest is an ordinary session: no sandbox probes, vendor gate, sign-in token or sandbox version check.
       if (choice.trusted === true) {
         if (hooks?.url() == null) throw guestUnavailable('Chat is unavailable without the local authenticated receiver');
+        if (trustedAnswerSource(choice.provider) === null) throw guestUnavailable('Guest Chat for this provider is not ready yet');
         return;
       }
       const cliVersion = feed.providerVersions === undefined ? null : await feed.providerVersions.fresh(entry.runner.command);

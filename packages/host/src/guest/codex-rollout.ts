@@ -43,12 +43,16 @@ async function rolloutFiles(root: string, limit = 200): Promise<string[]> {
   return found.sort((a, b) => path.basename(a).localeCompare(path.basename(b)));
 }
 
-export function watchGuestCodex(input: {
-  state: string;
-  cwd: string;
+/**
+ * Where the guest's rollout comes from: a sandboxed guest writes it under its own `state`, so it is found there by `cwd`;
+ * a trusted guest is an ordinary session, whose rollout is the one its feed is already bound to.
+ */
+export type CodexRolloutSource = { state: string; cwd: string } | { rollout(): string | null };
+
+export function watchGuestCodex(input: CodexRolloutSource & {
   event(body: Json): Promise<Json>;
 }): { signal(signal: CodexSignal): void; status(): GuestAgentStatus; close(): void } {
-  const root = path.join(input.state, 'codex', 'sessions');
+  const root = 'state' in input ? path.join(input.state, 'codex', 'sessions') : undefined;
   let closed = false;
   let startRequested = false;
   let started = false;
@@ -108,12 +112,12 @@ export function watchGuestCodex(input: {
   };
 
   const accept = async (file: string): Promise<boolean> => {
-    const tail = createRolloutTail(file, { root });
+    const tail = createRolloutTail(file, root === undefined ? {} : { root });
     const records = await tail.read();
     const meta = records.find(record => record.type === 'session_meta')?.payload;
     if (meta === undefined) return false;
     const id = nonEmpty(meta['id']);
-    if (id === null || meta['cwd'] !== input.cwd || isSpawned(meta)) {
+    if (id === null || ('cwd' in input && meta['cwd'] !== input.cwd) || isSpawned(meta)) {
       rejected.add(file);
       return false;
     }
@@ -136,7 +140,8 @@ export function watchGuestCodex(input: {
       await consume(await bound.tail.read());
       return;
     }
-    for (const file of await rolloutFiles(root)) {
+    const fromFeed = 'rollout' in input ? input.rollout() : null;
+    for (const file of root === undefined ? (fromFeed === null ? [] : [fromFeed]) : await rolloutFiles(root)) {
       if (closed) break;
       if (bound?.file === file || rejected.has(file)) continue;
       if (await accept(file)) break;
