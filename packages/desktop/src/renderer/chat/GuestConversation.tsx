@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   GUEST_ATTACHMENT_MAX_BYTES, guestClientMessageSchema, guestServerMessageSchema,
-  type GuestAgentState, type GuestChatMessage, type GuestClientMessage, type GuestServerMessage,
+  type GuestActivity, type GuestAgentState, type GuestChatMessage, type GuestClientMessage, type GuestServerMessage,
 } from '@parley/protocol/remote';
 import { createGuestAttachments } from '@parley/remote-client/guest';
 import { ArrowUp, Ban, Bot, Check, CheckCheck, CircleHelp, CircleStop, Clock, Copy, Crown, FileText, Hourglass, Info, LoaderCircle, LockKeyhole, Paperclip, RefreshCw, Reply, RotateCcw, Search, UserRound, X } from 'lucide-react';
@@ -9,6 +9,7 @@ import { Button } from '../ui/button.js';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover.js';
 import { PortableMarkdown } from '../components/rooms/PortableMarkdown.js';
 import { replyQuote, selectedTextIn, splitQuote, withQuote } from './reply.js';
+import { GuestActivityRow, TypingDots } from './GuestActivityRow.js';
 
 export interface GuestDraftAttachment {
   name: string;
@@ -56,6 +57,8 @@ type Labels = (typeof COPY)[keyof typeof COPY];
 const PILL = 'inline-flex min-w-0 max-w-[min(16rem,100%)] items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground';
 const MIME = new Set(['image/png', 'image/jpeg', 'text/plain', 'application/json']);
 const NO_DRAFTS: readonly GuestDraftAttachment[] = [];
+// A closed round with a step still running is read this many more times: the feed may lag behind the delivery.
+const SETTLE_READS = 5;
 const pendingDelivery = (value: GuestChatMessage['delivery']): boolean => value !== undefined && ['queued', 'sending', 'submitted', 'unknown'].includes(value);
 const withAgent = (value: GuestChatMessage['delivery']): value is 'sending' | 'submitted' => value === 'sending' || value === 'submitted';
 function sameMessage(left: GuestChatMessage, right: GuestChatMessage): boolean {
@@ -132,11 +135,6 @@ function GuestStatus({ value, busy, labels }: { value: GuestChatMessage['deliver
   if (value === 'done') return <OwnStatus icon={CheckCheck} label={labels.answered} />;
   return <OwnStatus icon={OUTCOME_ICON[value]} label={labels.delivery[value]} />;
 }
-function TypingDots(): JSX.Element {
-  return <span data-typing="true" className="inline-flex items-center gap-1" aria-hidden="true">{[0, 200, 400].map(delay =>
-    <span key={delay} className="size-1.5 animate-pulse rounded-full bg-current motion-reduce:animate-none" style={{ animationDelay: `${delay}ms` }} />)}</span>;
-}
-
 /** Журнал G10; сервер ограничивает гостевую выдачу, обвязка владельца задаёт фазу. */
 export function GuestConversation({ exchange, recoverTransport, language, author, disabled = false, visible = true, draftAttachments = NO_DRAFTS, onDraftConsumed, sharedSeq, closedSeq, onHistory }: GuestConversationProps): JSX.Element {
   const labels = COPY[language];
@@ -157,7 +155,8 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const [hasMore, setHasMore] = useState(false);
   const [replyPreview, setReplyPreview] = useState<ReplyPreview>();
   const [agent, setAgent] = useState<GuestAgentState>();
-  const history = useRef({ rows: new Map<string, GuestChatMessage>(), pendingPages: new Set<number>(), nextSeq: 0, initialized: false });
+  const [activity, setActivity] = useState<ReadonlyMap<string, GuestActivity>>(new Map());
+  const history = useRef({ rows: new Map<string, GuestChatMessage>(), activity: new Map<string, GuestActivity>(), unsettled: new Map<string, number>(), pendingPages: new Set<number>(), nextSeq: 0, initialized: false });
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const feed = useRef<HTMLDivElement>(null);
@@ -171,6 +170,8 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const extrasUnsupported = useRef(false);
   // A Host from before `includeParticipant` refuses only that field: the agent state and preview stay with it.
   const participantUnsupported = useRef(false);
+  // The newest field, so the first one given up when a Host refuses the request.
+  const activityUnsupported = useRef(false);
   const previewEpoch = useRef(0);
   const previewScope = useRef(`${canPreview}:${sharedSeq}:${closedSeq}`);
   if (previewScope.current !== `${canPreview}:${sharedSeq}:${closedSeq}`) {
@@ -227,6 +228,8 @@ export function GuestConversation({ exchange, recoverTransport, language, author
       const cached = history.current;
       const rows = new Map(cached.rows);
       const pendingPages = new Set(cached.pendingPages);
+      const rounds = new Map(cached.activity);
+      const unsettled = new Map(cached.unsettled);
       let tailPreview: ReplyPreview | undefined;
       let tailAgent: GuestAgentState | undefined;
       const readPage = async (afterSeq: number) => {
@@ -234,12 +237,17 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         // Состояние агента нужно только гостю: окно владельца видит его в своей сессии.
         const withStatus = author === 'guest' && !extrasUnsupported.current;
         const withParticipant = withStatus && !participantUnsupported.current;
-        const page = (participant: boolean) => transport.request({ type: 'chat.history', afterSeq, limit: 100, ...(withPreview ? { includePreview: true } : {}), ...(withStatus ? { includeAgent: true } : {}), ...(participant ? { includeParticipant: true } : {}) });
+        const withActivity = withStatus && !activityUnsupported.current;
+        const page = (participant: boolean, steps: boolean) => transport.request({ type: 'chat.history', afterSeq, limit: 100, ...(withPreview ? { includePreview: true } : {}), ...(withStatus ? { includeAgent: true } : {}), ...(participant ? { includeParticipant: true } : {}), ...(steps ? { includeActivity: true } : {}) });
         const refused = (reply: GuestServerMessage) => reply.type === 'guest.error' && (reply.code === 'bad_request' || reply.code === 'unsupported_version');
-        let response = await page(withParticipant);
+        let response = await page(withParticipant, withActivity);
+        if (withActivity && refused(response)) {
+          activityUnsupported.current = true;
+          response = await page(withParticipant, false);
+        }
         if (withParticipant && refused(response)) {
           participantUnsupported.current = true;
-          response = await page(false);
+          response = await page(false, false);
         }
         if ((withPreview || withStatus) && refused(response)) {
           extrasUnsupported.current = true;
@@ -247,9 +255,22 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         }
         if (!alive.current || transportRef.current !== transport) throw new Error('inactive history');
         if (response.type !== 'chat.history' || response.nextSeq < afterSeq || (response.hasMore && response.nextSeq === afterSeq)) throw new Error('history response mismatch');
-        for (const item of response.messages) rows.set(item.id, item);
-        // Delivery can change without a new seq; revisit only pages still awaiting its final state.
-        if (response.messages.some(item => pendingDelivery(item.delivery))) pendingPages.add(afterSeq);
+        let live = false;
+        for (const item of response.messages) {
+          rows.set(item.id, item);
+          const next = response.activity?.find(round => round.replyTo === item.id);
+          const known = rounds.get(item.id);
+          // A round the Host no longer tells is over; what was already shown stays.
+          if (next) rounds.set(item.id, next);
+          else if (known && known.steps.length > 0) rounds.set(item.id, { ...known, working: false });
+          else rounds.delete(item.id);
+          const running = next?.steps.some(step => step.status === 'running') === true;
+          const reads = running && !next.working ? (unsettled.get(item.id) ?? 0) + 1 : 0;
+          unsettled.set(item.id, reads);
+          if (next?.working || (running && reads <= SETTLE_READS)) live = true;
+        }
+        // Delivery and the agent's steps change without a new seq; revisit only pages still awaiting their final state.
+        if (live || response.messages.some(item => pendingDelivery(item.delivery))) pendingPages.add(afterSeq);
         else pendingPages.delete(afterSeq);
         tailPreview = response.hasMore ? undefined : response.preview;
         tailAgent = response.agent;
@@ -267,7 +288,8 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         afterSeq = response.nextSeq;
         more = response.hasMore;
       } while (more && cached.initialized && !onePage);
-      history.current = { rows, pendingPages, nextSeq: afterSeq, initialized: true };
+      history.current = { rows, activity: rounds, unsettled, pendingPages, nextSeq: afterSeq, initialized: true };
+      setActivity(current => JSON.stringify([...current]) === JSON.stringify([...rounds]) ? current : rounds);
       const nextPreview = more || epoch !== previewEpoch.current || !canPreviewRef.current ? undefined : resolvePreview(tailPreview, rows, author, sharedSeq);
       setReplyPreview(current => current?.replyTo === nextPreview?.replyTo && current?.text === nextPreview?.text ? current : nextPreview);
       const nextMessages = [...rows.values()].sort((left, right) => left.seq - right.seq);
@@ -307,7 +329,10 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const isOwn = (message: GuestChatMessage): boolean => message.author.kind === author && (author !== 'guest' || message.author.self === true || extrasUnsupported.current || participantUnsupported.current);
   // Принятое Host, но ещё не дошедшее до истории, новее любой её строки.
   const lastOwn = [...messages.filter(isOwn), ...outbox.filter(item => item.state === 'accepted')].at(-1);
-  const agentBusy = guest && !disabled && error !== 'request' && agent !== 'stopped'
+  // A round shown as live says itself that the agent is at work: the waiting bubble would repeat it.
+  const current = guest && !disabled && error !== 'request' && agent !== 'stopped';
+  const stepping = current && messages.some(item => activity.get(item.id)?.working === true);
+  const agentBusy = current && !stepping
     && (agent === 'working' || lastOwn?.delivery === 'queued' || withAgent(lastOwn?.delivery));
   const busyElsewhere = agent === 'working' || messages.some(item => withAgent(item.delivery));
   // Первое непринятое уйдёт следующим: для гостя оно уже «Отправляется», без мига «Ожидает отправки».
@@ -327,11 +352,12 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   }, [refresh, disabled, visible, awaitingReply, activePreview, agent]);
   useEffect(() => {
     if (atBottom.current && feed.current) feed.current.scrollTop = feed.current.scrollHeight;
-  }, [messages, outbox, activePreview, agentBusy]);
+  }, [messages, outbox, activity, activePreview, agentBusy]);
   useEffect(() => {
     working.current = undefined;
     extrasUnsupported.current = false;
     participantUnsupported.current = false;
+    activityUnsupported.current = false;
     setReplyPreview(undefined);
     setAgent(undefined);
     setOutbox(current => current.map(item => item.state === 'sending' ? { ...item, state: 'waiting' } : item));
@@ -498,6 +524,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
               {ownGuest && message.delivery && <GuestStatus value={message.delivery} busy={busyElsewhere} labels={labels} />}
             </div>}
           </article>}
+          {matches(message.text) && activity.has(message.id) && <GuestActivityRow activity={activity.get(message.id)!} live={current && activity.get(message.id)!.working} language={language} />}
       </Fragment>;
       })}
       {author === 'owner' && sharedSeq != null && sharedStart === undefined && !hasMore && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.started}</div>}
@@ -515,7 +542,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
             <Bot className="size-3.5 shrink-0" role="img" aria-label={labels.agent} />
-            {guest ? <><span>{labels.agentWorking}</span><TypingDots /></>
+            {guest ? !stepping && <><span>{labels.agentWorking}</span><TypingDots /></>
               : <LoaderCircle className="size-3 shrink-0 animate-spin motion-reduce:animate-none" role="img" aria-label={labels.working} />}
           </div>
           {activePreview && <PortableMarkdown text={activePreview.text} />}
