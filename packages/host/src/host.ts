@@ -1402,7 +1402,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   // The guest sees which tools the agent runs, read from the ordinary feed of the session.
   const guestActivity = createGuestActivity({ feed: feedService, containsSecret: (ref, bytes) => guestRuntime.containsSecret?.(ref, bytes) === true,
-    provider: ref => storedSession(ref, session => session.provider) });
+    provider: ref => storedSession(ref, session => session.provider), live: ref => ptyManager.get(ref) !== undefined });
   ptyManager.on('exit', ref => guestActivity.drop(ref));
   const guestConversation = createGuestConversation({
     activity: ref => guestActivity.read(ref),

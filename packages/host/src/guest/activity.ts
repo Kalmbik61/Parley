@@ -1,4 +1,4 @@
-import { refKey } from '@parley/protocol';
+import { FEED_MAIL_FEATURE, refKey } from '@parley/protocol';
 import type { FeedItem, SessionRef } from '@parley/protocol';
 import { GUEST_ACTIVITY_MAX_STEPS, GUEST_ACTIVITY_NAME_MAX, parseGuestTurn, type GuestActivity } from '@parley/protocol/remote';
 import type { Client } from '../client.js';
@@ -10,22 +10,33 @@ export interface GuestRoundActivity { open: boolean; steps: GuestActivity['steps
 
 /**
  * What the agent does on the rounds of a guest chat, for the guest: tool names and step states only. Nothing else of a feed
- * item (input, response, patch, path, ids) may leave here. One subscription and one snapshot per session, then deltas.
+ * item (input, response, patch, path, ids) may leave here. A running session costs one subscription and one snapshot, then
+ * deltas; a stopped one a single snapshot and no subscription, which would hold its feed in memory.
  */
 export function createGuestActivity(options: {
   feed: Pick<FeedService, 'subscribe' | 'unsubscribe' | 'snapshot'>;
   containsSecret(ref: SessionRef, bytes: Uint8Array): boolean;
+  /** Whether the session has a process now. */
+  live(ref: SessionRef): boolean;
   /** From the card itself: the works list lags right after a start. */
   provider(ref: SessionRef): string | undefined;
 }) {
-  interface State { ref: SessionRef; feed: ReturnType<typeof createFeedItems>; ready: Promise<void> }
+  interface State {
+    ref: SessionRef; feed: ReturnType<typeof createFeedItems>; ready: Promise<void>; subscribed: boolean;
+    /** Parsed once per change of the feed: every poll of every guest reads it. */
+    rounds?: Map<string, GuestRoundActivity> | undefined;
+  }
   const states = new Map<string, State>();
   const listener: Client = {
-    id: 'guest-activity', name: 'guest-activity', features: new Set<string>(),
+    // Mail items too: a mail pointer ends a round.
+    id: 'guest-activity', name: 'guest-activity', features: new Set([FEED_MAIL_FEATURE]),
     send(message) {
       if ('event' in message && message.event === 'feed.changed') {
         const data = message.data as { ref: SessionRef; upsert: FeedItem[]; removed: string[] };
-        states.get(refKey(data.ref))?.feed.apply(data.upsert, data.removed);
+        const state = states.get(refKey(data.ref));
+        if (state === undefined) return true;
+        state.feed.apply(data.upsert, data.removed);
+        state.rounds = undefined;
       }
       return true;
     },
@@ -36,19 +47,19 @@ export function createGuestActivity(options: {
     const state = states.get(refKey(ref));
     if (state === undefined) return;
     states.delete(refKey(ref));
-    options.feed.unsubscribe(state.ref, listener);
+    if (state.subscribed) options.feed.unsubscribe(state.ref, listener);
   };
-  const open = (ref: SessionRef): State => {
+  const open = (ref: SessionRef, subscribed: boolean): State => {
     // A prompt under a known id with other text: the feed began anew.
     const feed = createFeedItems((incoming, items) => incoming.some(item => {
       const held = items.get(item.id);
       return item.kind === 'prompt' && held?.kind === 'prompt' && held.text !== item.text;
     }));
-    const state: State = { ref, feed, ready: Promise.resolve() };
+    const state: State = { ref, feed, ready: Promise.resolve(), subscribed };
     states.set(refKey(ref), state);
     state.ready = (async () => {
-      options.feed.subscribe(ref, listener);
-      feed.prime((await options.feed.snapshot(ref)).items);
+      if (subscribed) options.feed.subscribe(ref, listener);
+      feed.prime((await options.feed.snapshot(ref, undefined, undefined, listener)).items);
     })();
     return state;
   };
@@ -88,13 +99,16 @@ export function createGuestActivity(options: {
   return {
     /** Never fails: a feed that does not know the session yet gives nothing, and the next call subscribes again. */
     async read(ref: SessionRef): Promise<Map<string, GuestRoundActivity>> {
-      const state = states.get(refKey(ref)) ?? open(ref);
+      const running = options.live(ref);
+      // A start makes the held snapshot old: the running process is followed by deltas.
+      if (states.get(refKey(ref))?.subscribed === !running) drop(ref);
+      const state = states.get(refKey(ref)) ?? open(ref, running);
       try { await state.ready; }
       catch {
         if (states.get(refKey(ref)) === state) drop(ref);
         return new Map();
       }
-      return rounds(ref, state.feed.items.values());
+      return state.rounds ??= rounds(ref, state.feed.items.values());
     },
     /** The process exited or the guest session closed. */
     drop,

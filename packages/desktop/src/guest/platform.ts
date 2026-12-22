@@ -102,6 +102,10 @@ function isExtendedHistory(request: GuestClientMessage): request is Extract<Gues
   return request.type === 'chat.history' && (request.includePreview === true || request.includeAgent === true || request.includeParticipant === true);
 }
 
+function asksActivity(request: GuestClientMessage): boolean {
+  return request.type === 'chat.history' && request.includeActivity === true;
+}
+
 /** One transport reader; uncorrelated guest.error requires serial request/response operations. */
 export function createGuestAdapter(options: {
   platform: Platform; store: GuestKeyStore; entry: GuestInvitation | GuestRecord; origin: string;
@@ -114,6 +118,9 @@ export function createGuestAdapter(options: {
   const connectClient = options.connect ?? connectGuest;
   const onForget = options.onForget;
   let extended: 'unknown' | 'supported' | 'unsupported' = 'unknown';
+  // The newest field has its own step: a Host from before it closes the channel on it and keeps the other extensions.
+  let activityUnsupported = false;
+  let activitySupported = false;
   let state: GuestConnectionState = { status: 'ready', browser: false, extendedInput: false };
   const events = new Set<(message: GuestServerMessage) => void>();
   const states = new Set<() => void>();
@@ -156,7 +163,8 @@ export function createGuestAdapter(options: {
   }
   function lost() {
     if (disposed || terminal) return;
-    if (extended === 'unknown' && pending && isExtendedHistory(pending.request)) extended = 'unsupported';
+    if (pending && asksActivity(pending.request) && !activitySupported) activityUnsupported = true;
+    else if (extended === 'unknown' && pending && isExtendedHistory(pending.request)) extended = 'unsupported';
     stop();
     if (expiresAt <= platform.now()) { finish('expired'); return; }
     setState('reconnecting', false);
@@ -168,9 +176,13 @@ export function createGuestAdapter(options: {
     const gen = epoch;
     const result = queue.then(() => new Promise<GuestServerMessage>((resolve, reject) => {
       if (disposed || terminal || !channel || gen !== epoch) { reject(new Error('guest connection unavailable')); return; }
-      const outgoing: GuestClientMessage = extended === 'unsupported' && isExtendedHistory(parsed)
-        ? { type: 'chat.history', afterSeq: parsed.afterSeq, limit: parsed.limit }
-        : parsed;
+      let outgoing: GuestClientMessage = parsed;
+      if (extended === 'unsupported' && parsed.type === 'chat.history' && isExtendedHistory(parsed)) {
+        outgoing = { type: 'chat.history', afterSeq: parsed.afterSeq, limit: parsed.limit };
+      } else if (activityUnsupported && parsed.type === 'chat.history') {
+        outgoing = { ...parsed };
+        delete outgoing.includeActivity;
+      }
       pending = { request: outgoing, resolve, reject, timer: platform.setTimeout(lost, 15000) };
       try { channel.sendMessage(outgoing); } catch { lost(); }
     }));
@@ -202,9 +214,13 @@ export function createGuestAdapter(options: {
         const waiting = pending;
         if (waiting && matches(waiting.request, message)) {
           pending = undefined; platform.clearTimeout(waiting.timer);
-          if (extended === 'unknown' && isExtendedHistory(waiting.request)) {
+          const refused = message.type === 'guest.error' && (message.code === 'bad_request' || message.code === 'unsupported_version');
+          const activity = asksActivity(waiting.request);
+          if (activity && message.type === 'chat.history') activitySupported = true;
+          if (activity && refused && !activitySupported) activityUnsupported = true;
+          else if (extended === 'unknown' && isExtendedHistory(waiting.request)) {
             if (message.type === 'chat.history') { extended = 'supported'; setState(state.status); }
-            else if (message.type === 'guest.error' && (message.code === 'bad_request' || message.code === 'unsupported_version')) extended = 'unsupported';
+            else if (refused) extended = 'unsupported';
           }
           waiting.resolve(message);
         }

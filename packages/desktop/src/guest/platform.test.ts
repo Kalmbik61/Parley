@@ -178,6 +178,102 @@ describe('guest adapter', () => {
     f.adapter.dispose();
   });
 
+  it('gives up includeActivity alone first, then every extension, as older Hosts close the channel', async () => {
+    const f = fixture();
+    const clock = fakeClock(f);
+    await clock.ready();
+    const full = { type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true, includeAgent: true, includeParticipant: true, includeActivity: true } as const;
+    const older = { type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true, includeAgent: true, includeParticipant: true };
+    const bare = { type: 'chat.history', afterSeq: 0, limit: 100 };
+    const closeOn = async (sent: object) => {
+      const probe = f.adapter.exchange(full);
+      await clock.step();
+      expect(f.sent.at(-1)).toEqual(sent);
+      const rejected = expect(probe).rejects.toThrow('guest connection unavailable');
+      f.readers.shift()!.reject(new Error('strict legacy parser closed the channel'));
+      await clock.step();
+      await rejected;
+      await vi.advanceTimersByTimeAsync(15_000);
+      await clock.push({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] });
+      await clock.push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
+    };
+    const answered = async (sent: object) => {
+      const read = f.adapter.exchange(full);
+      await clock.step();
+      expect(f.sent.at(-1)).toEqual(sent);
+      await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
+      await read;
+    };
+    await closeOn(full);
+    await closeOn(older);
+    await answered(bare);
+    expect(f.adapter.getState().extendedInput).toBe(false);
+    f.adapter.dispose();
+
+    // A Host that knows everything but the activity keeps its other extensions.
+    const g = fixture();
+    const other = fakeClock(g);
+    await other.ready();
+    const probe = g.adapter.exchange(full);
+    await other.step();
+    const rejected = expect(probe).rejects.toThrow('guest connection unavailable');
+    g.readers.shift()!.reject(new Error('strict legacy parser closed the channel'));
+    await other.step();
+    await rejected;
+    await vi.advanceTimersByTimeAsync(1050);
+    await other.push({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] });
+    await other.push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
+    const read = g.adapter.exchange(full);
+    await other.step();
+    expect(g.sent.at(-1)).toEqual(older);
+    await other.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
+    await read;
+    expect(g.adapter.getState().extendedInput).toBe(true);
+    g.adapter.dispose();
+  });
+
+  it.each(['bad_request', 'unsupported_version'] as const)('takes a %s answer to includeActivity as a refusal of that field only', async code => {
+    const f = fixture();
+    await f.ready();
+    const full = { type: 'chat.history', afterSeq: 0, limit: 100, includeAgent: true, includeActivity: true } as const;
+    const probe = f.adapter.exchange(full);
+    await tick();
+    await f.push({ type: 'guest.error', code });
+    await probe;
+    const read = f.adapter.exchange(full);
+    await tick();
+    expect(f.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100, includeAgent: true });
+    await f.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
+    await read;
+    expect(f.adapter.getState().extendedInput).toBe(true);
+    f.adapter.dispose();
+  });
+
+  it('keeps includeActivity after a lost connection once the Host has answered it', async () => {
+    const f = fixture();
+    const clock = fakeClock(f);
+    await clock.ready();
+    const full = { type: 'chat.history', afterSeq: 0, limit: 100, includeAgent: true, includeActivity: true } as const;
+    const first = f.adapter.exchange(full);
+    await clock.step();
+    await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false, activity: [] });
+    await first;
+    const lost = expect(f.adapter.exchange(full)).rejects.toThrow('guest connection unavailable');
+    await clock.step();
+    f.readers.shift()!.reject(new Error('offline'));
+    await clock.step();
+    await lost;
+    await vi.advanceTimersByTimeAsync(1050);
+    await clock.push({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] });
+    await clock.push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
+    const again = f.adapter.exchange(full);
+    await clock.step();
+    expect(f.sent.at(-1)).toEqual(full);
+    await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
+    await again;
+    f.adapter.dispose();
+  });
+
   it('confirms extended input on a successful extended history read and keeps it across reconnects', async () => {
     const f = fixture();
     const clock = fakeClock(f);

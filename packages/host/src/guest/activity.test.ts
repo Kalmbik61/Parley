@@ -11,6 +11,10 @@ import { HostError } from '../errors.js';
 import { createGuestActivity } from './activity.js';
 import { createGuestConversation } from './conversation.js';
 import { guestTurnText, type GuestSend } from './turns.js';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { fakeFeedDeps, hookRequest } from '../../test/feed-fakes.js';
+import { createFeedService } from '../feed/feed-service.js';
 
 const SECRET = 'sk-synthetic-0123456789abcdef';
 const key = Buffer.alloc(32, 1).toString('base64url');
@@ -43,8 +47,9 @@ function setup(send: GuestSend = async () => 'submitted', provider: string | nul
     snapshot: vi.fn(async () => ({ items: [...feed.items] }) as never),
     delta(upsert: FeedItem[], removed: string[] = []) { feed.client!.send({ event: 'feed.changed', data: { ref, upsert, removed } } as never); },
   };
-  const activity = createGuestActivity({ feed, containsSecret: (_target, bytes) => Buffer.from(bytes).includes(SECRET), provider: () => provider ?? undefined });
   let running = true;
+  const vendor = vi.fn(() => provider ?? undefined);
+  const activity = createGuestActivity({ feed, containsSecret: (_target, bytes) => Buffer.from(bytes).includes(SECRET), provider: vendor, live: () => running });
   const conversation = createGuestConversation({ send, ownerName: () => 'Owner', agentName: () => 'Agent', hasRun: () => running, activity: target => activity.read(target) });
   const store = createGuestStore(ref);
   const bind = () => {
@@ -52,7 +57,7 @@ function setup(send: GuestSend = async () => 'submitted', provider: string | nul
     store.bind(proof, key); conversation.onBound(ref, proof, key);
     return { proof, guestKey: key };
   };
-  return { feed, activity, conversation, store, bind, stop: () => { running = false; } };
+  return { feed, activity, conversation, store, bind, vendor, stop: () => { running = false; }, start: () => { running = true; } };
 }
 let clientSeq = 0;
 const message = (store: ReturnType<typeof createGuestStore>) =>
@@ -197,4 +202,56 @@ it('counts the steps over the limit and drops the oldest rounds, not messages, w
   expect(shown).toEqual(ids.slice(-shown.length));
   expect(response.activity![0]).toMatchObject({ skipped: 3 });
   expect(response.activity![0]!.steps).toHaveLength(60);
+});
+
+it('parses the feed once per change, not on every poll', async () => {
+  const { feed, activity, store, vendor } = setup();
+  feed.items = [round(message(store)), tool('Bash')];
+  for (let call = 0; call < 5; call++) await activity.read(ref);
+  expect(vendor).toHaveBeenCalledTimes(1);
+  feed.delta([tool('Read')]);
+  expect([...(await activity.read(ref)).values()][0]!.steps).toHaveLength(2);
+  expect(vendor).toHaveBeenCalledTimes(2);
+});
+
+it('holds one snapshot and no subscription without a process, and follows it once it starts', async () => {
+  const { feed, activity, store, stop, start } = setup();
+  const id = message(store);
+  const names = async () => (await activity.read(ref)).get(id)!.steps.map(step => step.name);
+  stop();
+  feed.items = [round(id), tool('Bash')];
+  for (let call = 0; call < 3; call++) expect(await names()).toEqual(['Bash']);
+  expect(feed.snapshot).toHaveBeenCalledTimes(1);
+  expect(feed.subscribe).not.toHaveBeenCalled();
+  feed.items.push(tool('Read'));
+  start();
+  expect(await names()).toEqual(['Bash', 'Read']);
+  expect(feed.subscribe).toHaveBeenCalledTimes(1);
+  // A process gone without the exit event lets the subscription go all the same.
+  stop();
+  expect(await names()).toEqual(['Bash', 'Read']);
+  expect(feed.unsubscribe).toHaveBeenCalledTimes(1);
+  activity.drop(ref);
+  expect(feed.unsubscribe).toHaveBeenCalledTimes(1);
+});
+
+it.each(['snapshot', 'delta'] as const)('ends a round at a mail pointer of the real feed, read by %s', async source => {
+  const fakes = fakeFeedDeps([{ ref, provider: 'claude' }]);
+  const service = createFeedService(fakes.deps, { batchMs: 5, imagesDir: path.join(root, 'images') });
+  try {
+    const activity = createGuestActivity({ feed: service, containsSecret: () => false, provider: () => 'claude', live: () => true });
+    const names = async () => (await activity.read(ref)).get('msg-1')?.steps.map(step => step.name);
+    if (source === 'delta') await activity.read(ref);
+    const hook = (body: Record<string, unknown>) => service.onHook(hookRequest({ session_id: 'synthetic', ...body }, ref));
+    const use = (name: string) => hook({ hook_event_name: 'PreToolUse', tool_name: name, tool_use_id: `use-${name}`, tool_input: {} });
+    hook({ hook_event_name: 'UserPromptSubmit', prompt: guestTurnText({ id: 'msg-1', author: { kind: 'guest', name: 'Guest' }, text: 'Synthetic', attachmentIds: [] }) });
+    use('Bash');
+    const journal = readFileSync(fileURLToPath(new URL('../../../core/src/feed/fixtures/mail/claude-inline.transcript.jsonl', import.meta.url)), 'utf8');
+    const delivery = journal.split('\n').filter(line => line.includes('"UserPromptSubmit"'))
+      .map(line => (JSON.parse(line) as { attachment?: { content?: string[] } }).attachment?.content?.[0]).find(Boolean)!;
+    service.delivered(ref, delivery, at);
+    use('Read');
+    await vi.waitFor(async () => expect((await service.snapshot(ref)).items.filter(item => item.kind === 'tool')).toHaveLength(2));
+    await vi.waitFor(async () => expect(await names()).toEqual(['Bash']));
+  } finally { await service.stop(); }
 });
