@@ -78,7 +78,7 @@ assistant and `create_session` for agents all work with it, and the status bar s
 limits. When a room participant hits a usage limit, the lead's letter lists the other signed-in
 accounts of the same CLI and the lead asks you before starting a replacement. It needs Claude Code
 2.1.304 or newer; Parley asks `claude auth status` for the sign-in state and does not read the keychain
-or any credential file for it. A guest session is the one exception (see below).
+or any credential file for it.
 
 ## Agents that start on their own
 
@@ -392,71 +392,86 @@ and reset key**: every phone must be paired again. Removing a Mac inside the app
 the phone; revoking on the Mac is what takes access away. The Activity list shows the last 200
 actions the bridge handled. Turning the switch off stops the bridge.
 
-## Guest sessions (unreleased)
+## Share a session by a link (unreleased)
 
-Invite one person to a single session through **New guest session…** in the workspace menu. Choose the
-agent, provider, model, role and prompt. Parley checks whether that combination supports the guest
-sandbox. Claude Code 2.1.347 or newer is required. Local checks exercised the sandbox and Host/Bridge/Relay
-integration with Claude Code 2.1.347, 2.1.348 and 2.1.350 using synthetic API replies. Other provider combinations remain unverified.
-When you start the session, choose where the agent works. **In a copy** — the agent works from committed Git
-`HEAD` in an isolated copy, your uncommitted changes are not copied, and the result comes back as a branch.
-**Right here, without a copy** — the agent edits the session folder itself, which does not have to be a Git repository;
-its edits are not rolled back. The sandbox still keeps your sign-ins, `.env` files and Parley state closed,
-and a folder inside such an area (for example `~/.ssh`) cannot be chosen for this mode.
-You also choose how far the guest is trusted. The default runs the agent in the guest
-sandbox described here, without Parley's own tools. **Ordinary session (I trust the guest)** works with any
-vendor and gives the agent every Parley tool, with no sandbox and no permission prompts, in a copy or right here;
-only the read-only role is still enforced. Parley says this plainly before you start: the guest can do through the
-agent whatever the agent can do on your Mac. Choose it only for a person you trust.
-Requests use the owner's provider account and its usage limits or charges. A Claude guest gets only an access
-token: the token of `claude setup-token` if you connected one in Settings, otherwise the access token from Claude Code's
-own sign-in for that account's folder, read from its macOS keychain item or its credentials file. The refresh token never leaves your Mac,
-so a guest session that outlives that access token stops getting answers; the `claude setup-token` token avoids that.
+Any ordinary session can be opened to other people: press **Share** in the chat header, or choose
+**Share…** in the session menu. Whoever opens the link sees that session in a browser. The session
+stays as it was, with the same agent, folder and permission mode. A closed session, a session of an
+archived work and an earlier guest session cannot be shared.
 
-Enable Remote access and prepare a compatible Relay using the [guest setup instructions](packages/relay/README.md#guest-page-modes-unreleased).
-No phone or QR pairing is needed. Open the session's **Guest access…** controls to create a link.
-For **Trusted guest client origin (HTTPS)**, enter `https://relay.example.com` when Relay hosts the
-page, or your explicitly trusted HTTPS client origin in external mode. Include a non-default port
-when used, and omit paths and the trailing slash. This address serves Parley's guest page.
-Set the website to debug and its allowed destinations in the separate browser settings.
-Send the generated invitation privately. Its fragment is a credential. The guest clicks **Enter**
-to bind it to that browser's key. The same key can reconnect. Another device needs a new link
-after access has been used. Replace an unused link to invalidate the previous invitation.
-A link ends by itself when it expires, but that does not close the round: the round ends only when you press
-**Finish** or **Close access for everyone**. In an open round you can create a new link at any time, and
-**Reopen** brings back a round closed under the older rules. Up to 8 links can be active in one shared chat,
-each guest with a unique name; the guest's client marks their own messages, and presence is shown per guest.
-For any guest, the owner can clear a stuck delivery; **Restart agent** is available only for a trusted guest.
+Turn on Remote access first and use a Relay that serves the guest page
+([guest page modes](packages/relay/README.md#guest-page-modes-unreleased)). No phone pairing is needed.
 
-- Preparation stays private. Once the guest enters, subsequent messages and agent replies are
-  shared, including while the guest is disconnected. Ordinary permission requests go only to the
-  owner. Private preparation is hidden from the guest's history, but the model can repeat information
-  it knows. Keep secrets out of prompts and shared materials.
-- The guest can ask the agent to edit immediately within its role and prompt. There is no extra
-  per-edit approval switch. The sandbox and the provider's ordinary permissions still apply.
-  A guest cannot use phone administration, the terminal, owner files or other workspaces and sessions;
-  in a trusted session the agent itself is not sandboxed, so what the guest can reach is what the agent can reach.
-- The optional browser runs on the owner's Mac in a temporary profile. The guest signs into the
-  website again. Cookies from their own browser are not copied. The website sees the Mac's connection.
-  The owner technically controls that machine. Frames and diagnostics are not automatically sent
-  to the owner or model. The guest selects, reviews and sends materials in chat. Screenshots and
-  text can still contain secrets. Only allowed destinations are reachable. Local files, the Mac's
-  private network and arbitrary DevTools commands are unavailable.
-- **Revoke** removes one guest and leaves the others connected. **Close access for everyone** stops all
-  guest access and returns the owner to private work without discarding
-  edits. **Get result** finishes work with the copy and returns changes in one local branch when
-  there are any. It does not merge, push or deploy them, and does not update the live website.
-  Turning Remote access off stops both phone and guest connections. Disabling only guests on Relay
-  preserves phone pairing. Keep the Mac awake and Parley running for either remote connection.
+### The link
 
-For a disposable manual check from a prepared source build, run
-`./packages/desktop/e2e/guest-demo.command` and follow the [local demo guide](packages/desktop/e2e/guest-demo.md).
-It uses synthetic data and scripted model replies. Closing the demo deletes its temporary project,
-including the result branch. Local acceptance covered guest and phone regression scenarios.
-External deployment, cellular latency, real accounts, SSO/2FA, Safari/Firefox and physical phones
-remain unverified. During a shared reply, chat can show a growing preview of confirmed fragments
-without guaranteeing every token; only the final reply is saved and may differ from the preview.
-A lost temporary browser profile requires signing into the website again.
+When you create a link you choose:
+
+- **how long it lives:** 1 hour, 1 day (the default), 7 days or with no expiry;
+- **how many people can join:** 1 by default, up to 16;
+- **what they can do:** write (the default) or only watch;
+- under **Advanced**, **Show the whole conversation**. When it is off, they see only what happens after
+  the link is created.
+
+A session has one link at a time. While it lives, the Share window shows who has joined and lets you
+change the term and the number of people, set what each person can do, remove a person, replace the
+link or close access. Replacing or closing ends access for everyone. A link also ends when its term
+runs out, when the session is closed or when its work is archived.
+
+Send the link privately: it holds a secret, and anybody who has it can take a free place. Removing a
+person also takes away the free places. If you raise the number again, the removed person could join
+as somebody new from another browser; replace the link to rule that out.
+
+### What a guest sees and can do
+
+A guest does not wait for you: they open the link, give a name and are in. The same browser comes back
+without the name. Another browser, or cleared browser data, counts as a new person and needs a free
+place. The conversation is open in one tab at a time.
+
+Guests see the messages of people, the agent's answers, "Thinking", the names of the tools it runs and
+whether they failed, and that the agent is waiting for your decision. They do not get what goes into a
+tool or comes out of it (commands, paths and file contents of tool calls), permission, question and
+plan cards, letters between agents, or the inner work of subagents. Messages and answers are shown as
+written, so a command or a path quoted in an answer is visible. Keys that Parley gave the session at
+launch are masked.
+
+**A person who can write reaches your files, keys and `git push` through the agent.** The agent works in
+the session's own permission mode. Permission cards go only to you, in the window or on a paired phone;
+in a session without permission prompts the agent asks nobody. Requests use your provider account and
+its usage limits or charges.
+
+A guest's message waits while a turn is running, while the agent is asking something and while you have
+a draft in the input field. A message to a stopped agent starts it. Guests can attach PNG, JPEG, text
+and JSON files, up to 8 MB each and 16 per message; sent files are kept in the work's folder. Removing
+a person, or leaving them to watch only, cancels their waiting messages and does not stop a turn that is
+already running. A shared browser is not available through a link yet.
+
+### While a link lives
+
+- Keep the Mac awake and Parley running. While a link lives Parley keeps the Mac from going to sleep
+  by itself, and auto-sleep leaves the shared session running. Closing the lid still puts the Mac to
+  sleep; the guest page then says the owner's computer is offline and keeps trying.
+- The link and the people on it survive a restart of Host and an app update. Queued messages are
+  delivered afterwards; if one was being typed at that moment, its author sees "Delivery unknown".
+- Turning Remote access off ends every link, and turning it on again does not bring them back.
+  **Revoke all and reset key** ends them too. After a move to another Relay, create new links.
+- One Mac can have 16 links, with up to 16 guest connections at once across all of them, 8 of them from
+  one network.
+
+### Earlier guest sessions
+
+Guest sessions were replaced by the link, and new ones cannot be created. When the updated Host starts
+for the first time:
+
+- a started guest session where the guest was trusted and the agent worked right in your folder becomes
+  an ordinary session that keeps its permission mode, and its invitation stops working;
+- every other one (sandboxed, or working in a copy) keeps its history and **Finish**, which saves the
+  result as before. Its invitations are revoked and it takes no more work. Finish it, then share an
+  ordinary session.
+
+For a disposable manual check of a session link from a prepared source build (the app and the guest
+page built), run `node --import tsx packages/desktop/e2e/guest-demo.ts`. It uses synthetic data and
+scripted model replies; Ctrl+C deletes its temporary project. External deployment, cellular latency,
+real accounts, Safari/Firefox and physical phones remain unverified.
 
 ## Requirements
 

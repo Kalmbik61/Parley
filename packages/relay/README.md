@@ -1,6 +1,7 @@
 # @parley/relay
 
-Relay v1 connects the Parley mobile app and optional guest sessions. See the repository README for each role's rights.
+Relay v1 connects the Parley mobile app and, optionally, the people of session links. See the repository README for what
+each of them can do.
 It keeps the bridge's control connection per route, lets in only the devices the bridge registered, and splices two
 WebSockets into a pipe. Noise encrypts message content end to end. Hosting the guest page also requires trust in
 the code served by Relay, as described below.
@@ -25,6 +26,8 @@ phone never asks for it). A route is one Mac; a route serves at most 5 paired ph
   connections (upgrades included, beyond that HTTP 429), plus the frame limits of spec §6.4. The first frame on a
   new socket must arrive within 5 s. Everyone behind one carrier-grade NAT or one shared /64 shares these limits;
   that is fine for a personal relay, a public one would need a higher cap.
+- Session links: at most 16 guest routes per Mac (one per link), 16 guest connections at once across them and 8 from
+  one client address.
 - Config (environment): `PORT` (8787), `HOST` (`127.0.0.1`), `DATA_FILE`, `TRUST_PROXY=1` (client IP = last
   `x-forwarded-for` entry; only behind a proxy).
 
@@ -65,7 +68,7 @@ curl --fail --silent --show-error --include https://relay.example.com/v1/health
 
 This builds and loads an image for the current machine's architecture. When building elsewhere, target the server's
 architecture and load/export that image before transferring it. Guest access is **off by default**. The image
-includes a client built from this source tree. A guest-capable release has not been published.
+includes a client built from this source tree. A release with session links has not been published.
 
 `compose.yml` keeps the relay's own port off the host (only Caddy publishes 80 and 443) and sets `TRUST_PROXY=1`
 for it; the state lives in the `relay-data` volume (`/data/relay.json`). If you build the image on another machine,
@@ -82,7 +85,9 @@ Forwarding only `/v1/` cannot serve the guest page. Preserve the response securi
 ### Guest page modes (unreleased)
 
 These settings require a Relay build with guest support. They do not enable guests on an older Relay.
-Use matching Desktop, Relay and client builds. Check their capabilities below before issuing an invitation.
+Session links use guest protocol 2, so update the Relay and the app together. An app and a Relay on different guest
+protocols refuse guest connections, and the Share window says when the Relay is too old; phones keep working. Use an
+external client built from the same source. Check the capabilities below before creating a link.
 
 | `RELAY_GUEST_MODE` | Behaviour | `RELAY_GUEST_ORIGINS` |
 | --- | --- | --- |
@@ -92,14 +97,13 @@ Use matching Desktop, Relay and client builds. Check their capabilities below be
 
 Origins are comma-separated canonical HTTPS origins, for example `https://relay.example.com` or
 `https://relay.example.com:8443`, without paths, trailing slashes, credentials or wildcards. The configured origin
-must match the one used to issue each invitation. This list grants guest admission from a client origin.
-Set the website destinations separately in the guest's remote browser settings.
+must match the one the link was created with. This list grants guest entry from a client origin.
 
-Trust the page operator because it supplies JavaScript that handles the invitation, guest key and
+Trust the page operator because it supplies JavaScript that handles the link secret, guest key and
 decrypted conversation. A Relay hosting that page must therefore be trusted to serve its code, even though the
 Relay transport carries Noise ciphertext. An external client source must be trusted for the same reason.
-Invitations have the form `https://<client-origin>/#<secret>`. The fragment is not sent in an HTTP request.
-Do not put invitations in commands, logs, screenshots or support reports. Do not add analytics or third-party scripts
+A link has the form `https://<client-origin>/#<data>`. The fragment holds the link secret and is not sent in an HTTP
+request. Do not put links in commands, logs, screenshots or support reports. Do not add analytics or third-party scripts
 to the guest page. Hosted responses restrict scripts and WSS with CSP, refuse framing and suppress referrers.
 the index is not cached and hashed assets are immutable. A broken bundle must not be treated as ready.
 
@@ -132,7 +136,7 @@ Cache-Control: no-store
 ```
 
 Configure both HTTPS hosts to omit full request URLs and query strings from access and error logs. Disable those
-logs if your proxy cannot redact them. Never log WebSocket payloads. The invitation fragment stays out of server
+logs if your proxy cannot redact them. Never log WebSocket payloads. The link fragment stays out of server
 requests, and the client removes it from the address bar after reading it.
 
 #### Quick mode and version check
@@ -172,25 +176,24 @@ shows the Desktop version. In a source checkout,
 `node -p "require('./packages/relay/package.json').version"` from the repository root reports the package version.
 For an installed Relay, `docker compose images relay` in its deployment directory identifies the actual image.
 Record the image digest as well as the Desktop version when checking compatibility. An older Relay without guest
-headers can still support previously paired phones. Guest invitations require the headers shown above.
-Update the Relay before Desktop so the hosted client and `X-Parley-Guest-Entry` match the wizard. If an older
-peer rejects the first extended history read, the guest page reconnects once in basic mode. Standard history
-and click-to-pick keep working without reply previews or the hover outline until the page is reloaded.
+headers can still support previously paired phones. Session links require the headers shown above.
+Update the Relay before Desktop so the hosted client and `X-Parley-Guest-Entry` match the wizard.
 
 For a short manual check, open `https://relay.example.com/` in hosted mode (or your external origin), confirm the
-guest page loads, then in Desktop use **Settings → Remote access → Check**. Create a guest session from the workspace
-menu and open **Guest access…**. In **Trusted guest client origin (HTTPS)** enter the exact client origin from the
-table above. Issue a link there. Opening the root page alone grants no session access. For a local demo with synthetic
-data, run `./packages/desktop/e2e/guest-demo.command` from a prepared source tree and follow
-[guest-demo.md](../desktop/e2e/guest-demo.md). The demo's temporary address is reachable only on the local machine.
+guest page loads, then in Desktop use **Settings → Remote access → Check**. Open a session, press **Share** and create
+a link. The window takes the client origin from the Relay and asks for it only when the Relay does not name one.
+Opening the root page alone grants no session access. For a local demo with synthetic data, build the app and the guest
+page and run `node --import tsx packages/desktop/e2e/guest-demo.ts`. The demo's temporary address is reachable only on
+the local machine.
 
 #### Disable guests and roll back
 
 Before changing an existing deployment, preserve its `.env`, `compose.yml`, `Caddyfile` and previous image reference
 in a private backup. Keep the same `relay-data` volume and Relay address. Change `RELAY_GUEST_MODE=off` in `.env`
 and run `docker compose up -d`. Verify the off header and refusal of guest entry. This disables guest routes and
-the hosted page, without deleting phone pairs or route state. To stop access for one guest, revoke their invitation
-in Desktop. Turning Remote access off stops the whole Bridge, including phones. Neither action discards collected code edits.
+the hosted page, without deleting phone pairs or route state. To stop access for one guest, remove them in the Share
+window; **Close access** ends the link. Turning Remote access off stops the whole Bridge, including phones, and ends
+every link.
 
 To return to the previous deployment, restore the saved files and previous image reference, recreate the service,
 and check health and a previously paired phone. Keep its data volume. Do not use `docker compose down -v` as a rollback.
@@ -242,7 +245,7 @@ the image reference are backed up before applying changes. Updating may briefly 
 On the Relay card or install/update form, **Guest page** offers **Keep current setting**, **Off**, **On this relay**
 and **My trusted HTTPS origin**. Keep preserves the installed mode and all trusted origins; a fresh installation
 defaults to off. To enable guests on an older Relay, explicitly select **On this relay** before **Check update**.
-Its invitation origin is the final Relay HTTPS address, including any port such as 8443. The external choice
+Its link address is the final Relay HTTPS address, including any port such as 8443. The external choice
 requires an exact HTTPS origin without a path. Review the choice before **Update** (or **Run** for installation).
 Checks verify Relay health and guest capabilities, plus the page and entry JavaScript for a hosted page. A working
 phone connection alone does not confirm the guest page. Follow any manual proxy snippet for `/` and `/assets/`;
@@ -280,11 +283,5 @@ A run on a real server with a real certificate remains pending (A18b); local or 
 A relay on a real server reached from a phone on a mobile network (Wi-Fi to LTE, a sleeping Mac, a stopped relay) is
 the pending acceptance step A18b; until it is done, treat the manual path as built and tested locally only.
 
-Local guest acceptance used a temporary TLS setup and synthetic data with controlled Claude Code API replies.
-The agent's edit, sandbox and local result branch were real. Model diagnosis of a real website was not tested.
-Local checks covered reconnect, revocation, isolated profiles and existing phone regression. They do not establish
-external deployment, cellular performance, external SSO/2FA, Safari/Firefox, a physical phone or every provider/platform
-combination. All sleep, power-loss and in-flight revocation combinations have not been verified. Guest browser
-policy is not restored after a Host restart. A lost temporary profile requires signing into the website again.
-During a shared reply, chat can show a growing preview of confirmed fragments without guaranteeing
-every token; only the final reply is saved and may differ from the preview.
+Session links have not been checked on an external deployment, over a mobile network, in Safari/Firefox or on a
+physical phone.
