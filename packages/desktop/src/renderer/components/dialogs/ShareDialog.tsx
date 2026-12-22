@@ -218,6 +218,7 @@ function LinkView({ status, autonomy, busy, error, sessionRef, act, onReplace, o
       <p>{S.share.joined(status.people.length, status.maxPeople)}</p>
       <Choice hideLabel label={S.share.people} value={String(status.maxPeople)} options={PEOPLE.map(count => [count, count])} disabled={busy}
         onChange={value => void act(() => window.parley.link.update({ ref, maxPeople: Number(value) }))} />
+      {status.people.some(person => person.removed) ? <p role="note" className="col-span-2 text-xs text-muted-foreground">{S.share.removedPlace}</p> : null}
       <p>{S.share.newRights}</p>
       <Choice hideLabel label={S.share.newRights} value={status.rights} options={rightsOptions()} disabled={busy}
         onChange={value => void act(() => window.parley.link.update({ ref, rights: value as Rights }))} />

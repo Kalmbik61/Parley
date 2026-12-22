@@ -178,6 +178,7 @@ it('lists the people, changes their rights and removes one only after a confirma
   await waitFor(() => expect(link.personRemove).toHaveBeenCalledWith({ ref, personId: 'person-one' }));
   expect((await screen.findAllByText('· Removed', { exact: false })).length).toBeGreaterThan(0);
   expect(screen.queryByRole('button', { name: 'Remove Ann' })).toBeNull();
+  expect(screen.getByText('A removed person could take a new place too. A new link is safer.')).toBeTruthy();
 });
 
 it('closes access only after a confirmation and returns to the three choices', async () => {
