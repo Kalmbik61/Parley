@@ -251,7 +251,7 @@ it('retains old hello/ok and rejects unnegotiated guest registration without cut
 });
 
 it('bounds guest streams separately and leaves the phone stream budget available', async () => {
-  const env = await start({ maxConnectionsPerIp: 64 });
+  const env = await start({ maxConnectionsPerIp: 128 });
   const b = await bridge(env);
   const { route } = await register(b);
   for (let i = 0; i < MAX_GUEST_STREAMS_PER_ROUTE; i++) {
@@ -270,7 +270,7 @@ it('bounds guest streams separately and leaves the phone stream budget available
 });
 
 it('counts every guest stream once across pending to active and reclaims closed slots', async () => {
-  const env = await start({ maxConnectionsPerIp: 64 });
+  const env = await start({ maxConnectionsPerIp: 128 });
   const b = await bridge(env);
   const { route } = await register(b);
   const streams: Client[] = [];

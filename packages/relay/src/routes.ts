@@ -6,7 +6,7 @@ import type { WebSocket } from 'ws';
 export const MAX_STREAMS_PER_ROUTE = 10;
 export const MAX_GUEST_ROUTES = 1000;
 export const MAX_GUEST_ROUTES_PER_HOST = 16;
-export const MAX_GUEST_STREAMS_PER_ROUTE = 4;
+export const MAX_GUEST_STREAMS_PER_ROUTE = 16;
 export const MAX_GUEST_STREAMS_PER_HOST = 16;
 /** Оффер живёт 120 с (спека 7.3); больше десяти минут `exp` не принимается. */
 export const MAX_OFFER_MS = 10 * 60_000;

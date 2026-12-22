@@ -5,8 +5,9 @@ import { RoleChoiceError, startsShellLine } from '@parley/core';
 import {
   GUEST_FEATURE,
   guestBridgeHelloSchema,
-  guestBridgeMethodSchemas,
   guestOwnerMethodSchemas,
+  linkBridgeMethodSchemas,
+  linkOwnerMethodSchemas,
   COMPACT_WORKS_FEATURE,
   FEED_CODEX_FEATURE,
   FEED_OPENCODE_FEATURE,
@@ -36,6 +37,8 @@ import type { Client } from './client.js';
 import type { AnyHandler, AnyNotificationHandler, HostContext, RequestInfo } from './context.js';
 import { handleGuestMessage } from './methods/guest.js';
 import type { GuestAccess } from './guest/access.js';
+import { handleLinkMessage } from './methods/link.js';
+import type { LinkAccess } from './link/access.js';
 import { HostError } from './errors.js';
 import { resolvePreparedWorksSyncReply } from './works/works-sync.js';
 
@@ -49,6 +52,7 @@ const ROLE_CHOICE_MESSAGES: Record<RoleChoiceError['code'], string> = {
 export interface ServerOptions {
   context: HostContext;
   guestAccess?: GuestAccess;
+  linkAccess?: LinkAccess;
   token: string;
   helloTimeoutMs: number;
   methodHandlers: Partial<Record<MethodName, AnyHandler>>;
@@ -310,7 +314,7 @@ function handleConnection(socket: Socket, options: ServerOptions): void {
     clearTimeout(helloTimer);
     if (client) {
       closedClients.add(client);
-      if (client.role === 'guest') options.guestAccess?.detach(client);
+      if (client.role === 'guest') options.linkAccess?.detach(client);
       else options.unregisterClient(client);
     }
   });
@@ -332,13 +336,13 @@ function handleHello(
     if (frame.method === 'hello' && frame.params?.client === 'guest') {
       clearTimeout(helloTimer);
       const result = guestBridgeHelloSchema.safeParse(frame.params);
-      if (typeof frame.id !== 'number' || !Number.isSafeInteger(frame.id) || socket.remoteAddress !== undefined || !result.success || !options.guestAccess || result.data.token !== options.token || result.data.protocol !== PROTOCOL_VERSION) {
+      if (typeof frame.id !== 'number' || !Number.isSafeInteger(frame.id) || socket.remoteAddress !== undefined || !result.success || !options.linkAccess || result.data.token !== options.token || result.data.protocol !== PROTOCOL_VERSION) {
         if (typeof frame.id === 'number') writeRaw(socket, { id: frame.id, error: { code: 'unauthorized', message: 'Guest Bridge unavailable' } });
         socket.end(); return null;
       }
       const registered = createClient(socket, 'guest', [], 'guest');
-      options.guestAccess.attach(registered);
-      writeRaw(socket, { id: frame.id, result: { hostVersion: options.context.version, protocol: PROTOCOL_VERSION, pid: process.pid, methods: Object.keys(guestBridgeMethodSchemas), features: [GUEST_FEATURE] } });
+      options.linkAccess.attach(registered);
+      writeRaw(socket, { id: frame.id, result: { hostVersion: options.context.version, protocol: PROTOCOL_VERSION, pid: process.pid, methods: Object.keys(linkBridgeMethodSchemas), features: [GUEST_FEATURE] } });
       return registered;
     }
   }
@@ -394,10 +398,10 @@ function handleHello(
       pid: process.pid,
       methods: remote
         ? methods.filter((name) => name === 'hello' || remoteMethodOpen(name, options) || REMOTE_NOTIFICATION_SET.has(name))
-        : [...methods, ...(options.guestAccess ? Object.keys(guestOwnerMethodSchemas) : [])].sort(),
-      features: remote ? [...HOST_FEATURES, ...(options.guestAccess ? [GUEST_FEATURE] : [])] : [
+        : [...methods, ...(options.guestAccess ? Object.keys(guestOwnerMethodSchemas) : []), ...(options.linkAccess ? Object.keys(linkOwnerMethodSchemas) : [])].sort(),
+      features: remote ? [...HOST_FEATURES, ...(options.linkAccess ? [GUEST_FEATURE] : [])] : [
         ...HOST_FEATURES,
-        ...(options.guestAccess ? [GUEST_FEATURE] : []),
+        ...(options.linkAccess ? [GUEST_FEATURE] : []),
         ...(options.methodHandlers['works.sync'] === undefined ? [] : [WORKS_SYNC_FEATURE]),
         ...(options.methodHandlers['grok.getState'] === undefined ? [] : [GROK_CHAT_FEATURE]),
         // Только локальное окно: удалённый `hello` флага не получает, `board.dispatch.*` для него закрыты.
@@ -506,6 +510,7 @@ function remoteRoomAutonomous(params: unknown, options: ServerOptions): boolean 
 }
 
 function handleMessage(raw: unknown, client: Client, options: ServerOptions): void {
+  if (handleLinkMessage(raw, client, options.linkAccess, () => closedClients.has(client))) return;
   if (handleGuestMessage(raw, client, options.guestAccess, () => closedClients.has(client))) return;
   if (client.role === 'remote' && rejectedForRemote(raw, client, options)) return;
   const parsed = parseIncoming(raw);

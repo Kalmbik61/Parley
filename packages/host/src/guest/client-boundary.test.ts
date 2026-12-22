@@ -9,7 +9,7 @@ describe('guest output boundary', () => {
     const client = createClient(socket, 'guest', [], 'guest' as never);
     client.send({ event: 'works.changed', data: {} } as never);
     client.sendLine!('{"event":"pty.data","data":{"text":"private"}}\n');
-    client.sendLine!('{"event":"guest.route.register","data":{}}\n');
+    client.sendLine!('{"event":"link.route.open","data":{}}\n');
     expect(write).not.toHaveBeenCalled();
     expect(client.role).toBe('guest');
     client.send({ id: 1, result: { ok: true } });
@@ -20,18 +20,20 @@ describe('guest output boundary', () => {
 import path from 'node:path';
 import type { Server } from 'node:net';
 import { afterEach } from 'vitest';
-import { PROTOCOL_VERSION, GUEST_FEATURE } from '@parley/protocol';
+import { PROTOCOL_VERSION, GUEST_FEATURE, linkOwnerMethodSchemas } from '@parley/protocol';
 import { connectRaw, tempHome, removeHome, waitConnected, waitClosed } from '../../test/helpers.js';
 import type { TestClient } from '../../test/helpers.js';
 import { createHostServer } from '../server.js';
 import type { HostContext } from '../context.js';
 import type { Client } from '../client.js';
 import { createGuestAccess } from './access.js';
+import { createLinkAccess } from '../link/access.js';
 
-const opened: Array<{ server: Server; connections: TestClient[]; home: string; access: ReturnType<typeof createGuestAccess> }> = [];
+const opened: Array<{ server: Server; connections: TestClient[]; home: string; access: ReturnType<typeof createGuestAccess>; links: ReturnType<typeof createLinkAccess> }> = [];
 afterEach(async () => {
   for (const item of opened.splice(0)) {
     item.access.stop();
+    item.links.stop();
     for (const c of item.connections) c.socket.destroy();
     await new Promise<void>(resolve => item.server.close(() => resolve()));
     await removeHome(item.home);
@@ -40,19 +42,20 @@ afterEach(async () => {
 async function boot(supported = true) {
   const home = await tempHome();
   const access = createGuestAccess({ home });
+  const links = createLinkAccess({ home });
   const registered: Client[] = [];
   const handler = vi.fn(async () => ({ private: true }));
   const server = createHostServer({
     context: { version: 'test', liveSessions: () => 0, log: { warn: vi.fn(), info: vi.fn() } } as unknown as HostContext,
     token: 'synthetic', helloTimeoutMs: 1000,
-    ...(supported ? { guestAccess: access } : {}),
+    ...(supported ? { guestAccess: access, linkAccess: links } : {}),
     methodHandlers: { 'works.list': handler }, notificationHandlers: {},
     registerClient: c => { registered.push(c); }, unregisterClient: () => {},
   });
   const socketPath = path.join(home, 'host.sock');
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
   const connections: TestClient[] = [];
-  opened.push({ server, connections, home, access });
+  opened.push({ server, connections, home, access, links });
   const connect = async (role: string, features: string[] = []) => {
     const client = connectRaw(socketPath);
     connections.push(client);
@@ -67,11 +70,11 @@ it('negotiates support on remote without exposing private methods and keeps gues
   const { connect, registered, handler } = await boot();
   const remote = await connect('remote');
   expect(remote.hello.result).toMatchObject({ features: expect.arrayContaining([GUEST_FEATURE]) });
-  expect((remote.hello.result as { methods: string[] }).methods.filter(m => m.startsWith('guest.'))).toEqual([]);
+  expect((remote.hello.result as { methods: string[] }).methods.filter(m => /^(guest|link)\./.test(m))).toEqual([]);
   const { client, hello } = await connect('guest', [GUEST_FEATURE]);
   expect(hello.error).toBeUndefined();
   expect(registered).toHaveLength(1);
-  for (const method of ['works.list', 'works.sync', 'feed.subscribe', 'pty.attach', 'permissions.resolve', 'guest.invite.create', 'guest.sessions.availability', 'guest.sessions.create', 'guest.sessions.status', 'guest.sessions.finish', 'guest.sessions.resume', 'guest.preview.status', 'guest.preview.start', 'guest.preview.stop', 'hello', 'unknown']) {
+  for (const method of ['works.list', 'works.sync', 'feed.subscribe', 'pty.attach', 'permissions.resolve', 'link.create', 'link.status', 'link.browser.verify', 'guest.admission.bind', 'guest.invite.create', 'guest.sessions.availability', 'guest.sessions.create', 'guest.sessions.status', 'guest.sessions.finish', 'guest.sessions.resume', 'guest.preview.status', 'guest.preview.start', 'guest.preview.stop', 'hello', 'unknown']) {
     client.send({ id: 2, method, params: { malformed: true } });
     expect(await client.next()).toMatchObject({ id: 2, error: { code: 'unknown_method' } });
   }
@@ -84,8 +87,8 @@ it('does not expose Bridge operations to owner or phone', async () => {
   const { connect } = await boot();
   for (const role of ['desktop', 'remote']) {
     const { client, hello } = await connect(role);
-    expect((hello.result as { methods: string[] }).methods).not.toContain('guest.admission.bind');
-    client.send({ id: 2, method: 'guest.admission.bind', params: {} });
+    expect((hello.result as { methods: string[] }).methods).not.toContain('link.enter');
+    client.send({ id: 2, method: 'link.enter', params: {} });
     expect(await client.next()).toMatchObject({ id: 2, error: { code: 'unknown_method' } });
   }
 });
@@ -103,7 +106,7 @@ it('rejects unsupported or malformed guest hello rather than granting owner acce
 it('never exposes owner creation and availability to the phone role', async () => {
   const { connect } = await boot();
   const { client } = await connect('remote');
-  for (const [index, method] of ['guest.sessions.availability', 'guest.sessions.create', 'guest.sessions.status', 'guest.sessions.finish', 'guest.sessions.resume', 'guest.preview.status', 'guest.preview.start', 'guest.preview.stop', 'guest.chat.request'].entries()) {
+  for (const [index, method] of [...Object.keys(linkOwnerMethodSchemas), 'guest.sessions.availability', 'guest.sessions.create', 'guest.sessions.status', 'guest.sessions.finish', 'guest.sessions.resume', 'guest.preview.status', 'guest.preview.start', 'guest.preview.stop', 'guest.chat.request'].entries()) {
     client.send({ id: index + 2, method, params: { projectPath: '/synthetic', workId: 'w-01', provider: 'claude' } });
     expect(await client.next()).toMatchObject({ id: index + 2, error: { code: 'unknown_method' } });
   }

@@ -5,6 +5,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { SQLInputValue } from 'node:sqlite';
 import { workDb } from './db.js';
+import { isGuestSession } from './guest-session.js';
 import { announceWork, readTransaction, viewMap, workStamp } from './store.js';
 
 export type LinkRights = 'write' | 'view';
@@ -15,6 +16,8 @@ export interface ShareLink extends LinkTarget {
   expiresAt: number;
   /** ISO time the visible part of the conversation begins at; `null` — all of it. */
   visibleFrom: string | null;
+  /** Site rules of the shared browser as JSON checked by Host; `null` — people of the link do not get the browser. */
+  browser: string | null;
   webOrigin: string; accessEpoch: string;
 }
 export interface LinkPerson { personId: string; linkId: string; guestKey: string; name: string; rights: LinkRights; removed: boolean; joinedAt: number }
@@ -32,13 +35,13 @@ export const LINK_NAME_MAX = 64;
 const LINK_MAX_QUEUED = 100;
 const TEXT_MAX_BYTES = 16 * 1024;
 
-interface LinkRow { link_id: string; route_id: string; project_path: string; work_id: string; session_id: string; rights: LinkRights; max_people: number; expires_at: number; visible_from: string | null; web_origin: string; access_epoch: string; state: 'on' | 'off' }
+interface LinkRow { link_id: string; route_id: string; project_path: string; work_id: string; session_id: string; rights: LinkRights; max_people: number; expires_at: number; visible_from: string | null; browser: string | null; web_origin: string; access_epoch: string; state: 'on' | 'off' }
 interface PersonRow { person_id: string; link_id: string; guest_key: string; name: string; rights: LinkRights; state: 'in' | 'removed'; joined_at: number }
 interface MessageRow { id: string; link_id: string; person_id: string; name: string; text: string; attachment_ids: string; state: LinkMessageState; at: number }
 
 function fail(code: LinkErrorCode): never { throw new SessionLinkError(code); }
 const toLink = (row: LinkRow): ShareLink => ({ linkId: row.link_id, routeId: row.route_id, projectPath: row.project_path, workId: row.work_id, sessionId: row.session_id,
-  rights: row.rights, maxPeople: row.max_people, expiresAt: row.expires_at, visibleFrom: row.visible_from, webOrigin: row.web_origin, accessEpoch: row.access_epoch });
+  rights: row.rights, maxPeople: row.max_people, expiresAt: row.expires_at, visibleFrom: row.visible_from, browser: row.browser, webOrigin: row.web_origin, accessEpoch: row.access_epoch });
 const toPerson = (row: PersonRow): LinkPerson => ({ personId: row.person_id, linkId: row.link_id, guestKey: row.guest_key, name: row.name, rights: row.rights, removed: row.state === 'removed', joinedAt: row.joined_at });
 const toMessage = (row: MessageRow): LinkMessage => ({ id: row.id, linkId: row.link_id, personId: row.person_id, name: row.name, text: row.text,
   attachmentIds: JSON.parse(row.attachment_ids) as string[], state: row.state, at: row.at });
@@ -53,12 +56,15 @@ const turnOff = (linkId: string) => {
   cancelQueued('link_id', linkId);
 };
 
-/** A closed session or an archived workspace admits nobody, whatever its link says. */
+/** A closed session or an archived workspace admits nobody, whatever its link says; an earlier guest session has its own way out. */
+const readSessionOpen = (target: LinkTarget): boolean => viewMap(target.projectPath, target.workId, map => map.work.status !== 'archived'
+  && map.sessions.some(session => session.id === target.sessionId && session.lifecycle !== 'closed' && !isGuestSession(session)));
 function sessionOpen(target: LinkTarget): boolean {
-  try {
-    return viewMap(target.projectPath, target.workId, map => map.work.status !== 'archived'
-      && map.sessions.some(session => session.id === target.sessionId && session.lifecycle !== 'closed'));
-  } catch { return false; }
+  try { return readSessionOpen(target); } catch { return false; }
+}
+/** An unreadable workspace refuses people for now, but does not end its links: a deleted one takes them along. */
+function sessionEnded(target: LinkTarget): boolean {
+  try { return !readSessionOpen(target); } catch { return false; }
 }
 
 /** One write transaction; the workspace version a trigger raised is announced after the commit. */
@@ -99,16 +105,16 @@ function validOrigin(value: string): boolean {
 }
 
 /** The only link of a session: a new one ends the one before it, together with everyone who entered by it. */
-export function createSessionLink(target: LinkTarget, input: Pick<ShareLink, 'rights' | 'maxPeople' | 'expiresAt' | 'webOrigin' | 'accessEpoch'> & { showHistory: boolean }, now = Date.now()): ShareLink {
+export function createSessionLink(target: LinkTarget, input: Pick<ShareLink, 'rights' | 'maxPeople' | 'expiresAt' | 'browser' | 'webOrigin' | 'accessEpoch'> & { showHistory: boolean }, now = Date.now()): ShareLink {
   if (!validRights(input.rights) || !validPeople(input.maxPeople) || !validExpiry(input.expiresAt, now) || !validOrigin(input.webOrigin) || input.accessEpoch.length > 128) fail('invalid');
   return atomic(target, () => {
     if (!sessionOpen(target)) fail('session-unavailable');
     const previous = workDb().prepare("SELECT link_id FROM session_links WHERE project_path = ? AND work_id = ? AND session_id = ? AND state = 'on'").get(target.projectPath, target.workId, target.sessionId);
     if (previous) turnOff(String(previous['link_id']));
     const linkId = randomUUID();
-    run(`INSERT INTO session_links(link_id, route_id, project_path, work_id, session_id, rights, max_people, expires_at, visible_from, web_origin, access_epoch, state)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'on')`, linkId, randomBytes(16).toString('base64url'), target.projectPath, target.workId, target.sessionId,
-      input.rights, input.maxPeople, input.expiresAt, input.showHistory ? null : new Date(now).toISOString(), input.webOrigin, input.accessEpoch);
+    run(`INSERT INTO session_links(link_id, route_id, project_path, work_id, session_id, rights, max_people, expires_at, visible_from, browser, web_origin, access_epoch, state)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'on')`, linkId, randomBytes(16).toString('base64url'), target.projectPath, target.workId, target.sessionId,
+      input.rights, input.maxPeople, input.expiresAt, input.showHistory ? null : new Date(now).toISOString(), input.browser, input.webOrigin, input.accessEpoch);
     return toLink(linkRow(linkId)!);
   });
 }
@@ -125,11 +131,12 @@ export function listSessionLinks(now = Date.now()): ShareLink[] {
   return (workDb().prepare("SELECT * FROM session_links WHERE state = 'on' AND expires_at > ? ORDER BY link_id").all(now) as unknown as LinkRow[]).map(toLink).filter(sessionOpen);
 }
 /** Lowering the limit below those already inside keeps them and lets nobody new in. */
-export function updateSessionLink(linkId: string, change: Partial<Pick<ShareLink, 'rights' | 'maxPeople' | 'expiresAt'>>, now = Date.now()): ShareLink {
+export function updateSessionLink(linkId: string, change: { [K in 'rights' | 'maxPeople' | 'expiresAt']?: ShareLink[K] | undefined }, now = Date.now()): ShareLink {
   if (change.rights !== undefined && !validRights(change.rights) || change.maxPeople !== undefined && !validPeople(change.maxPeople)
     || change.expiresAt !== undefined && !validExpiry(change.expiresAt, now)) fail('invalid');
   return atomic(linkRow(linkId) ? toLink(linkRow(linkId)!) : fail('closed'), () => {
-    const link = { ...live(linkId, now), ...change };
+    const before = live(linkId, now);
+    const link = { ...before, rights: change.rights ?? before.rights, maxPeople: change.maxPeople ?? before.maxPeople, expiresAt: change.expiresAt ?? before.expiresAt };
     run('UPDATE session_links SET rights = ?, max_people = ?, expires_at = ? WHERE link_id = ?', link.rights, link.maxPeople, link.expiresAt, linkId);
     return link;
   });
@@ -138,10 +145,15 @@ export function closeSessionLink(linkId: string): void {
   const row = linkRow(linkId);
   if (row) atomic(toLink(row), () => turnOff(linkId));
 }
-/** Ends the links whose term, session or workspace is over; every check above refuses them without waiting for this. */
-export function endStaleSessionLinks(now = Date.now()): ShareLink[] {
-  const stale = (workDb().prepare("SELECT * FROM session_links WHERE state = 'on'").all() as unknown as LinkRow[]).map(toLink)
-    .filter(link => link.expiresAt <= now || !sessionOpen(link));
+/**
+ * Ends the links whose term, session or workspace is over, and those issued before remote access was last turned off:
+ * `null` — it is off now, `undefined` — not known at the moment; asked only when there is a link. Every check above refuses a dead link without waiting for this.
+ */
+export function endStaleSessionLinks(readEpoch: () => string | null | undefined, now = Date.now()): ShareLink[] {
+  const links = (workDb().prepare("SELECT * FROM session_links WHERE state = 'on'").all() as unknown as LinkRow[]).map(toLink);
+  if (links.length === 0) return links;
+  const accessEpoch = readEpoch();
+  const stale = links.filter(link => link.expiresAt <= now || accessEpoch !== undefined && accessEpoch !== link.accessEpoch || sessionEnded(link));
   for (const link of stale) closeSessionLink(link.linkId);
   return stale;
 }

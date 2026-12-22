@@ -18,6 +18,8 @@ export const guestWebOriginSchema = z.string().max(2048).refine(value => {
 export const GUEST_ERROR_CODES = [
   'unsupported_version', 'unavailable', 'revoked', 'expired', 'stale_page',
   'binding_uncertain', 'already_bound', 'bad_request', 'too_large', 'not_found', 'rate_limited',
+  // A link to an ordinary session: every place is taken; this person may only look.
+  'full', 'view_only',
 ] as const;
 export const guestErrorCodeSchema = z.enum(GUEST_ERROR_CODES);
 export type GuestErrorCode = z.infer<typeof guestErrorCodeSchema>;
@@ -132,6 +134,17 @@ const input = z.discriminatedUnion('kind', [
   }).refine(value => new Set(value.points.map(point => point.id)).size === value.points.length
     && ((value.phase !== 'start' && value.phase !== 'move') || value.points.length > 0), 'invalid touch points'),
   z.strictObject({ kind: z.literal('reset') }),
+]);
+
+export const linkRightsSchema = z.enum(['write', 'view']);
+/** The version of a session link: the Noise prologue, the link itself and the first encrypted message carry it. */
+export const LINK_PROTOCOL = 2;
+export const linkPrologue = (routeId: string, linkId: string): string => JSON.stringify(['parley-session-link/1', routeId, linkId]);
+export const linkConfirmSchema = z.strictObject({ type: z.literal('link.confirm'), protocol: z.literal(LINK_PROTOCOL), name: z.string().max(256) });
+/** The answer to `link.confirm`: a refusal names its reason, so the page can say why the person is not let in. */
+export const linkEnteredSchema = z.union([
+  z.strictObject({ type: z.literal('link.entered'), name: z.string().min(1).max(64), rights: linkRightsSchema }),
+  z.strictObject({ type: z.literal('guest.error'), code: guestErrorCodeSchema }),
 ]);
 
 /** Noise authenticates the key; Host resolves every opaque id within that admission, never globally. */

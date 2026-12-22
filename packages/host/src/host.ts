@@ -83,6 +83,7 @@ import { createTelegramService } from './telegram/service.js';
 import { createHostContext } from './context.js';
 import type { Handler, HostContext, RequestInfo } from './context.js';
 import { createGuestAccess } from './guest/access.js';
+import { createLinkAccess } from './link/access.js';
 import { createGuestPreview } from './guest/preview.js';
 import { createGuestConversation } from './guest/conversation.js';
 import { createGuestActivity } from './guest/activity.js';
@@ -2161,8 +2162,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     guestAccessRef.current = guestAccess;
     handle.context.onShutdown(async () => guestAccess.stop());
   }
+  const linkAccess = migration.unreadable === null ? createLinkAccess({ home: options.home ?? parleyHome(),
+    audit: (outcome, linkId) => handle.context.log.info('session link', { outcome, linkId }) }) : undefined;
+  if (linkAccess) handle.context.onShutdown(async () => linkAccess.stop());
   const server = createHostServer({
     ...(guestAccess ? { guestAccess } : {}),
+    ...(linkAccess ? { linkAccess } : {}),
     context: handle.context,
     token,
     helloTimeoutMs,

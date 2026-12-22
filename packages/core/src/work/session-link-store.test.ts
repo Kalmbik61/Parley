@@ -29,7 +29,7 @@ afterEach(async () => {
 });
 
 const key = (byte: number) => Buffer.alloc(32, byte).toString('base64url');
-const options = { rights: 'write' as const, maxPeople: 1, expiresAt: LINK_NO_EXPIRY, webOrigin: 'https://guest.example.test', accessEpoch: '', showHistory: false };
+const options = { rights: 'write' as const, maxPeople: 1, expiresAt: LINK_NO_EXPIRY, webOrigin: 'https://guest.example.test', accessEpoch: '', browser: null, showHistory: false };
 const say = (clientMsgId: string, text = clientMsgId) => ({ clientMsgId, text, attachmentIds: [] });
 const session = async () => (await readMap(target.projectPath, target.workId)).sessions[0]!;
 
@@ -72,9 +72,24 @@ it('ends with its term, its replacement, the session and the workspace', async (
   await updateMap(target.projectPath, target.workId, map => { map.sessions[0]!.lifecycle = 'closed'; });
   expect(() => linkPerson(second.linkId, key(1))).toThrow('session-link-closed');
   expect(() => createSessionLink(target, options)).toThrow('session-link-session-unavailable');
-  expect(endStaleSessionLinks().map(link => link.linkId)).toEqual([second.linkId]);
+  expect(endStaleSessionLinks(() => undefined).map(link => link.linkId)).toEqual([second.linkId]);
   await updateMap(target.projectPath, target.workId, map => { map.sessions[0]!.lifecycle = 'active'; });
   expect(() => linkPerson(second.linkId, key(1))).toThrow('session-link-closed');
+});
+
+it('ends with remote access, and does not come back with it', () => {
+  const link = createSessionLink(target, { ...options, accessEpoch: 'before' });
+  expect(endStaleSessionLinks(() => 'before')).toEqual([]);
+  expect(endStaleSessionLinks(() => undefined)).toEqual([]);
+  expect(endStaleSessionLinks(() => 'after').map(item => item.linkId)).toEqual([link.linkId]);
+  createSessionLink(target, { ...options, accessEpoch: 'after' });
+  expect(endStaleSessionLinks(() => null)).toHaveLength(1);
+  expect(listSessionLinks()).toEqual([]);
+});
+
+it('is not for an earlier guest session', async () => {
+  await updateMap(target.projectPath, target.workId, map => { map.sessions[0]!.guest = { state: 'prepared' }; });
+  expect(() => createSessionLink(target, options)).toThrow('session-link-session-unavailable');
 });
 
 it('marks the session as shared for as long as its link is on, and tells the listeners', async () => {

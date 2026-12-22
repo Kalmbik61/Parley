@@ -405,7 +405,7 @@ CREATE TABLE IF NOT EXISTS session_links (
   link_id TEXT PRIMARY KEY, route_id TEXT NOT NULL UNIQUE,
   project_path TEXT NOT NULL, work_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'session' CHECK(kind = 'session'), session_id TEXT NOT NULL,
   rights TEXT NOT NULL CHECK(rights IN ('write','view')), max_people INTEGER NOT NULL CHECK(max_people >= 1),
-  expires_at INTEGER NOT NULL, visible_from TEXT, web_origin TEXT NOT NULL, access_epoch TEXT NOT NULL,
+  expires_at INTEGER NOT NULL, visible_from TEXT, browser TEXT, web_origin TEXT NOT NULL, access_epoch TEXT NOT NULL,
   state TEXT NOT NULL CHECK(state IN ('on','off')),
   FOREIGN KEY(project_path, work_id, kind, session_id) REFERENCES entries(project_path, work_id, kind, key) ON DELETE CASCADE);
 CREATE UNIQUE INDEX IF NOT EXISTS session_links_one ON session_links(project_path, work_id, session_id) WHERE state = 'on';
