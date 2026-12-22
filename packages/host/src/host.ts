@@ -85,6 +85,7 @@ import type { Handler, HostContext, RequestInfo } from './context.js';
 import { createGuestAccess } from './guest/access.js';
 import { createGuestPreview } from './guest/preview.js';
 import { createGuestConversation } from './guest/conversation.js';
+import { createGuestActivity } from './guest/activity.js';
 import { createGuestLifecycle, guestCopyPath } from './guest/lifecycle.js';
 import { recoverPreparedGuestSessions } from './guest/session.js';
 import { createGuestStore, findGuestSession, isGuestSession, isTrustedGuest as isTrustedGuestSession } from '@parley/core';
@@ -1399,7 +1400,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     grokSubmit: grok.submit,
     grokJournal,
   });
+  // The guest sees which tools the agent runs, read from the ordinary feed of the session.
+  const guestActivity = createGuestActivity({ feed: feedService, containsSecret: (ref, bytes) => guestRuntime.containsSecret?.(ref, bytes) === true,
+    provider: ref => storedSession(ref, session => session.provider) });
+  ptyManager.on('exit', ref => guestActivity.drop(ref));
   const guestConversation = createGuestConversation({
+    activity: ref => guestActivity.read(ref),
     send: (ref, input) => {
       if (guestRuntime.canSend?.(ref) === undefined) return guestSender(ref, input);
       guestAccessRef.current?.refresh();
@@ -1429,6 +1435,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     copyPath: guestCopyPath,
     cleanup(ref) {
       guestAccessRef.current?.closeRoutes(ref);
+      guestActivity.drop(ref);
       void guestPreview.stop(ref).catch(() => log.warn('Guest preview cleanup incomplete', { ref }));
       guestConversation.cleanupAttachments(ref, { allDrafts: true });
     },
