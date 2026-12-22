@@ -1,15 +1,13 @@
-/** Сетевая клетка общего профиля (G48): настоящий Electron, гостевой клиент и временные HTTP-серверы. Только стенд. */
+/** Сетевая клетка общего браузера по ссылке (G48): настоящий Electron, гостевая страница и временные HTTP-серверы. Только стенд. */
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { expect, test } from '@playwright/test';
 import { startGuestDemo } from './guest-demo.js';
-import { workKey as workKeyOf } from '../src/shared/work-keys.js';
+import { createLink, enterBrowser, ownerBrowser, setBrowser } from './guest-link.js';
 
-test.skip(true, 'The browser is not offered over a session link yet');
-
-// Invitations and tab credentials must never enter Playwright artifacts.
+// The link holds its secret: it must never reach a Playwright artifact.
 test.use({ trace: 'off', screenshot: 'off', video: 'off', actionTimeout: 15_000, navigationTimeout: 30_000 });
 
 interface Site {
@@ -100,24 +98,13 @@ const probe = (target: string, tag: string): string => `(async () => {
 const CAGED = 'fetch:blocked img:blocked ws:blocked own:200 data:ok';
 const DIRECT = 'fetch:ok img:ok ws:ok own:200 data:ok';
 
-interface Snapshot { panels: Record<string, { pages: Array<{ id: string; url: string }> }> }
-type OwnerWindow = typeof globalThis & {
-  parley: {
-    browser: {
-      pageOpen(workKey: string, owner: string, page: { id: string; url: string }): Promise<{ ok: boolean }>;
-      pageCommand(workKey: string, pageId: string, command: { kind: 'navigate'; url: string }): Promise<{ ok: boolean }>;
-      pagesOf(workKey: string): Promise<Snapshot>;
-    };
-  };
-};
-
-test('a live guest grant cages the whole session profile; revocation lifts the cage', async () => {
+test('the shared browser reaches public sites and what the owner opened; the owner\'s earlier page is unloaded', async () => {
   test.setTimeout(180_000);
   const forbidden = await startSite();
   const turn = await startTurn();
   const owned = await startSite((request, response) => {
     if (request.url !== '/') return false;
-    // Соединение, открытое владельческой страницей ещё до допуска.
+    // Прямые соединения страницы: WebSocket и WebRTC по TCP на адрес, который участнику никто не открывал.
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
     response.end(`<!doctype html><title>Owner page</title><script>window.early = new WebSocket('${forbidden.origin.replace('http', 'ws')}/early'); ${peer(turn.port)}</script>`);
     return true;
@@ -140,41 +127,32 @@ test('a live guest grant cages the whole session profile; revocation lifts the c
   });
   let demo: Awaited<ReturnType<typeof startGuestDemo>> | undefined;
   try {
-    demo = await startGuestDemo({ headless: true, cabinet: false });
-    const current = demo;
-    const ref = await current.stand.prepare({ label: 'Synthetic caged browser' });
-    const owner = await current.owner.firstWindow();
-    owner.setDefaultTimeout(20_000);
-    const workKey = workKeyOf(ref.projectPath, ref.workId);
-    const panelOwner = `session:${ref.sessionId}`;
-    await owner.locator('[data-work-key]').filter({ hasText: 'Synthetic guest Workspace' }).locator('[data-work-title]').click();
-    await owner.locator(`[data-session-id="${ref.sessionId}"]`).first().click();
-    const openPage = async (id: string, url: string): Promise<void> => {
-      const result = await owner.evaluate(([key, panel, page]) => (globalThis as OwnerWindow).parley.browser.pageOpen(key!, panel!, page as { id: string; url: string }), [workKey, panelOwner, { id, url }] as const);
-      expect(result.ok).toBe(true);
-    };
-    const navigate = (id: string, url: string) => owner.evaluate(([key, page, address]) => (globalThis as OwnerWindow).parley.browser.pageCommand(key!, page!, { kind: 'navigate', url: address! }), [workKey, id, url] as const);
-    /** Выполняет код в странице панели по началу её адреса. */
-    const inPage = (prefix: string, code: string) => current.owner.evaluate(async ({ webContents }, target) => {
-      const contents = webContents.getAllWebContents().find(value => value.getURL().startsWith(target.prefix));
-      return contents ? await contents.executeJavaScript(target.code) as string | boolean | number : null;
-    }, { prefix, code });
+    demo = await startGuestDemo();
+    // В узком окне панель лежит поверх чата и закрывает «Share».
+    await demo.owner.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1400, height: 900 }));
+    const ref = await demo.session('Synthetic caged browser');
+    const browser = ownerBrowser(demo, ref);
 
-    // Без допуска владелец открывает любой адрес: страница держит соединение с третьим сервисом.
-    await openPage('bp-bbbbbb', `${owned.origin}/`);
-    const panel = owner.locator(`[data-testid="browser-panel"][data-panel-owner="${panelOwner}"]`);
-    if (!(await panel.isVisible())) await owner.getByRole('button', { name: /^(Browser|Браузер)$/ }).first().click();
+    // Без общего браузера владелец открывает любой адрес: страница держит соединение с третьим сервисом.
+    await browser.open(`${owned.origin}/`);
+    await browser.show();
     await expect.poll(() => forbidden.sockets.size, { timeout: 20_000 }).toBe(1);
     await expect.poll(() => turn.sockets.size, { timeout: 20_000 }).toBeGreaterThan(0);
 
-    const invitation = await current.stand.rpc('guest.invite.create', {
-      ref, guestName: 'Synthetic caged guest', expiresAt: Date.now() + 300_000, webOrigin: current.network.webOrigin,
-      browser: { startUrl: `${invited.origin}/`, allowedOrigins: [invited.origin] },
-    });
-    await current.openInvitation(invitation.url);
-    const page = current.guest.page;
-    await expect.poll(() => page.evaluate(() => window.location.hash === '')).toBe(true);
-    await page.getByRole('button', { name: 'Enter', exact: true }).click();
+    const url = await createLink(demo.window, { browser: true });
+    const page = await demo.person();
+    await enterBrowser(page, url, 'Ann');
+    // Прежняя страница владельца выгружена вместе со своими соединениями.
+    await expect.poll(() => forbidden.sockets.size, { timeout: 20_000 }).toBe(0);
+    await expect.poll(() => turn.sockets.size, { timeout: 20_000 }).toBe(0);
+    const before = forbidden.hits.length;
+
+    // Та же страница в общей панели: прямые соединения наружу не выходят, свой источник открыт.
+    await browser.open(`${owned.origin}/`);
+    await browser.show();
+    await expect.poll(() => browser.inPage(`${owned.origin}/`, probe(forbidden.origin, 'owner')), { timeout: 20_000 }).toBe(CAGED);
+    const invitedPage = await browser.open(`${invited.origin}/`);
+
     const image = page.getByRole('img', { name: 'Remote page', exact: true });
     const control = page.getByRole('button', { name: 'Control page', exact: true });
     const address = page.getByRole('textbox', { name: 'Address', exact: true });
@@ -184,13 +162,8 @@ test('a live guest grant cages the whole session profile; revocation lifts the c
       await expect(control).toBeEnabled({ timeout: 20_000 });
     };
     await settle();
-
-    // Допуск закрывает и соединение, открытое до него.
-    await expect.poll(() => forbidden.sockets.size, { timeout: 20_000 }).toBe(0);
-    await expect.poll(() => turn.sockets.size, { timeout: 20_000 }).toBe(0);
-    const before = forbidden.hits.length;
-    // Страница владельца грузит свой источник, чужой ей закрыт.
-    expect(await inPage(`${owned.origin}/`, probe(forbidden.origin, 'owner'))).toBe(CAGED);
+    expect(forbidden.sockets.size).toBe(0);
+    expect(turn.sockets.size).toBe(0);
 
     const click = async (y: number): Promise<void> => {
       const box = (await image.boundingBox())!;
@@ -200,14 +173,14 @@ test('a live guest grant cages the whole session profile; revocation lifts the c
     };
     // Клик участника: подресурсы и WebSocket страницы.
     await click(40);
-    await expect.poll(() => inPage(`${invited.origin}/`, 'document.title'), { timeout: 20_000 }).toBe(CAGED);
+    await expect.poll(() => browser.inPage(`${invited.origin}/`, 'document.title'), { timeout: 20_000 }).toBe(CAGED);
     // Редирект разрешённого сайта на чужой локальный адрес.
     await settle();
     await click(140);
     await expect.poll(() => invited.hits.includes('/redirect'), { timeout: 20_000 }).toBe(true);
     await page.waitForTimeout(1500);
     // Прямая ссылка на чужой локальный адрес.
-    await navigate((await pageIds())[1]!, `${invited.origin}/`);
+    await browser.navigate(invitedPage, `${invited.origin}/`);
     await expect(address).toHaveValue(`${invited.origin}/`, { timeout: 20_000 });
     await settle();
     await click(240);
@@ -216,38 +189,31 @@ test('a live guest grant cages the whole session profile; revocation lifts the c
     expect(forbidden.hits.slice(before)).toEqual([]);
 
     // Владелец сам открыл этот адрес — теперь он открыт профилю.
-    expect((await navigate('bp-bbbbbb', `${forbidden.origin}/typed`)).ok).toBe(true);
+    await browser.navigate(invitedPage, `${forbidden.origin}/typed`);
     await expect.poll(() => forbidden.hits.includes('/typed'), { timeout: 20_000 }).toBe(true);
-    await navigate('bp-bbbbbb', `${owned.origin}/`);
-    await expect.poll(() => inPage(`${owned.origin}/`, probe(forbidden.origin, 'typed')), { timeout: 20_000 }).toBe(DIRECT);
+    await expect.poll(() => browser.inPage(`${owned.origin}/`, probe(forbidden.origin, 'typed')), { timeout: 20_000 }).toBe(DIRECT);
 
-    // Отзыв снимает клетку: владелец снова открывает любой адрес.
-    const other = await startSite();
-    try {
-      expect(await inPage(`${owned.origin}/`, probe(other.origin, 'other'))).toBe(CAGED);
-      expect(other.hits).toEqual([]);
-      await current.stand.rpc('guest.invite.revoke', { ref });
-      await expect(page.getByRole('status').filter({ hasText: /^Access closed$/ })).toBeVisible({ timeout: 15_000 });
-      await expect.poll(() => inPage(`${owned.origin}/`, probe(other.origin, 'after')), { timeout: 20_000 }).toBe(DIRECT);
-    } finally { await other.close(); }
-
-    async function pageIds(): Promise<string[]> {
-      const snapshot = await owner.evaluate((key) => (globalThis as OwnerWindow).parley.browser.pagesOf(key), workKey);
-      return (snapshot.panels[panelOwner]?.pages ?? []).map(entry => entry.id);
-    }
+    // Выключение: общие вкладки закрыты, прежняя вкладка владельца снова без клетки.
+    await setBrowser(demo.window, false);
+    await expect.poll(browser.urls, { timeout: 20_000 }).toEqual([`${owned.origin}/`]);
+    await expect.poll(() => turn.sockets.size, { timeout: 20_000 }).toBeGreaterThan(0);
+    await expect.poll(() => forbidden.sockets.size, { timeout: 20_000 }).toBe(1);
+    await expect(page.locator('.guest-browser')).toHaveCount(0, { timeout: 30_000 });
   } finally {
     try { await demo?.close(); } finally { await Promise.all([forbidden.close(), turn.close(), owned.close(), invited.close()]); }
   }
 });
 
-test('worker sockets opened before the grant do not survive the cage', async () => {
-  test.setTimeout(120_000);
+test('workers of a shared page stay inside the cage; a guest who comes back reloads no tab', async () => {
+  test.setTimeout(180_000);
   const forbidden = await startSite();
   const socket = (tag: string) => `new WebSocket('${forbidden.origin.replace('http', 'ws')}/${tag}')`;
   const owned = await startSite((request, response) => {
     if (request.url === '/shared.js' || request.url === '/sw.js') {
       response.setHeader('Content-Type', 'text/javascript');
-      response.end(request.url === '/shared.js' ? `const held = ${socket('shared')}; onconnect = () => {};` : `const held = ${socket('service')}; onactivate = event => event.waitUntil(clients.claim());`);
+      // Свой запрос — след того, что воркер в самом деле работал.
+      response.end(request.url === '/shared.js' ? `const held = ${socket('shared')}; fetch('/ran-shared'); onconnect = () => {};`
+        : `const held = ${socket('service')}; fetch('/ran-service'); onactivate = event => event.waitUntil(clients.claim());`);
       return true;
     }
     if (request.url !== '/') return false;
@@ -255,62 +221,40 @@ test('worker sockets opened before the grant do not survive the cage', async () 
     response.end(`<!doctype html><title>Owner workers</title><script>new SharedWorker('/shared.js'); navigator.serviceWorker.register('/sw.js')</script>`);
     return true;
   });
-  const invited = await startSite();
   let demo: Awaited<ReturnType<typeof startGuestDemo>> | undefined;
   try {
-    demo = await startGuestDemo({ headless: true, cabinet: false });
-    const current = demo;
-    const ref = await current.stand.prepare({ label: 'Synthetic worker browser' });
-    const owner = await current.owner.firstWindow();
-    owner.setDefaultTimeout(20_000);
-    const workKey = workKeyOf(ref.projectPath, ref.workId);
-    const panelOwner = `session:${ref.sessionId}`;
-    await owner.locator('[data-work-key]').filter({ hasText: 'Synthetic guest Workspace' }).locator('[data-work-title]').click();
-    await owner.locator(`[data-session-id="${ref.sessionId}"]`).first().click();
-    const opened = await owner.evaluate(([key, panel, url]) => (globalThis as OwnerWindow).parley.browser.pageOpen(key!, panel!, { id: 'bp-cccccc', url: url! }), [workKey, panelOwner, `${owned.origin}/`] as const);
-    expect(opened.ok).toBe(true);
-    // Вкладка без показанной панели не грузится.
-    const panel = owner.locator(`[data-testid="browser-panel"][data-panel-owner="${panelOwner}"]`);
-    if (!(await panel.isVisible())) await owner.getByRole('button', { name: /^(Browser|Браузер)$/ }).first().click();
-    await expect.poll(() => forbidden.sockets.size, { timeout: 20_000 }).toBe(2);
+    demo = await startGuestDemo();
+    const ref = await demo.session('Synthetic worker browser');
+    const browser = ownerBrowser(demo, ref);
+    const url = await createLink(demo.window, { browser: true });
+    const page = await demo.person();
+    await enterBrowser(page, url, 'Ann');
+    await browser.open(`${owned.origin}/`);
+    const address = page.getByRole('textbox', { name: 'Address', exact: true });
+    await expect(address).toHaveValue(`${owned.origin}/`, { timeout: 30_000 });
 
-    const invitation = await current.stand.rpc('guest.invite.create', {
-      ref, guestName: 'Synthetic worker guest', expiresAt: Date.now() + 300_000, webOrigin: current.network.webOrigin,
-      browser: { startUrl: `${invited.origin}/`, allowedOrigins: [invited.origin] },
-    });
-    await current.openInvitation(invitation.url);
-    const page = current.guest.page;
-    await expect.poll(() => page.evaluate(() => window.location.hash === '')).toBe(true);
-    await page.getByRole('button', { name: 'Enter', exact: true }).click();
-    await expect(page.getByRole('textbox', { name: 'Address', exact: true })).toHaveValue(`${invited.origin}/`, { timeout: 30_000 });
-
-    await expect.poll(() => forbidden.sockets.size, { timeout: 20_000 }).toBe(0);
-    // Страница владельца вернулась на свой адрес, а воркеры под клеткой наружу не выходят.
-    await expect.poll(() => current.owner.evaluate(({ webContents }, url) => webContents.getAllWebContents().some(contents => contents.getURL() === url), `${owned.origin}/`), { timeout: 20_000 }).toBe(true);
+    await expect.poll(() => owned.hits.includes('/ran-shared') && owned.hits.includes('/ran-service'), { timeout: 20_000 }).toBe(true);
     await page.waitForTimeout(3000);
+    expect(forbidden.hits).toEqual([]);
     expect(forbidden.sockets.size).toBe(0);
 
-    // Переподключение гостя клетку не переключает: вкладки владельца не перезагружаются, хотя service worker запущен (G51b).
-    await expect.poll(() => current.owner.evaluate(({ webContents }, url) => {
-      const contents = webContents.getAllWebContents().find(value => value.getURL() === url);
+    // Переподключение гостя клетку не переключает: вкладки не перезагружаются, хотя service worker запущен (G51b).
+    await expect.poll(() => demo!.owner.evaluate(({ webContents }, target) => {
+      const contents = webContents.getAllWebContents().find(value => value.getURL() === target);
       return contents ? Object.keys(contents.session.serviceWorkers.getAllRunning()).length : 0;
     }, `${owned.origin}/`), { timeout: 20_000 }).toBeGreaterThan(0);
-    const loads = (): number => owned.hits.filter(url => url === '/').length;
+    const loads = (): number => owned.hits.filter(hit => hit === '/').length;
     const before = loads();
     let reconnected = 0;
     page.on('websocket', () => { reconnected++; });
+    // Тот же браузер входит без имени и ссылки.
     await page.reload();
-    const enter = page.getByRole('button', { name: 'Enter', exact: true });
-    const address = page.getByRole('textbox', { name: 'Address', exact: true });
-    await expect(enter.or(address)).toBeVisible({ timeout: 30_000 });
-    if (await enter.isVisible()) await enter.click();
-    // Гость после перезагрузки видит первую вкладку панели — важно лишь, что она снова показана.
-    await expect(address).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+\/$/, { timeout: 30_000 });
+    await expect(address).toHaveValue(`${owned.origin}/`, { timeout: 30_000 });
     expect(reconnected).toBeGreaterThan(0);
     await page.waitForTimeout(3000);
     expect(loads()).toBe(before);
     expect(forbidden.sockets.size).toBe(0);
   } finally {
-    try { await demo?.close(); } finally { await Promise.all([forbidden.close(), owned.close(), invited.close()]); }
+    try { await demo?.close(); } finally { await Promise.all([forbidden.close(), owned.close()]); }
   }
 });

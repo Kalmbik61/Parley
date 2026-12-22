@@ -11,20 +11,15 @@ import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { startGuestDemo } from './guest-demo.js';
 import { startThrottleProxy } from './guest-throttle.js';
-import { workKey as workKeyOf } from '../src/shared/work-keys.js';
+import { createLink, enterBrowser, ownerBrowser } from './guest-link.js';
 
-test.skip(true, 'The browser is not offered over a session link yet');
-
-// Invitations and tab credentials must never enter Playwright artifacts.
+// The link holds its secret: it must never reach a Playwright artifact.
 test.use({ trace: 'off', screenshot: 'off', video: 'off', actionTimeout: 15_000, navigationTimeout: 30_000 });
 test.skip(process.env.PARLEY_GUEST_PERF !== '1', 'Measurement only: set PARLEY_GUEST_PERF=1');
 
 const SCROLL_MS = 5_000;
 const CLICKS = 10;
 type Line = Record<string, unknown> & { at: string; pageId?: string; seq?: number; type?: string };
-type OwnerWindow = typeof globalThis & {
-  parley: { browser: { pageOpen(workKey: string, owner: string, page: { id: string; url: string }): Promise<{ ok: boolean }> } };
-};
 type GuestWindow = typeof globalThis & { parleyGuestPerf(entry: Line): void; perfLines: Line[]; perfDowns: number[] };
 
 /** Плотная страница: кадр JPEG q80 выходит порядка настоящего сайта, а не белого листа. */
@@ -154,41 +149,24 @@ for (const network of [{ name: 'unthrottled', throttle: null }, shaped(80, 20), 
     const proxy = network.throttle ? await startThrottleProxy(network.throttle) : undefined;
     let demo: Awaited<ReturnType<typeof startGuestDemo>> | undefined;
     try {
-      demo = await startGuestDemo({ headless: true, cabinet: false, ...(proxy ? { proxy: proxy.url } : {}) });
+      demo = await startGuestDemo(proxy ? { proxy: proxy.url } : {});
       const current = demo;
-      const guest = current.guest.page;
+      await current.owner.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1400, height: 900 }));
+      const browser = ownerBrowser(current, await current.session('Synthetic measurement'));
+      const url = await createLink(current.window, { browser: true });
+      const guest = await current.person();
       await guest.setViewportSize({ width: 1600, height: 1100 });
-      await current.guest.context.addInitScript(() => {
+      await guest.addInitScript(() => {
         const target = globalThis as GuestWindow;
         target.perfLines = [];
         target.perfDowns = [];
         target.parleyGuestPerf = entry => { target.perfLines.push(entry); };
         addEventListener('pointerdown', () => { target.perfDowns.push(performance.timeOrigin + performance.now()); }, { capture: true });
       });
-      const ref = await current.stand.prepare({ label: 'Synthetic measurement' });
-      const owner = await current.owner.firstWindow();
-      owner.setDefaultTimeout(20_000);
-      await current.owner.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1400, height: 900 }));
-      const workKey = workKeyOf(ref.projectPath, ref.workId);
-      const owned = `session:${ref.sessionId}`;
-      await owner.locator('[data-work-key]').filter({ hasText: 'Synthetic guest Workspace' }).locator('[data-work-title]').click();
-      await owner.locator(`[data-session-id="${ref.sessionId}"]`).first().click();
-      const opened = await owner.evaluate(
-        ([key, panelOwner, url]) => (globalThis as OwnerWindow).parley.browser.pageOpen(key!, panelOwner!, { id: 'bp-aaaaaa', url: url! }),
-        [workKey, owned, `${site.origin}/`] as const,
-      );
-      expect(opened.ok).toBe(true);
-      const panel = owner.locator(`[data-testid="browser-panel"][data-panel-owner="${owned}"]`);
-      if (!(await panel.isVisible())) await owner.getByRole('button', { name: /^(Browser|Браузер)$/ }).first().click();
-      await expect(panel.locator('[data-testid="mirror-canvas"]:visible')).toHaveCount(1, { timeout: 20_000 });
-
-      const invitation = await current.stand.rpc('guest.invite.create', {
-        ref, guestName: 'Synthetic measuring guest', expiresAt: Date.now() + 300_000, webOrigin: current.network.webOrigin,
-        browser: { allowedOrigins: [site.origin] },
-      });
-      await current.openInvitation(invitation.url);
-      await expect.poll(() => guest.evaluate(() => window.location.hash === '')).toBe(true);
-      await guest.getByRole('button', { name: 'Enter', exact: true }).click();
+      await enterBrowser(guest, url, 'Ann');
+      await browser.open(`${site.origin}/`);
+      await browser.show();
+      await expect(browser.panel.locator('[data-testid="mirror-canvas"]:visible')).toHaveCount(1, { timeout: 20_000 });
       const control = guest.getByRole('button', { name: 'Control page', exact: true });
       await expect(control).toBeEnabled({ timeout: 30_000 });
       await guest.waitForTimeout(1500);
@@ -224,9 +202,9 @@ for (const network of [{ name: 'unthrottled', throttle: null }, shaped(80, 20), 
         const contents = webContents.getAllWebContents().find(value => value.getURL() === url);
         return contents ? await contents.executeJavaScript('window.perfClicks') as number[] : [];
       }, `${site.origin}/`);
-      const lines = [...(await readFile(path.join(current.stand.home, 'guest-perf.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as Line), ...recorded.lines];
+      const lines = [...(await readFile(path.join(current.home, 'guest-perf.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as Line), ...recorded.lines];
       await writeFile(test.info().outputPath('guest-perf.jsonl'), lines.map(line => JSON.stringify(line)).join('\n'));
-      const ownerDpr = await owner.evaluate(() => devicePixelRatio);
+      const ownerDpr = await current.window.evaluate(() => devicePixelRatio);
       // На стенде снимок совпадает с размером участника, и ветка пересжатия не идёт: её цена — той же цепочкой на кадре 2×.
       const reencode = await current.owner.evaluate(async ({ nativeImage, webContents }, url) => {
         const contents = webContents.getAllWebContents().find(value => value.getURL() === url);
