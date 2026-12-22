@@ -131,13 +131,15 @@ export function listSessionLinks(now = Date.now()): ShareLink[] {
   return (workDb().prepare("SELECT * FROM session_links WHERE state = 'on' AND expires_at > ? ORDER BY link_id").all(now) as unknown as LinkRow[]).map(toLink).filter(sessionOpen);
 }
 /** Lowering the limit below those already inside keeps them and lets nobody new in. */
-export function updateSessionLink(linkId: string, change: { [K in 'rights' | 'maxPeople' | 'expiresAt']?: ShareLink[K] | undefined }, now = Date.now()): ShareLink {
+export function updateSessionLink(linkId: string, change: { [K in 'rights' | 'maxPeople' | 'expiresAt' | 'browser']?: ShareLink[K] | undefined }, now = Date.now()): ShareLink {
   if (change.rights !== undefined && !validRights(change.rights) || change.maxPeople !== undefined && !validPeople(change.maxPeople)
     || change.expiresAt !== undefined && !validExpiry(change.expiresAt, now)) fail('invalid');
   return atomic(linkRow(linkId) ? toLink(linkRow(linkId)!) : fail('closed'), () => {
     const before = live(linkId, now);
-    const link = { ...before, rights: change.rights ?? before.rights, maxPeople: change.maxPeople ?? before.maxPeople, expiresAt: change.expiresAt ?? before.expiresAt };
-    run('UPDATE session_links SET rights = ?, max_people = ?, expires_at = ? WHERE link_id = ?', link.rights, link.maxPeople, link.expiresAt, linkId);
+    const link = { ...before, rights: change.rights ?? before.rights, maxPeople: change.maxPeople ?? before.maxPeople, expiresAt: change.expiresAt ?? before.expiresAt,
+      // `null` switches the browser off, so only an absent value keeps it.
+      browser: change.browser === undefined ? before.browser : change.browser };
+    run('UPDATE session_links SET rights = ?, max_people = ?, expires_at = ?, browser = ? WHERE link_id = ?', link.rights, link.maxPeople, link.expiresAt, link.browser, linkId);
     return link;
   });
 }

@@ -432,6 +432,35 @@ CREATE TRIGGER IF NOT EXISTS session_link_off AFTER UPDATE OF state ON session_l
 END;
 `;
 
+/**
+ * Общий браузер по ссылке: `$.sharedBrowser` — id живой ссылки, у которой он включён. Id, а не «да»: замена ссылки даёт
+ * другой профиль панели. Живым ссылкам с браузером, созданным до шага, признак ставится здесь же.
+ */
+const SCHEMA_SESSION_LINK_BROWSER = `
+CREATE TRIGGER IF NOT EXISTS session_link_browser_on AFTER INSERT ON session_links WHEN NEW.state = 'on' AND NEW.browser IS NOT NULL BEGIN
+  UPDATE entries SET json = json_set(json, '$.sharedBrowser', NEW.link_id)
+    WHERE project_path = NEW.project_path AND work_id = NEW.work_id AND kind = 'session' AND key = NEW.session_id;
+  UPDATE works SET version = version + 1 WHERE project_path = NEW.project_path AND id = NEW.work_id;
+END;
+CREATE TRIGGER IF NOT EXISTS session_link_browser_change AFTER UPDATE OF browser ON session_links
+  WHEN NEW.state = 'on' AND (OLD.browser IS NULL) <> (NEW.browser IS NULL) BEGIN
+  UPDATE entries SET json = CASE WHEN NEW.browser IS NULL THEN json_remove(json, '$.sharedBrowser') ELSE json_set(json, '$.sharedBrowser', NEW.link_id) END
+    WHERE project_path = NEW.project_path AND work_id = NEW.work_id AND kind = 'session' AND key = NEW.session_id;
+  UPDATE works SET version = version + 1 WHERE project_path = NEW.project_path AND id = NEW.work_id;
+END;
+CREATE TRIGGER IF NOT EXISTS session_link_browser_off AFTER UPDATE OF state ON session_links
+  WHEN OLD.state = 'on' AND NEW.state = 'off' AND OLD.browser IS NOT NULL BEGIN
+  UPDATE entries SET json = json_remove(json, '$.sharedBrowser')
+    WHERE project_path = NEW.project_path AND work_id = NEW.work_id AND kind = 'session' AND key = NEW.session_id;
+  UPDATE works SET version = version + 1 WHERE project_path = NEW.project_path AND id = NEW.work_id;
+END;
+UPDATE entries SET json = json_set(entries.json, '$.sharedBrowser', l.link_id) FROM session_links l
+  WHERE l.state = 'on' AND l.browser IS NOT NULL
+    AND entries.project_path = l.project_path AND entries.work_id = l.work_id AND entries.kind = 'session' AND entries.key = l.session_id;
+UPDATE works SET version = version + 1 WHERE EXISTS (SELECT 1 FROM session_links l
+  WHERE l.state = 'on' AND l.browser IS NOT NULL AND l.project_path = works.project_path AND l.work_id = works.id);
+`;
+
 const SCHEMA_GUEST = `
 CREATE TABLE IF NOT EXISTS guest_sessions (
   instance_id TEXT PRIMARY KEY,
@@ -633,6 +662,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
       db.exec('ALTER TABLE guest_sessions ADD COLUMN retired INTEGER NOT NULL DEFAULT 0');
     }
   } },
+  // 31: признак общего браузера по ссылке на сессию.
+  { version: 31, up: (db) => db.exec(SCHEMA_SESSION_LINK_BROWSER) },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

@@ -4,7 +4,7 @@ import {
   guestErrorCodeSchema, guestExpirySchema, guestOpaqueIdSchema, guestWebOriginSchema, guestClientMessageSchema, guestServerMessageSchema, linkRightsSchema,
 } from './remote/guest.js';
 import { routeIdSchema, routeSecretSchema } from './remote/relay.js';
-import { guestBrowserGrantSchema, guestBrowserPolicySchema } from './guest.js';
+import { guestBrowserGrantSchema, guestBrowserPolicySchema, type GuestBrowserPolicy } from './guest.js';
 
 /** Access to an ordinary session by a link. The owner's side and the private channel between Host and Bridge. */
 const ref: z.ZodType<SessionRef> = z.strictObject({ projectPath: z.string().min(1).max(4096), workId: guestOpaqueIdSchema, sessionId: guestOpaqueIdSchema });
@@ -31,13 +31,18 @@ export const sessionLinkStatusSchema = z.union([
 ]);
 export type SessionLinkStatus = z.infer<typeof sessionLinkStatusSchema>;
 
+/** The rules the owner's window switches the shared browser on with: any public site, and no address of its own. */
+export const LINK_BROWSER_POLICY: GuestBrowserPolicy = { allowedOrigins: [], allowPublicSites: true };
+
 /** The desktop owner only: never registered for a phone or a guest. */
 export const linkOwnerMethodSchemas = {
   'link.create': z.strictObject({ ref, rights: linkRightsSchema, maxPeople, expiresAt: guestExpirySchema, showHistory: z.boolean(), webOrigin: guestWebOriginSchema,
     /** Absent — the people of the link do not see the browser of the session. */
     browser: guestBrowserPolicySchema.optional() }),
   'link.status': z.strictObject({ ref }),
-  'link.update': z.strictObject({ ref, rights: linkRightsSchema.optional(), maxPeople: maxPeople.optional(), expiresAt: guestExpirySchema.optional() }),
+  'link.update': z.strictObject({ ref, rights: linkRightsSchema.optional(), maxPeople: maxPeople.optional(), expiresAt: guestExpirySchema.optional(),
+    /** `null` switches the shared browser off; absent leaves it as it is. */
+    browser: guestBrowserPolicySchema.nullable().optional() }),
   'link.close': z.strictObject({ ref }),
   'link.person.rights': z.strictObject({ ref, personId, rights: linkRightsSchema }),
   'link.person.remove': z.strictObject({ ref, personId }),

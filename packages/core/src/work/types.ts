@@ -260,6 +260,8 @@ export interface WorkSession {
   guest?: { state: 'prepared' | 'issued' | 'pending' | 'shared' | 'revoked' | 'closed' };
   /** A live link to this session exists (`session-link-store.ts`); set by its triggers only. */
   shared?: true;
+  /** Id of the live link whose people see the browser of this session; set by the triggers of `session_links` only. */
+  sharedBrowser?: string;
   id: string;
   /** Explicit personal steps, published by this session; separate from accepted room assignments. */
   agentPlan?: AgentPlanState;

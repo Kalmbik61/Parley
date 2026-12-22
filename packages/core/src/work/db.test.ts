@@ -74,7 +74,7 @@ describe('workDb', () => {
 
   it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(30);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(31);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -1068,4 +1068,36 @@ it('шаг 26 сохраняет сообщения схемы 25 и восст�
     runMigrations(db);
     expect(db.prepare('PRAGMA user_version').get()!['user_version']).toBe(WORK_DB_SCHEMA_VERSION);
   } finally { db.close(); }
+});
+
+it('шаг 31 ставит признак общего браузера живым ссылкам, созданным раньше, и триггеры, что у новой базы', () => {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  const fresh = new DatabaseSync(':memory:');
+  try {
+    runMigrations(db, MIGRATIONS.filter(step => step.version <= 30));
+    db.exec(`INSERT INTO works(project_path,id,title,status,updated_at,work_json,extra_json) VALUES('/synthetic','w-01','Test','active','','{}','{}');
+      INSERT INTO works(project_path,id,title,status,updated_at,work_json,extra_json) VALUES('/synthetic','w-02','Test','active','','{}','{}');
+      INSERT INTO entries VALUES('/synthetic','w-01','session','s-01',0,'{}');
+      INSERT INTO entries VALUES('/synthetic','w-01','session','s-02',1,'{}');
+      INSERT INTO entries VALUES('/synthetic','w-02','session','s-01',0,'{}');`);
+    const link = db.prepare(`INSERT INTO session_links(link_id, route_id, project_path, work_id, session_id, rights, max_people, expires_at, browser, web_origin, access_epoch, state)
+      VALUES (?, ?, '/synthetic', ?, ?, 'write', 1, 1, ?, '', '', ?)`);
+    link.run('shared', 'r1', 'w-01', 's-01', '{}', 'on');
+    link.run('plain', 'r2', 'w-01', 's-02', null, 'on');
+    link.run('ended', 'r3', 'w-02', 's-01', '{}', 'off');
+    const versions = () => db.prepare('SELECT version FROM works ORDER BY id').all().map(row => Number(row['version']));
+    const before = versions();
+    runMigrations(db);
+    const marks = () => db.prepare(`SELECT json_extract(json, '$.sharedBrowser') AS mark FROM entries ORDER BY work_id, key`).all().map(row => row['mark']);
+    expect(marks()).toEqual(['shared', null, null]);
+    expect(versions()).toEqual([before[0]! + 1, before[1]]);
+    db.exec(`UPDATE session_links SET state = 'off' WHERE link_id = 'shared'`);
+    expect(marks()).toEqual([null, null, null]);
+
+    runMigrations(fresh);
+    const triggers = (of: typeof db) => of.prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session_links' ORDER BY name`).all();
+    expect(triggers(db)).toEqual(triggers(fresh));
+    expect(triggers(db).map(row => row['name'])).toContain('session_link_browser_change');
+  } finally { db.close(); fresh.close(); }
 });

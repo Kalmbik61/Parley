@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { addSession, closeWorkDb, createWork, LINK_NO_EXPIRY, updateMap } from '@parley/core';
-import type { SessionLinkStatus, SessionRef } from '@parley/protocol';
+import { LINK_BROWSER_POLICY, type SessionLinkStatus, type SessionRef } from '@parley/protocol';
 import type { GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
 import type { Client } from '../client.js';
 import { createLinkAccess, type LinkAccess, type LinkAccessOptions } from './access.js';
@@ -252,6 +252,26 @@ it('gives the browser only by the link, to a connected person who may write', as
   await access.owner('link.person.rights', { ref, personId: given.grant.admissionId, rights: 'view' });
   expect(await access.owner('link.browser.verify', { grant: given.grant })).toMatchObject({ ok: false });
   expect(await grantFor(link.linkId)).toMatchObject({ ok: false });
+});
+
+it('switches the browser of a live link on and off, and never to a person who may only look', async () => {
+  const grantFor = (linkId: string) => access.bridge('link.browser.grant', { linkId, guestKey: key(1), channelId: 'channel' }, bridge);
+  const come = async (linkId: string) => { await enter(linkId); await access.bridge('link.presence', { linkId, guestKey: key(1), channelId: 'channel', connected: true }, bridge); };
+  const link = await create();
+  await come(link.linkId);
+  expect(await access.owner('link.update', { ref, browser: LINK_BROWSER_POLICY })).toMatchObject({ browser: true });
+  const given = await grantFor(link.linkId);
+  if (!given.ok) throw new Error('no grant');
+  expect(await access.owner('link.browser.verify', { grant: given.grant })).toEqual({ ok: true, ref, browser: LINK_BROWSER_POLICY });
+  expect(await access.owner('link.update', { ref, maxPeople: 2 })).toMatchObject({ browser: true });
+  expect(await access.owner('link.update', { ref, browser: null })).toMatchObject({ browser: false });
+  expect(await grantFor(link.linkId)).toMatchObject({ ok: false });
+  expect(await access.owner('link.browser.verify', { grant: given.grant })).toMatchObject({ ok: false });
+
+  const viewed = await create({ rights: 'view' });
+  await come(viewed.linkId);
+  await access.owner('link.update', { ref, browser: LINK_BROWSER_POLICY });
+  expect(await grantFor(viewed.linkId)).toMatchObject({ ok: false });
 });
 
 it('listens to its newest Bridge only', async () => {

@@ -123,6 +123,42 @@ it('marks the session as shared for as long as its link is on, and tells the lis
   expect(workDb().prepare('SELECT * FROM session_links').all()).toEqual([]);
 });
 
+it('marks the session with the id of the link whose browser is shared, only while it is', async () => {
+  const now = Date.now();
+  const browser = '{"allowedOrigins":[],"allowPublicSites":true}';
+  const marked = async () => (await session()).sharedBrowser;
+  const versions: number[] = [];
+  const stop = onMapWritten(event => versions.push(event.version));
+  const link = createSessionLink(target, options);
+  expect(await session()).not.toHaveProperty('sharedBrowser');
+  updateSessionLink(link.linkId, { browser });
+  expect(await marked()).toBe(link.linkId);
+  updateSessionLink(link.linkId, { maxPeople: 2 });
+  expect(findSessionLink(target)!.browser).toBe(browser);
+  expect(await marked()).toBe(link.linkId);
+  updateSessionLink(link.linkId, { browser: null });
+  expect(await session()).not.toHaveProperty('sharedBrowser');
+  expect(await session()).toHaveProperty('shared', true);
+  expect(versions.length).toBe(3);
+  stop();
+
+  const first = createSessionLink(target, { ...options, browser });
+  expect(await marked()).toBe(first.linkId);
+  const second = createSessionLink(target, { ...options, browser });
+  expect(second.linkId).not.toBe(first.linkId);
+  expect(await marked()).toBe(second.linkId);
+  closeSessionLink(second.linkId);
+  expect(await session()).not.toHaveProperty('sharedBrowser');
+
+  createSessionLink(target, { ...options, browser, expiresAt: now + 1000 });
+  expect(endStaleSessionLinks(() => undefined, now + 1000)).toHaveLength(1);
+  expect(await session()).not.toHaveProperty('sharedBrowser');
+
+  createSessionLink(target, { ...options, browser });
+  createSessionLink(target, options);
+  expect(await session()).not.toHaveProperty('sharedBrowser');
+});
+
 it('takes messages only from those who may write, and each one once', () => {
   const link = createSessionLink(target, { ...options, maxPeople: 2 });
   const alex = enterSessionLink(link.linkId, key(1), 'Alex').person;
