@@ -126,7 +126,7 @@ import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxGate } from
 import { createGuestInteractiveRuntime } from './guest/interactive.js';
 import { wakeTerminal } from './guest/wake-input.js';
 import { createTrustedGuestRuntime, routeGuestRuntime, trustedAnswerSource, trustedCanDeliver } from './guest/trusted-runtime.js';
-import { guestAgentStatus, guestAtRest, guestLifecycleStop, guestSenderCanDeliver, storedSession, trustedNativeReady } from './guest/host-wiring.js';
+import { guestAgentStatus, guestAtRest, guestLifecycleStop, guestRunHook, guestSenderCanDeliver, storedSession, trustedNativeReady } from './guest/host-wiring.js';
 import { createAuthService } from './providers/auth-service.js';
 import type { AuthServiceOptions } from './providers/auth-service.js';
 import { createCustomCheckService } from './providers/custom-check.js';
@@ -948,17 +948,21 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       // Запуск общей песочницы `own`: журнал за процесс CLI пишет хост — до разбора лентой, строки по порядку прихода.
       if (request.journal === true || (request.body.hook_event_name === 'Notification'
         && promptSession(request.ref)?.scheduledAgent === true)) void hookJournal.append(request.ref, request.body);
-      if (guestRuntime.hasRun?.(request.ref) === true) {
-        // A trusted guest whose CLI has no such hooks hears its rounds from the feed (`deliver` above), not from hooks it may send.
-        const answersByHooks = storedSession(request.ref, session => !isTrustedGuestSession(session) || trustedAnswerSource(session.provider) === 'hooks');
-        if (answersByHooks !== false) guestConversation.onHook(request.ref, request.body);
-        if (findGuestSession(request.ref)) guestLifecycle.onTurnChanged(request.ref);
-        // A trusted guest is an ordinary session: its owner's feed, mail and readiness go on below.
-        if (!isTrustedGuest(request.ref)) {
-          feedService.onHook(request);
-          return;
-        }
-      }
+      const guestRun = guestRuntime.hasRun?.(request.ref) === true;
+      const throughGuest = (toFeed: () => void): void => {
+        if (!guestRun) return toFeed();
+        guestRunHook({
+          hear: () => {
+            // A trusted guest whose CLI has no such hooks hears its rounds from the feed (`deliver` above), not from hooks it may send.
+            const answersByHooks = storedSession(request.ref, session => !isTrustedGuestSession(session) || trustedAnswerSource(session.provider) === 'hooks');
+            if (answersByHooks !== false) guestConversation.onHook(request.ref, request.body);
+          },
+          toFeed,
+          turnChanged: () => { if (findGuestSession(request.ref)) guestLifecycle.onTurnChanged(request.ref); },
+        });
+      };
+      // A trusted guest is an ordinary session: its owner's feed, mail and readiness go on below.
+      if (guestRun && !isTrustedGuest(request.ref)) return throughGuest(() => feedService.onHook(request));
       void qwenBinding.onHook(request);
       readyJournal.onHook(request.ref);
       try {
@@ -969,7 +973,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       // Указатель на письма с хуком `UserPromptSubmit`: хост отвечает сам (письма в `additionalContext`), а лента получает
       // событие с глухим `respond`: её `{}` второй ответ не перебьёт. Первый ход запуска общей песочницы отвечает CLI
       // только после инструментов; лента и письма получают событие сразу.
-      hookWithInlineMail(inlineMail, (hook) => feedService.onHook(hook))(firstTurnHold.wrap(request));
+      throughGuest(() => hookWithInlineMail(inlineMail, (hook) => feedService.onHook(hook))(firstTurnHold.wrap(request)));
   };
   // Путь пакета состояния комнаты (спека 2026-11-16, 3.5): доступ проверяет приёмник общей с `/hooks` точкой, сессия — из регистрации.
   // Возможности запуска (навигатор, профиль, канал агента) — из состояния хоста: снимок запуска, который процесс MCP этой сессии

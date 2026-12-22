@@ -40,6 +40,16 @@ export function guestAtRest(live: { activity: string; need?: unknown; quietTurn?
 }
 
 /**
+ * One hook of a guest's run, in the only order that works: the chat binds the round, the feed opens the turn, and only then
+ * the lifecycle may stop it — a stop sent before the feed has the prompt would find no turn to watch.
+ */
+export function guestRunHook(steps: { hear(): void; toFeed(): void; turnChanged(): void }): void {
+  steps.hear();
+  steps.toFeed();
+  steps.turnChanged();
+}
+
+/**
  * The lifecycle's stop of a revoked guest's turn: the key, then the same watch as the owner's Stop, so a CLI that drops the
  * turn without a word still closes it.
  */

@@ -13,7 +13,7 @@ import { createGuestLifecycle } from './lifecycle.js';
 import type { ActivityService } from '../activity/activity-service.js';
 import { createGuestSender } from '../pty/send.js';
 import { fakePty } from '../../test/fake-pty.js';
-import { guestAtRest, guestLifecycleStop } from './host-wiring.js';
+import { guestAtRest, guestLifecycleStop, guestRunHook } from './host-wiring.js';
 import { guestTurnText, type GuestSend, type GuestTurnInput } from './turns.js';
 
 // The owner's Stop and a revoked link, over the real feed, conversation and lifecycle; the CLI sends no Stop hook.
@@ -123,7 +123,7 @@ it('types nothing while a swallowed Stop leaves the agent at work, and finishes 
   expect(delivery(send.mock.calls[1]![1].id)).toBe('submitted');
 });
 
-const record = (offsetMs: number) => `${JSON.stringify({ type: 'user', timestamp: new Date(Date.now() + offsetMs).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } })}\n`;
+const record = (offsetMs: number, text = '[Request interrupted by user]') => `${JSON.stringify({ type: 'user', timestamp: new Date(Date.now() + offsetMs).toISOString(), message: { role: 'user', content: text } })}\n`;
 const answering = () => fakes.setScreen(['⏺ Started answering', '❯ ']);
 
 /** A Stop amid the answer of a sandboxed guest: nothing comes back to the field and no hook follows. */
@@ -322,14 +322,6 @@ it.each([
   expect(typed()).toEqual([]);
 });
 
-it('types nothing over a draft of the owner', async () => {
-  const { pty, typed } = await silentStop(() => fakes.setProcess({ pid: 100, draft: true }));
-  pty.humanDraft = true;
-  await settled();
-  expect(typed()).toEqual([]);
-  expect(feed.restsAfterInterrupt(ref)).toBe(false);
-});
-
 it('proves no rest without the prompt back on the screen', async () => {
   await setup();
   const author = guest('One', keys[0]!);
@@ -339,4 +331,69 @@ it('proves no rest without the prompt back on the screen', async () => {
   feed.interrupt(ref, local);
   await settled();
   expect(feed.restsAfterInterrupt(ref)).toBe(false);
+});
+
+it('watches the turn of a guest revoked between Enter and the prompt hook', async () => {
+  await setup('claude', false);
+  const one = guest('One', keys[0]!);
+  const two = guest('Two', keys[1]!);
+  await ask(one, 'first'); await ask(two, 'second');
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  const input = send.mock.calls[0]![1];
+  const stop = guestLifecycleStop({ currentTurn: target => conversation.currentTurn(target), pty: fakes.deps.pty, hasRun: () => true,
+    isTrusted: () => false, grokTurnOpen: () => false, watch: target => feed.watchInterrupt(target) });
+  const lifecycle = createGuestLifecycle({ refs: () => [ref], copyPath: () => path.join(root, 'clone'), cleanup: () => {}, stopWriters: async () => {},
+    interrupt: stop, canContinue: () => true });
+  lifecycle.revokeGuest(ref, one.proof.admissionId);
+  expect(fakes.writes).toEqual([]);
+  shown(input);
+  // The order of the Host's own hook dispatch.
+  const event = { session_id: 'synthetic', hook_event_name: 'UserPromptSubmit', prompt_id: 'p-0', prompt: guestTurnText(input) };
+  guestRunHook({ hear: () => conversation.onHook(ref, event), toFeed: () => feed.onHook(hookRequest(event, ref)), turnChanged: () => lifecycle.onTurnChanged(ref) });
+  // The lifecycle stops a sandboxed guest with Ctrl+C, as before.
+  expect(fakes.writes).toEqual(['\x03']);
+  await vi.waitFor(() => expect(delivery(input.id)).toBe('interrupted'));
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+});
+
+it('takes a draft of the owner for no proof, whatever it looks like', async () => {
+  await setup();
+  const author = guest('One', keys[0]!);
+  await ask(author, 'first'); await ask(author, 'second');
+  const first = await received(0);
+  fakes.setScreen(['❯ [Pasted text #1 +20 lines]']);
+  fakes.setProcess({ pid: 1, draft: true });
+  feed.interrupt(ref, local);
+  await settled();
+  conversation.onReady(ref);
+  expect(delivery(first.id)).toBe('submitted');
+  expect(feed.restsAfterInterrupt(ref)).toBe(false);
+  // Neither erased nor typed over.
+  expect(fakes.writes).toEqual(['\x1b']);
+  expect(send).toHaveBeenCalledTimes(1);
+  hooks({ hook_event_name: 'Stop', prompt_id: 'p-0', last_assistant_message: 'The real answer' });
+  await vi.waitFor(() => expect(delivery(first.id)).toBe('done'));
+  expect(createGuestStore(ref).history().map(item => item.text)).toContain('The real answer');
+});
+
+it.each(['[Request interrupted by user for tool use]', '[Request interrupted by user]'])(
+  'still looks into the journal when an event came within the grace: %s', async text => {
+    const first = await stoppedAnswer();
+    const journal = path.join(root, 'journal.jsonl');
+    await writeFile(journal, record(1000, text));
+    fakes.setLogFile(journal);
+    feed.interrupt(ref, local);
+    hooks({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'synthetic', tool_input: {} });
+    await vi.waitFor(() => expect(delivery(first.id)).toBe('interrupted'));
+    expect((await feed.snapshot(ref)).items.at(-1)).toMatchObject({ kind: 'turn', interrupted: true });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  });
+
+it('leaves a turn open after an event when the journal says nothing', async () => {
+  const first = await stoppedAnswer();
+  feed.interrupt(ref, local);
+  hooks({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'synthetic', tool_input: {} });
+  await settled();
+  expect(delivery(first.id)).toBe('submitted');
+  expect((await feed.snapshot(ref)).items.at(-1)?.kind).not.toBe('turn');
 });

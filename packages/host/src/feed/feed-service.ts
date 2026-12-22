@@ -2628,15 +2628,24 @@ export function createFeedService(
    * ничего не делают), и только если экран его показывает, а человек в терминале сам ничего не набирал.
    */
   function settleInterrupt(feed: SessionFeed, state: FeedState, pid: number): void {
-    if (stopped || feed.state !== state || feeds.get(refKey(feed.ref)) !== feed) return;
+    if (stopped || feeds.get(refKey(feed.ref)) !== feed) return;
     const handle = deps.pty.get(feed.ref);
     if (handle === undefined || handle.pid !== pid) return;
+    if (feed.state !== state) {
+      // Something was heard since the key, so the screen proves nothing; the journal of the same turn still may.
+      const started = state.turnStartedAt;
+      if (handle.guest === true && started !== null && feed.state.turnStartedAt === started) {
+        void proveByJournal(feed, feed.state, started, pid, 0);
+      }
+      return;
+    }
     const prompt = state.items.findLast((item) => item.kind === 'prompt');
     commit(feed, closeFeedTurn(feed.state, at(), { interrupted: true }));
     if (prompt === undefined || prompt.kind !== 'prompt') return;
     const screen = deps.pty.screenText(feed.ref);
-    const returned = screen !== undefined && inputShows(screen, prompt.text);
-    if (returned && !handle.hasDraft()) {
+    // A draft of the owner in the field may look like the returned prompt (a long paste is a label too): it proves nothing.
+    const returned = screen !== undefined && !handle.hasDraft() && inputShows(screen, prompt.text);
+    if (returned) {
       try {
         terminalWrite(feed.ref)(feed.ref, BACKSPACE.repeat(Array.from(prompt.text).length));
         // Only with the field erased, so the next message is not typed after the returned one.
@@ -2652,7 +2661,7 @@ export function createFeedService(
     options.turnInterrupted?.(feed.ref, prompt.text, returned);
     // Stopped amid its answer: the field stays empty and only the journal says so.
     if (!returned && handle.guest === true && state.turnStartedAt !== null) {
-      void proveByJournal(feed, feed.state, state.turnStartedAt, prompt.text, pid, JOURNAL_RECHECKS);
+      void proveByJournal(feed, feed.state, state.turnStartedAt, pid, JOURNAL_RECHECKS);
     }
   }
 
@@ -2663,19 +2672,24 @@ export function createFeedService(
 
   /**
    * The journal of the running guest says the turn begun at `started` was interrupted: as good a proof as the screen. Read
-   * through `readTail`, so only inside the history roots and the watched own-sandbox roots. `closed` — the feed as the
-   * close left it: any later event means the agent is at work, and nothing is proven.
+   * through `readTail`, so only inside the history roots and the watched own-sandbox roots. `seen` — the feed when the look
+   * began: any later event means the agent is at work, and nothing is proven. A turn still open is closed by the proof.
    */
-  async function proveByJournal(feed: SessionFeed, closed: FeedState, started: string, prompt: string, pid: number, rechecks: number): Promise<void> {
+  async function proveByJournal(feed: SessionFeed, seen: FeedState, started: string, pid: number, rechecks: number): Promise<void> {
     const file = deps.activity.logFile(feed.ref) ?? feed.transcriptPath;
     const records = file === null ? null : await readTail(file);
-    if (stopped || feed.state !== closed || feeds.get(refKey(feed.ref)) !== feed) return;
+    if (stopped || feed.state !== seen || feeds.get(refKey(feed.ref)) !== feed) return;
     const latest = records === null ? null : lastInterrupt(records);
-    if (latest !== null && latest > started) return restProven(feed, prompt, pid);
+    if (latest !== null && latest > started) {
+      const prompt = seen.items.findLast((item) => item.kind === 'prompt');
+      if (seen.turnStartedAt !== null) commit(feed, closeFeedTurn(seen, at(), { interrupted: true }));
+      if (prompt?.kind === 'prompt') restProven(feed, prompt.text, pid);
+      return;
+    }
     if (rechecks === 0) return;
     const timer = setTimeout(() => {
       interruptTimers.delete(timer);
-      void proveByJournal(feed, closed, started, prompt, pid, rechecks - 1);
+      void proveByJournal(feed, seen, started, pid, rechecks - 1);
     }, interruptGraceMs);
     interruptTimers.add(timer);
   }
