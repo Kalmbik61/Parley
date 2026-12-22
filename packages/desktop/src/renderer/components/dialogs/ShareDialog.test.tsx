@@ -174,7 +174,7 @@ it('creates with the shared browser only when it is ticked and the guest writes'
   await createReady();
   fireEvent.click(screen.getByText('Advanced'));
   expect(browserBox().getAttribute('aria-checked')).toBe('false');
-  expect(screen.getByText('A guest will see the tabs opened after you turn it on. None of your site sign-ins are there.')).toBeTruthy();
+  expect(screen.getByText('A guest will see the tabs opened after you turn it on. Your current tabs come back when you turn the shared browser off. None of your site sign-ins are there.')).toBeTruthy();
   fireEvent.click(browserBox());
   await chooseOption(select('What they can do'), 'Only watch');
   expect(browserBox().disabled).toBe(true);
@@ -194,6 +194,23 @@ it('switches the shared browser of a live link on and off', async () => {
   await waitFor(() => expect(browserBox().disabled).toBe(false));
   fireEvent.click(browserBox());
   await waitFor(() => expect(link.update).toHaveBeenLastCalledWith({ ref, browser: null }));
+});
+
+it('keeps the focus on the shared browser while its own request runs', async () => {
+  link.set(on());
+  let done!: (status: SessionLinkStatus) => void;
+  link.update.mockImplementationOnce(() => new Promise<SessionLinkStatus>(resolve => { done = resolve; }));
+  await open();
+  browserBox().focus();
+  fireEvent.click(browserBox());
+  expect(browserBox().disabled).toBe(false);
+  expect(document.activeElement).toBe(browserBox());
+  // A second press while the first is on its way asks for nothing.
+  fireEvent.click(browserBox());
+  expect(link.update).toHaveBeenCalledOnce();
+  await act(async () => done(on({ browser: true })));
+  expect(browserBox().getAttribute('aria-checked')).toBe('true');
+  expect(document.activeElement).toBe(browserBox());
 });
 
 it('offers no shared browser when nobody can write, but still lets a live one be switched off', async () => {

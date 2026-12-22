@@ -240,7 +240,8 @@ function LinkView({ status, autonomy, busy, error, sessionRef, act, onReplace, o
         onChange={value => void act(() => window.parley.link.update({ ref, rights: value as Rights }))} />
       <div className="col-span-2 flex min-w-0 flex-col gap-1">
         {/* A browser that is already on can be switched off even when nobody writes any more. */}
-        <BrowserChoice checked={status.browser} writes={writes} disabled={busy || (!writes && !status.browser)}
+        {/* Not disabled by `busy`: that would drop the keyboard focus, and `act` ignores a second press. */}
+        <BrowserChoice checked={status.browser} writes={writes} disabled={!writes && !status.browser}
           onChange={value => void act(() => window.parley.link.update({ ref, browser: value ? LINK_BROWSER_POLICY : null }))} />
       </div>
     </div>
