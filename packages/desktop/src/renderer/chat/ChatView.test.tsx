@@ -40,6 +40,7 @@ import { useDictationStore } from '../voice/dictation-store.js';
 import { resetCapabilitiesStoreForTests } from './capabilities-store.js';
 import { ChatView } from './ChatView.js';
 import { CHAT_RETRY_MS, chatOutbox } from './chat-outbox.js';
+import { resetGuestChatForTests } from './guest-chat.js';
 import { replyQuote, withQuote } from './reply.js';
 import { resetFeedStoreForTests, useFeedStore } from './store.js';
 import { resetChatUiStoreForTests, useChatUiStore } from './ui-store.js';
@@ -3968,10 +3969,12 @@ describe('Chat of a native Grok TUI (shared terminal)', () => {
 
 describe('ChatView — guest owner boundary', () => {
   beforeEach(() => {
+    resetGuestChatForTests();
     bridge.setRemoteHandler('state', () => ({ enabled: false, process: 'off', error: null, status: null }));
     vi.stubGlobal('parley', bridge);
   });
-  afterEach(() => vi.unstubAllGlobals());
+  let disposeGuestFeed: (() => void) | undefined;
+  afterEach(() => { vi.unstubAllGlobals(); disposeGuestFeed?.(); });
 
   function owner(state: GuestOwnerResults['guest.sessions.status'], rows: GuestChatMessage[]) {
     setAppLocale('en');
@@ -3989,47 +3992,62 @@ describe('ChatView — guest owner boundary', () => {
     return { request, session };
   }
 
-  it('keeps a private draft out of a newly shared composer and binds each send to its displayed phase', async () => {
+  const AT_ROUND = '2026-10-01T10:00:00.000Z';
+  const round = (id: string, text: string): FeedItem => ({ id: `feed_${id}`, at: AT_ROUND, kind: 'prompt', images: 0,
+    text: JSON.stringify({ type: 'parley.guest.turn', id, author: { kind: 'owner', name: 'Owner' }, text, attachmentIds: [] }) });
+  const feedOf = (items: FeedItem[]): void => {
+    bridge.setHandler('feed.subscribe', () => ({ ok: true }));
+    bridge.setHandler('feed.unsubscribe', () => ({ ok: true }));
+    bridge.setHandler('feed.snapshot', () => ({ schemaVersion: 1, mode: null, revision: 1, items }));
+    disposeGuestFeed = useFeedStore.getState().init(bridge);
+    useFeedStore.getState().open(REF);
+  };
+  const type = (value: string): void => {
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message to Claude' }), { target: { value } });
+  };
+  const enter = (): void => { fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message to Claude' }), { key: 'Enter' }); };
+
+  it('keeps the draft across a phase change, says who will read it and binds each send to its displayed phase', async () => {
     const state: GuestOwnerResults['guest.sessions.status'] = { state: 'prepared', sharedSeq: null, closedSeq: null,
       result: { state: 'none' }, continuation: { available: true } };
     const rows: GuestChatMessage[] = [{ type: 'chat.message', seq: 1, id: 'private_1', author: { kind: 'owner', name: 'Owner' }, text: 'PRIVATE_PREPARATION', attachmentIds: [] }];
     const { request, session } = owner(state, rows);
     renderBody(session, 'chat');
-    await screen.findByText('PRIVATE_PREPARATION');
-    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'PRIVATE_DRAFT' } });
+    await waitFor(() => expect(screen.getByTestId('guest-chat-audience').textContent).toBe('Only you and the agent'));
+    type('PRIVATE_DRAFT');
     state.state = 'shared'; state.sharedSeq = 2;
-    rows.push({ type: 'chat.message', seq: 2, id: 'joined_2', author: { kind: 'system', name: 'Parley' }, text: 'Synthetic guest joined', attachmentIds: [] });
     fireEvent.focus(window);
-    await screen.findByText('Shared conversation started');
-    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' }).value).toBe('');
+    await waitFor(() => expect(screen.getByTestId('guest-chat-audience').textContent).toBe('Visible to the guest'));
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message to Claude' }).value).toBe('PRIVATE_DRAFT');
     expect(JSON.stringify(request.mock.calls)).not.toContain('PRIVATE_DRAFT');
-    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'SHARED_SEND' } });
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'Enter' });
+    type('SHARED_SEND');
+    enter();
     await waitFor(() => expect(request.mock.calls.some(([params]) => params.message.type === 'chat.send')).toBe(true));
     expect(request).toHaveBeenCalledWith({ ref: REF, expectedPhase: 'shared', message: expect.objectContaining({ type: 'chat.send', text: 'SHARED_SEND' }) });
-    expect(screen.queryByRole('textbox', { name: 'Message to Claude' })).toBeNull();
     expect(bridge.calls.some(call => call.method === 'pty.send')).toBe(false);
   });
 
-  it('loads the owner journal when a completed session is reopened and keeps sending disabled', async () => {
+  it('shows the rounds of a completed session from the feed and sends nothing', async () => {
     const state: GuestOwnerResults['guest.sessions.status'] = { state: 'closed', sharedSeq: 2, closedSeq: 4,
       result: { state: 'empty' }, continuation: { available: false } };
-    const { request, session } = owner(state, [{ type: 'chat.message', seq: 1, id: 'private_1', author: { kind: 'owner', name: 'Owner' }, text: 'SAVED_PRIVATE_HISTORY', attachmentIds: [] },
-      { type: 'chat.message', seq: 3, id: 'shared_3', author: { kind: 'guest', name: 'Guest' }, text: 'SAVED_SHARED_HISTORY', attachmentIds: [] }]);
+    const { request, session } = owner(state, []);
+    feedOf([round('private_1', 'SAVED_PRIVATE_HISTORY')]);
     renderBody(session, 'chat');
     expect(await screen.findByText('SAVED_PRIVATE_HISTORY')).toBeTruthy();
-    expect(screen.getByText('SAVED_SHARED_HISTORY')).toBeTruthy();
-    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' }).disabled).toBe(true);
+    await waitFor(() => expect(screen.getByTestId('guest-chat-audience').textContent).toBe('Sending is paused'));
+    type('TOO_LATE');
+    enter();
+    expect(toast.error).toHaveBeenCalledWith('Sending is paused');
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message to Claude' }).value).toBe('TOO_LATE');
     expect(request.mock.calls.some(([params]) => params.message.type === 'chat.send')).toBe(false);
   });
 
-  it('does not expose the ordinary PTY composer for an exact guest session marker', () => {
-    const session = makeSession(REF.sessionId, 'Guest copy', { guest: { state: 'prepared' } });
-    useWorksStore.setState({ entries: [makeWork(REF.workId, { projectPath: REF.projectPath, sessions: [session] })] });
-    renderBody(session, 'chat');
-    expect(screen.queryByRole('textbox', { name: 'Message to Claude' })).toBeNull();
+  it('keeps the guest journal view for a guest session without a terminal', () => {
+    const { session } = owner({ state: 'prepared', sharedSeq: null, closedSeq: null, result: { state: 'none' }, continuation: { available: true } }, []);
+    useWorksStore.setState({ entries: [makeWork(REF.workId, { projectPath: REF.projectPath, sessions: [{ ...session, provider: 'qwen' }] })] });
+    renderBody({ ...session, provider: 'qwen' }, 'chat');
     expect(screen.getByTestId('guest-owner-chat')).toBeTruthy();
-    expect(bridge.calls.some(call => call.method === 'pty.send')).toBe(false);
+    expect(screen.queryByTestId('chat-view')).toBeNull();
   });
 
   it('keeps the ordinary composer for a session whose label only mentions guest', () => {

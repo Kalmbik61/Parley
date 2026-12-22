@@ -59,13 +59,16 @@
  * уходит из виртуального окна, пока человек смотрит картинку, и просмотр должен остаться. Он закрывается, когда вид
  * уходит с экрана, сессия вида другая или работа скрыта.
  *
+ * Гостевая сессия с терминалом — этот же вид с параметром `guest` (`guest-chat.tsx`): отправка идёт только в гостевой
+ * журнал, а меню, которые Host гостю запрещает, не показываются. Без терминала — `GuestOwnerConversation`.
+ *
  * Ход считается только у живой сессии (`live`: lifecycle `active`): у уснувшей или закрытой Stop и
  * Queue не показываются, даже если лента кончилась промптом без конца хода.
  */
 
 import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react';
 import { toast } from 'sonner';
-import type { FeedItem } from '@parley/core';
+import type { FeedItem, WorkSession } from '@parley/core';
 import { pendingCards } from '@parley/core/card-gist';
 import { needReason } from '@parley/core/stuck';
 import { GROK_SHARED_TERMINAL_FEATURE, HOST_ERROR_REASONS, KIMI_PTY_GENERATION_FEATURE, isCustomProviderId, refKey, type ModelOption, type PendingLetter, type SessionRef } from '@parley/protocol';
@@ -73,7 +76,7 @@ import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { errorText, providerName, S } from '../../shared/strings.js';
 import type { FileRoot } from '../../shared/files-types.js';
-import type { TerminalTab } from '../lib/feed-view.js';
+import { useGuestWithoutPty, type TerminalTab } from '../lib/feed-view.js';
 import { useHostFeature, useHostSupports } from '../lib/capabilities.js';
 import { useLayoutStore } from '../layout/store.js';
 import { updateTab } from '../layout/tree.js';
@@ -121,6 +124,7 @@ import { useConversationHistory } from './use-conversation-history.js';
 import { ImagePreviewHost } from './ImagePreview.js';
 import { useKimiControl } from './kimi-control.js';
 import { GrokConfigMenu, useGrokState } from './GrokConfigMenu.js';
+import { useGuestChat, type GuestChat } from './guest-chat.js';
 import { GuestOwnerConversation } from './GuestOwnerConversation.js';
 import { KimiConfigMenu } from './KimiConfigMenu.js';
 import { pasteClipboardImage } from './paste-image.js';
@@ -220,16 +224,23 @@ function noteOf(feed: FeedEntry | null): string | null {
 }
 
 export function ChatView(props: ChatViewProps): JSX.Element {
-  const guest = useWorksStore((state) => {
-    const session = state.entries
-      .find(entry => entry.projectPath === props.sessionRef.projectPath && entry.map.work.id === props.sessionRef.workId)
-      ?.map.sessions.find(session => session.id === props.sessionRef.sessionId);
-    return session !== undefined && Object.hasOwn(session, 'guest');
-  });
-  return guest ? <GuestOwnerConversation key={refKey(props.sessionRef)} {...props} /> : <SessionChatView {...props} />;
+  const session = useWorksStore((state) => state.entries
+    .find(entry => entry.projectPath === props.sessionRef.projectPath && entry.map.work.id === props.sessionRef.workId)
+    ?.map.sessions.find(item => item.id === props.sessionRef.sessionId));
+  return session !== undefined && Object.hasOwn(session, 'guest')
+    ? <GuestView key={refKey(props.sessionRef)} session={session} {...props} />
+    : <SessionChatView {...props} />;
 }
 
-function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, sendDeps, provider, storedModel, storedEffort, grokState }: ChatViewProps): JSX.Element {
+function GuestView({ session, ...props }: ChatViewProps & { session: WorkSession }): JSX.Element {
+  return useGuestWithoutPty(session) ? <GuestOwnerConversation {...props} /> : <GuestSessionChat {...props} />;
+}
+
+function GuestSessionChat(props: ChatViewProps): JSX.Element {
+  return <SessionChatView {...props} guest={useGuestChat(props)} />;
+}
+
+function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, sendDeps, provider, storedModel, storedEffort, grokState, guest }: ChatViewProps & { guest?: GuestChat }): JSX.Element {
   const feed = useFeed(sessionRef);
   const chatFold = useUiStore((state) => state.ui.chatFold);
   const codex = provider === 'codex';
@@ -243,7 +254,7 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   const localGrokState = useGrokState(bridge, sessionRef, grokAcp && canReadGrokState && grokState === undefined);
   const grokControls = grokState ?? localGrokState;
   const providerInfo = useProvidersStore((state) => state.providers.find((item) => item.id === provider));
-  const items = feed?.items ?? NO_ITEMS;
+  const items = guest?.items ?? feed?.items ?? NO_ITEMS;
   const sent = useAssistantSent(bridge, sessionRef, useHostSupports('assistant.sent'));
   const viaIds = useMemo(() => viaAssistantIds(items, sent), [items, sent]);
   const activityEntry = useActivityStore((state) => activityFor(state.byRef, sessionRef));
@@ -298,7 +309,7 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   const providerMissing = useProviderMissing(provider);
   const providerList = useProvidersStore((state) => state.providers);
   const providerLabel = useCallback((id: string): string => providerName(id, providerList.find((item) => item.id === id)?.label ?? ''), [providerList]);
-  const switchKind = canSwitch && session !== undefined ? switchBannerKind(session, providerMissing) : null;
+  const switchKind = guest === undefined && canSwitch && session !== undefined ? switchBannerKind(session, providerMissing) : null;
   const boundary = JSON.stringify([
     feed?.conversation?.provider, feed?.conversation?.providerSessionId, feed?.conversation?.agentRevision,
     provider, session?.providerSessionId, session?.agentRevision, session?.previousAgents?.at(-1)?.endedAt,
@@ -345,7 +356,7 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   // ползунок самого CLI.
   const modelDisabled = live ? busyReason : null;
   const effortDisabled = live ? busyReason : S.chat.choice.notLive;
-  const showChoice = !codex && !kimi && !grok && canSetModel && canSetEffort && (models.length > 0 || efforts !== null);
+  const showChoice = guest === undefined && !codex && !kimi && !grok && canSetModel && canSetEffort && (models.length > 0 || efforts !== null);
   // Карточка неживой сессии — то же правило, что у `TerminalSurface`.
   const showCard = useWorksStore((state) => {
     const entry = state.entries.find((item) => item.projectPath === sessionRef.projectPath && item.map.work.id === sessionRef.workId);
@@ -422,10 +433,11 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
       reason,
     }));
   }, [metrics, need, entry]);
-  const history = useMemo(
+  const ownHistory = useMemo(
     () => promptHistory(items, [...queued.map((entry) => entry.text), ...outbox.map((item) => item.text)]),
     [items, queued, outbox],
   );
+  const history = guest === undefined ? ownHistory : promptHistory(guest.historyItems, guest.historyPending);
   // Просьба показать карточку агента — только про эту сессию (бейдж в сайдбаре и комнате, тулбар); исполняет лента.
   const reveal = useChatUiStore((state) => (state.reveal?.sessionKey === sessionKey ? state.reveal : null));
   const clearReveal = useChatUiStore((state) => state.clearReveal);
@@ -454,14 +466,16 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   const submit = (typed: string, paths: readonly string[]): void => {
     if (readOnly) return;
     const { setDraft, setAttachments } = useChatUiStore.getState();
-    const composed = codex ? composeRoomMessage(typed, paths) : composePrompt(typed, paths);
+    // Гостевому журналу вложения уходят файлами, а не путями в тексте.
+    const composed = guest !== undefined ? typed : codex ? composeRoomMessage(typed, paths) : composePrompt(typed, paths);
     // Слэш-команду CLI узнаёт только в начале строки: цитата перед ней сломала бы её — команда уходит как есть, плашка ждёт.
     const quoting = quote !== null && !isSlashCommand(typed);
     const text = quoting ? withQuote(quote, composed) : composed;
+    if (guest !== undefined && !guest.submit(text, paths)) return;
     setDraft(sessionKey, '');
     if (paths.length > 0) setAttachments(sessionKey, []);
     if (quoting) setReplyTo(null);
-    chatOutbox.enqueue(sessionKey, { ref: sessionRef, text, deps: sendDeps, requestedAt: Date.now() });
+    if (guest === undefined) chatOutbox.enqueue(sessionKey, { ref: sessionRef, text, deps: sendDeps, requestedAt: Date.now() });
     // Карточка доски, лежавшая в поле черновиком, уходит в работу, если её номер остался в тексте.
     void claimCardDraft(bridge, sessionKey, text, { projectPath: sessionRef.projectPath, workId: sessionRef.workId, sessionId: sessionRef.sessionId });
   };
@@ -612,12 +626,15 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
       tabId: tab.id,
       readOnly,
       ...(grokNative ? { keysOnly: true, cardsInTerminal } : {}),
-      ...(readOnly ? {} : { resend: (text: string) => {
-        chatOutbox.enqueue(sessionKey, { ref: sessionRef, text, deps: sendDeps, requestedAt: Date.now() });
-      },
-      reply: (text: string) => setReplyTo({ sessionKey, quote: text }) }),
+      ...(readOnly ? {} : {
+        // У гостевой сессии Send again даёт сам промпт (`promptGuests`): в PTY отсюда ничего не уходит.
+        ...(guest !== undefined ? {} : { resend: (text: string) => {
+          chatOutbox.enqueue(sessionKey, { ref: sessionRef, text, deps: sendDeps, requestedAt: Date.now() });
+        } }),
+        reply: (text: string) => setReplyTo({ sessionKey, quote: text }),
+      }),
     }),
-    [bridge, sessionKey, provider, workKey, tab.id, sendDeps, readOnly, grokNative, cardsInTerminal],
+    [bridge, sessionKey, provider, workKey, tab.id, sendDeps, readOnly, grokNative, cardsInTerminal, guest === undefined],
   );
 
   // Лента — цель броска карточки доски (письмо сессии); нативный drop файлов выше не затронут.
@@ -653,19 +670,20 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
                 context={metrics.context}
                 compaction={metrics.compaction}
                 defaultInstructions={fitDefaultInstructions(S.context.sessionDefault, sessionName)}
+                compactable={guest === undefined}
                 testId="chat-context-chip"
               />
             )
           }
           model={codex && modelLabel !== null && storedEffort !== null ? `${modelLabel} · ${storedEffort}` : modelLabel}
-          sessionConfig={kimi && !kimiReadOnly && live && canReadKimiConfig && (!kimiShared || canSetKimiConfig) ? (
+          sessionConfig={guest !== undefined ? undefined : kimi && !kimiReadOnly && live && canReadKimiConfig && (!kimiShared || canSetKimiConfig) ? (
             <KimiConfigMenu key={sessionKey} bridge={bridge} sessionRef={sessionRef}
               disabledReason={kimiDisabled} />
           ) : grokControls.state?.owner === 'chat' && grokControls.state.sessionId !== null ? (
             <GrokConfigMenu state={grokControls.state} busy={active || grokControls.changing || grokSwitching} change={grokControls.change} />
           ) : undefined}
           {...(codex && feed?.mode != null ? { modeLabelText: modeLabel(feed.mode) } : {})}
-          {...(canSetMode && !codex && !kimi && !grok ? { modeMenu: { mode: feed?.mode ?? null, busy: modeBusy || !live, onSelect: setMode } } : {})}
+          {...(guest === undefined && canSetMode && !codex && !kimi && !grok ? { modeMenu: { mode: feed?.mode ?? null, busy: modeBusy || !live, onSelect: setMode } } : {})}
           {...(showChoice
             ? {
                 choiceMenu: {
@@ -684,23 +702,25 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
             : {})}
           {...(agents.length > 0 ? { agents: { running: agents.length, onShow: showAgent } } : {})}
         />
+        {guest?.header}
         <ImagePreviewHost bridge={bridge} sessionKey={sessionKey} visible={visible}>
           <FeedList
             items={transcript}
-            dividers={dividers}
+            dividers={guest === undefined ? dividers : [...dividers, ...guest.dividers]}
+            {...(guest === undefined ? {} : { promptGuests: guest.promptGuests })}
             {...(liveBoundary === undefined ? {} : { liveBoundary })}
             history={previous}
             providerLabel={providerLabel}
             viaIds={viaIds}
-            queued={queued}
-            outbox={outbox}
+            queued={guest?.queued ?? queued}
+            outbox={guest?.outbox ?? outbox}
             localPromptIds={localPromptIds}
-            {...(readOnly ? {} : {
+            {...(readOnly ? {} : guest !== undefined ? { onRetryOutbox: guest.retry } : {
               onRetryOutbox: (id: string) => chatOutbox.retry(sessionKey, id, { requestedAt: Date.now() }),
               // The host never types into a running turn of a native Grok TUI.
               ...(grokNative ? {} : { onSendNowOutbox: (id: string) => chatOutbox.prioritize(sessionKey, id, { now: true }) }),
             })}
-            onRemoveOutbox={(id) => chatOutbox.remove(sessionKey, id)}
+            onRemoveOutbox={(id) => guest === undefined ? chatOutbox.remove(sessionKey, id) : guest.remove(id)}
             letters={letters}
             note={showPendingCards && feed?.status === 'ready' ? null : noteOf(feed)}
             {...(feed?.status === 'error' ? { onRetry: () => useFeedStore.getState().retry(sessionRef) } : {})}
@@ -763,10 +783,13 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
               <Button type="button" size="sm" variant="outline" onClick={showTerminal}>{S.chat.openTerminal}</Button>
             ) : null}
           </div>
-        ) : <Composer
+        ) : <>
+        {guest === undefined ? null : <p data-testid="guest-chat-audience" role="status" className="border-t border-border px-4 pt-1.5 text-xs text-muted-foreground">{guest.audience}</p>}
+        <Composer
           history={history}
           source={suggestionSource}
-          slashCommands={!codex && !grok}
+          // Раунд гостевого чата приходит агенту JSON-ом: слэш-команда в нём не сработает.
+          slashCommands={guest === undefined && !codex && !grok}
           codex={codex}
           qwen={providerInfo?.family === 'qwen'}
           opencode={providerInfo?.family === 'opencode'}
@@ -777,15 +800,16 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
           dictationId={`chat:${sessionKey}`}
           dropSession={sessionRef}
           bridge={bridge}
-          busy={active || outboxItems.length > 0}
+          busy={active || outboxItems.length > 0 || guest?.busy === true}
           visible={visible}
           text={draft}
           onTextChange={(text) => useChatUiStore.getState().setDraft(sessionKey, text)}
           attachments={attachments}
           onAttachmentsChange={(next) => useChatUiStore.getState().setAttachments(sessionKey, next)}
           onSubmit={submit}
-          {...(active && (grokAcp ? canInterruptGrok : !sharedTui || canInterrupt) ? { onStop: stop } : {})}
-        />}
+          {...(active && (grokAcp ? canInterruptGrok : guest === undefined && !sharedTui ? true : canInterrupt) ? { onStop: stop } : {})}
+        />
+        </>}
       </div>
     </ChatEnvContext.Provider>
   );
