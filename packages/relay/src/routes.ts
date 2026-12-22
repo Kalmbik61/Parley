@@ -128,7 +128,7 @@ export class Registry {
   }
 
   registerGuest(host: Host, route: string, expiresAt: number, webOrigin: string, now: number): boolean {
-    if (this.hosts.get(host.routeId) !== host || this.guests.has(route) || this.hosts.has(route)
+    if (this.hosts.get(host.routeId) !== host || this.guests.has(route)
       || expiresAt <= now
       || this.guests.size >= MAX_GUEST_ROUTES
       || [...this.guests.values()].filter(g => g.host === host).length >= MAX_GUEST_ROUTES_PER_HOST) return false;

@@ -197,7 +197,8 @@ export function createRelay(opts: RelayOptions): Relay {
         if (f.expiresAt <= now()) return reject('expired');
         const own = b64urlEncode(createHash('sha256').update(guestRouteSeed(host.routeId, f.salt)).digest().subarray(0, 16));
         if (f.route !== own) return reject('bad_request');
-        if (store.route(f.route) || registry.guest(f.route, now())) return reject('conflict');
+        // A Bridge route of the same id is no obstacle: anybody could take one with the address of a link while its Mac sleeps.
+        if (registry.guest(f.route, now())) return reject('conflict');
         if (!registry.registerGuest(host, f.route, f.expiresAt, f.webOrigin, now())) return reject('capacity');
         sendJson(ws, { v: 1, t: 'guest.registered', requestId: f.requestId, route: f.route });
         return;

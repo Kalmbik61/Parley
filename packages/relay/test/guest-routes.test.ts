@@ -434,6 +434,15 @@ it('never gives the route of a sleeping computer to another one', async () => {
   for (const guess of [salt, id(16), route]) {
     expect((await register(other, guess, undefined, undefined, route)).reply).toMatchObject({ t: 'guest.registration_error', code: 'bad_request' });
   }
+  // Nor does it help to call itself by that route: guests are looked up apart from the Bridges.
+  const squatter = await bridge(env, route);
   const back = await bridge(env, b.route, b.secret);
   expect((await register(back, salt)).reply).toMatchObject({ t: 'guest.registered', route });
+  const visitor = await guest(env, route);
+  const { stream } = await back.host.json();
+  await accept(env, back, stream);
+  expect(await visitor.json()).toMatchObject({ t: 'ready' });
+  squatter.host.ws.terminate();
+  await sleep(20);
+  expect(visitor.ws.readyState).toBe(WebSocket.OPEN);
 });
