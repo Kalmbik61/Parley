@@ -14,6 +14,7 @@ All notable changes to Parley are documented in this file.
 ### Fixed
 
 - A trusted guest session starts on the first try. Before, the launch usually failed with "The isolated guest agent did not start" and had to be repeated: the Host looked the new session up in a list that was not updated yet, and undid the start.
+- Interrupting a round of a guest session no longer holds up the queue. Claude and GLM say nothing when a turn is interrupted, so after ending the access of one of two guests in the middle of their round the messages of the other one could wait for good.
 
 ## 0.47.0
 
