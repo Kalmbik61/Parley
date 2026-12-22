@@ -4,6 +4,12 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Fixed
+
+- A trusted guest session starts on the first try. Before, the launch usually failed with "The isolated guest agent did not start" and had to be repeated: the Host looked the new session up in a list that was not updated yet, and undid the start.
+
 ## 0.47.0
 
 ### Added

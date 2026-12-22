@@ -257,3 +257,22 @@ it('hears from the feed only the prompts of this process, not those its resumed 
   expect(fed.hasRun(ref)).toBe(true);
   await vi.waitFor(() => expect(heard.map(body => body.prompt)).toEqual(['new']));
 });
+
+it('hears a feed vendor whose feed did not know the new session at first', async () => {
+  provider = 'qwen';
+  const heard: Record<string, unknown>[] = [];
+  const at = new Date().toISOString();
+  const subscribe = vi.fn().mockImplementationOnce(() => { throw new Error('not_found'); }).mockImplementationOnce(() => { throw new Error('not_found'); });
+  const snapshot = async () => ({ items: [
+    { id: '1', kind: 'prompt', at, text: 'question' }, { id: '2', kind: 'text', at, text: 'answer' }, { id: '3', kind: 'turn', at },
+  ] });
+  const trusted = createTrustedGuestRuntime({
+    pty: pty.manager, activity: { get: () => ({ activity: { activity: 'idle', lastEventAt } }), logFile: () => null } as unknown as ActivityService,
+    feed: { subscribe, unsubscribe: () => {}, snapshot } as never, sender: async () => ({ inserted: false, submitted: false, reason: 'blocked' }),
+    canDeliver: () => true, session: record, deliver: (_target, body) => { heard.push(body); }, readyTimeoutMs: 2000,
+  });
+  setTimeout(() => { lastEventAt = new Date(Date.now() + 1000).toISOString(); }, 250);
+  await trusted.waitUntilReady(ref);
+  await expect.poll(() => heard.map(body => body.hook_event_name)).toEqual(['UserPromptSubmit', 'Stop']);
+  expect(subscribe).toHaveBeenCalledTimes(3);
+});

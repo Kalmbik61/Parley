@@ -125,7 +125,7 @@ import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxGate } from
 import { createGuestInteractiveRuntime } from './guest/interactive.js';
 import { wakeTerminal } from './guest/wake-input.js';
 import { createTrustedGuestRuntime, routeGuestRuntime, trustedAnswerSource, trustedCanDeliver } from './guest/trusted-runtime.js';
-import { guestAgentStatus, guestInterruptKey, guestSenderCanDeliver, trustedNativeReady } from './guest/host-wiring.js';
+import { guestAgentStatus, guestInterruptKey, guestSenderCanDeliver, storedSession, trustedNativeReady } from './guest/host-wiring.js';
 import { createAuthService } from './providers/auth-service.js';
 import type { AuthServiceOptions } from './providers/auth-service.js';
 import { createCustomCheckService } from './providers/custom-check.js';
@@ -545,7 +545,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   } = {};
   const closingScheduled = new Set<string>();
   const promptSession = (ref: SessionRef) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find(session => session.id === ref.sessionId);
-  const isTrustedGuest = (ref: SessionRef): boolean => { const session = promptSession(ref); return session !== undefined && isTrustedGuestSession(session); };
+  const isTrustedGuest = (ref: SessionRef): boolean => storedSession(ref, isTrustedGuestSession) === true;
   const isScheduledSession = (ref: SessionRef): boolean => {
     const session = promptSession(ref);
     if (session !== undefined) return session.origin === 'board' && session.scheduledAgent === true;
@@ -947,8 +947,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         && promptSession(request.ref)?.scheduledAgent === true)) void hookJournal.append(request.ref, request.body);
       if (guestRuntime.hasRun?.(request.ref) === true) {
         // A trusted guest whose CLI has no such hooks hears its rounds from the feed (`deliver` above), not from hooks it may send.
-        const answerer = promptSession(request.ref);
-        if (answerer === undefined || !isTrustedGuestSession(answerer) || trustedAnswerSource(answerer.provider) === 'hooks') guestConversation.onHook(request.ref, request.body);
+        const answersByHooks = storedSession(request.ref, session => !isTrustedGuestSession(session) || trustedAnswerSource(session.provider) === 'hooks');
+        if (answersByHooks !== false) guestConversation.onHook(request.ref, request.body);
         if (findGuestSession(request.ref)) guestLifecycle.onTurnChanged(request.ref);
         // A trusted guest is an ordinary session: its owner's feed, mail and readiness go on below.
         if (!isTrustedGuest(request.ref)) {
@@ -1212,7 +1212,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   // A trusted guest is an ordinary session with a guest chat on top: its own runtime, the sandboxed one is untouched.
   const trustedGuestRuntime = createTrustedGuestRuntime({
-    pty: ptyManager, activity: activityService, feed: feedService, session: promptSession,
+    pty: ptyManager, activity: activityService, feed: feedService,
+    session: ref => storedSession(ref, ({ provider, guestLaunch }) => ({ provider, ...(guestLaunch === undefined ? {} : { guestLaunch: { ...guestLaunch } }) })),
     // The ordinary sender of the host, built for trusted guests alone (below).
     sender: params => feedGuestSend(params), canDeliver: trustedCanDeliver(() => guestConversation),
     deliver: (ref, body) => { guestConversation.onHook(ref, body); if (findGuestSession(ref)) guestLifecycle.onTurnChanged(ref); },

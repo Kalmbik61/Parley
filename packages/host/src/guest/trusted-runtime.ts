@@ -40,7 +40,8 @@ export interface TrustedGuestRuntimeDeps {
   sender(params: { ref: SessionRef; text: string; submit: true; proceed(): boolean }): Promise<SendResult>;
   /** Whether the guest conversation still stands behind this round. */
   canDeliver(ref: SessionRef, id: string, pasted?: boolean): boolean;
-  session(ref: SessionRef): WorkSession | undefined;
+  /** The card as the database has it now: the runtime asks right after the start, before the works list knows the session. */
+  session(ref: SessionRef): Pick<WorkSession, 'provider' | 'guestLaunch'> | undefined;
   /** What a source without ordinary hooks heard: the same events the ordinary hooks would have brought to the guest conversation. */
   deliver(ref: SessionRef, body: Record<string, unknown>): void;
   /** Kimi and Grok have no hooks: their own native session says when this process can be typed into. */
@@ -96,8 +97,9 @@ export function createTrustedGuestRuntime(deps: TrustedGuestRuntimeDeps): Truste
       state = { id, ready: false };
       runs.set(key, state);
       refs.set(key, ref);
-      if (source(ref) === 'feed') listen(ref, state, handle.startedAt);
     }
+    // The feed refuses a session the works list does not know yet (the first moment after a start), so the next call asks again.
+    if (state.feed === undefined && source(ref) === 'feed') listen(ref, state, handle.startedAt);
     return state;
   };
   /** Holds the feed of this session for as long as its process lives: its polling runs on subscribers alone, and the window may be shut. */
