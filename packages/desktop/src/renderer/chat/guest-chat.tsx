@@ -481,7 +481,7 @@ export function useGuestChat({ bridge, sessionRef, visible, live }: { bridge: Pa
   }, [bridge, key, feedItems, feedLoaded, archived, rows, queue, sharedSeq, closedSeq, phase, writable, enqueue]);
 
   return {
-    header: <GuestHeader sessionRef={sessionRef} status={status} failed={failed} writable={writable} structured={false} onStatusChange={acceptStatus} />,
+    header: <GuestHeader sessionRef={sessionRef} status={status} failed={failed} onStatusChange={acceptStatus} />,
     audience: !writable ? S.chat.guestJournal.paused : phase === 'shared' ? S.chat.guestJournal.visibleToGuest : S.chat.guestJournal.privateOnly,
     ...view,
     busy: queue.some(item => item.state === 'queued' || item.state === 'sending'),

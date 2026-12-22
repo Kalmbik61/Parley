@@ -117,8 +117,8 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
     });
   };
 
-  const guestAction = (action: 'resume' | 'finish'): void => {
-    bridge.guest[action]({ ref }).catch(() => toast(S.guestAccess.failed));
+  const finishGuest = (): void => {
+    bridge.guest.finish({ ref }).catch(() => toast(S.guestAccess.failed));
   };
 
   const openBeside = (): void => {
@@ -209,10 +209,10 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
             <ContextMenuItem onSelect={openBeside}>{S.sidebar.sessionMenu.openBeside}</ContextMenuItem>
             {canLink && canShare(session) ? <ContextMenuItem data-session-action="share" onSelect={() => openShare(ref)}>{S.share.menu}</ContextMenuItem> : null}
             {/* Resume — по `canResume`: у закрытой хост `sessions.resume` отвергает, пункт ей не показываем. */}
-            {!closed && (guest ? session.guest?.state === 'closed' : canResume(session)) ? (
-              <ContextMenuItem onSelect={() => guest ? guestAction('resume') : call('sessions.resume')}>{S.sidebar.sessionMenu.resume}</ContextMenuItem>
+            {!closed && !guest && canResume(session) ? (
+              <ContextMenuItem onSelect={() => call('sessions.resume')}>{S.sidebar.sessionMenu.resume}</ContextMenuItem>
             ) : null}
-            {guest && !closed && session.guest?.state !== 'closed' ? <ContextMenuItem onSelect={() => guestAction('finish')}>{S.guestAccess.finish}</ContextMenuItem> : null}
+            {guest && !closed && session.guest?.state !== 'closed' ? <ContextMenuItem onSelect={finishGuest}>{S.guestAccess.finish}</ContextMenuItem> : null}
             {!guest && STOPPABLE.has(status) ? (
               <ContextMenuItem onSelect={() => setConfirm('stop')}>{S.sidebar.sessionMenu.stop}</ContextMenuItem>
             ) : null}

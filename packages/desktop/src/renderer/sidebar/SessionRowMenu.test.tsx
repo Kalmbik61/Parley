@@ -560,14 +560,11 @@ describe('SessionRowMenu — пауза агентов в браузере', () 
 
 
 describe('G27 guest lifecycle menu', () => {
-  it('resumes a completed guest through the owner method', async () => {
-    const resume = vi.fn().mockResolvedValue({ ref: { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' } });
-    bridge.guest.resume = resume;
+  it('offers a finished guest session Close and no Resume: nothing restarts it anymore', () => {
     renderMenu(makeSession('s-01', 'guest', { guest: { state: 'closed' }, lifecycle: 'active' }));
-    fireEvent.click(screen.getByText('Resume'));
-    await act(async () => {});
-    expect(resume).toHaveBeenCalledWith({ ref: { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' } });
-    expect(bridge.calls.some(call => call.method === 'sessions.resume')).toBe(false);
+    expect(screen.queryByText('Resume')).toBeNull();
+    expect(screen.queryByText('Finish')).toBeNull();
+    expect(screen.getByText('Close…')).toBeTruthy();
   });
   it.each(['prepared', 'shared', 'revoked'] as const)('offers Finish without ordinary Stop, Resume or Close while %s', async state => {
     const finish = vi.fn().mockResolvedValue({ state: 'closed', result: { state: 'empty' }, continuation: { available: false } });

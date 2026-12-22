@@ -304,21 +304,8 @@ function createWorksSyncBridge(ipc: Pick<IpcRenderer, 'on' | 'send'>): WorksSync
 const bridge = {
   worksSync: createWorksSyncBridge(ipcRenderer),
   guest: {
-    previewStatus: (params: Parameters<ParleyBridge['guest']['previewStatus']>[0]) => ipcRenderer.invoke('guest:previewStatus', params),
-    previewStart: (params: Parameters<ParleyBridge['guest']['previewStart']>[0]) => ipcRenderer.invoke('guest:previewStart', params),
-    previewStop: (params: Parameters<ParleyBridge['guest']['previewStop']>[0]) => ipcRenderer.invoke('guest:previewStop', params),
-    availability: (params: Parameters<ParleyBridge['guest']['availability']>[0]) => ipcRenderer.invoke('guest:availability', params),
-    create: (params: Parameters<ParleyBridge['guest']['create']>[0]) => ipcRenderer.invoke('guest:create', params),
     status: (params: Parameters<ParleyBridge['guest']['status']>[0]) => ipcRenderer.invoke('guest:status', params),
-    resume: (params: Parameters<ParleyBridge['guest']['resume']>[0]) => ipcRenderer.invoke('guest:resume', params),
     finish: (params: Parameters<ParleyBridge['guest']['finish']>[0]) => ipcRenderer.invoke('guest:finish', params),
-    reopen: (params: Parameters<ParleyBridge['guest']['reopen']>[0]) => ipcRenderer.invoke('guest:reopen', params),
-    restart: (params: Parameters<ParleyBridge['guest']['restart']>[0]) => ipcRenderer.invoke('guest:restart', params),
-    dismiss: (params: Parameters<ParleyBridge['guest']['dismiss']>[0]) => ipcRenderer.invoke('guest:dismiss', params),
-    invite: (params: Parameters<ParleyBridge['guest']['invite']>[0]) => ipcRenderer.invoke('guest:invite', params),
-    replace: (params: Parameters<ParleyBridge['guest']['replace']>[0]) => ipcRenderer.invoke('guest:replace', params),
-    inviteStatus: (params: Parameters<ParleyBridge['guest']['inviteStatus']>[0]) => ipcRenderer.invoke('guest:inviteStatus', params),
-    revoke: (params: Parameters<ParleyBridge['guest']['revoke']>[0]) => ipcRenderer.invoke('guest:revoke', params),
     request: (params: Parameters<ParleyBridge['guest']['request']>[0]) => ipcRenderer.invoke('guest:request', params),
   },
   link: {

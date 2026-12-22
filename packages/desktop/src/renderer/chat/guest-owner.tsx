@@ -1,6 +1,6 @@
 /**
  * Общее для обоих видов гостевой сессии у владельца (с терминалом — обычный чат, без терминала —
- * `GuestOwnerConversation`): статус приглашения, шапка с `GuestAccessBar` и состоянием агента, подписи авторов и
+ * `GuestOwnerConversation`): статус приглашения, шапка с `GuestAccessBar`, подписи авторов и
  * черновики вложений из файлов-контекстов браузера.
  */
 
@@ -73,43 +73,14 @@ export function useGuestStatus(bridge: ParleyBridge, sessionRef: SessionRef, vis
   return { scope, status, failed, publish, acceptStatus };
 }
 
-/** Доступ гостя и состояние агента над перепиской. `structured` — сессия без PTY (G32). */
-export function GuestHeader({ sessionRef, status, failed, writable, structured, onStatusChange }: {
-  sessionRef: SessionRef; status: GuestStatus | null; failed: boolean; writable: boolean; structured: boolean;
-  onStatusChange(next: GuestStatus): void;
+/** Что осталось от прежней гостевой сессии, над перепиской. */
+export function GuestHeader({ sessionRef, status, failed, onStatusChange }: {
+  sessionRef: SessionRef; status: GuestStatus | null; failed: boolean; onStatusChange(next: GuestStatus): void;
 }): JSX.Element {
   const ru = appI18n.locale === 'ru';
-  // Один статусный блок на обе вкладки (G32b): поле `agent` типизировано в @parley/protocol.
-  const agent = status?.agent ?? null;
-  // Подсказка о следующем шаге — для структурированной сессии без PTY и для гостевого Codex с PTY,
-  // когда хост присылает поле agent (G34): у Claude/GLM с настоящим PTY хост agent не шлёт, и без
-  // него подсказка журнала там неуместна.
-  const closed = status?.state === 'closed';
-  const agentHint = failed || status === null || (!structured && agent === null) ? null
-    : agent?.state === 'stopped' || !writable ? closed ? S.chat.guestJournal.hintClosedResume : S.chat.guestJournal.hintResume
-      : agent !== null && agent.issue !== undefined ? S.chat.guestJournal.afterIssue
-        : agent === null ? S.chat.guestJournal.hintSend : null;
-  const agentDot = agent === null ? '' : agent.state === 'working' ? 'bg-amber-500'
-    : agent.state === 'ready' ? 'bg-emerald-500' : agent.issue === undefined ? 'bg-muted-foreground/50' : 'bg-red-500';
-  const agentState = agent === null ? null : agent.state === 'working' ? S.chat.guestJournal.agentWorking
-    : agent.state === 'ready' ? S.chat.guestJournal.agentReady : S.chat.guestJournal.agentStopped;
   return (
     <>
       <GuestAccessBar sessionRef={sessionRef} ownerStatus={failed ? null : status} onStatusChange={onStatusChange} />
-      {agent === null ? (agentHint === null ? null : (
-        <div data-testid="guest-agent-status" role="status" className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
-          <span className="min-w-0 [overflow-wrap:anywhere]">{agentHint}</span>
-        </div>
-      )) : (
-        <div data-testid="guest-agent-status" role="status" className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
-          <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${agentDot}`} />
-          <span className="min-w-0 [overflow-wrap:anywhere]">
-            {agentState}
-            {agent.issue === undefined ? '' : ` · ${S.chat.guestJournal.reason}: ${S.chat.guestJournal.issue[agent.issue]}`}
-            {agentHint === null ? '' : ` — ${agentHint}`}
-          </span>
-        </div>
-      )}
       {failed ? <p role="alert" className="px-3 py-2 text-sm">{ru ? 'Не удалось проверить границы и доступность чата. Отправка приостановлена.' : 'Could not verify chat boundaries and availability. Sending is paused.'}</p> : null}
       {status === null && !failed ? <p role="status">{ru ? 'Загрузка гостевого чата…' : 'Loading guest conversation…'}</p> : null}
     </>

@@ -478,10 +478,7 @@ export function createFakeBridge(): FakeBridge {
   const bridge: FakeBridge = {
     link: { create: linkUnavailable, status: linkUnavailable, update: linkUnavailable, close: linkUnavailable, personRights: linkUnavailable, personRemove: linkUnavailable },
     guest: {
-      previewStatus: guestUnavailable, previewStart: guestUnavailable, previewStop: guestUnavailable,
-      availability: guestUnavailable, create: guestUnavailable, status: guestUnavailable,
-      finish: guestUnavailable, resume: guestUnavailable, reopen: guestUnavailable, restart: guestUnavailable, dismiss: guestUnavailable, invite: guestUnavailable, replace: guestUnavailable,
-      inviteStatus: guestUnavailable, revoke: guestUnavailable, request: guestUnavailable,
+      status: guestUnavailable, finish: guestUnavailable, request: guestUnavailable,
     },
     // P4a: типизированный мост доступен, но fake не запускает renderer sync до P6.
     worksSync: { subscribe: () => () => {}, retry: () => {} },

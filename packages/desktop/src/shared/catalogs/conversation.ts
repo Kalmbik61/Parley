@@ -54,21 +54,7 @@ const en = {
      */
     guestJournal: {
       segment: { journal: 'Journal', activity: 'Activity' },
-      agentReady: 'Agent is ready',
-      agentWorking: 'Agent is working…',
-      agentStopped: 'Agent stopped',
-      reason: 'Reason',
-      issue: {
-        network: 'network failure',
-        authentication: 'authentication error',
-        rate_limit: 'rate limit',
-        model: 'model error',
-        provider: 'provider error',
-        interrupted: 'interrupted',
-        disconnected: 'connection lost',
-      },
       /** После подтверждённого сбоя ход не повторяется автоматически: соединение готово к следующей ручной отправке (G31). */
-      afterIssue: 'The connection is ready — you can send the next message.',
       localActivity: 'Local activity · owner only',
       /** Подписи авторов реплик журнала (общий журнал G10). */
       author: { owner: 'Owner', guest: 'Guest', agent: 'Agent', system: 'System' },
@@ -76,11 +62,6 @@ const en = {
       delivery: { queued: 'Queued', sending: 'Sending', submitted: 'Submitted', done: 'Done', cancelled: 'Cancelled', interrupted: 'Interrupted', unknown: 'Delivery unknown', refused: 'Refused' },
       ended: 'Guest access ended',
       joined: (name: string): string => `${name} joined the conversation`,
-      /** Старый хост не шлёт поля agent: подсказка вместо него — отправка доступна либо сессию надо завершить и возобновить. */
-      hintSend: 'The connection is ready — you can send the next message in Chat.',
-      hintResume: 'Finish the session and resume it to continue.',
-      /** Сессия уже закрыта: вместо завершения — только возобновление. */
-      hintClosedResume: 'The session is closed — resume it to continue.',
       started: 'Shared conversation started',
       privateOnly: 'Only you and the agent',
       visibleToGuest: 'Visible to the guest',
@@ -594,28 +575,11 @@ const ru = {
     codexHistoryInTerminal: 'Предыдущая история этой сессии доступна только в терминале',
     guestJournal: {
       segment: { journal: 'Журнал', activity: 'Активность' },
-      agentReady: 'Агент готов',
-      agentWorking: 'Агент работает…',
-      agentStopped: 'Агент остановлен',
-      reason: 'Причина',
-      issue: {
-        network: 'сбой сети',
-        authentication: 'ошибка авторизации',
-        rate_limit: 'лимит запросов',
-        model: 'ошибка модели',
-        provider: 'ошибка провайдера',
-        interrupted: 'прервано',
-        disconnected: 'соединение потеряно',
-      },
-      afterIssue: 'Соединение готово — можно отправить следующее сообщение.',
       localActivity: 'Локальная активность · только владелец',
       author: { owner: 'Владелец', guest: 'Гость', agent: 'Агент', system: 'Система' },
       delivery: { queued: 'В очереди', sending: 'Передаётся', submitted: 'Передано', done: 'Завершено', cancelled: 'Отменено', interrupted: 'Прервано', unknown: 'Доставка неизвестна', refused: 'Отклонено' },
       ended: 'Гостевой доступ завершён',
       joined: (name) => `${name} присоединился к переписке`,
-      hintSend: 'Соединение готово — следующее сообщение можно отправить в чате.',
-      hintResume: 'Завершите сессию и возобновите её, чтобы продолжить.',
-      hintClosedResume: 'Сессия завершена — возобновите её, чтобы продолжить.',
       started: 'Началась общая переписка',
       privateOnly: 'Только вам и агенту',
       visibleToGuest: 'Видно гостю',
