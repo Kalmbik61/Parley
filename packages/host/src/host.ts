@@ -85,7 +85,7 @@ import type { Handler, HostContext, RequestInfo } from './context.js';
 import { createGuestAccess } from './guest/access.js';
 import { createLinkAccess, remoteAccessEpoch } from './link/access.js';
 import { createLinkConversation } from './link/conversation.js';
-import { conversationKeys } from './link/secrets.js';
+import { conversationKeys, conversationProviders } from './link/secrets.js';
 import { createGuestPreview } from './guest/preview.js';
 import { createGuestConversation } from './guest/conversation.js';
 import { createGuestActivity } from './guest/activity.js';
@@ -2185,10 +2185,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
     starting: ref => sessionsService.starting(ref) || storedSession(ref, session => session.queued != null) === true,
     secrets: async ref => {
-      const session = storedSession(ref, ({ provider, previousAgents }) => ({ provider, ...(previousAgents ? { previousAgents } : {}) }));
-      if (session === undefined) throw new Error('unknown session');
+      const ids = storedSession(ref, conversationProviders);
+      if (ids === undefined) throw new Error('unknown session');
       // The running process may hold a key changed since, and always holds the tokens made for it.
-      return [...await conversationKeys(session, await loadProviders(), secretOf), ...sessionsService.launchSecrets(ref)];
+      return [...await conversationKeys(ids, await loadProviders(), secretOf), ...sessionsService.launchSecrets(ref)];
     },
     accessEpoch: () => remoteAccessEpoch(options.home ?? parleyHome()),
     session: promptSession,
