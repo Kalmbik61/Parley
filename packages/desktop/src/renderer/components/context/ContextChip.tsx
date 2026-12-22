@@ -30,6 +30,8 @@ export interface ContextChipProps {
   defaultInstructions: string;
   testId: string;
   className?: string;
+  /** `false` — только заполненность: сжатие печатает команду в PTY, а гостевой сессии это нельзя. */
+  compactable?: boolean;
 }
 
 export function ContextChip({
@@ -43,6 +45,7 @@ export function ContextChip({
   defaultInstructions,
   testId,
   className,
+  compactable = true,
 }: ContextChipProps): JSX.Element | null {
   const supported = useHostSupports('sessions.compact');
   if (!running || (context === undefined && compaction === undefined)) return null;
@@ -69,7 +72,7 @@ export function ContextChip({
           {S.context.title(label)}
         </p>
         <p className="m-0 mb-2 text-muted-foreground">{contextNumbers(fill)}</p>
-        {supported ? (
+        {supported && compactable ? (
           <CompactForm
             provider={provider}
             defaultText={defaultInstructions}

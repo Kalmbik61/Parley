@@ -1019,12 +1019,12 @@ describe('GuestConversation — live reply preview', () => {
     await tick();
     expect(screen.getByText('Legacy question')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
-    // Fallback goes step by step: first without includeParticipant, then without every extra; then never again.
-    expect(rejected).toBe(2);
+    // Fallback goes step by step: without includeActivity, then includeParticipant, then every extra; then never again.
+    expect(rejected).toBe(3);
     await tick(2100);
-    expect(rejected).toBe(2);
+    expect(rejected).toBe(3);
     const polls = legacyExchange.mock.calls.map(([message]) => message).filter(message => message.type === 'chat.history');
-    expect(polls.slice(3).every(message => message.includePreview === undefined)).toBe(true);
+    expect(polls.slice(4).every(message => message.includePreview === undefined)).toBe(true);
   });
 
   it.each(['revoked', 'expired', 'unavailable'] as const)('does not retry or hide %s from the server behind a legacy fallback', async code => {
@@ -1244,5 +1244,136 @@ describe('GuestConversation — guest feedback (G55)', () => {
     expect(screen.getByRole('status').textContent).toBe('Submitted');
     expect(bubble()).toBeNull();
     expect(data.calls.some(message => message.type === 'chat.history' && message.includeAgent === true)).toBe(false);
+  });
+});
+
+describe('GuestConversation — agent activity', () => {
+  type Round = NonNullable<Extract<GuestServerMessage, { type: 'chat.history' }>['activity']>[number];
+  const ask: GuestChatMessage = { ...row(1, 'Question', 'guest'), author: { kind: 'guest', name: 'Visitor' }, delivery: 'done' };
+  const round = (working: boolean, ...steps: [string, Round['steps'][number]['status']][]): Round =>
+    ({ replyTo: ask.id, working, steps: steps.map(([name, status]) => ({ name, status })) });
+  /** A Host that tells the activity of the messages of each page, or refuses the field like an older one. */
+  function host(messages: GuestChatMessage[] = [ask]) {
+    const data = server(messages);
+    const told = { round: undefined as Round | undefined, legacy: false };
+    const base = data.exchange.getMockImplementation()!;
+    data.exchange.mockImplementation(async message => {
+      if (message.type === 'chat.history' && told.legacy && message.includeActivity) { data.calls.push(message); return { type: 'guest.error', code: 'bad_request' }; }
+      const response = await base(message);
+      if (response.type !== 'chat.history' || message.type !== 'chat.history' || !message.includeActivity) return response;
+      return { ...response, activity: told.round && response.messages.some(item => item.id === told.round!.replyTo) ? [told.round] : [] };
+    });
+    return { ...data, told };
+  }
+  const mount = (data: ReturnType<typeof host>, language: 'ru' | 'en' = 'en', author: 'owner' | 'guest' = 'guest') =>
+    render(<GuestConversation exchange={data.exchange} language={language} author={author} />);
+  const activityRow = () => screen.findByRole('group', { name: 'Agent activity' });
+  const steps = (group: HTMLElement) => [...group.querySelectorAll('[data-step]')].map(node => `${node.textContent} ${node.getAttribute('data-step')}`);
+  const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const reads = (data: ReturnType<typeof host>) => data.calls.filter(item => item.type === 'chat.history' && item.afterSeq === 0).length;
+
+  it('shows the steps between the question and the reply, in order and unmerged, as plain text', async () => {
+    const data = host([ask, row(2, 'Answer')]);
+    data.told.round = { ...round(false, ['Bash', 'done'], ['Bash', 'done'], ['**Parley**', 'failed'], ['Read', 'running']), skipped: 3 };
+    mount(data);
+    const group = await activityRow();
+    expect(steps(group)).toEqual(['Bash done', 'Bash done', '**Parley**, failed failed', 'Read, no result noResult']);
+    expect(group.textContent).toMatch(/^3 more/);
+    expect(group.getAttribute('aria-live')).toBe('off');
+    expect(group.textContent).not.toContain('Thinking');
+    expect(screen.getByText('Question').closest('article')!.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(group.compareDocumentPosition(screen.getByText('Answer')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('says Thinking while a live round has no running step, and drops the older waiting line', async () => {
+    vi.useFakeTimers();
+    const data = host([{ ...ask, delivery: 'submitted' }]);
+    data.state.agent = 'working';
+    data.told.round = round(true, ['Bash', 'done']);
+    mount(data, 'ru');
+    await tick(0);
+    const group = screen.getByRole('group', { name: 'Действия агента' });
+    expect(group.textContent).toBe('BashДумает');
+    expect(screen.queryByText('Агент работает…')).toBeNull();
+    data.told.round = round(true, ['Bash', 'done'], ['Read', 'running']);
+    await tick(750);
+    expect(steps(group)).toEqual(['Bash done', 'Read, выполняется running']);
+    expect(group.textContent).not.toContain('Думает');
+    // The preview of the reply keeps its text without repeating that the agent works.
+    data.state.preview = { replyTo: ask.id, text: 'Partial' };
+    await tick(750);
+    expect(screen.getByText('Partial')).toBeTruthy();
+    expect(screen.queryByText('Агент работает…')).toBeNull();
+    // A stopped agent works on nothing.
+    data.state.agent = 'stopped';
+    await tick(750);
+    expect(steps(group)).toEqual(['Bash done', 'Read, без результата noResult']);
+  });
+
+  it('gives up only includeActivity on an older Host and keeps the waiting line', async () => {
+    const data = host([{ ...ask, delivery: 'submitted' }]);
+    data.told.legacy = true;
+    mount(data);
+    expect(await screen.findByText('Agent is working…')).toBeTruthy();
+    expect(data.calls.at(-1)).toMatchObject({ includeAgent: true, includeParticipant: true });
+    expect(data.calls.at(-1)).not.toHaveProperty('includeActivity');
+    expect(screen.queryByRole('group', { name: 'Agent activity' })).toBeNull();
+  });
+
+  it('keeps reading a done message until its last step settles', async () => {
+    vi.useFakeTimers();
+    const data = host();
+    data.told.round = round(false, ['Bash', 'running']);
+    mount(data);
+    await tick(2000);
+    data.told.round = round(false, ['Bash', 'done']);
+    await tick(2000);
+    expect(steps(screen.getByRole('group', { name: 'Agent activity' }))).toEqual(['Bash done']);
+    const settled = reads(data);
+    await tick(10_000);
+    expect(reads(data)).toBe(settled);
+  });
+
+  it('stops reading a closed round whose step never ends', async () => {
+    vi.useFakeTimers();
+    const data = host();
+    data.told.round = round(false, ['Bash', 'running']);
+    mount(data);
+    await tick(30_000);
+    const after = reads(data);
+    expect(after).toBeGreaterThan(1);
+    expect(after).toBeLessThanOrEqual(6);
+    expect(steps(screen.getByRole('group', { name: 'Agent activity' }))).toEqual(['Bash, no result noResult']);
+  });
+
+  it('keeps reading a live round after delivery is done, and settles it when the Host stops telling it', async () => {
+    vi.useFakeTimers();
+    const data = host();
+    data.told.round = round(true, ['Bash', 'done']);
+    mount(data);
+    await tick(20_000);
+    expect(reads(data)).toBeGreaterThan(7);
+    data.told.round = undefined;
+    await tick(2000);
+    expect(steps(screen.getByRole('group', { name: 'Agent activity' }))).toEqual(['Bash done']);
+    expect(screen.queryByText('Thinking')).toBeNull();
+    const settled = reads(data);
+    await tick(10_000);
+    expect(reads(data)).toBe(settled);
+  });
+
+  it('shows a finished round after a reload, and the owner window asks for none', async () => {
+    const data = host([ask, row(2, 'Answer')]);
+    data.told.round = round(false, ['Bash', 'done']);
+    mount(data);
+    expect(steps(await activityRow())).toEqual(['Bash done']);
+    cleanup();
+    mount(data);
+    expect(steps(await activityRow())).toEqual(['Bash done']);
+    cleanup(); data.calls.length = 0;
+    mount(data, 'en', 'owner');
+    await screen.findByText('Answer');
+    expect(screen.queryByRole('group', { name: 'Agent activity' })).toBeNull();
+    expect(data.calls.some(item => item.type === 'chat.history' && item.includeActivity)).toBe(false);
   });
 });

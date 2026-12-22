@@ -2,6 +2,7 @@ import { access } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import type { SessionRef } from '@parley/protocol';
 import { startGuestDemo } from './guest-demo.js';
+import { ownerFeed, ownerFeedText, sendOwner } from './guest-owner-window.js';
 import { CABINET_ORIGIN } from './guest-demo-network.mjs';
 
 // Invitations and tab credentials must never enter Playwright artifacts.
@@ -103,9 +104,8 @@ test('a real transport outage preserves the tab key, draft and shared history wi
     await expect(status(page)).toHaveText('Connection lost. Reconnecting…');
     await expect(input(page)).toBeDisabled();
     await expect(input(page)).toHaveValue('Synthetic unsent recovery draft');
-    await expect(log(owner)).toContainText('Synthetic recovery first message');
-    await input(owner).fill('Synthetic owner message during outage');
-    await owner.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(ownerFeed(owner)).toContainText('Synthetic recovery first message');
+    await sendOwner(owner, 'Synthetic owner message during outage');
     await expect.poll(async () => (await history(demo, ref)).filter(message => message.author.kind === 'owner' && message.text === 'Synthetic owner message during outage').length).toBe(1);
 
     await demo.guest.context.setOffline(false);
@@ -211,8 +211,8 @@ test('debugger and planner sessions retain distinct authors and separate shared 
     for (const session of sessions) {
       const other = sessions.find(candidate => candidate !== session)!;
       await owner.locator(`[data-session-id="${session.ref.sessionId}"]`).click();
-      await expect(log(owner)).toContainText(session.text, { timeout: 15_000 });
-      await expect(log(owner)).not.toContainText(other.text);
+      await expect(ownerFeed(owner)).toContainText(session.text, { timeout: 15_000 });
+      expect(await ownerFeedText(demo.owner, owner)).not.toContain(other.text);
       await expect(log(session.page)).not.toContainText(other.text);
       await expect(log(session.page)).not.toContainText('SYNTHETIC_PRIVATE');
       const messages = await history(demo, session.ref);

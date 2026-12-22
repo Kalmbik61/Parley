@@ -233,3 +233,32 @@ it('validates strict movement commands and geometry-only acknowledgements', () =
   expect(remote.guestClientMessageSchema.safeParse(moved).success).toBe(false);
   expect(remote.guestServerMessageSchema.safeParse(move).success).toBe(false);
 });
+it('parses a guest round prompt and nothing else', () => {
+  const round = { type: 'parley.guest.turn', id: 'msg3', author: { kind: 'guest', name: 'Guest' }, text: 'two\nlines', attachmentIds: ['a1'] };
+  const parsed = { id: round.id, author: round.author, text: round.text, attachmentIds: round.attachmentIds };
+  const prompt = JSON.stringify(round);
+  expect(remote.parseGuestTurn(prompt)).toEqual(parsed);
+  expect(remote.parseGuestTurn(`\n\n<pasted_content id="d3c1">\n${prompt}\n</pasted_content id="d3c1">\n`)).toEqual(parsed);
+  expect(remote.parseGuestTurn(`\n\n<pasted_content id="d3c1">\n${prompt}\n</pasted_content id="abcd">\n`)).toBeNull();
+  for (const invalid of [
+    'plain owner prompt', 'null', '[1]', `prefix ${prompt}`,
+    JSON.stringify({ ...round, type: 'other' }), JSON.stringify({ ...round, id: '../x' }), JSON.stringify({ ...round, id: 1 }),
+    JSON.stringify({ ...round, author: null }), JSON.stringify({ ...round, author: { kind: 'agent', name: 'A' } }),
+    JSON.stringify({ ...round, author: { kind: 'guest' } }), JSON.stringify({ ...round, text: 1 }),
+    JSON.stringify({ ...round, attachmentIds: 'a1' }), JSON.stringify({ ...round, attachmentIds: [1] }),
+  ]) expect(remote.parseGuestTurn(invalid), invalid).toBeNull();
+});
+it('carries only tool names and step states in chat.history activity', () => {
+  const request = { type: 'chat.history', afterSeq: 0, limit: 100, includeActivity: true };
+  expect(remote.guestClientMessageSchema.parse(request)).toEqual(request);
+  expect(remote.guestClientMessageSchema.safeParse({ ...request, includeActivity: false }).success).toBe(false);
+  const page = { type: 'chat.history', messages: [message], nextSeq: 3, hasMore: false };
+  const step = { name: 'Bash', status: 'done' };
+  const round = { replyTo: 'msg3', working: true, skipped: 2, steps: [step, { name: 'Parley', status: 'failed' }] };
+  expect(remote.guestServerMessageSchema.parse({ ...page, activity: [round] })).toEqual({ ...page, activity: [round] });
+  for (const bad of [
+    { ...round, id: 'tool:1' }, { ...round, skipped: 0 }, { ...round, steps: Array.from({ length: 61 }, () => step) },
+    { ...round, steps: [{ ...step, input: {} }] }, { ...round, steps: [{ ...step, status: 'rejected' }] },
+    { ...round, steps: [{ ...step, name: '' }] }, { ...round, steps: [{ ...step, name: 'x'.repeat(65) }] },
+  ]) expect(remote.guestServerMessageSchema.safeParse({ ...page, activity: [bad] }).success).toBe(false);
+});

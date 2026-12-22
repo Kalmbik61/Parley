@@ -2,11 +2,12 @@ import { createGuestStore, findGuestSession } from '@parley/core';
 import type { GuestAdmissionProof, GuestMessage, GuestSessionRef } from '@parley/core';
 import { refKey } from '@parley/protocol';
 import type { SessionRef } from '@parley/protocol';
-import { guestClientMessageSchema, GUEST_PAYLOAD_MAX_BYTES } from '@parley/protocol/remote';
+import { guestClientMessageSchema, GUEST_PAYLOAD_MAX_BYTES, parseGuestTurn } from '@parley/protocol/remote';
 import type { GuestAgentState, GuestChatMessage, GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
 import { createGuestTurns, guestFinalText, type GuestSend } from './turns.js';
 import type { GuestConversation } from './access.js';
 import { createGuestAttachmentStore } from './attachments.js';
+import type { GuestRoundActivity } from './activity.js';
 
 type Guest = { proof: GuestAdmissionProof; guestKey: string };
 type State = { ref: GuestSessionRef; store: ReturnType<typeof createGuestStore>; turns: ReturnType<typeof createGuestTurns>; attachments?: ReturnType<typeof createGuestAttachmentStore>; guest?: Guest };
@@ -16,7 +17,7 @@ const wire = ({ seq, id, author, text, attachmentIds, replyTo, delivery, own }: 
 });
 const unavailable = (): GuestServerMessage => ({ type: 'guest.error', code: 'unavailable' });
 
-export function createGuestConversation(options: { send: GuestSend; ownerName: (ref: GuestSessionRef) => string; agentName: (ref: GuestSessionRef) => string; containsSecret?: (ref: SessionRef, bytes: Uint8Array) => boolean; protectedSuffix?: (ref: SessionRef, bytes: Uint8Array) => number; hasRun?: (ref: SessionRef) => boolean; agentState?: (ref: SessionRef) => GuestAgentState | undefined; canSend?: (ref: GuestSessionRef) => boolean; onError?: (ref: GuestSessionRef, error: unknown) => void }) {
+export function createGuestConversation(options: { send: GuestSend; ownerName: (ref: GuestSessionRef) => string; agentName: (ref: GuestSessionRef) => string; containsSecret?: (ref: SessionRef, bytes: Uint8Array) => boolean; protectedSuffix?: (ref: SessionRef, bytes: Uint8Array) => number; hasRun?: (ref: SessionRef) => boolean; agentState?: (ref: SessionRef) => GuestAgentState | undefined; canSend?: (ref: GuestSessionRef) => boolean; atRest?: (ref: GuestSessionRef) => boolean; activity?: (ref: SessionRef) => Promise<ReadonlyMap<string, GuestRoundActivity>>; onError?: (ref: GuestSessionRef, error: unknown) => void }) {
   const states = new Map<string, State>();
   const byRef = new Map<string, State>();
   const early = new Map<string, Record<string, unknown>[]>();
@@ -39,7 +40,7 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
       ...(attachments === undefined ? {} : { materialize: input => attachments.materialize(input), redact: attachments.redact, pathSuffix: (bytes: Uint8Array) => attachments.protectedSuffixBytes(bytes) }),
       secretSuffix: (bytes: Uint8Array) => options.protectedSuffix?.(ref, bytes) ?? 0,
       ...(options.hasRun === undefined ? {} : { active: () => options.hasRun?.(ref) !== false }),
-      canSend: () => options.canSend?.(ref) !== false, failed: error => options.onError?.(ref, error),
+      canSend: () => options.canSend?.(ref) !== false, atRest: () => options.atRest?.(ref) === true, failed: error => options.onError?.(ref, error),
       changed: () => { const current = states.get(ref.instanceId); if (current) open(current); } });
     state = { ref, store, turns, ...(attachments === undefined ? {} : { attachments }) };
     states.set(ref.instanceId, state);
@@ -107,6 +108,21 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
               if (Buffer.byteLength(JSON.stringify(candidate)) <= GUEST_PAYLOAD_MAX_BYTES) response = candidate;
             }
           }
+          if (message.type === 'chat.history' && message.includeActivity === true && options.activity) {
+            const rounds = await options.activity(ref);
+            // Only the messages of this page: what a guest's page does not hold, its activity does not show.
+            const activity = page.messages.flatMap(row => {
+              const round = rounds.get(row.id);
+              if (round === undefined) return [];
+              const working = round.open && options.hasRun?.(ref) !== false && ['sending', 'submitted', 'unknown'].includes(row.delivery ?? '');
+              if (!working && round.steps.length === 0) return [];
+              return [{ replyTo: row.id, working, ...(round.skipped === 0 ? {} : { skipped: round.skipped }), steps: round.steps }];
+            });
+            // The oldest rounds give way, never the messages; a page with no room even for an empty list stays without the field.
+            const size = () => Buffer.byteLength(JSON.stringify({ ...response, activity }));
+            while (activity.length > 0 && size() > GUEST_PAYLOAD_MAX_BYTES) activity.shift();
+            if (size() <= GUEST_PAYLOAD_MAX_BYTES) response = { ...response, activity } as GuestServerMessage;
+          }
         } else if (message.type === 'guest.hello') {
           response = { type: 'guest.capabilities', protocol: 1, features: state.attachments ? ['chat', 'attachments'] : ['chat'] };
         } else if (message.type.startsWith('attachment.')) {
@@ -148,6 +164,12 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
     /** A round of the guest is being sent or answered: nothing else may be typed into its terminal. */
     busy(ref: SessionRef): boolean { return byRef.get(refKey(ref))?.turns.busy() === true; },
     interrupt(ref: GuestSessionRef) { return stateFor(ref).turns.interrupt(); },
+    /** The feed closed a turn as interrupted: `prompt` is its last one, `atComposer` the proof that the screen shows it back. */
+    interrupted(ref: SessionRef, prompt: string, atComposer: boolean): void {
+      const id = parseGuestTurn(prompt)?.id;
+      const state = byRef.get(refKey(ref));
+      if (id !== undefined && state) state.turns.interrupted(id, atComposer);
+    },
     cleanupAttachments(ref: GuestSessionRef, input: { allDrafts?: boolean } = {}): void {
       if (options.containsSecret) createGuestAttachmentStore(ref, { containsSecret: options.containsSecret }).cleanup(input);
     },

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { startGuestDemo } from './guest-demo.js';
+import { expectOwnerPaused, ownerChat, ownerFeed, ownerFeedText } from './guest-owner-window.js';
 
 // Invitation URLs and tab credentials must never enter Playwright artifacts.
 test.use({ trace: 'off', screenshot: 'off', video: 'off', actionTimeout: 15_000, navigationTimeout: 30_000 });
@@ -129,10 +130,10 @@ test('New session or room → real loopback → revoke → Finish → same-card 
     const ref = { projectPath: current.stand.projectPath, workId: current.stand.workId, sessionId };
     const record = async () => (await current.stand.rpc('works.list', {})).entries
       .find(entry => entry.projectPath === ref.projectPath && entry.map.work.id === ref.workId)?.map.sessions.find(session => session.id === sessionId);
-    const chat = owner.getByTestId('guest-owner-chat');
+    const chat = ownerChat(owner);
     const bar = chat.getByRole('region', { name: 'Guest session', exact: true });
-    await expect(chat.getByRole('log')).toContainText(privateMarker);
-    await expect(chat.getByRole('log')).toContainText('SYNTHETIC_PRIVATE_AGENT_REPLY', { timeout: 45_000 });
+    await expect(ownerFeed(owner)).toContainText(privateMarker);
+    await expect(ownerFeed(owner)).toContainText('SYNTHETIC_PRIVATE_AGENT_REPLY', { timeout: 45_000 });
 
     const issue = async (name: string, inspect = false, preview?: { origin: string; text: string }) => {
       await bar.getByRole('button', { name: 'Issue invitation', exact: true }).click();
@@ -231,16 +232,15 @@ test('New session or room → real loopback → revoke → Finish → same-card 
     await expect(guest.getByRole('log')).not.toContainText(privateMarker);
     await guest.getByRole('textbox', { name: 'Message', exact: true }).fill('fix tracked.txt');
     await guest.getByRole('button', { name: 'Send', exact: true }).click();
-    const allow = chat.getByTestId('guest-owner-local-feed').getByTestId('card-allow');
+    const allow = chat.getByTestId('card-allow');
     await expect(allow).toBeVisible({ timeout: 45_000 });
     await allow.click();
     await expect(guest.getByRole('log')).toContainText('Fixed tracked.txt in the isolated copy.', { timeout: 45_000 });
 
-    await bar.getByRole('button', { name: 'Revoke access', exact: true }).click();
+    await bar.getByRole('button', { name: 'Close access for everyone', exact: true }).click();
     await expect(guest.getByRole('status').first()).toHaveText('Access closed', { timeout: 15_000 });
     await expect(guest.getByRole('textbox', { name: 'Message', exact: true })).toHaveCount(0);
-    await expect(chat.getByRole('textbox', { name: 'Message', exact: true })).toBeDisabled();
-    await expect(chat.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+    await expectOwnerPaused(owner);
     await bar.getByRole('button', { name: 'Finish', exact: true }).click();
     await expect(bar).toContainText('Completed', { timeout: 45_000 });
     await expect(row).toContainText('Completed');
@@ -259,7 +259,7 @@ test('New session or room → real loopback → revoke → Finish → same-card 
     await expect.poll(async () => (await record())?.guest?.state).toBe('prepared');
     await expect(card.locator('[data-session-id]')).toHaveCount(1);
     expect(await row.getAttribute('data-session-id')).toBe(sessionId);
-    await expect(chat.getByRole('log')).toContainText(firstMarker);
+    await expect.poll(() => ownerFeedText(current.owner, owner)).toContain(firstMarker);
     await expect(bar.locator('code')).toContainText(firstResult.branch);
     await expect.poll(async () => (await current.stand.rpc('guest.sessions.status', { ref })).previousResult?.branch).toBe(firstResult.branch);
 
@@ -288,8 +288,8 @@ test('New session or room → real loopback → revoke → Finish → same-card 
     await expect(secondLog).not.toContainText(firstMarker);
     await expect(secondLog).not.toContainText(privateMarker);
     await expect(secondLog).not.toContainText('fix tracked.txt');
-    await expect(chat.getByRole('log')).toContainText(firstMarker);
-    await expect(chat.getByRole('log')).toContainText(secondMarker);
+    await expect.poll(() => ownerFeedText(current.owner, owner)).toContain(firstMarker);
+    await expect.poll(() => ownerFeedText(current.owner, owner)).toContain(secondMarker);
     await expect(image).toBeVisible({ timeout: 30_000 });
     await expect(guest.getByRole('textbox', { name: 'Address', exact: true })).toHaveValue(previewOrigin + '/');
     await bar.getByRole('button', { name: 'Finish', exact: true }).click();

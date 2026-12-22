@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { guestTurnText, guestTurnId } from './turns.js';
+import { parseGuestTurn } from '@parley/protocol/remote';
+import { guestTurnText } from './turns.js';
 import { hasUnpairedSurrogate, protectedSuffixLength } from './redact.js';
 
 it('encodes one data envelope without terminal controls, slash commands or mentions', () => {
@@ -8,9 +9,9 @@ it('encodes one data envelope without terminal controls, slash commands or menti
   // eslint-disable-next-line no-control-regex -- Verify terminal input escapes every control character.
   expect(encoded).not.toMatch(/[\x00-\x1f\x7f-\x9f/@]/);
   expect(JSON.parse(encoded)).toEqual({ type: 'parley.guest.turn', ...input });
-  expect(guestTurnId(encoded)).toBe(input.id);
-  expect(guestTurnId(JSON.stringify({ type: 'other', text: encoded }))).toBeNull();
-  expect(guestTurnId('prefix ' + encoded)).toBeNull();
+  expect(parseGuestTurn(encoded)?.id).toBe(input.id);
+  expect(parseGuestTurn(JSON.stringify({ type: 'other', text: encoded }))).toBeNull();
+  expect(parseGuestTurn('prefix ' + encoded)).toBeNull();
 });
 
 it('keeps Host material locators in the data envelope without serializing journal internals', () => {
@@ -35,7 +36,7 @@ it('recognizes a long material turn inside the Claude Code pasted-content wrappe
     materials: [{ attachmentId: 'context', mime: 'text/plain', size: 32, path: '/synthetic/guest-input/context.txt', screenshotPath: '/synthetic/guest-input/screen.png' },
       { attachmentId: 'screen', mime: 'image/png', size: 8, path: '/synthetic/guest-input/screen.png' }] };
   const prompt = `\n\n<pasted_content id="d3c1">\n${guestTurnText(input)}\n</pasted_content id="d3c1">\n`;
-  expect(guestTurnId(prompt)).toBe(input.id);
+  expect(parseGuestTurn(prompt)?.id).toBe(input.id);
 });
 
 it('rejects ambiguous pasted content and still validates the turn type and id', () => {
@@ -46,7 +47,7 @@ it('rejects ambiguous pasted content and still validates the turn type and id', 
     wrap(envelope).replace('</pasted_content id="d3c1">', '</pasted_content id="abcd">'),
     wrap('prefix ' + envelope), wrap(wrap(envelope)),
     wrap(envelope.replace('parley.guest.turn', 'other')), wrap(envelope.replace('host-id', '../invalid')),
-  ]) expect(guestTurnId(prompt)).toBeNull();
+  ]) expect(parseGuestTurn(prompt)).toBeNull();
 });
 
 it('finds a long irregular protected prefix beyond 4096 bytes without leaking its tail', () => {

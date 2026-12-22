@@ -35,6 +35,27 @@ export function isPrivateIpv4(host: string): boolean {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
+/** Не больше стольких последних шагов раунда уходит гостю; имя шага — не длиннее. */
+export const GUEST_ACTIVITY_MAX_STEPS = 60;
+export const GUEST_ACTIVITY_NAME_MAX = 64;
+
+/** Раунд гостевого чата, каким он приходит агенту промптом (`guestTurnText` Host). `id` равен id сообщения журнала. */
+export interface GuestTurnPrompt { id: string; author: { kind: 'owner' | 'guest'; name: string }; text: string; attachmentIds: string[] }
+
+/** Разбор промпта раунда; всё остальное (личные промпты) — `null`. */
+export function parseGuestTurn(prompt: string): GuestTurnPrompt | null {
+  try {
+    // Claude Code 2.1.347 wraps long composer pastes in both the prompt hook and the API request.
+    const pasted = /^\n\n<pasted_content id="([0-9a-f]{4})">\n([^\n]+)\n<\/pasted_content id="\1">\n$/.exec(prompt);
+    const { type, id, author, text, attachmentIds } = JSON.parse(pasted?.[2] ?? prompt) as Record<string, unknown>;
+    const { kind, name } = author as Record<string, unknown>;
+    if (type !== 'parley.guest.turn' || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id)
+      || (kind !== 'owner' && kind !== 'guest') || typeof name !== 'string' || typeof text !== 'string'
+      || !Array.isArray(attachmentIds) || !attachmentIds.every(item => typeof item === 'string')) return null;
+    return { id, author: { kind, name }, text, attachmentIds };
+  } catch { return null; }
+}
+
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const fitsPayload = (value: unknown) => utf8Length(JSON.stringify(value)) <= GUEST_PAYLOAD_MAX_BYTES;
 const text = z.string().max(GUEST_TEXT_MAX_BYTES)
@@ -118,7 +139,7 @@ export const guestClientMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('guest.hello'), protocol: z.literal(GUEST_PROTOCOL) }),
   z.strictObject({ type: z.literal('guest.enter') }),
   z.strictObject({ type: z.literal('guest.resume'), afterSeq: seq }),
-  z.strictObject({ type: z.literal('chat.history'), afterSeq: seq, limit: z.number().int().min(1).max(100), includePreview: z.literal(true).optional(), includeAgent: z.literal(true).optional(), includeParticipant: z.literal(true).optional() }),
+  z.strictObject({ type: z.literal('chat.history'), afterSeq: seq, limit: z.number().int().min(1).max(100), includePreview: z.literal(true).optional(), includeAgent: z.literal(true).optional(), includeParticipant: z.literal(true).optional(), includeActivity: z.literal(true).optional() }),
   z.strictObject({ type: z.literal('chat.send'), clientMsgId: guestOpaqueIdSchema, text, attachmentIds: ids, replyTo: guestOpaqueIdSchema.optional() }).refine(value => value.text.length > 0 || value.attachmentIds.length > 0, 'message requires text or attachments'),
   z.strictObject({ type: z.literal('attachment.start'), ...attachment, mime, size: z.number().int().min(1).max(GUEST_ATTACHMENT_MAX_BYTES), screenshotId: guestOpaqueIdSchema.optional() })
     .refine(value => value.screenshotId === undefined || (value.mime === 'text/plain' && value.screenshotId !== value.attachmentId), 'screenshot requires a separate PNG reference in Markdown'),
@@ -157,6 +178,13 @@ export const guestChatMessageSchema = z.strictObject({
   text, attachmentIds: ids, replyTo: guestOpaqueIdSchema.optional(), delivery: delivery.optional(),
 });
 
+// Работа агента над раундом: только имя инструмента и состояние шага, без входа, ответа и идентификаторов ленты.
+export const guestActivitySchema = z.strictObject({
+  replyTo: guestOpaqueIdSchema, working: z.boolean(), skipped: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  steps: z.array(z.strictObject({ name: z.string().min(1).max(GUEST_ACTIVITY_NAME_MAX), status: z.enum(['running', 'done', 'failed']) })).max(GUEST_ACTIVITY_MAX_STEPS),
+});
+export type GuestActivity = z.infer<typeof guestActivitySchema>;
+
 export const guestBrowserFrameSchema = z.strictObject({
   type: z.literal('browser.frame'), ...geometry, seq, ...dimensions, mime: z.literal('image/jpeg'),
   byteLength: z.number().int().min(1).max(GUEST_FRAME_MAX_BYTES),
@@ -178,6 +206,8 @@ export const guestServerMessageSchema = z.discriminatedUnion('type', [
     preview: z.strictObject({ replyTo: guestOpaqueIdSchema, text: text.min(1) }).optional(),
     // Только по `includeAgent`: старый строгий клиент не знает поле. Причина остановки гостю не передаётся.
     agent: guestAgentStateSchema.optional(),
+    // Только по `includeActivity`: раунды сообщений этой же страницы.
+    activity: z.array(guestActivitySchema).max(100).optional(),
   }),
   z.strictObject({ type: z.literal('chat.ack'), clientMsgId: guestOpaqueIdSchema, id: guestOpaqueIdSchema, seq: seq.refine(value => value > 0), delivery: delivery.optional() }),
   // Only a durable acceptance gets chat.ack; overload is rejected before acceptance and retried with the same id.

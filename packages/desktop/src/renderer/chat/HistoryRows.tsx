@@ -9,12 +9,15 @@ import { ErrorItem } from './items/ErrorItem.js';
 import { MailItem } from './items/MailItem.js';
 import { NoticeItem } from './items/NoticeItem.js';
 import { ProcessGroup } from './items/ProcessGroup.js';
-import { PromptItem } from './items/PromptItem.js';
+import { PromptItem, type PromptGuest } from './items/PromptItem.js';
 import { TextItem } from './items/TextItem.js';
 import { ToolItem } from './items/ToolItem.js';
 import { TurnItem } from './items/TurnItem.js';
 import { groupTitle } from './turn-fold.js';
 import type { ConversationHistory } from './use-conversation-history.js';
+
+/** Гостевая сессия: раунд в архиве показывается текстом, а не JSON-ом. */
+export type ArchivedPrompt = (text: string) => { text: string; guest: PromptGuest } | null;
 
 type Section = ConversationHistory['sections'][number];
 type HistoryContent =
@@ -64,10 +67,13 @@ export function historyRows(scopeKey: string, sections: readonly Section[], expa
   return rows;
 }
 
-function ArchivedItem({ item, expanded, toggle }: { item: FeedItem; expanded: boolean; toggle: () => void }): JSX.Element {
+function ArchivedItem({ item, expanded, toggle, archivedPrompt }: { item: FeedItem; expanded: boolean; toggle: () => void; archivedPrompt: ArchivedPrompt | undefined }): JSX.Element {
   switch (item.kind) {
-    case 'prompt':
+    case 'prompt': {
+      const round = archivedPrompt?.(item.text);
+      if (round) return <PromptItem text={round.text} images={item.images} guest={round.guest} archived />;
       return <PromptItem text={item.text} images={item.images} nativeKimi={isNativeKimiPrompt(item.id)} archived />;
+    }
     case 'text':
       return <TextItem item={item} archived />;
     case 'tool':
@@ -106,13 +112,14 @@ function ArchivedItem({ item, expanded, toggle }: { item: FeedItem; expanded: bo
   }
 }
 
-export function HistoryRowView({ row, controls, providerLabel, expanded, toggle, keepScroll }: {
+export function HistoryRowView({ row, controls, providerLabel, expanded, toggle, keepScroll, archivedPrompt }: {
   row: HistoryRow;
   controls: ConversationHistory;
   providerLabel: (id: string) => string;
   expanded: boolean;
   toggle: () => void;
   keepScroll: () => void;
+  archivedPrompt?: ArchivedPrompt | undefined;
 }): JSX.Element | null {
   const { history, segmentId } = row;
   const copy = S.chat.previous;
@@ -166,7 +173,7 @@ export function HistoryRowView({ row, controls, providerLabel, expanded, toggle,
   }
   return (
     <div data-testid="chat-history-row" data-history-item-id={history.item.id}>
-      <ArchivedItem item={history.item} expanded={expanded} toggle={toggle} />
+      <ArchivedItem item={history.item} expanded={expanded} toggle={toggle} archivedPrompt={archivedPrompt} />
     </div>
   );
 }

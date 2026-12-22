@@ -45,4 +45,7 @@ it('creates a trusted guest on the first try, before the works list has seen the
   await call('trust.grant', { folder: project, by: 'window' });
   const created = await call('guest.sessions.create', { projectPath: project, workId: work.work.id, provider: 'claude', label: 'Synthetic', prompt: '', role: null, mode: 'here', trusted: true }) as { ref: SessionRef };
   expect((await readMap(project, work.work.id)).sessions.find(item => item.id === created.ref.sessionId)).toMatchObject({ lifecycle: 'active', guest: { state: 'prepared' } });
+  // The Host gives the guest chat its reader of the agent's work.
+  const history = await call('guest.chat.request', { ref: created.ref, message: { type: 'chat.history', afterSeq: 0, limit: 100, includeActivity: true } });
+  expect(history).toMatchObject({ type: 'chat.history', activity: [] });
 }, 30000);

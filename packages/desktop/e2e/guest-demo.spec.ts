@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { access } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { startGuestDemo, waitForGuestDemoClose } from './guest-demo.js';
+import { ownerFeed, ownerReplies } from './guest-owner-window.js';
 
 test('ready manual scenario opens both clients in Russian with honest local CLI replies', async () => {
   test.setTimeout(180_000);
@@ -17,7 +18,7 @@ test('ready manual scenario opens both clients in Russian with honest local CLI 
     const row = owner.locator(`[data-session-id="${ref.sessionId}"]`);
     await expect(row).toContainText('Учебная гостевая сессия');
     await row.click();
-    const privateLog = owner.getByRole('log', { name: 'Приватная переписка' });
+    const privateLog = ownerFeed(owner);
     await expect(privateLog).toContainText('Подготовка учебной пробы завершена', { timeout: 45_000 });
     await expect(privateLog).not.toContainText('SYNTHETIC_PRIVATE');
     const issued = await demo.stand.rpc('guest.invite.create', { ref, guestName: 'Гость', expiresAt: Date.now() + 120_000, webOrigin: demo.network.webOrigin,
@@ -28,44 +29,41 @@ test('ready manual scenario opens both clients in Russian with honest local CLI 
     await demo.guest.page.getByRole('button', { name: 'Войти', exact: true }).click();
     await expect(demo.guest.page.getByRole('status').first()).toHaveText('Подключено', { timeout: 30_000 });
     const guestLog = demo.guest.page.getByRole('log');
-    const ownerLog = owner.getByRole('log', { name: 'Общая переписка' });
+    const ownerLog = ownerFeed(owner);
     await demo.guest.page.getByRole('textbox', { name: 'Сообщение', exact: true }).fill('Кнопка Сохранить показывает ошибку');
     await demo.guest.page.getByRole('button', { name: 'Отправить', exact: true }).click();
     const firstLine = 'Учебный CLI получил описание';
     const grownLine = 'Модель материалы не анализировала';
     const lastLine = 'Напишите «исправь», чтобы проверить правку учебного файла.';
     const guestPreview = guestLog.locator('article[data-author="agent"][data-preview="true"]');
-    const ownerPreview = ownerLog.locator('article[data-author="agent"][data-preview="true"]');
+    const ownerAnswer = ownerReplies(owner).filter({ hasText: firstLine });
     const confirmed = 'article[data-author="agent"][data-message-id]';
     const guestConfirmed = guestLog.locator(confirmed).filter({ hasText: firstLine });
-    const ownerConfirmed = ownerLog.locator(confirmed).filter({ hasText: firstLine });
     await expect(guestPreview).toContainText(firstLine, { timeout: 45_000 });
     await expect(guestPreview).toHaveCount(1);
     await expect(guestPreview).not.toContainText(grownLine);
     await expect(guestPreview).not.toContainText(lastLine);
-    await expect(ownerPreview).toContainText(firstLine, { timeout: 45_000 });
-    await expect(ownerPreview).toHaveCount(1);
-    await expect(ownerPreview).not.toContainText(grownLine);
-    await expect(ownerPreview).not.toContainText(lastLine);
+    await expect(ownerAnswer).toContainText(firstLine, { timeout: 45_000 });
+    await expect(ownerAnswer).toHaveCount(1);
+    await expect(ownerAnswer).not.toContainText(grownLine);
+    await expect(ownerAnswer).not.toContainText(lastLine);
     await expect(guestConfirmed).toHaveCount(0);
-    await expect(ownerConfirmed).toHaveCount(0);
     const guestInitialLength = (await guestPreview.innerText()).length;
-    const ownerInitialLength = (await ownerPreview.innerText()).length;
+    const ownerInitialLength = (await ownerAnswer.innerText()).length;
     await expect(guestPreview).toContainText(grownLine, { timeout: 15_000 });
-    await expect(ownerPreview).toContainText(grownLine, { timeout: 15_000 });
+    await expect(ownerAnswer).toContainText(grownLine, { timeout: 15_000 });
     await expect(guestPreview).toHaveCount(1);
-    await expect(ownerPreview).toHaveCount(1);
+    await expect(ownerAnswer).toHaveCount(1);
     expect((await guestPreview.innerText()).length).toBeGreaterThan(guestInitialLength);
-    expect((await ownerPreview.innerText()).length).toBeGreaterThan(ownerInitialLength);
+    expect((await ownerAnswer.innerText()).length).toBeGreaterThan(ownerInitialLength);
     await expect(guestLog).toContainText('Учебный CLI получил описание', { timeout: 45_000 });
     await expect(guestLog).toContainText('Модель материалы не анализировала');
     await expect(ownerLog).toContainText('Учебный CLI получил описание', { timeout: 10_000 });
     await expect(guestConfirmed).toHaveCount(1, { timeout: 45_000 });
     await expect(guestConfirmed).toContainText(lastLine);
-    await expect(ownerConfirmed).toHaveCount(1, { timeout: 45_000 });
-    await expect(ownerConfirmed).toContainText(lastLine);
+    await expect(ownerAnswer).toHaveCount(1);
+    await expect(ownerAnswer).toContainText(lastLine, { timeout: 45_000 });
     await expect(guestPreview).toHaveCount(0);
-    await expect(ownerPreview).toHaveCount(0);
     await expect(guestLog).not.toContainText('Подготовка учебной пробы завершена');
     await expect(guestLog).not.toContainText('Synthetic reply');
   } finally { await demo.close(); }
@@ -114,8 +112,8 @@ test('built owner Desktop and independent guest exchange a real message and clos
     expect(history.messages.some((message) => message.author.kind === 'guest' && message.text === 'Synthetic demo question')).toBe(true);
     expect(history.messages.some((message) => message.author.kind === 'agent' && message.text.includes('Synthetic demo question'))).toBe(true);
     await expect(demo.guest.page.getByRole('log')).not.toContainText('SYNTHETIC_PRIVATE');
-    await expect(owner.getByRole('log', { name: 'Shared conversation' })).toContainText('Synthetic demo question', { timeout: 10_000 });
-    await expect(owner.getByRole('log', { name: 'Shared conversation' })).toContainText('Synthetic reply to Synthetic demo guest:', { timeout: 10_000 });
+    await expect(ownerFeed(owner)).toContainText('Synthetic demo question', { timeout: 10_000 });
+    await expect(ownerFeed(owner)).toContainText('Synthetic reply to Synthetic demo guest:', { timeout: 10_000 });
   } finally { await demo.close(); }
   await expect(access(root)).rejects.toThrow();
 });

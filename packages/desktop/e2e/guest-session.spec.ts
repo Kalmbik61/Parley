@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { expect, test, type Page } from '@playwright/test';
 import { createGuestAttachments } from '@parley/remote-client/guest';
 import { startGuestDemo } from './guest-demo.js';
+import { expectOwnerPaused, ownerAudience, ownerChat, ownerFeed, ownerPrompts, ownerReplies, ownerRows, sendOwner } from './guest-owner-window.js';
 import { CABINET_ORIGIN } from './guest-demo-network.mjs';
 
 const exec = promisify(execFile);
@@ -144,7 +145,6 @@ test('the guest sees that the message is accepted and that the agent is working 
     await expect(bubble).toHaveText('Агент работает…');
     const dots = bubble.locator('[data-typing] > span');
     await expect(dots).toHaveCount(3);
-    await bubble.evaluate(node => { node.setAttribute('data-first-bubble', 'true'); });
 
     const shots = process.env.PARLEY_GUEST_SHOTS ?? test.info().outputPath();
     const shoot = async (state: string) => {
@@ -163,9 +163,11 @@ test('the guest sees that the message is accepted and that the agent is working 
     await page.emulateMedia({ reducedMotion: 'reduce' });
     expect(await animation()).toBe('none');
 
-    const sameBubble = log.locator('article[data-first-bubble="true"]');
-    await expect(sameBubble).toContainText('Slow reply, first part.', { timeout: 20_000 });
-    await expect(sameBubble).toContainText('Агент работает…');
+    // Once the Host tells the round as live, its own row says the agent is at work instead of the waiting bubble.
+    const thinking = log.getByRole('group', { name: 'Действия агента' }).getByText('Думает');
+    await expect(thinking).toBeVisible({ timeout: 20_000 });
+    await expect(bubble.filter({ hasText: 'Slow reply, first part.' })).toHaveCount(1, { timeout: 20_000 });
+    await expect(thinking).toBeVisible();
     await expect(status).toHaveText('Ответ готов', { timeout: 30_000 });
     await expect(bubble).toHaveCount(0);
     await expect(log.locator('article[data-author="agent"][data-message-id]').filter({ hasText: 'Slow reply, last part.' })).toHaveCount(1);
@@ -198,9 +200,9 @@ for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: '
       await expect(dialog.getByRole('button', { name: /^(Prepare session|Подготовить сессию)$/ })).toBeEnabled({ timeout: 20_000 });
       await dialog.getByRole('button', { name: /^(Prepare session|Подготовить сессию)$/ }).click();
       await dialog.getByRole('button', { name: /^(Open conversation|Открыть разговор)$/ }).click();
-      const chat = owner.getByTestId('guest-owner-chat');
+      const chat = ownerChat(owner);
       const accessBar = chat.getByRole('region', { name: /^(Guest session|Гостевая сессия)$/ });
-      const ownerLog = chat.getByRole('log');
+      const ownerLog = ownerFeed(owner);
       await expect(ownerLog).toContainText(privatePrompt);
       await expect(ownerLog).toContainText(privateReply, { timeout: 45_000 });
       const details = accessBar.locator('summary').filter({ hasText: /^(Session details|Подробности сессии)$/ });
@@ -237,19 +239,20 @@ for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: '
       await expect(guestLog).not.toContainText(privatePrompt);
       await expect(guestLog).not.toContainText(privateReply);
 
-      await expect(ownerLog.getByRole('separator').filter({ hasText: /Shared conversation started|Началась общая переписка/ })).toBeVisible({ timeout: 10_000 });
-      await expect(chat.getByRole('region', { name: /^(Shared conversation|Общая переписка)$/ })).toBeVisible();
-      await expect(chat.getByRole('textbox', { name: /^(Message|Сообщение)$/ })).toBeEnabled({ timeout: 10_000 });
-      await send(owner, 'Synthetic owner shared message');
-      await expect(ownerLog.locator('[data-author="owner"]').filter({ hasText: 'Synthetic owner shared message' })).toHaveCount(1, { timeout: 15_000 });
+      await expect(ownerLog.getByTestId('chat-switch-divider').filter({ hasText: /Shared conversation started|Началась общая переписка/ })).toBeVisible({ timeout: 10_000 });
+      await expect(ownerAudience(owner)).toHaveText(/^(Visible to the guest|Видно гостю)$/, { timeout: 10_000 });
+      await sendOwner(owner, 'Synthetic owner shared message');
+      const ownPrompt = ownerPrompts(owner).filter({ hasText: 'Synthetic owner shared message' });
+      await expect(ownPrompt).toHaveCount(1, { timeout: 15_000 });
+      await expect(ownPrompt).toContainText(/Owner|Владелец/, { timeout: 15_000 });
       await expect(guestLog.locator('[data-author="owner"]')).toContainText('Synthetic owner shared message', { timeout: 15_000 });
       await expect(guestLog.locator('[data-author="agent"]').filter({ hasText: 'Synthetic owner shared message' })).toHaveCount(1, { timeout: 45_000 });
+      const guestQuestion = (text: string) => ownerPrompts(owner).filter({ hasText: text }).filter({ hasText: /(Guest|Гость) · Synthetic visitor/ });
       if (browser) await browserMaterial(demo);
       const question = browser ? 'Synthetic guest report DEMO-SAVE-500' : 'Synthetic guest shared question';
       await send(demo.guest.page, question);
-      for (const log of [ownerLog, guestLog]) {
-        await expect(log.locator('[data-author="guest"]').filter({ hasText: question })).toHaveCount(1, { timeout: 15_000 });
-      }
+      await expect(guestLog.locator('[data-author="guest"]').filter({ hasText: question })).toHaveCount(1, { timeout: 15_000 });
+      await expect(guestQuestion(question)).toHaveCount(1, { timeout: 45_000 });
       if (browser) {
         const sessionId = await owner.locator('[data-session-id]').getAttribute('data-session-id');
         if (!sessionId) throw new Error('Synthetic guest session row is missing');
@@ -277,31 +280,61 @@ for (const { role, browser } of [{ role: 'debugger', browser: false }, { role: '
         expect(text).not.toContain('synthetic-demo-token');
         expect(text).not.toContain('guest_demo_login');
         expect([...screenshot.data.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
-        for (const log of [ownerLog, guestLog]) await expect(log.locator('[data-author="guest"]').filter({ hasText: question }).getByRole('button', { name: /^(Attachment|Вложение) / })).toHaveCount(4);
+        for (const message of [guestLog.locator('[data-author="guest"]').filter({ hasText: question }), guestQuestion(question)]) await expect(message.getByRole('button', { name: /^(Attachment|Вложение) / })).toHaveCount(4);
       }
-      for (const log of [ownerLog, guestLog]) await expect(log.locator('[data-author="agent"]').filter({ hasText: question })).toHaveCount(1, { timeout: 45_000 });
-      await send(demo.guest.page, 'исправь tracked.txt');
+      await expect(guestLog.locator('[data-author="agent"]').filter({ hasText: question })).toHaveCount(1, { timeout: 45_000 });
+      await expect(ownerReplies(owner).filter({ hasText: question })).toHaveCount(1, { timeout: 45_000 });
+      await send(demo.guest.page, 'исправь');
       if (role === 'debugger') {
-        const allow = chat.getByTestId('guest-owner-local-feed').getByTestId('card-allow');
+        const allow = chat.getByTestId('card-allow');
         await expect(allow).toBeVisible({ timeout: 45_000 });
         await expect(demo.guest.page.getByTestId('card-allow')).toHaveCount(0);
         expect(await readFile(path.join(demo.stand.projectPath, 'tracked.txt'), 'utf8')).toBe('initial\nSYNTHETIC_OWNER_UNCOMMITTED\n');
         await allow.click();
       }
       const reply = role === 'debugger' ? 'Fixed tracked.txt in the isolated copy.' : 'Read-only Planner: I can discuss the requested fix; files stay unchanged.';
-      for (const log of [ownerLog, guestLog]) await expect(log.locator('[data-author="agent"]').filter({ hasText: reply })).toHaveCount(1, { timeout: 45_000 });
+      await expect(guestLog.locator('[data-author="agent"]').filter({ hasText: reply })).toHaveCount(1, { timeout: 45_000 });
+      await expect(ownerReplies(owner).filter({ hasText: reply })).toHaveCount(1, { timeout: 45_000 });
       await expect(guestLog.locator('article[data-preview="true"]')).toHaveCount(0, { timeout: 45_000 });
+      if (role === 'debugger') {
+        // The guest learns which tool ran and nothing about what it ran; the owner's card of the same round has it all.
+        await expect(demo.guest.page.getByRole('group', { name: 'Действия агента' }).getByText('Bash', { exact: true })).toBeVisible({ timeout: 15_000 });
+        const page = await demo.guest.page.locator('html').evaluate(node => node.textContent ?? '');
+        for (const secret of ['printf', 'SYNTHETIC_GUEST_FIX', '>>', 'Lab step', demo.stand.root, demo.stand.projectPath]) expect(page).not.toContain(secret);
+        const tool = ownerLog.getByTestId('chat-tool');
+        if (!await tool.first().isVisible()) await ownerLog.getByTestId('chat-process-group').getByRole('button').first().click();
+        await tool.getByRole('button').first().click();
+        await expect(tool.getByTestId('chat-tool-details')).toContainText("printf '# SYNTHETIC_GUEST_FIX");
+      }
       const shared = await guestLog.locator('article').evaluateAll(nodes => nodes.map(node => ({ id: node.getAttribute('data-message-id'), author: node.getAttribute('data-author') })));
       expect(new Set(shared.filter(message => message.author !== 'system').map(message => message.author))).toEqual(new Set(['owner', 'guest', 'agent']));
-      await expect.poll(async () => ownerLog.locator('article').evaluateAll((nodes, ids) => nodes.filter(node => ids.includes(node.getAttribute('data-message-id'))).map(node => ({ id: node.getAttribute('data-message-id'), author: node.getAttribute('data-author') })), shared.map(message => message.id))).toEqual(shared);
+      // Same messages, same order, same authors in the owner's feed: it has no journal ids, so compare by text.
+      const sessionId = await owner.locator('[data-session-id]').getAttribute('data-session-id');
+      const ref = { projectPath: demo.stand.projectPath, workId: demo.stand.workId, sessionId: sessionId! };
+      const journal = await demo.stand.rpc('guest.chat.request', { ref, message: { type: 'chat.history', afterSeq: 0, limit: 100 } });
+      if (journal.type !== 'chat.history') throw new Error('Shared history is unavailable');
+      const visible = shared.filter(message => message.author !== 'system').map(message => message.id);
+      const messages = journal.messages.filter(message => visible.includes(message.id));
+      expect(messages.map(message => message.id)).toEqual(visible);
+      // The owner's window reads the journal every 2 s: the last round's author can lag behind its prompt.
+      await expect(async () => {
+        const rows = await ownerRows(demo.owner, owner);
+        const found = messages.map(message => rows.flatMap((row, index) => {
+          if (row.kind !== (message.author.kind === 'agent' ? 'chat-text' : 'chat-prompt')) return [];
+          if (!row.text.includes(message.text.trim())) return [];
+          const author = message.author.kind === 'owner' ? /Owner|Владелец/ : message.author.kind === 'guest' ? /(Guest|Гость) · Synthetic visitor/ : null;
+          return author === null || author.test(row.text) ? [index] : [];
+        }));
+        expect(found.map(indexes => indexes.length)).toEqual(messages.map(() => 1));
+        const positions = found.map(indexes => indexes[0]!);
+        expect(positions).toEqual([...positions].sort((left, right) => left - right));
+      }).toPass({ timeout: 15_000 });
 
-      await accessBar.getByRole('button', { name: /^(Revoke access|Отозвать доступ)$/ }).click();
+      await accessBar.getByRole('button', { name: /^(Close access for everyone|Закрыть доступ всем)$/ }).click();
       await expect(demo.guest.page.getByRole('status').filter({ hasText: /^Доступ закрыт$/ })).toBeVisible({ timeout: 15_000 });
       await expect(demo.guest.page.getByRole('textbox', { name: 'Сообщение', exact: true })).toHaveCount(0);
       await expect(accessBar).toContainText(/Access has ended. Input is disabled|Доступ завершён. Ввод отключён/);
-      await expect(chat.getByRole('region', { name: /^(Private conversation|Приватная переписка)$/ })).toBeVisible({ timeout: 10_000 });
-      await expect(chat.getByRole('textbox', { name: /^(Message|Сообщение)$/ })).toBeDisabled({ timeout: 10_000 });
-      await expect(chat.getByRole('button', { name: /^(Send|Отправить)$/ })).toBeDisabled();
+      await expectOwnerPaused(owner);
       await expect(ownerLog).toContainText(question);
       await accessBar.getByRole('button', { name: /^(Finish|Завершить)$/ }).click();
       await expect(accessBar).toContainText(/Completed|Завершено/, { timeout: 45_000 });

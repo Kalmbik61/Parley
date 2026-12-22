@@ -1,5 +1,6 @@
 import { createGuestStore } from '@parley/core';
 import type { GuestAuthor, GuestSessionRef } from '@parley/core';
+import { parseGuestTurn } from '@parley/protocol/remote';
 import type { GuestAttachmentLocator } from './attachments.js';
 import { hasUnpairedSurrogate } from './redact.js';
 
@@ -12,17 +13,6 @@ export function guestTurnText(input: GuestTurnInput): string {
   return JSON.stringify({ type: 'parley.guest.turn', id: input.id, author: input.author, text: input.text, attachmentIds: input.attachmentIds,
     ...(input.materials === undefined ? {} : { materials: input.materials }) })
     .replace(/ {2,}|[/@\x7f-\x9f]/g, value => [...value].map(character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''));
-}
-
-export function guestTurnId(text: string): string | null {
-  try {
-    // Claude Code 2.1.347 wraps long composer pastes in both the prompt hook and the API request.
-    const pasted = /^\n\n<pasted_content id="([0-9a-f]{4})">\n([^\n]+)\n<\/pasted_content id="\1">\n$/.exec(text);
-    const value: unknown = JSON.parse(pasted?.[2] ?? text);
-    if (value && typeof value === 'object' && !Array.isArray(value) && 'type' in value && value.type === 'parley.guest.turn'
-      && 'id' in value && typeof value.id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.id)) return value.id;
-  } catch { /* Unframed preparation is private. */ }
-  return null;
 }
 
 /** The protocol bounds text by UTF-8 bytes, including a visible marker for a long final. */
@@ -69,6 +59,8 @@ export const GUEST_DEFER_RETRY_MS = 2000;
 export const GUEST_DEFER_LIMIT_MS = 60_000;
 
 export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSend; agentName: () => string; changed: () => void; containsSecret?: (bytes: Uint8Array) => boolean; canSend?: () => boolean; failed: (error: unknown) => void;
+  /** The agent is at rest by its activity: idle, asking for nothing, no turn merely gone quiet. */
+  atRest?: () => boolean;
   materialize?: (input: GuestTurnInput) => Promise<GuestAttachmentLocator[]>; redact?: (text: string) => string; secretSuffix?: (bytes: Uint8Array) => number; pathSuffix?: (bytes: Uint8Array) => number; active?: () => boolean }) {
   const store = createGuestStore(ref);
   let sending = false;
@@ -146,6 +138,19 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
     if (outcome !== 'deferred' && !current()) await drain();
   };
   const resume = () => { void drain().catch(options.failed); };
+  /** The round the feed saw interrupted, held until the agent is at rest: a swallowed stop key leaves it working. */
+  let interrupted: string | null = null;
+  const closeInterrupted = (atComposer = false) => {
+    if (interrupted === null) return;
+    const turn = current();
+    if (turn?.id !== interrupted || turn.outcome !== 'submitted') { interrupted = null; return; }
+    if (!atComposer && options.atRest?.() !== true) return;
+    interrupted = null;
+    clearPreview();
+    store.setTurnOutcome(turn.id, 'interrupted');
+    options.changed();
+    resume();
+  };
   const clearPreview = () => {
     if (previewStream !== null) {
       previewStream.ahead.clear();
@@ -212,7 +217,9 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
     }
   };
   return {
-    drain: resume,
+    drain: () => { closeInterrupted(); resume(); },
+    /** The CLI sends no hook for an interrupted turn: the feed says which round it was. */
+    interrupted(id: string, atComposer: boolean) { interrupted = id; closeInterrupted(atComposer); },
     enqueue() { queued = true; resume(); },
     current,
     canDeliver,
@@ -251,7 +258,7 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
       if (body.hook_event_name === 'MessageDisplay') { onMessageDisplay(body); return; }
       if (body.hook_event_name === 'UserPromptSubmit' && typeof body.prompt === 'string') {
         clearPreview();
-        const id = guestTurnId(body.prompt);
+        const id = parseGuestTurn(body.prompt)?.id ?? null;
         if (id !== null) {
           const turn = current();
           if (turn?.id !== id) return;

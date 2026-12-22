@@ -6,9 +6,15 @@ All notable changes to Parley are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- A guest session opens in the ordinary chat: you see what the agent does, the commands it runs and the files it opens, answer its permission cards and search the conversation as in any other session. Messages of a guest stand out in the guest colour with the guest icon, and the composer says whether the guest will see what you write. A sandboxed Kimi, Qwen, OpenCode or Grok guest has no terminal and keeps the previous view.
+- The guest sees the agent at work: "Thinking" and the names of the tools it runs, such as Bash or Parley, without commands, paths or results. Grok does not tell tool names apart from commands, so its steps are shown as "Tool". If you host the guest page on your own Relay, update the Relay to get this.
+
 ### Fixed
 
 - A trusted guest session starts on the first try. Before, the launch usually failed with "The isolated guest agent did not start" and had to be repeated: the Host looked the new session up in a list that was not updated yet, and undid the start.
+- Interrupting a round of a guest session no longer holds up the queue. Claude and GLM say nothing when a turn is interrupted, so after ending the access of one of two guests in the middle of their round the messages of the other one could wait for good.
 
 ## 0.47.0
 

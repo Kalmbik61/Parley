@@ -17,8 +17,8 @@
  * ушёл, с упоминаниями `@"путь"`, без пустых краёв; Send again ставит его как есть в очередь отправки.
  */
 
-import { useContext } from 'react';
-import { ImageIcon, X } from 'lucide-react';
+import { useContext, type ReactNode } from 'react';
+import { ImageIcon, Lock, UserRound, X } from 'lucide-react';
 import { S } from '../../../shared/strings.js';
 import { cn } from '../../lib/cn.js';
 import { Button } from '../../ui/button.js';
@@ -31,6 +31,22 @@ import { pairContextAttachments } from '../context-attachments.js';
 import { useOpenAttachmentImage } from '../open-attachment.js';
 import { splitQuote } from '../reply.js';
 import { MessageActions } from './MessageActions.js';
+
+/** Что у промпта гостевой сессии сверх обычного (`guest-chat.tsx`). */
+export interface PromptGuest {
+  /** Текст — из гостевого журнала: пути в нём не вложения (их мог прислать гость). */
+  turn?: boolean;
+  author?: string;
+  /** Чьё сообщение по роли журнала, не по подписи: гость может назваться «Владелец». Гостя видно цветом и значком. */
+  authorKind?: 'owner' | 'guest' | 'agent' | 'system';
+  /** Только владельцу и агенту. */
+  private?: boolean;
+  /** Исход раунда, показанного из журнала: прерван, отклонён, отменён. */
+  status?: string;
+  attachments?: ReactNode;
+  /** Send again через гостевой журнал; нет — кнопки нет. */
+  onSendAgain?: () => void;
+}
 
 export interface PromptItemProps {
   text: string;
@@ -49,9 +65,14 @@ export interface PromptItemProps {
   retrying?: boolean;
   /** Сообщение отправил помощник (спека 2026-10-14, 7.4): над пузырём «via assistant». */
   via?: boolean;
+  guest?: PromptGuest;
+  /** Серый элемент: своя подпись вместо «Queued» и «Submitted». */
+  status?: string;
+  /** `failed`: почему не ушло; с причиной нет Retry, есть Copy. */
+  reason?: string;
 }
 
-export function PromptItem({ text, images = 0, archived = false, nativeKimi, state, onRetry, onSendNow, onRemove, retrying = false, via }: PromptItemProps): JSX.Element {
+export function PromptItem({ text, images = 0, archived = false, nativeKimi, state, onRetry, onSendNow, onRemove, retrying = false, via, guest, status, reason }: PromptItemProps): JSX.Element {
   // Мост — только для миниатюр: `useChatEnv()` вне окружения бросает, а промпт без него рисуется (чипы без картинок).
   const env = useContext(ChatEnvContext);
   const bridge = env?.bridge ?? null;
@@ -59,17 +80,20 @@ export function PromptItem({ text, images = 0, archived = false, nativeKimi, sta
   const openImage = useOpenAttachmentImage();
   // Вставка в CLI оставляет в промпте пустые строки по краям — в пузыре они только место.
   // Вложения Claude — хвостовые `@"путь"`; у Codex окно шлёт их списком «Attachments:» (`composeRoomMessage`).
-  const mentions = nativeKimi ? splitKimiAttachments(text) : splitAttachments(text);
-  const { text: rest, attachments } = mentions.attachments.length > 0 ? mentions : splitRoomAttachments(mentions.text);
+  const mentions = guest?.turn === true ? { text, attachments: [] } : nativeKimi ? splitKimiAttachments(text) : splitAttachments(text);
+  const { text: rest, attachments } = mentions.attachments.length > 0 || guest?.turn === true ? mentions : splitRoomAttachments(mentions.text);
   // Цитата Reply (`reply.ts`) — в начале текста блоком `> …`: в пузыре она свёрнута до трёх строк.
   const { quote, text: body } = splitQuote(rest);
   const shown = pairContextAttachments(attachments);
   const grey = state !== undefined;
+  const fromGuest = guest?.authorKind === 'guest';
+  const caption = status ?? guest?.status;
   return (
     <div
       data-testid={grey ? 'chat-queued' : 'chat-prompt'}
       {...(grey ? { 'data-state': state } : {})}
-      className={cn('flex min-w-0 flex-col items-end', !grey && 'group gap-0.5')}
+      {...(fromGuest ? { 'data-guest-author': '' } : {})}
+      className={cn('flex min-w-0 flex-col items-end', (!grey || reason !== undefined) && 'group gap-0.5')}
     >
       {via === true ? (
         <div className="flex items-center justify-end gap-1 text-[12px] text-muted-foreground">
@@ -77,12 +101,25 @@ export function PromptItem({ text, images = 0, archived = false, nativeKimi, sta
           {S.chat.viaAssistant}
         </div>
       ) : null}
+      {guest?.author === undefined && guest?.private !== true && !fromGuest ? null : (
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 text-[12px] text-muted-foreground">
+          {/* Тот же знак гостя, что в боковой панели. Цвет имени смешан с цветом текста: чистый акцент не даёт 4.5:1. */}
+          <span className={cn('inline-flex min-w-0 items-center gap-1', fromGuest && 'font-medium text-[color-mix(in_srgb,var(--ai-action-accent)_60%,var(--color-text))]')}>
+            {fromGuest ? <UserRound className="size-3 shrink-0" fill="currentColor" role="img" aria-label={S.chat.guestJournal.author.guest} /> : null}
+            {guest.author === undefined ? null : <span className="min-w-0 [overflow-wrap:anywhere]">{guest.author}</span>}
+          </span>
+          {guest.private === true ? <span className="inline-flex items-center gap-1"><Lock className="size-3" aria-hidden="true" />{S.chat.guestJournal.privateOnly}</span> : null}
+        </div>
+      )}
       <div
         className={cn(
           'flex min-w-0 max-w-[85%] flex-col gap-1 rounded-md px-3 py-2 text-sm',
           grey ? 'border border-dashed border-border text-muted-foreground' : 'bg-secondary text-secondary-foreground',
+          // Серое остаётся серым по пунктиру и подписи доставки; текст на заливке — обычным цветом, иначе ниже 4.5:1.
+          fromGuest && 'relative border border-ai-action-accent bg-ai-action-accent/10 pl-4 text-foreground',
         )}
       >
+        {fromGuest ? <span aria-hidden="true" className="pointer-events-none absolute inset-y-1.5 left-1 w-0.5 rounded-full bg-ai-action-accent" /> : null}
         {shown.length > 0 ? (
           <div className="flex flex-wrap items-center gap-2">
             {shown.map((path, index) => (
@@ -105,6 +142,7 @@ export function PromptItem({ text, images = 0, archived = false, nativeKimi, sta
             {quote}
           </span>
         )}
+        {guest?.attachments}
         {body === '' ? null : <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{body}</span>}
         {images > 0 ? (
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
@@ -112,9 +150,10 @@ export function PromptItem({ text, images = 0, archived = false, nativeKimi, sta
             {S.chat.images(images)}
           </span>
         ) : null}
-        {state === 'queued' ? <span className="text-xs">{S.chat.queued}</span> : null}
+        {caption === undefined ? null : <span role="status" className="text-xs">{caption}</span>}
+        {state === 'queued' && status === undefined ? <span className="text-xs">{S.chat.queued}</span> : null}
         {state === 'awaiting-kimi' ? <span className="text-xs">{S.chat.awaitingKimi}</span> : null}
-        {state === 'submitted' ? <span className="text-xs">{env?.provider === 'grok' ? S.chat.grok.submitted : S.chat.submitted}</span> : null}
+        {state === 'submitted' && status === undefined ? <span className="text-xs">{env?.provider === 'grok' ? S.chat.grok.submitted : S.chat.submitted}</span> : null}
         {state === 'waiting' && !retrying && onSendNow === undefined && onRemove === undefined ? <span className="text-xs">{S.outbox.sending}</span> : null}
         {state === 'waiting' && !retrying && (onSendNow !== undefined || onRemove !== undefined) ? (
           <span className="flex items-center gap-2 text-xs">
@@ -137,7 +176,15 @@ export function PromptItem({ text, images = 0, archived = false, nativeKimi, sta
             </Button>
           </span>
         ) : null}
-        {state === 'failed' ? (
+        {state === 'failed' && reason !== undefined ? (
+          <span className="flex items-center gap-2 text-xs">
+            <span role="status" className="text-[var(--status-warning-text)]">{reason}</span>
+            <Button type="button" size="icon-xs" variant="ghost" aria-label={S.outbox.remove} title={S.outbox.remove} onClick={onRemove}>
+              <X className="size-3.5" aria-hidden="true" />
+            </Button>
+          </span>
+        ) : null}
+        {state === 'failed' && reason === undefined ? (
           <span className="flex items-center gap-2 text-xs">
             <span className="text-[var(--status-warning-text)]">{S.outbox.notSent}</span>
             <Button type="button" size="xs" variant="outline" onClick={onRetry}>
@@ -149,8 +196,10 @@ export function PromptItem({ text, images = 0, archived = false, nativeKimi, sta
           </span>
         ) : null}
       </div>
-      {grey ? null : (
-        <MessageActions copyText={text.trim()} align="end" {...(archived || resend === undefined ? {} : { onSendAgain: () => resend(text) })} />
+      {grey && reason === undefined ? null : (
+        <MessageActions copyText={text.trim()} align="end" {...(guest !== undefined
+          ? guest.onSendAgain === undefined ? {} : { onSendAgain: guest.onSendAgain }
+          : archived || resend === undefined || grey ? {} : { onSendAgain: () => resend(text) })} />
       )}
     </div>
   );

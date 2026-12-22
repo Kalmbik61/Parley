@@ -14,6 +14,7 @@ import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { ChatEnvContext, type ChatEnv } from './chat-env.js';
 import { FeedList } from './FeedList.js';
+import { guestAuthorLabel } from './guest-owner.js';
 import { ImagePreviewHost } from './ImagePreview.js';
 import type { FeedEntry } from './store.js';
 
@@ -40,14 +41,13 @@ const CARD_KINDS: ReadonlySet<string> = new Set(['permission', 'question', 'plan
 function JournalRow({ message }: { message: GuestChatMessage }): JSX.Element {
   const labels = S.chat.guestJournal;
   const kind = message.author.kind;
-  const name = message.author.name.trim();
   const systemEvent = kind !== 'system' ? null : message.text === 'Guest access ended' ? labels.ended
     : message.text.endsWith(' joined') && message.text.length > 7 ? labels.joined(message.text.slice(0, -7)) : null;
   return (
     <li data-testid="guest-journal-row" data-author={kind} data-message-id={message.id} className="min-w-0">
       <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
         <span aria-hidden="true">#{message.seq}</span>
-        <span>{name === '' || name.toLocaleLowerCase() === kind ? labels.author[kind] : `${labels.author[kind]} · ${name}`}</span>
+        <span>{guestAuthorLabel(message.author)}</span>
         {message.delivery === undefined ? null : <span role="status">{labels.delivery[message.delivery]}</span>}
       </div>
       <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{systemEvent ?? message.text}</p>

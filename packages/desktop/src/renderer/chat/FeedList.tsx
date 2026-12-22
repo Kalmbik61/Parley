@@ -42,7 +42,7 @@ import { useNow } from '../lib/use-now.js';
 import type { FindView } from './ChatFindBar.js';
 import { imagesExtraPx, isNativeKimiPrompt, mailExtraPx, type SwitchDivider } from './feed-model.js';
 import { applyFindHighlights, clearFindHighlights } from './highlight.js';
-import { historyRows, HistoryRowView, type HistoryRow } from './HistoryRows.js';
+import { historyRows, HistoryRowView, type ArchivedPrompt, type HistoryRow } from './HistoryRows.js';
 import type { ConversationHistory } from './use-conversation-history.js';
 import { AgentItem, type Transcript, type TranscriptUpdate } from './items/AgentItem.js';
 import { CardItem } from './items/CardItem.js';
@@ -50,7 +50,7 @@ import { ErrorItem } from './items/ErrorItem.js';
 import { LetterItem } from './items/LetterItem.js';
 import { MailItem } from './items/MailItem.js';
 import { NoticeItem } from './items/NoticeItem.js';
-import { PromptItem } from './items/PromptItem.js';
+import { PromptItem, type PromptGuest } from './items/PromptItem.js';
 import { TextItem } from './items/TextItem.js';
 import { ProcessGroup } from './items/ProcessGroup.js';
 import { ToolItem } from './items/ToolItem.js';
@@ -72,6 +72,9 @@ export interface QueuedPrompt {
   state?: 'queued' | 'submitted' | 'awaiting-kimi' | 'local';
   /** For completed local-only prompts, keep the send at its turn rather than at the tail. */
   placement?: { afterId: string | null; since: number; attemptedAt: number };
+  guest?: PromptGuest;
+  /** Подпись состояния вместо обычной (исход доставки гостевого журнала). */
+  status?: string;
 }
 
 /** Сообщение в очереди окна (`chat-outbox.ts`): ждёт отправки или не ушло; `flying` — отправка уже идёт. */
@@ -82,6 +85,9 @@ export interface OutboxPrompt {
   flying: boolean;
   /** Хост отклонил попытку (агент занят или показывает диалог), окно повторяет: строку можно убрать. */
   retrying: boolean;
+  guest?: PromptGuest;
+  /** Не ушло и повторять нельзя: причина вместо Retry. */
+  reason?: string;
 }
 
 /** Письмо, которое сессия ещё не забрала (`metrics.pendingLetters`): подписи уже готовы, кнопок нет. */
@@ -145,6 +151,10 @@ export interface FeedListProps {
   providerLabel?: (id: string) => string;
   /** Id промптов, которые отправил помощник (`viaAssistantIds`): над пузырём «via assistant». */
   viaIds?: ReadonlySet<string>;
+  /** Гостевая сессия: автор, пометка и вложения промптов по `id`. */
+  promptGuests?: ReadonlyMap<string, PromptGuest>;
+  /** Гостевая сессия: раунды прежних разговоров. */
+  archivedPrompt?: ArchivedPrompt;
   /** Свёртка законченных ходов (настройка «Finished turns»); по умолчанию — `replies`. */
   fold?: FoldMode;
   /** Поиск ⌘F: запрос для подсветки и цель прокрутки (`ChatFindBar`); нет — поиск закрыт. */
@@ -220,8 +230,9 @@ function revealPendingCard(scroller: HTMLElement | null, id: string): boolean {
   return card !== undefined;
 }
 
-export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, onRetryOutbox, onSendNowOutbox, onRemoveOutbox, letters = NO_LETTERS, note, onRetry, working, reveal, onRevealed, viaIds, dividers = NO_DIVIDERS, liveBoundary, history, providerLabel = identity, fold = 'replies', find, children }: FeedListProps): JSX.Element {
-  const latest = items.at(-1);
+export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, onRetryOutbox, onSendNowOutbox, onRemoveOutbox, letters = NO_LETTERS, note, onRetry, working, reveal, onRevealed, viaIds, dividers = NO_DIVIDERS, liveBoundary, history, providerLabel = identity, fold = 'replies', find, promptGuests, archivedPrompt, children }: FeedListProps): JSX.Element {
+  // Строки гостевого журнала — прошлые раунды: идущий повтор запроса они не заслоняют.
+  const latest = items.findLast((item) => !item.id.startsWith('guest-journal:'));
   const activeRetry = latest?.kind === 'error' && latest.retry !== undefined && latest.retry.resolved !== true ? latest : null;
   // Прокрутчик — элементом в состоянии: виртуализатор должен увидеть его уже при монтировании.
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
@@ -525,10 +536,11 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
                       expanded={historyExpanded.has(row.key)}
                       toggle={() => toggleArchived(row.key)}
                       keepScroll={keepScroll}
+                      archivedPrompt={archivedPrompt}
                     />
                   ) : 'item' in row ? (
                     row.item.kind === 'prompt' ? (
-                      <PromptItem text={row.item.text} nativeKimi={isNativeKimiPrompt(row.item.id)} images={row.item.images} via={viaIds?.has(row.item.id) === true} />
+                      <PromptItem text={row.item.text} nativeKimi={isNativeKimiPrompt(row.item.id)} images={row.item.images} via={viaIds?.has(row.item.id) === true} {...(promptGuests?.has(row.item.id) === true ? { guest: promptGuests.get(row.item.id)! } : {})} />
                     ) : (
                       <ItemView
                         item={row.item}
@@ -563,13 +575,15 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
                       onToggle={() => toggleGroups([row.group.key], row.group.open)}
                     />
                   ) : 'queued' in row ? (
-                    <PromptItem text={row.queued.text} {...(row.queued.state === 'local' ? {} : { state: row.queued.state ?? 'queued' })} />
+                    <PromptItem text={row.queued.text} {...(row.queued.state === 'local' ? {} : { state: row.queued.state ?? 'queued' })} {...(row.queued.guest === undefined ? {} : { guest: row.queued.guest })} {...(row.queued.status === undefined ? {} : { status: row.queued.status })} />
                   ) : 'letter' in row ? (
                     <LetterItem from={row.letter.from} room={row.letter.room} text={row.letter.text} reason={row.letter.reason} />
                   ) : (
                     <PromptItem
                       text={row.outbox.text}
                       state={row.outbox.failed ? 'failed' : 'waiting'}
+                      {...(row.outbox.guest === undefined ? {} : { guest: row.outbox.guest })}
+                      {...(row.outbox.reason === undefined ? {} : { reason: row.outbox.reason })}
                       {...(row.outbox.retrying && !row.outbox.failed ? { retrying: true } : {})}
                       {...(row.outbox.failed && onRetryOutbox !== undefined ? { onRetry: () => onRetryOutbox?.(row.outbox.id) } : {})}
                       {...(row.outbox.failed || row.outbox.retrying || !row.outbox.flying ? { onRemove: () => onRemoveOutbox?.(row.outbox.id) } : {})}
