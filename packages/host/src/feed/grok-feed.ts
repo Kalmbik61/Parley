@@ -191,7 +191,7 @@ export interface GrokJournalFold {
   /** `turn_number` of the last `turn_started`: `turn_ended` does not name its turn. */
   started: number | undefined;
   /** Turns that `events.jsonl` ended and the updates have not closed yet. `seen` is the host time of the report. */
-  ended: Map<number, { at: string; interrupted: boolean; seen: number }>;
+  ended: Map<number, { at?: string; interrupted: boolean; seen: number }>;
 }
 
 /** Blocks of one prompt are written within this time; a later `user_message_chunk` is another prompt. */
@@ -282,7 +282,7 @@ export function foldGrokJournal(state: FeedState, fold: GrokJournalFold, batch: 
       if (fold.started !== undefined) fold.ended.delete(fold.started);
     } else if (event.type === 'turn_ended' && fold.started !== undefined) {
       const time = Date.parse(string(event.ts) ?? '');
-      fold.ended.set(fold.started, { at: new Date(Number.isNaN(time) ? now : time).toISOString(),
+      fold.ended.set(fold.started, { ...(Number.isNaN(time) ? {} : { at: new Date(time).toISOString() }),
         interrupted: event.outcome !== 'completed', seen: now });
     }
   }
@@ -321,7 +321,10 @@ export function foldGrokJournal(state: FeedState, fold: GrokJournalFold, batch: 
     }
   }
   const end = fold.turn === undefined ? undefined : fold.ended.get(fold.turn);
-  if (end !== undefined && now - end.seen >= graceMs) take(closeGrokJournalTurn(state, fold, end.at));
+  // A report without `ts` ends the turn at the time of its last item; an open turn has one.
+  if (end !== undefined && now - end.seen >= graceMs) {
+    take(closeGrokJournalTurn(state, fold, state.items.at(-1)?.at ?? new Date(now).toISOString()));
+  }
   return { state, changes };
 }
 
@@ -598,14 +601,14 @@ function grokReplaySuffix(archived: readonly FeedItem[], turns: readonly ReplayT
 }
 
 export function finishGrokReplay(state: FeedState, run: GrokFeedRun, replay: GrokReplay, turnCount: number | undefined,
-  at: string, context?: GrokContextStamp): FeedUpdate {
+  createdAt: string, context?: GrokContextStamp): FeedUpdate {
   const turns = grokReplaySuffix(state.items, decodeGrokReplay(replay, turnCount, context));
   let projected = state;
   const local: GrokFeedRun = { id: run.id, sessionId: run.sessionId, turnSeq: 0,
     seen: new Set(), pending: new Map(), textId: undefined, promptActive: false };
   for (const turn of turns) {
     if (turn.unknownContext) replayFailure('unverified-context');
-    const time = turn.time ?? at;
+    const time = turn.time ?? projected.items.findLast(item => item.kind !== 'mail')?.at ?? createdAt;
     projected = grokPrompt(projected, local, turn.prompt, time).state;
     for (const frame of turn.frames) {
       const update = grokUpdate(projected, local, frame, time);

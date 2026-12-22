@@ -90,6 +90,19 @@ describe('previous conversation reading', () => {
     expect(historyLog).not.toHaveBeenCalled();
   });
 
+  it('does not show the compaction summary of a previous conversation as a prompt', async () => {
+    const file = path.join(root, OLD + '.jsonl');
+    const summary = { ...claudeMessage(OLD, 2, 'user', 'Summary of the earlier conversation'),
+      isCompactSummary: true, isVisibleInTranscriptOnly: true };
+    const rows = [claudeMessage(OLD, 1, 'user', 'asked'), summary, claudeMessage(OLD, 3, 'assistant', 'answered')];
+    await writeFile(file, rows.map(item => JSON.stringify(item)).join('\n') + '\n');
+    historyLog.mockResolvedValue({ file, root });
+    session = active({ previousAgents: [previous('claude', OLD)] });
+    start();
+    const { segments: [segment] } = await feed.history(ref);
+    expect(visibleText((await feed.historyPage(ref, segment!.id)).items)).toEqual(['asked', 'answered']);
+  });
+
   it('pages a long native transcript in chronological order and excludes foreign, live and post-boundary records', async () => {
     const file = path.join(root, OLD + '.jsonl');
     const rows = Array.from({ length: 121 }, (_, index) => {

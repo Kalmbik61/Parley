@@ -555,7 +555,7 @@ interface SessionFeed {
   /** The native TUI journal behind the feed; `reading` is absent after a cold load. */
   grokJournal?: { fold: GrokJournalFold; reading: object | undefined };
   kimiInteractions?: Map<string, KimiInteraction>;
-  kimiNative?: { id: string; seen: Set<string>; legacy?: { rows: { kind: 'prompt' | 'text'; text: string }[]; at: number; failed: boolean } };
+  kimiNative?: { id: string; seen: Set<string>; time?: string; legacy?: { rows: { kind: 'prompt' | 'text'; text: string }[]; at: number; failed: boolean } };
   /**
    * Qwen Code: when its last turn ended (Stop hook or the journal going idle). The transcript has no end-of-turn record, so
    * this closes the turn it leaves open; it survives reseeding and a reconnect.
@@ -3256,6 +3256,12 @@ export function createFeedService(
 
   type NativeBinding = NonNullable<WorkSession['kimiNativeBinding']>;
 
+  /**
+   * Время записи журнала или replay без своего времени, перед которой ничего нет: создание сессии. Текущее время
+   * открыло бы старую запись гостю общей ссылки, который видит только то, что после её включения.
+   */
+  const createdAt = (ref: SessionRef): string => sessionOf(ref).history?.[0]?.at ?? new Date(0).toISOString();
+
   /** `own` — дом Kimi лежит в `state`, его пишет агент: ссылок в пути быть не может. */
   async function seedKimiNative(feed: SessionFeed, id: string, binding: NativeBinding, own: boolean): Promise<void> {
     if (feed.live || feed.seeded) return;
@@ -3272,7 +3278,7 @@ export function createFeedService(
         }
         if (!result.more) break;
       }
-      if (!feed.live) commit(feed, closeFeedTurn(feed.state, at(), { interrupted: true }));
+      if (!feed.live) commit(feed, closeFeedTurn(feed.state, feed.kimiNative?.time ?? createdAt(feed.ref), { interrupted: true }));
     } catch {
       nativeKimiEvent(feed, id, { kind: 'unsupported', at: now() }, true);
     } finally {
@@ -3331,7 +3337,7 @@ export function createFeedService(
   function nativeKimiEvent(feed: SessionFeed, source: string, event: KimiWireEvent, historical: boolean): void {
     // Live model steps drive host activity only, never Chat history or source reconciliation.
     if (event.kind === 'working') return;
-    const time = event.at > 0 ? new Date(event.at).toISOString() : at();
+    const own = event.at > 0 ? new Date(event.at).toISOString() : undefined;
     let native = feed.kimiNative;
     if (native?.id !== source) {
       const legacy = native === undefined && feed.state.items.some(item => item.kind === 'prompt' || item.kind === 'text')
@@ -3343,6 +3349,10 @@ export function createFeedService(
       native = { id: source, seen: new Set(), ...(legacy === undefined ? {} : { legacy }) };
       feed.kimiNative = native;
     }
+    // A wire row without a time of its own takes the one of the row before it. The host's own notes and the rows
+    // of child wires are not "the row before".
+    const time = own ?? (historical ? native.time ?? createdAt(feed.ref) : at());
+    if (own !== undefined && event.kind !== 'unsupported' && event.kind !== 'subagent') native.time = own;
     const id = (suffix: string) => `kimi-native:${source}:${suffix}`;
     const marker = event.kind === 'unsupported' ? 'limitation' : event.kind === 'subagent'
       ? `${event.kind}:${event.id}:${event.phase}:${event.at}`
@@ -3589,7 +3599,7 @@ export function createFeedService(
       }
       const replay = feed.grok.replay ?? newGrokReplay();
       delete feed.grok.replay;
-      const update = finishGrokReplay(feed.state, feed.grok, replay, turnCount, at(), feed.grokFirstContext);
+      const update = finishGrokReplay(feed.state, feed.grok, replay, turnCount, createdAt(ref), feed.grokFirstContext);
       if (update.changes.length > 0) {
         feed.grokSessionId = sessionId;
         feed.live = true;
@@ -3817,7 +3827,7 @@ export function createFeedService(
       const retained = keepPrior ? history.filter((item) => item.kind !== 'mail') : reconciled.retained;
       let partial = replay.incomplete || reconciled.failure !== undefined || keepPrior;
       let state = { ...emptyFeedState(), seq: Math.max(feed.state.seq, kimiArchiveSequence(evidence)) };
-      const time = at();
+      const time = retained.at(-1)?.at ?? createdAt(ref);
       const newRows: FeedItem[] = [];
       const mail = preferLive ? (feed.state.items.length === 0 ? evidence : feed.state.items).filter((item) => item.kind === 'mail') : [];
       let remainingItems = maxItems - retained.length - mail.length;
@@ -3827,7 +3837,7 @@ export function createFeedService(
         if (turn.prompt !== null) next = reduceKimi(next, { kind: 'prompt', text: turn.prompt }, time).state;
         if (turn.reply !== '') next = reduceKimi(next, { kind: 'text', messageId: randomUUID(), text: turn.reply }, time).state;
         next = closeFeedTurn(next, time).state;
-        // ACP does not report timestamps or durations for the imported suffix.
+        // ACP does not report timestamps or durations for the imported suffix: it takes the time of what stands before it.
         const added = next.items.slice(state.items.length).map((item) => item.kind === 'turn' ? { ...item, durationMs: null } : item);
         const bytes = added.reduce((sum, item) => sum + itemBytes(item), 0);
         if (added.length > remainingItems || bytes > remainingBytes) {

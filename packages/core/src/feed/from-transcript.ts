@@ -276,7 +276,8 @@ export function feedFromTranscript(
     const message = isRecord(raw['message']) ? raw['message'] : null;
 
     if (record.type === 'user') {
-      if (!record.isMeta) onUser(draft, raw, message?.['content'], at, mail);
+      // Сводка сжатия — запись CLI, а не реплика: живая лента её не получает (`UserPromptSubmit` для неё нет).
+      if (!record.isMeta && raw['isCompactSummary'] !== true) onUser(draft, raw, message?.['content'], at, mail);
     } else if (record.type === 'assistant') {
       onAssistant(draft, raw, uuid, record.messageId, message?.['content'], at);
     } else if (record.type === 'system' && raw['subtype'] === 'api_error') {

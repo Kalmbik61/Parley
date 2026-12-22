@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  addLinkMessage, addSession, claimLinkMessage, closeWorkDb, createSessionLink, createWork, enterSessionLink, feedFromTranscript,
+  addLinkMessage, addSession, claimLinkMessage, closeWorkDb, createSessionLink, createWork, enterSessionLink,
   LIMIT_RETURN_TEXT, limitReturnText, pointerText, readBrief, settleLinkMessage, updateMap,
 } from '@parley/core';
 import type { LinkTarget, SessionActivity } from '@parley/core';
@@ -205,16 +205,12 @@ it('hides what Parley and the CLI typed, not what a person wrote', async () => {
   expect(shown(items)).toEqual(['owner: /Users/synthetic/app.ts is broken', 'owner: What does /compact do?', 'owner: !!! urgent', 'owner: # Heading', 'owner: A long paste']);
 });
 
-it('hides the summary a compacted Claude transcript replays as a prompt', async () => {
+it('hides a compaction summary that reached the feed as a prompt', async () => {
   const { feed, readAll } = setup();
-  const record = (content: string, extra: Record<string, unknown>) =>
-    ({ type: 'user', uuid: `u-${++seq}`, timestamp: time(seq), message: { role: 'user', content }, ...extra });
-  feed.items = [...feedFromTranscript([
-    record(`This session is being continued from a previous conversation that ran out of context. Summary: read ${PRIVATE}`,
-      { isCompactSummary: true, isVisibleInTranscriptOnly: true }),
-    record('Next question', {}),
-  ]).items];
-  expect(feed.items).toHaveLength(2);
+  feed.items = [
+    prompt(`This session is being continued from a previous conversation that ran out of context. Summary: read ${PRIVATE}`),
+    prompt('Next question'),
+  ];
   expect(shown((await readAll()).items)).toEqual(['owner: Next question']);
 });
 
