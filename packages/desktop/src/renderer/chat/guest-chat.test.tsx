@@ -2,6 +2,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { FeedItem } from '@parley/core';
 import { refKey, type GuestOwnerResults, type SessionRef } from '@parley/protocol';
@@ -17,6 +20,8 @@ import { activityMap, makeActivity, makeSession, makeWork } from '../test-utils/
 import { ChatView } from './ChatView.js';
 import { chatOutbox } from './chat-outbox.js';
 import { resetCapabilitiesStoreForTests } from './capabilities-store.js';
+import { compositeOver, contrastRatio } from '../test-utils/contrast.js';
+import { parseTokens, resolveColor } from '../test-utils/css-tokens.js';
 import { resetGuestChatForTests } from './guest-chat.js';
 import { guestAuthorLabel } from './guest-owner.js';
 import { resetFeedStoreForTests, useFeedStore } from './store.js';
@@ -123,6 +128,15 @@ function submit(text: string): void {
 const sent = () => request.mock.calls.map(([params]) => params).filter(params => params.message.type === 'chat.send');
 const pty = () => [...bridge.calls, ...bridge.notified].filter(call => call.method === 'pty.send' || call.method === 'pty.input');
 const bubble = (text: string): HTMLElement => screen.getByText(text).closest<HTMLElement>('[data-testid="chat-prompt"], [data-testid="chat-queued"]')!;
+
+/** `60.6% 0.25 292.717` → `#rrggbb` (матрицы OKLab, CSS Color 4). */
+function oklchToHex(value: string): string {
+  const [l, c, h] = value.split(/\s+/).map(part => (part.endsWith('%') ? Number.parseFloat(part) / 100 : Number(part))) as [number, number, number];
+  const a = c * Math.cos(h * Math.PI / 180), b = c * Math.sin(h * Math.PI / 180);
+  const [x, y, z] = [l + 0.3963377774 * a + 0.2158037573 * b, l - 0.1055613458 * a - 0.0638541728 * b, l - 0.0894841775 * a - 1.291485548 * b].map(v => v ** 3) as [number, number, number];
+  return `#${[4.0767416621 * x - 3.3077115913 * y + 0.2309699292 * z, -1.2684380046 * x + 2.6097574011 * y - 0.3413193965 * z, -0.0041960863 * x - 0.7034186147 * y + 1.707614701 * z]
+    .map(v => Math.round(255 * Math.min(1, Math.max(0, v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055))).toString(16).padStart(2, '0')).join('')}`;
+}
 
 describe('guest session in the ordinary chat', () => {
   it('sends through the guest journal only and offers none of the menus the host refuses', async () => {
@@ -279,6 +293,7 @@ describe('guest session in the ordinary chat', () => {
     bridge.setHandler('feed.historyPage', () => ({ items: [round('m3', 'from the old conversation', 0)], before: null }) as never);
     await open();
     const archived = await screen.findByTestId('chat-history-row');
+    await waitFor(() => expect(within(archived).getByRole('img', { name: 'Guest' })).toBeTruthy());
     await waitFor(() => expect(within(archived).getByText('Guest · Visitor')).toBeTruthy());
     expect(within(archived).getByText('from the old conversation')).toBeTruthy();
     expect(screen.queryByText(/parley\.guest\.turn/)).toBeNull();
@@ -290,4 +305,43 @@ describe('guest session in the ordinary chat', () => {
     expect(guestAuthorLabel({ kind: 'guest', name: 'Visitor' })).toBe('Гость · Visitor');
     setAppLocale('en');
   });
+
+  it('marks guest messages by the journal role in the feed and the queue, and leaves the owner plain', async () => {
+    rows = [row(3, 'm3', 'owner', 'owner round', { delivery: 'done', author: { kind: 'owner', name: 'Owner' } }),
+      row(4, 'm4', 'guest', 'guest round', { delivery: 'done', author: { kind: 'guest', name: 'Owner' } }),
+      row(5, 'm5', 'guest', 'waiting guest', { delivery: 'queued' })];
+    await open([round('m3', 'owner round', 1), round('m4', 'guest round', 2)]);
+    const bubble = (text: string): HTMLElement => screen.getByText(text).closest<HTMLElement>('[data-testid="chat-prompt"], [data-testid="chat-queued"]')!;
+    await screen.findByText('waiting guest');
+    await waitFor(() => expect(bubble('guest round').hasAttribute('data-guest-author')).toBe(true));
+    for (const text of ['guest round', 'waiting guest']) {
+      expect(bubble(text).hasAttribute('data-guest-author'), text).toBe(true);
+      expect(within(bubble(text)).getByRole('img', { name: 'Guest' })).toBeTruthy();
+    }
+    expect(bubble('waiting guest').getAttribute('data-testid')).toBe('chat-queued');
+    expect(bubble('owner round').hasAttribute('data-guest-author')).toBe(false);
+    expect(within(bubble('owner round')).queryByRole('img', { name: 'Guest' })).toBeNull();
+  });
+
+  it('keeps the guest text and name readable in both themes', () => {
+    const source = readFileSync('src/renderer/chat/items/PromptItem.tsx', 'utf8');
+    const tint = Number(/bg-ai-action-accent\/(\d+)/.exec(source)![1]) / 100;
+    const mix = Number(/var\(--ai-action-accent\)_(\d+)%,var\(--color-text\)/.exec(source)![1]) / 100;
+    const tokens = parseTokens(readFileSync('src/renderer/styles/tokens.css', 'utf8'));
+    // Фиолетовые ступени `--ai-action-accent` берутся из палитры Tailwind (oklch) — в tokens.css их нет.
+    const palette = readFileSync(createRequire(resolve('package.json')).resolve('tailwindcss/theme.css'), 'utf8');
+    for (const step of ['400', '500']) {
+      (tokens.light as Map<string, string>).set(`--color-violet-${step}`, oklchToHex(new RegExp(`--color-violet-${step}: oklch\\(([^)]+)\\)`).exec(palette)![1]!));
+    }
+    for (const theme of ['light', 'dark'] as const) {
+      const rgb = (name: string) => resolveColor(tokens, theme, name).rgb;
+      const accent = rgb('--ai-action-accent');
+      const name = compositeOver(accent, mix, rgb('--color-text'));
+      for (const surface of ['--background', '--editor-surface']) {
+        expect(contrastRatio(rgb('--foreground'), compositeOver(accent, tint, rgb(surface))), `${theme} text`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(name, rgb(surface)), `${theme} name`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
 });
+

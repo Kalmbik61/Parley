@@ -326,8 +326,8 @@ export function useGuestChat({ bridge, sessionRef, visible, live }: { bridge: Pa
       const row = rowsById.get(turn.id);
       const own = row !== undefined && row.author.kind === 'owner' && canReuse(row.seq);
       const shown = { ...item, text: turn.text };
-      // Имя автора — из журнала: его проверил Host.
-      promptGuests.set(item.id, { turn: true,
+      // Имя автора — из журнала: его проверил Host. Роль известна и из самого раунда, пока строка журнала не пришла.
+      promptGuests.set(item.id, { turn: true, authorKind: row?.author.kind ?? turn.author.kind,
         ...(row === undefined ? {} : { author: guestAuthorLabel(row.author), ...(phase === null ? {} : { private: isPrivate(row.seq) }) }),
         ...attachmentsOf(row?.attachmentIds ?? turn.attachmentIds),
         ...(own && writable ? { onSendAgain: () => { enqueue(row.text, [], row.attachmentIds); } } : {}) });
@@ -341,7 +341,7 @@ export function useGuestChat({ bridge, sessionRef, visible, live }: { bridge: Pa
       .filter(row => !inFeed.has(row.id) && (pendingDelivery(row.delivery) || (row.seq > lastInFeed && row.delivery !== undefined && row.delivery !== 'done')))
       .map(row => ({ id: row.id, text: row.text, state: 'queued',
         ...(row.delivery === undefined ? {} : { status: S.chat.guestJournal.delivery[row.delivery] }),
-        guest: { turn: true, author: guestAuthorLabel(row.author), ...(phase === null ? {} : { private: isPrivate(row.seq) }), ...attachmentsOf(row.attachmentIds) } }));
+        guest: { turn: true, authorKind: row.author.kind, author: guestAuthorLabel(row.author), ...(phase === null ? {} : { private: isPrivate(row.seq) }), ...attachmentsOf(row.attachmentIds) } }));
     const outbox: OutboxPrompt[] = queue.filter(item => item.serverId === undefined || !rowsById.has(item.serverId)).map(item => ({
       id: item.id, text: item.text, failed: item.state === 'failed' || item.state === 'stale', flying: item.state === 'sending' || item.state === 'accepted', retrying: false,
       ...(item.state === 'stale' ? { reason: S.chat.guestJournal.stale } : {}),
@@ -367,7 +367,7 @@ export function useGuestChat({ bridge, sessionRef, visible, live }: { bridge: Pa
       const turn = parseGuestTurn(text);
       if (turn === null) return null;
       const row = rowsById.get(turn.id);
-      return { text: turn.text, guest: { turn: true,
+      return { text: turn.text, guest: { turn: true, authorKind: row?.author.kind ?? turn.author.kind,
         ...(row === undefined ? {} : { author: guestAuthorLabel(row.author), ...(phase === null ? {} : { private: isPrivate(row.seq) }) }),
         ...attachmentsOf(row?.attachmentIds ?? turn.attachmentIds) } };
     };
