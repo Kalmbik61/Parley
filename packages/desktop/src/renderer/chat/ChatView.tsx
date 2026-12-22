@@ -788,8 +788,8 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
             ) : null}
           </div>
         ) : <>
-        {guest === undefined ? null : <p data-testid="guest-chat-audience" role="status" className="border-t border-border px-4 pt-1.5 text-xs text-muted-foreground">{guest.audience}</p>}
         <Composer
+          {...(guest === undefined ? {} : { note: <p data-testid="guest-chat-audience" role="status" className="m-0 text-xs text-muted-foreground">{guest.audience}</p> })}
           history={history}
           source={suggestionSource}
           // Раунд гостевого чата приходит агенту JSON-ом: слэш-команда в нём не сработает.

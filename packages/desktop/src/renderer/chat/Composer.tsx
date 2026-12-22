@@ -31,6 +31,7 @@ import {
   useState,
   type ClipboardEvent,
   type KeyboardEvent,
+  type ReactNode,
   type SyntheticEvent,
 } from 'react';
 import { Paperclip, Square } from 'lucide-react';
@@ -55,6 +56,8 @@ import { useSuggestions, type SuggestionItem, type SuggestionSource } from './us
 const NO_HISTORY: readonly string[] = [];
 
 export interface ComposerProps {
+  /** Строка внутри блока поля, над полем: гостевая сессия пишет, кому уйдёт сообщение. */
+  note?: ReactNode;
   /** Ход идёт — кнопка «Queue». */
   busy: boolean;
   /** Вид показан: поле берёт фокус. */
@@ -101,6 +104,7 @@ export interface ComposerProps {
 }
 
 export function Composer({
+  note,
   busy,
   visible,
   text,
@@ -283,6 +287,7 @@ export function Composer({
       {...(cardOver ? { 'data-card-over': '' } : {})}
       className={`relative flex shrink-0 flex-col gap-2 border-t border-border px-4 pb-3 pt-2.5${cardOver ? ' ring-2 ring-inset ring-ring' : ''}`}
     >
+      {note}
       {open ? <SuggestionList items={items} selected={current} onSelect={setSelected} onAccept={accept} /> : null}
       {attachments.length === 0 ? null : (
         // Предел высоты: десятки брошенных файлов не должны вытеснить ленту — лишние прокручиваются.

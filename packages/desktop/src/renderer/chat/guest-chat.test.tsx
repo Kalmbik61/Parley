@@ -112,6 +112,7 @@ async function open(items: FeedItem[] = []): Promise<void> {
   render(<ChatView workKey={`${REF.projectPath} ${REF.workId}`} tab={{ kind: 'terminal', id: 't', sessionId: REF.sessionId, view: 'chat' }} sessionRef={REF}
     visible live bridge={bridge} sendDeps={{ bridge, session: () => null, openSession: () => undefined }} provider="claude" storedModel={null} storedEffort={null} />);
   await waitFor(() => expect(screen.getByTestId('guest-chat-audience').textContent).not.toBe('Sending is paused'));
+  expect(within(screen.getByTestId('chat-composer')).getByTestId('guest-chat-audience')).toBeTruthy();
   await waitFor(() => expect(useFeedStore.getState().feeds[KEY]?.status).toBe('ready'));
 }
 const field = (): HTMLTextAreaElement => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message to Claude' });
