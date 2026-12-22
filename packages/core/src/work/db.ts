@@ -627,6 +627,12 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   } },
   // 29: доступ к обычной сессии по ссылке: ссылка, вошедшие люди и их сообщения.
   { version: 29, up: (db) => db.exec(SCHEMA_SESSION_LINKS) },
+  // 30: гостевая сессия, ставшая обычной, сохраняет записи гостевого чата: строка помечена `retired`, и её не находят.
+  { version: 30, up: (db) => {
+    if (!db.prepare('PRAGMA table_info(guest_sessions)').all().some(row => row['name'] === 'retired')) {
+      db.exec('ALTER TABLE guest_sessions ADD COLUMN retired INTEGER NOT NULL DEFAULT 0');
+    }
+  } },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

@@ -6,17 +6,16 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   buildRoleCatalog, closeWorkDb, createPendingSession, createWork, findRunnerBinary, planLaunch, PROVIDERS,
-  readMap, resolveRoleChoice, roleId, sessionRole, updateMap, workPaths, type RoleCatalog, type WorkSession,
+  readMap, resolveRoleChoice, roleId, sessionRole, updateMap, type RoleCatalog, type WorkSession,
 } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claudeOutputs, claudeShell, claudeTools, FAKE_TOKEN, startClaudeLab, type ClaudeLab } from '../../test/claude-lab.js';
-import { connectRaw, hello, removeHome, tempHome, waitConnected, type TestClient } from '../../test/helpers.js';
+import { removeHome, type TestClient } from '../../test/helpers.js';
 import type { HostContext } from '../context.js';
-import { startHost, type RunningHost } from '../host.js';
+import { type RunningHost } from '../host.js';
 import { createHookServer, type HookRequest } from '../hooks/hook-server.js';
 import { createLog } from '../log.js';
-import { probeCliVersion } from '../providers/versions.js';
 import { OWN_TOKEN_FILE, prepareOwnSandboxRun, type OwnSandboxRun } from '../own-sandbox/run.js';
 import { createPtyManager } from '../pty/pty-manager.js';
 import { typeAndSubmit } from '../pty/type-and-submit.js';
@@ -253,110 +252,5 @@ describe.runIf(process.env.PARLEY_GUEST_CLI_LIVE === '1')('real guest Chat/PTy w
     expect(await readFile(path.join(run!.cwd, 'tracked.txt'), 'utf8')).toBe('initial\n');
     expect(JSON.stringify(lab.requests)).toContain('SYNTHETIC_NATIVE_ROLE');
     expect(JSON.stringify(lab.requests)).not.toContain('SYNTHETIC_WRONG_ROLE');
-  }, 60_000);
-
-  it.each(['SYNTHETIC_HOST_PRIVATE_PROMPT', ''])('uses the Host lifecycle with preparation %j and the real guest runtime', async prompt => {
-    const project = ref.projectPath;
-    const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-    const git = (...args: string[]) => exec('git', ['-C', project, '-c', 'user.name=Synthetic', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { env: gitEnv });
-    await git('init', '-q');
-    await writeFile(path.join(project, 'tracked.txt'), 'committed\n');
-    await git('add', 'tracked.txt'); await git('commit', '-qm', 'Synthetic base');
-    await writeFile(path.join(project, 'tracked.txt'), 'owner uncommitted\n');
-    hostHome = await tempHome();
-    let finished = false;
-    let hostRun: OwnSandboxRun | undefined;
-    let hostHookToken: string;
-    host = await startHost({ home: hostHome, probeVersion: async command => command === 'claude' ? probeCliVersion(command) : null,
-      ownSandbox: { gate, prepare: async given => {
-        hostHookToken = given.planEnv.PARLEY_HOOK_TOKEN!;
-        expect(hostHookToken).toBeTruthy();
-        expect(given.args.join(' ')).not.toContain(hostHookToken);
-        hostRun = await prepareOwnSandboxRun({ ...given, startProxy: lab.startProxy,
-          planEnv: { ...given.planEnv, NODE_EXTRA_CA_CERTS: lab.caFile }, extraRead: [...(given.extraRead ?? []), lab.caFile] });
-        return { ...hostRun, finish: async result => { const reason = await hostRun!.finish(result); finished = true; return reason; } };
-      } },
-    });
-    client = connectRaw(host.paths.socket);
-    await waitConnected(client.socket);
-    await hello(client, (await readFile(host.paths.token, 'utf8')).trim());
-    let nextId = 1000;
-    const call = async (method: string, params: object) => {
-      const id = ++nextId;
-      client!.send({ id, method, params });
-      for (;;) {
-        const response = await client!.next();
-        if (response.id !== id) continue;
-        if (response.error) throw new Error(JSON.stringify(response.error));
-        return response.result;
-      }
-    };
-    await call('providers.setAgentToken', { provider: 'claude', token: FAKE_TOKEN });
-    const hostWork = await createWork(project, { title: 'Synthetic Host guest' });
-    lab.script([{ call: 'AskUserQuestion', args: { questions: [{ question: 'SYNTHETIC_LOCAL_QUESTION', header: 'Synthetic', multiSelect: false,
-      options: [{ label: 'Proceed', description: 'Continue the synthetic test' }, { label: 'Wait', description: 'Pause the synthetic test' }] }] } },
-    claudeShell('printf SYNTHETIC_LOCAL_PERMISSION > local-permission.txt'), { text: 'SYNTHETIC_HOST_READY' }]);
-    const created = await call('guest.sessions.create', { projectPath: project, workId: hostWork.work.id, provider: 'claude',
-      role: { source: 'builtin', name: 'debugger' }, model: 'sonnet', effort: 'medium', label: 'Guest', prompt }) as { ref: SessionRef };
-    const actual = (await readMap(project, hostWork.work.id)).sessions.find(row => row.id === created.ref.sessionId)!;
-    expect(actual.lifecycle).toBe('active');
-    expect(await readFile(path.join(actual.workspace!.path, 'tracked.txt'), 'utf8')).toBe('committed\n');
-    expect(await readFile(path.join(project, 'tracked.txt'), 'utf8')).toBe('owner uncommitted\n');
-    const journal = path.join(workPaths(project, hostWork.work.id).events, `${created.ref.sessionId}.jsonl`);
-    let firstOwnerId: string | undefined;
-    if (prompt === '') {
-      await expect.poll(() => readFile(journal, 'utf8').catch(() => ''), { timeout: 10_000, interval: 50 }).toContain('"hook_event_name":"SessionStart"');
-      expect(await readFile(journal, 'utf8')).not.toContain('"hook_event_name":"UserPromptSubmit"');
-      expect(lab.requests).toHaveLength(0);
-      expect(await call('guest.chat.request', { ref: created.ref, message: { type: 'chat.history', afterSeq: 0, limit: 100 } }))
-        .toMatchObject({ type: 'chat.history', messages: [] });
-      const ack = await call('guest.chat.request', { ref: created.ref, message: { type: 'chat.send', clientMsgId: 'synthetic-first-owner',
-        text: 'SYNTHETIC_FIRST_OWNER_CHAT', attachmentIds: [] } }) as { type: string; id: string };
-      expect(ack).toMatchObject({ type: 'chat.ack', clientMsgId: 'synthetic-first-owner', id: expect.any(String) });
-      firstOwnerId = ack.id;
-    }
-    await expect.poll(() => lab.requests.length, { timeout: 10_000, interval: 50 }).toBe(1);
-    const pendingCard = async (kind: string) => {
-      const snapshot = await call('feed.snapshot', { ref: created.ref }) as { items: Array<{ kind: string; state?: string; cardId?: string }> };
-      return snapshot.items.find(item => item.kind === kind && item.state === 'pending')?.cardId;
-    };
-    let question: string | undefined;
-    await expect.poll(async () => { question = await pendingCard('question'); return question; }, { timeout: 10_000 }).toBeTypeOf('string');
-    expect(await call('feed.decide', { ref: created.ref, cardId: question, decision: { kind: 'question', answers: { SYNTHETIC_LOCAL_QUESTION: 'Proceed' } } })).toMatchObject({ applied: true });
-    let permission: string | undefined;
-    await expect.poll(async () => { permission = await pendingCard('permission'); return permission; }, { timeout: 10_000 }).toBeTypeOf('string');
-    expect(await call('feed.decide', { ref: created.ref, cardId: permission, decision: { kind: 'permission', behavior: 'allow' } })).toMatchObject({ applied: true });
-    await expect.poll(() => readFile(journal, 'utf8').catch(() => ''), { timeout: 10_000, interval: 50 }).toContain('"hook_event_name":"Stop"');
-    const events = (await readFile(journal, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-    const submit = events.find(event => event.hook_event_name === 'UserPromptSubmit');
-    const stop = events.find(event => event.hook_event_name === 'Stop');
-    expect(submit).toMatchObject({ prompt: expect.stringContaining(prompt || 'SYNTHETIC_FIRST_OWNER_CHAT'), prompt_id: expect.any(String) });
-    expect(stop.prompt_id).toBe(submit.prompt_id);
-    expect(JSON.stringify(events)).not.toContain(hostHookToken!);
-    expect(JSON.stringify(lab.requests)).not.toContain(hostHookToken!);
-    if (prompt === '') {
-      expect(events.filter(event => event.hook_event_name === 'UserPromptSubmit')).toHaveLength(1);
-      expect(events.filter(event => event.hook_event_name === 'Stop')).toHaveLength(1);
-      expect(JSON.parse(submit.prompt)).toEqual({ type: 'parley.guest.turn', id: firstOwnerId,
-        author: { kind: 'owner', name: 'Owner' }, text: 'SYNTHETIC_FIRST_OWNER_CHAT', attachmentIds: [] });
-      expect(JSON.stringify(lab.requests[0]!.messages)).toContain(JSON.stringify(submit.prompt).slice(1, -1));
-      await expect.poll(() => call('guest.chat.request', { ref: created.ref, message: { type: 'chat.history', afterSeq: 0, limit: 100 } }), { timeout: 10_000 })
-        .toMatchObject({ type: 'chat.history', messages: [
-          { id: firstOwnerId, author: { kind: 'owner', name: 'Owner' }, text: 'SYNTHETIC_FIRST_OWNER_CHAT', delivery: 'done' },
-          { author: { kind: 'agent', name: 'Guest' }, text: 'SYNTHETIC_HOST_READY', replyTo: firstOwnerId },
-        ] });
-    }
-    expect(await readFile(path.join(actual.workspace!.path, 'local-permission.txt'), 'utf8')).toBe('SYNTHETIC_LOCAL_PERMISSION');
-    expect(claudeOutputs(lab.requests)).toContain('Proceed');
-    expect(await readFile(host.paths.log, 'utf8')).not.toContain('first turn hold:');
-    await expect(call('sessions.setMode', { ref: created.ref, mode: 'plan' })).rejects.toThrow(/guest/i);
-    await expect(call('sessions.setEffort', { ref: created.ref, effort: 'high' })).rejects.toThrow(/guest/i);
-    await expect(call('sessions.setModel', { ref: created.ref, model: 'opus' })).rejects.toThrow(/guest/i);
-    await expect(call('sessions.switchAgent', { ref: created.ref, requestId: '00000000-0000-4000-8000-000000000001', provider: 'codex' })).rejects.toThrow(/guest/i);
-    await call('sessions.stop', { ref: created.ref });
-    await expect(call('sessions.resume', { ref: created.ref })).rejects.toThrow(/guest/i);
-    await host.context.shutdown('test'); host = undefined;
-    expect(finished).toBe(true);
-    await expect(readFile(path.join(hostRun!.attempt, OWN_TOKEN_FILE))).rejects.toThrow();
   }, 60_000);
 });

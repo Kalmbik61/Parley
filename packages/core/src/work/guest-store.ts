@@ -101,14 +101,14 @@ export function registerPreparedGuestSession(target: GuestSessionTarget, recover
 
 /** Full owner ref resolves only an explicitly prepared current instance. */
 export function findGuestSession(target: GuestSessionTarget): GuestSessionRef | null {
-  const row = workDb().prepare('SELECT instance_id FROM guest_sessions WHERE project_path = ? AND work_id = ? AND session_id = ?')
+  const row = workDb().prepare('SELECT instance_id FROM guest_sessions WHERE project_path = ? AND work_id = ? AND session_id = ? AND retired = 0')
     .get(target.projectPath, target.workId, target.sessionId);
   return row ? { ...target, instanceId: String(row['instance_id']) } : null;
 }
 
 export function findGuestAdmission(admissionId: string, generation: number): { ref: GuestSessionRef; admission: GuestAdmission } | null {
   const row = workDb().prepare(`SELECT a.*, s.project_path, s.work_id, s.session_id FROM guest_admissions a
-    JOIN guest_sessions s USING(instance_id) WHERE a.admission_id = ? AND a.generation = ?`).get(admissionId, generation);
+    JOIN guest_sessions s USING(instance_id) WHERE a.admission_id = ? AND a.generation = ? AND s.retired = 0`).get(admissionId, generation);
   if (!row) return null;
   return { ref: { projectPath: String(row['project_path']), workId: String(row['work_id']), sessionId: String(row['session_id']), instanceId: String(row['instance_id']) },
     admission: admission(row as unknown as AdmissionRow) };

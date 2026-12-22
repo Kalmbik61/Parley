@@ -5,7 +5,6 @@ import { RoleChoiceError, startsShellLine } from '@parley/core';
 import {
   GUEST_FEATURE,
   guestBridgeHelloSchema,
-  guestOwnerMethodSchemas,
   linkBridgeMethodSchemas,
   linkOwnerMethodSchemas,
   COMPACT_WORKS_FEATURE,
@@ -35,7 +34,7 @@ import {
 import { createClient } from './client.js';
 import type { Client } from './client.js';
 import type { AnyHandler, AnyNotificationHandler, HostContext, RequestInfo } from './context.js';
-import { handleGuestMessage } from './methods/guest.js';
+import { GUEST_OWNER_METHODS, handleGuestMessage } from './methods/guest.js';
 import type { GuestAccess } from './guest/access.js';
 import { handleLinkMessage } from './methods/link.js';
 import type { LinkAccess } from './link/access.js';
@@ -398,7 +397,7 @@ function handleHello(
       pid: process.pid,
       methods: remote
         ? methods.filter((name) => name === 'hello' || remoteMethodOpen(name, options) || REMOTE_NOTIFICATION_SET.has(name))
-        : [...methods, ...(options.guestAccess ? Object.keys(guestOwnerMethodSchemas) : []), ...(options.linkAccess ? Object.keys(linkOwnerMethodSchemas) : [])].sort(),
+        : [...methods, ...(options.guestAccess ? GUEST_OWNER_METHODS : []), ...(options.linkAccess ? Object.keys(linkOwnerMethodSchemas) : [])].sort(),
       features: remote ? [...HOST_FEATURES, ...(options.linkAccess ? [GUEST_FEATURE] : [])] : [
         ...HOST_FEATURES,
         ...(options.linkAccess ? [GUEST_FEATURE] : []),

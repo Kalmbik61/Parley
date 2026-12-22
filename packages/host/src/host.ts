@@ -91,7 +91,7 @@ import { createGuestConversation } from './guest/conversation.js';
 import { createGuestActivity } from './guest/activity.js';
 import { createGuestLifecycle, guestCopyPath } from './guest/lifecycle.js';
 import { recoverPreparedGuestSessions } from './guest/session.js';
-import { createGuestStore, findGuestSession, isGuestSession, isTrustedGuest as isTrustedGuestSession } from '@parley/core';
+import { createGuestStore, findGuestSession, isGuestSession, isTrustedGuest as isTrustedGuestSession, retireGuestSessions } from '@parley/core';
 import { guestPtyWriter } from './pty/pty-manager.js';
 import { createHostServer } from './server.js';
 import { HostError } from './errors.js';
@@ -412,6 +412,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   //     автозапуска сессий — ни клиент, ни наблюдатель ещё не держат старый путь, `works.create` не успеет записать в
   //     каталог, который сейчас переименуется, а служба работ первым же чтением увидит уже переехавшие карты.
   const migration = await migrateStorage(log);
+  // Guest sessions gave way to session links: what the saved ones become, before anything reads the maps.
+  // A failure leaves a session as it was and the next start tries again.
+  if (migration.unreadable === null) {
+    try { retireGuestSessions(); }
+    catch (error) { log.error('guest sessions were not all upgraded', { error: String(error) }); }
+  }
   // Хранилища помощника, уведомлений и голоса берут базу при создании. Базу, которую не поднять до текущей схемы
   // (причина уже в журнале, работы окно покажет как нечитаемые), они получают в памяти: старт хоста она не роняет.
   const sideDb = ((): ReturnType<typeof workDb> => {

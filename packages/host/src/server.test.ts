@@ -30,6 +30,7 @@ import { createHostServer, SLOW_REQUEST_MS } from './server.js';
 import { HostError } from './errors.js';
 import type { HostContext } from './context.js';
 import type { Client } from './client.js';
+import { GUEST_OWNER_METHODS } from './methods/guest.js';
 
 let hosts: RunningHost[] = [];
 let homes: string[] = [];
@@ -85,7 +86,15 @@ describe('рукопожатие', () => {
     try {
       const response = await hello(client, token, { client: 'desktop', features: ['guest-sessions-v1'] });
       expect(response.result).toMatchObject({ features: expect.arrayContaining(['guest-sessions-v1']),
-        methods: expect.arrayContaining(Object.keys(guestOwnerMethodSchemas)) });
+        methods: expect.arrayContaining([...GUEST_OWNER_METHODS]) });
+      // Guest sessions gave way to session links: the rest is neither offered nor served.
+      const { methods } = response.result as { methods: string[] };
+      for (const method of Object.keys(guestOwnerMethodSchemas).filter(name => !GUEST_OWNER_METHODS.includes(name))) {
+        expect(methods).not.toContain(method);
+        client.send({ id: 2, method, params: {} });
+        expect((await client.next()).error).toMatchObject({ code: 'unknown_method' });
+      }
+      expect(methods).not.toContain('guest.sessions.create');
     } finally { client.close(); }
   });
 
@@ -294,7 +303,7 @@ describe('уведомления', () => {
 });
 
 /** Хост больше не объявляет снятые методы: настройки Kimi через ACP и чат Grok. */
-const protocolMethods = (): string[] => [...Object.keys(METHODS), ...Object.keys(NOTIFICATIONS), ...Object.keys(guestOwnerMethodSchemas), ...Object.keys(linkOwnerMethodSchemas)]
+const protocolMethods = (): string[] => [...Object.keys(METHODS), ...Object.keys(NOTIFICATIONS), ...GUEST_OWNER_METHODS, ...Object.keys(linkOwnerMethodSchemas)]
   .filter((name) => name !== 'kimi.getState' && name !== 'kimi.setConfig' && !name.startsWith('grok.'))
   .sort();
 

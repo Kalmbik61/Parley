@@ -1202,6 +1202,7 @@ export type {
   CardText, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchText, DispatchTrigger, RunObservation, RunVerdict, StartGate,
 } from './work/board-dispatch.js';
 
+export { retireGuestSessions } from './work/guest-retire.js';
 export { createGuestStore, registerPreparedGuestSession, findGuestSession, findGuestAdmission, listBoundGuestRoutes } from './work/guest-store.js';
 export {
   createSessionLink, findSessionLink, liveSessionLink, listSessionLinks, updateSessionLink, closeSessionLink, endStaleSessionLinks,
