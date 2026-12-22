@@ -133,6 +133,8 @@ export const guestUnregisterFrame = z.strictObject({
   v: z.literal(1), t: z.literal('guest.unregister'), requestId: guestOpaqueIdSchema, route: routeIdSchema,
 });
 export const guestHostFrame = z.union([guestRegisterFrame, guestUnregisterFrame]);
+/** The Bridge does not take this `incoming` guest: its place at Relay is free at once, not after the wait for `accept`. */
+export const guestRefuseFrame = z.strictObject({ v: z.literal(1), t: z.literal('guest.refuse'), stream: streamSchema });
 export const guestRegisteredFrame = z.strictObject({
   v: z.literal(1), t: z.literal('guest.registered'), requestId: guestOpaqueIdSchema, route: routeIdSchema,
 });

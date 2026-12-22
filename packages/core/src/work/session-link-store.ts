@@ -2,7 +2,7 @@
  * A link to an ordinary session: who has entered by it, what they may do, and their messages waiting for the agent.
  * Host only. The link secret is never here: the Bridge derives it from its own key and the link id.
  */
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { SQLInputValue } from 'node:sqlite';
 import { workDb } from './db.js';
 import { isGuestSession } from './guest-session.js';
@@ -35,7 +35,7 @@ export const LINK_NAME_MAX = 64;
 const LINK_MAX_QUEUED = 100;
 const TEXT_MAX_BYTES = 16 * 1024;
 
-interface LinkRow { link_id: string; route_id: string; project_path: string; work_id: string; session_id: string; rights: LinkRights; max_people: number; expires_at: number; visible_from: string | null; browser: string | null; web_origin: string; access_epoch: string; state: 'on' | 'off' }
+interface LinkRow { link_id: string; route_id: string; project_path: string; work_id: string; session_id: string; rights: LinkRights; max_people: number; expires_at: number; visible_from: string | null; browser: string | null; web_origin: string; access_epoch: string; address_hash: string | null; state: 'on' | 'off' }
 interface PersonRow { person_id: string; link_id: string; guest_key: string; name: string; rights: LinkRights; state: 'in' | 'removed'; joined_at: number }
 interface MessageRow { id: string; link_id: string; person_id: string; name: string; text: string; attachment_ids: string; state: LinkMessageState; at: number }
 
@@ -140,6 +140,12 @@ export function updateSessionLink(linkId: string, change: { [K in 'rights' | 'ma
     run('UPDATE session_links SET rights = ?, max_people = ?, expires_at = ? WHERE link_id = ?', link.rights, link.maxPeople, link.expiresAt, linkId);
     return link;
   });
+}
+/** The first address of a link is its only one, kept as a hash. `false` — this one is another: people hold a dead address. */
+export function keepLinkAddress(linkId: string, url: string): boolean {
+  const hash = createHash('sha256').update(url).digest('base64url');
+  run('UPDATE session_links SET address_hash = ? WHERE link_id = ? AND address_hash IS NULL', hash, linkId);
+  return linkRow(linkId)?.address_hash === hash;
 }
 export function closeSessionLink(linkId: string): void {
   const row = linkRow(linkId);

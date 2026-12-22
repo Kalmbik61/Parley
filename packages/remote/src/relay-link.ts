@@ -67,6 +67,8 @@ export interface RelayLink {
   reconnect(): void;
   /** Opens `/v1/accept` for a stream and sends `accept`; the relay splices it with the phone. */
   accept(stream: string): WebSocket;
+  /** Turns away a guest that waits for `accept`. */
+  refuseGuest(stream: string): void;
 }
 
 const parse = (data: RawData, isBinary: boolean): unknown => {
@@ -301,6 +303,7 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
       for (const request of guestRequests.values()) if (request.route === route) request.finish(false);
       return guestRequest(route, { t: 'guest.unregister' }, 'guest.unregistered');
     },
+    refuseGuest(stream) { void sendJson({ v: 1, t: 'guest.refuse', stream }); },
     get state() {
       return state;
     },

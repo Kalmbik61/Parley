@@ -30,6 +30,7 @@ type Access = Pick<
   | 'registerGuest'
   | 'unregisterGuest'
   | 'acceptGuest'
+  | 'refuseGuest'
 >;
 export interface SessionLinkBridgeOptions {
   retryMs?: number;
@@ -169,11 +170,12 @@ export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }
   const handleIncoming = ({ stream, route: routeId }: { stream: string; route: string }) => {
     const route = routes.get(routeId);
     if (!route || !current(route) || sockets.size >= MAX_IN_FLIGHT
-      || [...sockets.values()].filter(socket => socket.routeId === routeId && socket.guestKey === undefined).length >= MAX_ENTERING) return;
+      || [...sockets.values()].filter(socket => socket.routeId === routeId && socket.guestKey === undefined).length >= MAX_ENTERING) { access.refuseGuest(stream); return; }
     let socket: WebSocket;
     try {
       socket = access.acceptGuest(stream);
     } catch {
+      access.refuseGuest(stream);
       return;
     }
     const entry: { routeId: string; guestKey?: string; drop(ended?: Ended): void } = { routeId, drop: ended => stop(ended) };

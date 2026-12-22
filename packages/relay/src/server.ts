@@ -6,6 +6,7 @@ import {
   connectFrame,
   hostFrame,
   guestHostFrame,
+  guestRefuseFrame,
   guestRouteSeed,
   guestConnectFrame,
   guestOpaqueIdSchema,
@@ -200,6 +201,15 @@ export function createRelay(opts: RelayOptions): Relay {
         if (!registry.registerGuest(host, f.route, f.expiresAt, f.webOrigin, now())) return reject('capacity');
         sendJson(ws, { v: 1, t: 'guest.registered', requestId: f.requestId, route: f.route });
         return;
+      }
+      const refused = guestRefuseFrame.safeParse(json);
+      if (host && refused.success) {
+        const waiting = host.pending.get(refused.data.stream);
+        if (!waiting?.guest) return;
+        host.pending.delete(refused.data.stream);
+        clearTimeout(waiting.timer);
+        waiting.guest.clients.delete(waiting.phone);
+        return fail(waiting.phone, 'rate_limited');
       }
       const parsed = hostFrame.safeParse(json);
       if (!parsed.success) return fail(ws, 'bad_request');

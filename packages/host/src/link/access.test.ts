@@ -20,6 +20,7 @@ let events: Sent[];
 let relayWorks: boolean;
 
 const SECRET = 'synthetic-secret';
+let secret: string;
 const key = (byte: number) => Buffer.alloc(32, byte).toString('base64url');
 const settings = (value: object) => writeFile(path.join(root, 'home', 'desktop', 'ui.json'), JSON.stringify(value));
 const newBridge = (): Client => {
@@ -31,7 +32,7 @@ const newBridge = (): Client => {
   } };
   return client;
 };
-const opened = (data: Sent['data'], sender = bridge) => access.bridge('link.route.opened', { requestId: data.requestId, linkId: data.linkId, url: `https://guest.example.test/#${SECRET}` }, sender);
+const opened = (data: Sent['data'], sender = bridge) => access.bridge('link.route.opened', { requestId: data.requestId, linkId: data.linkId, url: `https://guest.example.test/#${secret}` }, sender);
 /** A Host and a Bridge started again over the same database. */
 async function start(options: LinkAccessOptions = {}) {
   access?.stop();
@@ -57,6 +58,7 @@ beforeEach(async () => {
   await settings({ remoteAccess: true, remoteAccessEpoch: 'one' });
   ref = await newSession();
   events = [];
+  secret = SECRET;
   relayWorks = true;
   await start();
 });
@@ -129,6 +131,17 @@ it('ends a link whose address changed: people hold a dead one', async () => {
   await access.bridge('link.route.opened', { requestId: routes[0]!.requestId, linkId: link.linkId, url: 'https://guest.example.test/#another' }, bridge);
   expect(await status()).toEqual({ state: 'none' });
   expect(events.at(-1)).toEqual({ event: 'link.route.close', data: { linkId: link.linkId } });
+});
+
+it('ends such a link also when the address changed while Host was not running', async () => {
+  const link = await create();
+  await enter(link.linkId);
+  access.detach(bridge);
+  closeWorkDb();
+  secret = 'another-secret';
+  await start();
+  expect(await status()).toEqual({ state: 'none' });
+  expect(await check(link.linkId)).toMatchObject({ ok: false });
 });
 
 it('works after a restart with the same people, and never stores the address', async () => {

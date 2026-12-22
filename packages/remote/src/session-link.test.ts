@@ -31,10 +31,10 @@ const history: GuestClientMessage = { type: 'chat.history', afterSeq: 0, limit: 
 const empty: GuestServerMessage = { type: 'chat.history', messages: [], nextSeq: 0, hasMore: false };
 
 /** A real Relay, Bridge and guest; Host is a stand-in that counts places the way the store does. */
-async function fixture(options: { browser?: GuestBrowserBus; active?: boolean; places?: number; application?: (message: GuestClientMessage, guestKey: string) => Promise<GuestServerMessage> } = {}) {
+async function fixture(options: { browser?: GuestBrowserBus; active?: boolean; places?: number; perAddress?: number; application?: (message: GuestClientMessage, guestKey: string) => Promise<GuestServerMessage> } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'session-link-'));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
-  const relay = createRelay({ store: new Store(null), guest: { mode: 'external', origins: ['https://guest.example'] }, log: () => {} });
+  const relay = createRelay({ store: new Store(null), guest: { mode: 'external', origins: ['https://guest.example'] }, log: () => {}, ...(options.perAddress ? { maxConnectionsPerIp: options.perAddress } : {}) });
   await new Promise<void>((resolve) => relay.server.listen(0, '127.0.0.1', resolve));
   cleanup.push(() => relay.close());
   const address = `127.0.0.1:${(relay.server.address() as AddressInfo).port}`;
@@ -142,7 +142,7 @@ it('gives Host an address with the secret in the fragment, after the Relay took 
   const bridge = createSessionLinkBridge({
     host: { status: 'online', subscribe: () => () => {}, call: async (method: string, params: unknown) => { calls.push({ method, params }); return { ok: true }; } },
     access: { keys: () => keys, relay: 'relay.example', relayState: 'connected', guestSupport: 'supported', registerGuest: () => new Promise<boolean>(resolve => { accept = resolve; }),
-      unregisterGuest: async () => true, acceptGuest: () => { throw new Error('unused'); } },
+      unregisterGuest: async () => true, acceptGuest: () => { throw new Error('unused'); }, refuseGuest: () => {} },
   });
   const pending = bridge.handleEvent('link.route.open', route);
   expect(calls).toEqual([]);
@@ -301,7 +301,7 @@ it('repeats a report Host did not answer in time, and asks again for its links',
       return { ok: true };
     } },
     access: { keys: () => keys, relay: 'relay.example', relayState: 'connected', guestSupport: 'supported', registerGuest: register, unregisterGuest: async () => true,
-      acceptGuest: () => { throw new Error('unused'); } },
+      acceptGuest: () => { throw new Error('unused'); }, refuseGuest: () => {} },
   });
   await manager.sync();
   await vi.waitFor(() => expect([statuses, opened]).toEqual([2, 2]));
@@ -316,7 +316,7 @@ it('waits for the Relay to take a route before removing it', async () => {
   const manager = createSessionLinkBridge({
     host: { status: 'online', subscribe: () => () => {}, call: async () => ({ ok: true }) },
     access: { keys: () => keys, relay: 'relay.example', relayState: 'connected', guestSupport: 'supported', registerGuest: () => new Promise<boolean>(resolve => { acknowledge = resolve; }),
-      unregisterGuest, acceptGuest: () => { throw new Error('unused'); } },
+      unregisterGuest, acceptGuest: () => { throw new Error('unused'); }, refuseGuest: () => {} },
   });
   const opening = manager.handleEvent('link.route.open', route);
   manager.invalidate();
@@ -613,18 +613,16 @@ it('does not drop a large continuous input frame: a full queue closes the socket
 });
 
 it('leaves the other links a way in when silent connections pile up on one', async () => {
-  const keys = newBridgeKeys();
-  const acceptGuest = vi.fn(() => ({ readyState: 1, on() {}, once() {}, off() {}, send() {}, close() {}, terminate() {} }) as unknown as WebSocket);
-  const manager = createSessionLinkBridge({
-    host: { status: 'online', subscribe: () => () => {}, call: async () => ({ ok: true }) },
-    access: { keys: () => keys, relay: 'relay.example', relayState: 'connected', guestSupport: 'supported', registerGuest: async () => true, unregisterGuest: async () => true, acceptGuest },
-  });
-  const other = { ...route, routeId: b64urlEncode(new Uint8Array(16).fill(8)), linkId: 'other' };
-  await manager.handleEvent('link.route.open', route);
-  await manager.handleEvent('link.route.open', other);
-  for (let i = 0; i < 12; i += 1) manager.handleIncoming({ stream: `s${i}`, route: guestRoute(keys.routeId, route.routeId) });
-  expect(acceptGuest).toHaveBeenCalledTimes(8);
-  manager.handleIncoming({ stream: 'next', route: guestRoute(keys.routeId, other.routeId) });
-  expect(acceptGuest).toHaveBeenCalledTimes(9);
-  manager.close();
+  const f = await fixture({ perAddress: 128 });
+  await f.manager.handleEvent('link.route.open', { ...route, routeId: b64urlEncode(new Uint8Array(16).fill(8)), linkId: 'other' });
+  const other = consumeLink({ href: f.url(), origin: route.webOrigin, replaceUrl() {} }, route.webOrigin);
+  const knock = async (routeId: string) => {
+    const link = RelayLink.open(f.platform, `wss://${f.invitation.relay}`, { v: 1, t: 'guest.connect', route: routeId });
+    cleanup.push(async () => link.close());
+    return link.ready.then(() => 'ready', () => 'refused');
+  };
+  // As many as Relay lets one Mac have at once, as if from several networks.
+  const answers = await Promise.all(Array.from({ length: 16 }, () => knock(f.invitation.routeId)));
+  expect(answers.filter(answer => answer === 'ready')).toHaveLength(8);
+  expect(await knock(other.routeId)).toBe('ready');
 });

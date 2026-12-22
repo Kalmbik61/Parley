@@ -50,6 +50,7 @@ export interface RemoteAccess {
   registerGuest(route: RelayGuestRoute): Promise<boolean>;
   unregisterGuest(route: string): Promise<boolean>;
   acceptGuest(stream: string): import('ws').WebSocket;
+  refuseGuest(stream: string): void;
   /** Адрес relay сейчас (`host[:port]`); `null` — не настроен. */
   readonly relay: string | null;
   /** Новый адрес relay без перезапуска: ожидающий паринг прерывается, связь со старым закрывается, с новым — открывается. */
@@ -229,6 +230,7 @@ export async function openRemoteAccess(options: RemoteAccessOptions): Promise<Re
     registerGuest: route => link?.registerGuest(route) ?? Promise.resolve(false),
     unregisterGuest: route => link?.unregisterGuest(route) ?? Promise.resolve(false),
     acceptGuest(stream) { if (!link || link.state !== 'connected' || link.guestSupport !== 'supported') throw new Error('guest unavailable'); return link.accept(stream); },
+    refuseGuest: stream => link?.refuseGuest(stream),
     sessions,
     setSessionHandler: (handler) => sessions.setHandler(handler),
     devices,

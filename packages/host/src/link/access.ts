@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
-  closeSessionLink, createSessionLink, endStaleSessionLinks, enterSessionLink, findSessionLink, linkPeople, linkPerson, listSessionLinks, liveSessionLink,
+  closeSessionLink, createSessionLink, endStaleSessionLinks, enterSessionLink, findSessionLink, keepLinkAddress, linkPeople, linkPerson, listSessionLinks, liveSessionLink,
   parleyHome, removeLinkPerson, SessionLinkError, setLinkPersonRights, updateSessionLink,
 } from '@parley/core';
 import type { LinkErrorCode, LinkPerson, ShareLink } from '@parley/core';
@@ -58,8 +58,6 @@ export function createLinkAccess(options: LinkAccessOptions = {}) {
   let relay: 'unknown' | 'ready' | 'unsupported' = 'unknown';
   /** Addresses the Bridge reported on this connection; they hold the link secret and stay in memory. */
   const addresses = new Map<string, string>();
-  /** The address each link was first given in this run of Host; a reconnect of the Bridge keeps it. */
-  const given = new Map<string, string>();
   const asked = new Map<string, string>();
   const waiting = new Map<string, (url: string | null) => void>();
   const peers = new Map<string, { linkId: string; guestKey: string; channelId: string; grant?: GuestBrowserGrant }>();
@@ -80,7 +78,6 @@ export function createLinkAccess(options: LinkAccessOptions = {}) {
   const end = (link: ShareLink, outcome: string) => {
     const { linkId } = link;
     addresses.delete(linkId);
-    given.delete(linkId);
     for (const [requestId, id] of asked) if (id === linkId) asked.delete(requestId);
     for (const [personId, peer] of peers) if (peer.linkId === linkId) peers.delete(personId);
     waiting.get(linkId)?.(null);
@@ -173,13 +170,12 @@ export function createLinkAccess(options: LinkAccessOptions = {}) {
     'link.route.opened': ({ requestId, linkId, url }) => {
       if (asked.get(requestId) !== linkId || new URL(url).origin !== current(linkId)?.webOrigin) throw conflict('unavailable');
       // The keys of remote access were reset, or it moved to another Relay: the address people hold is dead, and so are their places.
-      if ((given.get(linkId) ?? url) !== url) {
+      if (!keepLinkAddress(linkId, url)) {
         const link = current(linkId)!;
         closeSessionLink(linkId);
         end(link, 'address-changed');
         return { ok: true };
       }
-      given.set(linkId, url);
       addresses.set(linkId, url);
       waiting.get(linkId)?.(url);
       return { ok: true };

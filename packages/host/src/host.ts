@@ -85,7 +85,7 @@ import type { Handler, HostContext, RequestInfo } from './context.js';
 import { createGuestAccess } from './guest/access.js';
 import { createLinkAccess, remoteAccessEpoch } from './link/access.js';
 import { createLinkConversation } from './link/conversation.js';
-import { trustedSecrets } from './guest/trusted-secrets.js';
+import { conversationKeys } from './link/secrets.js';
 import { createGuestPreview } from './guest/preview.js';
 import { createGuestConversation } from './guest/conversation.js';
 import { createGuestActivity } from './guest/activity.js';
@@ -2185,13 +2185,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
     starting: ref => sessionsService.starting(ref) || storedSession(ref, session => session.queued != null) === true,
     secrets: async ref => {
-      const provider = storedSession(ref, session => session.provider);
-      const entry = provider === undefined ? undefined : (await loadProviders())[provider];
-      if (entry === undefined) throw new Error('unknown provider');
-      const key = await secretOf(entry);
-      if (key === null && entry.runner.secret !== undefined && entry.runner.keyOptional !== true) throw new Error('launch key unavailable');
+      const session = storedSession(ref, ({ provider, previousAgents }) => ({ provider, ...(previousAgents ? { previousAgents } : {}) }));
+      if (session === undefined) throw new Error('unknown session');
       // The running process may hold a key changed since, and always holds the tokens made for it.
-      return [...trustedSecrets(providerLaunchEnv(entry, process.env, {}, key)), ...sessionsService.launchSecrets(ref)];
+      return [...await conversationKeys(session, await loadProviders(), secretOf), ...sessionsService.launchSecrets(ref)];
     },
     accessEpoch: () => remoteAccessEpoch(options.home ?? parleyHome()),
     session: promptSession,
