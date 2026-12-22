@@ -7,7 +7,7 @@ import { checkHealth, isPublicIPv4, nodeHealthFetcher, verifyGuestHealth } from 
 it('the Node transport keeps guest version headers without relaxing TLS', async () => {
   const discard = vi.fn();
   const get = vi.spyOn(https, 'get').mockImplementation((_url, _options, respond) => {
-    respond?.({ statusCode: 200, headers: { 'x-parley-guest-mode': 'hosted', 'x-parley-guest-protocol': '1', 'x-parley-guest-client': '1' }, resume: () => undefined, destroy: discard } as unknown as IncomingMessage);
+    respond?.({ statusCode: 200, headers: { 'x-parley-guest-mode': 'hosted', 'x-parley-guest-protocol': '2', 'x-parley-guest-client': '1' }, resume: () => undefined, destroy: discard } as unknown as IncomingMessage);
     return new EventEmitter() as ClientRequest;
   });
   try {
@@ -33,15 +33,15 @@ describe('guest version checks', () => {
     expect(await check('off', { 'X-Parley-Guest-Mode': 'off' })).toEqual({ ok: true });
   });
   it('accepts compatible hosted and external versions', async () => {
-    expect(await check('hosted', { 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '1', 'X-Parley-Guest-Client': '1' })).toEqual({ ok: true });
-    expect(await check('external', { 'X-Parley-Guest-Mode': 'external', 'X-Parley-Guest-Protocol': '1' })).toEqual({ ok: true });
+    expect(await check('hosted', { 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '2', 'X-Parley-Guest-Client': '1' })).toEqual({ ok: true });
+    expect(await check('external', { 'X-Parley-Guest-Mode': 'external', 'X-Parley-Guest-Protocol': '2' })).toEqual({ ok: true });
   });
   it.each([
     ['hosted', undefined],
     ['external', undefined],
-    ['hosted', { 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '2', 'X-Parley-Guest-Client': '1' }],
-    ['hosted', { 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '1' }],
-    ['external', { 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '1', 'X-Parley-Guest-Client': '1' }],
+    ['hosted', { 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '3', 'X-Parley-Guest-Client': '1' }],
+    ['hosted', { 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '2' }],
+    ['external', { 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '2', 'X-Parley-Guest-Client': '1' }],
     ['off', { 'X-Parley-Guest-Mode': 'hosted' }],
     ['off', { 'X-Parley-Guest-Mode': 'future-secret-value' }],
   ] as const)('warns about incompatible %s without breaking phone health', async (mode, headers) => {
@@ -52,7 +52,7 @@ describe('guest version checks', () => {
 });
 
 describe('hosted document behind a proxy', () => {
-  const headers = new Headers({ 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '1', 'X-Parley-Guest-Client': '1' });
+  const headers = new Headers({ 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '2', 'X-Parley-Guest-Client': '1' });
   it.each([
     ['missing root', 404, null],
     ['a foreign HTML page', 200, null],
@@ -77,7 +77,7 @@ describe('hosted document behind a proxy', () => {
     expect(fetcher.mock.calls).toEqual([['https://relay.example.com/v1/health', { credentials: 'omit', redirect: 'manual' }], ['https://relay.example.com/', { credentials: 'omit', redirect: 'manual' }]]);
   });
   it.each(['off', 'external'] as const)('does not request a document for %s', async (guestMode) => {
-    const fetcher = vi.fn(async () => ({ status: 200, headers: new Headers({ 'X-Parley-Guest-Mode': guestMode, 'X-Parley-Guest-Protocol': '1' }) }));
+    const fetcher = vi.fn(async () => ({ status: 200, headers: new Headers({ 'X-Parley-Guest-Mode': guestMode, 'X-Parley-Guest-Protocol': '2' }) }));
     expect(await checkHealth('relay.example.com', { guestMode, attempts: 1, fetcher })).toEqual({ ok: true });
     expect(fetcher.mock.calls).toEqual([['https://relay.example.com/v1/health', { credentials: 'omit', redirect: 'manual' }]]);
   });
@@ -178,7 +178,7 @@ describe('verifyGuestHealth', () => {
   const init = { credentials: 'omit', redirect: 'manual' };
   const healthHeaders = (mode: string, extra: Record<string, string> = {}) => new Headers({
     'X-Parley-Guest-Mode': mode,
-    ...(mode !== 'off' ? { 'X-Parley-Guest-Protocol': '1' } : {}),
+    ...(mode !== 'off' ? { 'X-Parley-Guest-Protocol': '2' } : {}),
     ...(mode === 'hosted' ? { 'X-Parley-Guest-Client': '1' } : {}),
     ...extra,
   });
@@ -203,7 +203,7 @@ describe('verifyGuestHealth', () => {
 
   it.each([
     ['old health without guest headers', 200, new Headers()],
-    ['a newer protocol', 200, healthHeaders('hosted', { 'X-Parley-Guest-Protocol': '2' })],
+    ['a newer protocol', 200, healthHeaders('hosted', { 'X-Parley-Guest-Protocol': '3' })],
     ['an unexpected guest mode', 200, healthHeaders('future-mode')],
     ['a non-200 health', 503, new Headers()],
   ] as const)('reports unknown for %s', async (_reason, status, headers) => {

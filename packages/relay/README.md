@@ -149,7 +149,7 @@ Header names are case-insensitive.
 | Header | Expected value |
 | --- | --- |
 | `X-Parley-Guest-Mode` | `off`, `hosted` or `external`. Missing on older Relays. |
-| `X-Parley-Guest-Protocol` | `1` when guests are enabled. Absent when off. |
+| `X-Parley-Guest-Protocol` | `2` when guests are enabled (`1` before session links). Absent when off. |
 | `X-Parley-Guest-Client` | `1` only for hosted mode with a valid bundled client. |
 
 In hosted mode, the wizard also checks `GET /` for HTTP 200 and `X-Parley-Guest-Client: 1`.

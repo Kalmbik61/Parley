@@ -44,7 +44,7 @@ it.each(['off', 'external', 'hosted'] as const)('preserves health body and adver
   expect(health.body).toBe('{"ok":true}');
   expect(health.headers['cache-control']).toBe('no-store');
   expect(health.headers['x-parley-guest-mode']).toBe(mode);
-  expect(health.headers['x-parley-guest-protocol']).toBe(mode === 'off' ? undefined : '1');
+  expect(health.headers['x-parley-guest-protocol']).toBe(mode === 'off' ? undefined : '2');
   expect(health.headers['x-parley-guest-client']).toBe(mode === 'hosted' ? '1' : undefined);
   const page = await get(`${base}/`);
   expect(page.status).toBe(mode === 'hosted' ? 200 : 404);
