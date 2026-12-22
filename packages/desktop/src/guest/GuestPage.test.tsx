@@ -205,6 +205,27 @@ it('switches between chat and browser on a narrow screen and keeps the draft', a
   expect(screen.getByLabelText<HTMLTextAreaElement>('Message').value).toBe('Draft');
 });
 
+it('stays in the chat when a browser that was switched off comes back, and keeps the tab over a reconnect', async () => {
+  const browser = slot();
+  const first = session(capable);
+  const second = session(capable);
+  render(<GuestPage door={door([first.step, second.step], { name: 'Alex' }).value} renderBrowser={browser} />);
+  await wait();
+  await press('Browser');
+  first.drop();
+  await wait(1000);
+  expect(screen.getByRole('button', { name: 'Browser' }).getAttribute('aria-pressed')).toBe('true');
+  const turn = async (on: boolean) => {
+    await act(async () => { second.push({ type: 'guest.capabilities', protocol: 1, features: on ? ['chat', 'browser'] : ['chat'] }); await vi.advanceTimersByTimeAsync(0); });
+  };
+  await turn(false);
+  fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Half a wo' } });
+  await turn(true);
+  expect(screen.getByRole('button', { name: 'Chat' }).getAttribute('aria-pressed')).toBe('true');
+  expect(browser.mock.lastCall?.[0].visible).toBe(false);
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Message').value).toBe('Half a wo');
+});
+
 it('puts chat and browser side by side on a wide screen', async () => {
   const media = Object.assign(new EventTarget(), { matches: true });
   vi.stubGlobal('matchMedia', () => media);

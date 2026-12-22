@@ -89,7 +89,10 @@ export function GuestPage({ door, language: initialLanguage = 'en', renderBrowse
   const screen = door.kind !== 'link' ? door.kind : forgotten !== null ? forgotten : !adapter && door.name === null ? 'join'
     : status === 'connecting' || status === 'connected' || status === 'reconnecting' ? 'chat' : status;
   useEffect(() => {
-    if (status === 'connected') { setHasConnected(true); setHasBrowser(state.browser); }
+    if (status !== 'connected') return;
+    setHasConnected(true); setHasBrowser(state.browser);
+    // A browser switched on again must not take the person out of the chat.
+    if (!state.browser) setPanel('chat');
   }, [status, state.browser]);
   // A lost connection keeps the conversation on the screen; an end takes it away.
   useEffect(() => {
