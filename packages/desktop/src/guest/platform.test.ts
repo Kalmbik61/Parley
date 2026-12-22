@@ -20,9 +20,9 @@ const entering = (channel = fakeChannel()) => vi.fn<typeof connectLink>(async (_
   store.put({ ...record, ...invitation, privateKey: record.privateKey, name: store.get(linkStoreId(invitation))?.name ?? name } as LinkRecord);
   return channel.channel;
 });
-function door(href: string, values = memory(), connect = entering()) {
+function door(href: string, values = memory(), connect = entering(), locks = webLocks()) {
   const replaced: string[] = [];
-  const found = readGuestDoor({ location: { href, origin, replaceUrl: value => { replaced.push(value); } }, storage: () => values.storage, platform: createBrowserPlatform(), connect });
+  const found = readGuestDoor({ location: { href, origin, replaceUrl: value => { replaced.push(value); } }, storage: () => values.storage, platform: createBrowserPlatform(), connect, locks });
   return { found, replaced, values, connect };
 }
 const open: GuestAdapter[] = [];
@@ -93,9 +93,10 @@ describe('the way in', () => {
     const adapter = keep(d.found.open('Alex'));
     void adapter.connect();
     await vi.waitFor(() => expect(finish).toBeDefined());
-    await d.found.forget();
+    const forgetting = d.found.forget();
     finish();
     await expect(d.connect.mock.results[0]!.value).rejects.toThrow('guest');
+    await forgetting;
     expect(values.data.size).toBe(0);
   });
 
@@ -110,9 +111,10 @@ describe('the way in', () => {
     }));
     void keep(d.found.open('Alex')).connect();
     await vi.waitFor(() => expect(finish).toBeDefined());
-    await d.found.forget();
+    const forgetting = d.found.forget();
     finish();
     await vi.waitFor(() => expect(channel.closed()).toBe(true));
+    await forgetting;
     expect(values.data.size).toBe(0);
   });
 });
