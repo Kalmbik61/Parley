@@ -18,6 +18,7 @@ import { ChatView } from './ChatView.js';
 import { chatOutbox } from './chat-outbox.js';
 import { resetCapabilitiesStoreForTests } from './capabilities-store.js';
 import { resetGuestChatForTests } from './guest-chat.js';
+import { guestAuthorLabel } from './guest-owner.js';
 import { resetFeedStoreForTests, useFeedStore } from './store.js';
 import { resetChatUiStoreForTests, useChatUiStore } from './ui-store.js';
 
@@ -280,5 +281,12 @@ describe('guest session in the ordinary chat', () => {
     await waitFor(() => expect(within(archived).getByText('Guest · Visitor')).toBeTruthy());
     expect(within(archived).getByText('from the old conversation')).toBeTruthy();
     expect(screen.queryByText(/parley\.guest\.turn/)).toBeNull();
+  });
+
+  it('does not repeat the role when the guest is named after it in the window language', () => {
+    setAppLocale('ru');
+    expect(guestAuthorLabel({ kind: 'guest', name: 'Гость' })).toBe('Гость');
+    expect(guestAuthorLabel({ kind: 'guest', name: 'Visitor' })).toBe('Гость · Visitor');
+    setAppLocale('en');
   });
 });

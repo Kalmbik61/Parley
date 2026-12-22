@@ -120,7 +120,7 @@ export function GuestHeader({ sessionRef, status, failed, writable, structured, 
 export function guestAuthorLabel({ kind, name }: GuestChatMessage['author']): string {
   const trimmed = name.trim();
   const role = S.chat.guestJournal.author[kind];
-  return trimmed === '' || trimmed.toLocaleLowerCase() === kind ? role : `${role} · ${trimmed}`;
+  return trimmed === '' || [kind, role.toLocaleLowerCase()].includes(trimmed.toLocaleLowerCase()) ? role : `${role} · ${trimmed}`;
 }
 
 const fileName = (filePath: string): string => filePath.slice(filePath.search(/[^\\/]*$/));
