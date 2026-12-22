@@ -170,8 +170,8 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
     const loadBy = Date.now() + AGENT_LIMITS.loadMs;
     const target = openableTarget(args.url);
     if (target === null) throw new AgentOpError('bad_request', NOT_HTTP);
-    const owner = ownerOf(request, args);
     const workKey = workKeyOf(request.ref.projectPath, request.ref.workId);
+    const owner = ownerOf(request, args, store.sharedLink(workKey, { kind: 'session', sessionId: request.ref.sessionId }) !== null);
     // Человек приостановил агентов в этой панели: страницу в ней не открываем.
     if (pages.isPaused(workKey, owner)) throw new AgentOpError('access_denied', PAUSED);
     const denial = pages.guestDenial(workKey, owner);

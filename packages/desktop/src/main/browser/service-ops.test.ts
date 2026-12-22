@@ -261,6 +261,20 @@ const openAnswer = (patch: Record<string, unknown> = {}): unknown => ({
 const authSteps = (log: string[]): string[] => log.filter((line) => /^(holdForPage|create|claimPage|loadURL|remember)/.test(line));
 
 describe('open без окна', () => {
+  const ROOM = { kind: 'room', roomId: 'r-1' } as const;
+
+  it.each([
+    ['без ссылки — в комнате', false, {}, ROOM],
+    ['со ссылкой — в своей панели, её и видит гость', true, {}, OWN],
+    ['со ссылкой и явной комнатой — в комнате', true, { room: 'r-1' }, ROOM],
+  ])('участник одной комнаты открывает по умолчанию: %s', async (_name, linked, args, owner) => {
+    const { ops, request } = setup();
+    if (linked) store.shelve(WORK, OWN, 'link-1');
+
+    await expect(ops.run(request('open', { url: PAGE, ...args }, [OWN, ROOM]))).resolves.toMatchObject({ ok: true, result: { owner } });
+    expect(Object.keys(store.panels(WORK))).toEqual([owner === OWN ? 'session:s-02' : 'room:r-1']);
+  });
+
   it('страница грузится в фоне: loaded, заголовок гостя, заметка о фоне и ни слова о перезагрузке; в хранилище — страница агента с адресом без учётных данных', async () => {
     const { open, host } = setup();
 
