@@ -258,6 +258,8 @@ export interface WorkSession {
   guestLaunch?: GuestLaunch;
   /** Safe guest state only; admission and history live outside the map. */
   guest?: { state: 'prepared' | 'issued' | 'pending' | 'shared' | 'revoked' | 'closed' };
+  /** A live link to this session exists (`session-link-store.ts`); set by its triggers only. */
+  shared?: true;
   id: string;
   /** Explicit personal steps, published by this session; separate from accepted room assignments. */
   agentPlan?: AgentPlanState;

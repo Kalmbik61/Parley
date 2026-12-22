@@ -601,6 +601,15 @@ export function emitMapWritten(event: MapWrittenEvent): void {
   }
 }
 
+export const workStamp = (projectPath: string, workId: string) => workDb()
+  .prepare('SELECT version, incarnation FROM works WHERE project_path = ? AND id = ?').get(projectPath, workId) as { version: number; incarnation: number } | undefined;
+
+/** Триггер гостевой таблицы поднял версию работы внутри транзакции — после коммита о ней узнают подписчики. */
+export function announceWork(projectPath: string, workId: string, before: ReturnType<typeof workStamp>, after: ReturnType<typeof workStamp>): void {
+  if (!before || !after || after.version === before.version) return;
+  emitMapWritten({ projectPath, workId, version: after.version, incarnation: after.incarnation, prevVersion: before.version });
+}
+
 /** Есть ли в базе строка работы. Без разбора карты: так проверяют существование вместо `stat` файла карты. */
 export function workExists(projectPath: string, workId: string): boolean {
   return versionOf(storeDb(), projectPath, workId) !== undefined;

@@ -10,7 +10,7 @@ import { isGuestSession } from './guest-session.js';
 import type { Message, WorkSession } from './types.js';
 
 export interface AutoSleepInput {
-  session: Pick<WorkSession, 'id' | 'lifecycle' | 'keepAwake' | 'autoSleepPending' | 'guest' | 'guestLaunch'>;
+  session: Pick<WorkSession, 'id' | 'lifecycle' | 'keepAwake' | 'autoSleepPending' | 'guest' | 'guestLaunch' | 'shared'>;
   /** Провайдер сессии на Claude Code (`isClaudeCode(session.provider)`); Codex не засыпает. */
   claudeCode: boolean;
   /** Свёртка журнала хуков (`activityOf`); `null` — ничего не известно. */
@@ -100,8 +100,8 @@ export function autoSleepVerdict(input: AutoSleepInput): AutoSleepVerdict {
   if (!input.claudeCode) return no('not-claude');
   if (session.lifecycle !== 'active') return no('not-active');
   if (session.keepAwake === true) return no('keep-awake');
-  // A guest session, sandboxed or trusted, keeps its agent running for the guest chat.
-  if (isGuestSession(session)) return no('guest');
+  // A guest session, sandboxed or trusted, and a session with a live link keep their agent running for the guest.
+  if (isGuestSession(session) || session.shared === true) return no('guest');
   if (session.autoSleepPending != null) return no('pending');
   if (!input.hooked) return no('no-hooks');
   if (activity?.need != null) return no('need');

@@ -1203,4 +1203,10 @@ export type {
 } from './work/board-dispatch.js';
 
 export { createGuestStore, registerPreparedGuestSession, findGuestSession, findGuestAdmission, listBoundGuestRoutes } from './work/guest-store.js';
+export {
+  createSessionLink, findSessionLink, liveSessionLink, listSessionLinks, updateSessionLink, closeSessionLink, endStaleSessionLinks,
+  enterSessionLink, linkPerson, linkPeople, setLinkPersonRights, removeLinkPerson, addLinkMessage, linkMessage, linkMessages,
+  claimLinkMessage, linkMessageAllowed, settleLinkMessage, recoverLinkMessages, SessionLinkError, LINK_NO_EXPIRY, LINK_MAX_PEOPLE, LINK_NAME_MAX,
+} from './work/session-link-store.js';
+export type { ShareLink, LinkTarget, LinkPerson, LinkRights, LinkMessage, LinkMessageState, LinkErrorCode } from './work/session-link-store.js';
 export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissionProof, GuestAuthor, GuestMessageInput, GuestMessage, GuestQueueState, GuestAttachment, GuestResult } from './work/guest-store.js';
