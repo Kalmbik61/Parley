@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GuestError, type GuestChannel } from '@parley/remote-client/guest';
-import { createBrowserPlatform, createGuestAdapter, type GuestAdapter, type GuestDoor } from './platform.js';
+import { createBrowserPlatform, createGuestAdapter, KeyNotSaved, type GuestAdapter, type GuestDoor } from './platform.js';
 import { GuestPage, type GuestBrowserSlotProps } from './GuestPage.js';
 import { fakeChannel, feed, quiet, type FakeReply } from './fake-channel.js';
 
@@ -241,4 +241,30 @@ it('uses no inner words on any screen', async () => {
       view.unmount();
     }
   }
+});
+
+it.each([
+  ['en', 'This device could not be forgotten', 'This device is forgotten', 'Forget on this device', 'Forget', 'Try again'],
+  ['ru', 'Не удалось забыть это устройство', 'Это устройство забыто', 'Забыть на этом устройстве', 'Забыть', 'Попробовать снова'],
+] as const)('calls the device forgotten only once the key is erased (%s)', async (language, kept, forgotten, ask, erase, retry) => {
+  let denied = true;
+  const d = door([session().step], { name: 'Alex', forget: () => { if (denied) throw new Error('denied'); } });
+  render(<GuestPage door={d.value} language={language} />);
+  await wait();
+  await press(ask);
+  await press(erase);
+  expect(screen.getByRole('heading').textContent).toBe(kept);
+  expect(screen.queryByText(forgotten)).toBeNull();
+  await press(retry);
+  expect(screen.getByRole('heading').textContent).toBe(kept);
+  denied = false;
+  await press(retry);
+  expect(screen.getByRole('heading').textContent).toBe(forgotten);
+});
+
+it('explains the storage when the key could not be saved', async () => {
+  render(<GuestPage door={door([() => new KeyNotSaved()], { name: 'Alex' }).value} />);
+  await wait();
+  expect(screen.getByRole('heading').textContent).toBe('This browser does not let the page save data');
+  expect(screen.queryByText('The owner’s computer is offline, trying again')).toBeNull();
 });

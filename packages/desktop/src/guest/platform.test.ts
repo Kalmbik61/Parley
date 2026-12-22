@@ -27,7 +27,7 @@ function door(href: string, values = memory(), connect = entering()) {
 }
 const open: GuestAdapter[] = [];
 const keep = (adapter: GuestAdapter) => { open.push(adapter); return adapter; };
-afterEach(() => { for (const adapter of open.splice(0)) adapter.dispose(); vi.useRealTimers(); });
+afterEach(() => { for (const adapter of open.splice(0)) adapter.dispose(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('the way in', () => {
   it('takes the link out of the address bar and asks a new person for a name', () => {
@@ -92,10 +92,156 @@ describe('the way in', () => {
     }));
     const adapter = keep(d.found.open('Alex'));
     void adapter.connect();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    d.found.forget();
+    finish();
+    await expect(d.connect.mock.results[0]!.value).rejects.toThrow('guest');
+    expect(values.data.size).toBe(0);
+  });
+
+  it('erases a key saved before the person asked to be forgotten, and the entry writes nothing back', async () => {
+    let finish!: () => void;
+    const values = memory();
+    const channel = fakeChannel();
+    const d = door(url(), values, vi.fn<typeof connectLink>(async (_platform, store) => {
+      store.put(record);
+      await new Promise<void>(resolve => { finish = resolve; });
+      return channel.channel;
+    }));
+    void keep(d.found.open('Alex')).connect();
+    await vi.waitFor(() => expect(finish).toBeDefined());
     d.found.forget();
     finish();
     await vi.waitFor(() => expect(channel.closed()).toBe(true));
     expect(values.data.size).toBe(0);
+  });
+});
+
+/** Web Locks of one browser: one holder of a name at a time. */
+function webLocks(): LockManager {
+  let tail: Promise<unknown> = Promise.resolve();
+  return { request: (_name: string, run: () => Promise<unknown>) => { const result = tail.then(run); tail = result.catch(() => {}); return result; } } as unknown as LockManager;
+}
+
+describe('two tabs entering at once', () => {
+  /** Host with one place; the client reads the key, shakes hands, saves the key, and only then asks to be let in. */
+  function host() {
+    const places = new Set<string>();
+    const tabs: { handshake: () => void; answer: () => void }[] = [];
+    let made = 0;
+    const connector = () => {
+      let handshake!: () => void;
+      let answer!: () => void;
+      const shaken = new Promise<void>(resolve => { handshake = resolve; });
+      const answered = new Promise<void>(resolve => { answer = resolve; });
+      tabs.push({ handshake, answer });
+      return vi.fn<typeof connectLink>(async (_platform, store, invitation, name) => {
+        const privateKey = store.get(invitation.routeId)?.privateKey ?? key(10 + ++made);
+        await shaken;
+        store.put({ ...record, ...invitation, privateKey, name } as LinkRecord);
+        const full = !places.has(privateKey) && places.size === 1;
+        if (!full) places.add(privateKey);
+        await answered;
+        if (full) throw new GuestError('full');
+        return fakeChannel().channel;
+      });
+    };
+    return { places, tabs, connector };
+  }
+
+  it.each([
+    ['the first tab before it saved its key', false, [0, 1]],
+    ['the first tab before it saved its key, the second answered first', false, [1, 0]],
+    ['the first tab after it saved its key', true, [0, 1]],
+    ['the first tab after it saved its key, the second answered first', true, [1, 0]],
+  ] as const)('leaves one place and its key: pushes out %s', async (_name, saved, order) => {
+    const values = memory();
+    const locks = webLocks();
+    const h = host();
+    const tab = () => {
+      const found = readGuestDoor({ location: { href: url(), origin, replaceUrl: () => {} }, storage: () => values.storage, platform: createBrowserPlatform(), connect: h.connector(), locks });
+      return keep(found.open('Alex'));
+    };
+    const first = tab();
+    const second = tab();
+    void first.connect();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (saved) {
+      h.tabs[0]!.handshake();
+      await vi.waitFor(() => expect(h.places.size).toBe(1));
+    }
+    const entering = second.connect();
+    await vi.waitFor(() => expect(first.getState().status).toBe('elsewhere'));
+    for (const index of order) { h.tabs[index]!.handshake(); h.tabs[index]!.answer(); }
+    await entering;
+    expect(second.getState().status).toBe('connected');
+    expect(h.places.size).toBe(1);
+    expect(h.places.has(createLinkStore(values.storage, origin).get(link.routeId)!.privateKey)).toBe(true);
+  });
+
+  // The word of the newer tab has not arrived yet: nothing but the lock keeps the second from making its own key.
+  it.each([['first', [0, 1]], ['second', [1, 0]]] as const)('enters the second tab with the key of the first, the %s answered first', async (_name, order) => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const values = memory();
+    const locks = webLocks();
+    const h = host();
+    const connectors = [h.connector(), h.connector()];
+    const tabs = connectors.map(connect => keep(readGuestDoor({ location: { href: url(), origin, replaceUrl: () => {} }, storage: () => values.storage, platform: createBrowserPlatform(), connect, locks }).open('Alex')));
+    const entries = tabs.map(tab => tab.connect());
+    for (const index of order) { h.tabs[index]!.handshake(); h.tabs[index]!.answer(); }
+    await Promise.all(entries);
+    expect(tabs.map(tab => tab.getState().status)).toEqual(['connected', 'connected']);
+    expect(h.places.size).toBe(1);
+    expect(h.places.has(createLinkStore(values.storage, origin).get(link.routeId)!.privateKey)).toBe(true);
+  });
+
+  it('does not let a tab pushed out while it waited for its turn knock at all', async () => {
+    const locks = webLocks();
+    let release!: () => void;
+    void locks.request('held', () => new Promise<void>(resolve => { release = resolve; }));
+    const connect = entering();
+    const found = readGuestDoor({ location: { href: url(), origin, replaceUrl: () => {} }, storage: () => memory().storage, platform: createBrowserPlatform(), connect, locks });
+    const adapter = keep(found.open('Alex'));
+    const done = adapter.connect();
+    adapter.leave();
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+    await done;
+    expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+describe('a browser that stops keeping the key', () => {
+  it('says that the key stayed when the browser does not let it be erased', async () => {
+    const values = memory();
+    const d = door(url(), values);
+    await keep(d.found.open('Alex')).connect();
+    const remove = values.storage.removeItem;
+    values.storage.removeItem = () => { throw new Error('denied'); };
+    expect(() => d.found.forget()).toThrow('denied');
+    values.storage.removeItem = remove;
+    expect(door(`${origin}/`, values).found.name).toBe('Alex');
+    d.found.forget();
+    expect(values.data.size).toBe(0);
+  });
+
+  it('stops at a key it cannot save, without calling the owner offline or knocking again', async () => {
+    vi.useFakeTimers();
+    const values = memory();
+    const write = values.storage.setItem;
+    values.storage.setItem = (name, value) => { if (value.length > 1) throw new Error(`quota ${value}`); write(name, value); };
+    // As the real client: whatever failed, the error says nothing.
+    const connect = vi.fn<typeof connectLink>(async (_platform, store) => {
+      try { store.put(record); } catch { throw new GuestError(); }
+      return fakeChannel().channel;
+    });
+    const d = door(url(), values, connect);
+    expect(d.found.kind).toBe('link');
+    const adapter = keep(d.found.open('Alex'));
+    await adapter.connect();
+    expect(adapter.getState().status).toBe('storage');
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(connect).toHaveBeenCalledTimes(1);
   });
 });
 

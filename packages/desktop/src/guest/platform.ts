@@ -5,7 +5,7 @@ import {
 } from '@parley/remote-client/guest';
 import { guestBrowserFramePayloadSchema, guestClientMessageSchema, guestServerMessageSchema } from '@parley/protocol/remote';
 
-export type GuestStatus = 'connecting' | 'connected' | 'reconnecting' | 'full' | 'expired' | 'revoked' | 'left' | 'elsewhere';
+export type GuestStatus = 'connecting' | 'connected' | 'reconnecting' | 'full' | 'expired' | 'revoked' | 'left' | 'elsewhere' | 'storage';
 export interface GuestConnectionState {
   status: GuestStatus;
   browser: boolean;
@@ -70,11 +70,16 @@ function matches(request: GuestClientMessage, response: GuestServerMessage): boo
   }
 }
 
+/** The browser refused to write the key: not the network, and no retry helps. Carries no address and no key. */
+export class KeyNotSaved extends Error {
+  constructor() { super('guest storage unavailable'); this.name = 'KeyNotSaved'; }
+}
+
 /** One transport reader; uncorrelated guest.error requires serial request/response operations. */
 export function createGuestAdapter(options: {
   platform: Platform;
-  /** One connection by the link: the first entry and every return are the same. */
-  open: () => Promise<GuestChannel>;
+  /** One connection by the link: the first entry and every return are the same. `wanted` turns false once this attempt is given up. */
+  open: (wanted: () => boolean) => Promise<GuestChannel>;
   /** The same channel name in every tab of this link; the tab that asked last has the conversation. */
   tabs?: BroadcastChannel;
 }): GuestAdapter {
@@ -106,7 +111,7 @@ export function createGuestAdapter(options: {
     rejectPending();
   }
   /** Ends without coming back by itself. */
-  function end(status: 'full' | 'expired' | 'revoked' | 'left' | 'elsewhere') {
+  function end(status: 'full' | 'expired' | 'revoked' | 'left' | 'elsewhere' | 'storage') {
     stop();
     set({ status, browser: false });
   }
@@ -167,7 +172,7 @@ export function createGuestAdapter(options: {
     opening = gen;
     if (state.status !== 'reconnecting') set({ status: 'connecting' });
     try {
-      const opened = await open();
+      const opened = await open(() => !disposed && gen === epoch);
       if (disposed || gen !== epoch) { opened.close(); return; }
       channel = opened;
       set({ connectionId: (state.connectionId ?? 0) + 1, rights: opened.rights, name: opened.name });
@@ -179,7 +184,8 @@ export function createGuestAdapter(options: {
     } catch (error) {
       if (gen !== epoch) return;
       const refused = error instanceof GuestError ? error.refused : undefined;
-      if (refused === 'full' || refused === 'expired' || refused === 'revoked') end(refused);
+      if (error instanceof KeyNotSaved) end('storage');
+      else if (refused === 'full' || refused === 'expired' || refused === 'revoked') end(refused);
       else lost();
     }
   }
@@ -220,7 +226,7 @@ export interface GuestDoor {
   /** The name this browser entered this link with: the page goes in without asking. */
   name: string | null;
   open(name: string): GuestAdapter;
-  /** Erases the key of this browser: a new entry is a new person and needs a free place. */
+  /** Erases the key of this browser: a new entry is a new person and needs a free place. Throws if the key stayed. */
   forget(): void;
   close(): void;
 }
@@ -228,12 +234,14 @@ export interface GuestDoor {
 const closedDoor = (kind: 'none' | 'storage'): GuestDoor => ({ kind, name: null, open: () => { throw new Error('no link'); }, forget() {}, close() {} });
 
 /** The secret leaves the address bar before anything else; without it the last link of this browser is opened. */
-export function readGuestDoor({ location, storage, platform, connect = connectLink }: {
+export function readGuestDoor({ location, storage, platform, connect = connectLink, locks = globalThis.navigator?.locks }: {
   location: GuestLocation;
   /** A function: a browser that forbids storage throws already on access. */
   storage: () => GuestStorage;
   platform: Platform;
   connect?: typeof connectLink;
+  /** Web Locks: the tabs of one browser enter a link one at a time. */
+  locks?: LockManager;
 }): GuestDoor {
   const { origin } = location;
   let invitation: LinkInvitation | undefined;
@@ -259,34 +267,42 @@ export function readGuestDoor({ location, storage, platform, connect = connectLi
   if (!target) return closedDoor('none');
   const { routeId } = target;
   let adapter: GuestAdapter | undefined;
-  let forgotten = false;
-  const erase = () => {
-    try {
-      store.remove(routeId);
-      if (values.getItem(lastKey) === routeId) values.removeItem(lastKey);
-    } catch { /* Nothing is left to erase if the browser closed its storage. */ }
+  /** One entry: from reading the key to Host's answer. The live connection holds no lock. */
+  const enter = async (name: string, wanted: () => boolean): Promise<GuestChannel> => {
+    // A tab pushed out while it waited for its turn, or in the middle of the entry, takes no place and writes nothing.
+    if (!wanted()) throw new GuestError();
+    let unsaved = false;
+    const guarded: LinkStore = {
+      get: route => store.get(route),
+      remove: route => store.remove(route),
+      put(value) {
+        if (!wanted()) throw new GuestError();
+        try { store.put(value); } catch (error) { unsaved = true; throw error; }
+      },
+    };
+    try { return await connect(platform, guarded, target, name, origin); }
+    catch (error) { throw unsaved ? new KeyNotSaved() : error; }
+    finally {
+      try { if (store.get(routeId)) values.setItem(lastKey, routeId); } catch { /* The next visit needs the full link. */ }
+    }
   };
   return {
     kind: 'link',
     name: record?.name ?? null,
     open(name) {
       adapter?.dispose();
-      forgotten = false;
       adapter = createGuestAdapter({
         platform,
         ...(typeof BroadcastChannel === 'function' ? { tabs: new BroadcastChannel(`parley-link:${routeId}`) } : {}),
-        open: async () => {
-          try { return await connect(platform, store, target, name, origin); }
-          finally {
-            // The client saves the key in the middle of the entry, also after the person asked to be forgotten.
-            if (forgotten) erase();
-            else try { if (store.get(routeId)) values.setItem(lastKey, routeId); } catch { /* The next visit needs the full link. */ }
-          }
-        },
+        open: async wanted => locks ? await locks.request(`parley-link:${routeId}`, () => enter(name, wanted)) : enter(name, wanted),
       });
       return adapter;
     },
-    forget() { forgotten = true; adapter?.dispose(); erase(); },
+    forget() {
+      adapter?.dispose();
+      store.remove(routeId);
+      if (values.getItem(lastKey) === routeId) values.removeItem(lastKey);
+    },
     close() { adapter?.dispose(); },
   };
 }
