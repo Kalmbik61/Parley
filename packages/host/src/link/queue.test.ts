@@ -103,6 +103,7 @@ beforeEach(async () => {
     process: target => pty.manager.get(target),
     activity: () => ({ activity: activity(), compacting }),
     resume: vi.fn(async () => { pty.live = true; }),
+    starting: () => false,
     materials: () => [],
     reachable: () => reachable,
     log: { info: () => {}, warn: () => {}, error: () => {} },
@@ -114,6 +115,7 @@ beforeEach(async () => {
     process: target => options.process(target),
     activity: target => options.activity(target),
     resume: target => options.resume(target),
+    starting: target => options.starting(target),
     materials: (...args) => options.materials(...args),
     reachable: target => options.reachable(target),
     log: options.log,
@@ -321,9 +323,10 @@ it('wakes a sleeping session with a message, whatever its last activity was', as
   expect(authors()).toEqual(['Alex: first']);
 });
 
-it('starts the agent once and waits for the process that is still coming', async () => {
+it('starts the agent once and waits while the launch goes on or stands in the machine queue', async () => {
   pty.live = false;
   options.resume = vi.fn(async () => {});
+  options.starting = () => true;
   say(alex, 'first');
   await advance(FIVE_MINUTES);
   expect(options.resume).toHaveBeenCalledTimes(1);
@@ -331,6 +334,25 @@ it('starts the agent once and waits for the process that is still coming', async
   pty.live = true;
   await advance(1000);
   expect(authors()).toEqual(['Alex: first']);
+});
+
+it('treats a launch that ended without a process as a failed start, however long it took', async () => {
+  pty.live = false;
+  // Another launch was already on its way, or the machine queue took it: the start itself does not fail.
+  const resume = vi.fn(async () => {});
+  options.resume = resume;
+  let pending = true;
+  options.starting = () => pending;
+  say(alex, 'first');
+  await advance(FIVE_MINUTES);
+  expect(resume).toHaveBeenCalledTimes(1);
+  pending = false;
+  await advance(2000);
+  expect(resume).toHaveBeenCalledTimes(2);
+  await advance(60_000);
+  expect(resume).toHaveBeenCalledTimes(4);
+  expect(states()).toEqual(['first=refused']);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('repeats a failed start after 5, 15 and 30 s, then refuses the message and tries the next', async () => {

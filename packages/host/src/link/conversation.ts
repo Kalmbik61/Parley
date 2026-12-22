@@ -28,6 +28,8 @@ export interface LinkConversationOptions {
   compacting(ref: SessionRef): boolean;
   /** Resumes the agent of a stopped session. */
   launch(ref: SessionRef): Promise<LaunchOutcome>;
+  /** A launch of the session is under way or waits for a slot of the machine. */
+  starting(ref: SessionRef): boolean;
   /** The epoch of remote access now, as `remoteAccessEpoch` tells it. */
   accessEpoch(): string | null | undefined;
   /** The values of the keys the session is launched with; rejects when one cannot be read. */
@@ -80,6 +82,7 @@ export function createLinkConversation(options: LinkConversationOptions) {
       // `held` waits for the owner to trust the folder; `queued` starts by itself when the machine has room.
       if (await options.launch(ref) === 'held') throw new Error('the launch waits for the owner');
     },
+    starting: options.starting,
     materials: attachments.materials,
     reachable: link => link.accessEpoch === options.accessEpoch(),
     log: options.log,

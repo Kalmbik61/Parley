@@ -433,6 +433,8 @@ export interface SessionsService {
    * выходе (запуск уже идёт, процесс жив).
    */
   launch(ref: SessionRef, mode: LaunchMode, options?: LaunchChoice): Promise<LaunchOutcome>;
+  /** A launch or a switch of the session is under way: a second `launch` now answers `started` and starts nothing. */
+  starting(ref: SessionRef): boolean;
   /** `cause: 'human'` — остановка по действию человека: сторож тихих концовок пишет об этом письмо; без причины — молча. */
   stop(ref: SessionRef, cause?: 'human'): Promise<void>;
   /** Насовсем: `closed` в карте и остановка PTY, если он жив. `by: 'human'` — закрыл человек (письмо сторожа). */
@@ -3952,6 +3954,7 @@ export function createSessionsService(
     kimiUnloadTurnEnd: kimiUnloadRecovery.turnEnd,
     create,
     launch,
+    starting: ref => launching.has(refKey(ref)),
     stop,
     close,
     delete: del,

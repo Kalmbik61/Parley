@@ -266,6 +266,7 @@ it('reads the keys once per process, holds a launch for the owner, and ignores s
     send: async () => { throw new Error('nothing to type into'); },
     compacting: () => false,
     launch,
+    starting: () => false,
     secrets,
     accessEpoch: () => 'one',
     session: () => ({ provider: 'claude', label: 'Shared' }),

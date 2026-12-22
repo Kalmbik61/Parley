@@ -2183,6 +2183,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       await worksReady;
       return sessionsService.launch(ref, 'resume');
     },
+    starting: ref => sessionsService.starting(ref) || storedSession(ref, session => session.queued != null) === true,
     secrets: async ref => {
       const provider = storedSession(ref, session => session.provider);
       const entry = provider === undefined ? undefined : (await loadProviders())[provider];

@@ -42,6 +42,8 @@ export interface LinkQueueOptions {
   activity(ref: SessionRef): { activity: SessionActivity; compacting: boolean } | undefined;
   /** Starts the agent of a stopped session; rejects when it could not. */
   resume(ref: SessionRef): Promise<void>;
+  /** A launch of the session is under way or waits for a slot of the machine: its process may still come. */
+  starting(ref: SessionRef): boolean;
   materials(link: ShareLink, message: LinkMessage): GuestAttachmentLocator[];
   /** Remote access is on and still the one the link was made under; `false` also while that cannot be read. */
   reachable(link: ShareLink): boolean;
@@ -60,8 +62,7 @@ interface Slot {
   refused?: { id: string; at: number } | undefined;
   /** Starts of the agent for this message; the next one is not before `at`. */
   start?: { id: string; count: number; at: number } | undefined;
-  /** A start worked and its process is not here yet: no second one. */
-  // shortcut: a process that never comes is awaited without a limit; give up by time if a start can be lost like that.
+  /** A start was accepted and its process is not here yet: no second one while that launch goes on. */
   starting: boolean;
   /** The message just sent, whose prompt the next one waits for. */
   sent?: { id: string; until: number } | undefined;
@@ -100,7 +101,11 @@ export function createLinkQueue(options: LinkQueueOptions) {
 
   /** Returns when to look again. */
   async function start(slot: Slot, id: string): Promise<number> {
-    if (slot.starting) return LINK_QUEUE_POLL_MS;
+    if (slot.starting) {
+      // A wait for a slot of the machine may be long; a launch that ended without a process failed like any other.
+      if (options.starting(slot.ref)) return LINK_QUEUE_POLL_MS;
+      slot.starting = false;
+    }
     if (slot.start?.id !== id) slot.start = { id, count: 0, at: 0 };
     const attempt = slot.start;
     if (Date.now() < attempt.at) return attempt.at - Date.now();
