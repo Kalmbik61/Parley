@@ -10,7 +10,7 @@ import { guestWebOriginSchema } from '@parley/protocol/remote';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
 import { S } from '../../../shared/strings.js';
 import { useFeed, useFeedSubscription } from '../../chat/use-feed.js';
-import { closeShare, useShareStore } from '../../store/share.js';
+import { closeShare, useShareable, useShareStore } from '../../store/share.js';
 import { useUiStore } from '../../store/ui.js';
 import { useWorksStore } from '../../store/works.js';
 import { Button } from '../../ui/button.js';
@@ -310,5 +310,8 @@ export function ShareDialog({ sessionRef, onClose }: { sessionRef: SessionRef; o
 
 export function ShareDialogHost(): JSX.Element | null {
   const ref = useShareStore(state => state.ref);
-  return ref === null ? null : <ShareDialog key={refKey(ref)} sessionRef={ref} onClose={closeShare} />;
+  const shareable = useShareable(ref);
+  // The session was closed or its work archived while the window was open.
+  useEffect(() => { if (ref !== null && !shareable) closeShare(); }, [ref, shareable]);
+  return ref === null || !shareable ? null : <ShareDialog key={refKey(ref)} sessionRef={ref} onClose={closeShare} />;
 }

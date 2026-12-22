@@ -256,6 +256,12 @@ it.each([
   expect(log.flatMap(spy => spy.mock.calls).join(' ')).not.toContain('synthetic-secret');
 });
 
+it('closes once the work is archived', async () => {
+  await open();
+  act(() => useWorksStore.setState({ entries: [makeWork(ref.workId, { projectPath: ref.projectPath, status: 'archived', sessions: [makeSession(ref.sessionId, 'Synthetic session')] })] }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
 it('speaks Russian', async () => {
   setAppLocale('ru');
   await open();

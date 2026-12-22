@@ -44,7 +44,7 @@ import { useHostSupports } from '../lib/capabilities.js';
 import { sessionRowLabel } from '../lib/participant.js';
 import { useReviewStore } from '../review/store.js';
 import { useProviderMissing } from '../store/provider-missing.js';
-import { canShare, openShare } from '../store/share.js';
+import { openShare, useShareable } from '../store/share.js';
 import { openSwitchAgent } from '../store/switch-agent.js';
 import { useUiStore } from '../store/ui.js';
 import { canResume } from '../terminal/send.js';
@@ -105,6 +105,7 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
   const needsSwitch = session.stuck?.kind === 'limit' || session.stuck?.kind === 'sign-in' || providerMissing;
   const label = sessionRowLabel(session.id, session.label);
   const ref = { projectPath, workId, sessionId: session.id };
+  const shareable = useShareable(ref);
   // Ошибки управления сессией — как у прежнего меню: в консоль, строка сама покажет исход.
   const call = (method: 'sessions.resume' | 'sessions.stop' | 'sessions.close' | 'sessions.delete'): void => {
     bridge.call(method, { ref }).catch((error: unknown) => {
@@ -207,7 +208,7 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
             ) : null}
             <ContextMenuItem onSelect={onOpen}>{S.sidebar.sessionMenu.open}</ContextMenuItem>
             <ContextMenuItem onSelect={openBeside}>{S.sidebar.sessionMenu.openBeside}</ContextMenuItem>
-            {canLink && canShare(session) ? <ContextMenuItem data-session-action="share" onSelect={() => openShare(ref)}>{S.share.menu}</ContextMenuItem> : null}
+            {canLink && shareable ? <ContextMenuItem data-session-action="share" onSelect={() => openShare(ref)}>{S.share.menu}</ContextMenuItem> : null}
             {/* Resume — по `canResume`: у закрытой хост `sessions.resume` отвергает, пункт ей не показываем. */}
             {!closed && !guest && canResume(session) ? (
               <ContextMenuItem onSelect={() => call('sessions.resume')}>{S.sidebar.sessionMenu.resume}</ContextMenuItem>
