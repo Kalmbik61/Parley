@@ -41,6 +41,8 @@ export interface PromptGuest {
   authorKind?: 'owner' | 'guest' | 'agent' | 'system';
   /** Только владельцу и агенту. */
   private?: boolean;
+  /** Исход раунда, показанного из журнала: прерван, отклонён, отменён. */
+  status?: string;
   attachments?: ReactNode;
   /** Send again через гостевой журнал; нет — кнопки нет. */
   onSendAgain?: () => void;
@@ -85,6 +87,7 @@ export function PromptItem({ text, images = 0, archived = false, nativeKimi, sta
   const shown = pairContextAttachments(attachments);
   const grey = state !== undefined;
   const fromGuest = guest?.authorKind === 'guest';
+  const caption = status ?? guest?.status;
   return (
     <div
       data-testid={grey ? 'chat-queued' : 'chat-prompt'}
@@ -147,7 +150,7 @@ export function PromptItem({ text, images = 0, archived = false, nativeKimi, sta
             {S.chat.images(images)}
           </span>
         ) : null}
-        {status === undefined ? null : <span role="status" className="text-xs">{status}</span>}
+        {caption === undefined ? null : <span role="status" className="text-xs">{caption}</span>}
         {state === 'queued' && status === undefined ? <span className="text-xs">{S.chat.queued}</span> : null}
         {state === 'awaiting-kimi' ? <span className="text-xs">{S.chat.awaitingKimi}</span> : null}
         {state === 'submitted' && status === undefined ? <span className="text-xs">{env?.provider === 'grok' ? S.chat.grok.submitted : S.chat.submitted}</span> : null}

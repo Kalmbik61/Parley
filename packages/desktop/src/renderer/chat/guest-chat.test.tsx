@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { FeedItem } from '@parley/core';
 import { refKey, type GuestOwnerResults, type SessionRef } from '@parley/protocol';
 import type { GuestChatMessage, GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
@@ -297,6 +297,92 @@ describe('guest session in the ordinary chat', () => {
     await waitFor(() => expect(within(archived).getByText('Guest · Visitor')).toBeTruthy());
     expect(within(archived).getByText('from the old conversation')).toBeTruthy();
     expect(screen.queryByText(/parley\.guest\.turn/)).toBeNull();
+  });
+
+  it('shows finished rounds the feed no longer has from the journal, in seq order, until they arrive', async () => {
+    const reply = (seq: number, to: string, text: string): GuestChatMessage => ({ ...row(seq, `r${seq}`, 'system', text), author: { kind: 'agent', name: 'Agent' }, replyTo: to });
+    rows = [row(1, 'm1', 'owner', 'preparing', { delivery: 'done' }), reply(2, 'm1', 'prepared answer'),
+      row(3, 'sys', 'system', 'Visitor joined'), row(4, 'm4', 'guest', 'lost round', { delivery: 'done' }), reply(5, 'm4', 'lost answer'),
+      row(6, 'm6', 'guest', 'kept round', { delivery: 'done' }), reply(7, 'm6', 'journal copy of kept answer'),
+      row(8, 'm8', 'owner', 'broken round', { delivery: 'interrupted' }), row(9, 'm9', 'guest', 'declined round', { delivery: 'refused' })];
+    status = { ...status, sharedSeq: 3 };
+    await open([round('m6', 'kept round', 5)]);
+    await screen.findByText('lost round');
+    const text = (): string => screen.getByTestId('chat-feed').textContent!;
+    const order = ['preparing', 'prepared answer', 'Shared conversation started', 'Visitor joined the conversation', 'lost round', 'lost answer', 'kept round', 'broken round', 'declined round']
+      .map(part => text().indexOf(part));
+    expect(order.every(index => index >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(text()).not.toContain('journal copy of kept answer');
+    expect(screen.getAllByText('kept round')).toHaveLength(1);
+    expect(within(bubble('preparing')).getByText('Only you and the agent')).toBeTruthy();
+    expect(within(bubble('lost round')).getByRole('img', { name: 'Guest' })).toBeTruthy();
+    expect(within(bubble('broken round')).getByRole('status').textContent).toBe('Interrupted');
+    expect(within(bubble('declined round')).getByRole('status').textContent).toBe('Refused');
+    expect(screen.queryByTestId('chat-stop')).toBeNull();
+    act(() => useChatUiStore.getState().openFind(KEY));
+    fireEvent.change(within(screen.getByTestId('chat-find')).getByRole('textbox'), { target: { value: 'lost answer' } });
+    expect(screen.getByTestId('chat-find-count').textContent).toBe('1/1');
+    act(() => useFeedStore.setState(state => ({ feeds: { ...state.feeds, [KEY]: { ...state.feeds[KEY]!, items: [round('m4', 'lost round', 4), ...state.feeds[KEY]!.items] } } })));
+    await waitFor(() => expect(text()).not.toContain('lost answer'));
+    expect(screen.getAllByText('lost round')).toHaveLength(1);
+  });
+
+  it('does not repeat from the journal a round that a previous conversation holds', async () => {
+    rows = [row(3, 'm3', 'guest', 'from the old conversation', { delivery: 'done' })];
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: [...REQUIRED_METHODS, 'feed.snapshot', 'feed.history', 'feed.historyPage'] } });
+    bridge.setHandler('feed.history', () => ({ segments: [{ id: 'old', provider: 'claude', model: null, providerSessionId: 'synthetic', endedAt: at(0) }] }) as never);
+    bridge.setHandler('feed.historyPage', () => ({ items: [round('m3', 'from the old conversation', 0)], before: null }) as never);
+    await open();
+    await screen.findByTestId('chat-history-row');
+    await waitFor(() => expect(screen.getAllByText('from the old conversation')).toHaveLength(1));
+    expect(screen.getByText('from the old conversation').closest('[data-testid="chat-history-row"]')).not.toBeNull();
+  });
+
+  it('labels a round of an earlier access as private only when it certainly was', async () => {
+    rows = [row(1, 'm1', 'owner', 'first preparation', { delivery: 'done' }), row(2, 'j1', 'system', 'Visitor joined'),
+      row(3, 'm3', 'owner', 'first shared', { delivery: 'done' }), row(4, 'e1', 'system', 'Guest access ended'),
+      row(5, 'm5', 'owner', 'between rounds', { delivery: 'done' }), row(6, 'j2', 'system', 'Visitor joined'),
+      row(7, 'm7', 'owner', 'second shared', { delivery: 'done' }), row(8, 'e2', 'system', 'Guest access ended'),
+      row(9, 'm9', 'owner', 'current preparation', { delivery: 'done' }), row(10, 'j3', 'system', 'Visitor joined')];
+    status = { ...status, sharedSeq: 10 };
+    await open();
+    // Лента виртуальная, и все пять раундов сразу в DOM не попадают: пометки читаются из пропсов `FeedList`.
+    const locked = (): boolean[] => {
+      const props = feedProps.at(-1) as { items: readonly FeedItem[]; promptGuests: ReadonlyMap<string, { private?: boolean }> };
+      return props.items.filter(item => item.kind === 'prompt').map(item => props.promptGuests.get(item.id)!.private === true);
+    };
+    await waitFor(() => expect(locked()).toEqual([true, false, false, false, true]));
+  });
+
+  it('does not send a queued message into a later access opened while the tab was closed', async () => {
+    failSends = 1;
+    rows = [row(2, 'j1', 'system', 'Visitor joined')];
+    await open();
+    submit('for the first guest');
+    await screen.findByRole('button', { name: 'Retry' });
+    cleanup();
+    dispose?.();
+    // Доступ закрыт и открыт снова: границы те же, остаётся только след в журнале.
+    rows = [...rows, row(3, 'e1', 'system', 'Guest access ended')];
+    await open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await screen.findByText('Not sent: another part of the conversation has started');
+    expect(sent()).toHaveLength(1);
+  });
+
+  it('marks a queued message stale when the next round has other boundaries', async () => {
+    failSends = 1;
+    await open();
+    submit('for the first round');
+    await screen.findByRole('button', { name: 'Retry' });
+    cleanup();
+    dispose?.();
+    status = { ...status, sharedSeq: 7 };
+    await open();
+    await screen.findByText('Not sent: another part of the conversation has started');
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(sent()).toHaveLength(1);
   });
 
   it('does not repeat the role when the guest is named after it in the window language', () => {

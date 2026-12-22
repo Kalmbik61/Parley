@@ -315,6 +315,8 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
     provider, session?.providerSessionId, session?.agentRevision, session?.previousAgents?.at(-1)?.endedAt,
   ]);
   const previous = useConversationHistory(bridge, sessionRef, visible, boundary);
+  const noteArchive = guest?.noteArchive;
+  useEffect(() => { noteArchive?.(previous.sections.flatMap(section => section.page?.items ?? [])); }, [noteArchive, previous.sections]);
   const { dividers, boundarySwitch } = useMemo(() => {
     if (session === undefined) return { dividers: NO_DIVIDERS, boundarySwitch: undefined };
     const switches = switchDividers(session, providerLabel);
