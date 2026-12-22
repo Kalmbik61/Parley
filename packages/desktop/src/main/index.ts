@@ -16,6 +16,7 @@ import {
   net,
   Notification,
   powerMonitor,
+  powerSaveBlocker,
   screen,
   session,
   shell,
@@ -105,6 +106,7 @@ import {
   type LoggedNotification,
   type NotificationLike,
 } from './notifications.js';
+import { createLinkSleepBlocker } from './sleep-blocker.js';
 import { createRootsRegistry, createSyncRootsRegistry, worktreeRootPolicy, type RootsRegistry, type RootsSource } from './roots.js';
 import { captureShellEnv } from './shell-env.js';
 import { testSwitches } from './test-switches.js';
@@ -323,6 +325,18 @@ if (!gotLock) {
     });
 
     const worksBinding = bindHostWorksSync(connection);
+
+    // A link to a session works only while this Mac is awake. A Host without works sync pushes changes only, so its
+    // list is also read on every connection.
+    const holdSleep = createLinkSleepBlocker(powerSaveBlocker);
+    worksBinding?.sync.onCommit(change => holdSleep(change.complete));
+    connection.onEvent((message) => {
+      if (!worksBinding?.supported && message.event === 'works.changed') holdSleep(message.data as WorksSnapshot);
+    });
+    connection.onStatus((status) => {
+      if (status.state !== 'connected' || worksBinding?.supported) return;
+      void (connection.call('works.list', {}) as Promise<WorksSnapshot>).then(holdSleep, (error: unknown) => console.warn('[parley] works.list for sleep', error));
+    });
 
     // Операции агента над браузером (спека браузера 2026-10-07, 3.7; этап B2). Подписка — до первого подключения: операция,
     // пришедшая, пока окно поднимается, получает внятный отказ, а не тайм-аут хоста.
@@ -1228,7 +1242,7 @@ if (!gotLock) {
     let guestHostConnected = false;
     const guestBrowserLink = createGuestBrowserLink({
       dir: bridge.dir,
-      verify: (grant, pageId) => connection.callGuest('guest.browser.verify', { grant, ...(pageId === undefined ? {} : { pageId }) }),
+      verify: (grant, pageId) => connection.callLink('link.browser.verify', { grant, ...(pageId === undefined ? {} : { pageId }) }),
       // Участник видит страницы панели своей сессии; без страниц сервиса общей панели нет — браузера участнику нет.
       createPresenter: async ({ ref, ...options }) => {
         if (service === null) throw new Error('The guest browser needs the browser panel of the service.');

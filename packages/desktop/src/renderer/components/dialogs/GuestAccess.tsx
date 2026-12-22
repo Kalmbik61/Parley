@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Copy, GitBranch, Globe, Link, Lock, MessageSquare, RefreshCw, Server, Settings, UserPlus, Users, UserX, X } from 'lucide-react';
-import { guestBrowserPolicySchema, guestOwnerMethodSchemas, guestPreviewStatusSchema, type GuestPreviewStatus, type GuestBrowserPolicy, type GuestOwnerResults, type GuestSessionAvailability, type GuestSessionChoice, type SessionRef } from '@parley/protocol';
-import type { ParleyBridge } from '../../../shared/bridge.js';
+import { guestBrowserPolicySchema, guestOwnerMethodSchemas, guestPreviewStatusSchema, type GuestPreviewStatus, type GuestBrowserPolicy, type GuestOwnerResults, type SessionRef } from '@parley/protocol';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
 import { S } from '../../../shared/strings.js';
 import { GuestPreview } from './GuestPreview.js';
-import type { RemoteState } from '../../../shared/remote-types.js';
 import type { RelayInfo } from '../../../shared/relay-setup-types.js';
-import { openWhenListed } from '../../lib/open-when-listed.js';
 import { useHostSupports } from '../../lib/capabilities.js';
+import { guestPagesOf, useRemoteAccess, type RemoteBlock } from './share-access.js';
 import { useHostStore } from '../../store/host.js';
 import { useWorksStore } from '../../store/works.js';
 import { useUiStore } from '../../store/ui.js';
@@ -17,10 +15,6 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { Input } from '../../ui/input.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select.js';
 import { Textarea } from '../../ui/textarea.js';
-import { TooltipProvider } from '../../ui/tooltip.js';
-import { GuestModeChoice, checkGuestModes, withGuestMode, type GuestMode } from './GuestModeChoice.js';
-import { AgentRowsEditor } from './AgentRowsEditor.js';
-import { chosenEffort, chosenModel, infoOf, providerIdOf, roleOf, roleSource, useAgentRows, useDialogProviders, useProjectRoles } from './agent-rows.js';
 
 type Status = GuestOwnerResults['guest.sessions.status'];
 type InviteStatus = GuestOwnerResults['guest.invite.status'];
@@ -39,35 +33,11 @@ function useGuestSession(ref: SessionRef) {
   return useWorksStore(state => state.entries.find(entry => entry.projectPath === ref.projectPath && entry.map.work.id === ref.workId)?.map.sessions.find(session => session.id === ref.sessionId));
 }
 
-function useRemoteAccess(): { reason: string | null; relayAddress: string | null | undefined } {
-  const [state, setState] = useState<RemoteState | null>();
-  useEffect(() => {
-    let live = true;
-    let epoch = 0;
-    const remote = window.parley.remote;
-    const refresh = async (): Promise<void> => {
-      const current = ++epoch;
-      try {
-        const next = await remote.call('state', {});
-        if (live && current === epoch) setState(next);
-      } catch { if (live && current === epoch) setState(null); }
-    };
-    const off = remote.on(event => {
-      if (live && event.event === 'state') { ++epoch; setState(event.data); }
-    });
-    void refresh();
-    window.addEventListener('focus', refresh);
-    return () => { live = false; off(); window.removeEventListener('focus', refresh); };
-  }, []);
-  const text = S.guestAccess;
-  const reason = state === undefined ? text.remoteChecking
-    : state === null ? text.remoteUnavailable
-    : !state.enabled ? text.remoteDisabled
-    : state.status?.host === 'incompatible' ? text.remoteHostUnsupported
-    : state.process !== 'running' || !state.status?.running || state.status.host !== 'online' || state.status.relay !== 'connected' ? text.remoteUnavailable
-    : null;
-  return { reason, relayAddress: state === undefined ? undefined : state?.status?.relayUrl ?? null };
-}
+const remoteReasonText = (block: RemoteBlock): string | null => block === null ? null
+  : block === 'checking' ? S.guestAccess.remoteChecking
+  : block === 'disabled' ? S.guestAccess.remoteDisabled
+  : block === 'host-unsupported' ? S.guestAccess.remoteHostUnsupported
+  : S.guestAccess.remoteUnavailable;
 
 function RemoteAccessNotice({ reason, onOpenSettings }: { reason: string | null; onOpenSettings?: (() => void) | undefined }): JSX.Element | null {
   if (reason === null) return null;
@@ -138,16 +108,9 @@ function InvitationDialog({ sessionRef, trusted, replace, replaceId, prior, remo
     const check = async (): Promise<void> => {
       try {
         const info = await window.parley.relaySetup?.call?.('info', { verify: true });
-        if (stale || !live.current || !info || info.address !== relayAddress || relayAddress === null) return;
-        const mode = info.guestMode === 'hosted' || info.guestMode === 'external' || info.guestMode === 'off' ? info.guestMode : 'unknown';
-        const origins = [...new Set((mode === 'hosted' || mode === 'external') && Array.isArray(info.guestOrigins) ? info.guestOrigins.flatMap(value => {
-          try {
-            const parsed = new URL(value);
-            if (parsed.protocol !== 'https:' || parsed.username || parsed.password || (mode === 'hosted' && parsed.origin !== new URL(`https://${relayAddress}`).origin)) return [];
-            return [parsed.origin];
-          } catch { return []; }
-        }) : [])];
-        setClient(current => ({ address: relayAddress, mode, origins, origin: originEdited.current ? current.origin : origins[0] ?? '' }));
+        const pages = guestPagesOf(info, relayAddress);
+        if (stale || !live.current || pages === null) return;
+        setClient(current => ({ address: relayAddress, ...pages, origin: originEdited.current ? current.origin : pages.origins[0] ?? '' }));
       } catch { /* Older main processes may not support info; keep manual entry. */ }
     };
     void check();
@@ -292,7 +255,8 @@ export function GuestAccessBar({ sessionRef, onOpenSettings, ownerStatus, onStat
 }): JSX.Element {
   const text = S.guestAccess;
   const finishWarningId = useId();
-  const { reason: remoteReason, relayAddress } = useRemoteAccess();
+  const { block, relayAddress } = useRemoteAccess();
+  const remoteReason = remoteReasonText(block);
   const session = useGuestSession(sessionRef);
   const connections = useHostStore(state => state.connections);
   const ref = useMemo(() => sessionRef, [sessionRef.projectPath, sessionRef.workId, sessionRef.sessionId]);
@@ -444,103 +408,5 @@ export function GuestAccessDialog({ sessionRef, onOpenChange, onCloseAutoFocus }
     <DialogTitle className="flex items-center gap-2 pr-6"><Users className="size-5 shrink-0" aria-hidden="true" />{S.guestAccess.title}</DialogTitle><DialogDescription>{trusted ? S.guestAccess.privacyTrusted : S.guestAccess.privacy}</DialogDescription>
     <GuestAccessBar sessionRef={sessionRef} onOpenSettings={() => onOpenChange(false)} />
     <DialogFooter><DialogClose asChild><Button variant="outline">{S.common.close}</Button></DialogClose></DialogFooter>
-  </DialogContent></Dialog>;
-}
-
-export function GuestCreateDialog({ bridge, work, onOpenChange, onCloseAutoFocus }: {
-  bridge: ParleyBridge; work: { projectPath: string; workId: string }; onOpenChange(open: boolean): void; onCloseAutoFocus?(event: Event): void;
-}): JSX.Element {
-  const text = S.guestAccess;
-  const { reason: remoteReason } = useRemoteAccess();
-  const id = useId();
-  const { agents, setAgents, updateAgent, addAgent, removeAgent } = useAgentRows(1, 1);
-  const { providers, providersLoading, providersError, defaultId, reloadProviders } = useDialogProviders(true, bridge, setAgents);
-  const roles = useProjectRoles(true, bridge, work.projectPath);
-  const connections = useHostStore(state => state.connections);
-  const env = { roles, providers, defaultId };
-  const row = agents[0]!;
-  const provider = providerIdOf(env, row);
-  const role = roleOf(env, row);
-  const info = infoOf(env, row);
-  const [providerCard, setProviderCard] = useState<{ row: number; provider: string } | null>(null);
-  const [label, setLabel] = useState('');
-  const [prompt, setPrompt] = useState('');
-  const [availability, setAvailability] = useState<GuestSessionAvailability | null>(null);
-  const [mode, setMode] = useState<GuestMode>('copy');
-  const [trusted, setTrusted] = useState(false);
-  const [copyReason, setCopyReason] = useState<string | null>(null);
-  const modeTouched = useRef(false);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [created, setCreated] = useState<SessionRef | null>(null);
-  const live = useRef(true);
-  const submitting = useRef(false);
-  const pending = useRef(new Set<() => void>());
-  const choice: GuestSessionChoice | null = provider === null ? null : {
-    ...work, provider,
-    ...(row.role === null ? { role: null } : { role: { source: roleSource(env, row), name: row.role.slice(row.role.indexOf(':') + 1) } }),
-    ...(row.modelTouched ? { model: chosenModel(row, info) } : {}),
-    ...(row.effortTouched ? { effort: chosenEffort(row, info) } : {}),
-    ...(trusted ? { trusted: true as const } : {}),
-  };
-  const choiceKey = JSON.stringify(choice) + mode;
-  const choiceRef = useRef(choice);
-  choiceRef.current = choice;
-  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-  useEffect(() => {
-    let stale = false;
-    setAvailability(null);
-    const check = async (): Promise<void> => {
-      const input = choiceRef.current;
-      if (input === null || created !== null) return;
-      try {
-        if (!window.parley.guest) { if (!stale) setAvailability({ available: false, reason: S.guestAccess.unsupported }); return; }
-        const { copy, selected } = await checkGuestModes(window.parley.guest.availability, input, mode);
-        if (stale) return;
-        setCopyReason(copy.available ? null : copy.reason);
-        if (!copy.available && !modeTouched.current && mode === 'copy') { setMode('here'); return; }
-        setAvailability(selected);
-      } catch { if (!stale) setAvailability({ available: false, reason: S.guestAccess.unsupported }); }
-    };
-    void check();
-    const timer = window.setInterval(() => void check(), 5000);
-    window.addEventListener('focus', check);
-    return () => { stale = true; window.clearInterval(timer); window.removeEventListener('focus', check); };
-  }, [choiceKey, connections, created]);
-  const close = (): void => { live.current = false; onOpenChange(false); };
-  const submit = async (): Promise<void> => {
-    if (choice === null || submitting.current || !live.current || availability?.available !== true) return;
-    submitting.current = true; setBusy(true); setError(null);
-    try {
-      const available = await window.parley.guest.availability(withGuestMode(choice, mode));
-      if (!live.current) return;
-      setAvailability(available);
-      if (!available.available) return;
-      const result = await window.parley.guest.create({ ...withGuestMode(choice, mode), label, prompt });
-      if (live.current) setCreated(result.ref);
-    } catch (error) { if (live.current) setError(failureText(error)); }
-    finally { submitting.current = false; if (live.current) setBusy(false); }
-  };
-  return <Dialog open onOpenChange={open => { if (!open) close(); }}><DialogContent onCloseAutoFocus={onCloseAutoFocus} className="max-h-[85vh] sm:max-w-2xl">
-    <DialogTitle className="flex items-center gap-2 pr-6"><Lock className="size-5 shrink-0" aria-hidden="true" />{text.title}</DialogTitle><DialogDescription>{trusted ? text.privacyTrusted : text.privacy}</DialogDescription>
-    {created ? <>
-      <div className="min-h-0 min-w-0 overflow-y-auto"><GuestAccessBar sessionRef={created} onOpenSettings={close} /></div>
-      <DialogFooter><Button onClick={() => { openWhenListed(created.projectPath, created.workId, { kind: 'session', sessionId: created.sessionId }, pending.current); onOpenChange(false); }}><MessageSquare className="size-4" aria-hidden="true" />{text.openChat}</Button></DialogFooter>
-    </> : <><form id={`${id}-create`} className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto" onSubmit={event => { event.preventDefault(); void submit(); }}>
-      <RemoteAccessNotice reason={remoteReason} onOpenSettings={close} />
-      <TooltipProvider><AgentRowsEditor guestLayout agents={agents} env={env} results={{}} lead={null} showRowWorktree={false} worktreeAvailable={false} worktree={false} busy={busy} groupLocked={busy} minRows={1} maxRows={1} providerCard={providerCard} onProviderCard={setProviderCard} reloadProviders={reloadProviders} onLead={() => {}} onUpdate={updateAgent} onRemove={removeAgent} onAdd={addAgent} onClearError={() => setError(null)} /></TooltipProvider>
-      <GuestModeChoice mode={mode} copyReason={copyReason} path={work.projectPath} disabled={busy} trusted={trusted} onTrusted={setTrusted} onMode={next => { modeTouched.current = true; setMode(next); }} />
-      <p className="break-all text-xs">{text.role}: {role?.name ?? text.defaultRole} · {role?.readOnly ? text.readOnly : text.writable}</p>
-      <details className="group min-w-0 text-xs">
-        <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden"><ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />{text.details}</summary>
-        <p className="break-all py-2">{text.base}: <span>{availability?.available ? availability.baseCommit ?? text.head : text.head}</span></p>
-      </details>
-      <label htmlFor={`${id}-label`}>{text.label}<Input id={`${id}-label`} value={label} maxLength={256} disabled={busy} onChange={event => setLabel(event.target.value)} /></label>
-      <label htmlFor={`${id}-prompt`}>{text.prompt}<Textarea id={`${id}-prompt`} value={prompt} maxLength={16384} disabled={busy} onChange={event => setPrompt(event.target.value)} /></label>
-      <p role="status" className="break-words text-xs">{availability === null ? text.checking : availability.available ? text.preparation : availability.reason ?? text.unsupported}</p>
-      {error || providersError ? <p role="alert">{error ?? providersError}</p> : null}
-    </form>
-      <DialogFooter><Button type="button" variant="outline" onClick={close}>{S.common.cancel}</Button><Button type="submit" form={`${id}-create`} disabled={busy || providersLoading || providers === null || providersError !== null || info?.available !== true || row.roleMissing !== null || availability?.available !== true}><Lock className="size-4" aria-hidden="true" />{busy ? text.preparing : text.prepare}</Button></DialogFooter>
-    </>}
   </DialogContent></Dialog>;
 }

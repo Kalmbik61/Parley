@@ -44,6 +44,7 @@ import { useHostSupports } from '../lib/capabilities.js';
 import { sessionRowLabel } from '../lib/participant.js';
 import { useReviewStore } from '../review/store.js';
 import { useProviderMissing } from '../store/provider-missing.js';
+import { canShare, openShare } from '../store/share.js';
 import { openSwitchAgent } from '../store/switch-agent.js';
 import { useUiStore } from '../store/ui.js';
 import { canResume } from '../terminal/send.js';
@@ -91,6 +92,7 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
   const canSetLead = useHostSupports('rooms.setLead');
   const canKeepAwake = useHostSupports('sessions.setKeepAwake');
   const canSwitch = useHostSupports('sessions.switchAgent');
+  const canLink = useHostSupports('link.create');
   // Провайдера сессии нет в списке окна (удалён): пункт подсвечен. Пока список не пришёл, судить рано.
   const providerMissing = useProviderMissing(session.provider);
   // Панель браузера сессии (страницы сервиса): пункт паузы есть, только когда в ней есть страницы.
@@ -205,6 +207,7 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
             ) : null}
             <ContextMenuItem onSelect={onOpen}>{S.sidebar.sessionMenu.open}</ContextMenuItem>
             <ContextMenuItem onSelect={openBeside}>{S.sidebar.sessionMenu.openBeside}</ContextMenuItem>
+            {canLink && canShare(session) ? <ContextMenuItem data-session-action="share" onSelect={() => openShare(ref)}>{S.share.menu}</ContextMenuItem> : null}
             {/* Resume — по `canResume`: у закрытой хост `sessions.resume` отвергает, пункт ей не показываем. */}
             {!closed && (guest ? session.guest?.state === 'closed' : canResume(session)) ? (
               <ContextMenuItem onSelect={() => guest ? guestAction('resume') : call('sessions.resume')}>{S.sidebar.sessionMenu.resume}</ContextMenuItem>

@@ -693,6 +693,15 @@ describe('SessionRow — метка новой сессии (спека архи
 });
 
 // Агенту комнаты пришли письма: название сессии прежнее, рядом мигает значок письма, пока агент их не прочёл.
+describe('SessionRow — доступ по ссылке', () => {
+  it('у открытой по ссылке сессии значок, у остальных его нет', () => {
+    const shared = renderRow(makeSession('s-01', 'S01', { shared: true }));
+    expect(shared.getByRole('img', { name: 'Shared by link' })).toBeTruthy();
+    cleanup();
+    expect(renderRow(makeSession('s-02', 'S02')).container.querySelector('[data-shared]')).toBeNull();
+  });
+});
+
 describe('SessionRow — значок новых писем агента', () => {
   const REF = { projectPath: PROJECT, workId: WORK, sessionId: 's-01' };
   const metricsOf = (unread: number): LiveMetrics => ({ tokensIn: 1, tokensOut: 1, durationMs: null, unread, subagents: 0, model: null });

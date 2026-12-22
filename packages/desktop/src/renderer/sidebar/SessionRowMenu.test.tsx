@@ -20,6 +20,7 @@ import { encodeIpcError } from '../../shared/ipc-error.js';
 import { useHostStore } from '../store/host.js';
 import { useProvidersStore } from '../store/providers.js';
 import { useSwitchAgentStore } from '../store/switch-agent.js';
+import { closeShare, useShareStore } from '../store/share.js';
 import { useUiStore } from '../store/ui.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
 import { makeSession } from '../test-utils/work-fixtures.js';
@@ -60,6 +61,22 @@ afterEach(() => {
 });
 
 describe('SessionRowMenu — пункты', () => {
+  it('offers Share for an ordinary session that is not closed, when the Host knows links', () => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: ['link.create'] } });
+    renderMenu(makeSession('s-02', 'ordinary', { lifecycle: 'sleeping' }));
+    fireEvent.click(screen.getByText('Share…'));
+    expect(useShareStore.getState().ref).toEqual({ projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-02' });
+    closeShare();
+    for (const patch of [{ lifecycle: 'closed' as const }, { guest: { state: 'closed' as const } }]) {
+      cleanup();
+      renderMenu(makeSession('s-03', 'not for sharing', patch));
+      expect(screen.queryByText('Share…')).toBeNull();
+    }
+    cleanup();
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: [] } });
+    renderMenu(makeSession('s-02', 'ordinary'));
+    expect(screen.queryByText('Share…')).toBeNull();
+  });
   it('shows guest access only for a guest session, including a closed one', () => {
     renderMenu(makeSession('s-01', 'guest', { guest: { state: 'closed' }, lifecycle: 'closed' }));
     expect(screen.getByText('Guest access…')).toBeTruthy();

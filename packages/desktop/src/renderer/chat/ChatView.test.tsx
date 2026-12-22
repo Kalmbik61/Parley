@@ -22,6 +22,7 @@ import { TerminalBody } from '../layout/bodies/TerminalBody.js';
 import { setVisibilityCheck } from '../keys/type-to-focus.js';
 import { useLayoutStore } from '../layout/store.js';
 import { emptyLayout, findTab, openTab } from '../layout/tree.js';
+import { workKey } from '../lib/tree-order.js';
 import { REQUIRED_METHODS } from '../lib/capabilities.js';
 import { useActivityStore } from '../store/activity.js';
 import { useHostConfigStore } from '../store/config.js';
@@ -31,6 +32,7 @@ import { useProvidersStore } from '../store/providers.js';
 import { useSwitchAgentStore } from '../store/switch-agent.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
+import { closeShare, useShareStore } from '../store/share.js';
 import { composeRoomMessage } from '../components/rooms/attachments.js';
 import { fakeDictationDeps } from '../test-utils/dictation.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
@@ -411,6 +413,33 @@ function setFeed(items: FeedItem[], revision = 1): void {
     useFeedStore.setState({ feeds: { [refKey(REF)]: { items, revision, mode: null, decisions: null, status: 'ready' } } });
   });
 }
+
+describe('Chat shared by link', () => {
+  const put = (patch: Partial<WorkSession>, methods: string[] = [...FEED_METHODS, 'link.create']): WorkSession => {
+    hostWith(methods);
+    const session = makeSession(REF.sessionId, 'S01', patch);
+    useWorksStore.setState({ entries: [makeWork(REF.workId, { projectPath: REF.projectPath, sessions: [session] })] });
+    useLayoutStore.setState({ layouts: { [workKey(REF.projectPath, REF.workId)]: openTab(emptyLayout(), { kind: 'terminal', id: `terminal:${REF.sessionId}`, sessionId: REF.sessionId }) } });
+    setFeed([]);
+    return session;
+  };
+
+  it('says above the composer that a guest sees the conversation, and both ways open the share window', () => {
+    renderBody(put({ shared: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'A guest can see this conversation' }));
+    expect(useShareStore.getState().ref).toEqual(REF);
+    closeShare();
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    expect(useShareStore.getState().ref).toEqual(REF);
+    closeShare();
+  });
+
+  it('has no line without a link and no button without link support', () => {
+    renderBody(put({}, FEED_METHODS));
+    expect(screen.queryByTestId('chat-shared-note')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
+  });
+});
 
 describe('Chat previous conversations', () => {
   const oldest = { id: 'first', provider: 'codex', model: null, endedAt: '2026-09-30T09:00:00.000Z' };

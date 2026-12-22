@@ -108,7 +108,7 @@ function startFakeServer(paths: HostPaths, options: FakeServerOptions = {}): Pro
               }),
             );
           }
-          if (message.method?.startsWith('guest.') && typeof message.id === 'number') {
+          if ((message.method?.startsWith('guest.') || message.method?.startsWith('link.')) && typeof message.id === 'number') {
             socket.write(encodeLine({ id: message.id, ...options.guestReply }));
           }
           if (message.method === 'sessions.create' && typeof message.id === 'number') {
@@ -260,6 +260,29 @@ describe('HostConnection', () => {
       if (error) await expect(result).rejects.toMatchObject({ code: error });
       else await expect(result).resolves.toEqual(expected);
       expect(received).toContainEqual(expect.objectContaining({ method: 'guest.sessions.availability', params }));
+    } finally { connection.close(); server.close(); }
+  });
+
+  it('link owner RPC needs the method in hello and never puts a reply into its error', async () => {
+    await writeToken(paths);
+    const params = { ref: { projectPath: '/synthetic', workId: 'w-1', sessionId: 's-1' } };
+    const older = await startFakeServer(paths, { methods: ['hello'] });
+    const first = new HostConnection({ paths, env: process.env, spawn: vi.fn() });
+    try {
+      await first.connect();
+      await expect(first.callLink('link.status', params)).rejects.toMatchObject({ code: 'unknown_method' });
+    } finally { first.close(); await new Promise<void>((resolve) => older.close(() => resolve())); }
+
+    const received: unknown[] = [];
+    const server = await startFakeServer(paths, { methods: ['link.status'], received, guestReply: { result: { state: 'on', url: 'https://guest.example.test/#synthetic-secret' } } });
+    const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn() });
+    try {
+      await connection.connect();
+      await expect(connection.callLink('link.status', { ...params, token: 'synthetic' } as never)).rejects.toMatchObject({ code: 'bad_request' });
+      const error = await connection.callLink('link.status', params).catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ code: 'failed' });
+      expect(JSON.stringify([error, String(error)])).not.toContain('synthetic-secret');
+      expect(received).toContainEqual(expect.objectContaining({ method: 'link.status', params }));
     } finally { connection.close(); server.close(); }
   });
 

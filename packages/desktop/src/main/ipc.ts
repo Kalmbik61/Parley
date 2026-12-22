@@ -1,7 +1,7 @@
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createParleyMd, sharedProjectPaths } from '@parley/core';
-import { guestOwnerMethodSchemas, AGENT_LIMITS, DECISION_FILE_NAME, METHODS, NOTIFICATIONS, SHARED_FILE_PATH, progressResult, FEED_PROGRESS_RETRY_AFTER_MAX_MS, WORKS_SYNC_PAGE_BYTES } from '@parley/protocol';
+import { guestOwnerMethodSchemas, linkOwnerMethodSchemas, AGENT_LIMITS, DECISION_FILE_NAME, METHODS, NOTIFICATIONS, SHARED_FILE_PATH, progressResult, FEED_PROGRESS_RETRY_AFTER_MAX_MS, WORKS_SYNC_PAGE_BYTES } from '@parley/protocol';
 import type { MethodName, NotificationName, Result } from '@parley/protocol';
 import type { BrowserWindow, IpcMain, NativeTheme, Session, WebContents } from 'electron';
 import { clampNoteText } from '../shared/app-note.js';
@@ -587,16 +587,32 @@ export function registerIpc(options: RegisterIpcOptions): void {
     invite: 'guest.invite.create', replace: 'guest.invite.replace',
     inviteStatus: 'guest.invite.status', revoke: 'guest.invite.revoke', request: 'guest.chat.request',
   } as const;
+  // Owner methods of guests and links: never in the generic `host:call`, and only for the main frame of the window.
+  const ownerOnly = (rawEvent: unknown): void => {
+    const event = rawEvent as { sender?: WebContents; senderFrame?: unknown };
+    const owner = options.mainWindow?.();
+    if (!owner || owner.isDestroyed() || event.sender !== owner || event.senderFrame !== owner.mainFrame) {
+      throw new HostError('bad_request', 'Guest owner methods require the main Desktop frame');
+    }
+  };
   for (const [name, method] of Object.entries(guestMethods)) {
-    ipcMain.handle(`guest:${name}`, withIpcError(async (rawEvent, params, ...extra) => {
-      const event = rawEvent as { sender?: WebContents; senderFrame?: unknown };
-      const owner = options.mainWindow?.();
-      if (!owner || owner.isDestroyed() || event.sender !== owner || event.senderFrame !== owner.mainFrame) {
-        throw new HostError('bad_request', 'Guest owner methods require the main Desktop frame');
-      }
+    ipcMain.handle(`guest:${name}`, withIpcError(async (event, params, ...extra) => {
+      ownerOnly(event);
       const parsed = guestOwnerMethodSchemas[method].safeParse(params);
       if (extra.length || !parsed.success) throw new HostError('bad_request', 'Invalid guest request');
       return connection.callGuest(method, parsed.data);
+    }));
+  }
+  const linkMethods = {
+    create: 'link.create', status: 'link.status', update: 'link.update', close: 'link.close',
+    personRights: 'link.person.rights', personRemove: 'link.person.remove',
+  } as const;
+  for (const [name, method] of Object.entries(linkMethods)) {
+    ipcMain.handle(`link:${name}`, withIpcError(async (event, params, ...extra) => {
+      ownerOnly(event);
+      const parsed = linkOwnerMethodSchemas[method].safeParse(params);
+      if (extra.length || !parsed.success) throw new HostError('bad_request', 'Invalid link request');
+      return connection.callLink(method, parsed.data);
     }));
   }
 

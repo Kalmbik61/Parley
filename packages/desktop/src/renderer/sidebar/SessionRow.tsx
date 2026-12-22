@@ -67,7 +67,7 @@
  */
 
 import { memo, useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
-import { GitBranch, Globe, Mail, Pause, UserRound } from 'lucide-react';
+import { GitBranch, Globe, Mail, Pause, Share2, UserRound } from 'lucide-react';
 import { useDndContext, useDraggable } from '@dnd-kit/core';
 import type { WorkSession } from '@parley/core';
 import { sessionDotStateWithNeed } from '@parley/core/session-state';
@@ -437,6 +437,11 @@ export const SessionRow = memo(function SessionRow({
               className="inline-flex shrink-0 animate-pulse text-accent-700 motion-reduce:animate-none"
             >
               <Mail className="size-[11px]" aria-hidden="true" />
+            </span>
+          ) : null}
+          {session.shared === true ? (
+            <span data-shared role="img" title={S.share.mark} aria-label={S.share.mark} className="inline-flex shrink-0 text-accent-700">
+              <Share2 className="size-[11px]" aria-hidden="true" />
             </span>
           ) : null}
           {agentBrowsing(browser, now.getTime()) ? (

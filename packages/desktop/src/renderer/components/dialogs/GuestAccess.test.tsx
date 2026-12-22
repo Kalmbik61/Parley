@@ -9,7 +9,7 @@ import { useUiStore } from '../../store/ui.js';
 import { installRadixSelectPolyfills, chooseOption } from '../../test-utils/radix-select.js';
 import { createFakeBridge } from '../../test-utils/fake-bridge.js';
 import { makeSession, makeWork } from '../../test-utils/work-fixtures.js';
-import { GuestAccessBar, GuestCreateDialog } from './GuestAccess.js';
+import { GuestAccessBar } from './GuestAccess.js';
 
 installRadixSelectPolyfills();
 
@@ -195,103 +195,6 @@ it('does not claim a live guest connection after a status read fails', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
   expect(await screen.findByRole('alert')).toBeTruthy();
   expect(screen.queryByText('Connected')).toBeNull();
-});
-
-it.each([false, true])('wraps guest provider choices, keeps rights visible and actions outside the scrolling form (readOnly=%s)', async readOnly => {
-  const bridge = Object.assign(createFakeBridge(), { guest });
-  window.parley = bridge;
-  bridge.setRemoteHandler('state', () => remoteReady);
-  const providers = ['claude', 'codex', 'glm', 'qwen', 'opencode', 'grok', 'kimi'];
-  bridge.setHandler('providers.list', () => ({ providers: providers.map(id => ({ id, label: `Synthetic ${id}`, available: true })) }));
-  const roleName = 'Synthetic role with a long name for a narrow guest dialog';
-  bridge.setHandler('roles.list', () => ({ roles: [{ id: 'parley:long-role', name: roleName, description: '', source: 'parley', provider: 'claude', model: null, effort: null, readOnly }], partial: false, diagnostics: [] }));
-  guest.availability.mockResolvedValue({ available: true, baseCommit: 'b'.repeat(40) });
-  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={() => {}} />);
-  await screen.findByText('b'.repeat(40));
-  const group = screen.getByRole('radiogroup');
-  expect(within(group).getAllByRole('radio')).toHaveLength(providers.length);
-  // JSDOM has no layout: guard wrapping rules and the scroll/action boundary.
-  expect(group.classList.contains('flex-wrap')).toBe(true);
-  expect(group.classList.contains('min-w-0')).toBe(true);
-  const role = screen.getByRole('combobox', { name: 'Role' });
-  expect(role.classList.contains('max-w-full')).toBe(true);
-  expect(role.classList.contains('[&>span]:whitespace-normal')).toBe(true);
-  await chooseOption(screen.getByRole('combobox', { name: 'Role' }), new RegExp(roleName));
-  expect(screen.getByRole('combobox', { name: 'Role' }).textContent).toContain(roleName);
-  const details = (await screen.findByText('b'.repeat(40))).closest('details')!;
-  expect(details).not.toBeNull();
-  expect(details.open).toBe(false);
-  const rights = screen.getByText(/Effective role:/);
-  expect(rights.closest('details')).toBeNull();
-  expect(rights.textContent).toContain(roleName);
-  expect(rights.textContent).toContain(readOnly ? 'Read only' : 'Edits follow the selected role');
-  fireEvent.click(within(details).getByText('Session details'));
-  expect(details.open).toBe(true);
-  expect(details.textContent).not.toContain(roleName);
-  const form = screen.getByLabelText('Session name').closest('form')!;
-  const prepare = screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement;
-  expect(form.classList.contains('min-w-0')).toBe(true);
-  expect(prepare.closest('form')).toBeNull();
-  expect(prepare.form).toBe(form);
-  expect(screen.getByRole('button', { name: 'Cancel' }).closest('form')).toBeNull();
-});
-
-it('uses one standard agent row, the actual copy base, and rechecks availability before creating', async () => {
-  const bridge = Object.assign(createFakeBridge(), { guest });
-  window.parley = bridge;
-  bridge.setRemoteHandler('state', () => remoteReady);
-  bridge.setHandler('providers.list', () => ({ providers: [{ id: 'claude', label: 'Claude', available: true }] }));
-  bridge.setHandler('roles.list', () => ({ roles: [{ id: 'builtin:executor', name: 'Executor', description: 'Synthetic role', source: 'builtin', provider: 'claude', model: null, effort: null, readOnly: false }], partial: false, diagnostics: [] }));
-  guest.availability.mockResolvedValue({ available: true, baseCommit: 'b'.repeat(40) });
-  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={() => {}} />);
-  expect(await screen.findByText('b'.repeat(40))).toBeTruthy();
-  expect(screen.queryByText(/^The starting origin is included automatically/)).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Add agent' })).toBeNull();
-  await chooseOption(screen.getByRole('combobox', { name: 'Role' }), /^Executor/);
-  fireEvent.change(screen.getByLabelText('Private preparation prompt'), { target: { value: 'Synthetic preparation' } });
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement).disabled).toBe(false));
-  guest.availability.mockResolvedValue({ available: false, reason: 'Synthetic adapter unavailable' });
-  fireEvent.click(screen.getByRole('button', { name: 'Prepare session' }));
-  expect(await screen.findByText('Synthetic adapter unavailable')).toBeTruthy();
-  expect(guest.create).not.toHaveBeenCalled();
-  guest.availability.mockResolvedValue({ available: true, baseCommit: 'b'.repeat(40) });
-  fireEvent(window, new Event('focus'));
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(screen.getByRole('button', { name: 'Prepare session' }));
-  await waitFor(() => expect(guest.create).toHaveBeenCalledWith({ projectPath: ref.projectPath, workId: ref.workId, provider: 'claude', role: { source: 'builtin', name: 'executor' }, label: '', prompt: 'Synthetic preparation' }));
-});
-
-function setupCreate(): ReturnType<typeof createFakeBridge> {
-  const bridge = Object.assign(createFakeBridge(), { guest });
-  window.parley = bridge;
-  bridge.setRemoteHandler('state', () => remoteReady);
-  bridge.setHandler('providers.list', () => ({ providers: [{ id: 'claude', label: 'Claude', available: true }] }));
-  bridge.setHandler('roles.list', () => ({ roles: [], partial: false, diagnostics: [] }));
-  return bridge;
-}
-
-it('sends mode "here" only when the owner picks it, and shows the warning with the folder', async () => {
-  const bridge = setupCreate();
-  guest.availability.mockResolvedValue({ available: true, baseCommit: 'b'.repeat(40) });
-  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={() => {}} />);
-  expect(await screen.findByText('b'.repeat(40))).toBeTruthy();
-  expect((screen.getByRole('radio', { name: 'In a copy' }) as HTMLInputElement).checked).toBe(true);
-  expect(screen.queryByText(/reads and changes the real files/)).toBeNull();
-  fireEvent.click(screen.getByRole('radio', { name: 'Right here, without a copy' }));
-  expect((await screen.findByText(/reads and changes the real files/)).textContent).toContain(ref.projectPath);
-  await waitFor(() => expect(guest.availability).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'here' })));
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(screen.getByRole('button', { name: 'Prepare session' }));
-  await waitFor(() => expect(guest.create).toHaveBeenCalledWith(expect.objectContaining({ mode: 'here' })));
-});
-
-it('disables "In a copy" with the host reason and defaults to "here" when a copy is unavailable', async () => {
-  const bridge = setupCreate();
-  guest.availability.mockImplementation(async (input: { mode?: string }) => input.mode === 'here' ? { available: true } : { available: false, reason: 'Synthetic: not a git folder' });
-  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={() => {}} />);
-  expect(await screen.findByText('Synthetic: not a git folder')).toBeTruthy();
-  expect((screen.getByRole('radio', { name: 'In a copy' }) as HTMLInputElement).disabled).toBe(true);
-  expect((screen.getByRole('radio', { name: 'Right here, without a copy' }) as HTMLInputElement).checked).toBe(true);
 });
 
 it('shows an in-place result as edits made directly in the folder', async () => {
@@ -570,45 +473,6 @@ it('does not issue duplicate invitations from repeated keyboard submission', asy
   expect(guest.invite).toHaveBeenCalledTimes(1);
 });
 
-it('does not create after the preparation dialog is cancelled during availability recheck', async () => {
-  const bridge = Object.assign(createFakeBridge(), { guest });
-  window.parley = bridge;
-  bridge.setRemoteHandler('state', () => remoteReady);
-  bridge.setHandler('providers.list', () => ({ providers: [{ id: 'claude', label: 'Claude', available: true }] }));
-  bridge.setHandler('roles.list', () => ({ roles: [], partial: false, diagnostics: [] }));
-  const close = vi.fn();
-  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={close} />);
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement).disabled).toBe(false));
-  let complete!: (value: { available: boolean }) => void;
-  guest.availability.mockImplementation(() => new Promise(resolve => { complete = resolve; }));
-  fireEvent.click(screen.getByRole('button', { name: 'Prepare session' }));
-  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape', code: 'Escape' });
-  await act(async () => { complete({ available: true }); });
-  expect(close).toHaveBeenCalledWith(false);
-  expect(guest.create).not.toHaveBeenCalled();
-});
-
-
-it.each(['en', 'ru'] as const)('explains disabled Remote before preparation and opens existing settings (%s)', async locale => {
-  setAppLocale(locale);
-  const bridge = Object.assign(createFakeBridge(), { guest });
-  bridge.setRemoteHandler('state', () => ({ enabled: false, process: 'off', error: null, status: null }));
-  bridge.setHandler('providers.list', () => ({ providers: [{ id: 'claude', label: 'Claude', available: true }] }));
-  bridge.setHandler('roles.list', () => ({ roles: [], partial: false, diagnostics: [] }));
-  window.parley = bridge;
-  const close = vi.fn();
-  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={close} />);
-  expect(await screen.findByText(locale === 'en'
-    ? 'Remote access is off. You can prepare locally; enable it in settings before issuing an invitation.'
-    : 'Удалённый доступ выключен. Можно подготовить сессию локально; перед выдачей приглашения включите его в настройках.')).toBeTruthy();
-  expect(guest.create).not.toHaveBeenCalled();
-  await waitFor(() => expect((screen.getByRole('button', { name: locale === 'en' ? 'Prepare session' : 'Подготовить сессию' }) as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(screen.getByRole('button', { name: locale === 'en' ? 'Remote access settings' : 'Настройки удалённого доступа' }));
-  expect(close).toHaveBeenCalledWith(false);
-  expect(useUiStore.getState().settingsSection).toBe('remote');
-  expect(useUiStore.getState().dialogs.settings).toBe(true);
-  expect(bridge.remoteCalls).toEqual([{ name: 'state', params: {} }]);
-});
 
 it('blocks invitation while Remote is off and recovers from state events without polling', async () => {
   const bridge = Object.assign(createFakeBridge(), { guest });
@@ -657,27 +521,6 @@ it('explains an unavailable Remote connection and an incompatible Host', async (
   expect(document.body.textContent).not.toContain('synthetic-secret');
 });
 
-
-it('prepares locally with Remote disabled and keeps invitation issuance disabled afterward', async () => {
-  const bridge = Object.assign(createFakeBridge(), { guest });
-  bridge.setRemoteHandler('state', () => ({ enabled: false, process: 'off', error: null, status: null }));
-  bridge.setHandler('providers.list', () => ({ providers: [{ id: 'claude', label: 'Claude', available: true }] }));
-  bridge.setHandler('roles.list', () => ({ roles: [], partial: false, diagnostics: [] }));
-  window.parley = bridge;
-  render(<GuestCreateDialog bridge={bridge} work={{ projectPath: ref.projectPath, workId: ref.workId }} onOpenChange={() => {}} />);
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Prepare session' }) as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(screen.getByRole('button', { name: 'Prepare session' }));
-  await waitFor(() => expect(guest.create).toHaveBeenCalledTimes(1));
-  expect((await screen.findByRole('button', { name: 'Issue invitation' }) as HTMLButtonElement).disabled).toBe(true);
-  expect(guest.invite).not.toHaveBeenCalled();
-  expect(bridge.remoteCalls.every(call => call.name === 'state')).toBe(true);
-  const bar = screen.getByRole('region', { name: 'Guest session' });
-  const body = bar.parentElement!;
-  expect(body.classList.contains('overflow-y-auto')).toBe(true);
-  expect(body.classList.contains('min-h-0')).toBe(true);
-  expect(body.parentElement).toBe(screen.getByRole('dialog'));
-  expect(body.contains(screen.getByRole('button', { name: 'Open conversation' }))).toBe(false);
-});
 
 it('keeps a newer disabled event when an earlier Remote state read completes late', async () => {
   const bridge = Object.assign(createFakeBridge(), { guest });

@@ -474,7 +474,9 @@ export function createFakeBridge(): FakeBridge {
   const relaySetupCalls: Array<{ name: RelaySetupCallName; params: unknown }> = [];
   let setupSeq = 0;
   const guestUnavailable = async (): Promise<never> => { throw new Error('No guest handler'); };
+  const linkUnavailable = async (): Promise<never> => { throw new Error('No link handler'); };
   const bridge: FakeBridge = {
+    link: { create: linkUnavailable, status: linkUnavailable, update: linkUnavailable, close: linkUnavailable, personRights: linkUnavailable, personRemove: linkUnavailable },
     guest: {
       previewStatus: guestUnavailable, previewStart: guestUnavailable, previewStop: guestUnavailable,
       availability: guestUnavailable, create: guestUnavailable, status: guestUnavailable,

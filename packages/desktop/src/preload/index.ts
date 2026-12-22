@@ -321,6 +321,14 @@ const bridge = {
     revoke: (params: Parameters<ParleyBridge['guest']['revoke']>[0]) => ipcRenderer.invoke('guest:revoke', params),
     request: (params: Parameters<ParleyBridge['guest']['request']>[0]) => ipcRenderer.invoke('guest:request', params),
   },
+  link: {
+    create: (params: Parameters<ParleyBridge['link']['create']>[0]) => ipcRenderer.invoke('link:create', params),
+    status: (params: Parameters<ParleyBridge['link']['status']>[0]) => ipcRenderer.invoke('link:status', params),
+    update: (params: Parameters<ParleyBridge['link']['update']>[0]) => ipcRenderer.invoke('link:update', params),
+    close: (params: Parameters<ParleyBridge['link']['close']>[0]) => ipcRenderer.invoke('link:close', params),
+    personRights: (params: Parameters<ParleyBridge['link']['personRights']>[0]) => ipcRenderer.invoke('link:personRights', params),
+    personRemove: (params: Parameters<ParleyBridge['link']['personRemove']>[0]) => ipcRenderer.invoke('link:personRemove', params),
+  },
   locale: (): unknown => ipcRenderer.sendSync('app:locale'),
   call: (method: MethodName, params: unknown) => ipcRenderer.invoke('host:call', method, params),
   notify: (method: NotificationName, params: unknown) => {

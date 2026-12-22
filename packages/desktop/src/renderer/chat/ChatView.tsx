@@ -135,6 +135,8 @@ import type { SuggestionSource } from './use-suggestions.js';
 import { useChatUiStore, type ChatPromptEcho } from './ui-store.js';
 import { useFeed } from './use-feed.js';
 import { SwitchBanner, switchBannerKind } from './SwitchBanner.js';
+import { openShare } from '../store/share.js';
+import { Share2 } from 'lucide-react';
 import { WaitingBanner } from './WaitingBanner.js';
 import { TerminalPromptPanel } from './TerminalPromptPanel.js';
 
@@ -769,6 +771,13 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
           </div>
         ) : null}
         {quote === null || readOnly ? null : <ReplyPlate quote={quote} onRemove={() => setReplyTo(null)} />}
+        {session?.shared !== true ? null : (
+          <button type="button" data-testid="chat-shared-note" onClick={() => openShare(sessionRef)}
+            className="mx-3 mb-2 flex min-w-0 shrink-0 items-center gap-2 rounded-lg bg-foreground/5 px-3 py-1.5 text-left text-xs text-muted-foreground hover:text-foreground">
+            <Share2 className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 [overflow-wrap:anywhere]">{S.share.audience}</span>
+          </button>
+        )}
         {showPendingCards ? (
           <div data-testid="chat-pending-cards" className="mx-3 mb-2 flex max-h-[45%] min-h-0 shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain">
             {activeCards.map(card => (

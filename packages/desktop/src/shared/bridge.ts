@@ -1,6 +1,8 @@
 import type {
   GuestOwnerParams,
   GuestOwnerResults,
+  LinkOwnerParams,
+  SessionLinkStatus,
   EventData,
   EventName,
   HostNotice,
@@ -188,6 +190,15 @@ export interface ParleyBridge {
     inviteStatus(params: GuestOwnerParams<'guest.invite.status'>): Promise<GuestOwnerResults['guest.invite.status']>;
     revoke(params: GuestOwnerParams<'guest.invite.revoke'>): Promise<GuestOwnerResults['guest.invite.revoke']>;
     request(params: GuestOwnerParams<'guest.chat.request'>): Promise<GuestOwnerResults['guest.chat.request']>;
+  };
+  /** Access to an ordinary session by a link; the desktop owner only. The address holds the link secret. */
+  link: {
+    create(params: LinkOwnerParams<'link.create'>): Promise<SessionLinkStatus>;
+    status(params: LinkOwnerParams<'link.status'>): Promise<SessionLinkStatus>;
+    update(params: LinkOwnerParams<'link.update'>): Promise<SessionLinkStatus>;
+    close(params: LinkOwnerParams<'link.close'>): Promise<SessionLinkStatus>;
+    personRights(params: LinkOwnerParams<'link.person.rights'>): Promise<SessionLinkStatus>;
+    personRemove(params: LinkOwnerParams<'link.person.remove'>): Promise<SessionLinkStatus>;
   };
   call<M extends MethodName>(method: M, params: Params<M>): Promise<Result<M>>;
   notify<N extends NotificationName>(method: N, params: Params<N>): void;
