@@ -10,7 +10,8 @@
  * непостоянной сессии Electron, а не в `persist:harnas-browser`, — входы основного браузера владельца в общий с гостем
  * профиль не попадают. Признак гостевой сессии — из снимка работ хоста, а не от окна. Непостоянный раздел пропадает сам
  * при выходе из Desktop. Метку Host снимает и на ходу (его перезапуск, `retireGuestSessions`): тогда прежний профиль
- * перестаёт быть нынешним, его страницы уходят, он очищается, и сессия дальше живёт как обычная.
+ * перестаёт быть нынешним, его страницы уходят, он очищается, и сессия дальше живёт как обычная. Вкладки, оставленные
+ * гостем, убираются из панели один раз по `formerGuest` строки: в основном профиле они не загружаются.
  *
  * С первым допуском гостя весь профиль работает через сетевую клетку (G48): разрешены адреса приглашения и источники,
  * которые владелец сам открыл в этой панели. Клетка стоит, пока гостевой доступ сессии открыт по снимку работ Host:
@@ -70,7 +71,7 @@ export function createGuestPanelProfiles(deps: {
   snapshot(): Promise<WorksSnapshot>;
   /** Профиль закрывается или панель отложена: гостей её страниц надо уничтожить — и тех, что из хранилища уже убраны. */
   closing(workKey: string, sessionId: string): void;
-  store: Pick<PageStore, 'origins' | 'addOrigin' | 'shelve' | 'unshelve' | 'sharedLink'>;
+  store: Pick<PageStore, 'origins' | 'addOrigin' | 'shelve' | 'unshelve' | 'sharedLink' | 'forgetGuest' | 'guestForgotten'>;
   cage?: typeof createGuestCage;
 }): GuestPanelProfiles {
   const flags = new Map<string, boolean>();
@@ -206,12 +207,20 @@ export function createGuestPanelProfiles(deps: {
     known: boolean;
   }
 
+  /** Бывшая гостевая сессия, у панели которой вкладки гостя ещё не убраны: со входами владельца их грузить нельзя. */
+  const leftByGuest = (workKey: string, found: Row): boolean => found.formerGuest === true && !deps.store.guestForgotten(workKey, ownerOf(found.id));
+
   async function turn(workKey: string, sessionId: string): Promise<Settled> {
     const key = keyOf(workKey, sessionId);
     const owner = ownerOf(sessionId);
     const found = find(await deps.snapshot(), workKey, sessionId);
     // Гостевой сессии ссылка не положена: её панель не откладывается.
     if (found !== undefined && kindOf(workKey, sessionId, found)) return { legacy: legacyOf(workKey, sessionId, found), link: null, known: true };
+    // До ответа о профиле и до откладывания под ссылку: сначала гости страниц, затем сами страницы.
+    if (found !== undefined && leftByGuest(workKey, found)) {
+      deps.closing(workKey, sessionId);
+      deps.store.forgetGuest(workKey, owner);
+    }
     const linkId = await claimed(key, found?.sharedBrowser ?? null);
     const known = found !== undefined;
     const previous = links.get(key);
@@ -347,7 +356,7 @@ export function createGuestPanelProfiles(deps: {
         for (const row of entry.map.sessions) {
           if (isGuestSession(row)) continue;
           // Переставшая быть гостевой сверяется тоже: прежний профиль и запомненный ответ снимает сверка.
-          if (flags.get(keyOf(workKey, row.id)) !== true && row.sharedBrowser === undefined && deps.store.sharedLink(workKey, ownerOf(row.id)) === null) continue;
+          if (!leftByGuest(workKey, row) && flags.get(keyOf(workKey, row.id)) !== true && row.sharedBrowser === undefined && deps.store.sharedLink(workKey, ownerOf(row.id)) === null) continue;
           due.set(keyOf(workKey, row.id), { workKey, sessionId: row.id });
         }
       }

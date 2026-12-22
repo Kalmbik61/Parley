@@ -258,6 +258,8 @@ export interface WorkSession {
   guestLaunch?: GuestLaunch;
   /** Safe guest state only; admission and history live outside the map. */
   guest?: { state: 'prepared' | 'issued' | 'pending' | 'shared' | 'revoked' | 'closed' };
+  /** Was a guest session before the Host made it ordinary: Desktop drops the browser tabs the guest left. */
+  formerGuest?: true;
   /** A live link to this session exists (`session-link-store.ts`); set by its triggers only. */
   shared?: true;
   /** Id of the live link whose people see the browser of this session; set by the triggers of `session_links` only. */

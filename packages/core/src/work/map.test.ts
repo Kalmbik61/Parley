@@ -73,6 +73,17 @@ describe('shared browser marker normalization', () => {
   });
 });
 
+describe('former guest marker normalization', () => {
+  it('keeps only true', () => {
+    const map = emptyMap();
+    for (const formerGuest of [true, false, 'true', null, 1]) {
+      Object.assign(addSession(map, { provider: 'claude', label: '', task: '' }), { formerGuest });
+    }
+    const normalized = parseMap(JSON.stringify(map), 'map.json');
+    expect(normalized.sessions.map((session) => Object.hasOwn(session, 'formerGuest'))).toEqual([true, false, false, false, false]);
+  });
+});
+
 describe('private Codex thread binding normalization', () => {
   const proof = {
     launchRevision: '12345678-1234-1234-1234-123456789abc', pid: 42,

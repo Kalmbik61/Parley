@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
-  closeWorkDb, createGuestStore, createWork, findGuestSession, LINK_NO_EXPIRY, readMap, updateMap, workPaths,
+  closeWorkDb, createGuestStore, createWork, findGuestSession, isGuestSession, LINK_NO_EXPIRY, readMap, updateMap, workPaths,
 } from '@parley/core';
 import type { WorkSession } from '@parley/core';
 import { GUEST_FEATURE, PROTOCOL_VERSION, type GuestSessionCreate, type SessionRef } from '@parley/protocol';
@@ -152,6 +152,12 @@ it('turns only a trusted guest of the project folder into an ordinary session, s
   }
   for (const label of Object.keys(refs).filter(label => !label.startsWith('trusted here'))) {
     expect(upgraded[label], label).toMatchObject({ guest: label.endsWith('finished') ? 'closed' : 'revoked', launch: expect.any(String), known: true });
+  }
+  // Only the ones that became ordinary are marked: their panel still holds what the guest left.
+  for (const [label, ref] of Object.entries(refs)) {
+    const session = await card(ref);
+    expect(session.formerGuest, label).toBe(label.startsWith('trusted here') ? true : undefined);
+    expect(isGuestSession(session), label).toBe(!label.startsWith('trusted here'));
   }
   await new Promise(resolve => setTimeout(resolve, 1500));
   expect(await launched()).toEqual([]);

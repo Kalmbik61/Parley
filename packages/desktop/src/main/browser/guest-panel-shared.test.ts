@@ -72,7 +72,7 @@ const deferred = (): { promise: Promise<void>; resolve(): void } => {
 };
 
 /** Один запуск Desktop поверх файла панелей: всё, что в main стоит вокруг панели. */
-async function desktop(world: { mark: string | null; host: string | null; guest?: boolean }) {
+async function desktop(world: { mark: string | null; host: string | null; guest?: boolean; former?: boolean }) {
   const store: PageStore = await openPageStore(files());
   stores.push(store);
   const state = { down: false, hostDown: false, createGate: null as Promise<void> | null, snapshotGate: null as Promise<void> | null };
@@ -81,7 +81,7 @@ async function desktop(world: { mark: string | null; host: string | null; guest?
     const mark = world.mark;
     if (state.snapshotGate !== null) await state.snapshotGate;
     if (state.down) throw new Error('works sync not ready');
-    const row = { id: ref.sessionId, lifecycle: 'active', ...(mark === null ? {} : { sharedBrowser: mark }), ...(world.guest === true ? { guest: { state: 'shared' } } : {}) };
+    const row = { id: ref.sessionId, lifecycle: 'active', ...(mark === null ? {} : { sharedBrowser: mark }), ...(world.guest === true ? { guest: { state: 'shared' } } : {}), ...(world.former === true ? { formerGuest: true } : {}) };
     return { entries: [{ projectPath: ref.projectPath, map: { work: { id: ref.workId }, sessions: [row] } }], branches: {} } as unknown as WorksSnapshot;
   });
   const askHost = vi.fn(async () => {
@@ -229,7 +229,7 @@ describe('общий браузер по ссылке', () => {
   });
 
   it.each(['сверка карт', 'новая страница'])('прежняя гостевая сессия стала обычной при работающем Desktop (%s): дальше — как любая обычная', async (by) => {
-    const world = { mark: null as string | null, host: null as string | null, guest: true };
+    const world = { mark: null as string | null, host: null as string | null, guest: true, former: false };
     const t = await desktop(world);
     const mine = await t.ownerOpens(MINE);
     const legacy = t.profiles.current(WORK, ref.sessionId);
@@ -238,8 +238,9 @@ describe('общий браузер по ссылке', () => {
     await release();
     expect(t.pages.guestDenial(WORK, OWNER)).not.toBeNull();
 
-    // Перезапуск Host снял гостевую метку.
+    // Перезапуск Host снял гостевую метку и пометил сессию бывшей гостевой.
     world.guest = false;
+    world.former = true;
     if (by === 'сверка карт') await t.profiles.reconcile();
     else await expect(t.profiles.session(WORK, ref.sessionId)).resolves.toBeNull();
     expect(t.profiles.current(WORK, ref.sessionId)).toBeNull();
@@ -249,6 +250,16 @@ describe('общий браузер по ссылке', () => {
     expect(t.cages[0]!.apply).toHaveBeenCalledOnce();
     expect(t.pages.guestDenial(WORK, OWNER)).toBeNull();
     await expectDead(t, old, mine);
+    // Вкладки, оставленные гостем, ушли вместе с меткой: в основном профиле их не открыть.
+    expect(t.list()).toEqual([]);
+    await expect(t.load(mine)).rejects.toThrow();
+    expect(inMain()).toEqual([]);
+    // Открытое владельцем после этого остаётся: следующая сверка его не трогает.
+    const kept = await t.ownerOpens(MINE);
+    const keptContents = t.pages.live(t.pages.record(WORK, kept)!)!;
+    await t.profiles.reconcile();
+    expect(t.list()).toEqual([MINE]);
+    expect(keptContents.isDestroyed()).toBe(false);
 
     await on(t, world, 'link-1');
     const { panel } = await t.join();
@@ -265,6 +276,44 @@ describe('общий браузер по ссылке', () => {
     await expectDead(t, panel, theirs);
     await off(t, world);
     expect(t.list()).toEqual([MINE]);
+  });
+
+  it.each(['сверка карт', 'новая страница'])('бывшая гостевая после перезапуска со старым файлом (%s): вкладки гостя уходят один раз', async (by) => {
+    const world = { mark: null as string | null, host: null as string | null, guest: true, former: false };
+    const first = await desktop(world);
+    const theirs = await first.ownerOpens(THEIRS);
+    await first.store.flushed();
+    world.guest = false;
+    world.former = true;
+    const mark = loads.length;
+
+    const second = await desktop(world);
+    expect(second.list()).toEqual([THEIRS]);
+    if (by === 'сверка карт') await second.profiles.reconcile();
+    else {
+      await second.human.present(WORK, theirs, { width: 400, height: 400 });
+      await second.human.command(WORK, theirs, { kind: 'navigate', url: THEIRS });
+    }
+    expect(second.list()).toEqual([]);
+    expect(inMain(mark)).toEqual([]);
+
+    await second.ownerOpens(MINE);
+    await second.store.flushed();
+    const third = await desktop(world);
+    await third.profiles.reconcile();
+    expect(third.list()).toEqual([MINE]);
+  });
+
+  it('ссылка на только что ставшую обычной сессию: оставленное гостем не откладывается и не возвращается', async () => {
+    const world = { mark: null as string | null, host: null as string | null, guest: true, former: false };
+    const t = await desktop(world);
+    await t.ownerOpens(THEIRS);
+    world.guest = false;
+    world.former = true;
+    await on(t, world, 'link-1');
+    expect(t.list()).toEqual([]);
+    await off(t, world);
+    expect(t.list()).toEqual([]);
   });
 
   it('после перезапуска при закончившейся ссылке вкладка участника в основном профиле не открывается — и до первой сверки', async () => {

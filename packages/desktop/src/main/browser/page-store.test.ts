@@ -587,6 +587,26 @@ describe('openPageStore', () => {
     });
   });
 
+  describe('вкладки бывшего гостя', () => {
+    it('forgetGuest убирает страницы и источники один раз на панель и помнит это после перезапуска', async () => {
+      const store = await open();
+      const theirs = added(store, 'w-01', SESSION, { url: `${SITE}/theirs` });
+      store.addOrigin('w-01', SESSION, 'http://localhost:5173');
+      expect(store.guestForgotten('w-01', SESSION)).toBe(false);
+      expect(store.forgetGuest('w-01', SESSION)).toBe(true);
+      expect(store.panels('w-01')).toEqual({});
+      expect(store.origins('w-01', SESSION)).toEqual([]);
+      const mine = added(store, 'w-01', SESSION, { url: `${SITE}/mine` });
+      expect(mine.agentId).not.toBe(theirs.agentId);
+      expect(store.forgetGuest('w-01', SESSION)).toBe(false);
+      const again = await reopen(store);
+      expect(again.guestForgotten('w-01', SESSION)).toBe(true);
+      expect(again.guestForgotten('w-01', ROOM)).toBe(false);
+      expect(again.forgetGuest('w-01', SESSION)).toBe(false);
+      expect(again.panels('w-01')['session:s-01']?.pages.map((page) => page.url)).toEqual([`${SITE}/mine`]);
+    });
+  });
+
   describe('отложенный набор панели (общий браузер по ссылке)', () => {
     const urls = (store: PageStore): string[] => (store.panels('w-01')['session:s-01']?.pages ?? []).map((page) => page.url);
 

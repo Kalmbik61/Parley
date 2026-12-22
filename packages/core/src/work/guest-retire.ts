@@ -38,8 +38,8 @@ export function retireGuestSessions(): void {
         db.prepare('UPDATE guest_sessions SET retired = 1 WHERE instance_id = ?').run(instanceId);
         db.prepare("UPDATE guest_admissions SET state = 'revoked' WHERE instance_id = ? AND state IN ('issued','bound')").run(instanceId);
         // A launch left in the machine queue would start the session without anyone asking.
-        db.prepare(`UPDATE entries SET json = json_remove(json, '$.guest', '$.guestLaunch', '$.workspace', '$.queued')
-          WHERE project_path = ? AND work_id = ? AND kind = 'session' AND key = ?`).run(projectPath, workId, sessionId);
+        db.prepare(`UPDATE entries SET json = json_set(json_remove(json, '$.guest', '$.guestLaunch', '$.workspace', '$.queued'),
+          '$.formerGuest', json('true')) WHERE project_path = ? AND work_id = ? AND kind = 'session' AND key = ?`).run(projectPath, workId, sessionId);
         db.prepare('UPDATE works SET version = version + 1 WHERE project_path = ? AND id = ?').run(projectPath, workId);
         after = workStamp(projectPath, workId);
         db.exec('COMMIT');

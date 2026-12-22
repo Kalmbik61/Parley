@@ -64,6 +64,13 @@ export interface PageStore {
   unshelve(workKey: string, owner: BrowserOwner): void;
   /** Ссылка, под чей браузер панель отдана; обычная панель — `null`. */
   sharedLink(workKey: string, owner: BrowserOwner): string | null;
+  /**
+   * Панель сессии, бывшей гостевой: один раз на хозяина одной записью убирает страницы и источники, оставленные гостем.
+   * `false` — уже сделано, ничего не меняется.
+   */
+  forgetGuest(workKey: string, owner: BrowserOwner): boolean;
+  /** `forgetGuest` для этой панели уже был. */
+  guestForgotten(workKey: string, owner: BrowserOwner): boolean;
   /** Источники, которые владелец сам открыл в панели (G51, S1): живут и без страниц, до `dropPanel`. */
   origins(workKey: string, owner: BrowserOwner): string[];
   /** `false` — такой уже есть или это не источник http(s). Помнятся последние 64. */
@@ -96,6 +103,8 @@ interface Work {
   origins: Map<string, string[]>;
   /** Отложенные наборы по ключу хозяина: панель отдана под общий браузер ссылки `link`. */
   shelved: Map<string, Shelf>;
+  /** Ключи хозяев, у панелей которых вкладки бывшего гостя уже убраны. */
+  forgotten: Set<string>;
 }
 
 interface Shelf {
@@ -202,7 +211,7 @@ function parseWork(rawCounter: unknown, rawPanels: unknown, seen: Set<string>): 
     }
     if (pages.length > 0) panels.set(key, { paused, pages });
   }
-  return { counter, panels, origins: new Map(), shelved: new Map() };
+  return { counter, panels, origins: new Map(), shelved: new Map(), forgotten: new Set() };
 }
 
 /** `works` файла нужной версии; другая версия и битый JSON — ни одной работы. */
@@ -232,6 +241,7 @@ function parseStoreFile(text: string): Works {
       ...parsed,
       counter: aside.counter,
       origins: parseOrigins(work.origins),
+      forgotten: new Set(Array.isArray(work.forgotten) ? work.forgotten.filter((owner): owner is string => typeof owner === 'string' && ownerOfKey(owner) !== null) : []),
       shelved: new Map(shelves.map(({ owner, link }) => [owner, { link, panel: aside.panels.get(owner), origins: origins.get(owner) }])),
     });
   }
@@ -262,6 +272,7 @@ function serialize(works: Works): string {
           counter: work.counter,
           panels: Object.fromEntries([...work.panels].map(([key, panel]) => [key, panelData(panel)])),
           ...(work.origins.size === 0 ? {} : { origins: Object.fromEntries(work.origins) }),
+          ...(work.forgotten.size === 0 ? {} : { forgotten: [...work.forgotten] }),
           ...(work.shelved.size === 0
             ? {}
             : { shelved: Object.fromEntries([...work.shelved].map(([key, { link, panel, origins }]) => [key, { link, panel: panel && panelData(panel), origins }])) }),
@@ -319,7 +330,7 @@ export async function openPageStore(options: OpenPageStoreOptions): Promise<Page
     );
 
   function workOf(workKey: string): Work {
-    const work = works.get(workKey) ?? { counter: 0, panels: new Map<string, StoredPanel>(), origins: new Map<string, string[]>(), shelved: new Map<string, Shelf>() };
+    const work = works.get(workKey) ?? { counter: 0, panels: new Map<string, StoredPanel>(), origins: new Map<string, string[]>(), shelved: new Map<string, Shelf>(), forgotten: new Set<string>() };
     works.set(workKey, work);
     return work;
   }
@@ -452,6 +463,19 @@ export async function openPageStore(options: OpenPageStoreOptions): Promise<Page
     },
 
     sharedLink: (workKey, owner) => works.get(workKey)?.shelved.get(ownerKey(owner))?.link ?? null,
+
+    forgetGuest(workKey, owner) {
+      const key = ownerKey(owner);
+      const work = workOf(workKey);
+      if (work.forgotten.has(key)) return false;
+      work.forgotten.add(key);
+      work.panels.delete(key);
+      work.origins.delete(key);
+      commit(workKey);
+      return true;
+    },
+
+    guestForgotten: (workKey, owner) => works.get(workKey)?.forgotten.has(ownerKey(owner)) === true,
 
     origins: (workKey, owner) => [...(works.get(workKey)?.origins.get(ownerKey(owner)) ?? [])],
 
