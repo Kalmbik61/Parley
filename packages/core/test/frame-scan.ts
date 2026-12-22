@@ -336,6 +336,13 @@ export const FRAME_EXCEPTIONS: readonly FrameException[] = [
     reason:
       'гостевой агент Claude (21.12, решение человека): имя записи связки ключей Claude Code для папки CLAUDE_CONFIG_DIR выбранного аккаунта, не основного',
   },
+  {
+    file: 'packages/desktop/src/renderer/components/dialogs/ShareDialog.tsx',
+    rule: 'YOLO-флаги',
+    line: "if (mode === 'bypassPermissions' || mode?.startsWith('never') === true || kimi === 'yolo' || kimi === 'auto') return 'never-asks';",
+    reason:
+      'ссылка на сессию (план 2026-12-22): окно «Поделиться» только сравнивает уже выбранный режим, чтобы предупредить владельца, что агент работает без вопросов; режим не включает и в запуск не передаёт',
+  },
 ];
 
 /** Снимает ли явное исключение эту находку: файл, правило и строка (после `trim`) совпадают. */

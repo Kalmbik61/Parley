@@ -336,6 +336,7 @@ describe('исключения рамки: statusline.ts среди них бо�
       'packages/host/src/guest/claude-login.ts | учётные данные агентов',
       'packages/host/src/guest/claude-login.ts | учётные данные агентов',
       'packages/host/src/guest/claude-login.ts | учётные данные агентов',
+      'packages/desktop/src/renderer/components/dialogs/ShareDialog.tsx | YOLO-флаги',
     ]);
     for (const exception of FRAME_EXCEPTIONS) {
       expect(exception.reason, exception.file).not.toBe('');
