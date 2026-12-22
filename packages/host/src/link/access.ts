@@ -17,6 +17,10 @@ import { HostError } from '../errors.js';
 /** The conversation of a session as the people of its link see it. Access is checked before and after each call. */
 export interface LinkConversation {
   request(link: ShareLink, person: LinkPerson, message: GuestClientMessage): Promise<GuestServerMessage>;
+  /** A link appeared, or what its people may do changed. */
+  changed?(link: ShareLink): void;
+  /** The link is over: closed, replaced, out of its term, or its session is closed. */
+  ended?(link: ShareLink): void;
 }
 export interface LinkAccessOptions {
   home?: string;
@@ -71,19 +75,21 @@ export function createLinkAccess(options: LinkAccessOptions = {}) {
     const link = liveSessionLink(linkId);
     return link !== null && link.accessEpoch === remoteAccessEpoch(home) ? link : null;
   };
-  const end = (linkId: string, outcome: string) => {
+  const end = (link: ShareLink, outcome: string) => {
+    const { linkId } = link;
     addresses.delete(linkId);
     for (const [requestId, id] of asked) if (id === linkId) asked.delete(requestId);
     for (const [personId, peer] of peers) if (peer.linkId === linkId) peers.delete(personId);
     waiting.get(linkId)?.(null);
     send('link.route.close', { linkId });
     options.audit?.(outcome, linkId);
+    options.conversation?.ended?.(link);
   };
   let sweepFailed = false;
   const sweep = () => {
     // Only the connections wait for this: every request below checks the link itself.
     try {
-      for (const link of endStaleSessionLinks(() => remoteAccessEpoch(home))) end(link.linkId, 'ended');
+      for (const link of endStaleSessionLinks(() => remoteAccessEpoch(home))) end(link, 'ended');
       sweepFailed = false;
     } catch {
       if (!sweepFailed) options.audit?.('sweep-failed', '');
@@ -119,7 +125,8 @@ export function createLinkAccess(options: LinkAccessOptions = {}) {
     if (listSessionLinks().length >= RELAY_ROUTES) throw conflict('link_limit');
     const previous = findSessionLink(ref);
     const link = createSessionLink(ref, { ...input, accessEpoch, browser: browser === undefined ? null : JSON.stringify(browser) });
-    if (previous !== null) end(previous.linkId, 'replaced');
+    options.conversation?.changed?.(link);
+    if (previous !== null) end(previous, 'replaced');
     const url = await new Promise<string | null>(resolve => {
       const settle = (value: string | null) => { clearTimeout(limit); waiting.delete(link.linkId); resolve(value); };
       const limit = setTimeout(() => settle(null), options.timeoutMs ?? 10_000);
@@ -129,7 +136,7 @@ export function createLinkAccess(options: LinkAccessOptions = {}) {
     if (url === null) {
       // Nobody has seen the address: a link that only looks created would be worse than an error.
       closeSessionLink(link.linkId);
-      end(link.linkId, 'failed');
+      end(link, 'failed');
       throw conflict('unavailable');
     }
     options.audit?.('created', link.linkId);
@@ -239,17 +246,22 @@ export function createLinkAccess(options: LinkAccessOptions = {}) {
         if (method === 'link.create') return await create(parsed.data as LinkOwnerParams<'link.create'>);
         if (method === 'link.update') {
           const { rights, maxPeople, expiresAt } = parsed.data as LinkOwnerParams<'link.update'>;
-          updateSessionLink(own(ref).linkId, { rights, maxPeople, expiresAt });
+          const link = updateSessionLink(own(ref).linkId, { rights, maxPeople, expiresAt });
+          options.conversation?.changed?.(link);
         } else if (method === 'link.close') {
           const link = findSessionLink(ref);
-          if (link !== null) { closeSessionLink(link.linkId); end(link.linkId, 'closed'); }
+          if (link !== null) { closeSessionLink(link.linkId); end(link, 'closed'); }
         } else if (method === 'link.person.rights') {
           const { personId, rights } = parsed.data as LinkOwnerParams<'link.person.rights'>;
-          setLinkPersonRights(own(ref).linkId, personId, rights);
+          const link = own(ref);
+          setLinkPersonRights(link.linkId, personId, rights);
+          options.conversation?.changed?.(link);
         } else if (method === 'link.person.remove') {
           const { personId } = parsed.data as LinkOwnerParams<'link.person.remove'>;
-          const { linkId } = own(ref);
+          const link = own(ref);
+          const { linkId } = link;
           removeLinkPerson(linkId, personId);
+          options.conversation?.changed?.(link);
           peers.delete(personId);
           send('link.person.drop', { linkId, guestKey: linkPeople(linkId).find(item => item.personId === personId)!.guestKey });
         }

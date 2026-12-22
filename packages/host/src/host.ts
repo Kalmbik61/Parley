@@ -84,6 +84,8 @@ import { createHostContext } from './context.js';
 import type { Handler, HostContext, RequestInfo } from './context.js';
 import { createGuestAccess } from './guest/access.js';
 import { createLinkAccess } from './link/access.js';
+import { createLinkConversation } from './link/conversation.js';
+import { trustedSecrets } from './guest/trusted-secrets.js';
 import { createGuestPreview } from './guest/preview.js';
 import { createGuestConversation } from './guest/conversation.js';
 import { createGuestActivity } from './guest/activity.js';
@@ -1300,6 +1302,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Сервисы создаются ниже, замыкания читают их позже; у обоих `stop()` идемпотентен.
   handle.context.onShutdown(async () => wakeService.stop());
   handle.context.onShutdown(async () => autoSleepService.stop());
+  // Also before the sessions stop: a waiting message of a link must not start one again.
+  let linkConversation: ReturnType<typeof createLinkConversation> | undefined;
+  handle.context.onShutdown(async () => linkConversation?.stop());
   // До остановки сессий: придержанный первый хук отвечен, пока его CLI жив.
   handle.context.onShutdown(async () => firstTurnHold.stop());
   handle.context.onShutdown(() => sessionsService.stopAll());
@@ -2162,7 +2167,28 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     guestAccessRef.current = guestAccess;
     handle.context.onShutdown(async () => guestAccess.stop());
   }
-  const linkAccess = migration.unreadable === null ? createLinkAccess({ home: options.home ?? parleyHome(),
+  if (migration.unreadable === null) linkConversation = createLinkConversation({
+    feed: feedService,
+    pty: ptyManager,
+    activity: activityService,
+    send,
+    compacting: ref => compactionService?.holds(ref) === true,
+    launch: async ref => {
+      await worksReady;
+      return sessionsService.launch(ref, 'resume');
+    },
+    secrets: async ref => {
+      const provider = storedSession(ref, session => session.provider);
+      const entry = provider === undefined ? undefined : (await loadProviders())[provider];
+      if (entry === undefined) throw new Error('unknown provider');
+      const key = await secretOf(entry);
+      if (key === null && entry.runner.secret !== undefined && entry.runner.keyOptional !== true) throw new Error('launch key unavailable');
+      return trustedSecrets(providerLaunchEnv(entry, process.env, {}, key));
+    },
+    session: promptSession,
+    log: handle.context.log,
+  });
+  const linkAccess = linkConversation ? createLinkAccess({ home: options.home ?? parleyHome(), conversation: linkConversation,
     audit: (outcome, linkId) => handle.context.log.info('session link', { outcome, linkId }) }) : undefined;
   if (linkAccess) handle.context.onShutdown(async () => linkAccess.stop());
   const server = createHostServer({
@@ -2408,6 +2434,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Первое чтение лимитов — после чтения работ: файлы сессий ищутся по их картам. Окно, подключившееся
   // раньше, получит лимиты событием.
   await limitsService.start();
+  // Messages of session links left waiting: everything that resumes and types is up by now.
+  if (worksFailure === null) linkConversation?.start();
 
   // 8. SIGTERM/SIGINT — обычная остановка.
   const onSignal = (): void => {

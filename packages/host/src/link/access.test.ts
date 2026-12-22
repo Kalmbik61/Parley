@@ -236,3 +236,29 @@ it('listens to its newest Bridge only', async () => {
   access.detach(old);
   expect(await enter(link.linkId)).toMatchObject({ ok: true });
 });
+
+it('tells the conversation when a link appears, changes and ends, however it ends', async () => {
+  const seen: string[] = [];
+  const names = new Map<string, string>();
+  const name = (linkId: string) => names.get(linkId) ?? names.set(linkId, `link${names.size + 1}`).get(linkId)!;
+  await start({ conversation: {
+    request: async () => page,
+    changed: link => { seen.push(`changed ${name(link.linkId)}`); },
+    ended: link => { seen.push(`ended ${name(link.linkId)}`); },
+  } });
+  const first = await create();
+  await enter(first.linkId);
+  const { personId } = (await status()).people[0]!;
+  await access.owner('link.person.rights', { ref, personId, rights: 'view' });
+  await access.owner('link.update', { ref, maxPeople: 2 });
+  await access.owner('link.person.remove', { ref, personId });
+  await create();
+  await access.owner('link.close', { ref });
+  await create({ expiresAt: Date.now() + 300 });
+  await vi.waitFor(() => expect(seen.at(-1)).toBe('ended link3'));
+  expect(seen).toEqual([
+    'changed link1', 'changed link1', 'changed link1', 'changed link1',
+    'changed link2', 'ended link1', 'ended link2',
+    'changed link3', 'ended link3',
+  ]);
+});
