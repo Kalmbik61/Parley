@@ -61,26 +61,31 @@ export function createSender(deps: {
   /** Замок смены модели и effort этой сессии занят: клавиши смены идут в PTY, текст среди них не нужен. */
   switching?: (ref: SessionRef) => boolean;
   isGuest?: (ref: SessionRef) => boolean;
+  /**
+   * A trusted guest's chat types its rounds through this sender, like an owner's message. Only the sender built for that
+   * lists them: the ordinary one keeps refusing every guest, and the PTY of a guest still takes only a guest writer.
+   */
+  allowGuest?: (ref: SessionRef) => boolean;
   grokSubmit?: (ref: SessionRef, text: string) => 'submitted' | 'busy' | 'blocked';
   /** The journal of a native Grok TUI: the only judge of whether it can be typed into. */
   grokJournal?: Pick<GrokJournalSessions, 'state' | 'ready'>;
   kimiSendTarget?: (ref: SessionRef, draft: boolean, steer: boolean) => KimiSendTarget | undefined;
 }): (
-  params: { ref: SessionRef; text: string; submit: boolean; requestedAt?: number | undefined; intent?: 'steer' | undefined },
+  params: { ref: SessionRef; text: string; submit: boolean; requestedAt?: number | undefined; intent?: 'steer' | undefined; proceed?: (() => boolean) | undefined },
   log?: Log,
 ) => Promise<SendResult> {
   // Сессии, у которых вставка с submit ждёт своего Enter: иначе Enter первого вызова
   // отправил бы и текст второго, а тост второго сказал бы «без Enter».
   const waiting = new Set<string>();
 
-  return async ({ ref, text, submit, requestedAt, intent }, log) => {
+  return async ({ ref, text, submit, requestedAt, intent, proceed }, log) => {
     const startedAt = performance.now();
     // Метка окна — мс эпохи, а не performance.now(): окно и хост на одной машине, часы одни. Метка из будущего
     // (расхождение часов) даёт 0, а не отрицательное ожидание.
     const queueMs = requestedAt === undefined ? null : Math.max(0, Date.now() - requestedAt);
     const handle = deps.pty.get(ref);
     if (handle === undefined) throw new HostError('not_found', hostText('sessionNotRunning'));
-    if (handle.guest === true || deps.isGuest?.(ref) === true) return refused('blocked');
+    if ((handle.guest === true || deps.isGuest?.(ref) === true) && deps.allowGuest?.(ref) !== true) return refused('blocked');
     const codex = handle.provider === 'codex';
     const kimi = handle.kimiNative === true;
     const clean = sanitizeForSend(text);
@@ -175,7 +180,7 @@ export function createSender(deps: {
         multiline: true,
         // blocked приходит хуком с задержкой: запрос разрешения мог появиться за паузу.
         beforeEnter: () => {
-          if (inputBlocked() || (steer && !deps.pty.get(ref)?.bracketedPaste())) return false;
+          if (inputBlocked() || (steer && !deps.pty.get(ref)?.bracketedPaste()) || proceed?.() === false) return false;
           // The paste is on screen, and still no turn and no dialog.
           if (grokTui !== undefined) return grokTui.ready(ref, true);
           if (!kimi) return true;
@@ -259,8 +264,8 @@ export function createGuestSender(deps: {
   wake: Pick<WakeService, 'inFlight' | 'enterDelayMs'>;
   switching?: (ref: SessionRef) => boolean;
   isGuest(ref: SessionRef): boolean;
-  canDeliver?(ref: import('@parley/core').GuestSessionRef, input: import('../guest/turns.js').GuestTurnInput): boolean;
-}): GuestSend & { ready(ref: import('@parley/core').GuestSessionRef): boolean }{
+  canDeliver?(ref: import('@parley/core').GuestSessionRef, input: import('../guest/turns.js').GuestTurnInput, pasted?: boolean): boolean;
+}): GuestSend & { ready(ref: import('@parley/core').GuestSessionRef): boolean; blocked(ref: SessionRef): boolean }{
   const waiting = new Set<string>();
   const uncertain = new Map<string, { pid: number; startedAt: number; generation?: string }>();
   const pty = { ...deps.pty, write: guestPtyWriter(deps.pty) };
@@ -309,7 +314,7 @@ export function createGuestSender(deps: {
         // Enter: Tab-очередь и steer для гостевого хода не используются.
         wrap: handle.provider === 'codex' ? 'codex' : 'paste',
         multiline: true,
-        beforeEnter: () => ready(ref, true) && deps.canDeliver?.(ref, input) !== false,
+        beforeEnter: () => ready(ref, true) && deps.canDeliver?.(ref, input, true) !== false,
         ...(handle.provider === 'codex' ? { delayMs: CODEX_SUBMIT_DELAY_MS, submitKey: () => KEY_ENTER } : {}),
       });
       if (await attempt.done === 'submitted') return 'submitted';
@@ -327,5 +332,15 @@ export function createGuestSender(deps: {
     uncertain.set(key, { pid: handle.pid, startedAt: handle.startedAt, ...(handle.generation === undefined ? {} : { generation: handle.generation }) });
     return 'unknown';
   };
-  return Object.assign(send, { ready: (ref: import('@parley/core').GuestSessionRef): boolean => ready(ref) });
+  /** The live process may still hold an uncertain paste; a record of a gone process is dropped. */
+  const blocked = (ref: SessionRef): boolean => {
+    const key = refKey(ref);
+    const previous = uncertain.get(key);
+    if (!previous) return false;
+    const handle = deps.pty.get(ref);
+    if (handle && previous.pid === handle.pid && previous.startedAt === handle.startedAt && previous.generation === handle.generation) return true;
+    uncertain.delete(key);
+    return false;
+  };
+  return Object.assign(send, { ready: (ref: import('@parley/core').GuestSessionRef): boolean => ready(ref), blocked });
 }

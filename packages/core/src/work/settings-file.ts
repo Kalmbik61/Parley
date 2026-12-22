@@ -109,6 +109,8 @@ export interface SettingsFile {
    * запреты записи вне копии и общий запрет записи вне рабочего каталога (`WorkSettingsOptions.own`).
    */
   permissions?: { allow: string[]; deny?: string[]; defaultMode?: 'dontAsk'; blockWritesOutsideWorkingDirectories?: true };
+  /** Trusted guest without a read-only role: the one-time "Bypass Permissions mode" dialog would block the start of a fresh profile. */
+  skipDangerousModePermissionPrompt?: true;
   /** Решения человека о серверах MCP из `.mcp.json` (`WorkSettingsOptions.projectMcp`). */
   enabledMcpjsonServers?: string[];
   disabledMcpjsonServers?: string[];
@@ -175,6 +177,8 @@ export interface WorkSettingsOptions {
   guest?: { readOnly: boolean };
   /** Session-local automatic approval for an authorized Session timer. */
   scheduled?: { readOnly: boolean; mcpServers?: readonly string[]; base?: Record<string, unknown> };
+  /** A trusted guest: no permission prompts, or the planned-session limits under a read-only role. */
+  trusted?: { readOnly: boolean };
   autonomous?: boolean;
   /**
    * Сессия `own` (задача 11.2 плана agents v2): песочница, как у `autonomous`, плюс `blockWritesOutsideWorkingDirectories`,
@@ -284,6 +288,7 @@ export function workSettings({
   packetBridge,
   sharedSandbox = false,
   scheduled,
+  trusted,
   guest,
 }: WorkSettingsOptions = {}): SettingsFile {
   if (guest !== undefined) {
@@ -338,13 +343,15 @@ export function workSettings({
       scheduled.readOnly,
       [...(scheduled.mcpServers ?? []), ...(projectMcp?.enabled ?? [])],
       [...(projectMcp?.disabled ?? []), ...settingsArray(scheduled.base?.disabledMcpjsonServers)],
-    ) : allow.length > 0 ? { allow } : undefined;
+    ) : trusted?.readOnly === true ? scheduledPermissions(true, [], [])
+    : allow.length > 0 ? { allow } : undefined;
   return {
     hooks,
     ...(sandboxed ? { sandbox: { enabled: true as const, failIfUnavailable: true as const, allowUnsandboxedCommands: false as const, autoAllowBashIfSandboxed: true as const } } : {}),
     statusLine: { type: 'command', command: statusLineCommand() },
     ...(model === undefined ? {} : { model }),
     ...(permissions === undefined ? {} : { permissions }),
+    ...(trusted !== undefined && !trusted.readOnly ? { skipDangerousModePermissionPrompt: true as const } : {}),
     ...(disablePlugins.length === 0 ? {} : { enabledPlugins: Object.fromEntries(disablePlugins.map((id) => [id, false as const])) }),
     ...(own !== undefined || projectMcp === undefined || (projectMcp.enabled.length === 0 && projectMcp.disabled.length === 0)
       ? {}

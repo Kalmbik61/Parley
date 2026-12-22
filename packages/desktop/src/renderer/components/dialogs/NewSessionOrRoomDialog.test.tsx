@@ -2995,6 +2995,25 @@ describe('G27 guest mode', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it.each([true, false])('sends trusted only for the trusted choice and warns about it (trusted: %s)', async trusted => {
+    const create = vi.fn().mockResolvedValue({ ref: { projectPath: PROJECT, workId: 'w-01', sessionId: 's-guest' } });
+    const availability = vi.fn().mockResolvedValue({ available: true });
+    Object.assign(bridge.guest, { availability, create });
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: [...REQUIRED_METHODS, 'guest.sessions.create'] } });
+    await renderDialog();
+    fireEvent.change(screen.getByLabelText(S.dialogs.newSession.sessionNameField), { target: { value: 'Synthetic guest' } });
+    fireEvent.click(providerRadio(0, 'Codex'));
+    fireEvent.click(screen.getByRole('switch', { name: 'Guest session' }));
+    expect(screen.queryByText(S.guestAccess.trustedWarning)).toBeNull();
+    if (trusted) fireEvent.click(await screen.findByLabelText(S.guestAccess.trustTrusted));
+    expect(screen.queryByText(S.guestAccess.trustedWarning) !== null).toBe(trusted);
+    await waitFor(() => expect(button(S.dialogs.newSession.submitSession).disabled).toBe(false));
+    fireEvent.click(button(S.dialogs.newSession.submitSession));
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect('trusted' in create.mock.calls[0]![0]).toBe(trusted);
+    expect('trusted' in availability.mock.lastCall![0]).toBe(trusted);
+  });
+
   it('explains incompatible multi-agent mode without dropping the rows', async () => {
     await renderDialog();
     await addAgent();

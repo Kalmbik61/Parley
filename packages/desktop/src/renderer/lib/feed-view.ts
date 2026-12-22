@@ -125,10 +125,10 @@ export function effectiveView(
  * живут без PTY. Гостевой Claude и GLM на Claude Code — с прежним интерактивным PTY; гостевой Codex
  * с G34 тоже получает настоящий PTY хоста. Семейство записи провайдера; пока сведения не загружены
  * (`null`), прочий не-Claude провайдер считается структурированным — пустой xterm хуже журнала без
- * терминала.
+ * терминала. Доверенный гость — обычная сессия: PTY у всех вендоров.
  */
-export function guestProviderWithoutPty(provider: string, family: string | null | undefined): boolean {
-  return provider !== 'claude' && provider !== 'glm' && provider !== 'codex' && family !== 'claude' && family !== 'codex';
+export function guestProviderWithoutPty(provider: string, family: string | null | undefined, trusted = false): boolean {
+  return !trusted && provider !== 'claude' && provider !== 'glm' && provider !== 'codex' && family !== 'claude' && family !== 'codex';
 }
 
 /**
@@ -142,7 +142,7 @@ export function guestOwnerView(tab: { view?: TerminalView }): TerminalView {
 /** `guestProviderWithoutPty` по сессии карты работы — с семейством её записи из снимка провайдеров. */
 export function useGuestWithoutPty(session: WorkSession): boolean {
   const family = useProvidersStore((state) => state.providers.find((entry) => entry.id === session.provider)?.family ?? null);
-  return session.guest !== undefined && guestProviderWithoutPty(session.provider, family);
+  return session.guest !== undefined && guestProviderWithoutPty(session.provider, family, session.guestLaunch?.trusted === true);
 }
 
 /** Сессия стартовала: по её активности пришло хотя бы одно событие журнала. */

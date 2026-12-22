@@ -78,6 +78,8 @@ const SITES: Record<string, string[]> = {
   'host/src/stuck/stuck-service.ts': ['provider'],
   'host/src/stuck/limit-alternatives.ts': ['false'],
   'host/src/pty/send.ts': ['false'],
+  // A trusted guest's answers: OpenCode has no hooks, its feed tells them.
+  'host/src/guest/trusted-runtime.ts': ["'feed'"],
   'host/src/wake/wake-service.ts': ["'opencode'", 'false'],
   'host/src/hooks/inline-mail.ts': ['true'],
   'host/src/hooks/hook-server.ts': ['NO_EVENTS'],

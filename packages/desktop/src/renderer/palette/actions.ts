@@ -419,6 +419,7 @@ function toggleChatView(ctx: ActionContext, key: string, layout: WorkLayout): vo
   const guestNoPty = session.guest !== undefined && guestProviderWithoutPty(
     session.provider,
     useProvidersStore.getState().providers.find((record) => record.id === session.provider)?.family ?? null,
+    session.guestLaunch?.trusted === true,
   );
   let viewNow: ReturnType<typeof effectiveView> = null;
   if (guestNoPty) {

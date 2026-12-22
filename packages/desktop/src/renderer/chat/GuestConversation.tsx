@@ -169,6 +169,8 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const canPreviewRef = useRef(canPreview);
   canPreviewRef.current = canPreview;
   const extrasUnsupported = useRef(false);
+  // A Host from before `includeParticipant` refuses only that field: the agent state and preview stay with it.
+  const participantUnsupported = useRef(false);
   const previewEpoch = useRef(0);
   const previewScope = useRef(`${canPreview}:${sharedSeq}:${closedSeq}`);
   if (previewScope.current !== `${canPreview}:${sharedSeq}:${closedSeq}`) {
@@ -231,8 +233,15 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         const withPreview = canPreviewRef.current && epoch === previewEpoch.current && !extrasUnsupported.current;
         // Состояние агента нужно только гостю: окно владельца видит его в своей сессии.
         const withStatus = author === 'guest' && !extrasUnsupported.current;
-        let response = await transport.request({ type: 'chat.history', afterSeq, limit: 100, ...(withPreview ? { includePreview: true } : {}), ...(withStatus ? { includeAgent: true } : {}) });
-        if ((withPreview || withStatus) && response.type === 'guest.error' && (response.code === 'bad_request' || response.code === 'unsupported_version')) {
+        const withParticipant = withStatus && !participantUnsupported.current;
+        const page = (participant: boolean) => transport.request({ type: 'chat.history', afterSeq, limit: 100, ...(withPreview ? { includePreview: true } : {}), ...(withStatus ? { includeAgent: true } : {}), ...(participant ? { includeParticipant: true } : {}) });
+        const refused = (reply: GuestServerMessage) => reply.type === 'guest.error' && (reply.code === 'bad_request' || reply.code === 'unsupported_version');
+        let response = await page(withParticipant);
+        if (withParticipant && refused(response)) {
+          participantUnsupported.current = true;
+          response = await page(false);
+        }
+        if ((withPreview || withStatus) && refused(response)) {
           extrasUnsupported.current = true;
           response = await transport.request({ type: 'chat.history', afterSeq, limit: 100 });
         }
@@ -294,8 +303,10 @@ export function GuestConversation({ exchange, recoverTransport, language, author
     || outbox.some(item => item.state === 'waiting' || item.state === 'sending' || (item.state === 'accepted' && pendingDelivery(item.delivery)));
   const activePreview = canPreview ? replyPreview : undefined;
   const guest = author === 'guest';
+  // Старый Host `self` не присылает (extrasUnsupported): тогда любой гостевой автор считается своим, как раньше.
+  const isOwn = (message: GuestChatMessage): boolean => message.author.kind === author && (author !== 'guest' || message.author.self === true || extrasUnsupported.current || participantUnsupported.current);
   // Принятое Host, но ещё не дошедшее до истории, новее любой её строки.
-  const lastOwn = [...messages.filter(item => item.author.kind === 'guest'), ...outbox.filter(item => item.state === 'accepted')].at(-1);
+  const lastOwn = [...messages.filter(isOwn), ...outbox.filter(item => item.state === 'accepted')].at(-1);
   const agentBusy = guest && !disabled && error !== 'request' && agent !== 'stopped'
     && (agent === 'working' || lastOwn?.delivery === 'queued' || withAgent(lastOwn?.delivery));
   const busyElsewhere = agent === 'working' || messages.some(item => withAgent(item.delivery));
@@ -320,6 +331,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   useEffect(() => {
     working.current = undefined;
     extrasUnsupported.current = false;
+    participantUnsupported.current = false;
     setReplyPreview(undefined);
     setAgent(undefined);
     setOutbox(current => current.map(item => item.state === 'sending' ? { ...item, state: 'waiting' } : item));
@@ -420,7 +432,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
   const matches = (value: string): boolean => !search || value.toLocaleLowerCase(language).includes(search.toLocaleLowerCase(language));
   // Reusing preparation in the shared phase would publish its text and attachments.
   const canReuse = (message: GuestChatMessage): boolean => author !== 'owner' || sharedSeq == null || closedSeq != null || message.seq >= sharedSeq;
-  const ownHistory = [...messages].reverse().filter(message => message.author.kind === author && canReuse(message));
+  const ownHistory = [...messages].reverse().filter(message => isOwn(message) && canReuse(message));
   const privatePhase = author === 'owner' && (sharedSeq == null || closedSeq != null);
   const title = privatePhase ? labels.private : labels.title;
   const sharedStart = sharedSeq == null ? undefined : messages.find(message => message.seq >= sharedSeq)?.id;
@@ -450,7 +462,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         // Core's shared interval is [sharedSeq, closedSeq); the closing notice is still shared.
         const privateMessage = author === 'owner' && (sharedSeq == null || message.seq < sharedSeq || (closedSeq != null && message.seq >= closedSeq));
         const prompt = human ? splitQuote(message.text) : undefined;
-        const ownGuest = guest && message.author.kind === 'guest';
+        const ownGuest = guest && isOwn(message);
         const name = message.author.name.trim();
         const showRole = name !== '' && name.toLocaleLowerCase(language) !== message.author.kind && name.toLocaleLowerCase(language) !== labels[message.author.kind].toLocaleLowerCase(language);
         const systemEvent = message.author.kind !== 'system' ? null : message.text === 'Guest access ended' ? labels.ended
@@ -458,7 +470,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
         return <Fragment key={message.id}>
           {author === 'owner' && message.id === sharedStart && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.started}</div>}
           {author === 'owner' && message.id === privateStart && <div role="separator" className="my-3 border-y border-border py-2 text-center text-xs text-muted-foreground">{labels.resumed}</div>}
-          {(matches(message.text) || (systemEvent !== null && matches(systemEvent))) && <article data-author={message.author.kind} data-message-id={message.id} className={systemEvent === null ? bubbleClass(message.author.kind, message.author.kind === author, privateMessage) : `my-1 flex min-w-0 flex-wrap items-center justify-center gap-2 py-1 text-center text-xs text-muted-foreground [overflow-wrap:anywhere] ${privateMessage ? 'rounded-md border border-dashed border-muted-foreground/60' : ''}`}>
+          {(matches(message.text) || (systemEvent !== null && matches(systemEvent))) && <article data-author={message.author.kind} data-message-id={message.id} className={systemEvent === null ? bubbleClass(message.author.kind, isOwn(message), privateMessage) : `my-1 flex min-w-0 flex-wrap items-center justify-center gap-2 py-1 text-center text-xs text-muted-foreground [overflow-wrap:anywhere] ${privateMessage ? 'rounded-md border border-dashed border-muted-foreground/60' : ''}`}>
             {systemEvent !== null ? <>{privateMessage && <IconHint label={labels.privateMessage} icon={LockKeyhole} />}<span>{systemEvent}</span></> : <div className="flex min-w-0 flex-col gap-1">
               <div className="flex min-w-0 items-start gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
@@ -473,7 +485,7 @@ export function GuestConversation({ exchange, recoverTransport, language, author
                   {canReuse(message) && <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.reply} title={labels.reply} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={event => {
                     setQuote({ id: message.id, text: replyQuote(message.text, selectedTextIn(event.currentTarget.closest('article'))) }); input.current?.focus();
                   }}><Reply className="size-3.5" aria-hidden="true" /></Button>}
-                  {message.author.kind === author && canReuse(message) && <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.again} title={labels.again} disabled={disabled} onClick={() => {
+                  {isOwn(message) && canReuse(message) && <Button type="button" size="icon-xs" variant="ghost" aria-label={labels.again} title={labels.again} disabled={disabled} onClick={() => {
                     setOutbox(current => [...current, { message: { type: 'chat.send', clientMsgId: crypto.randomUUID(), text: message.text, attachmentIds: [...message.attachmentIds], ...(message.replyTo ? { replyTo: message.replyTo } : {}) }, attachments: [], state: 'waiting' }]);
                   }}><RotateCcw className="size-3.5" aria-hidden="true" /></Button>}
                 </div>

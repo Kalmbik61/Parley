@@ -118,6 +118,8 @@ export const guestBrowserGrantSchema = z.strictObject({
 export type GuestBrowserGrant = z.infer<typeof guestBrowserGrantSchema>;
 const peer = { ...key, channelId: guestOpaqueIdSchema };
 const prepare = z.strictObject({ ref, guestName, expiresAt: guestExpirySchema, webOrigin: guestWebOriginSchema, browser: guestBrowserPolicySchema.optional() });
+/** `admissionId` names the unused link to swap; absent means the newest link of the session. */
+const replace = z.strictObject({ ...prepare.shape, admissionId: guestOpaqueIdSchema.optional() });
 const issued = z.strictObject({ ...admission, expiresAt: guestExpirySchema, url: inviteUrl });
 const acknowledgement = z.strictObject({ ok: z.literal(true) });
 const failure = z.strictObject({ ok: z.literal(false), code: guestErrorCodeSchema });
@@ -135,6 +137,8 @@ const sessionChoice = {
   effort: z.string().max(128).regex(/^[a-zA-Z0-9_-]*$/).nullable().optional(),
   /** `here` — the agent works in the project folder without a copy; absent means a copy. */
   mode: z.enum(['copy', 'here']).optional(),
+  /** The guest agent runs with the owner's own permissions instead of the guest sandbox. */
+  trusted: z.literal(true).optional(),
 };
 export const guestSessionChoiceSchema = z.strictObject(sessionChoice);
 export const guestSessionCreateSchema = z.strictObject({ ...sessionChoice, label: z.string().max(256), prompt: z.string().max(16384).refine(value => new TextEncoder().encode(value).length <= 16384, 'The preparation prompt exceeds 16 KiB') });
@@ -154,17 +158,30 @@ export const guestAgentStatusSchema = z.strictObject({
 });
 export type GuestAgentStatus = z.infer<typeof guestAgentStatusSchema>;
 export type GuestAgentIssue = NonNullable<GuestAgentStatus['issue']>;
+/** One live link of a session: each guest has their own link, name and presence. */
+export const guestLinkSchema = z.strictObject({
+  admissionId: guestOpaqueIdSchema, guestName,
+  state: z.enum(['invited', 'pending', 'active', 'replacement_required']),
+  presence: z.enum(['connected', 'disconnected']),
+  expiresAt: guestExpirySchema,
+});
+export type GuestLink = z.infer<typeof guestLinkSchema>;
 export const guestSessionStatusSchema = z.strictObject({
   state: z.enum(['prepared', 'issued', 'pending', 'shared', 'revoked', 'closed']),
   sharedSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
   closedSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
   presence: z.enum(['connected', 'disconnected']).optional(),
+  /** Live links, oldest first. A round stays open when it has none. */
+  guests: z.array(guestLinkSchema).max(16).optional(),
+  trusted: z.literal(true).optional(),
   agent: guestAgentStatusSchema.optional(),
   result: guestResultViewSchema,
   /** The last preserved result of a finished round before the owner resumed the card (G26). */
   previousResult: guestResultViewSchema.optional(),
   continuation: z.strictObject({ available: z.boolean(), reason: z.string().min(1).max(4096).optional() }),
   interruption: z.strictObject({ turnId: guestOpaqueIdSchema, outcome: z.enum(['sending', 'submitted', 'refused', 'unknown', 'done', 'interrupted', 'requested', 'not-active']) }).optional(),
+  /** The latest delivery of any author whose outcome is unknown: the one the owner may dismiss. */
+  uncertainTurnId: guestOpaqueIdSchema.optional(),
 });
 
 export const guestPreviewStatusSchema = z.strictObject({
@@ -188,10 +205,17 @@ export const guestOwnerMethodSchemas = {
   'guest.sessions.status': z.strictObject({ ref }),
   'guest.sessions.finish': z.strictObject({ ref }),
   'guest.sessions.resume': z.strictObject({ ref }),
+  /** Trusted guest in an open round without an agent process: starts it again with `--resume`. */
+  'guest.sessions.restart': z.strictObject({ ref }),
+  /** A round closed for everyone opens again with the same agent; new links are issued separately. */
+  'guest.sessions.reopen': z.strictObject({ ref }),
+  /** Settles a delivery a Host restart left `unknown` as interrupted, so the queue moves on. */
+  'guest.turns.dismiss': z.strictObject({ ref, turnId: guestOpaqueIdSchema }),
   'guest.invite.create': prepare,
-  'guest.invite.replace': prepare,
+  'guest.invite.replace': replace,
   'guest.invite.status': z.strictObject({ ref }),
-  'guest.invite.revoke': z.strictObject({ ref }),
+  /** With `admissionId` one guest leaves; without it access closes for everyone (the round stays until Finish). */
+  'guest.invite.revoke': z.strictObject({ ref, admissionId: guestOpaqueIdSchema.optional() }),
 } as const;
 export const guestOwnerResultSchemas = {
   'guest.preview.status': guestPreviewStatusSchema,
@@ -204,6 +228,9 @@ export const guestOwnerResultSchemas = {
   'guest.sessions.status': guestSessionStatusSchema,
   'guest.sessions.finish': guestSessionStatusSchema,
   'guest.sessions.resume': z.strictObject({ ref }),
+  'guest.sessions.restart': guestSessionStatusSchema,
+  'guest.sessions.reopen': guestSessionStatusSchema,
+  'guest.turns.dismiss': guestSessionStatusSchema,
   'guest.invite.create': issued,
   'guest.invite.replace': issued,
   'guest.invite.status': z.union([

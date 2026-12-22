@@ -1,6 +1,7 @@
 import { realpath, stat } from 'node:fs/promises';
 import { AGENT_PLAN_TOOL, publishAgentPlan } from './agent-plan-tool.js';
 import { homedir } from 'node:os';
+import { isTrustedGuest } from '../work/guest-session.js';
 import { claudeProjectRoots } from '../discover.js';
 import { readClaudeSkillCatalog } from '../skills/claude-listing.js';
 import { readCodexSkillCatalog } from '../skills/context.js';
@@ -2439,7 +2440,9 @@ const staleCaller = (context: McpContext, caller: WorkSession | undefined): bool
   return current !== null && current !== context.agentRevision;
 };
 
-const isGuestSession = (session: WorkSession): boolean => Object.hasOwn(session, 'guestLaunch') || Object.hasOwn(session, 'guest');
+// Гость в песочнице: доверенный гость (решение владельца при запуске) получает инструменты как обычная сессия.
+const isGuestSession = (session: WorkSession): boolean =>
+  (Object.hasOwn(session, 'guestLaunch') || Object.hasOwn(session, 'guest')) && !isTrustedGuest(session);
 const GUEST_TOOL_REFUSED = 'Parley tools are unavailable to guest sessions.';
 
 export function createToolRunner(context: McpContext): ToolRunner {

@@ -6,6 +6,7 @@ import { addSession, closeWorkDb, createGuestStore, createWork, findGuestSession
 import { guestBridgeMethodSchemas } from '@parley/protocol';
 import type { SessionRef } from '@parley/protocol';
 import type { Client } from '../client.js';
+import { HostError } from '../errors.js';
 import { createGuestAccess, type GuestConversation } from './access.js';
 
 let root: string;
@@ -63,7 +64,7 @@ it('defers owner finish during startup recovery and permits salvage after recove
   await expect(access.owner('guest.sessions.finish', { ref })).rejects.toMatchObject({ code: 'conflict' });
   expect(finish).not.toHaveBeenCalled();
   pending = false;
-  expect(await access.owner('guest.sessions.finish', { ref })).toEqual({ ...status, presence: 'disconnected' });
+  expect(await access.owner('guest.sessions.finish', { ref })).toEqual({ ...status, presence: 'disconnected', guests: [] });
   expect(finish).toHaveBeenCalledOnce();
 });
 
@@ -92,13 +93,15 @@ it('runs lifecycle cleanup for manual revoke while offline, but not disconnect',
   expect(revoke).toHaveBeenCalledWith(findGuestSession(ref));
 });
 
-it.each(['settings', 'terminal', 'expiry'] as const)('runs lifecycle cleanup on %s while blocking the old admission first', async mode => {
+it.each(['settings', 'terminal', 'expiry'] as const)('ends only the link on %s and keeps the round open', async mode => {
   access.stop();
   const revoke = vi.fn(target => { createGuestStore(target).revoke(); });
-  access = createGuestAccess({ timeoutMs: 30, verifyPreparedFixture: () => {}, lifecycle: { revoke, status: vi.fn(), finish: vi.fn() } });
+  const revokeGuest = vi.fn((target, admissionId: string) => { createGuestStore(target).revokeAdmission(admissionId); });
+  const lifecycle = { revoke, revokeGuest, status: vi.fn(), finish: vi.fn(), reopen: vi.fn(), dismissTurn: vi.fn() };
+  access = createGuestAccess({ timeoutMs: 30, verifyPreparedFixture: () => {}, lifecycle });
   access.attach(bridge);
   await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge);
-  await issue();
+  const issued = await issue();
   if (mode === 'terminal') await access.bridge('guest.bridge.status', { available: false, relaySupported: false }, bridge);
   else if (mode === 'settings') {
     access.detach(bridge);
@@ -110,12 +113,18 @@ it.each(['settings', 'terminal', 'expiry'] as const)('runs lifecycle cleanup on 
     const store = createGuestStore(findGuestSession(ref)!); const proof = store.currentAdmission()!;
     store.bind(proof, key);
     access.stop();
-    access = createGuestAccess({ verifyPreparedFixture: () => {}, lifecycle: { revoke, status: vi.fn(), finish: vi.fn() } });
+    access = createGuestAccess({ verifyPreparedFixture: () => {}, lifecycle });
     await vi.advanceTimersByTimeAsync(60001);
     vi.useRealTimers();
   }
-  expect(revoke).toHaveBeenCalledWith(findGuestSession(ref));
-  expect(createGuestStore(findGuestSession(ref)!).state().state).toBe('revoked');
+  expect(revoke).not.toHaveBeenCalled();
+  // Expiry does not interrupt a running turn; settings and Bridge revocation interrupt only this guest.
+  if (mode === 'expiry') expect(revokeGuest).not.toHaveBeenCalled();
+  else expect(revokeGuest).toHaveBeenCalledWith(findGuestSession(ref), issued.admissionId);
+  const store = createGuestStore(findGuestSession(ref)!);
+  expect(store.state().state).toBe(mode === 'expiry' ? 'pending' : 'issued');
+  expect(store.currentAdmission()).toMatchObject({ admissionId: issued.admissionId, state: 'revoked' });
+  expect(await access.owner('guest.invite.status', { ref })).toEqual({ state: 'none' });
 });
 async function issue() {
   const pending = access.owner('guest.invite.create', invite());
@@ -281,7 +290,9 @@ it('preserves durable bindings on an incompatible Relay and distinguishes explic
   expect(await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge)).toMatchObject({ routes: [{ admissionId: proof.admissionId }] });
   await access.bridge('guest.bridge.status', { available: false, relaySupported: false }, bridge);
   expect(await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge)).toEqual({ routes: [] });
-  expect(await access.owner('guest.invite.status', { ref })).toMatchObject({ state: 'revoked' });
+  // The link is gone for good, the round stays open for a new one.
+  expect(await access.owner('guest.invite.status', { ref })).toEqual({ state: 'none' });
+  expect(createGuestStore(findGuestSession(ref)!).state().state).toBe('pending');
 });
 it('returns no stale success if revoke wins after ACK but before owner delivery', async () => {
   const pending = access.owner('guest.invite.create', invite());
@@ -292,7 +303,7 @@ it('returns no stale success if revoke wins after ACK but before owner delivery'
   await ack;
   await failure;
 });
-it('expires and cancels guest queued work even with the Bridge disconnected', async () => {
+it('expires only the link even with the Bridge disconnected; the guest queued work cannot start', async () => {
   const pending = access.owner('guest.invite.create', { ...invite(), expiresAt: Date.now() + 60 });
   const data = events.at(-1)!.data;
   await access.bridge('guest.route.registered', { requestId: data.requestId, admissionId: data.admissionId, generation: data.generation, routeId: data.routeId, url: 'https://guest.example.test/#secret' }, bridge);
@@ -302,12 +313,14 @@ it('expires and cancels guest queued work even with the Bridge disconnected', as
   await access.bridge('guest.admission.bind', proof, bridge);
   const admission = store.currentAdmission()!;
   store.openShared(admission, key);
-  store.append({ author: { kind: 'guest', name: 'Guest' }, clientMsgId: 'queued', text: 'Synthetic', attachmentIds: [], queued: true }, admission, key);
+  const queued = store.append({ author: { kind: 'guest', name: 'Guest' }, clientMsgId: 'queued', text: 'Synthetic', attachmentIds: [], queued: true }, admission, key);
   access.detach(bridge);
   await vi.waitFor(async () => {
-    expect(await access.owner('guest.invite.status', { ref })).toMatchObject({ state: 'expired' });
-    expect(store.queue()).toEqual([]);
+    expect(await access.owner('guest.invite.status', { ref })).toEqual({ state: 'none' });
+    expect(store.currentAdmission()!.state).toBe('revoked');
   }, { timeout: 1000, interval: 10 });
+  expect(store.state().state).toBe('shared');
+  expect(() => store.beginTurn(queued.seq)).toThrow('admission-denied');
 });
 it('rechecks authority at actual RPC reply delivery after coalesced bind and stop', async () => {
   const { handleGuestMessage } = await import('../methods/guest.js');
@@ -631,4 +644,97 @@ it('shows no current invitation after Resume and issues a fresh link without reo
   store.openShared(current, key);
   expect(store.guestHistory(current, key).map(m => m.text)).not.toContain('Previous round');
   expect(store.guestAttachment(current, key, 'old-file')).toBeNull();
+});
+
+it('keeps each guest link and route separate: list, presence, single revoke and close for everyone', async () => {
+  access.stop();
+  const stopPreview = vi.fn(async () => ({ state: 'stopped' as const }));
+  const preview = { start: vi.fn(), stop: stopPreview, status: vi.fn() };
+  const revokeGuest = vi.fn((target, admissionId: string) => { createGuestStore(target).revokeAdmission(admissionId); });
+  const revoke = vi.fn(target => { createGuestStore(target).revoke(); });
+  const status = vi.fn(() => ({ state: 'shared' as const, result: { state: 'none' as const }, continuation: { available: true } }));
+  access = createGuestAccess({ timeoutMs: 30, verifyPreparedFixture: () => {}, preview: preview as never, lifecycle: { revoke, revokeGuest, status, finish: vi.fn(), reopen: vi.fn(), dismissTurn: vi.fn() } });
+  access.attach(bridge);
+  await access.bridge('guest.bridge.status', { available: true, relaySupported: true }, bridge);
+  const ann = await issueAs('Ann');
+  await access.bridge('guest.admission.bind', ann, bridge);
+  const store = createGuestStore(findGuestSession(ref)!);
+  store.openShared(store.admission(ann.admissionId as string)!, key);
+  const removedBefore = events.filter(e => e.event === 'guest.route.remove').length;
+  const otherKey = Buffer.alloc(32, 2).toString('base64url');
+  const bob = { ...(await issueAs('Bob')), guestKey: otherKey };
+  // A second link leaves the first guest's route in place.
+  expect(events.filter(e => e.event === 'guest.route.remove').length).toBe(removedBefore);
+  await expect(access.owner('guest.invite.create', { ...invite(), guestName: 'ann' })).rejects.toMatchObject({ code: 'conflict', data: { reason: 'name_taken' } });
+  expect(await access.bridge('guest.admission.bind', bob, bridge)).toMatchObject({ ok: true, state: 'active' });
+  expect(await access.bridge('guest.peer.state', { ...ann, channelId: 'ann-channel', connected: true }, bridge)).toEqual({ ok: true });
+  expect(await access.owner('guest.sessions.status', { ref })).toMatchObject({ presence: 'connected', guests: [
+    { admissionId: ann.admissionId, guestName: 'Ann', state: 'active', presence: 'connected' },
+    { admissionId: bob.admissionId, guestName: 'Bob', state: 'active', presence: 'disconnected' },
+  ] });
+  expect(await access.owner('guest.invite.revoke', { ref, admissionId: bob.admissionId })).toEqual({ ok: true });
+  expect(revokeGuest).toHaveBeenCalledWith(findGuestSession(ref), bob.admissionId);
+  expect(revoke).not.toHaveBeenCalled();
+  expect(stopPreview).not.toHaveBeenCalled();
+  expect(events.filter(e => e.event === 'guest.route.remove').map(e => e.data.admissionId)).toEqual([bob.admissionId]);
+  expect(await access.bridge('guest.admission.check', bob, bridge)).toMatchObject({ ok: false });
+  expect(await access.bridge('guest.admission.check', ann, bridge)).toMatchObject({ ok: true, state: 'active' });
+  expect((await access.owner('guest.sessions.status', { ref }) as { guests: unknown[] }).guests).toHaveLength(1);
+  await expect(access.owner('guest.invite.revoke', { ref, admissionId: 'missing-link' })).rejects.toMatchObject({ code: 'not_found' });
+  // Without an id: the old «revoke» — access closes for everyone.
+  expect(await access.owner('guest.invite.revoke', { ref })).toEqual({ ok: true });
+  expect(revoke).toHaveBeenCalledOnce();
+  expect(stopPreview).toHaveBeenCalledOnce();
+  expect(createGuestStore(findGuestSession(ref)!).state().state).toBe('revoked');
+  expect(await access.bridge('guest.admission.check', ann, bridge)).toMatchObject({ ok: false });
+});
+async function issueAs(guestName: string) {
+  const pending = access.owner('guest.invite.create', { ...invite(), guestName });
+  const data = events.at(-1)!.data;
+  await access.bridge('guest.route.registered', { requestId: data.requestId, admissionId: data.admissionId, generation: data.generation, routeId: data.routeId, url: 'https://guest.example.test/#secret' }, bridge);
+  await pending;
+  return { admissionId: data.admissionId, generation: data.generation, guestKey: key };
+}
+
+it('forwards a restart of the guest agent and returns the round status with the agent state', async () => {
+  access.stop();
+  const restartGuest = vi.fn(async () => ref);
+  const status = { state: 'prepared' as const, sharedSeq: null, closedSeq: null, trusted: true as const, result: { state: 'none' as const }, continuation: { available: true as const } };
+  access = createGuestAccess({ sessions: { verifyGuest: vi.fn(), guestAvailability: vi.fn(), createGuest: vi.fn(), resumeGuest: vi.fn(), restartGuest }, lifecycle: { revoke: vi.fn(), status: () => status, finish: vi.fn(), reopen: vi.fn(), dismissTurn: vi.fn() }, agent: () => ({ state: 'ready' }) as never });
+  expect(await access.owner('guest.sessions.restart', { ref })).toMatchObject({ trusted: true, agent: { state: 'ready' }, presence: 'disconnected' });
+  expect(restartGuest).toHaveBeenCalledWith(ref);
+  restartGuest.mockRejectedValueOnce(new HostError('conflict', 'Guest session unavailable'));
+  await expect(access.owner('guest.sessions.restart', { ref })).rejects.toMatchObject({ code: 'conflict' });
+});
+
+it('reports a registration refusal at the Relay route limit of the Mac as guest_limit', async () => {
+  const sessions: SessionRef[] = [];
+  await updateMap(ref.projectPath, ref.workId, current => {
+    for (let i = 0; i < 2; i++) sessions.push({ ...ref, sessionId: addSession(current, { provider: 'codex', label: `Synthetic ${i}`, task: '' }).id });
+  });
+  for (const session of sessions) registerPreparedGuestSession(session);
+  const register = async (target: SessionRef, guestName: string) => {
+    const pending = access.owner('guest.invite.create', { ...invite(), ref: target, guestName });
+    const data = events.at(-1)!.data;
+    await access.bridge('guest.route.registered', { requestId: data.requestId, admissionId: data.admissionId, generation: data.generation, routeId: data.routeId, url: 'https://guest.example.test/#secret' }, bridge);
+    await pending;
+  };
+  for (let i = 0; i < 8; i++) { await register(ref, `A${i}`); await register(sessions[0]!, `B${i}`); }
+  const pending = access.owner('guest.invite.create', { ...invite(), ref: sessions[1]!, guestName: 'C' });
+  const failure = expect(pending).rejects.toMatchObject({ code: 'conflict', data: { reason: 'guest_limit' } });
+  await access.bridge('guest.route.failed', { requestId: events.at(-1)!.data.requestId, code: 'unavailable' }, bridge);
+  await failure;
+});
+
+it('legacy replace without an id swaps the newest live link and leaves the other route alone', async () => {
+  const ann = await issueAs('Ann');
+  const bob = await issueAs('Bob');
+  await access.owner('guest.invite.revoke', { ref, admissionId: bob.admissionId });
+  const removed = events.filter(e => e.event === 'guest.route.remove').length;
+  const pending = access.owner('guest.invite.replace', { ...invite(), guestName: 'Ann' });
+  const data = events.at(-1)!.data;
+  expect(events.filter(e => e.event === 'guest.route.remove').map(e => e.data.admissionId).slice(removed)).toEqual([ann.admissionId]);
+  await access.bridge('guest.route.registered', { requestId: data.requestId, admissionId: data.admissionId, generation: data.generation, routeId: data.routeId, url: 'https://guest.example.test/#secret' }, bridge);
+  await pending;
+  expect(createGuestStore(findGuestSession(ref)!).admissions().map(a => a.admissionId)).toEqual([data.admissionId]);
 });

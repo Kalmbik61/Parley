@@ -98,7 +98,7 @@ it.each(['en', 'ru'] as const)('keeps %s access controls compact with optional d
   expect(within(bar).getByText(ru ? 'Подготовка приватна. Общая переписка начинается после входа гостя.' : 'Preparation is private. The shared conversation begins when the guest enters.').closest('details')).toBeNull();
   expect(within(bar).getByText(/Getting the result closes|Получение результата сначала/).closest('details')).toBe(details);
   expect(within(bar).getByRole('button', { name: ru ? 'Завершить' : 'Finish', description: /Getting the result closes|Получение результата сначала/ })).toBeTruthy();
-  for (const name of ru ? ['Отозвать доступ', 'Обновить статус'] : ['Revoke access', 'Refresh status']) {
+  for (const name of ru ? ['Закрыть доступ всем', 'Обновить статус'] : ['Close access for everyone', 'Refresh status']) {
     const button = within(bar).getByRole('button', { name });
     expect(button.title).toBe(name);
     expect(button.querySelector('svg')).not.toBeNull();
@@ -140,7 +140,7 @@ it('keeps result and privacy visible after access is revoked, without closing th
   expect(screen.queryByRole('button', { name: 'Replace unused link' })).toBeNull();
   guest.status.mockResolvedValue({ ...status, state: 'revoked' });
   guest.inviteStatus.mockResolvedValue({ state: 'none' });
-  fireEvent.click(screen.getByRole('button', { name: 'Revoke access' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Close access for everyone' }));
   await waitFor(() => expect(guest.revoke).toHaveBeenCalledWith({ ref }));
   expect(await screen.findByText('Access closed')).toBeTruthy();
   expect(screen.getByText('Access has ended. Input is disabled. Shared history stays on this Mac.')).toBeTruthy();
@@ -1027,4 +1027,187 @@ it('replaces a link with the selected copy policy and keeps the issued site dist
   fireEvent.click(screen.getByRole('button', { name: 'Start npm run dev' }));
   await screen.findByText('http://127.0.0.1:5174');
   expect(screen.getByText('Guest site:').parentElement?.textContent).toBe('Guest site: http://127.0.0.1:5173');
+});
+
+const link = (admissionId: string, guestName: string, state: 'invited' | 'pending' | 'active' | 'replacement_required' = 'active', presence: 'connected' | 'disconnected' = 'connected') =>
+  ({ admissionId, guestName, state, presence, expiresAt: Date.now() + 3600000 });
+const sharedWith = (...guests: ReturnType<typeof link>[]) => ({ ...status, state: 'shared' as const, presence: 'connected' as const, guests });
+const openMethods = (...methods: string[]) => useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods } });
+
+it('lists every guest with state, presence and expiry and revokes one without closing access for all', async () => {
+  guest.status.mockResolvedValue(sharedWith(link('a-1', 'Alice'), link('a-2', 'Bob', 'invited')));
+  render(<GuestAccessBar sessionRef={ref} />);
+  const list = await screen.findByRole('list', { name: 'Guests' });
+  const rows = within(list).getAllByRole('listitem');
+  expect(rows).toHaveLength(2);
+  expect(rows[0]!.textContent).toContain('Alice');
+  expect(rows[0]!.textContent).toContain('In chat');
+  expect(rows[0]!.textContent).toContain('Connected');
+  expect(rows[1]!.textContent).toContain('Invited');
+  expect(rows[1]!.textContent).not.toContain('Connection lost');
+  fireEvent.click(within(rows[0]!).getByRole('button', { name: 'Revoke the link of Alice' }));
+  await waitFor(() => expect(guest.revoke).toHaveBeenCalledWith({ ref, admissionId: 'a-1' }));
+  expect(guest.revoke).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText('Access has ended. Input is disabled. Shared history stays on this Mac.')).toBeNull();
+});
+
+it('closes access for everyone with its own button that sends no admission id', async () => {
+  guest.status.mockResolvedValue(sharedWith(link('a-1', 'Alice')));
+  render(<GuestAccessBar sessionRef={ref} />);
+  await screen.findByRole('list', { name: 'Guests' });
+  fireEvent.click(screen.getByRole('button', { name: 'Close access for everyone' }));
+  await waitFor(() => expect(guest.revoke).toHaveBeenCalledWith({ ref }));
+});
+
+it('keeps input enabled when the last link ended and offers a new link while the round is open', async () => {
+  guest.status.mockResolvedValue(sharedWith());
+  guest.inviteStatus.mockResolvedValue({ ...issued, routeId: 'r-test', webOrigin: 'https://guest.example.test', guestName: 'Alice', state: 'expired' });
+  render(<GuestAccessBar sessionRef={ref} />);
+  expect(await screen.findByRole('button', { name: 'Issue invitation' })).toBeTruthy();
+  expect(screen.queryByText('Access has ended. Input is disabled. Shared history stays on this Mac.')).toBeNull();
+  expect(screen.queryByText('Access closed')).toBeNull();
+});
+
+it('replaces the unused link of the chosen guest by its admission id', async () => {
+  guest.status.mockResolvedValue(sharedWith(link('a-1', 'Alice'), link('a-2', 'Bob', 'invited')));
+  render(<GuestAccessBar sessionRef={ref} />);
+  await screen.findByRole('list', { name: 'Guests' });
+  expect(screen.queryByRole('button', { name: 'Replace the unused link of Alice' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Replace the unused link of Bob' }));
+  expect((await screen.findByLabelText('Guest name') as HTMLInputElement).value).toBe('Bob');
+  fireEvent.change(screen.getByLabelText('Guest connection address (HTTPS)'), { target: { value: 'https://guest.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Replace link' }));
+  await waitFor(() => expect(guest.replace).toHaveBeenCalledWith(expect.objectContaining({ ref, guestName: 'Bob', admissionId: 'a-2' })));
+  expect(guest.invite).not.toHaveBeenCalled();
+});
+
+it('invites another guest with a new link, not a replacement', async () => {
+  guest.status.mockResolvedValue(sharedWith(link('a-1', 'Alice')));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Invite another guest' }));
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Bob' } });
+  fireEvent.change(screen.getByLabelText('Guest connection address (HTTPS)'), { target: { value: 'https://guest.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  await waitFor(() => expect(guest.invite).toHaveBeenCalledWith(expect.objectContaining({ ref, guestName: 'Bob' })));
+  expect(guest.replace).not.toHaveBeenCalled();
+});
+
+it.each([['name_taken', 'A live link with this name already exists. Choose another name.'], ['guest_limit', 'A session holds at most 8 live links. Revoke one first.']])('explains the %s refusal', async (reason, message) => {
+  guest.status.mockResolvedValue(sharedWith(link('a-1', 'Alice')));
+  guest.invite.mockRejectedValue(encodeIpcError({ code: 'conflict', message: 'Guest request failed', data: { reason } }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Invite another guest' }));
+  fireEvent.change(screen.getByLabelText('Guest name'), { target: { value: 'Alice' } });
+  fireEvent.change(screen.getByLabelText('Guest connection address (HTTPS)'), { target: { value: 'https://guest.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue link' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(message);
+});
+
+it('shows the full-access warning of a trusted guest on every link issue and never for a sandboxed one', async () => {
+  const warning = /the guest can reach the files and keys on this Mac/;
+  guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice')), trusted: true });
+  render(<GuestAccessBar sessionRef={ref} />);
+  for (let round = 0; round < 2; round += 1) {
+    fireEvent.click(await screen.findByRole('button', { name: 'Invite another guest' }));
+    expect((await screen.findByRole('note')).textContent).toMatch(warning);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('note')).toBeNull());
+  }
+  // The first link of an open round and the replacement of an unused one warn the same way.
+  cleanup();
+  guest.status.mockResolvedValue({ ...sharedWith(), trusted: true });
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue invitation' }));
+  expect((await screen.findByRole('note')).textContent).toMatch(warning);
+  cleanup();
+  guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice', 'invited')), trusted: true });
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Replace the unused link of Alice' }));
+  expect((await screen.findByRole('note')).textContent).toMatch(warning);
+  cleanup();
+  guest.status.mockResolvedValue(sharedWith(link('a-1', 'Alice')));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Invite another guest' }));
+  await screen.findByLabelText('Guest name');
+  expect(screen.queryByRole('note')).toBeNull();
+});
+
+it('reopens a round that was closed for everyone', async () => {
+  openMethods('guest.sessions.reopen');
+  guest.status.mockResolvedValue({ ...status, state: 'revoked', guests: [] });
+  guest.reopen = vi.fn().mockResolvedValue(sharedWith());
+  (window.parley as unknown as { guest: typeof guest }).guest = guest;
+  render(<GuestAccessBar sessionRef={ref} />);
+  expect(await screen.findByText('Access has ended. Input is disabled. Shared history stays on this Mac.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Reopen access' }));
+  await waitFor(() => expect(guest.reopen).toHaveBeenCalledWith({ ref }));
+  await waitFor(() => expect(screen.queryByText('Access has ended. Input is disabled. Shared history stays on this Mac.')).toBeNull());
+});
+
+it('hides reopen from a Host that does not know it', async () => {
+  guest.status.mockResolvedValue({ ...status, state: 'revoked' });
+  render(<GuestAccessBar sessionRef={ref} />);
+  await screen.findByText('Access closed');
+  expect(screen.queryByRole('button', { name: 'Reopen access' })).toBeNull();
+});
+
+it('lets the owner treat an uncertain delivery as interrupted', async () => {
+  openMethods('guest.turns.dismiss');
+  guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice')), interruption: { turnId: 't-1', outcome: 'unknown' } });
+  guest.dismiss = vi.fn().mockResolvedValue(sharedWith(link('a-1', 'Alice')));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Treat the delivery as interrupted' }));
+  await waitFor(() => expect(guest.dismiss).toHaveBeenCalledWith({ ref, turnId: 't-1' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Treat the delivery as interrupted' })).toBeNull());
+});
+
+it('tells the owner to stop and restart a live agent whose terminal may still hold the delivery', async () => {
+  openMethods('guest.turns.dismiss');
+  guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice')), trusted: true as const, agent: { state: 'ready' as const }, uncertainTurnId: 't-owner' });
+  guest.dismiss = vi.fn().mockRejectedValue(encodeIpcError({ code: 'conflict', message: 'Guest request failed', data: { reason: 'sender_blocked' } }));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Treat the delivery as interrupted' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('The agent terminal may still hold this delivery. Stop the agent in its terminal, then restart it here.');
+});
+
+it('lets the owner dismiss their own uncertain delivery while the last guest turn is settled', async () => {
+  openMethods('guest.turns.dismiss');
+  guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice')), interruption: { turnId: 't-guest', outcome: 'done' }, uncertainTurnId: 't-owner' });
+  guest.dismiss = vi.fn().mockResolvedValue(sharedWith(link('a-1', 'Alice')));
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Treat the delivery as interrupted' }));
+  await waitFor(() => expect(guest.dismiss).toHaveBeenCalledWith({ ref, turnId: 't-owner' }));
+});
+
+it('offers to restart the agent of a trusted guest without a process, and reports a refusal', async () => {
+  openMethods('guest.sessions.restart');
+  const stopped = { ...sharedWith(link('a-1', 'Alice')), trusted: true as const, agent: { state: 'stopped' as const } };
+  guest.status.mockResolvedValue(stopped);
+  guest.restart = vi.fn().mockRejectedValueOnce(encodeIpcError({ code: 'conflict', message: 'Guest request failed' })).mockResolvedValue({ ...stopped, agent: { state: 'ready' as const } });
+  render(<GuestAccessBar sessionRef={ref} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Restart the agent' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Guest state changed. Refresh the status before trying again.');
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'Restart the agent' }));
+  await waitFor(() => expect(guest.restart).toHaveBeenCalledTimes(2));
+  expect(guest.restart).toHaveBeenLastCalledWith({ ref });
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Restart the agent' })).toBeNull());
+});
+
+it('never offers a restart to a live trusted agent whose delivery is only uncertain', async () => {
+  openMethods('guest.sessions.restart');
+  guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice')), trusted: true as const, agent: { state: 'ready' as const },
+    continuation: { available: false, reason: 'The last delivery or terminal draft is uncertain' } });
+  render(<GuestAccessBar sessionRef={ref} />);
+  await screen.findByRole('list', { name: 'Guests' });
+  expect(screen.queryByRole('button', { name: 'Restart the agent' })).toBeNull();
+});
+
+it('never offers an agent restart for a sandboxed guest', async () => {
+  openMethods('guest.sessions.restart');
+  guest.status.mockResolvedValue({ ...sharedWith(link('a-1', 'Alice')), agent: { state: 'stopped' as const } });
+  render(<GuestAccessBar sessionRef={ref} />);
+  await screen.findByRole('list', { name: 'Guests' });
+  expect(screen.queryByRole('button', { name: 'Restart the agent' })).toBeNull();
 });

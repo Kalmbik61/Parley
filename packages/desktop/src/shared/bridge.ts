@@ -180,6 +180,9 @@ export interface ParleyBridge {
     status(params: GuestOwnerParams<'guest.sessions.status'>): Promise<GuestOwnerResults['guest.sessions.status']>;
     resume(params: GuestOwnerParams<'guest.sessions.resume'>): Promise<GuestOwnerResults['guest.sessions.resume']>;
     finish(params: GuestOwnerParams<'guest.sessions.finish'>): Promise<GuestOwnerResults['guest.sessions.finish']>;
+    reopen(params: GuestOwnerParams<'guest.sessions.reopen'>): Promise<GuestOwnerResults['guest.sessions.reopen']>;
+    restart(params: GuestOwnerParams<'guest.sessions.restart'>): Promise<GuestOwnerResults['guest.sessions.restart']>;
+    dismiss(params: GuestOwnerParams<'guest.turns.dismiss'>): Promise<GuestOwnerResults['guest.turns.dismiss']>;
     invite(params: GuestOwnerParams<'guest.invite.create'>): Promise<GuestOwnerResults['guest.invite.create']>;
     replace(params: GuestOwnerParams<'guest.invite.replace'>): Promise<GuestOwnerResults['guest.invite.replace']>;
     inviteStatus(params: GuestOwnerParams<'guest.invite.status'>): Promise<GuestOwnerResults['guest.invite.status']>;

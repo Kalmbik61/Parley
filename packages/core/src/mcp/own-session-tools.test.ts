@@ -227,6 +227,8 @@ describe('гостевая сессия: инструменты недоступ
     { guestLaunch: null },
     { guest: { state: 'invalid' } },
     { guest: false },
+    { guestLaunch: { version: 1, copyId: 'copy-test', base: 'a'.repeat(40), trusted: false } },
+    { guestLaunch: { version: 1, copyId: 'copy-test', mode: 'here', trusted: 'yes' } },
   ])('скрывает список и запрещает прямые методы при метке %j и подмене профиля', async (marker) => {
     const map = readStoredMap(project, workId);
     Object.assign(map.sessions.find((session) => session.id === 's-02')!, marker);
@@ -246,6 +248,19 @@ describe('гостевая сессия: инструменты недоступ
     }
     expect(brokerCalls).toBe(0);
     expect(readStoredMap(project, workId).sessions.find((session) => session.id === 's-02')!.result).toBeNull();
+  });
+
+  it.each([
+    { guestLaunch: { version: 1, copyId: 'copy-test', base: 'a'.repeat(40), trusted: true }, guest: { state: 'shared' }, origin: 'human', workspace: { kind: 'clone', path: '/synthetic/copy', sha: 'a'.repeat(40), branch: 'parley/guest/copy-test' } },
+    { guestLaunch: { version: 1, copyId: 'copy-test', mode: 'here', trusted: true }, guest: { state: 'shared' } },
+  ])('доверенный гость получает инструменты как обычная сессия: %j', async (marker) => {
+    const map = readStoredMap(project, workId);
+    Object.assign(map.sessions.find((session) => session.id === 's-02')!, marker);
+    replaceStoredMap(project, workId, map);
+    const runner = createToolRunner(contextOf('s-02'));
+    expect((await runner.list()).map((tool) => tool.name)).toEqual(expect.arrayContaining(['get_map', 'report', 'send_message']));
+    const result = await runner.call('get_map', {}, undefined);
+    expect(result.isError, textOf(result)).toBeFalsy();
   });
 
   it('прямой вызов инструментов канала в MCP запрещён без списка и без профиля', async () => {

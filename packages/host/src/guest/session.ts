@@ -1,17 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { constants, writeFileSync } from 'node:fs';
-import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import path from 'node:path';
 import {
-  createGuestStore, createPendingSession, deleteSession, findGuestSession, guestLaunchShapeOk, readMap, registerPreparedGuestSession,
+  closeConversation, createGuestStore, createPendingSession, deleteSession, findGuestSession, guestLaunchShapeOk, isTrustedGuest, readMap, registerPreparedGuestSession,
   sessionRole, updateMap, workPaths,
 } from '@parley/core';
 import type { GuestLaunch, GuestSessionRef, ProviderEntry, ResolvedRoleChoice, RoleCatalog, WorkMap, WorkSession } from '@parley/core';
 import { guestSessionChoiceSchema, guestSessionCreateSchema } from '@parley/protocol';
 import type { GuestAgentStatus, GuestSessionAvailability, GuestSessionChoice, GuestSessionCreate, SessionRef } from '@parley/protocol';
-import { checkCopySource, makeCopy, removeCopy } from '../agents-copy/own-copy.js';
+import { checkCopySource, makeCopy, OWN_SECRETS_FILE, removeCopy, STATE_DIR } from '../agents-copy/own-copy.js';
 import { hereFolderProblem, type OwnSandboxRun } from '../own-sandbox/run.js';
 import type { CodexSignal } from '../pty/codex-terminal.js';
 import type { GuestSendOutcome, GuestTurnInput } from './turns.js';
@@ -167,7 +167,8 @@ export function guestRole(choice: GuestSessionChoice) {
 export function guestChoice(ref: SessionRef, session: WorkSession): GuestSessionChoice {
   return { projectPath: ref.projectPath, workId: ref.workId, provider: session.provider,
     role: sessionRole(session), ...(session.model === undefined ? {} : { model: session.model }),
-    ...(session.effort === undefined ? {} : { effort: session.effort }) };
+    ...(session.effort === undefined ? {} : { effort: session.effort }),
+    ...(session.guestLaunch?.trusted === true ? { trusted: true as const } : {}) };
 }
 export async function guestAvailability(raw: GuestSessionChoice, checks: GuestSessionChecks): Promise<GuestSessionAvailability> {
   const choice = guestSessionChoiceSchema.parse(raw);
@@ -176,7 +177,8 @@ export async function guestAvailability(raw: GuestSessionChoice, checks: GuestSe
     const map = await readMap(choice.projectPath, choice.workId);
     if (map.work.status === 'archived') throw guestUnavailable('The workspace is archived');
     // Here works in the folder itself: no copy source and no base to report.
-    const closedFolder = choice.mode === 'here' ? hereFolderProblem(await realpath(choice.projectPath), userInfo().homedir) : null;
+    // A trusted guest works in the owner's own folders by the owner's choice: the sandbox folder rules do not apply.
+    const closedFolder = choice.mode === 'here' && choice.trusted !== true ? hereFolderProblem(await realpath(choice.projectPath), userInfo().homedir) : null;
     if (closedFolder !== null) throw guestUnavailable(closedFolder);
     const baseCommit = choice.mode === 'here' ? undefined : await checkCopySource({ projectPath: choice.projectPath, root: workPaths(choice.projectPath, choice.workId).dir });
     await checks.check(choice, 'create');
@@ -190,16 +192,31 @@ export async function guestAvailability(raw: GuestSessionChoice, checks: GuestSe
  * The attempt of a new round: a copy gets its clone from `base` (HEAD by default); here gets only the empty attempt
  * folder, without a workspace, because the agent works in the project folder.
  */
-async function prepareAttempt(projectPath: string, root: string, copyRoot: string, here: boolean, base?: string)
+async function prepareAttempt(projectPath: string, root: string, copyRoot: string, here: boolean, base?: string, trusted = false)
   : Promise<{ guestLaunch: GuestLaunch; workspace?: NonNullable<WorkSession['workspace']> }> {
   const copyId = path.basename(copyRoot);
+  const mark = trusted ? { trusted: true as const } : {};
+  // A trusted guest has no sandbox run to make these: the `state` folder (guest input) and an empty secrets file
+  // (the launch fills it) exist from the start, so the result and attachment checks see the same attempt as for a sandboxed one.
+  const trustedFiles = async (attempt: string) => {
+    if (!trusted) return;
+    await mkdir(path.join(attempt, STATE_DIR), { mode: 0o700 });
+    await writeFile(path.join(attempt, OWN_SECRETS_FILE), '', { flag: 'wx', mode: 0o600 });
+  };
   if (here) {
     await mkdir(path.join(copyRoot, '1'), { mode: 0o700 });
-    return { guestLaunch: { version: 1, copyId, mode: 'here' } };
+    await trustedFiles(path.join(copyRoot, '1'));
+    return { guestLaunch: { version: 1, copyId, mode: 'here', ...mark } };
   }
   const copy = await makeCopy({ projectPath, root, recordId: copyId, attempt: 1, ...(base === undefined ? {} : { base }) });
-  return { guestLaunch: { version: 1, copyId, base: copy.base },
+  await trustedFiles(path.dirname(copy.clonePath));
+  return { guestLaunch: { version: 1, copyId, base: copy.base, ...mark },
     workspace: { kind: 'clone', path: copy.clonePath, sha: copy.base, branch: `parley/guest/${copyId}` } };
+}
+/** A trusted guest starts like an ordinary session, which may wait for a decision or a free slot: the guest chat cannot wait, so it says why. */
+function refuseUnstarted(outcome: string): void {
+  if (outcome === 'held') throw guestUnavailable('The agent waits for a decision (folder trust or project servers). Answer it in an ordinary session first, then start the trusted guest again');
+  if (outcome === 'queued') throw guestUnavailable('The machine is at its session limit. Close an unused session and start the trusted guest again');
 }
 /** Host alone assigns the copy identity, base and workspace. No existing session can enter this path. */
 export async function createGuestSession(raw: GuestSessionCreate, deps: GuestSessionChecks & {
@@ -224,7 +241,7 @@ export async function createGuestSession(raw: GuestSessionCreate, deps: GuestSes
     if (!(await lstat(path.join(root, 'agent-copies'))).isDirectory()) throw guestUnavailable('The guest copy root is unavailable');
     await mkdir(copyRoot);
     ownsCopy = true;
-    const copy = await prepareAttempt(input.projectPath, root, copyRoot, choice.mode === 'here');
+    const copy = await prepareAttempt(input.projectPath, root, copyRoot, choice.mode === 'here', undefined, choice.trusted === true);
     await deps.check(choice, 'create');
     const sessionId = await createPendingSession(input.projectPath, input.workId, {
       provider: input.provider, label, task: prompt, role: guestRole(choice),
@@ -241,7 +258,9 @@ export async function createGuestSession(raw: GuestSessionCreate, deps: GuestSes
     });
     ref = { projectPath: input.projectPath, workId: input.workId, sessionId };
     await verifyGuestSession(ref, deps, 'launch', false);
-    if (await deps.launch(ref, 'launch') !== 'started' || !deps.live(ref)) throw guestUnavailable('The isolated agent did not start');
+    const outcome = await deps.launch(ref, 'launch');
+    if (choice.trusted === true) refuseUnstarted(outcome);
+    if (outcome !== 'started' || !deps.live(ref)) throw guestUnavailable('The isolated agent did not start');
     await deps.waitUntilReady(ref);
     await verifyGuestSession(ref, deps, 'invite', false);
     prepared = registerPreparedGuestSession(ref);
@@ -313,6 +332,63 @@ export async function verifyGuestSession(ref: SessionRef, deps: GuestSessionChec
   return session;
 }
 
+const CONVERSATION_FIELDS = [
+  'providerSessionId', 'codexThreadBinding', 'codexHistoryThreadId', 'qwenTranscript', 'kimiNativeBinding', 'kimiTerminal',
+  'kimiChatCheckpoint', 'kimiNativeBootstrap', 'grokBinding', 'previousConversations',
+] as const satisfies readonly (keyof WorkSession)[];
+type SavedConversation = Pick<WorkSession, typeof CONVERSATION_FIELDS[number]>;
+
+/**
+ * A resumed trusted round is a new provider conversation: the old id and every binding of it (Codex thread, Kimi, Qwen,
+ * Grok) would make the provider continue it, or refuse it in the new copy's folder. The old conversation stays in the
+ * session history. Returns the cleared values so a failed resume can put them back.
+ */
+export async function startFreshConversation(target: SessionRef): Promise<SavedConversation> {
+  let saved: SavedConversation = { providerSessionId: null };
+  await updateMap(target.projectPath, target.workId, map => {
+    const row = map.sessions.find(s => s.id === target.sessionId);
+    if (!row) return;
+    saved = Object.fromEntries(CONVERSATION_FIELDS.filter(key => row[key] !== undefined).map(key => [key, row[key]])) as SavedConversation;
+    if (row.providerSessionId !== null) row.previousConversations = closeConversation(row, new Date().toISOString(), 'rotation');
+    row.providerSessionId = null;
+    for (const key of CONVERSATION_FIELDS) if (key !== 'providerSessionId' && key !== 'previousConversations') delete row[key];
+  });
+  return saved;
+}
+
+export async function restoreConversation(target: SessionRef, saved: SavedConversation): Promise<void> {
+  await updateMap(target.projectPath, target.workId, map => {
+    const row = map.sessions.find(s => s.id === target.sessionId);
+    if (!row) return;
+    for (const key of CONVERSATION_FIELDS) delete row[key];
+    Object.assign(row, saved);
+  });
+}
+
+/** Trusted guest only: the round is still open but its agent process is gone; relaunch it with `--resume`. */
+export async function restartGuestSession(target: SessionRef, deps: GuestSessionChecks & {
+  launch(ref: SessionRef, mode: LaunchMode): Promise<string>;
+  waitUntilReady(ref: SessionRef): Promise<void>;
+}): Promise<SessionRef> {
+  const prepared = findGuestSession(target);
+  if (!prepared) throw guestUnavailable('The guest session is not prepared');
+  const store = createGuestStore(prepared);
+  const snapshot = store.state();
+  if (['revoked', 'closed'].includes(snapshot.state) || snapshot.result.state !== 'none' || store.operation()) {
+    throw guestUnavailable('The guest round is not open for a restart');
+  }
+  const session = (await readMap(target.projectPath, target.workId)).sessions.find(s => s.id === target.sessionId);
+  if (!session || !isTrustedGuest(session)) throw guestUnavailable('Only a trusted guest agent can be restarted');
+  if (deps.live(target)) throw guestUnavailable('The guest agent is already running');
+  // The dead process never answers its turn in flight: end it, or the queue would wait on it forever.
+  for (const turn of store.turns()) if (['sending', 'submitted', 'unknown'].includes(turn.outcome)) store.setTurnOutcome(turn.id, 'interrupted', true);
+  const outcome = await deps.launch(target, 'resume');
+  refuseUnstarted(outcome);
+  if (outcome !== 'started' || !deps.live(target)) throw guestUnavailable('The guest agent did not start');
+  await deps.waitUntilReady(target);
+  return target;
+}
+
 /**
  * Owner-only G26: a finished card re-enters `prepared` with a fresh isolated copy based on the preserved
  * result commit (or the original base), the same provider and role, no repeated task prompt, and a guest
@@ -355,23 +431,27 @@ export async function resumeGuestSession(target: SessionRef, deps: GuestSessionC
   let resumed = false;
   let launching = false;
   let retained = false;
+  let conversation: SavedConversation | undefined;
   try {
     await deps.check(guestChoice(target, session), 'create');
     await mkdir(path.join(root, 'agent-copies'), { recursive: true });
     if (!(await lstat(path.join(root, 'agent-copies'))).isDirectory()) throw guestUnavailable('The guest copy root is unavailable');
     await mkdir(copyRoot);
     ownsCopy = true;
-    const { guestLaunch, workspace } = await prepareAttempt(target.projectPath, root, copyRoot, launch.mode === 'here', base);
+    const { guestLaunch, workspace } = await prepareAttempt(target.projectPath, root, copyRoot, launch.mode === 'here', base, launch.trusted === true);
     writeFileSync(path.join(copyRoot, preparationFile), JSON.stringify({
       version: 1, ref: prepared, sessionHash: preparationHash({ ...session, guestLaunch, ...(workspace === undefined ? {} : { workspace }) }),
     }), { flag: 'wx', mode: 0o600 });
     // The copy and the durable round checkpoint change in the same SQLite transaction.
     store.resumeRound(token, { guestLaunch, ...(workspace === undefined ? {} : { workspace }) });
     resumed = true;
+    if (launch.trusted === true) conversation = await startFreshConversation(target);
     await verifyGuestSession(target, deps, 'launch', false);
     if (deps.live(target)) throw guestUnavailable('Another isolated agent is already running');
     launching = true;
-    if (await deps.launch(target, 'launch') !== 'started' || !deps.live(target)) throw guestUnavailable('The isolated agent did not start');
+    const outcome = await deps.launch(target, 'launch');
+    if (launch.trusted === true) refuseUnstarted(outcome);
+    if (outcome !== 'started' || !deps.live(target)) throw guestUnavailable('The isolated agent did not start');
     await deps.waitUntilReady(target);
     await verifyGuestSession(target, deps, 'invite', false);
     return target;
@@ -392,6 +472,7 @@ export async function resumeGuestSession(target: SessionRef, deps: GuestSessionC
         });
       }
       store.rollbackResume(token);
+      if (conversation !== undefined) await restoreConversation(target, conversation);
     }
     if (ownsCopy) await removeCopy({ root, path: copyRoot });
     throw error;

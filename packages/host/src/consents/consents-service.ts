@@ -43,6 +43,8 @@ export interface ConsentsService {
   list(): ConsentCard[];
   /** Ждущая карточка держит запуск этой сессии: только чтение. */
   heldFor(ref: SessionRef): boolean;
+  /** The held launch is withdrawn (its session is gone or refused): the holds of `ref` go, and a card without holds with them. */
+  release(ref: SessionRef): void;
   /** Одна карточка на `folder`: второй запрос добавляет удержание к ждущей карточке. */
   request(
     input: { projectPath: string; folder: string; requestedBy: FolderTrustCard['requestedBy'] },
@@ -387,6 +389,23 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
 
   return {
     heldFor: (ref) => pending().some((card) => (state.holds[card.id] ?? []).some((hold) => refKey(hold.ref) === refKey(ref))),
+    release(ref) {
+      const removed: string[] = [];
+      let changed = false;
+      for (const card of pending()) {
+        const holds = state.holds[card.id] ?? [];
+        const left = holds.filter((hold) => refKey(hold.ref) !== refKey(ref));
+        if (left.length === holds.length) continue;
+        changed = true;
+        if (left.length > 0) { state.holds[card.id] = left; continue; }
+        state.cards = state.cards.filter((candidate) => candidate.id !== card.id);
+        delete state.holds[card.id];
+        removed.push(card.id);
+      }
+      if (!changed) return;
+      save();
+      if (removed.length > 0) emit({ upsert: [], removed });
+    },
     list: () => [...pending(), ...[...liveMcp.values()].map(({ card }) => card)].map((card) => ({ ...card })),
 
     request(input, hold) {

@@ -17,7 +17,7 @@ import { createGuestStructuredProcess, GuestProviderError } from './structured.j
 import { watchGuestCodex } from './codex-rollout.js';
 import { createGuestOpenCodeProcess, createOpenCodeEndpoint } from './opencode.js';
 import type { HeldLogins } from '../own-sandbox/held-login.js';
-import { guestClaudeFileToken } from './claude-login.js';
+import { guestClaudeFileToken, readClaudeKeychain, type ClaudeKeychain } from './claude-login.js';
 import { guestSandboxAdapter } from './adapters.js';
 import { checkOwnLogin } from '../own-sandbox/login.js';
 
@@ -25,6 +25,8 @@ export interface GuestInteractiveOptions {
   gate?: OwnSandboxGate;
   home?: string;
   readToken?: typeof readClaudeToken;
+  /** Claude Code's macOS keychain; by default only for the real home: a test home never reads the machine's sign-in or its CLAUDE_CONFIG_DIR. */
+  keychain?: ClaudeKeychain;
   prepare?: typeof prepareOwnSandboxRun;
   sandboxProblem?: typeof guestSandboxProblem;
   findBinary?: typeof findRunnerBinary;
@@ -40,8 +42,10 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
   const runs = new Map<string, Run>();
   const lastAgentStatus = new Map<string, GuestAgentStatus>();
   const readToken = options.readToken ?? readClaudeToken;
+  const keychain = options.keychain ?? (options.home === undefined ? readClaudeKeychain : undefined);
+  const claudeEnv = options.home === undefined ? process.env : {};
   const tokenFor = async (entry: Parameters<typeof guestClaudeFileToken>[0]) => entry.account === undefined
-    ? await readToken() ?? await guestClaudeFileToken(entry, options.home) : await guestClaudeFileToken(entry, options.home);
+    ? await readToken() ?? await guestClaudeFileToken(entry, options.home, keychain, claudeEnv) : await guestClaudeFileToken(entry, options.home, keychain, claudeEnv);
   const adapterFor = (entry: Parameters<typeof guestClaudeFileToken>[0], model: string | null) => entry.account === undefined
     ? guestSandboxAdapter(entry, model) : { ...claudeTokenAdapter, provider: entry.id };
   const sandboxProblem = options.sandboxProblem ?? guestSandboxProblem;
@@ -66,7 +70,7 @@ export function createGuestInteractiveRuntime(options: GuestInteractiveOptions =
       // Подписка входит токеном `claude setup-token`; записи с адресом (GLM, свои) — ключом из записи, как обычный их запуск.
       try {
         if ((ownCopyKind(input.entry) === 'subscription' || input.entry.account !== undefined) && await tokenFor(input.entry) === null) {
-          return { available: false, reason: `${input.entry.label}: the selected Claude sign-in needs its native credentials file${input.entry.account === undefined ? ' or a separate agent sign-in token' : ''}; keychain-only sign-in is unavailable in the isolated copy` };
+          return { available: false, reason: `${input.entry.label}: Parley found no Claude sign-in for it, neither in its credentials file nor in the macOS keychain; sign in to Claude Code locally${input.entry.account === undefined ? ' or add a separate agent sign-in token' : ''}` };
         }
       } catch (error) { return { available: false, reason: `${input.entry.label}: ${(error as Error).message}` }; }
       const ordinary = await ownSandboxProblem(options.gate ?? OWN_SANDBOX_DEFAULT_GATE);

@@ -15,11 +15,14 @@ function server(initial: GuestChatMessage[] = []) {
   const uploads = new Map<string, Extract<GuestClientMessage, { type: 'attachment.start' }>>();
   const bytes = new Map<string, string>();
   const accepted = new Map<string, GuestChatMessage>();
-  const state = { preview: undefined as { replyTo: string; text: string } | undefined, agent: undefined as 'ready' | 'working' | 'stopped' | undefined };
+  const state = { preview: undefined as { replyTo: string; text: string } | undefined, agent: undefined as 'ready' | 'working' | 'stopped' | undefined, legacy: false, others: new Set<string>() };
   const exchange = vi.fn(async (message: GuestClientMessage): Promise<GuestServerMessage> => {
     calls.push(message);
     if (message.type === 'chat.history') {
-      const messages = rows.filter(item => item.seq > message.afterSeq).slice(0, message.limit);
+      // Старый Host: строгая схема не знает includeParticipant.
+      if (state.legacy && message.includeParticipant) return { type: 'guest.error', code: 'bad_request' } as GuestServerMessage;
+      const messages = rows.filter(item => item.seq > message.afterSeq).slice(0, message.limit)
+        .map(item => message.includeParticipant && item.author.kind === 'guest' && !state.others.has(item.id) ? { ...item, author: { ...item.author, self: true as const } } : item);
       const nextSeq = messages.at(-1)?.seq ?? message.afterSeq;
       const hasMore = rows.some(item => item.seq > nextSeq);
       return { type: 'chat.history', messages, nextSeq, hasMore,
@@ -584,6 +587,34 @@ describe('GuestConversation — portable common journal', () => {
     expect(sends(data.calls)).toHaveLength(0);
   });
 
+  it('treats other guests as foreign: only own messages are recalled and sent again', async () => {
+    const data = server([row(1, 'My text', 'guest'), { ...row(2, 'Their text', 'guest'), author: { kind: 'guest', name: 'Second guest' } }]);
+    data.state.others.add('server_2');
+    render(<GuestConversation exchange={data.exchange} language="en" author="guest" />);
+    await screen.findByText('Their text');
+    expect(data.calls.some(item => item.type === 'chat.history' && item.includeParticipant === true)).toBe(true);
+    expect(screen.getAllByRole('button', { name: 'Send again' })).toHaveLength(1);
+    expect(screen.getByText('Their text').closest('article')?.className).toContain('mr-auto');
+    expect(screen.getByText('My text').closest('article')?.className).toContain('ml-auto');
+    const input = screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(input.value).toBe('My text');
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(input.value).toBe('My text');
+  });
+
+  it('keeps the old behaviour when the Host rejects includeParticipant', async () => {
+    const data = server([row(1, 'Old guest text', 'guest')]);
+    data.state.legacy = true;
+    render(<GuestConversation exchange={data.exchange} language="en" author="guest" />);
+    await screen.findByText('Old guest text');
+    // Only the unknown field is dropped: the agent state is still asked for.
+    expect(data.calls.some(item => item.type === 'chat.history' && item.includeAgent === true && item.includeParticipant === undefined)).toBe(true);
+    expect(screen.getAllByRole('button', { name: 'Send again' })).toHaveLength(1);
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'ArrowUp' });
+    expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('Old guest text');
+  });
+
   it('recalls attachment references with a prompt and restores unsent draft attachments', async () => {
     const data = server([{ ...row(1, 'Saved files', 'guest'), attachmentIds: ['saved'] }]);
     render(<GuestConversation exchange={data.exchange} language="en" author="guest" draftAttachments={[
@@ -988,11 +1019,12 @@ describe('GuestConversation — live reply preview', () => {
     await tick();
     expect(screen.getByText('Legacy question')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(rejected).toBe(1);
+    // Fallback goes step by step: first without includeParticipant, then without every extra; then never again.
+    expect(rejected).toBe(2);
     await tick(2100);
-    expect(rejected).toBe(1);
+    expect(rejected).toBe(2);
     const polls = legacyExchange.mock.calls.map(([message]) => message).filter(message => message.type === 'chat.history');
-    expect(polls.slice(2).every(message => message.includePreview === undefined)).toBe(true);
+    expect(polls.slice(3).every(message => message.includePreview === undefined)).toBe(true);
   });
 
   it.each(['revoked', 'expired', 'unavailable'] as const)('does not retry or hide %s from the server behind a legacy fallback', async code => {

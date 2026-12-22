@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { createGuestStore, findGuestSession, guestLaunchShapeOk, viewMap, workPaths } from '@parley/core';
+import { createGuestStore, findGuestSession, guestLaunchShapeOk, isTrustedGuest, viewMap, workPaths } from '@parley/core';
 import type { GuestResult, GuestSessionRef } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
@@ -30,6 +30,10 @@ export function createGuestLifecycle(options: {
   stopWriters(ref: GuestSessionRef): Promise<void>;
   interrupt(ref: GuestSessionRef, turnId: string): 'requested' | 'not-active' | 'unknown';
   canContinue(ref: GuestSessionRef): boolean;
+  /** Lets a waiting queue move once the owner settles an uncertain delivery. */
+  resumeQueue?(ref: GuestSessionRef): void;
+  /** The sender of this process may still hold an uncertain paste; only a new process clears it. */
+  senderBlocked?(ref: GuestSessionRef): boolean;
 }) {
   const requests = new Map<string, 'requested' | 'not-active' | 'unknown'>();
   const pending = new Map<string, string>();
@@ -85,29 +89,43 @@ export function createGuestLifecycle(options: {
       onTurnChanged(ref);
     }
   };
+  /** One guest leaves: only that guest's turn is interrupted; other guests and the owner continue. */
+  const revokeGuest = (target: GuestSessionRef, admissionId: string): void => {
+    const ref = resolve(target);
+    const store = createGuestStore(ref);
+    const { guestKey, ended } = store.revokeAdmission(admissionId);
+    const turn = store.turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome));
+    // A link that had already ended speaks for nobody now: its key may be a newer link's.
+    if (ended && guestKey !== null && turn?.author.kind === 'guest' && turn.sender === guestKey && !requests.has(turn.id)) pending.set(ref.instanceId, turn.id);
+    onTurnChanged(ref);
+  };
   const service = {
     revoke,
+    revokeGuest,
     onTurnChanged,
     status(target: SessionRef) {
       const ref = resolve(target);
       const store = createGuestStore(ref);
       const { state, result, sharedSeq, closedSeq, previousResults } = store.state();
       const turns = store.turns();
-      const uncertain = turns.some(t => t.outcome === 'unknown' || ['sending', 'submitted'].includes(t.outcome) && requests.get(t.id) === 'unknown'
+      const uncertain = options.senderBlocked?.(ref) === true || turns.some(t => t.outcome === 'unknown' || ['sending', 'submitted'].includes(t.outcome) && requests.get(t.id) === 'unknown'
         || state === 'revoked' && t.author.kind === 'guest' && ['sending', 'submitted'].includes(t.outcome) && t.promptId === null);
       const interrupting = turns.some(t => t.author.kind === 'guest' && ['sending', 'submitted'].includes(t.outcome) && requests.get(t.id) === 'requested');
       const available = !uncertain && !interrupting && !['closed', 'revoked'].includes(state) && !store.operation() && result.state === 'none' && options.canContinue(ref);
       const turn = turns.filter(t => t.author.kind === 'guest').at(-1);
+      const unknownTurn = turns.filter(t => t.outcome === 'unknown').at(-1);
       const outcome = turn && (['done', 'interrupted', 'refused', 'unknown'].includes(turn.outcome) ? turn.outcome : requests.get(turn.id) ?? turn.outcome);
       let reason = 'This CLI cannot be restored; its history and result remain available';
       if (state === 'closed') reason = 'The guest session has ended; its history and result remain available';
       else if (uncertain) reason = 'The last delivery or terminal draft is uncertain; its history and result remain available';
       else if (interrupting) reason = 'The guest interruption is awaiting a confirmed outcome; its history and result remain available';
-      return { state, sharedSeq, closedSeq,
+      const trusted = viewMap(ref.projectPath, ref.workId, map => { const row = map.sessions.find(s => s.id === ref.sessionId); return row !== undefined && isTrustedGuest(row); });
+      return { state, sharedSeq, closedSeq, ...(trusted ? { trusted: true as const } : {}),
         result: roundResult(result),
         ...(previousResults.length === 0 ? {} : { previousResult: roundResult(previousResults.at(-1)!) }),
         continuation: available ? { available: true as const } : { available: false as const, reason },
         ...(turn === undefined ? {} : { interruption: { turnId: turn.id, outcome: outcome! } }),
+        ...(unknownTurn === undefined ? {} : { uncertainTurnId: unknownTurn.id }),
       };
     },
     async recover() {
@@ -119,8 +137,8 @@ export function createGuestLifecycle(options: {
           await recoverOperation(ref);
           const token = store.claimOperation('finish');
           try {
-            // Restart never proves whether a previously accepted command reached the CLI.
-            store.revoke();
+            // Restart ends the links, not the round; it never proves whether an accepted command reached the CLI.
+            store.revokeAdmissions();
             for (const turn of store.turns()) if (turn.outcome === 'sending' || turn.outcome === 'submitted') store.setTurnOutcome(turn.id, 'unknown', true);
             store.recover();
             options.cleanup(ref);
@@ -128,6 +146,21 @@ export function createGuestLifecycle(options: {
         } catch { incomplete = true; }
       }
       if (incomplete) throw new HostError('conflict', 'Guest recovery incomplete; access remains closed');
+    },
+    reopen(target: SessionRef) {
+      const ref = resolve(target);
+      try { createGuestStore(ref).reopen(); }
+      catch { throw new HostError('conflict', 'The guest session cannot be reopened'); }
+      return service.status(target);
+    },
+    dismissTurn(target: SessionRef, turnId: string) {
+      const ref = resolve(target);
+      // The same process may still hold the paste in its terminal: settling the record would not free its sender.
+      if (options.senderBlocked?.(ref) === true) throw new HostError('conflict', 'The agent terminal may still hold this delivery', { reason: 'sender_blocked' });
+      try { createGuestStore(ref).dismissTurn(turnId); }
+      catch { throw new HostError('conflict', 'This delivery is not uncertain'); }
+      options.resumeQueue?.(ref);
+      return service.status(target);
     },
     async finish(target: SessionRef) {
       const ref = resolve(target);

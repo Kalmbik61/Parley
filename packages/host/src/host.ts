@@ -87,7 +87,7 @@ import { createGuestPreview } from './guest/preview.js';
 import { createGuestConversation } from './guest/conversation.js';
 import { createGuestLifecycle, guestCopyPath } from './guest/lifecycle.js';
 import { recoverPreparedGuestSessions } from './guest/session.js';
-import { createGuestStore, findGuestSession, isGuestSession } from '@parley/core';
+import { createGuestStore, findGuestSession, isGuestSession, isTrustedGuest as isTrustedGuestSession } from '@parley/core';
 import { guestPtyWriter } from './pty/pty-manager.js';
 import { createHostServer } from './server.js';
 import { HostError } from './errors.js';
@@ -123,6 +123,9 @@ import type { GlmCheckOptions } from './limits/glm-check.js';
 import { startOwnSandboxCheck, type OwnSandboxCheckOptions } from './own-sandbox/check.js';
 import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxGate } from './own-sandbox/run.js';
 import { createGuestInteractiveRuntime } from './guest/interactive.js';
+import { wakeTerminal } from './guest/wake-input.js';
+import { createTrustedGuestRuntime, routeGuestRuntime, trustedAnswerSource, trustedCanDeliver } from './guest/trusted-runtime.js';
+import { guestAgentStatus, guestInterruptKey, guestSenderCanDeliver, trustedNativeReady } from './guest/host-wiring.js';
 import { createAuthService } from './providers/auth-service.js';
 import type { AuthServiceOptions } from './providers/auth-service.js';
 import { createCustomCheckService } from './providers/custom-check.js';
@@ -542,6 +545,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   } = {};
   const closingScheduled = new Set<string>();
   const promptSession = (ref: SessionRef) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find(session => session.id === ref.sessionId);
+  const isTrustedGuest = (ref: SessionRef): boolean => { const session = promptSession(ref); return session !== undefined && isTrustedGuestSession(session); };
   const isScheduledSession = (ref: SessionRef): boolean => {
     const session = promptSession(ref);
     if (session !== undefined) return session.origin === 'board' && session.scheduledAgent === true;
@@ -942,10 +946,15 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       if (request.journal === true || (request.body.hook_event_name === 'Notification'
         && promptSession(request.ref)?.scheduledAgent === true)) void hookJournal.append(request.ref, request.body);
       if (guestRuntime.hasRun?.(request.ref) === true) {
-        guestConversation.onHook(request.ref, request.body);
+        // A trusted guest whose CLI has no such hooks hears its rounds from the feed (`deliver` above), not from hooks it may send.
+        const answerer = promptSession(request.ref);
+        if (answerer === undefined || !isTrustedGuestSession(answerer) || trustedAnswerSource(answerer.provider) === 'hooks') guestConversation.onHook(request.ref, request.body);
         if (findGuestSession(request.ref)) guestLifecycle.onTurnChanged(request.ref);
-        feedService.onHook(request);
-        return;
+        // A trusted guest is an ordinary session: its owner's feed, mail and readiness go on below.
+        if (!isTrustedGuest(request.ref)) {
+          feedService.onHook(request);
+          return;
+        }
       }
       void qwenBinding.onHook(request);
       readyJournal.onHook(request.ref);
@@ -1197,10 +1206,19 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const ownLogins = createHeldLogins({
     root: path.join(paths.dir, 'own-login'), context: ownLoginContext, log: handle.context.log, ...options.ownSandbox?.logins,
   });
-  const guestRuntime = options.guestRuntime ?? createGuestInteractiveRuntime({ gate: ownSandboxGate, logins: ownLogins,
+  const sandboxedGuestRuntime = options.guestRuntime ?? createGuestInteractiveRuntime({ gate: ownSandboxGate, logins: ownLogins,
     ...(options.ownSandbox?.userHome === undefined ? {} : { home: options.ownSandbox.userHome }),
     ...(options.ownSandbox?.prepare === undefined ? {} : { prepare: options.ownSandbox.prepare }),
   });
+  // A trusted guest is an ordinary session with a guest chat on top: its own runtime, the sandboxed one is untouched.
+  const trustedGuestRuntime = createTrustedGuestRuntime({
+    pty: ptyManager, activity: activityService, feed: feedService, session: promptSession,
+    // The ordinary sender of the host, built for trusted guests alone (below).
+    sender: params => feedGuestSend(params), canDeliver: trustedCanDeliver(() => guestConversation),
+    deliver: (ref, body) => { guestConversation.onHook(ref, body); if (findGuestSession(ref)) guestLifecycle.onTurnChanged(ref); },
+    nativeReady: trustedNativeReady(ref => ptyManager.get(ref)?.provider, ref => kimiNative.ready(ref), ref => grokJournal.ready(ref)),
+  });
+  const guestRuntime = routeGuestRuntime(sandboxedGuestRuntime, trustedGuestRuntime, isTrustedGuest);
   handle.context.onShutdown(async () => ownLogins.stop());
   sessionsService = createSessionsService(
     handle.context,
@@ -1309,7 +1327,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     handle.context,
     worksService,
     activityService,
-    ptyManager,
+    // The mail pointer of a trusted guest goes through the guest writer, never into a guest round.
+    wakeTerminal(ptyManager, { isTrusted: isTrustedGuest, busy: ref => guestConversation.busy(ref) }),
     sessionsService,
     {
       compacting: (ref) => compactionService?.holds(ref) === true,
@@ -1365,8 +1384,20 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     return ptyManager.get(ref)?.guest === true || (session !== undefined && isGuestSession(session));
   };
   const guestSender = createGuestSender({ pty: ptyManager, activity: activityService, wake: wakeService, isGuest,
-    canDeliver: (ref, input) => { guestAccessRef.current?.refresh(); return guestConversation.canDeliver(ref, input.id); },
+    canDeliver: guestSenderCanDeliver(() => guestConversation, () => guestAccessRef.current?.refresh()),
     switching: ref => sessionsService.exclusive.held(ref) });
+  // A trusted guest of a vendor without hooks gets its rounds typed like an owner's message; it alone may write to the guest PTY.
+  const feedGuestSend = createSender({
+    pty: { ...ptyManager, write: guestPtyWriter(ptyManager) },
+    activity: activityService,
+    wake: wakeService,
+    isGuest,
+    allowGuest: isTrustedGuest,
+    switching: (ref: SessionRef) => sessionsService.exclusive.held(ref),
+    kimiSendTarget: kimiNative.sendTarget,
+    grokSubmit: grok.submit,
+    grokJournal,
+  });
   const guestConversation = createGuestConversation({
     send: (ref, input) => {
       if (guestRuntime.canSend?.(ref) === undefined) return guestSender(ref, input);
@@ -1401,6 +1432,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       guestConversation.cleanupAttachments(ref, { allDrafts: true });
     },
     stopWriters: async ref => { await guestPreview.stop(ref); await sessionsService.stopGuestWriters(ref); },
+    resumeQueue: ref => guestConversation.onReady(ref),
+    senderBlocked: ref => guestSender.blocked(ref) || isTrustedGuest(ref) && trustedGuestRuntime.blocked(ref),
     canContinue(ref) {
       const handle = ptyManager.get(ref);
       const turn = createGuestStore(ref).turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome));
@@ -1411,7 +1444,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       const turn = guestConversation.currentTurn(ref);
       if (turn?.id !== id || turn.author.kind !== 'guest' || turn.promptId === null || turn.outcome !== 'submitted'
         || ptyManager.get(ref)?.guest !== true || guestRuntime.hasRun?.(ref) !== true) return 'not-active';
-      guestPtyWriter(ptyManager)(ref, '\x03');
+      // A trusted agent is an ordinary TUI: Ctrl+C would close Kimi or an idle Grok rather than stop the turn.
+      const key = guestInterruptKey(isTrustedGuest(ref), ptyManager.get(ref)?.provider, () => grokJournal.interrupt(ref));
+      if (key === null) return 'not-active';
+      guestPtyWriter(ptyManager)(ref, key);
       return 'requested';
     },
   });
@@ -2109,7 +2145,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   health.start();
   handle.context.onShutdown(async () => health.stop());
   // Нечитаемая база остаётся в прежнем режиме диагностики: гостевые маршруты нельзя загружать или выдавать.
-  const guestAccess = migration.unreadable === null ? createGuestAccess({ preview: guestPreview, sessions: sessionsService, lifecycle: guestLifecycle, agent: ref => guestRuntime.agentStatus?.(ref), recoveryReady: () => guestRecoveryReady, recoveryPending: () => guestRecoveryPending, ...(options.guestPreparedFixture === undefined ? { conversation: guestConversation } : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) }) : undefined;
+  const guestAccess = migration.unreadable === null ? createGuestAccess({ preview: guestPreview, sessions: sessionsService, lifecycle: guestLifecycle,
+    agent: ref => guestAgentStatus(guestRuntime.agentStatus?.(ref), isTrustedGuest(ref), ptyManager.get(ref) !== undefined), recoveryReady: () => guestRecoveryReady, recoveryPending: () => guestRecoveryPending, ...(options.guestPreparedFixture === undefined ? { conversation: guestConversation } : { verifyPreparedFixture: options.guestPreparedFixture.verify }), home: options.home ?? parleyHome(), audit: (outcome, admissionId) => handle.context.log.info('guest access', { outcome, admissionId, time: Date.now() }) }) : undefined;
   if (guestAccess) {
     guestAccessRef.current = guestAccess;
     handle.context.onShutdown(async () => guestAccess.stop());

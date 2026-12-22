@@ -4,7 +4,8 @@ import type { GuestAttachmentLocator } from './attachments.js';
 import { hasUnpairedSurrogate } from './redact.js';
 
 export interface GuestTurnInput { id: string; author: GuestAuthor; text: string; attachmentIds: string[]; materials?: GuestAttachmentLocator[] }
-export type GuestSendOutcome = 'submitted' | 'refused' | 'unknown';
+/** `deferred`: nothing was typed and the agent is not ready for it yet; the turn waits in the queue. */
+export type GuestSendOutcome = 'submitted' | 'refused' | 'unknown' | 'deferred';
 export type GuestSend = (ref: GuestSessionRef, input: GuestTurnInput) => Promise<GuestSendOutcome>;
 
 export function guestTurnText(input: GuestTurnInput): string {
@@ -62,6 +63,11 @@ interface PreviewStream {
   retired: Set<string>;
 }
 
+/** A deferred turn is tried again after this pause, not on every event of the agent. */
+export const GUEST_DEFER_RETRY_MS = 2000;
+/** An agent that refuses input for this long gets the message refused, not a queue that waits forever. */
+export const GUEST_DEFER_LIMIT_MS = 60_000;
+
 export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSend; agentName: () => string; changed: () => void; containsSecret?: (bytes: Uint8Array) => boolean; canSend?: () => boolean; failed: (error: unknown) => void;
   materialize?: (input: GuestTurnInput) => Promise<GuestAttachmentLocator[]>; redact?: (text: string) => string; secretSuffix?: (bytes: Uint8Array) => number; pathSuffix?: (bytes: Uint8Array) => number; active?: () => boolean }) {
   const store = createGuestStore(ref);
@@ -69,17 +75,23 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
   let starting = store.preparationPending();
   let queued = false;
   let previewStream: PreviewStream | null = null;
+  /** The message at the head of the queue that the agent keeps refusing, since when, and when to try it again. */
+  let deferred: { seq: number; since: number; retryAt: number; timer: ReturnType<typeof setTimeout> } | null = null;
   const ambiguousTurns = new Set<string>();
   // A process restart supplies no proof that a previously started delivery did or did not reach the CLI.
   for (const turn of store.turns()) if (turn.outcome === 'sending' || turn.outcome === 'submitted') store.setTurnOutcome(turn.id, 'unknown', true);
   for (const item of store.queue()) if (item.queueState === 'queued') store.setQueue(item.seq, 'queued', 'cancelled');
   const current = () => store.turns().find(t => ['sending', 'submitted', 'unknown'].includes(t.outcome)) ?? null;
-  const canDeliver = (id: string): boolean => {
+  /** `pasted`: the turn is already in the composer. Its author's link is then not rechecked: a link that ends
+   *  before Enter must not strand the paste and stop the whole round; a revoked guest's turn is interrupted after. */
+  const canDeliver = (id: string, pasted = false): boolean => {
     try {
       const turn = current();
       if (turn?.id !== id || !['sending', 'submitted'].includes(turn.outcome) || ['closed', 'revoked'].includes(store.state().state) || store.operation()) return false;
       if (turn.author.kind === 'guest') {
-        const admission = store.currentAdmission();
+        if (pasted) return store.state().state === 'shared';
+        // The author's own link decides; another guest's live link never carries this turn.
+        const admission = store.senderAdmission(turn.sender);
         if (!admission?.guestKey || store.state().state !== 'shared') return false;
         store.resume(admission, admission.guestKey);
       }
@@ -88,6 +100,7 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
   };
   const drain = async (): Promise<void> => {
     if (!queued || sending || starting || current() || options.canSend?.() === false) return;
+    if (deferred !== null && Date.now() < deferred.retryAt) return;
     const waiting = store.queue().filter(item => item.queueState === 'queued');
     const next = waiting[0];
     queued = waiting.length > 1;
@@ -114,13 +127,23 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
           if (!canDeliver(item.id)) outcome = 'refused';
           else { try { outcome = await options.send(ref, input); } catch { outcome = 'unknown'; } }
         }
-        store.setTurnOutcome(item.id, outcome);
+        const since = deferred?.seq === next.seq ? deferred.since : Date.now();
+        if (deferred !== null) { clearTimeout(deferred.timer); deferred = null; }
+        // Refused for too long: the agent does not take input, and the queue behind it must not wait forever.
+        if (outcome === 'deferred' && Date.now() - since >= GUEST_DEFER_LIMIT_MS) outcome = 'refused';
+        if (outcome === 'deferred') {
+          store.deferTurn(item.id); queued = true;
+          const timer = setTimeout(resume, GUEST_DEFER_RETRY_MS);
+          timer.unref?.();
+          deferred = { seq: next.seq, since, retryAt: Date.now() + GUEST_DEFER_RETRY_MS, timer };
+        } else store.setTurnOutcome(item.id, outcome);
       }
     } finally {
       sending = false;
       options.changed();
     }
-    if (!current()) await drain();
+    // A deferred turn waits for the next readiness signal instead of spinning on the same refusal.
+    if (outcome !== 'deferred' && !current()) await drain();
   };
   const resume = () => { void drain().catch(options.failed); };
   const clearPreview = () => {
@@ -134,9 +157,8 @@ export function createGuestTurns(ref: GuestSessionRef, options: { send: GuestSen
     const turn = current();
     if (!turn || turn.outcome !== 'submitted' || turn.promptId !== promptId || ambiguousTurns.has(turn.id)) return null;
     const state = store.state();
+    // A shared round is enough: each reader's own link is checked by guestHistory.
     if (state.state !== 'shared' || state.sharedSeq === null || state.closedSeq !== null || turn.seq < state.sharedSeq) return null;
-    const admission = store.currentAdmission();
-    if (!admission?.guestKey || admission.state !== 'bound' || admission.expiresAt <= Date.now()) return null;
     const source = store.history(turn.seq - 1, 1, 'guest')[0];
     return source?.id === turn.id && (source.author.kind === 'owner' || source.author.kind === 'guest') ? turn : null;
   };

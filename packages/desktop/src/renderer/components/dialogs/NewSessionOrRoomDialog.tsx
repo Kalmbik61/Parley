@@ -173,6 +173,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
   const [guestPrompt, setGuestPrompt] = useState('');
   const [guestAvailability, setGuestAvailability] = useState<GuestSessionAvailability | null>(null);
   const [guestHere, setGuestHere] = useState<GuestMode>('copy');
+  const [guestTrusted, setGuestTrusted] = useState(false);
   const [copyReason, setCopyReason] = useState<string | null>(null);
   const modeTouched = useRef(false);
   const [worktree, setWorktree] = useState(false);
@@ -232,7 +233,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
     setName(''); setTask(backlog?.task ?? ''); setCreatedTarget(null);
     setWorkChoice(work === null ? null : workKey(work.projectPath, work.workId));
     setWorktree(false);
-    setGuestMode(false); setGuestPrompt(''); setGuestHere('copy'); modeTouched.current = false;
+    setGuestMode(false); setGuestPrompt(''); setGuestHere('copy'); setGuestTrusted(false); modeTouched.current = false;
     setLean(false);
     leanTouchedRef.current = false;
     setRecipeId(null);
@@ -287,6 +288,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
     role: guestRow.role === null ? null : { source: roleSource(env, guestRow), name: guestRow.role.slice(guestRow.role.indexOf(':') + 1) },
     ...(guestRow.modelTouched ? { model: chosenModel(guestRow, guestInfo) } : {}),
     ...(guestRow.effortTouched ? { effort: chosenEffort(guestRow, guestInfo) } : {}),
+    ...(guestTrusted ? { trusted: true as const } : {}),
   };
   const guestChoiceKey = JSON.stringify(guestChoice) + guestHere;
   const guestChoiceRef = useRef(guestChoice);
@@ -673,7 +675,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
           />
 
           {guestMode ? <>
-            {guestChoice !== null ? <GuestModeChoice mode={guestHere} copyReason={copyReason} path={guestChoice.projectPath} disabled={groupLocked} onMode={mode => { modeTouched.current = true; setGuestHere(mode); }} /> : null}
+            {guestChoice !== null ? <GuestModeChoice mode={guestHere} copyReason={copyReason} path={guestChoice.projectPath} disabled={groupLocked} trusted={guestTrusted} onTrusted={setGuestTrusted} onMode={mode => { modeTouched.current = true; setGuestHere(mode); }} /> : null}
             <label>{S.guestAccess.prompt}<Textarea value={guestPrompt} maxLength={16384} disabled={groupLocked} onChange={event => setGuestPrompt(event.target.value)} /></label>
             <p role="status" className="text-xs text-muted-foreground">{guestAvailability === null ? S.guestAccess.checking : guestAvailability.available ? S.guestAccess.preparation : guestAvailability.reason}</p>
           </> : null}

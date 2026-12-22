@@ -135,7 +135,7 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
         // Гостевая сессия без PTY (G32): вместо поверхности xterm — журнал владельца в теле вкладки;
         // подписка на ленту нужна в обеих позициях (чат и журнал читают локальную ленту). Гостевой
         // Codex с G34 — с настоящим PTY, как Claude: штатный путь `effectiveView` и TerminalSurface.
-        const guestNoPty = session.guest !== undefined && guestProviderWithoutPty(provider, providerRecords.find((record) => record.id === provider)?.family ?? null);
+        const guestNoPty = session.guest !== undefined && guestProviderWithoutPty(provider, providerRecords.find((record) => record.id === provider)?.family ?? null, session.guestLaunch?.trusted === true);
         const available = feedAvailable(provider);
         const view = guestNoPty ? guestOwnerView(tab) : effectiveView(tab, available, started(refKey(sessionRefOf(tab.sessionId))));
         if (view === null) continue;

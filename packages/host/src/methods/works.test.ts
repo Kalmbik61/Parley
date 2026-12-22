@@ -74,7 +74,8 @@ describe('works.create / works.delete', () => {
       client.send({ id: 1, method: 'guest.invite.create', params: { ref: { projectPath: dir, workId, sessionId }, guestName: 'Guest', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' } });
       expect((await reply(client, 1)).error).toBeDefined();
       client.send({ id: 3, method: 'guest.invite.status', params: { ref: { projectPath: dir, workId, sessionId: registeredId } } });
-      expect(await reply(client, 3)).toMatchObject({ result: { state: 'revoked' } });
+      // Startup recovery ends the link, not the round: no live invitation remains.
+      expect(await reply(client, 3)).toMatchObject({ result: { state: 'none' } });
       client.send({ id: 2, method: 'works.list', params: {} });
       expect(await reply(client, 2)).toMatchObject({ id: 2, result: { entries: expect.any(Array) } });
     } finally { client.close(); }

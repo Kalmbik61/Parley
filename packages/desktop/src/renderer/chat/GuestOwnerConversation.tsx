@@ -186,7 +186,7 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
   // а не пустой xterm; в чат возвращаются без потери черновика (колонка чата остаётся смонтированной).
   // Гостевой Codex с G34 — с настоящим PTY: журнала нет, терминалом владеет `TerminalSurface`.
   const family = useProvidersStore((state) => state.providers.find((entry) => entry.id === provider)?.family ?? null);
-  const structured = guestProviderWithoutPty(provider, family);
+  const structured = guestProviderWithoutPty(provider, family, status?.trusted === true);
   const journal = tab.view === 'terminal' && structured;
   // Один статусный блок на обе вкладки (G32b): поле `agent` типизировано в @parley/protocol.
   const agent = status?.agent ?? null;

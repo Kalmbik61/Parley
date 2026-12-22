@@ -10,8 +10,8 @@ import { createGuestAttachmentStore } from './attachments.js';
 
 type Guest = { proof: GuestAdmissionProof; guestKey: string };
 type State = { ref: GuestSessionRef; store: ReturnType<typeof createGuestStore>; turns: ReturnType<typeof createGuestTurns>; attachments?: ReturnType<typeof createGuestAttachmentStore>; guest?: Guest };
-const wire = ({ seq, id, author, text, attachmentIds, replyTo, delivery }: GuestMessage): GuestChatMessage => ({
-  type: 'chat.message', seq, id, author, text, attachmentIds,
+const wire = ({ seq, id, author, text, attachmentIds, replyTo, delivery, own }: GuestMessage, participant = false): GuestChatMessage => ({
+  type: 'chat.message', seq, id, author: participant && own ? { ...author, self: true } : author, text, attachmentIds,
   ...(replyTo === undefined ? {} : { replyTo }), ...(delivery === undefined ? {} : { delivery }),
 });
 const unavailable = (): GuestServerMessage => ({ type: 'guest.error', code: 'unavailable' });
@@ -21,8 +21,13 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
   const byRef = new Map<string, State>();
   const early = new Map<string, Record<string, unknown>[]>();
   const open = (state: State) => {
-    if (!state.guest || state.turns.busy() || state.store.queue().length !== 0) return;
-    try { state.store.openShared(state.guest.proof, state.guest.guestKey); } catch { /* Admission may have expired or been revoked. */ }
+    // Only the first opening waits for the private preparation; a later guest joins a shared round at once.
+    if (state.store.state().sharedSeq === null && (state.turns.busy() || state.store.queue().length !== 0)) return;
+    // The last guest who asked comes first; if that link has ended, any other bound guest opens the round.
+    const bound = state.store.admissions().filter(a => a.state === 'bound' && a.guestKey !== null).map(a => ({ proof: a, guestKey: a.guestKey! }));
+    for (const guest of state.guest ? [state.guest, ...bound] : bound) {
+      try { state.store.openShared(guest.proof, guest.guestKey); return; } catch { /* Admission may have expired or been revoked. */ }
+    }
   };
   const stateFor = (ref: GuestSessionRef): State => {
     if (findGuestSession(ref)?.instanceId !== ref.instanceId) throw new Error('guest-session-missing');
@@ -87,7 +92,7 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
           const page: Extract<GuestServerMessage, { type: 'chat.history' }> = { type: 'chat.history', messages: [], nextSeq: message.afterSeq, hasMore: false,
             ...(message.type === 'chat.history' && message.includeAgent === true ? { agent: agentState(state) } : {}) };
           for (const row of rows) {
-            const item = wire(row);
+            const item = wire(row, message.type === 'chat.history' && message.includeParticipant === true);
             const candidate = { ...page, messages: [...page.messages, item], nextSeq: row.seq, hasMore: false };
             if (Buffer.byteLength(JSON.stringify(candidate)) > GUEST_PAYLOAD_MAX_BYTES) break;
             page.messages.push(item); page.nextSeq = row.seq;
@@ -137,15 +142,21 @@ export function createGuestConversation(options: { send: GuestSend; ownerName: (
       events.push(event); early.set(key, events);
     },
     currentTurn(ref: GuestSessionRef) { return stateFor(ref).turns.current(); },
-    canDeliver(ref: GuestSessionRef, id: string): boolean {
-      try { return stateFor(ref).turns.canDeliver(id); } catch { return false; }
+    canDeliver(ref: GuestSessionRef, id: string, pasted = false): boolean {
+      try { return stateFor(ref).turns.canDeliver(id, pasted); } catch { return false; }
     },
+    /** A round of the guest is being sent or answered: nothing else may be typed into its terminal. */
+    busy(ref: SessionRef): boolean { return byRef.get(refKey(ref))?.turns.busy() === true; },
     interrupt(ref: GuestSessionRef) { return stateFor(ref).turns.interrupt(); },
     cleanupAttachments(ref: GuestSessionRef, input: { allDrafts?: boolean } = {}): void {
       if (options.containsSecret) createGuestAttachmentStore(ref, { containsSecret: options.containsSecret }).cleanup(input);
     },
     onReady(ref: SessionRef): void {
-      byRef.get(refKey(ref))?.turns.drain();
+      const state = byRef.get(refKey(ref));
+      if (!state) return;
+      // A preparation that ended without its Stop (a restart interrupted it) leaves nothing else to open the round.
+      if (state.store.state().sharedSeq === null) open(state);
+      state.turns.drain();
     },
   };
   service satisfies GuestConversation;

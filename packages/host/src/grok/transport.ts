@@ -162,6 +162,8 @@ export interface GrokTransportOptions {
   restore?: { sessionId: string; replayHistory?: boolean };
   /** Attach to a running TUI. `connect` then resumes or loads `restore.sessionId` and never calls `session/new`. */
   leaderSocket?: string;
+  /** Starts the ACP agent with `--always-approve` (trusted guest, no leader). */
+  alwaysApprove?: true;
   requestTimeoutMs?: number;
   cancelTimeoutMs?: number;
   spawn?: (command: string, args: string[], options: SpawnOptionsWithStdioTuple<'pipe', 'pipe', 'pipe'>) => ChildProcessWithoutNullStreams;
@@ -301,7 +303,7 @@ export function createGrokTransport(options: GrokTransportOptions) {
   const grouped = process.platform !== 'win32';
   const launch = options.spawn ?? spawn;
   const args = options.leaderSocket === undefined
-    ? [...GROK_ACP_ARGS]
+    ? options.alwaysApprove === true ? ['--no-auto-update', 'agent', '--always-approve', '--no-leader', 'stdio'] : [...GROK_ACP_ARGS]
     : ['--no-auto-update', 'agent', '--leader', '--leader-socket', options.leaderSocket, 'stdio'];
   const child = launch(options.command, args, {
     cwd: options.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: grouped, windowsHide: true,

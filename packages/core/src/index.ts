@@ -502,7 +502,7 @@ export { decisionsOf, participantLabel, sessionMention, sessionTag, threadOf } f
 export type { Thread } from './work/thread.js';
 export { buildBrief, writeBrief } from './work/brief.js';
 export { appendAgentBinding, applyAgentSwitch, PREVIOUS_AGENTS_MAX, switchBlockers } from './work/agent-switch.js';
-export { confirmedCodexConversationId, listPreviousConversations, previousConversationCarry, previousConversationId } from './work/conversation-history.js';
+export { closeConversation, confirmedCodexConversationId, listPreviousConversations, previousConversationCarry, previousConversationId } from './work/conversation-history.js';
 export type { AgentTarget } from './work/agent-switch.js';
 export {
   applyAutoTitle,
@@ -753,7 +753,7 @@ export {
   writeWorkSettings,
 } from './work/settings-file.js';
 export { isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
-export { isGuestSession, guestLaunchShapeOk, guestProviderGate, guestProviderProblem, guestResumedRelaunch, guestRoleProblem, guestLaunchRole } from './work/guest-session.js';
+export { isGuestSession, isSandboxedGuest, isTrustedGuest, guestLaunchShapeOk, guestProviderGate, guestProviderProblem, guestResumedRelaunch, guestRoleProblem, guestLaunchRole } from './work/guest-session.js';
 export {
   OWN_SANDBOX_PREFLIGHT_EXIT,
   OWN_SANDBOX_PROFILE_VERSION,

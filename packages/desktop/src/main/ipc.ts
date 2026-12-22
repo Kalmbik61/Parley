@@ -583,6 +583,7 @@ export function registerIpc(options: RegisterIpcOptions): void {
     previewStatus: 'guest.preview.status', previewStart: 'guest.preview.start', previewStop: 'guest.preview.stop',
     availability: 'guest.sessions.availability', create: 'guest.sessions.create',
     status: 'guest.sessions.status', finish: 'guest.sessions.finish', resume: 'guest.sessions.resume',
+    reopen: 'guest.sessions.reopen', restart: 'guest.sessions.restart', dismiss: 'guest.turns.dismiss',
     invite: 'guest.invite.create', replace: 'guest.invite.replace',
     inviteStatus: 'guest.invite.status', revoke: 'guest.invite.revoke', request: 'guest.chat.request',
   } as const;

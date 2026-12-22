@@ -745,6 +745,54 @@ describe('гостевой режим точных адресов (G24)', () => 
     expect(denied).toContain('403 Forbidden');
   });
 
+  it('close() рвёт живой ws и не ждёт, пока клиент закроет его сам', async () => {
+    const wsServer = net.createServer((socket) => {
+      socket.on('error', () => {});
+      socket.once('data', () => socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'));
+    });
+    await new Promise<void>((resolve) => wsServer.listen(0, '127.0.0.1', resolve));
+    cleanups.push(async () => await new Promise<void>((resolve) => wsServer.close(() => resolve())));
+    const sitePort = (wsServer.address() as net.AddressInfo).port;
+    const p = await startOwnProxy({
+      domains: [],
+      guest: { names: new Map(), literals: new Map([['127.0.0.1', new Set([sitePort])]]), anyPublic: false },
+    });
+    const socket = net.connect({ host: '127.0.0.1', port: p.port });
+    cleanups.push(async () => { socket.destroy(); });
+    socket.on('error', () => {});
+    const gone = new Promise<void>((resolve) => socket.once('close', () => resolve()));
+    const upgraded = new Promise<string>((resolve) => socket.once('data', (chunk: Buffer) => resolve(chunk.toString('latin1'))));
+    socket.write(`GET http://127.0.0.1:${sitePort}/socket HTTP/1.1\r\nHost: 127.0.0.1:${sitePort}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`);
+    expect(await upgraded).toContain('101 Switching Protocols');
+    await p.close();
+    await gone;
+  }, 3000);
+
+  it('клиент оборвал Upgrade до ответа: ошибка сокета не уходит в процесс', async () => {
+    const uncaught: Error[] = [];
+    const onUncaught = (error: Error): void => { uncaught.push(error); };
+    process.on('uncaughtException', onUncaught);
+    cleanups.push(async () => { process.off('uncaughtException', onUncaught); });
+    let asked!: () => void;
+    let answer!: (addresses: { address: string; family: 4 }[]) => void;
+    const looking = new Promise<void>((resolve) => { asked = resolve; });
+    const p = await startOwnProxy({
+      domains: [],
+      guest: { names: new Map([['site.example.test', new Set([80])]]), literals: new Map(), anyPublic: false },
+      lookup: () => { asked(); return new Promise((resolve) => { answer = resolve; }); },
+    });
+    proxy = p;
+    const socket = net.connect({ host: '127.0.0.1', port: p.port });
+    socket.on('error', () => {});
+    socket.write('GET http://site.example.test/socket HTTP/1.1\r\nHost: site.example.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+    await looking;
+    socket.resetAndDestroy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    answer([]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(uncaught).toEqual([]);
+  });
+
   it('перебирает адреса localhost: сайт только на IPv4 получает запрос с Host из политики', async () => {
     let seenHost = '';
     const sitePort = await serve((req, res) => {

@@ -29,6 +29,12 @@ export function guestResumedRelaunch(target: GuestSessionTarget): boolean {
   return state.state === 'prepared' && state.roundSeq !== null;
 }
 
+/** The round continues an earlier one (G26): its agent has a new conversation and no owner preparation to repeat. */
+export function guestRoundContinued(target: GuestSessionTarget): boolean {
+  const ref = findGuestSession(target);
+  return ref !== null && createGuestStore(ref).state().roundSeq !== null;
+}
+
 const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /**
  * The launch matches its mode: a copy has a base and a clone workspace, `here` has neither. A `null` workspace comes
@@ -37,6 +43,7 @@ const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export function guestLaunchShapeOk(session: Pick<WorkSession, 'guestLaunch' | 'workspace'>): boolean {
   const launch = session.guestLaunch;
   if (launch?.version !== 1) return false;
+  if ('trusted' in launch && launch.trusted !== true) return false;
   if (launch.mode === 'here') return launch.base === undefined && session.workspace == null;
   return launch.mode === undefined && commitPattern.test(launch.base) && session.workspace?.kind === 'clone' && session.workspace.sha === launch.base;
 }
@@ -44,6 +51,14 @@ export function guestLaunchShapeOk(session: Pick<WorkSession, 'guestLaunch' | 'w
 /** Presence, including a damaged marker, never falls back to an unrestricted launch. */
 export const isGuestSession = (session: Pick<WorkSession, 'guest' | 'guestLaunch'>): boolean =>
   session.guest !== undefined || session.guestLaunch !== undefined;
+
+/** The one check of a trusted guest: a well-formed guest launch that carries `trusted === true`. A damaged marker is not trusted. */
+export const isTrustedGuest = (session: Pick<WorkSession, 'guest' | 'guestLaunch' | 'workspace'>): boolean =>
+  isGuestSession(session) && guestLaunchShapeOk(session) && session.guestLaunch?.trusted === true;
+
+/** A guest that keeps the restricted launch: every guest that is not a trusted one, a damaged marker included. */
+export const isSandboxedGuest = (session: Pick<WorkSession, 'guest' | 'guestLaunch' | 'workspace'>): boolean =>
+  isGuestSession(session) && !isTrustedGuest(session);
 
 /**
  * Допуск штатной команды выбранной записи; вход, профиль и структурированный диалог проверяет Host.
