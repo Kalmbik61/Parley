@@ -61,6 +61,29 @@ describe('guest marker normalization', () => {
   });
 });
 
+describe('shared browser marker normalization', () => {
+  it('keeps the id of a link and drops anything else', () => {
+    const map = emptyMap();
+    for (const sharedBrowser of ['synthetic-link', '', true, null, 1]) {
+      Object.assign(addSession(map, { provider: 'claude', label: '', task: '' }), { sharedBrowser });
+    }
+    const normalized = parseMap(JSON.stringify(map), 'map.json');
+    expect(normalized.sessions.map((session) => session.sharedBrowser)).toEqual(['synthetic-link', undefined, undefined, undefined, undefined]);
+    expect(normalized.sessions.filter((session) => Object.hasOwn(session, 'sharedBrowser'))).toHaveLength(1);
+  });
+});
+
+describe('former guest marker normalization', () => {
+  it('keeps only true', () => {
+    const map = emptyMap();
+    for (const formerGuest of [true, false, 'true', null, 1]) {
+      Object.assign(addSession(map, { provider: 'claude', label: '', task: '' }), { formerGuest });
+    }
+    const normalized = parseMap(JSON.stringify(map), 'map.json');
+    expect(normalized.sessions.map((session) => Object.hasOwn(session, 'formerGuest'))).toEqual([true, false, false, false, false]);
+  });
+});
+
 describe('private Codex thread binding normalization', () => {
   const proof = {
     launchRevision: '12345678-1234-1234-1234-123456789abc', pid: 42,

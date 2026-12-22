@@ -2,10 +2,9 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test } from '@playwright/test';
 import { startGuestDemo } from './guest-demo.js';
+import { createLink, enterBrowser, ownerBrowser } from './guest-link.js';
 
-test.skip(true, 'The browser is not offered over a session link yet');
-
-// Invitations and tab credentials must never enter Playwright artifacts.
+// The link holds its secret: it must never reach a Playwright artifact.
 test.use({ trace: 'off', screenshot: 'off', video: 'off', actionTimeout: 15_000, navigationTimeout: 30_000 });
 
 async function startLongSite() {
@@ -30,17 +29,13 @@ test('a trackpad-like wheel burst scrolls the page without dropping browser acce
   const site = await startLongSite();
   let demo: Awaited<ReturnType<typeof startGuestDemo>> | undefined;
   try {
-    demo = await startGuestDemo({ headless: true, cabinet: false });
+    demo = await startGuestDemo();
     const current = demo;
-    const page = current.guest.page;
-    const ref = await current.stand.prepare({ label: 'Synthetic scrolling' });
-    const invitation = await current.stand.rpc('guest.invite.create', {
-      ref, guestName: 'Synthetic scroll guest', expiresAt: Date.now() + 300_000, webOrigin: current.network.webOrigin,
-      browser: { startUrl: site.origin + '/', allowedOrigins: [site.origin] },
-    });
-    await current.openInvitation(invitation.url);
-    await expect.poll(() => page.evaluate(() => window.location.hash === '')).toBe(true);
-    await page.getByRole('button', { name: 'Enter', exact: true }).click();
+    const browser = ownerBrowser(demo, await demo.session('Synthetic scrolling'));
+    const url = await createLink(demo.window, { browser: true });
+    const page = await demo.person();
+    await enterBrowser(page, url, 'Ann');
+    await browser.open(site.origin + '/');
     const image = page.getByRole('img', { name: 'Remote page', exact: true });
     await expect(page.getByRole('button', { name: 'Control page', exact: true })).toBeEnabled({ timeout: 30_000 });
     // Fit resizes the surface once after the first frame; wait for that geometry to settle.

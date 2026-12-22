@@ -1,7 +1,8 @@
 /**
- * Панель браузера гостевой сессии глазами приглашённого участника (G47b): те же страницы, что видит владелец, и те же
+ * Панель браузера гостевой сессии или сессии с общим браузером по ссылке глазами участника (G47b): те же страницы, что видит владелец, и те же
  * действия, что у окна (`human-pages.ts`), поэтому панель и `page-store` меняются сразу. Кто смотрит и что ему можно,
- * решает `guest-presenter.ts`; здесь — только страницы одной сессии.
+ * решает `guest-presenter.ts`; здесь — только страницы одной сессии. Всё отдаётся и делается, только пока профиль, с
+ * которым панель открыта, остаётся нынешним: после конца ссылки в панель возвращаются страницы владельца.
  */
 import type { Session, WebContents } from 'electron';
 import { DEVTOOLS_LIMITS, viewportSize, type ViewportDpr } from '../../shared/browser-devtools.js';
@@ -35,6 +36,8 @@ export interface GuestPanelListener {
 }
 
 export interface GuestPanel {
+  /** Профиль, с которым панель открыта, всё ещё нынешний. Нет — она уже ничего не отдаст: участнику нужна новая. */
+  current(): boolean;
   pages(): GuestPanelPage[];
   /** Живой гость страницы в профиле этой сессии; иначе `null` — чужой профиль участнику не показывается. */
   contents(pageId: string): WebContents | null;
@@ -53,7 +56,7 @@ export interface GuestPanel {
 }
 
 export interface GuestPanels {
-  /** `ref` — из допуска; панель есть только у гостевой сессии, иначе отказ. */
+  /** `ref` — из допуска; панель есть только у сессии с отдельным профилем, иначе отказ. */
   open(ref: { projectPath: string; workId: string; sessionId: string }): Promise<GuestPanel>;
   /** `true` — popup забрал участник, который смотрит эту страницу; адрес вне его правил он не получает. */
   popup(record: PageRecord, url: string): boolean;
@@ -64,7 +67,7 @@ export function createGuestPanels(deps: {
   pages: Pick<ServicePages, 'record' | 'ensureLive' | 'live' | 'stateOf' | 'hold'>;
   human: Pick<HumanPages, 'open' | 'close' | 'command'>;
   feed: Pick<PageFeed, 'subscribe'>;
-  profiles: Pick<GuestPanelProfiles, 'session' | 'ownerAllows' | 'allows'>;
+  profiles: Pick<GuestPanelProfiles, 'session' | 'current' | 'ownerAllows' | 'allows'>;
   /**
    * DPR экрана окна. Эмуляция размера с другим DPR на Retina срабатывает не всегда (ср. `Emulation.withTemporary`):
    * клик участника попадал в точку вдвое дальше, а страница слала лишние кадры.
@@ -93,14 +96,16 @@ export function createGuestPanels(deps: {
         if (session === null) throw new Error('This session has no guest browser.');
         return session;
       };
-      // Профиль один на сессию, пока она не кончилась: допуск к кончившейся отзывает хост.
+      // Профиль сменился или снят — эта панель больше ничего не отдаёт: новую участник получит новым допуском.
       const own = await profile();
       const listeners = new Set<GuestPanelListener>();
-      const stored = () => store.panels(workKey)[ownerKey(owner)]?.pages ?? [];
+      const current = (): boolean => deps.profiles.current(workKey, ref.sessionId) === own;
+      const stored = () => (current() ? (store.panels(workKey)[ownerKey(owner)]?.pages ?? []) : []);
       const record = (pageId: string): PageRecord | null => (stored().some((page) => page.id === pageId) ? pages.record(workKey, pageId) : null);
       const missing: HumanResult = { ok: false, reason: 'unknown' };
 
       return {
+        current,
         pages: () =>
           stored().map((page) => {
             const state = pages.stateOf(workKey, page.id);
@@ -125,6 +130,7 @@ export function createGuestPanels(deps: {
           if (found !== null) await pages.ensureLive(found, new AbortController().signal);
         },
         open(url) {
+          if (!current()) return { ok: false, limit: false };
           let id = panelPageId();
           let result = human.open(workKey, owner, { id, url });
           // Id выбирает вызывающий: совпал с чужим — берётся другой.
@@ -150,8 +156,9 @@ export function createGuestPanels(deps: {
             },
           });
         },
-        allows: (url) => deps.profiles.ownerAllows(workKey, ref.sessionId, url),
+        allows: (url) => current() && deps.profiles.ownerAllows(workKey, ref.sessionId, url),
         hold(pageId) {
+          if (!current()) return () => {};
           const release = pages.hold(workKey, pageId);
           const key = keyOf(workKey, pageId);
           const mine = [...listeners];

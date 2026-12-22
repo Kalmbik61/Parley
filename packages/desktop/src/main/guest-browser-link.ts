@@ -7,7 +7,12 @@ import {
 import { guestPerf, guestPerfNow } from '@parley/protocol/guest-perf';
 import { guestContinuousInput, type GuestBrowserCommand, type GuestBrowserEvent, type GuestBrowserFrame } from '@parley/protocol/remote';
 
-type Presenter = { command(msg: GuestBrowserCommand): void | Promise<void>; dispose(): void | Promise<void> };
+type Presenter = {
+  command(msg: GuestBrowserCommand): void | Promise<void>;
+  dispose(): void | Promise<void>;
+  /** `false` — панели презентера больше нет (браузер выключили и включили быстрее проверки Host, допуск тот же). */
+  current(): boolean;
+};
 type Verdict = ReturnType<typeof linkBrowserVerdictSchema.parse>;
 /** Сессия участника ссылки: по ней Desktop находит панель. */
 export type GuestBrowserRef = Extract<Verdict, { ok: true }>['ref'];
@@ -58,7 +63,7 @@ const VERDICT_MS = 250;
 const sessionMark = (snapshot: WorksSnapshot, ref: GuestBrowserRef): string => {
   const map = snapshot.entries.find(e => e.projectPath === ref.projectPath && e.map.work.id === ref.workId)?.map;
   const session = map?.sessions.find(s => s.id === ref.sessionId);
-  return JSON.stringify(map && session ? [map.work.status, session.lifecycle, session.shared] : null);
+  return JSON.stringify(map && session ? [map.work.status, session.lifecycle, session.shared, session.sharedBrowser] : null);
 };
 
 /** Main-only link. No renderer IPC, phone control handlers or Desktop broadcasts enter this path. */
@@ -111,7 +116,8 @@ export function createGuestBrowserLink(options: Options) {
     return false;
   };
   const verify = async (entry: Entry, pageId?: string, cached = false): Promise<boolean> => {
-    if (!live(entry)) { closeEntry(entry); return false; }
+    // Мёртвый показ закрывается здесь: Bridge сообщит странице гостя, и её повторный `guest.hello` поднимет новый.
+    if (!live(entry) || entry.presenter?.current() === false) { closeEntry(entry); return false; }
     const at = Date.now();
     if (cached) {
       if (entry.verifiedAt !== undefined && at - entry.verifiedAt < VERDICT_MS) return true;

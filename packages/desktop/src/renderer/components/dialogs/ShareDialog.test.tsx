@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { refKey, type SessionLinkStatus } from '@parley/protocol';
+import { LINK_BROWSER_POLICY, refKey, type SessionLinkStatus } from '@parley/protocol';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setAppLocale } from '../../../shared/app-locale.js';
 import { encodeIpcError } from '../../../shared/ipc-error.js';
@@ -38,7 +38,7 @@ function linkApi() {
     set(next: SessionLinkStatus) { current = next; },
     status: vi.fn(answer),
     create: vi.fn(async (params: object) => { current = on({ people: [], maxPeople: 1 }); void params; return current; }),
-    update: vi.fn(async (params: Record<string, unknown>) => { const { ref, ...change } = params; void ref; current = { ...(current as On), ...change } as On; return current; }),
+    update: vi.fn(async (params: Record<string, unknown>) => { const { ref, browser, ...change } = params; void ref; current = { ...(current as On), ...change, ...(browser === undefined ? {} : { browser: browser !== null }) } as On; return current; }),
     close: vi.fn(async () => { current = { state: 'none' }; return current; }),
     personRights: vi.fn(answer),
     personRemove: vi.fn(async () => { current = { ...(current as On), people: (current as On).people.map(person => ({ ...person, removed: true, connected: false })) }; return current; }),
@@ -132,7 +132,7 @@ it.each([
   setMode(mode);
   await open();
   const note = screen.getByRole('note');
-  expect(within(note).getByText('Through the agent this person can reach your files, keys and git push.')).toBeTruthy();
+  expect(within(note).getByText('Through the agent this person can reach your files, keys, git push and the sites you are signed in to in Parley’s browser.')).toBeTruthy();
   expect(within(note).getByText(line)).toBeTruthy();
 });
 
@@ -165,6 +165,63 @@ it('changes the term, the number of people and the rights of a live link', async
   await waitFor(() => expect(link.update).toHaveBeenLastCalledWith({ ref, rights: 'view' }));
   // Somebody inside still writes: the warning stays.
   expect(screen.getByRole('note')).toBeTruthy();
+});
+
+const browserBox = () => screen.getByRole('checkbox', { name: 'Shared browser' }) as HTMLButtonElement;
+
+it('creates with the shared browser only when it is ticked and the guest writes', async () => {
+  await open();
+  await createReady();
+  fireEvent.click(screen.getByText('Advanced'));
+  expect(browserBox().getAttribute('aria-checked')).toBe('false');
+  expect(screen.getByText('A guest will see the tabs opened after you turn it on. Your current tabs come back when you turn the shared browser off. None of your site sign-ins are there.')).toBeTruthy();
+  fireEvent.click(browserBox());
+  await chooseOption(select('What they can do'), 'Only watch');
+  expect(browserBox().disabled).toBe(true);
+  expect(browserBox().getAttribute('aria-checked')).toBe('false');
+  expect(screen.getByText('Needs the right to write to the agent.')).toBeTruthy();
+  await chooseOption(select('What they can do'), 'Write to the agent');
+  fireEvent.click(button('Create link'));
+  await waitFor(() => expect(link.create).toHaveBeenCalledWith(expect.objectContaining({ browser: LINK_BROWSER_POLICY })));
+});
+
+it('switches the shared browser of a live link on and off', async () => {
+  link.set(on());
+  await open();
+  fireEvent.click(browserBox());
+  await waitFor(() => expect(link.update).toHaveBeenLastCalledWith({ ref, browser: LINK_BROWSER_POLICY }));
+  await waitFor(() => expect(browserBox().getAttribute('aria-checked')).toBe('true'));
+  await waitFor(() => expect(browserBox().disabled).toBe(false));
+  fireEvent.click(browserBox());
+  await waitFor(() => expect(link.update).toHaveBeenLastCalledWith({ ref, browser: null }));
+});
+
+it('keeps the focus on the shared browser while its own request runs', async () => {
+  link.set(on());
+  let done!: (status: SessionLinkStatus) => void;
+  link.update.mockImplementationOnce(() => new Promise<SessionLinkStatus>(resolve => { done = resolve; }));
+  await open();
+  browserBox().focus();
+  fireEvent.click(browserBox());
+  expect(browserBox().disabled).toBe(false);
+  expect(document.activeElement).toBe(browserBox());
+  // A second press while the first is on its way asks for nothing.
+  fireEvent.click(browserBox());
+  expect(link.update).toHaveBeenCalledOnce();
+  await act(async () => done(on({ browser: true })));
+  expect(browserBox().getAttribute('aria-checked')).toBe('true');
+  expect(document.activeElement).toBe(browserBox());
+});
+
+it('offers no shared browser when nobody can write, but still lets a live one be switched off', async () => {
+  link.set(on({ rights: 'view', people: [] }));
+  await open();
+  expect(browserBox().disabled).toBe(true);
+  expect(screen.getByText('Needs the right to write to the agent.')).toBeTruthy();
+  cleanup();
+  link.set(on({ rights: 'view', people: [], browser: true }));
+  await open();
+  expect(browserBox().disabled).toBe(false);
 });
 
 it('lists the people, changes their rights and removes one only after a confirmation', async () => {
@@ -274,5 +331,5 @@ it('speaks Russian', async () => {
   await open();
   await waitFor(() => expect(button('Создать ссылку').disabled).toBe(false));
   expect(screen.getAllByRole('combobox').map(item => item.textContent)).toEqual(['1 день', '1', 'Писать агенту']);
-  expect(screen.getByRole('note').textContent).toContain('Через агента человек доберётся до ваших файлов, ключей и git push.');
+  expect(screen.getByRole('note').textContent).toContain('Через агента человек доберётся до ваших файлов, ключей, git push и сайтов, где вы вошли в браузере Parley.');
 });

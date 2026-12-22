@@ -13,12 +13,15 @@
  */
 
 import { useLayoutEffect, useRef } from 'react';
+import { Share2 } from 'lucide-react';
 import type { WindowWorkEntry } from '@parley/core';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import type { BrowserOwner, BrowserPanelSpec } from '../../../shared/layout-types.js';
+import { S } from '../../../shared/strings.js';
 import { ownerKey, ownerTabId } from '../../layout/ids.js';
 import { useLayoutStore } from '../../layout/store.js';
 import { focusTab } from '../../layout/tree.js';
+import { openShare } from '../../store/share.js';
 import type { SendWithToastDeps } from '../../terminal/send.js';
 import { isLendingFocus } from '../agent-activity.js';
 import { BrowserSurface } from '../BrowserSurface.js';
@@ -43,6 +46,10 @@ export function PanelSurface({ workKey, owner, panel, visible, bridge, entry, se
   const runtimeKey = panelRuntimeKey(workKey, owner);
   const narrow = usePanelRuntime((state) => state.hosts[runtimeKey]?.narrow === true);
   const area = panelAnchor(workKey, owner, 'area');
+  // Общий браузер по ссылке на сессию: пока он включён, хозяин видит, кто ещё смотрит в панель.
+  const sharedSession = owner.kind === 'session'
+    ? entry.map.sessions.find((session) => session.id === owner.sessionId && session.sharedBrowser !== undefined)
+    : undefined;
 
   // Якорные свойства — через `setProperty` (в `CSSProperties` @types/react 18 их нет). Запасные значения после запятой —
   // для панели без якоря: ширина панели и высота работы.
@@ -88,6 +95,17 @@ export function PanelSurface({ workKey, owner, panel, visible, bridge, entry, se
       }}
       onFocusCapture={focusOwnerUnlessLending}
     >
+      {sharedSession === undefined ? null : (
+        <button
+          type="button"
+          data-testid="browser-panel-shared-note"
+          onClick={() => openShare({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: sharedSession.id })}
+          className="flex min-w-0 shrink-0 items-center gap-2 bg-foreground/5 px-3 py-1.5 text-left text-xs text-muted-foreground hover:text-foreground"
+        >
+          <Share2 className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{S.share.browserNote}</span>
+        </button>
+      )}
       <PanelStrip workKey={workKey} owner={owner} panel={panel} entry={entry} narrow={narrow} />
       <div className="relative min-h-0 flex-1">
         {panel.pages.map((page) => (

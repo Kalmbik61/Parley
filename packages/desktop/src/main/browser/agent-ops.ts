@@ -775,10 +775,11 @@ export const NOT_STARTED_NOTE = 'The page has not started yet; call browser_tabs
 
 /**
  * Хозяин для `open` (спека 5.1): с `room` — браузер этой комнаты, если она в `owners`; с `own` — браузер чата сессии;
- * без обоих — браузер комнаты, когда сессия участник ровно одной, иначе браузер чата. `own` вместе с `room` схема
+ * без обоих — браузер комнаты, когда сессия участник ровно одной, иначе браузер чата. Пока браузер чата отдан ссылке
+ * (`sharedOwn`), без обоих — он: комнатный живёт в основном профиле и гостю не виден. `own` вместе с `room` схема
  * протокола отвергает раньше, здесь это тоже `bad_request`: проверка у каждой стороны своя.
  */
-export function ownerOf(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'open'>): BrowserOwner {
+export function ownerOf(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'open'>, sharedOwn = false): BrowserOwner {
   if (args.own === true && args.room !== undefined) throw new AgentOpError('bad_request', 'Pass either own or room, not both.');
   const rooms = request.owners.flatMap((owner) => (owner.kind === 'room' ? [owner.roomId] : []));
   const own = { kind: 'session', sessionId: request.ref.sessionId } as const;
@@ -791,7 +792,7 @@ export function ownerOf(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'op
     }
     return { kind: 'room', roomId: args.room };
   }
-  if (args.own === true) return own;
+  if (args.own === true || sharedOwn) return own;
   const [only] = rooms;
   return rooms.length === 1 && only !== undefined ? { kind: 'room', roomId: only } : own;
 }

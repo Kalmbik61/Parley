@@ -103,7 +103,7 @@ export async function createGuestPresenter(options: {
   /** Кадры участника: своя сессия screencast, сразу в его размере. */
   mirror: GuestScreencast;
   inspector: GuestInspector;
-}): Promise<{ command(msg: GuestBrowserCommand): Promise<void>; dispose(): Promise<void> }> {
+}): Promise<{ command(msg: GuestBrowserCommand): Promise<void>; dispose(): Promise<void>; current(): boolean }> {
   options.signal?.throwIfAborted();
   const { panel, mirror, inspector } = options;
   let context: GuestContextHandler | undefined;
@@ -456,6 +456,8 @@ export async function createGuestPresenter(options: {
         try { await deadline(execute(job.msg), COMMAND_MS); }
         catch (reason) {
           if (reason instanceof Error && reason.message === 'stale_page') error('stale_page');
+          // Закрыт один адрес, а не браузер: `unavailable` страница гостя читает как «браузера больше нет».
+          else if (reason instanceof Error && reason.message === BLOCKED) error('bad_request');
           else { error('unavailable'); if (reason instanceof CommandTimeout) void dispose().catch(() => {}); }
         } finally { job.resolve(); }
       }
@@ -515,6 +517,6 @@ export async function createGuestPresenter(options: {
     }
     changed();
     void pump();
-    return { command, dispose };
+    return { command, dispose, current: () => panel.current() };
   } catch (reason) { await dispose(); throw reason; }
 }

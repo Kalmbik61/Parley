@@ -2,18 +2,16 @@
  * Аннотации гостя как в Parley (G50a): метки участника и владельца на одной общей странице, прокрутка, «Добавить в чат»
  * файлом владельца со снимком. Только стенд; `PARLEY_GUEST_SHOTS` — куда положить снимки гостевой страницы и вложения.
  */
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { createGuestAttachments } from '@parley/remote-client/guest';
+import { workPaths } from '@parley/core';
 import { startGuestDemo } from './guest-demo.js';
-import { workKey as workKeyOf } from '../src/shared/work-keys.js';
+import { createLink, enterBrowser, log, ownerBrowser, ownerChat, send } from './guest-link.js';
 
-test.skip(true, 'The browser is not offered over a session link yet');
-
-// Invitations and tab credentials must never enter Playwright artifacts.
+// The link holds its secret: it must never reach a Playwright artifact.
 test.use({ trace: 'off', screenshot: 'off', video: 'off', actionTimeout: 15_000, navigationTimeout: 30_000 });
 
 const target = (id: string, top: number, label: string) =>
@@ -38,52 +36,32 @@ async function startSite() {
   };
 }
 
-type OwnerWindow = typeof globalThis & {
-  parley: { browser: { pageOpen(workKey: string, owner: string, page: { id: string; url: string }): Promise<{ ok: boolean }> } };
-};
-
 test('the guest marks the shared page like the owner does and adds the marks to the chat', async () => {
   test.setTimeout(180_000);
   const site = await startSite();
   let demo: Awaited<ReturnType<typeof startGuestDemo>> | undefined;
   try {
-    demo = await startGuestDemo({ headless: true, cabinet: false });
+    demo = await startGuestDemo();
     const current = demo;
-    const ref = await current.stand.prepare({ label: 'Synthetic annotations' });
-    const owner = await current.owner.firstWindow();
-    owner.setDefaultTimeout(20_000);
-    await current.owner.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1400, height: 900 }));
-    const workKey = workKeyOf(ref.projectPath, ref.workId);
-    const owned = `session:${ref.sessionId}`;
+    const owner = demo.window;
+    await demo.owner.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1400, height: 900 }));
+    const ref = await demo.session('Synthetic annotations');
+    const browser = ownerBrowser(demo, ref);
 
-    await owner.locator('[data-work-key]').filter({ hasText: 'Synthetic guest Workspace' }).locator('[data-work-title]').click();
-    await owner.locator(`[data-session-id="${ref.sessionId}"]`).first().click();
-    await owner.evaluate(
-      ([key, panelOwner, url]) => (globalThis as OwnerWindow).parley.browser.pageOpen(key!, panelOwner!, { id: 'bp-aaaaaa', url: url! }),
-      [workKey, owned, `${site.origin}/`] as const,
-    );
-    const panel = owner.locator(`[data-testid="browser-panel"][data-panel-owner="${owned}"]`);
-    if (!(await panel.isVisible())) await owner.getByRole('button', { name: /^(Browser|Браузер)$/ }).first().click();
+    const url = await createLink(owner, { browser: true });
+    const page = await demo.person();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await enterBrowser(page, url, 'Ann');
+    await browser.open(`${site.origin}/`);
+    await browser.show();
+    const panel = browser.panel;
     const mirror = panel.locator('[data-testid="mirror-canvas"]:visible');
     await expect(mirror).toHaveCount(1, { timeout: 20_000 });
 
-    const inSite = <T,>(code: string, world = 0) => current.owner.evaluate(async ({ webContents }, request) => {
-      const contents = webContents.getAllWebContents().find(value => value.getURL() === request.url);
-      if (!contents) return null;
-      return (request.world === 0 ? await contents.executeJavaScript(request.code) : await contents.executeJavaScriptInIsolatedWorld(request.world, [{ code: request.code }])) as unknown;
-    }, { url: `${site.origin}/`, code, world }) as Promise<T>;
+    const inSite = <T,>(code: string, world = 0) => browser.inPage(`${site.origin}/`, code, world) as Promise<T>;
     const clicks = () => inSite<string[]>('window.clicks');
     const marks = async () => ({ owner: await inSite<number>('globalThis.__parleyAnnotate?.count() ?? 0', 1001), guest: await inSite<number>('globalThis.__parleyAnnotate?.count() ?? 0', 1002) });
 
-    const invitation = await current.stand.rpc('guest.invite.create', {
-      ref, guestName: 'Synthetic annotator', expiresAt: Date.now() + 300_000, webOrigin: current.network.webOrigin,
-      browser: { allowedOrigins: [site.origin] },
-    });
-    const page = current.guest.page;
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await current.openInvitation(invitation.url);
-    await expect.poll(() => page.evaluate(() => window.location.hash === '')).toBe(true);
-    await page.getByRole('button', { name: 'Enter', exact: true }).click();
     const image = page.getByRole('img', { name: 'Remote page', exact: true });
     const control = page.getByRole('button', { name: 'Control page', exact: true });
     await expect(control).toBeEnabled({ timeout: 30_000 });
@@ -171,27 +149,24 @@ test('the guest marks the shared page like the owner does and adds the marks to 
     await page.screenshot({ path: path.join(shots, 'guest-800x600.png') });
 
     await page.getByRole('button', { name: 'Add to chat', exact: true }).click();
-    await expect(page.getByRole('button', { name: /^Preview annotations-.*\.md$/ })).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByRole('button', { name: 'Preview browser-screenshot.png', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Remove annotations-.*\.md$/ })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole('button', { name: 'Remove browser-screenshot.png', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '2 annotations' })).toHaveCount(0);
     await expect.poll(marks, { timeout: 15_000 }).toEqual({ owner: 1, guest: 0 });
-    await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Synthetic annotations report');
-    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await send(page, 'Synthetic annotations report');
+    await expect(log(page)).toContainText('Reply to Ann: Synthetic annotations report', { timeout: 60_000 });
+    await expect(ownerChat(owner).locator('[data-guest-author]').filter({ hasText: 'Synthetic annotations report' })).toContainText('Guest · Ann');
 
-    const report = async () => {
-      const history = await current.stand.rpc('guest.chat.request', { ref, message: { type: 'chat.history', afterSeq: 0, limit: 100 } });
-      return history.type === 'chat.history' ? history.messages.find(message => message.text === 'Synthetic annotations report') : undefined;
-    };
-    await expect.poll(async () => (await report())?.attachmentIds.length, { timeout: 30_000 }).toBe(2);
-    const files = createGuestAttachments(message => current.stand.rpc('guest.chat.request', { ref, message }));
-    const materials = await Promise.all((await report())!.attachmentIds.map(id => files.get(id)));
-    const markdown = materials.find(value => value.mime === 'text/plain')!;
-    const screenshot = materials.find(value => value.mime === 'image/png')!;
-    expect(markdown.screenshotId).toBe(screenshot.attachmentId);
-    expect([...screenshot.data.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
-    const text = new TextDecoder().decode(markdown.data);
+    // Файлы участника лежат в папке работы: Markdown и один снимок.
+    const links = path.join(workPaths(current.projectPath, current.workId).dir, 'link-attachments');
+    const [linkId] = await readdir(links);
+    const names = await readdir(path.join(links, linkId!));
+    expect(names.map(name => path.extname(name)).sort()).toEqual(['.png', '.txt']);
+    const text = await readFile(path.join(links, linkId!, names.find(name => name.endsWith('.txt'))!), 'utf8');
+    const screenshot = await readFile(path.join(links, linkId!, names.find(name => name.endsWith('.png'))!));
+    expect([...screenshot.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
     await writeFile(path.join(shots, 'annotations.md'), text);
-    await writeFile(path.join(shots, 'annotations.png'), screenshot.data);
+    await writeFile(path.join(shots, 'annotations.png'), screenshot);
     expect(text).toMatch(/^# Page annotations/);
     expect(text).toContain('## 1. button-first\n> Synthetic first mark');
     expect(text).toContain('## 2. button-second\n> Synthetic second mark');

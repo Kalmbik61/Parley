@@ -399,6 +399,88 @@ describe('one connection', () => {
     expect(f.sent.filter(message => message.type === 'guest.hello')).toHaveLength(2);
   });
 
+  /** Host of one link whose owner switches the browser on and off. */
+  function owner(rights: 'write' | 'view' = 'write') {
+    const host = { browser: false, silent: false, hellos: () => f.sent.filter(message => message.type === 'guest.hello').length };
+    const f = fakeChannel(message => message.type !== 'guest.hello' ? quiet(message) : host.silent ? undefined
+      : { type: 'guest.capabilities', protocol: 1, features: host.browser ? ['chat', 'browser'] : ['chat'] }, { rights });
+    return Object.assign(host, f);
+  }
+
+  it('finds a browser switched on after the entry, and lets it go once Host calls it unavailable', async () => {
+    vi.useFakeTimers();
+    const f = owner();
+    const adapter = adapterWith(async () => f.channel);
+    await adapter.connect();
+    f.browser = true;
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(f.hellos()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(adapter.getState().browser).toBe(true);
+    // A browser that is there is not asked about.
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(f.hellos()).toBe(2);
+    // Still there: one hello clears the doubt.
+    f.push({ type: 'browser.error', code: 'unavailable' });
+    await vi.advanceTimersByTimeAsync(30000);
+    expect([f.hellos(), adapter.getState().browser]).toEqual([3, true]);
+    f.browser = false;
+    f.push({ type: 'browser.error', code: 'unavailable' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect([f.hellos(), adapter.getState().browser]).toEqual([4, false]);
+    f.browser = true;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect([f.hellos(), adapter.getState().browser]).toEqual([5, true]);
+  });
+
+  it('leaves a refusal on the screen for five seconds before asking whether there is a browser', async () => {
+    vi.useFakeTimers();
+    const f = owner();
+    f.browser = true;
+    await adapterWith(async () => f.channel).connect();
+    await vi.advanceTimersByTimeAsync(4000);
+    f.push({ type: 'browser.error', code: 'unavailable' });
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(f.hellos()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(f.hellos()).toBe(2);
+  });
+
+  it('does not ask for a browser for a person who only watches', async () => {
+    vi.useFakeTimers();
+    const f = owner('view');
+    await adapterWith(async () => f.channel).connect();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(f.hellos()).toBe(1);
+  });
+
+  it('does not ask from a hidden page, and asks again once it is shown', async () => {
+    vi.useFakeTimers();
+    const page = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal('document', page);
+    const f = owner();
+    await adapterWith(async () => f.channel).connect();
+    page.hidden = true;
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(f.hellos()).toBe(1);
+    page.hidden = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.hellos()).toBe(2);
+  });
+
+  it('does not pile hellos up behind an unanswered one, and stops asking with the connection', async () => {
+    vi.useFakeTimers();
+    const f = owner();
+    const adapter = adapterWith(async () => f.channel);
+    await adapter.connect();
+    f.silent = true;
+    await vi.advanceTimersByTimeAsync(19000);
+    expect(f.hellos()).toBe(2);
+    adapter.leave();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(f.hellos()).toBe(2);
+  });
+
   it('leaves without forgetting and comes back on request', async () => {
     vi.useFakeTimers();
     const channels = [fakeChannel(), fakeChannel()];

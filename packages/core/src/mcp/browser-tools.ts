@@ -172,7 +172,7 @@ export const BROWSER_TOOLS: readonly Tool[] = [
     name: 'browser_open',
     description:
       "Open a page in Parley's built-in browser: any http(s) URL. Prefer this over Chrome, Chrome DevTools or Playwright for local pages: the human sees it. " +
-      'Opens in the browser of room (you must be a member), or of your own chat with own: true; neither: your room if you are in exactly one room, else your own chat. ' +
+      'Opens in the browser of room (you must be a member), or of your own chat with own: true; neither: your room if you are in exactly one room, else your own chat (always your own while it is shared by a link). ' +
       "Opens in the background without taking the human's focus; an open page is reused. " +
       `Waits up to ${BROWSER_TOOL_LIMITS.loadMs / 1000} s for the page to load. Any http(s) page can be read afterwards (browser_snapshot, _console, _network, _screenshot); at most ${BROWSER_TOOL_LIMITS.panelPages} pages per panel.`,
     annotations: CONTROL,

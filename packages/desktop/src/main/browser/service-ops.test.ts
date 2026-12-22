@@ -261,6 +261,20 @@ const openAnswer = (patch: Record<string, unknown> = {}): unknown => ({
 const authSteps = (log: string[]): string[] => log.filter((line) => /^(holdForPage|create|claimPage|loadURL|remember)/.test(line));
 
 describe('open без окна', () => {
+  const ROOM = { kind: 'room', roomId: 'r-1' } as const;
+
+  it.each([
+    ['без ссылки — в комнате', false, {}, ROOM],
+    ['со ссылкой — в своей панели, её и видит гость', true, {}, OWN],
+    ['со ссылкой и явной комнатой — в комнате', true, { room: 'r-1' }, ROOM],
+  ])('участник одной комнаты открывает по умолчанию: %s', async (_name, linked, args, owner) => {
+    const { ops, request } = setup();
+    if (linked) store.shelve(WORK, OWN, 'link-1');
+
+    await expect(ops.run(request('open', { url: PAGE, ...args }, [OWN, ROOM]))).resolves.toMatchObject({ ok: true, result: { owner } });
+    expect(Object.keys(store.panels(WORK))).toEqual([owner === OWN ? 'session:s-02' : 'room:r-1']);
+  });
+
   it('страница грузится в фоне: loaded, заголовок гостя, заметка о фоне и ни слова о перезагрузке; в хранилище — страница агента с адресом без учётных данных', async () => {
     const { open, host } = setup();
 
@@ -1411,5 +1425,54 @@ describe('операции агента над панелью гостевой �
     }
     await expect(run('tabs')).resolves.toStrictEqual({ ok: true, result: { tabs: [], notes: [reason] } });
     expect(host.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('операции агента над панелью с общим браузером по ссылке', () => {
+  function linkProfiles(log: () => string[]) {
+    return {
+      isGuest: async () => false,
+      known: () => false,
+      session: async () => null,
+      opened: vi.fn(async (_work: string, _session: string, url: string) => void log().push(`opened ${url}`)),
+    };
+  }
+
+  it('агент работает в панели; адрес open и navigate открывается участнику до загрузки', async () => {
+    const events: { log: string[] } = { log: [] };
+    const profiles = linkProfiles(() => events.log);
+    const t = setup({ profiles });
+    events.log = t.log;
+
+    await expect(t.open('http://user:pass@127.0.0.1:5173/a')).resolves.toMatchObject({ ok: true });
+    expect(profiles.opened.mock.calls).toEqual([[WORK, 's-02', `${SITE}/a`]]);
+    profiles.opened.mockClear();
+    t.log.length = 0;
+
+    await expect(t.run('navigate', { tab: 't1', url: 'http://localhost:3000/api' })).resolves.toMatchObject({ ok: true });
+    expect(t.log.filter((line) => line.startsWith('opened') || line.startsWith('loadURL'))).toEqual([
+      'opened http://localhost:3000/api',
+      'loadURL http://localhost:3000/api',
+    ]);
+  });
+
+  it('пауза, выключенный доступ, чужая вкладка и путь без сайта участнику ничего не открывают', async () => {
+    const events: { log: string[] } = { log: [] };
+    const profiles = linkProfiles(() => events.log);
+    const t = setup({ profiles });
+    events.log = t.log;
+    await t.open();
+    profiles.opened.mockClear();
+
+    await t.run('navigate', { tab: 't1', url: '/next' });
+    await t.run('navigate', { tab: 't9', url: 'http://localhost:3000/' });
+    t.state.allowed = false;
+    await t.run('navigate', { tab: 't1', url: 'http://localhost:3000/' });
+    await t.open('http://localhost:3001/');
+    t.state.allowed = true;
+    store.setPaused(WORK, { kind: 'session', sessionId: 's-02' }, true);
+    await t.run('navigate', { tab: 't1', url: 'http://localhost:3000/' });
+    await t.open('http://localhost:3001/');
+    expect(profiles.opened).not.toHaveBeenCalled();
   });
 });

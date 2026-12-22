@@ -253,8 +253,9 @@ export function createLinkAccess(options: LinkAccessOptions = {}) {
         const { ref } = parsed.data as { ref: SessionRef };
         if (method === 'link.create') return await create(parsed.data as LinkOwnerParams<'link.create'>);
         if (method === 'link.update') {
-          const { rights, maxPeople, expiresAt } = parsed.data as LinkOwnerParams<'link.update'>;
-          const link = updateSessionLink(own(ref).linkId, { rights, maxPeople, expiresAt });
+          const { rights, maxPeople, expiresAt, browser } = parsed.data as LinkOwnerParams<'link.update'>;
+          // Stored as in `create`; `null` and absent pass through as they are.
+          const link = updateSessionLink(own(ref).linkId, { rights, maxPeople, expiresAt, browser: browser && JSON.stringify(browser) });
           options.conversation?.changed?.(link);
         } else if (method === 'link.close') {
           const link = findSessionLink(ref);

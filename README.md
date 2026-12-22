@@ -410,7 +410,8 @@ When you create a link you choose:
 - **how many people can join:** 1 by default, up to 16;
 - **what they can do:** write (the default) or only watch;
 - under **Advanced**, **Show the whole conversation**. When it is off, they see only what happens after
-  the link is created.
+  the link is created;
+- under **Advanced**, **Shared browser**, off by default: see [below](#shared-browser).
 
 A session has one link at a time. While it lives, the Share window shows who has joined and lets you
 change the term and the number of people, set what each person can do, remove a person, replace the
@@ -434,7 +435,8 @@ plan cards, letters between agents, or the inner work of subagents. Messages and
 written, so a command or a path quoted in an answer is visible. Keys that Parley gave the session at
 launch are masked.
 
-**A person who can write reaches your files, keys and `git push` through the agent.** The agent works in
+**A person who can write reaches your files, keys, `git push` and the sites you are signed in to in
+Parley's browser through the agent.** The agent works in
 the session's own permission mode. Permission cards go only to you, in the window or on a paired phone;
 in a session without permission prompts the agent asks nobody. Requests use your provider account and
 its usage limits or charges.
@@ -443,7 +445,28 @@ A guest's message waits while a turn is running, while the agent is asking somet
 a draft in the input field. A message to a stopped agent starts it. Guests can attach PNG, JPEG, text
 and JSON files, up to 8 MB each and 16 per message; sent files are kept in the work's folder. Removing
 a person, or leaving them to watch only, cancels their waiting messages and does not stop a turn that is
-already running. A shared browser is not available through a link yet.
+already running.
+
+### Shared browser
+
+With **Shared browser** on, a guest who can write sees the browser panel of the session and drives it:
+the same tabs as you, with your clicks and theirs. A guest who only watches gets no browser. Turn it on
+when you create the link, or later under the rights for new people; a guest who is already in gets it
+within a few seconds, without reloading. A new link, a replacement too, starts with it off.
+
+- The guest sees only what is opened **after** you turn it on. The tabs the panel had before are set
+  aside and come back when you turn it off or the link ends. Tabs opened in between are closed then.
+- The shared panel has its own temporary profile: none of your site sign-ins are there. **Whatever you
+  sign in to there is open to the guest too.**
+- The session's agent goes on using its browser, and the guest sees what it opens. An agent of another
+  session that can reach this panel sees what the guest sees.
+- A room's browser panel is not shared. If the agent is asked to open a page there, the page uses your
+  ordinary browser profile.
+- The guest reaches public sites and the addresses that you or the agent opened in the panel after you
+  turned it on, which is how a dev server on `localhost` gets shown. Other local addresses are refused.
+  The sites see your Mac's IP address.
+- HTTP Basic sign-in, downloads, client certificates and site permissions do not work in the shared
+  panel.
 
 ### While a link lives
 

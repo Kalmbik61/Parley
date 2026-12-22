@@ -576,18 +576,23 @@ if (!gotLock) {
       });
       // Лента создаётся после реестра: замыкание `changed` читает её при вызове.
       let feed: PageFeed | null = null;
-      // Гостевая сессия получает в панели свой непостоянный профиль; признак и завершение — из карт хоста.
+      // Гостевая сессия и сессия с общим браузером по ссылке получают в панели свой непостоянный профиль; признаки — из
+      // карт хоста.
       const profiles = createGuestPanelProfiles({
         store,
         snapshot: () => worksBinding.snapshotForLookup(),
         closing: (workKey, sessionId) => {
           for (const page of store.panels(workKey)[ownerKey({ kind: 'session', sessionId })]?.pages ?? []) pages.unload(workKey, page.id);
+          // Отложенных страниц в панели уже нет: их гостей находит `prune`.
+          pages.prune();
         },
       });
       worksBinding.sync.onCommit(() => void profiles.reconcile());
       connection.onEvent((message) => {
         if (!worksBinding.supported && message.event === 'works.changed') void profiles.reconcile();
       });
+      // Первый снимок мог прийти до подписки: панель, отданную под ссылку до перезапуска, сверяют и без изменения карт.
+      void profiles.reconcile();
       // Popup страницы, которую смотрит приглашённый участник, достаётся ему; остальные — агенту, как прежде.
       let panels: GuestPanels | null = null;
       const agentPopup = servicePopup({ store, agentWindow });
@@ -1128,7 +1133,7 @@ if (!gotLock) {
       basicAuth,
       clientCert,
       scripts: createAgentScripts({ inspector }),
-      storage: createAgentStorage({ cookies: browserSession.cookies, inspector }),
+      storage: createAgentStorage({ inspector }),
       downloads: agentDownloads,
       agentsAllowed: async () => (await uiStore.load()).browser.agentsAllowed,
       inspector,
@@ -1246,12 +1251,16 @@ if (!gotLock) {
       // Участник видит страницы панели своей сессии; без страниц сервиса общей панели нет — браузера участнику нет.
       createPresenter: async ({ ref, ...options }) => {
         if (service === null) throw new Error('The guest browser needs the browser panel of the service.');
-        // Клетка встаёт до первой команды участника и снимается после того, как его показ остановлен.
-        const release = await service.profiles.grant(workKeyOf(ref.projectPath, ref.workId), ref.sessionId, options.browser);
+        // Клетка встаёт до первой команды участника и снимается после того, как его показ остановлен. Чей браузер включён,
+        // спрашивают у Host: снимок работ может отставать от допуска.
+        const release = await service.profiles.grant(workKeyOf(ref.projectPath, ref.workId), ref.sessionId, options.browser, async () => {
+          const status = await connection.callLink('link.status', { ref });
+          return status.state === 'on' && status.browser ? status.linkId : null;
+        });
         const lift = () => release().catch((error: unknown) => console.warn('[parley] failed to lift the guest network', error));
         try {
           const presenter = await createGuestPresenter({ ...options, panel: await service.panels.open(ref), mirror: createGuestScreencast({ inspector, tag: service.tag }), inspector });
-          return { command: presenter.command, dispose: async () => { try { await presenter.dispose(); } finally { await lift(); } } };
+          return { command: presenter.command, current: presenter.current, dispose: async () => { try { await presenter.dispose(); } finally { await lift(); } } };
         } catch (error) {
           await lift();
           throw error;

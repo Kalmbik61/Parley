@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, Copy, Link, Settings, Share2 } from 'lucide-react';
-import { refKey, type LinkOwnerParams, type SessionLinkStatus, type SessionRef } from '@parley/protocol';
+import { LINK_BROWSER_POLICY, refKey, type LinkOwnerParams, type SessionLinkStatus, type SessionRef } from '@parley/protocol';
 import { guestWebOriginSchema } from '@parley/protocol/remote';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
 import { S } from '../../../shared/strings.js';
@@ -89,6 +89,17 @@ function Warning({ autonomy }: { autonomy: Autonomy }): JSX.Element {
   </div>;
 }
 
+/** The shared browser of the session; only people who write get it. */
+function BrowserChoice({ checked, writes, disabled, onChange }: {
+  checked: boolean; writes: boolean; disabled: boolean; onChange(value: boolean): void;
+}): JSX.Element {
+  const id = useId();
+  return <>
+    <label className="flex items-center gap-2 text-sm"><Checkbox checked={checked} disabled={disabled} aria-describedby={id} onCheckedChange={value => onChange(value === true)} />{S.share.browser}</label>
+    <p id={id} className="text-xs text-muted-foreground">{writes ? S.share.browserHelp : S.share.browserNeedsWrite}</p>
+  </>;
+}
+
 function RemoteNotice({ text, settings, onClose }: { text: string | null; settings: boolean; onClose(): void }): JSX.Element | null {
   if (text === null) return null;
   return <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
@@ -133,6 +144,7 @@ function LinkForm({ replace, initial, autonomy, busy, error, onSubmit, onCancel,
   const [people, setPeople] = useState(String(initial?.maxPeople ?? 1));
   const [rights, setRights] = useState<Rights>(initial?.rights ?? 'write');
   const [showHistory, setShowHistory] = useState(initial?.showHistory ?? false);
+  const [browser, setBrowser] = useState(false);
   const [typed, setTyped] = useState<{ address: typeof relayAddress; origin: string } | null>(null);
   const [invalid, setInvalid] = useState(false);
   // An address typed for one Relay says nothing about another.
@@ -143,7 +155,8 @@ function LinkForm({ replace, initial, autonomy, busy, error, onSubmit, onCancel,
     const webOrigin = origin.trim().replace(/\/+$/, '');
     if (!guestWebOriginSchema.safeParse(webOrigin).success) { setInvalid(true); return; }
     setInvalid(false);
-    onSubmit({ rights, maxPeople: Number(people), expiresAt: expiresIn(term), showHistory, webOrigin });
+    onSubmit({ rights, maxPeople: Number(people), expiresAt: expiresIn(term), showHistory, webOrigin,
+      ...(browser && rights === 'write' ? { browser: LINK_BROWSER_POLICY } : {}) });
   };
   return <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (!blocked) submit(); }}>
     {replace ? <p role="note" className="text-sm">{S.share.replaceWarning}</p> : null}
@@ -162,6 +175,7 @@ function LinkForm({ replace, initial, autonomy, busy, error, onSubmit, onCancel,
       <div className="flex min-w-0 flex-col gap-2 pt-2">
         <label className="flex items-center gap-2 text-sm"><Checkbox checked={showHistory} disabled={busy} onCheckedChange={value => setShowHistory(value === true)} />{S.share.history}</label>
         <p className="text-xs text-muted-foreground">{S.share.historyHelp}</p>
+        <BrowserChoice checked={browser && rights === 'write'} writes={rights === 'write'} disabled={busy || rights !== 'write'} onChange={setBrowser} />
         {pages !== null && pages.origins.length > 1 ? <Choice label={S.share.addressChoice} value={origin} options={pages.origins.map(value => [value, value])} disabled={busy}
           onChange={value => setTyped({ address: relayAddress, origin: value })} /> : null}
       </div>
@@ -224,6 +238,12 @@ function LinkView({ status, autonomy, busy, error, sessionRef, act, onReplace, o
       <p>{S.share.newRights}</p>
       <Choice hideLabel label={S.share.newRights} value={status.rights} options={rightsOptions()} disabled={busy}
         onChange={value => void act(() => window.parley.link.update({ ref, rights: value as Rights }))} />
+      <div className="col-span-2 flex min-w-0 flex-col gap-1">
+        {/* A browser that is already on can be switched off even when nobody writes any more. */}
+        {/* Not disabled by `busy`: that would drop the keyboard focus, and `act` ignores a second press. */}
+        <BrowserChoice checked={status.browser} writes={writes} disabled={!writes && !status.browser}
+          onChange={value => void act(() => window.parley.link.update({ ref, browser: value ? LINK_BROWSER_POLICY : null }))} />
+      </div>
     </div>
     {writes ? <Warning autonomy={autonomy} /> : null}
     {status.people.length === 0 ? <p className="text-sm text-muted-foreground">{S.share.nobody}</p> : <ul aria-label={S.share.list} className="flex min-w-0 flex-col gap-2">

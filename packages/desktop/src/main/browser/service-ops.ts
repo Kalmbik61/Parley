@@ -10,6 +10,7 @@ import type { WebContents } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import type { BrowserAgentArgs, BrowserAgentCloseResult, BrowserAgentOpEvent, BrowserAgentOpenResult, BrowserAgentResizeResult } from '@parley/protocol';
 import { viewportSize } from '../../shared/browser-devtools.js';
+import { ownerKey } from '../../shared/browser-panels.js';
 import type { BrowserOwner } from '../../shared/layout-types.js';
 import { workKey as workKeyOf } from '../../shared/work-keys.js';
 import { settleLoad, sleep } from './agent-actions.js';
@@ -66,6 +67,8 @@ export interface ServicePortDeps extends Pick<AgentOpsDeps, 'basicAuth' | 'clien
   pages: ServicePages;
   inspector: Pick<Inspector, 'send'>;
   emulation: Pick<Emulation, 'set' | 'current'>;
+  /** Профили панелей: адрес агента в панели с общим браузером открыт и участнику. */
+  profiles?: Pick<GuestPanelProfiles, 'opened'>;
 }
 
 export function createServicePort(deps: ServicePortDeps): PagesPort {
@@ -167,12 +170,14 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
     const loadBy = Date.now() + AGENT_LIMITS.loadMs;
     const target = openableTarget(args.url);
     if (target === null) throw new AgentOpError('bad_request', NOT_HTTP);
-    const owner = ownerOf(request, args);
     const workKey = workKeyOf(request.ref.projectPath, request.ref.workId);
+    const owner = ownerOf(request, args, store.sharedLink(workKey, { kind: 'session', sessionId: request.ref.sessionId }) !== null);
     // Человек приостановил агентов в этой панели: страницу в ней не открываем.
     if (pages.isPaused(workKey, owner)) throw new AgentOpError('access_denied', PAUSED);
     const denial = pages.guestDenial(workKey, owner);
     if (denial !== null) throw new AgentOpError('access_denied', denial);
+    // До записи страницы и загрузки: панель приходит в нужное состояние, клетка общего браузера пропускает адрес.
+    if (owner.kind === 'session') await deps.profiles?.opened(workKey, owner.sessionId, target.href);
     const same = store.sameUrl(workKey, owner, target.href);
     const reused = same !== null;
     const page = same ?? addPage(workKey, owner, target.href);
@@ -305,11 +310,26 @@ export function servicePopup(deps: { store: Pick<PageStore, 'add'>; agentWindow:
 }
 
 /** Исполнитель со страницами сервиса — сборка одним вызовом, как `createWindowAgentOps`. */
-export function createServiceAgentOps(deps: Omit<AgentOpsDeps, 'pages'> & ServicePortDeps & { profiles?: Pick<GuestPanelProfiles, 'isGuest'> }): AgentOps {
+export function createServiceAgentOps(deps: Omit<AgentOpsDeps, 'pages'> & ServicePortDeps & { profiles?: Pick<GuestPanelProfiles, 'isGuest' | 'opened'> }): AgentOps {
   // Перехват выбора файла страницы сервиса стоит с её создания (`page-host.ts`); окно операции его не снимает.
   const ops = createAgentOps({ ...deps, keepFileChooser: true, pages: createServicePort(deps) });
-  const { profiles } = deps;
+  const { profiles, store, pages } = deps;
   if (profiles === undefined) return ops;
+
+  /** `navigate` грузит адрес сам, мимо порта: адрес своей страницы открывается участнику здесь, до загрузки. */
+  async function navigating(request: BrowserAgentOpEvent, workKey: string): Promise<void> {
+    const { tab, url } = (request.args ?? {}) as { tab?: unknown; url?: unknown };
+    // Только полный адрес: путь от `/` остаётся на сайте самой страницы и нового не открывает.
+    const target = typeof url === 'string' ? openableTarget(url) : null;
+    if (target === null || !(await deps.agentsAllowed())) return;
+    for (const owner of request.owners) {
+      if (owner.kind !== 'session' || pages.guestDenial(workKey, owner) !== null) continue;
+      const panel = store.panels(workKey)[ownerKey(owner)];
+      if (panel?.paused !== false || !panel.pages.some((page) => page.agentId === tab)) continue;
+      await profiles!.opened(workKey, owner.sessionId, target.href);
+    }
+  }
+
   return {
     ...ops,
     async run(request) {
@@ -318,6 +338,7 @@ export function createServiceAgentOps(deps: Omit<AgentOpsDeps, 'pages'> & Servic
       for (const owner of request.owners) {
         if (owner.kind === 'session') await profiles.isGuest(workKey, owner.sessionId).catch(() => undefined);
       }
+      if (request.op === 'navigate') await navigating(request, workKey);
       return ops.run(request);
     },
   };

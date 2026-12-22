@@ -20,6 +20,7 @@ import { SurfaceLayer } from '../../layout/SurfaceLayer.js';
 import { emptyLayout } from '../../layout/tree.js';
 import { roomKey } from '../../lib/room-view.js';
 import { useUiStore } from '../../store/ui.js';
+import { closeShare, useShareStore } from '../../store/share.js';
 import { useWorksStore } from '../../store/works.js';
 import { createFakeBridge, type FakeBridge } from '../../test-utils/fake-bridge.js';
 import { makeRoom, makeSession, makeWork } from '../../test-utils/work-fixtures.js';
@@ -125,6 +126,29 @@ afterEach(() => {
   useAnnotateStore.setState({ tabs: {} });
   useUiStore.setState({ ui: DEFAULT_UI, composerAttachments: {} });
   useLayoutStore.setState({ activeWorkKey: null, layouts: {}, hydrated: {}, pending: {}, history: EMPTY_HISTORY, mru: {}, navigating: false });
+});
+
+describe('PanelSurface — общий браузер по ссылке', () => {
+  const NOTE = 'browser-panel-shared-note';
+  const share = (sharedBrowser?: string): void => act(() => useWorksStore.setState({
+    entries: [makeWork('w-01', { projectPath: '/tmp/proj', sessions: [makeSession('s-01', 'lead', sharedBrowser === undefined ? {} : { sharedBrowser })] })],
+  }));
+
+  it('строка над вкладками, пока у сессии есть sharedBrowser; нажатие открывает «Поделиться»', () => {
+    setPanel(CHAT, ['http://localhost:3000/']);
+    showHost(CHAT);
+    renderLayer();
+    expect(screen.queryByTestId(NOTE)).toBeNull();
+    share('link-one');
+    const note = screen.getByTestId(NOTE);
+    expect(note.textContent).toBe('A guest can see this panel. Whatever you sign in to here is open to them too.');
+    expect(root().firstElementChild).toBe(note);
+    fireEvent.click(note);
+    expect(useShareStore.getState().ref).toEqual({ projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' });
+    closeShare();
+    share();
+    expect(screen.queryByTestId(NOTE)).toBeNull();
+  });
 });
 
 describe('PanelSurface — место и видимость', () => {

@@ -824,6 +824,8 @@ function migrateSession(session: Record<string, unknown>): void {
     session['guest'] = { state: guest['state'] };
   } else if (Object.hasOwn(session, 'guest')) session['guest'] = { state: 'closed' };
   if (session['shared'] !== true) delete session['shared'];
+  if (session['formerGuest'] !== true) delete session['formerGuest'];
+  if (typeof session['sharedBrowser'] !== 'string' || session['sharedBrowser'] === '') delete session['sharedBrowser'];
   if (session['provider'] !== 'codex' || !isCodexThreadBinding(session['codexThreadBinding'])) delete session['codexThreadBinding'];
   if (session['provider'] !== 'codex' || !isCodexThreadId(session['codexHistoryThreadId']) ||
     session['codexHistoryThreadId'] !== session['providerSessionId']) delete session['codexHistoryThreadId'];

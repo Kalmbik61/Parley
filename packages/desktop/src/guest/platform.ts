@@ -102,6 +102,9 @@ export function createGuestAdapter(options: {
   let epoch = 0;
   let opening: number | undefined;
   let retry: unknown;
+  let watch: unknown;
+  /** When Host first said the browser is unavailable: a later hello tells whether there is one still. */
+  let doubtAt: number | undefined;
   let retryMs = 1000;
   let queue = Promise.resolve();
   let pending: { request: GuestClientMessage; resolve: (message: GuestServerMessage) => void; reject: (error: Error) => void; timer: unknown } | undefined;
@@ -116,6 +119,8 @@ export function createGuestAdapter(options: {
   function stop() {
     epoch++;
     platform.clearTimeout(retry);
+    platform.clearTimeout(watch);
+    doubtAt = undefined;
     channel?.close(); channel = undefined;
     rejectPending();
   }
@@ -143,6 +148,15 @@ export function createGuestAdapter(options: {
     return result;
   }
   const hello = () => request({ type: 'guest.hello', protocol: 1 });
+  /** The owner may switch the browser on after the entry, and only a hello asks for it. One timer: the next waits for the answer. */
+  function watchBrowser(gen: number) {
+    watch = platform.setTimeout(() => {
+      // The confirming answer takes the message off the screen: the person gets 5 s to read it first.
+      const doubted = doubtAt !== undefined && platform.now() - doubtAt >= 5000;
+      const ask = state.rights === 'write' && (!state.browser || doubted) && platform.appState.get() === 'active';
+      void (ask ? hello() : Promise.resolve()).then(() => { if (gen === epoch) watchBrowser(gen); }, () => {});
+    }, 5000);
+  }
   async function read(current: GuestChannel, gen: number) {
     try {
       while (!disposed && gen === epoch) {
@@ -159,7 +173,8 @@ export function createGuestAdapter(options: {
         }
         const message = guestServerMessageSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
         if (message.type === 'guest.error' && (message.code === 'revoked' || message.code === 'expired')) { end(message.code); return; }
-        if (message.type === 'guest.capabilities') set({ browser: message.features.includes('browser') });
+        if (message.type === 'guest.capabilities') { doubtAt = undefined; set({ browser: message.features.includes('browser') }); }
+        if (message.type === 'browser.error' && message.code === 'unavailable') doubtAt ??= platform.now();
         if (message.type === 'link.feed' && message.rights !== state.rights) {
           set({ rights: message.rights });
           // The browser is given by rights, and only a hello asks for it.
@@ -190,6 +205,7 @@ export function createGuestAdapter(options: {
       if (capabilities.type !== 'guest.capabilities' || !capabilities.features.includes('chat')) throw new Error('guest unavailable');
       retryMs = 1000;
       set({ status: 'connected', extendedInput: true });
+      watchBrowser(gen);
     } catch (error) {
       if (gen !== epoch) return;
       const refused = error instanceof GuestError ? error.refused : undefined;

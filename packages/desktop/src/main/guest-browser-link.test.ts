@@ -14,7 +14,7 @@ const grant = (): GuestBrowserGrant => ({ admissionId: 'admission-1', generation
 const policy = { startUrl: 'https://site.example/', allowedOrigins: ['https://site.example'] };
 const ref = { projectPath: '/synthetic/project', workId: 'work', sessionId: 'session' };
 const sink = () => ({ event: vi.fn(), frame: vi.fn(), closed: vi.fn() });
-const presenter = () => ({ command: vi.fn(), dispose: vi.fn() });
+const presenter = () => ({ command: vi.fn(), dispose: vi.fn(), current: vi.fn(() => true) });
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'gbl-'));
   bus = createGuestBrowserBus(dir);
@@ -131,6 +131,27 @@ it('closes a grant on expiry and rechecks Host while idle', async () => {
   await vi.waitFor(() => expect(factory).toHaveBeenCalledTimes(2));
   allowed = false;
   await vi.waitFor(() => expect(idle.closed).toHaveBeenCalledOnce(), { timeout: 2000 });
+});
+
+it('closes a presenter whose panel is no longer current and attaches a new one for the same grant', async () => {
+  const first = presenter();
+  const second = presenter();
+  const factory = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+  await connect({ createPresenter: factory });
+  const receiver = sink();
+  const channel = bus.attach(grant(), receiver);
+  channel.command({ type: 'browser.visibility', visible: true });
+  await vi.waitFor(() => expect(first.command).toHaveBeenCalledOnce());
+  // The owner switched the browser off and on between two Host checks: the grant stays, the panel does not.
+  first.current.mockReturnValue(false);
+  await vi.waitFor(() => expect(receiver.closed).toHaveBeenCalledOnce(), { timeout: 2000 });
+  expect(first.dispose).toHaveBeenCalledOnce();
+
+  const again = sink();
+  bus.attach(grant(), again).command({ type: 'browser.visibility', visible: true });
+  await vi.waitFor(() => expect(second.command).toHaveBeenCalledOnce());
+  expect(factory).toHaveBeenCalledTimes(2);
+  expect(again.closed).not.toHaveBeenCalled();
 });
 
 it('bounds queued commands while profile creation is pending', async () => {
@@ -261,6 +282,26 @@ it('lets frames and continuous input use a verdict no older than 250 ms, and dro
   frame(5);
   await vi.waitFor(() => expect(second.receiver.closed).toHaveBeenCalledOnce());
   expect(second.receiver.frame).toHaveBeenCalledTimes(2);
+});
+
+it('drops the cached verdict when the shared browser of the session changes', async () => {
+  let allowed = true;
+  let callbacks!: Parameters<NonNullable<Parameters<typeof createGuestBrowserLink>[0]['createPresenter']>>[0];
+  const link = await connect({
+    verify: async () => allowed ? { ok: true as const, ref, browser: policy } : { ok: false as const, code: 'unavailable' as const },
+    createPresenter: async options => { callbacks = options; return presenter(); },
+  });
+  const receiver = sink();
+  bus.attach(grant(), receiver);
+  await vi.waitFor(() => expect(callbacks).toBeDefined());
+  const map = (sharedBrowser?: string) => ({ entries: [{ projectPath: ref.projectPath, map: {
+    work: { id: ref.workId, status: 'active' }, sessions: [{ id: ref.sessionId, lifecycle: 'open', shared: true, ...(sharedBrowser ? { sharedBrowser } : {}) }],
+  } }] }) as never;
+  link.works(map('link-1'));
+  expect(await callbacks.verify(undefined, true)).toBe(true);
+  allowed = false;
+  link.works(map());
+  expect(await callbacks.verify(undefined, true)).toBe(false);
 });
 
 it('takes 1000 ACKs on a stale verdict with one Host call and hands on only the last one', async () => {

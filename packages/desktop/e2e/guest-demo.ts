@@ -26,7 +26,12 @@ const run = promisify(execFile);
 const mainEntry = fileURLToPath(new URL('../out/main/index.js', import.meta.url));
 const guestPage = fileURLToPath(new URL('../out/guest', import.meta.url));
 
-export interface GuestDemoOptions { headless?: boolean; cabinet?: boolean }
+export interface GuestDemoOptions {
+  headless?: boolean;
+  cabinet?: boolean;
+  /** Only the guest's browser goes through it (frame measurement). */
+  proxy?: string;
+}
 
 type Parley = { parley: { call(method: string, params: unknown): Promise<unknown> } };
 
@@ -119,6 +124,7 @@ export async function startGuestDemo(options: GuestDemoOptions = {}) {
       PARLEY_CLAUDE_BIN: cli, PARLEY_CODEX_BIN: '', PARLEY_GLM_BIN: '', PARLEY_QWEN_BIN: '', PARLEY_OPENCODE_BIN: '', PARLEY_GROK_BIN: '', PARLEY_KIMI_BIN: '',
       PARLEY_LOGIN_SHELL: 'skip', PARLEY_UPDATE_CHECK: 'off', PARLEY_ISLAND: 'off', PARLEY_TERMINAL_RENDERER: 'dom',
       PARLEY_NOTIFICATIONS: 'log', PARLEY_SHELL: 'log', PARLEY_DROPS: 'fake', PARLEY_DOWNLOADS: 'log', PARLEY_DIALOGS: 'log',
+      ...(process.env.PARLEY_GUEST_PERF === '1' ? { PARLEY_GUEST_PERF: '1' } : {}),
     };
     // The Bridge and Host outlive the window: they are stopped by their pid files.
     closers.push(async () => {
@@ -133,7 +139,7 @@ export async function startGuestDemo(options: GuestDemoOptions = {}) {
     closers.push(() => stopApp(owner));
     if (options.cabinet === true) await installGuestDemoCabinet(owner);
     const window = await owner.firstWindow();
-    const guest = await launchGuestDemoBrowser(network, { headless: options.headless ?? true, locale: 'en-US' });
+    const guest = await launchGuestDemoBrowser(network, { headless: options.headless ?? true, locale: 'en-US', ...(options.proxy === undefined ? {} : { proxy: options.proxy }) });
     closers.push(() => guest.close());
 
     const connected = (): Promise<void> => expect.poll(() => hostCall(window, 'works.list', {}).then(() => true, () => false), { timeout: 30_000 }).toBe(true);
