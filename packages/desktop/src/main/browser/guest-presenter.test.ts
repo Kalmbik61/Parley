@@ -47,6 +47,7 @@ async function setup(signal?: AbortSignal, initial: string[] = [BROWSER.startUrl
   };
   const panel = {
     current: vi.fn(() => true),
+    allows: vi.fn(() => false),
     pages: vi.fn(() => [...infos.values()].map(info => ({ ...info }))),
     contents: vi.fn((id: string) => (contents.get(id) ?? null) as unknown as WebContents | null),
     revive: vi.fn(async (id: string) => { contents.set(id, makeContents(infos.get(id)!.url)); changed(); }),
@@ -346,7 +347,8 @@ describe('guest presenter', () => {
     const t = await setup();
     for (const message of [{ type: 'browser.navigate', ...t.geometry(), url: 'https://other.example/' }, { type: 'browser.open', url: 'https://other.example/' }] as const) await t.command(message);
     await tick(); expect(t.panel.command).not.toHaveBeenCalled(); expect(t.panel.open).not.toHaveBeenCalled();
-    expect(t.events.filter(e => e.type === 'browser.error' && e.code === 'unavailable')).toHaveLength(2);
+    // Отказ по одному адресу, а не по всему браузеру: `unavailable` страница гостя читает как «браузера нет».
+    expect(t.events.filter(e => e.type === 'browser.error').map(e => (e as { code: string }).code)).toEqual(['bad_request', 'bad_request']);
     await t.command({ type: 'browser.reload', ...t.geometry() }); expect(t.panel.command).toHaveBeenCalledWith(t.first, { kind: 'reload' });
   });
 
@@ -354,6 +356,7 @@ describe('guest presenter', () => {
     const t = await setup(undefined, ['http://localhost:5173/', BROWSER.startUrl]);
     for (const type of ['browser.back', 'browser.forward', 'browser.reload'] as const) await t.command({ type, ...t.geometry() });
     expect(t.panel.command).not.toHaveBeenCalled();
+    expect(t.events.filter(e => e.type === 'browser.error').map(e => (e as { code: string }).code)).toEqual(['bad_request', 'bad_request', 'bad_request']);
     expect(t.state().pages.map(p => p.url)).toEqual(['http://localhost:5173/', BROWSER.startUrl]);
   });
 
