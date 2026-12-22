@@ -9,7 +9,8 @@
  * Прежние гостевые сессии (план гостевых сессий, G46): страницы `session:<id>` гостевой сессии живут в своей
  * непостоянной сессии Electron, а не в `persist:harnas-browser`, — входы основного браузера владельца в общий с гостем
  * профиль не попадают. Признак гостевой сессии — из снимка работ хоста, а не от окна. Непостоянный раздел пропадает сам
- * при выходе из Desktop.
+ * при выходе из Desktop. Метку Host снимает и на ходу (его перезапуск, `retireGuestSessions`): тогда прежний профиль
+ * перестаёт быть нынешним, его страницы уходят, он очищается, и сессия дальше живёт как обычная.
  *
  * С первым допуском гостя весь профиль работает через сетевую клетку (G48): разрешены адреса приглашения и источники,
  * которые владелец сам открыл в этой панели. Клетка стоит, пока гостевой доступ сессии открыт по снимку работ Host:
@@ -28,9 +29,9 @@ import { createGuestCage, guestUrlAllowed, type GuestCage, type GuestCageRules }
 import type { PageStore } from './page-store.js';
 
 export interface GuestPanelProfiles {
-  /** Прежняя гостевая ли сессия. Ответ запоминается: признак ставится при создании сессии и не снимается. Хост сессию не знает — отказ. */
+  /** Прежняя гостевая ли сессия — по нынешней строке снимка. Хост сессию не знает или не ответил — отказ. */
   isGuest(workKey: string, sessionId: string): Promise<boolean>;
-  /** Уже известный ответ без обращения к хосту; `undefined` — ещё не спрашивали. */
+  /** Ответ по последней прочитанной строке без обращения к хосту; `undefined` — ещё не спрашивали. */
   known(workKey: string, sessionId: string): boolean | undefined;
   /**
    * Профиль, в котором создавать страницу панели: гостевой сессии — один на сессию, сессии с общим браузером — по ссылке
@@ -120,15 +121,6 @@ export function createGuestPanelProfiles(deps: {
     return found;
   }
 
-  async function isGuest(workKey: string, sessionId: string): Promise<boolean> {
-    const key = keyOf(workKey, sessionId);
-    const known = flags.get(key);
-    if (known !== undefined) return known;
-    const guest = isGuestSession(await row(workKey, sessionId));
-    flags.set(key, guest);
-    return guest;
-  }
-
   function create(): { session: Session; cage: GuestCage } {
     const ses = session.fromPartition(`guest-panel:${randomUUID()}`, { cache: false });
     protectGuestSession(ses);
@@ -182,10 +174,44 @@ export function createGuestPanelProfiles(deps: {
     return linkId;
   }
 
-  async function turn(workKey: string, sessionId: string): Promise<{ link: LinkProfile | null; known: boolean }> {
+  /** Вид сессии по только что прочитанной строке. Зовётся из очереди сессии; внутри ни одного await. */
+  function kindOf(workKey: string, sessionId: string, found: Row): boolean {
+    const key = keyOf(workKey, sessionId);
+    const guest = isGuestSession(found);
+    flags.set(key, guest);
+    const legacy = profiles.get(key);
+    if (!guest && legacy !== undefined) {
+      // Сначала профиль перестаёт быть нынешним, потом уходят страницы, потом очистка.
+      profiles.delete(key);
+      deps.closing(workKey, sessionId);
+      retire(legacy);
+    }
+    return guest;
+  }
+
+  /** Профиль прежней гостевой сессии, один на сессию. */
+  function legacyOf(workKey: string, sessionId: string, found: Row): Profile {
+    const key = keyOf(workKey, sessionId);
+    let profile = profiles.get(key);
+    if (profile === undefined) {
+      profile = { workKey, sessionId, ...create(), ended: ended(found), grants: new Set<object>(), policy: null, seen: false, over: false };
+      profiles.set(key, profile);
+    }
+    return profile;
+  }
+
+  interface Settled {
+    legacy: Profile | null;
+    link: LinkProfile | null;
+    known: boolean;
+  }
+
+  async function turn(workKey: string, sessionId: string): Promise<Settled> {
     const key = keyOf(workKey, sessionId);
     const owner = ownerOf(sessionId);
     const found = find(await deps.snapshot(), workKey, sessionId);
+    // Гостевой сессии ссылка не положена: её панель не откладывается.
+    if (found !== undefined && kindOf(workKey, sessionId, found)) return { legacy: legacyOf(workKey, sessionId, found), link: null, known: true };
     const linkId = await claimed(key, found?.sharedBrowser ?? null);
     const known = found !== undefined;
     const previous = links.get(key);
@@ -205,37 +231,28 @@ export function createGuestPanelProfiles(deps: {
       deps.closing(workKey, sessionId);
     }
     if (previous !== undefined && previous !== link) retire(previous);
-    if (linkId === null) return { link: null, known };
+    if (linkId === null) return { legacy: null, link: null, known };
     if (link === undefined) {
       link = { workKey, sessionId, linkId, ...create(), policy: LINK_BROWSER_POLICY };
       links.set(key, link);
     }
     // Каждая сверка: не вставшая прежде клетка ставится снова, та же самая — без действий.
     await link.cage.apply(rulesOf(link));
-    return { link, known };
+    return { legacy: null, link, known };
   }
 
-  /** Единая сверка панели сессии; вызовы одной сессии идут по очереди, и каждый читает состояние в свой черёд. */
-  function settle(workKey: string, sessionId: string): Promise<{ link: LinkProfile | null; known: boolean }> {
-    const key = keyOf(workKey, sessionId);
-    const run = (queues.get(key) ?? Promise.resolve()).then(() => turn(workKey, sessionId));
+  /** Всё, что решает о профиле сессии, идёт по очереди, и каждый читает состояние в свой черёд. */
+  function queued<T>(key: string, job: () => Promise<T>): Promise<T> {
+    const run = (queues.get(key) ?? Promise.resolve()).then(job);
     queues.set(key, run.catch(() => undefined));
     return run;
   }
 
-  async function profileOf(workKey: string, sessionId: string): Promise<Profile | null> {
-    if (!(await isGuest(workKey, sessionId))) return null;
-    const key = keyOf(workKey, sessionId);
-    const live = profiles.get(key);
-    if (live !== undefined) return live;
-    const found = await row(workKey, sessionId);
-    // Пока шёл снимок, профиль мог создать соседний вызов.
-    const concurrent = profiles.get(key);
-    if (concurrent !== undefined) return concurrent;
-    const profile = { workKey, sessionId, ...create(), ended: ended(found), grants: new Set<object>(), policy: null, seen: false, over: false };
-    profiles.set(key, profile);
-    return profile;
-  }
+  /** Единая сверка панели сессии. */
+  const settle = (workKey: string, sessionId: string): Promise<Settled> => queued(keyOf(workKey, sessionId), () => turn(workKey, sessionId));
+
+  const isGuest = (workKey: string, sessionId: string): Promise<boolean> =>
+    queued(keyOf(workKey, sessionId), async () => kindOf(workKey, sessionId, await row(workKey, sessionId)));
 
   async function grantLink(workKey: string, sessionId: string, link?: () => Promise<string | null>): Promise<() => Promise<void>> {
     const key = keyOf(workKey, sessionId);
@@ -256,15 +273,15 @@ export function createGuestPanelProfiles(deps: {
     isGuest,
     known: (workKey, sessionId) => flags.get(keyOf(workKey, sessionId)),
     async session(workKey, sessionId) {
-      if (await isGuest(workKey, sessionId)) return (await profileOf(workKey, sessionId))?.session ?? null;
-      const { link, known } = await settle(workKey, sessionId);
+      const { legacy, link, known } = await settle(workKey, sessionId);
+      if (legacy !== null) return legacy.session;
       if (link === null && !known) throw new Error('The host does not know the session of this browser panel.');
       return link?.session ?? null;
     },
     current: (workKey, sessionId) => (profiles.get(keyOf(workKey, sessionId)) ?? links.get(keyOf(workKey, sessionId)))?.session ?? null,
     async grant(workKey, sessionId, policy, link) {
       if (!(await isGuest(workKey, sessionId))) return grantLink(workKey, sessionId, link);
-      const profile = await profileOf(workKey, sessionId);
+      const profile = (await settle(workKey, sessionId)).legacy;
       if (profile === null) throw new Error('This session has no guest browser.');
       const seen = await row(workKey, sessionId).then(shares, () => false);
       const previous = profile.policy;
@@ -298,7 +315,7 @@ export function createGuestPanelProfiles(deps: {
       // Адреса вне правил приглашений (служебные, link-local, публичный IP) клетка не открывает.
       if (parseGuestSiteAddress(origin) === null) return;
       // Обычной сессии без общего браузера гость не грозит; не ответил хост — адрес всё равно запоминается.
-      if (!(await isGuest(workKey, sessionId).catch(() => true))) {
+      if (!(await isGuest(workKey, sessionId).catch(() => flags.get(keyOf(workKey, sessionId)) ?? true))) {
         // Сначала сверка: адрес должен лечь в ту панель, что положена сессии сейчас. Не вышла — по тому, что помнит хранилище.
         await settle(workKey, sessionId).catch((error: unknown) => console.warn('[parley] failed to settle the browser panel', error));
         if (deps.store.sharedLink(workKey, ownerOf(sessionId)) === null) return;
@@ -329,7 +346,8 @@ export function createGuestPanelProfiles(deps: {
         const workKey = workKeyOf(entry.projectPath, entry.map.work.id);
         for (const row of entry.map.sessions) {
           if (isGuestSession(row)) continue;
-          if (row.sharedBrowser === undefined && deps.store.sharedLink(workKey, ownerOf(row.id)) === null) continue;
+          // Переставшая быть гостевой сверяется тоже: прежний профиль и запомненный ответ снимает сверка.
+          if (flags.get(keyOf(workKey, row.id)) !== true && row.sharedBrowser === undefined && deps.store.sharedLink(workKey, ownerOf(row.id)) === null) continue;
           due.set(keyOf(workKey, row.id), { workKey, sessionId: row.id });
         }
       }
@@ -337,6 +355,8 @@ export function createGuestPanelProfiles(deps: {
       for (const { workKey, sessionId } of [...links.values(), ...claims.values()]) due.set(keyOf(workKey, sessionId), { workKey, sessionId });
       for (const [key, profile] of [...profiles]) {
         const found = find(snapshot, profile.workKey, profile.sessionId);
+        // Метка снята: профиль уносит сверка сессии ниже; клетку, пока его страницы живы, не снимают.
+        if (found !== undefined && !isGuestSession(found)) continue;
         const over = found === undefined || ended(found);
         // Закрывает переход в завершение и удаление: страницы, которые владелец открыл уже после завершения, не
         // выгружаются на каждом изменении, но с удалением сессии уходит и её профиль.

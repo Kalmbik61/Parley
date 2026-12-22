@@ -72,7 +72,7 @@ const deferred = (): { promise: Promise<void>; resolve(): void } => {
 };
 
 /** Один запуск Desktop поверх файла панелей: всё, что в main стоит вокруг панели. */
-async function desktop(world: { mark: string | null; host: string | null }) {
+async function desktop(world: { mark: string | null; host: string | null; guest?: boolean }) {
   const store: PageStore = await openPageStore(files());
   stores.push(store);
   const state = { down: false, hostDown: false, createGate: null as Promise<void> | null, snapshotGate: null as Promise<void> | null };
@@ -81,7 +81,7 @@ async function desktop(world: { mark: string | null; host: string | null }) {
     const mark = world.mark;
     if (state.snapshotGate !== null) await state.snapshotGate;
     if (state.down) throw new Error('works sync not ready');
-    const row = { id: ref.sessionId, lifecycle: 'active', ...(mark === null ? {} : { sharedBrowser: mark }) };
+    const row = { id: ref.sessionId, lifecycle: 'active', ...(mark === null ? {} : { sharedBrowser: mark }), ...(world.guest === true ? { guest: { state: 'shared' } } : {}) };
     return { entries: [{ projectPath: ref.projectPath, map: { work: { id: ref.workId }, sessions: [row] } }], branches: {} } as unknown as WorksSnapshot;
   });
   const askHost = vi.fn(async () => {
@@ -225,6 +225,45 @@ describe('общий браузер по ссылке', () => {
     expect(inMain(mark)).toEqual([MINE]);
     // Сетевая клетка закрыта до очистки профиля.
     expect(t.cages[0]!.seal).toHaveBeenCalledOnce();
+  });
+
+  it.each(['сверка карт', 'новая страница'])('прежняя гостевая сессия стала обычной при работающем Desktop (%s): дальше — как любая обычная', async (by) => {
+    const world = { mark: null as string | null, host: null as string | null, guest: true };
+    const t = await desktop(world);
+    const mine = await t.ownerOpens(MINE);
+    const legacy = t.profiles.current(WORK, ref.sessionId);
+    const contents = t.pages.live(t.pages.record(WORK, mine)!)!;
+    const { panel: old, release } = await t.join();
+    await release();
+    expect(t.pages.guestDenial(WORK, OWNER)).not.toBeNull();
+
+    // Перезапуск Host снял гостевую метку.
+    world.guest = false;
+    if (by === 'сверка карт') await t.profiles.reconcile();
+    else await expect(t.profiles.session(WORK, ref.sessionId)).resolves.toBeNull();
+    expect(t.profiles.current(WORK, ref.sessionId)).toBeNull();
+    expect(contents.isDestroyed()).toBe(true);
+    expect(t.cages[0]!.seal).toHaveBeenCalledOnce();
+    // Клетка не снималась раньше, чем ушли страницы.
+    expect(t.cages[0]!.apply).toHaveBeenCalledOnce();
+    expect(t.pages.guestDenial(WORK, OWNER)).toBeNull();
+    await expectDead(t, old, mine);
+
+    await on(t, world, 'link-1');
+    const { panel } = await t.join();
+    expect(panel.pages()).toEqual([]);
+    const first = t.profiles.current(WORK, ref.sessionId);
+    expect(first).not.toBeNull();
+    expect(first).not.toBe(legacy);
+    const theirs = await t.ownerOpens(THEIRS);
+    expect(panel.pages().map((page) => page.url)).toEqual([THEIRS]);
+
+    await on(t, world, 'link-2');
+    expect(t.profiles.current(WORK, ref.sessionId)).not.toBe(first);
+    expect(t.list()).toEqual([]);
+    await expectDead(t, panel, theirs);
+    await off(t, world);
+    expect(t.list()).toEqual([MINE]);
   });
 
   it('после перезапуска при закончившейся ссылке вкладка участника в основном профиле не открывается — и до первой сверки', async () => {

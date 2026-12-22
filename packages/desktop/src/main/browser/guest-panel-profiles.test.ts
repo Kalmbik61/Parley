@@ -125,16 +125,36 @@ describe('профиль панели гостевой сессии', () => {
     expect(files).toHaveBeenCalledWith('deny');
   });
 
-  it('хост сессию не знает или не отвечает — отказ, а не основной раздел; признак потом берётся из памяти', async () => {
+  it('хост сессию не знает или не отвечает — отказ, а не основной раздел; признак следует нынешней строке', async () => {
     const t = setup([guest('s-01')]);
     await expect(t.profiles.session(WORK, 's-09')).rejects.toThrow('does not know the session');
     t.state.down = true;
     await expect(t.profiles.isGuest(WORK, 's-01')).rejects.toThrow('not ready');
     t.state.down = false;
     await expect(t.profiles.isGuest(WORK, 's-01')).resolves.toBe(true);
-    const asked = t.snapshot.mock.calls.length;
-    await t.profiles.isGuest(WORK, 's-01');
-    expect(t.snapshot.mock.calls.length).toBe(asked);
+    await t.profiles.session(WORK, 's-01');
+    t.state.down = true;
+    await expect(t.profiles.session(WORK, 's-01')).rejects.toThrow('not ready');
+    // Молчащий хост прежний ответ не отменяет: агентов в гостевую панель по-прежнему не пускают.
+    expect(t.profiles.known(WORK, 's-01')).toBe(true);
+  });
+
+  it('гостевая метка снята при работающем Desktop: профиль перестаёт быть нынешним, страницы уходят, затем очистка', async () => {
+    const t = setup([guest('s-01', 'shared')]);
+    await t.profiles.session(WORK, 's-01');
+    let atClosing: Session | null | undefined;
+    t.closing.mockImplementationOnce(() => {
+      atClosing = t.profiles.current(WORK, 's-01');
+      t.log.push('closing s-01');
+    });
+    t.state.rows = [{ id: 's-01', lifecycle: 'active' }];
+
+    await expect(t.profiles.isGuest(WORK, 's-01')).resolves.toBe(false);
+    await settle();
+    expect(atClosing).toBeNull();
+    expect(t.log).toEqual(['closing s-01', 'seal', 'clearStorageData', 'clearAuthCache', 'closeAllConnections', 'clearCache']);
+    expect(t.profiles.known(WORK, 's-01')).toBe(false);
+    expect(t.profiles.sessions()).toEqual([]);
   });
 
   it.each([
