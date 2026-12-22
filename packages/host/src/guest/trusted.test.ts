@@ -76,7 +76,8 @@ afterEach(async () => { closeWorkDb(); vi.restoreAllMocks(); vi.unstubAllEnvs();
 /** The sessions service over the given guest runtime and the stub PTY above; `activity` says whether the agent has spoken since its process began. */
 function buildService(guestRuntime: GuestSessionRuntime, spoken?: () => string, consents?: SessionsFeedOptions['consents']): ReturnType<typeof createSessionsService> {
   const feed: SessionsFeedOptions = { guestRuntime, ...(consents === undefined ? {} : { consents }), hooks: { url: () => 'http://127.0.0.1:12345/hooks', register: () => 'synthetic-hook-token-0123456789', unregister: vi.fn() },
-    providerVersions: { ready: Promise.resolve(), get: () => null, fresh: async () => null } };
+    // A known Claude version turns the hooks on; the other vendors stay unknown.
+    providerVersions: { ready: Promise.resolve(), get: command => command === 'claude' ? '2.1.345' : null, fresh: async command => command === 'claude' ? '2.1.345' : null } };
   const works = { snapshot: () => ({ entries: [], branches: {} }), onChange: () => () => {} } as unknown as WorksService;
   const activity = { markSeen: vi.fn(), get: () => spoken === undefined ? undefined : { activity: { lastEventAt: spoken() } }, logFile: () => undefined, ownLogIndex: () => undefined,
     onChange: () => () => {}, watchOwnRoot: vi.fn(() => vi.fn()) } as unknown as ActivityService;
@@ -99,8 +100,8 @@ it('a trusted Claude guest in a copy starts as an ordinary session without the s
   expect(launch.args).toEqual(expect.arrayContaining(['--permission-mode', 'bypassPermissions']));
   expect(launch.args).not.toContain('--strict-mcp-config');
   expect((await stat(path.join(attemptOf(session), 'state'))).isDirectory()).toBe(true);
-  // The launch environment carries the per-launch tokens; the file lists them for the publish scan.
-  expect(await readFile(path.join(attemptOf(session), 'own-secrets'), 'utf8')).toMatch(/^[0-9a-f]{32,}$/m);
+  // The launch environment carries the hook token of this launch; the file lists it for the publish scan.
+  expect((await readFile(path.join(attemptOf(session), 'own-secrets'), 'utf8')).split('\n')).toContain('synthetic-hook-token-0123456789');
   await service.verifyGuest(ref);
 
   await writeFile(path.join(session.workspace!.path, 'note.txt'), 'edited by the trusted guest\n');
