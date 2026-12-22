@@ -5,12 +5,14 @@ import { HTTPONLY_HIDDEN, createAgentStorage } from './agent-storage.js';
 
 let contents: WebContents;
 
+const jar = () => ({ get: vi.fn(async () => []), set: vi.fn(async () => undefined), remove: vi.fn(async () => undefined) });
+
 function setup(options: { url: string; items?: Array<[string, string] | string[]> }) {
-  contents = { id: 7, getURL: () => options.url } as unknown as WebContents;
-  const cookies = { get: vi.fn(async () => []), set: vi.fn(async () => undefined), remove: vi.fn(async () => undefined) };
+  const cookies = jar();
+  contents = { id: 7, getURL: () => options.url, session: { cookies } } as unknown as WebContents;
   const send = vi.fn(async (_id: number, method: string) => (method === 'DOMStorage.getDOMStorageItems' ? { entries: options.items ?? [] } : {}));
   const inspector = { send };
-  const storage = createAgentStorage({ cookies, inspector } as unknown as Parameters<typeof createAgentStorage>[0]);
+  const storage = createAgentStorage({ inspector } as unknown as Parameters<typeof createAgentStorage>[0]);
   return { storage, cookies, inspector };
 }
 
@@ -50,6 +52,23 @@ describe('куки текущей страницы агента (Фокус ре
     expect(cookies.remove).toHaveBeenCalledWith('http://localhost:5173/a', 'theme');
     const blank = setup({ url: 'about:blank' });
     await expect(blank.storage.cookiesOf(contents, 't1', { tab: 't1', action: 'list' })).rejects.toMatchObject({ code: 'bad_request' });
+  });
+});
+
+describe('куки страницы отдельного профиля (общий браузер по ссылке)', () => {
+  it('list, set и delete идут в куки сессии самой страницы; куки основного профиля не трогаются', async () => {
+    const main = jar();
+    const own = jar();
+    own.get.mockResolvedValue([{ name: 'theirs', value: 'v', session: true }] as never);
+    const page = { id: 8, getURL: () => 'https://shop.example.test/', session: { cookies: own } } as unknown as WebContents;
+    const storage = createAgentStorage({ cookies: main, inspector: { send: vi.fn() } } as unknown as Parameters<typeof createAgentStorage>[0]);
+
+    expect(await storage.cookiesOf(page, 't1', { tab: 't1', action: 'list' })).toMatchObject({ cookies: [{ name: 'theirs' }] });
+    await storage.cookiesOf(page, 't1', { tab: 't1', action: 'set', name: 'a', value: 'b' });
+    await storage.cookiesOf(page, 't1', { tab: 't1', action: 'delete', name: 'a' });
+
+    expect([own.get, own.set, own.remove].map((call) => call.mock.calls.length)).toEqual([1, 1, 1]);
+    expect([...main.get.mock.calls, ...main.set.mock.calls, ...main.remove.mock.calls]).toEqual([]);
   });
 });
 

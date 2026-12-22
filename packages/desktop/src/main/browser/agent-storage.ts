@@ -1,6 +1,7 @@
 /**
  * Куки и веб-хранилище страницы агента (решения владельца 1, 5, 6). Граница — адрес и origin СТРАНИЦЫ агента
- * (`contents.getURL()`): аргумента `url` или `domain` нет. Значение httpOnly-куки не выходит отсюда никогда.
+ * (`contents.getURL()`): аргумента `url` или `domain` нет. Значение httpOnly-куки не выходит отсюда никогда. Куки —
+ * сессии самой страницы (`contents.session`): у панели со ссылкой или гостевой это не профиль владельца.
  */
 import type { WebContents } from 'electron';
 import { AGENT_INPUT, AGENT_LIMITS } from '@parley/protocol';
@@ -23,7 +24,6 @@ export interface AgentStorage {
 }
 
 interface Deps {
-  cookies: Pick<Electron.Cookies, 'get' | 'set' | 'remove'>;
   inspector: Pick<Inspector, 'send'>;
 }
 
@@ -48,7 +48,7 @@ export function createAgentStorage(deps: Deps): AgentStorage {
     // В ответ адрес идёт с маской; куки читаются по настоящему.
     const shown = urlForAgent(url);
     if (args.action === 'list') {
-      const all = await deps.cookies.get({ url });
+      const all = await contents.session.cookies.get({ url });
       const cookies: BrowserAgentCookie[] = all.slice(0, AGENT_LIMITS.listEntries).map((cookie) => {
         const item: BrowserAgentCookie = {
           name: cookie.name,
@@ -69,7 +69,7 @@ export function createAgentStorage(deps: Deps): AgentStorage {
     }
     const name = args.name as string;
     if (args.action === 'set') {
-      await deps.cookies.set({
+      await contents.session.cookies.set({
         url,
         name,
         value: args.value as string,
@@ -81,7 +81,7 @@ export function createAgentStorage(deps: Deps): AgentStorage {
       });
       return { tab: args.tab, url: shown, done: `Set cookie ${name} for ${page.origin}.` };
     }
-    await deps.cookies.remove(url, name);
+    await contents.session.cookies.remove(url, name);
     return { tab: args.tab, url: shown, done: `Deleted cookie ${name} for ${page.origin}.` };
   }
 

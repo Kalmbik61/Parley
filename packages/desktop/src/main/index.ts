@@ -1133,7 +1133,7 @@ if (!gotLock) {
       basicAuth,
       clientCert,
       scripts: createAgentScripts({ inspector }),
-      storage: createAgentStorage({ cookies: browserSession.cookies, inspector }),
+      storage: createAgentStorage({ inspector }),
       downloads: agentDownloads,
       agentsAllowed: async () => (await uiStore.load()).browser.agentsAllowed,
       inspector,

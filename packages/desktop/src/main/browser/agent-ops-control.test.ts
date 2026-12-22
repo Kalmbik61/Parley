@@ -95,12 +95,14 @@ function setup(options: { url?: string; requestFocus?: (contents: WebContents, i
     { name: 'sid', value: 'S3SS', domain: 'localhost', path: '/', secure: false, httpOnly: true, sameSite: 'lax', session: true },
     { name: 'theme', value: 'dark', domain: 'localhost', path: '/', secure: false, httpOnly: false, sameSite: 'lax', session: true },
   ];
+  // Куки — сессии самой страницы.
+  Object.assign(guests.get(7)!, { session: { cookies: { get: async () => cookieJar } } });
   const cropRect = vi.fn<(data: Buffer, rect: { x: number; y: number; width: number; height: number }) => Buffer>((data) => data);
   const ctx = { ops: null as unknown as ReturnType<typeof createAgentOps> };
   const ops = createAgentOps({
     agentsAllowed: async () => state.allowed,
     scripts: scripts as never,
-    storage: options.realStorage === true ? createAgentStorage({ cookies: { get: async () => cookieJar, set: async () => undefined, remove: async () => undefined } as never, inspector: inspector as never }) : (storage as never),
+    storage: options.realStorage === true ? createAgentStorage({ inspector: inspector as never }) : (storage as never),
     downloads,
     openTab: (e: AgentOpenTab) => {
       asked.push(e);
