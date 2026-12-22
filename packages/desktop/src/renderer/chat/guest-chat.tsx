@@ -55,7 +55,9 @@ interface Context { bridge: ParleyBridge; ref: SessionRef; phase: GuestPhase | n
 const NO_QUEUE: readonly GuestItem[] = [];
 const NO_ROWS: readonly GuestChatMessage[] = [];
 const NO_ITEMS: readonly FeedItem[] = [];
-const NO_IDS: ReadonlySet<string> = new Set();
+/** Что держат загруженные прежние разговоры: раунды и самый старый из них там, где есть ещё не загруженное раньше. */
+interface Archive { key: string; ids: ReadonlySet<string>; partial: readonly string[] }
+const NO_ARCHIVE: Archive = { key: '[[],[]]', ids: new Set(), partial: [] };
 /** Системная строка журнала, которой Host заканчивает общую часть. */
 const ACCESS_ENDED = 'Guest access ended';
 const accessEnded = (row: GuestChatMessage): boolean => row.author.kind === 'system' && row.text === ACCESS_ENDED;
@@ -264,6 +266,8 @@ function JournalAttachments({ bridge, sessionRef, ids }: { bridge: ParleyBridge;
   );
 }
 
+type ArchivePage = { items: readonly FeedItem[]; before: string | null; unavailable?: true; error?: true };
+
 export interface GuestChat {
   header: ReactNode;
   /** Кому уйдёт набранное — видно у поля ввода всегда. */
@@ -284,8 +288,8 @@ export interface GuestChat {
   busy: boolean;
   /** `false` — не принято: поле и вложения остаются как есть. */
   submit(text: string, paths: readonly string[]): boolean;
-  /** Элементы загруженных прежних разговоров: их раунды из журнала не повторяются. */
-  noteArchive(items: readonly FeedItem[]): void;
+  /** Загруженные страницы прежних разговоров: их раунды из журнала не повторяются. */
+  noteArchive(pages: readonly ArchivePage[]): void;
   retry(id: string): void;
   remove(id: string): void;
 }
@@ -305,13 +309,16 @@ export function useGuestChat({ bridge, sessionRef, visible, live }: { bridge: Pa
   // Без журнала не с чем сверить «доступ закрыт»: до первой загрузки отправка ждёт.
   const writable = phase !== null && loaded && guestWritable(status, failed, live);
   const after = rows.at(-1)?.seq ?? 0;
-  const [archived, setArchived] = useState(NO_IDS);
-  const noteArchive = useCallback((items: readonly FeedItem[]): void => {
-    const ids = new Set(items.flatMap(item => {
+  const [archived, setArchived] = useState(NO_ARCHIVE);
+  const noteArchive = useCallback((pages: readonly ArchivePage[]): void => {
+    const rounds = pages.map(page => page.items.flatMap(item => {
       const turn = item.kind === 'prompt' ? parseGuestTurn(item.text) : null;
       return turn === null ? [] : [turn.id];
     }));
-    setArchived(previous => previous.size === ids.size && [...ids].every(id => previous.has(id)) ? previous : ids);
+    const ids = rounds.flat();
+    const partial = pages.flatMap((page, index) => page.before === null || page.unavailable || page.error ? [] : rounds[index]!.slice(0, 1));
+    const next = JSON.stringify([ids, partial]);
+    setArchived(previous => previous.key === next ? previous : { key: next, ids: new Set(ids), partial });
   }, []);
   const queue = useQueue(state => state.byKey[key] ?? NO_QUEUE);
 
@@ -360,11 +367,20 @@ export function useGuestChat({ bridge, sessionRef, visible, live }: { bridge: Pa
     const human = rows.filter(row => row.author.kind === 'owner' || row.author.kind === 'guest');
     const turns = new Map(feedItems.flatMap(item => item.kind === 'prompt' ? [[item.id, parseGuestTurn(item.text)] as const] : []));
     const inFeed = new Set([...turns.values()].flatMap(turn => turn === null ? [] : [turn.id]));
-    const elsewhere = (id: string): boolean => inFeed.has(id) || archived.has(id);
+    const elsewhere = (id: string): boolean => inFeed.has(id) || archived.ids.has(id);
+    // Старше загруженной части прежнего разговора — значит, в ещё не загруженной: внизу такой раунд встал бы после новых.
+    const horizon = Math.max(0, ...archived.partial.map(id => rowsById.get(id)?.seq ?? 0));
 
     // Законченные раунды, которых нет в ленте, встают из журнала на своё место по seq. Времени у строк журнала нет:
-    // оно берётся у соседнего элемента ленты. `turn` закрывает раунд, иначе он выглядел бы идущим.
-    const missing = feedLoaded ? human.filter(row => !elsewhere(row.id) && !pendingDelivery(row.delivery)) : [];
+    // оно берётся у соседнего элемента ленты. Идёт ли ход, окно решает только по настоящей ленте (`ChatView`).
+    const missing = feedLoaded ? human.filter(row => row.seq > horizon && !elsewhere(row.id) && !pendingDelivery(row.delivery)) : [];
+    const repliesTo = (id: string): GuestChatMessage[] => rows.filter(reply => reply.author.kind === 'agent' && reply.replyTo === id);
+    // Лента, обрезанная внутри раунда: промпт ушёл, ответ остался в её начале — из журнала нужен только вопрос над ним.
+    const prompted = feedItems.findIndex(item => item.kind === 'prompt');
+    const orphans = new Set(feedItems.slice(0, prompted < 0 ? undefined : prompted)
+      .flatMap(item => item.kind === 'text' ? [item.text.trim()] : []));
+    const firstInFeed = Math.min(...human.filter(row => inFeed.has(row.id)).map(row => row.seq));
+    const cut = missing.findLast(row => row.seq < firstInFeed && repliesTo(row.id).some(reply => orphans.has(reply.text.trim())));
     const journal = new Map<string, GuestChatMessage>();
     const roundAt = new Map<string, number>();
     const merged: FeedItem[] = [];
@@ -380,12 +396,15 @@ export function useGuestChat({ bridge, sessionRef, visible, live }: { bridge: Pa
         const id = `guest-journal:${row.id}`;
         journal.set(id, row);
         roundAt.set(row.id, last);
-        merged.push({ id, at: time, kind: 'prompt', images: 0, text: row.text },
-          ...rows.filter(reply => reply.author.kind === 'agent' && reply.replyTo === row.id)
-            .map((reply): FeedItem => ({ id: `guest-journal:${reply.id}`, at: time, kind: 'text', messageId: null, text: reply.text, streaming: false })),
-          { id: `${id}:end`, at: time, kind: 'turn', durationMs: null, ...(row.delivery === undefined || row.delivery === 'done' ? {} : { interrupted: true }) });
+        // Отменённое и отклонённое хода не открывало: `steered` — промпт без своего хода, свёртку соседних он не трогает.
+        const unstarted = row.delivery === 'cancelled' || row.delivery === 'refused';
+        merged.push({ id, at: time, kind: 'prompt', images: 0, text: row.text, ...(unstarted ? { steered: true as const } : {}) });
+        if (row === cut || unstarted) continue;
+        merged.push(...repliesTo(row.id).map((reply): FeedItem => ({ id: `guest-journal:${reply.id}`, at: time, kind: 'text', messageId: null, text: reply.text, streaming: false })),
+          { id: `${id}:end`, at: time, kind: 'turn', durationMs: null, ...(row.delivery === 'interrupted' ? { interrupted: true } : {}) });
       }
     };
+    if (cut !== undefined) takeBefore(cut.seq + 1, Date.parse(feedItems[0]!.at));
     for (const item of feedItems) {
       const turn = turns.get(item.id);
       const seq = turn == null ? undefined : rowsById.get(turn.id)?.seq;

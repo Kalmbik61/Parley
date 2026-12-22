@@ -231,7 +231,8 @@ function revealPendingCard(scroller: HTMLElement | null, id: string): boolean {
 }
 
 export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, onRetryOutbox, onSendNowOutbox, onRemoveOutbox, letters = NO_LETTERS, note, onRetry, working, reveal, onRevealed, viaIds, dividers = NO_DIVIDERS, liveBoundary, history, providerLabel = identity, fold = 'replies', find, promptGuests, archivedPrompt, children }: FeedListProps): JSX.Element {
-  const latest = items.at(-1);
+  // Строки гостевого журнала — прошлые раунды: идущий повтор запроса они не заслоняют.
+  const latest = items.findLast((item) => !item.id.startsWith('guest-journal:'));
   const activeRetry = latest?.kind === 'error' && latest.retry !== undefined && latest.retry.resolved !== true ? latest : null;
   // Прокрутчик — элементом в состоянии: виртуализатор должен увидеть его уже при монтировании.
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);

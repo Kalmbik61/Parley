@@ -306,7 +306,7 @@ describe('guest session in the ordinary chat', () => {
       row(6, 'm6', 'guest', 'kept round', { delivery: 'done' }), reply(7, 'm6', 'journal copy of kept answer'),
       row(8, 'm8', 'owner', 'broken round', { delivery: 'interrupted' }), row(9, 'm9', 'guest', 'declined round', { delivery: 'refused' })];
     status = { ...status, sharedSeq: 3 };
-    await open([round('m6', 'kept round', 5)]);
+    await open([round('m6', 'kept round', 5), { id: 'kept-end', at: at(5), kind: 'turn', durationMs: 1000 }]);
     await screen.findByText('lost round');
     const text = (): string => screen.getByTestId('chat-feed').textContent!;
     const order = ['preparing', 'prepared answer', 'Shared conversation started', 'Visitor joined the conversation', 'lost round', 'lost answer', 'kept round', 'broken round', 'declined round']
@@ -326,6 +326,52 @@ describe('guest session in the ordinary chat', () => {
     act(() => useFeedStore.setState(state => ({ feeds: { ...state.feeds, [KEY]: { ...state.feeds[KEY]!, items: [round('m4', 'lost round', 4), ...state.feeds[KEY]!.items] } } })));
     await waitFor(() => expect(text()).not.toContain('lost answer'));
     expect(screen.getAllByText('lost round')).toHaveLength(1);
+  });
+
+  it.each(['guest round', 'terminal'])('keeps the running turn of the feed (%s) when the journal ends with rounds that did not finish', async (kind) => {
+    rows = [row(2, 'j1', 'system', 'Visitor joined'), row(3, 'm3', 'owner', 'running now', { delivery: 'submitted' }),
+      row(4, 'm4', 'guest', 'called off', { delivery: 'cancelled' }), row(5, 'm5', 'guest', 'declined', { delivery: 'refused' }),
+      row(6, 'm6', 'guest', 'broken off', { delivery: 'interrupted' })];
+    await open([kind === 'terminal' ? { id: 'typed', at: at(1), kind: 'prompt', text: 'running now', images: 0 } : round('m3', 'running now', 1)]);
+    await screen.findByText('broken off');
+    act(() => useFeedStore.setState(state => ({ feeds: { ...state.feeds, [KEY]: { ...state.feeds[KEY]!,
+      items: [...state.feeds[KEY]!.items, { id: 'retry', at: at(2), kind: 'error', error: 'overloaded', message: null, retry: { delayMs: 60_000, attempt: 2, maxAttempts: 10 } }] } } })));
+    expect(screen.getByTestId('chat-working').textContent).toContain('attempt 2/10');
+    expect(screen.getByTestId('chat-stop')).toBeTruthy();
+    expect(screen.getByTestId('chat-working')).toBeTruthy();
+    for (const [text, outcome] of [['called off', 'Cancelled'], ['declined', 'Refused'], ['broken off', 'Interrupted']] as const) {
+      expect(within(bubble(text)).getByRole('status').textContent).toBe(outcome);
+    }
+    // Только у прерванного был ход: у отменённого и отклонённого подписи исхода достаточно.
+    expect(screen.getAllByText('Stopped')).toHaveLength(1);
+    expect(screen.queryByText(/^Completed/)).toBeNull();
+    // Пока ответ пишется, «Working…» не нужен — и строки журнала после него этого не меняют.
+    act(() => useFeedStore.setState(state => ({ feeds: { ...state.feeds, [KEY]: { ...state.feeds[KEY]!,
+      items: [...state.feeds[KEY]!.items, { id: 'now', at: at(3), kind: 'text', messageId: null, text: 'typing', streaming: true }] } } })));
+    expect(screen.queryByTestId('chat-working')).toBeNull();
+  });
+
+  it('shows a round the feed was cut inside only once, the question above its answer', async () => {
+    const reply = (seq: number, to: string, text: string): GuestChatMessage => ({ ...row(seq, `r${seq}`, 'system', text), author: { kind: 'agent', name: 'Agent' }, replyTo: to });
+    rows = [row(1, 'm1', 'owner', 'cut question', { delivery: 'done' }), reply(2, 'm1', 'cut answer'), row(3, 'm3', 'owner', 'whole question', { delivery: 'done' })];
+    await open([{ id: 'left', at: at(1), kind: 'text', messageId: null, text: 'cut answer', streaming: false },
+      { id: 'left-end', at: at(1), kind: 'turn', durationMs: 1000 }, round('m3', 'whole question', 2)]);
+    await screen.findByText('cut question');
+    expect(screen.getAllByText('cut answer')).toHaveLength(1);
+    const text = screen.getByTestId('chat-feed').textContent!;
+    expect(text.indexOf('cut question')).toBeLessThan(text.indexOf('cut answer'));
+  });
+
+  it('leaves a round older than the loaded part of a previous conversation to its next page', async () => {
+    rows = [row(1, 'm1', 'owner', 'older round', { delivery: 'done' }), row(3, 'm3', 'owner', 'loaded round', { delivery: 'done' }),
+      row(5, 'm5', 'owner', 'newer round', { delivery: 'done' })];
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: [...REQUIRED_METHODS, 'feed.snapshot', 'feed.history', 'feed.historyPage'] } });
+    bridge.setHandler('feed.history', () => ({ segments: [{ id: 'old', provider: 'claude', model: null, providerSessionId: 'synthetic', endedAt: at(0) }] }) as never);
+    bridge.setHandler('feed.historyPage', () => ({ items: [round('m3', 'loaded round', 0)], before: 'earlier' }) as never);
+    await open();
+    await screen.findByTestId('chat-history-row');
+    await screen.findByText('newer round');
+    await waitFor(() => expect(screen.queryByText('older round')).toBeNull());
   });
 
   it('does not repeat from the journal a round that a previous conversation holds', async () => {

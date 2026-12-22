@@ -272,7 +272,9 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   const readOnly = kimiReadOnly || grokReadOnly;
   const compactionStatus = codex && !readOnly && session !== undefined && activityEntry?.terminalStatus?.state === 'compacting'
     ? terminalStatusLabel(session, activityEntry) : null;
-  const feedActive = turnActive(items);
+  // Идёт ли ход — только по настоящей ленте: строки гостевого журнала на это не влияют.
+  const liveItems = feed?.items ?? NO_ITEMS;
+  const feedActive = turnActive(liveItems);
   // Shared Kimi activity can arrive before the feed, including turns without a new prompt row; so can that of Grok.
   const sharedTui = kimiShared || grokNative;
   const nativeWorking = sharedTui && activity?.activity === 'working' && !activity.heldByBackground;
@@ -316,7 +318,7 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   ]);
   const previous = useConversationHistory(bridge, sessionRef, visible, boundary);
   const noteArchive = guest?.noteArchive;
-  useEffect(() => { noteArchive?.(previous.sections.flatMap(section => section.page?.items ?? [])); }, [noteArchive, previous.sections]);
+  useEffect(() => { noteArchive?.(previous.sections.flatMap(section => section.page ?? [])); }, [noteArchive, previous.sections]);
   const { dividers, boundarySwitch } = useMemo(() => {
     if (session === undefined) return { dividers: NO_DIVIDERS, boundarySwitch: undefined };
     const switches = switchDividers(session, providerLabel);
@@ -585,10 +587,10 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   };
 
   // Агент работает, а видимого признака в ленте нет: последний элемент не пишущийся текст и нет карточки.
-  const lastItem = items.at(-1);
+  const lastItem = liveItems.at(-1);
   const showWorking = !readOnly && active && !(sharedTui && blocked) &&
     !(lastItem?.kind === 'text' && lastItem.streaming) && activeCards.length === 0;
-  const turnStart = (feedActive ? items.findLast((item) => item.kind === 'prompt')?.at : undefined) ??
+  const turnStart = (feedActive ? liveItems.findLast((item) => item.kind === 'prompt')?.at : undefined) ??
     (nativeWorking ? activity?.lastEventAt ?? null : null);
 
   // Stop — метод хоста: он шлёт Esc и сам закрывает ход, который CLI бросил без записи (ответа ещё не было),
