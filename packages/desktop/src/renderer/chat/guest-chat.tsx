@@ -23,6 +23,7 @@ import { S } from '../../shared/strings.js';
 import { workKey } from '../lib/tree-order.js';
 import type { SwitchDivider } from './feed-model.js';
 import type { OutboxPrompt, QueuedPrompt } from './FeedList.js';
+import type { ArchivedPrompt } from './HistoryRows.js';
 import type { GuestDraftAttachment } from './GuestConversation.js';
 import { contextDrafts, GuestHeader, guestAuthorLabel, guestWritable, phaseOf, useGuestStatus, type GuestPhase } from './guest-owner.js';
 import type { PromptGuest } from './items/PromptItem.js';
@@ -247,6 +248,8 @@ export interface GuestChat {
   /** Ещё не принятые Host. */
   outbox: readonly OutboxPrompt[];
   dividers: readonly SwitchDivider[];
+  /** Раунд в прежнем разговоре (архив): текст и подписи вместо JSON; `null` — обычный промпт. */
+  archivedPrompt: ArchivedPrompt;
   /** Свои прошлые сообщения для ↑ в поле ввода. */
   historyItems: readonly FeedItem[];
   historyPending: readonly string[];
@@ -294,79 +297,87 @@ export function useGuestChat({ bridge, sessionRef, visible, live }: { bridge: Pa
     return true;
   }, [key]);
 
-  // Общая часть — [sharedSeq, closedSeq); без номера в журнале сообщение видит только владелец.
-  const isPrivate = (seq: number | undefined): boolean =>
-    seq === undefined || sharedSeq == null || seq < sharedSeq || (closedSeq != null && seq >= closedSeq);
-  // Повтор подготовки в общей части опубликовал бы её текст и вложения.
-  const canReuse = (seq: number): boolean => sharedSeq == null || closedSeq != null || seq >= sharedSeq;
-  const attachmentsOf = (ids: readonly string[]): Pick<PromptGuest, 'attachments'> =>
-    ids.length === 0 ? {} : { attachments: <JournalAttachments bridge={bridge} sessionRef={sessionRef} ids={ids} /> };
+  // Статус опрашивается каждые 1,5 с новым объектом: лента пересобирается только по настоящим входам, иначе каждый опрос
+  // заново разбирал бы все промпты и строки FeedList.
+  const view = useMemo(() => {
+    // Общая часть — [sharedSeq, closedSeq); без номера в журнале сообщение видит только владелец.
+    const isPrivate = (seq: number | undefined): boolean =>
+      seq === undefined || sharedSeq == null || seq < sharedSeq || (closedSeq != null && seq >= closedSeq);
+    // Повтор подготовки в общей части опубликовал бы её текст и вложения.
+    const canReuse = (seq: number): boolean => sharedSeq == null || closedSeq != null || seq >= sharedSeq;
+    const attachmentsOf = (ids: readonly string[]): Pick<PromptGuest, 'attachments'> =>
+      ids.length === 0 ? {} : { attachments: <JournalAttachments bridge={bridge} sessionRef={sessionRef} ids={ids} /> };
 
-  const rowsById = new Map(rows.map(row => [row.id, row]));
-  const promptGuests = new Map<string, PromptGuest>();
-  const inFeed = new Map<string, string>();
-  const historyItems: FeedItem[] = [];
-  const items = feedItems.map((item): FeedItem => {
-    if (item.kind !== 'prompt') return item;
-    const turn = parseGuestTurn(item.text);
-    if (turn === null) {
-      // Набрано в терминале: гость этого не видит.
-      promptGuests.set(item.id, { ...(phase === null ? {} : { private: true }),
-        ...(writable && phase !== 'shared' ? { onSendAgain: () => { enqueue(item.text.trim(), [], []); } } : {}) });
-      historyItems.push(item);
-      return item;
-    }
-    inFeed.set(turn.id, item.at);
-    const row = rowsById.get(turn.id);
-    const own = row !== undefined && row.author.kind === 'owner' && canReuse(row.seq);
-    const shown = { ...item, text: turn.text };
-    // Имя автора — из журнала: его проверил Host.
-    promptGuests.set(item.id, { turn: true,
-      ...(row === undefined ? {} : { author: guestAuthorLabel(row.author), ...(phase === null ? {} : { private: isPrivate(row.seq) }) }),
-      ...attachmentsOf(row?.attachmentIds ?? turn.attachmentIds),
-      ...(own && writable ? { onSendAgain: () => { enqueue(row.text, [], row.attachmentIds); } } : {}) });
-    if (own) historyItems.push(shown);
-    return shown;
-  });
+    const rowsById = new Map(rows.map(row => [row.id, row]));
+    const promptGuests = new Map<string, PromptGuest>();
+    const inFeed = new Map<string, string>();
+    const historyItems: FeedItem[] = [];
+    const items = feedItems.map((item): FeedItem => {
+      if (item.kind !== 'prompt') return item;
+      const turn = parseGuestTurn(item.text);
+      if (turn === null) {
+        // Набрано в терминале: гость этого не видит.
+        promptGuests.set(item.id, { ...(phase === null ? {} : { private: true }),
+          ...(writable && phase !== 'shared' ? { onSendAgain: () => { enqueue(item.text.trim(), [], []); } } : {}) });
+        historyItems.push(item);
+        return item;
+      }
+      inFeed.set(turn.id, item.at);
+      const row = rowsById.get(turn.id);
+      const own = row !== undefined && row.author.kind === 'owner' && canReuse(row.seq);
+      const shown = { ...item, text: turn.text };
+      // Имя автора — из журнала: его проверил Host.
+      promptGuests.set(item.id, { turn: true,
+        ...(row === undefined ? {} : { author: guestAuthorLabel(row.author), ...(phase === null ? {} : { private: isPrivate(row.seq) }) }),
+        ...attachmentsOf(row?.attachmentIds ?? turn.attachmentIds),
+        ...(own && writable ? { onSendAgain: () => { enqueue(row.text, [], row.attachmentIds); } } : {}) });
+      if (own) historyItems.push(shown);
+      return shown;
+    });
 
-  const human = rows.filter(row => row.author.kind === 'owner' || row.author.kind === 'guest');
-  const lastInFeed = Math.max(0, ...human.filter(row => inFeed.has(row.id)).map(row => row.seq));
-  const queued: QueuedPrompt[] = human
-    .filter(row => !inFeed.has(row.id) && (pendingDelivery(row.delivery) || (row.seq > lastInFeed && row.delivery !== undefined && row.delivery !== 'done')))
-    .map(row => ({ id: row.id, text: row.text, state: 'queued',
-      ...(row.delivery === undefined ? {} : { status: S.chat.guestJournal.delivery[row.delivery] }),
-      guest: { turn: true, author: guestAuthorLabel(row.author), ...(phase === null ? {} : { private: isPrivate(row.seq) }), ...attachmentsOf(row.attachmentIds) } }));
-  const outbox: OutboxPrompt[] = queue.filter(item => item.serverId === undefined || !rowsById.has(item.serverId)).map(item => ({
-    id: item.id, text: item.text, failed: item.state === 'failed' || item.state === 'stale', flying: item.state === 'sending' || item.state === 'accepted', retrying: false,
-    ...(item.state === 'stale' ? { reason: S.chat.guestJournal.stale } : {}),
-    guest: { turn: true, ...(item.phase === 'shared' ? {} : { private: true }) },
-  }));
+    const human = rows.filter(row => row.author.kind === 'owner' || row.author.kind === 'guest');
+    const lastInFeed = Math.max(0, ...human.filter(row => inFeed.has(row.id)).map(row => row.seq));
+    const queued: QueuedPrompt[] = human
+      .filter(row => !inFeed.has(row.id) && (pendingDelivery(row.delivery) || (row.seq > lastInFeed && row.delivery !== undefined && row.delivery !== 'done')))
+      .map(row => ({ id: row.id, text: row.text, state: 'queued',
+        ...(row.delivery === undefined ? {} : { status: S.chat.guestJournal.delivery[row.delivery] }),
+        guest: { turn: true, author: guestAuthorLabel(row.author), ...(phase === null ? {} : { private: isPrivate(row.seq) }), ...attachmentsOf(row.attachmentIds) } }));
+    const outbox: OutboxPrompt[] = queue.filter(item => item.serverId === undefined || !rowsById.has(item.serverId)).map(item => ({
+      id: item.id, text: item.text, failed: item.state === 'failed' || item.state === 'stale', flying: item.state === 'sending' || item.state === 'accepted', retrying: false,
+      ...(item.state === 'stale' ? { reason: S.chat.guestJournal.stale } : {}),
+      guest: { turn: true, ...(item.phase === 'shared' ? {} : { private: true }) },
+    }));
 
-  // Времени у строк журнала нет: разделитель встаёт перед ближайшим следующим раундом, а если его нет — в конец.
-  const rounds = rows.filter(row => inFeed.has(row.id));
-  const before = (seq: number): string => {
-    const next = rounds.find(row => row.seq >= seq);
-    return next === undefined ? '9999-12-31T00:00:00.000Z' : new Date(Date.parse(inFeed.get(next.id)!) - 1).toISOString();
-  };
-  const events = rows.flatMap(row => {
-    if (row.author.kind !== 'system') return [];
-    const text = row.text === 'Guest access ended' ? S.chat.guestJournal.ended
-      : row.text.endsWith(' joined') && row.text.length > 7 ? S.chat.guestJournal.joined(row.text.slice(0, -7)) : null;
-    return text === null ? [] : [{ seq: row.seq, id: row.id, text }];
-  });
-  if (sharedSeq != null) events.push({ seq: sharedSeq - 0.5, id: 'shared-start', text: S.chat.guestJournal.started });
-  const dividers = events.sort((left, right) => left.seq - right.seq).map(event => ({ id: `guest:${event.id}`, at: before(event.seq), text: event.text }));
+    // Времени у строк журнала нет: разделитель встаёт перед ближайшим следующим раундом, а если его нет — в конец.
+    const rounds = rows.filter(row => inFeed.has(row.id));
+    const before = (seq: number): string => {
+      const next = rounds.find(row => row.seq >= seq);
+      return next === undefined ? '9999-12-31T00:00:00.000Z' : new Date(Date.parse(inFeed.get(next.id)!) - 1).toISOString();
+    };
+    const events = rows.flatMap(row => {
+      if (row.author.kind !== 'system') return [];
+      const text = row.text === 'Guest access ended' ? S.chat.guestJournal.ended
+        : row.text.endsWith(' joined') && row.text.length > 7 ? S.chat.guestJournal.joined(row.text.slice(0, -7)) : null;
+      return text === null ? [] : [{ seq: row.seq, id: row.id, text }];
+    });
+    if (sharedSeq != null) events.push({ seq: sharedSeq - 0.5, id: 'shared-start', text: S.chat.guestJournal.started });
+    const dividers = events.sort((left, right) => left.seq - right.seq).map(event => ({ id: `guest:${event.id}`, at: before(event.seq), text: event.text }));
+
+    const archivedPrompt = (text: string): { text: string; guest: PromptGuest } | null => {
+      const turn = parseGuestTurn(text);
+      if (turn === null) return null;
+      const row = rowsById.get(turn.id);
+      return { text: turn.text, guest: { turn: true,
+        ...(row === undefined ? {} : { author: guestAuthorLabel(row.author), ...(phase === null ? {} : { private: isPrivate(row.seq) }) }),
+        ...attachmentsOf(row?.attachmentIds ?? turn.attachmentIds) } };
+    };
+    return { items, promptGuests, queued, outbox, dividers, historyItems, historyPending: queue.map(item => item.text), archivedPrompt };
+  }, [bridge, key, feedItems, rows, queue, sharedSeq, closedSeq, phase, writable, enqueue]);
 
   return {
     header: <GuestHeader sessionRef={sessionRef} status={status} failed={failed} writable={writable} structured={false} onStatusChange={acceptStatus} />,
     audience: !writable ? S.chat.guestJournal.paused : phase === 'shared' ? S.chat.guestJournal.visibleToGuest : S.chat.guestJournal.privateOnly,
-    items,
-    promptGuests,
-    queued,
-    outbox,
-    dividers,
-    historyItems,
-    historyPending: queue.map(item => item.text),
+    ...view,
     busy: queue.some(item => item.state === 'queued' || item.state === 'sending'),
     submit: (text, paths) => enqueue(text, paths, []),
     retry: id => { patch(key, id, { state: 'queued' }); },

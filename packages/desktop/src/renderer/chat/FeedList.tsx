@@ -42,7 +42,7 @@ import { useNow } from '../lib/use-now.js';
 import type { FindView } from './ChatFindBar.js';
 import { imagesExtraPx, isNativeKimiPrompt, mailExtraPx, type SwitchDivider } from './feed-model.js';
 import { applyFindHighlights, clearFindHighlights } from './highlight.js';
-import { historyRows, HistoryRowView, type HistoryRow } from './HistoryRows.js';
+import { historyRows, HistoryRowView, type ArchivedPrompt, type HistoryRow } from './HistoryRows.js';
 import type { ConversationHistory } from './use-conversation-history.js';
 import { AgentItem, type Transcript, type TranscriptUpdate } from './items/AgentItem.js';
 import { CardItem } from './items/CardItem.js';
@@ -153,6 +153,8 @@ export interface FeedListProps {
   viaIds?: ReadonlySet<string>;
   /** Гостевая сессия: автор, пометка и вложения промптов по `id`. */
   promptGuests?: ReadonlyMap<string, PromptGuest>;
+  /** Гостевая сессия: раунды прежних разговоров. */
+  archivedPrompt?: ArchivedPrompt;
   /** Свёртка законченных ходов (настройка «Finished turns»); по умолчанию — `replies`. */
   fold?: FoldMode;
   /** Поиск ⌘F: запрос для подсветки и цель прокрутки (`ChatFindBar`); нет — поиск закрыт. */
@@ -228,7 +230,7 @@ function revealPendingCard(scroller: HTMLElement | null, id: string): boolean {
   return card !== undefined;
 }
 
-export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, onRetryOutbox, onSendNowOutbox, onRemoveOutbox, letters = NO_LETTERS, note, onRetry, working, reveal, onRevealed, viaIds, dividers = NO_DIVIDERS, liveBoundary, history, providerLabel = identity, fold = 'replies', find, promptGuests, children }: FeedListProps): JSX.Element {
+export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, onRetryOutbox, onSendNowOutbox, onRemoveOutbox, letters = NO_LETTERS, note, onRetry, working, reveal, onRevealed, viaIds, dividers = NO_DIVIDERS, liveBoundary, history, providerLabel = identity, fold = 'replies', find, promptGuests, archivedPrompt, children }: FeedListProps): JSX.Element {
   const latest = items.at(-1);
   const activeRetry = latest?.kind === 'error' && latest.retry !== undefined && latest.retry.resolved !== true ? latest : null;
   // Прокрутчик — элементом в состоянии: виртуализатор должен увидеть его уже при монтировании.
@@ -533,6 +535,7 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
                       expanded={historyExpanded.has(row.key)}
                       toggle={() => toggleArchived(row.key)}
                       keepScroll={keepScroll}
+                      archivedPrompt={archivedPrompt}
                     />
                   ) : 'item' in row ? (
                     row.item.kind === 'prompt' ? (

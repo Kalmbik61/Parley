@@ -437,7 +437,11 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
     () => promptHistory(items, [...queued.map((entry) => entry.text), ...outbox.map((item) => item.text)]),
     [items, queued, outbox],
   );
-  const history = guest === undefined ? ownHistory : promptHistory(guest.historyItems, guest.historyPending);
+  const guestHistory = useMemo(() => (guest === undefined ? null : promptHistory(guest.historyItems, guest.historyPending)),
+    [guest?.historyItems, guest?.historyPending]);
+  const history = guestHistory ?? ownHistory;
+  // Новый массив на каждый рендер пересчитывал бы строки ленты.
+  const shownDividers = useMemo(() => (guest === undefined ? dividers : [...dividers, ...guest.dividers]), [dividers, guest?.dividers]);
   // Просьба показать карточку агента — только про эту сессию (бейдж в сайдбаре и комнате, тулбар); исполняет лента.
   const reveal = useChatUiStore((state) => (state.reveal?.sessionKey === sessionKey ? state.reveal : null));
   const clearReveal = useChatUiStore((state) => state.clearReveal);
@@ -706,8 +710,8 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
         <ImagePreviewHost bridge={bridge} sessionKey={sessionKey} visible={visible}>
           <FeedList
             items={transcript}
-            dividers={guest === undefined ? dividers : [...dividers, ...guest.dividers]}
-            {...(guest === undefined ? {} : { promptGuests: guest.promptGuests })}
+            dividers={shownDividers}
+            {...(guest === undefined ? {} : { promptGuests: guest.promptGuests, archivedPrompt: guest.archivedPrompt })}
             {...(liveBoundary === undefined ? {} : { liveBoundary })}
             history={previous}
             providerLabel={providerLabel}

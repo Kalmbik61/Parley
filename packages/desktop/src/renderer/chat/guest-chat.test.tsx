@@ -21,6 +21,12 @@ import { resetGuestChatForTests } from './guest-chat.js';
 import { resetFeedStoreForTests, useFeedStore } from './store.js';
 import { resetChatUiStoreForTests, useChatUiStore } from './ui-store.js';
 
+/** Пропсы каждого рендера `FeedList`. */
+const feedProps = vi.hoisted(() => [] as object[]);
+vi.mock('./FeedList.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./FeedList.js')>();
+  return { ...actual, FeedList: (props: Parameters<typeof actual.FeedList>[0]) => { feedProps.push(props); return <actual.FeedList {...props} />; } };
+});
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 vi.mock('../components/dialogs/GuestAccess.js', () => ({ GuestAccessBar: () => <div data-testid="guest-access-bar" /> }));
 
@@ -245,5 +251,34 @@ describe('guest session in the ordinary chat', () => {
     await open();
     expect(screen.getByTestId('guest-access-bar')).toBeTruthy();
     expect(screen.queryByTestId('guest-agent-status')).toBeNull();
+  });
+
+  it('does not rebuild the feed when a status poll brings the same status', async () => {
+    rows = [row(2, 'sys', 'system', 'Visitor joined'), row(3, 'm3', 'guest', 'a round', { delivery: 'done' }), row(4, 'm4', 'guest', 'next one', { delivery: 'queued' })];
+    await open([round('m3', 'a round', 1)]);
+    await screen.findByText('next one');
+    const inputs = ['items', 'queued', 'outbox', 'dividers', 'promptGuests'] as const;
+    const before = feedProps.at(-1) as Record<string, unknown>;
+    const renders = feedProps.length;
+    for (let poll = 0; poll < 2; poll++) {
+      const calls = vi.mocked(bridge.guest.status).mock.calls.length;
+      fireEvent.focus(window);
+      await waitFor(() => expect(vi.mocked(bridge.guest.status).mock.calls.length).toBeGreaterThan(calls));
+    }
+    await waitFor(() => expect(feedProps.length).toBeGreaterThan(renders));
+    const after = feedProps.at(-1) as Record<string, unknown>;
+    for (const input of inputs) expect(after[input], input).toBe(before[input]);
+  });
+
+  it('shows a round of a previous conversation as its text, not as JSON', async () => {
+    rows = [row(3, 'm3', 'guest', 'from the old conversation', { delivery: 'done' })];
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: [...REQUIRED_METHODS, 'feed.snapshot', 'feed.history', 'feed.historyPage'] } });
+    bridge.setHandler('feed.history', () => ({ segments: [{ id: 'old', provider: 'claude', model: null, providerSessionId: 'synthetic', endedAt: at(0) }] }) as never);
+    bridge.setHandler('feed.historyPage', () => ({ items: [round('m3', 'from the old conversation', 0)], before: null }) as never);
+    await open();
+    const archived = await screen.findByTestId('chat-history-row');
+    await waitFor(() => expect(within(archived).getByText('Guest · Visitor')).toBeTruthy());
+    expect(within(archived).getByText('from the old conversation')).toBeTruthy();
+    expect(screen.queryByText(/parley\.guest\.turn/)).toBeNull();
   });
 });
