@@ -27,6 +27,7 @@ function setup(rows: StoredPage[] = [{ id: 'bp-000001', agentId: 't1', url: 'htt
   const human = { open: vi.fn(() => ({ ok: true }) as const), close: vi.fn(() => ({ ok: true }) as const), command: vi.fn(async () => ({ ok: true }) as const) };
   const profiles = {
     session: vi.fn(async (): Promise<Session | null> => profile),
+    current: (): Session | null => profile,
     ownerAllows: () => false,
     allows: vi.fn((_work: string, _session: string, url: string) => url.startsWith('https://site.example/')),
   };

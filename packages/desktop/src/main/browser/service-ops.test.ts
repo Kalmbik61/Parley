@@ -1413,3 +1413,52 @@ describe('операции агента над панелью гостевой �
     expect(host.create).not.toHaveBeenCalled();
   });
 });
+
+describe('операции агента над панелью с общим браузером по ссылке', () => {
+  function linkProfiles(log: () => string[]) {
+    return {
+      isGuest: async () => false,
+      known: () => false,
+      session: async () => null,
+      opened: vi.fn(async (_work: string, _session: string, url: string) => void log().push(`opened ${url}`)),
+    };
+  }
+
+  it('агент работает в панели; адрес open и navigate открывается участнику до загрузки', async () => {
+    const events: { log: string[] } = { log: [] };
+    const profiles = linkProfiles(() => events.log);
+    const t = setup({ profiles });
+    events.log = t.log;
+
+    await expect(t.open('http://user:pass@127.0.0.1:5173/a')).resolves.toMatchObject({ ok: true });
+    expect(profiles.opened.mock.calls).toEqual([[WORK, 's-02', `${SITE}/a`]]);
+    profiles.opened.mockClear();
+    t.log.length = 0;
+
+    await expect(t.run('navigate', { tab: 't1', url: 'http://localhost:3000/api' })).resolves.toMatchObject({ ok: true });
+    expect(t.log.filter((line) => line.startsWith('opened') || line.startsWith('loadURL'))).toEqual([
+      'opened http://localhost:3000/api',
+      'loadURL http://localhost:3000/api',
+    ]);
+  });
+
+  it('пауза, выключенный доступ, чужая вкладка и путь без сайта участнику ничего не открывают', async () => {
+    const events: { log: string[] } = { log: [] };
+    const profiles = linkProfiles(() => events.log);
+    const t = setup({ profiles });
+    events.log = t.log;
+    await t.open();
+    profiles.opened.mockClear();
+
+    await t.run('navigate', { tab: 't1', url: '/next' });
+    await t.run('navigate', { tab: 't9', url: 'http://localhost:3000/' });
+    t.state.allowed = false;
+    await t.run('navigate', { tab: 't1', url: 'http://localhost:3000/' });
+    await t.open('http://localhost:3001/');
+    t.state.allowed = true;
+    store.setPaused(WORK, { kind: 'session', sessionId: 's-02' }, true);
+    await t.run('navigate', { tab: 't1', url: 'http://localhost:3000/' });
+    await t.open('http://localhost:3001/');
+    expect(profiles.opened).not.toHaveBeenCalled();
+  });
+});

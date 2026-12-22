@@ -263,6 +263,26 @@ it('lets frames and continuous input use a verdict no older than 250 ms, and dro
   expect(second.receiver.frame).toHaveBeenCalledTimes(2);
 });
 
+it('drops the cached verdict when the shared browser of the session changes', async () => {
+  let allowed = true;
+  let callbacks!: Parameters<NonNullable<Parameters<typeof createGuestBrowserLink>[0]['createPresenter']>>[0];
+  const link = await connect({
+    verify: async () => allowed ? { ok: true as const, ref, browser: policy } : { ok: false as const, code: 'unavailable' as const },
+    createPresenter: async options => { callbacks = options; return presenter(); },
+  });
+  const receiver = sink();
+  bus.attach(grant(), receiver);
+  await vi.waitFor(() => expect(callbacks).toBeDefined());
+  const map = (sharedBrowser?: string) => ({ entries: [{ projectPath: ref.projectPath, map: {
+    work: { id: ref.workId, status: 'active' }, sessions: [{ id: ref.sessionId, lifecycle: 'open', shared: true, ...(sharedBrowser ? { sharedBrowser } : {}) }],
+  } }] }) as never;
+  link.works(map('link-1'));
+  expect(await callbacks.verify(undefined, true)).toBe(true);
+  allowed = false;
+  link.works(map());
+  expect(await callbacks.verify(undefined, true)).toBe(false);
+});
+
 it('takes 1000 ACKs on a stale verdict with one Host call and hands on only the last one', async () => {
   let clock = Date.now();
   vi.spyOn(Date, 'now').mockImplementation(() => clock);

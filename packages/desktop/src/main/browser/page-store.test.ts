@@ -587,6 +587,91 @@ describe('openPageStore', () => {
     });
   });
 
+  describe('отложенный набор панели (общий браузер по ссылке)', () => {
+    const urls = (store: PageStore): string[] => (store.panels('w-01')['session:s-01']?.pages ?? []).map((page) => page.url);
+
+    it('shelve прячет страницы и источники, unshelve возвращает их и удаляет всё, открытое за это время', async () => {
+      const store = await open();
+      const mine = added(store, 'w-01', SESSION, { url: `${SITE}/mine` });
+      store.setPaused('w-01', SESSION, true);
+      store.addOrigin('w-01', SESSION, 'http://localhost:5173');
+      expect(store.sharedLink('w-01', SESSION)).toBeNull();
+      const changed: string[] = [];
+      store.onChange((key) => changed.push(key));
+
+      store.shelve('w-01', SESSION, 'link-1');
+      expect(changed).toEqual(['w-01']);
+      expect(store.sharedLink('w-01', SESSION)).toBe('link-1');
+      expect(store.panels('w-01')).toStrictEqual({});
+      expect(store.origins('w-01', SESSION)).toEqual([]);
+      expect(store.page('w-01', mine.id)).toBeNull();
+      expect(store.remove('w-01', mine.id)).toBe(false);
+      expect(store.patch('w-01', mine.id, { url: `${SITE}/other` })).toBe(false);
+      // Id отложенной страницы занят, номер tN не переиспользуется.
+      expect(store.add('w-01', ROOM, { id: mine.id, url: '' })).toEqual({ ok: false, reason: 'bad-id' });
+      const theirs = added(store, 'w-01', SESSION, { url: `${SITE}/theirs` });
+      expect(theirs.agentId).toBe('t2');
+      store.addOrigin('w-01', SESSION, 'http://localhost:6000');
+      // Повтор с тем же id ничего не меняет.
+      changed.length = 0;
+      store.shelve('w-01', SESSION, 'link-1');
+      expect(changed).toEqual([]);
+      expect(urls(store)).toEqual([`${SITE}/theirs`]);
+
+      store.unshelve('w-01', SESSION);
+      expect(changed).toEqual(['w-01']);
+      expect(store.sharedLink('w-01', SESSION)).toBeNull();
+      expect(urls(store)).toEqual([`${SITE}/mine`]);
+      expect(store.panels('w-01')['session:s-01']?.paused).toBe(true);
+      expect(store.origins('w-01', SESSION)).toEqual(['http://localhost:5173']);
+      store.unshelve('w-01', SESSION);
+      expect(changed).toEqual(['w-01']);
+      expect(urls(store)).toEqual([`${SITE}/mine`]);
+      await store.flushed();
+    });
+
+    it('другой id убирает нынешние страницы, запас остаётся прежним; dropPanel запас не трогает', async () => {
+      const store = await open();
+      added(store, 'w-01', SESSION, { url: `${SITE}/mine` });
+      store.shelve('w-01', SESSION, 'link-1');
+      added(store, 'w-01', SESSION, { url: `${SITE}/first` });
+      store.addOrigin('w-01', SESSION, 'http://localhost:6000');
+      store.shelve('w-01', SESSION, 'link-2');
+      expect(store.sharedLink('w-01', SESSION)).toBe('link-2');
+      expect(urls(store)).toEqual([]);
+      expect(store.origins('w-01', SESSION)).toEqual([]);
+      added(store, 'w-01', SESSION, { url: `${SITE}/second` });
+      store.dropPanel('w-01', SESSION);
+      expect(store.sharedLink('w-01', SESSION)).toBe('link-2');
+      store.unshelve('w-01', SESSION);
+      expect(urls(store)).toEqual([`${SITE}/mine`]);
+      await store.flushed();
+    });
+
+    it('переживает перезапуск: пометка, запас, его id и номера; пустой запас — только пометка', async () => {
+      const store = await open();
+      const mine = added(store, 'w-01', SESSION, { url: `${SITE}/mine` });
+      store.addOrigin('w-01', SESSION, 'http://localhost:5173');
+      store.shelve('w-01', SESSION, 'link-1');
+      added(store, 'w-01', SESSION, { url: `${SITE}/theirs` });
+      store.shelve('w-02', SESSION, 'link-9');
+
+      const again = await reopen(store);
+      expect(again.sharedLink('w-01', SESSION)).toBe('link-1');
+      expect(again.sharedLink('w-02', SESSION)).toBe('link-9');
+      expect(urls(again)).toEqual([`${SITE}/theirs`]);
+      expect(again.add('w-03', SESSION, { id: mine.id, url: '' })).toEqual({ ok: false, reason: 'bad-id' });
+      expect(added(again, 'w-01', ROOM, { url: '' }).agentId).toBe('t3');
+      again.unshelve('w-01', SESSION);
+      again.unshelve('w-02', SESSION);
+      const last = await reopen(again);
+      expect(urls(last)).toEqual([`${SITE}/mine`]);
+      expect(last.origins('w-01', SESSION)).toEqual(['http://localhost:5173']);
+      expect(last.sharedLink('w-02', SESSION)).toBeNull();
+      expect(last.panels('w-02')).toStrictEqual({});
+    });
+  });
+
   describe('запись файла', () => {
     it('два изменения подряд без ожидания оба попадают в файл', async () => {
       const store = await open();

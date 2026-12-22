@@ -58,7 +58,7 @@ const VERDICT_MS = 250;
 const sessionMark = (snapshot: WorksSnapshot, ref: GuestBrowserRef): string => {
   const map = snapshot.entries.find(e => e.projectPath === ref.projectPath && e.map.work.id === ref.workId)?.map;
   const session = map?.sessions.find(s => s.id === ref.sessionId);
-  return JSON.stringify(map && session ? [map.work.status, session.lifecycle, session.shared] : null);
+  return JSON.stringify(map && session ? [map.work.status, session.lifecycle, session.shared, session.sharedBrowser] : null);
 };
 
 /** Main-only link. No renderer IPC, phone control handlers or Desktop broadcasts enter this path. */

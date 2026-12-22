@@ -53,8 +53,17 @@ export interface PageStore {
   patch(workKey: string, pageId: string, patch: { url?: string; viewport?: ViewportSpec | null; size?: { width: number; height: number } }): boolean;
   /** Панели нет — ничего не делает, как `setPanelPaused` окна. */
   setPaused(workKey: string, owner: BrowserOwner, paused: boolean): void;
-  /** Уходят и страницы панели, и источники, открытые в ней владельцем. */
+  /** Уходят и страницы панели, и источники, открытые в ней владельцем. Отложенный набор остаётся. */
   dropPanel(workKey: string, owner: BrowserOwner): void;
+  /**
+   * Общий браузер по ссылке `linkId`: страницы и источники панели одной записью уходят в запас, где их не видит никто.
+   * Повтор с тем же id ничего не меняет; другой id убирает нынешние страницы и источники, запас остаётся прежним.
+   */
+  shelve(workKey: string, owner: BrowserOwner, linkId: string): void;
+  /** Конец общего браузера: нынешние страницы и источники панели одной записью заменяются запасом. Без запаса — ничего. */
+  unshelve(workKey: string, owner: BrowserOwner): void;
+  /** Ссылка, под чей браузер панель отдана; обычная панель — `null`. */
+  sharedLink(workKey: string, owner: BrowserOwner): string | null;
   /** Источники, которые владелец сам открыл в панели (G51, S1): живут и без страниц, до `dropPanel`. */
   origins(workKey: string, owner: BrowserOwner): string[];
   /** `false` — такой уже есть или это не источник http(s). Помнятся последние 64. */
@@ -85,6 +94,14 @@ interface Work {
   panels: Map<string, StoredPanel>;
   /** Источники владельца по ключу хозяина. */
   origins: Map<string, string[]>;
+  /** Отложенные наборы по ключу хозяина: панель отдана под общий браузер ссылки `link`. */
+  shelved: Map<string, Shelf>;
+}
+
+interface Shelf {
+  link: string;
+  panel?: StoredPanel | undefined;
+  origins?: string[] | undefined;
 }
 
 const MAX_ORIGINS = 64;
@@ -185,7 +202,7 @@ function parseWork(rawCounter: unknown, rawPanels: unknown, seen: Set<string>): 
     }
     if (pages.length > 0) panels.set(key, { paused, pages });
   }
-  return { counter, panels, origins: new Map() };
+  return { counter, panels, origins: new Map(), shelved: new Map() };
 }
 
 /** `works` файла нужной версии; другая версия и битый JSON — ни одной работы. */
@@ -203,7 +220,20 @@ function parseStoreFile(text: string): Works {
   const seen = new Set<string>();
   const works: Works = new Map();
   for (const [key, work] of worksOf(text, 1)) {
-    if (isRecord(work)) works.set(key, { ...parseWork(work.counter, work.panels, seen), origins: parseOrigins(work.origins) });
+    if (!isRecord(work)) continue;
+    const parsed = parseWork(work.counter, work.panels, seen);
+    const shelves = Object.entries(isRecord(work.shelved) ? work.shelved : {}).flatMap(([owner, shelf]) =>
+      ownerOfKey(owner) !== null && isRecord(shelf) && typeof shelf.link === 'string' && shelf.link !== '' ? [{ owner, link: shelf.link, shelf }] : [],
+    );
+    // Запас читается тем же разбором: его id страниц и номера `tN` тоже заняты.
+    const aside = parseWork(parsed.counter, Object.fromEntries(shelves.map(({ owner, shelf }) => [owner, shelf.panel])), seen);
+    const origins = parseOrigins(Object.fromEntries(shelves.map(({ owner, shelf }) => [owner, shelf.origins])));
+    works.set(key, {
+      ...parsed,
+      counter: aside.counter,
+      origins: parseOrigins(work.origins),
+      shelved: new Map(shelves.map(({ owner, link }) => [owner, { link, panel: aside.panels.get(owner), origins: origins.get(owner) }])),
+    });
   }
   return works;
 }
@@ -219,6 +249,8 @@ function importLayouts(text: string): Works {
   return works;
 }
 
+const panelData = ({ paused, pages }: StoredPanel): object => ({ ...(paused ? { paused: true } : {}), pages });
+
 function serialize(works: Works): string {
   const data = {
     version: 1,
@@ -228,8 +260,11 @@ function serialize(works: Works): string {
         workKey,
         {
           counter: work.counter,
-          panels: Object.fromEntries([...work.panels].map(([key, panel]) => [key, { ...(panel.paused ? { paused: true } : {}), pages: panel.pages }])),
+          panels: Object.fromEntries([...work.panels].map(([key, panel]) => [key, panelData(panel)])),
           ...(work.origins.size === 0 ? {} : { origins: Object.fromEntries(work.origins) }),
+          ...(work.shelved.size === 0
+            ? {}
+            : { shelved: Object.fromEntries([...work.shelved].map(([key, { link, panel, origins }]) => [key, { link, panel: panel && panelData(panel), origins }])) }),
         },
       ]),
     ),
@@ -277,12 +312,14 @@ export async function openPageStore(options: OpenPageStoreOptions): Promise<Page
     }
   }
 
-  /** Страницы всего файла: id страницы один на все работы. */
+  /** Страницы всего файла, отложенные тоже: id страницы один на все работы. */
   const taken = (pageId: string): boolean =>
-    [...works.values()].some((work) => [...work.panels.values()].some((panel) => panel.pages.some((page) => page.id === pageId)));
+    [...works.values()].some((work) =>
+      [...work.panels.values(), ...[...work.shelved.values()].map((shelf) => shelf.panel)].some((panel) => panel?.pages.some((page) => page.id === pageId) === true),
+    );
 
   function workOf(workKey: string): Work {
-    const work = works.get(workKey) ?? { counter: 0, panels: new Map<string, StoredPanel>(), origins: new Map<string, string[]>() };
+    const work = works.get(workKey) ?? { counter: 0, panels: new Map<string, StoredPanel>(), origins: new Map<string, string[]>(), shelved: new Map<string, Shelf>() };
     works.set(workKey, work);
     return work;
   }
@@ -388,6 +425,33 @@ export async function openPageStore(options: OpenPageStoreOptions): Promise<Page
       const panel = work?.panels.delete(key) === true;
       if (work?.origins.delete(key) === true || panel) commit(workKey);
     },
+
+    shelve(workKey, owner, linkId) {
+      const key = ownerKey(owner);
+      const work = workOf(workKey);
+      const shelf = work.shelved.get(key);
+      if (shelf?.link === linkId) return;
+      if (shelf === undefined) work.shelved.set(key, { link: linkId, panel: work.panels.get(key), origins: work.origins.get(key) });
+      else shelf.link = linkId;
+      work.panels.delete(key);
+      work.origins.delete(key);
+      commit(workKey);
+    },
+
+    unshelve(workKey, owner) {
+      const key = ownerKey(owner);
+      const work = works.get(workKey);
+      const shelf = work?.shelved.get(key);
+      if (work === undefined || shelf === undefined) return;
+      work.shelved.delete(key);
+      work.panels.delete(key);
+      work.origins.delete(key);
+      if (shelf.panel !== undefined) work.panels.set(key, shelf.panel);
+      if (shelf.origins !== undefined) work.origins.set(key, shelf.origins);
+      commit(workKey);
+    },
+
+    sharedLink: (workKey, owner) => works.get(workKey)?.shelved.get(ownerKey(owner))?.link ?? null,
 
     origins: (workKey, owner) => [...(works.get(workKey)?.origins.get(ownerKey(owner)) ?? [])],
 

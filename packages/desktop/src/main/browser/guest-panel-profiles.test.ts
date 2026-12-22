@@ -60,6 +60,10 @@ function setup(rows: Row[]) {
   };
   const kept = new Map<string, string[]>();
   const store = {
+    // Общего браузера по ссылке у этих сессий нет.
+    sharedLink: () => null,
+    shelve: () => {},
+    unshelve: () => {},
     origins: (work: string, owner: BrowserOwner) => [...(kept.get(`${work} ${ownerKey(owner)}`) ?? [])],
     addOrigin: (work: string, owner: BrowserOwner, origin: string) => {
       const list = kept.get(`${work} ${ownerKey(owner)}`) ?? [];
