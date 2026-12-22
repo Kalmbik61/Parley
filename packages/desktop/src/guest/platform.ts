@@ -5,7 +5,7 @@ import {
 } from '@parley/remote-client/guest';
 import { guestBrowserFramePayloadSchema, guestClientMessageSchema, guestServerMessageSchema } from '@parley/protocol/remote';
 
-export type GuestStatus = 'connecting' | 'connected' | 'reconnecting' | 'full' | 'expired' | 'revoked' | 'left' | 'elsewhere' | 'storage';
+export type GuestStatus = 'connecting' | 'connected' | 'reconnecting' | 'full' | 'expired' | 'revoked' | 'left' | 'elsewhere' | 'storage' | 'forgotten';
 export interface GuestConnectionState {
   status: GuestStatus;
   browser: boolean;
@@ -70,9 +70,18 @@ function matches(request: GuestClientMessage, response: GuestServerMessage): boo
   }
 }
 
+/** What one tab tells the others of the same link: it takes the conversation, or the browser has forgotten the link. */
+interface TabWord { at: number; forgotten?: boolean }
+/** One clock for the tabs of a browser. */
+const now = () => performance.timeOrigin + performance.now();
+
 /** The browser refused to write the key: not the network, and no retry helps. Carries no address and no key. */
 export class KeyNotSaved extends Error {
   constructor() { super('guest storage unavailable'); this.name = 'KeyNotSaved'; }
+}
+/** Another tab made this browser forget the link: entering on would silently take one more place. */
+export class KeyForgotten extends Error {
+  constructor() { super('guest key forgotten'); this.name = 'KeyForgotten'; }
 }
 
 /** One transport reader; uncorrelated guest.error requires serial request/response operations. */
@@ -111,7 +120,7 @@ export function createGuestAdapter(options: {
     rejectPending();
   }
   /** Ends without coming back by itself. */
-  function end(status: 'full' | 'expired' | 'revoked' | 'left' | 'elsewhere' | 'storage') {
+  function end(status: Exclude<GuestStatus, 'connecting' | 'connected' | 'reconnecting'>) {
     stop();
     set({ status, browser: false });
   }
@@ -185,6 +194,7 @@ export function createGuestAdapter(options: {
       if (gen !== epoch) return;
       const refused = error instanceof GuestError ? error.refused : undefined;
       if (error instanceof KeyNotSaved) end('storage');
+      else if (error instanceof KeyForgotten) end('forgotten');
       else if (refused === 'full' || refused === 'expired' || refused === 'revoked') end(refused);
       else lost();
     }
@@ -192,7 +202,10 @@ export function createGuestAdapter(options: {
   /** When this tab asked last; a claim made before that, still on its way, takes nothing away. */
   let claimed = 0;
   if (tabs) tabs.onmessage = event => {
-    if (claimed > 0 && (event.data as number) > claimed && (state.status === 'connecting' || state.status === 'connected' || state.status === 'reconnecting')) end('elsewhere');
+    const { at, forgotten } = event.data as TabWord;
+    if (claimed === 0 || at <= claimed) return;
+    if (forgotten) end('forgotten');
+    else if (state.status === 'connecting' || state.status === 'connected' || state.status === 'reconnecting') end('elsewhere');
   };
   return {
     exchange: request,
@@ -206,8 +219,8 @@ export function createGuestAdapter(options: {
     subscribeState(listener) { states.add(listener); return () => { states.delete(listener); }; },
     connect() {
       if (disposed) return Promise.resolve();
-      claimed = performance.timeOrigin + performance.now();
-      tabs?.postMessage(claimed);
+      claimed = now();
+      tabs?.postMessage({ at: claimed } satisfies TabWord);
       retryMs = 1000;
       return start();
     },
@@ -226,12 +239,12 @@ export interface GuestDoor {
   /** The name this browser entered this link with: the page goes in without asking. */
   name: string | null;
   open(name: string): GuestAdapter;
-  /** Erases the key of this browser: a new entry is a new person and needs a free place. Throws if the key stayed. */
-  forget(): void;
+  /** Erases the key of this browser: a new entry is a new person and needs a free place. Rejects if the key stayed. */
+  forget(): Promise<void>;
   close(): void;
 }
 
-const closedDoor = (kind: 'none' | 'storage'): GuestDoor => ({ kind, name: null, open: () => { throw new Error('no link'); }, forget() {}, close() {} });
+const closedDoor = (kind: 'none' | 'storage'): GuestDoor => ({ kind, name: null, open: () => { throw new Error('no link'); }, forget: async () => {}, close() {} });
 
 /** The secret leaves the address bar before anything else; without it the last link of this browser is opened. */
 export function readGuestDoor({ location, storage, platform, connect = connectLink, locks = globalThis.navigator?.locks }: {
@@ -265,11 +278,16 @@ export function readGuestDoor({ location, storage, platform, connect = connectLi
   const target = invitation ?? record;
   if (!target) return closedDoor('none');
   const id = linkStoreId(target);
+  const channel = () => typeof BroadcastChannel === 'function' ? new BroadcastChannel(`parley-link:${id}`) : undefined;
+  const inTurn = <T,>(run: () => Promise<T>): Promise<T> => locks ? locks.request(`parley-link:${id}`, run) as Promise<T> : run();
   let adapter: GuestAdapter | undefined;
+  /** This tab has seen the key: if it is gone, the browser was told to forget the link. */
+  let known = record !== null;
   /** One entry: from reading the key to Host's answer. The live connection holds no lock. */
   const enter = async (name: string, wanted: () => boolean): Promise<GuestChannel> => {
     // A tab pushed out while it waited for its turn, or in the middle of the entry, takes no place and writes nothing.
     if (!wanted()) throw new GuestError();
+    if (known && !store.get(id)) throw new KeyForgotten();
     let unsaved = false;
     const guarded: LinkStore = {
       get: name => store.get(name),
@@ -282,7 +300,7 @@ export function readGuestDoor({ location, storage, platform, connect = connectLi
     try { return await connect(platform, guarded, target, name, origin); }
     catch (error) { throw unsaved ? new KeyNotSaved() : error; }
     finally {
-      try { if (store.get(id)) values.setItem(lastKey, id); } catch { /* The next visit needs the full link. */ }
+      try { if (store.get(id)) { known = true; values.setItem(lastKey, id); } } catch { /* The next visit needs the full link. */ }
     }
   };
   return {
@@ -290,17 +308,29 @@ export function readGuestDoor({ location, storage, platform, connect = connectLi
     name: record?.name ?? null,
     open(name) {
       adapter?.dispose();
+      const tabs = channel();
       adapter = createGuestAdapter({
         platform,
-        ...(typeof BroadcastChannel === 'function' ? { tabs: new BroadcastChannel(`parley-link:${id}`) } : {}),
-        open: async wanted => locks ? await locks.request(`parley-link:${id}`, () => enter(name, wanted)) : enter(name, wanted),
+        ...(tabs ? { tabs } : {}),
+        open: async wanted => {
+          known ||= store.get(id) !== null;
+          return inTurn(() => enter(name, wanted));
+        },
       });
       return adapter;
     },
-    forget() {
+    async forget() {
       adapter?.dispose();
-      store.remove(id);
-      if (values.getItem(lastKey) === id) values.removeItem(lastKey);
+      const tabs = channel();
+      try {
+        // The other tabs give up first; one in the middle of an entry finishes writing before the key goes.
+        tabs?.postMessage({ at: now() } satisfies TabWord);
+        await inTurn(async () => {
+          store.remove(id);
+          if (values.getItem(lastKey) === id) values.removeItem(lastKey);
+        });
+        tabs?.postMessage({ at: now(), forgotten: true } satisfies TabWord);
+      } finally { tabs?.close(); }
     },
     close() { adapter?.dispose(); },
   };

@@ -93,7 +93,7 @@ describe('the way in', () => {
     const adapter = keep(d.found.open('Alex'));
     void adapter.connect();
     await vi.waitFor(() => expect(finish).toBeDefined());
-    d.found.forget();
+    await d.found.forget();
     finish();
     await expect(d.connect.mock.results[0]!.value).rejects.toThrow('guest');
     expect(values.data.size).toBe(0);
@@ -110,7 +110,7 @@ describe('the way in', () => {
     }));
     void keep(d.found.open('Alex')).connect();
     await vi.waitFor(() => expect(finish).toBeDefined());
-    d.found.forget();
+    await d.found.forget();
     finish();
     await vi.waitFor(() => expect(channel.closed()).toBe(true));
     expect(values.data.size).toBe(0);
@@ -211,6 +211,69 @@ describe('two tabs entering at once', () => {
   });
 });
 
+describe('forgetting with another tab open', () => {
+  const tab = (values: ReturnType<typeof memory>, connect: typeof connectLink, locks: LockManager) => readGuestDoor({
+    location: { href: url(), origin, replaceUrl: () => {} }, storage: () => values.storage, platform: createBrowserPlatform(), connect, locks,
+  });
+
+  it.each([['heard', true], ['not heard yet', false]] as const)('erases what a tab in the middle of its entry writes, its word %s', async (_name, heard) => {
+    if (!heard) vi.stubGlobal('BroadcastChannel', undefined);
+    const values = memory();
+    const locks = webLocks();
+    createLinkStore(values.storage, origin).put(record);
+    let finish!: () => void;
+    const other = keep(tab(values, vi.fn<typeof connectLink>(async (_platform, store) => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      store.put(record);
+      return fakeChannel().channel;
+    }), locks).open('Alex'));
+    void other.connect();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    let done = false;
+    const forgetting = tab(values, entering(), locks).forget().then(() => { done = true; });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(done).toBe(false);
+    finish();
+    await forgetting;
+    expect(values.data.size).toBe(0);
+    if (heard) await vi.waitFor(() => expect(other.getState().status).toBe('forgotten'));
+  });
+
+  it('does not make a new person of a tab whose turn comes after the key is gone', async () => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const values = memory();
+    const locks = webLocks();
+    const connect = entering();
+    // Opened before anyone entered: this tab knows of the key only from the moment it asks for its turn.
+    const other = keep(tab(values, connect, locks).open('Alex'));
+    createLinkStore(values.storage, origin).put(record);
+    const forgetting = tab(values, entering(), locks).forget();
+    await Promise.all([forgetting, other.connect()]);
+    expect(other.getState().status).toBe('forgotten');
+    expect(connect).not.toHaveBeenCalled();
+    expect(values.data.size).toBe(0);
+  });
+
+  it('ends a connected tab, and leaves it alone when the key stayed', async () => {
+    const values = memory();
+    const locks = webLocks();
+    const channel = fakeChannel();
+    const other = keep(tab(values, entering(channel), locks).open('Alex'));
+    await other.connect();
+    const door = tab(values, entering(), locks);
+    const remove = values.storage.removeItem;
+    values.storage.removeItem = () => { throw new Error('denied'); };
+    await expect(door.forget()).rejects.toThrow('denied');
+    await vi.waitFor(() => expect(other.getState().status).toBe('elsewhere'));
+    await other.connect();
+    values.storage.removeItem = remove;
+    await door.forget();
+    await vi.waitFor(() => expect(other.getState().status).toBe('forgotten'));
+    expect(channel.closed()).toBe(true);
+    expect(values.data.size).toBe(0);
+  });
+});
+
 describe('a browser that stops keeping the key', () => {
   it('says that the key stayed when the browser does not let it be erased', async () => {
     const values = memory();
@@ -218,10 +281,10 @@ describe('a browser that stops keeping the key', () => {
     await keep(d.found.open('Alex')).connect();
     const remove = values.storage.removeItem;
     values.storage.removeItem = () => { throw new Error('denied'); };
-    expect(() => d.found.forget()).toThrow('denied');
+    await expect(d.found.forget()).rejects.toThrow('denied');
     values.storage.removeItem = remove;
     expect(door(`${origin}/`, values).found.name).toBe('Alex');
-    d.found.forget();
+    await d.found.forget();
     expect(values.data.size).toBe(0);
   });
 

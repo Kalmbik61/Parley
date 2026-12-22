@@ -16,7 +16,7 @@ const press = async (name: string) => { fireEvent.click(screen.getByRole('button
 function door(steps: (() => GuestChannel | Error)[] = [], patch: Partial<GuestDoor> = {}) {
   let next = 0;
   const names: string[] = [];
-  const forget = vi.fn();
+  const forget = vi.fn(async () => {});
   const value: GuestDoor = {
     kind: 'link', name: null, forget, close: () => {},
     open(name) {
@@ -248,7 +248,7 @@ it.each([
   ['ru', 'Не удалось забыть это устройство', 'Это устройство забыто', 'Забыть на этом устройстве', 'Забыть', 'Попробовать снова'],
 ] as const)('calls the device forgotten only once the key is erased (%s)', async (language, kept, forgotten, ask, erase, retry) => {
   let denied = true;
-  const d = door([session().step], { name: 'Alex', forget: () => { if (denied) throw new Error('denied'); } });
+  const d = door([session().step], { name: 'Alex', forget: async () => { if (denied) throw new Error('denied'); } });
   render(<GuestPage door={d.value} language={language} />);
   await wait();
   await press(ask);

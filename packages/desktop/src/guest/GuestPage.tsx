@@ -28,7 +28,7 @@ const words = {
     none: 'Откройте полную ссылку', noneHelp: 'Скопируйте ссылку из сообщения владельца целиком. Если она не открывается, попросите новую.',
     storage: 'Браузер не даёт сохранить данные', storageHelp: 'Выйдите из приватного режима или разрешите этому сайту сохранять данные, потом откройте ссылку снова.',
     kept: 'Не удалось забыть это устройство', keptHelp: 'Браузер не дал удалить ключ: устройство всё ещё помнит вход. Разрешите этому сайту сохранять данные и попробуйте снова.',
-    forgotten: 'Это устройство забыто', forgottenHelp: 'Чтобы войти снова, откройте ссылку ещё раз. Понадобится свободное место.',
+    forgetting: 'Забываем это устройство…', forgotten: 'Это устройство забыто', forgottenHelp: 'Чтобы войти снова, откройте ссылку ещё раз. Понадобится свободное место.',
   },
   en: {
     title: 'Conversation with an agent', language: 'Language', theme: 'Theme', system: 'System', light: 'Light', dark: 'Dark', details: 'Settings',
@@ -42,7 +42,7 @@ const words = {
     none: 'Open the full link', noneHelp: 'Copy the whole link from the owner’s message. If it does not open, ask for a new one.',
     storage: 'This browser does not let the page save data', storageHelp: 'Leave private mode or allow this site to save data, then open the link again.',
     kept: 'This device could not be forgotten', keptHelp: 'The browser did not let the page delete the key: this device still remembers you. Allow this site to save data and try again.',
-    forgotten: 'This device is forgotten', forgottenHelp: 'Open the link again to enter. You will need a free place.',
+    forgetting: 'Forgetting this device…', forgotten: 'This device is forgotten', forgottenHelp: 'Open the link again to enter. You will need a free place.',
   },
 };
 type Copy = (typeof words)['en'];
@@ -76,7 +76,7 @@ export function GuestPage({ door, language: initialLanguage = 'en', renderBrowse
   const [draftAttachments, setDraftAttachments] = useState<readonly GuestDraftAttachment[]>([]);
   const [adapter, setAdapter] = useState<GuestAdapter | null>(null);
   const [name, setName] = useState('');
-  const [forgotten, setForgotten] = useState<boolean | null>(null);
+  const [forgotten, setForgotten] = useState<'forgetting' | 'forgotten' | 'kept' | null>(null);
   const [hasConnected, setHasConnected] = useState(false);
   const [hasBrowser, setHasBrowser] = useState(false);
   const state = useSyncExternalStore(adapter?.subscribeState ?? emptySubscribe, adapter?.getState ?? startingState);
@@ -86,7 +86,7 @@ export function GuestPage({ door, language: initialLanguage = 'en', renderBrowse
   // A person with a key goes in at once.
   useEffect(() => { if (door.name !== null) setAdapter(door.open(door.name)); }, [door]);
   useEffect(() => { void adapter?.connect(); }, [adapter]);
-  const screen = door.kind !== 'link' ? door.kind : forgotten !== null ? forgotten ? 'forgotten' : 'kept' : !adapter && door.name === null ? 'join'
+  const screen = door.kind !== 'link' ? door.kind : forgotten !== null ? forgotten : !adapter && door.name === null ? 'join'
     : status === 'connecting' || status === 'connected' || status === 'reconnecting' ? 'chat' : status;
   useEffect(() => {
     if (status === 'connected') { setHasConnected(true); setHasBrowser(state.browser); }
@@ -119,7 +119,8 @@ export function GuestPage({ door, language: initialLanguage = 'en', renderBrowse
   // The device is called forgotten only once the key is really gone.
   const forget = () => {
     setAdapter(null);
-    try { door.forget(); setForgotten(true); } catch { setForgotten(false); }
+    setForgotten('forgetting');
+    door.forget().then(() => setForgotten('forgotten'), () => setForgotten('kept'));
   };
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, [screen]);
@@ -135,7 +136,7 @@ export function GuestPage({ door, language: initialLanguage = 'en', renderBrowse
   return <div className="guest-page" data-theme={theme} lang={language}>
     <header className="guest-header">
       <div className="guest-brand"><img className="guest-mark" src={parleyMark} alt="" /><strong>Parley</strong>
-        {screen === 'chat' && status !== 'reconnecting' && status !== 'storage' && <p className={`guest-status guest-status-${status}`} role="status">{copy.status[status]}</p>}
+        {screen === 'chat' && status !== 'reconnecting' && status !== 'storage' && status !== 'forgotten' && <p className={`guest-status guest-status-${status}`} role="status">{copy.status[status]}</p>}
       </div>
       <details className="guest-details" onKeyDown={event => {
         if (event.key === 'Escape') { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); event.stopPropagation(); }
@@ -155,6 +156,7 @@ export function GuestPage({ door, language: initialLanguage = 'en', renderBrowse
     </header>
     {screen === 'none' ? notice(copy.none, copy.noneHelp)
       : screen === 'storage' ? notice(copy.storage, copy.storageHelp)
+      : screen === 'forgetting' ? <main className="guest-welcome"><p className="guest-pending" role="status">{copy.forgetting}</p></main>
       : screen === 'forgotten' ? notice(copy.forgotten, copy.forgottenHelp)
       : screen === 'kept' ? notice(copy.kept, copy.keptHelp, <Button onClick={forget}>{copy.retry}</Button>)
       : screen === 'join' ? <main className="guest-welcome">
