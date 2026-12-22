@@ -264,6 +264,9 @@ export function createGuestSender(deps: {
   wake: Pick<WakeService, 'inFlight' | 'enterDelayMs'>;
   switching?: (ref: SessionRef) => boolean;
   isGuest(ref: SessionRef): boolean;
+  /** The screen proved a stop of this process (`FeedService.restsAfterInterrupt`): its activity is not asked for rest. */
+  restsAfterInterrupt?(ref: SessionRef): boolean;
+  spendInterruptRest?(ref: SessionRef): void;
   canDeliver?(ref: import('@parley/core').GuestSessionRef, input: import('../guest/turns.js').GuestTurnInput, pasted?: boolean): boolean;
 }): GuestSend & { ready(ref: import('@parley/core').GuestSessionRef): boolean; blocked(ref: SessionRef): boolean }{
   const waiting = new Set<string>();
@@ -275,7 +278,8 @@ export function createGuestSender(deps: {
       const handle = deps.pty.get(ref);
       const live = deps.activity.get(ref)?.activity;
       const previous = uncertain.get(key);
-      const phaseReady = (live?.activity === 'idle' || live?.activity === 'unseen') && live.need == null && live.quietTurn !== true;
+      const atRest = (live?.activity === 'idle' || live?.activity === 'unseen') && live.quietTurn !== true;
+      const phaseReady = (atRest || deps.restsAfterInterrupt?.(ref) === true) && live?.need == null;
       if (handle === undefined || handle.guest !== true || handle.provider === null ||
           !deps.isGuest(ref) || !handle.bracketedPaste() || !phaseReady ||
           deps.wake.inFlight(ref) || deps.switching?.(ref) === true) return false;
@@ -321,6 +325,7 @@ export function createGuestSender(deps: {
     } catch { /* A failed write gives no proof that the PTY received no bytes. */ }
     finally {
       waiting.delete(key);
+      deps.spendInterruptRest?.(ref);
       // Отменённая попытка оставляет в поле вставленный текст под флагом черновика хоста: без
       // снятия владелец потерял бы клавиатуру навсегда (даже Esc). Флаг снимаем только тому же
       // процессу и поколению; повтор этого хода по-прежнему закрыт записью uncertain ниже.

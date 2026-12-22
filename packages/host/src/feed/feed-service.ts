@@ -32,6 +32,7 @@ import { performance } from 'node:perf_hooks';
 import { Readable } from 'node:stream';
 import {
   isGuestSession,
+  isTrustedGuest,
   isSandboxedGuest,
   applyDecision,
   applyHookEvent,
@@ -239,6 +240,11 @@ export interface FeedServiceOptions {
   grokDecide?: (ref: SessionRef, cardId: string, decision: FeedDecision) => Result<'feed.decide'>;
   /** The journal of a native Grok TUI shows a running turn that was not stopped yet: only then Ctrl+C goes, once per turn. */
   grokInterrupt?: (ref: SessionRef) => boolean;
+  /**
+   * A running turn was closed as interrupted: the last prompt of the feed, and whether the screen shows it back in the
+   * input field (the CLI is at its composer for sure; a journal record alone says nothing about now).
+   */
+  turnInterrupted?(ref: SessionRef, prompt: string, returned: boolean): void;
   kimiBlocksChat?: (ref: SessionRef) => boolean;
   kimiNativeDecide?: (ref: SessionRef, requestId: string, decision: FeedDecision) => Promise<Result<'feed.decide'>>;
   maxItems?: number;
@@ -384,6 +390,15 @@ export interface FeedService {
    * (ответа ещё не было), лента закрывает сама, а текст промпта, возвращённый CLI в поле ввода, стирает.
    */
   interrupt(ref: SessionRef, client?: Client): void;
+  /** The stop key went to the terminal outside `interrupt` (the guest lifecycle): close the turn the same way. */
+  watchInterrupt(ref: SessionRef): void;
+  /**
+   * A stop key of ours was proven by the screen on this process of a guest, and nothing has been heard from it since: the
+   * agent waits for input although its activity still says «working» (no hook ends such a turn). For the guest senders only.
+   */
+  restsAfterInterrupt(ref: SessionRef): boolean;
+  /** Something was typed for a guest: the proof above is spent. */
+  spendInterruptRest(ref: SessionRef): void;
   /**
    * Сообщение из Chat ушло в сессию (`pty.send` с `submitted`): запоминает время. Первая пачка ленты после метки,
    * где есть не только эхо промпта человека, пишет в журнал задержек `feed.firstDelta` — сколько агент молчал
@@ -703,6 +718,8 @@ export function createFeedService(
   const graceWaiting = new Map<string, SessionRef>();
   /** Таймеры присмотра за Esc из чата. */
   const interruptTimers = new Set<NodeJS.Timeout>();
+  /** `restsAfterInterrupt`: session key → pid of the process proven at rest. */
+  const interruptRests = new Map<string, number>();
   const terminalFindMs = options.terminalPrompt?.findMs ?? TERMINAL_PROMPT_FIND_MS;
   const terminalFindStepMs = options.terminalPrompt?.findStepMs ?? TERMINAL_PROMPT_FIND_STEP_MS;
   const terminalWatchMs = options.terminalPrompt?.watchMs ?? TERMINAL_PROMPT_WATCH_MS;
@@ -981,6 +998,8 @@ export function createFeedService(
 
   function commit(feed: SessionFeed, update: FeedUpdate, proof?: ProgressProof): void {
     if (!feedCurrent(feed)) return;
+    // Any event of the turn after the proof: the agent spoke up, its activity decides again.
+    if (update.changes.length > 0) interruptRests.delete(refKey(feed.ref));
     const before = proof === undefined ? null : new Set(feed.state.items.map((item) => item.id));
     const epoch = proof === undefined ? null : confirmProgress(feed, proof);
     if (update.state.permissionMode !== feed.state.permissionMode) feed.modeChanged = true;
@@ -1584,6 +1603,7 @@ export function createFeedService(
   }
 
   function onHook(request: HookRequest): void {
+    interruptRests.delete(refKey(request.ref));
     if (stopped) {
       request.respond(EMPTY_HOOK_RESPONSE);
       return;
@@ -2611,17 +2631,49 @@ export function createFeedService(
     if (handle === undefined || handle.pid !== pid) return;
     const prompt = state.items.findLast((item) => item.kind === 'prompt');
     commit(feed, closeFeedTurn(feed.state, at(), { interrupted: true }));
-    if (prompt === undefined || prompt.kind !== 'prompt' || handle.hasDraft()) return;
+    if (prompt === undefined || prompt.kind !== 'prompt') return;
     const screen = deps.pty.screenText(feed.ref);
-    if (screen === undefined || !inputShows(screen, prompt.text)) return;
-    try {
-      deps.pty.write(feed.ref, BACKSPACE.repeat(Array.from(prompt.text).length));
-    } catch (error) {
-      log.warn('лента: возвращённый текст промпта не стёрт', {
-        sessionId: feed.ref.sessionId,
-        error: String(error),
-      });
+    const returned = screen !== undefined && inputShows(screen, prompt.text);
+    if (returned && !handle.hasDraft()) {
+      try {
+        terminalWrite(feed.ref)(feed.ref, BACKSPACE.repeat(Array.from(prompt.text).length));
+        // Only with the field erased, so the next message is not typed after the returned one.
+        if (deps.pty.get(feed.ref)?.guest === true) interruptRests.set(refKey(feed.ref), pid);
+      } catch (error) {
+        log.warn('лента: возвращённый текст промпта не стёрт', {
+          sessionId: feed.ref.sessionId,
+          error: String(error),
+        });
+      }
     }
+    // After the erase: what waits for this round must not type before the field is clean.
+    options.turnInterrupted?.(feed.ref, prompt.text, returned);
+  }
+
+  /** A guest terminal takes input only through the guest capability. */
+  function terminalWrite(ref: SessionRef): PtyManager['write'] {
+    const guest = deps.pty.get(ref)?.guest === true || isGuestSession(sessionOf(ref));
+    return guest ? guestPtyWriter(deps.pty) : (target, data) => deps.pty.write(target, data);
+  }
+
+  /** After the stop key: a CLI that dropped the turn without a word gets the turn closed here. */
+  function watchInterrupt(ref: SessionRef): void {
+    const handle = deps.pty.get(ref);
+    if (handle === undefined) return;
+    // У Codex приглашения `❯` и возвращённого в поле промпта нет: ход закроет запись `turn_aborted`.
+    // Qwen Code: no `❯` prompt check as Claude's; the next transcript record or hook settles the turn.
+    const provider = sessionOf(ref).provider;
+    if (provider === 'grok' || provider === 'kimi' || provider === 'codex' || byFamily(provider, { claude: false, codex: false, qwen: true, opencode: true, neutral: false })) return;
+    const feed = feeds.get(refKey(ref));
+    // Хода в ленте нет — присматривать не за чем: Esc ушёл, остальное за CLI.
+    if (stopped || feed === undefined || feed.state.turnStartedAt === null) return;
+    const state = feed.state;
+    const pid = handle.pid;
+    const timer = setTimeout(() => {
+      interruptTimers.delete(timer);
+      settleInterrupt(feed, state, pid);
+    }, interruptGraceMs);
+    interruptTimers.add(timer);
   }
 
   async function agentSnapshot(ref: SessionRef, agentId: string): Promise<FeedSnapshot> {
@@ -2871,6 +2923,7 @@ export function createFeedService(
   }
 
   const unsubscribeExit = deps.pty.on('exit', (ref) => {
+    interruptRests.delete(refKey(ref));
     const exiting = feeds.get(refKey(ref));
     if (exiting) endQwenWait(exiting, 'stale');
     if (stopped) return;
@@ -2949,7 +3002,9 @@ export function createFeedService(
             .sort()
             .at(-1);
           if (latest === undefined || latest <= started) continue;
+          const prompt = feed.state.items.findLast((item) => item.kind === 'prompt');
           commit(feed, closeFeedTurn(feed.state, at(), { interrupted: true }));
+          if (prompt?.kind === 'prompt') options.turnInterrupted?.(feed.ref, prompt.text, false);
         }
       }
     } finally {
@@ -4174,35 +4229,30 @@ export function createFeedService(
     },
 
     interrupt(ref, client) {
-      if (requireLocalGuestOwner(ref, client)) {
-        guestPtyWriter(deps.pty)(ref, ESC);
-        return;
+      const guest = requireLocalGuestOwner(ref, client);
+      const write = terminalWrite(ref);
+      // A sandboxed guest keeps its Esc whoever the vendor is; a trusted one is an ordinary TUI with the vendor's own stop.
+      const sandboxed = guest && !isTrustedGuest(sessionOf(ref));
+      if (!sandboxed) {
+        if (sessionOf(ref).provider === 'grok') {
+          // The ACP runtime of Windows cancels through its own method.
+          if (deps.pty.get(ref)?.grokTerminal !== true) throw new HostError('conflict', 'Cancel the active Grok ACP prompt instead');
+          // Ctrl+C stops a turn of the native TUI (fact 14); outside a turn, and for a second time, it would close the TUI.
+          if (options.grokInterrupt?.(ref) === true) write(ref, '\x03');
+          return;
+        }
+        if (options.kimiBlocksChat?.(ref)) throw new HostError('conflict', 'Use the Kimi Terminal to interrupt the native process');
       }
-      if (sessionOf(ref).provider === 'grok') {
-        // The ACP runtime of Windows cancels through its own method.
-        if (deps.pty.get(ref)?.grokTerminal !== true) throw new HostError('conflict', 'Cancel the active Grok ACP prompt instead');
-        // Ctrl+C stops a turn of the native TUI (fact 14); outside a turn, and for a second time, it would close the TUI.
-        if (options.grokInterrupt?.(ref) === true) deps.pty.write(ref, '\x03');
-        return;
-      }
-      if (options.kimiBlocksChat?.(ref)) throw new HostError('conflict', 'Use the Kimi Terminal to interrupt the native process');
-      const handle = deps.pty.get(ref);
-      if (handle === undefined) throw new HostError('not_found', hostText('sessionNotRunning'));
-      deps.pty.write(ref, ESC);
-      // У Codex приглашения `❯` и возвращённого в поле промпта нет: ход закроет запись `turn_aborted`.
-      // Qwen Code: no `❯` prompt check as Claude's; the next transcript record or hook settles the turn.
-      if (sessionOf(ref).provider === 'kimi' || sessionOf(ref).provider === 'codex' || byFamily(sessionOf(ref).provider, { claude: false, codex: false, qwen: true, opencode: true, neutral: false })) return;
-      const feed = feeds.get(refKey(ref));
-      // Хода в ленте нет — присматривать не за чем: Esc ушёл, остальное за CLI.
-      if (stopped || feed === undefined || feed.state.turnStartedAt === null) return;
-      const state = feed.state;
-      const pid = handle.pid;
-      const timer = setTimeout(() => {
-        interruptTimers.delete(timer);
-        settleInterrupt(feed, state, pid);
-      }, interruptGraceMs);
-      interruptTimers.add(timer);
+      if (deps.pty.get(ref) === undefined) throw new HostError('not_found', hostText('sessionNotRunning'));
+      write(ref, ESC);
+      watchInterrupt(ref);
     },
+    watchInterrupt,
+    restsAfterInterrupt(ref) {
+      const pid = interruptRests.get(refKey(ref));
+      return pid !== undefined && deps.pty.get(ref)?.pid === pid;
+    },
+    spendInterruptRest(ref) { interruptRests.delete(refKey(ref)); },
 
     markSent(ref) {
       sentAt.set(refKey(ref), now());

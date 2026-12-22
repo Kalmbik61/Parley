@@ -1,6 +1,7 @@
 import { viewMap } from '@parley/core';
 import type { GuestSessionRef, WorkSession } from '@parley/core';
 import type { GuestAgentStatus, SessionRef } from '@parley/protocol';
+import { guestPtyWriter, type PtyManager } from '../pty/pty-manager.js';
 import { trustedInterruptKey } from './trusted-runtime.js';
 import type { GuestTurnInput } from './turns.js';
 
@@ -31,6 +32,36 @@ export function trustedNativeReady(provider: (ref: SessionRef) => string | null 
 /** The key the lifecycle interrupt sends: Ctrl+C for a sandboxed agent, the vendor's own Stop for a trusted one. */
 export function guestInterruptKey(trusted: boolean, provider: string | null | undefined, grokTurnOpen: () => boolean): string | null {
   return trusted ? trustedInterruptKey(provider, grokTurnOpen) : '\x03';
+}
+
+/** The activity says the agent waits for input: not working, asking for nothing, not a turn merely gone quiet. */
+export function guestAtRest(live: { activity: string; need?: unknown; quietTurn?: boolean } | undefined): boolean {
+  return (live?.activity === 'idle' || live?.activity === 'unseen') && live.need == null && live.quietTurn !== true;
+}
+
+/**
+ * The lifecycle's stop of a revoked guest's turn: the key, then the same watch as the owner's Stop, so a CLI that drops the
+ * turn without a word still closes it.
+ */
+export function guestLifecycleStop(deps: {
+  currentTurn(ref: GuestSessionRef): { id: string; author: { kind: string }; promptId: string | null; outcome: string } | null;
+  pty: Pick<PtyManager, 'get' | 'write'>;
+  hasRun(ref: SessionRef): boolean;
+  isTrusted(ref: SessionRef): boolean;
+  grokTurnOpen(ref: SessionRef): boolean;
+  watch(ref: SessionRef): void;
+}) {
+  return (ref: GuestSessionRef, id: string): 'requested' | 'not-active' => {
+    const turn = deps.currentTurn(ref);
+    if (turn?.id !== id || turn.author.kind !== 'guest' || turn.promptId === null || turn.outcome !== 'submitted'
+      || deps.pty.get(ref)?.guest !== true || !deps.hasRun(ref)) return 'not-active';
+    // A trusted agent is an ordinary TUI: Ctrl+C would close Kimi or an idle Grok rather than stop the turn.
+    const key = guestInterruptKey(deps.isTrusted(ref), deps.pty.get(ref)?.provider, () => deps.grokTurnOpen(ref));
+    if (key === null) return 'not-active';
+    guestPtyWriter(deps.pty)(ref, key);
+    deps.watch(ref);
+    return 'requested';
+  };
 }
 
 /** A trusted agent without a process is told as stopped, so the owner's window offers Restart for it alone. */

@@ -126,7 +126,7 @@ import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxGate } from
 import { createGuestInteractiveRuntime } from './guest/interactive.js';
 import { wakeTerminal } from './guest/wake-input.js';
 import { createTrustedGuestRuntime, routeGuestRuntime, trustedAnswerSource, trustedCanDeliver } from './guest/trusted-runtime.js';
-import { guestAgentStatus, guestInterruptKey, guestSenderCanDeliver, storedSession, trustedNativeReady } from './guest/host-wiring.js';
+import { guestAgentStatus, guestAtRest, guestLifecycleStop, guestSenderCanDeliver, storedSession, trustedNativeReady } from './guest/host-wiring.js';
 import { createAuthService } from './providers/auth-service.js';
 import type { AuthServiceOptions } from './providers/auth-service.js';
 import { createCustomCheckService } from './providers/custom-check.js';
@@ -705,6 +705,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     ownRoots: () => activityService.ownRoots(),
     refuseScheduledPrompt,
     grokInterrupt: (ref) => grokJournal.interrupt(ref),
+    // Lazy: the guest conversation is built further down.
+    turnInterrupted: (ref, prompt, returned) => guestConversation.interrupted(ref, prompt, returned),
     grokDecide: (ref, cardId, decision) => grokJournal.decide(ref, cardId, decision),
   });
   // Канал агента к браузеру окна (спека браузера 2026-10-07, 3.7): путь `/agent/browser` на сервере хуков и свой
@@ -1386,6 +1388,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     return ptyManager.get(ref)?.guest === true || (session !== undefined && isGuestSession(session));
   };
   const guestSender = createGuestSender({ pty: ptyManager, activity: activityService, wake: wakeService, isGuest,
+    restsAfterInterrupt: ref => feedService.restsAfterInterrupt(ref), spendInterruptRest: ref => feedService.spendInterruptRest(ref),
     canDeliver: guestSenderCanDeliver(() => guestConversation, () => guestAccessRef.current?.refresh()),
     switching: ref => sessionsService.exclusive.held(ref) });
   // A trusted guest of a vendor without hooks gets its rounds typed like an owner's message; it alone may write to the guest PTY.
@@ -1419,6 +1422,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     protectedSuffix: (ref, bytes) => guestRuntime.protectedSuffixBytes?.(ref, bytes) ?? 0,
     hasRun: ref => guestRuntime.hasRun?.(ref) !== false,
     agentState: ref => guestRuntime.agentStatus?.(ref)?.state,
+    atRest: ref => guestAtRest(activityService.get(ref)?.activity),
     onError: (ref, error) => log.warn('Guest conversation queue failed', { ref, error: String(error) }),
   });
   // Settings validation can revoke persisted routes during access construction.
@@ -1448,16 +1452,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       const ownerDraft = turn?.author.kind === 'owner' && ['sending', 'submitted'].includes(turn.outcome);
       return handle?.guest === true && (!handle.hasDraft() || ownerDraft) && guestRuntime.hasRun?.(ref) === true && guestRuntime.isReady(ref);
     },
-    interrupt(ref, id) {
-      const turn = guestConversation.currentTurn(ref);
-      if (turn?.id !== id || turn.author.kind !== 'guest' || turn.promptId === null || turn.outcome !== 'submitted'
-        || ptyManager.get(ref)?.guest !== true || guestRuntime.hasRun?.(ref) !== true) return 'not-active';
-      // A trusted agent is an ordinary TUI: Ctrl+C would close Kimi or an idle Grok rather than stop the turn.
-      const key = guestInterruptKey(isTrustedGuest(ref), ptyManager.get(ref)?.provider, () => grokJournal.interrupt(ref));
-      if (key === null) return 'not-active';
-      guestPtyWriter(ptyManager)(ref, key);
-      return 'requested';
-    },
+    interrupt: guestLifecycleStop({
+      currentTurn: ref => guestConversation.currentTurn(ref), pty: ptyManager, hasRun: ref => guestRuntime.hasRun?.(ref) === true,
+      isTrusted: isTrustedGuest, grokTurnOpen: ref => grokJournal.interrupt(ref), watch: ref => feedService.watchInterrupt(ref),
+    }),
   });
   activityService.onChange(ref => { if (isGuest(ref)) guestConversation.onReady(ref); });
   ptyManager.on('output', ref => { if (isGuest(ref)) guestConversation.onReady(ref); });
