@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { GuestConversation, type GuestDraftAttachment } from '../renderer/chat/GuestConversation.js';
+import { Globe, LogOut, MessageSquare, Settings2, Trash2 } from 'lucide-react';
 import type { GuestClientMessage } from '@parley/remote-client/guest';
-import type { GuestAdapter, GuestConnectionState, GuestStatus } from './platform.js';
-import { Eye, Globe, LogOut, MessageSquare, Monitor, Settings2, Users } from 'lucide-react';
+import type { GuestDraftAttachment } from '../renderer/chat/GuestConversation.js';
+import type { GuestAdapter, GuestConnectionState, GuestDoor } from './platform.js';
+import { LinkChat } from './LinkChat.js';
 import { Button } from '../renderer/ui/button.js';
 import { BROWSER_ICON_BUTTON } from '../renderer/browser/BrowserChromeParts.js';
 import { Resizer } from '../renderer/shell/Resizer.js';
@@ -16,41 +17,50 @@ export interface GuestBrowserSlotProps {
 }
 const words = {
   ru: {
-    title: 'Гостевая сессия', language: 'Язык', theme: 'Тема', system: 'Системная', light: 'Светлая', dark: 'Тёмная',
-    introduction: 'Рабочая сессия по приглашению', computer: 'Если в сессии есть браузер, он общий с владельцем Workspace и работает на компьютере владельца. Входы из основного браузера Parley владельца вам не передаются.',
-    recipients: 'Отправленные сообщения, файлы и материалы браузера увидят владелец Workspace и его агент.',
-    ownerVisibility: 'Владелец видит те же вкладки и может управлять ими. Он также технически может видеть вашу работу в браузере, включая материалы, ещё не отправленные в чат.',
-    consent: 'Нажав «Войти», вы привяжете эту вкладку к приглашению и откроете общий разговор. Возвращайтесь в этой же вкладке.',
-    details: 'О сессии', leave: 'Выйти и очистить эту вкладку', forget: 'Забыть приглашение', left: 'Вы вышли из сессии',
-    enter: 'Войти', chat: 'Чат', browser: 'Браузер', shared: 'Общий разговор с владельцем и агентом',
-    noBrowser: 'Браузер недоступен в этой сессии. Вы можете продолжить разговор в чате.',
-    browserWaiting: 'Панель браузера подключается. Чат остаётся доступен.',
-    closed: 'Материалы этой вкладки очищены. Для нового входа потребуется новое приглашение владельца.',
-    invalid: 'Откройте полную ссылку из сообщения владельца. Если она больше не действует, попросите новую.',
-    status: { ready: 'Готово ко входу', connecting: 'Подключение…', preparing: 'Ожидаем окончания подготовки…', connected: 'Подключено', reconnecting: 'Связь потеряна. Восстанавливаем соединение…', revoked: 'Доступ закрыт', expired: 'Срок приглашения истёк', unavailable: 'Приглашение недоступно', left: 'Вы вышли из сессии' },
+    title: 'Разговор с агентом', language: 'Язык', theme: 'Тема', system: 'Системная', light: 'Светлая', dark: 'Тёмная', details: 'Настройки',
+    invited: 'Вас пригласили в разговор с агентом', yourName: 'Как вас зовут', enter: 'Войти', seen: 'Владелец увидит ваше имя, сообщения и файлы.',
+    browserSeen: 'Браузер разговора работает на компьютере владельца. Владелец видит те же вкладки и всё, что вы в них делаете.', signedAs: 'Вы вошли как',
+    chat: 'Чат', browser: 'Браузер', leave: 'Выйти', back: 'Вернуться', retry: 'Попробовать снова', here: 'Продолжить здесь',
+    forget: 'Забыть на этом устройстве', forgetWarning: 'Это устройство забудет вход. Чтобы войти снова, понадобятся ссылка и свободное место.', erase: 'Забыть', cancel: 'Отмена',
+    status: { connecting: 'Подключаемся…', connected: 'На связи', reconnecting: 'Компьютер владельца не на связи, пробуем снова', full: 'Мест больше нет', expired: 'Срок ссылки вышел или доступ закрыт', revoked: 'Владелец закрыл вам доступ', left: 'Вы вышли', elsewhere: 'Разговор открыт в другой вкладке' },
+    reconnectingHint: 'Если это надолго, возможно, доступ уже закрыт: спросите владельца.',
+    help: { full: 'По этой ссылке уже вошли все, кого ждал владелец. Попросите добавить место.', expired: 'Попросите у владельца новую ссылку.', revoked: 'Если это ошибка, напишите владельцу.', left: 'Это устройство помнит вход: вернуться можно без имени.', elsewhere: 'Одновременно разговор открыт только в одной вкладке.' },
+    none: 'Откройте полную ссылку', noneHelp: 'Скопируйте ссылку из сообщения владельца целиком. Если она не открывается, попросите новую.',
+    storage: 'Браузер не даёт сохранить данные', storageHelp: 'Выйдите из приватного режима или разрешите этому сайту сохранять данные, потом откройте ссылку снова.',
+    forgotten: 'Это устройство забыто', forgottenHelp: 'Чтобы войти снова, откройте ссылку ещё раз. Понадобится свободное место.',
   },
   en: {
-    title: 'Guest workspace', language: 'Language', theme: 'Theme', system: 'System', light: 'Light', dark: 'Dark',
-    introduction: 'An invitation to work together', computer: 'If the session has a browser, you share it with the Workspace owner and it runs on their computer. Sign-ins from the owner’s main Parley browser are not shared with you.',
-    recipients: 'The Workspace owner and their agent will see the messages, files and browser materials you send.',
-    ownerVisibility: 'The owner sees the same tabs and can control them. They can also technically see your browser activity, including material you have not sent to the chat.',
-    consent: 'Choosing Enter binds this tab to the invitation and opens the shared conversation. Return using this same tab.',
-    details: 'Session details', leave: 'Leave and clear this tab', forget: 'Forget invitation', left: 'You left the session',
-    enter: 'Enter', chat: 'Chat', browser: 'Browser', shared: 'Shared conversation with the owner and agent',
-    noBrowser: 'Browser access is unavailable in this session. You can continue in chat.',
-    browserWaiting: 'The browser panel is connecting. Chat remains available.',
-    closed: 'Materials in this tab have been cleared. Ask the owner for a new invitation to enter again.',
-    invalid: 'Open the full link from the owner’s message. If it no longer works, ask for a new invitation.',
-    status: { ready: 'Ready to enter', connecting: 'Connecting…', preparing: 'Waiting for preparation to finish…', connected: 'Connected', reconnecting: 'Connection lost. Reconnecting…', revoked: 'Access closed', expired: 'Invitation expired', unavailable: 'Invitation unavailable', left: 'You left the session' },
+    title: 'Conversation with an agent', language: 'Language', theme: 'Theme', system: 'System', light: 'Light', dark: 'Dark', details: 'Settings',
+    invited: 'You are invited to a conversation with an agent', yourName: 'Your name', enter: 'Enter', seen: 'The owner will see your name, messages and files.',
+    browserSeen: 'The browser of this conversation runs on the owner’s computer. The owner sees the same tabs and everything you do in them.', signedAs: 'You are',
+    chat: 'Chat', browser: 'Browser', leave: 'Leave', back: 'Come back', retry: 'Try again', here: 'Continue here',
+    forget: 'Forget on this device', forgetWarning: 'This device will forget your entry. To enter again you need the link and a free place.', erase: 'Forget', cancel: 'Cancel',
+    status: { connecting: 'Connecting…', connected: 'Connected', reconnecting: 'The owner’s computer is offline, trying again', full: 'No places left', expired: 'The link has expired or access is closed', revoked: 'The owner closed your access', left: 'You left', elsewhere: 'The conversation is open in another tab' },
+    reconnectingHint: 'If this lasts, access may already be closed: ask the owner.',
+    help: { full: 'Everyone the owner expected has already entered by this link. Ask for one more place.', expired: 'Ask the owner for a new link.', revoked: 'If this is a mistake, write to the owner.', left: 'This device remembers you: you can come back without a name.', elsewhere: 'The conversation is open in one tab at a time.' },
+    none: 'Open the full link', noneHelp: 'Copy the whole link from the owner’s message. If it does not open, ask for a new one.',
+    storage: 'This browser does not let the page save data', storageHelp: 'Leave private mode or allow this site to save data, then open the link again.',
+    forgotten: 'This device is forgotten', forgottenHelp: 'Open the link again to enter. You will need a free place.',
   },
 };
-const missing: GuestConnectionState = { status: 'unavailable', browser: false };
+type Copy = (typeof words)['en'];
+const starting: GuestConnectionState = { status: 'connecting', browser: false };
 const emptySubscribe = () => () => {};
-const missingState = () => missing;
-export function GuestPage({ adapter, language: initialLanguage = 'en', entryStatus, renderBrowser }: {
-  adapter?: GuestAdapter;
+const startingState = () => starting;
+
+function Forget({ copy, onForget }: { copy: Copy; onForget: () => void }): JSX.Element {
+  const [asked, setAsked] = useState(false);
+  if (!asked) return <Button className="guest-action" variant="ghost" size="sm" onClick={() => setAsked(true)}><Trash2 size={14} aria-hidden="true" />{copy.forget}</Button>;
+  return <div role="group" aria-label={copy.forget} className="guest-confirm">
+    <p>{copy.forgetWarning}</p>
+    <Button variant="destructive" size="sm" onClick={onForget}>{copy.erase}</Button>
+    <Button variant="outline" size="sm" autoFocus onClick={() => setAsked(false)}>{copy.cancel}</Button>
+  </div>;
+}
+
+export function GuestPage({ door, language: initialLanguage = 'en', renderBrowser }: {
+  door: GuestDoor;
   language?: 'ru' | 'en';
-  entryStatus?: 'expired' | 'unavailable';
   renderBrowser?: (props: GuestBrowserSlotProps) => ReactNode;
 }): JSX.Element {
   const [language, setLanguage] = useState(initialLanguage);
@@ -59,28 +69,30 @@ export function GuestPage({ adapter, language: initialLanguage = 'en', entryStat
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [preferredChatWidth, setChatWidth] = useState(400);
   const chatRef = useRef<HTMLElement>(null);
-  const maxChatWidth = Math.max(280, viewportWidth - 400);
-  const chatWidth = Math.min(preferredChatWidth, maxChatWidth);
-  const [pageVisible, setPageVisible] = useState(() => !document.hidden);
   const [panel, setPanel] = useState<'chat' | 'browser'>('chat');
+  const [pageVisible, setPageVisible] = useState(() => !document.hidden);
   const [draftAttachments, setDraftAttachments] = useState<readonly GuestDraftAttachment[]>([]);
-  const state = useSyncExternalStore(adapter?.subscribeState ?? emptySubscribe, adapter?.getState ?? missingState);
-  const exchange = useMemo(() => adapter ? (message: GuestClientMessage) => adapter.exchange(message) : undefined, [adapter, state.connectionId]);
+  const [adapter, setAdapter] = useState<GuestAdapter | null>(null);
+  const [name, setName] = useState('');
+  const [forgotten, setForgotten] = useState(false);
   const [hasConnected, setHasConnected] = useState(false);
-  const [entered, setEntered] = useState(false);
-  const status: GuestStatus = adapter ? state.status : entryStatus ?? 'unavailable';
-  const terminal = ['revoked', 'expired', 'unavailable', 'left'].includes(status);
-  const active = entered || !['ready', 'connecting'].includes(status);
-  const compact = !terminal;
+  const [hasBrowser, setHasBrowser] = useState(false);
+  const state = useSyncExternalStore(adapter?.subscribeState ?? emptySubscribe, adapter?.getState ?? startingState);
+  const exchange = useMemo(() => adapter ? (message: GuestClientMessage) => adapter.exchange(message) : undefined, [adapter]);
   const copy = words[language];
-  useEffect(() => { if (status === 'connected') setHasConnected(true); }, [status]);
-  const statusRef = useRef<HTMLElement | null>(null);
-  useEffect(() => { if (entered) statusRef.current?.focus(); }, [entered]);
-  const previousTerminal = useRef(terminal);
+  const { status } = state;
+  // A person with a key goes in at once.
+  useEffect(() => { if (door.name !== null) setAdapter(door.open(door.name)); }, [door]);
+  useEffect(() => { void adapter?.connect(); }, [adapter]);
+  const screen = door.kind !== 'link' ? door.kind : forgotten ? 'forgotten' : !adapter && door.name === null ? 'join'
+    : status === 'connecting' || status === 'connected' || status === 'reconnecting' ? 'chat' : status;
   useEffect(() => {
-    if (terminal) { setDraftAttachments([]); if (!previousTerminal.current) statusRef.current?.focus(); }
-    previousTerminal.current = terminal;
-  }, [terminal]);
+    if (status === 'connected') { setHasConnected(true); setHasBrowser(state.browser); }
+  }, [status, state.browser]);
+  // A lost connection keeps the conversation on the screen; an end takes it away.
+  useEffect(() => {
+    if (screen !== 'chat') { setHasConnected(false); setHasBrowser(false); setDraftAttachments([]); setPanel('chat'); }
+  }, [screen]);
   useEffect(() => {
     const media = window.matchMedia?.('(min-width: 800px)');
     const resize = () => setWide(media?.matches ?? false);
@@ -101,41 +113,77 @@ export function GuestPage({ adapter, language: initialLanguage = 'en', entryStat
     apply(); media?.addEventListener('change', apply);
     return () => media?.removeEventListener('change', apply);
   }, [theme]);
-  const connectionStatus = !terminal && <p className={`guest-status guest-status-${status}`} role="status" aria-live="polite" tabIndex={-1} ref={node => { statusRef.current = node; }}>{copy.status[status]}</p>;
-  const preferences = <div className="guest-preferences">
-    <label><span>{copy.language}</span><select aria-label={copy.language} value={language} onChange={event => setLanguage(event.target.value as 'ru' | 'en')}><option value="ru">Русский</option><option value="en">English</option></select></label>
-    <label><span>{copy.theme}</span><select aria-label={copy.theme} value={theme} onChange={event => setTheme(event.target.value)}><option value="system">{copy.system}</option><option value="light">{copy.light}</option><option value="dark">{copy.dark}</option></select></label>
-    {active && compact && <aside className="guest-disclosure"><strong>{copy.computer}</strong><span>{copy.ownerVisibility}</span><span>{copy.recipients}</span></aside>}
-    {adapter && !terminal && <Button className="guest-leave" variant="outline" size="sm" onClick={() => adapter.leave()}><LogOut size={14} aria-hidden="true" />{active ? copy.leave : copy.forget}</Button>}
-  </div>;
+
+  const forget = () => { door.forget(); setAdapter(null); setForgotten(true); };
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, [screen]);
+  const maxChatWidth = Math.max(280, viewportWidth - 400);
+  const chatWidth = Math.min(preferredChatWidth, maxChatWidth);
+  const split = hasBrowser && wide;
+  const notice = (title: string, help: string, actions?: ReactNode) => <main className="guest-welcome">
+    <h1 tabIndex={-1} ref={heading}>{title}</h1>
+    <p>{help}</p>
+    {actions && <div className="guest-actions">{actions}</div>}
+  </main>;
+
   return <div className="guest-page" data-theme={theme} lang={language}>
-    <header className={`guest-header${compact ? ' guest-header-active' : ''}`}>
-      <div className="guest-brand"><img className="guest-mark" src={parleyMark} alt="" /><div><strong>Parley</strong>{compact ? connectionStatus : <span>{copy.title}</span>}</div></div>
-      {compact ? <details className="guest-details" onKeyDown={event => {
+    <header className="guest-header">
+      <div className="guest-brand"><img className="guest-mark" src={parleyMark} alt="" /><strong>Parley</strong>
+        {screen === 'chat' && status !== 'reconnecting' && <p className={`guest-status guest-status-${status}`} role="status">{copy.status[status]}</p>}
+      </div>
+      <details className="guest-details" onKeyDown={event => {
         if (event.key === 'Escape') { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); event.stopPropagation(); }
-      }}><summary className={BROWSER_ICON_BUTTON} aria-label={copy.details} title={copy.details}><Settings2 size={16} aria-hidden="true" /><span className="sr-only">{copy.details}</span></summary>{preferences}</details> : preferences}
+      }}>
+        <summary className={BROWSER_ICON_BUTTON} aria-label={copy.details} title={copy.details}><Settings2 size={16} aria-hidden="true" /></summary>
+        <div className="guest-preferences">
+          <label><span>{copy.language}</span><select aria-label={copy.language} value={language} onChange={event => setLanguage(event.target.value as 'ru' | 'en')}><option value="ru">Русский</option><option value="en">English</option></select></label>
+          <label><span>{copy.theme}</span><select aria-label={copy.theme} value={theme} onChange={event => setTheme(event.target.value)}><option value="system">{copy.system}</option><option value="light">{copy.light}</option><option value="dark">{copy.dark}</option></select></label>
+          {screen === 'chat' && <>
+            {state.name !== undefined && <p className="guest-note">{copy.signedAs}: <strong>{state.name}</strong></p>}
+            {hasBrowser && <p className="guest-note">{copy.browserSeen}</p>}
+            {adapter && <Button className="guest-action" variant="outline" size="sm" onClick={() => adapter.leave()}><LogOut size={14} aria-hidden="true" />{copy.leave}</Button>}
+            <Forget copy={copy} onForget={forget} />
+          </>}
+        </div>
+      </details>
     </header>
-    {!compact && connectionStatus}
-    {terminal ? <main className="guest-welcome"><h1 role="status" aria-live="polite" tabIndex={-1} ref={node => { statusRef.current = node; }}>{copy.status[status]}</h1><p>{adapter ? copy.closed : copy.invalid}</p></main>
-      : !active ? <main className="guest-welcome">
-        <h1>{copy.introduction}</h1>
-        <aside className="guest-entry-disclosure"><p><Monitor size={16} aria-hidden="true" />{copy.computer}</p><p><Eye size={16} aria-hidden="true" />{copy.ownerVisibility}</p><p><Users size={16} aria-hidden="true" />{copy.recipients}</p></aside><p className="guest-consent">{copy.consent}</p>
-        <Button className="guest-enter" autoFocus disabled={status === 'connecting'} onClick={() => { setEntered(true); void adapter?.connect(); }}>{copy.enter}</Button>
-      </main> : <>
-        <nav className="guest-tabs" aria-label={copy.title} hidden={wide}>
+    {screen === 'none' ? notice(copy.none, copy.noneHelp)
+      : screen === 'storage' ? notice(copy.storage, copy.storageHelp)
+      : screen === 'forgotten' ? notice(copy.forgotten, copy.forgottenHelp)
+      : screen === 'join' ? <main className="guest-welcome">
+        <h1>{copy.invited}</h1>
+        <form className="guest-join" onSubmit={event => {
+          event.preventDefault();
+          if (name.trim()) setAdapter(door.open(name.trim()));
+        }}>
+          <label htmlFor="guest-name">{copy.yourName}</label>
+          <input id="guest-name" autoFocus autoComplete="nickname" maxLength={64} value={name} onChange={event => setName(event.target.value)} />
+          <Button type="submit" disabled={!name.trim()}>{copy.enter}</Button>
+        </form>
+        <p className="guest-note">{copy.seen}</p>
+      </main>
+      : screen === 'chat' ? <>
+        {status === 'reconnecting' && <div role="status" className="guest-offline"><strong>{copy.status.reconnecting}</strong><span>{copy.reconnectingHint}</span></div>}
+        {hasBrowser && !wide && <nav className="guest-tabs" aria-label={copy.title}>
           <button type="button" aria-pressed={panel === 'chat'} onClick={() => setPanel('chat')}><MessageSquare size={14} aria-hidden="true" />{copy.chat}</button>
           <button type="button" aria-pressed={panel === 'browser'} onClick={() => setPanel('browser')}><Globe size={14} aria-hidden="true" />{copy.browser}</button>
-        </nav>
-        <main className="guest-workspace" data-panel={panel}>
-          <section ref={chatRef} className="guest-chat guest-panel" aria-label={copy.chat} style={wide ? { width: chatWidth } : undefined}>
-            {exchange && (hasConnected || status === 'connected') ? <GuestConversation exchange={exchange} language={language} author="guest" visible={pageVisible && (wide || panel === 'chat')} disabled={status !== 'connected'} draftAttachments={draftAttachments} onDraftConsumed={() => setDraftAttachments([])} /> : <p className="guest-pending">{copy.status[status]}</p>}
+        </nav>}
+        <main className="guest-workspace" data-panel={hasBrowser ? panel : 'chat'} data-browser={hasBrowser}>
+          <section ref={chatRef} className="guest-chat guest-panel" aria-label={copy.chat} style={split ? { width: chatWidth } : undefined}>
+            {exchange && hasConnected ? <LinkChat exchange={exchange} language={language} rights={state.rights ?? 'view'} connected={status === 'connected'} connectionId={state.connectionId ?? 0}
+              visible={wide || panel === 'chat'} draftAttachments={draftAttachments} onDraftConsumed={() => setDraftAttachments([])} />
+              : status === 'connecting' ? <p className="guest-pending">{copy.status.connecting}</p> : null}
           </section>
-          {wide && <Resizer side="left" width={chatWidth} min={280} max={maxChatWidth} target={chatRef} onCommit={setChatWidth} />}
-          <section className="guest-browser guest-panel" aria-label={copy.browser}>
-            {adapter && renderBrowser ? renderBrowser({ adapter, language, visible: (wide || panel === 'browser') && pageVisible && status === 'connected', onDraftAttachments: attachments => { setDraftAttachments(previous => [...previous, ...attachments]); setPanel('chat'); } })
-              : <div className="guest-browser-empty"><Globe size={32} aria-hidden="true" /><p>{state.browser ? copy.browserWaiting : copy.noBrowser}</p></div>}
-          </section>
+          {split && <Resizer side="left" width={chatWidth} min={280} max={maxChatWidth} target={chatRef} onCommit={setChatWidth} />}
+          {hasBrowser && adapter && renderBrowser && <section className="guest-browser guest-panel" aria-label={copy.browser}>
+            {renderBrowser({ adapter, language, visible: (wide || panel === 'browser') && pageVisible && status === 'connected', onDraftAttachments: attachments => { setDraftAttachments(previous => [...previous, ...attachments]); setPanel('chat'); } })}
+          </section>}
         </main>
-      </>}
+      </>
+      : notice(copy.status[screen], copy.help[screen], <>
+        {screen === 'full' && <Button onClick={() => void adapter?.connect()}>{copy.retry}</Button>}
+        {screen === 'elsewhere' && <Button onClick={() => void adapter?.connect()}>{copy.here}</Button>}
+        {screen === 'left' && <><Button onClick={() => void adapter?.connect()}>{copy.back}</Button><Forget copy={copy} onForget={forget} /></>}
+      </>)}
   </div>;
 }

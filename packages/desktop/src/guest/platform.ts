@@ -1,17 +1,19 @@
 import {
-  connectGuest, consumeGuestInvitation,
-  type AppState, type GuestBrowserFrame, type GuestChannel, type GuestClientMessage, type GuestInvitation,
-  type GuestKeyStore, type GuestLocation, type GuestRecord, type GuestServerMessage,
-  type GuestStorage, type NetworkState, type Platform, type Subscribable, type WebSocketLike,
+  connectLink, consumeLink, createLinkStore, GuestError,
+  type AppState, type GuestBrowserFrame, type GuestChannel, type GuestClientMessage, type GuestLocation, type GuestServerMessage,
+  type GuestStorage, type LinkInvitation, type LinkRecord, type LinkStore, type NetworkState, type Platform, type Subscribable, type WebSocketLike,
 } from '@parley/remote-client/guest';
-import { b64urlDecode, guestExpirySchema, guestBrowserFramePayloadSchema, guestClientMessageSchema, guestServerMessageSchema } from '@parley/protocol/remote';
+import { guestBrowserFramePayloadSchema, guestClientMessageSchema, guestServerMessageSchema } from '@parley/protocol/remote';
 
-export type GuestStatus = 'ready' | 'connecting' | 'preparing' | 'connected' | 'reconnecting' | 'revoked' | 'expired' | 'unavailable' | 'left';
+export type GuestStatus = 'connecting' | 'connected' | 'reconnecting' | 'full' | 'expired' | 'revoked' | 'left' | 'elsewhere';
 export interface GuestConnectionState {
   status: GuestStatus;
   browser: boolean;
   connectionId?: number;
   extendedInput?: boolean;
+  rights?: 'write' | 'view';
+  /** As the owner sees this person. */
+  name?: string;
 }
 export interface GuestFramePayload { frame: GuestBrowserFrame; payload: Uint8Array; }
 export interface GuestAdapter {
@@ -21,6 +23,7 @@ export interface GuestAdapter {
   subscribeFrame(listener: (frame: GuestFramePayload) => void): () => void;
   getState(): GuestConnectionState;
   subscribeState(listener: () => void): () => void;
+  /** The person asks: the conversation also moves here from another tab of this browser. */
   connect(): Promise<void>;
   dispose(): void;
   leave(): void;
@@ -38,7 +41,7 @@ function browserValue<T>(get: () => T, target: EventTarget, events: readonly str
 }
 export function createBrowserPlatform(): Platform {
   return {
-    // Guest credentials use GuestKeyStore. Phone storage is deliberately unavailable.
+    // Guest credentials use the link store. Phone storage is deliberately unavailable.
     keyStore: { list: async () => [], put: async () => { throw new Error('guest only'); }, remove: async () => { throw new Error('guest only'); } },
     openSocket: url => {
       if (new URL(url).protocol !== 'wss:') throw new Error('secure guest transport required');
@@ -53,44 +56,13 @@ export function createBrowserPlatform(): Platform {
     allowLocalRelay: false,
   };
 }
-export class GuestEntryError extends Error {
-  constructor(readonly status: 'expired' | 'unavailable') { super('guest invitation unavailable'); }
-}
-export const guestReturnKey = (origin: string) => `parley-guest/return:${origin}`;
-/** Consume the fragment before the first await and retain only an opaque return pointer. */
-export async function readGuestEntry(location: GuestLocation, storage: GuestStorage, store: GuestKeyStore, now: number): Promise<GuestInvitation | GuestRecord | null> {
-  const fragment = new URL(location.href).hash;
-  if (fragment) {
-    let invitation: GuestInvitation;
-    try { invitation = consumeGuestInvitation(location, location.origin, now); }
-    catch {
-      // Display only: failed admission never returns credentials or opens the network.
-      let expired = false;
-      try {
-        if (fragment.length <= 8192) {
-          const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(b64urlDecode(fragment.slice(1)))) as { expiresAt?: unknown } | null;
-          const expiry = guestExpirySchema.safeParse(value?.expiresAt);
-          expired = expiry.success && expiry.data <= now;
-        }
-      } catch { /* Malformed invitations use the generic unavailable state. */ }
-      throw new GuestEntryError(expired ? 'expired' : 'unavailable');
-    }
-    storage.setItem(guestReturnKey(location.origin), invitation.routeId);
-    return invitation;
-  }
-  if (location.href !== `${location.origin}/` || !location.origin.startsWith('https://')) return null;
-  const route = storage.getItem(guestReturnKey(location.origin));
-  return route === null ? null : store.get(route);
-}
 
 function matches(request: GuestClientMessage, response: GuestServerMessage): boolean {
   if (response.type === 'guest.error') return true;
   switch (request.type) {
     case 'guest.hello': return response.type === 'guest.capabilities';
-    case 'guest.enter': return response.type === 'guest.bound';
-    case 'guest.resume': case 'chat.history': return response.type === 'chat.history';
+    case 'link.feed': return response.type === 'link.feed';
     case 'chat.send': return (response.type === 'chat.ack' || response.type === 'chat.rejected') && response.clientMsgId === request.clientMsgId;
-    case 'attachment.get': return response.type === 'attachment.chunk' && response.attachmentId === request.attachmentId && response.index === (request.index ?? 0);
     case 'attachment.start': case 'attachment.chunk': case 'attachment.complete': case 'attachment.cancel':
       return response.type === 'attachment.ack' && response.attachmentId === request.attachmentId
         && (request.type !== 'attachment.chunk' || response.index === request.index + 1);
@@ -98,47 +70,29 @@ function matches(request: GuestClientMessage, response: GuestServerMessage): boo
   }
 }
 
-function isExtendedHistory(request: GuestClientMessage): request is Extract<GuestClientMessage, { type: 'chat.history' }> {
-  return request.type === 'chat.history' && (request.includePreview === true || request.includeAgent === true || request.includeParticipant === true);
-}
-
-function asksActivity(request: GuestClientMessage): boolean {
-  return request.type === 'chat.history' && request.includeActivity === true;
-}
-
 /** One transport reader; uncorrelated guest.error requires serial request/response operations. */
 export function createGuestAdapter(options: {
-  platform: Platform; store: GuestKeyStore; entry: GuestInvitation | GuestRecord; origin: string;
-  connect?: typeof connectGuest;
-  onForget?: () => void;
+  platform: Platform;
+  /** One connection by the link: the first entry and every return are the same. */
+  open: () => Promise<GuestChannel>;
+  /** The same channel name in every tab of this link; the tab that asked last has the conversation. */
+  tabs?: BroadcastChannel;
 }): GuestAdapter {
-  const { platform, store, origin } = options;
-  const { routeId, admissionId, generation, expiresAt } = options.entry;
-  let entry: GuestInvitation | GuestRecord | undefined = options.entry;
-  const connectClient = options.connect ?? connectGuest;
-  const onForget = options.onForget;
-  let extended: 'unknown' | 'supported' | 'unsupported' = 'unknown';
-  // The newest field has its own step: a Host from before it closes the channel on it and keeps the other extensions.
-  let activityUnsupported = false;
-  let activitySupported = false;
-  let state: GuestConnectionState = { status: 'ready', browser: false, extendedInput: false };
+  const { platform, open, tabs } = options;
+  let state: GuestConnectionState = { status: 'connecting', browser: false, connectionId: 0 };
   const events = new Set<(message: GuestServerMessage) => void>();
   const states = new Set<() => void>();
   const frames = new Set<(frame: GuestFramePayload) => void>();
   let channel: GuestChannel | undefined;
   let disposed = false;
-  let terminal = false;
   let epoch = 0;
+  let opening: number | undefined;
   let retry: unknown;
-  let preparation: unknown;
-  let expiry: unknown;
   let retryMs = 1000;
-  let connectionId = 0;
   let queue = Promise.resolve();
-  let connecting: Promise<void> | undefined;
   let pending: { request: GuestClientMessage; resolve: (message: GuestServerMessage) => void; reject: (error: Error) => void; timer: unknown } | undefined;
-  const setState = (status: GuestStatus, browser = state.browser) => {
-    state = { status, browser, connectionId, extendedInput: extended === 'supported' };
+  const set = (patch: Partial<GuestConnectionState>) => {
+    state = { ...state, ...patch };
     for (const listener of states) listener();
   };
   const rejectPending = () => {
@@ -147,53 +101,39 @@ export function createGuestAdapter(options: {
   };
   function stop() {
     epoch++;
-    platform.clearTimeout(retry); platform.clearTimeout(preparation);
+    platform.clearTimeout(retry);
     channel?.close(); channel = undefined;
     rejectPending();
   }
-  function finish(status: 'revoked' | 'expired' | 'unavailable' | 'left') {
-    if (terminal || disposed) return;
-    terminal = true; stop(); platform.clearTimeout(expiry);
-    void store.remove(routeId).catch(() => {});
-    try { onForget?.(); } catch { /* Storage may already be unavailable. */ }
-    entry = undefined;
-    events.clear(); frames.clear();
-    setState(status, false);
-    states.clear();
+  /** Ends without coming back by itself. */
+  function end(status: 'full' | 'expired' | 'revoked' | 'left' | 'elsewhere') {
+    stop();
+    set({ status, browser: false });
   }
   function lost() {
-    if (disposed || terminal) return;
-    if (pending && asksActivity(pending.request) && !activitySupported) activityUnsupported = true;
-    else if (extended === 'unknown' && pending && isExtendedHistory(pending.request)) extended = 'unsupported';
+    if (disposed) return;
     stop();
-    if (expiresAt <= platform.now()) { finish('expired'); return; }
-    setState('reconnecting', false);
-    retry = platform.setTimeout(() => { void connect(); }, retryMs);
+    set({ status: 'reconnecting', browser: false });
+    retry = platform.setTimeout(() => { void start(); }, retryMs);
     retryMs = Math.min(retryMs * 2, 15000);
   }
   function request(message: GuestClientMessage): Promise<GuestServerMessage> {
     const parsed = guestClientMessageSchema.parse(message);
     const gen = epoch;
     const result = queue.then(() => new Promise<GuestServerMessage>((resolve, reject) => {
-      if (disposed || terminal || !channel || gen !== epoch) { reject(new Error('guest connection unavailable')); return; }
-      let outgoing: GuestClientMessage = parsed;
-      if (extended === 'unsupported' && parsed.type === 'chat.history' && isExtendedHistory(parsed)) {
-        outgoing = { type: 'chat.history', afterSeq: parsed.afterSeq, limit: parsed.limit };
-      } else if (activityUnsupported && parsed.type === 'chat.history') {
-        outgoing = { ...parsed };
-        delete outgoing.includeActivity;
-      }
-      pending = { request: outgoing, resolve, reject, timer: platform.setTimeout(lost, 15000) };
-      try { channel.sendMessage(outgoing); } catch { lost(); }
+      if (disposed || !channel || gen !== epoch) { reject(new Error('guest connection unavailable')); return; }
+      pending = { request: parsed, resolve, reject, timer: platform.setTimeout(lost, 15000) };
+      try { channel.sendMessage(parsed); } catch { lost(); }
     }));
     queue = result.then(() => {}, () => {});
     return result;
   }
+  const hello = () => request({ type: 'guest.hello', protocol: 1 });
   async function read(current: GuestChannel, gen: number) {
     try {
-      while (!disposed && !terminal && gen === epoch) {
+      while (!disposed && gen === epoch) {
         const bytes = await current.receive(2147483647);
-        if (disposed || terminal || gen !== epoch) return;
+        if (disposed || gen !== epoch) return;
         if (bytes[0] === 0) {
           if (!current.receiveFrame) throw new Error('guest binary transport unavailable');
           const frame = current.receiveFrame(bytes);
@@ -204,107 +144,149 @@ export function createGuestAdapter(options: {
           continue;
         }
         const message = guestServerMessageSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
-        if (message.type === 'guest.capabilities') setState(state.status, message.features.includes('browser'));
-        if (message.type === 'guest.state') {
-          if (message.admissionId !== admissionId || message.generation !== generation) throw new Error('guest generation mismatch');
-          if (message.state === 'revoked' || message.state === 'expired') { finish(message.state); return; }
-          if (message.state === 'replacement_required') { finish('unavailable'); return; }
+        if (message.type === 'guest.error' && (message.code === 'revoked' || message.code === 'expired')) { end(message.code); return; }
+        if (message.type === 'guest.capabilities') set({ browser: message.features.includes('browser') });
+        if (message.type === 'link.feed' && message.rights !== state.rights) {
+          set({ rights: message.rights });
+          // The browser is given by rights, and only a hello asks for it.
+          void hello().catch(() => {});
         }
-        if (message.type === 'guest.error' && (message.code === 'revoked' || message.code === 'expired')) { finish(message.code); return; }
         const waiting = pending;
         if (waiting && matches(waiting.request, message)) {
           pending = undefined; platform.clearTimeout(waiting.timer);
-          const refused = message.type === 'guest.error' && (message.code === 'bad_request' || message.code === 'unsupported_version');
-          const activity = asksActivity(waiting.request);
-          if (activity && message.type === 'chat.history') activitySupported = true;
-          if (activity && refused && !activitySupported) activityUnsupported = true;
-          else if (extended === 'unknown' && isExtendedHistory(waiting.request)) {
-            if (message.type === 'chat.history') { extended = 'supported'; setState(state.status); }
-            else if (refused) extended = 'unsupported';
-          }
           waiting.resolve(message);
         }
         for (const listener of events) listener(message);
       }
     } catch { if (gen === epoch) lost(); }
   }
-  async function enter() {
-    const bound = await request({ type: 'guest.enter' });
-    if (bound.type !== 'guest.bound' || bound.admissionId !== admissionId || bound.generation !== generation) throw new Error('guest unavailable');
-    if (bound.state === 'active') {
-      if (state.status === 'preparing') {
-        const capabilities = await request({ type: 'guest.hello', protocol: 1 });
-        if (capabilities.type !== 'guest.capabilities' || !capabilities.features.includes('chat')) throw new Error('guest unavailable');
-      }
-      retryMs = 1000; setState('connected');
-    }
-    else {
-      setState('preparing');
-      preparation = platform.setTimeout(() => {
-        const gen = epoch;
-        void enter().catch(() => { if (gen === epoch) lost(); });
-      }, 1000);
-    }
-  }
-  function connect(): Promise<void> {
-    if (disposed || terminal) return Promise.resolve();
-    if (connecting) return connecting;
-    if (channel) return Promise.resolve();
+  async function start(): Promise<void> {
+    if (disposed || channel || opening === epoch) return;
     platform.clearTimeout(retry);
-    if (expiresAt <= platform.now()) { finish('expired'); return Promise.resolve(); }
     const gen = ++epoch;
-    if (state.status !== 'reconnecting') setState('connecting');
-    connecting = (async () => {
-      try {
-        const saved = await store.get(routeId);
-        if (disposed || terminal || gen !== epoch) return;
-        if (saved) entry = saved;
-        const candidate = entry;
-        if (!candidate) return;
-        const opened = await connectClient(platform, store, candidate, origin);
-        if (disposed || terminal || gen !== epoch) {
-          opened.close();
-          if (terminal) await store.remove(routeId).catch(() => {});
-          return;
-        }
-        channel = opened;
-        connectionId++;
-        // The saved record replaces the one-use secret as soon as binding succeeds.
-        const record = await store.get(routeId);
-        if (disposed || terminal || gen !== epoch) { if (terminal) await store.remove(routeId).catch(() => {}); return; }
-        if (!record) throw new Error('guest binding not saved');
-        entry = record;
-        void read(opened, gen);
-        const capabilities = await request({ type: 'guest.hello', protocol: 1 });
-        if (capabilities.type !== 'guest.capabilities' || !capabilities.features.includes('chat')) throw new Error('guest unavailable');
-        setState(state.status, capabilities.features.includes('browser'));
-        await enter();
-      } catch {
-        if (terminal) await store.remove(routeId).catch(() => {});
-        if (gen === epoch) lost();
-      }
-      finally { connecting = undefined; }
-    })();
-    return connecting;
+    opening = gen;
+    if (state.status !== 'reconnecting') set({ status: 'connecting' });
+    try {
+      const opened = await open();
+      if (disposed || gen !== epoch) { opened.close(); return; }
+      channel = opened;
+      set({ connectionId: (state.connectionId ?? 0) + 1, rights: opened.rights, name: opened.name });
+      void read(opened, gen);
+      const capabilities = await hello();
+      if (capabilities.type !== 'guest.capabilities' || !capabilities.features.includes('chat')) throw new Error('guest unavailable');
+      retryMs = 1000;
+      set({ status: 'connected', extendedInput: true });
+    } catch (error) {
+      if (gen !== epoch) return;
+      const refused = error instanceof GuestError ? error.refused : undefined;
+      if (refused === 'full' || refused === 'expired' || refused === 'revoked') end(refused);
+      else lost();
+    }
   }
-  const armExpiry = () => {
-    const remaining = expiresAt - platform.now();
-    if (remaining <= 0) finish('expired');
-    else expiry = platform.setTimeout(armExpiry, Math.min(remaining, 2147483647));
+  /** When this tab asked last; a claim made before that, still on its way, takes nothing away. */
+  let claimed = 0;
+  if (tabs) tabs.onmessage = event => {
+    if (claimed > 0 && (event.data as number) > claimed && (state.status === 'connecting' || state.status === 'connected' || state.status === 'reconnecting')) end('elsewhere');
   };
-  armExpiry();
   return {
     exchange: request,
     send(message) {
-      if (!channel || state.status !== 'connected' || disposed || terminal) throw new Error('guest connection unavailable');
+      if (!channel || state.status !== 'connected' || disposed) throw new Error('guest connection unavailable');
       try { channel.sendMessage(guestClientMessageSchema.parse(message)); } catch (error) { lost(); throw error; }
     },
     subscribe(listener) { events.add(listener); return () => { events.delete(listener); }; },
     subscribeFrame(listener) { frames.add(listener); return () => { frames.delete(listener); }; },
     getState: () => state,
     subscribeState(listener) { states.add(listener); return () => { states.delete(listener); }; },
-    connect,
-    leave() { finish('left'); },
-    dispose() { disposed = true; stop(); entry = undefined; platform.clearTimeout(expiry); events.clear(); frames.clear(); states.clear(); },
+    connect() {
+      if (disposed) return Promise.resolve();
+      claimed = performance.timeOrigin + performance.now();
+      tabs?.postMessage(claimed);
+      retryMs = 1000;
+      return start();
+    },
+    leave() { if (!disposed) end('left'); },
+    dispose() {
+      disposed = true; stop();
+      if (tabs) { tabs.onmessage = null; tabs.close(); }
+      events.clear(); frames.clear(); states.clear();
+    },
+  };
+}
+
+export interface GuestDoor {
+  /** `none` — no usable link here; `storage` — this browser does not keep data. */
+  kind: 'link' | 'none' | 'storage';
+  /** The name this browser entered this link with: the page goes in without asking. */
+  name: string | null;
+  open(name: string): GuestAdapter;
+  /** Erases the key of this browser: a new entry is a new person and needs a free place. */
+  forget(): void;
+  close(): void;
+}
+
+const closedDoor = (kind: 'none' | 'storage'): GuestDoor => ({ kind, name: null, open: () => { throw new Error('no link'); }, forget() {}, close() {} });
+
+/** The secret leaves the address bar before anything else; without it the last link of this browser is opened. */
+export function readGuestDoor({ location, storage, platform, connect = connectLink }: {
+  location: GuestLocation;
+  /** A function: a browser that forbids storage throws already on access. */
+  storage: () => GuestStorage;
+  platform: Platform;
+  connect?: typeof connectLink;
+}): GuestDoor {
+  const { origin } = location;
+  let invitation: LinkInvitation | undefined;
+  if (new URL(location.href).hash) {
+    try { invitation = consumeLink(location, origin); } catch { return closedDoor('none'); }
+  } else if (location.href !== `${origin}/`) return closedDoor('none');
+  let values: GuestStorage;
+  let store: LinkStore;
+  let record: LinkRecord | null = null;
+  const lastKey = `parley-link/last:${origin}`;
+  try {
+    values = storage();
+    values.setItem('parley-link/probe', '1');
+    values.removeItem('parley-link/probe');
+    store = createLinkStore(values, origin);
+  } catch { return closedDoor('storage'); }
+  try {
+    const route = invitation?.routeId ?? values.getItem(lastKey);
+    if (route) record = store.get(route);
+  } catch { record = null; }
+  if (record && invitation && (record.linkId !== invitation.linkId || record.bridgeKey !== invitation.bridgeKey)) record = null;
+  const target = invitation ?? record;
+  if (!target) return closedDoor('none');
+  const { routeId } = target;
+  let adapter: GuestAdapter | undefined;
+  let forgotten = false;
+  const erase = () => {
+    try {
+      store.remove(routeId);
+      if (values.getItem(lastKey) === routeId) values.removeItem(lastKey);
+    } catch { /* Nothing is left to erase if the browser closed its storage. */ }
+  };
+  return {
+    kind: 'link',
+    name: record?.name ?? null,
+    open(name) {
+      adapter?.dispose();
+      forgotten = false;
+      adapter = createGuestAdapter({
+        platform,
+        ...(typeof BroadcastChannel === 'function' ? { tabs: new BroadcastChannel(`parley-link:${routeId}`) } : {}),
+        open: async () => {
+          try { return await connect(platform, store, target, name, origin); }
+          finally {
+            // The client saves the key in the middle of the entry, also after the person asked to be forgotten.
+            if (forgotten) erase();
+            else try { if (store.get(routeId)) values.setItem(lastKey, routeId); } catch { /* The next visit needs the full link. */ }
+          }
+        },
+      });
+      return adapter;
+    },
+    forget() { forgotten = true; adapter?.dispose(); erase(); },
+    close() { adapter?.dispose(); },
   };
 }
