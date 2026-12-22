@@ -40,7 +40,15 @@ beforeEach(async () => {
   await exec('git', ['-C', projectPath, 'add', 'note.txt']);
   await exec('git', ['-C', projectPath, '-c', 'user.name=Synthetic', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Synthetic base']);
   vi.stubEnv('PARLEY_HOME', path.join(root, 'home'));
-  vi.stubEnv('PARLEY_CLAUDE_BIN', process.execPath);
+  // Synthetic CLIs only: the tests must not depend on what the machine has installed.
+  for (const cli of ['CLAUDE', 'CODEX']) vi.stubEnv(`PARLEY_${cli}_BIN`, process.execPath);
+  // Grok is offered only after a version check and one ACP handshake, so its stub answers both.
+  const grok = path.join(root, 'grok');
+  await writeFile(grok, `#!${process.execPath}
+if (process.argv.includes('--version')) console.log('grok 1.0.97 (945b2101f8a1)');
+else process.stdin.once('data', () => console.log(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: 1 } })));
+`, { mode: 0o700 });
+  vi.stubEnv('PARLEY_GROK_BIN', grok);
   vi.stubEnv('PARLEY_SKILL_NAVIGATOR', '0');
   workId = (await createWork(projectPath, { title: 'Synthetic' })).work.id;
   host = { version: 'test', log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, broadcast: vi.fn(), busy: vi.fn(), onShutdown: vi.fn(), clients: () => [] } as unknown as HostContext;
