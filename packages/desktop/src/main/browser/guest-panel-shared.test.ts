@@ -169,6 +169,7 @@ type Desktop = Awaited<ReturnType<typeof desktop>>;
 async function expectDead(t: Desktop, panel: GuestPanel, pageId: string): Promise<void> {
   const before = t.list();
   const loaded = loads.length;
+  expect(panel.current()).toBe(false);
   expect(panel.pages()).toEqual([]);
   expect(panel.contents(pageId)).toBeNull();
   expect(panel.allows(MINE)).toBe(false);
@@ -318,6 +319,18 @@ describe('общий браузер по ссылке', () => {
     await expectDead(t, panel, theirs);
     await off(t, world);
     expect(t.list()).toEqual([MINE]);
+  });
+
+  it('ту же ссылку выключили и включили снова: прежняя панель уже не нынешняя, новая — нынешняя', async () => {
+    const world = { mark: null as string | null, host: null as string | null };
+    const t = await desktop(world);
+    await on(t, world, 'link-1');
+    const { panel } = await t.join();
+    expect(panel.current()).toBe(true);
+    await off(t, world);
+    await on(t, world, 'link-1');
+    expect(panel.current()).toBe(false);
+    expect((await t.join()).panel.current()).toBe(true);
   });
 
   it('правила клетки — константа и адреса, открытые после включения; прежние участнику закрыты', async () => {

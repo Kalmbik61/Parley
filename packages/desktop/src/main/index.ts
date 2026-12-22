@@ -1260,7 +1260,7 @@ if (!gotLock) {
         const lift = () => release().catch((error: unknown) => console.warn('[parley] failed to lift the guest network', error));
         try {
           const presenter = await createGuestPresenter({ ...options, panel: await service.panels.open(ref), mirror: createGuestScreencast({ inspector, tag: service.tag }), inspector });
-          return { command: presenter.command, dispose: async () => { try { await presenter.dispose(); } finally { await lift(); } } };
+          return { command: presenter.command, current: presenter.current, dispose: async () => { try { await presenter.dispose(); } finally { await lift(); } } };
         } catch (error) {
           await lift();
           throw error;

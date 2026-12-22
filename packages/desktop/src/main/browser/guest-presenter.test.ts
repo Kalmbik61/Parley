@@ -46,6 +46,7 @@ async function setup(signal?: AbortSignal, initial: string[] = [BROWSER.startUrl
     c.emit('did-start-navigation', { isMainFrame: true }); c.emit('did-navigate', {}, url); c.emit('dom-ready');
   };
   const panel = {
+    current: vi.fn(() => true),
     pages: vi.fn(() => [...infos.values()].map(info => ({ ...info }))),
     contents: vi.fn((id: string) => (contents.get(id) ?? null) as unknown as WebContents | null),
     revive: vi.fn(async (id: string) => { contents.set(id, makeContents(infos.get(id)!.url)); changed(); }),
@@ -168,6 +169,13 @@ describe('guest presenter', () => {
     if (mode === 'revoke') t.verify.mockResolvedValue(false);
     finish({}); await move;
     expect(t.events.some(e => e.type === 'browser.moved')).toBe(false);
+  });
+
+  it('tells whether its panel is still current', async () => {
+    const t = await setup();
+    expect(t.presenter.current()).toBe(true);
+    t.panel.current.mockReturnValue(false);
+    expect(t.presenter.current()).toBe(false);
   });
 
   it('rejects stale geometry and foreign pages before Host or CDP', async () => {

@@ -36,6 +36,8 @@ export interface GuestPanelListener {
 }
 
 export interface GuestPanel {
+  /** Профиль, с которым панель открыта, всё ещё нынешний. Нет — она уже ничего не отдаст: участнику нужна новая. */
+  current(): boolean;
   pages(): GuestPanelPage[];
   /** Живой гость страницы в профиле этой сессии; иначе `null` — чужой профиль участнику не показывается. */
   contents(pageId: string): WebContents | null;
@@ -103,6 +105,7 @@ export function createGuestPanels(deps: {
       const missing: HumanResult = { ok: false, reason: 'unknown' };
 
       return {
+        current,
         pages: () =>
           stored().map((page) => {
             const state = pages.stateOf(workKey, page.id);
