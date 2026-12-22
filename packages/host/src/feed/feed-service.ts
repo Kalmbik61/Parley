@@ -181,6 +181,8 @@ const INTERRUPT_TAIL_BYTES = 64 * 1024;
  * ответом Claude Code пишет сразу, и её успевает поймать `checkInterrupts`.
  */
 export const INTERRUPT_GRACE_MS = 1_500;
+/** Further looks into the journal for the interrupt record of a guest, a grace apart. */
+const JOURNAL_RECHECKS = 2;
 const ESC = '\x1b';
 const BACKSPACE = '\x7f';
 /** Приглашение поля ввода Claude Code на экране: за ним — набранный текст. */
@@ -241,8 +243,8 @@ export interface FeedServiceOptions {
   /** The journal of a native Grok TUI shows a running turn that was not stopped yet: only then Ctrl+C goes, once per turn. */
   grokInterrupt?: (ref: SessionRef) => boolean;
   /**
-   * A running turn was closed as interrupted: the last prompt of the feed, and whether the screen shows it back in the
-   * input field (the CLI is at its composer for sure; a journal record alone says nothing about now).
+   * A running turn was closed as interrupted: the last prompt of the feed, and whether it is proven that the CLI is back at
+   * its composer (the screen shows the prompt back in the input field, or the journal of a guest says «interrupted»).
    */
   turnInterrupted?(ref: SessionRef, prompt: string, returned: boolean): void;
   kimiBlocksChat?: (ref: SessionRef) => boolean;
@@ -2648,6 +2650,42 @@ export function createFeedService(
     }
     // After the erase: what waits for this round must not type before the field is clean.
     options.turnInterrupted?.(feed.ref, prompt.text, returned);
+    // Stopped amid its answer: the field stays empty and only the journal says so.
+    if (!returned && handle.guest === true && state.turnStartedAt !== null) {
+      void proveByJournal(feed, feed.state, state.turnStartedAt, prompt.text, pid, JOURNAL_RECHECKS);
+    }
+  }
+
+  /** The time of the latest interrupt record of the session journal; `null` — none, or the file may not be read. */
+  function lastInterrupt(records: readonly RawRecord[]): string | null {
+    return records.map(interruptedAt).filter((time): time is string => time !== null).sort().at(-1) ?? null;
+  }
+
+  /**
+   * The journal of the running guest says the turn begun at `started` was interrupted: as good a proof as the screen. Read
+   * through `readTail`, so only inside the history roots and the watched own-sandbox roots. `closed` — the feed as the
+   * close left it: any later event means the agent is at work, and nothing is proven.
+   */
+  async function proveByJournal(feed: SessionFeed, closed: FeedState, started: string, prompt: string, pid: number, rechecks: number): Promise<void> {
+    const file = deps.activity.logFile(feed.ref) ?? feed.transcriptPath;
+    const records = file === null ? null : await readTail(file);
+    if (stopped || feed.state !== closed || feeds.get(refKey(feed.ref)) !== feed) return;
+    const latest = records === null ? null : lastInterrupt(records);
+    if (latest !== null && latest > started) return restProven(feed, prompt, pid);
+    if (rechecks === 0) return;
+    const timer = setTimeout(() => {
+      interruptTimers.delete(timer);
+      void proveByJournal(feed, closed, started, prompt, pid, rechecks - 1);
+    }, interruptGraceMs);
+    interruptTimers.add(timer);
+  }
+
+  /** A guest CLI proven back at its composer. A draft of the owner keeps the field theirs: the round closes, no mark. */
+  function restProven(feed: SessionFeed, prompt: string, pid: number): void {
+    const handle = deps.pty.get(feed.ref);
+    if (handle?.guest !== true || handle.pid !== pid) return;
+    if (!handle.hasDraft()) interruptRests.set(refKey(feed.ref), pid);
+    options.turnInterrupted?.(feed.ref, prompt, true);
   }
 
   /** A guest terminal takes input only through the guest capability. */
@@ -2996,15 +3034,12 @@ export function createFeedService(
               changes: retries,
             });
           }
-          const latest = records
-            .map(interruptedAt)
-            .filter((time): time is string => time !== null)
-            .sort()
-            .at(-1);
-          if (latest === undefined || latest <= started) continue;
+          const latest = lastInterrupt(records);
+          if (latest === null || latest <= started) continue;
           const prompt = feed.state.items.findLast((item) => item.kind === 'prompt');
           commit(feed, closeFeedTurn(feed.state, at(), { interrupted: true }));
-          if (prompt?.kind === 'prompt') options.turnInterrupted?.(feed.ref, prompt.text, false);
+          const pid = deps.pty.get(feed.ref)?.pid;
+          if (prompt?.kind === 'prompt' && pid !== undefined) restProven(feed, prompt.text, pid);
         }
       }
     } finally {

@@ -123,25 +123,78 @@ it('types nothing while a swallowed Stop leaves the agent at work, and finishes 
   expect(delivery(send.mock.calls[1]![1].id)).toBe('submitted');
 });
 
-it('waits for the rest of the agent when only the journal says the turn was interrupted', async () => {
-  await setup();
+const record = (offsetMs: number) => `${JSON.stringify({ type: 'user', timestamp: new Date(Date.now() + offsetMs).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } })}\n`;
+const answering = () => fakes.setScreen(['⏺ Started answering', '❯ ']);
+
+/** A Stop amid the answer of a sandboxed guest: nothing comes back to the field and no hook follows. */
+async function stoppedAnswer(provider = 'claude', trusted = false) {
+  await setup(provider, trusted);
   const author = guest('One', keys[0]!);
   await ask(author, 'first'); await ask(author, 'second');
   const first = await received(0);
+  answering();
+  return first;
+}
+
+it.each([['before the grace', false], ['after the first look', true]])('closes the round by the journal record written %s, though nobody watches the file', async (_name, late) => {
+  const first = await stoppedAnswer();
   const journal = path.join(root, 'journal.jsonl');
-  await writeFile(journal, `${JSON.stringify({ type: 'user', timestamp: new Date(Date.now() + 1000).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } })}\n`);
+  await writeFile(journal, '');
+  fakes.setLogFile(journal);
+  if (!late) await writeFile(journal, record(1000));
+  feed.interrupt(ref, local);
+  if (late) {
+    await vi.waitFor(async () => expect((await feed.snapshot(ref)).items.at(-1)).toMatchObject({ kind: 'turn', interrupted: true }));
+    expect(delivery(first.id)).toBe('submitted');
+    await writeFile(journal, record(1000));
+  }
+  await vi.waitFor(() => expect(delivery(first.id)).toBe('interrupted'));
+  expect(feed.restsAfterInterrupt(ref)).toBe(true);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  // The field was empty: nothing to erase.
+  expect(fakes.writes).toEqual(['\x1b']);
+});
+
+it('closes the round as soon as the watched journal tells of the interrupt', async () => {
+  const first = await stoppedAnswer();
+  const journal = path.join(root, 'journal.jsonl');
+  await writeFile(journal, record(1000));
   fakes.setLogFile(journal);
   fakes.emitLog();
-  await settled();
-  expect(delivery(first.id)).toBe('submitted');
-  // A turn gone quiet is not a rest.
-  activity = { activity: 'idle', quietTurn: true };
-  conversation.onReady(ref);
-  expect(delivery(first.id)).toBe('submitted');
-  activity = { activity: 'unseen' };
-  conversation.onReady(ref);
-  expect(delivery(first.id)).toBe('interrupted');
+  await vi.waitFor(() => expect(delivery(first.id)).toBe('interrupted'));
+  expect(feed.restsAfterInterrupt(ref)).toBe(true);
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+});
+
+it.each(['no record', 'an older record', 'a file outside the roots'])('proves nothing by %s while the agent is still working', async name => {
+  const first = await stoppedAnswer();
+  const outside = await mkdtemp(path.join(tmpdir(), 'guest-outside-'));
+  const file = path.join(name === 'a file outside the roots' ? outside : root, 'journal.jsonl');
+  await writeFile(file, name === 'no record' ? '' : record(name === 'an older record' ? -60_000 : 1000));
+  // The hook path of a session outside the sandbox; a sandboxed one has it stripped by the receiver.
+  feed.onHook(hookRequest({ session_id: 'synthetic', hook_event_name: 'Notification', notification_type: 'auth_success', transcript_path: file }, ref));
+  feed.interrupt(ref, local);
+  await settled();
+  conversation.onReady(ref);
+  expect(delivery(first.id)).toBe('submitted');
+  expect(feed.restsAfterInterrupt(ref)).toBe(false);
+  expect(send).toHaveBeenCalledTimes(1);
+  await rm(outside, { recursive: true, force: true });
+});
+
+it.each(['a later event', 'a draft'])('marks no rest after %s, record or not', async name => {
+  const first = await stoppedAnswer();
+  const journal = path.join(root, 'journal.jsonl');
+  await writeFile(journal, '');
+  fakes.setLogFile(journal);
+  if (name === 'a draft') fakes.setProcess({ pid: 1, draft: true });
+  feed.interrupt(ref, local);
+  await vi.waitFor(async () => expect((await feed.snapshot(ref)).items.at(-1)).toMatchObject({ kind: 'turn', interrupted: true }));
+  if (name === 'a later event') hooks({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'synthetic', tool_input: {} });
+  await writeFile(journal, record(1000));
+  await settled();
+  expect(feed.restsAfterInterrupt(ref)).toBe(false);
+  expect(delivery(first.id)).toBe(name === 'a draft' ? 'interrupted' : 'submitted');
 });
 
 it('leaves the answer of a late Stop out and keeps the next round whole', async () => {
