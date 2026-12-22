@@ -43,6 +43,8 @@ export interface LinkQueueOptions {
   /** Starts the agent of a stopped session; rejects when it could not. */
   resume(ref: SessionRef): Promise<void>;
   materials(link: ShareLink, message: LinkMessage): GuestAttachmentLocator[];
+  /** Remote access is on and still the one the link was made under; `false` also while that cannot be read. */
+  reachable(link: ShareLink): boolean;
   log: Log;
 }
 
@@ -140,7 +142,7 @@ export function createLinkQueue(options: LinkQueueOptions) {
     const proceed = (): boolean => {
       // Called from a timer of the sender, where a throw would reach nobody.
       try {
-        const allowed = linkMessageAllowed(id);
+        const allowed = options.reachable(link) && linkMessageAllowed(id);
         revoked = !allowed;
         return allowed;
       } catch (error) { warn('Session link check failed', slot.ref, error); return false; }
@@ -181,6 +183,8 @@ export function createLinkQueue(options: LinkQueueOptions) {
       slot.starting = false;
       return null;
     }
+    // `access.ts` ends the link of a remote access turned off a moment later; nothing is started or typed until then.
+    if (!options.reachable(waiting.link)) return LINK_QUEUE_POLL_MS;
     // Without a process there is no turn to wait for, and the activity is that of the one gone.
     if (options.process(slot.ref) === undefined) return start(slot, waiting.message.id);
     slot.starting = false;
@@ -190,6 +194,7 @@ export function createLinkQueue(options: LinkQueueOptions) {
     const process = options.process(slot.ref);
     if (stopped || next === undefined) return null;
     if (process === undefined) return 0;
+    if (!options.reachable(next.link)) return LINK_QUEUE_POLL_MS;
     const sent = slot.sent;
     if (sent !== undefined) {
       const arrived = [...feed?.items.values() ?? []].some(item => item.kind === 'prompt' && parseGuestTurn(item.text)?.id === sent.id);

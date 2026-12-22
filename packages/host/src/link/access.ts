@@ -122,8 +122,9 @@ export function createLinkAccess(options: LinkAccessOptions = {}) {
   const create = async ({ ref, browser, ...input }: LinkOwnerParams<'link.create'>) => {
     const accessEpoch = remoteAccessEpoch(home);
     if (bridge === undefined || relay !== 'ready' || typeof accessEpoch !== 'string') throw conflict(relay === 'unsupported' ? 'unsupported_version' : 'unavailable');
-    if (listSessionLinks().length >= RELAY_ROUTES) throw conflict('link_limit');
     const previous = findSessionLink(ref);
+    // A replaced link gives its place back.
+    if (listSessionLinks().length - (previous === null ? 0 : 1) >= RELAY_ROUTES) throw conflict('link_limit');
     const link = createSessionLink(ref, { ...input, accessEpoch, browser: browser === undefined ? null : JSON.stringify(browser) });
     options.conversation?.changed?.(link);
     if (previous !== null) end(previous, 'replaced');

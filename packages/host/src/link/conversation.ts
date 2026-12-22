@@ -28,6 +28,8 @@ export interface LinkConversationOptions {
   compacting(ref: SessionRef): boolean;
   /** Resumes the agent of a stopped session. */
   launch(ref: SessionRef): Promise<LaunchOutcome>;
+  /** The epoch of remote access now, as `remoteAccessEpoch` tells it. */
+  accessEpoch(): string | null | undefined;
   /** The values of the keys the session is launched with; rejects when one cannot be read. */
   secrets(ref: SessionRef): Promise<readonly string[]>;
   session(ref: SessionRef): { provider: string; label: string } | undefined;
@@ -44,14 +46,14 @@ export function createLinkConversation(options: LinkConversationOptions) {
 
   const mirror = createFeedMirror({ feed: options.feed, live: ref => options.pty.get(ref) !== undefined, changed: ref => queue.kick(ref) });
 
-  /** Read once per process: a restarted one may carry another key. */
+  /** Read once per process: a restarted one may carry another key, and the conversation may still hold the earlier one. */
   const secrets = new Map<string, { run: string; values: Promise<readonly string[]> }>();
   const secretsOf = (ref: SessionRef): Promise<readonly string[]> => {
     const handle = options.pty.get(ref);
     const run = JSON.stringify([handle?.pid, handle?.startedAt, handle?.generation, options.session(ref)?.provider]);
     const known = secrets.get(refKey(ref));
     if (known?.run === run) return known.values;
-    const next = { run, values: options.secrets(ref) };
+    const next = { run, values: Promise.all([known?.values ?? [], options.secrets(ref)]).then(lists => [...new Set(lists.flat())]) };
     secrets.set(refKey(ref), next);
     next.values.catch(() => { if (secrets.get(refKey(ref)) === next) secrets.delete(refKey(ref)); });
     return next.values;
@@ -79,6 +81,7 @@ export function createLinkConversation(options: LinkConversationOptions) {
       if (await options.launch(ref) === 'held') throw new Error('the launch waits for the owner');
     },
     materials: attachments.materials,
+    reachable: link => link.accessEpoch === options.accessEpoch(),
     log: options.log,
   });
 

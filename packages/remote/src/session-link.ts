@@ -65,9 +65,10 @@ export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }
       if (registrations.get(route.routeId) === pending) registrations.delete(route.routeId);
     }
   };
-  const unregister = async (id: string): Promise<boolean> => {
-    await registrations.get(id)?.catch(() => false);
-    return access.unregisterGuest(id);
+  /** Without a registration under way the Relay is asked at once, so that a route opened next finds the place free. */
+  const unregister = (id: string): Promise<boolean> => {
+    const pending = registrations.get(id);
+    return pending === undefined ? access.unregisterGuest(id) : pending.catch(() => false).then(() => access.unregisterGuest(id));
   };
   const closeRoute = (id: string, ended?: Ended) => {
     const route = routes.get(id);

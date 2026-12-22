@@ -83,7 +83,7 @@ import { createTelegramService } from './telegram/service.js';
 import { createHostContext } from './context.js';
 import type { Handler, HostContext, RequestInfo } from './context.js';
 import { createGuestAccess } from './guest/access.js';
-import { createLinkAccess } from './link/access.js';
+import { createLinkAccess, remoteAccessEpoch } from './link/access.js';
 import { createLinkConversation } from './link/conversation.js';
 import { trustedSecrets } from './guest/trusted-secrets.js';
 import { createGuestPreview } from './guest/preview.js';
@@ -2183,8 +2183,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       if (entry === undefined) throw new Error('unknown provider');
       const key = await secretOf(entry);
       if (key === null && entry.runner.secret !== undefined && entry.runner.keyOptional !== true) throw new Error('launch key unavailable');
-      return trustedSecrets(providerLaunchEnv(entry, process.env, {}, key));
+      // The running process may hold a key changed since, and always holds the tokens made for it.
+      return [...trustedSecrets(providerLaunchEnv(entry, process.env, {}, key)), ...sessionsService.launchSecrets(ref)];
     },
+    accessEpoch: () => remoteAccessEpoch(options.home ?? parleyHome()),
     session: promptSession,
     log: handle.context.log,
   });

@@ -120,6 +120,21 @@ async function fixture(options: { browser?: GuestBrowserBus; active?: boolean; p
   };
 }
 
+it('replaces a link when the Relay carries no more of them', async () => {
+  const f = await fixture();
+  const id = (byte: number) => b64urlEncode(new Uint8Array(16).fill(byte));
+  for (let i = 1; i < 16; i += 1) await f.manager.handleEvent('link.route.open', { ...route, routeId: id(100 + i), linkId: `link-${i}` });
+  const outcomes = () => f.calls.filter(method => method === 'link.route.opened' || method === 'link.route.failed');
+  expect(outcomes()).toEqual(Array(16).fill('link.route.opened'));
+  // Host sends both at once.
+  await Promise.all([
+    f.manager.handleEvent('link.route.close', { linkId: 'link' }),
+    f.manager.handleEvent('link.route.open', { ...route, routeId: id(200), linkId: 'next' }),
+  ]);
+  expect(outcomes().at(-1)).toBe('link.route.opened');
+  await f.manager.handleEvent('link.route.open', { ...route, routeId: id(201), linkId: 'one-too-many' });
+  expect(outcomes().at(-1)).toBe('link.route.failed');
+});
 it('gives Host an address with the secret in the fragment, after the Relay took the route', async () => {
   const calls: { method: string; params: unknown }[] = [];
   let accept!: (ok: boolean) => void;

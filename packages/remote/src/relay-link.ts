@@ -124,7 +124,9 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
   const guestRequest = (route: string, body: object, ack: 'guest.registered' | 'guest.unregistered'): Promise<boolean> => {
     for (const [route, expiresAt] of guestRoutes) if (expiresAt <= Date.now()) guestRoutes.delete(route);
     if (!authed || guestSupport !== 'supported' || guestRequests.size >= 16) return Promise.resolve(false);
-    if (ack === 'guest.registered' && guestRoutes.size + guestRequests.size >= 16) return Promise.resolve(false);
+    // The Relay takes the frames in order: a route being removed has already given its place back.
+    const registering = [...guestRequests.values()].filter(request => request.ack === 'guest.registered').length;
+    if (ack === 'guest.registered' && guestRoutes.size + registering >= 16) return Promise.resolve(false);
     if ([...guestRequests.values()].some(request => request.route === route)) return Promise.resolve(false);
     const requestId = randomUUID();
     const frame = { v: 1, ...body, requestId, route };

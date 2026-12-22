@@ -35,6 +35,8 @@ let compacting: boolean;
 let wakeBusy: boolean;
 let sends: number;
 let ids: number;
+/** Remote access is on, and still the one of the link. */
+let reachable: boolean;
 
 const activity = () => ({ activity: 'idle', heldByBackground: false, lastEventAt: new Date(1000).toISOString(), ...state }) as SessionActivity;
 const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
@@ -89,6 +91,7 @@ beforeEach(async () => {
   wakeBusy = false;
   sends = 0;
   ids = 0;
+  reachable = true;
   send = createSender({
     pty: pty.manager,
     activity: { get: () => ({ activity: activity() }), qwenBlocked: () => false } as unknown as ActivityService,
@@ -101,6 +104,7 @@ beforeEach(async () => {
     activity: () => ({ activity: activity(), compacting }),
     resume: vi.fn(async () => { pty.live = true; }),
     materials: () => [],
+    reachable: () => reachable,
     log: { info: () => {}, warn: () => {}, error: () => {} },
   };
   // Through `options`, so a test may replace a part.
@@ -111,6 +115,7 @@ beforeEach(async () => {
     activity: target => options.activity(target),
     resume: target => options.resume(target),
     materials: (...args) => options.materials(...args),
+    reachable: target => options.reachable(target),
     log: options.log,
   });
 });
@@ -514,4 +519,29 @@ it('continues the waiting messages of an earlier Host once kicked', async () => 
   await advance(ENTER_MS);
   expect(authors()).toEqual(['Alex: first']);
   expect(states()).toEqual(['first=sent']);
+});
+
+it('neither types nor starts an agent while remote access is off, and types the waiting message once it is back', async () => {
+  reachable = false;
+  say(alex, 'first');
+  await advance(10_000);
+  expect(pty.writes).toEqual([]);
+  pty.live = false;
+  await advance(10_000);
+  expect(options.resume).not.toHaveBeenCalled();
+  expect(states()).toEqual(['first=queued']);
+  pty.live = true;
+  reachable = true;
+  await advance(1000);
+  expect(authors()).toEqual(['Alex: first']);
+});
+
+it('does not press Enter when remote access was turned off after the paste', async () => {
+  say(alex, 'first');
+  await advance();
+  expect(authors()).toEqual(['Alex: first']);
+  reachable = false;
+  await advance(ENTER_MS);
+  expect(enters()).toBe(0);
+  expect(states()).toEqual(['first=cancelled']);
 });

@@ -24,6 +24,7 @@ import { grokProfilePath, prepareGrokTerminal, type NativeGrokTerminal } from '.
 import type { GrokRuntimeState, GrokSessions } from '../grok/sessions.js';
 import {
   addSystemMessage,
+  AGENT_TOKEN_ENV,
   findGuestSession,
   createGuestStore,
   ownSandboxRunService,
@@ -212,7 +213,7 @@ import { createSkillInstaller } from './agent-skills.js';
 import { findInterrupted } from './interrupted.js';
 import { createGuestSession, guestAvailability, guestRole, guestUnavailable, restartGuestSession, resumeGuestSession, verifyGuestSession, type GuestSessionRuntime } from '../guest/session.js';
 import { guestCopyPath } from '../guest/lifecycle.js';
-import { writeTrustedSecrets } from '../guest/trusted-secrets.js';
+import { trustedSecrets, writeTrustedSecrets } from '../guest/trusted-secrets.js';
 import { trustedAnswerSource } from '../guest/trusted-runtime.js';
 import { reapOwnSandbox } from '../pty/own-reaper.js';
 import type { GuestSessionRef } from '@parley/core';
@@ -453,6 +454,8 @@ export interface SessionsService {
   /** `force` — грязный worktree отбрасывается вместе с сессией; без него — `conflict` (спека 8.3). */
   delete(ref: SessionRef, force?: boolean): Promise<void>;
   live(ref: SessionRef): boolean;
+  /** Keys and tokens the latest process of the session was started with. In memory only: nobody outside this Host may read them. */
+  launchSecrets(ref: SessionRef): readonly string[];
   /**
    * Уборка копии под замком сессии: `null` без запуска `run`, если сессия жива, запускается или закрывается; иначе
    * `launch` этой сессии ждёт окончания `run` (ошибку он не видит).
@@ -1035,6 +1038,7 @@ export function createSessionsService(
   const grokTransfers = new Map<string, { ticket: number; cancelled: boolean; done: Promise<void> }>();
   const grokTerminals = new Map<string, { ticket: number; native: NativeGrokTerminal }>();
   const grokHomes = new Map<string, NativeGrokTerminal>();
+  const launchSecrets = new Map<string, string[]>();
   /** Запуски общей песочницы `own` по ключу сессии: прокси и разбор самопроверки после выхода (задача 12.4). */
   const ownSandboxRuns = new Map<string, OwnSandboxRun>();
   /**
@@ -2270,6 +2274,7 @@ export function createSessionsService(
             env.QWEN_CODE_TRUSTED_FOLDERS_PATH = file;
           }
           validateSpawnBudget(command, args, env, await spawnLimits());
+          launchSecrets.set(key, trustedSecrets(agentChannel === undefined ? env : { ...env, [AGENT_TOKEN_ENV]: agentChannel.token }));
           // The publish scan of a trusted guest looks for the keys of this very launch.
           if (guest && !sandboxed) await writeTrustedSecrets(path.join(workPaths(ref.projectPath, ref.workId).dir, 'agent-copies', session.guestLaunch!.copyId, '1'), env);
           if (guest && (stoppedWhileStarting.has(key) || closing.has(key)
@@ -2939,6 +2944,7 @@ export function createSessionsService(
 
         const token = agent.register(ref);
         registered = true;
+        launchSecrets.set(key, trustedSecrets({ ...process.env, [AGENT_TOKEN_ENV]: token }));
         const scoped = mcpConfig({
           workDir: workPaths(ref.projectPath, ref.workId).dir, sessionId: ref.sessionId,
           ...(session.agentRevision == null ? {} : { agentRevision: session.agentRevision }),
@@ -3957,6 +3963,7 @@ export function createSessionsService(
     switchAgent,
     clearStaleSwitches,
     live: (ref) => pty.get(ref) !== undefined,
+    launchSecrets: (ref) => launchSecrets.get(refKey(ref)) ?? [],
     afterSweep,
     async sweepGuard(ref, run) {
       const key = refKey(ref);

@@ -11,6 +11,7 @@ import {
   COMPACT_WORKS_FEATURE,
   METHODS,
   guestOwnerMethodSchemas,
+  linkOwnerMethodSchemas,
   NOTIFICATIONS,
   PROTOCOL_VERSION,
   ROOMS_MAIL_FEATURE,
@@ -293,7 +294,7 @@ describe('уведомления', () => {
 });
 
 /** Хост больше не объявляет снятые методы: настройки Kimi через ACP и чат Grok. */
-const protocolMethods = (): string[] => [...Object.keys(METHODS), ...Object.keys(NOTIFICATIONS), ...Object.keys(guestOwnerMethodSchemas)]
+const protocolMethods = (): string[] => [...Object.keys(METHODS), ...Object.keys(NOTIFICATIONS), ...Object.keys(guestOwnerMethodSchemas), ...Object.keys(linkOwnerMethodSchemas)]
   .filter((name) => name !== 'kimi.getState' && name !== 'kimi.setConfig' && !name.startsWith('grok.'))
   .sort();
 

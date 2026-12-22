@@ -29,6 +29,8 @@ const settings = JSON.parse(readFileSync(args[args.indexOf('--settings') + 1], '
 const flag = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
 const session = flag('--session-id') ?? flag('--resume');
 const env = process.env;
+const mcp = args[args.indexOf('--mcp-config') + 1];
+const mcpToken = JSON.parse(mcp.startsWith('{') ? mcp : readFileSync(mcp, 'utf8')).mcpServers.parley.env.PARLEY_AGENT_TOKEN;
 const events = path.join(env.PARLEY_WORK_DIR, 'events');
 const journal = name => { mkdirSync(events, { recursive: true }); appendFileSync(path.join(events, env.PARLEY_SESSION_ID + '.jsonl'), JSON.stringify({ hook_event_name: name }) + '\\n'); };
 const post = async (name, body) => {
@@ -45,6 +47,7 @@ const turn = async line => {
   await post('UserPromptSubmit', { prompt: line });
   let said = line;
   try { said = JSON.parse(line).text; } catch {}
+  if (said === 'your own tokens') said = [env.PARLEY_HOOK_TOKEN, mcpToken].map(token => '<' + token + '>').join(' ');
   await post('MessageDisplay', { message_id: 'answer-' + process.pid + '-' + ++turns, index: 0, delta: 'answer to ' + said, final: true });
   journal('Stop');
   await post('Stop', {});
@@ -205,6 +208,11 @@ it('carries two people and the owner through one agent, until the link is closed
   const typed = JSON.parse((await readFile(path.join(home, 'received.txt'), 'utf8')).trim().split('\n').at(-1)!) as { materials: { path: string }[] };
   expect(await readFile(typed.materials[0]!.path, 'utf8')).toBe('synthetic file');
 
+  // The tokens made for this very launch are in no settings, yet the agent can say them.
+  await say(peer, link.linkId, 1, 'your own tokens');
+  await eventually(async () => expect((await read(peer, link.linkId, 1)).said.at(-1)).toMatch(/^agent Builder: answer to </));
+  expect((await read(peer, link.linkId, 1)).said.at(-1)).not.toMatch(/[0-9a-f]{32}|undefined/);
+
   // Anything else is not a part of a link.
   expect(await ask(peer, link.linkId, 1, { type: 'guest.enter' })).toEqual({ type: 'guest.error', code: 'bad_request' });
 
@@ -249,7 +257,7 @@ it('reads the keys once per process, holds a launch for the owner, and ignores s
   const pty = fakePty();
   pty.live = false;
   let changed: (ref: SessionRef) => void = () => {};
-  const secrets = vi.fn(async () => [] as string[]);
+  const secrets = vi.fn(async () => [`synthetic-key-${pty.pid}`]);
   const launch = vi.fn(async () => 'held' as const);
   const conversation = createLinkConversation({
     feed: { subscribe: () => {}, unsubscribe: () => {}, snapshot: async () => ({ items: [] }) as never, history: async () => ({ segments: [] }), historyPage: async () => ({ items: [], before: null }) },
@@ -259,6 +267,7 @@ it('reads the keys once per process, holds a launch for the owner, and ignores s
     compacting: () => false,
     launch,
     secrets,
+    accessEpoch: () => 'one',
     session: () => ({ provider: 'claude', label: 'Shared' }),
     log: { info: () => {}, warn: () => {}, error: () => {} },
   });

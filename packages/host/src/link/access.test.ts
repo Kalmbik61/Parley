@@ -185,8 +185,13 @@ it('says why a link could not be made, and leaves none behind', async () => {
 });
 
 it('does not open more links than the Relay carries for one Mac', async () => {
-  for (let i = 0; i < 16; i += 1) await create({ ref: await newSession() });
+  let last!: SessionRef;
+  for (let i = 0; i < 16; i += 1) await create({ ref: last = await newSession() });
   await expect(create()).rejects.toMatchObject({ data: { reason: 'link_limit' } });
+  // Replacing one of them takes no new place.
+  const before = events.length;
+  await expect(create({ ref: last })).resolves.toMatchObject({ state: 'on' });
+  expect(events.slice(before).map(item => item.event)).toEqual(['link.route.close', 'link.route.open']);
 });
 
 it('knows who is connected by the newest connection of a person', async () => {
