@@ -81,7 +81,7 @@ test('the shared browser shows a guest only what was opened after it was switche
     const earlierVisits = visits().length;
     await address.fill(`${earlier.origin}/private`);
     await newTab.click();
-    await expect(view.getByText('Browser access is unavailable. You can continue in chat.')).toBeVisible({ timeout: 20_000 });
+    await expect(view.getByText('This is not available here. An address on the owner’s computer has to be opened by the owner or the agent first.')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByRole('tab')).toHaveCount(0);
     expect(visits()).toHaveLength(earlierVisits);
 

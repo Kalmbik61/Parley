@@ -347,6 +347,29 @@ it('clears the page on disconnect and explains missing access and server errors'
   expect(screen.queryByRole('tab')).toBeNull();
   expect(screen.getByText(/Browser access is unavailable/)).toBeTruthy();
 });
+it('drops «unavailable» once a hello confirms the browser again, not on a state, and keeps other errors', () => {
+  const f = fixture(); f.pages([], null);
+  const state: GuestServerMessage = { type: 'browser.state', pages: [], activePageId: null };
+  const confirmed: GuestServerMessage = { type: 'guest.capabilities', protocol: 1, features: ['chat', 'browser'] };
+  f.event({ type: 'browser.error', code: 'unavailable' });
+  // A state may follow a refused command at once.
+  f.event(state);
+  expect(screen.getByRole('alert').textContent).toContain('Browser access is unavailable');
+  f.event(confirmed);
+  expect(screen.queryByRole('alert')).toBeNull();
+  f.event({ type: 'browser.error', code: 'rate_limited' });
+  f.event(confirmed);
+  expect(screen.getByRole('alert').textContent).toContain('Too many requests');
+});
+it.each([
+  ['en', 'This is not available here. An address on the owner\u2019s computer has to be opened by the owner or the agent first.'],
+  ['ru', '\u0417\u0434\u0435\u0441\u044c \u044d\u0442\u043e \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e.'],
+] as const)('explains a refused address (%s)', (language, text) => {
+  const f = fixture();
+  f.rerender(<GuestBrowser adapter={f.adapter} language={language} visible onDraftAttachments={vi.fn()} />);
+  f.event({ type: 'browser.error', code: 'bad_request' });
+  expect(screen.getByRole('alert').textContent).toContain(text);
+});
 it('keeps viewport and zoom preferences with each tab', async () => {
   const f = await shown();
   fireEvent.change(screen.getByLabelText('Viewport'), { target: { value: 'mobile' } });

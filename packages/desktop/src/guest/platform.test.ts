@@ -433,6 +433,19 @@ describe('one connection', () => {
     expect([f.hellos(), adapter.getState().browser]).toEqual([5, true]);
   });
 
+  it('leaves a refusal on the screen for five seconds before asking whether there is a browser', async () => {
+    vi.useFakeTimers();
+    const f = owner();
+    f.browser = true;
+    await adapterWith(async () => f.channel).connect();
+    await vi.advanceTimersByTimeAsync(4000);
+    f.push({ type: 'browser.error', code: 'unavailable' });
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(f.hellos()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(f.hellos()).toBe(2);
+  });
+
   it('does not ask for a browser for a person who only watches', async () => {
     vi.useFakeTimers();
     const f = owner('view');

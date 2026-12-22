@@ -39,6 +39,7 @@ const words = {
     unavailable: 'Browser access is unavailable in this session. You can continue in chat.', waiting: 'Waiting for the remote page…', noPages: 'No open tabs. Enter an address to open a page.',
     failed: 'The page could not be displayed. Try Reload.', invalid: 'Enter an HTTP or HTTPS address without a username or password.',
     changed: 'The page changed. Wait for a fresh image and try again.', limited: 'Too many requests. Wait and try again.', denied: 'Browser access is unavailable. You can continue in chat.',
+    refused: 'This is not available here. An address on the owner’s computer has to be opened by the owner or the agent first.',
   },
   ru: {
     more: 'Ещё действия браузера', closeFind: 'Закрыть поиск', address: 'Адрес', go: 'Перейти', back: 'Назад', forward: 'Вперёд', reload: 'Обновить', newTab: 'Новая вкладка', close: 'Закрыть вкладку', tabs: 'Вкладки браузера', untitled: 'Без названия',
@@ -47,6 +48,7 @@ const words = {
     unavailable: 'Браузер недоступен в этой сессии. Вы можете продолжить разговор в чате.', waiting: 'Ожидаем изображение страницы…', noPages: 'Нет открытых вкладок. Введите адрес, чтобы открыть страницу.',
     failed: 'Не удалось показать страницу. Нажмите «Обновить».', invalid: 'Введите адрес HTTP или HTTPS без имени пользователя и пароля.',
     changed: 'Страница изменилась. Дождитесь нового изображения и повторите действие.', limited: 'Слишком много запросов. Подождите и повторите действие.', denied: 'Доступ к браузеру недоступен. Вы можете продолжить разговор в чате.',
+    refused: 'Здесь это недоступно. Адрес на компьютере владельца сначала должен открыть сам владелец или агент.',
   },
 };
 const same = (a: { pageId: string; geometryId: string } | null, b: { pageId: string; geometryId: string } | null) => !!a && !!b && a.pageId === b.pageId && a.geometryId === b.geometryId;
@@ -197,6 +199,8 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
       setBrowser(message);
     }
     if (message.type === 'browser.error') { invalidateMovement(); movement.current.flight = null; pendingGeometry.current = null; setGeometryChanging(false); setError(message.code); if (message.code === 'stale_page') setPickMode(null); }
+    // Only the answer to a hello confirms the browser again: an ordinary state may follow a refused command at once.
+    if (message.type === 'guest.capabilities' && message.features.includes('browser')) setError(current => current === 'unavailable' ? null : current);
     if (message.type === 'browser.moved') {
       const queue = movement.current, flight = queue.flight;
       if (!flight || flight.seq !== message.seq || !same(flight, message)) return;
@@ -481,7 +485,7 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
   const selectTab = (tab: BrowserState['pages'][number]) => {
     if (shown) { reset(); send({ type: 'browser.select', pageId: tab.pageId, geometryId: tab.geometryId }); }
   };
-  const errorText = error === 'url' ? copy.invalid : error === 'decode' ? copy.failed : error === 'stale_page' ? copy.changed : error === 'rate_limited' ? copy.limited : error ? copy.denied : null;
+  const errorText = error === 'url' ? copy.invalid : error === 'decode' ? copy.failed : error === 'stale_page' ? copy.changed : error === 'rate_limited' ? copy.limited : error === 'bad_request' ? copy.refused : error ? copy.denied : null;
   const currentFrame = same(page, displayed?.frame ?? null) ? displayed?.frame : null;
   const scale = currentFrame && size.width && size.height ? Math.min(1, size.width / currentFrame.width, size.height / currentFrame.height) : 1;
   const anchorAt = (anchor: { fx: number; fy: number }) => {
