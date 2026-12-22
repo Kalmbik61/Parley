@@ -39,11 +39,13 @@ export interface SessionLinkBridgeOptions {
 }
 /** The secret of a link is made anew from the Bridge key each time: a link outlives a restart, and no file holds it. */
 export const linkSecret = (bridgeKey: Uint8Array, linkId: string): Uint8Array => hkdf(bridgeKey, `parley-session-link/1:${linkId}`, 32);
+/** Why Host ended a connection: the whole link is over, or this person was removed. */
+type Ended = 'expired' | 'revoked';
 
 /** Links to ordinary sessions: one route, several people. Never enters the phone dispatch or devices store. */
 export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }: SessionLinkBridgeOptions) {
   const routes = new Map<string, Route>();
-  const sockets = new Map<WebSocket, { routeId: string; guestKey?: string; drop(revoked?: boolean): void }>();
+  const sockets = new Map<WebSocket, { routeId: string; guestKey?: string; drop(ended?: Ended): void }>();
   const registrations = new Map<string, Promise<boolean>>();
   let epoch = 0;
   let retiring = Promise.resolve();
@@ -67,11 +69,11 @@ export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }
     await registrations.get(id)?.catch(() => false);
     return access.unregisterGuest(id);
   };
-  const closeRoute = (id: string, revoked = false) => {
+  const closeRoute = (id: string, ended?: Ended) => {
     const route = routes.get(id);
     route?.psk.fill(0);
     routes.delete(id);
-    for (const socket of [...sockets.values()]) if (socket.routeId === id) socket.drop(revoked);
+    for (const socket of [...sockets.values()]) if (socket.routeId === id) socket.drop(ended);
   };
   const invalidate = () => {
     epoch++;
@@ -148,12 +150,12 @@ export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }
     else if (event === 'link.route.close') {
       const { linkId } = linkBridgeEventSchemas[event].parse(data);
       for (const route of [...routes.values()]) if (route.linkId === linkId) {
-        closeRoute(route.routeId, true);
+        closeRoute(route.routeId, 'expired');
         await unregister(route.routeId);
       }
     } else if (event === 'link.person.drop') {
       const { linkId, guestKey } = linkBridgeEventSchemas[event].parse(data);
-      for (const socket of [...sockets.values()]) if (socket.guestKey === guestKey && routes.get(socket.routeId)?.linkId === linkId) socket.drop(true);
+      for (const socket of [...sockets.values()]) if (socket.guestKey === guestKey && routes.get(socket.routeId)?.linkId === linkId) socket.drop('revoked');
     }
   };
   const handleIncoming = ({ stream, route: routeId }: { stream: string; route: string }) => {
@@ -165,7 +167,7 @@ export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }
     } catch {
       return;
     }
-    const entry: { routeId: string; guestKey?: string; drop(revoked?: boolean): void } = { routeId, drop: revoked => stop(revoked) };
+    const entry: { routeId: string; guestKey?: string; drop(ended?: Ended): void } = { routeId, drop: ended => stop(ended) };
     sockets.set(socket, entry);
     let stage: 'msg1' | 'confirm' | 'bound' = 'msg1';
     let ciphers: TransportCiphers;
@@ -211,15 +213,15 @@ export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }
     };
     const person = () => ({ linkId: route.linkId, guestKey });
     const reportPresence = (connected: boolean) => host.call('link.presence', { ...person(), channelId, connected });
-    const stop = (revoked = false) => {
+    const stop = (ended?: Ended) => {
       if (disconnected) return;
       disconnected = true;
       closeBrowser();
       for (const job of priority.splice(0)) job.reject(new Error('link unavailable'));
       outputBytes = 0;
       // Explicit Host removal is authenticated separately from an ordinary transport failure.
-      if (revoked && stage === 'bound' && socket.readyState === 1)
-        socket.send(ciphers.send.encryptWithAd(empty, enc.encode('{"type":"guest.error","code":"revoked"}')));
+      if (ended && stage === 'bound' && socket.readyState === 1)
+        socket.send(ciphers.send.encryptWithAd(empty, enc.encode(JSON.stringify({ type: 'guest.error', code: ended }))));
       socket.close();
     };
     const timeout = setTimeout(() => stop(), 10000);

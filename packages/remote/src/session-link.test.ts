@@ -217,7 +217,7 @@ it('says goodbye to a removed person only, and to everyone when the link is clos
   second.sendMessage(history);
   expect(await second.receiveMessage()).toEqual(empty);
   await f.manager.handleEvent('link.route.close', { linkId: 'link' });
-  expect(await second.receiveMessage()).toEqual({ type: 'guest.error', code: 'revoked' });
+  expect(await second.receiveMessage()).toEqual({ type: 'guest.error', code: 'expired' });
   await expect(f.enter()).rejects.toThrow('guest');
 });
 
@@ -387,7 +387,7 @@ it('keeps chat available without a browser grant', async () => {
   f.channel.sendMessage({ type: 'chat.send', clientMsgId: 'chat', text: 'Synthetic', attachmentIds: [] });
   expect(await f.channel.receiveMessage()).toMatchObject({ type: 'chat.ack' });
 });
-it('sends authenticated revoked and drops queued frames when Host removes the route', async () => {
+it('says that the link is over and drops queued frames when Host removes the route', async () => {
   const f = await browserFixture();
   const release = f.pauseChecks();
   f.sinks[0]!.frame(descriptor, jpeg);
@@ -396,7 +396,7 @@ it('sends authenticated revoked and drops queued frames when Host removes the ro
   const removal = f.manager.handleEvent('link.route.close', { linkId: 'link' });
   release();
   await removal;
-  expect(await f.channel.receiveMessage()).toEqual({ type: 'guest.error', code: 'revoked' });
+  expect(await f.channel.receiveMessage()).toEqual({ type: 'guest.error', code: 'expired' });
   await expect(f.channel.receive()).rejects.toThrow('guest');
   expect(f.close).toHaveBeenCalledOnce();
 });
