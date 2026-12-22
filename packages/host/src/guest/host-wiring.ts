@@ -1,9 +1,24 @@
-import type { GuestSessionRef } from '@parley/core';
+import { viewMap } from '@parley/core';
+import type { GuestSessionRef, WorkSession } from '@parley/core';
 import type { GuestAgentStatus, SessionRef } from '@parley/protocol';
 import { trustedInterruptKey } from './trusted-runtime.js';
 import type { GuestTurnInput } from './turns.js';
 
 // The guest wiring of the host, kept out of `host.ts` so that tests pin it.
+
+/**
+ * Reads the card of a session from the database, not from the works list: the list learns about a new session a moment
+ * later (its two debounces), and by then the agent has started and its guest checks have run. `undefined`: no such card.
+ * `read` must not return a mutable part of the card (see `viewMap`).
+ */
+export function storedSession<T>(ref: SessionRef, read: (session: Readonly<WorkSession>) => T): T | undefined {
+  try {
+    return viewMap(ref.projectPath, ref.workId, map => {
+      const session = map.sessions.find(item => item.id === ref.sessionId);
+      return session === undefined ? undefined : read(session);
+    });
+  } catch { return undefined; }
+}
 
 /** Kimi and Grok readiness: each vendor's own native session of the running process. Other vendors have hooks. */
 export function trustedNativeReady(provider: (ref: SessionRef) => string | null | undefined, kimi: (ref: SessionRef) => boolean, grok: (ref: SessionRef) => boolean) {
