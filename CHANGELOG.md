@@ -19,6 +19,7 @@ All notable changes to Parley are documented in this file.
 
 - Auto-sleep no longer puts guest sessions to sleep.
 - A Claude guest session starts when Claude Code keeps its sign-in only in the macOS keychain, as it does by default on a Mac. Before, the guest asked for a credentials file or a `claude setup-token` token. The guest still receives only the access token.
+- Stopping a sandboxed session no longer hangs when it has a `ws://` connection to a local site open.
 
 ## 0.46.0
 

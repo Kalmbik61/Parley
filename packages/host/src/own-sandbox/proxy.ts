@@ -551,6 +551,8 @@ export async function startOwnProxy(options: OwnProxyOptions): Promise<OwnProxy>
   });
   // Запрос с `Upgrade` минует обработчик запросов: для гостя форвардим ws:// к разрешённым адресам.
   server.on('upgrade', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+    // После апгрейда сервер сокет больше не отслеживает: без учёта close() ждал бы, пока его закроет клиент.
+    track(socket);
     if (guest !== null) return void forwardUpgrade(req, socket, head);
     record(plainTarget(req.url), 'plain-http');
     socket.end(
