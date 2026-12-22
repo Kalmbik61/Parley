@@ -114,7 +114,7 @@ it('exports a separate relay guest lifecycle without widening phone frames', () 
   expect(remote).toHaveProperty('guestHostFrame');
   expect(remote).toHaveProperty('guestRelayFrame');
   const route = remote.b64urlEncode(new Uint8Array(16).fill(1));
-  const registration = { v: 1, t: 'guest.register', requestId: 'r1', route, expiresAt: 1000, webOrigin: 'https://guest.example.test' };
+  const registration = { v: 1, t: 'guest.register', requestId: 'r1', route, salt: route, expiresAt: 1000, webOrigin: 'https://guest.example.test' };
   expect(remote.guestHostFrame.parse(registration)).toEqual(registration);
   expect(remote.hostFrame.safeParse(registration).success).toBe(false);
   expect(remote.guestRelayFrame.parse({ v: 1, t: 'guest.registered', requestId: 'r1', route })).toBeTruthy();

@@ -18,6 +18,8 @@ export const guestWebOriginSchema = z.string().max(2048).refine(value => {
 export const GUEST_ERROR_CODES = [
   'unsupported_version', 'unavailable', 'revoked', 'expired', 'stale_page',
   'binding_uncertain', 'already_bound', 'bad_request', 'too_large', 'not_found', 'rate_limited',
+  // A link to an ordinary session: every place is taken; this person may only look.
+  'full', 'view_only',
 ] as const;
 export const guestErrorCodeSchema = z.enum(GUEST_ERROR_CODES);
 export type GuestErrorCode = z.infer<typeof guestErrorCodeSchema>;
@@ -134,12 +136,53 @@ const input = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('reset') }),
 ]);
 
+export const linkRightsSchema = z.enum(['write', 'view']);
+/** The version of a session link: the link itself and the first encrypted message carry it. The Noise prologue has its own. */
+export const LINK_PROTOCOL = 2;
+export const linkPrologue = (routeId: string, linkId: string): string => JSON.stringify(['parley-session-link/1', routeId, linkId]);
+export const linkConfirmSchema = z.strictObject({ type: z.literal('link.confirm'), protocol: z.literal(LINK_PROTOCOL), name: z.string().max(256) });
+/** The answer to `link.confirm`: a refusal names its reason, so the page can say why the person is not let in. */
+export const linkEnteredSchema = z.union([
+  z.strictObject({ type: z.literal('link.entered'), name: z.string().min(1).max(64), rights: linkRightsSchema }),
+  z.strictObject({ type: z.literal('guest.error'), code: guestErrorCodeSchema }),
+]);
+
+// What a person of a session link sees of the conversation: a projection of the ordinary feed made by Host, never a feed item.
+const n = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const at = z.string().min(1).max(40);
+/** The longest text of one message as JSON; a longer one is cut and says so. */
+export const LINK_TEXT_MAX_BYTES = 40_000;
+const linkText = z.string().max(LINK_TEXT_MAX_BYTES);
+export const linkFeedItemSchema = z.discriminatedUnion('kind', [
+  /** `n` is the place of an item and its identity: the same `n` again replaces it. */
+  z.strictObject({
+    kind: z.literal('message'), n, at, author: z.strictObject({ kind: z.enum(['owner', 'guest', 'agent']), name: z.string().min(1).max(128), self: z.literal(true).optional() }),
+    text: linkText, cut: z.literal(true).optional(), streaming: z.literal(true).optional(), files: z.number().int().min(0).max(16),
+  }),
+  z.strictObject({ kind: z.literal('tool'), n, at, name: z.string().min(1).max(GUEST_ACTIVITY_NAME_MAX), status: z.enum(['running', 'done', 'failed']) }),
+  /** A turn that did not end by itself. */
+  z.strictObject({ kind: z.literal('end'), n, at, outcome: z.enum(['interrupted', 'failed']) }),
+  z.strictObject({ kind: z.literal('gone'), n }),
+]);
+export type LinkFeedItem = z.infer<typeof linkFeedItemSchema>;
+/** A message of a person that is not in the conversation yet, or never will be. */
+export const linkWaitingSchema = z.strictObject({
+  id: guestOpaqueIdSchema, at, name: z.string().min(1).max(64), self: z.literal(true).optional(), text: linkText, cut: z.literal(true).optional(),
+  state: z.enum(['queued', 'sending', 'unknown', 'refused', 'cancelled']),
+});
+export type LinkWaiting = z.infer<typeof linkWaitingSchema>;
+export const linkAgentStateSchema = z.enum(['ready', 'working', 'waiting', 'stopped']);
+export type LinkAgentState = z.infer<typeof linkAgentStateSchema>;
+export const LINK_FEED_MAX_ITEMS = 200;
+
 /** Noise authenticates the key; Host resolves every opaque id within that admission, never globally. */
 export const guestClientMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('guest.hello'), protocol: z.literal(GUEST_PROTOCOL) }),
   z.strictObject({ type: z.literal('guest.enter') }),
   z.strictObject({ type: z.literal('guest.resume'), afterSeq: seq }),
   z.strictObject({ type: z.literal('chat.history'), afterSeq: seq, limit: z.number().int().min(1).max(100), includePreview: z.literal(true).optional(), includeAgent: z.literal(true).optional(), includeParticipant: z.literal(true).optional(), includeActivity: z.literal(true).optional() }),
+  /** Everything changed since `after` in this `epoch`; without an epoch, or with an old one, the conversation from its beginning. */
+  z.strictObject({ type: z.literal('link.feed'), epoch: guestOpaqueIdSchema.optional(), after: seq }),
   z.strictObject({ type: z.literal('chat.send'), clientMsgId: guestOpaqueIdSchema, text, attachmentIds: ids, replyTo: guestOpaqueIdSchema.optional() }).refine(value => value.text.length > 0 || value.attachmentIds.length > 0, 'message requires text or attachments'),
   z.strictObject({ type: z.literal('attachment.start'), ...attachment, mime, size: z.number().int().min(1).max(GUEST_ATTACHMENT_MAX_BYTES), screenshotId: guestOpaqueIdSchema.optional() })
     .refine(value => value.screenshotId === undefined || (value.mime === 'text/plain' && value.screenshotId !== value.attachmentId), 'screenshot requires a separate PNG reference in Markdown'),
@@ -208,6 +251,14 @@ export const guestServerMessageSchema = z.discriminatedUnion('type', [
     agent: guestAgentStateSchema.optional(),
     // Только по `includeActivity`: раунды сообщений этой же страницы.
     activity: z.array(guestActivitySchema).max(100).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('link.feed'), epoch: guestOpaqueIdSchema, rev: seq,
+    /** More changes than one message carries: ask again right away. */
+    more: z.boolean(),
+    /** `waiting` — the agent asked something only the owner may answer. */
+    agent: linkAgentStateSchema, rights: linkRightsSchema,
+    items: z.array(linkFeedItemSchema).max(LINK_FEED_MAX_ITEMS), waiting: z.array(linkWaitingSchema).max(100),
   }),
   z.strictObject({ type: z.literal('chat.ack'), clientMsgId: guestOpaqueIdSchema, id: guestOpaqueIdSchema, seq: seq.refine(value => value > 0), delivery: delivery.optional() }),
   // Only a durable acceptance gets chat.ack; overload is rejected before acceptance and retried with the same id.

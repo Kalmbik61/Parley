@@ -82,8 +82,10 @@ test('demo browser trusts only its ephemeral SPKI; cabinet stays inside guest pa
       return { ordinary: ordinary.protocol.isProtocolHandled('https'), guest: guest.protocol.isProtocolHandled('https') };
     });
     expect(identities).toEqual({ ordinary: false, guest: true });
-    const cabinet = app.windows().find((page) => page.url().startsWith(CABINET_ORIGIN))!;
-    expect(cabinet).toBeTruthy();
+    // Playwright learns of the new window from an event that can still be on its way when `evaluate` has returned.
+    const cabinetPage = () => app!.windows().find((page) => page.url().startsWith(CABINET_ORIGIN));
+    await expect.poll(cabinetPage).toBeTruthy();
+    const cabinet = cabinetPage()!;
     await cabinet.getByRole('button', { name: 'Войти' }).click();
     await expect(cabinet.getByRole('button', { name: 'Сохранить' })).toBeVisible();
     const logged = cabinet.waitForEvent('console', (message) => message.type() === 'error' && message.text().includes('DEMO-SAVE-500'));

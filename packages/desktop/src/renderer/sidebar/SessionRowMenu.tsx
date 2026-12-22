@@ -44,6 +44,7 @@ import { useHostSupports } from '../lib/capabilities.js';
 import { sessionRowLabel } from '../lib/participant.js';
 import { useReviewStore } from '../review/store.js';
 import { useProviderMissing } from '../store/provider-missing.js';
+import { openShare, useShareable } from '../store/share.js';
 import { openSwitchAgent } from '../store/switch-agent.js';
 import { useUiStore } from '../store/ui.js';
 import { canResume } from '../terminal/send.js';
@@ -91,6 +92,7 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
   const canSetLead = useHostSupports('rooms.setLead');
   const canKeepAwake = useHostSupports('sessions.setKeepAwake');
   const canSwitch = useHostSupports('sessions.switchAgent');
+  const canLink = useHostSupports('link.create');
   // Провайдера сессии нет в списке окна (удалён): пункт подсвечен. Пока список не пришёл, судить рано.
   const providerMissing = useProviderMissing(session.provider);
   // Панель браузера сессии (страницы сервиса): пункт паузы есть, только когда в ней есть страницы.
@@ -103,6 +105,7 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
   const needsSwitch = session.stuck?.kind === 'limit' || session.stuck?.kind === 'sign-in' || providerMissing;
   const label = sessionRowLabel(session.id, session.label);
   const ref = { projectPath, workId, sessionId: session.id };
+  const shareable = useShareable(ref);
   // Ошибки управления сессией — как у прежнего меню: в консоль, строка сама покажет исход.
   const call = (method: 'sessions.resume' | 'sessions.stop' | 'sessions.close' | 'sessions.delete'): void => {
     bridge.call(method, { ref }).catch((error: unknown) => {
@@ -115,8 +118,8 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
     });
   };
 
-  const guestAction = (action: 'resume' | 'finish'): void => {
-    bridge.guest[action]({ ref }).catch(() => toast(S.guestAccess.failed));
+  const finishGuest = (): void => {
+    bridge.guest.finish({ ref }).catch(() => toast(S.guestAccess.failed));
   };
 
   const openBeside = (): void => {
@@ -205,11 +208,12 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
             ) : null}
             <ContextMenuItem onSelect={onOpen}>{S.sidebar.sessionMenu.open}</ContextMenuItem>
             <ContextMenuItem onSelect={openBeside}>{S.sidebar.sessionMenu.openBeside}</ContextMenuItem>
+            {canLink && shareable ? <ContextMenuItem data-session-action="share" onSelect={() => openShare(ref)}>{S.share.menu}</ContextMenuItem> : null}
             {/* Resume — по `canResume`: у закрытой хост `sessions.resume` отвергает, пункт ей не показываем. */}
-            {!closed && (guest ? session.guest?.state === 'closed' : canResume(session)) ? (
-              <ContextMenuItem onSelect={() => guest ? guestAction('resume') : call('sessions.resume')}>{S.sidebar.sessionMenu.resume}</ContextMenuItem>
+            {!closed && !guest && canResume(session) ? (
+              <ContextMenuItem onSelect={() => call('sessions.resume')}>{S.sidebar.sessionMenu.resume}</ContextMenuItem>
             ) : null}
-            {guest && !closed && session.guest?.state !== 'closed' ? <ContextMenuItem onSelect={() => guestAction('finish')}>{S.guestAccess.finish}</ContextMenuItem> : null}
+            {guest && !closed && session.guest?.state !== 'closed' ? <ContextMenuItem onSelect={finishGuest}>{S.guestAccess.finish}</ContextMenuItem> : null}
             {!guest && STOPPABLE.has(status) ? (
               <ContextMenuItem onSelect={() => setConfirm('stop')}>{S.sidebar.sessionMenu.stop}</ContextMenuItem>
             ) : null}

@@ -54,6 +54,7 @@ import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group.js';
 import { MicButton } from '../voice/MicButton.js';
 import { SessionProcessesChip } from './SessionProcessesChip.js';
 import { SessionUsageChip } from './SessionUsageChip.js';
+import { ShareButton } from './ShareButton.js';
 
 /** Высота тулбара: на столько поверхность терминала опускается под ним. */
 export const TAB_TOOLBAR_PX = 36;
@@ -407,6 +408,7 @@ export function ChatToolbar({ workKey, tabId, view, available, terminalLabel, pr
           <MicButton targetId={micTargetId} size="sm" />
         </span>
       )}
+      {session === undefined || entry === undefined ? null : <ShareButton sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} />}
       {/* Панель браузера этой сессии (спека браузера 4.11): кнопка в обоих видах, правее прочего. */}
       {session === undefined ? null : <PanelToggle workKey={workKey} owner={{ kind: 'session', sessionId: session.id }} />}
     </div>

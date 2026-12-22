@@ -5,9 +5,16 @@
  */
 
 import type { FeedItem } from '@parley/core';
+import { parseGuestTurn } from '@parley/protocol/remote';
 
 export function promptHistory(items: readonly FeedItem[], later: readonly string[]): string[] {
-  const all = [...items.flatMap((item) => (item.kind === 'prompt' ? [item.text] : [])), ...later]
+  const own = items.flatMap((item) => {
+    if (item.kind !== 'prompt') return [];
+    const turn = parseGuestTurn(item.text);
+    // A guest's message is not the owner's to repeat.
+    return turn === null ? [item.text] : turn.author.kind === 'owner' ? [turn.text] : [];
+  });
+  const all = [...own, ...later]
     .map((text) => text.trim())
     .filter((text) => text !== '');
   const newestFirst: string[] = [];

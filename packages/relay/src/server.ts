@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import http from 'node:http';
 import {
   acceptFrame,
@@ -6,6 +6,8 @@ import {
   connectFrame,
   hostFrame,
   guestHostFrame,
+  guestRefuseFrame,
+  guestRouteSeed,
   guestConnectFrame,
   guestOpaqueIdSchema,
   routeIdSchema,
@@ -193,10 +195,22 @@ export function createRelay(opts: RelayOptions): Relay {
         }
         if (!guestOrigins.has(f.webOrigin)) return reject('origin_not_allowed');
         if (f.expiresAt <= now()) return reject('expired');
-        if (store.route(f.route) || registry.guest(f.route, now())) return reject('conflict');
+        const own = b64urlEncode(createHash('sha256').update(guestRouteSeed(host.routeId, f.salt)).digest().subarray(0, 16));
+        if (f.route !== own) return reject('bad_request');
+        // A Bridge route of the same id is no obstacle: anybody could take one with the address of a link while its Mac sleeps.
+        if (registry.guest(f.route, now())) return reject('conflict');
         if (!registry.registerGuest(host, f.route, f.expiresAt, f.webOrigin, now())) return reject('capacity');
         sendJson(ws, { v: 1, t: 'guest.registered', requestId: f.requestId, route: f.route });
         return;
+      }
+      const refused = guestRefuseFrame.safeParse(json);
+      if (host && refused.success) {
+        const waiting = host.pending.get(refused.data.stream);
+        if (!waiting?.guest) return;
+        host.pending.delete(refused.data.stream);
+        clearTimeout(waiting.timer);
+        waiting.guest.clients.delete(waiting.phone);
+        return fail(waiting.phone, 'rate_limited');
       }
       const parsed = hostFrame.safeParse(json);
       if (!parsed.success) return fail(ws, 'bad_request');

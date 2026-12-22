@@ -90,7 +90,7 @@ import {
   teamStartFits,
   type ResourceLimits,
 } from '@parley/core/resource-policy';
-import type { GuestSessionAvailability, GuestSessionChoice, BacklogMethodParams } from '@parley/protocol';
+import type { BacklogMethodParams } from '@parley/protocol';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { providerName, S } from '../../../shared/strings.js';
 import { useLayoutStore } from '../../layout/store.js';
@@ -104,7 +104,6 @@ import { useWorksStore } from '../../store/works.js';
 import { Button } from '../../ui/button.js';
 import { Checkbox } from '../../ui/checkbox.js';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '../../ui/dialog.js';
-import { GuestModeChoice, checkGuestModes, withGuestMode, type GuestMode } from './GuestModeChoice.js';
 import { Textarea } from '../../ui/textarea.js';
 import { Input } from '../../ui/input.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select.js';
@@ -113,7 +112,6 @@ import { TOOLTIP_DELAY_MS, TooltipProvider } from '../../ui/tooltip.js';
 import {
   MODES,
   infoOf,
-  chosenModel, chosenEffort, roleSource,
   providerIdOf,
   useAgentRows,
   useDialogProviders,
@@ -169,13 +167,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
   const [leadKey, setLeadKey] = useState(1);
   /** «Put them in a room»: при двух агентах и больше включён по умолчанию; выключен — отдельные сессии без комнаты. */
   const [inRoom, setInRoom] = useState(true);
-  const [guestMode, setGuestMode] = useState(false);
-  const [guestPrompt, setGuestPrompt] = useState('');
-  const [guestAvailability, setGuestAvailability] = useState<GuestSessionAvailability | null>(null);
-  const [guestHere, setGuestHere] = useState<GuestMode>('copy');
-  const [guestTrusted, setGuestTrusted] = useState(false);
-  const [copyReason, setCopyReason] = useState<string | null>(null);
-  const modeTouched = useRef(false);
   const [worktree, setWorktree] = useState(false);
   const [worktreeAvailable, setWorktreeAvailable] = useState(false);
   // Корень git для Autonomous: null — ответа нет (ждём, сбой, старый хост без gitRoot) и подсказки тоже нет.
@@ -233,7 +224,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
     setName(''); setTask(backlog?.task ?? ''); setCreatedTarget(null);
     setWorkChoice(work === null ? null : workKey(work.projectPath, work.workId));
     setWorktree(false);
-    setGuestMode(false); setGuestPrompt(''); setGuestHere('copy'); setGuestTrusted(false); modeTouched.current = false;
     setLean(false);
     leanTouchedRef.current = false;
     setRecipeId(null);
@@ -280,38 +270,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
   const projectPath = selected?.projectPath ?? null;
   const roles = useProjectRoles(open, bridge, projectPath);
   const env: AgentEnv = { roles, providers, defaultId };
-  const guestRow = agents[0];
-  const guestProvider = guestRow === undefined ? null : providerIdOf(env, guestRow);
-  const guestInfo = guestRow === undefined ? undefined : infoOf(env, guestRow);
-  const guestChoice: GuestSessionChoice | null = !guestMode || guestRow === undefined || selected === null || guestProvider === null ? null : {
-    projectPath: selected.projectPath, workId: selected.map.work.id, provider: guestProvider,
-    role: guestRow.role === null ? null : { source: roleSource(env, guestRow), name: guestRow.role.slice(guestRow.role.indexOf(':') + 1) },
-    ...(guestRow.modelTouched ? { model: chosenModel(guestRow, guestInfo) } : {}),
-    ...(guestRow.effortTouched ? { effort: chosenEffort(guestRow, guestInfo) } : {}),
-    ...(guestTrusted ? { trusted: true as const } : {}),
-  };
-  const guestChoiceKey = JSON.stringify(guestChoice) + guestHere;
-  const guestChoiceRef = useRef(guestChoice);
-  guestChoiceRef.current = guestChoice;
-  useEffect(() => {
-    setGuestAvailability(null);
-    if (!open || guestChoiceRef.current === null) return;
-    let stale = false;
-    const check = async (): Promise<void> => {
-      try {
-        const { copy, selected: available } = await checkGuestModes(bridge.guest.availability, guestChoiceRef.current!, guestHere);
-        if (stale) return;
-        setCopyReason(copy.available ? null : copy.reason);
-        if (!copy.available && !modeTouched.current && guestHere === 'copy') { setGuestHere('here'); return; }
-        setGuestAvailability(available);
-      } catch { if (!stale) setGuestAvailability({ available: false, reason: S.guestAccess.unsupported }); }
-    };
-    void check();
-    window.addEventListener('focus', check);
-    return () => { stale = true; window.removeEventListener('focus', check); };
-  }, [open, bridge, guestChoiceKey]);
-
-
   // Рецепты выбранного проекта. Хост без `recipes.list` или отказ — просто без выбора рецепта: диалог работает как прежде.
   useEffect(() => {
     setRecipes(null);
@@ -359,8 +317,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
   const retrying = Object.keys(results).length > 0;
   /** Общие поля и состав заперты, как только хоть одна сессия запущена: она уже принадлежит этой работе. */
   const groupLocked = busy || anyStarted || createdTarget !== null;
-
-  const guestIncompatible = multi || recipeId !== null || worktree || agents.some(row => row.worktree === true) || backlog !== null;
 
   const allWorktree = agents.every((row) => wantsWorktree(row, worktree));
 
@@ -443,20 +399,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
     setError(null);
     try {
       const target = { projectPath: selected.projectPath, workId: selected.map.work.id };
-      if (guestMode) {
-        if (guestIncompatible || guestChoice === null || guestAvailability?.available !== true) return;
-        try {
-          const available = await bridge.guest.availability(withGuestMode(guestChoice, guestHere));
-          if (launch.cancelled) return;
-          setGuestAvailability(available);
-          if (!available.available) return;
-          const { ref } = await bridge.guest.create({ ...withGuestMode(guestChoice, guestHere), label: name.trim(), prompt: guestPrompt });
-          if (launch.cancelled) return;
-          openWhenListed(ref.projectPath, ref.workId, { kind: 'session', sessionId: ref.sessionId }, pendingRef.current);
-          finish();
-        } catch { if (!launch.cancelled) setError(S.guestAccess.failed); }
-        return;
-      }
       const done: Record<number, AgentResult> = { ...results };
       // Настройка не пришла при открытии (ответ опоздал или упал): комната спрашивает её ещё раз и один раз за запуск.
       let roomLean = leanAgents;
@@ -562,7 +504,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
   /** Название сессий общее только у одной сессии и у комнаты; у нескольких отдельных его нет. */
   const showName = !multi || roomMode;
   /** Рецепт — комната: при выключенном «Put them in a room» выбора рецепта нет. */
-  const showRecipes = !guestMode && recipes !== null && !(multi && !inRoom);
+  const showRecipes = recipes !== null && !(multi && !inRoom);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -657,8 +599,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
             env={env}
             results={results}
             lead={roomMode ? lead : null}
-            showRowWorktree={multi && !guestMode}
-            {...(guestMode ? { maxRows: 1 } : {})}
+            showRowWorktree={multi}
             worktreeAvailable={worktreeAvailable}
             worktree={worktree}
             busy={busy}
@@ -674,16 +615,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
             onClearError={() => setError(null)}
           />
 
-          {guestMode ? <>
-            {guestChoice !== null ? <GuestModeChoice mode={guestHere} copyReason={copyReason} path={guestChoice.projectPath} disabled={groupLocked} trusted={guestTrusted} onTrusted={setGuestTrusted} onMode={mode => { modeTouched.current = true; setGuestHere(mode); }} /> : null}
-            <label>{S.guestAccess.prompt}<Textarea value={guestPrompt} maxLength={16384} disabled={groupLocked} onChange={event => setGuestPrompt(event.target.value)} /></label>
-            <p role="status" className="text-xs text-muted-foreground">{guestAvailability === null ? S.guestAccess.checking : guestAvailability.available ? S.guestAccess.preparation : guestAvailability.reason}</p>
-          </> : null}
           <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-            <label className="flex items-center gap-2">
-              <Switch checked={guestMode} disabled={groupLocked || guestIncompatible} aria-describedby={guestMode || guestIncompatible ? `${nameId}-guest-hint` : undefined} onCheckedChange={setGuestMode} />
-              {S.guestAccess.title}
-            </label>
             {multi ? (
               <span className="flex items-center gap-1">
                 <label className="flex items-center gap-2">
@@ -698,14 +630,14 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
               <label className="flex items-center gap-2">
                 <Switch
                   checked={worktreeAvailable && allWorktree}
-                  disabled={guestMode || !worktreeAvailable || groupLocked}
+                  disabled={!worktreeAvailable || groupLocked}
                   onCheckedChange={(on) => { setWorktree(on); setAgents((rows) => rows.map((row) => ({ ...row, worktree: null }))); }}
                 />
                 {text.inOwnWorktree}
               </label>
               <FieldHint field={text.inOwnWorktree} text={text.hints.worktree} />
             </span>
-            {guestMode || roomMode || leanAgents === null ? null : (
+            {roomMode || leanAgents === null ? null : (
               <span className="flex items-center gap-1">
                 <label className="flex items-center gap-2">
                   <Checkbox
@@ -739,7 +671,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
               </Button>
             ) : null}
           </div>
-          {guestMode || guestIncompatible ? <p id={`${nameId}-guest-hint`} className="text-xs text-muted-foreground">{S.guestAccess.guestModeHint}</p> : null}
           {/* Рецепт и режим живут только у комнаты (спека рецептов, 5.3: не меньше двух агентов): без комнаты они молча терялись. */}
           {!roomMode && (recipeId !== null || mode !== 'free') ? <p role="status" data-recipe-dropped className="m-0 text-xs text-neutral-700">{multi ? text.separateDropsRecipe : S.recipes.singleDropsRecipe}</p> : null}
           {/* Подсказка — только у выбранного Autonomous и только по явному ответу «не корень git» (gitRoot === false): пока ответа нет или он не пришёл, её нет. */}
@@ -770,7 +701,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
               {text.cancel}
             </Button>
           </DialogClose>
-          <Button type="button" disabled={(guestMode && (guestIncompatible || guestAvailability?.available !== true)) || busy || providers === null || providersLoading || providersError !== null || availabilityError !== null || selected === null || budgetBlocked !== null || agents.some((row) => row.roleMissing !== null)} onClick={() => void submit()}>
+          <Button type="button" disabled={busy || providers === null || providersLoading || providersError !== null || availabilityError !== null || selected === null || budgetBlocked !== null || agents.some((row) => row.roleMissing !== null)} onClick={() => void submit()}>
             {retrying ? S.common.retry : roomMode ? text.submitRoom : multi ? text.submitSessions : text.submitSession}
           </Button>
         </DialogFooter>

@@ -12,7 +12,7 @@ import { RemoteConfigError, loadRemoteConfig, saveRemoteConfig } from './config.
 import { ControlError, createControlServer } from './control.js';
 import { createSessionHandler } from './dispatch.js';
 import { ensureDir } from './files.js';
-import { createGuestBridge } from './guest-link.js';
+import { createSessionLinkBridge } from './session-link.js';
 import { createGuestBrowserBus } from './guest-browser.js';
 import { createHostLink } from './host-link.js';
 import type { HostLink } from './host-link.js';
@@ -110,7 +110,7 @@ async function assemble(options: BridgeProcessOptions, paths: RemotePaths, log: 
   let access!: RemoteAccess;
   let hostLink!: HostLink;
   let notifier!: ReturnType<typeof createPushNotifier>;
-  let guests: ReturnType<typeof createGuestBridge> | undefined;
+  let guests: ReturnType<typeof createSessionLinkBridge> | undefined;
   let guestHost: HostLink | undefined;
   /* eslint-enable prefer-const */
   const browser = createGuestBrowserBus(paths.dir);
@@ -183,7 +183,7 @@ async function assemble(options: BridgeProcessOptions, paths: RemotePaths, log: 
     ...(hostPaths.backoff ? { backoff: hostPaths.backoff } : {}),
   });
   guestHost = createHostLink({ socketPath: hostPaths.socketPath, tokenPath: hostPaths.tokenPath, log, guestRole: true, replyTimeoutMs: 10000, ...(hostPaths.backoff ? { backoff: hostPaths.backoff } : {}) });
-  guests = createGuestBridge({ host: guestHost, access, browser });
+  guests = createSessionLinkBridge({ host: guestHost, access, browser });
   const unsubscribeGuestGate = hostLink.subscribe(reconcileGuests);
   undo.push(() => { unsubscribeGuestGate(); guests?.close(); return guestHost!.stop(); });
   access.setSessionHandler(

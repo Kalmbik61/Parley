@@ -2,7 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { SQLInputValue } from 'node:sqlite';
 import { workDb } from './db.js';
-import { emitMapWritten, readTransaction } from './store.js';
+import { announceWork, readTransaction, workStamp } from './store.js';
 import type { WorkSession } from './types.js';
 
 export interface GuestSessionTarget { projectPath: string; workId: string; sessionId: string }
@@ -66,23 +66,14 @@ interface GuestOperation {
   resume?: { copyId: string; session: Pick<WorkSession, 'guestLaunch' | 'workspace' | 'lifecycle'>; snapshot: GuestRoundSnapshot };
 }
 
-const workVersion = (projectPath: string, workId: string) => workDb()
-  .prepare('SELECT version, incarnation FROM works WHERE project_path = ? AND id = ?').get(projectPath, workId) as { version: number; incarnation: number } | undefined;
-
-/** Триггер гостевого состояния поднял версию работы внутри транзакции — после коммита о ней узнают подписчики. */
-function announce(projectPath: string, workId: string, before: ReturnType<typeof workVersion>, after: ReturnType<typeof workVersion>): void {
-  if (!before || !after || after.version === before.version) return;
-  emitMapWritten({ projectPath, workId, version: after.version, incarnation: after.incarnation, prevVersion: before.version });
-}
-
 /** G08 calls this only after preparing its isolated session. A map flag alone never grants admission. */
 export function registerPreparedGuestSession(target: GuestSessionTarget, recovery?: { instanceId: string; session: WorkSession }): GuestSessionRef {
   const db = workDb();
   db.exec('BEGIN IMMEDIATE');
-  let before: ReturnType<typeof workVersion>, after: ReturnType<typeof workVersion>;
+  let before: ReturnType<typeof workStamp>, after: ReturnType<typeof workStamp>;
   let instanceId: string;
   try {
-    before = workVersion(target.projectPath, target.workId);
+    before = workStamp(target.projectPath, target.workId);
     const exists = db.prepare("SELECT json FROM entries WHERE project_path = ? AND work_id = ? AND kind = 'session' AND key = ?")
       .get(target.projectPath, target.workId, target.sessionId);
     if (!exists) fail('session-missing');
@@ -101,23 +92,23 @@ export function registerPreparedGuestSession(target: GuestSessionTarget, recover
     const result: GuestResult = recovery ? { state: 'none', preparedRecovery: true } : { state: 'none' };
     db.prepare('INSERT INTO guest_sessions(instance_id, project_path, work_id, session_id, state, result_json) VALUES (?, ?, ?, ?, ?, ?)')
       .run(instanceId, target.projectPath, target.workId, target.sessionId, recovery ? 'closed' : 'prepared', JSON.stringify(result));
-    after = workVersion(target.projectPath, target.workId);
+    after = workStamp(target.projectPath, target.workId);
     db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
-  announce(target.projectPath, target.workId, before, after);
+  announceWork(target.projectPath, target.workId, before, after);
   return { ...target, instanceId };
 }
 
 /** Full owner ref resolves only an explicitly prepared current instance. */
 export function findGuestSession(target: GuestSessionTarget): GuestSessionRef | null {
-  const row = workDb().prepare('SELECT instance_id FROM guest_sessions WHERE project_path = ? AND work_id = ? AND session_id = ?')
+  const row = workDb().prepare('SELECT instance_id FROM guest_sessions WHERE project_path = ? AND work_id = ? AND session_id = ? AND retired = 0')
     .get(target.projectPath, target.workId, target.sessionId);
   return row ? { ...target, instanceId: String(row['instance_id']) } : null;
 }
 
 export function findGuestAdmission(admissionId: string, generation: number): { ref: GuestSessionRef; admission: GuestAdmission } | null {
   const row = workDb().prepare(`SELECT a.*, s.project_path, s.work_id, s.session_id FROM guest_admissions a
-    JOIN guest_sessions s USING(instance_id) WHERE a.admission_id = ? AND a.generation = ?`).get(admissionId, generation);
+    JOIN guest_sessions s USING(instance_id) WHERE a.admission_id = ? AND a.generation = ? AND s.retired = 0`).get(admissionId, generation);
   if (!row) return null;
   return { ref: { projectPath: String(row['project_path']), workId: String(row['work_id']), sessionId: String(row['session_id']), instanceId: String(row['instance_id']) },
     admission: admission(row as unknown as AdmissionRow) };
@@ -145,12 +136,12 @@ export function createGuestStore(ref: GuestSessionRef, options: { now?: () => nu
   const atomic = <T>(body: () => T, beforeCommit?: () => void): T => {
     // Refuse nesting: success must mean that the admission passed at the actual commit boundary.
     db.exec('BEGIN IMMEDIATE');
-    let value: T, before: ReturnType<typeof workVersion>, after: ReturnType<typeof workVersion>;
+    let value: T, before: ReturnType<typeof workStamp>, after: ReturnType<typeof workStamp>;
     try {
-      session(); before = workVersion(ref.projectPath, ref.workId); value = body(); beforeCommit?.();
-      after = workVersion(ref.projectPath, ref.workId); db.exec('COMMIT');
+      session(); before = workStamp(ref.projectPath, ref.workId); value = body(); beforeCommit?.();
+      after = workStamp(ref.projectPath, ref.workId); db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
-    announce(ref.projectPath, ref.workId, before, after);
+    announceWork(ref.projectPath, ref.workId, before, after);
     return value;
   };
   const currentAdmission = (): GuestAdmission | null => {

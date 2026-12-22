@@ -71,6 +71,18 @@ describe('discovery and index from the fixtures', () => {
   });
 });
 
+describe('a guest of a session link', () => {
+  it('does not name the session: the title comes from the owner', async () => {
+    const said = (text: string): string =>
+      `${JSON.stringify({ uuid: 'u', sessionId: MAIN_ID, timestamp: '2030-01-01T13:00:00.000Z', type: 'user', provenance: 'real_user', cwd: '/w', message: { parts: [{ text }] } })}\n`;
+    const frame = JSON.stringify({ type: 'parley.guest.turn', id: 'm-1', author: { kind: 'guest', name: 'Ann' }, text: 'Synthetic', attachmentIds: [] });
+    const file = path.join(root, 'guest.jsonl');
+    await writeFile(file, said(frame) + said('Owner asks'));
+
+    expect((await indexQwenSession(file)).title).toBe('Owner asks');
+  });
+});
+
 describe('incremental reading', () => {
   const line = (n: number): string =>
     `${JSON.stringify({ uuid: `u${n}`, sessionId: MAIN_ID, timestamp: `2030-01-01T13:00:0${n}.000Z`, type: 'user', provenance: 'real_user', cwd: '/w', message: { parts: [{ text: `p${n}` }] } })}\n`;

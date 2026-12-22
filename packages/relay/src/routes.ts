@@ -6,7 +6,7 @@ import type { WebSocket } from 'ws';
 export const MAX_STREAMS_PER_ROUTE = 10;
 export const MAX_GUEST_ROUTES = 1000;
 export const MAX_GUEST_ROUTES_PER_HOST = 16;
-export const MAX_GUEST_STREAMS_PER_ROUTE = 4;
+export const MAX_GUEST_STREAMS_PER_ROUTE = 16;
 export const MAX_GUEST_STREAMS_PER_HOST = 16;
 /** Оффер живёт 120 с (спека 7.3); больше десяти минут `exp` не принимается. */
 export const MAX_OFFER_MS = 10 * 60_000;
@@ -128,7 +128,7 @@ export class Registry {
   }
 
   registerGuest(host: Host, route: string, expiresAt: number, webOrigin: string, now: number): boolean {
-    if (this.hosts.get(host.routeId) !== host || this.guests.has(route) || this.hosts.has(route)
+    if (this.hosts.get(host.routeId) !== host || this.guests.has(route)
       || expiresAt <= now
       || this.guests.size >= MAX_GUEST_ROUTES
       || [...this.guests.values()].filter(g => g.host === host).length >= MAX_GUEST_ROUTES_PER_HOST) return false;

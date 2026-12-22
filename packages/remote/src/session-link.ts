@@ -1,13 +1,11 @@
-import { randomBytes } from 'node:crypto';
-import { responder, type TransportCiphers } from '@parley/noise';
-import {
-  guestBridgeEventSchemas,
-  guestBridgeResultSchemas,
-  type GuestBridgeEvents,
-  type GuestBrowserGrant,
-} from '@parley/protocol';
+import { createHash, randomBytes } from 'node:crypto';
+import { hkdf, responder, type TransportCiphers } from '@parley/noise';
+import { linkBridgeEventSchemas, linkBridgeResultSchemas, type GuestBrowserGrant, type LinkBridgeEvents } from '@parley/protocol';
 import { guestPerf, guestPerfNow } from '@parley/protocol/guest-perf';
-import { encodeGuestFrame, guestBrowserFramePayloadSchema, type GuestBrowserCommand, type GuestBrowserFrame, b64urlEncode, b64urlDecode, GUEST_PAYLOAD_MAX_BYTES, guestClientMessageSchema, guestContinuousInput, guestServerMessageSchema } from '@parley/protocol/remote';
+import {
+  b64urlEncode, encodeGuestFrame, guestBrowserFramePayloadSchema, guestClientMessageSchema, guestContinuousInput, guestServerMessageSchema,
+  guestRouteSeed, linkConfirmSchema, linkPrologue, GUEST_PAYLOAD_MAX_BYTES, LINK_PROTOCOL, type GuestBrowserCommand, type GuestBrowserFrame,
+} from '@parley/protocol/remote';
 import type { WebSocket, RawData } from 'ws';
 import { MAX_IN_FLIGHT, MAX_QUEUE_BYTES } from './limits.js';
 import { HostCallError, type HostLink } from './host-link.js';
@@ -21,13 +19,7 @@ const DROPPABLE_BYTES = 2048;
 const MAX_DROPPED_RUN = 512;
 /** Кадры, `browser.ack` и непрерывный ввод идут по разрешению, спрошенному не раньше этого срока назад (G53b). */
 const VERDICT_MS = 250;
-type Route = GuestBridgeEvents['guest.route.register'] & {
-  psk?: Uint8Array;
-  guestKey?: string;
-  uncertain?: boolean;
-  candidates?: Set<string>;
-  registered?: boolean;
-};
+type Route = Omit<LinkBridgeEvents['link.route.open'], 'requestId'> & { salt: string; psk: Uint8Array };
 type Host = Pick<HostLink, 'status' | 'call' | 'subscribe'>;
 type Access = Pick<
   RemoteAccess,
@@ -38,26 +30,30 @@ type Access = Pick<
   | 'registerGuest'
   | 'unregisterGuest'
   | 'acceptGuest'
+  | 'refuseGuest'
 >;
-export interface GuestBridgeOptions {
+export interface SessionLinkBridgeOptions {
   retryMs?: number;
   browser?: GuestBrowserBus;
   host: Host;
   access: Access;
-  /** Synthetic G07 transport fixture only; production always uses the strict Host dispatcher. */
-  onFrame?(
-    routeId: string,
-    bytes: Uint8Array,
-    send: (bytes: Uint8Array) => Promise<void>,
-  ): void | Promise<void>;
 }
-/** Separate admission and Noise state. Never enters the phone dispatch or devices store. */
-export function createGuestBridge({ host, access, browser, onFrame, retryMs = 500 }: GuestBridgeOptions) {
+/** The secret of a link is made anew from the Bridge key each time: a link outlives a restart, and no file holds it. */
+export const linkSecret = (bridgeKey: Uint8Array, linkId: string): Uint8Array => hkdf(bridgeKey, `parley-session-link/1:${linkId}`, 32);
+/** Why Host ended a connection: the whole link is over, or this person was removed. */
+type Ended = 'expired' | 'revoked';
+
+/** The route Relay lets this Bridge alone take; Host knows only its salt. */
+export const guestRoute = (hostRoute: string, salt: string): string =>
+  b64urlEncode(createHash('sha256').update(guestRouteSeed(hostRoute, salt)).digest().subarray(0, 16));
+/** Connections of one link that have not said who they are yet: the others must keep a way in. */
+const MAX_ENTERING = 8;
+
+/** Links to ordinary sessions: one route, several people. Never enters the phone dispatch or devices store. */
+export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }: SessionLinkBridgeOptions) {
   const routes = new Map<string, Route>();
-  const sockets = new Map<WebSocket, string>();
-  const disconnects = new Map<WebSocket, (revoked?: boolean) => void>();
+  const sockets = new Map<WebSocket, { routeId: string; guestKey?: string; drop(ended?: Ended): void }>();
   const registrations = new Map<string, Promise<boolean>>();
-  const expiries = new Map<string, NodeJS.Timeout>();
   let epoch = 0;
   let retiring = Promise.resolve();
   const retries = new Set<NodeJS.Timeout>();
@@ -65,14 +61,10 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
     host.status === 'online' &&
     access.relayState === 'connected' &&
     access.guestSupport === 'supported';
-  const current = (route: Route) =>
-    available() && routes.get(route.routeId) === route && route.expiresAt > Date.now();
+  const current = (route: Route) => available() && routes.get(route.routeId) === route;
   const register = async (route: Route): Promise<boolean> => {
-    const pending = access.registerGuest({
-      route: route.routeId,
-      expiresAt: route.expiresAt,
-      webOrigin: route.webOrigin,
-    });
+    // The Relay keeps the route until this Bridge leaves or removes it: Host ends the term.
+    const pending = access.registerGuest({ route: route.routeId, salt: route.salt, expiresAt: Number.MAX_SAFE_INTEGER, webOrigin: route.webOrigin });
     registrations.set(route.routeId, pending);
     try {
       return await pending;
@@ -80,34 +72,16 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
       if (registrations.get(route.routeId) === pending) registrations.delete(route.routeId);
     }
   };
-  const unregister = async (id: string): Promise<boolean> => {
-    await registrations.get(id)?.catch(() => false);
-    return access.unregisterGuest(id);
+  /** Without a registration under way the Relay is asked at once, so that a route opened next finds the place free. */
+  const unregister = (id: string): Promise<boolean> => {
+    const pending = registrations.get(id);
+    return pending === undefined ? access.unregisterGuest(id) : pending.catch(() => false).then(() => access.unregisterGuest(id));
   };
-  const closeRoute = (id: string, revoked = false) => {
+  const closeRoute = (id: string, ended?: Ended) => {
     const route = routes.get(id);
-    route?.psk?.fill(0);
+    route?.psk.fill(0);
     routes.delete(id);
-    clearTimeout(expiries.get(id));
-    expiries.delete(id);
-    for (const [socket, routeId] of sockets) if (routeId === id) disconnects.get(socket)?.(revoked);
-  };
-  const track = (route: Route) => {
-    closeRoute(route.routeId);
-    routes.set(route.routeId, route);
-    const expire = () => {
-      if (routes.get(route.routeId) !== route) return;
-      const remaining = route.expiresAt - Date.now();
-      if (remaining > 0) {
-        const timer = setTimeout(expire, Math.min(remaining, 2147483647));
-        timer.unref();
-        expiries.set(route.routeId, timer);
-      } else {
-        closeRoute(route.routeId);
-        void unregister(route.routeId);
-      }
-    };
-    expire();
+    for (const socket of [...sockets.values()]) if (socket.routeId === id) socket.drop(ended);
   };
   const invalidate = () => {
     epoch++;
@@ -119,28 +93,10 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
     retiring = Promise.all([retiring, ...pending]).then(() => {});
     for (const socket of sockets.keys()) socket.close();
   };
-  const proof = (route: Route, guestKey: string) => ({
-    admissionId: route.admissionId,
-    generation: route.generation,
-    guestKey,
-  });
-  const check = async (
-    route: Route,
-    guestKey: string,
-    method: 'guest.admission.bind' | 'guest.admission.check',
-  ) => {
-    if (!current(route)) throw new Error('guest unavailable');
-    const result = guestBridgeResultSchemas[method].parse(
-      await host.call(method, proof(route, guestKey)),
-    );
-    if (
-      !current(route) ||
-      !result.ok ||
-      result.guestKey !== guestKey ||
-      result.admissionId !== route.admissionId ||
-      result.generation !== route.generation
-    )
-      throw new Error('guest unavailable');
+  const check = async (route: Route, guestKey: string) => {
+    if (!current(route)) throw new Error('link unavailable');
+    const result = linkBridgeResultSchemas['link.check'].parse(await host.call('link.check', { linkId: route.linkId, guestKey }));
+    if (!current(route) || !result.ok) throw new Error('link unavailable');
     return result;
   };
   const retry = (gen: number, delay: number, task: () => Promise<void>) => {
@@ -152,147 +108,78 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
     retries.add(timer);
   };
   const transient = (error: unknown) => error instanceof HostCallError && error.code === 'timeout';
-  const restore = async (route: Route, gen: number, delay = retryMs): Promise<void> => {
-    if (gen !== epoch || !current(route)) return;
-    try {
-      await check(route, route.guestKey!, 'guest.admission.check');
-      if (!route.registered) {
-        const registered = await register(route);
-        if (!registered || !current(route) || gen !== epoch) throw new Error('guest unavailable');
-        route.registered = true;
-      }
-      await check(route, route.guestKey!, 'guest.admission.check');
-    } catch (error) {
+  const later = (delay: number) => Math.min(delay * 2, 15000);
+  /** Tells Host until it answers: a lost reply would leave the owner without the address of a working link. */
+  const report = async (method: 'link.route.opened' | 'link.route.failed', params: unknown, gen: number, delay = retryMs): Promise<void> => {
+    if (gen !== epoch || host.status !== 'online') return;
+    try { await host.call(method, params); }
+    catch (error) { if (transient(error)) retry(gen, delay, () => report(method, params, gen, later(delay))); }
+  };
+  const openRoute = async ({ requestId, routeId: salt, linkId, webOrigin }: LinkBridgeEvents['link.route.open']) => {
+    const gen = epoch;
+    const failed = () => report('link.route.failed', { requestId, linkId }, gen);
+    if (!available()) { await failed(); return; }
+    const { routeId: hostRoute, hsPriv, hsPub } = access.keys();
+    const routeId = guestRoute(hostRoute, salt);
+    let route = routes.get(routeId);
+    if (route === undefined) {
+      route = { routeId, salt, linkId, webOrigin, psk: linkSecret(hsPriv, linkId) };
+      routes.set(routeId, route);
+      const registered = await register(route).catch(() => false);
       if (gen !== epoch || routes.get(route.routeId) !== route) return;
-      if (transient(error) && current(route))
-        retry(gen, delay, () => restore(route, gen, Math.min(delay * 2, 15000)));
-      else {
+      if (!registered) {
         closeRoute(route.routeId);
-        void unregister(route.routeId);
+        await unregister(route.routeId).catch(() => false);
+        await failed();
+        return;
       }
     }
+    const link = { v: LINK_PROTOCOL, relay: access.relay, routeId, linkId, webOrigin, bridgeKey: b64urlEncode(hsPub), psk: b64urlEncode(route.psk) };
+    await report('link.route.opened', { requestId, linkId, url: `${webOrigin}/#${b64urlEncode(enc.encode(JSON.stringify(link)))}` }, gen);
   };
   const sync = async (delay = retryMs): Promise<void> => {
     invalidate();
     const gen = epoch;
     await retiring;
-    if (
-      gen !== epoch ||
-      host.status !== 'online' ||
-      access.relayState !== 'connected' ||
-      access.guestSupport === 'unknown'
-    )
-      return;
+    if (gen !== epoch || host.status !== 'online' || access.relayState !== 'connected' || access.guestSupport === 'unknown') return;
     let result;
     try {
-      result = guestBridgeResultSchemas['guest.bridge.status'].parse(
-        await host.call('guest.bridge.status', {
-          available: true,
-          relaySupported: access.guestSupport === 'supported',
-        }),
-      );
+      result = linkBridgeResultSchemas['link.bridge.status'].parse(await host.call('link.bridge.status', { available: access.guestSupport === 'supported' }));
     } catch (error) {
-      if (transient(error) && gen === epoch && available())
-        retry(gen, delay, () => sync(Math.min(delay * 2, 15000)));
+      if (transient(error) && gen === epoch) retry(gen, delay, () => sync(later(delay)));
       return;
     }
-    if (gen !== epoch || !available()) return;
-    for (const restored of result.routes) {
+    for (const route of result.routes) {
       if (gen !== epoch) return;
-      if (restored.expiresAt <= Date.now()) continue;
-      const route: Route = { ...restored, requestId: 'restore' };
-      track(route);
-      await restore(route, gen);
+      await openRoute(route);
     }
-  };
-  const failed = async (requestId: string, gen: number, delay = retryMs): Promise<void> => {
-    if (gen !== epoch || host.status !== 'online') return;
-    try {
-      await host.call('guest.route.failed', { requestId, code: 'unavailable' });
-    } catch (error) {
-      if (transient(error) && gen === epoch)
-        retry(gen, delay, () => failed(requestId, gen, Math.min(delay * 2, 15000)));
-    }
-  };
-  const recoverIssue = async (route: Route, gen: number, delay = retryMs): Promise<void> => {
-    if (gen !== epoch || !current(route)) return;
-    if (route.guestKey) {
-      try {
-        await check(route, route.guestKey, 'guest.admission.check');
-        route.uncertain = false;
-        route.psk?.fill(0);
-        delete route.psk;
-        delete route.candidates;
-        return;
-      } catch (error) {
-        if (gen !== epoch || routes.get(route.routeId) !== route) return;
-        if (transient(error) && current(route)) {
-          retry(gen, delay, () => recoverIssue(route, gen, Math.min(delay * 2, 15000)));
-          return;
-        }
-      }
-    }
-    closeRoute(route.routeId);
-    await unregister(route.routeId);
-    await failed(route.requestId, gen);
   };
   const handleEvent = async (event: string, data: unknown) => {
-    if (event === 'guest.route.remove') {
-      const value = guestBridgeEventSchemas[event].parse(data);
-      const route = routes.get(value.routeId);
-      if (!route || (route.admissionId === value.admissionId && route.generation === value.generation)) {
-        closeRoute(value.routeId, true);
-        await unregister(value.routeId);
+    if (event === 'link.route.open') await openRoute(linkBridgeEventSchemas[event].parse(data));
+    else if (event === 'link.route.close') {
+      const { linkId } = linkBridgeEventSchemas[event].parse(data);
+      for (const route of [...routes.values()]) if (route.linkId === linkId) {
+        closeRoute(route.routeId, 'expired');
+        await unregister(route.routeId);
       }
-      if (host.status === 'online')
-        await host.call('guest.route.removed', { requestId: value.requestId });
-    } else if (event === 'guest.route.register') {
-      const value = guestBridgeEventSchemas[event].parse(data);
-      const gen = epoch;
-      if (!available() || value.expiresAt <= Date.now()) {
-        await host.call('guest.route.failed', { requestId: value.requestId, code: 'unavailable' });
-        return;
-      }
-      const route: Route = { ...value, psk: new Uint8Array(randomBytes(32)) };
-      track(route);
-      try {
-        if (!(await register(route)) || gen !== epoch || !current(route))
-          throw new Error('guest unavailable');
-        const invitation = {
-          v: 1,
-          relay: access.relay,
-          routeId: value.routeId,
-          admissionId: value.admissionId,
-          generation: value.generation,
-          expiresAt: value.expiresAt,
-          webOrigin: value.webOrigin,
-          bridgeKey: b64urlEncode(access.keys().hsPub),
-          psk: b64urlEncode(route.psk!),
-        };
-        const url = `${value.webOrigin}/#${b64urlEncode(enc.encode(JSON.stringify(invitation)))}`;
-        await host.call('guest.route.registered', {
-          requestId: value.requestId,
-          admissionId: value.admissionId,
-          generation: value.generation,
-          routeId: value.routeId,
-          url,
-        });
-        if (!current(route)) throw new Error('guest unavailable');
-      } catch {
-        await recoverIssue(route, gen);
-      }
+    } else if (event === 'link.person.drop') {
+      const { linkId, guestKey } = linkBridgeEventSchemas[event].parse(data);
+      for (const socket of [...sockets.values()]) if (socket.guestKey === guestKey && routes.get(socket.routeId)?.linkId === linkId) socket.drop('revoked');
     }
   };
   const handleIncoming = ({ stream, route: routeId }: { stream: string; route: string }) => {
     const route = routes.get(routeId);
-    if (!route || !current(route) || sockets.size >= MAX_IN_FLIGHT) return;
+    if (!route || !current(route) || sockets.size >= MAX_IN_FLIGHT
+      || [...sockets.values()].filter(socket => socket.routeId === routeId && socket.guestKey === undefined).length >= MAX_ENTERING) { access.refuseGuest(stream); return; }
     let socket: WebSocket;
     try {
       socket = access.acceptGuest(stream);
     } catch {
+      access.refuseGuest(stream);
       return;
     }
-    sockets.set(socket, routeId);
+    const entry: { routeId: string; guestKey?: string; drop(ended?: Ended): void } = { routeId, drop: ended => stop(ended) };
+    sockets.set(socket, entry);
     let stage: 'msg1' | 'confirm' | 'bound' = 'msg1';
     let ciphers: TransportCiphers;
     let guestKey: string;
@@ -335,42 +222,36 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
       for (const job of events.splice(0)) { outputBytes -= job.bytes.byteLength; job.resolve(); }
       peer?.close();
     };
-    const peerState = (connected: boolean) => host.call('guest.peer.state', {
-      ...proof(route, guestKey), channelId, connected,
-    });
-    const stop = (revoked = false) => {
+    const person = () => ({ linkId: route.linkId, guestKey });
+    const reportPresence = (connected: boolean) => host.call('link.presence', { ...person(), channelId, connected });
+    const stop = (ended?: Ended) => {
       if (disconnected) return;
       disconnected = true;
       closeBrowser();
-      for (const job of priority.splice(0)) job.reject(new Error('guest unavailable'));
+      for (const job of priority.splice(0)) job.reject(new Error('link unavailable'));
       outputBytes = 0;
       // Explicit Host removal is authenticated separately from an ordinary transport failure.
-      if (revoked && stage === 'bound' && socket.readyState === 1)
-        socket.send(ciphers.send.encryptWithAd(empty, enc.encode('{"type":"guest.error","code":"revoked"}')));
+      if (ended && stage === 'bound' && socket.readyState === 1)
+        socket.send(ciphers.send.encryptWithAd(empty, enc.encode(JSON.stringify({ type: 'guest.error', code: ended }))));
       socket.close();
     };
-    disconnects.set(socket, stop);
     const timeout = setTimeout(() => stop(), 10000);
     timeout.unref();
     socket.on('error', () => stop());
     socket.once('close', () => {
       stop();
       sockets.delete(socket);
-      disconnects.delete(socket);
       clearTimeout(timeout);
-      if (presence) void peerState(false).catch(() => {});
+      if (presence) void reportPresence(false).catch(() => {});
     });
     const browserCurrent = (version: number) => !disconnected && socket.readyState === 1 && current(route) && browserEpoch === version &&
       browserGrant !== undefined && browserGrant.expiresAt > Date.now() && browser?.available();
     const browserAllowed = async (version: number) => {
       if (!browserCurrent(version)) return false;
       try {
-        const result = guestBridgeResultSchemas['guest.browser.grant'].parse(await host.call('guest.browser.grant', {
-          ...proof(route, guestKey), channelId,
-        }));
+        const result = linkBridgeResultSchemas['link.browser.grant'].parse(await host.call('link.browser.grant', { ...person(), channelId }));
         return browserCurrent(version) && result.ok && result.grant.grantId === browserGrant!.grantId &&
-          result.grant.channelId === channelId && result.grant.admissionId === route.admissionId &&
-          result.grant.generation === route.generation && result.grant.expiresAt > Date.now();
+          result.grant.channelId === channelId && result.grant.expiresAt > Date.now();
       } catch { return false; }
     };
     /** `cached` — годится свежее разрешение или уже идущая проверка; иначе Host спрашивается заново. */
@@ -381,8 +262,8 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
         if (asking?.version === version && at - asking.at < VERDICT_MS) return asking.result;
       }
       const result = (async () => {
-        const active = await check(route, guestKey, 'guest.admission.check');
-        const allowed = active.state === 'active' && await browserAllowed(version) === true;
+        await check(route, guestKey);
+        const allowed = await browserAllowed(version) === true;
         if (!allowed) verdict = undefined;
         else if (verdict?.version !== version || verdict.at < at) verdict = { at, version };
         return allowed;
@@ -422,13 +303,13 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
           const measured = chunk ? perf : undefined;
           const checkAt = measured ? guestPerfNow() : 0;
           let allowed = true;
-          if (job.browserEpoch === undefined) await check(route, guestKey, 'guest.admission.check');
+          if (job.browserEpoch === undefined) await check(route, guestKey);
           else allowed = await browserGranted(job.browserEpoch, chunk || job.cached === true);
           if (measured) measured.checkMs += guestPerfNow() - checkAt;
-          if (disconnected || socket.readyState !== 1) throw new Error('guest unavailable');
+          if (disconnected || socket.readyState !== 1) throw new Error('link unavailable');
           if (job.browserEpoch !== undefined) {
             const version = job.browserEpoch;
-            if (disconnected || !current(route) || socket.readyState !== 1) throw new Error('guest unavailable');
+            if (disconnected || !current(route) || socket.readyState !== 1) throw new Error('link unavailable');
             if (!allowed) {
               if (version === browserEpoch) unavailableBrowser();
               job.resolve();
@@ -436,7 +317,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
             }
           }
           if (socket.bufferedAmount + job.bytes.byteLength > MAX_QUEUE_BYTES || job.bytes.byteLength > GUEST_PAYLOAD_MAX_BYTES)
-            throw new Error('guest unavailable');
+            throw new Error('link unavailable');
           const sealAt = measured ? guestPerfNow() : 0;
           const sealed = ciphers.send.encryptWithAd(empty, job.bytes);
           const writeAt = measured ? guestPerfNow() : 0;
@@ -459,7 +340,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
     const send = (bytes: Uint8Array, version?: number, cached = false): Promise<void> => {
       if (disconnected || bytes.byteLength > GUEST_PAYLOAD_MAX_BYTES ||
           priority.length + events.length >= MAX_IN_FLIGHT || outputBytes + bytes.byteLength > MAX_QUEUE_BYTES)
-        return Promise.reject(new Error('guest unavailable'));
+        return Promise.reject(new Error('link unavailable'));
       return new Promise<void>((resolve, reject) => {
         (version === undefined ? priority : events).push({ bytes, browserEpoch: version, cached, resolve, reject });
         outputBytes += bytes.byteLength;
@@ -473,13 +354,12 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
       }
       if (!browser?.available()) return false;
       try {
-        const active = await check(route, guestKey, 'guest.admission.check');
-        if (active.state !== 'active' || disconnected) return false;
-        const result = guestBridgeResultSchemas['guest.browser.grant'].parse(await host.call('guest.browser.grant', { ...proof(route, guestKey), channelId }));
+        await check(route, guestKey);
+        if (disconnected) return false;
+        const result = linkBridgeResultSchemas['link.browser.grant'].parse(await host.call('link.browser.grant', { ...person(), channelId }));
         if (!result.ok || disconnected || !current(route) || !browser.available()) return false;
         const grant = result.grant;
-        if (grant.admissionId !== route.admissionId || grant.generation !== route.generation ||
-            grant.channelId !== channelId || grant.expiresAt <= Date.now()) return false;
+        if (grant.channelId !== channelId || grant.expiresAt <= Date.now()) return false;
         browserGrant = grant;
         const version = ++browserEpoch;
         const attached = browser.attach(grant, {
@@ -505,8 +385,8 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
           if (probing) return;
           if (!browserCurrent(version)) { unavailableBrowser(); return; }
           probing = true;
-          void check(route, guestKey, 'guest.admission.check').then(async result => {
-            const allowed = result.state === 'active' && await browserAllowed(version);
+          void check(route, guestKey).then(async () => {
+            const allowed = await browserAllowed(version);
             if (browserEpoch === version && !allowed) unavailableBrowser();
           }).catch(() => stop()).finally(() => { probing = false; });
         }, 1000);
@@ -536,99 +416,50 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
     };
     const receive = async (data: RawData, binary: boolean, opened: Uint8Array | undefined, arrivedAt: number | undefined) => {
       const receiveAt = guestPerf && guestPerfNow();
-      if (disconnected || !current(route) || socket.readyState !== 1) throw new Error('guest unavailable');
+      if (disconnected || !current(route) || socket.readyState !== 1) throw new Error('link unavailable');
       const bytes = toBytes(data);
-      if (!binary || bytes.length > 65535) throw new Error('guest unavailable');
+      if (!binary || bytes.length > 65535) throw new Error('link unavailable');
       if (stage === 'msg1') {
-        const mode = bytes[0] === 0 ? 'IKpsk0' : bytes[0] === 1 ? 'IK' : null;
-        if (!mode || (mode === 'IKpsk0' && (!route.psk || route.guestKey)))
-          throw new Error('guest unavailable');
         const keys = access.keys();
         const hs = responder({
-          pattern: mode,
-          prologue: enc.encode(
-            JSON.stringify([
-              'parley-guest/1',
-              mode,
-              route.routeId,
-              route.admissionId,
-              route.generation,
-            ]),
-          ),
+          pattern: 'IKpsk0',
+          prologue: enc.encode(linkPrologue(route.routeId, route.linkId)),
           s: { privateKey: keys.hsPriv, publicKey: keys.hsPub },
-          ...(mode === 'IKpsk0'
-            ? { psk: route.psk! }
-            : route.guestKey
-              ? { rs: b64urlDecode(route.guestKey) }
-              : {}),
+          psk: route.psk,
         });
-        const hello = hs.readMessage(bytes.subarray(1));
-        if (Buffer.from(hello).toString() !== '{"type":"guest.hello","protocol":1}')
-          throw new Error('guest unavailable');
+        hs.readMessage(bytes);
         guestKey = b64urlEncode(hs.remoteStatic()!);
-        if (mode === 'IK') {
-          // A lost bind response may resume only the freshly confirmed candidate key.
-          if (
-            (route.uncertain && route.guestKey === guestKey) ||
-            (!route.guestKey && route.candidates?.has(guestKey))
-          ) {
-            /* confirm again before retrying bind */
-          } else await check(route, guestKey, 'guest.admission.check');
-        }
-        if (mode === 'IKpsk0') {
-          route.candidates ??= new Set();
-          if (route.candidates.size >= MAX_IN_FLIGHT && !route.candidates.has(guestKey))
-            throw new Error('guest unavailable');
-          route.candidates.add(guestKey);
-        }
-        if (!current(route)) throw new Error('guest unavailable');
-        socket.send(hs.writeMessage(enc.encode('{"type":"guest.challenge","protocol":1}')));
+        socket.send(hs.writeMessage(empty));
         ciphers = hs.split();
         stage = 'confirm';
         return;
       }
       const plaintext = opened ?? ciphers.receive.decryptWithAd(empty, bytes);
-      if (plaintext.length > GUEST_PAYLOAD_MAX_BYTES) throw new Error('guest unavailable');
+      if (plaintext.length > GUEST_PAYLOAD_MAX_BYTES) throw new Error('link unavailable');
       if (stage === 'confirm') {
-        if (
-          Buffer.from(plaintext).toString() !== '{"type":"guest.confirm","protocol":1}' ||
-          (route.guestKey && route.guestKey !== guestKey)
-        )
-          throw new Error('guest unavailable');
-        route.guestKey = guestKey;
-        route.uncertain = true;
-        const result = await check(route, guestKey, 'guest.admission.bind');
-        if (disconnected || socket.readyState !== 1 || !current(route)) throw new Error('guest unavailable');
-        route.uncertain = false;
-        route.psk?.fill(0);
-        delete route.psk;
-        delete route.candidates;
-        // An old concurrent transport cannot continue with the new transport's admission.
-        for (const [other, id] of sockets) if (other !== socket && id === routeId) disconnects.get(other)?.();
+        // Host sees the key only after this frame: a replayed first message cannot take a place.
+        const { name } = linkConfirmSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)));
+        const result = linkBridgeResultSchemas['link.enter'].parse(await host.call('link.enter', { ...person(), name }));
+        if (disconnected || !current(route) || socket.readyState !== 1) throw new Error('link unavailable');
+        if (!result.ok) {
+          socket.send(ciphers.send.encryptWithAd(empty, enc.encode(JSON.stringify({ type: 'guest.error', code: result.code }))));
+          throw new Error('link refused');
+        }
+        // The same person on a new connection: the old one cannot go on beside it.
+        for (const [other, value] of [...sockets]) if (other !== socket && value.routeId === routeId && value.guestKey === guestKey) value.drop();
+        entry.guestKey = guestKey;
         stage = 'bound';
         presence = true;
-        // Older synthetic fixtures need no presence support; production Host validates this proof.
-        const connected = guestBridgeResultSchemas['guest.peer.state'].parse(await peerState(true));
-        if (!connected.ok) throw new Error('guest unavailable');
-        if (disconnected || !current(route)) throw new Error('guest unavailable');
+        linkBridgeResultSchemas['link.presence'].parse(await reportPresence(true));
+        if (disconnected || !current(route)) throw new Error('link unavailable');
         clearTimeout(timeout);
-        await send(
-          enc.encode(
-            JSON.stringify({
-              type: 'guest.bound',
-              admissionId: route.admissionId,
-              generation: route.generation,
-              state: result.state,
-            }),
-          ),
-        );
+        await send(enc.encode(JSON.stringify({ type: 'link.entered', name: result.name, rights: result.rights })));
       } else {
-        const message = onFrame ? undefined : guestClientMessageSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)));
+        const message = guestClientMessageSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)));
         // Ack и непрерывный ввод идут по свежему разрешению; остальные сообщения проверяются каждое.
-        const cached = message !== undefined && (message.type === 'browser.ack' || guestContinuousInput(message));
-        if (!cached) await check(route, guestKey, 'guest.admission.check');
-        if (onFrame) await onFrame(routeId, plaintext, send);
-        else if (message) {
+        const cached = message.type === 'browser.ack' || guestContinuousInput(message);
+        if (!cached) await check(route, guestKey);
+        {
           if (message.type.startsWith('browser.')) {
             const peer = browserPeer;
             const version = browserEpoch;
@@ -640,7 +471,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
             else { closeBrowser(); await send(enc.encode('{"type":"browser.error","code":"unavailable"}')); }
             return;
           }
-          let response = guestServerMessageSchema.parse(await host.call('guest.chat.request', { ...proof(route, guestKey), message }));
+          let response = linkBridgeResultSchemas['link.request'].parse(await host.call('link.request', { ...person(), message }));
           if (message.type === 'guest.hello' && response.type === 'guest.capabilities') {
             const enabled = await openBrowser();
             response = { ...response, features: [...response.features.filter(feature => feature !== 'browser'), ...(enabled ? ['browser' as const] : [])] };
@@ -660,7 +491,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
       }
       // Noise nonces follow arrival order: open on arrival only when no sealed frame waits ahead.
       let opened: Uint8Array | undefined;
-      if (stage === 'bound' && !sealedFrames && !onFrame) {
+      if (stage === 'bound' && !sealedFrames) {
         try { opened = ciphers.receive.decryptWithAd(empty, toBytes(data)); }
         catch { stop(); return; }
         if (queuedFrames >= MAX_IN_FLIGHT / 2 && opened.length <= DROPPABLE_BYTES && discard(opened)) {
@@ -703,9 +534,7 @@ export function createGuestBridge({ host, access, browser, onFrame, retryMs = 50
     async disable() {
       invalidate();
       if (host.status === 'online')
-        await host
-          .call('guest.bridge.status', { available: false, relaySupported: false })
-          .catch(() => {});
+        await host.call('link.bridge.status', { available: false }).catch(() => {});
     },
     close() {
       unsubscribe();

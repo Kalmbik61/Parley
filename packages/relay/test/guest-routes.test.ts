@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { b64urlEncode } from '@parley/protocol/remote';
+import { b64urlEncode, guestRouteSeed } from '@parley/protocol/remote';
 import { WebSocket } from 'ws';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MAX_GUEST_STREAMS_PER_ROUTE } from '../src/routes.js';
@@ -104,7 +104,7 @@ interface Bridge {
 }
 
 async function bridge(env: Env, route = id(16), secret = id(32)): Promise<Bridge> {
-  const host = await connectTo(env.base, '/v1/host', { headers: { 'X-Parley-Guest-Protocol': '1' } });
+  const host = await connectTo(env.base, '/v1/host', { headers: { 'X-Parley-Guest-Protocol': '2' } });
   host.send({ v: 1, t: 'hello', route, secret });
   expect(await host.json()).toEqual({ v: 1, t: 'ok' });
   return { host, route, secret };
@@ -119,9 +119,11 @@ async function setDevices(env: Env, b: Bridge, list: { device: string; token: st
 
 const origin = 'https://guest.example.test';
 let requestNumber = 0;
-async function register(b: Bridge, route = id(16), expiresAt = Date.now() + 60_000, webOrigin = origin) {
+const guestRoute = (hostRoute: string, salt: string): string =>
+  b64urlEncode(createHash('sha256').update(guestRouteSeed(hostRoute, salt)).digest().subarray(0, 16));
+async function register(b: Bridge, salt = id(16), expiresAt = Date.now() + 60_000, webOrigin = origin, route = guestRoute(b.route, salt)) {
   const requestId = `request-${++requestNumber}`;
-  b.host.send({ v: 1, t: 'guest.register', requestId, route, expiresAt, webOrigin });
+  b.host.send({ v: 1, t: 'guest.register', requestId, route, salt, expiresAt, webOrigin });
   return { route, reply: await b.host.json() };
 }
 async function guest(env: Env, route: string, from: string | undefined = origin) {
@@ -139,8 +141,9 @@ describe('guest routes', () => {
   it('acknowledges a temporary route without disconnecting the phone control socket', async () => {
     const env = await start();
     const b = await bridge(env);
-    const route = id(16);
-    b.host.send({ v: 1, t: 'guest.register', requestId: 'request-1', route, expiresAt: Date.now() + 60_000, webOrigin: 'https://guest.example.test' });
+    const salt = id(16);
+    const route = guestRoute(b.route, salt);
+    b.host.send({ v: 1, t: 'guest.register', requestId: 'request-1', route, salt, expiresAt: Date.now() + 60_000, webOrigin: 'https://guest.example.test' });
     expect(await b.host.json()).toMatchObject({ v: 1, t: 'guest.registered', requestId: 'request-1', route });
     expect(b.host.ws.readyState).toBe(WebSocket.OPEN);
   });
@@ -205,8 +208,9 @@ it('rejects malformed, expired, duplicate and foreign route changes without cutt
   const env = await start();
   const b = await bridge(env);
   const other = await bridge(env);
-  const { route } = await register(b);
-  expect((await register(other, route)).reply).toMatchObject({ t: 'guest.registration_error', code: 'conflict' });
+  const salt = id(16);
+  const { route } = await register(b, salt);
+  expect((await register(b, salt)).reply).toMatchObject({ t: 'guest.registration_error', code: 'conflict' });
   other.host.send({ v: 1, t: 'guest.unregister', requestId: 'remove', route });
   expect(await other.host.json()).toMatchObject({ t: 'guest.registration_error', code: 'conflict' });
   expect((await register(b, id(16), Date.now() - 1)).reply).toMatchObject({ code: 'expired' });
@@ -251,7 +255,7 @@ it('retains old hello/ok and rejects unnegotiated guest registration without cut
 });
 
 it('bounds guest streams separately and leaves the phone stream budget available', async () => {
-  const env = await start({ maxConnectionsPerIp: 64 });
+  const env = await start({ maxConnectionsPerIp: 128 });
   const b = await bridge(env);
   const { route } = await register(b);
   for (let i = 0; i < MAX_GUEST_STREAMS_PER_ROUTE; i++) {
@@ -270,7 +274,7 @@ it('bounds guest streams separately and leaves the phone stream budget available
 });
 
 it('counts every guest stream once across pending to active and reclaims closed slots', async () => {
-  const env = await start({ maxConnectionsPerIp: 64 });
+  const env = await start({ maxConnectionsPerIp: 128 });
   const b = await bridge(env);
   const { route } = await register(b);
   const streams: Client[] = [];
@@ -375,7 +379,7 @@ it('keeps guest Upgrade rate limiting separate from the paired phone', async () 
 
 it('disables negotiation, registration and guest Upgrade by default while retaining phone control', async () => {
   const env = await start({ guest: undefined });
-  const host = new Client(`${env.base}/v1/host`, { headers: { 'X-Parley-Guest-Protocol': '1' } });
+  const host = new Client(`${env.base}/v1/host`, { headers: { 'X-Parley-Guest-Protocol': '2' } });
   clients.push(host);
   const headers = new Promise<http.IncomingHttpHeaders>(resolve => host.ws.once('upgrade', res => resolve(res.headers)));
   await host.opened();
@@ -406,7 +410,7 @@ it('rejects an untrusted registration without exposing configuration or disrupti
 
 it('rejects unknown guest protocol versions without closing phone control', async () => {
   const env = await start();
-  const host = new Client(`${env.base}/v1/host`, { headers: { 'X-Parley-Guest-Protocol': '2' } });
+  const host = new Client(`${env.base}/v1/host`, { headers: { 'X-Parley-Guest-Protocol': '1' } });
   clients.push(host);
   const headers = new Promise<http.IncomingHttpHeaders>(resolve => host.ws.once('upgrade', res => resolve(res.headers)));
   await host.opened();
@@ -416,4 +420,29 @@ it('rejects unknown guest protocol versions without closing phone control', asyn
   expect(await host.json()).toEqual({ v: 1, t: 'ok' });
   expect((await register(b)).reply).toMatchObject({ code: 'unsupported_version' });
   expect(host.ws.readyState).toBe(WebSocket.OPEN);
+});
+
+it('never gives the route of a sleeping computer to another one', async () => {
+  const env = await start();
+  const b = await bridge(env);
+  const other = await bridge(env);
+  const salt = id(16);
+  const { route } = await register(b, salt);
+  b.host.ws.terminate();
+  for (let i = 0; i < 100 && env.relay.registry.host(b.route); i++) await sleep(5);
+  // The other knows the route from the address of the link, and at worst the salt.
+  for (const guess of [salt, id(16), route]) {
+    expect((await register(other, guess, undefined, undefined, route)).reply).toMatchObject({ t: 'guest.registration_error', code: 'bad_request' });
+  }
+  // Nor does it help to call itself by that route: guests are looked up apart from the Bridges.
+  const squatter = await bridge(env, route);
+  const back = await bridge(env, b.route, b.secret);
+  expect((await register(back, salt)).reply).toMatchObject({ t: 'guest.registered', route });
+  const visitor = await guest(env, route);
+  const { stream } = await back.host.json();
+  await accept(env, back, stream);
+  expect(await visitor.json()).toMatchObject({ t: 'ready' });
+  squatter.host.ws.terminate();
+  await sleep(20);
+  expect(visitor.ws.readyState).toBe(WebSocket.OPEN);
 });

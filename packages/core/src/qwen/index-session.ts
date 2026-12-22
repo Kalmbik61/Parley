@@ -4,7 +4,7 @@ import { reuseOrIndex, type IndexReuse } from '../index-reuse.js';
 import { forEachJsonlRecord, type RawRecord } from '../jsonl.js';
 import { DEFAULT_TIMELINE_READER, readJsonlTail, type TailCursor, type TimelineReader } from '../jsonl-tail.js';
 import { INDEX_READ_CONCURRENCY, mapLimited } from '../map-limited.js';
-import { missingFileError, type SessionIndex } from '../session-index.js';
+import { isGuestFrame, missingFileError, type SessionIndex } from '../session-index.js';
 import { assistantCwd } from '../discover.js';
 import { defaultQwenRoot, discoverQwenSessions } from './discover.js';
 
@@ -47,7 +47,8 @@ export class QwenIndexAccumulator {
     const parts = Array.isArray(message?.['parts']) ? (message['parts'] as unknown[]).filter(isObject) : [];
     if (type === 'user' && str(raw, 'provenance') === 'real_user') {
       this.roles.add('user');
-      this.firstUserMessage ??= parts.map((part) => str(part, 'text') ?? '').filter((text) => text !== '').join('\n') || null;
+      const said = parts.map((part) => str(part, 'text') ?? '').filter((text) => text !== '').join('\n') || null;
+      if (said === null || !isGuestFrame(said)) this.firstUserMessage ??= said;
       if (at !== null && (this.lastUserRecordAt === null || at > this.lastUserRecordAt)) this.lastUserRecordAt = at;
     }
     if (type === 'user' || type === 'assistant' || type === 'tool_result') {

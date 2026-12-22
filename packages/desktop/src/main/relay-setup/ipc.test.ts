@@ -26,13 +26,13 @@ it('the Electron transport passes guest headers to the service', async () => {
     return { call: vi.fn(), dispose: () => undefined } as unknown as RelaySetupService;
   });
   try {
-    const headers = new Headers({ 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '1', 'X-Parley-Guest-Client': '1' });
+    const headers = new Headers({ 'X-Parley-Guest-Mode': 'hosted', 'X-Parley-Guest-Protocol': '2', 'X-Parley-Guest-Client': '1' });
     const fetch = vi.fn(async () => new Response('{"ok":true}', { status: 200, headers }));
     createAppRelaySetup({ remoteDir: '/tmp/parley-guest-setup-synthetic', configureBridge: async () => undefined, emit: () => undefined, net: { fetch: fetch as unknown as Net['fetch'] } });
     const result = await captured!.health('https://relay.example.com/v1/health');
     expect(result.status).toBe(200);
     expect(result.headers?.get('X-Parley-Guest-Mode')).toBe('hosted');
-    expect(result.headers?.get('X-Parley-Guest-Protocol')).toBe('1');
+    expect(result.headers?.get('X-Parley-Guest-Protocol')).toBe('2');
     expect(result.headers?.get('X-Parley-Guest-Client')).toBe('1');
     expect(fetch).toHaveBeenCalledWith('https://relay.example.com/v1/health', { credentials: 'omit', redirect: 'manual', signal: expect.any(AbortSignal) });
     expect(captured!.profiles).toBeDefined();

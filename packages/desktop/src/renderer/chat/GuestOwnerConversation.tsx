@@ -126,7 +126,7 @@ export function GuestOwnerConversation({ sessionRef, bridge, workKey, tab, provi
     <div data-testid="guest-owner-chat" className="flex h-full min-h-0 min-w-0 flex-col">
       <ChatToolbar workKey={workKey} tabId={tab.id} view={journal ? 'terminal' : 'chat'} available provider={provider}
         terminalLabel={S.chat.guestJournal.segment.journal} />
-      <GuestHeader sessionRef={scope.ref} status={status} failed={failed} writable={writable} structured onStatusChange={acceptStatus} />
+      <GuestHeader sessionRef={scope.ref} status={status} failed={failed} onStatusChange={acceptStatus} />
       <div className="flex min-h-0 flex-1 flex-col">
         {journal ? <GuestOwnerJournal bridge={bridge} sessionRef={scope.ref} visible={visible} env={env} feed={feed}
           messages={journalMessages} historyBusy={journalBusy} /> : null}

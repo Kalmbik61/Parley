@@ -20,9 +20,11 @@ import { encodeIpcError } from '../../shared/ipc-error.js';
 import { useHostStore } from '../store/host.js';
 import { useProvidersStore } from '../store/providers.js';
 import { useSwitchAgentStore } from '../store/switch-agent.js';
+import { closeShare, useShareStore } from '../store/share.js';
 import { useUiStore } from '../store/ui.js';
+import { useWorksStore } from '../store/works.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
-import { makeSession } from '../test-utils/work-fixtures.js';
+import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { toast } from 'sonner';
 import { SessionRowMenu } from './SessionRowMenu.js';
 
@@ -60,6 +62,29 @@ afterEach(() => {
 });
 
 describe('SessionRowMenu — пункты', () => {
+  it('offers Share for an ordinary session that is not closed, when the Host knows links', () => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: ['link.create'] } });
+    const known = (session: WorkSession, status: 'active' | 'archived' = 'active'): void => {
+      useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/tmp/proj', status, sessions: [session] })] });
+      renderMenu(session);
+    };
+    known(makeSession('s-02', 'ordinary', { lifecycle: 'sleeping' }));
+    fireEvent.click(screen.getByText('Share…'));
+    expect(useShareStore.getState().ref).toEqual({ projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-02' });
+    closeShare();
+    for (const patch of [{ lifecycle: 'closed' as const }, { guest: { state: 'closed' as const } }]) {
+      cleanup();
+      known(makeSession('s-03', 'not for sharing', patch));
+      expect(screen.queryByText('Share…')).toBeNull();
+    }
+    cleanup();
+    known(makeSession('s-02', 'ordinary'), 'archived');
+    expect(screen.queryByText('Share…')).toBeNull();
+    cleanup();
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: [] } });
+    known(makeSession('s-02', 'ordinary'));
+    expect(screen.queryByText('Share…')).toBeNull();
+  });
   it('shows guest access only for a guest session, including a closed one', () => {
     renderMenu(makeSession('s-01', 'guest', { guest: { state: 'closed' }, lifecycle: 'closed' }));
     expect(screen.getByText('Guest access…')).toBeTruthy();
@@ -543,14 +568,11 @@ describe('SessionRowMenu — пауза агентов в браузере', () 
 
 
 describe('G27 guest lifecycle menu', () => {
-  it('resumes a completed guest through the owner method', async () => {
-    const resume = vi.fn().mockResolvedValue({ ref: { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' } });
-    bridge.guest.resume = resume;
+  it('offers a finished guest session Close and no Resume: nothing restarts it anymore', () => {
     renderMenu(makeSession('s-01', 'guest', { guest: { state: 'closed' }, lifecycle: 'active' }));
-    fireEvent.click(screen.getByText('Resume'));
-    await act(async () => {});
-    expect(resume).toHaveBeenCalledWith({ ref: { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' } });
-    expect(bridge.calls.some(call => call.method === 'sessions.resume')).toBe(false);
+    expect(screen.queryByText('Resume')).toBeNull();
+    expect(screen.queryByText('Finish')).toBeNull();
+    expect(screen.getByText('Close…')).toBeTruthy();
   });
   it.each(['prepared', 'shared', 'revoked'] as const)('offers Finish without ordinary Stop, Resume or Close while %s', async state => {
     const finish = vi.fn().mockResolvedValue({ state: 'closed', result: { state: 'empty' }, continuation: { available: false } });

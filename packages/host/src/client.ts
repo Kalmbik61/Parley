@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
-import { guestBridgeEventSchemas, encodeLine } from '@parley/protocol';
+import { linkBridgeEventSchemas, encodeLine } from '@parley/protocol';
 import type { EventMessage, ResponseMessage } from '@parley/protocol';
 import { REMOTE_EVENTS } from '@parley/protocol/remote';
 
@@ -62,8 +62,8 @@ function guestMayReceive(frame: unknown): boolean {
   if (typeof frame !== 'object' || frame === null || Array.isArray(frame)) return false;
   const fields = frame as Record<string, unknown>;
   if (fields.event !== undefined) {
-    if (typeof fields.event !== 'string' || !Object.hasOwn(guestBridgeEventSchemas, fields.event)) return false;
-    const schema = guestBridgeEventSchemas[fields.event as keyof typeof guestBridgeEventSchemas];
+    if (typeof fields.event !== 'string' || !Object.hasOwn(linkBridgeEventSchemas, fields.event)) return false;
+    const schema = linkBridgeEventSchemas[fields.event as keyof typeof linkBridgeEventSchemas];
     return schema.safeParse(fields.data).success && fields.method === undefined && fields.id === undefined;
   }
   return remoteMayReceive(frame);

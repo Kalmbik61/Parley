@@ -19,6 +19,7 @@
 
 import { useContext, type ReactNode } from 'react';
 import { ImageIcon, Lock, UserRound, X } from 'lucide-react';
+import { parseGuestTurn, type GuestTurnPrompt } from '@parley/protocol/remote';
 import { S } from '../../../shared/strings.js';
 import { cn } from '../../lib/cn.js';
 import { Button } from '../../ui/button.js';
@@ -29,6 +30,7 @@ import { splitAttachments, splitKimiAttachments } from '../attachments.js';
 import { ChatEnvContext } from '../chat-env.js';
 import { pairContextAttachments } from '../context-attachments.js';
 import { useOpenAttachmentImage } from '../open-attachment.js';
+import { guestAuthorLabel } from '../guest-owner.js';
 import { splitQuote } from '../reply.js';
 import { MessageActions } from './MessageActions.js';
 
@@ -72,7 +74,21 @@ export interface PromptItemProps {
   reason?: string;
 }
 
-export function PromptItem({ text, images = 0, archived = false, nativeKimi, state, onRetry, onSendNow, onRemove, retrying = false, via, guest, status, reason }: PromptItemProps): JSX.Element {
+/** A message of a session link, read from the frame the agent gets. No paths, no Send again: the text is the guest's. */
+function frameGuest({ author, attachmentIds }: GuestTurnPrompt): PromptGuest {
+  return {
+    turn: true,
+    authorKind: author.kind,
+    ...(author.kind === 'guest' ? { author: guestAuthorLabel(author) } : {}),
+    ...(attachmentIds.length === 0 ? {} : { attachments: <span data-find-label="" className="text-xs text-muted-foreground">{S.chat.guestFiles(attachmentIds.length)}</span> }),
+  };
+}
+
+export function PromptItem({ text: raw, images = 0, archived = false, nativeKimi, state, onRetry, onSendNow, onRemove, retrying = false, via, guest: given, status, reason }: PromptItemProps): JSX.Element {
+  // A guest session passes its own marks with the text already read; every other chat meets the frame here.
+  const frame = given === undefined ? parseGuestTurn(raw) : null;
+  const text = frame?.text ?? raw;
+  const guest = frame === null ? given : frameGuest(frame);
   // Мост — только для миниатюр: `useChatEnv()` вне окружения бросает, а промпт без него рисуется (чипы без картинок).
   const env = useContext(ChatEnvContext);
   const bridge = env?.bridge ?? null;
@@ -102,7 +118,7 @@ export function PromptItem({ text, images = 0, archived = false, nativeKimi, sta
         </div>
       ) : null}
       {guest?.author === undefined && guest?.private !== true && !fromGuest ? null : (
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 text-[12px] text-muted-foreground">
+        <div data-find-label="" className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 text-[12px] text-muted-foreground">
           {/* Тот же знак гостя, что в боковой панели. Цвет имени смешан с цветом текста: чистый акцент не даёт 4.5:1. */}
           <span className={cn('inline-flex min-w-0 items-center gap-1', fromGuest && 'font-medium text-[color-mix(in_srgb,var(--ai-action-accent)_60%,var(--color-text))]')}>
             {fromGuest ? <UserRound className="size-3 shrink-0" fill="currentColor" role="img" aria-label={S.chat.guestJournal.author.guest} /> : null}

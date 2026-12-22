@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { BridgeLog } from './log.js';
 import { createRelayLink, type RelayLink, type RelayState } from './relay-link.js';
+import { guestRoute as ownRoute } from './session-link.js';
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -20,7 +21,7 @@ async function until<T>(probe: () => T | undefined | null | false, ms = 3000): P
 /** A relay stub: answers `hello` with `ok`, and answers pings only while `answering`. */
 async function stubRelay(supported = false) {
   const server = new WebSocketServer({ port: 0, host: '127.0.0.1', autoPong: false });
-  if (supported) server.on('headers', headers => headers.push('X-Parley-Guest-Protocol: 1'));
+  if (supported) server.on('headers', headers => headers.push('X-Parley-Guest-Protocol: 2'));
   await new Promise<void>((r) => server.once('listening', () => r()));
   const stub = {
     server,
@@ -114,11 +115,11 @@ it('keeps the phone connected to an old relay and exposes unsupported before iss
   link.start();
   await until(() => link!.state === 'connected');
   expect(link.guestSupport).toBe('unsupported');
-  expect(await link.registerGuest({ route: 'A'.repeat(22), expiresAt: Date.now() + 1000, webOrigin: 'https://guest.example.test' })).toBe(false);
+  expect(await link.registerGuest({ route: 'A'.repeat(22), salt: 'A'.repeat(22), expiresAt: Date.now() + 1000, webOrigin: 'https://guest.example.test' })).toBe(false);
   expect(link.state).toBe('connected');
 });
 
-const guestRoute = () => ({ route: 'A'.repeat(22), expiresAt: Date.now() + 60_000, webOrigin: 'https://guest.example.test' });
+const guestRoute = () => ({ route: 'A'.repeat(22), salt: 'A'.repeat(22), expiresAt: Date.now() + 60_000, webOrigin: 'https://guest.example.test' });
 
 it('requires a matching ACK, routes guest incoming separately and cancels stale ACKs on unregister', async () => {
   relay = await stubRelay(true);
@@ -208,7 +209,8 @@ it('integrates accepted guest routes and streams with the real Relay and G03 sch
     link.start();
     await until(() => link!.state === 'connected');
     expect(link.guestSupport).toBe('supported');
-    const route = { ...guestRoute(), route: Buffer.alloc(16, 3).toString('base64url') };
+    const salt = Buffer.alloc(16, 3).toString('base64url');
+    const route = { ...guestRoute(), salt, route: ownRoute(Buffer.alloc(16, 2).toString('base64url'), salt) };
     expect(await link.registerGuest(route)).toBe(true);
     if (browser.readyState !== Socket.OPEN) await new Promise<void>(resolve => browser.once('open', resolve));
     const ready = new Promise(resolve => browser.once('message', data => resolve(JSON.parse(String(data)))));

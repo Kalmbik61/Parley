@@ -73,9 +73,9 @@ describe('works.create / works.delete', () => {
       await hello(client, await readFile(hostPaths(home).token, 'utf8'));
       client.send({ id: 1, method: 'guest.invite.create', params: { ref: { projectPath: dir, workId, sessionId }, guestName: 'Guest', expiresAt: Date.now() + 60000, webOrigin: 'https://guest.example.test' } });
       expect((await reply(client, 1)).error).toBeDefined();
-      client.send({ id: 3, method: 'guest.invite.status', params: { ref: { projectPath: dir, workId, sessionId: registeredId } } });
-      // Startup recovery ends the link, not the round: no live invitation remains.
-      expect(await reply(client, 3)).toMatchObject({ result: { state: 'none' } });
+      client.send({ id: 3, method: 'guest.sessions.status', params: { ref: { projectPath: dir, workId, sessionId: registeredId } } });
+      // The upgrade revokes the round of a guest it cannot make ordinary: no invitation stays live.
+      expect(await reply(client, 3)).toMatchObject({ result: { state: 'revoked' } });
       client.send({ id: 2, method: 'works.list', params: {} });
       expect(await reply(client, 2)).toMatchObject({ id: 2, result: { entries: expect.any(Array) } });
     } finally { client.close(); }

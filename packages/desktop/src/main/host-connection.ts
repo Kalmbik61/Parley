@@ -11,6 +11,12 @@ import {
   BROWSER_AGENT_OPS,
   COMPACT_WORKS_FEATURE,
   GUEST_FEATURE,
+  linkBrowserVerdictSchema,
+  linkOwnerMethodSchemas,
+  sessionLinkStatusSchema,
+  type LinkOwnerMethodName,
+  type LinkOwnerParams,
+  type SessionLinkStatus,
   guestOwnerMethodSchemas,
   guestOwnerResultSchemas,
   type GuestOwnerMethodName,
@@ -129,6 +135,8 @@ export interface HostConnectionOptions {
 }
 
 /** Ошибка протокола, дошедшая от хоста в ответе на запрос. */
+type LinkResult<M extends LinkOwnerMethodName> = M extends 'link.browser.verify' ? ReturnType<typeof linkBrowserVerdictSchema.parse> : SessionLinkStatus;
+
 export class HostError extends Error {
   readonly code: string;
   readonly data: Record<string, unknown> | undefined;
@@ -630,11 +638,25 @@ export class HostConnection {
     return result.data as GuestOwnerResults[M];
   }
 
+  /** Owner methods of session links. A Host without them does not list them in `hello.methods`. */
+  async callLink<M extends LinkOwnerMethodName>(method: M, params: LinkOwnerParams<M>): Promise<LinkResult<M>> {
+    const parsed = linkOwnerMethodSchemas[method].safeParse(params);
+    if (!parsed.success) throw new HostError('bad_request', 'Invalid link request');
+    if (this.status.state !== 'connected' || !this.status.methods?.includes(method)) {
+      throw new HostError('unknown_method', 'The connected Host does not support this link method');
+    }
+    const schema = method === 'link.browser.verify' ? linkBrowserVerdictSchema : sessionLinkStatusSchema;
+    const result = schema.safeParse(await this.rpc(method, parsed.data));
+    // The answer holds the link secret: nothing of it goes into the error.
+    if (!result.success) throw new HostError('failed', 'Invalid link response from Host');
+    return result.data as LinkResult<M>;
+  }
+
   async call(method: MethodName, params: unknown): Promise<unknown> {
     return this.rpc(method, params);
   }
 
-  private async rpc(method: MethodName | GuestOwnerMethodName, params: unknown): Promise<unknown> {
+  private async rpc(method: MethodName | GuestOwnerMethodName | LinkOwnerMethodName, params: unknown): Promise<unknown> {
     const ref = sessionIdOf(params);
     const startedAt = new Date().toISOString();
     if (!this.socket) {

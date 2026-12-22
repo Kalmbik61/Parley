@@ -83,12 +83,15 @@ import { createTelegramService } from './telegram/service.js';
 import { createHostContext } from './context.js';
 import type { Handler, HostContext, RequestInfo } from './context.js';
 import { createGuestAccess } from './guest/access.js';
+import { createLinkAccess, remoteAccessEpoch } from './link/access.js';
+import { createLinkConversation } from './link/conversation.js';
+import { conversationKeys, conversationProviders } from './link/secrets.js';
 import { createGuestPreview } from './guest/preview.js';
 import { createGuestConversation } from './guest/conversation.js';
 import { createGuestActivity } from './guest/activity.js';
 import { createGuestLifecycle, guestCopyPath } from './guest/lifecycle.js';
 import { recoverPreparedGuestSessions } from './guest/session.js';
-import { createGuestStore, findGuestSession, isGuestSession, isTrustedGuest as isTrustedGuestSession } from '@parley/core';
+import { createGuestStore, findGuestSession, isGuestSession, isTrustedGuest as isTrustedGuestSession, retireGuestSessions } from '@parley/core';
 import { guestPtyWriter } from './pty/pty-manager.js';
 import { createHostServer } from './server.js';
 import { HostError } from './errors.js';
@@ -409,6 +412,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   //     автозапуска сессий — ни клиент, ни наблюдатель ещё не держат старый путь, `works.create` не успеет записать в
   //     каталог, который сейчас переименуется, а служба работ первым же чтением увидит уже переехавшие карты.
   const migration = await migrateStorage(log);
+  // Guest sessions gave way to session links: what the saved ones become, before anything reads the maps.
+  // A failure leaves a session as it was and the next start tries again.
+  if (migration.unreadable === null) {
+    try { retireGuestSessions(); }
+    catch (error) { log.error('guest sessions were not all upgraded', { error: String(error) }); }
+  }
   // Хранилища помощника, уведомлений и голоса берут базу при создании. Базу, которую не поднять до текущей схемы
   // (причина уже в журнале, работы окно покажет как нечитаемые), они получают в памяти: старт хоста она не роняет.
   const sideDb = ((): ReturnType<typeof workDb> => {
@@ -1299,6 +1308,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Сервисы создаются ниже, замыкания читают их позже; у обоих `stop()` идемпотентен.
   handle.context.onShutdown(async () => wakeService.stop());
   handle.context.onShutdown(async () => autoSleepService.stop());
+  // Also before the sessions stop: a waiting message of a link must not start one again.
+  let linkConversation: ReturnType<typeof createLinkConversation> | undefined;
+  handle.context.onShutdown(async () => linkConversation?.stop());
   // До остановки сессий: придержанный первый хук отвечен, пока его CLI жив.
   handle.context.onShutdown(async () => firstTurnHold.stop());
   handle.context.onShutdown(() => sessionsService.stopAll());
@@ -2161,8 +2173,33 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     guestAccessRef.current = guestAccess;
     handle.context.onShutdown(async () => guestAccess.stop());
   }
+  if (migration.unreadable === null) linkConversation = createLinkConversation({
+    feed: feedService,
+    pty: ptyManager,
+    activity: activityService,
+    send,
+    compacting: ref => compactionService?.holds(ref) === true,
+    launch: async ref => {
+      await worksReady;
+      return sessionsService.launch(ref, 'resume');
+    },
+    starting: ref => sessionsService.starting(ref) || storedSession(ref, session => session.queued != null) === true,
+    secrets: async ref => {
+      const ids = storedSession(ref, conversationProviders);
+      if (ids === undefined) throw new Error('unknown session');
+      // The running process may hold a key changed since, and always holds the tokens made for it.
+      return [...await conversationKeys(ids, await loadProviders(), secretOf), ...sessionsService.launchSecrets(ref)];
+    },
+    accessEpoch: () => remoteAccessEpoch(options.home ?? parleyHome()),
+    session: promptSession,
+    log: handle.context.log,
+  });
+  const linkAccess = linkConversation ? createLinkAccess({ home: options.home ?? parleyHome(), conversation: linkConversation,
+    audit: (outcome, linkId) => handle.context.log.info('session link', { outcome, linkId }) }) : undefined;
+  if (linkAccess) handle.context.onShutdown(async () => linkAccess.stop());
   const server = createHostServer({
     ...(guestAccess ? { guestAccess } : {}),
+    ...(linkAccess ? { linkAccess } : {}),
     context: handle.context,
     token,
     helloTimeoutMs,
@@ -2403,6 +2440,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Первое чтение лимитов — после чтения работ: файлы сессий ищутся по их картам. Окно, подключившееся
   // раньше, получит лимиты событием.
   await limitsService.start();
+  // Messages of session links left waiting: everything that resumes and types is up by now.
+  if (worksFailure === null) linkConversation?.start();
 
   // 8. SIGTERM/SIGINT — обычная остановка.
   const onSignal = (): void => {

@@ -116,17 +116,25 @@ export const relayErrorFrame = z.strictObject({
 
 /** Advertised on the /v1/host Upgrade response; absence means guest routing is unsupported. */
 export const GUEST_RELAY_PROTOCOL_HEADER = 'X-Parley-Guest-Protocol';
-export const GUEST_RELAY_PROTOCOL_VERSION = '1';
+export const GUEST_RELAY_PROTOCOL_VERSION = '2';
+
+/**
+ * A guest route is the first 16 bytes of the SHA-256 of this text. Relay computes it again from the route of the Bridge
+ * that asks, so another Bridge cannot take the route while its owner is offline, though every guest knows it.
+ */
+export const guestRouteSeed = (hostRoute: string, salt: string): string => JSON.stringify(['parley-guest-route/1', hostRoute, salt]);
 
 // Separate from hostFrame/relayIncomingFrame: existing phone consumers keep their closed unions.
 export const guestRegisterFrame = z.strictObject({
   v: z.literal(1), t: z.literal('guest.register'), requestId: guestOpaqueIdSchema,
-  route: routeIdSchema, expiresAt: guestExpirySchema, webOrigin: guestWebOriginSchema,
+  route: routeIdSchema, salt: routeIdSchema, expiresAt: guestExpirySchema, webOrigin: guestWebOriginSchema,
 });
 export const guestUnregisterFrame = z.strictObject({
   v: z.literal(1), t: z.literal('guest.unregister'), requestId: guestOpaqueIdSchema, route: routeIdSchema,
 });
 export const guestHostFrame = z.union([guestRegisterFrame, guestUnregisterFrame]);
+/** The Bridge does not take this `incoming` guest: its place at Relay is free at once, not after the wait for `accept`. */
+export const guestRefuseFrame = z.strictObject({ v: z.literal(1), t: z.literal('guest.refuse'), stream: streamSchema });
 export const guestRegisteredFrame = z.strictObject({
   v: z.literal(1), t: z.literal('guest.registered'), requestId: guestOpaqueIdSchema, route: routeIdSchema,
 });

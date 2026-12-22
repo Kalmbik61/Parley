@@ -86,6 +86,13 @@ describe('discoverCodexSessions', () => {
 });
 
 describe('indexCodexSession', () => {
+  it('сообщение гостя ссылки сессию не называет: заголовок — из реплики владельца', async () => {
+    const frame = JSON.stringify({ type: 'parley.guest.turn', id: 'm-1', author: { kind: 'guest', name: 'Ann' }, text: 'Synthetic', attachmentIds: [] });
+    const file = await writeRollout('2026-03-12', '019ce3d5-584a-7be2-922e-b8185a8d7c19', meta() + userMessage(frame) + userMessage('Owner asks'));
+
+    expect((await indexCodexSession(file)).title).toBe('Owner asks');
+  });
+
   it.each(['task_started', 'task_complete', 'turn_aborted'])(
     'индексирует явное состояние хода %s без служебного хвоста',
     async (type) => {

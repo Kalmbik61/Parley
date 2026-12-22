@@ -548,3 +548,19 @@ describe('feedFromTranscript: картинки результата инстру
     expect(JSON.stringify(items)).not.toContain('iVBOR');
   });
 });
+
+describe('compaction summary', () => {
+  it('is not a prompt and does not split the turn it lands in', () => {
+    // Запись CLI со сводкой: живая лента её не получает, для неё нет UserPromptSubmit.
+    const at = (second: number) => `2026-12-01T00:00:0${second}.000Z`;
+    const { items } = feedFromTranscript([
+      { type: 'user', uuid: 'u1', timestamp: at(0), message: { role: 'user', content: 'do it' } },
+      {
+        type: 'user', uuid: 'u2', timestamp: at(1), isCompactSummary: true, isVisibleInTranscriptOnly: true,
+        message: { role: 'user', content: 'This session is being continued from a previous conversation. Summary.' },
+      },
+      { type: 'assistant', uuid: 'a1', timestamp: at(2), message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } },
+    ]);
+    expect(kinds(items)).toEqual(['prompt', 'text']);
+  });
+});

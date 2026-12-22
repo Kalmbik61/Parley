@@ -1,468 +1,429 @@
-import { createGuestFrameReceiver, encodeGuestFrame } from '@parley/protocol/remote';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { GuestChannel, GuestInvitation, GuestKeyStore, GuestRecord, GuestServerMessage } from '@parley/remote-client/guest';
-import { createGuestAdapter, createBrowserPlatform, readGuestEntry, GuestEntryError } from './platform.js';
+import { createLinkStore, GuestError, linkStoreId, type connectLink, type LinkInvitation, type LinkRecord } from '@parley/remote-client/guest';
+import { createBrowserPlatform, createGuestAdapter, readGuestDoor, type GuestAdapter } from './platform.js';
+import { fakeChannel, feed, quiet } from './fake-channel.js';
 
-const invitation: GuestInvitation = {
-  v: 1, webOrigin: 'https://guest.example', relay: 'relay.example', routeId: 'AAAAAAAAAAAAAAAAAAAAAA',
-  admissionId: 'admission', generation: 1, expiresAt: Date.now() + 60000,
-  bridgeKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE', psk: 'AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI',
+const origin = 'https://guest.example';
+const key = (byte: number) => Buffer.from(new Uint8Array(32).fill(byte)).toString('base64url');
+const link: LinkInvitation = {
+  v: 2, relay: 'relay.example', routeId: 'AAAAAAAAAAAAAAAAAAAAAA', linkId: 'link', webOrigin: origin, bridgeKey: key(1), psk: key(2),
 };
-function fixture() {
-  const readers: { resolve: (message: Uint8Array) => void; reject: (error: Error) => void }[] = [];
-  const sent: unknown[] = [];
-  const channel: GuestChannel & { receiveFrame?: (bytes: Uint8Array) => { frame: Extract<GuestServerMessage, {type: 'browser.frame'}>; payload: Uint8Array } | null } = {
-    send: vi.fn(), sendMessage: message => { sent.push(message); },
-    receive: () => new Promise((resolve, reject) => readers.push({ resolve, reject })),
-    receiveMessage: vi.fn(), close: vi.fn(),
-  };
-  let record: GuestRecord | null = null;
-  const store: GuestKeyStore = { get: vi.fn(async () => record), put: vi.fn(async value => { record = value; }), remove: vi.fn(async () => { record = null; }) };
-  const connect = vi.fn(async () => {
-    const { psk, ...fields } = invitation;
-    await store.put({ ...fields, privateKey: psk });
-    return channel;
+const url = (value: object = link) => `${origin}/#${Buffer.from(JSON.stringify(value)).toString('base64url')}`;
+const record: LinkRecord = { ...link, privateKey: key(3), name: 'Alex' };
+
+function memory() {
+  const data = new Map<string, string>();
+  return { data, storage: { getItem: (name: string) => data.get(name) ?? null, setItem: (name: string, value: string) => { data.set(name, value); }, removeItem: (name: string) => { data.delete(name); } } };
+}
+/** What the real client does: the key is kept before Host answers. */
+const entering = (channel = fakeChannel()) => vi.fn<typeof connectLink>(async (_platform, store, invitation, name) => {
+  store.put({ ...record, ...invitation, privateKey: record.privateKey, name: store.get(linkStoreId(invitation))?.name ?? name } as LinkRecord);
+  return channel.channel;
+});
+function door(href: string, values = memory(), connect = entering(), locks = webLocks()) {
+  const replaced: string[] = [];
+  const found = readGuestDoor({ location: { href, origin, replaceUrl: value => { replaced.push(value); } }, storage: () => values.storage, platform: createBrowserPlatform(), connect, locks });
+  return { found, replaced, values, connect };
+}
+const open: GuestAdapter[] = [];
+const keep = (adapter: GuestAdapter) => { open.push(adapter); return adapter; };
+afterEach(() => { for (const adapter of open.splice(0)) adapter.dispose(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('the way in', () => {
+  it('takes the link out of the address bar and asks a new person for a name', () => {
+    const d = door(url());
+    expect(d.replaced).toEqual([`${origin}/`]);
+    expect([d.found.kind, d.found.name]).toEqual(['link', null]);
+    expect(d.values.data.size).toBe(0);
+    expect(d.connect).not.toHaveBeenCalled();
   });
-  const adapter = createGuestAdapter({ platform: createBrowserPlatform(), store, entry: invitation, origin: invitation.webOrigin, connect });
-  const push = async (message: GuestServerMessage) => {
-    expect(readers).toHaveLength(1);
-    readers.shift()!.resolve(new TextEncoder().encode(JSON.stringify(message)));
-    await tick();
-  };
-  async function ready() {
-    const pending = adapter.connect();
-    await tick();
-    await push({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] });
-    await push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
-    await pending;
+
+  it('knows the person who returns, by the link and by the bare page, without a name', async () => {
+    const first = door(url());
+    await keep(first.found.open('Alex')).connect();
+    for (const href of [url(), `${origin}/`]) {
+      const again = door(href, first.values);
+      expect([again.found.kind, again.found.name]).toEqual(['link', 'Alex']);
+      await keep(again.found.open(again.found.name!)).connect();
+      expect(again.connect.mock.lastCall?.[2]).toMatchObject({ routeId: link.routeId, linkId: link.linkId });
+    }
+  });
+
+  it('treats a replaced link on the same route as new', () => {
+    const values = memory();
+    createLinkStore(values.storage, origin).put(record);
+    expect(door(url({ ...link, linkId: 'other' }), values).found.name).toBeNull();
+  });
+
+  it.each([
+    ['nothing and no memory', `${origin}/`],
+    ['a damaged link', `${origin}/#broken`],
+    ['a link of the former guest sessions', url({ v: 1, relay: link.relay, routeId: link.routeId, admissionId: 'a', generation: 1, expiresAt: 1, webOrigin: origin, bridgeKey: link.bridgeKey, psk: link.psk })],
+    ['another address', `${origin}/page`],
+  ])('asks for the full link for %s', (_name, href) => {
+    const d = door(href);
+    expect(d.found.kind).toBe('none');
+    if (href.includes('#')) expect(d.replaced).toEqual([href.split('#')[0]]);
+  });
+
+  it('says that the browser keeps nothing, after taking the link out of the address bar', () => {
+    const replaced: string[] = [];
+    const found = readGuestDoor({
+      location: { href: url(), origin, replaceUrl: value => { replaced.push(value); } },
+      storage: () => { throw new Error('denied'); }, platform: createBrowserPlatform(),
+    });
+    expect(found.kind).toBe('storage');
+    expect(replaced).toEqual([`${origin}/`]);
+    const full = readGuestDoor({
+      location: { href: `${origin}/`, origin, replaceUrl: () => {} },
+      storage: () => ({ getItem: () => null, setItem: () => { throw new Error('quota'); }, removeItem: () => {} }), platform: createBrowserPlatform(),
+    });
+    expect(full.kind).toBe('storage');
+  });
+
+  it('erases the key and the memory of the link when asked to forget, also amid an entry', async () => {
+    let finish!: () => void;
+    const values = memory();
+    const channel = fakeChannel();
+    const d = door(url(), values, vi.fn<typeof connectLink>(async (_platform, store) => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      store.put(record);
+      return channel.channel;
+    }));
+    const adapter = keep(d.found.open('Alex'));
+    void adapter.connect();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const forgetting = d.found.forget();
+    finish();
+    await expect(d.connect.mock.results[0]!.value).rejects.toThrow('guest');
+    await forgetting;
+    expect(values.data.size).toBe(0);
+  });
+
+  it('erases a key saved before the person asked to be forgotten, and the entry writes nothing back', async () => {
+    let finish!: () => void;
+    const values = memory();
+    const channel = fakeChannel();
+    const d = door(url(), values, vi.fn<typeof connectLink>(async (_platform, store) => {
+      store.put(record);
+      await new Promise<void>(resolve => { finish = resolve; });
+      return channel.channel;
+    }));
+    void keep(d.found.open('Alex')).connect();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const forgetting = d.found.forget();
+    finish();
+    await vi.waitFor(() => expect(channel.closed()).toBe(true));
+    await forgetting;
+    expect(values.data.size).toBe(0);
+  });
+});
+
+/** Web Locks of one browser: one holder of a name at a time. */
+function webLocks(): LockManager {
+  let tail: Promise<unknown> = Promise.resolve();
+  return { request: (_name: string, run: () => Promise<unknown>) => { const result = tail.then(run); tail = result.catch(() => {}); return result; } } as unknown as LockManager;
+}
+
+describe('two tabs entering at once', () => {
+  /** Host with one place; the client reads the key, shakes hands, saves the key, and only then asks to be let in. */
+  function host() {
+    const places = new Set<string>();
+    const tabs: { handshake: () => void; answer: () => void }[] = [];
+    let made = 0;
+    const connector = () => {
+      let handshake!: () => void;
+      let answer!: () => void;
+      const shaken = new Promise<void>(resolve => { handshake = resolve; });
+      const answered = new Promise<void>(resolve => { answer = resolve; });
+      tabs.push({ handshake, answer });
+      return vi.fn<typeof connectLink>(async (_platform, store, invitation, name) => {
+        const privateKey = store.get(linkStoreId(invitation))?.privateKey ?? key(10 + ++made);
+        await shaken;
+        store.put({ ...record, ...invitation, privateKey, name } as LinkRecord);
+        const full = !places.has(privateKey) && places.size === 1;
+        if (!full) places.add(privateKey);
+        await answered;
+        if (full) throw new GuestError('full');
+        return fakeChannel().channel;
+      });
+    };
+    return { places, tabs, connector };
   }
-  return { adapter, store, sent, readers, connect, channel, push, ready };
-}
-const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-afterEach(() => vi.useRealTimers());
 
-function fakeClock(f: ReturnType<typeof fixture>) {
-  vi.useFakeTimers();
-  const step = async () => { const pending = tick(); await vi.advanceTimersByTimeAsync(0); await pending; };
-  const push = async (message: GuestServerMessage) => { const pending = f.push(message); await step(); await pending; };
-  const ready = async () => {
-    const opening = f.adapter.connect();
-    await step();
-    await push({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] });
-    await push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
-    await opening;
-  };
-  return { step, push, ready };
-}
-
-describe('guest adapter', () => {
-  it('waits for consent and multiplexes requests around asynchronous events with one reader', async () => {
-    const f = fixture();
-    expect(f.connect).not.toHaveBeenCalled();
-    await f.ready();
-    const events: GuestServerMessage[] = [];
-    f.adapter.subscribe(message => events.push(message));
-    const chat = f.adapter.exchange({ type: 'chat.send', clientMsgId: 'prompt', text: 'Synthetic', attachmentIds: [] });
-    const attachment = f.adapter.exchange({ type: 'attachment.get', attachmentId: 'file', index: 0 });
-    await tick();
-    await f.push({ type: 'chat.message', seq: 1, id: 'answer', author: { kind: 'agent', name: 'Agent' }, text: 'Reply', attachmentIds: [] });
-    await f.push({ type: 'chat.ack', clientMsgId: 'prompt', seq: 2, id: 'message' });
-    expect((await chat).type).toBe('chat.ack');
-    await tick();
-    await f.push({ type: 'attachment.chunk', attachmentId: 'file', index: 0, mime: 'text/plain', size: 1, data: 'YQ==' });
-    expect((await attachment).type).toBe('attachment.chunk');
-    expect(events.some(event => event.type === 'chat.message')).toBe(true);
-    expect(f.channel.receiveMessage).not.toHaveBeenCalled();
-    f.adapter.dispose();
-  });
-
-  it('clears credentials, subscriptions and pending work after authenticated revocation', async () => {
-    const f = fixture(); await f.ready();
-    const listener = vi.fn(); f.adapter.subscribe(listener);
-    const pending = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100 });
-    const rejected = expect(pending).rejects.toThrow();
-    await tick(); await f.push({ type: 'guest.error', code: 'revoked' });
-    await rejected;
-    expect(f.adapter.getState().status).toBe('revoked');
-    expect(f.store.remove).toHaveBeenCalledWith(invitation.routeId);
-    expect(f.channel.close).toHaveBeenCalled();
-    f.adapter.dispose();
-  });
-
-  it('refreshes capabilities after private preparation completes', async () => {
-    const f = fixture();
-    const opening = f.adapter.connect(); await tick();
-    await f.push({ type: 'guest.capabilities', protocol: 1, features: ['chat'] });
-    await f.push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'pending' });
-    await opening;
-    expect(f.adapter.getState().status).toBe('preparing');
-    await new Promise(resolve => setTimeout(resolve, 1050));
-    await f.push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
-    expect(f.sent.at(-1)).toEqual({ type: 'guest.hello', protocol: 1 });
-    await f.push({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'browser'] });
-    expect(f.adapter.getState()).toMatchObject({ status: 'connected', browser: true });
-    f.adapter.dispose();
-  });
-
-  it('automatically reconnects after transport loss without consuming a new invitation', async () => {
-    const f = fixture(); await f.ready();
-    f.readers.shift()!.reject(new Error('disconnected')); await tick();
-    expect(f.adapter.getState().status).toBe('reconnecting');
-    await new Promise(resolve => setTimeout(resolve, 1050));
-    await f.push({ type: 'guest.capabilities', protocol: 1, features: ['chat'] });
-    await f.push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
-    expect(f.connect).toHaveBeenCalledTimes(2);
-    expect(f.store.get).toHaveBeenCalled();
-    expect(f.adapter.getState().status).toBe('connected');
-    f.adapter.dispose();
-  });
-
-
-  it('routes fragmented binary browser frames without another reader or blocking chat', async () => {
-    const f = fixture(); await f.ready();
-    const frame = { type: 'browser.frame' as const, pageId: 'page', geometryId: 'geometry', seq: 1, width: 100, height: 100, mime: 'image/jpeg' as const, byteLength: 65000 };
-    const payload = new Uint8Array(65000).fill(7);
-    const packets = [...encodeGuestFrame(frame, payload)];
-    f.channel.receiveFrame = createGuestFrameReceiver();
-    const listener = vi.fn(); f.adapter.subscribeFrame(listener);
-    const response = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100 });
-    await tick();
-    f.readers.shift()!.resolve(packets[0]!); await tick();
-    await f.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
-    expect((await response).type).toBe('chat.history');
-    f.readers.shift()!.resolve(packets[1]!); await tick();
-    expect(listener).toHaveBeenCalledTimes(1);
-    expect(listener).toHaveBeenCalledWith({ frame, payload });
-    expect(f.channel.receiveMessage).not.toHaveBeenCalled();
-    f.adapter.dispose();
-  });
-
-  it('lets the guest erase local credentials while the server is unavailable', async () => {
-    const f = fixture(); await f.ready();
-    f.readers.shift()!.reject(new Error('offline')); await tick();
-    f.adapter.leave();
-    expect(f.store.remove).toHaveBeenCalledWith(invitation.routeId);
-    expect(f.adapter.getState().status).toBe('left');
-    expect(f.channel.close).toHaveBeenCalled();
-    f.adapter.dispose();
-  });
-
-  it('recovers from a strict legacy peer closing the channel on the first extended read without a loop', async () => {
-    const f = fixture();
-    const clock = fakeClock(f);
-    expect(f.adapter.getState().extendedInput).toBe(false);
-    await clock.ready();
-    const probe = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await clock.step();
-    expect(f.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    const rejected = expect(probe).rejects.toThrow('guest connection unavailable');
-    f.readers.shift()!.reject(new Error('strict legacy parser closed the channel'));
-    await clock.step();
-    await rejected;
-    expect(f.adapter.getState()).toMatchObject({ status: 'reconnecting', extendedInput: false });
-    expect(f.connect).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1050);
-    await clock.push({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] });
-    await clock.push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
-    expect(f.connect).toHaveBeenCalledTimes(2);
-    expect(f.adapter.getState()).toMatchObject({ status: 'connected', extendedInput: false });
-
-    const legacy = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await clock.step();
-    expect(f.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100 });
-    await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
-    expect((await legacy).type).toBe('chat.history');
-    expect(() => f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: 'true' } as unknown as Parameters<typeof f.adapter.exchange>[0])).toThrow();
-    expect(f.connect).toHaveBeenCalledTimes(2);
-    expect(f.adapter.getState().extendedInput).toBe(false);
-    f.adapter.dispose();
-  });
-
-  it('gives up includeActivity alone first, then every extension, as older Hosts close the channel', async () => {
-    const f = fixture();
-    const clock = fakeClock(f);
-    await clock.ready();
-    const full = { type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true, includeAgent: true, includeParticipant: true, includeActivity: true } as const;
-    const older = { type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true, includeAgent: true, includeParticipant: true };
-    const bare = { type: 'chat.history', afterSeq: 0, limit: 100 };
-    const closeOn = async (sent: object) => {
-      const probe = f.adapter.exchange(full);
-      await clock.step();
-      expect(f.sent.at(-1)).toEqual(sent);
-      const rejected = expect(probe).rejects.toThrow('guest connection unavailable');
-      f.readers.shift()!.reject(new Error('strict legacy parser closed the channel'));
-      await clock.step();
-      await rejected;
-      await vi.advanceTimersByTimeAsync(15_000);
-      await clock.push({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] });
-      await clock.push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
+  it.each([
+    ['the first tab before it saved its key', false, [0, 1]],
+    ['the first tab before it saved its key, the second answered first', false, [1, 0]],
+    ['the first tab after it saved its key', true, [0, 1]],
+    ['the first tab after it saved its key, the second answered first', true, [1, 0]],
+  ] as const)('leaves one place and its key: pushes out %s', async (_name, saved, order) => {
+    const values = memory();
+    const locks = webLocks();
+    const h = host();
+    const tab = () => {
+      const found = readGuestDoor({ location: { href: url(), origin, replaceUrl: () => {} }, storage: () => values.storage, platform: createBrowserPlatform(), connect: h.connector(), locks });
+      return keep(found.open('Alex'));
     };
-    const answered = async (sent: object) => {
-      const read = f.adapter.exchange(full);
-      await clock.step();
-      expect(f.sent.at(-1)).toEqual(sent);
-      await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
-      await read;
-    };
-    await closeOn(full);
-    await closeOn(older);
-    await answered(bare);
-    expect(f.adapter.getState().extendedInput).toBe(false);
-    f.adapter.dispose();
-
-    // A Host that knows everything but the activity keeps its other extensions.
-    const g = fixture();
-    const other = fakeClock(g);
-    await other.ready();
-    const probe = g.adapter.exchange(full);
-    await other.step();
-    const rejected = expect(probe).rejects.toThrow('guest connection unavailable');
-    g.readers.shift()!.reject(new Error('strict legacy parser closed the channel'));
-    await other.step();
-    await rejected;
-    await vi.advanceTimersByTimeAsync(1050);
-    await other.push({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] });
-    await other.push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
-    const read = g.adapter.exchange(full);
-    await other.step();
-    expect(g.sent.at(-1)).toEqual(older);
-    await other.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
-    await read;
-    expect(g.adapter.getState().extendedInput).toBe(true);
-    g.adapter.dispose();
+    const first = tab();
+    const second = tab();
+    void first.connect();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (saved) {
+      h.tabs[0]!.handshake();
+      await vi.waitFor(() => expect(h.places.size).toBe(1));
+    }
+    const entering = second.connect();
+    await vi.waitFor(() => expect(first.getState().status).toBe('elsewhere'));
+    for (const index of order) { h.tabs[index]!.handshake(); h.tabs[index]!.answer(); }
+    await entering;
+    expect(second.getState().status).toBe('connected');
+    expect(h.places.size).toBe(1);
+    expect(h.places.has(createLinkStore(values.storage, origin).get(linkStoreId(link))!.privateKey)).toBe(true);
   });
 
-  it.each(['bad_request', 'unsupported_version'] as const)('takes a %s answer to includeActivity as a refusal of that field only', async code => {
-    const f = fixture();
-    await f.ready();
-    const full = { type: 'chat.history', afterSeq: 0, limit: 100, includeAgent: true, includeActivity: true } as const;
-    const probe = f.adapter.exchange(full);
-    await tick();
-    await f.push({ type: 'guest.error', code });
-    await probe;
-    const read = f.adapter.exchange(full);
-    await tick();
-    expect(f.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100, includeAgent: true });
-    await f.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
-    await read;
-    expect(f.adapter.getState().extendedInput).toBe(true);
-    f.adapter.dispose();
+  // The word of the newer tab has not arrived yet: nothing but the lock keeps the second from making its own key.
+  it.each([['first', [0, 1]], ['second', [1, 0]]] as const)('enters the second tab with the key of the first, the %s answered first', async (_name, order) => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const values = memory();
+    const locks = webLocks();
+    const h = host();
+    const connectors = [h.connector(), h.connector()];
+    const tabs = connectors.map(connect => keep(readGuestDoor({ location: { href: url(), origin, replaceUrl: () => {} }, storage: () => values.storage, platform: createBrowserPlatform(), connect, locks }).open('Alex')));
+    const entries = tabs.map(tab => tab.connect());
+    for (const index of order) { h.tabs[index]!.handshake(); h.tabs[index]!.answer(); }
+    await Promise.all(entries);
+    expect(tabs.map(tab => tab.getState().status)).toEqual(['connected', 'connected']);
+    expect(h.places.size).toBe(1);
+    expect(h.places.has(createLinkStore(values.storage, origin).get(linkStoreId(link))!.privateKey)).toBe(true);
   });
 
-  it('keeps includeActivity after a lost connection once the Host has answered it', async () => {
-    const f = fixture();
-    const clock = fakeClock(f);
-    await clock.ready();
-    const full = { type: 'chat.history', afterSeq: 0, limit: 100, includeAgent: true, includeActivity: true } as const;
-    const first = f.adapter.exchange(full);
-    await clock.step();
-    await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false, activity: [] });
-    await first;
-    const lost = expect(f.adapter.exchange(full)).rejects.toThrow('guest connection unavailable');
-    await clock.step();
-    f.readers.shift()!.reject(new Error('offline'));
-    await clock.step();
+  it('does not let a tab pushed out while it waited for its turn knock at all', async () => {
+    const locks = webLocks();
+    let release!: () => void;
+    void locks.request('held', () => new Promise<void>(resolve => { release = resolve; }));
+    const connect = entering();
+    const found = readGuestDoor({ location: { href: url(), origin, replaceUrl: () => {} }, storage: () => memory().storage, platform: createBrowserPlatform(), connect, locks });
+    const adapter = keep(found.open('Alex'));
+    const done = adapter.connect();
+    adapter.leave();
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+    await done;
+    expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+describe('forgetting with another tab open', () => {
+  const tab = (values: ReturnType<typeof memory>, connect: typeof connectLink, locks: LockManager) => readGuestDoor({
+    location: { href: url(), origin, replaceUrl: () => {} }, storage: () => values.storage, platform: createBrowserPlatform(), connect, locks,
+  });
+
+  it.each([['heard', true], ['not heard yet', false]] as const)('erases what a tab in the middle of its entry writes, its word %s', async (_name, heard) => {
+    if (!heard) vi.stubGlobal('BroadcastChannel', undefined);
+    const values = memory();
+    const locks = webLocks();
+    createLinkStore(values.storage, origin).put(record);
+    let finish!: () => void;
+    const other = keep(tab(values, vi.fn<typeof connectLink>(async (_platform, store) => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      store.put(record);
+      return fakeChannel().channel;
+    }), locks).open('Alex'));
+    void other.connect();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    let done = false;
+    const forgetting = tab(values, entering(), locks).forget().then(() => { done = true; });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(done).toBe(false);
+    finish();
+    await forgetting;
+    expect(values.data.size).toBe(0);
+    if (heard) await vi.waitFor(() => expect(other.getState().status).toBe('forgotten'));
+  });
+
+  it('does not make a new person of a tab whose turn comes after the key is gone', async () => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const values = memory();
+    const locks = webLocks();
+    const connect = entering();
+    // Opened before anyone entered: this tab knows of the key only from the moment it asks for its turn.
+    const other = keep(tab(values, connect, locks).open('Alex'));
+    createLinkStore(values.storage, origin).put(record);
+    const forgetting = tab(values, entering(), locks).forget();
+    await Promise.all([forgetting, other.connect()]);
+    expect(other.getState().status).toBe('forgotten');
+    expect(connect).not.toHaveBeenCalled();
+    expect(values.data.size).toBe(0);
+  });
+
+  it('ends a connected tab, and leaves it alone when the key stayed', async () => {
+    const values = memory();
+    const locks = webLocks();
+    const channel = fakeChannel();
+    const other = keep(tab(values, entering(channel), locks).open('Alex'));
+    await other.connect();
+    const door = tab(values, entering(), locks);
+    const remove = values.storage.removeItem;
+    values.storage.removeItem = () => { throw new Error('denied'); };
+    await expect(door.forget()).rejects.toThrow('denied');
+    await vi.waitFor(() => expect(other.getState().status).toBe('elsewhere'));
+    await other.connect();
+    values.storage.removeItem = remove;
+    await door.forget();
+    await vi.waitFor(() => expect(other.getState().status).toBe('forgotten'));
+    expect(channel.closed()).toBe(true);
+    expect(values.data.size).toBe(0);
+  });
+});
+
+describe('a browser that stops keeping the key', () => {
+  it('says that the key stayed when the browser does not let it be erased', async () => {
+    const values = memory();
+    const d = door(url(), values);
+    await keep(d.found.open('Alex')).connect();
+    const remove = values.storage.removeItem;
+    values.storage.removeItem = () => { throw new Error('denied'); };
+    await expect(d.found.forget()).rejects.toThrow('denied');
+    values.storage.removeItem = remove;
+    expect(door(`${origin}/`, values).found.name).toBe('Alex');
+    await d.found.forget();
+    expect(values.data.size).toBe(0);
+  });
+
+  it('stops at a key it cannot save, without calling the owner offline or knocking again', async () => {
+    vi.useFakeTimers();
+    const values = memory();
+    const write = values.storage.setItem;
+    values.storage.setItem = (name, value) => { if (value.length > 1) throw new Error(`quota ${value}`); write(name, value); };
+    // As the real client: whatever failed, the error says nothing.
+    const connect = vi.fn<typeof connectLink>(async (_platform, store) => {
+      try { store.put(record); } catch { throw new GuestError(); }
+      return fakeChannel().channel;
+    });
+    const d = door(url(), values, connect);
+    expect(d.found.kind).toBe('link');
+    const adapter = keep(d.found.open('Alex'));
+    await adapter.connect();
+    expect(adapter.getState().status).toBe('storage');
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+});
+
+function adapterWith(open: () => Promise<ReturnType<typeof fakeChannel>['channel']>, tabs?: BroadcastChannel) {
+  return keep(createGuestAdapter({ platform: createBrowserPlatform(), open, ...(tabs ? { tabs } : {}) }));
+}
+
+describe('one connection', () => {
+  it('connects, says hello and reports the name and rights Host gave', async () => {
+    const f = fakeChannel(quiet, { name: 'Alex 2', rights: 'view' });
+    const adapter = adapterWith(async () => f.channel);
+    await adapter.connect();
+    expect(adapter.getState()).toMatchObject({ status: 'connected', name: 'Alex 2', rights: 'view', browser: false, connectionId: 1 });
+    expect(f.sent).toEqual([{ type: 'guest.hello', protocol: 1 }]);
+    await expect(adapter.exchange({ type: 'link.feed', after: 0 })).resolves.toMatchObject({ type: 'link.feed' });
+  });
+
+  it.each(['full', 'expired', 'revoked'] as const)('stops at the refusal %s and does not knock again', async code => {
+    vi.useFakeTimers();
+    const open = vi.fn(async () => { throw new GuestError(code); });
+    const adapter = adapterWith(open);
+    await adapter.connect();
+    expect(adapter.getState().status).toBe(code);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(open).toHaveBeenCalledTimes(1);
+    await adapter.connect();
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it('tries again after a failed connection, waiting from 1 to 15 seconds', async () => {
+    vi.useFakeTimers();
+    const open = vi.fn(async () => { throw new GuestError(); });
+    const adapter = adapterWith(open);
+    await adapter.connect();
+    expect(adapter.getState().status).toBe('reconnecting');
+    let calls = 1;
+    for (const wait of [1000, 2000, 4000, 8000, 15000, 15000]) {
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(open).toHaveBeenCalledTimes(calls);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(open).toHaveBeenCalledTimes(++calls);
+    }
+  });
+
+  it('comes back after a break and counts the new connection', async () => {
+    vi.useFakeTimers();
+    const channels = [fakeChannel(), fakeChannel()];
+    let next = 0;
+    const adapter = adapterWith(async () => channels[next++]!.channel);
+    await adapter.connect();
+    channels[0]!.drop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(adapter.getState().status).toBe('reconnecting');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(adapter.getState()).toMatchObject({ status: 'connected', connectionId: 2 });
+  });
+
+  it('gives up on a request with no answer and reconnects', async () => {
+    vi.useFakeTimers();
+    const f = fakeChannel(message => message.type === 'link.feed' ? undefined : quiet(message));
+    const adapter = adapterWith(async () => f.channel);
+    await adapter.connect();
+    const lost = expect(adapter.exchange({ type: 'link.feed', after: 0 })).rejects.toThrow('guest');
+    await vi.advanceTimersByTimeAsync(15000);
     await lost;
-    await vi.advanceTimersByTimeAsync(1050);
-    await clock.push({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] });
-    await clock.push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
-    const again = f.adapter.exchange(full);
-    await clock.step();
-    expect(f.sent.at(-1)).toEqual(full);
-    await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
-    await again;
-    f.adapter.dispose();
+    expect(adapter.getState().status).toBe('reconnecting');
   });
 
-  it('confirms extended input on a successful extended history read and keeps it across reconnects', async () => {
-    const f = fixture();
-    const clock = fakeClock(f);
-    await clock.ready();
-    const listener = vi.fn(); f.adapter.subscribeState(listener);
-    expect(f.adapter.getState().extendedInput).toBe(false);
-    const probe = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await clock.step();
-    await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false, preview: { replyTo: 'question', text: 'Streaming' } });
-    expect((await probe).type).toBe('chat.history');
-    expect(f.adapter.getState()).toMatchObject({ status: 'connected', extendedInput: true });
-    expect(listener).toHaveBeenCalled();
-
-    f.readers.shift()!.reject(new Error('offline')); await clock.step();
-    await vi.advanceTimersByTimeAsync(1050);
-    await clock.push({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] });
-    await clock.push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
-    expect(f.adapter.getState()).toMatchObject({ status: 'connected', extendedInput: true });
-    const again = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await clock.step();
-    expect(f.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
-    await again;
-    f.adapter.dispose();
+  it.each(['revoked', 'expired'] as const)('ends when Host says %s on a live connection', async code => {
+    const f = fakeChannel();
+    const adapter = adapterWith(async () => f.channel);
+    await adapter.connect();
+    f.push({ type: 'guest.error', code });
+    await vi.waitFor(() => expect(adapter.getState().status).toBe(code));
+    expect(f.closed()).toBe(true);
+    expect(() => adapter.send({ type: 'browser.visibility', visible: true })).toThrow('guest');
   });
 
-  it.each(['bad_request', 'unsupported_version'] as const)('remembers explicit %s refusal, returns the error to chat and keeps legacy reads strict', async code => {
-    const f = fixture();
-    const clock = fakeClock(f);
-    await clock.ready();
-    const probe = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await clock.step();
-    expect(f.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await clock.push({ type: 'guest.error', code });
-    expect(await probe).toEqual({ type: 'guest.error', code });
-    expect(f.adapter.getState()).toMatchObject({ status: 'connected', extendedInput: false });
-    expect(f.channel.close).not.toHaveBeenCalled();
-
-    const legacy = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await clock.step();
-    expect(f.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100 });
-    expect(() => f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: false } as unknown as Parameters<typeof f.adapter.exchange>[0])).toThrow();
-    await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
-    expect((await legacy).type).toBe('chat.history');
-    f.adapter.dispose();
+  it('asks for the browser again when the rights change', async () => {
+    let browser = false;
+    let rights: 'write' | 'view' = 'view';
+    const f = fakeChannel(message => message.type === 'guest.hello' ? { type: 'guest.capabilities', protocol: 1, features: browser ? ['chat', 'browser'] : ['chat'] }
+      : message.type === 'link.feed' ? feed({ rights }) : quiet(message), { rights: 'view' });
+    const adapter = adapterWith(async () => f.channel);
+    await adapter.connect();
+    browser = true;
+    rights = 'write';
+    await adapter.exchange({ type: 'link.feed', after: 0 });
+    await vi.waitFor(() => expect(adapter.getState()).toMatchObject({ rights: 'write', browser: true }));
+    expect(f.sent.filter(message => message.type === 'guest.hello')).toHaveLength(2);
   });
 
-  it('strips an agent-state read for a peer that refused it', async () => {
-    const f = fixture();
-    const clock = fakeClock(f);
-    await clock.ready();
-    const probe = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includeAgent: true });
-    await clock.step();
-    await clock.push({ type: 'guest.error', code: 'bad_request' });
-    await probe;
-    const legacy = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includeAgent: true });
-    await clock.step();
-    expect(f.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100 });
-    await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
-    await legacy;
-    f.adapter.dispose();
+  it('leaves without forgetting and comes back on request', async () => {
+    vi.useFakeTimers();
+    const channels = [fakeChannel(), fakeChannel()];
+    let next = 0;
+    const adapter = adapterWith(async () => channels[next++]!.channel);
+    await adapter.connect();
+    adapter.leave();
+    expect(adapter.getState().status).toBe('left');
+    expect(channels[0]!.closed()).toBe(true);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(next).toBe(1);
+    await adapter.connect();
+    expect(adapter.getState().status).toBe('connected');
   });
 
-  it('downgrades extended reads already queued when the first probe is refused', async () => {
-    const f = fixture(); await f.ready();
-    const clock = fakeClock(f);
-    const first = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    const second = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await clock.step();
-    expect(f.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await clock.push({ type: 'guest.error', code: 'bad_request' });
-    expect(await first).toEqual({ type: 'guest.error', code: 'bad_request' });
-    await clock.step();
-    expect(f.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100 });
-    await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
-    expect((await second).type).toBe('chat.history');
-    expect(f.adapter.getState().extendedInput).toBe(false);
-    f.adapter.dispose();
+  it('hands the conversation to the tab that asked last, instead of the two pushing each other out', async () => {
+    const tab = () => adapterWith(async () => fakeChannel().channel, new BroadcastChannel('parley-link:test'));
+    const first = tab();
+    const second = tab();
+    await first.connect();
+    await second.connect();
+    await vi.waitFor(() => expect(first.getState().status).toBe('elsewhere'));
+    expect(second.getState().status).toBe('connected');
+    await first.connect();
+    await vi.waitFor(() => expect(second.getState().status).toBe('elsewhere'));
+    expect(first.getState().status).toBe('connected');
   });
-
-  it('does not downgrade on an unrelated disconnect, keeps sessions independent and stops on terminal revocation', async () => {
-    const f = fixture();
-    const clock = fakeClock(f);
-    await clock.ready();
-    f.readers.shift()!.reject(new Error('network drop')); await clock.step();
-    await vi.advanceTimersByTimeAsync(1050);
-    await clock.push({ type: 'guest.capabilities', protocol: 1, features: ['chat', 'attachments'] });
-    await clock.push({ type: 'guest.bound', admissionId: 'admission', generation: 1, state: 'active' });
-    const probe = f.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await clock.step();
-    expect(f.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await clock.push({ type: 'chat.history', messages: [], nextSeq: 0, hasMore: false });
-    await probe;
-    expect(f.adapter.getState().extendedInput).toBe(true);
-    f.adapter.dispose();
-
-    const g = fixture();
-    const other = fakeClock(g);
-    await other.ready();
-    expect(g.adapter.getState().extendedInput).toBe(false);
-    const pending = g.adapter.exchange({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    await other.step();
-    expect(g.sent.at(-1)).toEqual({ type: 'chat.history', afterSeq: 0, limit: 100, includePreview: true });
-    const rejected = expect(pending).rejects.toThrow();
-    await other.push({ type: 'guest.error', code: 'revoked' });
-    await rejected;
-    expect(g.adapter.getState().status).toBe('revoked');
-    expect(g.store.remove).toHaveBeenCalledWith(invitation.routeId);
-    await vi.advanceTimersByTimeAsync(1100);
-    expect(g.connect).toHaveBeenCalledTimes(1);
-    g.adapter.dispose();
-  });
-});
-
-it('removes the invitation fragment synchronously and restores only an origin-bound record', async () => {
-  const storage = new Map<string, string>();
-  const store: GuestKeyStore = { get: vi.fn(async () => ({ ...invitation, privateKey: invitation.psk })), put: vi.fn(async () => {}), remove: vi.fn(async () => {}) };
-  let href = `${invitation.webOrigin}/#${btoa(JSON.stringify(invitation)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')}`;
-  const location = { get href() { return href; }, origin: invitation.webOrigin, replaceUrl: (url: string) => { href = url; } };
-  const tab = { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => { storage.set(key, value); }, removeItem: (key: string) => { storage.delete(key); } };
-  const first = readGuestEntry(location, tab, store, Date.now());
-  expect(href).toBe(`${invitation.webOrigin}/`);
-  expect((await first)?.routeId).toBe(invitation.routeId);
-  expect([...storage.values()].join('')).not.toContain(invitation.psk);
-  expect((await readGuestEntry(location, tab, store, Date.now()))?.routeId).toBe(invitation.routeId);
-});
-
-it('expires without opening a transport and refuses insecure browser sockets', async () => {
-  const platform = createBrowserPlatform();
-  expect(() => platform.openSocket('ws://relay.example')).toThrow('secure');
-  const connect = vi.fn();
-  const remove = vi.fn(async () => {});
-  const adapter = createGuestAdapter({
-    platform: { ...platform, now: () => invitation.expiresAt + 1 },
-    store: { get: async () => null, put: async () => {}, remove },
-    entry: invitation, origin: invitation.webOrigin, connect,
-  });
-  expect(adapter.getState().status).toBe('expired');
-  expect(remove).toHaveBeenCalledWith(invitation.routeId);
-  await adapter.connect();
-  expect(connect).not.toHaveBeenCalled();
-  adapter.dispose();
-});
-
-it('does not start a delayed connection after the guest leaves', async () => {
-  let release!: (record: GuestRecord | null) => void;
-  const waiting = new Promise<GuestRecord | null>(resolve => { release = resolve; });
-  const connect = vi.fn();
-  const adapter = createGuestAdapter({ platform: createBrowserPlatform(), entry: invitation, origin: invitation.webOrigin,
-    store: { get: () => waiting, put: async () => {}, remove: async () => {} }, connect });
-  const opening = adapter.connect();
-  adapter.leave();
-  release(null);
-  await opening;
-  expect(connect).not.toHaveBeenCalled();
-  expect(adapter.getState().status).toBe('left');
-  adapter.dispose();
-});
-
-it('removes a binding that completed after local erasure', async () => {
-  const f = fixture();
-  let complete!: () => void;
-  const handshake = new Promise<void>(resolve => { complete = resolve; });
-  f.connect.mockImplementation(async () => {
-    await handshake;
-    const { psk, ...fields } = invitation;
-    await f.store.put({ ...fields, privateKey: psk });
-    return f.channel;
-  });
-  const connecting = f.adapter.connect();
-  await tick();
-  f.adapter.leave();
-  complete();
-  await connecting;
-  expect(await f.store.get(invitation.routeId)).toBeNull();
-  expect(f.channel.close).toHaveBeenCalled();
-  expect(f.adapter.getState().status).toBe('left');
-  f.adapter.dispose();
-});
-
-it('labels an expired invitation without admitting it or retaining its fragment', async () => {
-  const expired = { ...invitation, expiresAt: 1 };
-  let href = `${invitation.webOrigin}/#${btoa(JSON.stringify(expired)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')}`;
-  const store: GuestKeyStore = { get: vi.fn(), put: vi.fn(), remove: vi.fn() };
-  const storage = { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() };
-  const result = readGuestEntry({ get href() { return href; }, origin: invitation.webOrigin, replaceUrl: value => { href = value; } }, storage, store, Date.now());
-  await expect(result).rejects.toBeInstanceOf(GuestEntryError);
-  await expect(result).rejects.toMatchObject({ status: 'expired' });
-  expect(href).toBe(`${invitation.webOrigin}/`);
-  expect(store.get).not.toHaveBeenCalled();
-  expect(storage.setItem).not.toHaveBeenCalled();
 });

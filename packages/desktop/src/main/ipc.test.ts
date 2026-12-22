@@ -228,6 +228,7 @@ function setup(
   const connection = {
     call: vi.fn().mockResolvedValue({ ok: true }),
     callGuest: vi.fn().mockResolvedValue({ available: true }),
+    callLink: vi.fn().mockResolvedValue({ state: 'none' }),
     notify: vi.fn(),
     restartHost: vi.fn(),
     onEvent: vi.fn(),
@@ -3111,18 +3112,8 @@ describe('guest owner IPC', () => {
   const owner = { isDestroyed: () => false, mainFrame: {} } as WebContents;
   const event = { sender: owner, senderFrame: owner.mainFrame };
   const entries = [
-    ['availability', 'guest.sessions.availability', { projectPath: '/synthetic', workId: 'w-1', provider: 'claude', role: { source: 'builtin', name: 'planner' } }],
-    ['create', 'guest.sessions.create', { projectPath: '/synthetic', workId: 'w-1', provider: 'claude', label: 'Synthetic', prompt: '' }],
-    ['previewStatus', 'guest.preview.status', { ref }],
-    ['previewStart', 'guest.preview.start', { ref, port: 5173, copyDependencies: true }],
-    ['previewStop', 'guest.preview.stop', { ref }],
     ['status', 'guest.sessions.status', { ref }],
     ['finish', 'guest.sessions.finish', { ref }],
-    ['resume', 'guest.sessions.resume', { ref }],
-    ['invite', 'guest.invite.create', { ref, guestName: 'Synthetic', expiresAt: 1800000000000, webOrigin: 'https://guest.example.test' }],
-    ['replace', 'guest.invite.replace', { ref, guestName: 'Synthetic', expiresAt: 1800000000000, webOrigin: 'https://guest.example.test' }],
-    ['inviteStatus', 'guest.invite.status', { ref }],
-    ['revoke', 'guest.invite.revoke', { ref }],
     ['request', 'guest.chat.request', { ref, message: { type: 'guest.hello', protocol: 1 } }],
   ] as const;
   it.each(entries)('%s forwards exactly one validated object to %s', async (name, method, params) => {
@@ -3144,6 +3135,31 @@ describe('guest owner IPC', () => {
     }
     await expect(ipcMain.invoke('host:call', 'guest.sessions.status', { ref })).rejects.toThrow('unknown method');
     expect(connection.callGuest).not.toHaveBeenCalled();
+    expect(connection.call).not.toHaveBeenCalled();
+  });
+});
+
+describe('Desktop session link IPC', () => {
+  const ref = { projectPath: '/synthetic', workId: 'w-1', sessionId: 's-1' };
+  const owner = { isDestroyed: () => false, mainFrame: {} } as WebContents;
+  const event = { sender: owner, senderFrame: owner.mainFrame };
+  it.each([
+    ['create', 'link.create', { ref, rights: 'write', maxPeople: 1, expiresAt: 1800000000000, showHistory: false, webOrigin: 'https://guest.example.test' }],
+    ['status', 'link.status', { ref }],
+    ['update', 'link.update', { ref, maxPeople: 3 }],
+    ['close', 'link.close', { ref }],
+    ['personRights', 'link.person.rights', { ref, personId: 'person-one', rights: 'view' }],
+    ['personRemove', 'link.person.remove', { ref, personId: 'person-one' }],
+  ] as const)('%s forwards one validated object to %s, for the main frame only', async (name, method, params) => {
+    const { ipcMain, connection } = setup({ mainWindow: () => owner });
+    await expect(ipcMain.invokeWithEvent(`link:${name}`, event, params)).resolves.toEqual({ state: 'none' });
+    expect(connection.callLink).toHaveBeenCalledWith(method, params);
+    for (const [sender, ...args] of [[event, { ...params, token: 'synthetic' }], [event, params, {}], [{ sender: {}, senderFrame: owner.mainFrame }, params], [{ sender: owner, senderFrame: {} }, params]] as const) {
+      const error = await Promise.resolve().then(() => ipcMain.invokeWithEvent(`link:${name}`, sender, ...args)).catch(error => error);
+      expect(decodeIpcError(error).code).toBe('bad_request');
+    }
+    await expect(ipcMain.invoke('host:call', method, params)).rejects.toThrow('unknown method');
+    expect(connection.callLink).toHaveBeenCalledTimes(1);
     expect(connection.call).not.toHaveBeenCalled();
   });
 });

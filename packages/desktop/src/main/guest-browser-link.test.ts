@@ -244,20 +244,20 @@ it('lets frames and continuous input use a verdict no older than 250 ms, and dro
 
   allowed = true; callbacks = undefined as never; page.command.mockClear();
   const second = await open();
-  const map = (state: 'prepared' | 'closed', title = 'Work') => ({ entries: [{ projectPath: ref.projectPath, map: {
-    work: { id: ref.workId, status: 'active', title }, sessions: [{ id: ref.sessionId, lifecycle: 'open', guest: { state } }],
+  const map = (shared: boolean, title = 'Work') => ({ entries: [{ projectPath: ref.projectPath, map: {
+    work: { id: ref.workId, status: 'active', title }, sessions: [{ id: ref.sessionId, lifecycle: 'open', ...(shared ? { shared: true } : {}) }],
   } }] }) as never;
-  link.works(map('prepared'));
+  link.works(map(true));
   frame(3);
   await vi.waitFor(() => expect(second.receiver.frame).toHaveBeenCalledOnce());
-  // Снимок без гостевых изменений (агент работает, название сменилось) разрешение не сбрасывает.
+  // Снимок без перемен в доступе (агент работает, название сменилось) разрешение не сбрасывает.
   allowed = false;
   verify.mockClear();
-  link.works(map('prepared', 'Renamed'));
+  link.works(map(true, 'Renamed'));
   frame(4);
   await vi.waitFor(() => expect(second.receiver.frame).toHaveBeenCalledTimes(2));
   expect(verify).not.toHaveBeenCalled();
-  link.works(map('closed'));
+  link.works(map(false));
   frame(5);
   await vi.waitFor(() => expect(second.receiver.closed).toHaveBeenCalledOnce());
   expect(second.receiver.frame).toHaveBeenCalledTimes(2);

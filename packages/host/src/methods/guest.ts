@@ -3,6 +3,10 @@ import type { Client } from '../client.js';
 import type { GuestAccess } from '../guest/access.js';
 import { HostError } from '../errors.js';
 
+/** Guest sessions gave way to session links: nothing that creates, shares or continues one is offered. */
+export const GUEST_OWNER_METHODS: readonly string[] = ['guest.sessions.status', 'guest.sessions.finish', 'guest.chat.request',
+  'guest.turns.dismiss', 'guest.browser.verify'];
+
 /** Private dictionaries are deliberately separate from the ordinary and phone methods. */
 export function handleGuestMessage(raw: unknown, client: Client, access: GuestAccess | undefined, closed: () => boolean): boolean {
   const frame = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined;
@@ -11,7 +15,8 @@ export function handleGuestMessage(raw: unknown, client: Client, access: GuestAc
   const id = frame?.id;
   if (typeof id !== 'number' || !Number.isSafeInteger(id)) return true;
   const schemas = client.role === 'guest' ? guestBridgeMethodSchemas : client.role === undefined ? guestOwnerMethodSchemas : {};
-  if (!access || typeof method !== 'string' || !Object.hasOwn(schemas, method)) {
+  if (!access || typeof method !== 'string' || !Object.hasOwn(schemas, method)
+    || client.role === undefined && !GUEST_OWNER_METHODS.includes(method)) {
     client.send({ id, error: { code: 'unknown_method', message: 'Unknown method' } });
     return true;
   }

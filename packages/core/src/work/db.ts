@@ -399,6 +399,39 @@ const VOICE_TELEMETRY_DECISIONS_COLUMNS = [
   ['decisions_fallback', 'INTEGER'],
 ] as const;
 
+/** Доступ к сессии по ссылке. Живая ссылка у сессии одна; `$.shared` в карте — только признак для окна и сна. */
+const SCHEMA_SESSION_LINKS = `
+CREATE TABLE IF NOT EXISTS session_links (
+  link_id TEXT PRIMARY KEY, route_id TEXT NOT NULL UNIQUE,
+  project_path TEXT NOT NULL, work_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'session' CHECK(kind = 'session'), session_id TEXT NOT NULL,
+  rights TEXT NOT NULL CHECK(rights IN ('write','view')), max_people INTEGER NOT NULL CHECK(max_people >= 1),
+  expires_at INTEGER NOT NULL, visible_from TEXT, browser TEXT, web_origin TEXT NOT NULL, access_epoch TEXT NOT NULL,
+  address_hash TEXT, state TEXT NOT NULL CHECK(state IN ('on','off')),
+  FOREIGN KEY(project_path, work_id, kind, session_id) REFERENCES entries(project_path, work_id, kind, key) ON DELETE CASCADE);
+CREATE UNIQUE INDEX IF NOT EXISTS session_links_one ON session_links(project_path, work_id, session_id) WHERE state = 'on';
+CREATE TABLE IF NOT EXISTS session_link_people (
+  person_id TEXT PRIMARY KEY, link_id TEXT NOT NULL REFERENCES session_links(link_id) ON DELETE CASCADE,
+  guest_key TEXT NOT NULL, name TEXT NOT NULL, rights TEXT NOT NULL CHECK(rights IN ('write','view')),
+  state TEXT NOT NULL CHECK(state IN ('in','removed')), joined_at INTEGER NOT NULL, UNIQUE(link_id, guest_key));
+CREATE TABLE IF NOT EXISTS session_link_messages (
+  id TEXT PRIMARY KEY, link_id TEXT NOT NULL REFERENCES session_links(link_id) ON DELETE CASCADE,
+  person_id TEXT NOT NULL REFERENCES session_link_people(person_id) ON DELETE CASCADE,
+  client_msg_id TEXT NOT NULL, text TEXT NOT NULL, attachment_ids TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('queued','sending','sent','refused','cancelled','unknown')), at INTEGER NOT NULL,
+  UNIQUE(person_id, client_msg_id));
+CREATE INDEX IF NOT EXISTS session_link_messages_link ON session_link_messages(link_id, state);
+CREATE TRIGGER IF NOT EXISTS session_link_on AFTER INSERT ON session_links WHEN NEW.state = 'on' BEGIN
+  UPDATE entries SET json = json_set(json, '$.shared', json('true'))
+    WHERE project_path = NEW.project_path AND work_id = NEW.work_id AND kind = 'session' AND key = NEW.session_id;
+  UPDATE works SET version = version + 1 WHERE project_path = NEW.project_path AND id = NEW.work_id;
+END;
+CREATE TRIGGER IF NOT EXISTS session_link_off AFTER UPDATE OF state ON session_links WHEN OLD.state = 'on' AND NEW.state = 'off' BEGIN
+  UPDATE entries SET json = json_remove(json, '$.shared')
+    WHERE project_path = NEW.project_path AND work_id = NEW.work_id AND kind = 'session' AND key = NEW.session_id;
+  UPDATE works SET version = version + 1 WHERE project_path = NEW.project_path AND id = NEW.work_id;
+END;
+`;
+
 const SCHEMA_GUEST = `
 CREATE TABLE IF NOT EXISTS guest_sessions (
   instance_id TEXT PRIMARY KEY,
@@ -590,6 +623,14 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   { version: 28, up: (db) => {
     if (!db.prepare('PRAGMA table_info(guest_sessions)').all().some(row => row['name'] === 'operation_json')) {
       db.exec('ALTER TABLE guest_sessions ADD COLUMN operation_json TEXT');
+    }
+  } },
+  // 29: доступ к обычной сессии по ссылке: ссылка, вошедшие люди и их сообщения.
+  { version: 29, up: (db) => db.exec(SCHEMA_SESSION_LINKS) },
+  // 30: гостевая сессия, ставшая обычной, сохраняет записи гостевого чата: строка помечена `retired`, и её не находят.
+  { version: 30, up: (db) => {
+    if (!db.prepare('PRAGMA table_info(guest_sessions)').all().some(row => row['name'] === 'retired')) {
+      db.exec('ALTER TABLE guest_sessions ADD COLUMN retired INTEGER NOT NULL DEFAULT 0');
     }
   } },
 ];

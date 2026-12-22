@@ -17,6 +17,13 @@ describe('promptHistory', () => {
     expect(promptHistory([prompt('a', 'x'), prompt('b', 'x'), prompt('c', 'y'), prompt('d', 'x')], [])).toEqual(['x', 'y', 'x']);
   });
 
+  it('сообщение гостя по ссылке не предлагается; кадр владельца — своим текстом, чужой JSON — как есть', () => {
+    const frame = (kind: 'owner' | 'guest', text: string): string =>
+      JSON.stringify({ type: 'parley.guest.turn', id: text, author: { kind, name: 'Ann' }, text, attachmentIds: [] });
+    expect(promptHistory([prompt('a', frame('owner', 'mine')), prompt('b', frame('guest', 'theirs')), prompt('c', '{"type":"other"}')], []))
+      .toEqual(['{"type":"other"}', 'mine']);
+  });
+
   it('края обрезаны, пустые пропущены', () => {
     expect(promptHistory([prompt('a', '\n  hi \n'), prompt('b', '   ')], [''])).toEqual(['hi']);
   });

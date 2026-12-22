@@ -11,6 +11,7 @@
  */
 
 import type { FeedItem, FeedTool } from '@parley/core';
+import { parseGuestTurn } from '@parley/protocol/remote';
 import { toolHeadline } from './feed-model.js';
 import { mailSender } from './items/MailItem.js';
 
@@ -60,7 +61,8 @@ function toolFields(tool: FeedTool, part: { name: FindPart; input: FindPart; out
 function fields(item: FeedItem): Array<[FindPart, string]> {
   switch (item.kind) {
     case 'prompt':
-      return [['prompt', item.text]];
+      // The bubble of a session link message shows the text of its frame.
+      return [['prompt', parseGuestTurn(item.text)?.text ?? item.text]];
     case 'text':
       return [['text', item.text]];
     case 'tool':

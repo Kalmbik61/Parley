@@ -455,7 +455,7 @@ describe('startHost moves workspace maps into the database (storage spec 6.6)', 
     await waitConnected(restoredGuest.socket);
     expect(await hello(restoredGuest, await readFile(paths.token, 'utf8'), { client: 'guest', features: [GUEST_FEATURE] }))
       .toMatchObject({ result: { features: [GUEST_FEATURE] } });
-    restoredGuest.send({ id: 1, method: 'guest.bridge.status', params: { available: true, relaySupported: true } });
+    restoredGuest.send({ id: 1, method: 'link.bridge.status', params: { available: true } });
     expect(await restoredGuest.next()).toMatchObject({ id: 1, result: { routes: [] } });
     restoredGuest.close();
     await recovered.context.shutdown('test-recovered');

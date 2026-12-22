@@ -1,8 +1,8 @@
 /** Browser guest entry: no phone state, pairing or owner administration. */
 export {
-  connectGuest, consumeGuestInvitation, createGuestKeyStore, GuestError,
-  type GuestChannel, type GuestInvitation, type GuestRecord, type GuestKeyStore, type GuestLocation,
-} from './guest-client.js';
+  connectLink, consumeLink, createLinkStore, GuestError, linkStoreId,
+  type GuestChannel, type GuestLocation, type LinkInvitation, type LinkRecord, type LinkStore,
+} from './session-link.js';
 export {
   createGuestAttachments,
   type GuestAttachmentExchange, type GuestAttachment, type GuestAttachmentUpload,

@@ -53,7 +53,7 @@ test('real hosted Relay serves page, assets, health and WSS through the same ver
     assert.equal(health.status, 200);
     assert.equal(health.body, '{"ok":true}');
     assert.equal(health.headers['x-parley-guest-mode'], 'hosted');
-    assert.equal(health.headers['x-parley-guest-protocol'], '1');
+    assert.equal(health.headers['x-parley-guest-protocol'], '2');
     assert.equal(health.headers['x-parley-guest-client'], '1');
     await new Promise<void>((resolve, reject) => {
       const req = request(network!.webOrigin + '/v1/guest', { ca, headers: { Connection: 'Upgrade', Upgrade: 'websocket',

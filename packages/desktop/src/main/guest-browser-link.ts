@@ -2,14 +2,15 @@ import { readFile } from 'node:fs/promises';
 import net from 'node:net';
 import {
   createGuestBrowserWire, guestBrowserLocalPaths,
-  type GuestBrowserGrant, type GuestBrowserPolicy, type GuestOwnerResults, type WorksSnapshot,
+  type GuestBrowserGrant, type GuestBrowserPolicy, type linkBrowserVerdictSchema, type WorksSnapshot,
 } from '@parley/protocol';
 import { guestPerf, guestPerfNow } from '@parley/protocol/guest-perf';
 import { guestContinuousInput, type GuestBrowserCommand, type GuestBrowserEvent, type GuestBrowserFrame } from '@parley/protocol/remote';
 
 type Presenter = { command(msg: GuestBrowserCommand): void | Promise<void>; dispose(): void | Promise<void> };
-/** Сессия гостевого допуска: по ней Desktop находит панель. */
-export type GuestBrowserRef = Extract<GuestOwnerResults['guest.browser.verify'], { ok: true }>['ref'];
+type Verdict = ReturnType<typeof linkBrowserVerdictSchema.parse>;
+/** Сессия участника ссылки: по ней Desktop находит панель. */
+export type GuestBrowserRef = Extract<Verdict, { ok: true }>['ref'];
 export type PresenterOptions = {
   ref: GuestBrowserRef;
   browser: GuestBrowserPolicy;
@@ -21,7 +22,7 @@ export type PresenterOptions = {
 };
 interface Options {
   dir: string;
-  verify: (grant: GuestBrowserGrant, pageId?: string) => Promise<GuestOwnerResults['guest.browser.verify']>;
+  verify: (grant: GuestBrowserGrant, pageId?: string) => Promise<Verdict>;
   createPresenter: (options: PresenterOptions) => Promise<Presenter>;
 }
 type Entry = {
@@ -57,7 +58,7 @@ const VERDICT_MS = 250;
 const sessionMark = (snapshot: WorksSnapshot, ref: GuestBrowserRef): string => {
   const map = snapshot.entries.find(e => e.projectPath === ref.projectPath && e.map.work.id === ref.workId)?.map;
   const session = map?.sessions.find(s => s.id === ref.sessionId);
-  return JSON.stringify(map && session ? [map.work.status, session.lifecycle, session.guest?.state, session.guestLaunch?.copyId] : null);
+  return JSON.stringify(map && session ? [map.work.status, session.lifecycle, session.shared] : null);
 };
 
 /** Main-only link. No renderer IPC, phone control handlers or Desktop broadcasts enter this path. */

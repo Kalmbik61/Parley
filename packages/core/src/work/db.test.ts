@@ -74,7 +74,7 @@ describe('workDb', () => {
 
   it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(28);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(30);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -1066,6 +1066,6 @@ it('шаг 26 сохраняет сообщения схемы 25 и восст�
     ]);
     expect(db.prepare('SELECT * FROM guest_turns').all()).toEqual([]);
     runMigrations(db);
-    expect(db.prepare('PRAGMA user_version').get()!['user_version']).toBe(28);
+    expect(db.prepare('PRAGMA user_version').get()!['user_version']).toBe(WORK_DB_SCHEMA_VERSION);
   } finally { db.close(); }
 });

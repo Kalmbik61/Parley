@@ -21,6 +21,8 @@ export interface RelayRoute {
 
 export interface RelayGuestRoute {
   route: string;
+  /** What `route` was made from, together with the route of this Bridge (`guestRouteSeed`). */
+  salt: string;
   expiresAt: number;
   webOrigin: string;
 }
@@ -65,6 +67,8 @@ export interface RelayLink {
   reconnect(): void;
   /** Opens `/v1/accept` for a stream and sends `accept`; the relay splices it with the phone. */
   accept(stream: string): WebSocket;
+  /** Turns away a guest that waits for `accept`. */
+  refuseGuest(stream: string): void;
 }
 
 const parse = (data: RawData, isBinary: boolean): unknown => {
@@ -124,7 +128,9 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
   const guestRequest = (route: string, body: object, ack: 'guest.registered' | 'guest.unregistered'): Promise<boolean> => {
     for (const [route, expiresAt] of guestRoutes) if (expiresAt <= Date.now()) guestRoutes.delete(route);
     if (!authed || guestSupport !== 'supported' || guestRequests.size >= 16) return Promise.resolve(false);
-    if (ack === 'guest.registered' && guestRoutes.size + guestRequests.size >= 16) return Promise.resolve(false);
+    // The Relay takes the frames in order: a route being removed has already given its place back.
+    const registering = [...guestRequests.values()].filter(request => request.ack === 'guest.registered').length;
+    if (ack === 'guest.registered' && guestRoutes.size + registering >= 16) return Promise.resolve(false);
     if ([...guestRequests.values()].some(request => request.route === route)) return Promise.resolve(false);
     const requestId = randomUUID();
     const frame = { v: 1, ...body, requestId, route };
@@ -290,13 +296,14 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
   return {
     get guestSupport() { return guestSupport; },
     registerGuest(route) {
-      return guestRequest(route.route, { t: 'guest.register', expiresAt: route.expiresAt, webOrigin: route.webOrigin }, 'guest.registered');
+      return guestRequest(route.route, { t: 'guest.register', salt: route.salt, expiresAt: route.expiresAt, webOrigin: route.webOrigin }, 'guest.registered');
     },
     unregisterGuest(route) {
       guestRoutes.delete(route);
       for (const request of guestRequests.values()) if (request.route === route) request.finish(false);
       return guestRequest(route, { t: 'guest.unregister' }, 'guest.unregistered');
     },
+    refuseGuest(stream) { void sendJson({ v: 1, t: 'guest.refuse', stream }); },
     get state() {
       return state;
     },

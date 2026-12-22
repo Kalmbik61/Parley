@@ -150,6 +150,11 @@ export function isServiceText(text: string): boolean {
   return /^\s*<(?:command|local-command|bash)-[a-z-]+>/.test(text);
 }
 
+/** Кадр сообщения гостя ссылки на сессию (в том числе длинный, обёрнутый CLI): чужой текст сессию не называет. */
+export function isGuestFrame(text: string): boolean {
+  return /^\s*(?:<pasted_content id="[0-9a-f]{4}">\s*)?\{"type":"parley\.guest\.turn"/.test(text);
+}
+
 /**
  * Слеш-команда (`/model opus`, `/oh-my-claudecode:cancel`) или режим `!` (`!ls`) в запросе: не запрос
  * человека, заголовком быть не может. Путь в начале запроса (`/Users/me/app.ts …`) — не команда.
@@ -269,6 +274,7 @@ export class ClaudeIndexAccumulator {
     if (
       record.lastPrompt !== null &&
       !isServiceText(record.lastPrompt) &&
+      !isGuestFrame(record.lastPrompt) &&
       !isCommandPrompt(record.lastPrompt)
     ) {
       this.lastPrompt = record.lastPrompt;
@@ -280,7 +286,8 @@ export class ClaudeIndexAccumulator {
       record.role === 'user' &&
       record.text !== null &&
       !record.isMeta &&
-      !isServiceText(record.text)
+      !isServiceText(record.text) &&
+      !isGuestFrame(record.text)
     ) {
       this.firstText = record.text;
     }

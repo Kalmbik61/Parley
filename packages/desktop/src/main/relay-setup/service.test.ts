@@ -205,10 +205,10 @@ describe('input is refused before any connection (acceptance 7)', () => {
 });
 
 describe('guest installation health and rollback', () => {
-  const headers = (mode: string, protocol = '1') => new Headers({ 'X-Parley-Guest-Mode': mode, 'X-Parley-Guest-Protocol': protocol, 'X-Parley-Guest-Client': '1' });
+  const headers = (mode: string, protocol = '2') => new Headers({ 'X-Parley-Guest-Mode': mode, 'X-Parley-Guest-Protocol': protocol, 'X-Parley-Guest-Client': '1' });
   it('checks the selected version after installation, keeps phone setup and rechecks a warning', async () => {
     let compatible = false;
-    const h = await setup({}, { health: async () => ({ status: 200, headers: headers('hosted', compatible ? '1' : '2') }) });
+    const h = await setup({}, { health: async () => ({ status: 200, headers: headers('hosted', compatible ? '2' : '3') }) });
     const plan = planOf(await trusted(h, request({ guestMode: 'hosted' })));
     expect(plan.notes.join(' ')).toContain('https://203-0-113-7.sslip.io');
     expect(await runToEnd(h)).toMatchObject({ phase: 'done', configured: true, warning: expect.any(String) });
@@ -1009,7 +1009,7 @@ describe('link and update of the configured Relay', () => {
     const saved = profiles();
     const h = await setup({ ...installed(), previousEnv: renderEnv({ ...values, guestMode: 'external', guestOrigins: ['https://guest.example.com'] }) }, {
       profiles: saved, image: { ref: 'unpublished', published: false },
-      health: async () => ({ status: 200, headers: new Headers({ 'X-Parley-Guest-Mode': 'external', 'X-Parley-Guest-Protocol': '1' }) }),
+      health: async () => ({ status: 200, headers: new Headers({ 'X-Parley-Guest-Mode': 'external', 'X-Parley-Guest-Protocol': '2' }) }),
     });
     await trusted(h, request({ intent: 'rollback' }));
     expect(await runToEnd(h)).toMatchObject({ phase: 'done', address });
@@ -1036,7 +1036,7 @@ describe('link and update of the configured Relay', () => {
   it('does not change the saved profile after failed remote commands or a guest mismatch', async () => {
     const saved = profiles();
     const h = await setup(installed(), { profiles: saved, health: async () => ({ status: 200,
-      headers: new Headers({ 'X-Parley-Guest-Mode': 'external', 'X-Parley-Guest-Protocol': '1' }) }) });
+      headers: new Headers({ 'X-Parley-Guest-Mode': 'external', 'X-Parley-Guest-Protocol': '2' }) }) });
     await trusted(h, existing('update'));
     expect(await runToEnd(h)).toMatchObject({ phase: 'done', warning: expect.any(String) });
     expect(saved.save).not.toHaveBeenCalled();

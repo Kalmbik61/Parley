@@ -3,6 +3,8 @@ import type { AddressInfo } from 'node:net';
 import { expect, test } from '@playwright/test';
 import { startGuestDemo } from './guest-demo.js';
 
+test.skip(true, 'The browser is not offered over a session link yet');
+
 // Invitations and tab credentials must never enter Playwright artifacts.
 test.use({ trace: 'off', screenshot: 'off', video: 'off', actionTimeout: 15_000, navigationTimeout: 30_000 });
 
