@@ -175,13 +175,14 @@ export function GuestContext({ adapter, language, page, frame, visible = true, s
   useEffect(() => adapter.subscribe(message => {
     const current = live.current;
     if (message.type === 'browser.error') {
-      // A throttled command says nothing about the page: keep the marks and the selection.
-      if (message.code === 'rate_limited') return;
+      // A throttled or refused command says nothing about the page: keep the marks, the selection, the recording and the frame.
+      if (message.code === 'rate_limited' || message.code === 'bad_request') return;
       blockedFrame.current = current.frame; clearRef.current(true); return;
     }
     if (message.type === 'browser.state') {
       const active = message.pages.find(value => value.pageId === message.activePageId) ?? null;
-      if (!same(current.page, active)) clearRef.current(true);
+      // With no page on screen nothing was lost.
+      if (!same(current.page, active)) clearRef.current(current.page !== null);
       return;
     }
     if (!current.available || !same(current.page, 'pageId' in message && 'geometryId' in message ? message as Page : null)) return;

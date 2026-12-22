@@ -543,7 +543,7 @@ export function GuestBrowser(props: GuestBrowserProps): JSX.Element {
       <BrowserIconButton ref={focusButton} label={copy.focus} disabled={!controlsReady || !currentFrame} onClick={() => keyboard.current?.focus()}><Keyboard className="size-3.5" aria-hidden="true" /></BrowserIconButton>
     </div>
     {props.renderContext ? <>{renderChrome()}{props.renderContext(contextProps)}</> : <GuestContext {...contextProps} onPickModeChange={onSelectingChange} renderChrome={tools => renderChrome(tools)} />}
-    {(errorText || page?.error) && <p className="guest-browser-error" role="alert">{errorText || page?.error}{error && !['url', 'decode'].includes(error) && <small> ({error})</small>}</p>}
+    {(errorText || page?.error) && <p className="guest-browser-error" role="alert">{errorText || page?.error}{error && !['url', 'decode', 'bad_request'].includes(error) && <small> ({error})</small>}</p>}
     <div className="guest-browser-stage" id="guest-browser-page" role="tabpanel" aria-label={page?.title || copy.page} ref={stageRef} data-selecting={selecting}>
       {findOpen && <BrowserFindBar query={find} onChange={setFind} onStep={findMatch} onClose={closeFind} disabled={!page || !controlsReady}
         labels={{ find: copy.find, placeholder: copy.find, previous: copy.previous, next: copy.next, close: copy.closeFind }} />}

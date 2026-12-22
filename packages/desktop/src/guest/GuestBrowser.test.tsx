@@ -369,6 +369,7 @@ it.each([
   f.rerender(<GuestBrowser adapter={f.adapter} language={language} visible onDraftAttachments={vi.fn()} />);
   f.event({ type: 'browser.error', code: 'bad_request' });
   expect(screen.getByRole('alert').textContent).toContain(text);
+  expect(screen.getByRole('alert').textContent).not.toContain('bad_request');
 });
 it('keeps viewport and zoom preferences with each tab', async () => {
   const f = await shown();

@@ -242,13 +242,25 @@ it('puts a selected element into the draft with one click, without a dialog or a
   expect(screen.queryByRole('button', { name: 'Add to chat' })).toBeNull();
   expect(screen.getByRole('status').textContent).toContain('Material added to the chat draft');
 });
-it('keeps marks and the log after a rate_limited error', async () => {
+it.each(['rate_limited', 'bad_request'] as const)('keeps marks, the log, the recording and the frame after a %s error', async code => {
   const f = fixture(); startRecording(); f.diagnostics();
   click('Annotate'); await tick();
   await annotate(f, 'a7', 'Broken save');
-  f.event({ type: 'browser.error', code: 'rate_limited' });
+  f.event({ type: 'browser.error', code });
   expect(screen.getByRole('button', { name: /1 annotation/ })).toBeTruthy();
   expect(screen.getByText('Console failure')).toBeTruthy();
+  expect(screen.getByRole('status', { name: 'Recording Console / Network' })).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Take screenshot' }).disabled).toBe(false);
+  expect(screen.queryByText(/The page changed/)).toBeNull();
+});
+it('says the page changed only when there was a page to lose', () => {
+  const empty: GuestServerMessage = { type: 'browser.state', pages: [], activePageId: null };
+  const f = fixture();
+  f.event(empty);
+  expect(screen.getByText(/The page changed/)).toBeTruthy();
+  f.rerender(<GuestContext {...f} page={null} frame={null} />);
+  f.event(empty);
+  expect(screen.queryByText(/The page changed/)).toBeNull();
 });
 it('sends added material after the page, the browser and the connection change', async () => {
   const f = fixture();
