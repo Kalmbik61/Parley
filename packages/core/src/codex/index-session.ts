@@ -5,7 +5,7 @@ import { forEachJsonlRecord, type RawRecord } from '../jsonl.js';
 import { DEFAULT_TIMELINE_READER, readJsonlTail, type TailCursor, type TimelineReader } from '../jsonl-tail.js';
 import { reuseOrIndex, type IndexReuse } from '../index-reuse.js';
 import { INDEX_READ_CONCURRENCY, mapLimited } from '../map-limited.js';
-import { missingFileError, type SessionIndex } from '../session-index.js';
+import { isGuestFrame, missingFileError, type SessionIndex } from '../session-index.js';
 import { isPointerText } from '../work/delivery.js';
 import { createUsageLedger, type UsageCounters, type UsageObservation, type UsageSummary, type UsageWindow } from '../work/usage-ledger.js';
 import { codexUsageObservation } from '../work/usage-observations.js';
@@ -224,7 +224,8 @@ export class CodexIndexAccumulator {
         // Заголовок сессии — первая РЕПЛИКА ЧЕЛОВЕКА. Сообщения из response_item
         // для этого не годятся: там же едут системные инструкции и AGENTS.md.
         if (kind === 'user_message') {
-          this.firstUserMessage ??= str(payload, 'message') ?? firstContentText(payload);
+          const said = str(payload, 'message') ?? firstContentText(payload);
+          if (said === null || !isGuestFrame(said)) this.firstUserMessage ??= said;
           // Результаты инструментов у Codex едут не сообщениями пользователя, так
           // что отметка страховки здесь — ровно реплика человека (раздел 4.3).
           if (at !== null && (this.lastUserRecordAt === null || at > this.lastUserRecordAt)) {

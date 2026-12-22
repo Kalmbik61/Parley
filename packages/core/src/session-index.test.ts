@@ -572,6 +572,15 @@ describe('заголовок сессии', () => {
     expect(index.titleSource).toBe('ai');
   });
 
+  it('сообщение гостя ссылки (и обёрнутое CLI) сессию не называет', async () => {
+    const frame = JSON.stringify({ type: 'parley.guest.turn', id: 'm-1', author: { kind: 'guest', name: 'Ann' }, text: 'Synthetic', attachmentIds: [] });
+    const file = await writeSession('-Users-me-proj', 'guest-title',
+      line({ type: 'user', timestamp: '2026-09-01T10:00:00.000Z', message: { role: 'user', content: `\n\n<pasted_content id="0a1b">\n${frame}\n</pasted_content id="0a1b">\n` } }) +
+      line({ type: 'last-prompt', leafUuid: 'u1', lastPrompt: frame }));
+
+    expect((await indexSessionFile(file, root)).title).toBeNull();
+  });
+
   it('без заголовка берётся last-prompt, схлопнутый в строку', async () => {
     const file = await writeSession(
       '-Users-me-proj',

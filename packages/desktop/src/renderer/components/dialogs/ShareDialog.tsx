@@ -25,7 +25,7 @@ type Rights = OnStatus['rights'];
 type NewLink = Omit<LinkOwnerParams<'link.create'>, 'ref'>;
 type Term = 'hour' | 'day' | 'week' | 'never';
 /** How the agent of the session treats risky actions: that decides what the warning says. */
-type Autonomy = 'asks' | 'auto' | 'never-asks';
+type Autonomy = 'asks' | 'auto' | 'never-asks' | 'unknown';
 
 const READ_MS = 3000;
 /** `LINK_NO_EXPIRY` of the core link store, which the renderer does not load. */
@@ -60,7 +60,9 @@ function useAutonomy(ref: SessionRef): Autonomy {
     ?.map.sessions.find(session => session.id === ref.sessionId)?.kimiPermissionMode);
   // Codex names its mode «approval policy · sandbox».
   if (mode === 'bypassPermissions' || mode?.startsWith('never') === true || kimi === 'yolo' || kimi === 'auto') return 'never-asks';
-  return mode === 'auto' ? 'auto' : 'asks';
+  if (mode === 'auto') return 'auto';
+  // Before the first turn the feed names no mode: promise no questions then.
+  return mode === null && kimi !== 'manual' ? 'unknown' : 'asks';
 }
 
 function Choice({ label, value, options, disabled, onChange, placeholder, hideLabel = false }: {
@@ -83,7 +85,7 @@ const termOptions = (): ReadonlyArray<readonly [Term, string]> => TERMS.map(term
 function Warning({ autonomy }: { autonomy: Autonomy }): JSX.Element {
   return <div role="note" className="flex flex-col gap-1 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
     <p>{S.share.warning}</p>
-    <p>{autonomy === 'never-asks' ? S.share.noPrompts : autonomy === 'auto' ? S.share.autoMode : S.share.prompts}</p>
+    <p>{{ 'never-asks': S.share.noPrompts, auto: S.share.autoMode, asks: S.share.prompts, unknown: S.share.unknownMode }[autonomy]}</p>
   </div>;
 }
 

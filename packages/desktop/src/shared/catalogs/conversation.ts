@@ -146,6 +146,7 @@ const en = {
     inputTruncated: 'Arguments truncated — open the terminal for the rest',
     patchTruncated: 'Diff truncated — open the terminal for the rest',
     images: (count: number): string => (count === 1 ? '1 image' : `${count} images`),
+    guestFiles: (count: number): string => (count === 1 ? '1 file' : `${count} files`),
     /** Картинки из результата инструмента под вызовом: подпись миниатюры и диалога просмотра, `Image 2 of 3`. */
     toolImage: (index: number, total: number): string => `Image ${index} of ${total}`,
     toolImageOpen: 'Open image',
@@ -635,6 +636,7 @@ const ru = {
     inputTruncated: 'Аргументы сокращены. Полная версия в терминале.',
     patchTruncated: 'Разница сокращена. Полная версия в терминале.',
     images: (count) => ruCount(count, ['изображение', 'изображения', 'изображений']),
+    guestFiles: (count) => ruCount(count, ['файл', 'файла', 'файлов']),
     toolImage: (index, total) => `Изображение ${ruNumber(index)} из ${ruNumber(total)}`,
     toolImageOpen: 'Открыть изображение', toolImageUnavailable: 'Изображение недоступно',
     toolStatus: { running: 'Выполняется', done: 'Готово', failed: 'Сбой', rejected: 'Отклонено' },

@@ -14,6 +14,7 @@ import { CARD_STATE_TEXT, errorText, noticeText, toolName, toolSummary } from '.
 import type { OutMessage } from './outbox';
 import { HELD_BUBBLE, WAITING_BUBBLE } from './resume';
 import type { Action, ActionId } from './message-actions';
+import { promptView } from './guest';
 import { confirmOpen } from '../markdown/Markdown';
 import { plainOf, promptLabel, quotePreview, replyExtras } from './quote-preview';
 import { splitQuote } from './reply';
@@ -53,18 +54,28 @@ export function QuoteBlock({ quote }: { quote: string }) {
   );
 }
 
-function Bubble({ text, dim, msg, item, children }: { text: string; dim?: boolean; msg?: MessageApi; item?: FeedItem; children?: React.ReactNode }) {
+function Bubble({ text, dim, author, note, msg, item, children }: { text: string; dim?: boolean; /** A guest of the session link, over the text. */ author?: string; note?: string; msg?: MessageApi; item?: FeedItem; children?: React.ReactNode }) {
   const c = useColors();
   // The host's paste may leave blank lines at the edges: split the trimmed text (as the window does).
   const { quote, text: body } = splitQuote(text.trim());
-  const label = promptLabel(quote, body);
+  const label = promptLabel(quote, body, author);
   const style = [styles.bubble, { backgroundColor: soft(c.tint), opacity: dim === true ? 0.6 : 1 }];
   const inner = (
     <>
+      {author !== undefined && (
+        <Text allowFontScaling style={[typography.caption1, { color: c.label2 }]}>
+          {author}
+        </Text>
+      )}
       {quote !== null && <QuoteBlock quote={quote} />}
       {body !== '' && (
         <Text allowFontScaling style={[typography.body, { color: c.label }]}>
           {body}
+        </Text>
+      )}
+      {note !== undefined && (
+        <Text allowFontScaling style={[typography.caption1, { color: c.label2 }]}>
+          {note}
         </Text>
       )}
     </>
@@ -242,8 +253,17 @@ function ReplyText({ item, msg }: { item: Extract<FeedItem, { kind: 'text' }>; m
 /** Items of the feed. Pending cards are not drawn here: the screen shows the live card body at the end (D1 §9.4). */
 export const FeedItemView = memo(function FeedItemView({ item, msg }: { item: FeedItem; /** Message actions on an agent reply and an own prompt (D1 §9.2). */ msg?: MessageApi }) {
   switch (item.kind) {
-    case 'prompt':
-      return <Bubble text={item.images > 0 && item.text === '' ? `${item.images} images` : item.text} {...(msg === undefined || item.text.trim() === '' ? {} : { msg, item })} />;
+    case 'prompt': {
+      const view = promptView(item.text);
+      return (
+        <Bubble
+          text={item.images > 0 && view.text === '' ? `${item.images} images` : view.text}
+          {...(view.guest === null ? {} : { author: view.guest })}
+          {...(view.files === 0 ? {} : { note: view.files === 1 ? '1 file' : `${view.files} files` })}
+          {...(msg === undefined || view.text.trim() === '' ? {} : { msg, item })}
+        />
+      );
+    }
     case 'text':
       return <ReplyText item={item} {...(msg === undefined ? {} : { msg })} />;
     case 'tool':

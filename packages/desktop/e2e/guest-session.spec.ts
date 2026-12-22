@@ -43,6 +43,13 @@ test('a link to a running session: two people and the owner in one conversation,
       for (const feed of [log(ann), log(bob), ownerChat(owner)]) await expect(feed).toContainText(reply, { timeout: 60_000 });
     }
 
+    // The owner reads who wrote and what, never the frame the agent gets.
+    for (const name of ['Ann', 'Bob']) {
+      const message = ownerChat(owner).locator('[data-guest-author]').filter({ hasText: `Synthetic from ${name}` });
+      await expect(message).toContainText(`Guest · ${name}`);
+    }
+    await expect(ownerChat(owner)).not.toContainText('parley.guest.turn');
+
     dialog = await openShare(owner);
     await choose(owner, dialog, 'Rights: Bob', 'Only watch');
     await closeShare(owner, dialog);

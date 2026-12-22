@@ -124,7 +124,7 @@ it('offers the other page addresses of the Relay under Advanced', async () => {
 
 it.each([
   ['default', 'The agent stops at the first question, and only you can answer it: here or from your phone.'],
-  [null, 'The agent stops at the first question, and only you can answer it: here or from your phone.'],
+  [null, 'The mode is not known yet: the agent may act without asking.'],
   ['auto', 'This session runs in Auto mode: the agent does most things without asking.'],
   ['bypassPermissions', 'This session runs without permission prompts: the agent will not ask you about anything.'],
   ['never · danger-full-access', 'This session runs without permission prompts: the agent will not ask you about anything.'],
@@ -134,6 +134,12 @@ it.each([
   const note = screen.getByRole('note');
   expect(within(note).getByText('Through the agent this person can reach your files, keys and git push.')).toBeTruthy();
   expect(within(note).getByText(line)).toBeTruthy();
+});
+
+it('takes a Kimi session in manual mode as asking before its first turn', async () => {
+  useWorksStore.setState({ entries: [makeWork(ref.workId, { projectPath: ref.projectPath, sessions: [makeSession(ref.sessionId, 'Synthetic', { provider: 'kimi', kimiPermissionMode: 'manual' })] })] });
+  await open();
+  expect(screen.getByRole('note').textContent).toContain('stops at the first question');
 });
 
 it('takes a Kimi session started without prompts as never asking', async () => {

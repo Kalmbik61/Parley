@@ -40,6 +40,12 @@ const notice = (): FeedItem => ({ ...base(), kind: 'notice', notice: { type: 'se
 const failure = (message: string): FeedItem => ({ ...base(), kind: 'error', error: 'api_error', message });
 
 describe('searchFeed', () => {
+  it('в сообщении по ссылке ищет текст гостя, а не поля кадра', () => {
+    const items = [prompt(JSON.stringify({ type: 'parley.guest.turn', id: 'm-1', author: { kind: 'guest', name: 'Ann' }, text: 'needle', attachmentIds: [] }))];
+    expect(searchFeed(items, 'needle').matches).toHaveLength(1);
+    expect(searchFeed(items, 'parley').matches).toEqual([]);
+  });
+
   it('пустой запрос и пробелы не находят ничего', () => {
     const items = [prompt('needle'), text('needle')];
     expect(searchFeed(items, '')).toEqual({ matches: [], capped: false });

@@ -28,6 +28,7 @@ import { touchAppLock } from '../../auth/lock-instance';
 import { useCloseOnLock } from '../../auth/use-lock-sheet';
 import { Composer } from '../../feed/Composer';
 import { copyText, messageActions, sendAgainReason, type ActionId } from '../../feed/message-actions';
+import { promptView } from '../../feed/guest';
 import { splitQuote, replyQuote } from '../../feed/reply';
 import { REREAD_INSTANT_ROWS } from '../../feed/follow-end';
 import { useFollowEnd } from '../../feed/use-follow-end';
@@ -443,31 +444,34 @@ export default function SessionScreen() {
   const kindOf = (item: FeedItem): 'agent' | 'prompt' => (item.kind === 'prompt' ? 'prompt' : 'agent');
   const actionsOf = (item: FeedItem) => {
     if (item.kind !== 'text' && item.kind !== 'prompt') return [];
-    const canSend = hidden.kind === 'input' && hidden.sendEnabled && !chat.busy && resume.view.pending === null && messageProblem(item.text.trim()) === null;
-    return messageActions({ kind: kindOf(item), hasPtySend: DEMO || (state.methods?.includes('pty.send') ?? false), closed: session.lifecycle === 'closed', canSend });
+    const view = item.kind === 'prompt' ? promptView(item.text) : null;
+    const canSend = hidden.kind === 'input' && hidden.sendEnabled && !chat.busy && resume.view.pending === null && messageProblem((view ?? item).text.trim()) === null;
+    return messageActions({ kind: kindOf(item), guest: view !== null && view.guest !== null, hasPtySend: DEMO || (state.methods?.includes('pty.send') ?? false), closed: session.lifecycle === 'closed', canSend });
   };
   const runAction = (item: FeedItem, id: ActionId): void => {
     if (item.kind !== 'text' && item.kind !== 'prompt') return;
     const kind = kindOf(item);
+    // Copy, quote and select take the text on screen, not the frame of a session link.
+    const shown = item.kind === 'prompt' ? promptView(item.text).text : item.text;
     // The list for VoiceOver may be older than the field's state: check the action against the facts of now (critic m17).
     const now = actionsOf(item).find((a) => a.id === id);
     if (now === undefined) return;
     if (now.disabled === true) {
-      toast.show(sendAgainReason({ mode: hidden, busy: chat.busy || resume.view.pending !== null, text: item.text.trim() }) ?? 'Not available right now');
+      toast.show(sendAgainReason({ mode: hidden, busy: chat.busy || resume.view.pending !== null, text: shown.trim() }) ?? 'Not available right now');
       return;
     }
     if (id === 'copy') {
-      void Clipboard.setStringAsync(copyText(kind, item.text));
+      void Clipboard.setStringAsync(copyText(kind, shown));
       toast.show('Copied');
     } else if (id === 'reply') {
       // An own prompt that carries a quote is quoted without it (no quote inside a quote).
-      const own = splitQuote(item.text.trim()).text;
-      chat.setQuote(replyQuote(kind === 'prompt' && own !== '' ? own : item.text, ''));
+      const own = splitQuote(shown.trim()).text;
+      chat.setQuote(replyQuote(kind === 'prompt' && own !== '' ? own : shown, ''));
     } else if (id === 'again') {
-      const text = item.text.trim();
+      const text = shown.trim();
       if (sleeping) askResumeAndSend(text, false);
       else void chat.again(text, promptCount(items ?? [], text));
-    } else if (id === 'select') setSelectFor({ text: kind === 'prompt' ? item.text.trim() : item.text });
+    } else if (id === 'select') setSelectFor({ text: kind === 'prompt' ? shown.trim() : shown });
   };
   msgRef.current = {
     actions: actionsOf,

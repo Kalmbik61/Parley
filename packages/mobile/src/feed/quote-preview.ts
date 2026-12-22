@@ -56,4 +56,4 @@ export function replyExtras(md: string): ReplyExtras {
 }
 
 /** The VoiceOver label of an own prompt (D1 §9.2): "You: Quote: …. <text>". */
-export const promptLabel = (quote: string | null, body: string): string => `You: ${quote === null ? '' : `Quote: ${quotePreview(quote)}. `}${body}`;
+export const promptLabel = (quote: string | null, body: string, author = 'You'): string => `${author}: ${quote === null ? '' : `Quote: ${quotePreview(quote)}. `}${body}`;

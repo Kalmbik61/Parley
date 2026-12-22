@@ -14,6 +14,9 @@ describe('messageActions', () => {
   it('no pty.send in the hello (the switch is off): no Send again', () => {
     expect(ids('prompt', { hasPtySend: false })).toEqual(['copy', 'reply', 'select']);
   });
+  it("a guest's prompt: no Send again", () => {
+    expect(messageActions({ kind: 'prompt', guest: true, hasPtySend: true, closed: false, canSend: true }).map((a) => a.id)).toEqual(['copy', 'reply', 'select']);
+  });
   it('a closed session: no Send again', () => {
     expect(ids('prompt', { closed: true })).toEqual(['copy', 'reply', 'select']);
   });

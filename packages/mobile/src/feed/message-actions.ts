@@ -12,6 +12,8 @@ export interface ActionFacts {
   hasPtySend: boolean;
   /** The session is closed. */
   closed: boolean;
+  /** A guest of the session link wrote the prompt: it is not the owner's to send again. */
+  guest?: boolean;
   /**
    * The field would send now (D1 §9.5 rules: connected, not blocked, not switched off, not busy or waking, a sleeping
    * session with Resume) and the text fits 16 KB. Send again is shown but off otherwise.
@@ -31,7 +33,7 @@ export function messageActions(f: ActionFacts): Action[] {
     { id: 'copy', title: 'Copy' },
     { id: 'reply', title: 'Reply' },
   ];
-  if (f.kind === 'prompt' && f.hasPtySend && !f.closed) items.push({ id: 'again', title: 'Send again', ...(f.canSend ? {} : { disabled: true }) });
+  if (f.kind === 'prompt' && f.guest !== true && f.hasPtySend && !f.closed) items.push({ id: 'again', title: 'Send again', ...(f.canSend ? {} : { disabled: true }) });
   items.push({ id: 'select', title: 'Select Text' });
   return items;
 }
