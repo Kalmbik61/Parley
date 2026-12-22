@@ -1,146 +1,171 @@
-import { fork } from 'node:child_process';
-import { realpath, stat } from 'node:fs/promises';
+/**
+ * Stand of session links: the built app with its own Host and Bridge, a hosted Relay with the built guest page behind a
+ * temporary TLS front, and the real Claude CLI answering from a local scripted API. Nothing goes outside and nothing of
+ * the human is read: HOME, PARLEY_HOME and the Claude settings live in one disposable folder.
+ *
+ * By hand (after the app and the guest page are built): node --import tsx packages/desktop/e2e/guest-demo.ts
+ */
+import { execFile } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
-import { _electron as electron, type ElectronApplication } from '@playwright/test';
-import { startGuestStand } from './guest-stand.js';
+import { promisify } from 'node:util';
+import { _electron as electron, expect, type BrowserContext, type ElectronApplication, type Page } from '@playwright/test';
+import { findRunnerBinary } from '@parley/core';
+import type { SessionRef } from '@parley/protocol';
+import { createRelay } from '../../relay/dist/server.js';
+import { Store } from '../../relay/dist/store.js';
+import { claudeShell, FAKE_TOKEN, startClaudeLab, type ClaudeStep } from '../../host/test/claude-lab.js';
 import { createGuestDemoNetwork } from './guest-demo-network.mjs';
 import { installGuestDemoCabinet, launchGuestDemoBrowser } from './guest-demo-browser.mjs';
 import { stopApp } from './stop-app.js';
+import { stopHost } from './stop-host.js';
 
-export interface GuestDemoOptions { manualDemo?: boolean; cabinet?: boolean; guestDist?: string; headless?: boolean; executablePath?: string; locale?: string; proxy?: string }
+const run = promisify(execFile);
+const mainEntry = fileURLToPath(new URL('../out/main/index.js', import.meta.url));
+const guestPage = fileURLToPath(new URL('../out/guest', import.meta.url));
 
-/** Two real, independent clients. Session preparation and invitation remain explicit actions of the caller. */
+export interface GuestDemoOptions { headless?: boolean; cabinet?: boolean }
+
+type Parley = { parley: { call(method: string, params: unknown): Promise<unknown> } };
+
+/** The owner's window speaks to Host the same way its own buttons do. */
+export function hostCall<T>(window: Page, method: string, params: unknown): Promise<T> {
+  return window.evaluate(([name, body]) => (globalThis as unknown as Parley).parley.call(name as string, body), [method, params] as const) as Promise<T>;
+}
+
+interface Turn { author: { name: string }; text: string }
+
+/**
+ * The scripted model. A message of a guest comes as one JSON line, a message of the owner as plain text, which the specs
+ * begin with «Synthetic» (the CLI adds lines of its own around it); the word `SYNTHETIC_EDIT` makes the agent ask for a
+ * permission the owner has to give.
+ */
+const answer = (lab: Awaited<ReturnType<typeof startClaudeLab>>): ClaudeStep => {
+  const respond: ClaudeStep = async () => {
+    const request = lab.requests.at(-1)!;
+    // Every turn takes the script anew; `hits` stays, or tool call ids would repeat.
+    const hits = lab.hits.slice();
+    lab.script([respond]);
+    lab.hits.push(...hits);
+    const asked = request.messages.slice(request.messages.map(message => (message as { role?: string }).role).lastIndexOf('assistant') + 1)
+      .flatMap(message => typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content)
+      .filter(block => block.type === 'text').map(block => (block as { text?: string }).text ?? '').join('\n');
+    const start = asked.lastIndexOf('{"type":"parley.guest.turn"');
+    const turn = start < 0 ? undefined : JSON.parse(asked.slice(start).split('\n')[0]!) as Turn;
+    const text = turn?.text ?? asked.match(/Synthetic [^\n<"]*/g)?.at(-1) ?? '';
+    if (text.includes('SYNTHETIC_EDIT')) return claudeShell('printf synthetic >> tracked.txt');
+    return { text: `Reply to ${turn?.author.name ?? 'the owner'}: ${text}` };
+  };
+  return respond;
+};
+
 export async function startGuestDemo(options: GuestDemoOptions = {}) {
-  const main = fileURLToPath(new URL('../out/main/index.js', import.meta.url));
-  await stat(main);
-  const guestRoot = await realpath(options.guestDist ?? fileURLToPath(new URL('../out/guest', import.meta.url)));
-  const network = await createGuestDemoNetwork();
-  let stand: Awaited<ReturnType<typeof startGuestStand>> | undefined;
-  let owner: ElectronApplication | undefined;
-  let guest: Awaited<ReturnType<typeof launchGuestDemoBrowser>> | undefined;
+  const cli = await realpath(await findRunnerBinary('claude'));
+  // Short on purpose: the unix sockets of Host and Bridge live inside.
+  const root = await realpath(await mkdtemp('/tmp/gs-'));
+  const home = path.join(root, 'parley');
+  const userHome = path.join(root, 'user');
+  const projectPath = path.join(root, 'project');
+  const closers: Array<() => Promise<unknown>> = [() => rm(root, { recursive: true, force: true })];
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => closing ??= (async () => {
-    try { await guest?.close(); } finally {
-      try { await stopApp(owner ?? null); } finally {
-        try { await stand?.close(); } finally { await network.close(); }
-      }
-    }
+    let failure: unknown;
+    for (const closer of [...closers].reverse()) await closer().catch(error => { failure ??= error; });
+    if (failure !== undefined) throw failure;
   })();
   try {
-    stand = await startGuestStand({ frontRelay: network.frontRelay, hostedGuest: { root: guestRoot, origin: network.webOrigin }, manualDemo: options.manualDemo === true });
-    // Ignore crash-restoration UI only in this disposable macOS process.
-    owner = await electron.launch({
-      args: [`--ignore-certificate-errors-spki-list=${network.spki}`, main, ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])],
-      env: stand.electronEnv,
+    const network = await createGuestDemoNetwork();
+    closers.push(network.close);
+    const relay = createRelay({ store: new Store(null), log: () => {}, guest: { mode: 'hosted', origins: [network.webOrigin], root: await realpath(guestPage) } });
+    await new Promise<void>((resolve, reject) => { relay.server.once('error', reject); relay.server.listen(0, '127.0.0.1', () => resolve()); });
+    closers.push(() => relay.close());
+    const front = await network.frontRelay((relay.server.address() as { port: number }).port);
+    const lab = await startClaudeLab(path.join(root, 'lab'));
+    closers.push(() => lab.close());
+    lab.script([answer(lab)]);
+    const proxy = await lab.startProxy({ domains: ['api.anthropic.com'] });
+    closers.push(() => proxy.close());
+
+    await mkdir(path.join(userHome, '.claude'), { recursive: true });
+    await mkdir(path.join(home, 'desktop'), { recursive: true });
+    await mkdir(path.join(home, 'remote'), { recursive: true });
+    await mkdir(projectPath);
+    // A command always asks: the specs watch a guest wait for the owner's answer. A rule, not a default mode, which the
+    // CLI would answer at start with a question of its own.
+    await writeFile(path.join(userHome, '.claude', 'settings.json'), JSON.stringify({ permissions: { ask: ['Bash'] } }));
+    await writeFile(path.join(userHome, '.claude', '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark', projects: { [projectPath]: { hasTrustDialogAccepted: true } } }));
+    await writeFile(path.join(home, 'desktop/ui.json'), JSON.stringify({ version: 1, locale: 'en', remoteAccess: true, remoteAccessEpoch: '' }));
+    await writeFile(path.join(home, 'remote/devices.json'), '{"v":1,"devices":[]}\n');
+    await writeFile(path.join(home, 'remote/remote.json'), JSON.stringify({ v: 1, relay: new URL(front.relay).host }));
+    // One file for both: the Bridge trusts the TLS front, Claude the scripted API.
+    const ca = path.join(root, 'ca.pem');
+    await writeFile(ca, `${lab.ca}\n${await readFile(front.caFile, 'utf8')}`);
+    await writeFile(path.join(projectPath, 'tracked.txt'), 'initial\n');
+    await writeFile(path.join(projectPath, '.gitignore'), '.parley/\n');
+    const git = (...args: string[]) => run('/usr/bin/git', ['-C', projectPath, '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', '-c', 'commit.gpgsign=false', ...args]);
+    await git('init', '-q', '-b', 'main');
+    await git('add', 'tracked.txt', '.gitignore');
+    await git('commit', '-q', '-m', 'Synthetic fixture');
+
+    const env: Record<string, string> = {
+      PATH: [path.dirname(process.execPath), path.dirname(cli), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter),
+      HOME: userHome, PARLEY_HOME: home, CLAUDE_CONFIG_DIR: path.join(userHome, '.claude'), CODEX_HOME: path.join(userHome, '.codex'),
+      XDG_CONFIG_HOME: path.join(userHome, '.config'), TMPDIR: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+      LANG: 'en_US.UTF-8', TERM: 'xterm-256color',
+      HTTPS_PROXY: `http://127.0.0.1:${proxy.port}`, NO_PROXY: '127.0.0.1,localhost', NODE_EXTRA_CA_CERTS: ca,
+      CLAUDE_CODE_OAUTH_TOKEN: FAKE_TOKEN, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1',
+      PARLEY_CLAUDE_BIN: cli, PARLEY_CODEX_BIN: '', PARLEY_GLM_BIN: '', PARLEY_QWEN_BIN: '', PARLEY_OPENCODE_BIN: '', PARLEY_GROK_BIN: '', PARLEY_KIMI_BIN: '',
+      PARLEY_LOGIN_SHELL: 'skip', PARLEY_UPDATE_CHECK: 'off', PARLEY_ISLAND: 'off', PARLEY_TERMINAL_RENDERER: 'dom',
+      PARLEY_NOTIFICATIONS: 'log', PARLEY_SHELL: 'log', PARLEY_DROPS: 'fake', PARLEY_DOWNLOADS: 'log', PARLEY_DIALOGS: 'log',
+    };
+    // The Bridge and Host outlive the window: they are stopped by their pid files.
+    closers.push(async () => {
+      const pid = Number((await readFile(path.join(home, 'remote/bridge.pid'), 'utf8').catch(() => '')).trim());
+      if (pid > 1) try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
+      await stopHost(home);
     });
-    if (options.cabinet !== false) await installGuestDemoCabinet(owner);
-    guest = await launchGuestDemoBrowser(network, { ...options, ...(options.manualDemo ? { locale: 'ru-RU' } : {}) });
-    await guest.page.goto(network.webOrigin + '/demo');
+    const owner: ElectronApplication = await electron.launch({
+      args: [`--ignore-certificate-errors-spki-list=${network.spki}`, mainEntry, ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])],
+      env,
+    });
+    closers.push(() => stopApp(owner));
+    if (options.cabinet === true) await installGuestDemoCabinet(owner);
+    const window = await owner.firstWindow();
+    const guest = await launchGuestDemoBrowser(network, { headless: options.headless ?? true, locale: 'en-US' });
+    closers.push(() => guest.close());
+
+    const connected = (): Promise<void> => expect.poll(() => hostCall(window, 'works.list', {}).then(() => true, () => false), { timeout: 30_000 }).toBe(true);
+    await connected();
+    const { workId } = await hostCall<{ workId: string }>(window, 'works.create', { projectPath, title: 'Synthetic link work', goal: '' });
+
     return {
-      stand, owner, guest, network, close,
-      /** Never pass an invitation to goto, output, screenshots, traces, or filesystem artifacts. */
-      async openInvitation(invitation: string): Promise<void> {
-        let url: URL;
-        try { url = new URL(invitation); } catch { throw new Error('Invalid guest demo invitation'); }
-        if (url.origin !== network.webOrigin || url.pathname !== '/' || url.search || !url.hash || url.username || url.password) {
-          throw new Error('Invitation must belong to this isolated guest demo');
-        }
-        // A second invite from / is otherwise only a hash change; the entry module must run again.
-        await guest!.page.goto(network.webOrigin + '/demo');
-        const loaded = guest!.page.waitForEvent('domcontentloaded');
-        await guest!.page.evaluate((value) => { window.location.replace(value); }, invitation);
-        await loaded;
+      root, home, projectPath, workId, owner, window, guest, network, close,
+      /** A separate device: its own storage, so its own key. Never pass a link to output, screenshots or traces. */
+      async person(): Promise<Page> {
+        const context: BrowserContext = await guest.browser.newContext({ viewport: { width: 1100, height: 820 }, locale: 'en-US' });
+        return context.newPage();
       },
+      /** An ordinary session, opened in the owner's window as a chat. */
+      async session(label: string): Promise<SessionRef> {
+        const { ref } = await hostCall<{ ref: SessionRef }>(window, 'sessions.create', { projectPath, workId, provider: 'claude', label, task: '', parent: null });
+        await window.locator(`[data-session-id="${ref.sessionId}"]`).click();
+        await expect(window.getByTestId('chat-view')).toBeVisible({ timeout: 30_000 });
+        return ref;
+      },
+      /** The Host process ends; the window starts it again, the Bridge reconnects. */
+      stopHost: () => stopHost(home),
     };
   } catch (error) { await close(); throw error; }
 }
 
-/** Manual lifecycle only; automated callers keep explicit control through demo.close(). */
-export async function waitForGuestDemoClose(demo: Awaited<ReturnType<typeof startGuestDemo>>): Promise<void> {
-  const ownerWindow = demo.owner.windows()[0];
-  let remove = (): void => {};
-  try {
-    await new Promise<void>((resolve, reject) => {
-      let stopping = false;
-      const stop = (): void => {
-        if (stopping) return;
-        stopping = true;
-        void demo.close().then(resolve, reject);
-      };
-      const observeOwner = (window: import('@playwright/test').Page): void => { window.once('close', stop); };
-      if (ownerWindow) observeOwner(ownerWindow);
-      else demo.owner.once('window', observeOwner);
-      demo.owner.once('close', stop);
-      demo.guest.page.once('close', stop);
-      demo.guest.browser.once('disconnected', stop);
-      process.once('SIGINT', stop);
-      process.once('SIGTERM', stop);
-      const control = (message: unknown): void => {
-        if (message && typeof message === 'object' && 'type' in message && message.type === 'guest-demo-stop') stop();
-      };
-      if (process.env.PARLEY_GUEST_DEMO_WORKER === '1') {
-        process.on('message', control);
-        process.once('disconnect', stop);
-      }
-      remove = () => {
-        ownerWindow?.off('close', stop);
-        demo.owner.off('window', observeOwner);
-        demo.owner.off('close', stop);
-        demo.guest.page.off('close', stop);
-        demo.guest.browser.off('disconnected', stop);
-        process.off('SIGINT', stop);
-        process.off('SIGTERM', stop);
-        process.off('message', control);
-        process.off('disconnect', stop);
-      };
-      if (ownerWindow?.isClosed() || demo.guest.page.isClosed() || !demo.guest.browser.isConnected()) stop();
-    });
-  } finally { remove(); }
-}
-
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { 'guest-dist': { type: 'string' }, chromium: { type: 'string' }, ready: { type: 'boolean' }, help: { type: 'boolean' } } });
-  if (values.help) {
-    process.stdout.write('Guest demo: node --import tsx packages/desktop/e2e/guest-demo.ts [--ready] [--guest-dist <build>] [--chromium <executable>]\n');
-  } else if (process.env.PARLEY_GUEST_DEMO_WORKER !== '1') {
-    // Playwright's Electron SIGINT handler exits its process; keep manual shutdown in the parent.
-    const worker = fork(fileURLToPath(import.meta.url), process.argv.slice(2), { detached: true, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], env: { ...process.env, PARLEY_GUEST_DEMO_WORKER: '1' } });
-    let ready = false;
-    let stopping = false;
-    const stop = (): void => {
-      stopping = true;
-      if (ready && worker.connected) worker.send({ type: 'guest-demo-stop' });
-    };
-    worker.on('message', (message: unknown) => {
-      if (message && typeof message === 'object' && 'type' in message && message.type === 'guest-demo-ready') { ready = true; if (stopping) stop(); }
-    });
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
-    try {
-      process.exitCode = await new Promise<number>((resolve, reject) => { worker.once('error', reject); worker.once('exit', (code) => resolve(code ?? 1)); });
-    } finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
-  } else {
-    const demo = await startGuestDemo({ ...(values['guest-dist'] ? { guestDist: values['guest-dist'] } : {}), ...(values.chromium ? { executablePath: values.chromium } : {}), ...(values.ready ? { manualDemo: true } : {}) });
-    try {
-      if (values.ready) {
-        const ref = await demo.stand.prepare({ role: 'debugger', label: 'Демо · Ошибка сохранения', prompt: 'Приватная подготовка владельца. Помоги гостю показать ошибку сохранения в учебном Кабинете. Все данные вымышленные; ответы формирует локальный сценарный CLI без анализа моделью. Дождись сообщения гостя. Правку tracked.txt предложи только по его просьбе «исправь».' });
-        const ownerWindow = await demo.owner.firstWindow();
-        const row = ownerWindow.locator(`[data-session-id="${ref.sessionId}"]`);
-        await row.waitFor({ state: 'visible', timeout: 15_000 });
-        await row.click();
-        const issued = await demo.stand.rpc('guest.invite.create', { ref, guestName: 'Гость', expiresAt: Date.now() + 2 * 60 * 60_000, webOrigin: demo.network.webOrigin, browser: { startUrl: 'https://shop.example.test/', allowedOrigins: ['https://shop.example.test'] } });
-        await demo.openInvitation(issued.url);
-      }
-    const closed = waitForGuestDemoClose(demo);
-    process.send?.({ type: 'guest-demo-ready' });
-    if (!values.ready) process.stdout.write(`Владелец: Desktop, временный проект ${demo.stand.projectPath}\nГость: ${demo.network.webOrigin}/demo\nИсточник приглашения (webOrigin): ${demo.network.webOrigin}\nУчебный сайт: https://shop.example.test/ · вход demo / demo\nСоздайте гостевую сессию в Desktop, задайте роль/промпт и источник, выпустите ссылку. Вставьте её в поле гостевого окна, нажмите «Открыть приглашение», затем «Войти».\nСсылку стенд не печатает и не сохраняет. Ctrl+C закрывает оба окна и удаляет временные данные.\n`);
-    if (values.ready) process.stdout.write(`Источник гостевой страницы: ${demo.network.webOrigin}\nГотовая проба: сессия открыта у владельца; в гостевом окне нажмите «Войти». Приглашение действует 2 часа. Учебный сайт https://shop.example.test/, вход demo / demo. Закрытие любого окна или Ctrl+C завершает стенд и удаляет тестовую копию.\n`);
-    await closed;
-    } finally {
-      await demo.close();
-      if (process.connected) process.disconnect();
-    }
-  }
+  const demo = await startGuestDemo({ headless: false });
+  await demo.session('Synthetic demo session');
+  // readline takes Ctrl+C from the terminal as input: as a signal, Playwright would end this process before the cleanup.
+  const lines = createInterface({ input: process.stdin, output: process.stdout });
+  lines.once('SIGINT', () => lines.close());
+  lines.once('close', () => { void demo.close().finally(() => process.exit(0)); });
+  lines.question(`Owner: the Parley window. Guest page: ${demo.network.webOrigin}\nPress «Share» in the session, create a link and open it in the guest browser. Press Enter to remove everything.\n`, () => lines.close());
 }

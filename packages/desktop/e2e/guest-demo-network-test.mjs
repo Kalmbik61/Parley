@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath, URL } from 'node:url';
+import { URL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { request } from 'node:https';
@@ -87,10 +86,4 @@ test('cabinet is synthetic, has a login and a failing Save with safe evidence', 
   assert.equal(save.status, 500);
   assert.match(save.body, /DEMO-SAVE-500/);
   assert.match(save.body, /demo-safe-label/);
-});
-
-test('manual help exposes the explicit ready mode without starting a stand', () => {
-  const script = fileURLToPath(new URL('./guest-demo.ts', import.meta.url));
-  const help = execFileSync(process.execPath, ['--import', 'tsx', script, '--help'], { encoding: 'utf8' });
-  assert.match(help, /--ready/);
 });

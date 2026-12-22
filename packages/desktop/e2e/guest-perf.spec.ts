@@ -13,6 +13,8 @@ import { startGuestDemo } from './guest-demo.js';
 import { startThrottleProxy } from './guest-throttle.js';
 import { workKey as workKeyOf } from '../src/shared/work-keys.js';
 
+test.skip(true, 'The browser is not offered over a session link yet');
+
 // Invitations and tab credentials must never enter Playwright artifacts.
 test.use({ trace: 'off', screenshot: 'off', video: 'off', actionTimeout: 15_000, navigationTimeout: 30_000 });
 test.skip(process.env.PARLEY_GUEST_PERF !== '1', 'Measurement only: set PARLEY_GUEST_PERF=1');
