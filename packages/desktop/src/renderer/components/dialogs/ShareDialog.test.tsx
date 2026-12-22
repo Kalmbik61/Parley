@@ -132,7 +132,7 @@ it.each([
   setMode(mode);
   await open();
   const note = screen.getByRole('note');
-  expect(within(note).getByText('Through the agent this person can reach your files, keys and git push.')).toBeTruthy();
+  expect(within(note).getByText('Through the agent this person can reach your files, keys, git push and the sites you are signed in to in Parley’s browser.')).toBeTruthy();
   expect(within(note).getByText(line)).toBeTruthy();
 });
 
@@ -331,5 +331,5 @@ it('speaks Russian', async () => {
   await open();
   await waitFor(() => expect(button('Создать ссылку').disabled).toBe(false));
   expect(screen.getAllByRole('combobox').map(item => item.textContent)).toEqual(['1 день', '1', 'Писать агенту']);
-  expect(screen.getByRole('note').textContent).toContain('Через агента человек доберётся до ваших файлов, ключей и git push.');
+  expect(screen.getByRole('note').textContent).toContain('Через агента человек доберётся до ваших файлов, ключей, git push и сайтов, где вы вошли в браузере Parley.');
 });

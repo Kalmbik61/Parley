@@ -435,7 +435,8 @@ plan cards, letters between agents, or the inner work of subagents. Messages and
 written, so a command or a path quoted in an answer is visible. Keys that Parley gave the session at
 launch are masked.
 
-**A person who can write reaches your files, keys and `git push` through the agent.** The agent works in
+**A person who can write reaches your files, keys, `git push` and the sites you are signed in to in
+Parley's browser through the agent.** The agent works in
 the session's own permission mode. Permission cards go only to you, in the window or on a paired phone;
 in a session without permission prompts the agent asks nobody. Requests use your provider account and
 its usage limits or charges.
@@ -459,6 +460,8 @@ within a few seconds, without reloading. A new link, a replacement too, starts w
   sign in to there is open to the guest too.**
 - The session's agent goes on using its browser, and the guest sees what it opens. An agent of another
   session that can reach this panel sees what the guest sees.
+- A room's browser panel is not shared. If the agent is asked to open a page there, the page uses your
+  ordinary browser profile.
 - The guest reaches public sites and the addresses that you or the agent opened in the panel after you
   turned it on, which is how a dev server on `localhost` gets shown. Other local addresses are refused.
   The sites see your Mac's IP address.
