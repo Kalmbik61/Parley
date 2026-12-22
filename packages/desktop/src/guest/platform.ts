@@ -1,5 +1,5 @@
 import {
-  connectLink, consumeLink, createLinkStore, GuestError,
+  connectLink, consumeLink, createLinkStore, GuestError, linkStoreId,
   type AppState, type GuestBrowserFrame, type GuestChannel, type GuestClientMessage, type GuestLocation, type GuestServerMessage,
   type GuestStorage, type LinkInvitation, type LinkRecord, type LinkStore, type NetworkState, type Platform, type Subscribable, type WebSocketLike,
 } from '@parley/remote-client/guest';
@@ -259,13 +259,12 @@ export function readGuestDoor({ location, storage, platform, connect = connectLi
     store = createLinkStore(values, origin);
   } catch { return closedDoor('storage'); }
   try {
-    const route = invitation?.routeId ?? values.getItem(lastKey);
-    if (route) record = store.get(route);
+    const known = invitation ? linkStoreId(invitation) : values.getItem(lastKey);
+    if (known) record = store.get(known);
   } catch { record = null; }
-  if (record && invitation && (record.linkId !== invitation.linkId || record.bridgeKey !== invitation.bridgeKey)) record = null;
   const target = invitation ?? record;
   if (!target) return closedDoor('none');
-  const { routeId } = target;
+  const id = linkStoreId(target);
   let adapter: GuestAdapter | undefined;
   /** One entry: from reading the key to Host's answer. The live connection holds no lock. */
   const enter = async (name: string, wanted: () => boolean): Promise<GuestChannel> => {
@@ -273,8 +272,8 @@ export function readGuestDoor({ location, storage, platform, connect = connectLi
     if (!wanted()) throw new GuestError();
     let unsaved = false;
     const guarded: LinkStore = {
-      get: route => store.get(route),
-      remove: route => store.remove(route),
+      get: name => store.get(name),
+      remove: name => store.remove(name),
       put(value) {
         if (!wanted()) throw new GuestError();
         try { store.put(value); } catch (error) { unsaved = true; throw error; }
@@ -283,7 +282,7 @@ export function readGuestDoor({ location, storage, platform, connect = connectLi
     try { return await connect(platform, guarded, target, name, origin); }
     catch (error) { throw unsaved ? new KeyNotSaved() : error; }
     finally {
-      try { if (store.get(routeId)) values.setItem(lastKey, routeId); } catch { /* The next visit needs the full link. */ }
+      try { if (store.get(id)) values.setItem(lastKey, id); } catch { /* The next visit needs the full link. */ }
     }
   };
   return {
@@ -293,15 +292,15 @@ export function readGuestDoor({ location, storage, platform, connect = connectLi
       adapter?.dispose();
       adapter = createGuestAdapter({
         platform,
-        ...(typeof BroadcastChannel === 'function' ? { tabs: new BroadcastChannel(`parley-link:${routeId}`) } : {}),
-        open: async wanted => locks ? await locks.request(`parley-link:${routeId}`, () => enter(name, wanted)) : enter(name, wanted),
+        ...(typeof BroadcastChannel === 'function' ? { tabs: new BroadcastChannel(`parley-link:${id}`) } : {}),
+        open: async wanted => locks ? await locks.request(`parley-link:${id}`, () => enter(name, wanted)) : enter(name, wanted),
       });
       return adapter;
     },
     forget() {
       adapter?.dispose();
-      store.remove(routeId);
-      if (values.getItem(lastKey) === routeId) values.removeItem(lastKey);
+      store.remove(id);
+      if (values.getItem(lastKey) === id) values.removeItem(lastKey);
     },
     close() { adapter?.dispose(); },
   };

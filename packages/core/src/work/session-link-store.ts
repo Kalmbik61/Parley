@@ -194,9 +194,11 @@ export function setLinkPersonRights(linkId: string, personId: string, rights: Li
     if (rights === 'view') cancelQueued('person_id', personId);
   });
 }
+/** The removed person still has the address: the free places go with them, or a new key would let them in again. */
 export function removeLinkPerson(linkId: string, personId: string): void {
   changePerson(linkId, personId, () => {
     run("UPDATE session_link_people SET state = 'removed' WHERE person_id = ?", personId);
+    run('UPDATE session_links SET max_people = MIN(max_people, (SELECT count(*) FROM session_link_people p WHERE p.link_id = session_links.link_id)) WHERE link_id = ?', linkId);
     cancelQueued('person_id', personId);
   });
 }

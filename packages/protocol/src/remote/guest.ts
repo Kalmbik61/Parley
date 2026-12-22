@@ -137,7 +137,7 @@ const input = z.discriminatedUnion('kind', [
 ]);
 
 export const linkRightsSchema = z.enum(['write', 'view']);
-/** The version of a session link: the Noise prologue, the link itself and the first encrypted message carry it. */
+/** The version of a session link: the link itself and the first encrypted message carry it. The Noise prologue has its own. */
 export const LINK_PROTOCOL = 2;
 export const linkPrologue = (routeId: string, linkId: string): string => JSON.stringify(['parley-session-link/1', routeId, linkId]);
 export const linkConfirmSchema = z.strictObject({ type: z.literal('link.confirm'), protocol: z.literal(LINK_PROTOCOL), name: z.string().max(256) });

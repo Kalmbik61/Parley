@@ -12,6 +12,7 @@ import { Store } from '../../relay/src/store.js';
 import { startBridge, type RunningBridge } from './bridge.js';
 import { newBridgeKeys } from './keys.js';
 import { createRelayLink, type RelayLink } from './relay-link.js';
+import { guestRoute as ownRoute } from './session-link.js';
 
 const origin = 'https://guest.example.test';
 let root: string;
@@ -168,7 +169,8 @@ it('keeps the previously paired phone keys and route across hosted enablement an
     await vi.waitFor(() => expect(guestHost!.state).toBe('connected'));
   }
   await connectGuestHost();
-  const guestRoute = { route: randomBytes(16).toString('base64url'), expiresAt: Date.now() + 60_000, webOrigin: origin };
+  const salt = randomBytes(16).toString('base64url');
+  const guestRoute = { route: ownRoute(guestKeys.routeId, salt), salt, expiresAt: Date.now() + 60_000, webOrigin: origin };
   expect(await guestHost.registerGuest(guestRoute)).toBe(true);
   const guest = new WebSocket(`ws://127.0.0.1:${port}/v1/guest`, { origin });
   sockets.push(guest);

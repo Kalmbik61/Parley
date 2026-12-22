@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { generateKeyPair, responder, type TransportCiphers } from '@parley/noise';
 import { b64urlDecode, b64urlEncode, linkPrologue } from '@parley/protocol/remote';
-import { connectLink, consumeLink, createLinkStore, type LinkRecord } from '../src/session-link.js';
+import { connectLink, consumeLink, createLinkStore, linkStoreId, type LinkRecord } from '../src/session-link.js';
 import { FakeSocket, flush, makePlatform } from './fakes.js';
 
 const origin = 'https://guest.example';
@@ -140,10 +140,15 @@ it('keeps a record per page and link, and drops a damaged one', async () => {
   const store = createLinkStore(storage, origin);
   const record: LinkRecord = { ...link, privateKey: b64urlEncode(new Uint8Array(32).fill(4)), name: 'Alex' };
   store.put(record);
-  expect(createLinkStore(storage, origin).get(link.routeId)).toEqual(record);
-  expect(createLinkStore(storage, 'https://other.example').get(link.routeId)).toBeNull();
+  expect(createLinkStore(storage, origin).get(linkStoreId(link))).toEqual(record);
+  expect(createLinkStore(storage, 'https://other.example').get(linkStoreId(link))).toBeNull();
+  // Somebody who knows the route makes a link of their own for it.
+  const foreign = { ...record, bridgeKey: b64urlEncode(new Uint8Array(32).fill(9)), privateKey: b64urlEncode(new Uint8Array(32).fill(5)) };
+  store.put(foreign);
+  expect(store.get(linkStoreId(link))).toEqual(record);
+  store.remove(linkStoreId(foreign));
   data.set([...data.keys()][0]!, JSON.stringify({ ...record, privateKey: 'broken' }));
-  expect(store.get(link.routeId)).toBeNull();
+  expect(store.get(linkStoreId(link))).toBeNull();
   expect(data.size).toBe(0);
 });
 

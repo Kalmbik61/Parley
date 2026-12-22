@@ -12,7 +12,7 @@ import { Receiver } from 'ws';
 import { addSession, closeWorkDb, createWork, LINK_NO_EXPIRY, updateMap } from '@parley/core';
 import { startHost, type RunningHost } from '@parley/host';
 import { PROTOCOL_VERSION, type SessionLinkStatus, type SessionRef } from '@parley/protocol';
-import { connectLink, consumeLink, type GuestChannel, type LinkInvitation, type LinkRecord, type LinkStore, type Platform, type WebSocketLike } from '@parley/remote-client';
+import { connectLink, consumeLink, linkStoreId, type GuestChannel, type LinkInvitation, type LinkRecord, type LinkStore, type Platform, type WebSocketLike } from '@parley/remote-client';
 import { createRelay, type Relay } from '../../relay/src/server.js';
 import { Store } from '../../relay/src/store.js';
 import { startBridge, type RunningBridge } from './bridge.js';
@@ -45,7 +45,7 @@ function platform(): Platform {
 }
 function browserOf() {
   const records = new Map<string, LinkRecord>();
-  const store: LinkStore = { get: id => records.get(id) ?? null, put: record => { records.set(record.routeId, structuredClone(record)); }, remove: id => { records.delete(id); } };
+  const store: LinkStore = { get: id => records.get(id) ?? null, put: record => { records.set(linkStoreId(record), structuredClone(record)); }, remove: id => { records.delete(id); } };
   return { records, store };
 }
 const enter = async (link: LinkInvitation, browser = browserOf(), name = 'Alex') => {
@@ -183,7 +183,7 @@ it('carries an ordinary session to several people by one address, and hides them
   expect(wire.some(bytes => bytes.includes(Buffer.from('guest.register')))).toBe(true);
   const keys = JSON.parse(await readFile(path.join(home, 'remote/keys.json'), 'utf8')) as { hsPriv: string };
   expect(observed.includes(Buffer.from('Synthetic Alex'))).toBe(false);
-  for (const secret of [replaced.psk, link.psk, alex.records.get(link.routeId)!.privateKey, keys.hsPriv]) {
+  for (const secret of [replaced.psk, link.psk, alex.records.get(linkStoreId(link))!.privateKey, keys.hsPriv]) {
     expect(observed.includes(Buffer.from(secret))).toBe(false);
     expect(observed.includes(Buffer.from(secret, 'base64url'))).toBe(false);
   }

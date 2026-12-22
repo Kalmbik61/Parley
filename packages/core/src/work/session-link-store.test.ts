@@ -55,6 +55,18 @@ it('never gives the place of a removed person to a new key, and never lets that 
   expect(linkMessages(link.linkId).map(item => item.state)).toEqual(['cancelled']);
 });
 
+it('closes the free places with a removal: the removed person still has the address', () => {
+  const link = createSessionLink(target, { ...options, maxPeople: 5 });
+  const { person } = enterSessionLink(link.linkId, key(1), 'Alex');
+  enterSessionLink(link.linkId, key(2), 'Sam');
+  removeLinkPerson(link.linkId, person.personId);
+  expect(() => enterSessionLink(link.linkId, key(3), 'Alex')).toThrow('session-link-full');
+  expect(linkPerson(link.linkId, key(2))).toMatchObject({ link: { maxPeople: 2 }, person: { name: 'Sam' } });
+  // The owner may still decide otherwise.
+  updateSessionLink(link.linkId, { maxPeople: 3 });
+  expect(enterSessionLink(link.linkId, key(3), 'Robin').first).toBe(true);
+});
+
 it('ends with its term, its replacement, the session and the workspace', async () => {
   const now = Date.now();
   const first = createSessionLink(target, { ...options, expiresAt: now + 1000 });

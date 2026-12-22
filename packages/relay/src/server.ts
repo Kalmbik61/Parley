@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import http from 'node:http';
 import {
   acceptFrame,
@@ -6,6 +6,7 @@ import {
   connectFrame,
   hostFrame,
   guestHostFrame,
+  guestRouteSeed,
   guestConnectFrame,
   guestOpaqueIdSchema,
   routeIdSchema,
@@ -193,6 +194,8 @@ export function createRelay(opts: RelayOptions): Relay {
         }
         if (!guestOrigins.has(f.webOrigin)) return reject('origin_not_allowed');
         if (f.expiresAt <= now()) return reject('expired');
+        const own = b64urlEncode(createHash('sha256').update(guestRouteSeed(host.routeId, f.salt)).digest().subarray(0, 16));
+        if (f.route !== own) return reject('bad_request');
         if (store.route(f.route) || registry.guest(f.route, now())) return reject('conflict');
         if (!registry.registerGuest(host, f.route, f.expiresAt, f.webOrigin, now())) return reject('capacity');
         sendJson(ws, { v: 1, t: 'guest.registered', requestId: f.requestId, route: f.route });

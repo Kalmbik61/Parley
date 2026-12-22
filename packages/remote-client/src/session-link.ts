@@ -26,7 +26,9 @@ const recordSchema = z.strictObject({ ...fields, privateKey: routeSecretSchema, 
 export type LinkInvitation = z.infer<typeof invitationSchema>;
 /** What the browser of a person keeps to come back as the same person. */
 export type LinkRecord = z.infer<typeof recordSchema>;
-export interface LinkStore { get(routeId: string): LinkRecord | null; put(record: LinkRecord): void; remove(routeId: string): void }
+export interface LinkStore { get(id: string): LinkRecord | null; put(record: LinkRecord): void; remove(id: string): void }
+/** Names a link in the store. With the key of the Bridge in it, a link made by somebody else for the same route cannot replace this one. */
+export const linkStoreId = ({ routeId, linkId, bridgeKey }: Pick<LinkInvitation, 'routeId' | 'linkId' | 'bridgeKey'>): string => `${routeId}:${linkId}:${bridgeKey}`;
 export interface GuestLocation {
   href: string;
   origin: string;
@@ -40,20 +42,20 @@ export class GuestError extends Error {
 /** Pass the page's localStorage: a key lost with its tab would leave the person's place taken for good. */
 export function createLinkStore(storage: GuestStorage, trustedOrigin: string): LinkStore {
   if (!guestWebOriginSchema.safeParse(trustedOrigin).success) throw new GuestError();
-  const key = (route: string) => `parley-link/1:${trustedOrigin}:${routeIdSchema.parse(route)}`;
+  const key = (id: string) => `parley-link/1:${trustedOrigin}:${id}`;
   return {
-    get(route) {
-      const raw = storage.getItem(key(route));
+    get(id) {
+      const raw = storage.getItem(key(id));
       if (raw === null) return null;
       try {
         const record = recordSchema.parse(JSON.parse(raw));
-        if (record.webOrigin === trustedOrigin && record.routeId === route) return record;
+        if (record.webOrigin === trustedOrigin && linkStoreId(record) === id) return record;
       } catch { /* A damaged record is dropped below. */ }
-      storage.removeItem(key(route));
+      storage.removeItem(key(id));
       return null;
     },
-    put(record) { storage.setItem(key(record.routeId), JSON.stringify(recordSchema.parse(record))); },
-    remove(route) { storage.removeItem(key(route)); },
+    put(record) { storage.setItem(key(linkStoreId(record)), JSON.stringify(recordSchema.parse(record))); },
+    remove(id) { storage.removeItem(key(id)); },
   };
 }
 /** Takes the link out of the address bar before anything else runs. */
@@ -89,8 +91,8 @@ export async function connectLink(platform: Platform, store: LinkStore, invitati
     const { v, relay, routeId, linkId, webOrigin, bridgeKey, psk } = invitation;
     const value = invitationSchema.parse({ v, relay, routeId, linkId, webOrigin, bridgeKey, psk });
     if (webOrigin !== trustedOrigin) throw new GuestError();
-    const saved = store.get(routeId);
-    const record: LinkRecord = saved?.linkId === linkId && saved.bridgeKey === bridgeKey ? { ...value, privateKey: saved.privateKey, name: saved.name }
+    const saved = store.get(linkStoreId(value));
+    const record: LinkRecord = saved ? { ...value, privateKey: saved.privateKey, name: saved.name }
       : { ...value, privateKey: b64urlEncode(platform.random(32)), name };
     const privateKey = b64urlDecode(record.privateKey);
     const hs = initiator({

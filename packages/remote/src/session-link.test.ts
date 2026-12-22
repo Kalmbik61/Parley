@@ -8,14 +8,14 @@ import { b64urlEncode } from '@parley/protocol/remote';
 import type { GuestClientMessage, GuestServerMessage } from '@parley/protocol/remote';
 import { createRelay } from '../../relay/src/server.js';
 import { Store } from '../../relay/src/store.js';
-import { connectLink, consumeLink, type LinkRecord, type LinkStore } from '../../remote-client/src/session-link.js';
+import { connectLink, consumeLink, linkStoreId, type LinkRecord, type LinkStore } from '../../remote-client/src/session-link.js';
 import { RelayLink } from '../../remote-client/src/relay-client.js';
 import { nodePlatform } from '../../remote-client/test/node-platform.js';
 import { openRemoteAccess } from './access.js';
 import type { GuestBrowserBus } from './guest-browser.js';
 import { HostCallError } from './host-link.js';
 import { newBridgeKeys } from './keys.js';
-import { createSessionLinkBridge, linkSecret } from './session-link.js';
+import { createSessionLinkBridge, guestRoute, linkSecret } from './session-link.js';
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -23,7 +23,7 @@ afterEach(async () => {
 });
 const memoryStore = () => {
   const records = new Map<string, LinkRecord>();
-  const store: LinkStore = { get: id => records.get(id) ?? null, put: record => { records.set(record.routeId, record); }, remove: id => { records.delete(id); } };
+  const store: LinkStore = { get: id => records.get(id) ?? null, put: record => { records.set(linkStoreId(record), record); }, remove: id => { records.delete(id); } };
   return { records, store };
 };
 const route = { requestId: 'request', routeId: b64urlEncode(new Uint8Array(16).fill(7)), linkId: 'link', webOrigin: 'https://guest.example' };
@@ -202,7 +202,7 @@ it('does not give a place to a replayed entry', async () => {
     return socket;
   } };
   await expect(connectLink(platform, f.store, f.invitation, 'Alex', route.webOrigin)).rejects.toThrow('guest');
-  const replay = RelayLink.open(f.platform, `wss://${f.invitation.relay}`, { v: 1, t: 'guest.connect', route: route.routeId });
+  const replay = RelayLink.open(f.platform, `wss://${f.invitation.relay}`, { v: 1, t: 'guest.connect', route: f.invitation.routeId });
   await replay.ready;
   replay.send(captured[0]!);
   await replay.receive(1000);
@@ -292,6 +292,7 @@ it('repeats a report Host did not answer in time, and asks again for its links',
   let opened = 0;
   let statuses = 0;
   const register = vi.fn(async () => true);
+  const keys = newBridgeKeys();
   const manager = createSessionLinkBridge({
     retryMs: 5,
     host: { status: 'online', subscribe: () => () => {}, call: async (method: string) => {
@@ -299,7 +300,7 @@ it('repeats a report Host did not answer in time, and asks again for its links',
       if (method === 'link.route.opened' && ++opened === 1) throw new HostCallError('timeout');
       return { ok: true };
     } },
-    access: { keys: () => newBridgeKeys(), relay: 'relay.example', relayState: 'connected', guestSupport: 'supported', registerGuest: register, unregisterGuest: async () => true,
+    access: { keys: () => keys, relay: 'relay.example', relayState: 'connected', guestSupport: 'supported', registerGuest: register, unregisterGuest: async () => true,
       acceptGuest: () => { throw new Error('unused'); } },
   });
   await manager.sync();
@@ -311,9 +312,10 @@ it('repeats a report Host did not answer in time, and asks again for its links',
 it('waits for the Relay to take a route before removing it', async () => {
   let acknowledge!: (ok: boolean) => void;
   const unregisterGuest = vi.fn(async () => true);
+  const keys = newBridgeKeys();
   const manager = createSessionLinkBridge({
     host: { status: 'online', subscribe: () => () => {}, call: async () => ({ ok: true }) },
-    access: { keys: () => newBridgeKeys(), relay: 'relay.example', relayState: 'connected', guestSupport: 'supported', registerGuest: () => new Promise<boolean>(resolve => { acknowledge = resolve; }),
+    access: { keys: () => keys, relay: 'relay.example', relayState: 'connected', guestSupport: 'supported', registerGuest: () => new Promise<boolean>(resolve => { acknowledge = resolve; }),
       unregisterGuest, acceptGuest: () => { throw new Error('unused'); } },
   });
   const opening = manager.handleEvent('link.route.open', route);
@@ -321,7 +323,7 @@ it('waits for the Relay to take a route before removing it', async () => {
   expect(unregisterGuest).not.toHaveBeenCalled();
   acknowledge(true);
   await opening;
-  await vi.waitFor(() => expect(unregisterGuest).toHaveBeenCalledWith(route.routeId));
+  await vi.waitFor(() => expect(unregisterGuest).toHaveBeenCalledWith(guestRoute(keys.routeId, route.routeId)));
   manager.close();
 });
 
@@ -608,4 +610,21 @@ it('does not drop a large continuous input frame: a full queue closes the socket
   for (let i = 0; i < 9; i++) f.channel.send(large);
   await vi.waitFor(() => expect(f.close).toHaveBeenCalled(), 4000);
   release();
+});
+
+it('leaves the other links a way in when silent connections pile up on one', async () => {
+  const keys = newBridgeKeys();
+  const acceptGuest = vi.fn(() => ({ readyState: 1, on() {}, once() {}, off() {}, send() {}, close() {}, terminate() {} }) as unknown as WebSocket);
+  const manager = createSessionLinkBridge({
+    host: { status: 'online', subscribe: () => () => {}, call: async () => ({ ok: true }) },
+    access: { keys: () => keys, relay: 'relay.example', relayState: 'connected', guestSupport: 'supported', registerGuest: async () => true, unregisterGuest: async () => true, acceptGuest },
+  });
+  const other = { ...route, routeId: b64urlEncode(new Uint8Array(16).fill(8)), linkId: 'other' };
+  await manager.handleEvent('link.route.open', route);
+  await manager.handleEvent('link.route.open', other);
+  for (let i = 0; i < 12; i += 1) manager.handleIncoming({ stream: `s${i}`, route: guestRoute(keys.routeId, route.routeId) });
+  expect(acceptGuest).toHaveBeenCalledTimes(8);
+  manager.handleIncoming({ stream: 'next', route: guestRoute(keys.routeId, other.routeId) });
+  expect(acceptGuest).toHaveBeenCalledTimes(9);
+  manager.close();
 });

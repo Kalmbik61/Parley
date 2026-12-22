@@ -1,10 +1,10 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { hkdf, responder, type TransportCiphers } from '@parley/noise';
 import { linkBridgeEventSchemas, linkBridgeResultSchemas, type GuestBrowserGrant, type LinkBridgeEvents } from '@parley/protocol';
 import { guestPerf, guestPerfNow } from '@parley/protocol/guest-perf';
 import {
   b64urlEncode, encodeGuestFrame, guestBrowserFramePayloadSchema, guestClientMessageSchema, guestContinuousInput, guestServerMessageSchema,
-  linkConfirmSchema, linkPrologue, GUEST_PAYLOAD_MAX_BYTES, LINK_PROTOCOL, type GuestBrowserCommand, type GuestBrowserFrame,
+  guestRouteSeed, linkConfirmSchema, linkPrologue, GUEST_PAYLOAD_MAX_BYTES, LINK_PROTOCOL, type GuestBrowserCommand, type GuestBrowserFrame,
 } from '@parley/protocol/remote';
 import type { WebSocket, RawData } from 'ws';
 import { MAX_IN_FLIGHT, MAX_QUEUE_BYTES } from './limits.js';
@@ -19,7 +19,7 @@ const DROPPABLE_BYTES = 2048;
 const MAX_DROPPED_RUN = 512;
 /** Кадры, `browser.ack` и непрерывный ввод идут по разрешению, спрошенному не раньше этого срока назад (G53b). */
 const VERDICT_MS = 250;
-type Route = Omit<LinkBridgeEvents['link.route.open'], 'requestId'> & { psk: Uint8Array };
+type Route = Omit<LinkBridgeEvents['link.route.open'], 'requestId'> & { salt: string; psk: Uint8Array };
 type Host = Pick<HostLink, 'status' | 'call' | 'subscribe'>;
 type Access = Pick<
   RemoteAccess,
@@ -42,6 +42,12 @@ export const linkSecret = (bridgeKey: Uint8Array, linkId: string): Uint8Array =>
 /** Why Host ended a connection: the whole link is over, or this person was removed. */
 type Ended = 'expired' | 'revoked';
 
+/** The route Relay lets this Bridge alone take; Host knows only its salt. */
+export const guestRoute = (hostRoute: string, salt: string): string =>
+  b64urlEncode(createHash('sha256').update(guestRouteSeed(hostRoute, salt)).digest().subarray(0, 16));
+/** Connections of one link that have not said who they are yet: the others must keep a way in. */
+const MAX_ENTERING = 8;
+
 /** Links to ordinary sessions: one route, several people. Never enters the phone dispatch or devices store. */
 export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }: SessionLinkBridgeOptions) {
   const routes = new Map<string, Route>();
@@ -57,7 +63,7 @@ export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }
   const current = (route: Route) => available() && routes.get(route.routeId) === route;
   const register = async (route: Route): Promise<boolean> => {
     // The Relay keeps the route until this Bridge leaves or removes it: Host ends the term.
-    const pending = access.registerGuest({ route: route.routeId, expiresAt: Number.MAX_SAFE_INTEGER, webOrigin: route.webOrigin });
+    const pending = access.registerGuest({ route: route.routeId, salt: route.salt, expiresAt: Number.MAX_SAFE_INTEGER, webOrigin: route.webOrigin });
     registrations.set(route.routeId, pending);
     try {
       return await pending;
@@ -108,14 +114,16 @@ export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }
     try { await host.call(method, params); }
     catch (error) { if (transient(error)) retry(gen, delay, () => report(method, params, gen, later(delay))); }
   };
-  const openRoute = async ({ requestId, ...value }: LinkBridgeEvents['link.route.open']) => {
+  const openRoute = async ({ requestId, routeId: salt, linkId, webOrigin }: LinkBridgeEvents['link.route.open']) => {
     const gen = epoch;
-    const failed = () => report('link.route.failed', { requestId, linkId: value.linkId }, gen);
+    const failed = () => report('link.route.failed', { requestId, linkId }, gen);
     if (!available()) { await failed(); return; }
-    const secret = linkSecret(access.keys().hsPriv, value.linkId);
-    if (!routes.has(value.routeId)) {
-      const route: Route = { ...value, psk: secret.slice() };
-      routes.set(route.routeId, route);
+    const { routeId: hostRoute, hsPriv, hsPub } = access.keys();
+    const routeId = guestRoute(hostRoute, salt);
+    let route = routes.get(routeId);
+    if (route === undefined) {
+      route = { routeId, salt, linkId, webOrigin, psk: linkSecret(hsPriv, linkId) };
+      routes.set(routeId, route);
       const registered = await register(route).catch(() => false);
       if (gen !== epoch || routes.get(route.routeId) !== route) return;
       if (!registered) {
@@ -125,9 +133,8 @@ export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }
         return;
       }
     }
-    const link = { v: LINK_PROTOCOL, relay: access.relay, routeId: value.routeId, linkId: value.linkId, webOrigin: value.webOrigin,
-      bridgeKey: b64urlEncode(access.keys().hsPub), psk: b64urlEncode(secret) };
-    await report('link.route.opened', { requestId, linkId: value.linkId, url: `${value.webOrigin}/#${b64urlEncode(enc.encode(JSON.stringify(link)))}` }, gen);
+    const link = { v: LINK_PROTOCOL, relay: access.relay, routeId, linkId, webOrigin, bridgeKey: b64urlEncode(hsPub), psk: b64urlEncode(route.psk) };
+    await report('link.route.opened', { requestId, linkId, url: `${webOrigin}/#${b64urlEncode(enc.encode(JSON.stringify(link)))}` }, gen);
   };
   const sync = async (delay = retryMs): Promise<void> => {
     invalidate();
@@ -161,7 +168,8 @@ export function createSessionLinkBridge({ host, access, browser, retryMs = 500 }
   };
   const handleIncoming = ({ stream, route: routeId }: { stream: string; route: string }) => {
     const route = routes.get(routeId);
-    if (!route || !current(route) || sockets.size >= MAX_IN_FLIGHT) return;
+    if (!route || !current(route) || sockets.size >= MAX_IN_FLIGHT
+      || [...sockets.values()].filter(socket => socket.routeId === routeId && socket.guestKey === undefined).length >= MAX_ENTERING) return;
     let socket: WebSocket;
     try {
       socket = access.acceptGuest(stream);

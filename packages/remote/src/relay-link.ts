@@ -21,6 +21,8 @@ export interface RelayRoute {
 
 export interface RelayGuestRoute {
   route: string;
+  /** What `route` was made from, together with the route of this Bridge (`guestRouteSeed`). */
+  salt: string;
   expiresAt: number;
   webOrigin: string;
 }
@@ -292,7 +294,7 @@ export function createRelayLink(options: RelayLinkOptions): RelayLink {
   return {
     get guestSupport() { return guestSupport; },
     registerGuest(route) {
-      return guestRequest(route.route, { t: 'guest.register', expiresAt: route.expiresAt, webOrigin: route.webOrigin }, 'guest.registered');
+      return guestRequest(route.route, { t: 'guest.register', salt: route.salt, expiresAt: route.expiresAt, webOrigin: route.webOrigin }, 'guest.registered');
     },
     unregisterGuest(route) {
       guestRoutes.delete(route);

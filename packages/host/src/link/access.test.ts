@@ -119,6 +119,18 @@ it('refuses for now, but does not end a link, while the settings cannot be read'
   expect(await check(link.linkId)).toMatchObject({ ok: true });
 });
 
+it('ends a link whose address changed: people hold a dead one', async () => {
+  const link = await create();
+  await enter(link.linkId);
+  const again = await access.bridge('link.bridge.status', { available: true }, bridge) as { routes: Sent['data'][] };
+  await opened(again.routes[0]!);
+  expect(await status()).toMatchObject({ state: 'on', url: link.url });
+  const { routes } = await access.bridge('link.bridge.status', { available: true }, bridge) as { routes: Sent['data'][] };
+  await access.bridge('link.route.opened', { requestId: routes[0]!.requestId, linkId: link.linkId, url: 'https://guest.example.test/#another' }, bridge);
+  expect(await status()).toEqual({ state: 'none' });
+  expect(events.at(-1)).toEqual({ event: 'link.route.close', data: { linkId: link.linkId } });
+});
+
 it('works after a restart with the same people, and never stores the address', async () => {
   const link = await create();
   await enter(link.linkId);

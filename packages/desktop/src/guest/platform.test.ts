@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createLinkStore, GuestError, type connectLink, type LinkInvitation, type LinkRecord } from '@parley/remote-client/guest';
+import { createLinkStore, GuestError, linkStoreId, type connectLink, type LinkInvitation, type LinkRecord } from '@parley/remote-client/guest';
 import { createBrowserPlatform, createGuestAdapter, readGuestDoor, type GuestAdapter } from './platform.js';
 import { fakeChannel, feed, quiet } from './fake-channel.js';
 
@@ -17,7 +17,7 @@ function memory() {
 }
 /** What the real client does: the key is kept before Host answers. */
 const entering = (channel = fakeChannel()) => vi.fn<typeof connectLink>(async (_platform, store, invitation, name) => {
-  store.put({ ...record, ...invitation, privateKey: record.privateKey, name: store.get(invitation.routeId)?.name ?? name } as LinkRecord);
+  store.put({ ...record, ...invitation, privateKey: record.privateKey, name: store.get(linkStoreId(invitation))?.name ?? name } as LinkRecord);
   return channel.channel;
 });
 function door(href: string, values = memory(), connect = entering()) {
@@ -136,7 +136,7 @@ describe('two tabs entering at once', () => {
       const answered = new Promise<void>(resolve => { answer = resolve; });
       tabs.push({ handshake, answer });
       return vi.fn<typeof connectLink>(async (_platform, store, invitation, name) => {
-        const privateKey = store.get(invitation.routeId)?.privateKey ?? key(10 + ++made);
+        const privateKey = store.get(linkStoreId(invitation))?.privateKey ?? key(10 + ++made);
         await shaken;
         store.put({ ...record, ...invitation, privateKey, name } as LinkRecord);
         const full = !places.has(privateKey) && places.size === 1;
@@ -176,7 +176,7 @@ describe('two tabs entering at once', () => {
     await entering;
     expect(second.getState().status).toBe('connected');
     expect(h.places.size).toBe(1);
-    expect(h.places.has(createLinkStore(values.storage, origin).get(link.routeId)!.privateKey)).toBe(true);
+    expect(h.places.has(createLinkStore(values.storage, origin).get(linkStoreId(link))!.privateKey)).toBe(true);
   });
 
   // The word of the newer tab has not arrived yet: nothing but the lock keeps the second from making its own key.
@@ -192,7 +192,7 @@ describe('two tabs entering at once', () => {
     await Promise.all(entries);
     expect(tabs.map(tab => tab.getState().status)).toEqual(['connected', 'connected']);
     expect(h.places.size).toBe(1);
-    expect(h.places.has(createLinkStore(values.storage, origin).get(link.routeId)!.privateKey)).toBe(true);
+    expect(h.places.has(createLinkStore(values.storage, origin).get(linkStoreId(link))!.privateKey)).toBe(true);
   });
 
   it('does not let a tab pushed out while it waited for its turn knock at all', async () => {
