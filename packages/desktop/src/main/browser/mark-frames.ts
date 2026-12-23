@@ -9,9 +9,13 @@
  * после ожидания в чужом круге, не шлёт ни `pick`, ни `hold`. Записи документов живут и при выключенном режиме: их метки
  * перерисовываются.
  *
+ * Номер документа хранит сам скрипт (спека 3.5): сеанс, `frameId`, `loaderId` и `executionContextId` — только адрес, по
+ * которому до него доходят вызовы. Ответ `{ kind: 'gone' }` (чужой мир или мир без скрипта) — то же, что отклонённый вызов.
+ *
  * Пока режим включён, сигнал `onFrames`, отклонённое и истёкшее ожидание заводят проход (спека 3.9): свежий список, новым
- * документам — мир, скрипт и взвод, пропавшие забыты. При выключенном режиме запись, чей вызов отклонён, забывается; при
- * включённом — после отказов подряд (`FAIL_PASSES`), и до следующего `start` заново не заводится.
+ * документам — мир, скрипт и взвод; отклонившие вызов, которых нет в списке, забыты. При выключенном режиме запись, чей
+ * вызов отклонён, забывается; при включённом — после отказов подряд (`FAIL_PASSES`), и до следующего `start` заново не
+ * заводится.
  */
 import type { WebContents } from 'electron';
 import type { AnnotationPin } from '../../shared/browser-types.js';
@@ -24,11 +28,9 @@ import { MARK_CALL_FN, MARK_INSTALL_FN } from './page-fns.js';
 
 /** Изолированный мир скрипта меток в документе фрейма: страница фрейма его переменных не видит. */
 const WORLD_NAME = 'parley-mark';
-/** Сколько несовпадений списка подряд (фрейм сменил документ, пока создавался мир) — и документ оставлен. */
-const MATCH_TRIES = 3;
 /** Пауза перед проходом: сигналы CDP приходят пачкой, а отклоняющий всё документ не должен крутить проходы без остановки. */
 export const PASS_MS = 50;
-/** Сколько проходов подряд, без успешного ответа между ними, заводят отказы одного документа. */
+/** Сколько восстановлений подряд, без успешного ответа между ними, заводят отказы одного документа. */
 const FAIL_PASSES = 3;
 
 export type MarkInspector = Pick<Inspector, 'send' | 'sendAwait' | 'frames' | 'onFrames'>;
@@ -40,25 +42,23 @@ interface CallAnswer {
 }
 
 interface Doc {
-  /** Номер документа: в ключе метки `f<n>a…`, заново не выдаётся. */
+  /** Номер документа: в ключе метки `f<n>a…`, заново не выдаётся; его же хранит скрипт. */
   n: number;
   session: string | null;
   frameId: string;
   loaderId: string;
   contextId: number;
-  /** Установка скрипта кончилась. Не встал — запись снята: `pick` в мир без скрипта ответил бы `null`, как Esc. */
-  installed: Promise<void>;
-  /** Скрипт встал: только тогда документу уходят взводящие команды. */
-  ready: boolean;
   /** Номер ожидания: ответ на `pick`, после которого ушли `pick` или `hold`, не значит ничего. */
   wait: number;
   /** Круг, в котором ушёл `pick`; `null` — документ на `hold` или ещё не взведён. */
   pickedIn: number | null;
   /** Круг, в котором документ получил положенное (`pick`, пока main ждёт, иначе `hold`); `null` — проход взведёт. */
   armedIn: number | null;
-  /** Вызов в мир отклонён: проход создаст мир заново. */
+  /** Номер привязки записи: ответ на служебный вызов, отправленный до последней, ничего не значит. */
+  bound: number;
+  /** Вызов в мир отклонён: проход привяжет фрейм заново. */
   stale: boolean;
-  /** Отказы вызовов подряд, без успешного ответа между ними. */
+  /** Восстановления после отказа подряд, без успешного ответа между ними. */
   fails: number;
 }
 
@@ -72,8 +72,8 @@ interface Guest {
   winner: number | null;
   /** По фрейму — хвост его работ этого круга: они идут по одной. Новый круг прежних не ждёт. */
   busy: Map<string, Promise<void>>;
-  /** Документы, чьи записи забыты по отказам: до следующего `start` заново не заводятся. */
-  dropped: Doc[];
+  /** Номера документов, чьи записи забыты по отказам: до следующего `start` заново не заводятся. */
+  dropped: Set<number>;
   /** Таймер подтверждений; есть, пока режим включён. */
   confirm: ReturnType<typeof setInterval> | null;
   /** Отписка от `onFrames`; есть, пока режим включён. */
@@ -84,8 +84,8 @@ interface Guest {
   waiter: ((doc: number, raw: unknown) => void) | null;
 }
 
-const sameDoc = (a: Pick<FrameDoc, 'session' | 'frameId' | 'loaderId'>, b: Pick<FrameDoc, 'session' | 'frameId' | 'loaderId'>): boolean =>
-  a.session === b.session && a.frameId === b.frameId && a.loaderId === b.loaderId;
+/** Скрипта с номером записи в мире нет (`MARK_CALL_FN`). */
+const isGone = (value: unknown): boolean => isRecord(value) && value.kind === 'gone';
 
 const until = (): number => Date.now() + PICK_LIMITS.leaseMs;
 
@@ -106,21 +106,29 @@ export function createMarkFrames(inspector: MarkInspector): {
 
   const docsOf = (id: number): Doc[] => [...(guests.get(id)?.docs.values() ?? [])];
 
-  /** Служебный вызов скрипта: отказ и молчание дольше `scriptMs` — `undefined`. */
+  /** Служебный вызов скрипта: отказ, `gone` и молчание дольше `scriptMs` — `undefined`. */
   function call(id: number, doc: Doc, op: string, arg?: unknown): Promise<unknown> {
+    const { bound } = doc;
     const sent = inspector
       .send<CallAnswer>(
         id,
         'Runtime.callFunctionOn',
-        { functionDeclaration: MARK_CALL_FN, executionContextId: doc.contextId, arguments: [{ value: op }, { value: arg }], returnByValue: true },
+        { functionDeclaration: MARK_CALL_FN, executionContextId: doc.contextId, arguments: [{ value: op }, { value: arg }, { value: doc.n }], returnByValue: true },
         doc.session,
       )
       .catch(() => null);
     // `null` — отказ; молчание (`{}`) документ не губит: застывший фрейм может ожить.
     return withTimeout<CallAnswer | null>(sent, PICK_LIMITS.scriptMs, {}).then((answer) => {
-      if (answer === null) lost(id, doc);
-      else if (answer.result !== undefined) doc.fails = 0;
-      return answer?.result?.value;
+      const value = answer?.result?.value;
+      // Пока ждали, запись привязали заново: вызов был до восстановления, повторно его не считать. Адрес при этом может
+      // остаться прежним (тот же мир).
+      const current = doc.bound === bound;
+      if (answer === null || isGone(value)) {
+        if (current) lost(id, doc);
+        return undefined;
+      }
+      if (current && answer.result !== undefined) doc.fails = 0;
+      return value;
     });
   }
 
@@ -138,23 +146,22 @@ export function createMarkFrames(inspector: MarkInspector): {
     schedule(guest);
   }
 
-  /** Вызов в мир документа отклонён: при включённом режиме мир создаётся заново (не больше `FAIL_PASSES` раз подряд), иначе метки документа пропали. */
+  /** Вызов в мир документа отклонён: при включённом режиме фрейм привязывается заново (не больше `FAIL_PASSES` раз подряд), иначе запись забыта. Отказы, пока восстановление уже назначено, — тот же отказ. */
   function lost(id: number, doc: Doc): void {
     const guest = guests.get(id);
     if (guest === undefined || guest.docs.get(doc.n) !== doc) return;
-    if (guest.confirm !== null && (doc.fails += 1) <= FAIL_PASSES) {
+    if (guest.confirm !== null && (doc.stale || (doc.fails += 1) <= FAIL_PASSES)) {
       doc.stale = true;
       rearm(guest, doc);
       return;
     }
     guest.docs.delete(doc.n);
-    guest.dropped.push(doc);
+    guest.dropped.add(doc.n);
   }
 
   function hold(guest: Guest, doc: Doc): void {
-    // До установки не взводить: команда из очереди исполнится и тогда, когда запись снята и `cancel` до неё не дойдёт.
     // С победителя `hold` снял бы временный номер.
-    if (!doc.ready || doc.n === guest.winner) return;
+    if (doc.n === guest.winner) return;
     doc.wait += 1;
     doc.pickedIn = null;
     // Пока main ждёт метку, `hold` снимает лишь временный номер или держит срок: `pick` за проходом.
@@ -170,14 +177,18 @@ export function createMarkFrames(inspector: MarkInspector): {
     void inspector
       .sendAwait<CallAnswer>(
         guest.id,
-        { functionDeclaration: MARK_CALL_FN, executionContextId: doc.contextId, arguments: [{ value: 'pick' }, { value: until() }], awaitPromise: true, returnByValue: true },
+        { functionDeclaration: MARK_CALL_FN, executionContextId: doc.contextId, arguments: [{ value: 'pick' }, { value: until() }, { value: doc.n }], awaitPromise: true, returnByValue: true },
         doc.session,
       )
       .then(
         ({ result, exceptionDetails }) => {
           if (guest.docs.get(doc.n) !== doc) return;
-          doc.fails = 0;
           const raw = result?.value;
+          if (isGone(raw)) {
+            if (guest.round === round && doc.wait === wait) lost(guest.id, doc);
+            return;
+          }
+          doc.fails = 0;
           // Не метка и не Esc: скрипт бросил исключение — повтор бросил бы снова.
           if (exceptionDetails !== undefined) return;
           if (isRecord(raw) && raw.kind === 'expired') {
@@ -203,76 +214,53 @@ export function createMarkFrames(inspector: MarkInspector): {
       );
   }
 
-  /** Поставить скрипт в мир документа; до ответа взводящие команды ему не идут. */
-  function install(guest: Guest, doc: Doc): void {
-    doc.ready = false;
-    doc.installed = inspector
-      .send<CallAnswer>(guest.id, 'Runtime.callFunctionOn', { functionDeclaration: MARK_INSTALL_FN, executionContextId: doc.contextId, returnByValue: true }, doc.session)
-      .then(
-        ({ exceptionDetails }) => {
-          doc.ready = exceptionDetails === undefined;
-          if (doc.ready) return;
-          console.warn('[parley] annotate: the mark script failed in a frame');
-          guest.docs.delete(doc.n);
-        },
-        () => void guest.docs.delete(doc.n),
-      );
-  }
-
-  /** Запись нового документа: список, мир, снова список — иначе мир мог достаться уже другому документу фрейма. */
-  async function register(guest: Guest, round: number, listed: FrameDoc): Promise<Doc | null> {
-    let frame = listed;
-    for (let attempt = 0; attempt < MATCH_TRIES; attempt += 1) {
-      const world = await inspector
-        .send<{ executionContextId?: unknown }>(guest.id, 'Page.createIsolatedWorld', { frameId: frame.frameId, worldName: WORLD_NAME }, frame.session)
-        .catch(() => null);
-      const contextId = world?.executionContextId;
-      if (guest.round !== round || typeof contextId !== 'number') return null;
-      const now = (await inspector.frames(guest.id)).find((item) => item.frameId === frame.frameId);
-      if (guest.round !== round || now === undefined) return null;
-      if (!sameDoc(now, frame)) {
-        frame = now;
-        continue;
-      }
-      if (guest.dropped.some((item) => sameDoc(item, now))) return null;
-      // Тот же документ и тот же мир (отказ мир не погубил): запись и номер прежние.
-      const known = [...guest.docs.values()].find((item) => sameDoc(item, now));
-      if (known?.contextId === contextId) {
-        // Победителю взвод не идёт, а установка сняла бы перехват под редактором: он подождёт нового круга.
-        if (!known.stale || known.n === guest.winner) return known;
-        known.stale = false;
-        // Мир мог остаться без скрипта, где `pick` отвечает `null`, как Esc: до взвода скрипт ставится ещё раз. Установка
-        // гасит прежнее ожидание (`cancel()`) — его ответ уже ничего не значит.
-        known.wait += 1;
-        known.pickedIn = null;
-        known.armedIn = null;
-        install(guest, known);
-        return known;
-      }
-      // Прежний документ этого фрейма или его мир мёртв.
-      for (const old of guest.docs.values()) if (old.frameId === now.frameId) guest.docs.delete(old.n);
-      const { session, frameId, loaderId } = now;
-      // Счёт отказов — на документ, а не на его мир.
-      const fails = known?.fails ?? 0;
-      const doc: Doc = { n: (guest.lastDoc += 1), session, frameId, loaderId, contextId, wait: 0, pickedIn: null, armedIn: null, stale: false, fails, ready: false, installed: Promise.resolve() };
-      // Запись — до установки: выключение режима посреди неё дойдёт и до этого документа.
-      guest.docs.set(doc.n, doc);
-      install(guest, doc);
-      return doc;
+  /**
+   * Привязка: мир фрейма из списка и скрипт в нём. Какой там документ, отвечает номер скрипта, а не список. Запись
+   * появляется только после ответа установки, поэтому взводящие команды не уходят в мир без скрипта.
+   */
+  async function bind(guest: Guest, round: number, { session, frameId, loaderId }: FrameDoc): Promise<Doc | null> {
+    const world = await inspector
+      .send<{ executionContextId?: unknown }>(guest.id, 'Page.createIsolatedWorld', { frameId, worldName: WORLD_NAME }, session)
+      .catch(() => null);
+    const contextId = world?.executionContextId;
+    if (guest.round !== round || typeof contextId !== 'number') return null;
+    const proposed = (guest.lastDoc += 1);
+    const answer = await inspector
+      .send<CallAnswer>(guest.id, 'Runtime.callFunctionOn', { functionDeclaration: MARK_INSTALL_FN, executionContextId: contextId, arguments: [{ value: proposed }], returnByValue: true }, session)
+      .catch(() => null);
+    if (guest.round !== round || answer === null) return null;
+    if (answer.exceptionDetails !== undefined) {
+      console.warn('[parley] annotate: the mark script failed in a frame');
+      return null;
     }
-    return null;
+    const n = answer.result?.value;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > guest.lastDoc) return null;
+    const known = guest.docs.get(n);
+    // Тот же документ: новые только адрес и номер привязки, ожидание, взвод и счёт отказов не трогать.
+    if (known !== undefined) return known.frameId === frameId ? Object.assign(known, { session, loaderId, contextId, stale: false, bound: known.bound + 1 }) : null;
+    if (guest.dropped.has(n)) return null;
+    let fails = 0;
+    for (const old of guest.docs.values()) {
+      if (old.frameId !== frameId) continue;
+      // Отказы идут за фреймом того же загрузчика: мир, теряющий скрипт, иначе крутил бы проходы без конца.
+      if (old.loaderId === loaderId) fails = old.fails;
+      guest.docs.delete(old.n);
+    }
+    const doc: Doc = { n, session, frameId, loaderId, contextId, wait: 0, pickedIn: null, armedIn: null, bound: 0, stale: false, fails };
+    guest.docs.set(n, doc);
+    return doc;
   }
 
-  /** Работа над фреймом встаёт в хвост прежней: две сверки разом снимали бы записи друг друга. */
+  /** Работа над фреймом встаёт в хвост прежней: две привязки разом снимали бы записи друг друга. */
   function armFrame(guest: Guest, round: number, frame: FrameDoc): void {
     const work = async (): Promise<void> => {
       if (guest.round !== round) return;
-      const known = [...guest.docs.values()].find((item) => sameDoc(item, frame));
-      const doc = known === undefined || known.stale ? await register(guest, round, frame) : known;
+      // Список — подсказка: фрейм по прежнему адресу обходится без CDP, всё прочее — привязка.
+      const known = [...guest.docs.values()].find((item) => item.session === frame.session && item.frameId === frame.frameId && item.loaderId === frame.loaderId);
+      const doc = known === undefined || known.stale ? await bind(guest, round, frame) : known;
       if (doc === null) return;
-      await doc.installed;
       if (guest.round !== round || guest.docs.get(doc.n) !== doc || doc.armedIn === round) return;
-      // Метку уже приняли, пока документ готовился, — он встаёт на `hold`.
+      // Метку уже приняли, пока документ привязывался, — он встаёт на `hold`.
       if (guest.waiter === null) hold(guest, doc);
       else pick(guest, doc);
     };
@@ -281,14 +269,16 @@ export function createMarkFrames(inspector: MarkInspector): {
     guest.busy.set(frame.frameId, tail.then(work).catch((error: unknown) => console.warn('[parley] annotate: frame work failed', error)));
   }
 
-  /** Проход: свежий список, записи пропавших документов забыты, остальные документы взведены, если ещё нет. */
+  /** Проход: свежий список, записи пропавших документов забыты, документы из списка взведены, если ещё нет. */
   async function arm(guest: Guest): Promise<void> {
     const round = guest.round;
     // Забываются только записи старше списка: заведённой, пока он шёл, в нём может не быть.
     const recorded = [...guest.docs.values()];
     const frames = await inspector.frames(guest.id);
     if (guest.round !== round) return;
-    for (const doc of recorded) if (!frames.some((frame) => sameDoc(doc, frame))) guest.docs.delete(doc.n);
+    // Одного списка мало: неполный или от застывшего фрейма отнял бы у живого документа ожидание. Забывается запись, чей
+    // вызов уже отклонён; сменился ли документ на прежнем адресе, ответит привязка.
+    for (const doc of recorded) if (doc.stale && !frames.some((frame) => frame.session === doc.session && frame.frameId === doc.frameId)) guest.docs.delete(doc.n);
     for (const frame of frames) armFrame(guest, round, frame);
   }
 
@@ -310,7 +300,7 @@ export function createMarkFrames(inspector: MarkInspector): {
   function guestOf(contents: WebContents): Guest {
     const known = guests.get(contents.id);
     if (known !== undefined) return known;
-    const guest: Guest = { id: contents.id, docs: new Map(), lastDoc: 0, round: 0, winner: null, busy: new Map(), dropped: [], confirm: null, unlisten: null, pass: null, waiter: null };
+    const guest: Guest = { id: contents.id, docs: new Map(), lastDoc: 0, round: 0, winner: null, busy: new Map(), dropped: new Set(), confirm: null, unlisten: null, pass: null, waiter: null };
     guests.set(guest.id, guest);
     // По коммиту, а не по началу перехода: скачивание и отменённый переход документ не меняют, и режим остаётся.
     contents.on('did-navigate', () => {
@@ -335,12 +325,12 @@ export function createMarkFrames(inspector: MarkInspector): {
       guest.round += 1;
       guest.busy.clear();
       guest.winner = null;
-      guest.dropped = [];
+      guest.dropped.clear();
       guest.waiter = answer;
       guest.confirm ??= setInterval(() => {
         for (const doc of guest.docs.values()) {
-          // `hold` ждущему или держащему метку снял бы временный номер. Победитель — среди получивших `pick`.
-          if (doc.pickedIn !== null) void call(guest.id, doc, 'renew', until());
+          // `hold` ждущему или держащему метку снял бы временный номер. Запись победителя могла быть заведена заново.
+          if (doc.pickedIn !== null || doc.n === guest.winner) void call(guest.id, doc, 'renew', until());
           else hold(guest, doc);
         }
       }, PICK_LIMITS.leaseMs / 3);

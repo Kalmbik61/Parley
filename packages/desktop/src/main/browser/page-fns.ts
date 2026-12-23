@@ -85,22 +85,25 @@ export const PROBE_FN = `function () {
 }`;
 
 /**
- * Ставит скрипт меток в изолированный мир `parley-mark` документа фрейма, если его там нет. Файл скрипта сам зовёт
- * `pick()`, поэтому следом `cancel()`: документ после установки стоит без перехватчиков, и установка, опоздавшая к
- * выключению режима, ничего не перехватывает.
+ * Ставит скрипт меток в изолированный мир `parley-mark` документа фрейма, если его там нет, и записывает в него номер
+ * документа `n`. Стоящий скрипт не трогает. Отвечает номером, который хранит скрипт: он и опознаёт документ. Файл скрипта
+ * сам зовёт `pick()`, поэтому новому экземпляру следом `cancel()`: документ после установки стоит без перехватчиков, и
+ * установка, опоздавшая к выключению режима, ничего не перехватывает.
  */
-export const MARK_INSTALL_FN = `function () {
+export const MARK_INSTALL_FN = `function (n) {
 if (globalThis.__parleyAnnotate === undefined) {
 ${domScript}
 ${annotateScript}
-}
 globalThis.__parleyAnnotate.cancel();
+globalThis.__parleyAnnotate.doc = n;
+}
+return globalThis.__parleyAnnotate.doc;
 }`;
 
-/** Вызов скрипта меток: `__parleyAnnotate[op](arg)`; скрипта в мире нет — `null`. */
-export const MARK_CALL_FN = `function (op, arg) {
+/** Вызов скрипта меток: `__parleyAnnotate[op](arg)`; скрипта в мире нет или он другого документа — `{ kind: 'gone' }`. */
+export const MARK_CALL_FN = `function (op, arg, n) {
   var api = globalThis.__parleyAnnotate;
-  return api ? api[op](arg) : null;
+  return api && api.doc === n ? api[op](arg) : { kind: 'gone' };
 }`;
 
 /** Функции, которые `cdpCallAllowed` пускает в `Runtime.callFunctionOn`. */

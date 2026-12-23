@@ -69,10 +69,20 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
   const installs: Array<{ frame: string; session: string | null }> = [];
   const calls: ScriptCall[] = [];
   const picks: Pick[] = [];
-  /** Номер мира — по фрейму; тест может повторить число у нового документа. */
+  /** Что сейчас за числом мира: `фрейм:загрузчик:число`. Тест может повторить число у нового документа. */
   const contexts = new Map<number, string>();
   let lastContext = 0;
   const contextOf = new Map<string, number>();
+  /** Номер, который хранит скрипт меток в мире; мира нет в таблице — скрипта в нём нет. */
+  const scripts = new Map<string, number>();
+  /** Настоящий загрузчик фрейма, когда список от него отстал. */
+  const real = new Map<string, string>();
+  const nameOf = (context: unknown): string => contexts.get(context as number)?.split(':')[0] ?? '?';
+  /** `MARK_CALL_FN`: скрипт мира хранит названный номер. */
+  const here = (params: Record<string, unknown>): boolean => {
+    const number = (params.arguments as Array<{ value?: unknown }>)[2]?.value;
+    return scripts.get(contexts.get(params.executionContextId as number) ?? '') === number;
+  };
   const answers: { sync: (call: ScriptCall) => unknown; hang: Set<string>; install: object } = { sync: () => null, hang: new Set(), install: {} };
 
   const passGate = async (step: Step): Promise<void> => {
@@ -89,29 +99,35 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
   const send = vi.fn(async (_id: number, method: string, params: Record<string, unknown> = {}, session: string | null = null): Promise<unknown> => {
     if (method === 'Page.createIsolatedWorld') {
       const frameId = String(params.frameId);
-      const loader = docs.find((item) => item.frameId === frameId)?.loaderId ?? '';
+      const loader = real.get(frameId) ?? docs.find((item) => item.frameId === frameId)?.loaderId ?? '';
       worlds.push({ frame: frameId, session, worldName: String(params.worldName) });
       let context = contextOf.get(`${frameId}:${loader}`);
       if (context === undefined) {
         context = lastContext += 1;
         contextOf.set(`${frameId}:${loader}`, context);
       }
-      contexts.set(context, frameId);
+      contexts.set(context, `${frameId}:${loader}:${context}`);
       await passGate('world');
       return { executionContextId: context };
     }
     if (method !== 'Runtime.callFunctionOn') return {};
-    const name = contexts.get(params.executionContextId as number) ?? '?';
+    const name = nameOf(params.executionContextId);
     if (params.functionDeclaration === MARK_INSTALL_FN) {
       installs.push({ frame: name, session });
+      const world = contexts.get(params.executionContextId as number) ?? '';
       await passGate('install');
-      return answers.install;
+      // Ответ, заданный тестом, заменяет поведение скрипта.
+      if (Object.keys(answers.install).length > 0) return answers.install;
+      const proposed = (params.arguments as Array<{ value?: number }>)[0]?.value ?? 0;
+      if (!scripts.has(world)) scripts.set(world, proposed);
+      return { result: { value: scripts.get(world) } };
     }
     expect(params.functionDeclaration).toBe(MARK_CALL_FN);
     const [op, arg] = params.arguments as Array<{ value?: unknown }>;
     const call: ScriptCall = { frame: name, op: String(op?.value), arg: arg?.value, session };
     calls.push(call);
     if (answers.hang.has(name)) return new Promise<never>(() => undefined);
+    if (!here(params)) return { result: { value: { kind: 'gone' } } };
     return { result: { value: call.op === 'sync' ? answers.sync(call) : null } };
   });
   /** Слушатели `onFrames`: есть, пока режим включён. */
@@ -122,9 +138,9 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
   });
   const sendAwait = vi.fn((_id: number, params: Record<string, unknown>, session: string | null = null) => {
     const [op, arg] = params.arguments as Array<{ value?: unknown }>;
-    const entry: Pick = { ...deferred(), params, frame: contexts.get(params.executionContextId as number) ?? '?', op: String(op?.value), arg: arg?.value, session };
+    const entry: Pick = { ...deferred(), params, frame: nameOf(params.executionContextId), op: String(op?.value), arg: arg?.value, session };
     picks.push(entry);
-    return entry.promise;
+    return here(params) ? entry.promise : Promise.resolve({ result: { value: { kind: 'gone' } } });
   });
 
   /** Скрипты главного кадра: `pick()` ждёт теста, служебные отвечают сразу. */
@@ -189,6 +205,13 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
     /** Число мира нового документа — как у прежнего (у нового процесса счёт начинается заново). */
     reuseContext: (frameId: string, loaderId: string, context: number): void => {
       contextOf.set(`${frameId}:${loaderId}`, context);
+    },
+    /** Настоящий загрузчик фрейма расходится со списком. С `context` прежнее число уже принадлежит новому миру. */
+    navigate: (frameId: string, loaderId: string, context?: number): void => {
+      real.set(frameId, loaderId);
+      if (context === undefined) return;
+      contextOf.set(`${frameId}:${loaderId}`, context);
+      contexts.set(context, `${frameId}:${loaderId}:${context}`);
     },
     setMainSync: (value: unknown) => {
       mainSync = value;
@@ -265,6 +288,8 @@ describe('взвод документов фреймов (спека фрейм�
     expect(t.picks).toEqual([]);
     expect(state.settled).toBe(false);
     expect(warn).toHaveBeenCalledTimes(1);
+    await t.annotate.sync(7, []);
+    expect(t.calls).toEqual([]);
     // Записи нет: следующий проход ставит заново.
     t.answers.install = {};
     await t.start();
@@ -472,31 +497,48 @@ describe('круги ожидания: каждый start начинает но�
 });
 
 describe('документ и его мир (спека фреймов 3.5)', () => {
-  it('документ сменился между списком и миром: записи со старым loaderId нет, скрипт в этот мир не ставится, сверка повторена', async () => {
+  it('список устарел (прежний loaderId и число мира у нового документа): новый номер, его первая метка — f<новый>a1, null не приходит', async () => {
     const t = setup([frame('one')]);
-    const world = t.gate('world');
     await t.start();
-    t.setDocs([frame('one', { loaderId: 'l-new' })]);
-    world.resolve(undefined);
-    await t.flush();
-    expect(t.worlds).toHaveLength(2);
-    expect(t.installs).toHaveLength(1);
-    // Скрипт и pick — только в мире нового документа (его номер мира второй).
-    expect(t.picks.map((entry) => entry.params.executionContextId)).toEqual([2]);
     await t.answer(t.pickOf('one'), rawMark());
+    t.navigate('one', 'l-new', 1);
+    const state = await t.start();
+    // `pick` по прежнему адресу ответил `gone`: получателю не идёт, проход привязывает фрейм.
+    expect(state.settled).toBe(false);
+    await t.pass();
+    expect(t.picks.map((entry) => entry.params.executionContextId)).toEqual([1, 1, 1]);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ key: 'f2a1' });
+    t.answers.sync = () => [{ n: 1, rect: { x: 0, y: 0, width: 1, height: 1 } }];
     expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual([{ n: 1, rect: null }]);
-    expect(t.ops('one', 'sync')).toHaveLength(1);
   });
 
-  it('три несовпадения подряд: документ оставлен, остальные взводятся, start ждёт их', async () => {
-    const t = setup();
-    let loads = 0;
-    t.frames.mockImplementation(async () => [frame('one', { loaderId: `l-${(loads += 1)}` }), frame('two')]);
+  it('список назвал другой loaderId, а скрипт ответил номером взведённой записи: второго pick нет, метка прежнего ожидания принята', async () => {
+    const t = setup([frame('one')]);
     const state = await t.start();
-    expect(t.worlds.filter((world) => world.frame === 'one')).toHaveLength(3);
-    expect(t.installs.map((install) => install.frame)).toEqual(['two']);
-    expect(t.picks.map((entry) => entry.frame)).toEqual(['two']);
-    await t.answer(t.pickOf('two'), rawMark());
+    t.navigate('one', 'l-one');
+    t.setDocs([frame('one', { loaderId: 'l-other' })]);
+    t.signal();
+    await t.pass();
+    expect(t.installs).toHaveLength(2);
+    expect(t.picks).toHaveLength(1);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ key: 'f1a1' });
+  });
+
+  it.each([1, 0, 1.5, 99, 'f1'])('установка ответила %s (номер чужого фрейма или не номер): привязки нет, прежнее не тронуто', async (value) => {
+    const t = setup([frame('one')]);
+    const state = await t.start();
+    t.setDocs([frame('one'), frame('two')]);
+    t.answers.install = { result: { value } };
+    t.signal();
+    await t.pass();
+    expect(t.installs).toHaveLength(2);
+    expect(t.picks.map((entry) => entry.frame)).toEqual(['one']);
+    expect(t.calls).toEqual([]);
+    await t.annotate.sync(7, []);
+    expect(t.calls.map((call) => call.frame)).toEqual(['one']);
+    await t.answer(t.pickOf('one'), rawMark());
     expect(state.value).toMatchObject({ key: 'f1a1' });
   });
 
@@ -576,7 +618,8 @@ describe('выключение посреди установки (номер в�
     gate.resolve(undefined);
     await t.flush();
     expect(t.picks).toHaveLength(1);
-    expect(t.installs).toHaveLength(1);
+    // Запись появляется после ответа установки: новое включение не ждёт прежнее и ставит скрипт само.
+    expect(t.installs).toHaveLength(step === 'install' ? 2 : 1);
     // Прежнее включение после пробуждения ничего в документ не шлёт.
     if (step === 'frames') expect(t.worlds).toHaveLength(1);
     expect(t.ops('one', 'hold')).toEqual([]);
@@ -584,18 +627,16 @@ describe('выключение посреди установки (номер в�
     expect(state.value).toMatchObject({ kind: 'element' });
   });
 
-  it('cancel, пока ждут второй список: скрипт в мир не ставится', async () => {
+  it('ответ установки пришёл в прежнем круге: записи нет', async () => {
     const t = setup([frame('one')]);
-    const world = t.gate('world');
+    const install = t.gate('install');
     await t.start();
-    const list = t.gate('frames');
-    world.resolve(undefined);
-    await t.flush();
     await t.annotate.cancel(7);
-    list.resolve(undefined);
+    install.resolve(undefined);
     await t.flush();
-    expect(t.installs).toEqual([]);
+    await t.annotate.sync(7, []);
     expect(t.calls).toEqual([]);
+    expect(t.picks).toEqual([]);
   });
 
   it('ответ ожидания после cancel (скрипт отвечает null) ничего не меняет и подтверждений нет', async () => {
@@ -841,16 +882,145 @@ describe('смена документов фреймов (спека фрейм�
     expect(state.value).toMatchObject({ key: 'f1a1' });
   });
 
-  it('документ пропал из списка: запись забыта, в неё ничего не уходит, её ключи при sync — rect null', async () => {
+  const drawn = [{ n: 1, rect: { x: 0, y: 0, width: 1, height: 1 } }];
+  /** Следующий вызов в документ отклонён: запись помечена, проход назначен. */
+  const rejectCall = async (t: ReturnType<typeof setup>): Promise<void> => {
+    t.send.mockRejectedValueOnce(new Error('Cannot find context with specified id'));
+    await t.annotate.sync(7, []);
+  };
+
+  it('взведённый документ пропал из списка без отказа: запись, номер и ожидание целы, нового pick нет', async () => {
+    const t = setup([frame('one')]);
+    const state = await t.start();
+    t.setDocs([]);
+    t.signal();
+    await t.pass();
+    t.setDocs([frame('one')]);
+    t.signal();
+    await t.pass();
+    expect(t.picks).toHaveLength(1);
+    expect(t.installs).toHaveLength(1);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ key: 'f1a1' });
+  });
+
+  it('вызов отклонён и фрейма в списке нет: запись забыта, её ключи при sync — rect null', async () => {
     const t = setup();
     await t.start();
     await t.answer(t.pickOf('one'), rawMark());
     t.setDocs([frame('two')]);
-    t.signal();
+    await rejectCall(t);
     await t.pass();
     t.calls.length = 0;
     expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual([{ n: 1, rect: null }]);
     expect(t.calls.map((call) => call.frame)).toEqual(['two']);
+  });
+
+  it('забытый фрейм вернулся с тем же экземпляром скрипта: номер прежний, sync по прежнему ключу доходит, победителю — только renew', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    t.setDocs([]);
+    await rejectCall(t);
+    await t.pass();
+    expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual([{ n: 1, rect: null }]);
+    t.setDocs([frame('one')]);
+    t.signal();
+    await t.pass();
+    t.answers.sync = () => drawn;
+    expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual(drawn);
+    // Запись победителя заведена заново: подтверждение идёт по номеру, а не по тому, уходил ли ей `pick`.
+    t.calls.length = 0;
+    await vi.advanceTimersByTimeAsync(PICK_LIMITS.leaseMs / 3);
+    expect(ops(t, 'one')).toEqual(['renew']);
+    expect(t.picks).toHaveLength(1);
+  });
+
+  it('четыре sync отклонены разом: это один отказ — запись победителя на месте, проход один, ему ни hold, ни pick', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    for (let i = 0; i < 4; i += 1) t.send.mockRejectedValueOnce(new Error('Cannot find context with specified id'));
+    await Promise.all([1, 2, 3, 4].map(() => t.annotate.sync(7, [])));
+    t.frames.mockClear();
+    t.calls.length = 0;
+    await t.pass();
+    expect(t.frames).toHaveBeenCalledTimes(1);
+    expect(t.installs).toHaveLength(2);
+    expect(t.picks).toHaveLength(1);
+    expect(t.calls).toEqual([]);
+    t.answers.sync = () => drawn;
+    expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual(drawn);
+  });
+
+  it('четыре старых отказа sync вразбивку, между ними привязка с прежним номером: запись победителя на месте', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    const late = [1, 2, 3, 4].map(() => {
+      const answer = deferred();
+      t.send.mockImplementationOnce(() => answer.promise);
+      return { answer, sent: t.annotate.sync(7, []) };
+    });
+    for (const { answer, sent } of late) {
+      answer.reject(new Error('Cannot find context with specified id'));
+      await sent;
+      await t.pass();
+    }
+    // Восстановление одно: остальные отказы — от вызовов, отправленных до него.
+    expect(t.installs).toHaveLength(2);
+    t.answers.sync = () => drawn;
+    expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual(drawn);
+  });
+
+  it.each(['отказ', 'gone', 'успех'])('ответ на вызов, отправленный до последней привязки (%s), не трогает ни запись, ни счёт', async (how) => {
+    const t = setup([frame('one')]);
+    await t.start();
+    const reject = async (): Promise<void> => {
+      t.pickOf('one')?.reject(new Error('Inspected target navigated or closed'));
+      await t.flush();
+      await t.pass();
+    };
+    await reject();
+    const late = deferred();
+    t.send.mockImplementationOnce(() => late.promise);
+    const sent = t.annotate.sync(7, []);
+    // Привязка отвечает прежним номером и по тому же адресу: тот же мир, тот же экземпляр скрипта.
+    t.navigate('one', 'l-one');
+    t.setDocs([frame('one', { loaderId: 'l-other' })]);
+    t.signal();
+    await t.pass();
+    t.frames.mockClear();
+    if (how === 'отказ') late.reject(new Error('Cannot find context with specified id'));
+    else late.resolve({ result: { value: how === 'gone' ? { kind: 'gone' } : null } });
+    await sent;
+    await t.pass();
+    expect(t.frames).not.toHaveBeenCalled();
+    // В счёте по-прежнему один отказ: ещё два восстановления (отклонённое ожидание до привязки взводит заново) и забыт.
+    await reject();
+    await reject();
+    expect(t.picks).toHaveLength(4);
+    t.frames.mockClear();
+    await reject();
+    expect(t.frames).not.toHaveBeenCalled();
+    t.calls.length = 0;
+    await t.annotate.sync(7, []);
+    expect(t.calls).toEqual([]);
+  });
+
+  it('gone на служебный вызов: при включённом режиме — привязка, при выключенном запись забыта', async () => {
+    const t = setup([frame('one')]);
+    const state = await t.start();
+    t.answers.sync = () => ({ kind: 'gone' });
+    expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual([{ n: 1, rect: null }]);
+    await t.pass();
+    expect(t.installs).toHaveLength(2);
+    expect(state.settled).toBe(false);
+    await t.annotate.cancel(7);
+    await t.annotate.sync(7, []);
+    t.calls.length = 0;
+    await t.annotate.sync(7, []);
+    expect(t.calls).toEqual([]);
   });
 
   it('тот же loaderId, вызов в мир отклонён, новый мир дал другой executionContextId: новая запись с новым номером', async () => {
@@ -866,7 +1036,7 @@ describe('смена документов фреймов (спека фрейм�
     expect(state.value).toMatchObject({ key: 'f2a1' });
   });
 
-  it('вызов отклонён, а мир тот же: запись и номер прежние, скрипт ставится ещё раз', async () => {
+  it('вызов отклонён, а скрипт ответил прежним номером: запись и номер прежние, новый pick', async () => {
     const t = setup([frame('one')]);
     const state = await t.start();
     t.pickOf('one')?.reject(new Error('Inspected target navigated or closed'));
@@ -879,37 +1049,31 @@ describe('смена документов фреймов (спека фрейм�
     expect(state.value).toMatchObject({ key: 'f1a1' });
   });
 
-  it('восстановление в прежнем мире: pick уходит после повторной установки, null прежнего ожидания — не Esc', async () => {
+  it('привязка с прежним номером: null прежнего ожидания после нового pick не Esc', async () => {
     const t = setup([frame('one')]);
     const state = await t.start();
     const old = t.pickOf('one');
-    t.send.mockRejectedValueOnce(new Error('Inspected target navigated or closed'));
-    await t.annotate.sync(7, []);
-    const install = t.gate('install');
+    await rejectCall(t);
     await t.pass();
-    expect(t.installs).toHaveLength(2);
-    expect(t.picks).toHaveLength(1);
-    // `cancel()` внутри установки отвечает прежнему ожиданию `null`.
+    expect(t.picks).toHaveLength(2);
     await t.answer(old, null);
     expect(state.settled).toBe(false);
-    install.resolve(undefined);
-    await t.flush();
-    expect(t.picks).toHaveLength(2);
     await t.answer(t.pickOf('one'), rawMark());
     expect(state.value).toMatchObject({ key: 'f1a1' });
   });
 
-  it('отказ у победителя: под редактором скрипт заново не ставится, ставится на следующем start', async () => {
+  it('отказ у победителя: привязка с прежним номером не шлёт ему ни pick, ни hold, подтверждение — renew', async () => {
     const t = setup([frame('one')]);
     await t.start();
     await t.answer(t.pickOf('one'), rawMark());
-    t.send.mockRejectedValueOnce(new Error('Inspected target navigated or closed'));
-    await t.annotate.sync(7, []);
+    await rejectCall(t);
+    t.calls.length = 0;
     await t.pass();
-    expect(t.installs).toHaveLength(1);
-    await t.start();
     expect(t.installs).toHaveLength(2);
-    expect(t.picks).toHaveLength(2);
+    expect(t.picks).toHaveLength(1);
+    expect(t.calls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(PICK_LIMITS.leaseMs / 3);
+    expect(ops(t, 'one')).toEqual(['renew']);
   });
 
   it('метка во фрейме, ✎ выключен, фрейм сменил документ: первый start даёт ему мир, скрипт и pick, прежние ключи пропали', async () => {
@@ -924,17 +1088,6 @@ describe('смена документов фреймов (спека фрейм�
     expect(t.picks).toHaveLength(2);
     t.answers.sync = () => [{ n: 1, rect: { x: 0, y: 0, width: 1, height: 1 } }];
     expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual([{ n: 1, rect: null }]);
-  });
-
-  it('start забывает и документ, которого в списке больше нет', async () => {
-    const t = setup();
-    await t.start();
-    await t.annotate.cancel(7);
-    t.setDocs([frame('two')]);
-    await t.start();
-    t.calls.length = 0;
-    await t.annotate.sync(7, []);
-    expect(t.calls.map((call) => call.frame)).toEqual(['two']);
   });
 
   it('режим выключен: слушатель снят, сигнал ничего не делает, sync в записанный документ уходит', async () => {
@@ -996,7 +1149,7 @@ describe('смена документов фреймов (спека фрейм�
     expect(t.calls).toEqual([]);
   });
 
-  it('проход при заведённой, но ещё не вставшей записи: установка и pick по одному разу', async () => {
+  it('проход, пока привязка ждёт установку: установка и pick по одному разу', async () => {
     const t = setup([frame('one')]);
     const install = t.gate('install');
     await t.start();
@@ -1014,6 +1167,8 @@ describe('смена документов фреймов (спека фрейм�
     const state = await t.start();
     t.signal();
     await t.pass();
+    // Следующая работа над тем же фреймом ждёт прежнюю.
+    expect(t.worlds).toHaveLength(1);
     world.resolve(undefined);
     await t.flush();
     expect(t.installs).toHaveLength(1);
@@ -1038,23 +1193,6 @@ describe('смена документов фреймов (спека фрейм�
     t.calls.length = 0;
     await t.annotate.sync(7, []);
     expect(ops(t, 'one')).toEqual(['sync']);
-  });
-
-  it('пока проход ждёт мир, следующая работа над тем же фреймом не начата; после — одна запись нового документа', async () => {
-    const t = setup([frame('one')]);
-    const world = t.gate('world');
-    const state = await t.start();
-    t.setDocs([frame('one', { loaderId: 'l-new' })]);
-    t.signal();
-    await t.pass();
-    expect(t.worlds).toHaveLength(1);
-    world.resolve(undefined);
-    await t.flush();
-    const installed = t.send.mock.calls.filter((call) => call[2]?.functionDeclaration === MARK_INSTALL_FN);
-    expect(installed.map((call) => call[2]?.executionContextId)).toEqual([2]);
-    expect(t.picks.map((entry) => entry.params.executionContextId)).toEqual([2]);
-    await t.answer(t.pickOf('one'), rawMark());
-    expect(state.value).toMatchObject({ key: 'f1a1' });
   });
 
   it('мир того же загрузчика пересоздан, пока проход ждал прежний: установка в мёртвый не прошла, следующая работа пишет новый', async () => {
@@ -1097,13 +1235,14 @@ describe('смена документов фреймов (спека фрейм�
     expect(state.settled).toBe(false);
   });
 
-  it.each([false, true])('документ отклоняет каждый вызов (мир каждый раз новый: %s): три прохода, дальше забыт до следующего start', async (fresh) => {
+  it.each(['отказ', 'отказ, мир каждый раз новый', 'gone'])('документ отклоняет каждый вызов (%s): три прохода, дальше забыт до следующего start', async (how) => {
     const t = setup([frame('one')]);
     await t.start();
     let context = 10;
     const reject = async (): Promise<void> => {
-      if (fresh) t.reuseContext('one', 'l-one', (context += 1));
-      t.pickOf('one')?.reject(new Error('Inspected target navigated or closed'));
+      if (how === 'отказ, мир каждый раз новый') t.reuseContext('one', 'l-one', (context += 1));
+      if (how === 'gone') t.pickOf('one')?.resolve({ result: { value: { kind: 'gone' } } });
+      else t.pickOf('one')?.reject(new Error('Inspected target navigated or closed'));
       await t.flush();
       await t.pass();
     };
@@ -1112,6 +1251,8 @@ describe('смена документов фреймов (спека фрейм�
     t.frames.mockClear();
     await reject();
     expect(t.frames).not.toHaveBeenCalled();
+    // Мир без скрипта — новый экземпляр с новым номером: по сигналу он привяжется заново, это уже не забытый документ.
+    if (how === 'отказ, мир каждый раз новый') return;
     // Проход по чужому сигналу забытый документ не заводит.
     t.signal();
     await t.pass();

@@ -208,11 +208,11 @@ function trusted(target: EventTarget, type: string): void {
 }
 
 describe('MARK_INSTALL_FN и MARK_CALL_FN (метки в документе фрейма)', () => {
-  const install = new Function(`return (${MARK_INSTALL_FN});`)() as () => void;
-  const call = new Function(`return (${MARK_CALL_FN});`)() as (op: string, arg?: unknown) => unknown;
+  const install = new Function(`return (${MARK_INSTALL_FN});`)() as (n: number) => number;
+  const call = new Function(`return (${MARK_CALL_FN});`)() as (op: string, arg: unknown, n: number) => unknown;
   const marks = (): Marks => (globalThis as unknown as { __parleyAnnotate: Marks }).__parleyAnnotate;
 
-  it('установка ставит скрипт без перехватчиков, повторная его не пересоздаёт; вызов без скрипта — null', async () => {
+  it('установка ставит скрипт без перехватчиков и с номером; повторная не трогает ни его, ни перехват, ни ждущий pick', async () => {
     delete (globalThis as { __parleyAnnotate?: unknown }).__parleyAnnotate;
     const button = document.body.appendChild(document.createElement('button'));
     button.getClientRects = () => [button.getBoundingClientRect()] as unknown as DOMRectList;
@@ -220,23 +220,26 @@ describe('MARK_INSTALL_FN и MARK_CALL_FN (метки в документе фр
     const clicked = vi.fn();
     button.addEventListener('mousedown', clicked);
     const pins = [{ n: 1, key: 'a1' }];
-    expect(call('sync', pins)).toBeNull();
+    expect(call('sync', pins, 7)).toEqual({ kind: 'gone' });
 
-    install();
+    expect(install(7)).toBe(7);
     const installed = marks();
     expect([installed.armed(), installed.waiting()]).toEqual([false, false]);
     trusted(button, 'mousedown');
     expect(clicked).toHaveBeenCalledTimes(1);
 
-    const picking = call('pick') as Promise<unknown>;
+    const picking = call('pick', undefined, 7) as Promise<unknown>;
+    // Повторная установка отвечает номером скрипта и ничего в нём не меняет; чужой номер вызов не исполняет.
+    expect(install(9)).toBe(7);
+    expect(call('cancel', undefined, 9)).toEqual({ kind: 'gone' });
+    expect([installed.armed(), installed.waiting()]).toEqual([true, true]);
     trusted(button, 'mousedown');
     trusted(button, 'mouseup');
     expect(await picking).toMatchObject({ kind: 'element', key: 'a1' });
-    install();
     expect(marks()).toBe(installed);
-    expect([installed.armed(), installed.waiting()]).toEqual([false, false]);
-    expect(call('sync', pins)).toEqual(installed.sync(pins));
-    expect(call('sync', pins)).toEqual([{ n: 1, rect: expect.any(Object) }]);
+    expect(call('sync', pins, 7)).toEqual(installed.sync(pins));
+    expect(call('sync', pins, 7)).toEqual([{ n: 1, rect: expect.any(Object) }]);
+    installed.cancel();
     installed.sync([]);
     button.remove();
   });
