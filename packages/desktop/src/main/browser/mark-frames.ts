@@ -1,8 +1,9 @@
 // packages/desktop/src/main/browser/mark-frames.ts
 /**
  * Метки во фреймах гостя (спека 2026-12-23-browser-annotate-frames-design.md, 3.4, 3.5): записи документов дочерних
- * фреймов со скриптом меток, их взвод со сроком, ожидание метки, подтверждение срока и перерисовка. Метки главного кадра
- * и фреймов сводит в одну `annotate.ts`.
+ * фреймов со скриптом меток, их взвод со сроком, ожидание метки, подтверждение срока и перерисовка; рамка фрейма во
+ * вьюпорте страницы, адрес его документа и данные элемента метки (3.6, 3.7). Метки главного кадра и фреймов сводит в одну
+ * `annotate.ts`, там же доли фрейма переводятся в доли страницы.
  *
  * Режим гостя включён от первого `start` до `cancel` или коммита нового документа главного кадра. Каждый `start` и каждое
  * выключение начинают новый круг ожидания: ответы на ожидания прежнего круга ничего не значат, а всё, что проснулось
@@ -18,11 +19,12 @@
  * заводится.
  */
 import type { WebContents } from 'electron';
-import type { AnnotationPin } from '../../shared/browser-types.js';
+import type { AnnotationPin, Rect } from '../../shared/browser-types.js';
+import { headerUrl } from '../../shared/context-markdown.js';
 import { PICK_LIMITS } from './design-mode.js';
-import { withTimeout } from './element-info.js';
+import { nodeInfo, withTimeout, type ElementInfo } from './element-info.js';
 import type { FrameDoc } from './frame-docs.js';
-import { isRecord } from './guest-data.js';
+import { isRecord, readRect } from './guest-data.js';
 import type { Inspector } from './inspector.js';
 import { MARK_CALL_FN, MARK_INSTALL_FN } from './page-fns.js';
 
@@ -39,6 +41,15 @@ export type MarkInspector = Pick<Inspector, 'send' | 'sendAwait' | 'frames' | 'o
 interface CallAnswer {
   result?: { value?: unknown };
   exceptionDetails?: unknown;
+}
+
+/** Что о принятой метке фрейма знает только CDP. */
+export interface FrameMarkDetails {
+  /** Рамка фрейма во вьюпорте страницы, CSS-пиксели; `null` — узнать не вышло. */
+  rect: Rect | null;
+  /** Адрес документа фрейма без query и hash; пусто — фрейма в списке нет. */
+  url: string;
+  info: ElementInfo;
 }
 
 interface Doc {
@@ -99,8 +110,10 @@ export function createMarkFrames(inspector: MarkInspector): {
   /** Выключить режим и снять перехватчики во всех записанных документах. */
   cancel(id: number): Promise<void>;
   unhover(id: number): void;
-  /** Перерисовать метки фреймов: по документу — его пункты списка и ответ скрипта на них. */
-  sync(id: number, pins: readonly AnnotationPin[]): Promise<Array<{ pins: AnnotationPin[]; raw: unknown }>>;
+  /** Рамка, адрес и данные элемента принятой метки документа `doc`; `key` — ключ скрипта, `null` — у рамки области. */
+  describe(id: number, doc: number, key: string | null): Promise<FrameMarkDetails>;
+  /** Перерисовать метки фреймов: по документу — его пункты списка, ответ скрипта на них и рамка фрейма (`null` — нет). */
+  sync(id: number, pins: readonly AnnotationPin[]): Promise<Array<{ pins: AnnotationPin[]; raw: unknown; rect: Rect | null }>>;
 } {
   const guests = new Map<number, Guest>();
 
@@ -282,6 +295,52 @@ export function createMarkFrames(inspector: MarkInspector): {
     for (const frame of frames) armFrame(guest, round, frame);
   }
 
+  /**
+   * Рамка содержимого `<iframe>` фрейма во вьюпорте страницы (спека фреймов 3.6). В сеансе страницы `DOM.getBoxModel` уже
+   * считает от него; в сеансе другого процесса — от угла корневого фрейма этого сеанса, и его рамка прибавляется.
+   */
+  async function frameRect(id: number, frames: readonly FrameDoc[], frame: FrameDoc | undefined): Promise<Rect | null> {
+    if (frame === undefined) return null;
+    const { frameId, ownerSession } = frame;
+    const owner = await inspector.send<{ backendNodeId?: number }>(id, 'DOM.getFrameOwner', { frameId }, ownerSession);
+    const { model } = await inspector.send<{ model: { content: number[] } }>(id, 'DOM.getBoxModel', { backendNodeId: owner.backendNodeId }, ownerSession);
+    const xs = model.content.filter((_, index) => index % 2 === 0);
+    const ys = model.content.filter((_, index) => index % 2 === 1);
+    const x = Math.min(...xs);
+    const y = Math.min(...ys);
+    const rect = readRect({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y });
+    if (rect === null || ownerSession === null) return rect;
+    const root = frames.find((item) => item.session === ownerSession && item.ownerSession !== ownerSession);
+    const origin = await frameRect(id, frames, root);
+    return origin === null ? null : { ...rect, x: rect.x + origin.x, y: rect.y + origin.y };
+  }
+
+  /** Роль, имя и React элемента метки: узел отдаёт сам скрипт (`target(key)`), а не точка (спека фреймов 3.7). */
+  async function elementOf(guest: Guest, doc: Doc, key: string): Promise<ElementInfo> {
+    const { session, contextId } = doc;
+    const round = guest.round;
+    const live = (): boolean => guest.round === round && guest.docs.get(doc.n) === doc;
+    // Прямой `send`, а не `call`: узел нужен ссылкой, и ответ не узел запись не губит.
+    const { result } = await inspector.send<{ result?: { objectId?: unknown; subtype?: unknown } }>(
+      guest.id,
+      'Runtime.callFunctionOn',
+      { functionDeclaration: MARK_CALL_FN, executionContextId: contextId, arguments: [{ value: 'target' }, { value: key }, { value: doc.n }], returnByValue: false },
+      session,
+    );
+    const objectId = result?.objectId;
+    if (typeof objectId !== 'string') return {};
+    try {
+      // Не узел — и `{ kind: 'gone' }` чужого мира тоже приходит объектом.
+      if (result?.subtype !== 'node' || !live()) return {};
+      const { node } = await inspector.send<{ node?: { backendNodeId?: unknown } }>(guest.id, 'DOM.describeNode', { objectId }, session);
+      if (typeof node?.backendNodeId !== 'number' || !live()) return {};
+      return await nodeInfo(inspector, guest.id, node.backendNodeId, session);
+    } finally {
+      // Без `await`: молчащее освобождение не должно отнимать уже прочитанное по сроку `infoMs`.
+      void inspector.send(guest.id, 'Runtime.releaseObject', { objectId }, session).catch(() => undefined);
+    }
+  }
+
   function off(id: number): void {
     const guest = guests.get(id);
     if (guest === undefined) return;
@@ -354,14 +413,45 @@ export function createMarkFrames(inspector: MarkInspector): {
     unhover(id) {
       for (const doc of docsOf(id)) void call(id, doc, 'unhover');
     },
+    async describe(id, n, key) {
+      const guest = guests.get(id);
+      const doc = guest?.docs.get(n);
+      if (guest === undefined || doc === undefined) return { rect: null, url: '', info: {} };
+      const round = guest.round;
+      let url = '';
+      const place = async (): Promise<Rect | null> => {
+        const frames = await inspector.frames(id);
+        // По `frameId`: после перезагрузки того же фрейма элемент-владелец на месте, и адрес, как правило, тот же.
+        const frame = frames.find((item) => item.frameId === doc.frameId);
+        if (guest.round !== round || frame === undefined) return null;
+        url = headerUrl(frame.url);
+        return frameRect(id, frames, frame);
+      };
+      const [rect, info] = await Promise.all([
+        withTimeout(place(), PICK_LIMITS.scriptMs, null),
+        key === null ? {} : withTimeout(elementOf(guest, doc, key), PICK_LIMITS.infoMs, {}),
+      ]);
+      return { rect, url, info };
+    },
     sync(id, pins) {
+      let listed: Promise<FrameDoc[]> | undefined;
       // Свой список получает каждый документ, и пустой тоже: иначе снятая метка осталась бы нарисованной во фрейме.
       return Promise.all(
         docsOf(id).map(async (doc) => {
           const prefix = `f${doc.n}`;
           const own = pins.filter((pin) => pin.key.startsWith(`${prefix}a`));
-          const raw = await call(id, doc, 'sync', own.map(({ n, key }) => ({ n, key: key.slice(prefix.length) })));
-          return { pins: own, raw };
+          const drawn = call(id, doc, 'sync', own.map(({ n, key }) => ({ n, key: key.slice(prefix.length) })));
+          // Рамка нужна только перевести свои метки; список фреймов — один на перерисовку.
+          const placed =
+            own.length === 0
+              ? null
+              : withTimeout(
+                  (listed ??= inspector.frames(id)).then((frames) => frameRect(id, frames, frames.find((item) => item.frameId === doc.frameId))),
+                  PICK_LIMITS.scriptMs,
+                  null,
+                );
+          const [raw, rect] = await Promise.all([drawn, placed]);
+          return { pins: own, raw, rect };
         }),
       );
     },

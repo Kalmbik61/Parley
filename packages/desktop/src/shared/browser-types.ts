@@ -60,6 +60,8 @@ export interface AnnotationElementTarget {
   react?: ReactComponentInfo[];
   anchor: ViewportFraction;
   viewport: PickViewport;
+  /** Метка во фрейме: адрес его документа без query и hash. У метки главного кадра поля нет. */
+  frame?: string;
 }
 
 /** Рамка области (спека 4.7): прямоугольник в CSS-пикселях документа и до трёх элементов под ней. */
@@ -71,6 +73,8 @@ export interface AnnotationRegionTarget {
   elements: Array<{ selector: string; text: string }>;
   anchor: ViewportFraction;
   viewport: PickViewport;
+  /** Как у метки на элементе; `rect` рамки из фрейма — в координатах его документа. */
+  frame?: string;
 }
 
 export type AnnotationTarget = AnnotationElementTarget | AnnotationRegionTarget;

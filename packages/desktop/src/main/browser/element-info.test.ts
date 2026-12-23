@@ -1,7 +1,7 @@
 // packages/desktop/src/main/browser/element-info.test.ts
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { selectorTail } from '../../shared/css-selector.js';
-import { ELEMENT_INFO_LIMITS, elementInfo, type CdpSender, nodeMatches, withTimeout } from './element-info.js';
+import { ELEMENT_INFO_LIMITS, elementInfo, type CdpSender, nodeInfo, nodeMatches, withTimeout } from './element-info.js';
 import { REACT_INFO_FN } from './react-info.js';
 
 /** Подставной инспектор: ответ по имени метода CDP; Error — отказ; нет ответа — пустой объект. */
@@ -166,6 +166,29 @@ describe('elementInfo: Accessibility у выборов одного гостя �
     expect(first).toEqual({ react: [{ name: 'SaveButton', source: 'src/SaveButton.tsx:12', approx: false }] });
     expect(second).toMatchObject({ role: 'button', name: 'Save' });
     expect(methods(send).filter((method) => method === 'Accessibility.disable')).toHaveLength(2);
+  });
+});
+
+describe('nodeInfo: очередь Accessibility у каждой пары «гость, сеанс»', () => {
+  it('разные сеансы одного гостя друг друга не ждут; один сеанс — по очереди', async () => {
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const enabled: unknown[] = [];
+    const send = vi.fn(async (_id: number, method: string, _params?: unknown, session?: string) => {
+      if (method === 'Accessibility.enable') enabled.push(session);
+      if (method === 'Accessibility.getPartialAXTree' && session === 's-one') await gate;
+      return (ANSWERS as Record<string, unknown>)[method] ?? {};
+    });
+    const inspector = { send } as unknown as CdpSender;
+    const held = nodeInfo(inspector, 7, 42, 's-one');
+    const queued = nodeInfo(inspector, 7, 42, 's-one');
+    await expect(nodeInfo(inspector, 7, 42, 's-two')).resolves.toMatchObject({ role: 'button', name: 'Save' });
+    expect(enabled).toEqual(['s-one', 's-two']);
+    release();
+    await expect(Promise.all([held, queued])).resolves.toMatchObject([{ role: 'button' }, { role: 'button' }]);
+    expect(enabled).toEqual(['s-one', 's-two', 's-one']);
   });
 });
 

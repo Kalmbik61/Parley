@@ -38,6 +38,11 @@ function rawRegion(extra: Record<string, unknown> = {}): Record<string, unknown>
 }
 
 describe('validateAnnotationPick (спека браузера 4.7)', () => {
+  it('поле frame из ответа скрипта отброшено: адрес фрейма даёт только CDP', () => {
+    expect(validateAnnotationPick(rawElement({ frame: 'http://evil/' }))).not.toHaveProperty('frame');
+    expect(validateAnnotationPick(rawRegion({ frame: 'http://evil/' }))).not.toHaveProperty('frame');
+  });
+
   it('метка на элементе: ключевые стили, HTML до 1 КБ с пометкой, точка для CDP', () => {
     expect(validateAnnotationPick(rawElement({ html: 'h'.repeat(5000) }))).toEqual({
       kind: 'element',

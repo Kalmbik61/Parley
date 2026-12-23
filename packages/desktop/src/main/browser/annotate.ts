@@ -7,7 +7,8 @@
  * проверяются здесь (`validateAnnotationPick`).
  *
  * Метки внутри фреймов ставит тот же скрипт, а их документы ведёт `mark-frames.ts`: здесь первая метка из главного кадра
- * или фрейма идёт окну, остальные документы встают на `hold`, а ключи при перерисовке расходятся по документам.
+ * или фрейма идёт окну, остальные документы встают на `hold`, а ключи при перерисовке расходятся по документам. Скрипт
+ * фрейма считает доли от своего вьюпорта: окну они переводятся в доли вьюпорта страницы (спека фреймов 3.6).
  */
 
 import type { InputEvent, NativeImage, WebContents } from 'electron';
@@ -18,6 +19,7 @@ import type {
   AnnotationPosition,
   AnnotationRegionTarget,
   PickViewport,
+  Rect,
   ViewportFraction,
 } from '../../shared/browser-types.js';
 import { CONTEXT_LIMITS } from '../../shared/context-markdown.js';
@@ -39,6 +41,8 @@ const CANCEL_SCRIPT = 'globalThis.__parleyAnnotate?.cancel()';
 const UNHOVER_SCRIPT = 'globalThis.__parleyAnnotate?.unhover()';
 // Метку поставили во фрейме: главный кадр гасит жесты и метку не ждёт.
 const HOLD_SCRIPT = 'globalThis.__parleyAnnotate?.hold()';
+// Вьюпорт страницы: к нему переводятся доли вьюпорта фрейма.
+const PAGE_VIEWPORT_SCRIPT = '({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio })';
 // Перед снимком: подсветка под курсором снята (на снимке ей не место), затем счёт меток.
 const COUNT_SCRIPT = `${UNHOVER_SCRIPT}, globalThis.__parleyAnnotate?.count() ?? 0`;
 
@@ -52,10 +56,28 @@ function readViewport(value: unknown): PickViewport | null {
   return { width, height, dpr };
 }
 
+const clampFraction = (part: number): number => Math.min(Math.max(part, 0), 1);
+
 function readFraction(value: unknown): ViewportFraction | null {
   if (!isRecord(value) || !finite(value.fx) || !finite(value.fy)) return null;
-  const clamp = (part: number): number => Math.min(Math.max(part, 0), 1);
-  return { fx: clamp(value.fx), fy: clamp(value.fy) };
+  return { fx: clampFraction(value.fx), fy: clampFraction(value.fy) };
+}
+
+/** Якорь метки фрейма в долях вьюпорта страницы; рамка фрейма или вьюпорт неизвестны — середина поля. */
+function pageAnchor({ fx, fy }: ViewportFraction, frame: Rect | null, page: PickViewport | null): ViewportFraction {
+  if (frame === null || page === null) return { fx: 0.5, fy: 0.5 };
+  return { fx: clampFraction((frame.x + fx * frame.width) / page.width), fy: clampFraction((frame.y + fy * frame.height) / page.height) };
+}
+
+/** Положение метки фрейма тем же правилом; без рамки — точка в середине поля: метка от этого пропавшей не считается. */
+function pagePosition({ x, y, width, height }: Rect, frame: Rect | null, page: PickViewport | null): Rect {
+  if (frame === null || page === null) return { x: 0.5, y: 0.5, width: 0, height: 0 };
+  return {
+    x: (frame.x + x * frame.width) / page.width,
+    y: (frame.y + y * frame.height) / page.height,
+    width: (width * frame.width) / page.width,
+    height: (height * frame.height) / page.height,
+  };
 }
 
 function readText(value: unknown, limit: number): string | null {
@@ -168,6 +190,8 @@ export function createAnnotate(deps: {
     pending.get(id)?.(null);
     return new Promise((resolve) => {
       let done = false;
+      // Метка фрейма принята, её рамка и данные ещё читаются: ответы главного кадра больше ничего не значат.
+      let taken = false;
       const onNavigation = (details: { isMainFrame: boolean; isSameDocument: boolean }): void => {
         if (details.isMainFrame && !details.isSameDocument) finish(null);
       };
@@ -203,7 +227,8 @@ export function createAnnotate(deps: {
         marks?.stopWaiting(id);
         resolve(result);
       };
-      // Метка фрейма кончает ожидание сразу (`done`): `null` главного кадра от посланного ему `hold` её не отменит.
+      // Метка фрейма выигрывает круг сразу (`taken`): `null` главного кадра от посланного ему `hold`, отказы и поздние метки
+      // её не отменяют. Навигация, падение, `cancel` и новый `start` — отменяют: они кончают ожидание через `finish`.
       const fromFrame = (doc: number, raw: unknown): void => {
         const pick = validateAnnotationPick(raw);
         if (pick === null) {
@@ -211,6 +236,7 @@ export function createAnnotate(deps: {
           return;
         }
         // Первая метка принята: остальным документам, главному в том числе, — `hold`.
+        taken = true;
         marks?.stopWaiting(id, doc);
         if (usable(contents)) void runInMain(contents, HOLD_SCRIPT);
         if (pick.kind === 'edit') {
@@ -218,13 +244,23 @@ export function createAnnotate(deps: {
           return;
         }
         const key = `f${doc}${pick.key}`;
-        if (pick.kind === 'region') {
-          finish({ ...pick, key });
-          return;
-        }
-        // Точка и прокрутка нужны только CDP главного кадра: в окно они не уходят.
-        const { kind, selector, text, html, styles, anchor, viewport } = pick;
-        finish({ kind, key, selector, text, html, styles, anchor, viewport });
+        const viewportRead = usable(contents) ? runInMain(contents, PAGE_VIEWPORT_SCRIPT) : null;
+        void Promise.all([viewportRead, marks?.describe(id, doc, pick.kind === 'element' ? pick.key : null)]).then(([read, details]) => {
+          const page = readViewport(read);
+          const placed = {
+            key,
+            anchor: pageAnchor(pick.anchor, details?.rect ?? null, page),
+            viewport: page ?? pick.viewport,
+            ...(details?.url ? { frame: details.url } : {}),
+          };
+          if (pick.kind === 'region') {
+            finish({ ...pick, ...placed });
+            return;
+          }
+          // Точка и прокрутка нужны только CDP главного кадра: в окно они не уходят.
+          const { kind, selector, text, html, styles } = pick;
+          finish({ kind, selector, text, html, styles, ...placed, ...details?.info });
+        });
       };
       pending.set(id, finish);
       contents.on('did-start-navigation', onNavigation);
@@ -236,7 +272,7 @@ export function createAnnotate(deps: {
       contents
         .executeJavaScriptInIsolatedWorld(PICK_WORLD_ID, [{ code: deps.guestScript }])
         .then(async (raw: unknown) => {
-          if (done) return;
+          if (done || taken) return;
           const pick = validateAnnotationPick(raw);
           // Документам фреймов — `hold` сразу, не дожидаясь роли и React.
           if (pick !== null) marks?.stopWaiting(id, null);
@@ -254,6 +290,7 @@ export function createAnnotate(deps: {
           finish({ ...target, ...info });
         })
         .catch((error: unknown) => {
+          if (taken) return;
           if (!done) console.warn('[parley] annotate script failed', error);
           finish(null);
         });
@@ -293,13 +330,21 @@ export function createAnnotate(deps: {
     if (!usable(contents)) return pins.map(({ n }) => ({ n, rect: null }));
     // Метки без приставки — главному кадру, с приставкой — своему документу (спека фреймов 3.5).
     const own = pins.filter((pin) => !pin.key.startsWith('f'));
-    const [main, frames] = await Promise.all([syncMain(contents, own), marks?.sync(id, pins) ?? []]);
+    const [read, main, frames] = await Promise.all([
+      own.length < pins.length ? runInMain(contents, PAGE_VIEWPORT_SCRIPT) : null,
+      syncMain(contents, own),
+      marks?.sync(id, pins) ?? [],
+    ]);
+    const page = readViewport(read);
     const rects = new Map<string, AnnotationPosition['rect']>();
     const collect = (list: AnnotationPin[], positions: AnnotationPosition[]): void => {
       list.forEach((pin, index) => rects.set(pin.key, positions[index]?.rect ?? null));
     };
     collect(own, main);
-    for (const frame of frames) collect(frame.pins, readPositions(frame.raw, frame.pins));
+    for (const frame of frames) {
+      const positions = readPositions(frame.raw, frame.pins).map(({ n, rect }) => ({ n, rect: rect === null ? null : pagePosition(rect, frame.rect, page) }));
+      collect(frame.pins, positions);
+    }
     // Документа с таким номером больше нет — метка пропала.
     return pins.map(({ n, key }) => ({ n, rect: rects.get(key) ?? null }));
   }

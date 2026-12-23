@@ -7,8 +7,14 @@ import { PICK_LIMITS, PICK_WORLD_ID } from './design-mode.js';
 import { createFrameDocs, type FrameDoc } from './frame-docs.js';
 import { PASS_MS } from './mark-frames.js';
 import { MARK_CALL_FN, MARK_INSTALL_FN } from './page-fns.js';
+import { headerUrl } from '../../shared/context-markdown.js';
+import { REACT_INFO_FN } from './react-info.js';
 
 const VIEWPORT = { width: 300, height: 200, dpr: 2 };
+const PAGE_VIEWPORT_CODE = '({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio })';
+
+/** Квад `content` из `DOM.getBoxModel` по прямоугольнику. */
+const quad = (x: number, y: number, width: number, height: number): number[] => [x, y, x + width, y, x + width, y + height, x, y + height];
 const NOW = 1_000_000;
 
 function frame(frameId: string, extra: Partial<FrameDoc> = {}): FrameDoc {
@@ -83,7 +89,29 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
     const number = (params.arguments as Array<{ value?: unknown }>)[2]?.value;
     return scripts.get(contexts.get(params.executionContextId as number) ?? '') === number;
   };
-  const answers: { sync: (call: ScriptCall) => unknown; hang: Set<string>; install: object } = { sync: () => null, hang: new Set(), install: {} };
+  /** `box` — квад владельца по `frameId` и сеансу; по умолчанию весь вьюпорт страницы: доли фрейма равны долям страницы. */
+  const answers: {
+    sync: (call: ScriptCall) => unknown;
+    hang: Set<string>;
+    install: object;
+    target: unknown;
+    box: (frameId: string, session: string | null) => unknown;
+    page: unknown;
+    /** Прочие команды CDP (данные элемента) по имени метода. */
+    cdp: Record<string, unknown>;
+  } = {
+    sync: () => null,
+    hang: new Set(),
+    install: {},
+    target: { result: { type: 'object', subtype: 'null', value: null } },
+    box: () => quad(0, 0, VIEWPORT.width, VIEWPORT.height),
+    page: VIEWPORT,
+    cdp: {},
+  };
+  /** Вызовы `target` (узел ссылкой) — отдельно от служебных. */
+  const targets: Array<ScriptCall & { params: Record<string, unknown> }> = [];
+  /** Номер узла-владельца — по порядку вызовов `DOM.getFrameOwner`. */
+  const owners: string[] = [];
 
   const passGate = async (step: Step): Promise<void> => {
     const gate = gates.get(step);
@@ -110,7 +138,15 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
       await passGate('world');
       return { executionContextId: context };
     }
-    if (method !== 'Runtime.callFunctionOn') return {};
+    if (method === 'DOM.getFrameOwner') return { backendNodeId: owners.push(String(params.frameId)) };
+    if (method === 'DOM.getBoxModel') {
+      const content = answers.box(owners[(params.backendNodeId as number) - 1] ?? '?', session);
+      if (content instanceof Error) throw content;
+      return { model: { content: await content } };
+    }
+    if (method !== 'Runtime.callFunctionOn') return answers.cdp[method] ?? {};
+    // Функция на объекте страницы (`REACT_INFO_FN`), а не скрипт меток в мире.
+    if (params.objectId !== undefined) return answers.cdp[method] ?? {};
     const name = nameOf(params.executionContextId);
     if (params.functionDeclaration === MARK_INSTALL_FN) {
       installs.push({ frame: name, session });
@@ -125,6 +161,10 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
     expect(params.functionDeclaration).toBe(MARK_CALL_FN);
     const [op, arg] = params.arguments as Array<{ value?: unknown }>;
     const call: ScriptCall = { frame: name, op: String(op?.value), arg: arg?.value, session };
+    if (call.op === 'target') {
+      targets.push({ ...call, params });
+      return answers.target;
+    }
     calls.push(call);
     if (answers.hang.has(name)) return new Promise<never>(() => undefined);
     if (!here(params)) return { result: { value: { kind: 'gone' } } };
@@ -157,7 +197,7 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
       expect(world).toBe(PICK_WORLD_ID);
       const code = sources[0]?.code ?? '';
       codes.push(code);
-      if (code !== 'GUEST_SCRIPT') return Promise.resolve(code.includes('.sync(') ? mainSync : undefined);
+      if (code !== 'GUEST_SCRIPT') return Promise.resolve(code.includes('.sync(') ? mainSync : code === PAGE_VIEWPORT_CODE ? answers.page : undefined);
       const entry = deferred();
       main.push(entry);
       return entry.promise;
@@ -188,6 +228,7 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
     worlds,
     installs,
     calls,
+    targets,
     picks,
     answers,
     flush,
@@ -312,6 +353,7 @@ describe('одна метка из многих документов', () => {
       styles: {},
       anchor: { fx: 0.5, fy: 0.5 },
       viewport: VIEWPORT,
+      frame: 'http://localhost/one',
     });
     expect(t.mainHolds()).toBe(1);
     expect(t.ops('two')).toEqual([{ frame: 'two', op: 'hold', arg: NOW + PICK_LIMITS.leaseMs, session: 's-two' }]);
@@ -1320,5 +1362,282 @@ describe('смена документов фреймов (спека фрейм�
     expect(t.picks).toHaveLength(2);
     await t.answer(t.pickOf('one'), rawMark({ key: 'a2' }));
     expect(state.value).toMatchObject({ key: 'f1a2' });
+  });
+});
+
+describe('рамка фрейма (спека фреймов 3.6)', () => {
+  const PAGE = { width: 800, height: 600, dpr: 2 };
+  const whole = { x: 0, y: 0, width: 1, height: 1 };
+  const owners = (t: ReturnType<typeof setup>): unknown[][] =>
+    t.send.mock.calls.filter((call) => call[1] === 'DOM.getFrameOwner' || call[1] === 'DOM.getBoxModel').map((call) => [call[1], call[3]]);
+  /** Где на странице рамка фрейма: положение метки во весь его вьюпорт, обратно в пиксели. */
+  const placeOf = async (t: ReturnType<typeof setup>, n: number): Promise<unknown> => {
+    t.answers.sync = () => [{ n: 1, rect: whole }];
+    const [position] = await t.annotate.sync(7, [{ n: 1, key: `f${n}a1` }]);
+    const rect = position?.rect;
+    if (!rect) return null;
+    return [rect.x * PAGE.width, rect.y * PAGE.height, rect.width * PAGE.width, rect.height * PAGE.height].map(Math.round);
+  };
+
+  it('фрейм сеанса страницы и фрейм другого процесса в странице: владелец и box model — в сеансе страницы', async () => {
+    const t = setup([frame('one', { session: null }), frame('two')]);
+    t.answers.page = PAGE;
+    t.answers.box = (id) => (id === 'one' ? quad(10, 20, 100, 50) : quad(100, 300, 300, 200));
+    await t.start();
+    await t.answer(t.pickOf('two'), rawMark());
+    expect(await placeOf(t, 1)).toEqual([10, 20, 100, 50]);
+    expect(await placeOf(t, 2)).toEqual([100, 300, 300, 200]);
+    expect(owners(t).map((call) => call[1])).toEqual(owners(t).map(() => null));
+    expect(t.send).toHaveBeenCalledWith(7, 'DOM.getFrameOwner', { frameId: 'two' }, null);
+  });
+
+  it('фрейм внутри фрейма другого процесса: рамка владельца в том сеансе плюс угол корневого фрейма сеанса, по всей цепочке', async () => {
+    const t = setup([
+      frame('outer'),
+      frame('same', { session: 's-outer', ownerSession: 's-outer' }),
+      frame('deep', { ownerSession: 's-outer' }),
+      frame('deepest', { ownerSession: 's-deep' }),
+    ]);
+    t.answers.page = PAGE;
+    const boxes: Record<string, number[]> = { outer: quad(100, 100, 500, 400), same: quad(10, 20, 100, 50), deep: quad(30, 40, 200, 100), deepest: quad(5, 6, 20, 10) };
+    t.answers.box = (id) => boxes[id];
+    await t.start();
+    await t.answer(t.pickOf('outer'), rawMark());
+    expect(await placeOf(t, 2)).toEqual([110, 120, 100, 50]);
+    expect(await placeOf(t, 3)).toEqual([130, 140, 200, 100]);
+    expect(await placeOf(t, 4)).toEqual([135, 146, 20, 10]);
+    t.send.mockClear();
+    await placeOf(t, 4);
+    expect(owners(t)).toEqual([
+      ['DOM.getFrameOwner', 's-deep'],
+      ['DOM.getBoxModel', 's-deep'],
+      ['DOM.getFrameOwner', 's-outer'],
+      ['DOM.getBoxModel', 's-outer'],
+      ['DOM.getFrameOwner', null],
+      ['DOM.getBoxModel', null],
+    ]);
+  });
+
+  it('якорь: доли фрейма в доли страницы, viewport метки — вьюпорт страницы', async () => {
+    const t = setup([frame('one')]);
+    t.answers.page = PAGE;
+    t.answers.box = () => quad(100, 300, 300, 200);
+    const state = await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    const { anchor, viewport } = state.value as { anchor: { fx: number; fy: number }; viewport: unknown };
+    expect(anchor.fx).toBeCloseTo(0.3125, 4);
+    expect(anchor.fy).toBeCloseTo(0.6667, 4);
+    expect(viewport).toEqual(PAGE);
+  });
+
+  it('якорь за пределами страницы прижат к 0…1', async () => {
+    const t = setup([frame('one')]);
+    t.answers.page = PAGE;
+    t.answers.box = () => quad(700, -500, 300, 200);
+    const state = await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ anchor: { fx: 1, fy: 0 } });
+  });
+
+  it('положения sync переведены тем же правилом, с шириной и высотой; пропавший элемент остаётся rect null', async () => {
+    const t = setup([frame('one')]);
+    t.answers.page = PAGE;
+    t.answers.box = () => quad(100, 300, 300, 200);
+    await t.start();
+    t.answers.sync = () => [{ n: 1, rect: { x: 0.5, y: 0.5, width: 0.4, height: 0.3 } }, { n: 2, rect: null }];
+    const [first, second] = await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }, { n: 2, key: 'f1a2' }]);
+    expect(first?.rect?.x).toBeCloseTo((100 + 150) / 800);
+    expect(first?.rect?.y).toBeCloseTo((300 + 100) / 600);
+    expect(first?.rect?.width).toBeCloseTo(120 / 800);
+    expect(first?.rect?.height).toBeCloseTo(60 / 600);
+    expect(second).toEqual({ n: 2, rect: null });
+  });
+
+  it.each([
+    ['отказ', () => new Error('Could not compute box model.'), 0],
+    ['срок', () => new Promise(() => undefined), PICK_LIMITS.scriptMs],
+  ])('рамка не получена (%s): якорь (0.5, 0.5), положение — точка нулевого размера в середине, rect не null', async (_name, box, wait) => {
+    const t = setup([frame('one')]);
+    t.answers.page = PAGE;
+    t.answers.box = box;
+    const state = await t.start();
+    await t.answer(t.pickOf('one'), rawMark({ anchor: { fx: 0.1, fy: 0.9 } }));
+    await vi.advanceTimersByTimeAsync(wait);
+    expect(state.value).toMatchObject({ key: 'f1a1', anchor: { fx: 0.5, fy: 0.5 }, viewport: PAGE, frame: 'http://localhost/one' });
+    t.answers.sync = () => [{ n: 1, rect: whole }];
+    const positions = t.annotate.sync(7, [{ n: 1, key: 'f1a1' }]);
+    await vi.advanceTimersByTimeAsync(wait);
+    expect(await positions).toEqual([{ n: 1, rect: { x: 0.5, y: 0.5, width: 0, height: 0 } }]);
+  });
+});
+
+describe('метка фрейма выиграла круг: рамка и данные ещё читаются', () => {
+  async function reading() {
+    const t = setup();
+    const box = deferred();
+    t.answers.box = () => box.promise;
+    const state = await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.settled).toBe(false);
+    const finishReading = async (): Promise<void> => {
+      box.resolve(quad(0, 0, VIEWPORT.width, VIEWPORT.height));
+      await t.flush();
+    };
+    return { t, state, finishReading };
+  }
+
+  it('null главного кадра после hold, отказ и поздняя метка второго документа её не отменяют', async () => {
+    const { t, state, finishReading } = await reading();
+    t.main[0]?.resolve(null);
+    await t.answer(t.pickOf('two'), rawMark({ key: 'a9' }));
+    expect(state.settled).toBe(false);
+    await finishReading();
+    expect(state.value).toMatchObject({ key: 'f1a1' });
+  });
+
+  it('отказ скрипта главного кадра её не отменяет', async () => {
+    const { t, state, finishReading } = await reading();
+    t.main[0]?.reject(new Error('main frame script failed'));
+    await t.flush();
+    await finishReading();
+    expect(state.value).toMatchObject({ key: 'f1a1' });
+  });
+
+  it.each([
+    ['cancel', (t: ReturnType<typeof setup>) => void t.annotate.cancel(7)],
+    ['коммит нового документа главного кадра', commit],
+    ['новый start', (t: ReturnType<typeof setup>) => void t.annotate.start(7)],
+  ])('%s посреди чтения — start отвечает null', async (_name, stop) => {
+    const { t, state, finishReading } = await reading();
+    stop(t);
+    await t.flush();
+    expect(state).toEqual({ settled: true, value: null });
+    await finishReading();
+    expect(state.value).toBeNull();
+  });
+
+  it('документ фрейма сменился посреди чтения: метка с ключом прежнего документа и frame по frameId, не null, режим включён', async () => {
+    const { t, state, finishReading } = await reading();
+    t.navigate('one', 'l-new');
+    t.setDocs([frame('one', { loaderId: 'l-new' }), frame('two')]);
+    t.signal();
+    await t.pass();
+    expect(t.installs).toHaveLength(3);
+    expect(state.settled).toBe(false);
+    await finishReading();
+    expect(state.value).toMatchObject({ key: 'f1a1', frame: 'http://localhost/one' });
+    expect(t.listeners.size).toBe(1);
+    expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual([{ n: 1, rect: null }]);
+  });
+});
+
+describe('данные элемента метки фрейма (спека фреймов 3.7)', () => {
+  const NODE = { result: { type: 'object', subtype: 'node', objectId: 'node-1' } };
+  const CDP = {
+    'DOM.describeNode': { node: { backendNodeId: 42 } },
+    'Accessibility.getPartialAXTree': { nodes: [{ backendDOMNodeId: 42, role: { value: 'button' }, name: { value: 'Go' } }] },
+    'DOM.resolveNode': { object: { objectId: 'page-1' } },
+    'Runtime.callFunctionOn': { result: { value: [{ name: 'GoButton', source: 'src/Go.tsx:1', approx: false }] } },
+  };
+  const released = (t: ReturnType<typeof setup>): unknown[][] =>
+    t.send.mock.calls.filter((call) => call[1] === 'Runtime.releaseObject').map((call) => [(call[2] as { objectId: string }).objectId, call[3]]);
+  const marked = async (answers: { target?: unknown; cdp?: Record<string, unknown> }) => {
+    const t = setup([frame('one')]);
+    t.answers.target = answers.target ?? NODE;
+    t.answers.cdp = answers.cdp ?? CDP;
+    const state = await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    return { t, state };
+  };
+
+  it('target ссылкой с номером документа, describeNode, роль, имя и React — в сеансе документа; объекты отпущены', async () => {
+    const { t, state } = await marked({});
+    expect(state.value).toMatchObject({ role: 'button', name: 'Go', react: [{ name: 'GoButton', source: 'src/Go.tsx:1', approx: false }] });
+    expect(t.targets).toHaveLength(1);
+    expect(t.targets[0]?.session).toBe('s-one');
+    expect(t.targets[0]?.params).toMatchObject({ functionDeclaration: MARK_CALL_FN, arguments: [{ value: 'target' }, { value: 'a1' }, { value: 1 }], returnByValue: false });
+    expect(t.send).toHaveBeenCalledWith(7, 'DOM.describeNode', { objectId: 'node-1' }, 's-one');
+    expect(t.send).toHaveBeenCalledWith(7, 'Accessibility.getPartialAXTree', { backendNodeId: 42, fetchRelatives: false }, 's-one');
+    expect(t.send).toHaveBeenCalledWith(7, 'DOM.resolveNode', { backendNodeId: 42 }, 's-one');
+    expect(t.send).toHaveBeenCalledWith(7, 'Runtime.callFunctionOn', { objectId: 'page-1', functionDeclaration: REACT_INFO_FN, returnByValue: true }, 's-one');
+    expect(released(t)).toEqual(expect.arrayContaining([['node-1', 's-one'], ['page-1', 's-one']]));
+  });
+
+  it('ответ не узел (gone от мира без скрипта): данных элемента нет, объект отпущен, запись не тронута', async () => {
+    const { t, state } = await marked({ target: { result: { type: 'object', objectId: 'gone-1' } } });
+    expect(state.value).toMatchObject({ key: 'f1a1', selector: 'button#go' });
+    expect(state.value).not.toHaveProperty('role');
+    expect(state.value).not.toHaveProperty('react');
+    expect(t.send.mock.calls.map((call) => call[1])).not.toContain('DOM.describeNode');
+    expect(released(t)).toEqual([['gone-1', 's-one']]);
+    t.signal();
+    await t.pass();
+    expect(t.installs).toHaveLength(1);
+    await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }]);
+    expect(t.ops('one', 'sync').map((call) => call.arg)).toEqual([[{ n: 1, key: 'a1' }]]);
+  });
+
+  it('не уложились в infoMs: метка уходит без роли и React', async () => {
+    const { state } = await marked({ cdp: { ...CDP, 'Accessibility.getPartialAXTree': new Promise(() => undefined) } });
+    await vi.advanceTimersByTimeAsync(PICK_LIMITS.infoMs - 1);
+    expect(state.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.value).toMatchObject({ key: 'f1a1' });
+    expect(state.value).not.toHaveProperty('role');
+    expect(state.value).not.toHaveProperty('react');
+  });
+
+  it('рамка области: target не зовётся, frame есть, rect — как прислал скрипт', async () => {
+    const t = setup([frame('one')]);
+    t.answers.page = { width: 800, height: 600, dpr: 2 };
+    const state = await t.start();
+    const rect = { x: 1, y: 2, width: 3, height: 4 };
+    await t.answer(t.pickOf('one'), { kind: 'region', key: 'a1', rect, elements: [], anchor: { fx: 0, fy: 0 }, viewport: VIEWPORT, frame: 'http://evil/' });
+    expect(state.value).toMatchObject({ kind: 'region', key: 'f1a1', rect, frame: 'http://localhost/one' });
+    expect(t.targets).toEqual([]);
+  });
+});
+
+describe('адрес фрейма метки (спека фреймов 3.7)', () => {
+  const addressAt = async (url: string): Promise<unknown> => {
+    const t = setup([frame('one', { url: 'http://localhost:1/before' })]);
+    const state = await t.start();
+    // Адрес сменился после взвода (`history.pushState`): документ тот же.
+    t.setDocs([frame('one', { url })]);
+    await t.answer(t.pickOf('one'), rawMark());
+    return (state.value as { frame?: string }).frame;
+  };
+
+  it('берётся из свежего списка в момент метки, без query и hash', async () => {
+    await expect(addressAt('http://localhost:1/app/index.html?token=1#tgWebAppData=x')).resolves.toBe('http://localhost:1/app/index.html');
+  });
+
+  it('фрейм ищется по frameId: в свежем списке уже другой loaderId и сеанс — frame есть', async () => {
+    const t = setup([frame('one')]);
+    const state = await t.start();
+    t.setDocs([frame('one', { loaderId: 'l-new', session: 's-new', url: 'http://localhost:1/reloaded' })]);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ key: 'f1a1', frame: 'http://localhost:1/reloaded' });
+  });
+
+  it('длиннее предела — обрезан, как адрес шапки файла', async () => {
+    const url = `http://localhost:1/${'p'.repeat(1000)}`;
+    const address = await addressAt(url);
+    expect(address).toBe(headerUrl(url));
+    expect((address as string).length).toBeLessThan(url.length);
+  });
+
+  it('фрейма с тем же frameId в списке нет — поля frame нет; у метки главного кадра его нет тоже', async () => {
+    const t = setup([frame('one')]);
+    const framed = await t.start();
+    t.setDocs([]);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(framed.value).toMatchObject({ key: 'f1a1' });
+    expect(framed.value).not.toHaveProperty('frame');
+    const own = await t.start();
+    t.main.at(-1)?.resolve(rawMark({ frame: 'http://evil/' }));
+    await t.flush();
+    expect(own.value).toMatchObject({ key: 'a1' });
+    expect(own.value).not.toHaveProperty('frame');
   });
 });
