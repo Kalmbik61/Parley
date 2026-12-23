@@ -105,6 +105,12 @@ describe('parseAnnotationPins', () => {
     expect(parseAnnotationPins('x')).toBeNull();
   });
 
+  it('ключ метки фрейма — f<номер документа> и ключ скрипта', () => {
+    expect(parseAnnotationPins([{ n: 1, key: 'f12a3' }, { n: 2, key: 'a3' }])).toEqual([{ n: 1, key: 'f12a3' }, { n: 2, key: 'a3' }]);
+    for (const key of ['f12', 'fa3', 'f1a', 'g1a3', 'f1234567890a1']) expect(parseAnnotationPins([{ n: 1, key }]), key).toBeNull();
+    expect(parseAnnotationPins([{ n: 1, key: 'f1a1' }, { n: 2, key: 'f1a1' }])).toBeNull();
+  });
+
   it('ключ не повторяется: повтор — метки двух документов в одном списке; номера не обязаны идти подряд', () => {
     expect(parseAnnotationPins([{ n: 1, key: 'a1' }, { n: 2, key: 'a1' }])).toBeNull();
     expect(parseAnnotationPins([{ n: 2, key: 'a1' }, { n: 3, key: 'a2' }])).toEqual([{ n: 2, key: 'a1' }, { n: 3, key: 'a2' }]);

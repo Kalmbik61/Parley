@@ -5,6 +5,9 @@
  * документа), перерисовка меток по лотку окна и снимок видимой части страницы с номерами (этап 0, 0.7: снимок всей
  * страницы двоит фиксированный заголовок и теряет метки). Всё, что вернул скрипт, — данные страницы: форма и длины
  * проверяются здесь (`validateAnnotationPick`).
+ *
+ * Метки внутри фреймов ставит тот же скрипт, а их документы ведёт `mark-frames.ts`: здесь первая метка из главного кадра
+ * или фрейма идёт окну, остальные документы встают на `hold`, а ключи при перерисовке расходятся по документам.
  */
 
 import type { InputEvent, NativeImage, WebContents } from 'electron';
@@ -22,15 +25,20 @@ import { S } from '../../shared/strings.js';
 import { PICK_LIMITS, PICK_WORLD_ID } from './design-mode.js';
 import { elementInfo, withTimeout, type CdpSender, type ElementInfo } from './element-info.js';
 import { cutCodePoints, documentPoint, finite, isRecord, readPoint, readRect, type Point } from './guest-data.js';
+import { createMarkFrames, type MarkInspector } from './mark-frames.js';
 
 /** Ключевые стили метки на элементе (спека 4.7) — тот же список, что у `guest-annotate.js`. */
 const ANNOTATION_STYLE_KEYS = new Set(['display', 'position', 'width', 'height', 'margin', 'padding', 'color', 'background-color', 'font-size', 'font-weight']);
 /** Ключ цели в мире скрипта: `a` и номер. Метки уходят в код скрипта JSON-ом — ключ только такой. */
 const PIN_KEY = /^a\d{1,6}$/;
+/** Ключ на границе окна: у метки фрейма перед ключом скрипта `f` и номер документа (спека фреймов 3.5). */
+const WINDOW_KEY = /^(?:f\d{1,9})?a\d{1,6}$/;
 /** До трёх элементов под рамкой (спека 4.7). */
 const MAX_UNDER = 3;
 const CANCEL_SCRIPT = 'globalThis.__parleyAnnotate?.cancel()';
 const UNHOVER_SCRIPT = 'globalThis.__parleyAnnotate?.unhover()';
+// Метку поставили во фрейме: главный кадр гасит жесты и метку не ждёт.
+const HOLD_SCRIPT = 'globalThis.__parleyAnnotate?.hold()';
 // Перед снимком: подсветка под курсором снята (на снимке ей не место), затем счёт меток.
 const COUNT_SCRIPT = `${UNHOVER_SCRIPT}, globalThis.__parleyAnnotate?.count() ?? 0`;
 
@@ -100,15 +108,15 @@ export function validateAnnotationPick(raw: unknown): ValidAnnotationPick | null
 }
 
 /**
- * Метки окна для `sync`: до 20, номер 1…20, ключ `a<число>` без повторов; иначе null — канал ответит `bad_request`.
- * Ключ уникален лишь в пределах документа: повтор значит, что в список попали метки двух документов.
+ * Метки окна для `sync`: до 20, номер 1…20, ключ `a<число>` или `f<число>a<число>` без повторов; иначе null — канал
+ * ответит `bad_request`. Ключ уникален лишь в пределах документа: повтор значит, что в список попали метки двух документов.
  */
 export function parseAnnotationPins(value: unknown): AnnotationPin[] | null {
   if (!Array.isArray(value) || value.length > CONTEXT_LIMITS.annotations) return null;
   const pins: AnnotationPin[] = [];
   const keys = new Set<string>();
   for (const item of value) {
-    if (!isRecord(item) || !isPinNumber(item.n) || typeof item.key !== 'string' || !PIN_KEY.test(item.key) || keys.has(item.key)) return null;
+    if (!isRecord(item) || !isPinNumber(item.n) || typeof item.key !== 'string' || !WINDOW_KEY.test(item.key) || keys.has(item.key)) return null;
     keys.add(item.key);
     pins.push({ n: item.n, key: item.key });
   }
@@ -135,7 +143,8 @@ export function createAnnotate(deps: {
   fromId(id: number): WebContents | null;
   saveImage(png: Buffer): Promise<string | null>;
   guestScript: string;
-  inspector: CdpSender;
+  /** Без `frames` и `sendAwait` метки ставит только главный кадр. */
+  inspector: CdpSender & Partial<MarkInspector>;
 }): {
   start(id: number): Promise<AnnotationPick | null>;
   cancel(id: number): Promise<void>;
@@ -144,6 +153,13 @@ export function createAnnotate(deps: {
 } {
   // Незавершённая метка гостя: навигация, падение или закрытие страницы оставили бы промис скрипта без ответа.
   const pending = new Map<number, (result: AnnotationPick | null) => void>();
+  const hasFrames = (inspector: CdpSender & Partial<MarkInspector>): inspector is MarkInspector => inspector.frames !== undefined && inspector.sendAwait !== undefined;
+  const marks = hasFrames(deps.inspector) ? createMarkFrames(deps.inspector) : null;
+
+  /** Служебный скрипт главного кадра: отказ и молчание дольше `scriptMs` не важны. */
+  function runInMain(contents: WebContents, code: string): Promise<unknown> {
+    return withTimeout<unknown>(contents.executeJavaScriptInIsolatedWorld(PICK_WORLD_ID, [{ code }]), PICK_LIMITS.scriptMs, undefined);
+  }
 
   function start(id: number): Promise<AnnotationPick | null> {
     const contents = deps.fromId(id);
@@ -164,7 +180,8 @@ export function createAnnotate(deps: {
       const unhover = (): void => {
         if (!over || !usable(contents)) return;
         over = false;
-        void withTimeout<unknown>(contents.executeJavaScriptInIsolatedWorld(PICK_WORLD_ID, [{ code: UNHOVER_SCRIPT }]), PICK_LIMITS.scriptMs, undefined);
+        void runInMain(contents, UNHOVER_SCRIPT);
+        marks?.unhover(id);
       };
       const onGuestInput = (_event: unknown, input: InputEvent): void => {
         if (input.type === 'mouseMove') over = true;
@@ -182,7 +199,31 @@ export function createAnnotate(deps: {
         contents.off('input-event', onGuestInput);
         host?.off('input-event', onHostInput);
         if (pending.get(id) === finish) pending.delete(id);
+        marks?.stopWaiting(id);
         resolve(result);
+      };
+      // Метка фрейма кончает ожидание сразу (`done`): `null` главного кадра от посланного ему `hold` её не отменит.
+      const fromFrame = (doc: number, raw: unknown): void => {
+        const pick = validateAnnotationPick(raw);
+        if (pick === null) {
+          finish(null);
+          return;
+        }
+        // Первая метка принята: остальным документам, главному в том числе, — `hold`.
+        marks?.stopWaiting(id, doc);
+        if (usable(contents)) void runInMain(contents, HOLD_SCRIPT);
+        if (pick.kind === 'edit') {
+          finish(pick);
+          return;
+        }
+        const key = `f${doc}${pick.key}`;
+        if (pick.kind === 'region') {
+          finish({ ...pick, key });
+          return;
+        }
+        // Точка и прокрутка нужны только CDP главного кадра: в окно они не уходят.
+        const { kind, selector, text, html, styles, anchor, viewport } = pick;
+        finish({ kind, key, selector, text, html, styles, anchor, viewport });
       };
       pending.set(id, finish);
       contents.on('did-start-navigation', onNavigation);
@@ -196,6 +237,8 @@ export function createAnnotate(deps: {
         .then(async (raw: unknown) => {
           if (done) return;
           const pick = validateAnnotationPick(raw);
+          // Документам фреймов — `hold` сразу, не дожидаясь роли и React.
+          if (pick !== null) marks?.stopWaiting(id, null);
           if (pick === null || pick.kind !== 'element') {
             finish(pick);
             return;
@@ -213,22 +256,23 @@ export function createAnnotate(deps: {
           if (!done) console.warn('[parley] annotate script failed', error);
           finish(null);
         });
+      marks?.start(contents, fromFrame);
     });
   }
 
   async function cancel(id: number): Promise<void> {
     pending.get(id)?.(null);
     const contents = deps.fromId(id);
-    if (!usable(contents)) return;
+    if (!usable(contents)) {
+      marks?.off(id);
+      return;
+    }
     // Отказ и молчание страницы одинаково не важны: замёрзшую не ждём дольше `scriptMs` — вызов уже ушёл в неё и
     // сработает, когда она оживёт.
-    await withTimeout<unknown>(contents.executeJavaScriptInIsolatedWorld(PICK_WORLD_ID, [{ code: CANCEL_SCRIPT }]), PICK_LIMITS.scriptMs, undefined);
+    await Promise.all([runInMain(contents, CANCEL_SCRIPT), marks?.cancel(id)]);
   }
 
-  async function sync(id: number, pins: AnnotationPin[]): Promise<AnnotationPosition[]> {
-    const gone = pins.map(({ n }) => ({ n, rect: null }));
-    const contents = deps.fromId(id);
-    if (!usable(contents)) return gone;
+  async function syncMain(contents: WebContents, pins: AnnotationPin[]): Promise<AnnotationPosition[]> {
     try {
       // Метки проверены parseAnnotationPins: номер и ключ `a<число>` — JSON в коде скрипта безопасен. Страница не
       // ответила за `scriptMs` (замёрзла) — null: все метки пропали, как при отказе.
@@ -239,8 +283,24 @@ export function createAnnotate(deps: {
       );
       return readPositions(raw, pins);
     } catch {
-      return gone;
+      return readPositions(null, pins);
     }
+  }
+
+  async function sync(id: number, pins: AnnotationPin[]): Promise<AnnotationPosition[]> {
+    const contents = deps.fromId(id);
+    if (!usable(contents)) return pins.map(({ n }) => ({ n, rect: null }));
+    // Метки без приставки — главному кадру, с приставкой — своему документу (спека фреймов 3.5).
+    const own = pins.filter((pin) => !pin.key.startsWith('f'));
+    const [main, frames] = await Promise.all([syncMain(contents, own), marks?.sync(id, pins) ?? []]);
+    const rects = new Map<string, AnnotationPosition['rect']>();
+    const collect = (list: AnnotationPin[], positions: AnnotationPosition[]): void => {
+      list.forEach((pin, index) => rects.set(pin.key, positions[index]?.rect ?? null));
+    };
+    collect(own, main);
+    for (const frame of frames) collect(frame.pins, readPositions(frame.raw, frame.pins));
+    // Документа с таким номером больше нет — метка пропала.
+    return pins.map(({ n, key }) => ({ n, rect: rects.get(key) ?? null }));
   }
 
   async function capture(id: number): Promise<{ path: string | null }> {
