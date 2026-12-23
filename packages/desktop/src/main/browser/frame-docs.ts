@@ -69,6 +69,11 @@ export function createFrameDocs(deps: {
   const sessions = new Map<string, Session>();
   const pagePending = new Set<(error: Error) => void>();
   const listeners = new Set<() => void>();
+  /**
+   * Последнее удачное дерево сеанса (`null` — страницы): его отдаёт сеанс, молчащий дольше срока команды. Запись — эпоха
+   * кэша: стирание убирает её целиком, и ответ на запрос, ушедший раньше, пишет уже мимо кэша.
+   */
+  const lastTrees = new Map<string | null, { tree?: FrameTree | undefined }>();
   let autoAttach: Promise<unknown> | null = null;
 
   const gone = (): Error => new Error('The frame session is gone.');
@@ -87,6 +92,7 @@ export function createFrameDocs(deps: {
     const session = sessions.get(id);
     if (session === undefined) return;
     sessions.delete(id);
+    lastTrees.delete(id);
     for (const reject of session.pending) reject(gone());
     // О вложенных событий может не быть: при перезагрузке страницы приходит только верхний (спайк, вопрос 7).
     for (const [child, record] of sessions) if (record.parent === id) drop(child);
@@ -96,6 +102,7 @@ export function createFrameDocs(deps: {
     for (const id of sessions.keys()) drop(id);
     for (const reject of pagePending) reject(gone());
     pagePending.clear();
+    lastTrees.delete(null);
   }
 
   function inSession<T>(id: string | null, run: () => Promise<T>): Promise<T> {
@@ -138,12 +145,20 @@ export function createFrameDocs(deps: {
     }
     const ids = [null, ...sessions.keys()];
     const trees = await Promise.all(
-      ids.map((id) =>
-        command(id, 'Page.getFrameTree', {}).then(
-          (result) => (result as { frameTree?: FrameTree }).frameTree,
-          () => undefined,
-        ),
-      ),
+      ids.map((id) => {
+        // До запроса: стирание, пока идёт ответ, оставит эту запись вне кэша.
+        const cache = lastTrees.get(id) ?? {};
+        lastTrees.set(id, cache);
+        return command(id, 'Page.getFrameTree', {}).then(
+          (result) => (cache.tree = (result as { frameTree?: FrameTree }).frameTree),
+          // Молчание застывшего фрейма — не его пропажа; прочий отказ — дерева нет: прежний `loaderId` выдал бы чужой мир
+          // за свой. Текст срока — из `command` инспектора.
+          (error: unknown) => {
+            if (!String(error).includes('CDP command timed out')) lastTrees.delete(id);
+            return lastTrees.get(id)?.tree;
+          },
+        );
+      }),
     );
     const main = trees[0]?.frame?.id;
     if (main === undefined) return [];
@@ -206,6 +221,8 @@ export function createFrameDocs(deps: {
       } else if (method !== 'Page.frameDetached') {
         return;
       }
+      // Фреймы сеанса сменились: прежнее дерево молчанием уже не оправдать.
+      lastTrees.delete(from);
       changed();
     },
     reset() {

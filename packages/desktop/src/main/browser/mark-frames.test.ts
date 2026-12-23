@@ -4,7 +4,8 @@ import type { WebContents } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAnnotate } from './annotate.js';
 import { PICK_LIMITS, PICK_WORLD_ID } from './design-mode.js';
-import type { FrameDoc } from './frame-docs.js';
+import { createFrameDocs, type FrameDoc } from './frame-docs.js';
+import { PASS_MS } from './mark-frames.js';
 import { MARK_CALL_FN, MARK_INSTALL_FN } from './page-fns.js';
 
 const VIEWPORT = { width: 300, height: 200, dpr: 2 };
@@ -113,6 +114,12 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
     if (answers.hang.has(name)) return new Promise<never>(() => undefined);
     return { result: { value: call.op === 'sync' ? answers.sync(call) : null } };
   });
+  /** Слушатели `onFrames`: есть, пока режим включён. */
+  const listeners = new Set<() => void>();
+  const onFrames = vi.fn((_id: number, listener: () => void) => {
+    listeners.add(listener);
+    return () => void listeners.delete(listener);
+  });
   const sendAwait = vi.fn((_id: number, params: Record<string, unknown>, session: string | null = null) => {
     const [op, arg] = params.arguments as Array<{ value?: unknown }>;
     const entry: Pick = { ...deferred(), params, frame: contexts.get(params.executionContextId as number) ?? '?', op: String(op?.value), arg: arg?.value, session };
@@ -144,7 +151,7 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
     fromId: (id) => (id === 7 ? (guest as unknown as WebContents) : null),
     saveImage: async () => null,
     guestScript: 'GUEST_SCRIPT',
-    inspector: { send, sendAwait, frames } as never,
+    inspector: { send, sendAwait, frames, onFrames } as never,
   });
 
   const flush = (): Promise<unknown> => vi.advanceTimersByTimeAsync(0);
@@ -169,6 +176,13 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
     answers,
     flush,
     start,
+    listeners,
+    /** Сигнал «фреймы изменились»; проход идёт через `PASS_MS` (`pass`). */
+    signal: (): void => {
+      for (const listener of listeners) listener();
+    },
+    pass: (): Promise<unknown> => vi.advanceTimersByTimeAsync(PASS_MS),
+    send,
     setDocs: (next: FrameDoc[]) => {
       docs = next;
     },
@@ -754,5 +768,416 @@ describe('перерисовка (спека фреймов 3.5, 3.8)', () => {
       { n: 2, rect: null },
       { n: 3, rect: rect(0.3) },
     ]);
+  });
+});
+
+describe('смена документов фреймов (спека фреймов 3.9)', () => {
+  const ops = (t: ReturnType<typeof setup>, name: string): string[] => t.ops(name).map((call) => call.op);
+
+  it('main ждёт метку: после сигнала новый документ получает мир, скрипт и pick; знакомые — ничего', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    t.setDocs([frame('one'), frame('two')]);
+    t.signal();
+    await t.pass();
+    expect(t.worlds.map((world) => world.frame)).toEqual(['one', 'two']);
+    expect(t.installs.map((install) => install.frame)).toEqual(['one', 'two']);
+    expect(t.picks.map((entry) => entry.frame)).toEqual(['one', 'two']);
+    expect(t.calls).toEqual([]);
+  });
+
+  it('метка принята: новый документ получает мир, скрипт и hold; знакомые — ничего', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    t.setDocs([frame('one'), frame('two')]);
+    t.signal();
+    await t.pass();
+    expect(t.installs.map((install) => install.frame)).toEqual(['one', 'two']);
+    expect(t.picks.map((entry) => entry.frame)).toEqual(['one']);
+    expect(ops(t, 'one')).toEqual([]);
+    expect(ops(t, 'two')).toEqual(['hold']);
+  });
+
+  it('три сигнала подряд — один проход', async () => {
+    const t = setup();
+    await t.start();
+    t.frames.mockClear();
+    t.signal();
+    t.signal();
+    t.signal();
+    await t.pass();
+    expect(t.frames).toHaveBeenCalledTimes(1);
+    expect(t.picks).toHaveLength(2);
+  });
+
+  it('команда ожидания отклонена: проход; документ с новым loaderId получает новую запись и pick', async () => {
+    const t = setup([frame('one')]);
+    const state = await t.start();
+    t.setDocs([frame('one', { loaderId: 'l-new' })]);
+    t.pickOf('one')?.reject(new Error('Execution context was destroyed.'));
+    await t.flush();
+    await t.pass();
+    expect(t.installs).toHaveLength(2);
+    expect(t.picks).toHaveLength(2);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ key: 'f2a1' });
+  });
+
+  it('{ kind: expired } при включённом режиме: тот же документ получает pick с новым сроком, номер прежний', async () => {
+    const t = setup([frame('one')]);
+    const state = await t.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    await t.answer(t.pickOf('one'), { kind: 'expired' });
+    await t.pass();
+    expect(t.picks.map((entry) => [entry.op, entry.arg])).toEqual([
+      ['pick', NOW + PICK_LIMITS.leaseMs],
+      ['pick', NOW + 1000 + PASS_MS + PICK_LIMITS.leaseMs],
+    ]);
+    expect(t.worlds).toHaveLength(1);
+    expect(t.installs).toHaveLength(1);
+    expect(state.settled).toBe(false);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ key: 'f1a1' });
+  });
+
+  it('документ пропал из списка: запись забыта, в неё ничего не уходит, её ключи при sync — rect null', async () => {
+    const t = setup();
+    await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    t.setDocs([frame('two')]);
+    t.signal();
+    await t.pass();
+    t.calls.length = 0;
+    expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual([{ n: 1, rect: null }]);
+    expect(t.calls.map((call) => call.frame)).toEqual(['two']);
+  });
+
+  it('тот же loaderId, вызов в мир отклонён, новый мир дал другой executionContextId: новая запись с новым номером', async () => {
+    const t = setup([frame('one')]);
+    const state = await t.start();
+    t.reuseContext('one', 'l-one', 9);
+    t.pickOf('one')?.reject(new Error('Cannot find context with specified id'));
+    await t.flush();
+    await t.pass();
+    expect(t.installs).toHaveLength(2);
+    expect(t.picks.map((entry) => entry.params.executionContextId)).toEqual([1, 9]);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ key: 'f2a1' });
+  });
+
+  it('вызов отклонён, а мир тот же: запись и номер прежние, скрипт ставится ещё раз', async () => {
+    const t = setup([frame('one')]);
+    const state = await t.start();
+    t.pickOf('one')?.reject(new Error('Inspected target navigated or closed'));
+    await t.flush();
+    await t.pass();
+    expect(t.worlds).toHaveLength(2);
+    expect(t.installs).toHaveLength(2);
+    expect(t.picks).toHaveLength(2);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ key: 'f1a1' });
+  });
+
+  it('восстановление в прежнем мире: pick уходит после повторной установки, null прежнего ожидания — не Esc', async () => {
+    const t = setup([frame('one')]);
+    const state = await t.start();
+    const old = t.pickOf('one');
+    t.send.mockRejectedValueOnce(new Error('Inspected target navigated or closed'));
+    await t.annotate.sync(7, []);
+    const install = t.gate('install');
+    await t.pass();
+    expect(t.installs).toHaveLength(2);
+    expect(t.picks).toHaveLength(1);
+    // `cancel()` внутри установки отвечает прежнему ожиданию `null`.
+    await t.answer(old, null);
+    expect(state.settled).toBe(false);
+    install.resolve(undefined);
+    await t.flush();
+    expect(t.picks).toHaveLength(2);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ key: 'f1a1' });
+  });
+
+  it('отказ у победителя: под редактором скрипт заново не ставится, ставится на следующем start', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    t.send.mockRejectedValueOnce(new Error('Inspected target navigated or closed'));
+    await t.annotate.sync(7, []);
+    await t.pass();
+    expect(t.installs).toHaveLength(1);
+    await t.start();
+    expect(t.installs).toHaveLength(2);
+    expect(t.picks).toHaveLength(2);
+  });
+
+  it('метка во фрейме, ✎ выключен, фрейм сменил документ: первый start даёт ему мир, скрипт и pick, прежние ключи пропали', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    await t.annotate.cancel(7);
+    t.setDocs([frame('one', { loaderId: 'l-new' })]);
+    await t.start();
+    expect(t.worlds).toHaveLength(2);
+    expect(t.installs).toHaveLength(2);
+    expect(t.picks).toHaveLength(2);
+    t.answers.sync = () => [{ n: 1, rect: { x: 0, y: 0, width: 1, height: 1 } }];
+    expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual([{ n: 1, rect: null }]);
+  });
+
+  it('start забывает и документ, которого в списке больше нет', async () => {
+    const t = setup();
+    await t.start();
+    await t.annotate.cancel(7);
+    t.setDocs([frame('two')]);
+    await t.start();
+    t.calls.length = 0;
+    await t.annotate.sync(7, []);
+    expect(t.calls.map((call) => call.frame)).toEqual(['two']);
+  });
+
+  it('режим выключен: слушатель снят, сигнал ничего не делает, sync в записанный документ уходит', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    expect(t.listeners.size).toBe(1);
+    await t.start();
+    expect(t.listeners.size).toBe(1);
+    await t.annotate.cancel(7);
+    expect(t.listeners.size).toBe(0);
+    t.frames.mockClear();
+    t.signal();
+    await t.pass();
+    expect(t.frames).not.toHaveBeenCalled();
+    t.calls.length = 0;
+    await t.annotate.sync(7, []);
+    expect(ops(t, 'one')).toEqual(['sync']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancel до назначенного прохода: проход не идёт', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    t.signal();
+    await t.annotate.cancel(7);
+    t.frames.mockClear();
+    await t.pass();
+    expect(t.frames).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('режим выключен: запись с отклонённым вызовом забыта', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    await t.annotate.cancel(7);
+    t.send.mockRejectedValueOnce(new Error('Cannot find context with specified id'));
+    expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual([{ n: 1, rect: null }]);
+    t.calls.length = 0;
+    await t.annotate.sync(7, []);
+    expect(t.calls).toEqual([]);
+  });
+
+  it('отладчик отцепился при ожидании метки: записи забыты, подтверждений нет, start ждёт главный кадр', async () => {
+    const t = setup();
+    const state = await t.start();
+    t.setDocs([]);
+    t.signal();
+    t.pickOf('one')?.reject(new Error('target closed while handling command'));
+    t.pickOf('two')?.reject(new Error('target closed while handling command'));
+    await t.flush();
+    await t.pass();
+    await vi.advanceTimersByTimeAsync(PICK_LIMITS.leaseMs);
+    expect(t.calls).toEqual([]);
+    expect(t.picks).toHaveLength(2);
+    expect(state.settled).toBe(false);
+    t.main[0]?.resolve(rawMark());
+    await t.flush();
+    expect(state.value).toMatchObject({ kind: 'element', key: 'a1' });
+    expect(t.calls).toEqual([]);
+  });
+
+  it('проход при заведённой, но ещё не вставшей записи: установка и pick по одному разу', async () => {
+    const t = setup([frame('one')]);
+    const install = t.gate('install');
+    await t.start();
+    t.signal();
+    await t.pass();
+    install.resolve(undefined);
+    await t.flush();
+    expect(t.installs).toHaveLength(1);
+    expect(t.picks).toHaveLength(1);
+  });
+
+  it('проход, пока первый ещё ждёт мир: запись одна, номер один', async () => {
+    const t = setup([frame('one')]);
+    const world = t.gate('world');
+    const state = await t.start();
+    t.signal();
+    await t.pass();
+    world.resolve(undefined);
+    await t.flush();
+    expect(t.installs).toHaveLength(1);
+    expect(t.picks).toHaveLength(1);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ key: 'f1a1' });
+  });
+
+  it('запись, заведённую после запроса списка, проход с прежним списком не забывает', async () => {
+    const t = setup([frame('one')]);
+    const world = t.gate('world');
+    await t.start();
+    t.setDocs([]);
+    const list = t.gate('frames');
+    t.signal();
+    await t.pass();
+    t.setDocs([frame('one')]);
+    world.resolve(undefined);
+    await t.flush();
+    list.resolve(undefined);
+    await t.flush();
+    t.calls.length = 0;
+    await t.annotate.sync(7, []);
+    expect(ops(t, 'one')).toEqual(['sync']);
+  });
+
+  it('пока проход ждёт мир, следующая работа над тем же фреймом не начата; после — одна запись нового документа', async () => {
+    const t = setup([frame('one')]);
+    const world = t.gate('world');
+    const state = await t.start();
+    t.setDocs([frame('one', { loaderId: 'l-new' })]);
+    t.signal();
+    await t.pass();
+    expect(t.worlds).toHaveLength(1);
+    world.resolve(undefined);
+    await t.flush();
+    const installed = t.send.mock.calls.filter((call) => call[2]?.functionDeclaration === MARK_INSTALL_FN);
+    expect(installed.map((call) => call[2]?.executionContextId)).toEqual([2]);
+    expect(t.picks.map((entry) => entry.params.executionContextId)).toEqual([2]);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ key: 'f1a1' });
+  });
+
+  it('мир того же загрузчика пересоздан, пока проход ждал прежний: установка в мёртвый не прошла, следующая работа пишет новый', async () => {
+    const t = setup([frame('one')]);
+    const world = t.gate('world');
+    const install = t.gate('install');
+    const state = await t.start();
+    t.reuseContext('one', 'l-one', 9);
+    t.signal();
+    await t.pass();
+    expect(t.worlds).toHaveLength(1);
+    world.resolve(undefined);
+    await t.flush();
+    install.reject(new Error('Cannot find context with specified id'));
+    await t.flush();
+    expect(t.picks.map((entry) => entry.params.executionContextId)).toEqual([9]);
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(state.value).toMatchObject({ key: 'f2a1' });
+    t.calls.length = 0;
+    await t.annotate.sync(7, []);
+    expect(t.ops('one', 'sync')).toHaveLength(1);
+  });
+
+  it('{ kind: expired } и отклонённое ожидание прежнего круга проход не заводят и запись не портят', async () => {
+    const t = setup();
+    await t.start();
+    const [expired, rejected] = [t.pickOf('one'), t.pickOf('two')];
+    const list = t.gate('frames');
+    const state = await t.start();
+    t.frames.mockClear();
+    await t.answer(expired, { kind: 'expired' });
+    rejected?.reject(new Error('Execution context was destroyed.'));
+    await t.flush();
+    await t.pass();
+    expect(t.frames).not.toHaveBeenCalled();
+    list.resolve(undefined);
+    await t.flush();
+    expect(t.worlds).toHaveLength(2);
+    expect(t.picks).toHaveLength(4);
+    expect(state.settled).toBe(false);
+  });
+
+  it.each([false, true])('документ отклоняет каждый вызов (мир каждый раз новый: %s): три прохода, дальше забыт до следующего start', async (fresh) => {
+    const t = setup([frame('one')]);
+    await t.start();
+    let context = 10;
+    const reject = async (): Promise<void> => {
+      if (fresh) t.reuseContext('one', 'l-one', (context += 1));
+      t.pickOf('one')?.reject(new Error('Inspected target navigated or closed'));
+      await t.flush();
+      await t.pass();
+    };
+    for (let i = 0; i < 3; i += 1) await reject();
+    expect(t.picks).toHaveLength(4);
+    t.frames.mockClear();
+    await reject();
+    expect(t.frames).not.toHaveBeenCalled();
+    // Проход по чужому сигналу забытый документ не заводит.
+    t.signal();
+    await t.pass();
+    expect(t.picks).toHaveLength(4);
+    t.calls.length = 0;
+    await t.annotate.sync(7, []);
+    expect(t.calls).toEqual([]);
+    await t.start();
+    expect(t.picks).toHaveLength(5);
+  });
+
+  it('успешный ответ документа обнуляет счёт отказов', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    const reject = async (): Promise<void> => {
+      t.pickOf('one')?.reject(new Error('Inspected target navigated or closed'));
+      await t.flush();
+      await t.pass();
+    };
+    for (let i = 0; i < 3; i += 1) await reject();
+    await t.answer(t.pickOf('one'), { kind: 'expired' });
+    await t.pass();
+    for (let i = 0; i < 3; i += 1) await reject();
+    expect(t.picks).toHaveLength(8);
+  });
+
+  it('сеанс фрейма не ответил на Page.getFrameTree: запись и номер сохранены, sync по прежнему ключу доходит', async () => {
+    const t = setup([frame('one')]);
+    let silent = false;
+    const frameDocs = createFrameDocs({
+      send: async (method, _params, session) => {
+        if (method !== 'Page.getFrameTree') return {};
+        if (session === null) return { frameTree: { frame: { id: 'top', loaderId: 'l-top' } } };
+        if (silent) throw new Error('CDP command timed out: Page.getFrameTree');
+        return { frameTree: { frame: { id: 'one', parentId: 'top', loaderId: 'l-one' } } };
+      },
+      isProtected: () => false,
+    });
+    frameDocs.event('Target.attachedToTarget', { sessionId: 's-one', targetInfo: { type: 'iframe' } }, null);
+    t.frames.mockImplementation(() => frameDocs.list());
+    await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    silent = true;
+    t.signal();
+    await t.pass();
+    const drawn = [{ n: 1, rect: { x: 0, y: 0, width: 1, height: 1 } }];
+    t.answers.sync = () => drawn;
+    t.calls.length = 0;
+    expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual(drawn);
+    expect(t.ops('one', 'sync').map((call) => call.arg)).toEqual([[{ n: 1, key: 'a1' }]]);
+  });
+
+  it('pick не теряется, когда во время ожидания нового круга пришла метка прежнего и проход по сигналу', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    const old = t.pickOf('one');
+    const list = t.gate('frames');
+    const state = await t.start();
+    await t.answer(old, rawMark());
+    t.signal();
+    await t.pass();
+    expect(t.picks).toHaveLength(2);
+    list.resolve(undefined);
+    await t.flush();
+    expect(t.picks).toHaveLength(2);
+    await t.answer(t.pickOf('one'), rawMark({ key: 'a2' }));
+    expect(state.value).toMatchObject({ key: 'f1a2' });
   });
 });

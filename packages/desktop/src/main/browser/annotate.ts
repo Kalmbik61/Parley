@@ -143,7 +143,7 @@ export function createAnnotate(deps: {
   fromId(id: number): WebContents | null;
   saveImage(png: Buffer): Promise<string | null>;
   guestScript: string;
-  /** Без `frames` и `sendAwait` метки ставит только главный кадр. */
+  /** Без `frames`, `onFrames` и `sendAwait` метки ставит только главный кадр. */
   inspector: CdpSender & Partial<MarkInspector>;
 }): {
   start(id: number): Promise<AnnotationPick | null>;
@@ -153,7 +153,8 @@ export function createAnnotate(deps: {
 } {
   // Незавершённая метка гостя: навигация, падение или закрытие страницы оставили бы промис скрипта без ответа.
   const pending = new Map<number, (result: AnnotationPick | null) => void>();
-  const hasFrames = (inspector: CdpSender & Partial<MarkInspector>): inspector is MarkInspector => inspector.frames !== undefined && inspector.sendAwait !== undefined;
+  const hasFrames = (inspector: CdpSender & Partial<MarkInspector>): inspector is MarkInspector =>
+    inspector.frames !== undefined && inspector.onFrames !== undefined && inspector.sendAwait !== undefined;
   const marks = hasFrames(deps.inspector) ? createMarkFrames(deps.inspector) : null;
 
   /** Служебный скрипт главного кадра: отказ и молчание дольше `scriptMs` не важны. */

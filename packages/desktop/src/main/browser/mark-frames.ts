@@ -8,6 +8,10 @@
  * выключение начинают новый круг ожидания: ответы на ожидания прежнего круга ничего не значат, а всё, что проснулось
  * после ожидания в чужом круге, не шлёт ни `pick`, ни `hold`. Записи документов живут и при выключенном режиме: их метки
  * перерисовываются.
+ *
+ * Пока режим включён, сигнал `onFrames`, отклонённое и истёкшее ожидание заводят проход (спека 3.9): свежий список, новым
+ * документам — мир, скрипт и взвод, пропавшие забыты. При выключенном режиме запись, чей вызов отклонён, забывается; при
+ * включённом — после отказов подряд (`FAIL_PASSES`), и до следующего `start` заново не заводится.
  */
 import type { WebContents } from 'electron';
 import type { AnnotationPin } from '../../shared/browser-types.js';
@@ -22,8 +26,12 @@ import { MARK_CALL_FN, MARK_INSTALL_FN } from './page-fns.js';
 const WORLD_NAME = 'parley-mark';
 /** Сколько несовпадений списка подряд (фрейм сменил документ, пока создавался мир) — и документ оставлен. */
 const MATCH_TRIES = 3;
+/** Пауза перед проходом: сигналы CDP приходят пачкой, а отклоняющий всё документ не должен крутить проходы без остановки. */
+export const PASS_MS = 50;
+/** Сколько проходов подряд, без успешного ответа между ними, заводят отказы одного документа. */
+const FAIL_PASSES = 3;
 
-export type MarkInspector = Pick<Inspector, 'send' | 'sendAwait' | 'frames'>;
+export type MarkInspector = Pick<Inspector, 'send' | 'sendAwait' | 'frames' | 'onFrames'>;
 
 /** Ответ `Runtime.callFunctionOn` с `returnByValue`. */
 interface CallAnswer {
@@ -46,6 +54,12 @@ interface Doc {
   wait: number;
   /** Круг, в котором ушёл `pick`; `null` — документ на `hold` или ещё не взведён. */
   pickedIn: number | null;
+  /** Круг, в котором документ получил положенное (`pick`, пока main ждёт, иначе `hold`); `null` — проход взведёт. */
+  armedIn: number | null;
+  /** Вызов в мир отклонён: проход создаст мир заново. */
+  stale: boolean;
+  /** Отказы вызовов подряд, без успешного ответа между ними. */
+  fails: number;
 }
 
 interface Guest {
@@ -56,8 +70,16 @@ interface Guest {
   round: number;
   /** Документ, чья метка принята в этом круге: `hold` ему не уходит. `null` — такого нет или это главный кадр. */
   winner: number | null;
+  /** По фрейму — хвост его работ этого круга: они идут по одной. Новый круг прежних не ждёт. */
+  busy: Map<string, Promise<void>>;
+  /** Документы, чьи записи забыты по отказам: до следующего `start` заново не заводятся. */
+  dropped: Doc[];
   /** Таймер подтверждений; есть, пока режим включён. */
   confirm: ReturnType<typeof setInterval> | null;
+  /** Отписка от `onFrames`; есть, пока режим включён. */
+  unlisten: (() => void) | null;
+  /** Назначенный проход. */
+  pass: ReturnType<typeof setTimeout> | null;
   /** Кому отдать ответ фрейма; `null` — main метку не ждёт. */
   waiter: ((doc: number, raw: unknown) => void) | null;
 }
@@ -86,16 +108,47 @@ export function createMarkFrames(inspector: MarkInspector): {
 
   /** Служебный вызов скрипта: отказ и молчание дольше `scriptMs` — `undefined`. */
   function call(id: number, doc: Doc, op: string, arg?: unknown): Promise<unknown> {
-    return withTimeout<CallAnswer>(
-      inspector.send<CallAnswer>(
+    const sent = inspector
+      .send<CallAnswer>(
         id,
         'Runtime.callFunctionOn',
         { functionDeclaration: MARK_CALL_FN, executionContextId: doc.contextId, arguments: [{ value: op }, { value: arg }], returnByValue: true },
         doc.session,
-      ),
-      PICK_LIMITS.scriptMs,
-      {},
-    ).then((answer) => answer.result?.value);
+      )
+      .catch(() => null);
+    // `null` — отказ; молчание (`{}`) документ не губит: застывший фрейм может ожить.
+    return withTimeout<CallAnswer | null>(sent, PICK_LIMITS.scriptMs, {}).then((answer) => {
+      if (answer === null) lost(id, doc);
+      else if (answer.result !== undefined) doc.fails = 0;
+      return answer?.result?.value;
+    });
+  }
+
+  function schedule(guest: Guest): void {
+    if (guest.confirm === null) return;
+    guest.pass ??= setTimeout(() => {
+      guest.pass = null;
+      void arm(guest);
+    }, PASS_MS);
+  }
+
+  /** Не метка и не Esc: режим остаётся, проход взведёт документ заново. */
+  function rearm(guest: Guest, doc: Doc): void {
+    doc.armedIn = null;
+    schedule(guest);
+  }
+
+  /** Вызов в мир документа отклонён: при включённом режиме мир создаётся заново (не больше `FAIL_PASSES` раз подряд), иначе метки документа пропали. */
+  function lost(id: number, doc: Doc): void {
+    const guest = guests.get(id);
+    if (guest === undefined || guest.docs.get(doc.n) !== doc) return;
+    if (guest.confirm !== null && (doc.fails += 1) <= FAIL_PASSES) {
+      doc.stale = true;
+      rearm(guest, doc);
+      return;
+    }
+    guest.docs.delete(doc.n);
+    guest.dropped.push(doc);
   }
 
   function hold(guest: Guest, doc: Doc): void {
@@ -104,6 +157,8 @@ export function createMarkFrames(inspector: MarkInspector): {
     if (!doc.ready || doc.n === guest.winner) return;
     doc.wait += 1;
     doc.pickedIn = null;
+    // Пока main ждёт метку, `hold` снимает лишь временный номер или держит срок: `pick` за проходом.
+    if (guest.waiter === null) doc.armedIn = guest.round;
     void call(guest.id, doc, 'hold', until());
   }
 
@@ -111,6 +166,7 @@ export function createMarkFrames(inspector: MarkInspector): {
     const wait = (doc.wait += 1);
     const round = guest.round;
     doc.pickedIn = round;
+    doc.armedIn = round;
     void inspector
       .sendAwait<CallAnswer>(
         guest.id,
@@ -120,9 +176,14 @@ export function createMarkFrames(inspector: MarkInspector): {
       .then(
         ({ result, exceptionDetails }) => {
           if (guest.docs.get(doc.n) !== doc) return;
+          doc.fails = 0;
           const raw = result?.value;
-          // Не метка и не Esc: вызов не вышел или срок взвода истёк. Режим остаётся.
-          if (exceptionDetails !== undefined || (isRecord(raw) && raw.kind === 'expired')) return;
+          // Не метка и не Esc: скрипт бросил исключение — повтор бросил бы снова.
+          if (exceptionDetails !== undefined) return;
+          if (isRecord(raw) && raw.kind === 'expired') {
+            if (guest.round === round && doc.wait === wait) rearm(guest, doc);
+            return;
+          }
           if (guest.round !== round) {
             // Метка прежнего круга наружу не идёт. Пока `pick` этого круга не ушёл, `hold` снимает временный номер; ушёл —
             // новое ожидание не трогать (ответ на него может быть уже в пути): номер снимет `sync` или следующий `hold`.
@@ -136,7 +197,25 @@ export function createMarkFrames(inspector: MarkInspector): {
           else if (raw !== null) hold(guest, doc);
         },
         // Отклонённое ожидание (документ или сеанс пропал) — тоже не Esc.
-        () => undefined,
+        () => {
+          if (guest.round === round && doc.wait === wait) lost(guest.id, doc);
+        },
+      );
+  }
+
+  /** Поставить скрипт в мир документа; до ответа взводящие команды ему не идут. */
+  function install(guest: Guest, doc: Doc): void {
+    doc.ready = false;
+    doc.installed = inspector
+      .send<CallAnswer>(guest.id, 'Runtime.callFunctionOn', { functionDeclaration: MARK_INSTALL_FN, executionContextId: doc.contextId, returnByValue: true }, doc.session)
+      .then(
+        ({ exceptionDetails }) => {
+          doc.ready = exceptionDetails === undefined;
+          if (doc.ready) return;
+          console.warn('[parley] annotate: the mark script failed in a frame');
+          guest.docs.delete(doc.n);
+        },
+        () => void guest.docs.delete(doc.n),
       );
   }
 
@@ -155,59 +234,83 @@ export function createMarkFrames(inspector: MarkInspector): {
         frame = now;
         continue;
       }
-      // Прежний документ этого фрейма мёртв.
+      if (guest.dropped.some((item) => sameDoc(item, now))) return null;
+      // Тот же документ и тот же мир (отказ мир не погубил): запись и номер прежние.
+      const known = [...guest.docs.values()].find((item) => sameDoc(item, now));
+      if (known?.contextId === contextId) {
+        // Победителю взвод не идёт, а установка сняла бы перехват под редактором: он подождёт нового круга.
+        if (!known.stale || known.n === guest.winner) return known;
+        known.stale = false;
+        // Мир мог остаться без скрипта, где `pick` отвечает `null`, как Esc: до взвода скрипт ставится ещё раз. Установка
+        // гасит прежнее ожидание (`cancel()`) — его ответ уже ничего не значит.
+        known.wait += 1;
+        known.pickedIn = null;
+        known.armedIn = null;
+        install(guest, known);
+        return known;
+      }
+      // Прежний документ этого фрейма или его мир мёртв.
       for (const old of guest.docs.values()) if (old.frameId === now.frameId) guest.docs.delete(old.n);
       const { session, frameId, loaderId } = now;
-      const doc: Doc = { n: (guest.lastDoc += 1), session, frameId, loaderId, contextId, wait: 0, pickedIn: null, ready: false, installed: Promise.resolve() };
+      // Счёт отказов — на документ, а не на его мир.
+      const fails = known?.fails ?? 0;
+      const doc: Doc = { n: (guest.lastDoc += 1), session, frameId, loaderId, contextId, wait: 0, pickedIn: null, armedIn: null, stale: false, fails, ready: false, installed: Promise.resolve() };
       // Запись — до установки: выключение режима посреди неё дойдёт и до этого документа.
       guest.docs.set(doc.n, doc);
-      doc.installed = inspector
-        .send<CallAnswer>(guest.id, 'Runtime.callFunctionOn', { functionDeclaration: MARK_INSTALL_FN, executionContextId: contextId, returnByValue: true }, session)
-        .then(
-          ({ exceptionDetails }) => {
-            doc.ready = exceptionDetails === undefined;
-            if (doc.ready) return;
-            console.warn('[parley] annotate: the mark script failed in a frame');
-            guest.docs.delete(doc.n);
-          },
-          () => void guest.docs.delete(doc.n),
-        );
+      install(guest, doc);
       return doc;
     }
     return null;
   }
 
-  async function armFrame(guest: Guest, round: number, frame: FrameDoc): Promise<void> {
-    const doc = [...guest.docs.values()].find((item) => sameDoc(item, frame)) ?? (await register(guest, round, frame));
-    if (doc === null) return;
-    await doc.installed;
-    if (guest.round !== round || guest.docs.get(doc.n) !== doc) return;
-    // Метку уже приняли, пока документ готовился, — он встаёт на `hold`.
-    if (guest.waiter === null) hold(guest, doc);
-    else pick(guest, doc);
+  /** Работа над фреймом встаёт в хвост прежней: две сверки разом снимали бы записи друг друга. */
+  function armFrame(guest: Guest, round: number, frame: FrameDoc): void {
+    const work = async (): Promise<void> => {
+      if (guest.round !== round) return;
+      const known = [...guest.docs.values()].find((item) => sameDoc(item, frame));
+      const doc = known === undefined || known.stale ? await register(guest, round, frame) : known;
+      if (doc === null) return;
+      await doc.installed;
+      if (guest.round !== round || guest.docs.get(doc.n) !== doc || doc.armedIn === round) return;
+      // Метку уже приняли, пока документ готовился, — он встаёт на `hold`.
+      if (guest.waiter === null) hold(guest, doc);
+      else pick(guest, doc);
+    };
+    const tail = guest.busy.get(frame.frameId) ?? Promise.resolve();
+    // Цепочка не отклоняется: иначе фрейм больше не взвёлся бы до конца круга.
+    guest.busy.set(frame.frameId, tail.then(work).catch((error: unknown) => console.warn('[parley] annotate: frame work failed', error)));
   }
 
+  /** Проход: свежий список, записи пропавших документов забыты, остальные документы взведены, если ещё нет. */
   async function arm(guest: Guest): Promise<void> {
     const round = guest.round;
+    // Забываются только записи старше списка: заведённой, пока он шёл, в нём может не быть.
+    const recorded = [...guest.docs.values()];
     const frames = await inspector.frames(guest.id);
     if (guest.round !== round) return;
-    for (const frame of frames) void armFrame(guest, round, frame);
+    for (const doc of recorded) if (!frames.some((frame) => sameDoc(doc, frame))) guest.docs.delete(doc.n);
+    for (const frame of frames) armFrame(guest, round, frame);
   }
 
   function off(id: number): void {
     const guest = guests.get(id);
     if (guest === undefined) return;
     guest.round += 1;
+    guest.busy.clear();
     guest.winner = null;
     guest.waiter = null;
     if (guest.confirm !== null) clearInterval(guest.confirm);
     guest.confirm = null;
+    if (guest.pass !== null) clearTimeout(guest.pass);
+    guest.pass = null;
+    guest.unlisten?.();
+    guest.unlisten = null;
   }
 
   function guestOf(contents: WebContents): Guest {
     const known = guests.get(contents.id);
     if (known !== undefined) return known;
-    const guest: Guest = { id: contents.id, docs: new Map(), lastDoc: 0, round: 0, winner: null, confirm: null, waiter: null };
+    const guest: Guest = { id: contents.id, docs: new Map(), lastDoc: 0, round: 0, winner: null, busy: new Map(), dropped: [], confirm: null, unlisten: null, pass: null, waiter: null };
     guests.set(guest.id, guest);
     // По коммиту, а не по началу перехода: скачивание и отменённый переход документ не меняют, и режим остаётся.
     contents.on('did-navigate', () => {
@@ -230,7 +333,9 @@ export function createMarkFrames(inspector: MarkInspector): {
     start(contents, answer) {
       const guest = guestOf(contents);
       guest.round += 1;
+      guest.busy.clear();
       guest.winner = null;
+      guest.dropped = [];
       guest.waiter = answer;
       guest.confirm ??= setInterval(() => {
         for (const doc of guest.docs.values()) {
@@ -239,6 +344,8 @@ export function createMarkFrames(inspector: MarkInspector): {
           else hold(guest, doc);
         }
       }, PICK_LIMITS.leaseMs / 3);
+      // До списка: первый `frames` подключает сеансы фреймов, и они объявляются сигналом.
+      guest.unlisten ??= inspector.onFrames(guest.id, () => schedule(guest));
       void arm(guest);
     },
     stopWaiting(id, winner) {

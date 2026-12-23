@@ -16,6 +16,8 @@ const tree = (id: string, parentId: string | undefined, ...childFrames: Tree[]):
   childFrames,
 });
 
+const TIMED_OUT = 'CDP command timed out: Page.getFrameTree';
+
 const AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }, { exclude: true }] };
 
 /**
@@ -26,6 +28,8 @@ const AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: false, flatten: 
 function guest(options: { capture?: boolean; attachError?: boolean } = {}) {
   const trees = new Map<string, Tree>([['', tree('top', undefined)]]);
   const announces = new Map<string, string[]>();
+  /** Сеансы, чей `Page.getFrameTree` отклоняется, — с текстом ошибки. */
+  const failing = new Map<string, string>();
   const emit = (method: string, params: unknown, session = ''): void => {
     dbg.emit('message', {}, method, params, session);
   };
@@ -38,6 +42,8 @@ function guest(options: { capture?: boolean; attachError?: boolean } = {}) {
     sendCommand: vi.fn(async (method: string, _params?: Record<string, unknown>, session = ''): Promise<unknown> => {
       if (method === 'Target.setAutoAttach') for (const child of announces.get(session) ?? []) attached(child, session);
       if (method !== 'Page.getFrameTree') return {};
+      const failure = failing.get(session);
+      if (failure !== undefined) throw new Error(failure);
       const found = trees.get(session);
       if (found === undefined) throw new Error('Session with given id not found.');
       return { frameTree: found };
@@ -63,7 +69,7 @@ function guest(options: { capture?: boolean; attachError?: boolean } = {}) {
   const ids = async (): Promise<string[]> => (await inspector.frames(7)).map((doc) => doc.frameId);
   /** Команды, ушедшие в сеанс. */
   const sentTo = (session: string): unknown[][] => dbg.sendCommand.mock.calls.filter((call) => call[2] === session);
-  return { contents, dbg, inspector, trees, announces, emit, attached, ids, sentTo };
+  return { contents, dbg, inspector, trees, announces, failing, emit, attached, ids, sentTo };
 }
 
 /**
@@ -195,6 +201,69 @@ describe('сеансы фреймов других процессов (спек�
     g.trees.delete('s5');
     expect(await g.ids()).toEqual(['f1', 'f2', 'f3', 'f4', 'f6']);
     await expect(g.inspector.send(7, 'Page.getFrameTree', {}, 's5')).rejects.toThrow('unknown frame session');
+  });
+
+  it('сеанс не ответил на Page.getFrameTree: его фреймы — из прошлого списка; пропавший забыт с вложенными', async () => {
+    const g = spike();
+    const before = await g.inspector.frames(7);
+    g.failing.set('', TIMED_OUT).set('s3', TIMED_OUT);
+    expect(await g.inspector.frames(7)).toEqual(before);
+    g.emit('Target.detachedFromTarget', { sessionId: 's3' });
+    g.failing.delete('');
+    expect(await g.ids()).toEqual(['f1', 'f2']);
+    // Новый документ главного кадра: прежнее дерево страницы не отдаётся.
+    g.emit('Page.frameNavigated', { frame: { id: 'top', loaderId: 'L2' } });
+    g.failing.set('', TIMED_OUT);
+    expect(await g.ids()).toEqual([]);
+  });
+
+  it('Page.getFrameTree отклонён не по сроку — дерева нет, и следующее молчание прежнего не возвращает', async () => {
+    const g = spike();
+    await g.inspector.frames(7);
+    g.failing.set('s3', 'Internal error');
+    expect(await g.ids()).toEqual(['f1', 'f2']);
+    g.failing.set('s3', TIMED_OUT);
+    expect(await g.ids()).toEqual(['f1', 'f2']);
+  });
+
+  it.each([
+    ['Page.frameNavigated', { frame: { id: 'f3', parentId: 'top', loaderId: 'L2' } }],
+    ['Page.frameDetached', { frameId: 'f4', reason: 'remove' }],
+    ['Target.attachedToTarget', { sessionId: 's7', targetInfo: { type: 'iframe', url: '' } }],
+    ['Target.detachedFromTarget', { sessionId: 's5' }],
+  ])('%s из сеанса стирает его прежнее дерево: по сроку фрейма нет', async (method, params) => {
+    const g = spike();
+    await g.inspector.frames(7);
+    g.emit(method, params, 's3');
+    g.failing.set('s3', TIMED_OUT);
+    expect(await g.ids()).toEqual(['f1', 'f2']);
+  });
+
+  it('ответ на запрос дерева, ушедший до frameNavigated и пришедший после, в кэш не попадает', async () => {
+    const g = spike();
+    await g.inspector.frames(7);
+    const answer = g.dbg.sendCommand.getMockImplementation()!;
+    let asked!: () => void;
+    let release!: () => void;
+    const requested = new Promise<void>((resolve) => (asked = resolve));
+    const held = new Promise<void>((resolve) => (release = resolve));
+    g.dbg.sendCommand.mockImplementation(async (method, params, session) => {
+      const result = await answer(method, params, session);
+      if (method === 'Page.getFrameTree' && session === 's3') {
+        asked();
+        await held;
+      }
+      return result;
+    });
+    const listing = g.ids();
+    await requested;
+    g.emit('Page.frameNavigated', { frame: { id: 'f3', parentId: 'top', loaderId: 'L2' } }, 's3');
+    release();
+    // В сам этот список старое дерево идёт, как и без кэша.
+    expect(await listing).toHaveLength(6);
+    g.dbg.sendCommand.mockImplementation(answer);
+    g.failing.set('s3', TIMED_OUT);
+    expect(await g.ids()).toEqual(['f1', 'f2']);
   });
 
   it('frameDetached reason=swap — не удаление: фрейм в списке под новым сеансом', async () => {
