@@ -38,6 +38,11 @@ function rawRegion(extra: Record<string, unknown> = {}): Record<string, unknown>
 }
 
 describe('validateAnnotationPick (спека браузера 4.7)', () => {
+  it('поле frame из ответа скрипта отброшено: адрес фрейма даёт только CDP', () => {
+    expect(validateAnnotationPick(rawElement({ frame: 'http://evil/' }))).not.toHaveProperty('frame');
+    expect(validateAnnotationPick(rawRegion({ frame: 'http://evil/' }))).not.toHaveProperty('frame');
+  });
+
   it('метка на элементе: ключевые стили, HTML до 1 КБ с пометкой, точка для CDP', () => {
     expect(validateAnnotationPick(rawElement({ html: 'h'.repeat(5000) }))).toEqual({
       kind: 'element',
@@ -103,6 +108,19 @@ describe('parseAnnotationPins', () => {
     expect(parseAnnotationPins(Array.from({ length: 21 }, (_, index) => ({ n: (index % 20) + 1, key: `a${index}` })))).toBeNull();
     expect(parseAnnotationPins([{ n: 1, key: 'x"); alert(1); ("' }])).toBeNull();
     expect(parseAnnotationPins('x')).toBeNull();
+  });
+
+  it('ключ метки фрейма — f<номер документа> и ключ скрипта', () => {
+    expect(parseAnnotationPins([{ n: 1, key: 'f12a3' }, { n: 2, key: 'a3' }])).toEqual([{ n: 1, key: 'f12a3' }, { n: 2, key: 'a3' }]);
+    for (const key of ['f12', 'fa3', 'f1a', 'g1a3', 'f1234567890a1']) expect(parseAnnotationPins([{ n: 1, key }]), key).toBeNull();
+    expect(parseAnnotationPins([{ n: 1, key: 'f1a1' }, { n: 2, key: 'f1a1' }])).toBeNull();
+  });
+
+  it('пределы ключа: f и 9 цифр, a и 6 цифр проходят; a и 7 цифр — нет, и в ответе скрипта тоже', () => {
+    for (const key of ['a123456', 'f123456789a123456']) expect(parseAnnotationPins([{ n: 1, key }]), key).toEqual([{ n: 1, key }]);
+    for (const key of ['a1234567', 'f1a1234567']) expect(parseAnnotationPins([{ n: 1, key }]), key).toBeNull();
+    expect(validateAnnotationPick(rawElement({ key: 'a123456' }))).toMatchObject({ key: 'a123456' });
+    expect(validateAnnotationPick(rawElement({ key: 'a1234567' }))).toBeNull();
   });
 
   it('ключ не повторяется: повтор — метки двух документов в одном списке; номера не обязаны идти подряд', () => {

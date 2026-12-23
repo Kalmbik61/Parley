@@ -112,3 +112,10 @@ describe('applyCodexHookEvent', () => {
     expect(applyCodexHookEvent(emptyFeedState(), { hook_event_name: 'Nope' }, AT).changes).toEqual([]);
   });
 });
+
+describe('пароль browser_auth в карточке разрешения Codex', () => {
+  it('закрыт', () => {
+    const state = run([{ hook_event_name: 'PermissionRequest', tool_name: 'mcp__parley__browser_auth', tool_input: { tab: 't1', password: 'pass-9c1e' } }]);
+    expect(state.items.find((item) => item.kind === 'permission')).toMatchObject({ toolInput: { tab: 't1', password: '•••' } });
+  });
+});

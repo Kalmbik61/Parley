@@ -40,7 +40,10 @@ function domRect(x: number, y: number, width: number, height: number): DOMRect {
 }
 
 interface Controller {
-  pick(): Promise<unknown>;
+  pick(until?: number): Promise<unknown>;
+  hold(until?: number): void;
+  renew(until: number): void;
+  target(key: string): Element | null;
   cancel(): void;
   sync(pins: Array<{ n: number; key: string }>): Array<{ n: number; rect: unknown }>;
   count(): number;
@@ -619,5 +622,259 @@ describe('guest-annotate.js в jsdom (спека браузера 4.7; слой 
     expect(await first).toBeNull();
     controller().cancel();
     expect(await second).toBeNull();
+  });
+
+  describe('документ фрейма: hold, срок взвода, граница жеста (спека меток во фреймах 3.3)', () => {
+    const LEASE = 6000;
+    /** Что из событий человека получила страница. */
+    let page: string[];
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      page = [];
+      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) button.addEventListener(type, () => page.push(type));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Документ после установки: объект есть, перехватчиков нет (MARK_INSTALL_FN). */
+    function install(): void {
+      void runScript();
+      controller().cancel();
+    }
+
+    const soon = (): number => Date.now() + LEASE;
+    const pass = (ms: number): void => {
+      vi.setSystemTime(Date.now() + ms);
+    };
+
+    /** Половины клика мышью, как в Chromium: у pointerdown и pointerup detail 0, у mousedown, mouseup и click — 1. */
+    function press(): void {
+      dispatchTrusted(button, mouse('pointerdown'));
+      dispatchTrusted(button, mouse('mousedown', { detail: 1 }));
+    }
+    function release(): void {
+      dispatchTrusted(button, mouse('pointerup'));
+      dispatchTrusted(button, mouse('mouseup', { detail: 1 }));
+      dispatchTrusted(button, mouse('click', { detail: 1 }));
+    }
+    function gesture(): void {
+      press();
+      release();
+    }
+    const WHOLE = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+    const move = (): void => {
+      dispatchTrusted(button, mouse('mousemove'));
+    };
+    const escape = (): void => {
+      dispatchTrusted(document, new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    };
+
+    it('hold(): ждавший получает null, временный номер и рамка под курсором сняты, жест гасится без метки; следующий pick снова ждёт, рамка — с новым движением', async () => {
+      const first = runScript();
+      gesture();
+      await first;
+      expect(pins()).toBe(1);
+      const waiting = controller().pick();
+      move();
+      expect(hoverBox()).not.toBeNull();
+      controller().hold();
+      expect(await waiting).toBeNull();
+      expect(controller().waiting()).toBe(false);
+      expect(pins()).toBe(0);
+      expect(hoverBox()).toBeNull();
+      gesture();
+      expect(page).toEqual([]);
+      expect(pins()).toBe(0);
+      void controller().pick();
+      expect(controller().waiting()).toBe(true);
+      expect(hoverBox()).toBeNull();
+      move();
+      expect(hoverBox()).not.toBeNull();
+    });
+
+    it('hold() на документе без перехватчиков ставит их; Esc снимает без промиса, следующий hold или pick ставит снова', async () => {
+      install();
+      for (const again of [() => controller().hold(), () => controller().hold(soon()), () => void controller().pick()]) {
+        controller().hold();
+        expect(controller().armed()).toBe(true);
+        gesture();
+        expect(page).toEqual([]);
+        expect(pins()).toBe(0);
+        escape();
+        expect(controller().armed()).toBe(false);
+        again();
+        expect(controller().armed()).toBe(true);
+        controller().cancel();
+      }
+    });
+
+    it('срок вышел: до первого события ничего не меняется и таймеров нет; первый клик идёт странице, перехватчики, рамка и временный номер сняты, ждавший — expired', async () => {
+      install();
+      const first = controller().pick(soon());
+      gesture();
+      await first;
+      const waiting = controller().pick(soon());
+      move();
+      let answer: unknown = 'ждёт';
+      void waiting.then((value) => {
+        answer = value;
+      });
+      expect(vi.getTimerCount()).toBe(0);
+      pass(LEASE + 1);
+      await Promise.resolve();
+      expect(answer).toBe('ждёт');
+      expect([controller().armed(), controller().waiting(), pins(), hoverBox() !== null]).toEqual([true, true, 1, true]);
+      gesture();
+      expect(page).toEqual(WHOLE);
+      expect([controller().armed(), controller().waiting(), pins(), hoverBox() !== null]).toEqual([false, false, 0, false]);
+      expect(await waiting).toEqual({ kind: 'expired' });
+    });
+
+    it('hold(until) истекает так же', () => {
+      install();
+      controller().hold(soon());
+      pass(LEASE + 1);
+      expect(controller().armed()).toBe(true);
+      gesture();
+      expect(page).toEqual(WHOLE);
+      expect(controller().armed()).toBe(false);
+    });
+
+    it('pick и hold с прошедшим временем перехватчики не ставят; pick сразу отвечает expired', async () => {
+      install();
+      expect(await controller().pick(Date.now() - 1)).toEqual({ kind: 'expired' });
+      controller().hold(Date.now() - 1);
+      expect([controller().armed(), controller().waiting()]).toEqual([false, false]);
+      gesture();
+      expect(page).toEqual(WHOLE);
+    });
+
+    it('renew до срока отодвигает его; прошедшее время не взводит и не сокращает; невзведённый документ не взводится', async () => {
+      install();
+      controller().renew(soon());
+      expect(controller().armed()).toBe(false);
+      const waiting = controller().pick(soon());
+      controller().renew(Date.now() + 2 * LEASE);
+      controller().renew(Date.now() - 1);
+      pass(LEASE + 1);
+      gesture();
+      expect(page).toEqual([]);
+      expect(await waiting).toMatchObject({ kind: 'element' });
+      pass(LEASE);
+      controller().renew(Date.now() - 1);
+      gesture();
+      expect(page).toEqual(WHOLE);
+      expect(controller().armed()).toBe(false);
+    });
+
+    it.each(['pick', 'hold'] as const)('%s() без времени не истекает', (op) => {
+      install();
+      void controller()[op]();
+      pass(3_600_000);
+      gesture();
+      expect(page).toEqual([]);
+      expect(controller().armed()).toBe(true);
+    });
+
+    it('hold(until) после снятия перехватчиков (Esc, срок) ставит их снова', () => {
+      install();
+      controller().hold(soon());
+      escape();
+      controller().hold(soon());
+      gesture();
+      expect(page).toEqual([]);
+      pass(LEASE + 1);
+      gesture();
+      expect(controller().armed()).toBe(false);
+      page = [];
+      controller().hold(soon());
+      gesture();
+      expect(page).toEqual([]);
+    });
+
+    it.each(['pick', 'hold'] as const)('взвод %s(until) посреди жеста: отпускание и клик идут странице без метки, следующий жест перехвачен', async (op) => {
+      install();
+      press();
+      const waiting = controller()[op](soon());
+      release();
+      expect(page).toEqual(WHOLE);
+      expect(pins()).toBe(0);
+      expect(controller().waiting()).toBe(op === 'pick');
+      page = [];
+      gesture();
+      expect(page).toEqual([]);
+      expect(pins()).toBe(op === 'pick' ? 1 : 0);
+      if (op === 'pick') expect(await waiting).toMatchObject({ kind: 'element' });
+    });
+
+    it('срок вышел посреди жеста: жест гасится до конца и ставит метку; следующее событие снимает перехватчики', async () => {
+      install();
+      const waiting = controller().pick(soon());
+      press();
+      pass(LEASE + 1);
+      move();
+      release();
+      expect(page).toEqual([]);
+      expect(await waiting).toMatchObject({ kind: 'element' });
+      expect([controller().armed(), pins()]).toEqual([true, 1]);
+      move();
+      expect([controller().armed(), pins()]).toEqual([false, 0]);
+    });
+
+    it('отпускание не пришло: следующее нажатие после срока идёт странице', () => {
+      install();
+      controller().hold(soon());
+      press();
+      pass(LEASE + 1);
+      gesture();
+      expect(page).toEqual(WHOLE);
+      expect(controller().armed()).toBe(false);
+    });
+
+    it('клик с клавиатуры (detail 0) сразу после взвода со сроком погашен', () => {
+      install();
+      void controller().pick(soon());
+      expect(dispatchTrusted(button, mouse('click')).defaultPrevented).toBe(true);
+      expect(page).toEqual([]);
+    });
+
+    it('вызовы без срока: отпускание и клик без увиденного нажатия гасятся', () => {
+      install();
+      press();
+      page = [];
+      void controller().pick();
+      release();
+      expect(page).toEqual([]);
+    });
+
+    it('target(key): элемент метки на элементе; у рамки области и неизвестного ключа — null', async () => {
+      const first = runScript();
+      gesture();
+      await first;
+      const second = controller().pick();
+      dispatchTrusted(button, mouse('mousedown', { clientX: 30, clientY: 30 }));
+      dispatchTrusted(button, mouse('mousemove', { clientX: 100, clientY: 80 }));
+      dispatchTrusted(button, mouse('mouseup', { clientX: 100, clientY: 80 }));
+      expect(await second).toMatchObject({ kind: 'region', key: 'a2' });
+      expect(controller().target('a1')).toBe(form);
+      expect(controller().target('a2')).toBeNull();
+      expect(controller().target('a99')).toBeNull();
+    });
+
+    it.each(['iframe', 'frame'])('курсор вошёл на элемент <%s> — рамка под курсором снята; над обычным элементом возвращается', (tag) => {
+      const inner = document.body.appendChild(document.createElement(tag));
+      void runScript();
+      move();
+      inner.dispatchEvent(mouse('mouseover'));
+      dispatchTrusted(button, mouse('mouseover'));
+      expect(hoverBox()).not.toBeNull();
+      dispatchTrusted(inner, mouse('mouseover'));
+      expect(hoverBox()).toBeNull();
+      move();
+      expect(hoverBox()).not.toBeNull();
+    });
   });
 });

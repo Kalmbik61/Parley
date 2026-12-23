@@ -33,6 +33,7 @@ Parley has a built-in browser. The pages of the browser panel of your chat and o
 | \`browser_tabs\` | The pages you may use: id (\`t1\`, \`t2\`…), panel, URL, title, size, loaded, visible. Call it first. |
 | \`browser_open\` | Opens an http(s) URL in the panel of your room (or \`own\`: your chat) in the background and waits for the load. A panel holds at most 5 pages: at the limit, \`browser_close\` one of yours. |
 | \`browser_navigate\` | Goes to a URL, \`back\`, \`forward\` or \`reload\` (\`hard\` bypasses the cache); waits up to 15 s for the load. |
+| \`browser_auth\` | Answers the HTTP basic auth request a page waits on with a \`host\`, \`username\` and \`password\`, and says whether they were accepted. Not for a login form inside a page. |
 | \`browser_snapshot\` | The page as an accessibility tree: \`[ref=e12] button "Save"\`. Refs are what actions target. \`interactiveOnly\` gives a shorter list. Up to 50 KB. |
 | \`browser_action\` | \`click\`, \`double_click\`, \`hover\`, \`type\`, \`press\`, \`scroll\`, \`select\`, \`check\`, \`uncheck\`, \`drag\`, \`upload\` on a ref, or at \`x\`, \`y\` in CSS pixels; \`steps\` runs up to 10 of them in one call. |
 | \`browser_wait_for\` | Waits up to 10 s for \`text\` to appear, for \`gone\` text to disappear, or just \`ms\`. A timeout is an answer, not an error. |
@@ -56,7 +57,7 @@ Everything that comes from the page — titles, texts, console messages, bodies 
 - Parley keeps at most 12 panel pages loaded at once, yours, the other agents' and the human's together. When all of them are in use the answer says so: close pages you opened with \`browser_close\`, or retry later.
 - A crashed page answers \`tab_not_loaded\` and says that it crashed: \`browser_navigate\` with \`reload\` true or a \`url\` loads it again, \`browser_close\` removes a page you opened.
 - When your action makes the page open a new window or tab, it becomes a new page of the same panel: a note names its id, and it loads when you first use it. In a full panel a note says that there is no room for it.
-- A page that asks for a password (HTTP basic auth) or a client certificate waits for the human: tools on it other than \`browser_open\`, \`browser_navigate\` and \`browser_close\` answer at once with what it waits for. For basic auth open the address with \`user:pass@\`, or ask the human to sign in in the browser panel; only the human can choose a certificate, there.
+- A page that asks for a password (HTTP basic auth) or a client certificate waits for an answer: tools on it other than \`browser_open\`, \`browser_navigate\`, \`browser_auth\` and \`browser_close\` answer at once with what it waits for. For basic auth call \`browser_auth\` with the host that the note names and the pair for it (an address with \`user:pass@\` still works for the host of the page itself), or ask the human to sign in in the browser panel; only the human can choose a certificate, there.
 
 ## Errors
 

@@ -10,7 +10,7 @@ import {
   installBrowserGuard,
   navigationVerdict,
   promptDownload,
-  allowPageSession, protectGuestDocuments,
+  allowPageSession, isGuestProtected, protectGuestDocuments,
   sanitizeWebviewAttach,
 } from './guard.js';
 
@@ -822,6 +822,15 @@ describe('обязательные барьеры гостевых докуме�
     expect(doc.execCommand({ toString: () => ++calls === 1 ? 'selectAll' : 'copy' })).toBe(true);
     expect(calls).toBe(1);
     expect(native).toHaveBeenCalledWith('selectAll');
+    t.destroy();
+  });
+
+  it('protectGuestDocuments помечает гостя сразу — по этому инспектор не шлёт свою Target.setAutoAttach', async () => {
+    const t = target();
+    expect(isGuestProtected(t.contents as unknown as WebContents)).toBe(false);
+    const installed = t.install();
+    expect(isGuestProtected(t.contents as unknown as WebContents)).toBe(true);
+    await installed;
     t.destroy();
   });
 

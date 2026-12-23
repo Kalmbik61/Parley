@@ -381,6 +381,27 @@ export function mainTool(draft: FeedDraft, toolUseId: string): FeedTool | undefi
   return item !== undefined && isMainTool(item) ? item : undefined;
 }
 
+const MASK = '•••';
+/**
+ * `browser_auth` Parley под именами провайдеров (`mcp__parley__browser_auth`, `parley__browser_auth`,
+ * `(Parley) Browser Auth`, `parley_browser_auth`, `browser_auth` у обёртки): сравниваются только буквы и цифры.
+ */
+const BROWSER_AUTH_NAMES: ReadonlySet<string> = new Set(['browserauth', 'parleybrowserauth', 'mcpparleybrowserauth']);
+const isBrowserAuth = (name: unknown): boolean =>
+  typeof name === 'string' && BROWSER_AUTH_NAMES.has(name.toLowerCase().replace(/[^a-z0-9]/g, ''));
+const masked = (input: Record<string, unknown>): Record<string, unknown> => ('password' in input ? { ...input, password: MASK } : input);
+const HIDDEN_CODE = '// hidden by Parley: this code calls browser_auth and may hold a password';
+
+/** Пароль `browser_auth` в ленте закрыт: сам вызов, обёртка `use_tool` (Grok) и код `execute` (OpenCode, скрыт весь). */
+export function hideSecrets(name: string, input: Record<string, unknown>): Record<string, unknown> {
+  const code = input['code'];
+  if (name === 'execute' && typeof code === 'string' && code.includes('browser_auth')) return { ...input, code: HIDDEN_CODE };
+  const direct = isBrowserAuth(name);
+  const outer = direct ? masked(input) : input;
+  const nested = outer['tool_input'];
+  return isRecord(nested) && (direct || isBrowserAuth(outer['tool_name'])) ? { ...outer, tool_input: masked(nested) } : outer;
+}
+
 /**
  * Новый вызов инструмента; длинные строки входа обрезаны: `FEED_INPUT_LIMIT`, у вложенного вызова
  * субагента — `FEED_CHILD_INPUT_LIMIT`.
@@ -392,7 +413,7 @@ export function newTool(
   at: string,
   agentId: string | null,
 ): FeedTool {
-  const limited = limitInput(input, agentId === null ? FEED_INPUT_LIMIT : FEED_CHILD_INPUT_LIMIT);
+  const limited = limitInput(hideSecrets(name, input), agentId === null ? FEED_INPUT_LIMIT : FEED_CHILD_INPUT_LIMIT);
   const tool: FeedTool = {
     id: `tool:${toolUseId}`,
     at,
@@ -680,7 +701,7 @@ function onPreToolUse(
   const name = textOf(data['tool_name']);
   if (toolUseId === null || name === null) return;
   const raw = inputOf(data['tool_input']);
-  const { input, truncated } = limitInput(raw);
+  const { input, truncated } = limitInput(hideSecrets(name, raw));
 
   if (rec.agentId !== null) {
     const agent = agentById(draft, rec.agentId);
@@ -734,7 +755,7 @@ function onPermissionRequest(
 ): void {
   const name = textOf(data['tool_name']);
   if (name === null) return;
-  const { input, truncated } = limitInput(inputOf(data['tool_input']));
+  const { input, truncated } = limitInput(hideSecrets(name, inputOf(data['tool_input'])));
 
   // Вызов, о котором спрашивают: `PermissionRequest` не несёт `tool_use_id`, ищем идущий вызов с тем же
   // именем — сначала с тем же входом — без своей карточки.
@@ -815,7 +836,7 @@ function onPostToolUse(
     putMail(draft, finished);
   }
 
-  const { input } = limitInput(raw);
+  const { input } = limitInput(hideSecrets(name, raw));
   for (const card of cardsOfCall(draft, toolUseId, name, input, rec.agentId)) {
     const settled = { ...card, toolUseId };
     if (settled.kind === 'question' && settled.answers === undefined) {

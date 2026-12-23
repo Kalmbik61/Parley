@@ -47,7 +47,8 @@ export interface AnnotationElementTarget {
   /**
    * Id цели в мире скрипта меток (`a1`, `a2`…): по нему скрипт рисует номер и идёт за элементом. Уникален только в
    * пределах одного документа: в новом документе скрипт нумерует с `a1` заново, поэтому лоток в `annotateSync` шлёт
-   * метки одного, текущего документа — ключ прежнего документа в новом мире назвал бы чужую цель.
+   * метки одного, текущего документа — ключ прежнего документа в новом мире назвал бы чужую цель. У метки фрейма перед
+   * ключом скрипта стоит `f<номер документа>` (`f7a3`): номер выдаёт main, для окна ключ — непрозрачная строка.
    */
   key: string;
   selector: string;
@@ -59,6 +60,8 @@ export interface AnnotationElementTarget {
   react?: ReactComponentInfo[];
   anchor: ViewportFraction;
   viewport: PickViewport;
+  /** Метка во фрейме: адрес его документа без query и hash. У метки главного кадра поля нет. */
+  frame?: string;
 }
 
 /** Рамка области (спека 4.7): прямоугольник в CSS-пикселях документа и до трёх элементов под ней. */
@@ -70,6 +73,8 @@ export interface AnnotationRegionTarget {
   elements: Array<{ selector: string; text: string }>;
   anchor: ViewportFraction;
   viewport: PickViewport;
+  /** Как у метки на элементе; `rect` рамки из фрейма — в координатах его документа. */
+  frame?: string;
 }
 
 export type AnnotationTarget = AnnotationElementTarget | AnnotationRegionTarget;

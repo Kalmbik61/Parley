@@ -26,7 +26,7 @@ import { parseIncoming } from './framing.js';
 describe('канал агента к браузеру: константы (спека 3.7, 5.1, раздел 8; этап B2)', () => {
   it('возможность окна и операции: чтения C, open, управление D', () => {
     expect(BROWSER_AGENT_FEATURE).toBe('browser-agent');
-    expect(BROWSER_AGENT_OPS).toEqual(['tabs', 'console', 'network', 'screenshot', 'open', 'navigate', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads', 'close']);
+    expect(BROWSER_AGENT_OPS).toEqual(['tabs', 'console', 'network', 'screenshot', 'open', 'navigate', 'auth', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads', 'close']);
   });
 
   it('двенадцать кодов: одиннадцать прежних и covered (спека 5.1, этап точности 1)', () => {
@@ -94,7 +94,7 @@ describe('канал агента к браузеру: константы (сп�
       downloads: 20,
       downloadDays: 7,
     });
-    expect(AGENT_INPUT).toEqual({ url: 4096, room: 64, pattern: 200, requestId: 200, key: 32, scroll: 10_000, option: 1024, path: 4096, cookieName: 256, cookieValue: 4096, storageKey: 1024 });
+    expect(AGENT_INPUT).toEqual({ url: 4096, room: 64, pattern: 200, requestId: 200, key: 32, scroll: 10_000, option: 1024, path: 4096, cookieName: 256, cookieValue: 4096, storageKey: 1024, authField: 1024, authHost: 300 });
     expect(AGENT_DEFAULTS).toEqual({ limit: 50, level: 'error', failedOnly: true, fullPage: false, interactiveOnly: false, values: false });
     expect(AGENT_VIEWPORT).toEqual({ min: 200, maxWidth: 3840, maxHeight: 2400 });
   });
@@ -386,8 +386,19 @@ describe('операции управления (этап D)', () => {
   });
 
   it('запрос агента принимает все операции этапа D', () => {
-    for (const op of ['navigate', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads', 'close']) {
+    for (const op of ['navigate', 'auth', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads', 'close']) {
       expect(browserAgentRequest.safeParse({ op, args: {} }).success, op).toBe(true);
+    }
+  });
+});
+
+describe('auth', () => {
+  it('tab, host, username и password обязательны, строки до 1024 знаков, пустые можно, лишних полей нет', () => {
+    const parse = (args: unknown) => browserAgentArgs.auth.safeParse(args).success;
+    const base = { tab: 't1', host: 'h'.repeat(300), username: '', password: 'x'.repeat(1024) };
+    expect(parse(base)).toBe(true);
+    for (const bad of [{ tab: 't1', username: 'u' }, { tab: 't1', username: '', password: '' }, { ...base, host: '' }, { ...base, host: 'h'.repeat(301) }, { ...base, password: 'x'.repeat(1025) }, { ...base, username: 'x'.repeat(1025) }, { ...base, realm: 'r' }]) {
+      expect(parse(bad)).toBe(false);
     }
   });
 });

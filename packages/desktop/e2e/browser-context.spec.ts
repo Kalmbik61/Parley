@@ -24,6 +24,9 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  *   с панелью) не прячет список и кнопки; редактор, оставленный в скрытой вкладке, не мешает Esc видимой, а при возврате
  *   получает фокус, и страница скрытой вкладки снята со взвода; смена документа во время Annotate снимает режим, метки лотка —
  *   «element gone», клики новой страницы не перехватываются;
+ * - Annotate во фреймах (план 2026-12-23-browser-annotate-frames): метка в каждом из пяти фреймов (того же origin, `srcdoc`,
+ *   другого сайта, вложенный в него, с `sandbox`), клик до фрейма не доходит; прокрутка и смена документа фрейма; ✎ выключен —
+ *   клики доходят; файл со строкой `Frame:` и снимок с номерами фрейма; Esc из фрейма;
  * - тост «added to …» стоит над лотком новой пачки, а не на его кнопках (P1 итогового ревью): 1400×900 и 800×500;
  * - 800×500 с длинными адресом и именами, DPR 1 и 2: «To» в строке, имя режется, меню в окне, в строке прокрутки
  *   вбок нет, сжимается только адрес;
@@ -83,6 +86,33 @@ const SECRET = {
   /** `?token=` в адресе самой страницы: он же — `Referer` по умолчанию у запроса из формы. */
   page: 'e2e-page-444',
 } as const;
+
+/**
+ * Документ фрейма стенда: кнопка `#btn-<name>` считает клики обработчиком на самой себе (не на `window`: тот получает
+ * `mousedown` и `click` и при включённом ✎), документ высокий — колесо его прокручивает.
+ */
+function frameHtml(name: string, extra = ''): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${name}</title><style>body{margin:0;font:14px system-ui,sans-serif}button{position:absolute;left:30px;top:60px;width:120px;height:40px}</style></head><body><button id="btn-${name}" type="button" onclick="window.clicks = (window.clicks ?? 0) + 1">Button ${name}</button>${extra}<div style="height:2000px"></div></body></html>`;
+}
+
+/** Фреймы стенда: имя элемента `<iframe>` — `f-<имя>`; вложенный (`nested`) живёт внутри `remote`. */
+const FRAMES = ['same', 'srcdoc', 'remote', 'nested', 'sandbox'] as const;
+type FrameName = (typeof FRAMES)[number];
+
+/** Страница стенда фреймов на 127.0.0.1; `other` — второй сервер под именем `localhost` (другой сайт, другой процесс). */
+function framesHtml(other: string): string {
+  const srcdoc = frameHtml('srcdoc').replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+  const frame = (name: FrameName, box: string, rest: string): string => `<iframe name="f-${name}" style="position:absolute;border:0;${box}" ${rest}></iframe>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Frames page</title></head><body style="margin:0">
+${frame('same', 'left:10px;top:10px;width:240px;height:170px', 'src="/frame/same"')}
+${frame('srcdoc', 'left:270px;top:10px;width:240px;height:170px', `srcdoc="${srcdoc}"`)}
+${frame('remote', 'left:10px;top:200px;width:500px;height:250px', `src="${other}/frame/remote?token=e2e-frame-token#tgWebAppData=e2e-frame-data"`)}
+${frame('sandbox', 'left:10px;top:470px;width:240px;height:170px', `sandbox="allow-scripts allow-same-origin allow-forms" src="${other}/frame/sandbox"`)}
+</body></html>`;
+}
+
+/** Цвет кружка метки #f59e0b (245,158,11) в снимке; допуск — на профиль экрана. */
+const isAmber = ([r, g, b]: readonly [number, number, number]): boolean => r >= 215 && g >= 120 && g <= 195 && b <= 90;
 
 /** Размер и цвет кнопок фикстуры, по ним проверяются снимки: `#save` синяя 96×40, `#cancel` красная 96×32. */
 const SAVE = { width: 96, height: 40 } as const;
@@ -1176,6 +1206,341 @@ test.describe('контекст из браузера в чат (этап B)', (
     expect(await guestEval<string>(electronApp, url, "document.body.dataset.pinged ?? ''")).toBe('');
     await window.keyboard.press('Escape');
     await expect(editor).toHaveCount(0);
+  });
+
+  test.describe('метки внутри фреймов', () => {
+    let pageServer: Server;
+    let otherServer: Server;
+    let page: string;
+    let other: string;
+
+    test.beforeEach(async () => {
+      const serve = async (): Promise<{ server: Server; port: number }> => {
+        const created = createServer((req, res) => {
+          const pathname = new URL(req.url ?? '/', 'http://x').pathname;
+          const html = (body: string): void => void res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
+          if (pathname === '/frames') return html(framesHtml(other));
+          if (pathname === '/frame/remote') {
+            return html(frameHtml('remote', '<iframe name="f-nested" src="/frame/nested" style="position:absolute;left:220px;top:90px;width:250px;height:140px;border:0"></iframe>'));
+          }
+          const name = /^\/frame\/(\w+)$/.exec(pathname)?.[1];
+          if (name !== undefined) return html(frameHtml(name));
+          res.writeHead(404).end();
+        });
+        await new Promise<void>((resolve) => created.listen(0, '127.0.0.1', resolve));
+        return { server: created, port: (created.address() as AddressInfo).port };
+      };
+      const first = await serve();
+      const second = await serve();
+      pageServer = first.server;
+      otherServer = second.server;
+      page = `http://127.0.0.1:${first.port}/frames`;
+      other = `http://localhost:${second.port}`;
+    });
+
+    test.afterEach(async () => {
+      for (const item of [pageServer, otherServer]) {
+        item.closeAllConnections();
+        await new Promise<void>((resolve) => item.close(() => resolve()));
+      }
+    });
+
+    /** Фреймы гостя, как их видит main: имя элемента, адрес, процесс. */
+    const guestFrames = (electronApp: ElectronApplication): Promise<Array<{ name: string; url: string; processId: number }>> =>
+      electronApp.evaluate(({ webContents }) => {
+        const guest = webContents.getAllWebContents().find((c) => c.getType() === 'webview');
+        return (guest?.mainFrame.framesInSubtree ?? []).map((frame) => ({ name: frame.name, url: frame.url, processId: frame.processId }));
+      });
+
+    /** JS в мире страницы фрейма (не в мире скрипта меток): то, что видит сама страница фрейма; нет фрейма — null. */
+    const frameEval = <T,>(electronApp: ElectronApplication, name: FrameName, code: string): Promise<T | null> =>
+      electronApp.evaluate(
+        async ({ webContents }, [frameName, source]) => {
+          const guest = webContents.getAllWebContents().find((c) => c.getType() === 'webview');
+          const frame = guest?.mainFrame.framesInSubtree.find((item) => item.name === frameName);
+          return frame === undefined ? null : ((await frame.executeJavaScript(source as string)) as unknown);
+        },
+        [`f-${name}`, code] as const,
+      ) as Promise<T | null>;
+
+    const clicks = (electronApp: ElectronApplication, name: FrameName): Promise<number | null> => frameEval<number>(electronApp, name, 'window.clicks ?? 0');
+
+    /**
+     * Ждёт документ `/frame/<doc>` (у `srcdoc` — `about:srcdoc`) с кнопкой `#btn-<doc>`. Сперва адрес — из main, без JS во
+     * фрейме: `executeJavaScript`, посланный во фрейм посреди смены документа, бывает не отвечает вовсе.
+     */
+    async function frameLoaded(electronApp: ElectronApplication, name: FrameName, doc: string = name): Promise<void> {
+      const address = doc === 'srcdoc' ? 'about:srcdoc' : `/frame/${doc}`;
+      await expect.poll(async () => (await guestFrames(electronApp)).find((item) => item.name === `f-${name}`)?.url ?? '').toContain(address);
+      await expect.poll(() => frameEval<boolean>(electronApp, name, `document.getElementById('btn-${doc}') !== null`)).toBe(true);
+    }
+
+    /**
+     * Открывает страницу стенда и ждёт, пока все пять фреймов показали свою кнопку, а полоса окна об обновлении счётчиков
+     * ушла: она сдвигает `<webview>`, и координаты, снятые при ней, после неё врут.
+     */
+    async function openFrames() {
+      const opened = await openPage({ chat: false, url: page });
+      for (const name of FRAMES) await frameLoaded(opened.electronApp, name);
+      await expect(opened.window.getByText(/unread counts and messages/i)).toHaveCount(0, { timeout: 15_000 });
+      return opened;
+    }
+
+    interface Spot {
+      /** Центр кнопки фрейма в пикселях окна — куда вести мышь. */
+      screen: { x: number; y: number };
+      /** Левый верхний угол кнопки в пикселях окна: там якорь редактора готовой метки. */
+      edge: { x: number; y: number };
+      /** Он же в долях вьюпорта страницы — там стоит номер метки. */
+      corner: { x: number; y: number };
+    }
+
+    /** Где кнопка фрейма сейчас: рамки `<iframe>` по цепочке родителей плюс рамка кнопки внутри фрейма. */
+    async function spotOf(electronApp: ElectronApplication, window: Page, name: FrameName, selector = `#btn-${name}`): Promise<Spot> {
+      const rect = (target: string): string => `(() => { const r = document.querySelector(${JSON.stringify(target)}).getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; })()`;
+      const inPage = async (code: string): Promise<Box> => {
+        const found = await guestEval<Box>(electronApp, page, code);
+        if (found === null) throw new Error('нет гостя');
+        return found;
+      };
+      const inFrame = async (frame: FrameName, code: string): Promise<Box> => {
+        const found = await frameEval<Box>(electronApp, frame, code);
+        if (found === null) throw new Error(`нет фрейма ${frame}`);
+        return found;
+      };
+      const button = await inFrame(name, rect(selector));
+      let x = button.x;
+      let y = button.y;
+      const outer = await inPage(rect(`iframe[name="${name === 'nested' ? 'f-remote' : `f-${name}`}"]`));
+      x += outer.x;
+      y += outer.y;
+      if (name === 'nested') {
+        const inner = await inFrame('remote', rect('iframe[name="f-nested"]'));
+        x += inner.x;
+        y += inner.y;
+      }
+      const view = await boxOf(window.locator('webview'), 'страница');
+      const size = await inPage('({ x: 0, y: 0, width: innerWidth, height: innerHeight })');
+      return {
+        screen: { x: view.x + x + button.width / 2, y: view.y + y + button.height / 2 },
+        edge: { x: view.x + x, y: view.y + y },
+        corner: { x: x / size.width, y: y / size.height },
+      };
+    }
+
+    /**
+     * Ведёт мышь на кнопку, пока фрейм её не услышит: первое событие мыши Playwright после окна Parley изредка достаётся
+     * окну, а не гостю `<webview>`, и одиночный клик пропал бы.
+     */
+    async function pointAt(electronApp: ElectronApplication, window: Page, name: FrameName, spot: Spot): Promise<void> {
+      await frameEval(electronApp, name, `window.pointed = false; addEventListener('mousemove', () => { window.pointed = true; }, { once: true, capture: true })`);
+      let shift = 0;
+      await expect
+        .poll(async () => {
+          shift = 1 - shift;
+          await window.mouse.move(spot.screen.x + shift, spot.screen.y);
+          return frameEval<boolean>(electronApp, name, 'window.pointed');
+        })
+        .toBe(true);
+    }
+
+    /**
+     * Ждёт, пока документ фрейма ждёт метку: человек видит это по рамке под курсором (сплошная, прямо в `<html>` фрейма).
+     * Мышь двигается на каждой попытке: рамка появляется только на движении, а до взвода его никто не слышит.
+     */
+    async function frameWaiting(electronApp: ElectronApplication, window: Page, name: FrameName, selector?: string): Promise<Spot> {
+      let shift = 0;
+      let spot = await spotOf(electronApp, window, name, selector);
+      await expect
+        .poll(
+          async () => {
+            shift = 1 - shift;
+            spot = await spotOf(electronApp, window, name, selector);
+            await window.mouse.move(spot.screen.x + shift, spot.screen.y);
+            return frameEval<boolean>(
+              electronApp,
+              name,
+              `Array.from(document.documentElement.children).some((el) => el.tagName === 'DIV' && el.style.borderStyle === 'solid' && el.style.display !== 'none')`,
+            );
+          },
+          { message: `фрейм ${name} не ждёт метку` },
+        )
+        .toBe(true);
+      return spot;
+    }
+
+    /** Клик мышью окна по кнопке фрейма ставит метку `n`; редактор — у точки клика и целиком в поле страницы. */
+    async function markInFrame(electronApp: ElectronApplication, window: Page, name: FrameName, n: number, selector?: string): Promise<void> {
+      const spot = await frameWaiting(electronApp, window, name, selector);
+      await window.mouse.click(spot.screen.x, spot.screen.y);
+      const field = window.getByRole('textbox', { name: `Comment for annotation ${n}` });
+      await expect(field, `метка во фрейме ${name}`).toBeFocused();
+      const anchor = await boxOf(window.getByTestId('annotation-anchor'), 'якорь редактора');
+      test.info().annotations.push({ type: 'anchor', description: `${name}: клик ${spot.screen.x},${spot.screen.y}, якорь ${anchor.x},${anchor.y}` });
+      expect(Math.abs(anchor.x - spot.screen.x), `якорь ${name} по горизонтали`).toBeLessThanOrEqual(2);
+      expect(Math.abs(anchor.y - spot.screen.y), `якорь ${name} по вертикали`).toBeLessThanOrEqual(2);
+      expectInside(await boxOf(window.getByTestId('annotation-editor'), 'редактор'), await boxOf(window.getByTestId('browser-field'), 'поле страницы'), `редактор метки ${name}`);
+      await field.fill(`comment for ${name}`);
+      await field.press('Enter');
+      await expect(window.getByTestId('annotation-editor')).toHaveCount(0);
+    }
+
+    /** Есть ли янтарный кружок номера слева от центра у угла кнопки (`corner` из `spotOf`) на картинке. */
+    async function amberAt(electronApp: ElectronApplication, png: string, corners: ReadonlyArray<Spot['corner']>): Promise<boolean[]> {
+      const size = await guestEval<{ w: number; h: number }>(electronApp, page, '({ w: innerWidth, h: innerHeight })');
+      if (size === null) throw new Error('нет гостя');
+      // Левее центра на 8 px: внутри кружка радиусом 12, в стороне от цифры и от обводки самой кнопки.
+      const shot = await samplePng(
+        electronApp,
+        png,
+        corners.map((corner) => [corner.x - 8 / size.w, corner.y] as const),
+      );
+      return shot.colors.map(isAmber);
+    }
+
+    /** То же по странице, как она на экране сейчас (вместе с фреймами других процессов). */
+    async function amberLive(electronApp: ElectronApplication, corners: ReadonlyArray<Spot['corner']>): Promise<boolean[]> {
+      const file = path.join(home, 'live.png');
+      await electronApp.evaluate(async ({ webContents }, target) => {
+        const guest = webContents.getAllWebContents().find((c) => c.getType() === 'webview');
+        if (guest === undefined) throw new Error('нет гостя');
+        process.getBuiltinModule('node:fs').writeFileSync(target, (await guest.capturePage()).toPNG());
+      }, file);
+      return amberAt(electronApp, file, corners);
+    }
+
+    test('Annotate во фреймах: метка в каждом из пяти фреймов без клика по странице; ✎ выключен — клики доходят; файл и снимок', async () => {
+      const { electronApp, window, roomId } = await openFrames();
+
+      await test.step('стенд: фреймы другого сайта живут в других процессах', async () => {
+        const list = await guestFrames(electronApp);
+        const main = list.find((item) => item.url === page);
+        expect(main, JSON.stringify(list)).toBeDefined();
+        const pidOf = (name: FrameName): number | undefined => list.find((item) => item.name === `f-${name}`)?.processId;
+        test.info().annotations.push({ type: 'processes', description: JSON.stringify(list) });
+        for (const name of ['same', 'srcdoc'] as const) expect(pidOf(name), name).toBe(main?.processId);
+        for (const name of ['remote', 'nested', 'sandbox'] as const) {
+          expect(pidOf(name), name).toBeDefined();
+          expect(pidOf(name), `фрейм ${name} в процессе страницы`).not.toBe(main?.processId);
+        }
+      });
+
+      await chooseTarget(window, `room:${roomId}`);
+      const annotate = await startAnnotate(electronApp, window, page);
+      const tray = window.getByTestId('annotation-tray');
+      for (const [index, name] of FRAMES.entries()) await markInFrame(electronApp, window, name, index + 1);
+      await expect(tray).toContainText('5 annotations');
+      await expect(tray).not.toContainText('element gone');
+      for (const name of FRAMES) expect(await clicks(electronApp, name), `клик метки дошёл до фрейма ${name}`).toBe(0);
+
+      await clickChromeButton(window, annotate, 'Annotate');
+      await expect(annotate).toHaveAttribute('aria-pressed', 'false');
+      // После выключения срок взвода длится ещё не меньше 4 с (6 с, подтверждение раз в 2 с): клики, дошедшие раньше,
+      // доказывают, что перехват снял ✎, а не срок.
+      const turnedOff = performance.now();
+      const corners: Array<Spot['corner']> = [];
+      for (const name of FRAMES) {
+        const spot = await spotOf(electronApp, window, name);
+        corners.push(spot.corner);
+        await pointAt(electronApp, window, name, spot);
+        await window.mouse.click(spot.screen.x, spot.screen.y);
+        await expect.poll(() => clicks(electronApp, name), { message: `клик не дошёл до фрейма ${name}` }).toBe(1);
+      }
+      const spent = Math.round(performance.now() - turnedOff);
+      console.log(`✎ выключен: пять кликов по фреймам дошли за ${spent} мс`);
+      expect(spent, `проверка не доказательна: клик мог пройти по истечении срока взвода (${spent} мс)`).toBeLessThan(4000);
+
+      await test.step('удаление пункта фрейма убирает его номер со страницы', async () => {
+        await expect.poll(() => amberLive(electronApp, corners)).toEqual([true, true, true, true, true]);
+        await tray.locator('li[data-annotation="4"]').hover();
+        await tray.getByRole('button', { name: 'Delete annotation 4' }).click();
+        await expect(tray).toContainText('4 annotations');
+        await expect.poll(() => amberLive(electronApp, corners)).toEqual([true, true, true, false, true]);
+      });
+
+      await focusWindow(electronApp);
+      await tray.getByRole('button', { name: 'Add to chat' }).click();
+      await expect(window.getByText('4 annotations added to e2e-room')).toBeVisible();
+      await expect.poll(() => contextFiles(home, 'annotations-')).toHaveLength(2);
+      const [md, png] = await contextFiles(home, 'annotations-');
+      expect(md?.endsWith('.md') && png?.endsWith('.png')).toBe(true);
+      const markdown = await readFile(md as string, 'utf8');
+      test.info().annotations.push({ type: 'annotations-file', description: markdown });
+      // Пункты по порядку лотка: вложенный (бывший четвёртый) удалён.
+      const items = markdown.split(/^## /m).slice(1);
+      const expected: Array<[FrameName, string]> = [
+        ['same', page.replace('/frames', '/frame/same')],
+        ['srcdoc', 'about:srcdoc'],
+        ['remote', `${other}/frame/remote`],
+        ['sandbox', `${other}/frame/sandbox`],
+      ];
+      expect(items).toHaveLength(expected.length);
+      for (const [index, [name, url]] of expected.entries()) {
+        const lines = (items[index] ?? '').split('\n');
+        expect(lines, name).toContain(`> comment for ${name}`);
+        expect(lines, name).toContain(`Frame: ${url}`);
+        expect(lines, name).toContain(`Role: button "Button ${name}"`);
+        expect(items[index], name).toMatch(new RegExp(`^Selector: (?:.+ > )?button#btn-${name}$`, 'm'));
+      }
+      expect(markdown).not.toContain('e2e-frame-token');
+      expect(markdown).not.toContain('e2e-frame-data');
+      expect(await amberAt(electronApp, png as string, corners), 'номера фреймов на снимке').toEqual([true, true, true, false, true]);
+    });
+
+    test('Annotate во фрейме другого сайта: колесо прокручивает, метка идёт за элементом; новый документ фрейма взведён, прежний пункт — «element gone»', async () => {
+      const { electronApp, window } = await openFrames();
+      await startAnnotate(electronApp, window, page);
+      await markInFrame(electronApp, window, 'remote', 1);
+      const tray = window.getByTestId('annotation-tray');
+
+      await test.step('колесо при включённом ✎', async () => {
+        const before = await frameWaiting(electronApp, window, 'remote');
+        await window.mouse.wheel(0, 40);
+        await expect.poll(() => frameEval<number>(electronApp, 'remote', 'window.scrollY')).toBe(40);
+        const after = await spotOf(electronApp, window, 'remote');
+        expect(Math.round(before.screen.y - after.screen.y)).toBe(40);
+        // ✎ в лотке сперва перерисовывает метки: редактор открывается у нынешнего места элемента.
+        await tray.locator('li[data-annotation="1"]').hover();
+        await tray.getByRole('button', { name: 'Edit annotation 1' }).click();
+        await expect(window.getByRole('textbox', { name: 'Comment for annotation 1' })).toBeFocused();
+        const anchor = await boxOf(window.getByTestId('annotation-anchor'), 'якорь редактора');
+        expect(Math.abs(anchor.x - after.edge.x), 'якорь по горизонтали').toBeLessThanOrEqual(2);
+        expect(Math.abs(anchor.y - after.edge.y), 'якорь по вертикали').toBeLessThanOrEqual(2);
+        await expect(tray).not.toContainText('element gone');
+        await window.keyboard.press('Escape');
+        await expect(window.getByTestId('annotation-editor')).toHaveCount(0);
+        await expect.poll(() => amberLive(electronApp, [after.corner, before.corner])).toEqual([true, false]);
+      });
+
+      await test.step('фрейм сменил документ при включённом ✎', async () => {
+        await guestEval(electronApp, page, `void (document.querySelector('iframe[name="f-remote"]').src = ${JSON.stringify(`${other}/frame/next`)})`);
+        await frameLoaded(electronApp, 'remote', 'next');
+        await markInFrame(electronApp, window, 'remote', 2, '#btn-next');
+        await expect(tray.locator('li[data-annotation="1"]')).toContainText('element gone');
+        await expect(tray.locator('li[data-annotation="2"]')).not.toContainText('element gone');
+        expect(await clicks(electronApp, 'remote'), 'клик метки дошёл до нового документа').toBe(0);
+      });
+    });
+
+    test('Annotate: Esc при фокусе во фрейме другого сайта выключает режим', async () => {
+      const { electronApp, window } = await openFrames();
+      // Фокус во фрейм — кликом до ✎ (погашенный клик фокус не переносит). Включает режим пункт меню: кнопка ✎ забрала бы фокус в окно.
+      const spot = await spotOf(electronApp, window, 'remote');
+      await pointAt(electronApp, window, 'remote', spot);
+      await window.mouse.click(spot.screen.x, spot.screen.y);
+      await expect.poll(() => clicks(electronApp, 'remote')).toBe(1);
+      // Слушатель страницы фрейма стоит раньше скрипта меток и получит Esc: видно, что клавиша ушла во фрейм, а не в окно.
+      await frameEval(electronApp, 'remote', `void addEventListener('keydown', (event) => { if (event.key === 'Escape') window.escapes = (window.escapes ?? 0) + 1; }, true)`);
+      await menu(electronApp, 'browser.annotate');
+      const annotate = window.getByRole('button', { name: 'Annotate' });
+      await expect(annotate).toHaveAttribute('aria-pressed', 'true');
+      await frameWaiting(electronApp, window, 'remote');
+      expect(await frameEval<boolean>(electronApp, 'remote', 'document.hasFocus()')).toBe(true);
+      await window.keyboard.press('Escape');
+      await expect(annotate).toHaveAttribute('aria-pressed', 'false');
+      expect(await frameEval<number>(electronApp, 'remote', 'window.escapes ?? 0'), 'Esc не дошёл до фрейма').toBe(1);
+      await expect(window.getByTestId('annotation-editor')).toHaveCount(0);
+    });
   });
 
   for (const dpr of [1, 2]) {

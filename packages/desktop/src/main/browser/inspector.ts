@@ -17,6 +17,8 @@
  * `capture: 'unavailable'` и новая попытка на следующей навигации главного фрейма; `on`/`late` вернутся только после
  * ответа всех `enable`.
  *
+ * Дочерние фреймы и их сеансы CDP ведёт `frame-docs.ts` (спека 2026-12-23-browser-annotate-frames-design.md, 3.2).
+ *
  * События CDP — данные страницы: обработчик отладчика не бросает наружу (исключение в main — окно ошибки Electron),
  * сбой разбора одного события пишется в журнал main и не мешает следующим.
  */
@@ -45,9 +47,10 @@ import {
   type ExceptionParams,
   type LogParams,
 } from './cdp-entries.js';
+import { createFrameDocs, type FrameDoc, type FrameDocs } from './frame-docs.js';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { PAGE_FNS } from './page-fns.js';
-import { allowPageSession, GUEST_PEER_MARK } from './guard.js';
+import { allowPageSession, GUEST_PEER_MARK, isGuestProtected } from './guard.js';
 
 export type CdpMethod = string;
 
@@ -162,7 +165,17 @@ export interface Inspector {
   snapshot(id: number): DevtoolsSnapshot | null;
   clear(id: number): void;
   responseBody(id: number, requestId: string, limit: number): Promise<ResponseBody | null>;
-  send<T = unknown>(id: number, method: CdpMethod, params?: Record<string, unknown>): Promise<T>;
+  /** `session` — сеанс фрейма из `frames`; без него и с `null` — сеанс страницы. Чужой или пропавший сеанс — отказ. */
+  send<T = unknown>(id: number, method: CdpMethod, params?: Record<string, unknown>, session?: string | null): Promise<T>;
+  /**
+   * `Runtime.callFunctionOn` с `awaitPromise: true` и функцией из `PAGE_FNS`, без срока `CDP_COMMAND_MS`. Отклоняется, когда
+   * пропал сеанс или его предок, сменился документ главного кадра или отцепился отладчик.
+   */
+  sendAwait<T = unknown>(id: number, params: Record<string, unknown>, session?: string | null): Promise<T>;
+  /** Дочерние фреймы гостя сейчас, в порядке дерева; не больше `AGENT_LIMITS.frames` и `frameDepth`. Не бросает. */
+  frames(id: number): Promise<FrameDoc[]>;
+  /** Состав или документы фреймов гостя изменились. */
+  onFrames(id: number, listener: () => void): () => void;
   /** Скрипт агента: `Runtime.evaluate` и `Runtime.callFunctionOn` с любой функцией. Зовёт только `agent-evaluate.ts`. */
   sendAgentScript<T = unknown>(id: number, method: 'Runtime.evaluate' | 'Runtime.callFunctionOn', params?: Record<string, unknown>): Promise<T>;
   onBatch(listener: (batch: DevtoolsBatch) => void): () => void;
@@ -201,6 +214,7 @@ interface Journal {
   reset: boolean;
   dirty: boolean;
   cancelFlush: (() => void) | null;
+  frames: FrameDocs;
 }
 
 const ENABLE: ReadonlyArray<readonly [CdpMethod, Record<string, unknown>?]> = [
@@ -523,6 +537,7 @@ export function createInspector(deps: {
     if (journal.attempt !== attempt || !journal.attached) return;
     console.warn(`[parley] devtools ${method} failed`, error);
     journal.attached = false;
+    journal.frames.reset();
     try {
       contents.debugger.detach();
     } catch {
@@ -541,6 +556,7 @@ export function createInspector(deps: {
     }
     journal.attached = true;
     journal.attempt += 1;
+    journal.frames.reset();
     const attempt = journal.attempt;
     const captureVersion = journal.captureVersion;
     // Первое подключение — к пустому гостю (адрес '' или about:blank): страница ещё не грузилась. Повторное — к
@@ -588,16 +604,27 @@ export function createInspector(deps: {
       reset: false,
       dirty: false,
       cancelFlush: null,
+      frames: createFrameDocs({
+        // Команды самого учёта фреймов: параметры фиксированы, `Target.setAutoAttach` в закрытый список не входит.
+        send: (method, params, sessionId) =>
+          command(contents, method, params, { allowed: true, timeoutMs: CDP_COMMAND_MS, ...(sessionId === null ? {} : { sessionId }) }),
+        isProtected: () => isGuestProtected(contents),
+      }),
     };
     journals.set(contents.id, journal);
     const debuggerHandle = contents.debugger;
     const message = (_event: unknown, method: string, params: unknown, sessionId?: string): void => {
+      // Учёт фреймов — до фильтров журнала: от записи Console и Network он не зависит.
+      if (method.startsWith('Page.frame') || method === 'Target.attachedToTarget' || method === 'Target.detachedFromTarget') {
+        guarded(method, () => journal.frames.event(method, params, sessionId || null));
+      }
       // События отдельных сессий в журнал и поток окна не идут: у них свой получатель.
       if (!sessionId) receive(journal, method, params);
       else if (method === 'Page.screencastFrame') guarded('session frame', () => sessionFrames.get(sessionId)?.(params));
     };
     const detached = (_event: unknown, reason: string): void => {
       journal.attached = false;
+      journal.frames.reset();
       console.warn('[parley] devtools detached', reason);
       setCapture(journal, 'unavailable');
     };
@@ -619,6 +646,7 @@ export function createInspector(deps: {
       journal.network.clear();
       journal.pending.clear();
       journals.delete(journal.id);
+      journal.frames.dispose();
       eventListeners.delete(journal.id);
       for (const listener of destroyedListeners) guarded('destroyed listener', () => listener(journal.id));
     });
@@ -750,12 +778,34 @@ export function createInspector(deps: {
         },
       };
     },
-    send<T>(id: number, method: CdpMethod, params?: Record<string, unknown>): Promise<T> {
+    send<T>(id: number, method: CdpMethod, params?: Record<string, unknown>, session?: string | null): Promise<T> {
       if (!cdpCallAllowed(method, params)) return Promise.reject(new Error(`CDP method not allowed: ${method}`));
       const contents = live(id);
       if (contents === null) return Promise.reject(new Error(`no browser guest: ${id}`));
-      if (journals.get(id)?.attached !== true) return Promise.reject(new Error(`capture unavailable: ${id}`));
-      return command<T>(contents, method, params);
+      const journal = journals.get(id);
+      if (journal?.attached !== true) return Promise.reject(new Error(`capture unavailable: ${id}`));
+      if (session === undefined || session === null) return command<T>(contents, method, params);
+      return journal.frames.inSession(session, () => command<T>(contents, method, params, { allowed: true, timeoutMs: CDP_COMMAND_MS, sessionId: session }));
+    },
+    sendAwait<T>(id: number, params: Record<string, unknown>, session?: string | null): Promise<T> {
+      const method = 'Runtime.callFunctionOn';
+      if (!cdpCallAllowed(method, params) || params.awaitPromise !== true) return Promise.reject(new Error(`CDP method not allowed: ${method}`));
+      const contents = live(id);
+      if (contents === null) return Promise.reject(new Error(`no browser guest: ${id}`));
+      const journal = journals.get(id);
+      if (journal?.attached !== true) return Promise.reject(new Error(`capture unavailable: ${id}`));
+      const sessionId = session ?? null;
+      return journal.frames.inSession(sessionId, async () => {
+        const sent: unknown = await (sessionId === null ? contents.debugger.sendCommand(method, params) : contents.debugger.sendCommand(method, params, sessionId));
+        return sent as T;
+      });
+    },
+    async frames(id) {
+      const journal = journals.get(id);
+      return live(id) !== null && journal?.attached === true ? journal.frames.list() : [];
+    },
+    onFrames(id, listener) {
+      return journals.get(id)?.frames.onChange(listener) ?? (() => {});
     },
     sendAgentScript<T>(id: number, method: 'Runtime.evaluate' | 'Runtime.callFunctionOn', params?: Record<string, unknown>): Promise<T> {
       if (!CDP_AGENT_SCRIPT.has(method)) return Promise.reject(new Error(`not an agent script method: ${method}`));

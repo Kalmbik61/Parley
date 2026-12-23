@@ -14,7 +14,8 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * - адрес `http://admin:s3cret@127.0.0.1:PORT/` в адресной строке открывает страницу; в строке и в layouts.json пароля нет;
  * - без пары над вкладкой появляется запрос: неверный пароль — запрос снова со строкой ошибки, верный — страница, Cancel — 401;
  * - агент: `browser_open` с `user:pass@` открывает страницу, ответ и раскладка без пароля; вкладка, ждущая запрос человека,
- *   отвечает агенту подсказкой (`browser_open`, `browser_snapshot`), а не зависанием.
+ *   отвечает агенту подсказкой (`browser_open`, `browser_snapshot`), а не зависанием;
+ * - агент: `browser_auth` отвечает на ждущий запрос — неверная пара даёт текст о непринятой паре, верная открывает страницу.
  * Сервер свой, на 127.0.0.1; ввод человека — настоящий клик и набор в окне. Настоящий `claude` не запускается.
  *
  * Сценарий агента по умолчанию идёт на страницах сервиса (задача 2.9g): страница живёт в main, её адрес — в
@@ -263,5 +264,29 @@ test.describe('HTTP basic-auth во встроенном браузере', () =
     expect(resumed.text).not.toContain(PASSWORD);
     await expect.poll(() => pageEval<string>(electronApp, otherUrl, 'document.title'), { timeout: 20_000 }).toBe('Stand');
     await expect(opened.window.getByTestId('browser-auth')).toHaveCount(0);
+  });
+
+  test('агент: browser_auth отвечает на ждущий запрос; неверная пара названа непринятой, верная открывает страницу', async () => {
+    const opened = await openApp();
+    const { electronApp } = opened;
+    const url = `${origin}/`;
+
+    const bare = await agentTool(opened, 'browser_open', { url, own: true });
+    expect(bare.isError, bare.text).toBe(false);
+    expect(bare.text).toContain(`HTTP basic auth for ${new URL(origin).host}`);
+    const tab = /Opened (t\d+):/.exec(bare.text)?.[1];
+    expect(tab, bare.text).toBeDefined();
+
+    const wrong = await agentTool(opened, 'browser_auth', { tab, host: new URL(origin).host, username: USER, password: 'wrong-pair' });
+    expect(wrong.isError, wrong.text).toBe(false);
+    expect(wrong.text).toContain(`${new URL(origin).host} did not accept the username or password.`);
+    expect(wrong.text).not.toContain('wrong-pair');
+
+    const right = await agentTool(opened, 'browser_auth', { tab, host: new URL(origin).host, username: USER, password: PASSWORD });
+    expect(right.isError, right.text).toBe(false);
+    expect(right.text).toContain(`Answered the HTTP basic auth request of ${new URL(origin).host}.`);
+    expect(right.text).not.toContain(PASSWORD);
+    await expect.poll(() => pageEval<string>(electronApp, url, 'document.title'), { timeout: 20_000 }).toBe('Stand');
+    expect(seen.at(-1)).toBe(GOOD);
   });
 });

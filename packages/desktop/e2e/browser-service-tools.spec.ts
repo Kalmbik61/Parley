@@ -34,8 +34,9 @@ const stubAgent = path.resolve(dirname, 'stub-echo-agent.mjs');
 
 /** Изолированный мир скриптов выбора и меток — `PICK_WORLD_ID` в `main/browser/design-mode.ts`. */
 const PICK_WORLD_ID = 1001;
-/** `BASIC_AUTH_HINT` и `BACKGROUND_NOTE` из `src/main/browser` (в спеках тексты из `src` не импортируются). */
-const BASIC_AUTH_HINT = 'The page asks for HTTP basic auth: pass user:pass@ in the URL or ask the human to sign in in the browser panel.';
+/** `basicAuthHint` и `BACKGROUND_NOTE` из `src/main/browser` (в спеках тексты из `src` не импортируются). */
+const basicAuthHint = (url: string): string =>
+  `The page asks for HTTP basic auth for ${new URL(url).host}: answer with browser_auth (host, username, password), or ask the human to sign in in the browser panel.`;
 const BACKGROUND_NOTE = 'Opened in the background: the human sees this page only after opening the browser panel.';
 
 const USER = 'admin';
@@ -407,7 +408,7 @@ test.describe('панель браузера на страницах серви�
     // Чат `second` не на экране: его панель закрыта, страницу поднимает main без окна.
     const panel = window.locator(`[data-testid="browser-panel"][data-panel-owner="session:${second}"]`);
     const { tab, text } = await openPage(opened, second, url);
-    expect(text).toContain(BASIC_AUTH_HINT);
+    expect(text).toContain(basicAuthHint(url));
     expect(text).toContain(BACKGROUND_NOTE);
     await expect(panel).toBeHidden();
     expect(await visibleWindows(electronApp)).toBe(1);
@@ -428,6 +429,6 @@ test.describe('панель браузера на страницах серви�
     const snapshot = await agentTool(opened, second, 'browser_snapshot', { tab });
     expect(snapshot.isError, snapshot.text).toBe(false);
     expect(snapshot.text).toContain('Protected');
-    expect(snapshot.text).not.toContain(BASIC_AUTH_HINT);
+    expect(snapshot.text).not.toContain('HTTP basic auth');
   });
 });

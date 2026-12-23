@@ -29,6 +29,7 @@ export const BROWSER_AGENT_OPS = [
   'screenshot',
   'open',
   'navigate',
+  'auth',
   'snapshot',
   'action',
   'wait_for',
@@ -152,7 +153,7 @@ export const AGENT_LIMITS = {
 /**
  * Пределы ввода агента, которых нет в таблице спеки: длина адреса — та же, что у журнала вкладки (`DEVTOOLS_LIMITS.url`); `room` — id комнаты;
  * `pattern` — фильтр консоли и сети; `requestId` — id запроса сети; `key` — имя клавиши; `scroll` — прокрутка; `option` — значение `select`;
- * `path` — путь файла загрузки; `cookieName`, `cookieValue` — имя и значение куки; `storageKey` — ключ хранилища.
+ * `authField` — логин и пароль `auth` (тот же предел, что у диалога входа, `MAX_AUTH_FIELD` окна); `path` — путь файла загрузки; `cookieName`, `cookieValue` — имя и значение куки; `storageKey` — ключ хранилища.
  */
 export const AGENT_INPUT = {
   url: 4096,
@@ -166,6 +167,8 @@ export const AGENT_INPUT = {
   cookieName: 256,
   cookieValue: 4096,
   storageKey: 1024,
+  authField: 1024,
+  authHost: 300,
 } as const;
 
 /** Умолчания необязательных аргументов чтений; MCP core (`browser-tools.ts`) пишет те же числа в схемы, сверяет `browser-agent-contract.test.ts`. */
@@ -324,6 +327,7 @@ export const browserAgentArgs = {
     })
     .refine((args) => exactlyOne([args.url, args.back, args.forward, args.reload]), { message: 'Pass exactly one of url, back, forward or reload.' })
     .refine((args) => args.hard === undefined || args.reload === true, { message: 'hard goes only with reload.' }),
+  auth: z.strictObject({ tab, host: z.string().min(1).max(AGENT_INPUT.authHost), username: z.string().max(AGENT_INPUT.authField), password: z.string().max(AGENT_INPUT.authField) }),
   snapshot: z.strictObject({ tab, interactiveOnly: z.boolean().optional() }),
   action: z
     .strictObject({
@@ -467,6 +471,20 @@ export interface BrowserAgentTabInfo {
   visible: boolean;
   loopback: boolean;
 }
+/**
+ * `auth`: ответ на запрос basic auth, которого ждала страница. Логина и пароля в нём нет. `host` — кто спрашивал (у прокси —
+ * `хост:порт`); `rejected` — после ответа та же сторона спрашивает снова.
+ */
+export interface BrowserAgentAuthResult {
+  tab: string;
+  url: string;
+  title: string;
+  host: string;
+  rejected: boolean;
+  loaded: boolean;
+  notes: string[];
+}
+
 export interface BrowserAgentTabsResult {
   tabs: BrowserAgentTabInfo[];
   /** Пояснения Parley; пока список пуст, а окно о работе ничего не знает, — почему (задача 10). */

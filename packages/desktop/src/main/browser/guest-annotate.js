@@ -11,6 +11,11 @@
 // его. Значение строки — промис одной метки: клик — метка на элементе, протяжка больше 4 px — рамка области, клик по
 // номеру готовой метки — её правка, Esc — null и режим выключен.
 //
+// В документе фрейма (мир `parley-mark`, page-fns.ts#MARK_INSTALL_FN) перехват ставят со сроком: `pick(until)`,
+// `hold(until)`, `renew(until)`. Связь main с таким миром может пропасть, поэтому срок сверяется на каждом событии, без
+// таймеров: вышел — событие идёт странице, перехватчики сняты, ждавший получает `{ kind: 'expired' }`. Вызовы без срока
+// (главный кадр, мир участника) не истекают.
+//
 // Слой меток — как у Orca: хост `position: fixed` с `pointer-events: none` и закрытым shadow-корнем (страница меток не
 // видит и стилями их не задевает), положение пересчитывается раз в кадр (requestAnimationFrame) на прокрутке любого
 // контейнера (capture) и на ресайзе, метки за краем вьюпорта спрятаны. Отличия от Orca:
@@ -83,6 +88,11 @@
     // Участник присылает свои метки после смены документа: случайное начало не даёт старому ключу назвать новую цель.
     let seq = guest ? Math.floor(Math.random() * 900000) : 0;
     let armed = false;
+    let lease = Infinity; // срок взвода, время Date.now()
+    // Граница жеста, только у документа со сроком: seen — после взвода было нажатие (без него отпускание и клик — от жеста,
+    // начатого до взвода, они идут странице), held — перехваченный жест не отпущен: его срок не прерывает.
+    let seen = false;
+    let held = false;
     let pending = null;
     let down = null;
     let dragging = false;
@@ -314,15 +324,41 @@
       event.stopImmediatePropagation();
     }
 
+    /**
+     * true — событие не трогать: создано страницей (метки ставит только человек), срок взвода вышел (перехватчики
+     * снимаются здесь же) или это конец жеста, начатого до взвода.
+     */
+    function passes(event) {
+      if (!event.isTrusted) return true;
+      if (lease === Infinity) return false;
+      const { type } = event;
+      // Клик мышью (detail > 0) — конец уже решённого жеста, срок его не делит; detail 0 — клавиатура.
+      const clicked = (type === 'click' || type === 'auxclick' || type === 'dblclick') && event.detail > 0;
+      // Новый жест: отпускание прежнего могло не прийти.
+      if (type === 'pointerdown') held = false;
+      if (!held && !clicked && Date.now() >= lease) {
+        settle({ kind: 'expired' });
+        provisional = null;
+        updateMarkers();
+        disarm();
+        return true;
+      }
+      if (type === 'pointerdown' || type === 'mousedown') {
+        seen = true;
+        held = true;
+      }
+      if (type === 'mouseup') held = false;
+      return !seen && (clicked || type === 'pointerup' || type === 'mouseup');
+    }
+
     function onBlocked(event) {
-      // Событие, созданное страницей, не ставит метку и не гасится: метки ставит только человек.
-      if (!event.isTrusted) return;
+      if (passes(event)) return;
       if (HIDDEN_ONLY.includes(event.type)) event.stopImmediatePropagation();
       else block(event);
     }
 
     function onDown(event) {
-      if (!event.isTrusted) return;
+      if (passes(event)) return;
       block(event);
       if (event.button !== 0) return;
       down = { x: event.clientX, y: event.clientY };
@@ -331,7 +367,7 @@
     }
 
     function onMove(event) {
-      if (!event.isTrusted) return;
+      if (passes(event)) return;
       if (down === null) {
         // Движение старше ухода курсора: ввод гостя выровнен по кадру и может прийти позже вызова unhover — рамка ожила
         // бы у края и осталась висеть.
@@ -351,7 +387,7 @@
     }
 
     function onUp(event) {
-      if (!event.isTrusted) return;
+      if (passes(event)) return;
       block(event);
       if (event.button !== 0 || down === null) return;
       const start = down;
@@ -379,30 +415,43 @@
      * элементы и события страницы пропускаются; при зажатой кнопке (идёт жест) событие жест не ломает.
      */
     function onLeave(event) {
-      if (!event.isTrusted || event.target !== document.documentElement || down !== null) return;
+      if (passes(event) || event.target !== document.documentElement || down !== null) return;
       leftAt = event.timeStamp;
       hideHover();
     }
 
+    /** Курсор вошёл на элемент фрейма: клик там достанется документу фрейма, рамке здесь не место. */
+    function onOver(event) {
+      if (passes(event)) return;
+      const tag = event.target.tagName;
+      if (tag === 'IFRAME' || tag === 'FRAME') hideHover();
+    }
+
     /** Прокрутка под неподвижным курсором: под ним уже другое место страницы. */
-    function onScroll() {
+    function onScroll(event) {
+      // Недоверенная прокрутка тоже двигает страницу — рамку она пересчитывает, а срок на ней не сверяется.
+      if (event.isTrusted && passes(event)) return;
       if (hoverAt !== null) showHover();
     }
 
     function onKey(event) {
-      if (!event.isTrusted || event.key !== 'Escape') return;
+      if (passes(event) || event.key !== 'Escape') return;
       block(event);
       settle(null);
       disarm();
     }
 
-    function arm() {
+    function arm(until) {
+      lease = until ?? Infinity;
       if (armed) return;
       armed = true;
+      seen = false;
+      held = false;
       for (const type of BLOCKED) window.addEventListener(type, onBlocked, true);
       window.addEventListener('mousedown', onDown, true);
       window.addEventListener('mousemove', onMove, true);
       window.addEventListener('mouseup', onUp, true);
+      window.addEventListener('mouseover', onOver, true);
       window.addEventListener('scroll', onScroll, true);
       window.addEventListener('keydown', onKey, true);
       document.documentElement.addEventListener('mouseleave', onLeave, true);
@@ -415,6 +464,7 @@
       window.removeEventListener('mousedown', onDown, true);
       window.removeEventListener('mousemove', onMove, true);
       window.removeEventListener('mouseup', onUp, true);
+      window.removeEventListener('mouseover', onOver, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('keydown', onKey, true);
       document.documentElement.removeEventListener('mouseleave', onLeave, true);
@@ -431,14 +481,32 @@
     if (guest) window.addEventListener('scroll', onScroll, true);
 
     globalThis.__parleyAnnotate = {
-      pick() {
-        arm();
+      pick(until) {
         settle(null);
+        // Вызов дошёл позже своего срока: ничего не взводить.
+        if (Date.now() >= (until ?? Infinity)) return Promise.resolve({ kind: 'expired' });
+        arm(until);
         // Курсор с прошлого ожидания мог уйти в окно (редактор, лоток), а слежки main тогда не было: старой точке не верить.
         hideHover();
         return new Promise((resolve) => {
           pending = resolve;
         });
+      },
+      // Метку ждёт другой документ или открыт редактор: жесты гасятся и ничего не ставят.
+      hold(until) {
+        settle(null);
+        provisional = null;
+        updateMarkers();
+        this.unhover();
+        if (Date.now() < (until ?? Infinity)) arm(until);
+      },
+      // Прошедшее время не продлевает и не взводит.
+      renew(until) {
+        if (armed && until > Date.now()) lease = until;
+      },
+      // Элемент метки: main берёт его ссылкой и читает роль, имя и React.
+      target(key) {
+        return targets.get(key)?.el ?? null;
       },
       cancel() {
         settle(null);

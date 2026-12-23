@@ -257,6 +257,8 @@ export const S = {
     underItem: (selector: string, text: string): string => (text === '' ? `- ${selector}` : `- ${selector} — "${text}"`),
     /** Метка поставлена на другой странице, чем в шапке (лоток переживает смену документа): адрес — первой строкой её ограды. */
     markedOn: (url: string): string => `Marked on: ${url}`,
+    /** Метка во фрейме: адрес его документа — первой строкой данных, после «Marked on:», если она есть. */
+    inFrame: (url: string): string => `Frame: ${url}`,
     /** Строка в ввод CLI сессии без Chat (спека 4.5): что и где лежит; Enter нажимает человек. */
     terminalLine: (kind: ContextKind, label: string, mdPath: string, pngPath: string | null): string =>
       `${CONTEXT_NAMES[kind]} ${label}: ${mdPath}${pngPath === null ? '' : ` (screenshot: ${pngPath})`}`,

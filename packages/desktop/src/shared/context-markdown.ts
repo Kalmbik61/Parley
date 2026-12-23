@@ -400,7 +400,8 @@ function targetLines(target: AnnotationTarget): string {
 /**
  * Пачка аннотаций (спека 4.7): номер и комментарий — вне ограды, цель — в ограде; не больше `CONTEXT_LIMITS.annotations`.
  * `pageUrl` — страница сейчас (шапка и метка имени файла); метка с другой страницы получает в ограде первой строкой
- * `Marked on: <адрес>` — адрес из `item.url`, в виде шапки (origin и путь).
+ * `Marked on: <адрес>` — адрес из `item.url`, в виде шапки (origin и путь). У метки во фрейме следом идёт `Frame:` с
+ * адресом `target.frame`: main уже привёл его к тому же виду.
  */
 export function annotationsContext(input: {
   pageUrl: string;
@@ -427,7 +428,8 @@ export function annotationsContext(input: {
     if (item.gone) lines.push(S.contextFile.gone);
     // Путь в адресе задаёт страница, поэтому адрес стоит в ограде, а не в тексте окна. Не разобрался (`''`) — строки нет.
     const markedOn = headerUrl(item.url);
-    const target = targetLines(item.target);
+    const own = targetLines(item.target);
+    const target = item.target.frame === undefined ? own : `${S.contextFile.inFrame(item.target.frame)}\n${own}`;
     const data = markedOn === '' || markedOn === current ? target : `${S.contextFile.markedOn(markedOn)}\n${target}`;
     parts.push({ text: lines.join('\n') }, { data });
   }

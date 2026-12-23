@@ -120,8 +120,13 @@ export function allowPageSession(contents: WebContents, targetId: string): void 
   ownTargets.set(contents, targetId);
 }
 
+const protectedGuests = new WeakSet<WebContents>();
+/** Гостевые документы под `protectGuestDocuments`: инспектор свою `Target.setAutoAttach` им не шлёт (`frame-docs.ts`). */
+export const isGuestProtected = (contents: WebContents): boolean => protectedGuests.has(contents);
+
 /** Приватные фиксированные команды: публичный CDP и обычный браузер не получают этот путь. */
 export async function protectGuestDocuments(contents: WebContents, destroy: () => void, timeoutMs: number, isAlive: () => boolean): Promise<void> {
+  protectedGuests.add(contents);
   const debuggerHandle = contents.debugger;
   type Child = { sessionId: string; frameId: string | undefined; parent: string | undefined; removed: boolean; cancel?: (error: Error) => void };
   const children = new Map<string, Child>();

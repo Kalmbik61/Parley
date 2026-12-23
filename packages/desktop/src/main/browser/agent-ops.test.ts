@@ -17,9 +17,11 @@ import { createAgentWindow } from './agent-window.js';
 import { createTypingClock } from './human-typing.js';
 import { captureSpec, NOT_MOUNTED_NOTE, openableHref, openableTarget, resolveAgentTarget, type AgentOps } from './agent-ops.js';
 import { createWindowAgentOps as createAgentOps } from './window-pages.js';
-import { BASIC_AUTH_HINT, type BasicAuth } from './basic-auth.js';
+import { basicAuthHint, type BasicAuth } from './basic-auth.js';
 import { CLIENT_CERT_HINT, type ClientCert } from './client-cert.js';
 
+const PENDING = { requestId: 'r1', webContentsId: 7, host: 'stand.test', realm: 'Stand', isProxy: false, retry: false };
+const BASIC_AUTH_HINT = basicAuthHint(PENDING);
 const REF = { projectPath: '/proj', workId: 'w-1', sessionId: 's-02' };
 const OTHER_REF = { projectPath: '/proj', workId: 'w-2', sessionId: 's-01' };
 const WORK = workKey(REF.projectPath, REF.workId);
@@ -258,7 +260,7 @@ describe('open (спека 5.1 browser_open)', () => {
     expect(resolveAgentTarget('/x', 'https://app.test/a')).toEqual({ href: 'https://app.test/x', credentials: null });
   });
 
-  const authMock = () => ({ remember: vi.fn(), holdForPage: vi.fn(), dropPage: vi.fn(), isPending: () => false, onPending: () => () => undefined });
+  const authMock = () => ({ remember: vi.fn(), holdForPage: vi.fn(), dropPage: vi.fn(), isPending: () => false, onPending: () => () => undefined, requestOf: () => null, answerPending: () => null });
 
   it('open с user:pass@: пара ложится за страницей, названной окном, и только в basic-auth main; окно и ответ агенту — без пароля', async () => {
     const basicAuth = authMock();
@@ -329,7 +331,7 @@ describe('open (спека 5.1 browser_open)', () => {
     expect(result.notes).toContain(CLIENT_CERT_HINT);
     expect(Date.now() - started).toBeLessThan(AGENT_LIMITS.loadMs);
 
-    const both = setup({ clientCert, basicAuth: { ...authMock(), isPending: () => true }, openMs: 200 });
+    const both = setup({ clientCert, basicAuth: { ...authMock(), isPending: () => true, requestOf: () => PENDING }, openMs: 200 });
     register(both.ops, { pageId: 'browser:aaaaaa' });
     both.state.reply = { tabId: 'browser:aaaaaa', reused: true, mounted: true };
     both.guests.get(7)?.isLoading.mockReturnValue(true);

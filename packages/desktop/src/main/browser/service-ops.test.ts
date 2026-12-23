@@ -16,7 +16,7 @@ import type { InputGuard } from './agent-input.js';
 import type { PageRecord } from './agent-pages.js';
 import { createAgentOps, PAGE_RELOADED_NOTE, type AgentOpsDeps } from './agent-ops.js';
 import { createAgentWindow } from './agent-window.js';
-import { BASIC_AUTH_HINT, type BasicAuth } from './basic-auth.js';
+import { basicAuthHint, createBasicAuth, type BasicAuth } from './basic-auth.js';
 import { CLIENT_CERT_HINT, type ClientCert } from './client-cert.js';
 import { createEmulation } from './emulation.js';
 import type { Inspector } from './inspector.js';
@@ -33,6 +33,8 @@ const SITE = 'http://127.0.0.1:5173';
 const PAGE = `${SITE}/a`;
 const AUTH_URL = 'http://user:pw@127.0.0.1:5173/a';
 const PAIR = { username: 'user', password: 'pw' };
+const PENDING = { requestId: 'r1', webContentsId: 100, host: '127.0.0.1:5173', realm: 'Stand', isProxy: false, retry: false };
+const BASIC_AUTH_HINT = basicAuthHint(PENDING);
 const SIZE_800 = { width: 800, height: 600, mobile: false, dpr: 1 } as const;
 
 const NOT_HTTP = 'Only http(s) pages can be opened: pass an absolute URL such as https://example.com/ or http://localhost:5173/.';
@@ -139,7 +141,7 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-function setup(options: { livePages?: number; loadMs?: number; tailMs?: number; clientCert?: Pick<ClientCert, 'isPending' | 'onPending'>; profiles?: NonNullable<ServicePagesDeps['profiles']> & { isGuest(workKey: string, sessionId: string): Promise<boolean> } } = {}) {
+function setup(options: { livePages?: number; loadMs?: number; tailMs?: number; clientCert?: Pick<ClientCert, 'isPending' | 'onPending'>; profiles?: NonNullable<ServicePagesDeps['profiles']> & { isGuest(workKey: string, sessionId: string): Promise<boolean> }; auth?: BasicAuth } = {}) {
   /** Порядок событий: что делали с гостем, CDP и basic-auth. */
   const log: string[] = [];
   const host = fakeHost(log);
@@ -187,6 +189,8 @@ function setup(options: { livePages?: number; loadMs?: number; tailMs?: number; 
   const emulation = createEmulation({ inspector });
   const set = vi.spyOn(emulation, 'set');
   const basicAuth = {
+    requestOf: vi.fn<BasicAuth['requestOf']>((id) => (basicAuth.isPending(id) ? PENDING : null)),
+    answerPending: vi.fn<BasicAuth['answerPending']>(() => null),
     remember: vi.fn<BasicAuth['remember']>((id) => {
       log.push(`remember ${id}`);
     }),
@@ -205,7 +209,7 @@ function setup(options: { livePages?: number; loadMs?: number; tailMs?: number; 
     store,
     host,
     emulation,
-    basicAuth,
+    basicAuth: options.auth ?? basicAuth,
     ...(options.livePages === undefined ? {} : { livePages: options.livePages }),
     ...(options.loadMs === undefined ? {} : { loadMs: options.loadMs }),
     ...(options.profiles === undefined ? {} : { profiles: options.profiles }),
@@ -216,7 +220,7 @@ function setup(options: { livePages?: number; loadMs?: number; tailMs?: number; 
     pages,
     inspector,
     emulation,
-    basicAuth,
+    basicAuth: options.auth ?? basicAuth,
     agentWindow,
     ...(options.profiles === undefined ? {} : { profiles: options.profiles }),
     ...(options.clientCert === undefined ? {} : { clientCert: options.clientCert }),
@@ -1474,5 +1478,134 @@ describe('операции агента над панелью с общим бр
     await t.run('navigate', { tab: 't1', url: 'http://localhost:3000/' });
     await t.open('http://localhost:3001/');
     expect(profiles.opened).not.toHaveBeenCalled();
+  });
+});
+
+describe('auth: пара агента на ждущий запрос basic auth', () => {
+  const SECRET = { username: 'login-7f3a', password: 'pass-9c1e' };
+  const noRequest = 'Page t1 does not ask for HTTP basic auth now: take a browser_snapshot to see what it shows.';
+
+  /** Открытая страница сервиса и настоящий `createBasicAuth`: `ask` — событие `login` гостя, страница грузится, пока ждёт. */
+  async function waiting() {
+    const auth = createBasicAuth();
+    const ctx = setup({ auth });
+    await ctx.open();
+    const guest = ctx.host.guests[0]!;
+    // Страница, ждущая пару, грузится, пока тест не кончит загрузку.
+    let loading = true;
+    guest.isLoading = () => loading;
+    const finishLoading = (): void => {
+      loading = false;
+      guest.emit('did-stop-loading');
+    };
+    auth.attach(guest as unknown as WebContents, { hostless: true });
+    const ask = (info: { host?: string; port?: number; isProxy?: boolean; url?: string } = {}) => {
+      const callback = vi.fn();
+      const { url = PAGE, ...rest } = info;
+      guest.emit('login', { preventDefault: () => undefined }, { url }, { scheme: 'basic', isProxy: false, host: '127.0.0.1', port: 5173, realm: 'Stand', ...rest }, callback);
+      return callback;
+    };
+    const answer = (host = '127.0.0.1:5173') => ctx.run('auth', { tab: 't1', host, ...SECRET });
+    return { ...ctx, auth, guest, ask, answer, finishLoading };
+  }
+
+  const done = (patch: Record<string, unknown>): unknown => ({
+    ok: true,
+    result: { tab: 't1', url: PAGE, title: 'Settings', host: '127.0.0.1:5173', rejected: false, loaded: true, notes: [], ...patch },
+  });
+
+  it('принятая пара: callback один раз, rejected: false, loaded: true, пары в ответе нет', async () => {
+    const ctx = await waiting();
+    const callback = ctx.ask();
+    callback.mockImplementation(() => queueMicrotask(() => ctx.finishLoading()));
+
+    const result = await ctx.answer();
+
+    expect(result).toStrictEqual(done({}));
+    expect(callback.mock.calls).toEqual([[SECRET.username, SECRET.password]]);
+    for (const secret of Object.values(SECRET)) expect(JSON.stringify(result)).not.toContain(secret);
+  });
+
+  it('запрос прокси отвечается так же', async () => {
+    const ctx = await waiting();
+    const callback = ctx.ask({ isProxy: true, host: 'proxy.test', port: 3128 });
+    callback.mockImplementation(() => queueMicrotask(() => ctx.finishLoading()));
+
+    await expect(ctx.answer('proxy.test:3128')).resolves.toStrictEqual(done({ host: 'proxy.test:3128' }));
+    expect(callback.mock.calls).toEqual([[SECRET.username, SECRET.password]]);
+  });
+
+  it('отклонённая пара: rejected: true и подсказка с фразой о непринятой паре', async () => {
+    const ctx = await waiting();
+    ctx.ask().mockImplementation(() => queueMicrotask(() => ctx.ask()));
+
+    await expect(ctx.answer()).resolves.toStrictEqual(
+      done({ rejected: true, loaded: false, notes: [basicAuthHint({ host: '127.0.0.1:5173', isProxy: false, retry: true })] }),
+    );
+  });
+
+  it('после ответа спрашивает другой хост: rejected: false, подсказка называет его', async () => {
+    const ctx = await waiting();
+    ctx.ask().mockImplementation(() => queueMicrotask(() => ctx.ask({ url: 'http://frame.test/app' })));
+
+    await expect(ctx.answer()).resolves.toStrictEqual(
+      done({ loaded: false, notes: [basicAuthHint({ host: 'frame.test', isProxy: false, retry: false })] }),
+    );
+  });
+
+  it('назван другой хост — отказ, callback не вызван, запрос ждёт, пары в тексте нет', async () => {
+    const ctx = await waiting();
+    const callback = ctx.ask();
+
+    const result = await ctx.answer('other.test');
+
+    expect(result).toEqual(refusal('bad_request', 'Page t1 asks for HTTP basic auth for 127.0.0.1:5173, not for the host you passed: nothing was sent.'));
+    for (const secret of Object.values(SECRET)) expect(JSON.stringify(result)).not.toContain(secret);
+    expect(callback).not.toHaveBeenCalled();
+    expect(ctx.auth.requestOf(ctx.guest.id)?.host).toBe('127.0.0.1:5173');
+  });
+
+  it('хост в другом регистре и с пробелами по краям — тот же: пара уходит', async () => {
+    const ctx = await waiting();
+    const callback = ctx.ask({ url: 'http://stand.test/app' });
+    callback.mockImplementation(() => queueMicrotask(() => ctx.finishLoading()));
+
+    await expect(ctx.answer(' STAND.test ')).resolves.toStrictEqual(done({ host: 'stand.test' }));
+    expect(callback.mock.calls).toEqual([[SECRET.username, SECRET.password]]);
+  });
+
+  it('никто не спрашивает — bad_request, пара не запоминается', async () => {
+    const ctx = await waiting();
+    const remember = vi.spyOn(ctx.auth, 'remember');
+
+    await expect(ctx.answer()).resolves.toEqual(refusal('bad_request', noRequest));
+    expect(remember).not.toHaveBeenCalled();
+    expect(ctx.ask()).not.toHaveBeenCalled();
+    expect(ctx.auth.requestOf(ctx.guest.id)?.retry).toBe(false);
+  });
+
+  it('поле длиннее 1024 — bad_request без самой пары в тексте', async () => {
+    const ctx = await waiting();
+    const callback = ctx.ask();
+    const long = SECRET.password.repeat(200);
+
+    const result = await ctx.run('auth', { tab: 't1', host: '127.0.0.1:5173', username: SECRET.username, password: long });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'bad_request' } });
+    for (const secret of Object.values(SECRET)) expect(JSON.stringify(result)).not.toContain(secret);
+    expect(callback).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, string, (ctx: Awaited<ReturnType<typeof waiting>>) => void]>([
+    ['выключатель агентов', 'access_denied', (ctx) => { ctx.state.allowed = false; }],
+    ['пауза панели', 'access_denied', () => store.setPaused(WORK, OWN, true)],
+    ['человек занят на странице', 'human_busy', (ctx) => ctx.pages.setHumanBusy(WORK, stored()[0]!.id, true)],
+  ])('%s — %s, запрос остаётся ждать', async (_name, code, block) => {
+    const ctx = await waiting();
+    const callback = ctx.ask();
+    block(ctx);
+
+    await expect(ctx.answer()).resolves.toMatchObject({ ok: false, error: { code } });
+    expect(callback).not.toHaveBeenCalled();
   });
 });

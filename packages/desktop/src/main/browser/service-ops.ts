@@ -35,7 +35,7 @@ import {
 import { noPage, type PageRecord } from './agent-pages.js';
 import { clipUrl, urlForAgent } from './agent-url.js';
 import type { AgentWindow } from './agent-window.js';
-import { BASIC_AUTH_HINT } from './basic-auth.js';
+import { pendingAuthHint } from './basic-auth.js';
 import { CLIENT_CERT_HINT, humanWait } from './client-cert.js';
 import type { Emulation } from './emulation.js';
 import type { Inspector } from './inspector.js';
@@ -193,6 +193,7 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
           if (credentials !== null && reused) deps.basicAuth?.remember(contents.id, origin, credentials);
           const loaded = await settleLoad(contents, Math.max(0, loadBy - Date.now()), guard.signal, humanWait(deps.basicAuth, deps.clientCert));
           const notes = deps.agentWindow.take(`${record.workKey}\n${record.pageId}`);
+          const auth = pendingAuthHint(deps.basicAuth, contents.id);
           return {
             tab: page.agentId,
             owner,
@@ -202,7 +203,7 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
             title: titleForAgent(contents.getTitle()),
             notes: [
               ...(record.visible ? [] : [BACKGROUND_NOTE]),
-              ...(deps.basicAuth?.isPending(contents.id) === true ? [BASIC_AUTH_HINT] : []),
+              ...(auth === null ? [] : [auth]),
               ...(deps.clientCert?.isPending(contents.id) === true ? [CLIENT_CERT_HINT] : []),
               ...notes,
             ],
@@ -259,7 +260,8 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
     },
     ready: awaitFrame,
     waits(contents) {
-      if (deps.basicAuth?.isPending(contents.id) === true) return BASIC_AUTH_HINT;
+      const auth = pendingAuthHint(deps.basicAuth, contents.id);
+      if (auth !== null) return auth;
       return deps.clientCert?.isPending(contents.id) === true ? CLIENT_CERT_HINT : null;
     },
     open: openOf,
