@@ -19,7 +19,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { DownloadItem, WebContents } from 'electron';
 import { AGENT_LIMITS, browserAgentArgs } from '@parley/protocol';
-import type { BrowserAgentArgs, BrowserAgentCloseResult, BrowserAgentErrorCode, BrowserAgentDownloadsResult, BrowserAgentNavigateResult, BrowserAgentOpEvent, BrowserAgentOpenResult, BrowserAgentResizeResult, BrowserAgentResult } from '@parley/protocol';
+import type { BrowserAgentArgs, BrowserAgentAuthResult, BrowserAgentCloseResult, BrowserAgentErrorCode, BrowserAgentDownloadsResult, BrowserAgentNavigateResult, BrowserAgentOpEvent, BrowserAgentOpenResult, BrowserAgentResizeResult, BrowserAgentResult } from '@parley/protocol';
 import { presetSpec } from '../../shared/browser-devtools.js';
 import type { ViewportSpec } from '../../shared/browser-devtools.js';
 import type { AgentActivity, AgentOpenTabResult, AgentPageRegistration } from '../../shared/browser-types.js';
@@ -33,11 +33,11 @@ import type { AgentDownloads } from './agent-downloads.js';
 import type { AgentScripts } from './agent-evaluate.js';
 import type { AgentStorage } from './agent-storage.js';
 import type { AgentWindow } from './agent-window.js';
-import { BASIC_AUTH_HINT, type BasicAuth } from './basic-auth.js';
+import { pendingAuthHint, type BasicAuth } from './basic-auth.js';
 import { CLIENT_CERT_HINT, humanWait, type ClientCert } from './client-cert.js';
 import type { TypingClock } from './human-typing.js';
 import { createAgentCapture } from './agent-capture.js';
-import { createAgentActions, withNavigation } from './agent-actions.js';
+import { createAgentActions, settleLoad, withNavigation } from './agent-actions.js';
 import { createAgentDom } from './agent-dom.js';
 import { createAgentSettle } from './agent-settle.js';
 import type { AgentCaptureDeps } from './agent-capture.js';
@@ -110,7 +110,7 @@ export interface AgentOpsDeps {
    * HTTP basic-auth вкладок (`main/browser/basic-auth.ts`): пара из `user:pass@` адреса агента ложится сюда (только память),
    * а вкладка, ждущая логин человека, отвечает агенту подсказкой, а не ожиданием загрузки. Нет — как раньше, без учётных данных.
    */
-  basicAuth?: Pick<BasicAuth, 'remember' | 'holdForPage' | 'dropPage' | 'isPending' | 'onPending'>;
+  basicAuth?: Pick<BasicAuth, 'remember' | 'holdForPage' | 'dropPage' | 'isPending' | 'onPending' | 'requestOf' | 'answerPending'>;
   /** Клиентский сертификат (`main/browser/client-cert.ts`): вкладка, ждущая выбора человека, отвечает агенту подсказкой, а не ожиданием загрузки. */
   clientCert?: Pick<ClientCert, 'isPending' | 'onPending'>;
   /** Перехват выбора файла гостя включён не окном операции (страница сервиса): конец окна его не снимает. */
@@ -861,7 +861,8 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
       }
     };
     const outcome = await withNavigation(contents, act, guard.signal, humanWait(deps.basicAuth, deps.clientCert));
-    if (deps.basicAuth?.isPending(contents.id) === true) notes.push(BASIC_AUTH_HINT);
+    const auth = pendingAuthHint(deps.basicAuth, contents.id);
+    if (auth !== null) notes.push(auth);
     if (deps.clientCert?.isPending(contents.id) === true) notes.push(CLIENT_CERT_HINT);
     if (failure.text !== null) notes.push(`The page failed to load: ${titleForAgent(failure.text)}`);
     // Повторный `loadURL` ждущей страницы нового перехода не начинает, и `withNavigation` счёл бы её загруженной.
@@ -872,6 +873,39 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
       title: titleForAgent(contents.getTitle()),
       loaded: outcome.loaded && failure.text === null && !waiting,
       notes: [...notes, ...deps.agentWindow.take(`${record.workKey}\n${record.pageId}`)],
+    };
+  }
+
+  /** `auth`: пара агента — ответом на ждущий запрос страницы, затем конец загрузки. Пару ни ответ, ни отказ не повторяют. */
+  async function authOf(contents: WebContents, record: PageRecord, args: BrowserAgentArgs<'auth'>, guard: InputGuard): Promise<BrowserAgentAuthResult> {
+    guard.check();
+    // Проверка хоста и ответ — без `await` между ними: иначе запрос мог бы смениться, и пара ушла бы другому хосту.
+    const asked = deps.basicAuth?.requestOf(contents.id) ?? null;
+    const noRequest = `Page ${args.tab} does not ask for HTTP basic auth now: take a browser_snapshot to see what it shows.`;
+    if (asked === null) throw new AgentOpError('bad_request', noRequest);
+    if (asked.host.toLowerCase() !== args.host.trim().toLowerCase()) {
+      throw new AgentOpError('bad_request', `Page ${args.tab} asks for HTTP basic auth for ${asked.host}, not for the host you passed: nothing was sent.`);
+    }
+    const answered = deps.basicAuth?.answerPending(contents.id, { username: args.username, password: args.password }) ?? null;
+    if (answered === null) throw new AgentOpError('bad_request', noRequest);
+    const settled = await settleLoad(contents, AGENT_LIMITS.loadMs, guard.signal, humanWait(deps.basicAuth, deps.clientCert));
+    const next = deps.basicAuth?.requestOf(contents.id) ?? null;
+    const auth = pendingAuthHint(deps.basicAuth, contents.id);
+    const cert = deps.clientCert?.isPending(contents.id) === true;
+    const waiting = auth !== null || cert;
+    return {
+      tab: args.tab,
+      url: urlForAgent(contents.getURL()),
+      title: titleForAgent(contents.getTitle()),
+      host: answered.host,
+      rejected: next !== null && next.retry && next.host === answered.host && next.isProxy === answered.isProxy,
+      loaded: settled && !waiting,
+      notes: [
+        ...(auth === null ? [] : [auth]),
+        ...(cert ? [CLIENT_CERT_HINT] : []),
+        ...(!waiting && !settled ? ['The page is still loading.'] : []),
+        ...deps.agentWindow.take(`${record.workKey}\n${record.pageId}`),
+      ],
     };
   }
 
@@ -912,7 +946,8 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
             const args = parsed.data as BrowserAgentArgs<'snapshot'>;
             return ok(await runner.run(request, args.tab, async (contents, record) => {
               // Вкладка ждёт логин человека: дерево страницы — пустая заглушка, вместо него — подсказка, сразу.
-              if (deps.basicAuth?.isPending(contents.id) === true) return { tab: args.tab, url: urlForAgent(contents.getURL()), text: BASIC_AUTH_HINT, refs: 0, truncated: false };
+              const auth = pendingAuthHint(deps.basicAuth, contents.id);
+              if (auth !== null) return { tab: args.tab, url: urlForAgent(contents.getURL()), text: auth, refs: 0, truncated: false };
               return dom.snapshotOf(contents, record, args);
             }));
           }
@@ -941,6 +976,10 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
             const args = parsed.data as BrowserAgentArgs<'navigate'>;
             const restart: PageRestart = args.back === true || args.forward === true ? 'address' : 'blank';
             return ok(await runner.run(request, args.tab, (contents, record, guard) => navigateOf(contents, record, args, guard), { changes: true, window: true, restart, whileWaiting: true }));
+          }
+          case 'auth': {
+            const args = parsed.data as BrowserAgentArgs<'auth'>;
+            return ok(await runner.run(request, args.tab, (contents, record, guard) => authOf(contents, record, args, guard), { changes: true, window: true, whileWaiting: true }));
           }
           case 'resize': {
             const args = parsed.data as BrowserAgentArgs<'resize'>;

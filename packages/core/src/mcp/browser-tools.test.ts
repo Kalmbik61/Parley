@@ -618,7 +618,7 @@ describe('скрипт, куки, хранилище, скачивания; ан
     const SECRETS = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
     const expected: Record<string, object> = {
       browser_tabs: READ, browser_console: READ, browser_network: READ, browser_screenshot: READ, browser_snapshot: READ, browser_wait_for: READ, browser_downloads: READ,
-      browser_open: CONTROL, browser_close: CONTROL, browser_navigate: CONTROL, browser_action: CONTROL, browser_resize: CONTROL, browser_cookies: SECRETS, browser_storage: SECRETS,
+      browser_open: CONTROL, browser_close: CONTROL, browser_navigate: CONTROL, browser_auth: CONTROL, browser_action: CONTROL, browser_resize: CONTROL, browser_cookies: SECRETS, browser_storage: SECRETS,
       browser_evaluate: SCRIPT,
     };
     expect(Object.fromEntries(BROWSER_TOOLS.map((t) => [t.name, t.annotations]))).toEqual(expected);
@@ -805,5 +805,34 @@ describe('заметки Parley в ответе любой операции ст
     expect((await call(client, tool, args)).text).toBe(plain);
     const [head, ...rest] = plain.split('\n');
     expect((await call(client, tool, args)).text).toBe([head, ...notes.map((note) => `Note: ${note}`), ...rest].join('\n'));
+  });
+});
+
+describe('browser_auth', () => {
+  const answered = (patch: Record<string, unknown>) => ({
+    status: 200,
+    body: { ok: true, result: { tab: 't1', url: 'http://stand.test/', title: 'Stand', host: 'stand.test', rejected: false, loaded: true, notes: [], ...patch } },
+  });
+  const PAIR = { username: 'login-7f3a', password: 'pass-9c1e' };
+  const ARGS = { tab: 't1', host: 'stand.test', ...PAIR };
+
+  it('объявление: обязательные поля, предел 1024, описание не длиннее 900 знаков', () => {
+    const tool = BROWSER_TOOLS.find((candidate) => candidate.name === 'browser_auth');
+    expect(tool?.inputSchema).toMatchObject({ required: ['tab', 'host', 'username', 'password'], additionalProperties: false, properties: { host: { minLength: 1, maxLength: 300 }, username: { maxLength: 1024 }, password: { maxLength: 1024 } } });
+    expect(tool?.description?.length).toBeLessThanOrEqual(900);
+    for (const phrase of ['HTTP basic auth', 'do not guess', 'proxy', 'browser_action']) expect(tool?.description, phrase).toContain(phrase);
+  });
+
+  it('текст ответа: принята и отклонена; пары в нём нет', async () => {
+    const client = await connect(await startEndpoint());
+    answers.push(answered({}), answered({ rejected: true, loaded: false, notes: ['The last username or password was not accepted.'] }));
+
+    const accepted = await call(client, 'browser_auth', ARGS);
+    const rejected = await call(client, 'browser_auth', ARGS);
+
+    expect(accepted.text).toBe(`Answered the HTTP basic auth request of stand.test.\n${pageData('Page: http://stand.test/\nTitle: Stand')}`);
+    expect(rejected.text).toBe(`stand.test did not accept the username or password.\nNote: The last username or password was not accepted.\n${pageData('Page: http://stand.test/')}`);
+    for (const secret of Object.values(PAIR)) expect(accepted.text + rejected.text).not.toContain(secret);
+    expect(seen[0]?.body).toEqual({ op: 'auth', args: ARGS });
   });
 });

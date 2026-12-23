@@ -40,7 +40,7 @@ import {
 import { createPageRegistry } from './agent-pages.js';
 import type { PageRecord } from './agent-pages.js';
 import { clipUrl, urlForAgent } from './agent-url.js';
-import { BASIC_AUTH_HINT } from './basic-auth.js';
+import { pendingAuthHint } from './basic-auth.js';
 import { CLIENT_CERT_HINT, humanWait } from './client-cert.js';
 import type { TypingClock } from './human-typing.js';
 
@@ -134,8 +134,9 @@ export function createWindowPages(deps: WindowPagesDeps): PagesPort {
       if (target.credentials !== null && answer.reused) deps.basicAuth?.remember(contents.id, origin, target.credentials);
       const loaded = await settleLoad(contents, AGENT_LIMITS.loadMs, guard.signal, humanWait(deps.basicAuth, deps.clientCert));
       const notes = deps.agentWindow.take(`${record.workKey}\n${record.pageId}`);
+      const auth = pendingAuthHint(deps.basicAuth, contents.id);
       const hints = [
-        ...(deps.basicAuth?.isPending(contents.id) === true ? [BASIC_AUTH_HINT] : []),
+        ...(auth === null ? [] : [auth]),
         ...(deps.clientCert?.isPending(contents.id) === true ? [CLIENT_CERT_HINT] : []),
       ];
       return { ...base, loaded, title: titleForAgent(contents.getTitle()), notes: [...hints, ...notes] };

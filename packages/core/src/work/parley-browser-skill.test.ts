@@ -42,7 +42,7 @@ describe('скилл parley-browser: тело', () => {
 
   it('называет каждый инструмент browser_* и только существующие', () => {
     const names = BROWSER_TOOLS.map((tool) => tool.name);
-    expect(names).toHaveLength(15);
+    expect(names).toHaveLength(16);
     for (const name of names) expect(body, name).toContain(`\`${name}\``);
     const mentioned = new Set([...body.matchAll(/`(browser_[a-z_]+)`/g)].map((match) => match[1] ?? ''));
     for (const name of mentioned) expect(names, name).toContain(name);

@@ -15,7 +15,7 @@ import type { AgentChannel } from '../work/mcp-config.js';
 import { parleyHome } from '../work/store.js';
 
 /** Операции канала — по инструменту `browser_<op>` на каждую. */
-export const BROWSER_TOOL_OPS = ['tabs', 'console', 'network', 'screenshot', 'open', 'navigate', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads', 'close'] as const;
+export const BROWSER_TOOL_OPS = ['tabs', 'console', 'network', 'screenshot', 'open', 'navigate', 'auth', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads', 'close'] as const;
 export type BrowserToolOp = (typeof BROWSER_TOOL_OPS)[number];
 
 /** Пределы — те же числа, что `AGENT_LIMITS` протокола (общие ключи). */
@@ -205,6 +205,26 @@ export const BROWSER_TOOLS: readonly Tool[] = [
         hard: { type: 'boolean', description: 'With reload: ignore the cache.' },
       },
       required: ['tab'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'browser_auth',
+    description:
+      'Answer the HTTP basic auth request that a page is waiting on; the note of the page names the host that asks. ' +
+      'Pass that host and the username and password that you were given for it: do not guess them. The pair is sent only if the host you name is the one that asks now. ' +
+      'Works for a request of the page itself, of its frame and of a proxy. Not for a login form inside a page: fill that with browser_action. ' +
+      `Waits up to ${BROWSER_TOOL_LIMITS.loadMs / 1000} s for the load, then says whether the pair was accepted.`,
+    annotations: CONTROL,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: TAB,
+        host: { type: 'string', minLength: 1, maxLength: 300, description: 'The host that asks, exactly as the note of the page names it, for example staging.example.com or 127.0.0.1:8080.' },
+        username: { type: 'string', maxLength: 1024, description: 'The username.' },
+        password: { type: 'string', maxLength: 1024, description: 'The password.' },
+      },
+      required: ['tab', 'host', 'username', 'password'],
       additionalProperties: false,
     },
   },
@@ -448,6 +468,15 @@ interface NavigateResult {
   loaded: boolean;
   notes: string[];
 }
+interface AuthResult {
+  tab: string;
+  url: string;
+  title: string;
+  host: string;
+  rejected: boolean;
+  loaded: boolean;
+  notes: string[];
+}
 interface SnapshotResult {
   tab: string;
   url: string;
@@ -492,6 +521,13 @@ function formatNavigate(result: NavigateResult): string {
     ? `Loaded ${result.tab}.`
     : `${result.tab} has not finished loading (this tool waits up to ${BROWSER_TOOL_LIMITS.loadMs / 1000} s): read it again in a moment with browser_snapshot.`;
   return `${state} Refs from earlier snapshots are stale.${noteLines(result.notes)}\n${pageData(pageLines(result.url, result.loaded, result.title))}`;
+}
+
+function formatAuth(result: AuthResult): string {
+  const head = result.rejected
+    ? `${result.host} did not accept the username or password.`
+    : `Answered the HTTP basic auth request of ${result.host}.`;
+  return `${head}${noteLines(result.notes)}\n${pageData(pageLines(result.url, result.loaded, result.title))}`;
 }
 
 function formatSnapshot(result: SnapshotResult): string {
@@ -902,6 +938,8 @@ export function createBrowserTools(agent: AgentChannel, deps: BrowserToolDeps = 
             return text(formatOpen(answer.result as OpenResult));
           case 'navigate':
             return text(formatNavigate(answer.result as NavigateResult));
+          case 'auth':
+            return text(formatAuth(answer.result as AuthResult));
           case 'snapshot':
             return text(formatSnapshot(answer.result as SnapshotResult));
           case 'action':

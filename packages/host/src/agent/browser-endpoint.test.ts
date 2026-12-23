@@ -420,3 +420,40 @@ describe('журнал хоста', () => {
     expect(vi.mocked(none.log.info).mock.calls.at(-1)?.[1]).toMatchObject({ outcome: 'window_not_connected', origin: 'http://localhost:5173', ms: 0 });
   });
 });
+
+describe('auth: пара не попадает в журнал и отказы', () => {
+  const PAIR = { username: 'login-7f3a', password: 'pass-9c1e' };
+  const ARGS = { tab: 't1', host: 'stand.test', ...PAIR };
+  const logged = (log: { info: unknown; warn: unknown }) => JSON.stringify([vi.mocked(log.info as () => void).mock.calls, vi.mocked(log.warn as () => void).mock.calls]);
+
+  it('операция уходит окну с парой, а в строке журнала и ответе её нет', async () => {
+    const window = fakeWindow([BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE)]);
+    const { endpoint, url, token, log } = await boot([window]);
+    const reply = post(url, { op: 'auth', args: ARGS }, token);
+    const op = await nextOp(window);
+    expect(op.args).toEqual(ARGS);
+    endpoint.resolve(op.opId, { ok: true, result: { tab: 't1', url: PAGE, host: 'stand.test' } }, window);
+
+    const answer = await reply;
+    expect(vi.mocked(log.info).mock.calls.at(-1)?.[1]).toMatchObject({ agentOp: 'auth', tab: 't1', outcome: 'ok' });
+    for (const secret of Object.values(PAIR)) expect(answer.body + logged(log)).not.toContain(secret);
+  });
+
+  it('поле длиннее 1024 — bad_request без пары в тексте', async () => {
+    const { url, token, log } = await boot([fakeWindow([BROWSER_AGENT_FEATURE])]);
+    const answer = await post(url, { op: 'auth', args: { ...ARGS, password: PAIR.password.repeat(200) } }, token);
+
+    expect(json(answer)).toMatchObject({ ok: false, error: { code: 'bad_request' } });
+    for (const secret of Object.values(PAIR)) expect(answer.body + logged(log)).not.toContain(secret);
+  });
+
+  it('старое окно без browser-agent:auth — unsupported, окну ничего', async () => {
+    const window = fakeWindow([BROWSER_AGENT_FEATURE, BROWSER_AGENT_OP_FEATURE('navigate')]);
+    const { url, token, log } = await boot([window]);
+    const answer = await post(url, { op: 'auth', args: ARGS }, token);
+
+    expect(json(answer)).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+    expect(window.sent).toEqual([]);
+    for (const secret of Object.values(PAIR)) expect(logged(log)).not.toContain(secret);
+  });
+});

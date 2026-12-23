@@ -11,9 +11,12 @@ import type { AgentInput, InputGuard, MouseStep } from './agent-input.js';
 import type { AgentSettle, PageProbe } from './agent-settle.js';
 import type { PageRecord } from './agent-pages.js';
 import { S } from '../../shared/strings.js';
-import { BASIC_AUTH_HINT } from './basic-auth.js';
+import { basicAuthHint } from './basic-auth.js';
 import { CLIENT_CERT_HINT } from './client-cert.js';
 import { HIT_TEST_FN, SELECT_OPTION_FN } from './page-fns.js';
+
+const PENDING = { requestId: 'r1', webContentsId: 7, host: 'stand.test', realm: 'Stand', isProxy: false, retry: false };
+const BASIC_AUTH_HINT = basicAuthHint(PENDING);
 
 const request = { opId: 'op-1', ref: { projectPath: '/proj', workId: 'w-1', sessionId: 's-02' }, label: 'S02', owners: [], op: 'action', args: {} } as unknown as BrowserAgentOpEvent;
 const record = { workKey: 'w', pageId: 'bp-aaaaaa', agentId: 't1' } as unknown as PageRecord;
@@ -329,7 +332,7 @@ describe('action (спека 5.1, 4.8)', () => {
 
   it('действие открыло защищённую страницу, вкладка ждёт логин человека — подсказка сразу, без «still loading» и без ожидания loadMs', async () => {
     let pending = false;
-    const ctx = setup({ basicAuth: { isPending: () => pending, onPending: () => () => undefined } });
+    const ctx = setup({ basicAuth: { isPending: () => pending, onPending: () => () => undefined, requestOf: () => (pending ? PENDING : null) } });
     ctx.input.mouse.mockImplementation(async (_c, steps) => {
       if (steps.some((step) => step.type === 'mouseReleased')) {
         ctx.guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
@@ -361,7 +364,7 @@ describe('action (спека 5.1, 4.8)', () => {
 
   it('висят и пароль, и сертификат — обе подсказки, basic-auth первой', async () => {
     const ctx = setup({
-      basicAuth: { isPending: () => true, onPending: () => () => undefined },
+      basicAuth: { isPending: () => true, onPending: () => () => undefined, requestOf: () => PENDING },
       clientCert: { isPending: () => true, onPending: () => () => undefined },
     });
     ctx.input.mouse.mockImplementation(async (_c, steps) => {
@@ -476,7 +479,7 @@ describe('список шагов steps и снимок snapshot (спека 202
   });
 
   it('переход, чья загрузка не дождана (вкладка ждёт логин человека), при оставшихся шагах — stopped «navigated» на следующем шаге', async () => {
-    const ctx = setup({ settle: quickSettle(), basicAuth: { isPending: () => true, onPending: () => () => undefined } });
+    const ctx = setup({ settle: quickSettle(), basicAuth: { isPending: () => true, onPending: () => () => undefined, requestOf: () => PENDING } });
     ctx.input.mouse.mockImplementationOnce(async () => {
       ctx.guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
       ctx.guest.isLoading.mockReturnValue(true);

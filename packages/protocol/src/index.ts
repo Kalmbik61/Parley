@@ -210,6 +210,7 @@ export type {
   BrowserAgentAction,
   BrowserAgentActionResult,
   BrowserAgentArgs,
+  BrowserAgentAuthResult,
   BrowserAgentConsoleEntry,
   BrowserAgentConsoleResult,
   BrowserAgentCookie,

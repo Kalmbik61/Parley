@@ -22,7 +22,7 @@ import type { AgentInput, InputGuard, MouseStep } from './agent-input.js';
 import type { PageRecord } from './agent-pages.js';
 import { urlForAgent } from './agent-url.js';
 import type { AgentWindow } from './agent-window.js';
-import { BASIC_AUTH_HINT, type BasicAuth } from './basic-auth.js';
+import { pendingAuthHint, type BasicAuth } from './basic-auth.js';
 import { CLIENT_CERT_HINT, humanWait, type ClientCert } from './client-cert.js';
 import type { Emulation } from './emulation.js';
 import type { Inspector } from './inspector.js';
@@ -191,7 +191,7 @@ export function createAgentActions(deps: {
   window: Pick<AgentWindow, 'take'>;
   activity(e: AgentActivity): void;
   /** Вкладка, ждущая логин человека (`basic-auth.ts`): переход после действия не ждёт загрузку, а отвечает подсказкой. */
-  basicAuth?: Pick<BasicAuth, 'isPending' | 'onPending'>;
+  basicAuth?: Pick<BasicAuth, 'isPending' | 'onPending' | 'requestOf'>;
   /** Вкладка, ждущая выбора сертификата человеком (`client-cert.ts`): так же — подсказка вместо ожидания загрузки. */
   clientCert?: Pick<ClientCert, 'isPending' | 'onPending'>;
   /** Проба страницы и ожидание затишья: без неё ответ без поля `change`, как у окна до этапа 1 точности. */
@@ -461,11 +461,11 @@ export function createAgentActions(deps: {
 
     const outcome = await withNavigation(contents, act, guard.signal, humanWait(deps.basicAuth, deps.clientCert), deps.settle);
     notes.push(...deps.window.take(`${record.workKey}\n${record.pageId}`));
-    const authPending = deps.basicAuth?.isPending(contents.id) === true;
+    const auth = pendingAuthHint(deps.basicAuth, contents.id);
     const certPending = deps.clientCert?.isPending(contents.id) === true;
-    if (authPending) notes.push(BASIC_AUTH_HINT);
+    if (auth !== null) notes.push(auth);
     if (certPending) notes.push(CLIENT_CERT_HINT);
-    if (!authPending && !certPending && outcome.navigated && !outcome.loaded) notes.push('The page is still loading.');
+    if (auth === null && !certPending && outcome.navigated && !outcome.loaded) notes.push('The page is still loading.');
     return { done: outcome.value, navigated: outcome.navigated, loaded: outcome.loaded, change: outcome.change, ...(pageData === undefined ? {} : { pageData }) };
   }
 

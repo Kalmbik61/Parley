@@ -9,8 +9,9 @@
  * У страницы сервиса (`attach` с `hostless`) окна-хозяина нет: вместо шага 3 запрос ждёт здесь, окну ничего не шлётся,
  * тело берут через `requestOf`, а ответ принимается только от главного окна (`mainWindow`).
  *
- * Пароль не пишется на диск, в журналы, раскладку, историю и ответы агентам; он идёт только main ↔ окно своей вкладки.
- * Агенту видно лишь «вкладка ждёт вход» (`BASIC_AUTH_HINT`).
+ * Пароль не пишется на диск, в журналы, раскладку, историю и ответы агентам; он идёт только main ↔ окно своей вкладки. Пара
+ * агента (`browser_auth`, `answerPending`) идёт агент → хост → main, живёт в памяти и назад не возвращается.
+ * Агенту видно лишь «вкладка ждёт вход», кто спрашивает и отклонена ли прошлая пара (`basicAuthHint`).
  *
  * Привязка «вкладка + origin» относится к данным, которыми ещё не отвечали. Ответив, Chromium кладёт пару в кэш HTTP-авторизации
  * сессии раздела — он общий для всех вкладок и живёт до перезапуска, как в обычном браузере (решение владельца 2026-11-05):
@@ -24,8 +25,17 @@ import { randomUUID } from 'node:crypto';
 import type { WebContents } from 'electron';
 import type { BasicCredentials, BrowserAuthCancel, BrowserAuthRequest } from '../../shared/basic-auth.js';
 
-/** Подсказка агенту, пока вкладка ждёт логин и пароль человека (спека задачи, пункт D). */
-export const BASIC_AUTH_HINT = 'The page asks for HTTP basic auth: pass user:pass@ in the URL or ask the human to sign in in the browser panel.';
+/** Подсказка агенту, пока вкладка ждёт логин и пароль. `realm` в неё не идёт: это текст сервера. */
+export function basicAuthHint(request: Pick<BrowserAuthRequest, 'host' | 'isProxy' | 'retry'>): string {
+  const asks = request.isProxy ? `The proxy ${request.host} asks for HTTP basic auth` : `The page asks for HTTP basic auth for ${request.host}`;
+  return `${request.retry ? 'The last username or password was not accepted. ' : ''}${asks}: answer with browser_auth (host, username, password), or ask the human to sign in in the browser panel.`;
+}
+
+/** Подсказка по ждущему запросу вкладки; не ждёт — `null`. */
+export function pendingAuthHint(auth: Pick<BasicAuth, 'requestOf'> | undefined, contentsId: number): string | null {
+  const request = auth?.requestOf(contentsId) ?? null;
+  return request === null ? null : basicAuthHint(request);
+}
 
 export type AuthDecision = { kind: 'credentials'; credentials: BasicCredentials } | { kind: 'prompt'; retry: boolean };
 
@@ -137,6 +147,8 @@ export interface BasicAuth {
   watch(listener: (contentsId: number) => void): () => void;
   /** Тело ждущего запроса; вкладка не ждёт — `null`. Запрос страницы сервиса никому не посылался: окно берёт его отсюда. */
   requestOf(contentsId: number): BrowserAuthRequest | null;
+  /** Пара агента на ждущий запрос вкладки: возвращает отвеченный запрос; вкладка не ждёт — `null`, пара не запоминается. */
+  answerPending(contentsId: number, credentials: BasicCredentials): BrowserAuthRequest | null;
   /**
    * Ответ окна (`browser:auth-response`): от окна-хозяина гостя, а на запрос страницы сервиса — только от главного окна.
    * Чужой отправитель или поздний id игнорируются.
@@ -273,6 +285,11 @@ export function createBasicAuth(
       return () => void watchers.delete(listener);
     },
     requestOf: (id) => prompts.get(id)?.request ?? null,
+    answerPending(id, credentials) {
+      const request = prompts.get(id)?.request ?? null;
+      finish(id, credentials, true);
+      return request;
+    },
     answer(requestId, answer, sender) {
       for (const [contentsId, prompt] of prompts) {
         if (prompt.request.requestId !== requestId) continue;

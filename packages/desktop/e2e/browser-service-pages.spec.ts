@@ -14,7 +14,7 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * Каркас — `browser-service-core.spec.ts`: `PARLEY_SERVICE_PAGES=1`, настоящий `parley-mcp` через эндпоинт хоста, инструменты вызывает
  * заглушка `stub-echo-agent.mjs` строкой `STUB_MCP`.
  * - клик агента по ссылке `target=_blank`: заметка `popupOpened`, вторая страница в `browser_tabs`, нового окна нет;
- * - basic-auth без человека: ответ и снимок несут `BASIC_AUTH_HINT`; тот же адрес с `user:pass@` открывается, в `browser_tabs` — без пары;
+ * - basic-auth без человека: ответ и снимок несут подсказку с хостом стенда; тот же адрес с `user:pass@` открывается, в `browser_tabs` — без пары;
  * - клавиша первым действием на только что открытой странице (и при свёрнутом главном окне) доходит до страницы;
  * - незнакомая схема (`parley-unknown-scheme://`) в подкадре и в переходе главного кадра: приложение живо, страница на месте —
  *   у страницы сервиса и у обычной вкладки человека (остановка запрещённого перехода роняла Electron, Поправка 1, пункт 11).
@@ -26,8 +26,9 @@ const dirname = path.dirname(fileURLToPath(import.meta.url));
 const mainEntry = path.resolve(dirname, '../out/main/index.js');
 const stubAgent = path.resolve(dirname, 'stub-echo-agent.mjs');
 
-/** `BASIC_AUTH_HINT` из `src/main/browser/basic-auth.ts` (в спеках текст из `src` не импортируется). */
-const BASIC_AUTH_HINT = 'The page asks for HTTP basic auth: pass user:pass@ in the URL or ask the human to sign in in the browser panel.';
+/** `basicAuthHint` из `src/main/browser/basic-auth.ts` (в спеках текст из `src` не импортируется). */
+const basicAuthHint = (url: string): string =>
+  `The page asks for HTTP basic auth for ${new URL(url).host}: answer with browser_auth (host, username, password), or ask the human to sign in in the browser panel.`;
 /** Заметка `popupOpened(id)` из `src/main/browser/service-ops.ts`: id страницы — в скобках. */
 const POPUP_OPENED = /The page opened a new page: (t\d+)\. It loads when you first use it\./;
 
@@ -256,7 +257,7 @@ test.describe('ядро страниц сервиса: новое окно, basi
     const started = Date.now();
     const first = await agentTool(opened, second, 'browser_open', { url: bare, own: true });
     expect(first.isError, first.text).toBe(false);
-    expect(first.text).toContain(BASIC_AUTH_HINT);
+    expect(first.text).toContain(basicAuthHint(bare));
     expect(first.text).not.toContain(PASSWORD);
     expect(Date.now() - started).toBeLessThan(30_000);
     const tab = /Opened (t\d+):/.exec(first.text)?.[1];
@@ -266,7 +267,7 @@ test.describe('ядро страниц сервиса: новое окно, basi
     // «панель не открыта в окне, или страница упала» (у вкладки окна в `browser-basic-auth.spec.ts` ответ без ошибки).
     // План требует только подсказку в ответе, поэтому `isError` не проверяется.
     const snapshot = await agentTool(opened, second, 'browser_snapshot', { tab });
-    expect(snapshot.text).toContain(BASIC_AUTH_HINT);
+    expect(snapshot.text).toContain(basicAuthHint(bare));
 
     const resumed = await agentTool(opened, second, 'browser_open', { url: withPair, own: true });
     expect(resumed.isError, resumed.text).toBe(false);
