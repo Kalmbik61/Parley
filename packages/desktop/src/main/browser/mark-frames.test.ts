@@ -144,9 +144,12 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
       if (content instanceof Error) throw content;
       return { model: { content: await content } };
     }
-    if (method !== 'Runtime.callFunctionOn') return answers.cdp[method] ?? {};
-    // Функция на объекте страницы (`REACT_INFO_FN`), а не скрипт меток в мире.
-    if (params.objectId !== undefined) return answers.cdp[method] ?? {};
+    // Функция на объекте страницы (`REACT_INFO_FN`) — не скрипт меток в мире.
+    if (method !== 'Runtime.callFunctionOn' || params.objectId !== undefined) {
+      const answer = answers.cdp[method] ?? {};
+      if (answer instanceof Error) throw answer;
+      return answer;
+    }
     const name = nameOf(params.executionContextId);
     if (params.functionDeclaration === MARK_INSTALL_FN) {
       installs.push({ frame: name, session });
@@ -1590,15 +1593,73 @@ describe('данные элемента метки фрейма (спека фр
     expect(t.ops('one', 'sync').map((call) => call.arg)).toEqual([[{ n: 1, key: 'a1' }]]);
   });
 
-  it('не уложились в infoMs: метка уходит без роли и React', async () => {
-    const { state } = await marked({ cdp: { ...CDP, 'Accessibility.getPartialAXTree': new Promise(() => undefined) } });
+  it('не уложились в infoMs: метка уходит без роли и React; объекты отпущены, когда запоздавший ответ пришёл', async () => {
+    const tree = deferred();
+    const { t, state } = await marked({ cdp: { ...CDP, 'Accessibility.getPartialAXTree': tree.promise } });
     await vi.advanceTimersByTimeAsync(PICK_LIMITS.infoMs - 1);
     expect(state.settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(state.value).toMatchObject({ key: 'f1a1' });
     expect(state.value).not.toHaveProperty('role');
     expect(state.value).not.toHaveProperty('react');
+    expect(released(t)).toEqual([]);
+    tree.resolve(CDP['Accessibility.getPartialAXTree']);
+    await t.flush();
+    expect(released(t)).toEqual([['page-1', 's-one'], ['node-1', 's-one']]);
   });
+
+  it('cancel, пока ждут Accessibility: start отвечает null; прочитав, объекты отпускают, pick и hold не шлют', async () => {
+    const tree = deferred();
+    const t = setup();
+    t.answers.target = NODE;
+    t.answers.cdp = { ...CDP, 'Accessibility.getPartialAXTree': tree.promise };
+    const state = await t.start();
+    await t.answer(t.pickOf('one'), rawMark());
+    expect(t.send).toHaveBeenCalledWith(7, 'Accessibility.getPartialAXTree', { backendNodeId: 42, fetchRelatives: false }, 's-one');
+    const holds = t.calls.filter((call) => call.op === 'hold').length;
+    void t.annotate.cancel(7);
+    await t.flush();
+    expect(state).toEqual({ settled: true, value: null });
+    tree.resolve(CDP['Accessibility.getPartialAXTree']);
+    await t.flush();
+    await vi.advanceTimersByTimeAsync(PICK_LIMITS.leaseMs);
+    expect(released(t)).toEqual([['page-1', 's-one'], ['node-1', 's-one']]);
+    expect(t.picks).toHaveLength(2);
+    expect(t.calls.filter((call) => call.op === 'hold')).toHaveLength(holds);
+    expect(state.value).toBeNull();
+  });
+
+  it('DOM.describeNode отклонён: метка уходит без роли и React, ссылка target отпущена', async () => {
+    const { t, state } = await marked({ cdp: { ...CDP, 'DOM.describeNode': new Error('Could not find node with given id') } });
+    expect(state.value).toMatchObject({ key: 'f1a1', selector: 'button#go' });
+    expect(state.value).not.toHaveProperty('role');
+    expect(state.value).not.toHaveProperty('react');
+    expect(released(t)).toEqual([['node-1', 's-one']]);
+  });
+
+  it.each(['ответила', 'отклонена'])(
+    'документ фрейма сменился, пока ждут Accessibility, и команда %s: метка с ключом прежнего документа, объекты отпущены',
+    async (how) => {
+      const tree = deferred();
+      const gone = new Error('Cannot find context with specified id');
+      const { t, state } = await marked({ cdp: { ...CDP, 'Accessibility.getPartialAXTree': tree.promise } });
+      t.navigate('one', 'l-new');
+      t.setDocs([frame('one', { loaderId: 'l-new' })]);
+      t.signal();
+      await t.pass();
+      expect(t.installs).toHaveLength(2);
+      expect(state.settled).toBe(false);
+      if (how === 'ответила') tree.resolve(CDP['Accessibility.getPartialAXTree']);
+      else {
+        // Прежнего документа нет: отказывают и остальные команды о его узле; необработанный отказ уронил бы прогон.
+        t.answers.cdp = { 'DOM.resolveNode': gone, 'Runtime.releaseObject': gone, 'Accessibility.disable': gone };
+        tree.reject(gone);
+      }
+      await t.flush();
+      expect(state.value).toMatchObject({ key: 'f1a1', frame: 'http://localhost/one' });
+      expect(released(t)).toEqual(how === 'ответила' ? [['page-1', 's-one'], ['node-1', 's-one']] : [['node-1', 's-one']]);
+    },
+  );
 
   it('рамка области: target не зовётся, frame есть, rect — как прислал скрипт', async () => {
     const t = setup([frame('one')]);
