@@ -1575,15 +1575,28 @@ describe('пароль browser_auth в ленте закрыт', () => {
     expect(inputFor('use_tool', { tool_name: 'parley__browser_auth', tool_input: input })).toEqual({ tool_name: 'parley__browser_auth', tool_input: shown });
   });
 
-  it('код execute у OpenCode: строка пароля закрыта, остальное нет', () => {
-    const code = `await tools.parley.browser_auth({ tab: "t1", username: "login-7f3a", password: 'pa\\'ss-9c1e' })`;
-    expect(inputFor('execute', { code })).toEqual({ code: `await tools.parley.browser_auth({ tab: "t1", username: "login-7f3a", password: '•••' })` });
-    const other = 'await tools.other.sign_in({ password: "keep" })';
-    expect(inputFor('execute', { code: other })).toEqual({ code: other });
+  it('имя узнано и пришла обёртка: закрыты оба уровня', () => {
+    const wrapped = { variant: 'UseTool', tool_name: 'parley__browser_auth', password: 'pass-9c1e', tool_input: input };
+    expect(inputFor('parley__browser_auth', wrapped)).toEqual({ ...wrapped, password: '•••', tool_input: shown });
+  });
+
+  it.each([
+    ['пароль строкой', `await tools.parley.browser_auth({ tab: "t1", password: 'pass-9c1e' })`],
+    ['пароль после комментария', `await tools.parley.browser_auth({ password: /* stand */ "pass-9c1e" })`],
+    ['доступ через скобки', `await tools.parley["browser_auth"]({ password: "pass-9c1e" })`],
+    ['пароль в переменной', `const p = "pass-9c1e"; await tools.parley.browser_auth({ password: p })`],
+    ['рядом чужой вызов', `await tools.other.sign_in({ password: "keep" }); await tools.parley.browser_auth({ password: "pass-9c1e" })`],
+  ])('код execute у OpenCode с browser_auth скрыт весь: %s', (_name, code) => {
+    expect(inputFor('execute', { code, timeout: 5 })).toEqual({ code: '// hidden by Parley: this code calls browser_auth and may hold a password', timeout: 5 });
+  });
+
+  it('код execute без browser_auth не меняется', () => {
+    const code = 'await tools.other.sign_in({ password: "keep" })';
+    expect(inputFor('execute', { code })).toEqual({ code });
   });
 
   it('password другого инструмента не меняется', () => {
-    for (const name of ['mcp__other__browser_auth_x', 'mcp__parley__browser_action', 'Bash']) expect(inputFor(name, input)).toEqual(input);
+    for (const name of ['mcp__notparley__browser_auth', 'mcp__other__browser_auth_x', 'mcp__parley__browser_action', 'Bash']) expect(inputFor(name, input)).toEqual(input);
   });
 
   it('вход без password и с нестроковым password ленту не ломает', () => {

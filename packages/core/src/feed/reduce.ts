@@ -383,26 +383,23 @@ export function mainTool(draft: FeedDraft, toolUseId: string): FeedTool | undefi
 
 const MASK = '•••';
 /**
- * `browser_auth` Parley под любым именем провайдера (`mcp__parley__browser_auth`, `parley__browser_auth`,
+ * `browser_auth` Parley под именами провайдеров (`mcp__parley__browser_auth`, `parley__browser_auth`,
  * `(Parley) Browser Auth`, `parley_browser_auth`, `browser_auth` у обёртки): сравниваются только буквы и цифры.
  */
-const isBrowserAuth = (name: unknown): boolean => {
-  const plain = typeof name === 'string' ? name.toLowerCase().replace(/[^a-z0-9]/g, '') : '';
-  return plain === 'browserauth' || plain.endsWith('parleybrowserauth');
-};
+const BROWSER_AUTH_NAMES: ReadonlySet<string> = new Set(['browserauth', 'parleybrowserauth', 'mcpparleybrowserauth']);
+const isBrowserAuth = (name: unknown): boolean =>
+  typeof name === 'string' && BROWSER_AUTH_NAMES.has(name.toLowerCase().replace(/[^a-z0-9]/g, ''));
 const masked = (input: Record<string, unknown>): Record<string, unknown> => ('password' in input ? { ...input, password: MASK } : input);
-// shortcut: в коде `execute` закрывается только пароль, написанный строкой; переданный переменной остаётся виден.
-const CODE_PASSWORD = /(\bpassword["']?\s*:\s*)(["'`])(?:\\.|(?!\2)[^\\])*\2/g;
+const HIDDEN_CODE = '// hidden by Parley: this code calls browser_auth and may hold a password';
 
-/** Пароль `browser_auth` в ленте закрыт: сам вызов, обёртка `use_tool` (Grok) и код `execute` (OpenCode). */
+/** Пароль `browser_auth` в ленте закрыт: сам вызов, обёртка `use_tool` (Grok) и код `execute` (OpenCode, скрыт весь). */
 export function hideSecrets(name: string, input: Record<string, unknown>): Record<string, unknown> {
-  if (isBrowserAuth(name)) return masked(input);
-  if (isBrowserAuth(input['tool_name']) && isRecord(input['tool_input'])) return { ...input, tool_input: masked(input['tool_input']) };
   const code = input['code'];
-  if (name === 'execute' && typeof code === 'string' && /\btools\.parley\.browser_auth\b/.test(code)) {
-    return { ...input, code: code.replace(CODE_PASSWORD, `$1$2${MASK}$2`) };
-  }
-  return input;
+  if (name === 'execute' && typeof code === 'string' && code.includes('browser_auth')) return { ...input, code: HIDDEN_CODE };
+  const direct = isBrowserAuth(name);
+  const outer = direct ? masked(input) : input;
+  const nested = outer['tool_input'];
+  return isRecord(nested) && (direct || isBrowserAuth(outer['tool_name'])) ? { ...outer, tool_input: masked(nested) } : outer;
 }
 
 /**
