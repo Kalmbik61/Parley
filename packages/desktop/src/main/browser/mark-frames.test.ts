@@ -92,6 +92,7 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
   /** `box` — квад владельца по `frameId` и сеансу; по умолчанию весь вьюпорт страницы: доли фрейма равны долям страницы. */
   const answers: {
     sync: (call: ScriptCall) => unknown;
+    count: (call: ScriptCall) => unknown;
     hang: Set<string>;
     install: object;
     target: unknown;
@@ -101,6 +102,7 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
     cdp: Record<string, unknown>;
   } = {
     sync: () => null,
+    count: () => 0,
     hang: new Set(),
     install: {},
     target: { result: { type: 'object', subtype: 'null', value: null } },
@@ -171,7 +173,7 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
     calls.push(call);
     if (answers.hang.has(name)) return new Promise<never>(() => undefined);
     if (!here(params)) return { result: { value: { kind: 'gone' } } };
-    return { result: { value: call.op === 'sync' ? answers.sync(call) : null } };
+    return { result: { value: call.op === 'sync' ? answers.sync(call) : call.op === 'count' ? answers.count(call) : null } };
   });
   /** Слушатели `onFrames`: есть, пока режим включён. */
   const listeners = new Set<() => void>();
@@ -190,6 +192,7 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
   const main: Deferred[] = [];
   const codes: string[] = [];
   let mainSync: unknown = null;
+  let mainCount: unknown = 0;
   const host = new EventEmitter();
   const guest = Object.assign(new EventEmitter(), {
     id: 7,
@@ -200,7 +203,9 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
       expect(world).toBe(PICK_WORLD_ID);
       const code = sources[0]?.code ?? '';
       codes.push(code);
-      if (code !== 'GUEST_SCRIPT') return Promise.resolve(code.includes('.sync(') ? mainSync : code === PAGE_VIEWPORT_CODE ? answers.page : undefined);
+      if (code !== 'GUEST_SCRIPT') {
+        return Promise.resolve(code.includes('.sync(') ? mainSync : code.includes('count()') ? mainCount : code === PAGE_VIEWPORT_CODE ? answers.page : undefined);
+      }
       const entry = deferred();
       main.push(entry);
       return entry.promise;
@@ -208,7 +213,7 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
   });
   const annotate = createAnnotate({
     fromId: (id) => (id === 7 ? (guest as unknown as WebContents) : null),
-    saveImage: async () => null,
+    saveImage: async () => '/h/drops/page.png',
     guestScript: 'GUEST_SCRIPT',
     inspector: { send, sendAwait, frames, onFrames } as never,
   });
@@ -265,6 +270,9 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
     },
     setMainSync: (value: unknown) => {
       mainSync = value;
+    },
+    setMainCount: (value: unknown) => {
+      mainCount = value;
     },
     gate: (step: Step): Deferred => {
       const entry = deferred();
@@ -1804,3 +1812,60 @@ describe('опознание документа: номера и адрес (с�
     },
   );
 });
+
+describe('снимок: счёт меток во фреймах (спека фреймов 3.8)', () => {
+  const SHOT = { data: Buffer.from('visible').toString('base64') };
+  const shots = (t: ReturnType<typeof setup>): number => t.send.mock.calls.filter((call) => call[1] === 'Page.captureScreenshot').length;
+  /** Документы записаны и взведены; `off` — режим уже выключен. */
+  async function recorded(off: boolean) {
+    const t = setup();
+    t.answers.cdp['Page.captureScreenshot'] = SHOT;
+    await t.start();
+    if (off) await t.annotate.cancel(7);
+    t.calls.length = 0;
+    return t;
+  }
+
+  describe.each([
+    ['режим включён', false],
+    ['режим выключен', true],
+  ])('%s', (_name, off) => {
+    it('меток нет ни в одном документе — снимка нет и CDP-снимок не зовётся', async () => {
+      const t = await recorded(off);
+      expect(await t.annotate.capture(7)).toEqual({ path: null });
+      expect(shots(t)).toBe(0);
+    });
+
+    it('метка только во фрейме — снимок есть; unhover ушёл во все документы раньше счёта и снимка', async () => {
+      const t = await recorded(off);
+      t.answers.count = (call) => (call.frame === 'two' ? 1 : 0);
+      expect(await t.annotate.capture(7)).toEqual({ path: '/h/drops/page.png' });
+      for (const name of ['one', 'two']) expect(t.ops(name).map((call) => call.op)).toEqual(['unhover', 'count']);
+      expect(t.send.mock.calls.at(-1)?.[1]).toBe('Page.captureScreenshot');
+    });
+
+    it.each([
+      ['меток в живом нет — снимка нет', 0, null],
+      ['метка в живом есть — снимок есть', 1, '/h/drops/page.png'],
+    ])('зависший документ держит не дольше scriptMs, его метки не считаются: %s', async (_title, live, path) => {
+      const t = await recorded(off);
+      t.answers.hang.add('one');
+      t.answers.count = () => live;
+      const state: { value?: unknown } = {};
+      void t.annotate.capture(7).then((value) => (state.value = value));
+      await vi.advanceTimersByTimeAsync(PICK_LIMITS.scriptMs - 1);
+      expect(state.value).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(state.value).toEqual({ path });
+      expect(shots(t)).toBe(path === null ? 0 : 1);
+    });
+  });
+
+  it('метки только в главном кадре — снимок есть, unhover во фреймы всё равно уходит', async () => {
+    const t = await recorded(false);
+    t.setMainCount(1);
+    expect(await t.annotate.capture(7)).toEqual({ path: '/h/drops/page.png' });
+    for (const name of ['one', 'two']) expect(t.ops(name, 'unhover')).toHaveLength(1);
+  });
+});
+

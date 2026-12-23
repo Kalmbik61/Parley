@@ -1,7 +1,7 @@
 // packages/desktop/src/main/browser/mark-frames.ts
 /**
  * Метки во фреймах гостя (спека 2026-12-23-browser-annotate-frames-design.md, 3.4, 3.5): записи документов дочерних
- * фреймов со скриптом меток, их взвод со сроком, ожидание метки, подтверждение срока и перерисовка; рамка фрейма во
+ * фреймов со скриптом меток, их взвод со сроком, ожидание метки, подтверждение срока, перерисовка и счёт; рамка фрейма во
  * вьюпорте страницы, адрес его документа и данные элемента метки (3.6, 3.7). Метки главного кадра и фреймов сводит в одну
  * `annotate.ts`, там же доли фрейма переводятся в доли страницы.
  *
@@ -110,6 +110,8 @@ export function createMarkFrames(inspector: MarkInspector): {
   /** Выключить режим и снять перехватчики во всех записанных документах. */
   cancel(id: number): Promise<void>;
   unhover(id: number): void;
+  /** Перед снимком: `unhover` во все записанные документы; true — живая метка есть хоть в одном. */
+  marked(id: number): Promise<boolean>;
   /** Рамка, адрес и данные элемента принятой метки документа `doc`; `key` — ключ скрипта, `null` — у рамки области. */
   describe(id: number, doc: number, key: string | null): Promise<FrameMarkDetails>;
   /** Перерисовать метки фреймов: по документу — его пункты списка, ответ скрипта на них и рамка фрейма (`null` — нет). */
@@ -412,6 +414,11 @@ export function createMarkFrames(inspector: MarkInspector): {
     },
     unhover(id) {
       for (const doc of docsOf(id)) void call(id, doc, 'unhover');
+    },
+    async marked(id) {
+      // Оба вызова разом: зависший документ держит не дольше `scriptMs`, и его метки не считаются.
+      const counts = await Promise.all(docsOf(id).map(async (doc) => (await Promise.all([call(id, doc, 'unhover'), call(id, doc, 'count')]))[1]));
+      return counts.some((count) => typeof count === 'number' && count >= 1);
     },
     async describe(id, n, key) {
       const guest = guests.get(id);

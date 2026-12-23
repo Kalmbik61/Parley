@@ -548,6 +548,21 @@ describe('annotations (спека 4.7)', () => {
     const markdown = annotationsContext({ pageUrl: 'http://localhost:5173/profile', viewport: null, viewportNote: null, screenshot: true, items }).markdown;
     expect(markdown).not.toContain('Marked on');
   });
+
+  it('метка во фрейме — «Frame:» первой строкой данных, при «Marked on:» — сразу после неё; пункт без frame строки не получает', () => {
+    const page = 'http://localhost:5173/profile';
+    const frame = 'http://localhost:8080/app/index.html';
+    const items: AnnotationEntry[] = [
+      { n: 1, comment: 'element', gone: false, url: page, target: { ...ELEMENT_TARGET, styles: {}, frame } },
+      { n: 2, comment: 'region', gone: false, url: 'http://localhost:5173/settings', target: { ...REGION_TARGET, elements: [], frame } },
+      { n: 3, comment: 'main', gone: false, url: page, target: { ...REGION_TARGET, elements: [] } },
+    ];
+    const markdown = annotationsContext({ pageUrl: page, viewport: null, viewportNote: null, screenshot: false, items }).markdown;
+    expect(markdown).toContain(`\`\`\`text\nFrame: ${frame}\nSelector: main > section.settings > button.save\n`);
+    expect(markdown).toContain(`\`\`\`text\nMarked on: http://localhost:5173/settings\nFrame: ${frame}\nRect: 308 × 20 at 24, 120 (page coordinates)\n\`\`\``);
+    expect(markdown).toContain('> main\n\n```text\nRect: 308 × 20 at 24, 120 (page coordinates)\n```');
+    expect(markdown.match(/Frame:/g)).toHaveLength(2);
+  });
 });
 
 describe('адрес страницы в шапке — не канал для текста страницы и не раздувает файл (итоговое ревью, I-2)', () => {

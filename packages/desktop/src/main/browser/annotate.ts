@@ -352,10 +352,13 @@ export function createAnnotate(deps: {
   async function capture(id: number): Promise<{ path: string | null }> {
     const contents = deps.fromId(id);
     if (!usable(contents)) return { path: null };
-    // Меток на странице нет (новый документ после навигации): снимок без них солгал бы — файл уйдёт без снимка.
-    // Страница не ответила за `scriptMs` (замёрзла) — тоже без снимка.
-    const count = await withTimeout<unknown>(contents.executeJavaScriptInIsolatedWorld(PICK_WORLD_ID, [{ code: COUNT_SCRIPT }]), PICK_LIMITS.scriptMs, 0);
-    if (typeof count !== 'number' || count < 1) return { path: null };
+    // Меток нет ни на странице, ни во фреймах (новый документ после навигации): снимок без них солгал бы — файл уйдёт без
+    // снимка. Не ответивший за `scriptMs` (замёрз) меток не имеет.
+    const [count, framed] = await Promise.all([
+      withTimeout<unknown>(contents.executeJavaScriptInIsolatedWorld(PICK_WORLD_ID, [{ code: COUNT_SCRIPT }]), PICK_LIMITS.scriptMs, 0),
+      marks?.marked(id) ?? false,
+    ]);
+    if (!framed && (typeof count !== 'number' || count < 1)) return { path: null };
     try {
       // Только видимая часть (этап 0, 0.7): снимок всей страницы через captureBeyondViewport двоит фиксированный
       // заголовок и теряет метки ниже первой поверхности вида. Скрытый гость на снимок CDP не отвечает вовсе (этап 0,
