@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAnnotate } from './annotate.js';
 import { PICK_LIMITS, PICK_WORLD_ID } from './design-mode.js';
 import { createFrameDocs, type FrameDoc } from './frame-docs.js';
-import { PASS_MS } from './mark-frames.js';
+import { createMarkFrames, PASS_MS } from './mark-frames.js';
 import { MARK_CALL_FN, MARK_INSTALL_FN } from './page-fns.js';
 import { headerUrl } from '../../shared/context-markdown.js';
 import { REACT_INFO_FN } from './react-info.js';
@@ -247,6 +247,12 @@ function setup(initial: FrameDoc[] = [frame('one'), frame('two')]) {
     reuseContext: (frameId: string, loaderId: string, context: number): void => {
       contextOf.set(`${frameId}:${loaderId}`, context);
     },
+    /** Тот же мир со своим скриптом под другим числом: так его называет новое подключение отладчика. */
+    readdress: (frameId: string, loaderId: string, context: number): void => {
+      const key = `${frameId}:${loaderId}`;
+      scripts.set(`${key}:${context}`, scripts.get(contexts.get(contextOf.get(key) ?? 0) ?? '') ?? 0);
+      contextOf.set(key, context);
+    },
     /** Настоящий загрузчик фрейма расходится со списком. С `context` прежнее число уже принадлежит новому миру. */
     navigate: (frameId: string, loaderId: string, context?: number): void => {
       real.set(frameId, loaderId);
@@ -307,6 +313,8 @@ describe('взвод документов фреймов (спека фрейм�
     ]);
     expect(t.picks[0]?.params).toMatchObject({ functionDeclaration: MARK_CALL_FN, awaitPromise: true, returnByValue: true });
     expect(t.codes).toEqual(['GUEST_SCRIPT']);
+    // Номер документа отвечает сам скрипт: второго списка для сверки нет.
+    expect(t.frames).toHaveBeenCalledTimes(1);
   });
 
   it('frames отдаёт []: в госте только прежние вызовы главного кадра', async () => {
@@ -1189,6 +1197,11 @@ describe('смена документов фреймов (спека фрейм�
     await t.flush();
     expect(state.value).toMatchObject({ kind: 'element', key: 'a1' });
     expect(t.calls).toEqual([]);
+    expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }, { n: 2, key: 'f2a1' }])).toEqual([
+      { n: 1, rect: null },
+      { n: 2, rect: null },
+    ]);
+    expect(t.calls).toEqual([]);
   });
 
   it('проход, пока привязка ждёт установку: установка и pick по одному разу', async () => {
@@ -1640,4 +1653,93 @@ describe('адрес фрейма метки (спека фреймов 3.7)', (
     expect(own.value).toMatchObject({ key: 'a1' });
     expect(own.value).not.toHaveProperty('frame');
   });
+});
+
+describe('опознание документа: номера и адрес (спека фреймов 3.5)', () => {
+  it('у двух гостей счёт номеров независим; новый документ главного кадра его не сбрасывает', async () => {
+    const proposed: Array<[number, unknown]> = [];
+    const marks = createMarkFrames({
+      frames: async () => [frame('one')],
+      onFrames: () => () => undefined,
+      sendAwait: () => new Promise<never>(() => undefined),
+      send: async (id: number, method: string, params?: Record<string, unknown>) => {
+        if (method === 'Page.createIsolatedWorld') return { executionContextId: 1 };
+        const [first] = (params?.arguments ?? []) as Array<{ value?: unknown }>;
+        if (params?.functionDeclaration === MARK_INSTALL_FN) proposed.push([id, first?.value]);
+        return { result: { value: first?.value } };
+      },
+    } as never);
+    const [one, two] = [7, 8].map((id) => Object.assign(new EventEmitter(), { id }));
+    const start = async (guest: EventEmitter | undefined): Promise<void> => {
+      marks.start(guest as unknown as WebContents, () => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await start(one);
+    await start(two);
+    one?.emit('did-navigate');
+    await start(one);
+    expect(proposed).toEqual([
+      [7, 1],
+      [8, 1],
+      [7, 2],
+    ]);
+    marks.off(7);
+    marks.off(8);
+  });
+
+  it('тот же номер скрипта по новым session и executionContextId: запись и номер прежние, sync и renew идут по новому адресу', async () => {
+    const t = setup([frame('one')]);
+    await t.start();
+    t.readdress('one', 'l-one', 9);
+    t.setDocs([frame('one', { session: 's-new' })]);
+    t.signal();
+    await t.pass();
+    expect(t.installs).toEqual([
+      { frame: 'one', session: 's-one' },
+      { frame: 'one', session: 's-new' },
+    ]);
+    // Ожидание то же: второго pick нет.
+    expect(t.picks).toHaveLength(1);
+    t.send.mockClear();
+    const drawn = [{ n: 1, rect: { x: 0, y: 0, width: 1, height: 1 } }];
+    t.answers.sync = () => drawn;
+    expect(await t.annotate.sync(7, [{ n: 1, key: 'f1a1' }])).toEqual(drawn);
+    await vi.advanceTimersByTimeAsync(PICK_LIMITS.leaseMs / 3);
+    const sent = t.send.mock.calls.flatMap(([, method, params, session]) => {
+      if (method !== 'Runtime.callFunctionOn') return [];
+      const [op, , number] = (params as { arguments: Array<{ value?: unknown }> }).arguments;
+      return [[op?.value, (params as { executionContextId: number }).executionContextId, number?.value, session]];
+    });
+    expect(sent).toEqual([
+      ['sync', 9, 1, 's-new'],
+      ['renew', 9, 1, 's-new'],
+    ]);
+  });
+
+  it.each(['отказ Page.createIsolatedWorld', 'отказ установки', 'исключение установки'])(
+    'привязка записанного фрейма не удалась (%s): запись, номер и ожидание целы — метка прежнего ожидания принята',
+    async (how) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const t = setup([frame('one')]);
+      const state = await t.start();
+      const gone = new Error('Cannot find context with specified id');
+      const install = how === 'отказ установки' ? t.gate('install') : null;
+      if (how === 'отказ Page.createIsolatedWorld') t.send.mockRejectedValueOnce(gone);
+      if (how === 'исключение установки') t.answers.install = { exceptionDetails: { text: 'Uncaught' } };
+      // Список назвал другой loaderId — проход привязывает фрейм заново.
+      t.navigate('one', 'l-one');
+      t.setDocs([frame('one', { loaderId: 'l-other' })]);
+      t.signal();
+      await t.pass();
+      install?.reject(gone);
+      await t.flush();
+      expect(t.send.mock.calls.filter((call) => call[1] === 'Page.createIsolatedWorld')).toHaveLength(2);
+      expect(t.installs).toHaveLength(how === 'отказ Page.createIsolatedWorld' ? 1 : 2);
+      expect(t.picks).toHaveLength(1);
+      await t.annotate.sync(7, []);
+      expect(t.ops('one', 'sync')).toHaveLength(1);
+      await t.answer(t.pickOf('one'), rawMark());
+      expect(state.value).toMatchObject({ key: 'f1a1' });
+    },
+  );
 });

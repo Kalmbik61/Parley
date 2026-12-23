@@ -116,6 +116,13 @@ describe('parseAnnotationPins', () => {
     expect(parseAnnotationPins([{ n: 1, key: 'f1a1' }, { n: 2, key: 'f1a1' }])).toBeNull();
   });
 
+  it('пределы ключа: f и 9 цифр, a и 6 цифр проходят; a и 7 цифр — нет, и в ответе скрипта тоже', () => {
+    for (const key of ['a123456', 'f123456789a123456']) expect(parseAnnotationPins([{ n: 1, key }]), key).toEqual([{ n: 1, key }]);
+    for (const key of ['a1234567', 'f1a1234567']) expect(parseAnnotationPins([{ n: 1, key }]), key).toBeNull();
+    expect(validateAnnotationPick(rawElement({ key: 'a123456' }))).toMatchObject({ key: 'a123456' });
+    expect(validateAnnotationPick(rawElement({ key: 'a1234567' }))).toBeNull();
+  });
+
   it('ключ не повторяется: повтор — метки двух документов в одном списке; номера не обязаны идти подряд', () => {
     expect(parseAnnotationPins([{ n: 1, key: 'a1' }, { n: 2, key: 'a1' }])).toBeNull();
     expect(parseAnnotationPins([{ n: 2, key: 'a1' }, { n: 3, key: 'a2' }])).toEqual([{ n: 2, key: 'a1' }, { n: 3, key: 'a2' }]);
