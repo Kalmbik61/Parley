@@ -2,8 +2,11 @@
 /**
  * Функции Parley, которые main исполняет в мире страницы через `Runtime.callFunctionOn` (этап D, задача 6). Закрытый
  * список CDP (`inspector.ts#cdpCallAllowed`) пускает этот метод только с функциями из `PAGE_FNS`; строк агента здесь нет.
- * Функции — ES5 без внешних глобалов, кроме встроенных страницы: они идут в чужой мир как есть.
+ * Функции — ES5 без внешних глобалов, кроме встроенных страницы: они идут в чужой мир как есть. Исключение —
+ * `MARK_INSTALL_FN`: в нём текст скрипта меток.
  */
+import annotateScript from './guest-annotate.js?raw';
+import domScript from './guest-dom.js?raw';
 import { REACT_INFO_FN } from './react-info.js';
 
 /**
@@ -81,5 +84,24 @@ export const PROBE_FN = `function () {
   return { n: p.n, idle: Date.now() - p.at, ready: document.readyState };
 }`;
 
+/**
+ * Ставит скрипт меток в изолированный мир `parley-mark` документа фрейма, если его там нет. Файл скрипта сам зовёт
+ * `pick()`, поэтому следом `cancel()`: документ после установки стоит без перехватчиков, и установка, опоздавшая к
+ * выключению режима, ничего не перехватывает.
+ */
+export const MARK_INSTALL_FN = `function () {
+if (globalThis.__parleyAnnotate === undefined) {
+${domScript}
+${annotateScript}
+}
+globalThis.__parleyAnnotate.cancel();
+}`;
+
+/** Вызов скрипта меток: `__parleyAnnotate[op](arg)`; скрипта в мире нет — `null`. */
+export const MARK_CALL_FN = `function (op, arg) {
+  var api = globalThis.__parleyAnnotate;
+  return api ? api[op](arg) : null;
+}`;
+
 /** Функции, которые `cdpCallAllowed` пускает в `Runtime.callFunctionOn`. */
-export const PAGE_FNS: ReadonlySet<string> = new Set([REACT_INFO_FN, SELECT_OPTION_FN, HIT_TEST_FN, PROBE_FN]);
+export const PAGE_FNS: ReadonlySet<string> = new Set([REACT_INFO_FN, SELECT_OPTION_FN, HIT_TEST_FN, PROBE_FN, MARK_INSTALL_FN, MARK_CALL_FN]);

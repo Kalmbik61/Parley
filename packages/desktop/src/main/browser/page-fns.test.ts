@@ -1,7 +1,9 @@
 // packages/desktop/src/main/browser/page-fns.test.ts
 // @vitest-environment jsdom
+import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
-import { HIT_TEST_FN, PAGE_FNS, PROBE_FN, SELECT_OPTION_FN } from './page-fns.js';
+import { cdpCallAllowed } from './inspector.js';
+import { HIT_TEST_FN, MARK_CALL_FN, MARK_INSTALL_FN, PAGE_FNS, PROBE_FN, SELECT_OPTION_FN } from './page-fns.js';
 import { REACT_INFO_FN } from './react-info.js';
 
 type SelectFn = (this: unknown, wanted: string) => { ok: boolean; label?: string; options?: string[] };
@@ -52,12 +54,14 @@ describe('SELECT_OPTION_FN (функция Parley в мире страницы)'
     expect(fn.call(el, 'nope').options).toHaveLength(50);
   });
 
-  it('PAGE_FNS — четыре функции Parley', () => {
+  it('PAGE_FNS — шесть функций Parley', () => {
     expect(PAGE_FNS.has(SELECT_OPTION_FN)).toBe(true);
     expect(PAGE_FNS.has(REACT_INFO_FN)).toBe(true);
     expect(PAGE_FNS.has(HIT_TEST_FN)).toBe(true);
     expect(PAGE_FNS.has(PROBE_FN)).toBe(true);
-    expect(PAGE_FNS.size).toBe(4);
+    expect(PAGE_FNS.has(MARK_INSTALL_FN)).toBe(true);
+    expect(PAGE_FNS.has(MARK_CALL_FN)).toBe(true);
+    expect(PAGE_FNS.size).toBe(6);
   });
 });
 
@@ -181,6 +185,65 @@ describe('PROBE_FN (проба изменений страницы)', () => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
       delete (globalThis as { __parleyProbe?: unknown }).__parleyProbe;
+    }
+  });
+});
+
+interface Marks {
+  armed(): boolean;
+  waiting(): boolean;
+  cancel(): void;
+  sync(pins: Array<{ n: number; key: string }>): unknown;
+}
+
+/** Доверенное событие так, как его шлёт сама jsdom (см. guest-annotate.test.ts). */
+const jsdomUtils = createRequire(import.meta.url)('jsdom/lib/generated/idl/utils.js') as {
+  implForWrapper(wrapper: object): { isTrusted: boolean; _dispatch(eventImpl: unknown): boolean };
+};
+
+function trusted(target: EventTarget, type: string): void {
+  const event = jsdomUtils.implForWrapper(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }));
+  event.isTrusted = true;
+  jsdomUtils.implForWrapper(target)._dispatch(event);
+}
+
+describe('MARK_INSTALL_FN и MARK_CALL_FN (метки в документе фрейма)', () => {
+  const install = new Function(`return (${MARK_INSTALL_FN});`)() as () => void;
+  const call = new Function(`return (${MARK_CALL_FN});`)() as (op: string, arg?: unknown) => unknown;
+  const marks = (): Marks => (globalThis as unknown as { __parleyAnnotate: Marks }).__parleyAnnotate;
+
+  it('установка ставит скрипт без перехватчиков, повторная его не пересоздаёт; вызов без скрипта — null', async () => {
+    delete (globalThis as { __parleyAnnotate?: unknown }).__parleyAnnotate;
+    const button = document.body.appendChild(document.createElement('button'));
+    button.getClientRects = () => [button.getBoundingClientRect()] as unknown as DOMRectList;
+    document.elementFromPoint = vi.fn(() => button);
+    const clicked = vi.fn();
+    button.addEventListener('mousedown', clicked);
+    const pins = [{ n: 1, key: 'a1' }];
+    expect(call('sync', pins)).toBeNull();
+
+    install();
+    const installed = marks();
+    expect([installed.armed(), installed.waiting()]).toEqual([false, false]);
+    trusted(button, 'mousedown');
+    expect(clicked).toHaveBeenCalledTimes(1);
+
+    const picking = call('pick') as Promise<unknown>;
+    trusted(button, 'mousedown');
+    trusted(button, 'mouseup');
+    expect(await picking).toMatchObject({ kind: 'element', key: 'a1' });
+    install();
+    expect(marks()).toBe(installed);
+    expect([installed.armed(), installed.waiting()]).toEqual([false, false]);
+    expect(call('sync', pins)).toEqual(installed.sync(pins));
+    expect(call('sync', pins)).toEqual([{ n: 1, rect: expect.any(Object) }]);
+    installed.sync([]);
+    button.remove();
+  });
+
+  it('закрытый список CDP пускает обе функции в Runtime.callFunctionOn', () => {
+    for (const functionDeclaration of [MARK_INSTALL_FN, MARK_CALL_FN]) {
+      expect(cdpCallAllowed('Runtime.callFunctionOn', { functionDeclaration })).toBe(true);
     }
   });
 });
