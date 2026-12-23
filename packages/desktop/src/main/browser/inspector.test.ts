@@ -1132,3 +1132,85 @@ describe('скрипты агента и функции Parley (этап D)', ()
     expect(AGENT_SCRIPT_COMMAND_MS).toBe(AGENT_LIMITS.evalMs + 5_000);
   });
 });
+
+describe('команды в сеанс фрейма и команда без срока (спека 2026-12-23, 3.2)', () => {
+  const AWAIT = { functionDeclaration: SELECT_OPTION_FN, executionContextId: 3, awaitPromise: true };
+  /** Сеанс `child` страницы и вложенный в него `nested`. */
+  function withSessions() {
+    const t = setup();
+    t.cdp('Target.attachedToTarget', { sessionId: 'child', targetInfo: { type: 'iframe' } });
+    t.dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'nested', targetInfo: { type: 'iframe' } }, 'child');
+    t.dbg.sendCommand.mockClear();
+    return t;
+  }
+
+  it('события Console и Network из сеансов фреймов не попадают ни в snapshot, ни в пачки окна', () => {
+    const { clock, dbg, inspector, batches } = withSessions();
+    const emit = (session: string, id: string): void => {
+      dbg.emit('message', {}, 'Runtime.consoleAPICalled', log(id), session);
+      dbg.emit('message', {}, 'Network.requestWillBeSent', request(id, APP), session);
+    };
+    emit('child', 'child');
+    emit('nested', 'nested');
+    clock.tick(DEVTOOLS_LIMITS.batchMs);
+    expect(batches).toEqual([]);
+    // Те же события сеанса страницы доходят: пустота выше — не от молчащего слушателя.
+    emit('', 'page');
+    clock.tick(DEVTOOLS_LIMITS.batchMs);
+    expect(batches.flatMap((batch) => batch.console.map((entry) => entry.text))).toEqual(['page']);
+    expect(batches.flatMap((batch) => batch.network.map((entry) => entry.id))).toEqual(['page']);
+    expect(inspector.snapshot(7)?.console.map((entry) => entry.text)).toEqual(['page']);
+    expect(inspector.snapshot(7)?.network.map((entry) => entry.id)).toEqual(['page']);
+  });
+
+  it('send: неизвестный сеанс — отказ без sendCommand; известный — с sessionId; закрытый список действует и с сеансом', async () => {
+    const { dbg, inspector } = withSessions();
+    await expect(inspector.send(7, 'Page.getFrameTree', {}, 'stranger')).rejects.toThrow('unknown frame session: stranger');
+    await expect(inspector.send(7, 'Runtime.evaluate', { expression: '1' }, 'child')).rejects.toThrow('CDP method not allowed');
+    await expect(inspector.send(7, 'Target.setAutoAttach', {}, 'child')).rejects.toThrow('CDP method not allowed');
+    await expect(inspector.send(7, 'Runtime.callFunctionOn', { functionDeclaration: 'function () {}' }, 'child')).rejects.toThrow('not allowed');
+    expect(dbg.sendCommand).not.toHaveBeenCalled();
+    await inspector.send(7, 'Page.createIsolatedWorld', { frameId: 'f' }, 'child');
+    expect(dbg.sendCommand).toHaveBeenLastCalledWith('Page.createIsolatedWorld', { frameId: 'f' }, 'child');
+    await inspector.send(7, 'Page.getFrameTree', {}, null);
+    expect(dbg.sendCommand).toHaveBeenLastCalledWith('Page.getFrameTree', {});
+  });
+
+  it('sendAwait: без срока CDP_COMMAND_MS; только функция Parley и awaitPromise: true', async () => {
+    const { clock, dbg, inspector } = withSessions();
+    for (const params of [{ ...AWAIT, functionDeclaration: 'function () {}' }, { ...AWAIT, awaitPromise: false }, { functionDeclaration: SELECT_OPTION_FN }]) {
+      await expect(inspector.sendAwait(7, params, 'child')).rejects.toThrow('CDP method not allowed: Runtime.callFunctionOn');
+    }
+    await expect(inspector.sendAwait(7, AWAIT, 'stranger')).rejects.toThrow('unknown frame session');
+    expect(dbg.sendCommand).not.toHaveBeenCalled();
+    let answer!: (value: unknown) => void;
+    dbg.sendCommand.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const state = { done: false };
+    const pending = inspector.sendAwait(7, AWAIT, 'child');
+    void pending.finally(() => (state.done = true));
+    expect(dbg.sendCommand).toHaveBeenLastCalledWith('Runtime.callFunctionOn', AWAIT, 'child');
+    clock.tick(60_000);
+    await settle();
+    expect(state.done).toBe(false);
+    answer({ result: { value: 'mark' } });
+    await expect(pending).resolves.toEqual({ result: { value: 'mark' } });
+    await inspector.sendAwait(7, AWAIT);
+    expect(dbg.sendCommand).toHaveBeenLastCalledWith('Runtime.callFunctionOn', AWAIT);
+  });
+
+  const lost: Array<[string, (t: ReturnType<typeof setup>) => void]> = [
+    ['отцеплен сам сеанс', (t) => t.dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'nested' }, 'child')],
+    ['отцеплен предок', (t) => t.cdp('Target.detachedFromTarget', { sessionId: 'child' })],
+    ['новый документ главного кадра', (t) => t.cdp('Page.frameNavigated', mainFrame('L2'))],
+    ['отцепился отладчик', (t) => t.dbg.emit('detach', {}, 'target closed')],
+    ['гость уничтожен', (t) => t.contents.emit('destroyed')],
+  ];
+  it.each(lost)('sendAwait отклоняется, хотя sendCommand не ответил: %s', async (_name, lose) => {
+    quietWarnings();
+    const t = withSessions();
+    t.dbg.sendCommand.mockImplementationOnce(() => new Promise(() => {}));
+    const pending = t.inspector.sendAwait(7, AWAIT, 'nested');
+    lose(t);
+    await expect(pending).rejects.toThrow('The frame session is gone.');
+  });
+});
