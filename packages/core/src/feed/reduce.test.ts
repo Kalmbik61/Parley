@@ -7,6 +7,7 @@ import {
   applyHookEvent,
   closeFeedTurn,
   emptyFeedState,
+  newTool,
   settleCards,
   toolResponseOf,
 } from './reduce.js';
@@ -1555,5 +1556,53 @@ describe('картинки в сводке результата инструме
       // Основной вызов того же хода — с images.
       expect((ofKind(state.items, 'tool')[0] as FeedTool).response?.images).toEqual([ref(1, 2 * KB)]);
     });
+  });
+});
+
+describe('пароль browser_auth в ленте закрыт', () => {
+  const AT = '2026-12-23T00:00:00.000Z';
+  const input = { tab: 't1', host: 'stand.test', username: 'login-7f3a', password: 'pass-9c1e' };
+  const shown = { ...input, password: '•••' };
+  const inputFor = (name: string, raw: Record<string, unknown>) => newTool('u1', name, raw, AT, null).input;
+
+  // Claude и Codex; Qwen (имя внутри обёртки) и Kimi — то же; Grok; OpenCode.
+  it.each(['mcp__parley__browser_auth', 'parley__browser_auth', '(Parley) Browser Auth', 'parley_browser_auth', 'browser_auth'])('имя %s', (name) => {
+    expect(inputFor(name, input)).toEqual(shown);
+    expect(newTool('u1', name, input, AT, 'agent-1').input).toEqual(shown);
+  });
+
+  it('обёртка use_tool у Grok: пароль внутри tool_input', () => {
+    expect(inputFor('use_tool', { tool_name: 'parley__browser_auth', tool_input: input })).toEqual({ tool_name: 'parley__browser_auth', tool_input: shown });
+  });
+
+  it('код execute у OpenCode: строка пароля закрыта, остальное нет', () => {
+    const code = `await tools.parley.browser_auth({ tab: "t1", username: "login-7f3a", password: 'pa\\'ss-9c1e' })`;
+    expect(inputFor('execute', { code })).toEqual({ code: `await tools.parley.browser_auth({ tab: "t1", username: "login-7f3a", password: '•••' })` });
+    const other = 'await tools.other.sign_in({ password: "keep" })';
+    expect(inputFor('execute', { code: other })).toEqual({ code: other });
+  });
+
+  it('password другого инструмента не меняется', () => {
+    for (const name of ['mcp__other__browser_auth_x', 'mcp__parley__browser_action', 'Bash']) expect(inputFor(name, input)).toEqual(input);
+  });
+
+  it('вход без password и с нестроковым password ленту не ломает', () => {
+    const name = 'mcp__parley__browser_auth';
+    expect(inputFor(name, { tab: 't1' })).toEqual({ tab: 't1' });
+    expect(inputFor(name, { password: 12 })).toEqual({ password: '•••' });
+    expect(inputFor('use_tool', { tool_name: 'parley__browser_auth', tool_input: null })).toEqual({ tool_name: 'parley__browser_auth', tool_input: null });
+  });
+
+  it('хуки: вызов и карточка разрешения без пароля, карточка закрывается по завершении вызова', () => {
+    const call = { tool_name: 'mcp__parley__browser_auth', tool_input: input };
+    const events = [
+      { hook_event_name: 'UserPromptSubmit', prompt: 'go' },
+      { hook_event_name: 'PreToolUse', tool_use_id: 'u1', ...call },
+      { hook_event_name: 'PermissionRequest', ...call },
+      { hook_event_name: 'PostToolUse', tool_use_id: 'u1', tool_response: 'ok', ...call },
+    ];
+    const state = events.reduce<FeedState>((current, event) => applyHookEvent(current, event, AT).state, emptyFeedState());
+    expect(JSON.stringify(state)).not.toContain('pass-9c1e');
+    expect(state.items.find((item) => item.kind === 'permission')).toMatchObject({ toolUseId: 'u1', state: 'elsewhere' });
   });
 });

@@ -11,7 +11,7 @@ import {
   FeedDraft,
   finishAgent,
   finishTool,
-  limitInput,
+  hideSecrets, limitInput,
   newTool,
   putMail,
   withChild,
@@ -79,7 +79,7 @@ export function applyCodexHookEvent(state: FeedState, body: Json, at: string): F
     }
     case 'PermissionRequest': {
       if (toolName === null) break;
-      const limited = limitInput(input);
+      const limited = limitInput(hideSecrets(toolName, input));
       const id = draft.nextId('permission');
       const card: FeedPermissionCard = {
         id,
