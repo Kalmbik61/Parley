@@ -708,3 +708,24 @@ describe('Return и Stop', () => {
     }
   });
 });
+
+describe('сводка флоу для доски (7.10а)', () => {
+  const summary = (taskId: string) => readTaskMoveStates(db, projectId).get(taskId);
+
+  it('предложение до Start, затем этап, круг и место в очереди', async () => {
+    const first = await proposed();
+    expect(summary(first.taskId)?.proposal).toMatchObject({ state: 'ready', version: readFlowProposal(db, first.taskId)!.version });
+    expect(summary(first.taskId)?.flow).toBeUndefined();
+    const one = await started();
+    const two = await started();
+    expect(summary(one.taskId)?.flow).toMatchObject({ runId: one.runId, state: 'working', round: 1, stage: 'develop', waitReason: null, queue: 1, branchSha: null });
+    expect(summary(two.taskId)?.flow).toMatchObject({ queue: 2 });
+  });
+
+  it('после сдачи — SHA ветки для Accept, после приёмки запуск остаётся для Return из Done', async () => {
+    const { taskId, runId, seen } = await published();
+    expect(summary(taskId)?.flow).toMatchObject({ runId, state: 'review', queue: null, branchSha: seen.codeSha });
+    await acceptFlow(db, command(), seen);
+    expect(summary(taskId)).toMatchObject({ owner: null, submitted: true, flow: { runId, state: 'released', branchSha: seen.codeSha } });
+  });
+});

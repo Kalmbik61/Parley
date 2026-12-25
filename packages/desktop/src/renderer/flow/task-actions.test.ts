@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import type { TaskMethodParams } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
+import { encodeIpcError } from '../../shared/ipc-error.js';
 import { FLOW_PROJECT, createFlowFixtureBridge, makeTask } from '../../../test/fixtures/flow-tasks.js';
 import { createTaskActions, type AskMove } from './task-actions.js';
 import { createTaskStore, type FlowBridge } from './task-store.js';
@@ -18,13 +19,15 @@ async function setup(task: FlowTask, move: () => Promise<unknown> = async () => 
   const fixture = createFlowFixtureBridge([task]);
   const sent = vi.fn(move);
   const undone = vi.fn(async () => ({}));
+  const flowed = vi.fn<(method: string, params: unknown) => Promise<unknown>>(async () => ({}));
   const bridge = { on: fixture.on.bind(fixture), call: ((method: never, params: never) =>
     (method === 'tasks.move' ? sent(...[params] as unknown as [])
-      : method === 'tasks.undoMove' ? undone(...[params] as unknown as []) : fixture.call(method, params))) as FlowBridge['call'] };
+      : method === 'tasks.undoMove' ? undone(...[params] as unknown as [])
+        : String(method).startsWith('tasks.flow.') ? flowed(method, params) : fixture.call(method, params))) as FlowBridge['call'] };
   const store = createTaskStore(bridge, FLOW_PROJECT);
   await settle();
   const asked = vi.fn(ask);
-  return { store, sent, undone, asked, actions: createTaskActions(bridge, store, { ask: asked, ruleAgent: () => undefined }) };
+  return { store, sent, undone, flowed, asked, actions: createTaskActions(bridge, store, { ask: asked, ruleAgent: () => undefined }) };
 }
 
 describe('createTaskActions', () => {
@@ -186,5 +189,48 @@ describe('перенос задачи, у которой назначен зап
     expect(await actions.move(task, 'done')).toBe(true);
     expect(order).toEqual(['cancel', 'move']);
     expect(await actions.bulkMove([task.id], 'done')).toEqual([task.id]);
+  });
+});
+
+describe('карточка команды (7.10а): строки таблицы §8.3', () => {
+  const flow = { runId: 'run-1', state: 'working' as const, round: 1, stage: 'develop' as const, waitReason: null, queue: null, branchSha: null };
+  const working = makeTask(1, { column: 'in-progress', execution: {
+    owner: { runId: 'run-1', ref: null, exclusive: true }, submitted: false, unaccepted: true, analysis: false, flow } });
+  const inReview = makeTask(1, { column: 'review', execution: {
+    owner: { runId: 'run-1', ref: null, exclusive: true }, submitted: true, unaccepted: true, analysis: false, flow: { ...flow, state: 'review', branchSha: 'abc' } } });
+  const accepted = makeTask(1, { column: 'done', execution: {
+    owner: null, submitted: true, unaccepted: false, analysis: false, flow: { ...flow, state: 'released', branchSha: 'abc' } } });
+  const ready = makeTask(1, { execution: { owner: null, submitted: false, unaccepted: false, analysis: false, proposal: { state: 'ready', version: 3 } } });
+  const seen = { runId: 'run-1', codeSha: 'abc', criteriaVersion: inReview.criteriaVersion };
+
+  it.each([
+    ['Backlog → In progress, ждёт Start', ready, 'in-progress', 'tasks.flow.start', { version: ready.version, proposalVersion: 3 }],
+    ['из работы в Backlog', working, 'backlog', 'tasks.flow.stop', { runId: 'run-1', to: 'backlog' }],
+    ['из работы в Done', working, 'done', 'tasks.flow.stop', { runId: 'run-1', to: 'done' }],
+    ['из Review в Done', inReview, 'done', 'tasks.flow.accept', seen],
+    ['из Review в Backlog', inReview, 'backlog', 'tasks.flow.stop', { runId: 'run-1', to: 'backlog' }],
+    ['из Review в In progress', inReview, 'in-progress', 'tasks.flow.return', { ...seen, column: 'review', remark: 'redo' }],
+    ['из Done в In progress', accepted, 'in-progress', 'tasks.flow.return', { ...seen, column: 'done', remark: 'redo' }],
+  ] as const)('%s', async (_row, task, to, method, params) => {
+    const { actions, flowed, sent, asked } = await setup(task);
+    expect(await actions.move(task, to)).toBe(true);
+    expect(flowed).toHaveBeenCalledWith(method, expect.objectContaining({ taskId: task.id, ...params }));
+    expect(sent).not.toHaveBeenCalled();
+    // О непринятом и потерянном человека спрашивают до записи.
+    if (method !== 'tasks.flow.start') expect(asked).toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it('из Done в Backlog — обычный перенос; вручную в Review нельзя; отказ хоста показан его словами', async () => {
+    const done = await setup(accepted);
+    expect(await done.actions.move(accepted, 'backlog')).toBe(true);
+    expect(done.sent).toHaveBeenCalled();
+    expect(done.flowed).not.toHaveBeenCalled();
+    const work = await setup(working);
+    expect(await work.actions.move(working, 'review')).toBe(false);
+    expect(work.flowed).not.toHaveBeenCalled();
+    work.flowed.mockRejectedValueOnce(encodeIpcError({ code: 'conflict', message: 'No engine', data: { code: 'flow-unavailable' } }));
+    expect(await work.actions.move(working, 'backlog')).toBe(false);
+    expect(vi.mocked(toast).mock.lastCall![0]).toBe('No engine');
   });
 });

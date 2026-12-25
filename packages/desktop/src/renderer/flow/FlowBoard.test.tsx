@@ -170,3 +170,60 @@ describe('FlowBoard', () => {
     expect(onRefresh).toHaveBeenCalled();
   });
 });
+
+describe('клавиши доски (6.6в)', () => {
+  const tasks = [makeTask(1)];
+  const press = (code: string, init: KeyboardEventInit = {}): void => {
+    act(() => { fireEvent.keyDown(document.activeElement ?? document.body, { code, ...init }); });
+  };
+  const setup = (patch: Partial<FlowBoardProps> = {}) => {
+    const onAdd = vi.fn();
+    render(board({ tasks, keys: true, onAdd, ...patch }));
+    return onAdd;
+  };
+  const table = (): Element | null => document.querySelector('[data-task-row]');
+
+  it('N — новая задача, 2 и 1 — таблица и доска, F — меню фильтра; раскладка не важна', () => {
+    const onAdd = setup();
+    press('KeyN', { key: 'т' });
+    expect(onAdd).toHaveBeenCalledWith('backlog');
+    press('Digit2');
+    expect(table()).not.toBeNull();
+    press('Digit1');
+    expect(table()).toBeNull();
+    press('KeyF', { key: 'а' });
+    expect(screen.getByRole('menu')).toBeTruthy();
+    // В открытом меню клавиши доски молчат.
+    press('KeyN');
+    expect(onAdd).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['поле ввода', '<input type="text">'],
+    ['текст', '<textarea></textarea>'],
+    ['список', '<select></select>'],
+    ['диалог', '<div role="dialog"><button></button></div>'],
+    ['терминал', '<div class="xterm"><textarea></textarea></div>'],
+  ])('фокус — %s: молчат', (_name, html) => {
+    const onAdd = setup();
+    const host = document.body.appendChild(document.createElement('div'));
+    host.innerHTML = html;
+    host.querySelector<HTMLElement>('input, textarea, select, button')!.focus();
+    press('KeyN');
+    press('Digit2');
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(table()).toBeNull();
+    host.remove();
+  });
+
+  it('с модификатором и на неактивной вкладке молчат; клавиши подписаны у кнопок', () => {
+    const onAdd = setup();
+    for (const modifier of ['metaKey', 'ctrlKey', 'altKey', 'shiftKey']) press('KeyN', { [modifier]: true });
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: S.flow.newTask.title }).getAttribute('aria-keyshortcuts')).toBe('N');
+    cleanup();
+    const hidden = setup({ keys: false });
+    press('KeyN');
+    expect(hidden).not.toHaveBeenCalled();
+  });
+});

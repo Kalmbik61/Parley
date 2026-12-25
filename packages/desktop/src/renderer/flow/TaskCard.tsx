@@ -28,6 +28,7 @@ import { taskCard } from './task-activity.js';
 import { LabelsContext } from './task-extras.js';
 import { agentIsOwner, movedByHand, taskState } from './task-state.js';
 import { VendorError, vendorRefusal } from './VendorError.js';
+import { flowLine } from './flow-line.js';
 import { LabelChip } from './TaskLabels.js';
 import { isOverdue, type FlowTask } from './task-model.js';
 import { TaskMenu } from './TaskMenu.js';
@@ -122,8 +123,11 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const targetLost = state === 'in-progress' && (target !== null || task.taken !== undefined) && gone;
   const act = (method: Parameters<typeof dispatchAction>[1], row: DispatchView): void => { void dispatchAction(bridge, method, row, projectPath); };
 
-  const returnKey = state === 'review' && !gone && !ownCard && !capturing && actions.onReturn !== undefined
-    ? JSON.stringify([task.id, card.item.review, task.taken, target.focus]) : null;
+  // У команды нет сессии-получателя: замечание становится критерием запуска.
+  const teamRun = task.execution.flow?.runId;
+  const returnKey = state !== 'review' || actions.onReturn === undefined ? null
+    : teamRun !== undefined ? JSON.stringify([task.id, teamRun, card.item.review])
+      : !gone && !ownCard && !capturing ? JSON.stringify([task.id, card.item.review, task.taken, target.focus]) : null;
   const [returning, setReturning] = useState(() => returnDrafts.get(task.id) ?? null);
   // Черновик привязан к адресату и визиту задачи в Review.
   const draft = returning !== null && returning.key === returnKey ? returning : null;
@@ -162,13 +166,15 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const openTarget = ownedByAgent && !gone && !ownLive ? target : null;
   const { text: status } = taskState(task, cardRun);
   const refused = state === 'done' ? undefined : vendorRefusal(cardRun);
+  const team = flowLine(task);
+  const flow = task.execution.flow;
   const showTarget = inWork && !byHand && !ownedByAgent && (target !== null || task.taken !== undefined) && !(gone && ownSessionEnded);
   return (
     <article ref={node as unknown as React.RefObject<HTMLElement>} tabIndex={-1} data-task={task.number} aria-label={`${task.number} ${task.title}`}
       className="group flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm data-[attention]:border-primary/30 data-[attention]:bg-primary/10 data-[selected]:ring-2 data-[selected]:ring-ring"
       {...selectionProps(task, actions.onSelect)} data-selected={selected === true ? '' : undefined}
       data-blocked={blocked ? '' : undefined}
-      data-attention={alive?.state === 'needs-you' || targetLost || returnFailed !== null || (state === 'review' && !capturing) ? '' : undefined}>
+      data-attention={task.execution.flow?.waitReason != null || alive?.state === 'needs-you' || targetLost || returnFailed !== null || (state === 'review' && !capturing) ? '' : undefined}>
       <div className="flex min-h-6 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">{task.number}</span>
         <TaskMenu bridge={bridge} projectPath={projectPath} task={task} card={card} run={cardRun} actions={actions} rule={rule} selected={selected} />
@@ -232,6 +238,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
         </div>
       )}
       {byHand && <div className={muted} data-task-by-hand>{status}</div>}
+      {team !== '' && <div className={`line-clamp-2 ${muted}`} title={team} data-task-flow={flow?.state ?? 'proposal'}>{team}</div>}
       {refused !== undefined && <VendorError bridge={bridge} projectPath={projectPath} row={refused} />}
       {refused === undefined && !byHand && dispatch !== null && dispatch !== reviewFailure && status !== '' && (agent != null || state === 'backlog' || state === 'in-progress') && (
         <div className={`flex flex-col gap-0.5 ${muted}`} data-task-run={dispatch.state}>

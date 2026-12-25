@@ -5,7 +5,7 @@
 import { toast } from 'sonner';
 import { decideTaskMove, type TaskMoveState } from '@parley/core/task-move';
 import type { TaskColumn } from '@parley/core';
-import type { TaskMethodParams, TaskMethodResults } from '@parley/protocol';
+import type { TaskFlowMethodName, TaskFlowMethodParams, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
 import { columnTitle, moveOption, type MoveNames } from './move-text.js';
@@ -51,7 +51,7 @@ export const moveState = (task: FlowTask, rule: boolean): TaskMoveState => ({
   submitted: task.execution.submitted,
   unaccepted: task.execution.unaccepted,
   analysis: task.execution.analysis,
-  proposal: null,
+  proposal: task.execution.proposal?.state ?? null,
   rule,
 });
 
@@ -69,7 +69,10 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
   const state = (task: FlowTask): TaskMoveState => moveState(task, options.ruleAgent() !== undefined);
   const names = (task: FlowTask): MoveNames => ({ room: task.taken?.includes('/r-') === true, agent: options.ruleAgent() });
   const fail = (error: unknown): false => {
-    toast(decodeIpcError(error).data?.['code'] === 'task-conflict' ? S.flow.panel.conflict : S.flow.panel.failed);
+    const { data, message } = decodeIpcError(error);
+    const code = data?.['code'];
+    // Отказ команды агентов хост объясняет словами: что не готово или какую ветку сдвинули.
+    toast(code === 'task-conflict' ? S.flow.panel.conflict : typeof code === 'string' && code.startsWith('flow-') ? message : S.flow.panel.failed);
     void store.refresh();
     return false;
   };
@@ -108,6 +111,25 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       busy.delete('bulk');
       void store.refresh().finally(done);
     }
+  };
+  /** Команда `tasks.flow.*` вместо переноса; `null` — это обычный перенос. */
+  const teamCommand = (task: FlowTask, to: TaskColumn, requires: readonly string[], note: string | undefined):
+    ((command: { projectId: string; commandId: string; taskId: string }) => Promise<unknown>) | null => {
+    const call = bridge.call as unknown as <M extends TaskFlowMethodName>(method: M, params: TaskFlowMethodParams<M>) => Promise<unknown>;
+    const { flow, proposal } = task.execution;
+    if (requires.includes('start-proposal') && proposal !== undefined) {
+      return command => call('tasks.flow.start', { ...command, version: task.version, proposalVersion: proposal.version });
+    }
+    if (flow === undefined) return null;
+    const seen = { runId: flow.runId, codeSha: flow.branchSha ?? '', criteriaVersion: task.criteriaVersion };
+    if (requires.includes('return-note')) {
+      const column = flow.state === 'released' ? 'done' as const : 'review' as const;
+      return command => call('tasks.flow.return', { ...command, ...seen, version: task.version, column, remark: note ?? '' });
+    }
+    // Принятый запуск закрыт: дальше карточка переносится как обычная.
+    if (flow.state === 'released') return null;
+    if (requires.includes('accept')) return command => call('tasks.flow.accept', { ...command, ...seen });
+    return to === 'backlog' || to === 'done' ? command => call('tasks.flow.stop', { ...command, runId: flow.runId, to }) : null;
   };
   const picked = (ids: readonly string[]): FlowTask[] => {
     const byId = new Map(store.getState().tasks.map(task => [task.id, task]));
@@ -197,11 +219,14 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
         if (!await scheduled.cancel()) return false;
       } else if (question !== null && (needsNote || (request.confirmed !== true && request.note === undefined))) {
         // Возврат без исполнителя разрешён, но человек должен знать, что замечание никто не получит.
-        const lost = decision.requires.includes('return-note') && task.execution.owner === null;
+        const lost = decision.requires.includes('return-note') && task.execution.owner === null && task.execution.flow === undefined;
         const answer = await options.ask({ title: `${task.number} ${task.title}`, ...question, ...(lost ? { text: `${question.text} ${S.flow.noRecipient}` } : {}) });
         if (answer === null) return false;
         if (decision.requires.includes('return-note')) note = answer.note;
       }
+      // Карточку команды двигают её команды (§3): обычный перенос хост отклонит.
+      const team = to === task.column ? null : teamCommand(task, to, decision.requires, note);
+      if (team !== null) return write(task.id, (commandId, projectId) => team({ projectId, commandId, taskId: task.id }), true);
       let moveCommandId = '';
       const moved = await write(task.id, async (commandId, projectId) => {
         moveCommandId = commandId;

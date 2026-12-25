@@ -262,3 +262,27 @@ describe('дополнения карточки (6.4б)', () => {
     expect(document.querySelector('[data-task-blocked]')).toBeNull();
   });
 });
+
+describe('карточка команды (7.10а)', () => {
+  const flow = { runId: 'run-1', state: 'waiting' as const, round: 2, stage: 'test' as const, waitReason: 'question' as const, queue: null, branchSha: null };
+  const execution = { owner: { runId: 'run-1', ref: null, exclusive: true }, submitted: false, unaccepted: true, analysis: false as const };
+  const line = (): string => document.querySelector('[data-task-flow]')!.textContent!;
+
+  it('этап, круг и причина ожидания одной строкой; место в очереди; предложение до Start', () => {
+    show(makeTask(1, { column: 'in-progress', execution: { ...execution, flow } }));
+    expect(line()).toBe(`${S.flow.team.stageName.test} · ${S.flow.team.round(2)} · ${S.flow.team.reason.question}`);
+    cleanup();
+    show(makeTask(1, { column: 'in-progress', execution: { ...execution, flow: { ...flow, state: 'working', stage: 'develop', waitReason: null, queue: 2 } } }));
+    expect(line()).toBe(`${S.flow.team.stageName.develop} · ${S.flow.team.round(2)} · ${S.flow.team.place(2)}`);
+    cleanup();
+    show(makeTask(1, { execution: { ...execution, owner: null, proposal: { state: 'ready', version: 1 } } }));
+    expect(line()).toBe(S.flow.team.ready);
+  });
+
+  it('в Review у карточки команды есть Accept и Return, хотя сессии-получателя нет', () => {
+    show(makeTask(1, { column: 'review', execution: { ...execution, submitted: true, flow: { ...flow, state: 'review', waitReason: null, branchSha: 'abc' } } }));
+    expect(button('accept')).not.toBeNull();
+    fireEvent.click(button('return')!);
+    expect(document.querySelector('textarea')).not.toBeNull();
+  });
+});

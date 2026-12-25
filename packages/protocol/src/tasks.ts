@@ -62,6 +62,14 @@ export const taskCard = z.strictObject({
     /** `ref: null` — запуск ещё в очереди. `exclusive` — запуск выделен под карточку. */
     owner: z.strictObject({ runId: id, ref: text.nullable(), exclusive: z.boolean() }).nullable(),
     submitted: z.boolean(), unaccepted: z.boolean(), analysis: z.literal(false),
+    /** Команда агентов на карточке; нет поля — её ведёт не команда (или хост старый). */
+    flow: z.strictObject({
+      runId: id, state: z.enum(['working', 'waiting', 'paused', 'stopping', 'review', 'released']), round: z.int().min(1),
+      stage: z.enum(['develop', 'test', 'review']).nullable(),
+      waitReason: z.enum(['question', 'permission', 'limit', 'not-submitted', 'criterion', 'rework', 'setup', 'capture', 'unknown', 'interrupted']).nullable(),
+      queue: z.int().min(1).nullable(), branchSha: text.nullable(),
+    }).optional(),
+    proposal: z.strictObject({ state: z.enum(['parsing', 'ready']), version }).optional(),
   }),
   /** Метки карточки в порядке имён; сами метки — `tasks.labels`. */
   labelIds: z.array(id),

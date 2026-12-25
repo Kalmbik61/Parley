@@ -43,8 +43,10 @@ import { decodeIpcError } from '../../shared/ipc-error.js';
 
 type RuleColumn = 'in-progress' | 'review';
 
-export function FlowProject({ bridge, project, header, fallback }: {
+export function FlowProject({ bridge, project, header, fallback, visible }: {
   bridge: ParleyBridge; project: BoardProject;
+  /** Вкладка активна: доске достаются её клавиши. */
+  visible?: boolean | undefined;
   /** Выбор проекта над доской. */
   header: ReactNode; fallback: ReactNode;
 }): JSX.Element {
@@ -211,7 +213,7 @@ export function FlowProject({ bridge, project, header, fallback }: {
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex min-w-0 items-center gap-2 px-(--space-3) pt-(--space-3)">{header}</div>
       <div className="min-h-0 flex-1">
-        <FlowBoard bridge={bridge} projectPath={projectPath} tasks={state.tasks} status={state.status} offline={state.offline}
+        <FlowBoard keys={visible} bridge={bridge} projectPath={projectPath} tasks={state.tasks} status={state.status} offline={state.offline}
           today={localDay()} onRefresh={() => { void store.refresh(); }} actions={cardActions} ruleFor={ruleFor}
           rules={{ 'in-progress': control('in-progress', inProgress), review: control('review', review) }}
           onAdd={() => setAdding(true)} views={views} bulk={bulk} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}

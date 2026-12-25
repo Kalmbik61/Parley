@@ -1,0 +1,16 @@
+/** Карточка задачи, которую ведёт команда (спецификация движка, §10): этап, круг и что происходит — одной строкой. */
+import { S } from '../../shared/strings.js';
+import type { FlowTask } from './task-model.js';
+
+/** Пустая — команды на карточке нет или её работа принята. */
+export function flowLine({ execution: { flow, proposal } }: FlowTask): string {
+  const F = S.flow.team;
+  if (flow === undefined || flow.state === 'released') {
+    return proposal === undefined ? '' : proposal.state === 'parsing' ? F.parsing : F.ready;
+  }
+  // Причина ожидания точнее состояния; работающему без очереди добавить нечего.
+  const tail = flow.waitReason !== null ? F.reason[flow.waitReason]
+    : flow.queue !== null ? F.place(flow.queue)
+      : flow.state === 'working' ? null : F.state[flow.state];
+  return [flow.stage === null ? null : F.stageName[flow.stage], F.round(flow.round), tail].filter(part => part !== null).join(' · ');
+}

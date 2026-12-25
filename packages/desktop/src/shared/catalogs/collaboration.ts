@@ -683,6 +683,7 @@ const en = {
       parsing: 'The team is reading the task.', defaultModel: 'default model', noSession: 'This stage has no session to open.',
       branchMoved: 'The branch moved', acceptChecked: 'Accept the checked code', fromChecked: 'Continue from the checked code', fromBranch: 'Continue from the branch',
       title: 'The team', noHelpers: (vendors: string): string => `${vendors} does not report helpers.`, now: 'Working now', queued: 'In queue', preparing: 'Preparing the next stage.',
+      ready: 'The team proposal waits for Start.', round: (count: number): string => `round ${count}`, place: (place: number): string => `in queue: #${place}`,
       state: { queued: 'in queue', working: 'working', waiting: 'waiting', paused: 'paused', stopping: 'stopping', review: 'result to accept' },
       reason: {
         question: 'The team asks you a question.', permission: 'An agent is asking for permission in its session.',
@@ -1831,6 +1832,7 @@ const ru = {
       parsing: 'Команда разбирает задачу.', defaultModel: 'модель по умолчанию', noSession: 'У этого этапа нет сессии.',
       branchMoved: 'Ветка сдвинулась', acceptChecked: 'Принять проверенный код', fromChecked: 'Продолжить от проверенного кода', fromBranch: 'Продолжить от ветки',
       title: 'Команда', noHelpers: (vendors: string): string => `${vendors}: помощники не показываются.`, now: 'Сейчас работает', queued: 'В очереди', preparing: 'Готовится следующий этап.',
+      ready: 'Предложение команды ждёт Start.', round: (count: number): string => `круг ${count}`, place: (place: number): string => `в очереди: №${place}`,
       state: { queued: 'в очереди', working: 'работает', waiting: 'ждёт', paused: 'на паузе', stopping: 'останавливается', review: 'результат на приёмке' },
       reason: {
         question: 'У команды есть к вам вопрос.', permission: 'Агент просит разрешение в своей сессии.',
