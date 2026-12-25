@@ -1261,6 +1261,10 @@ export {
   releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, undoTaskMove, undoTaskMoves, updateTask, updateTasks,
 } from './work/task-commands.js';
 export { deliverTaskLetters } from './work/task-letters.js';
+export { finishCycle, previewCycleFinish, readCycle, readCycleReport, readCycles, startCycle } from './work/task-cycle-commands.js';
+export type {
+  CycleChange, CycleFields, CycleFinish, CycleFinishResult, CycleOutcome, CyclePreview, CycleReport, CycleReportResult, CycleReportTask, CycleResult, CycleTotals, TaskCycle,
+} from './work/task-cycle-commands.js';
 export { createTaskView, readTaskViews, removeTaskView, setColumnLimit, updateTaskView } from './work/task-views.js';
 export type { TaskColumnLimits, TaskView, TaskViewSettings, TaskViews, TaskViewsResult } from './work/task-views.js';
 export { attachedFiles, isTaskFilesLinked, taskFilesDir, taskFilesRoot, withAttachments } from './work/task-attachments.js';
@@ -1270,8 +1274,9 @@ export { addTaskDocument, addTaskItem, addTaskLink, moveTaskDocument, removeTask
 export type { TaskLabelResult } from './work/task-extras.js';
 export { createGoal, projectZone, readGoals, removeGoal, updateGoal } from './work/task-goals.js';
 export type { Goal, GoalAssessment, GoalPatch, GoalResult } from './work/task-goals.js';
-export { createCycle, readCycles, removeCycle, updateCycle } from './work/task-cycles.js';
-export type { Cycle, CycleFields, CyclePatch, CycleResult, CycleState } from './work/task-cycles.js';
+export { createCycle, removeCycle, updateCycle } from './work/task-cycle-commands.js';
+export type { CyclePatch, CyclesResult } from './work/task-cycle-commands.js';
+export type { CycleState } from './work/task-cycles.js';
 export type { NewTaskParts, TaskBulkMove, TaskBulkResult, TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
 export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';
 export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';

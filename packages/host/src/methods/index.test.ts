@@ -260,7 +260,7 @@ describe('методы на старте хоста ждут первого чт
     expect(await pending).toEqual({ ok: true });
     expect(get).toHaveBeenCalledWith('ghost');
     expect(await run).toEqual({ kind: 'run', runId: 'run-1' });
-    expect(runNow).toHaveBeenCalledWith('timer');
+    expect(runNow).toHaveBeenCalledWith('timer', undefined);
   });
 
   it('перечень: планы, работы, запуски и правки расписаний, сессии, pty, feed и activity.seen', () => {

@@ -4,7 +4,7 @@
  * В `METHODS` каждый попадает вместе с обработчиком: `hello` объявляет все имена оттуда.
  */
 import { z } from 'zod';
-import type { Task, TaskCloseKind, TaskColumnLimits, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode, TaskView } from '@parley/core';
+import type { CycleFinishResult, CyclePreview, CycleReportResult, CycleResult, Task, TaskCloseKind, TaskColumnLimits, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode, TaskView } from '@parley/core';
 import { backlogState } from './backlog.js';
 
 /**
@@ -126,16 +126,50 @@ export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.arr
 export const tasksChanged = z.strictObject({ projectId: id, seq });
 export const goalAssessment = z.enum(['reached', 'not-reached']);
 export const taskGoal = z.strictObject({ id, name: z.string().max(256), result: z.string().max(4096), startDate: iso, dueDate: iso, assessment: goalAssessment.nullable(), version });
-export const taskCycle = z.strictObject({
-  id, name: z.string().max(256), purpose: z.string().max(256), goalId: id.nullable(), startDate: iso, endDate: iso,
-  state: z.enum(['planned', 'active', 'closed']), startedAt: iso.nullable(), finishedAt: iso.nullable(), version,
-});
-export const taskCyclesResult = z.strictObject({ projectId: id, seq, cycles: z.array(taskCycle).max(500) });
-const cycleFields = { name: title, purpose: z.string().max(256), goalId: id.nullable(), startDate: z.iso.date(), endDate: z.iso.date() };
 /** Все цели проекта: так отвечают и чтение, и каждая правка. */
 export const taskGoalsResult = z.strictObject({ projectId: id, seq, goals: z.array(taskGoal).max(500) });
 
 const dueDate = z.iso.date();
+export const taskCycle = z.strictObject({
+  id, projectId: id, name: z.string().max(256), purpose: z.string().max(4096), goalId: id.nullable(), startDate: dueDate, endDate: dueDate,
+  state: z.enum(['planned', 'active', 'closed']), startedAt: iso.nullable(), finishedAt: iso.nullable(),
+  startedSeq: seq.nullable(), finishedSeq: seq.nullable(), version, createdAt: iso, updatedAt: iso,
+});
+export const taskCycleResult = z.strictObject({ projectId: id, seq, cycle: taskCycle });
+/** Все циклы проекта: так отвечают и чтение, и правка запланированного. */
+export const taskCyclesResult = z.strictObject({ projectId: id, seq, cycles: z.array(taskCycle).max(500) });
+/** `next` — следующий цикл после завершения: запланированный или уже идущий. */
+export const taskCycleFinishResult = z.strictObject({ projectId: id, seq, cycle: taskCycle, next: taskCycle.nullable() });
+export const taskCyclePreviewResult = z.strictObject({
+  projectId: id, seq, cycle: taskCycle,
+  /** `owner` — кто над задачей работает: завершение цикла его не остановит. */
+  tasks: z.array(z.strictObject({ taskId: id, number, title: text, column: backlogState, version, owner: taskCard.shape.execution.shape.owner })),
+  planned: z.array(taskCycle),
+});
+const cyclePoint = { scope: seq, done: seq };
+export const taskCycleReportResult = z.strictObject({
+  projectId: id, seq, cycle: taskCycle,
+  /** У завершённого цикла — снимок, который больше не меняется. */
+  report: z.strictObject({
+    at: iso, startDate: dueDate, endDate: dueDate, timeZone: z.string().max(128),
+    totals: z.strictObject({
+      total: seq, done: seq, closed: z.strictObject({ accepted: seq, unaccepted: seq, manual: seq, analysis: seq }), moved: seq, noCycle: seq, added: seq, left: seq,
+    }),
+    /** Утро каждого дня; `end` — момент `at`. */
+    days: z.array(z.strictObject({ day: dueDate, ...cyclePoint })), end: z.strictObject(cyclePoint),
+    /** `false` — в журнале пропуск: итоги верны, дневная история неполная. */
+    complete: z.boolean(),
+    tasks: z.array(z.strictObject({
+      taskId: id, number: z.string().max(512), title: text, column: backlogState, closedKind: taskCloseKind.nullable(), enteredAt: iso.nullable(), added: z.boolean(),
+      outcome: z.enum(['member', 'done', 'moved', 'no-cycle', 'left']), targetCycleId: id.nullable(), leftAt: dueDate.nullable(),
+    })),
+  }),
+});
+
+const cycleName = z.string().min(1).max(256).refine(value => value.trim() !== '' && !/[\r\n\0]/.test(value));
+const cycleFields = z.strictObject({
+  name: cycleName, purpose: z.string().max(4096).refine(value => !value.includes('\0')).optional(), goalId: id.nullable().optional(), startDate: dueDate, endDate: dueDate,
+}).refine(value => value.endDate >= value.startDate);
 const sortable = {
   section: title.nullable().optional(), priority: taskPriority.optional(),
   dueDate: dueDate.nullable().optional(), workId: workId.nullable().optional(),
@@ -248,13 +282,29 @@ export const taskMethodSchemas = {
   }).refine(value => [value.name, value.result, value.dueDate, value.assessment].some(field => field !== undefined)),
   'tasks.goal.remove': z.strictObject({ ...command, goalId: id, version }),
   'tasks.cycles': z.strictObject({ projectId: id }),
-  'tasks.cycle.create': z.strictObject({ ...command, ...cycleFields }),
+  'tasks.cycle.create': z.strictObject({ ...command, ...cycleFields.shape }).refine(value => value.endDate >= value.startDate),
   /** У идущего принимаются только `name` и `purpose`, у завершённого — ничего. */
   'tasks.cycle.update': z.strictObject({
-    ...command, cycleId: id, version, name: cycleFields.name.optional(), purpose: cycleFields.purpose.optional(), goalId: cycleFields.goalId.optional(),
-    startDate: cycleFields.startDate.optional(), endDate: cycleFields.endDate.optional(),
+    ...command, cycleId: id, version, name: cycleName.optional(), purpose: cycleFields.shape.purpose, goalId: cycleFields.shape.goalId,
+    startDate: dueDate.optional(), endDate: dueDate.optional(),
   }).refine(value => [value.name, value.purpose, value.goalId, value.startDate, value.endDate].some(field => field !== undefined)),
   'tasks.cycle.remove': z.strictObject({ ...command, cycleId: id, version }),
+  /** Ранний старт сдвигает начало на сегодня. Конец уже прошёл — `task-invalid`, другой цикл идёт — `task-conflict`. */
+  'tasks.cycle.start': z.strictObject({ ...command, cycleId: id, version }),
+  /** Всё, что человек видит перед завершением идущего цикла. */
+  'tasks.cycle.preview': z.strictObject({ projectId: id, cycleId: id }),
+  /**
+   * `tasks` — весь состав из предпросмотра; `to` — судьба каждой открытой задачи, у закрытых его нет. Состав с тех пор
+   * изменился — `task-conflict`, ничего не записано. `next` можно создать здесь же, `startNext` его сразу запускает.
+   */
+  'tasks.cycle.finish': z.strictObject({
+    ...command, cycleId: id, version,
+    tasks: z.array(z.strictObject({ taskId: id, version, to: z.enum(['next', 'none']).optional() })).max(10_000)
+      .refine(value => new Set(value.map(task => task.taskId)).size === value.length),
+    next: z.union([z.strictObject({ cycleId: id, version }), z.strictObject({ create: cycleFields })]).nullable(), startNext: z.boolean(),
+  }).refine(value => value.next !== null || (!value.startNext && value.tasks.every(task => task.to !== 'next'))),
+  /** Страница цикла: идущий считается сейчас, завершённый — из снимка. */
+  'tasks.cycle.report': z.strictObject({ projectId: id, cycleId: id }),
 };
 export type TaskMethodName = keyof typeof taskMethodSchemas;
 export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
@@ -299,6 +349,10 @@ export interface TaskMethodResults {
   'tasks.cycle.create': z.infer<typeof taskCyclesResult>;
   'tasks.cycle.update': z.infer<typeof taskCyclesResult>;
   'tasks.cycle.remove': z.infer<typeof taskCyclesResult>;
+  'tasks.cycle.start': z.infer<typeof taskCycleResult>;
+  'tasks.cycle.preview': z.infer<typeof taskCyclePreviewResult>;
+  'tasks.cycle.finish': z.infer<typeof taskCycleFinishResult>;
+  'tasks.cycle.report': z.infer<typeof taskCycleReportResult>;
   /** Задача в целевом проекте. */
   'tasks.transfer': z.infer<typeof taskGetResult>;
 }
@@ -316,5 +370,9 @@ export const taskTypesMatchCore: [
   Equal<z.infer<typeof taskCard>['execution'], TaskMoveSummary>,
   Equal<z.infer<typeof taskView>, TaskView>,
   Equal<z.infer<typeof taskColumnLimits>, TaskColumnLimits>,
-] = [true, true, true, true, true, true, true, true, true];
+  Equal<z.infer<typeof taskCycleResult>, CycleResult>,
+  Equal<z.infer<typeof taskCycleFinishResult>, CycleFinishResult>,
+  Equal<z.infer<typeof taskCyclePreviewResult>, CyclePreview>,
+  Equal<z.infer<typeof taskCycleReportResult>, CycleReportResult>,
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true];
 export const taskCardMatchesCore = (card: z.infer<typeof taskCard>): Task => card;

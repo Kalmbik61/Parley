@@ -164,6 +164,7 @@ export function requireTask(db: DatabaseSync, projectId: string, change: TaskCha
   return task;
 }
 
+/** Настоящий день календаря `YYYY-MM-DD`. */
 export const realDate = (value: string): boolean =>
   /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 

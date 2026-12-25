@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openTaskTestProject } from '../../test/task-project.js';
 import { createTask } from './task-commands.js';
-import { createCycle, readCycles, removeCycle, updateCycle } from './task-cycles.js';
+import { createCycle, readCycles, removeCycle, updateCycle } from './task-cycle-commands.js';
 import { readTask } from './task-store.js';
 
 let fixture: Awaited<ReturnType<typeof openTaskTestProject>>;
