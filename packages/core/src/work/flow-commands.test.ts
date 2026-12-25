@@ -11,7 +11,7 @@ import { WORK_DB_FILE, closeWorkDb, workDb } from './db.js';
 import type { FlowEffect } from './flow-effects.js';
 import {
   acceptFlow, answerFlow, askFlow, beginFlowProcess, beginFlowStage, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, finishFlowStage, finishFlowStop,
-  flowAttemptListens, interruptedFlowStarts, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow,
+  flowAttemptListens, interruptedFlowStarts, keepFlowCopy, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, remindFlow, requestFlow, returnFlow, startFlow,
   stopFlow, submitFlow, waitFlow,
   type FlowContinue, type FlowLaunch, type FlowReturnSeen, type FlowSubmit,
 } from './flow-commands.js';
@@ -717,5 +717,82 @@ describe('Return и Stop', () => {
       await expect(stopFlow(db, by, runId, 'done')).rejects.toMatchObject(forbidden);
       await expect(changeFlowCriteria(db, by, change(taskId), [{ text: 'x' }])).rejects.toMatchObject(forbidden);
     }
+  });
+});
+
+describe('рабочее событие: `lastWorkAt` без роста версии', () => {
+  const OLD = '2030-01-01T00:00:00.000Z';
+  const lastNote = (taskId: string): unknown => (JSON.parse(String(db.prepare('SELECT data_json FROM task_events WHERE task_id = ? ORDER BY seq DESC LIMIT 1').get(taskId)!['data_json'])) as { flow?: string }).flow;
+  /** Действие пишет событие `flow`; работа ли это — видно по времени карточки, версия прежняя в обоих случаях. */
+  async function step(taskId: string, flow: string, works: boolean, action: () => Promise<unknown>): Promise<void> {
+    db.prepare('UPDATE tasks SET last_work_at = ? WHERE id = ?').run(OLD, taskId);
+    const { version } = now(taskId);
+    await action();
+    expect({ flow: lastNote(taskId), works: now(taskId).lastWorkAt !== OLD, version: now(taskId).version }).toEqual({ flow, works, version });
+  }
+
+  it('этап, вопрос, ответ и сдача — работа; процесс, ожидание, напоминание, выход и копия — нет; повтор команды — тоже нет', async () => {
+    const { taskId, runId } = await started(['develop']);
+    let id = '';
+    await step(taskId, 'stage', true, async () => { id = (await beginFlowStage(db, system(), { runId, stage: 'develop', headSha: 'sha-0' }, launch())).attempt.id; });
+    const key = `flow:${id}:launch:1`;
+    await step(taskId, 'process', false, () => beginFlowProcess(db, system(), id, key));
+    await step(taskId, 'attempt', false, () => recordFlowProcess(db, system(), id, key, { pid: 41, startedAtProcess: null }));
+    await step(taskId, 'attempt', false, () => recordFlowAttempt(db, system(), id, null, { workId: 'w-90', sessionId: id, turnId: 't-1' }));
+    await step(taskId, 'remind', false, () => remindFlow(db, system(), id));
+    const limit = { reason: 'limit' as const, attemptId: id, resetAt: null };
+    await step(taskId, 'wait', false, () => waitFlow(db, system(), { taskId, runId }, limit));
+    await step(taskId, 'wait-over', false, () => waitFlow(db, system(), { taskId, runId }, limit, false));
+    await step(taskId, 'question', true, () => askFlow(db, agent(id), { taskId, attemptId: id, text: 'One?' }));
+    await step(taskId, 'answer', true, () => answerFlow(db, command(), taskId, readFlowQuestions(db, taskId)[0]!.id, 'Yes'));
+    const [by, result] = [agent(id), submission(taskId, id)];
+    await step(taskId, 'handed-in', true, () => submitFlow(db, by, result));
+    await step(taskId, 'handed-in', false, () => submitFlow(db, by, result));
+    await step(taskId, 'stage-finished', false, () => finishFlowStage(db, system(), id, 'sha-1'));
+    await step(taskId, 'copy-kept', false, () => keepFlowCopy(db, system(), id, 'busy'));
+  });
+
+  it('проверка — работа; решения человека продолжить и остановить — тоже', async () => {
+    const { taskId, runId } = await started(['develop', 'test']);
+    const first = await stage(runId, 'develop');
+    await recordFlowAttempt(db, system(), first, 'give-up', { lastReply: 'Done' });
+    await step(taskId, 'ask-again', true, () => go(taskId, 'ask-again', 'not-submitted', first));
+    await recordFlowAttempt(db, system(), first, 'started');
+    await recordFlowAttempt(db, system(), first, 'die');
+    await step(taskId, 'continue', true, () => go(taskId, 'continue', 'interrupted', first));
+    await recordFlowAttempt(db, system(), first, 'started');
+    await recordFlowAttempt(db, system(), first, 'die');
+    await step(taskId, 'start-over', true, () => go(taskId, 'start-over', 'interrupted', first));
+    await develop(runId, 'sha-1');
+    const checker = await stage(runId, 'test');
+    await step(taskId, 'handed-in', true, () => submitFlow(db, agent(checker), submission(taskId, checker, { checks: checks(taskId, []) })));
+    await step(taskId, 'stop', true, () => stopFlow(db, command(), runId, 'backlog'));
+  });
+
+  it('подсказка после третьей неудачи и разрешение новых возвратов — работа', async () => {
+    const one = await started(['develop', 'test']);
+    for (const sha of ['sha-1', 'sha-2', 'sha-3']) {
+      await develop(one.runId, sha);
+      await test(one.runId, 'pass', 'fail');
+    }
+    await step(one.taskId, 'hint', true, () => go(one.taskId, 'hint', 'criterion', null, 'Look at the cache'));
+    const two = await started(['develop', 'test']);
+    for (let n = 1; n <= 7; n += 1) {
+      await develop(two.runId, `sha-${n}`);
+      await (n % 2 === 0 ? test(two.runId, 'pass', 'fail') : test(two.runId, 'fail', 'pass'));
+    }
+    await step(two.taskId, 'allow-rework', true, () => go(two.taskId, 'allow-rework', 'rework'));
+  }, 20_000);
+
+  it('разбор запроса, правка и отказ от предложения — не работа', async () => {
+    const { task } = await createTask(db, command(), { title: 'Request' });
+    const lead = launch('lead');
+    await step(task.id, 'parse', false, () => requestFlow(db, command(), change(task.id), lead, 'sha-0'));
+    await begin(lead.attemptId);
+    await step(task.id, 'handed-in', false, () => submitFlow(db, agent(lead.attemptId), submission(task.id, lead.attemptId, { output: content() })));
+    await finishFlowStage(db, system(), lead.attemptId);
+    const seen = () => ({ taskId: task.id, version: readFlowProposal(db, task.id)!.version });
+    await step(task.id, 'proposal-edited', false, () => editFlowProposal(db, command(), seen(), content(['develop'])));
+    await step(task.id, 'proposal-dismissed', false, () => dismissFlowProposal(db, command(), seen()));
   });
 });
