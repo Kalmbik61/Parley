@@ -227,6 +227,16 @@ describe('TaskCard', () => {
     expect(text()).not.toContain('Backlog');
   });
 
+  it('отказ поставщика: фраза, его текст целиком и «Try again»', () => {
+    const task = makeTask(1, { column: 'in-progress', taken: 'w-01/s-01' });
+    const refused = run(task, { state: 'needs-you', reason: 'vendor-error', detail: 'API Error 529\nOverloaded' });
+    show(task, [refused]);
+    expect(text()).toContain(S.flow.vendorError);
+    expect(document.querySelector('[data-task-run="vendor-error"] details p')!.textContent).toBe('API Error 529\nOverloaded');
+    fireEvent.click(button('dispatch-try-again')!);
+    expect(bridge.call).toHaveBeenCalledWith('board.dispatch.retry', { rowId: refused.id });
+  });
+
   it('без действий вызывающего нет ни кнопок, ни меню', () => {
     show(makeTask(1, { column: 'review', taken: 'w-01/s-01' }), [], { actions: {} });
     expect(button('accept')).toBeNull();

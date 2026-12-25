@@ -38,6 +38,8 @@ import type { TaskCardActions } from './TaskCard.js';
 import type { FlowDragControl } from './FlowDrag.js';
 import { moveOption } from './move-text.js';
 import { TaskPanel } from './TaskPanel.js';
+import { TaskTeam } from './TaskTeam.js';
+import { decodeIpcError } from '../../shared/ipc-error.js';
 
 type RuleColumn = 'in-progress' | 'review';
 
@@ -100,13 +102,30 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
       if (chosen === undefined || provider === undefined || work === undefined) throw new Error('the agent cannot start');
       agent = { role: chosen.id, provider: provider.id, model: null, workId: work.map.work.id, workProjectPath: work.projectPath, worktree: false };
     }
-    await actions.create({
+    const created = await actions.create({
       commandId: request.commandId, title: request.title, description, priority: request.priority, dueDate: request.dueDate,
       workId: work?.map.work.id ?? null,
       ...(request.attachments.length === 0 ? {} : { attachments: request.attachments }),
       ...(agent === undefined ? {} : { agent }),
     });
+    if (request.who !== 'team') return;
+    // Задача уже есть; повтор тем же ключом не создаст вторую и снова отдаст запрос команде.
+    await writer.call('tasks.flow.request' as never, {
+      projectId: created.task.projectId, commandId: `${request.commandId}:team`, taskId: created.task.id, version: created.task.version,
+      intake: { criteria, wishes: request.wishes ?? '', created: true },
+    } as never);
   };
+  // «A team» включается, когда хост говорит, что движок готов.
+  const [teamReason, setTeamReason] = useState<string | undefined>(S.flow.newTask.engineNotReady);
+  useEffect(() => {
+    const { projectId } = store.getState();
+    if (!adding || projectId === null) return;
+    let stale = false;
+    void bridge.call('tasks.flow.check', { projectId }).then(
+      result => { if (!stale) setTeamReason(result.problems[0]?.text); },
+      error => { if (!stale) setTeamReason(decodeIpcError(error).message); });
+    return () => { stale = true; };
+  }, [adding, bridge, store]);
   // Правило и проект меняются чаще, чем должны перерисовываться карточки: действия читают их в момент нажатия.
   // Действия живут столько же, сколько стор: они помнят незаконченную запись.
   const latest = useRef(project);
@@ -202,11 +221,11 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
           panel={opened !== undefined && state.projectId !== null && (
             <TaskPanel bridge={writer} board={bridge} projectId={state.projectId} projectPath={projectPath} task={opened}
               tasks={state.tasks} files={bridge.app} workKey={works[0]?.id}
-              actions={cardActions} onClose={() => setOpenId(null)} />
+              actions={cardActions} team={<TaskTeam key={`team:${opened.id}`} bridge={bridge} projectPath={projectPath} task={opened} seq={state.seq} />} onClose={() => setOpenId(null)} />
           )} />
       </div>
       <NewTask open={adding} onClose={() => setAdding(false)} onReopen={() => setAdding(true)} bridge={bridge} projectPath={projectPath}
-        workspaces={works} teamUnavailable={S.flow.newTask.engineNotReady} onCreate={create} />
+        workspaces={works} teamUnavailable={teamReason} onCreate={create} />
       {assigned !== null && <DelegateDialog bridge={bridge} card={assigned} open onClose={() => setAssigning(null)} />}
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}
       {ruleForm !== null && <ScheduleForm bridge={bridge} id={ruleForm.id} columnRule={ruleForm} onClose={() => setRuleForm(null)} />}

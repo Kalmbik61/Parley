@@ -27,6 +27,7 @@ import { DEFAULT_DISPLAY, type CardFields } from './filters.js';
 import { taskCard } from './task-activity.js';
 import { LabelsContext } from './task-extras.js';
 import { agentIsOwner, movedByHand, taskState } from './task-state.js';
+import { VendorError, vendorRefusal } from './VendorError.js';
 import { LabelChip } from './TaskLabels.js';
 import { isOverdue, type FlowTask } from './task-model.js';
 import { TaskMenu } from './TaskMenu.js';
@@ -160,6 +161,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const byHand = movedByHand(task);
   const openTarget = ownedByAgent && !gone && !ownLive ? target : null;
   const { text: status } = taskState(task, cardRun);
+  const refused = state === 'done' ? undefined : vendorRefusal(cardRun);
   const showTarget = inWork && !byHand && !ownedByAgent && (target !== null || task.taken !== undefined) && !(gone && ownSessionEnded);
   return (
     <article ref={node as unknown as React.RefObject<HTMLElement>} tabIndex={-1} data-task={task.number} aria-label={`${task.number} ${task.title}`}
@@ -230,7 +232,8 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
         </div>
       )}
       {byHand && <div className={muted} data-task-by-hand>{status}</div>}
-      {!byHand && dispatch !== null && dispatch !== reviewFailure && status !== '' && (agent != null || state === 'backlog' || state === 'in-progress') && (
+      {refused !== undefined && <VendorError bridge={bridge} projectPath={projectPath} row={refused} />}
+      {refused === undefined && !byHand && dispatch !== null && dispatch !== reviewFailure && status !== '' && (agent != null || state === 'backlog' || state === 'in-progress') && (
         <div className={`flex flex-col gap-0.5 ${muted}`} data-task-run={dispatch.state}>
           <span className="line-clamp-3" title={status}>{status}</span>
           {agent != null && dispatch.state === 'waiting' && (
@@ -240,13 +243,13 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
         </div>
       )}
       {fields.result && branch !== null && <BranchLine result={branch} />}
-      {agentOutcome === null && returnFailed !== null && (
+      {refused === undefined && agentOutcome === null && returnFailed !== null && (
         <div className={`line-clamp-3 ${muted}`} data-task-run="return-failed">{dispatchLine(returnFailed, now, null)}</div>
       )}
-      {agentOutcome === null && state === 'backlog' && alive === null && last !== null && (
+      {refused === undefined && agentOutcome === null && state === 'backlog' && alive === null && last !== null && (
         <div className={`line-clamp-3 ${muted}`} data-task-run={last.state}>{dispatchLine(last, now, null)}</div>
       )}
-      {retry !== null && (retry.trigger === 'schedule'
+      {refused === undefined && retry !== null && (retry.trigger === 'schedule'
         ? <span className={muted}>{S.board.dispatch.scheduledCardRetry}</span>
         : attemptsUsed
           ? retry.reason !== 'attempts-used' && <span className={muted}>{S.board.dispatch.attemptsUsed(ATTEMPTS_MAX)}</span>

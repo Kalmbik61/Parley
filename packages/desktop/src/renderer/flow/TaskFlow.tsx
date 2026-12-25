@@ -26,15 +26,15 @@ export interface TaskFlowAgent {
 type Outcome = void | Promise<unknown>;
 export interface TaskFlowActions {
   onAnswer?: ((questionId: string, answer: string) => Outcome) | undefined;
-  onContinue?: (() => Outcome) | undefined;
-  onAskAgain?: (() => Outcome) | undefined;
-  onStartOver?: (() => Outcome) | undefined;
+  onContinue?: ((stop: FlowStop) => Outcome) | undefined;
+  onAskAgain?: ((stop: FlowStop) => Outcome) | undefined;
+  onStartOver?: ((stop: FlowStop) => Outcome) | undefined;
   /** `criterionId: null` — подсказка по замечаниям ревью. */
   onHint?: ((criterionId: string | null, text: string) => Outcome) | undefined;
   onChangeCriterion?: ((criterionId: string, text: string) => Outcome) | undefined;
-  onAllowRework?: (() => Outcome) | undefined;
-  onOpenSession?: (() => Outcome) | undefined;
-  onStopProcess?: (() => Outcome) | undefined;
+  onAllowRework?: ((stop: FlowStop) => Outcome) | undefined;
+  onOpenSession?: ((stop: FlowStop) => Outcome) | undefined;
+  onStopProcess?: ((stop: FlowStop) => Outcome) | undefined;
   /** Открыть рабочую копию этапа. */
   onOpenCopy?: ((path: string) => Outcome) | undefined;
   /** Принимают ровно то, что показано: другие значения хост считает конфликтом. */
@@ -42,6 +42,9 @@ export interface TaskFlowActions {
   onReturn?: ((remark: string) => Outcome) | undefined;
   onStop?: (() => Outcome) | undefined;
 }
+
+/** Остановка, которую видел человек: причина и попытка, когда она есть. */
+export interface FlowStop { reason: FlowWaitReason; attemptId: string | null }
 
 export interface TaskFlowProps {
   run: Pick<FlowRun, 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha'>;
@@ -176,10 +179,12 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
     ...run.waits.map(wait => ({ reason: wait.reason, wait })),
   ];
 
-  const plain = (run_: (() => Outcome) | undefined, label: string, key: string, at: string): JSX.Element | null =>
-    run_ === undefined ? null : <FlowButton key={key} pending={pending} data-flow-action={key} onClick={() => { void act(at, run_); }}>{label}</FlowButton>;
+  const stopOf = (reason: FlowWaitReason, wait: FlowWait | undefined): FlowStop =>
+    ({ reason, attemptId: wait !== undefined && 'attemptId' in wait ? wait.attemptId : null });
+  const plain = (run_: ((stop: FlowStop) => Outcome) | undefined, label: string, key: string, at: string, stop: FlowStop): JSX.Element | null =>
+    run_ === undefined ? null : <FlowButton key={key} pending={pending} data-flow-action={key} onClick={() => { void act(at, () => run_(stop)); }}>{label}</FlowButton>;
 
-  const control = (action: Action, wait: FlowWait | undefined, at: string): ReactNode => {
+  const control = (action: Action, reason: FlowWaitReason, wait: FlowWait | undefined, at: string): ReactNode => {
     switch (action) {
       case 'answer': {
         const { onAnswer } = actions;
@@ -210,12 +215,12 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
           </div>
         );
       }
-      case 'continue': return plain(actions.onContinue, F.continue, action, at);
-      case 'ask-again': return plain(actions.onAskAgain, F.askAgain, action, at);
-      case 'start-over': return plain(actions.onStartOver, F.startOver, action, at);
-      case 'allow-rework': return plain(actions.onAllowRework, F.allowRework, action, at);
-      case 'open-session': return plain(actions.onOpenSession, F.openSession, action, at);
-      case 'stop-process': return plain(actions.onStopProcess, F.stopProcess, action, at);
+      case 'continue': return plain(actions.onContinue, F.continue, action, at, stopOf(reason, wait));
+      case 'ask-again': return plain(actions.onAskAgain, F.askAgain, action, at, stopOf(reason, wait));
+      case 'start-over': return plain(actions.onStartOver, F.startOver, action, at, stopOf(reason, wait));
+      case 'allow-rework': return plain(actions.onAllowRework, F.allowRework, action, at, stopOf(reason, wait));
+      case 'open-session': return plain(actions.onOpenSession, F.openSession, action, at, stopOf(reason, wait));
+      case 'stop-process': return plain(actions.onStopProcess, F.stopProcess, action, at, stopOf(reason, wait));
     }
   };
 
@@ -287,7 +292,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
             <p className="m-0 text-sm font-medium [overflow-wrap:anywhere]">{reasonText[reason]}</p>
             {detail(wait, at)}
             {/* Пока исход паузы не разобран, продолжать по прочим причинам нечего. */}
-            {(run.state === 'waiting' || index === 0) && <div className="flex min-w-0 flex-wrap gap-1.5">{REASON_ACTIONS[reason].map(action => control(action, wait, at))}</div>}
+            {(run.state === 'waiting' || index === 0) && <div className="flex min-w-0 flex-wrap gap-1.5">{REASON_ACTIONS[reason].map(action => control(action, reason, wait, at))}</div>}
             {failure(at)}
           </div>
         );
@@ -296,7 +301,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
       {run.state === 'stopping' && (
         <div className="flex min-w-0 flex-col gap-2 rounded-2xl border border-primary bg-card p-3" data-flow-stopping>
           <p className="m-0 text-sm [overflow-wrap:anywhere]">{F.stoppingNote}</p>
-          <div className="flex flex-wrap gap-1.5">{plain(actions.onOpenSession, F.openSession, 'open-session', 'stopping')}</div>
+          <div className="flex flex-wrap gap-1.5">{plain(actions.onOpenSession, F.openSession, 'open-session', 'stopping', { reason: 'interrupted', attemptId: current?.id ?? null })}</div>
           {failure('stopping')}
         </div>
       )}

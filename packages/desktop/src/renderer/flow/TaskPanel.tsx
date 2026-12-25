@@ -9,7 +9,7 @@ import { TaskLabels } from './TaskLabels.js';
 import { TaskLinks } from './TaskLinks.js';
 import type { Edit } from './task-edit.js';
 import { LabelsContext, useDetails } from './task-extras.js';
-import { useEffect, useRef, useState, useContext } from 'react';
+import { useEffect, useRef, useState, useContext, type ReactNode } from 'react';
 import { MoreHorizontal, X } from 'lucide-react';
 import type { TaskMethodParams } from '@parley/protocol';
 import { decodeIpcError } from '../../shared/ipc-error.js';
@@ -32,6 +32,7 @@ import { columnTitle } from './move-text.js';
 import { taskCard } from './task-activity.js';
 import type { FlowTask } from './task-model.js';
 import { movedByHand, taskState } from './task-state.js';
+import { VendorError, vendorRefusal } from './VendorError.js';
 import type { FlowBridge } from './task-store.js';
 import type { TaskCardActions } from './TaskCard.js';
 import { TaskHistory } from './TaskHistory.js';
@@ -54,10 +55,12 @@ export interface TaskPanelProps {
   files?: Pick<ParleyBridge['app'], 'chooseFiles'> | undefined;
   /** Работа проекта, во вкладках которой открывается документ. */
   workKey?: string | undefined;
+  /** Команда агентов: предложение и ход работы. */
+  team?: ReactNode;
   onClose(): void;
 }
 
-export function TaskPanel({ bridge, board, projectId, projectPath, task, actions = {}, transferTargets = [], tasks = [], files, workKey, onClose }: TaskPanelProps): JSX.Element {
+export function TaskPanel({ bridge, board, projectId, projectPath, task, actions = {}, transferTargets = [], tasks = [], files, workKey, team, onClose }: TaskPanelProps): JSX.Element {
   const labels = useContext(LabelsContext);
   const details = useDetails(bridge, projectId, task.id, task.version);
   const [leaving, setLeaving] = useState<string | null>(null);
@@ -68,6 +71,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
   const { alive, dispatch, agent, map, ownLive, target, dispatchRows } = run;
   const state = taskState(task, run);
   const byHand = movedByHand(task);
+  const refused = task.column === 'done' ? undefined : vendorRefusal(run);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<'delete' | 'stop' | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -189,7 +193,9 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
             )
             : <p className="text-xs font-medium">{roleName(dispatch)} · {providerName(dispatch.provider)}</p>)}
           {dispatch === null && target !== null && <p className="text-sm">{target.label}</p>}
-          {state.text !== '' && <p className="text-xs [overflow-wrap:anywhere]" data-panel-state>{state.text}</p>}
+          {refused !== undefined
+            ? <VendorError bridge={board} projectPath={projectPath} row={refused} />
+            : state.text !== '' && <p className="text-xs [overflow-wrap:anywhere]" data-panel-state>{state.text}</p>}
           <div className="flex flex-wrap gap-1.5">
             {focus !== null && <Button type="button" size="sm" onClick={() => applyFocusTarget(focus, buildFocusTargetDeps())}>{S.board.openSession}</Button>}
             {cancelRun !== null && (
@@ -230,6 +236,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
           )}
         </>
       )}
+      {team}
       <TaskLabels key={`labels:${task.id}`} bridge={bridge} task={task} labels={labels} edit={edit} write={command} />
       {details !== null && (
         <>

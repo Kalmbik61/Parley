@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Textarea } from '../ui/textarea.js';
 import type { MoveQuestion } from './task-actions.js';
 
-export function MoveDialog({ question, onAnswer }: { question: MoveQuestion; onAnswer(answer: { note: string } | null): void }): JSX.Element {
+export function MoveDialog({ question, onAnswer }: { question: MoveQuestion; onAnswer(answer: { note: string; alternative?: boolean } | null): void }): JSX.Element {
   const [note, setNote] = useState('');
   return (
     <Dialog open onOpenChange={open => { if (!open) onAnswer(null); }}>
@@ -20,6 +20,9 @@ export function MoveDialog({ question, onAnswer }: { question: MoveQuestion; onA
         )}
         <DialogFooter>
           <Button type="button" variant="secondary" data-move="cancel" onClick={() => onAnswer(null)}>{S.board.cancel}</Button>
+          {question.alternative !== undefined && (
+            <Button type="button" variant="secondary" data-move="alternative" onClick={() => onAnswer({ note: note.trim(), alternative: true })}>{question.alternative}</Button>
+          )}
           <Button type="button" data-move="confirm" disabled={question.note && note.trim() === ''} onClick={() => onAnswer({ note: note.trim() })}>
             {question.confirm ?? S.flow.confirmMove}
           </Button>

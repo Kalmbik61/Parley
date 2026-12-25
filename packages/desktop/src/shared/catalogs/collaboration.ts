@@ -689,6 +689,8 @@ const en = {
   flow: {
     title: 'Flow',
     team: {
+      parsing: 'The team is reading the task.', defaultModel: 'default model', noSession: 'This stage has no session to open.',
+      branchMoved: 'The branch moved', acceptChecked: 'Accept the checked code', fromChecked: 'Continue from the checked code', fromBranch: 'Continue from the branch',
       title: 'The team', noHelpers: (vendors: string): string => `${vendors} does not report helpers.`, now: 'Working now', queued: 'In queue', preparing: 'Preparing the next stage.',
       state: { queued: 'in queue', working: 'working', waiting: 'waiting', paused: 'paused', stopping: 'stopping', review: 'result to accept' },
       reason: {
@@ -763,6 +765,7 @@ const en = {
     loading: 'Loading tasks…',
     confirmMove: 'Confirm',
     status: 'Status',
+    vendorError: 'The provider returned an error', tryAgain: 'Try again', schedulePaused: 'The schedule of this run is paused because of it.',
     handedIn: 'Handed in, waiting for you', movedByHand: 'Moved here by you, nobody handed it in',
     cancelStart: 'An agent start is scheduled for this task. Cancel it and move the task?',
     views: {
@@ -1785,6 +1788,8 @@ const ru = {
   flow: {
     title: 'Flow',
     team: {
+      parsing: 'Команда разбирает задачу.', defaultModel: 'модель по умолчанию', noSession: 'У этого этапа нет сессии.',
+      branchMoved: 'Ветка сдвинулась', acceptChecked: 'Принять проверенный код', fromChecked: 'Продолжить от проверенного кода', fromBranch: 'Продолжить от ветки',
       title: 'Команда', noHelpers: (vendors: string): string => `${vendors}: помощники не показываются.`, now: 'Сейчас работает', queued: 'В очереди', preparing: 'Готовится следующий этап.',
       state: { queued: 'в очереди', working: 'работает', waiting: 'ждёт', paused: 'на паузе', stopping: 'останавливается', review: 'результат на приёмке' },
       reason: {
@@ -1860,6 +1865,7 @@ const ru = {
     loading: 'Загрузка задач…',
     confirmMove: 'Подтвердить',
     status: 'Статус',
+    vendorError: 'Поставщик модели вернул ошибку', tryAgain: 'Повторить', schedulePaused: 'Из-за этого расписание этого запуска встало на паузу.',
     handedIn: 'Сдано, ждёт вас', movedByHand: 'Перенесена сюда вами, работу никто не сдавал',
     cancelStart: 'По задаче назначен запуск агента. Отменить его и перенести задачу?',
     views: {
