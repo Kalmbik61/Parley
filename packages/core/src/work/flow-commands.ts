@@ -367,6 +367,8 @@ export async function requestFlow(db: DatabaseSync, command: TaskCommand, change
       // Прежний разбор ещё может идти: ждём, пока его остановят.
       if (active.state !== 'not-submitted' && active.state !== 'interrupted') throw conflict();
       cancelAttempt(db, tx, active, 'started-over');
+      // Новый разбор прежнего не ждёт, а сессию и копию движок уберёт.
+      cancelFlowAttempt(db, tx, active);
     }
     const attempt = addAttempt(db, tx, task, null, 'parse', launch, baseSha);
     saveProposal(db, tx, taskId, { state, version: (proposal?.version ?? 0) + 1, attemptId: attempt.id, content: proposal?.content ?? null, reason: null, action: null });
@@ -897,7 +899,8 @@ export async function continueFlow(db: DatabaseSync, command: TaskCommand, actio
     if (!seen || (!run && kind === 'start-over')) throw conflict();
 
     const decisionId = decide(db, tx, run, taskId, kind, { attemptId, note: text ?? null });
-    if (attempt && kind === 'start-over') cancelAttempt(db, tx, attempt, 'started-over');
+    // Отменяет движок: сначала он сохранит работу, которая есть только в копии.
+    if (attempt && kind === 'start-over') cancelFlowAttempt(db, tx, attempt);
     else if (attempt && wait?.reason === 'capture') {
       planFlowEffect(tx, run!.id, `${attempt.id}:capture:${decisionId}`, { kind: 'capture', attemptId: attempt.id, number: wait.number + 1, accepted: wait.items });
     } else if (attempt) {

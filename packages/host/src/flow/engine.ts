@@ -207,7 +207,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     try {
       await sessions.close(ref);
       const number = attempt.stage === 'develop' ? lastFlowCapture(db(), attempt) : null;
-      const removed = await removeFlowCopy(projectPath, copy, number === null ? null : { runId: attempt.runId!, attemptId, number });
+      const removed = await removeFlowCopy(projectPath, copy, attempt.stage !== 'develop' ? null : number === null ? 'none' : { runId: attempt.runId!, attemptId, number });
       const reason = removed.removed ? null : `copy kept: ${removed.reason}`;
       if (reason !== null && attempt.reason !== reason) await keepFlowCopy(db(), commandOf(attempt.projectId), attemptId, reason);
     } catch (error) {

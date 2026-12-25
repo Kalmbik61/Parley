@@ -288,7 +288,9 @@ describe('остановки', () => {
     expect(await call('tasks.flow.stopProcess', at)).toMatchObject({ run: { state: 'paused', waitReason: 'interrupted' }, attempts: [{ state: 'interrupted' }] });
     expect(engine.stopProcess).toHaveBeenLastCalledWith(project, attempt.id);
     expect((await send('tasks.flow.stopProcess', at)).error).toMatchObject(code('task-conflict'));
-    expect(await call('tasks.flow.continue', { ...command(taskId), kind: 'start-over', reason: 'interrupted', attemptId: attempt.id })).toMatchObject({ run: { state: 'working' }, attempts: [{ state: 'cancelled' }] });
+    expect(await call('tasks.flow.continue', { ...command(taskId), kind: 'start-over', reason: 'interrupted', attemptId: attempt.id })).toMatchObject({ run: { state: 'working' }, attempts: [{ state: 'interrupted' }] });
+    // Отменяет попытку движок, когда сохранит её работу.
+    await recordFlowAttempt(workDb(), system(), attempt.id, 'cancel', { reason: 'cancelled' });
 
     expect((await call('tasks.flow.stop', { ...command(taskId), runId, to: 'backlog' })).run).toMatchObject({ state: 'stopping', releasedAt: null });
     await finishFlowStop(workDb(), system(), runId);

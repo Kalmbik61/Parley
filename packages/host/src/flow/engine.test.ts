@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
   answerFlow, askFlow, changeFlowCriteria, closeWorkDb, continueFlow, createTask, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempts, readFlowCriteria, readFlowProcess,
-  readFlowProposal, readFlowQuestions, readFlowRun, readFlowSteps, readMap, readTask, requestFlow, returnFlow, saveConfig, startFlow, stopFlow, submitFlow, workDb,
+  readFlowProposal, readFlowQuestions, readFlowRun, readFlowSteps, readMap, readTask, recordFlowAttempt, requestFlow, returnFlow, saveConfig, startFlow, stopFlow, submitFlow, workDb,
   type FlowAttempt, type FlowRun, type FlowStage, type FlowStagePlan, type ParleyAgent, type SessionActivity, type TaskCommand,
 } from '@parley/core';
 import { refKey, type SessionRef } from '@parley/protocol';
@@ -374,6 +374,35 @@ describe('обрыв хоста', () => {
     await handIn(attempt);
     await turn(attempt, { endedByRestart: undefined as never });
     await until(() => runOf(runId).state === 'review');
+  });
+
+  it.each([['на ходу', false], ['после перезапуска хоста', true]])('«Start this stage over» сначала сохраняет работу погибшего агента (%s)', async (_name, restart) => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await writeFile(path.join(attempt.copyPath!, 'only-here.txt'), 'unique');
+    process.kill(pty.get(refOf(attempt))!.pid, 'SIGKILL');
+    await until(() => last(runId).state === 'interrupted');
+    if (restart) await engine.stop();
+    await continueFlow(db(), command(), { taskId: attempt.taskId, kind: 'start-over', reason: 'interrupted', attemptId: attempt.id });
+    if (restart) await boot();
+    engine.wake(project);
+    await until(() => attemptsOf(runId).length === 2 && !existsSync(attempt.copyPath!));
+    expect(attemptsOf(runId)[0]!.state).toBe('cancelled');
+    expect(git('show', `refs/parley/flow/${runId}/${attempt.id}/1:only-here.txt`)).toBe('unique');
+  });
+
+  it('уборка без снимка не трогает копию разработки, в которой есть работа, и называет причину', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await writeFile(path.join(attempt.copyPath!, 'only-here.txt'), 'unique');
+    await engine.stop();
+    await sessions.stopAll();
+    // Так отменяла попытку прежняя версия: мимо движка и без снимка.
+    await recordFlowAttempt(db(), { ...command(), actor: 'system' }, attempt.id, 'die', { reason: 'gone' });
+    await recordFlowAttempt(db(), { ...command(), actor: 'system' }, attempt.id, 'cancel', { reason: 'started-over' });
+    await boot();
+    await until(() => attemptsOf(runId)[0]!.reason === 'copy kept: unsaved');
+    expect(existsSync(path.join(attempt.copyPath!, 'only-here.txt'))).toBe(true);
   });
 
   it('две готовые задачи идут в порядке Start при медленной подготовке первой и после перезапуска', async () => {
