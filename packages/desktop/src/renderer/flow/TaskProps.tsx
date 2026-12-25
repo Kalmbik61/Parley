@@ -15,6 +15,13 @@ type Save = (patch: TaskPatch) => Promise<boolean>;
 /** Поле выглядит текстом задачи: рамка и фон появляются при наведении и фокусе. */
 const plain = 'w-full rounded-[10px] border border-transparent bg-transparent px-1.5 hover:bg-foreground/5 focus-visible:border-ring focus-visible:bg-card focus-visible:outline-offset-0';
 
+/** Фокус на панель: иначе он уйдёт на начало страницы, и Esc панель не закроет. `false` — панели нет. */
+function keepFocus(element: HTMLElement): boolean {
+  const panel = element.closest<HTMLElement>('[data-task-panel]');
+  panel?.focus();
+  return panel !== null;
+}
+
 function TextField({ label, value, multiline, required, placeholder, className, save }: {
   label: string; value: string; multiline?: boolean; required?: boolean; placeholder?: string; className: string; save(next: string): Promise<boolean>;
 }): JSX.Element {
@@ -48,8 +55,7 @@ function TextField({ label, value, multiline, required, placeholder, className, 
       setEdit(null);
       // Фокус остаётся в панели: следующий Esc закроет её.
       const field = event.target as HTMLElement;
-      const panel = field.closest<HTMLElement>('[data-task-panel]');
-      if (panel === null) field.blur(); else panel.focus();
+      if (!keepFocus(field)) field.blur();
     },
   };
   return (
@@ -60,8 +66,8 @@ function TextField({ label, value, multiline, required, placeholder, className, 
           <span>{S.flow.panel.changedElsewhere}</span>
           <span className="whitespace-pre-wrap [overflow-wrap:anywhere]" data-theirs="">{value}</span>
           <div className="flex gap-1.5">
-            <Button type="button" size="sm" onClick={() => { void commit(edit.draft); }}>{S.flow.panel.keepMine}</Button>
-            <Button type="button" size="sm" variant="secondary" onClick={() => setEdit(null)}>{S.flow.panel.takeTheirs}</Button>
+            <Button type="button" size="sm" onClick={event => { keepFocus(event.currentTarget); void commit(edit.draft); }}>{S.flow.panel.keepMine}</Button>
+            <Button type="button" size="sm" variant="secondary" onClick={event => { keepFocus(event.currentTarget); setEdit(null); }}>{S.flow.panel.takeTheirs}</Button>
           </div>
         </div>
       )}

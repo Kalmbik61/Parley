@@ -44,6 +44,11 @@ for (const [width, theme, locale] of [[1440, 'light', 'en'], [1440, 'dark', 'ru'
     await panel.locator('textarea').first().fill('Renamed in the panel');
     await panel.locator('textarea').nth(1).click();
     await expect(card).toContainText('Renamed in the panel');
+    const field = panel.locator('textarea').first();
+    await field.fill('A synthetic task title long enough to wrap over several lines in the panel and still be read in full by the person');
+    const size = await field.evaluate(node => ({ scroll: node.scrollHeight, client: node.clientHeight }));
+    expect(size.client).toBeGreaterThan(40);
+    expect(size.scroll).toBeLessThanOrEqual(size.client);
     if (shots !== undefined) await page.screenshot({ path: path.join(shots, `flow-panel-${width}-${theme}-${locale}.png`) });
     await page.keyboard.press('Escape');
     await expect(panel).toBeVisible();

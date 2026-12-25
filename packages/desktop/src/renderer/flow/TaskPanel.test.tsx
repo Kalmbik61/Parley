@@ -76,6 +76,21 @@ describe('TaskPanel', () => {
     expect(screen.getByRole('alert').textContent).toContain('Theirs');
     fireEvent.click(screen.getByText(S.flow.panel.takeTheirs));
     expect(title().value).toBe('Theirs');
+    expect(document.activeElement).toBe(document.querySelector('[data-task-panel]'));
+  });
+
+  it('после «Keep mine» фокус в панели, и Esc её закрывает', async () => {
+    const task = makeTask(1);
+    const { update, onClose } = setup(task);
+    await settle();
+    fireEvent.focus(title());
+    fireEvent.change(title(), { target: { value: 'Mine' } });
+    update({ ...task, title: 'Theirs', version: 2 });
+    fireEvent.blur(title());
+    await act(async () => { fireEvent.click(screen.getByText(S.flow.panel.keepMine)); });
+    expect(document.activeElement).toBe(document.querySelector('[data-task-panel]'));
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalled();
   });
 
   it('отказ записи оставляет текст и объясняет причину', async () => {
