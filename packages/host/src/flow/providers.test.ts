@@ -34,9 +34,13 @@ const MATRIX: Record<string, Row> = {
   complete: ['mode', 'starts', 'mode', 'starts'],
 };
 const REASONS = {
-  prompt: ['flowRunnerPrompt', { slot: '{prompt}' }], mcp: ['flowRunnerMcp', { slot: '{mcpConfig}' }], model: ['flowRunnerModel', {}],
-  'model-name': ['flowRunnerModelName', {}], mode: ['flowRunnerMode', {}], settings: ['flowRunnerSettings', {}],
-} as const;
+  prompt: (provider: string) => hostText('flowRunnerPrompt', { provider, slot: '{prompt}' }),
+  mcp: (provider: string) => hostText('flowRunnerMcp', { provider, slot: '{mcpConfig}' }),
+  model: (provider: string) => hostText('flowRunnerModel', { provider }),
+  'model-name': (provider: string, model: string) => hostText('flowRunnerModelName', { provider, model }),
+  mode: (provider: string) => hostText('flowRunnerMode', { provider }),
+  settings: (provider: string) => hostText('flowRunnerSettings', { provider }),
+};
 
 const own = (badge: string, args: string[], extra: object = { mcpConfig: 'json-file' }): object => ({ badge, command: 'made-up', args, resumeArgs: args, ...extra });
 const git = (...args: string[]): unknown => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-C', project, ...args], { stdio: 'ignore' });
@@ -71,36 +75,36 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-it('каждая запись реестра на каждом этапе в обоих режимах стартует или называет причину до старта', async () => {
-  const registry = await loadProviders();
-  expect(Object.keys(registry).sort()).toEqual(Object.keys(MATRIX).sort());
+it('таблица описывает каждую запись реестра', async () => {
+  expect(Object.keys(await loadProviders()).sort()).toEqual(Object.keys(MATRIX).sort());
+});
+
+it.each(Object.keys(MATRIX))('%s на каждом этапе в обоих режимах стартует или называет причину до старта', async (provider) => {
+  const entry = (await loadProviders())[provider]!;
   const ready = createFlowReady({ ready: async () => null, limits: () => null, trust: async () => null });
-  for (const entry of Object.values(registry)) {
-    for (const [at, model] of MODELS.entries()) {
-      for (const [offset, permissionMode] of MODES.entries()) {
-        const expected = MATRIX[entry.id]![at * 2 + offset]!;
-        const problem = await ready(project, { provider: entry.id, model, permissionMode });
-        const { work } = await createWork(project, { title: 'Blue button', flowTask: `${entry.id}-${at}-${offset}` });
-        for (const stage of STAGES) {
-          const where = `${entry.id} ${stage} ${permissionMode} ${model}`;
-          const task = `${BRIEF}Stage: ${stage}.\n`;
-          const id = await createPendingSession(project, work.id, { provider: entry.id, label: stage, task, origin: 'flow', flowAttempt: stage, ...(model === null ? {} : { model }) }, (map, sessionId) => {
-            // Настоящая копия на своей ветке: часть адаптеров сверяет её до запуска.
-            const [copy, branch] = [path.join(root, `copy-${copies++}`), `parley/${work.id}/${sessionId}`];
-            git('worktree', 'add', '-q', '-b', branch, copy);
-            map.sessions.find((session) => session.id === sessionId)!.worktree = { path: copy, branch, base: 'a'.repeat(40), createdAt: 'now' };
-          });
-          const session = (await readMap(project, work.id)).sessions.find((candidate) => candidate.id === id)!;
-          const plan = planLaunch(project, work.id, session, { flow: { permissionMode }, ...(entry.family === 'grok' ? { grokAcp: true as const } : {}) });
-          if (expected === 'starts') {
-            expect(problem, where).toBeNull();
-            const started = await plan;
-            expect(started.deferredPrompt ?? started.args.find((arg) => arg === task), where).toBe(task);
-          } else {
-            const [key, params] = REASONS[expected];
-            expect(problem, where).toEqual({ reason: 'setup', text: expect.objectContaining({ english: hostText(key, { provider: entry.label, ...params }).english }) as unknown });
-            await expect(plan, where).rejects.toThrow();
-          }
+  for (const [at, model] of MODELS.entries()) {
+    for (const [offset, permissionMode] of MODES.entries()) {
+      const expected = MATRIX[entry.id]![at * 2 + offset]!;
+      const problem = await ready(project, { provider: entry.id, model, permissionMode });
+      const { work } = await createWork(project, { title: 'Blue button', flowTask: `${entry.id}-${at}-${offset}` });
+      for (const stage of STAGES) {
+        const where = `${entry.id} ${stage} ${permissionMode} ${model}`;
+        const task = `${BRIEF}Stage: ${stage}.\n`;
+        const id = await createPendingSession(project, work.id, { provider: entry.id, label: stage, task, origin: 'flow', flowAttempt: stage, ...(model === null ? {} : { model }) }, (map, sessionId) => {
+          // Настоящая копия на своей ветке: часть адаптеров сверяет её до запуска.
+          const [copy, branch] = [path.join(root, `copy-${copies++}`), `parley/${work.id}/${sessionId}`];
+          git('worktree', 'add', '-q', '-b', branch, copy);
+          map.sessions.find((session) => session.id === sessionId)!.worktree = { path: copy, branch, base: 'a'.repeat(40), createdAt: 'now' };
+        });
+        const session = (await readMap(project, work.id)).sessions.find((candidate) => candidate.id === id)!;
+        const plan = planLaunch(project, work.id, session, { flow: { permissionMode }, ...(entry.family === 'grok' ? { grokAcp: true as const } : {}) });
+        if (expected === 'starts') {
+          expect(problem, where).toBeNull();
+          const started = await plan;
+          expect(started.deferredPrompt ?? started.args.find((arg) => arg === task), where).toBe(task);
+        } else {
+          expect(problem, where).toEqual({ reason: 'setup', text: expect.objectContaining({ english: REASONS[expected](entry.label, model ?? '').english }) as unknown });
+          await expect(plan, where).rejects.toThrow();
         }
       }
     }

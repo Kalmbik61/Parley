@@ -18,7 +18,7 @@ import type { HostContext } from '../context.js';
 import { createPtyManager, type PtyManager } from '../pty/pty-manager.js';
 import { createSessionsService, type SessionsService } from '../sessions/sessions-service.js';
 import type { WorksService } from '../works/works-service.js';
-import { createFlowEngine, type FlowEngine } from './engine.js';
+import { createFlowEngine, type RunningFlowEngine } from './engine.js';
 import { createFlowLaunches } from './launch.js';
 import { copyIsIdle } from './processes.js';
 import type { FlowAgentProblem } from './ready.js';
@@ -49,7 +49,7 @@ let projectId = '';
 let key = 0;
 let pty: PtyManager;
 let sessions: SessionsService;
-let engine: FlowEngine;
+let engine: RunningFlowEngine;
 let live: Map<string, SessionActivity>;
 let listeners: Set<(ref: SessionRef) => void>;
 let sent: string[] = [];
@@ -92,7 +92,7 @@ async function boot(): Promise<void> {
     ready: async (_project, { provider, model }) => problems[model ?? provider] ?? null,
     readAgent: async (stem) => (stem === 'gone' ? null : { status: 'valid', agent: { ...agent(stem), model: stem } }),
     listAgents: async () => ({ agents: [agent('dev')] }), lastReply: async () => 'I think it is done',
-    log: (line, data) => { logged.push([line, data]); }, tickMs: 60_000,
+    log: { warn: (line, data) => { logged.push([line, data]); } }, tickMs: 60_000,
   });
   engine.start();
   await engine.settled(project);
@@ -228,7 +228,7 @@ describe('путь задачи', () => {
     await until(() => runOf(runId).state === 'review');
     const run = runOf(runId);
     const task = readTask(db(), projectId, run.taskId)!;
-    await returnFlow(db(), command(), { taskId: task.id, runId, codeSha: run.branchSha!, criteriaVersion: task.criteriaVersion, version: task.version, column: task.column }, 'Make it darker');
+    await returnFlow(db(), command(), { taskId: task.id, runId, codeSha: run.branchSha!, criteriaVersion: task.criteriaVersion, version: task.version, column: 'review' }, 'Make it darker');
     engine.wake(project);
     await until(() => last(runId).round === 2 && last(runId).state === 'running');
     expect([last(runId).input, last(runId).brief.includes('Make it darker')]).toEqual([null, true]);
@@ -343,6 +343,7 @@ describe('обрыв хоста', () => {
     const attempt = await stageOf(runId, 'develop');
     await turn(attempt, { activity: 'working', turnEndedAt: null });
     const early = new Date().toISOString();
+    await sleep(5);
     await handIn(attempt);
     // Конец прежнего хода, пришедший после сдачи.
     await signal(attempt, { turnEndedAt: early });
@@ -442,7 +443,7 @@ describe('конец хода', () => {
     expect([runOf(runId).state, waitsOf(runId), pty.get(refOf(attempt)) !== undefined]).toEqual(['working', [], true]);
 
     const { task } = await createTask(db(), command(), { title: 'Second' });
-    const { launch, baseSha } = await engine.planParse(project, task.id, null);
+    const { launch, baseSha } = await engine.planParse(project, task.id, null, { criteria: [], wishes: '' });
     await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
     engine.wake(project);
     const parse = await running(() => readFlowAttempts(db(), task.id)[0]!);

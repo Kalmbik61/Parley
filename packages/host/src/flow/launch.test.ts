@@ -1,6 +1,6 @@
 /** Допуск этапов флоу (7.3а): настоящие база, карта, git и процесс-заглушка вместо `claude`. */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -213,6 +213,26 @@ describe('запуск', () => {
     expect(spawn).not.toHaveBeenCalled();
     // Копия уже создана и помечена: тот же шаг доводит запуск до конца.
     expect(await start(ref, launchStep(id))).toBe('started');
+  });
+
+  it.each(['ссылка на проект', 'другая папка', 'другой git-каталог'])('папку подменили после последней проверки (%s): процесса нет', async (kind) => {
+    const { id, ref } = await stage();
+    const begin = flow.begin;
+    const { path: copy } = (await saved(ref)).worktree!;
+    vi.spyOn(flow, 'begin').mockImplementationOnce(async (...args) => {
+      const verify = await begin(...args);
+      if (kind === 'другой git-каталог') writeFileSync(path.join(copy, '.git'), `gitdir: ${path.join(project, '.git')}\n`);
+      else {
+        renameSync(copy, `${copy}-away`);
+        if (kind === 'другая папка') cpSync(`${copy}-away`, copy, { recursive: true });
+        else symlinkSync(project, copy);
+      }
+      return verify;
+    });
+    await expect(start(ref, launchStep(id))).rejects.toMatchObject({ message: expect.stringContaining('not the copy Parley created') as string });
+    expect([pty.get(ref), existsSync(path.join(root, 'args.json'))]).toEqual([undefined, false]);
+    expect(attemptOf(id).state).toBe('unknown');
+    await expect(start(ref, launchStep(id))).rejects.toMatchObject(stale);
   });
 
   it('чужая папка, чужая ветка в копии и пропавшая копия начатой попытки останавливают запуск', async () => {
