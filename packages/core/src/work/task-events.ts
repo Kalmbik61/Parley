@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BacklogState } from './board-card.js';
 import { workDb } from './db.js';
+import { sql } from './sql-statements.js';
 import { readMap, sharedProjectPaths } from './store.js';
 import type { ProjectContextOptions } from './project-context.js';
 
@@ -82,6 +83,52 @@ export function appendTaskEvent(db: DatabaseSync, event: TaskEventInput): number
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     event.projectId, seq, event.commandId, event.commandIndex, event.at ?? new Date().toISOString(), ...content);
   return seq;
+}
+
+const SUBMISSIONS = (where: string): string => `SELECT task_id, MAX(seq), at, to_column,
+    json_type(data_json, '$.submittedAt') AS stated, json_extract(data_json, '$.submittedAt') AS submitted,
+    json_extract(data_json, '$.from.projectId') AS from_project, json_extract(data_json, '$.from.taskId') AS from_task
+  FROM task_events WHERE project_id = ? AND ${where}
+    AND ((to_column <> 'done' AND from_column IS NOT to_column) OR json_type(data_json, '$.submittedAt') IS NOT NULL)
+  GROUP BY task_id`;
+const ALL_SUBMISSIONS = SUBMISSIONS('task_id IS NOT NULL');
+const ONE_SUBMISSION = SUBMISSIONS('task_id = ?');
+
+/**
+ * Когда карточки сданы: время последнего перехода в Review, после которого их не возвращали. Правка карточки его не
+ * меняет. Нет в ответе — не сдана либо время неизвестно. `data.submittedAt` ставит перенос из файлов: по этому времени
+ * окно находит отчёт, а событие журнала записано чуть позже. Карточка из другого проекта сохраняет время сдачи там.
+ */
+export function readSubmittedAt(db: DatabaseSync, projectId: string, taskId?: string): Map<string, string> {
+  const rows = taskId === undefined ? sql(db, ALL_SUBMISSIONS).all(projectId) : sql(db, ONE_SUBMISSION).all(projectId, taskId);
+  const found = new Map<string, string>();
+  for (const row of rows) {
+    let at = row['stated'] !== null ? row['submitted'] : row['to_column'] === 'review' ? row['at'] : null;
+    if (row['stated'] === null && at !== null && row['from_task'] !== null) {
+      at = readSubmittedAt(db, String(row['from_project']), String(row['from_task'])).get(String(row['from_task'])) ?? null;
+    }
+    if (at !== null) found.set(String(row['task_id']), String(at));
+  }
+  return found;
+}
+
+export interface TaskEvent {
+  seq: number; at: string; actor: string; kind: TaskEventKind; taskId: string | null;
+  fromColumn: BacklogState | null; toColumn: BacklogState | null; cycleId: string | null;
+  runId: string | null; round: number | null; attemptId: string | null; data: Record<string, unknown> | null;
+}
+
+/** События проекта или одной задачи после `after`, по возрастанию номера. */
+export function readTaskEvents(db: DatabaseSync, projectId: string, { taskId, after = 0, limit }: { taskId?: string | undefined; after?: number | undefined; limit: number }): TaskEvent[] {
+  const rows = taskId === undefined
+    ? sql(db, 'SELECT * FROM task_events WHERE project_id = ? AND seq > ? ORDER BY seq LIMIT ?').all(projectId, after, limit)
+    : sql(db, 'SELECT * FROM task_events WHERE project_id = ? AND task_id = ? AND seq > ? ORDER BY seq LIMIT ?').all(projectId, taskId, after, limit);
+  return rows.map((row) => ({
+    seq: Number(row['seq']), at: String(row['at']), actor: String(row['actor']), kind: row['kind'] as TaskEventKind, taskId: row['task_id'] as string | null,
+    fromColumn: row['from_column'] as BacklogState | null, toColumn: row['to_column'] as BacklogState | null, cycleId: row['cycle_id'] as string | null,
+    runId: row['run_id'] as string | null, round: row['round'] as number | null, attemptId: row['attempt_id'] as string | null,
+    data: row['data_json'] === null ? null : JSON.parse(String(row['data_json'])) as Record<string, unknown>,
+  }));
 }
 
 export type FileTaskEvent = Omit<TaskEventInput, 'projectId' | 'commandId' | 'commandIndex' | 'taskId' | 'at'>;

@@ -99,6 +99,11 @@ export interface DispatchRow {
   /** Итог `own`: ветка проекта (или `refs/parley/…` при `branch-exists`) и число изменённых файлов. */
   branch: string | null;
   filesChanged: number | null;
+  /**
+   * Резерв задачи (`task_runs`), если проект хранит карточки в базе; `null` — проект на файлах. У `rule:review` — чужой:
+   * назначение, чью работу проверяют. ID однозначно задаёт поколение назначения.
+   */
+  taskRunId?: string | null;
 }
 
 export type CardText = Parameters<typeof boardCardMessage>[0];

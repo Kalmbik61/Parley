@@ -10,8 +10,10 @@ import { ensureBoardInbox } from './board.js';
 import { closeWorkDb, workDb } from './db.js';
 import { resetProjectContextCache } from './project-context.js';
 import { writeLocked } from './store.js';
+import { readTaskBacklog } from './task-backlog-view.js';
+import { TASK_HUMAN, TASK_SYSTEM, reserveTaskRun, runTaskCommand, takeTask } from './task-commands.js';
 import { newTask } from './task-model.js';
-import { allocateTaskNumber, bumpColumnOrder, deleteTask, openTaskProject, readTask, readTaskList, saveTask } from './task-store.js';
+import { allocateTaskNumber, bumpColumnOrder, deleteTask, openTaskProject, readOpenRun, readTask, readTaskList, saveTask } from './task-store.js';
 
 let root = '';
 
@@ -113,16 +115,41 @@ describe('карточки', () => {
     const last = await add(id, 'Last');
     await writeLocked(workDb(), () => deleteTask(workDb(), last));
 
-    expect((await add(id, 'Next')).number).toBe('b-003');
+    expect((await add(id, 'Next', 2048)).number).toBe('b-003');
     expect(workDb().prepare('SELECT number FROM task_numbers ORDER BY number').all().map((row) => row['number'])).toEqual(['b-001', 'b-002', 'b-003']);
     expect(readTaskList(workDb(), id)).toMatchObject({ tasks: [{ number: 'b-001' }, { number: 'b-003' }], orderVersions: { backlog: 3, done: 0 } });
   });
 
-  it('карточку нельзя записать под номером или ID другого проекта', async () => {
+  it('карточку нельзя записать под номером или ID другого проекта и под чужим номером своего', async () => {
     const one = await openTaskProject(workDb(), folder('one'));
     const two = await openTaskProject(workDb(), folder('two'));
     const task = await add(one.id, 'Mine');
     await expect(writeLocked(workDb(), () => saveTask(workDb(), { ...task, projectId: two.id }))).rejects.toThrow('FOREIGN KEY');
+    // Номер удалённой карточки того же проекта занят её ID.
+    const removed = await add(one.id, 'Removed');
+    await writeLocked(workDb(), () => deleteTask(workDb(), removed));
+    await expect(writeLocked(workDb(), () => saveTask(workDb(), { ...task, number: removed.number }))).rejects.toThrow('FOREIGN KEY');
     expect(readTask(workDb(), one.id, task.id)).toEqual(task);
   });
+});
+
+it('флоу держит карточку без владельца-сессии: взять её нельзя, прежний вид доски показывает её занятой', async () => {
+  const db = workDb();
+  const { id, path: projectPath } = await openTaskProject(db, folder('one'));
+  db.prepare("UPDATE task_projects SET mode = 'db' WHERE id = ?").run(id);
+  const [held, queued] = [await add(id, 'Flow'), await add(id, 'Queued', 2048)];
+  const insert = db.prepare(`INSERT INTO task_runs (id, project_id, task_id, kind, initiator, round, generation, state, created_at)
+    VALUES (?, ?, ?, ?, 'human', 1, 1, ?, '2026-12-25T10:00:00.000Z')`);
+  insert.run('f1', id, held.id, 'flow', 'waiting');
+  db.prepare("UPDATE tasks SET board_column = 'in-progress' WHERE id = ?").run(held.id);
+  insert.run('r1', id, queued.id, 'session', 'queued');
+
+  expect(readOpenRun(db, held.id)).toMatchObject({ id: 'f1', kind: 'flow', owner: null, state: 'waiting' });
+  const items = readTaskBacklog(db, id).items;
+  expect(items.map((item) => item.taken)).toEqual(['flow', undefined]);
+
+  const command = (commandId: string) => ({ projectId: id, commandId, actor: TASK_HUMAN, generation: 0 });
+  await expect(takeTask(db, command('take'), held.id, { projectPath, workId: 'w-01', sessionId: 's-01' })).rejects.toMatchObject({ code: 'task-conflict', owner: null });
+  await expect(runTaskCommand(db, command('reserve'), {}, (tx) => reserveTaskRun(db, tx, held, TASK_SYSTEM, { kind: 'session', workProjectPath: projectPath })))
+    .rejects.toMatchObject({ code: 'task-conflict' });
 });

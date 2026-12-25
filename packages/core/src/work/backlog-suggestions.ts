@@ -39,11 +39,14 @@ export async function listBacklogSuggestions(projectPath: string, options: Share
   const { state } = await readBacklogLocal(await sharedProjectPaths(projectPath, options));
   return state.suggestions.filter(row => row.status === 'pending');
 }
-export async function suggestBacklog(projectPath: string, input: BacklogSuggestionInput, options: SuggestionOptions = {}): Promise<BacklogSuggestionResult> {
+export function checkSuggestion(input: BacklogSuggestionInput): void {
   validateBacklogInput({ title: input.title, ...(input.details === undefined ? {} : { details: input.details }) });
   if (!['bug', 'debt', 'idea'].includes(input.kind) || typeof input.why !== 'string' || !input.why.trim() ||
       input.why.length > 16_384 || input.why.includes('\0') || !/^w-\d+$/.test(input.workId) || !/^s-\d+$/.test(input.sessionId))
     throw new SharedStateError('suggestions-invalid');
+}
+export async function suggestBacklog(projectPath: string, input: BacklogSuggestionInput, options: SuggestionOptions = {}): Promise<BacklogSuggestionResult> {
+  checkSuggestion(input);
   return withBacklogTransaction(projectPath, options, async tx => {
     await settleAccepted(tx);
     const duplicate = await openDuplicate(tx, input.title, options);

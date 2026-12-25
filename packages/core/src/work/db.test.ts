@@ -74,7 +74,7 @@ describe('workDb', () => {
 
   it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(33);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(36);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -1102,7 +1102,7 @@ it('шаг 31 ставит признак общего браузера живы
   } finally { db.close(); fresh.close(); }
 });
 
-it('шаг 33 с версии 31 и 32: таблицы задач совпадают с новой базой, проекты остаются в файлах, повтор шага безопасен', () => {
+it('шаги 33–35 с версии 31 и 32: таблицы задач совпадают с новой базой, проекты остаются в файлах, повтор шагов безопасен', () => {
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
   const schema = (db: InstanceType<typeof DatabaseSync>) => db.prepare("SELECT name, sql FROM sqlite_master WHERE name LIKE 'task%' ORDER BY name").all();
   const fresh = new DatabaseSync(':memory:');
@@ -1129,4 +1129,122 @@ it('шаг 33 с версии 31 и 32: таблицы задач совпада
       } finally { db.close(); }
     }
   } finally { fresh.close(); }
+});
+
+describe('флоу (шаг 36)', () => {
+  type Db = import('node:sqlite').DatabaseSync;
+  const memory = (): Db => {
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+    return new DatabaseSync(':memory:');
+  };
+  const AT = '2026-12-25T10:00:00.000Z';
+  /** Строка по именам столбцов. */
+  const insert = (db: Db, table: string, row: Record<string, string | number | null>): void => {
+    const names = Object.keys(row);
+    db.prepare(`INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...Object.values(row));
+  };
+  const card = (db: Db, id: string, number: string): void => {
+    insert(db, 'task_numbers', { project_id: 'p', number, task_id: id });
+    insert(db, 'tasks', { id, project_id: 'p', number, title: id, description: '', priority: 'none', board_column: 'in-progress', position: 1, criteria_version: 1, version: 1, updated_at: AT });
+  };
+  const run = { project_id: 'p', initiator: 'human', round: 1, generation: 1, created_at: AT };
+  /** База этапа 5: карточка у сессии, карточка в очереди и ждущая доставка. */
+  const stage5 = (): Db => {
+    const db = memory();
+    runMigrations(db, MIGRATIONS.slice(0, 35));
+    insert(db, 'task_projects', { id: 'p', path: '/p', created_at: AT, mode: 'db' });
+    for (const [id, number] of [['t1', 'b-001'], ['t2', 'b-002'], ['t3', 'b-003']] as const) card(db, id, number);
+    insert(db, 'task_runs', { ...run, id: 'r1', task_id: 't1', kind: 'session', work_project_path: '/p', owner: 'w-01/s-01', state: 'working' });
+    insert(db, 'task_runs', { ...run, id: 'r2', task_id: 't2', kind: 'room', state: 'queued' });
+    insert(db, 'task_commands', { id: 'c1', project_id: 'p', caller: 'human', command_id: 'c1', fingerprint: 'f', result_json: '{}', at: AT });
+    insert(db, 'task_outbox', { project_id: 'p', effect_key: 'e1', command_id: 'c1', target: 'w-01/s-01', payload_json: '{}', created_at: AT });
+    return db;
+  };
+  const attempt = { project_id: 'p', task_id: 't3', round: 1, number: 1, brief: 'Do it', criteria_version: 1, agent: 'developer',
+    provider: 'any', permission_mode: 'ask', created_at: AT, updated_at: AT };
+  /** База с флоу на третьей карточке: разбор сдан, разработка идёт. */
+  const flow = (): Db => {
+    const db = stage5();
+    runMigrations(db);
+    insert(db, 'task_runs', { ...run, id: 'f1', task_id: 't3', kind: 'flow', state: 'working' });
+    insert(db, 'task_attempts', { ...attempt, id: 'parse1', stage: 'parse', start_key: 'k0', state: 'finished', ended_at: AT });
+    insert(db, 'task_attempts', { ...attempt, id: 'dev1', run_id: 'f1', stage: 'develop', start_key: 'k1', state: 'running' });
+    return db;
+  };
+
+  it('база этапа 5 с данными: назначения и доставка целы, новые столбцы пусты, повтор шага ничего не меняет', () => {
+    const db = stage5();
+    const rows = (table: string): Record<string, unknown>[] => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map((row) => ({ ...row }));
+    const before = { runs: rows('task_runs'), outbox: rows('task_outbox'), tasks: rows('tasks') };
+    runMigrations(db);
+
+    const empty = { route: null, wait_reason: null, wait_json: null, queue_seq: null, head_sha: null, branch: null, branch_sha: null, stages_json: null, previous_run_id: null };
+    expect(rows('task_runs')).toEqual(before.runs.map((row) => ({ ...row, ...empty })));
+    expect(rows('task_outbox')).toEqual(before.outbox.map((row) => ({ ...row, receipt_json: null })));
+    expect(rows('tasks')).toEqual(before.tasks);
+
+    const schema = (): unknown => db.prepare('SELECT type, name, sql FROM sqlite_master ORDER BY name').all();
+    const once = schema();
+    MIGRATIONS[35]!.up(db);
+    expect(schema()).toEqual(once);
+    expect(rows('task_runs')).toHaveLength(2);
+    db.close();
+  });
+
+  it('у запуска одна активная попытка, у задачи один идущий разбор; недоказанный исход место не отдаёт', () => {
+    const db = flow();
+    const dev2 = { ...attempt, id: 'dev2', run_id: 'f1', stage: 'develop', number: 2, start_key: 'k2', state: 'reserved' };
+    expect(() => insert(db, 'task_attempts', dev2)).toThrow(/UNIQUE.*run_id/);
+    for (const state of ['unknown', 'interrupted', 'not-submitted']) {
+      db.prepare("UPDATE task_attempts SET state = ? WHERE id = 'dev1'").run(state);
+      expect(() => insert(db, 'task_attempts', dev2), state).toThrow(/UNIQUE.*run_id/);
+    }
+    // Закрыть можно только доказанный исход, а завершённая попытка обязана быть закрыта.
+    expect(() => db.prepare("UPDATE task_attempts SET state = 'unknown', ended_at = ? WHERE id = 'dev1'").run(AT)).toThrow(/CHECK/);
+    expect(() => db.exec("UPDATE task_attempts SET state = 'finished' WHERE id = 'dev1'")).toThrow(/CHECK/);
+    expect(() => db.exec("UPDATE task_attempts SET state = 'bogus' WHERE id = 'dev1'")).toThrow(/CHECK/);
+    db.prepare("UPDATE task_attempts SET state = 'interrupted', ended_at = ? WHERE id = 'dev1'").run(AT);
+    insert(db, 'task_attempts', dev2);
+
+    const parse = { ...attempt, stage: 'parse', state: 'running' };
+    insert(db, 'task_attempts', { ...parse, id: 'parse2', number: 2, start_key: 'k3' });
+    expect(() => insert(db, 'task_attempts', { ...parse, id: 'parse3', number: 3, start_key: 'k4' })).toThrow(/UNIQUE.*task_id/);
+    db.close();
+  });
+
+  it('повтор старта не создаёт попытку: ключ старта, номер и сессия единственны; разбор не привязан к запуску', () => {
+    const db = flow();
+    db.prepare("UPDATE task_attempts SET state = 'finished', ended_at = ?, work_id = 'w-09', session_id = 's-01' WHERE id = 'dev1'").run(AT);
+    const next = { ...attempt, id: 'dev2', run_id: 'f1', stage: 'develop', number: 2, start_key: 'k2', state: 'reserved' };
+    expect(() => insert(db, 'task_attempts', { ...next, start_key: 'k1' })).toThrow(/UNIQUE.*start_key/);
+    expect(() => insert(db, 'task_attempts', { ...next, number: 1 })).toThrow(/UNIQUE.*number/);
+    expect(() => insert(db, 'task_attempts', { ...next, work_id: 'w-09', session_id: 's-01' })).toThrow(/UNIQUE.*session_id/);
+    expect(() => insert(db, 'task_attempts', { ...next, stage: 'parse' })).toThrow(/CHECK/);
+    expect(() => insert(db, 'task_attempts', { ...next, run_id: null })).toThrow(/CHECK/);
+    expect(() => insert(db, 'task_attempts', { ...next, run_id: 'r1' }), 'запуск другой задачи').toThrow(/FOREIGN KEY/);
+    db.close();
+  });
+
+  it('у задачи одно предложение и один действующий разбор, у попытки одна сдача и один вердикт на критерий', () => {
+    const db = flow();
+    const proposal = { task_id: 't3', project_id: 'p', version: 1, state: 'parsing', created_at: AT, updated_at: AT };
+    expect(() => insert(db, 'flow_proposals', proposal)).toThrow(/CHECK/);
+    insert(db, 'flow_proposals', { ...proposal, attempt_id: 'parse1' });
+    expect(() => insert(db, 'flow_proposals', { ...proposal, attempt_id: 'parse1' })).toThrow(/UNIQUE/);
+    expect(() => insert(db, 'flow_proposals', { ...proposal, task_id: 't1', attempt_id: 'parse1' }), 'разбор другой задачи').toThrow(/FOREIGN KEY/);
+
+    const result = { attempt_id: 'dev1', project_id: 'p', task_id: 't3', artifacts_json: '[]', source: 'task_submit', submitted_at: AT };
+    insert(db, 'task_criteria', { id: 'cr1', project_id: 'p', task_id: 't3', position: 1, text: 'Works', author: 'human', since_version: 1, created_at: AT, updated_at: AT });
+    const check = { attempt_id: 'dev1', criterion_id: 'cr1', project_id: 'p', task_id: 't3', stage: 'develop', code_sha: 'abc', criteria_version: 1, verdict: 'pass', at: AT };
+    expect(() => insert(db, 'task_checks', check), 'вердикт без сдачи').toThrow(/FOREIGN KEY/);
+    insert(db, 'task_results', result);
+    expect(() => insert(db, 'task_results', result)).toThrow(/UNIQUE/);
+    insert(db, 'task_checks', check);
+    expect(() => insert(db, 'task_checks', { ...check, verdict: 'fail' })).toThrow(/UNIQUE/);
+
+    const question = { project_id: 'p', task_id: 't3', attempt_id: 'dev1', recipient: 'w-09/s-01', question_key: 'q', text: '?', state: 'open', created_at: AT };
+    insert(db, 'task_questions', { ...question, id: 'q1' });
+    expect(() => insert(db, 'task_questions', { ...question, id: 'q2' })).toThrow(/UNIQUE/);
+    db.close();
+  });
 });

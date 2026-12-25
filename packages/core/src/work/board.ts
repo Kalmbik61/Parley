@@ -6,7 +6,8 @@ import type { BacklogDocument, BacklogItem, BacklogWriteOptions, BacklogWriteRes
 import { boardCardMessage } from './board-card.js';
 import { boardItems, readBoardMeta, updateBoardMeta } from './board-meta.js';
 import type { BacklogState, BoardItem, BoardMeta } from './board-meta.js';
-import { SharedStateError, sharedProjectPaths, withSharedProjectLock } from './store.js';
+import { fileBacklogGeneration, withBacklogFilesLock } from './backlog-lock.js';
+import { SharedStateError, sharedProjectPaths } from './store.js';
 import { recordFileTaskEvent } from './task-events.js';
 import type { SharedProjectPaths, SharedWriteOptions } from './store.js';
 import type { WorkMap } from './types.js';
@@ -40,16 +41,17 @@ const clearSent = (meta: BoardMeta, id: string): void => {
 };
 
 export async function boardTake(projectPath: string, locator: string | number, taken: string, options: BacklogWriteOptions = {}): Promise<BacklogWriteResult> {
+  const paths = await sharedProjectPaths(projectPath, options);
+  const generation = fileBacklogGeneration(paths);
   const document = await readBacklog(projectPath, options);
   const item = findItem(document, locator);
   if (!item) throw new SharedStateError('backlog-invalid');
   if (item.checked) throw conflict();
   if (item.taken !== undefined && item.taken !== taken) throw conflict();
   // Проверка и запись атомарны: версия, по которой проверяли, уходит в запись.
-  const result = await takeBacklogItem(projectPath, locator, taken, { ...options, expectedVersion: options.expectedVersion ?? document.version });
-  const paths = await sharedProjectPaths(projectPath, options);
+  const result = await takeBacklogItem(projectPath, locator, taken, { ...options, generation, expectedVersion: options.expectedVersion ?? document.version });
   const now = new Date().toISOString();
-  await withSharedProjectLock(paths, async () => {
+  await withBacklogFilesLock(paths, generation, async () => {
     let reviewed = false;
     await updateBoardMeta(paths, meta => {
       const row = meta.items[result.id] ?? {};
@@ -75,6 +77,7 @@ async function look(projectPath: string, paths: SharedProjectPaths, id: string, 
 
 export async function boardMove(projectPath: string, id: string, to: BacklogState, options: BacklogWriteOptions = {}): Promise<BacklogWriteResult & { from: BacklogState }> {
   const paths = await sharedProjectPaths(projectPath, options);
+  const generation = fileBacklogGeneration(paths);
   const peek = await look(projectPath, paths, id, options);
   const from = peek.state;
   const stale = (document: BacklogDocument): boolean => options.expectedVersion !== undefined && options.expectedVersion !== document.version;
@@ -86,7 +89,7 @@ export async function boardMove(projectPath: string, id: string, to: BacklogStat
   }
   if ((from === 'in-progress' && to === 'review') || (from === 'review' && to === 'in-progress')) {
     // Меняется только board.json: документ, метаданные и проверка состояния — под одним замком.
-    return withSharedProjectLock(paths, async () => {
+    return withBacklogFilesLock(paths, generation, async () => {
       const now = await look(projectPath, paths, id, options);
       if (stale(now.document)) throw conflict();
       // report(done) может поставить Review, пока явный ход человека ждёт замка.
@@ -103,7 +106,7 @@ export async function boardMove(projectPath: string, id: string, to: BacklogStat
     }, options);
   }
 
-  const write = { ...options, expectedVersion: options.expectedVersion ?? peek.document.version };
+  const write = { ...options, generation, expectedVersion: options.expectedVersion ?? peek.document.version };
   let result: BacklogWriteResult;
   if (to === 'backlog') {
     result = from === 'done'
@@ -114,7 +117,7 @@ export async function boardMove(projectPath: string, id: string, to: BacklogStat
   } else {
     throw conflict();
   }
-  if (to === 'backlog') await withSharedProjectLock(paths, () => updateBoardMeta(paths, meta => clearSent(meta, id)), options);
+  if (to === 'backlog') await withBacklogFilesLock(paths, generation, () => updateBoardMeta(paths, meta => clearSent(meta, id)), options);
   return { ...result, from };
 }
 
@@ -123,7 +126,7 @@ export type BoardSkipReason = 'missing' | 'done' | 'not-yours' | 'already' | 'pl
 export async function markBoardReview(projectPath: string, ids: readonly string[], takenBy: readonly string[], excluded?: ReadonlySet<string>):
   Promise<{ review: string[]; skipped: { id: string; reason: BoardSkipReason }[]; reviewAt?: string }> {
   const paths = await sharedProjectPaths(projectPath);
-  return withSharedProjectLock(paths, async () => {
+  return withBacklogFilesLock(paths, fileBacklogGeneration(paths), async () => {
     const document = await readBacklog(projectPath);
     const { meta } = await readBoardMeta(paths);
     const review: string[] = [];
@@ -153,6 +156,10 @@ export async function boardTransfer(fromProjectPath: string, id: string, toProje
   options: { version?: string; planIds?: ReadonlySet<string>; actor?: string } = {}): Promise<{ id: string }> {
   const actor = options.actor === undefined ? {} : { actor: options.actor };
   const fromPaths = await sharedProjectPaths(fromProjectPath);
+  const toPaths = await sharedProjectPaths(toProjectPath);
+  // Обе стороны проверяются до первой записи: переведённый проект не получает копию и не теряет карточку.
+  const generation = fileBacklogGeneration(fromPaths);
+  const toGeneration = fileBacklogGeneration(toPaths);
   const document = await readBacklog(fromProjectPath);
   const item = document.items.find(row => row.id === id);
   if (!item || item.checked || item.taken !== undefined || options.planIds?.has(id)) throw conflict();
@@ -161,16 +168,15 @@ export async function boardTransfer(fromProjectPath: string, id: string, toProje
   const { meta } = await readBoardMeta(fromPaths);
   const created = meta.items[id]?.created;
 
-  const added = await addBacklogItem(toProjectPath, { title: item.title, details: item.details, ...(item.by === undefined ? {} : { by: item.by }) }, actor);
+  const added = await addBacklogItem(toProjectPath, { title: item.title, details: item.details, ...(item.by === undefined ? {} : { by: item.by }) }, { ...actor, generation: toGeneration });
   if (created !== undefined) {
     // Копия в цели уже добавлена, а created не критично: сбой записи не должен прерывать перенос, иначе повтор создаст вторую копию.
     try {
-      const toPaths = await sharedProjectPaths(toProjectPath);
-      await withSharedProjectLock(toPaths, () => updateBoardMeta(toPaths, next => { next.items[added.id] = { ...next.items[added.id], created }; }));
+      await withBacklogFilesLock(toPaths, toGeneration, () => updateBoardMeta(toPaths, next => { next.items[added.id] = { ...next.items[added.id], created }; }));
     } catch { /* created не записан */ }
   }
   // Если удалить не вышло, ошибка уходит наверх, а копия в цели остаётся: ничего не теряется.
-  await removeBacklogItem(fromProjectPath, id, { ...actor, expectedVersion: options.version ?? document.version });
+  await removeBacklogItem(fromProjectPath, id, { ...actor, generation, expectedVersion: options.version ?? document.version });
   return { id: added.id };
 }
 

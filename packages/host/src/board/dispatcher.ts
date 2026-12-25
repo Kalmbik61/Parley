@@ -26,15 +26,16 @@ import {
   ALIVE_STATES, BOARD_ATTEMPTS_MAX, BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_START_DELAY_MS,
   BOARD_START_SPACING_MS, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS, catchUp, isRoomArchived, liveLead,
   recipeBrief, recipeKey, recordTag, runVerdict,
-  ResourceDeniedError, RoleChoiceError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, roleId, sessionLabel, sessionRole, startDecision,
+  ResourceDeniedError, RoleChoiceError, SharedStateError, TaskStoreError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, roleId, sessionLabel, sessionRole, startDecision,
   boardCardMessage, isGitRepo, reviewTask, sharedProjectPaths, startText,
   OWN_COPY_MAX_MINUTES, OwnProjectFileError, ownBranch, ownCaptureDetail, ownNeedReason, workPaths,
+  TASK_HUMAN, dbTaskProject, deliverTaskLetters, moveTask, previewTaskMove, readTask, readTaskProject, releaseEndedRuns,
 } from '@parley/core';
 import type {
   ParsedAgent, BoardItem, CloneWorkspace, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, NeedKind,
-  ResourceLimits, RunObservation, RunVerdict, WorkMap, WorkSession,
+  ResourceLimits, RunObservation, RunVerdict, TaskChange, TaskCommand, TaskMove, TaskMoveResult, TaskRun, WorkMap, WorkSession,
 } from '@parley/core';
-import { readdir } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import {
   AGENT_COPIES_DIR, OWN_SECRETS_FILE, OwnCopyError, captureCopy, changedFiles, makeCopy, publishBranch, removeCopy,
 } from '../agents-copy/own-copy.js';
@@ -52,10 +53,20 @@ import type { DispatchStore } from './dispatch-store.js';
 import { observeRun, runRoomId, runSessionId, summaryHash } from './observe.js';
 import type { SessionLive } from '../activity/activity-service.js';
 
+type MovedFrom = 'backlog' | 'in-progress' | 'review';
+/** Параметры `tasks.move`; `generation` — поколение хранения, которое прочёл хост. */
+export type TaskMoveParams = Pick<TaskCommand, 'projectId' | 'commandId' | 'generation'> & TaskChange & TaskMove;
+
 export interface BoardDispatcher {
-  startRule(cardId: string, projectPath?: string, from?: 'in-progress' | 'review'): Promise<DispatchRow | null>;
+  /** `from` — карточку только что перенёс человек, из этой колонки: из Backlog — правило In progress, иначе — Review. */
+  startRule(cardId: string, projectPath?: string, from?: MovedFrom): Promise<DispatchRow | null>;
   /** Правило колонки после уже записанного хода человека: не бросает — отказ уходит в журнал хоста и уведомление. */
-  ruleAfterMove(cardId: string, projectPath: string, from: 'in-progress' | 'review'): Promise<void>;
+  ruleAfterMove(cardId: string, projectPath: string, from: MovedFrom): Promise<void>;
+  /**
+   * Перенос задачи из базы человеком. Последствия считаются заново: не те, что он подтвердил, — `task-conflict` без
+   * изменений. Выделенный запуск сначала останавливается; не остановился — отказ, карточка и назначение прежние.
+   */
+  moveTask(params: TaskMoveParams): Promise<TaskMoveResult>;
   /** Триггер `run`: один живой Run на агента, затем предел ждущих работы. */
   checkAgentRun(workId: string, role: string): void;
   /** Предел ждущих записей работы (BOARD_WAITING_MAX). */
@@ -64,8 +75,10 @@ export interface BoardDispatcher {
     cardProjectPath: string; workProjectPath: string; cardId: string; workId: string; target: DispatchTarget;
     provider: string; model: string | null; worktree: boolean; trigger?: DispatchTrigger; prompt?: string;
     scheduleId?: string; beforeInsert?(): void; start?: 'now' | 'countdown';
+    /** Старт вызвало перемещение карточки: повтор того же перемещения второй записи не создаёт (проект в базе). */
+    onMove?: boolean;
   }): Promise<DispatchRow>;
-  /** waiting и starting → cancelled. */
+  /** waiting, starting и старт на паузе → cancelled. */
   cancel(rowId: string): DispatchRow | null;
   /** waiting: startAt = now. */
   startNow(rowId: string): DispatchRow | null;
@@ -78,7 +91,7 @@ export interface BoardDispatcher {
   scheduledStartAllowed(ref: SessionRef, profile?: ScheduledBoardProfile): Promise<boolean>;
   /** Отказ отложенного запуска после освобождения блокировки службы сессий. */
   cancelScheduledStart(ref: SessionRef, problem?: HostText): Promise<void>;
-  /** needs-you → running, ackAt = now. */
+  /** needs-you → running, ackAt = now; старт на паузе → starting: сверка на ближайшем тике. */
   keepWaiting(rowId: string): DispatchRow | null;
   /** failed / expired → cancelled. */
   clear(rowId: string): DispatchRow | null;
@@ -229,6 +242,13 @@ const isTakeLost = (error: unknown): boolean =>
   (error instanceof SharedStateError && (error.code === 'backlog-conflict' || error.code === 'backlog-invalid')) ||
   (error instanceof HostError && (error.code === 'conflict' || error.code === 'not_found'));
 
+/** Резерв задачи занят другим запуском или карточка уже не свободна — словами доски и со ссылкой на владельца. */
+const asCardBusy = (error: unknown): unknown => (error instanceof TaskStoreError && error.code === 'task-conflict'
+  ? new HostError('conflict', hostText('boardCardBusy'), error.owner === undefined ? undefined : { owner: error.owner }) : error);
+
+/** Старт на паузе: сессия могла появиться, но подтвердить это или исключить пока нельзя. Только у задач в базе. */
+const isPausedStart = (row: DispatchRow): boolean => row.state === 'needs-you' && row.runRef === null;
+
 /**
  * Общий путь проекта, как у доски (`sharedProjectPath` снимка): worktree и основная копия — один проект. Путь, чей контекст не
  * определяется, остаётся собой.
@@ -306,9 +326,24 @@ function recipeLabel(cardId: string, name: string, rowId: string, attempt: numbe
   return `${label.slice(0, ROOM_TITLE_MAX - tail.length).trimEnd()}${tail}`;
 }
 
-function canStartOn(trigger: DispatchTrigger, card: BoardItem | undefined): card is BoardItem {
-  return trigger === 'rule:review' ? card?.state === 'review' : card?.state === 'backlog' && card.taken === undefined;
+/** `stored` — карточка в базе: свободна ли она, решает резерв (`enqueue`, `isCurrent`), а не её снимок. */
+function canStartOn(trigger: DispatchTrigger, card: BoardItem | undefined, stored: boolean): card is BoardItem {
+  if (trigger === 'rule:review') return card?.state === 'review';
+  return stored ? card?.state === 'backlog' || card?.state === 'in-progress' : card?.state === 'backlog' && card.taken === undefined;
 }
+const isStored = (row: Pick<DispatchRow, 'taskRunId'>): boolean => row.taskRunId != null;
+
+/** Взятие карточки из базы: резерв записи и ключ, общий для всех повторов этого взятия. */
+const storedTake = (row: DispatchRow) => (row.taskRunId == null ? {}
+  : { queuedRunId: row.taskRunId, commandId: `take:${row.id}:${row.attempts}:${row.runRef}` });
+
+/** Чем кончается первая строка задания сессии этой попытки (`startText`, правило колонки). */
+const startSuffix = (row: DispatchRow): string => {
+  const tag = recordTag(row.id, row.attempts);
+  return row.trigger === 'rule:review' || row.trigger === 'rule:in-progress'
+    ? `Started by a column rule (${tag}).`
+    : ` (attempt ${row.attempts} of ${BOARD_ATTEMPTS_MAX}, ${tag}).`;
+};
 
 const cardText = (row: Pick<DispatchRow, 'cardId' | 'cardProjectPath'>, card: BoardItem) =>
   ({ id: row.cardId, title: card.title, details: card.details, project: path.basename(row.cardProjectPath) });
@@ -407,6 +442,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   async function returnCard(row: DispatchRow): Promise<boolean> {
     if (row.trigger === 'rule:review' || row.runRef === null) return true;
     try {
+      if (row.taskRunId != null) {
+        await store.returnTask(row);
+        return true;
+      }
       return await deps.returnCard(row.cardProjectPath, row.cardId, row.runRef);
     } catch (error) {
       log(`board dispatcher: could not return card ${row.cardId} of ${row.id}: ${message(error)}`);
@@ -415,12 +454,16 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   }
 
 
+  /** Сдал без карточки: в Review её переводит диспетчер. */
+  const markReview = async (row: DispatchRow): Promise<unknown> => (isStored(row) ? store.submitTask(row)
+    : deps.markReview(row.cardProjectPath, [row.cardId], row.runRef === null ? [] : [row.runRef]));
+
   // ---- копия агента `own` (задача 11.4, Р10) ----
 
   /** Папка работы — корень копий (`<папка работы>/agent-copies/<запись>/…`). */
   const copyRoot = (row: Pick<DispatchRow, 'workProjectPath' | 'workId'>): string => workPaths(row.workProjectPath, row.workId).dir;
-  const recordCopies = (row: DispatchRow): string => path.join(copyRoot(row), AGENT_COPIES_DIR, row.id);
-  const engineGit = (row: DispatchRow): string => path.join(recordCopies(row), 'engine.git');
+  const recordCopies = (row: Pick<DispatchRow, 'id' | 'workProjectPath' | 'workId'>): string => path.join(copyRoot(row), AGENT_COPIES_DIR, row.id);
+  const engineGit = (row: Pick<DispatchRow, 'id' | 'workProjectPath' | 'workId'>): string => path.join(recordCopies(row), 'engine.git');
 
   /**
    * Остановка сессии записи `own` с ожиданием выхода процесса: `close` ждёт выхода PTY (`pty.stop`, после паузы — SIGKILL) и
@@ -442,10 +485,48 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
   }
 
-  /** Удаление копий записи вместе с её `engine.git` — только внутри `<папка работы>/agent-copies/` (`removeCopy`). */
+  /** Метка в папке попытки: изменения этой копии собрать не удалось. Рядом с копией, агенту она недоступна. */
+  const UNSAVED_FILE = 'unsaved.json';
+  type SavedCopy = Pick<DispatchRow, 'id' | 'cardId' | 'attempts' | 'workProjectPath' | 'workId' | 'copyPath' | 'copyBase' | 'startAt'>;
+
+  /** Несобранные копии в папке записи. Папка или метка не читается — ошибка: удалять такую папку нельзя. */
+  async function unsavedCopies(record: string): Promise<SavedCopy[]> {
+    const missing = (error: unknown): null => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
+      throw error;
+    };
+    const kept: SavedCopy[] = [];
+    for (const name of await readdir(record).catch(missing) ?? []) {
+      const text = await readFile(path.join(record, name, UNSAVED_FILE), 'utf8').catch(missing);
+      if (text !== null) kept.push({ ...JSON.parse(text) as SavedCopy, copyPath: path.join(record, name, 'clone') });
+    }
+    return kept;
+  }
+
+  /** Оставляет копию на диске и говорит человеку, где она. */
+  async function keepCopy(row: SavedCopy): Promise<void> {
+    const { id, cardId, attempts, workProjectPath, workId, copyBase, startAt } = row;
+    ownLeftovers.delete(id);
+    await writeFile(path.join(path.dirname(row.copyPath!), UNSAVED_FILE), JSON.stringify({ id, cardId, attempts, workProjectPath, workId, copyBase, startAt }))
+      .catch((error: unknown) => log(`board dispatcher: could not mark the kept copy of ${id}: ${message(error)}`));
+    deps.notify({ cardId, text: hostText('ownCopyKept', { card: cardId, attempt: attempts, path: row.copyPath! }) });
+  }
+
+  /** Секрет в изменениях и подменённая копия — не сбой: такую копию хранить нельзя. */
+  const mustDrop = (error: unknown): boolean => error instanceof OwnCopyError && (error.code === 'secret' || error.code === 'copy-replaced');
+  const publishUnfinished = (row: SavedCopy) =>
+    // Дата попытки, а не захвата: повтор после сбоя соберёт тот же коммит.
+    publishCopy(row, `Agent: ${row.cardId} (not handed in)`, new Date(row.startAt));
+
+  /**
+   * Удаление копии записи вместе с её `engine.git` — только внутри `<папка работы>/agent-copies/` (`removeCopy`). Пока у
+   * другой попытки есть несобранная копия, уходит только своя папка.
+   */
   async function dropCopy(row: DispatchRow): Promise<boolean> {
     try {
-      await copyIo.remove({ root: copyRoot(row), path: recordCopies(row) });
+      const record = recordCopies(row);
+      const others = (await unsavedCopies(record)).some((kept) => kept.attempts !== row.attempts);
+      await copyIo.remove({ root: copyRoot(row), path: others ? path.join(record, String(row.attempts)) : record });
       ownLeftovers.delete(row.id);
       return true;
     } catch (error) {
@@ -455,9 +536,57 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
   }
 
+  /** Коммит копии попытки и его ветка в проекте. Копия без изменений даёт `commit: null` и ветки не создаёт. */
+  async function publishCopy(row: SavedCopy, commitMessage: string, date: Date) {
+    const gitDir = engineGit(row);
+    if (row.copyPath === null || row.copyBase === null) throw new HostError('internal', hostText('ownNoCopy'));
+    const { commit, skippedRepositories: skipped } = await copyIo.capture({ gitDir, clonePath: row.copyPath, base: row.copyBase, message: commitMessage, date });
+    if (commit === null) return { commit, skipped, exists: false, branch: null, files: 0 };
+    // Секреты запуска общей песочницы (Р12) лежат в папке попытки рядом с копией; у пути этапа 11 файла нет.
+    const published = await copyIo.publish({
+      projectPath: row.workProjectPath, gitDir, commit, branch: ownBranch(row.cardId, row.attempts), recordId: row.id, attempt: row.attempts,
+      secretsFile: path.join(path.dirname(row.copyPath), OWN_SECRETS_FILE),
+    });
+    const exists = published.status === 'branch-exists';
+    return {
+      commit, skipped, exists, branch: exists ? published.ref : published.branch,
+      files: await copyIo.changedFiles({ gitDir, base: row.copyBase, commit }),
+    };
+  }
+
+  /** Процессы песочницы этой попытки пережили остановку: причина, иначе `null`. Захватывать такую копию нельзя. */
+  function survivors(row: DispatchRow): string | null {
+    const ref = runRefOf(row);
+    return ownSurvivors.get(attemptKey(row.id, row.attempts)) ?? (ref === null ? null : deps.ownReapFailure?.(ref) ?? null);
+  }
+
+  /**
+   * Удаление копии остановленной попытки. У задачи в базе несданные изменения сначала уходят в ветку: сдачей это не
+   * считается, карточка в Review не попадает. Собрать не вышло — копия остаётся, сбор повторит старт хоста (`sweepCopies`).
+   * Последний ответ агента хранит лента сессии.
+   */
+  async function discardCopy(row: DispatchRow): Promise<void> {
+    const current = store.get(row.id);
+    if (current !== null && current.taskRunId != null && current.copyPath !== null && current.branch === null && current.state !== 'done') {
+      try {
+        const survived = survivors(current);
+        if (survived !== null) throw new Error(survived);
+        const saved = await publishUnfinished(current);
+        if (saved.branch !== null) write(row.id, { branch: saved.branch, filesChanged: saved.files });
+      } catch (error) {
+        log(`board dispatcher: could not save the unfinished changes of ${row.id}: ${message(error)}`);
+        if (!mustDrop(error)) {
+          await keepCopy(current);
+          return;
+        }
+      }
+    }
+    await dropCopy(row);
+  }
+
   /** Уборка записи `own` после выхода из живых состояний: остановка, ожидание выхода процесса, затем удаление копии. */
   async function releaseOwn(row: DispatchRow): Promise<void> {
-    if (await stopDispatchSession(row)) await dropCopy(row);
+    if (await stopDispatchSession(row)) await discardCopy(row);
     else ownLeftovers.add(row.id);
   }
 
@@ -471,7 +600,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     try {
       const stopped = await stopDispatchSession(row);
       const returned = back ? await returnCard(row) : true;
-      if (stopped) await dropCopy(row);
+      if (stopped) await discardCopy(row);
       else ownLeftovers.add(row.id);
       const wrote = returned
         ? write(row.id, { state, reason, ...detailFields(detail) }, { state: row.state })
@@ -528,38 +657,20 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         return;
       }
       // Процесс песочницы пережил остановку (12.6b): он мог менять копию и во время захвата — итог без захвата и ветки.
-      const ref = runRefOf(row);
-      const survived = ownSurvivors.get(attemptKey(row.id, row.attempts)) ?? (ref === null ? null : deps.ownReapFailure?.(ref) ?? null);
+      const survived = survivors(row);
       if (survived !== null) {
         log(`board dispatcher: processes of ${row.id} outlived the stop: ${survived}`);
         await captureTry(row, new HostError('internal', hostText('ownOutlived')), true);
         return;
       }
-      const gitDir = engineGit(row);
-      let commit: string | null;
-      let skipped = 0;
-      let branch: string | null = null;
-      let exists = false;
-      let files = 0;
+      let captured: Awaited<ReturnType<typeof publishCopy>>;
       try {
-        if (row.copyPath === null || row.copyBase === null || row.captureAt === null) throw new HostError('internal', hostText('ownNoCopy'));
-        ({ commit, skippedRepositories: skipped } = await copyIo.capture({
-          gitDir, clonePath: row.copyPath, base: row.copyBase, message: row.detail || `Agent: ${row.cardId}`, date: new Date(row.captureAt),
-        }));
-        if (commit !== null) {
-          // Секреты запуска общей песочницы (Р12) лежат в папке попытки рядом с копией; у пути этапа 11 файла нет.
-          const published = await copyIo.publish({
-            projectPath: row.workProjectPath, gitDir, commit, branch: ownBranch(row.cardId, row.attempts), recordId: row.id, attempt: row.attempts,
-            secretsFile: path.join(path.dirname(row.copyPath), OWN_SECRETS_FILE),
-          });
-          exists = published.status === 'branch-exists';
-          branch = exists ? published.ref : published.branch;
-          files = await copyIo.changedFiles({ gitDir, base: row.copyBase, commit });
-        }
+        if (row.captureAt === null) throw new HostError('internal', hostText('ownNoCopy'));
+        captured = await publishCopy(row, row.detail || `Agent: ${row.cardId}`, new Date(row.captureAt));
         // Сдал `done` без карточки: в Review её переносит захват — сессия уже остановлена, ждать нечего.
         const card = (await deps.readCards(row.cardProjectPath)).find((item) => item.id === row.cardId);
         if (card?.state === 'in-progress' && row.runRef !== null && card.taken === row.runRef) {
-          await deps.markReview(row.cardProjectPath, [row.cardId], [row.runRef]);
+          await markReview(row);
         }
       } catch (error) {
         await captureTry(row, error);
@@ -569,6 +680,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       // `ownLeftovers` или `sweepCopies`. В обратном порядке повтор `capturing` упал бы на пустой копии. Копия
       // удаляется и тогда, когда условная запись проиграла: из `capturing` запись уходит только в не-живые состояния,
       // а другой путь, пока запись в `ownBusy`, копию не трогает.
+      const { commit, skipped, exists, branch, files } = captured;
       write(row.id, {
         state: 'done', reason: exists ? 'branch-exists' : null, detail: ownCaptureDetail(commit !== null, skipped),
         branch, filesChanged: files, retries: 0,
@@ -589,7 +701,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     log(`board dispatcher: could not collect the changes of ${row.id}: ${text.english}`);
     // Секрет в ветке (Р12): повтор соберёт тот же коммит — сразу итог, причина на карточке, копия удаляется как обычно.
     // Секрет в ветке и подменённая копия — не сбой, повтор их не исправит: запись падает сразу, причина — на карточке.
-    const hopeless = final || (error instanceof OwnCopyError && (error.code === 'secret' || error.code === 'copy-replaced'));
+    const hopeless = final || mustDrop(error);
     const retries = hopeless ? Math.max(BOARD_RETRIES_MAX, row.retries + 1) : row.retries + 1;
     if (retries < BOARD_RETRIES_MAX) {
       write(row.id, { retries }, { state: 'capturing' });
@@ -703,20 +815,45 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     return found;
   }
 
+  /** Повторный сбор копий прошлых попыток, которые раньше собрать не удалось. `false` — что-то осталось. */
+  async function collectKept(root: string, name: string, current: number | null): Promise<boolean> {
+    const record = path.join(root, AGENT_COPIES_DIR, name);
+    let all = true;
+    for (const kept of await unsavedCopies(record)) {
+      if (kept.attempts === current) continue;
+      try {
+        const survived = [...ownSurvivors].find(([key]) => key.startsWith(`${name}/`));
+        if (survived !== undefined) throw new Error(survived[1]);
+        const { branch } = await publishUnfinished(kept);
+        if (branch !== null) deps.notify({ cardId: kept.cardId, text: hostText('ownCopyCollected', { card: kept.cardId, attempt: kept.attempts, branch }) });
+      } catch (error) {
+        log(`board dispatcher: could not save the kept changes of ${name}: ${message(error)}`);
+        if (!mustDrop(error)) {
+          all = false;
+          await keepCopy(kept);
+          continue;
+        }
+      }
+      await copyIo.remove({ root, path: path.dirname(kept.copyPath!) });
+    }
+    return all;
+  }
+
   /**
    * Последний шаг восстановления (Р10, «Уборка»): копии живых записей `own` остаются, прочие удаляются — и тех записей,
    * которые завершило само восстановление; у записи с сессией она сначала останавливается. Записи нет (вычищена `prune`) —
-   * папка удаляется.
+   * папка удаляется. Несобранные копии прошлых попыток собираются ещё раз и до этого не удаляются.
    */
   async function sweepCopies(found: readonly FoundCopies[]): Promise<void> {
     for (const { root, workId, name } of found) {
-      const row = store.get(name);
-      if (row !== null && row.workId === workId
-        && (OWN_LIVE.has(row.state) || (row.state === 'returning' && isScheduledProcessRefusal(row)))) continue;
+      const found = store.get(name);
+      const row = found?.workId === workId ? found : null;
       try {
-        if (row !== null && row.workId === workId) {
+        const collected = await collectKept(root, name, row?.attempts ?? null);
+        if (row !== null && (OWN_LIVE.has(row.state) || (row.state === 'returning' && isScheduledProcessRefusal(row)))) continue;
+        if (row !== null) {
           await releaseOwn(row);
-        } else {
+        } else if (collected) {
           await copyIo.remove({ root, path: path.join(root, AGENT_COPIES_DIR, name) });
         }
       } catch (error) {
@@ -1011,8 +1148,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       // Прочее — повтор с пределом.
       if (error instanceof ResourceDeniedError) {
         await settle(row, null, false, { state: 'waiting', reason: 'limit-work', patch: { attempts: attempt - 1 } });
-      } else {
+      } else if (await noSessionStarted(row)) {
         await settle(row, null, false, createFailure(row, error));
+      } else if (!(await recoverStarting(row))) {
+        // Сессия могла появиться до ошибки: второй не создаём, пока карта не ответит.
+        orphans.set(row.id, 1);
       }
       return;
     }
@@ -1038,7 +1178,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const root = copyRoot(row);
     let copy;
     try {
-      await copyIo.remove({ root, path: path.join(recordCopies(row), String(attempt)) });
+      // Та же попытка уже работала, и её изменения не собраны: `make` откажет, а не сотрёт их.
+      const kept = (await unsavedCopies(recordCopies(row))).some((one) => one.attempts === attempt);
+      if (!kept) await copyIo.remove({ root, path: path.join(recordCopies(row), String(attempt)) });
       copy = await copyIo.make({ projectPath: row.workProjectPath, root, recordId: row.id, attempt });
     } catch (error) {
       // Проект без git, без коммита, с занятым `.parley-tmp` или жёсткой ссылкой — повтор не поможет.
@@ -1071,7 +1213,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (!taken || withRef.trigger === 'rule:review') {
       try {
         const fresh = (await deps.readCards(withRef.cardProjectPath)).find((item) => item.id === withRef.cardId);
-        if (!canStartOn(withRef.trigger, fresh)) {
+        if (!canStartOn(withRef.trigger, fresh, isStored(withRef)) || !store.isCurrent(withRef)) {
           if (withRef.trigger === 'rule:review') {
             await settle(withRef, session, false, { state: 'cancelled', reason: 'card-gone' });
             return;
@@ -1085,7 +1227,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         }
         if (withRef.trigger !== 'rule:review') {
           mayBeTaken = true;
-          await deps.take({ projectPath: withRef.cardProjectPath, id: withRef.cardId, target: { projectPath: withRef.workProjectPath, workId: withRef.workId, sessionId } });
+          await deps.take({
+            projectPath: withRef.cardProjectPath, id: withRef.cardId, target: { projectPath: withRef.workProjectPath, workId: withRef.workId, sessionId },
+            ...storedTake(withRef),
+          });
         }
       } catch (error) {
         if (mayBeTaken && isTakeLost(error)) {
@@ -1120,7 +1265,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (withRef.trigger === 'rule:review') {
       try {
         const card = (await deps.readCards(withRef.cardProjectPath)).find(item => item.id === withRef.cardId);
-        if (!canStartOn(withRef.trigger, card)) {
+        if (!canStartOn(withRef.trigger, card, isStored(withRef)) || !store.isCurrent(withRef)) {
           await settle(withRef, session, false, { state: 'cancelled', reason: 'card-gone' });
           return;
         }
@@ -1285,7 +1430,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       const fresh = (await deps.readCards(withRef.cardProjectPath)).find((item) => item.id === withRef.cardId);
       if (fresh !== undefined && fresh.taken === withRef.runRef) {
         mayBeTaken = true;
-      } else if (fresh === undefined || fresh.state !== 'backlog' || fresh.taken !== undefined) {
+      } else if (!canStartOn(withRef.trigger, fresh, isStored(withRef)) || !store.isCurrent(withRef)) {
         await settle(withRef, drop, false, takenElsewhere);
         return;
       } else {
@@ -1295,7 +1440,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
           return;
         }
         mayBeTaken = true;
-        await deps.take({ projectPath: withRef.cardProjectPath, id: withRef.cardId, target: { projectPath: withRef.workProjectPath, workId: withRef.workId, roomId } });
+        await deps.take({
+          projectPath: withRef.cardProjectPath, id: withRef.cardId, target: { projectPath: withRef.workProjectPath, workId: withRef.workId, roomId },
+          ...storedTake(withRef),
+        });
       }
     } catch (error) {
       if (mayBeTaken && isTakeLost(error)) {
@@ -1399,7 +1547,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       return;
     }
     const card = cards.find((item) => item.id === row.cardId);
-    if (!canStartOn(row.trigger, card)) {
+    if (!canStartOn(row.trigger, card, isStored(row)) || !store.isCurrent(row)) {
       write(row.id, { state: 'cancelled', reason: 'card-gone' }, { state: 'waiting' });
       return;
     }
@@ -1605,13 +1753,19 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       if (stopped) break;
       if (!sane(listed, ['running', 'needs-you'])) continue;
       const row = listed;
+      if (isPausedStart(row)) {
+        const again = write(row.id, { state: 'starting' }, { state: 'needs-you' });
+        if (again !== null && !(await recoverStarting(again))) pauseStart(again);
+        continue;
+      }
       watchedRows.add(row.id);
       const roomId = runRoomId(row);
       for (const member of roomRefs.get(row.id) ?? []) watchedKeys.add(refKey(member));
       let ref = runRefOf(row);
       if (ref !== null) watchedKeys.add(refKey(ref));
       const seen = await reader.read(row);
-      if (seen === null || (row.trigger === 'schedule' && store.get(row.id)?.state !== row.state)) continue;
+      // Пока карта читалась, запись мог погасить отказ расписания или перенос карточки: закрытая сессия — уже не сбой.
+      if (seen === null || ((row.trigger === 'schedule' || isStored(row)) && store.get(row.id)?.state !== row.state)) continue;
       // Решение 13: у комнаты признаки жизни — от любого участника; активность, согласие и отчёт ведущего — отдельно.
       let members: SessionRef[] = [];
       if (roomId !== null) {
@@ -1678,7 +1832,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
           break;
         case 'review-without-card':
           try {
-            await deps.markReview(row.cardProjectPath, [row.cardId], row.runRef === null ? [] : [row.runRef]);
+            await markReview(row);
             write(row.id, { state: 'done', reason: 'done-without-card', detail: DONE_WITHOUT_CARD }, { state: row.state });
           } catch (error) {
             // R2: тот же вердикт вернётся на следующем тике — счёт общий с чтениями, предел BOARD_READ_FAILURES_MAX.
@@ -1722,7 +1876,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       if (processRefusal && row.returnTries === 0) {
         // После перезапуска возвращаем карточку только после остановки её процесса.
         if (!(await stopDispatchSession(row))) return;
-        if (isOwnRow(row)) await dropCopy(row);
+        if (isOwnRow(row)) await discardCopy(row);
       }
       const returned = await returnCard(row);
       const closeRefusedStart = startRefusal && row.returnTries === 0;
@@ -1781,6 +1935,23 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
   }
 
+  /** Сессии доски, созданные под текущую попытку записи: метка записи и номер попытки — в первой строке их задания. */
+  function startedSessions(row: DispatchRow, map: WorkMap): WorkSession[] {
+    const suffix = startSuffix(row);
+    return map.sessions.filter(candidate => candidate.lifecycle !== 'closed' && candidate.origin === 'board'
+      && candidate.recipeStart === undefined && candidate.task.split('\n', 1)[0]?.endsWith(suffix));
+  }
+
+  /** Карта прочиталась, и сессии этой попытки в ней нет: старт не состоялся. */
+  function noSessionStarted(row: DispatchRow): Promise<boolean> {
+    return deps.readMap(row.workProjectPath, row.workId).then((map) => startedSessions(row, map).length === 0, () => false);
+  }
+
+  /** Исход старта неизвестен: резерв остаётся за записью, новой сессии нет. Каждый тик сверяет карту заново. */
+  function pauseStart(row: DispatchRow): void {
+    write(row.id, { state: 'needs-you', reason: 'start-failed', ...detailFields(hostText('boardStartUnclear')) }, { state: 'starting' });
+  }
+
   /** `starting` прошлого экземпляра: сохранённая ссылка или подтверждённая сессия доски до записи ссылки. */
   async function recoverStarting(row: DispatchRow): Promise<boolean> {
     let map: WorkMap;
@@ -1800,13 +1971,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const live = map.sessions.filter(candidate => candidate.lifecycle !== 'closed');
     const savedId = runSessionId(row);
     let found = live.find(candidate => candidate.id === savedId);
-    const tag = recordTag(row.id, row.attempts);
-    const suffix = row.trigger === 'rule:review' || row.trigger === 'rule:in-progress'
-      ? `Started by a column rule (${tag}).`
-      : ` (attempt ${row.attempts} of ${BOARD_ATTEMPTS_MAX}, ${tag}).`;
+    const suffix = startSuffix(row);
     if (row.runRef === null) {
-      const matches = live.filter(candidate => candidate.origin === 'board' && candidate.recipeStart === undefined
-        && candidate.task.split('\n', 1)[0]?.endsWith(suffix));
+      const matches = startedSessions(row, map);
       const [candidate] = matches;
       if (matches.length === 1 && candidate !== undefined) {
         const workspace = candidate.workspace;
@@ -1819,6 +1986,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         }
       }
       if (found === undefined && matches.length > 0) {
+        if (row.taskRunId != null) return false;
         // An unverified start cannot be attached to this attempt or automatically retried.
         await settle(row, null, false, row.trigger === 'schedule' ? staleTimer
           : { state: 'failed', reason: 'start-failed' });
@@ -1899,7 +2067,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         orphans.delete(id);
       } else if (tries + 1 >= BOARD_READ_FAILURES_MAX) {
         orphans.delete(id);
-        if (row.trigger === 'schedule' && !isOwnRow(row)) {
+        if (row.taskRunId != null && row.runRef === null) {
+          pauseStart(row);
+        } else if (row.trigger === 'schedule' && !isOwnRow(row)) {
           // Чтение так и не удалось. Одна ссылка не подтверждает, что сессия создана этим таймером.
           await settle(row, null, row.runRef !== null, staleTimer);
         } else {
@@ -1934,6 +2104,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       asked = new Set();
       if (gap === null) await startDue(holdStarts ? due : undefined);
       holdStarts = false;
+      // Исполнителя могли закрыть и мимо хоста (инструмент агента, worktree), а письмо — не дойти с первого раза.
+      await releaseEndedRuns(store.db);
+      await deliverTaskLetters(store.db, log);
     } catch (error) {
       log(`board dispatcher: the tick failed: ${message(error)}`);
     } finally {
@@ -1980,6 +2153,74 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     timer.unref?.();
   }
 
+  // ---- перенос человеком (этап 5, 5.3г.4) ----
+
+  const ruleColumn = (from: MovedFrom): 'in-progress' | 'review' => (from === 'backlog' ? 'in-progress' : 'review');
+
+  /** У проекта есть действующее правило In progress: о нём окно предупреждает до переноса. */
+  async function hasStartRule(projectPath: string): Promise<boolean> {
+    const wanted = await projectKey(projectPath);
+    for (const schedule of deps.rules?.schedules.list() ?? []) {
+      if (schedule.kind === 'column' && schedule.state === 'active' && schedule.columnKey === 'in-progress'
+        && await projectKey(schedule.projectPath) === wanted) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Останавливает выделенный запуск и дожидается этого. Запись гасится первой, чтобы тик не разобрал закрытую сессию как
+   * сбой. Не остановился — отказ: назначение остаётся за ним, повтор переноса останавливает снова.
+   */
+  async function stopTaskRun(run: TaskRun): Promise<void> {
+    const row = store.forRun(run.id);
+    // Запуск ведёт не диспетчер: остановить его отсюда нельзя.
+    if (row === null) throw new HostError('conflict', hostText('boardCardBusy'));
+    const live = ALIVE_STATES.has(row.state);
+    const paused = isPausedStart(row);
+    // Старт, захват и возврат — короткие шаги, которые сами решают судьбу карточки.
+    if (ownBusy.has(row.id) || (live && !paused && !['waiting', 'running', 'needs-you'].includes(row.state))) {
+      throw new HostError('conflict', hostText('boardCardBusy'));
+    }
+    ownBusy.add(row.id);
+    try {
+      // Исход старта неизвестен: сначала закрывается всё, что он мог создать.
+      if (paused) {
+        for (const session of startedSessions(row, await deps.readMap(row.workProjectPath, row.workId))) {
+          await sessions.close({ projectPath: row.workProjectPath, workId: row.workId, sessionId: session.id });
+        }
+      }
+      if (live && write(row.id, { state: 'cancelled', reason: null }, { state: row.state }) === null) throw new HostError('conflict', hostText('boardCardBusy'));
+      const stopped = row.target.kind === 'recipe' ? await cleanupKey(row) : await stopDispatchSession(row);
+      if (!stopped) {
+        if (isOwnRow(row)) ownLeftovers.add(row.id);
+        throw new HostError('conflict', hostText('boardStillClosing'));
+      }
+      if (isOwnRow(row) && (live || ownLeftovers.has(row.id))) await discardCopy(row);
+    } finally {
+      ownBusy.delete(row.id);
+    }
+  }
+
+  async function moveTaskByHuman({ projectId, commandId, generation, taskId, version, ...move }: TaskMoveParams): Promise<TaskMoveResult> {
+    const command: TaskCommand = { projectId, commandId, generation, actor: TASK_HUMAN };
+    const change = { taskId, version };
+    const { path: projectPath } = readTaskProject(store.db, projectId);
+    const rule = await hasStartRule(projectPath);
+    const stop = previewTaskMove(store.db, command, change, move, { rule })?.stop;
+    if (stop) await stopTaskRun(stop);
+    const result = await moveTask(store.db, command, change, move, { rule, stopped: stop?.id });
+    // Перенос записан: дальше отказов нет. Повтор команды после новых изменений карточки ничего не запускает.
+    const { task, from } = result;
+    if (from !== task.column && readTask(store.db, projectId, taskId)?.version === task.version) {
+      await deliverTaskLetters(store.db, log).catch((error: unknown) => log(`board dispatcher: could not deliver task letters: ${message(error)}`));
+      dispatcher.cardChanged(projectPath, task.number);
+      if (move.requires?.includes('start-rule') || (task.column === 'review' && from === 'in-progress')) {
+        await dispatcher.ruleAfterMove(task.number, projectPath, from as MovedFrom);
+      }
+    }
+    return result;
+  }
+
   // ---- снятие ожидания ----
 
   async function reconcile(cardProjectPath: string, cardId: string): Promise<void> {
@@ -1989,10 +2230,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (rows.length === 0) return;
     const card = (await deps.readCards(cardProjectPath)).find((item) => item.id === cardId);
     for (const row of rows) {
-      if (row.state === 'waiting') {
+      if (row.state === 'waiting' || isPausedStart(row)) {
         // C5: ход самого человека — не `card-gone`; ту причину пишет только тик, заметив перемену сам.
-        if (!canStartOn(row.trigger, card)) {
-          write(row.id, { state: 'cancelled', reason: null }, { state: 'waiting' });
+        if (!canStartOn(row.trigger, card, isStored(row)) || !store.isCurrent(row)) {
+          write(row.id, { state: 'cancelled', reason: null }, { state: row.state });
         }
       } else if (row.trigger !== 'rule:review' && card?.taken !== row.runRef) {
         // Человек вернул или переотправил карточку: запись снимается, карточка не двигается.
@@ -2020,6 +2261,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   }
 
   const dispatcher: BoardDispatcher = {
+    moveTask: moveTaskByHuman,
     checkAgentRun,
     checkWaiting,
     async startRule(cardId, projectPath, from) {
@@ -2029,15 +2271,17 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       const wanted = projectPath ? await projectKey(projectPath) : null;
       const keyed = [];
       for (const schedule of rules.schedules.list()) {
-        if (schedule.kind !== 'column' || schedule.state !== 'active' || (from && schedule.columnKey !== 'review')) continue;
+        if (schedule.kind !== 'column' || schedule.state !== 'active' || (from && schedule.columnKey !== ruleColumn(from))) continue;
         const key = await projectKey(schedule.projectPath);
         if (wanted === null || key === wanted) keyed.push({ schedule, key });
       }
       const candidates = [];
       for (const key of new Set(keyed.map(row => row.key))) {
         const card = (await deps.readCards(key)).find(item => item.id === cardId);
-        if (!card) continue;
-        const column = card.state === 'review' ? 'review' : card.state === 'backlog' ? 'in-progress' : null;
+        // Карточку ведёт флоу: правило колонки на ней ничего не запускает.
+        if (!card || card.taken === 'flow') continue;
+        const column = from ? (card.state === ruleColumn(from) ? ruleColumn(from) : null)
+          : card.state === 'review' ? 'review' : card.state === 'backlog' ? 'in-progress' : null;
         const rule = keyed.find(row => row.key === key && row.schedule.columnKey === column)?.schedule;
         if (rule && column) candidates.push({ rule, card, column });
       }
@@ -2065,7 +2309,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         cardId, cardProjectPath, workProjectPath: rule.projectPath, workId,
         trigger, scheduleId: rule.id, prompt,
         target: { kind: 'role', role: agent.id }, provider: rule.provider, model: rule.model,
-        worktree: await isGitRepo(rule.projectPath), beforeInsert: checkCurrent,
+        worktree: await isGitRepo(rule.projectPath), beforeInsert: checkCurrent, onMove: from !== undefined,
       });
       if (!from) return dispatch;
       // Второй явный ход может успеть сюда до вставки первого. Вставка проверяет aliveFor синхронно.
@@ -2109,7 +2353,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       }
       const card = (await deps.readCards(input.cardProjectPath)).find((item) => item.id === input.cardId);
       if (card === undefined || card.id === null) throw new HostError('not_found', hostText('boardCardGone'));
-      if (!canStartOn(trigger, card)) throw new HostError('conflict', hostText('boardCardNotFree'));
+      if (!canStartOn(trigger, card, dbTaskProject(store.db, input.cardProjectPath) !== null)) throw new HostError('conflict', hostText('boardCardNotFree'));
       if ((trigger === 'rule:review' || trigger === 'rule:in-progress') && store.capturing(input.cardProjectPath, input.cardId)) {
         throw new HostError('conflict', hostText('boardCardBusy'));
       }
@@ -2119,30 +2363,34 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         if (timer === null || await timerMode(timer) === null) throw new HostError('conflict', hostText('scheduleEdited'));
         prompt = scheduleFingerprint(timer);
       }
-      if (store.aliveFor(input.cardProjectPath, input.cardId, trigger) !== null) throw new HostError('conflict', hostText('boardCardBusy'));
-      if (trigger === 'run' && target.kind === 'role') checkAgentRun(input.workId, target.role);
-      else checkWaiting(input.workId);
-      input.beforeInsert?.();
-      if (trigger === 'schedule') {
-        const timer = timerForCard(input, card);
-        if (timer === null || scheduleFingerprint(timer) !== prompt) throw new HostError('conflict', hostText('scheduleEdited'));
-      }
-      const row = store.insert({
+      const check = (): void => {
+        if (store.aliveFor(input.cardProjectPath, input.cardId, trigger) !== null) throw new HostError('conflict', hostText('boardCardBusy'));
+        if (trigger === 'run' && target.kind === 'role') checkAgentRun(input.workId, target.role);
+        else checkWaiting(input.workId);
+        input.beforeInsert?.();
+        if (trigger === 'schedule') {
+          const timer = timerForCard(input, card);
+          if (timer === null || scheduleFingerprint(timer) !== prompt) throw new HostError('conflict', hostText('scheduleEdited'));
+        }
+      };
+      const row = await store.enqueue({
         cardProjectPath: input.cardProjectPath, workProjectPath: input.workProjectPath, cardId: input.cardId, workId: input.workId,
         // Решение 14: у рецепта рабочие копии решают его строки — «Own worktree» записи не действует.
         trigger, scheduleId: input.scheduleId ?? null, target, provider: input.provider, model: input.model, worktree: target.kind === 'recipe' ? false : input.worktree, prompt,
         state: 'waiting', reason: null, detail: '', startAt: iso(now() + (input.start === 'now' ? 0 : BOARD_START_DELAY_MS)), attempts: 0, retries: 0,
         returnTo: null, returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: null,
         lastSeenAt: null, ackAt: null, doneAt: null,
-      });
+      }, { check, onMove: input.onMove ?? false }).catch((error: unknown) => { throw asCardBusy(error); });
       changed(row);
       if (input.start === 'now') startSoon(row.id);
       return row;
     },
     cancel(rowId) {
       const row = store.get(rowId);
-      if (row === null || (row.state !== 'waiting' && row.state !== 'starting')) return null;
-      // Для `starting` — только смена состояния: уборку делает шаг старта на следующей проигранной условной записи.
+      if (row === null || (row.state !== 'waiting' && row.state !== 'starting' && !isPausedStart(row))) return null;
+      // Для `starting` — только смена состояния: уборку делает шаг старта на следующей проигранной условной записи. У паузы
+      // шага старта уже нет: копию `own` уберёт тик.
+      if (isPausedStart(row) && isOwnRow(row)) ownLeftovers.add(rowId);
       return write(rowId, { state: 'cancelled', reason: null }, { state: row.state });
     },
     startNow(rowId) {
@@ -2164,10 +2412,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       // «Start again» — новый отсчёт ожидания (BOARD_WAIT_MAX_MS считается от createdAt) и новая попытка (retries = 0).
       if (row.trigger === 'run' && row.target.kind === 'role') checkAgentRun(row.workId, row.target.role);
       const at = now();
-      return write(rowId, {
+      const again = await store.requeue(row, {
         state: 'waiting', reason: null, detail: '', retries: 0, returnTo: null, returnTries: 0,
         startAt: iso(at + BOARD_START_DELAY_MS), createdAt: iso(at), doneAt: null,
-      }, { state: row.state });
+      }).catch((error: unknown) => { throw asCardBusy(error); });
+      if (again !== null) changed(again);
+      return again;
     },
     scheduledStartAllowed,
     async cancelScheduledStart(ref, problem) {
@@ -2183,6 +2433,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       else await closeQuiet(ref);
     },
     keepWaiting(rowId) {
+      const paused = store.get(rowId);
+      if (paused !== null && isPausedStart(paused)) {
+        const again = write(rowId, { state: 'starting', reason: null, detail: '' }, { state: 'needs-you' });
+        if (again !== null) orphans.set(rowId, 0);
+        return again;
+      }
       return write(rowId, { state: 'running', reason: null, detail: '', ackAt: iso() }, { state: 'needs-you' });
     },
     clear(rowId) {

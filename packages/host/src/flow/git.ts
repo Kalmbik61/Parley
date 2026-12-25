@@ -1,0 +1,584 @@
+/**
+ * Git флоу (спецификация движка 2026-12-25, §5.3; задача 7.3в): снимок копии, внутренняя голова, выданная ветка, артефакты и
+ * уборка. Здесь только операции. Каждую можно повторить после обрыва: она сверяет то, что уже сделано, и доводит до конца.
+ * Намерения, квитанции и переходы ведёт движок (7.3г). Процесс агента к этому времени завершён.
+ *
+ * Ссылки одного запуска лежат в `refs/parley/flow/<запуск>/`: `head` — внутренняя голова; `<попытка>/<номер>` — снимок,
+ * `<попытка>/<номер>-head` и `-index` — коммиты и индекс, какими их оставил исполнитель, `-tree` — все его файлы, вместе с
+ * правками файлов Parley, которых в снимке нет, и SHA самого снимка. Папку проекта, её HEAD и индекс ни одна операция не
+ * меняет.
+ *
+ * Засчитываем и удаляем только то, что опознали как своё. Любое сомнение — копия остаётся с причиной.
+ */
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, utimes } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { STATE_DIRS, checkoutGitDir, type WorktreeInfo } from '@parley/core';
+
+export type FlowGitErrorCode = 'bad-input' | 'copy-replaced' | 'ref-taken';
+export class FlowGitError extends Error {
+  constructor(readonly code: FlowGitErrorCode, message: string) {
+    super(message);
+    this.name = 'FlowGitError';
+  }
+}
+
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const REF_PART = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
+const GITLINK = '160000';
+const MAX_BUFFER = 256 * 1024 * 1024;
+/** Программы из конфигурации репозитория, которым в работе хоста делать нечего. Фильтры остаются: без них LFS записал бы файлы. */
+const FLAGS = [
+  '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false',
+  '-c', 'submodule.recurse=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
+];
+/** Каталог состояния Parley в результат не входит. Неотслеживаемое в нём — служебный шум, правки отслеживаемого снимок называет. */
+const STATE_EXCLUDES = STATE_DIRS.map((dir) => `:(exclude,glob)**/${dir}/**`);
+
+interface GitOptions { env?: NodeJS.ProcessEnv; input?: string }
+
+function git(cwd: string, args: readonly string[], { env, input }: GitOptions = {}): Promise<Buffer> {
+  // Чужие `GIT_DIR` и `GIT_INDEX_FILE` из окружения хоста увели бы команду в другой репозиторий.
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  return new Promise((resolve, reject) => {
+    const child = execFile('git', [...FLAGS, '-C', cwd, ...args], {
+      env: { ...clean, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', ...env }, encoding: 'buffer', maxBuffer: MAX_BUFFER, windowsHide: true,
+    }, (error, stdout) => { if (error) reject(error); else resolve(stdout); });
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(input);
+  });
+}
+const isStateFile = (name: string): boolean => name.split('/').slice(0, -1).some((part) => STATE_DIRS.includes(part));
+const text = async (output: Promise<Buffer>): Promise<string> => (await output).toString('utf8').trim();
+const fields = (output: Buffer): string[] => output.toString('utf8').split('\0').filter((field) => field !== '');
+const isMissing = (error: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes(String((error as NodeJS.ErrnoException).code));
+/** Код 1 у проверяющих команд — ответ «нет», остальное — сбой. */
+async function holds(command: Promise<unknown>): Promise<boolean> {
+  try {
+    await command;
+    return true;
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 1) return false;
+    throw error;
+  }
+}
+
+function assertObjectId(value: string, name: string): void {
+  if (!OBJECT_ID.test(value)) throw new FlowGitError('bad-input', `Invalid ${name}: ${JSON.stringify(value)}`);
+}
+
+/** Коммит по ссылке или другому имени; `null` — такого нет. */
+export async function readCommit(projectPath: string, name: string): Promise<string | null> {
+  try {
+    return await text(git(projectPath, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${name}^{commit}`]));
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 1) return null;
+    throw error;
+  }
+}
+const treeOf = (projectPath: string, commit: string): Promise<string> => text(git(projectPath, ['rev-parse', '--verify', '--end-of-options', `${commit}^{tree}`]));
+
+/** Создаёт ссылку, если её нет, и возвращает то, на что она указывает. */
+async function keepRef(projectPath: string, ref: string, sha: string): Promise<string> {
+  try {
+    await git(projectPath, ['update-ref', ref, sha, '0'.repeat(sha.length)]);
+    return sha;
+  } catch (error) {
+    const current = await readCommit(projectPath, ref);
+    if (current === null) throw error;
+    return current;
+  }
+}
+
+function flowRef(runId: string, ...rest: string[]): string {
+  if (![runId, ...rest].every((part) => REF_PART.test(part))) throw new FlowGitError('bad-input', `Invalid flow ref: ${[runId, ...rest].join('/')}`);
+  return ['refs/parley/flow', runId, ...rest].join('/');
+}
+
+// --- Копия ---
+
+interface CopyAt { dir: string; gitDir: string; pin: string[] }
+
+/** Копия с проверенным и закреплённым git-каталогом: файл `.git` внутри неё после этого не читается. */
+async function openCopy(projectPath: string, copy: WorktreeInfo): Promise<CopyAt> {
+  const dir = path.resolve(projectPath, copy.path);
+  const common = await realpath(path.resolve(projectPath, await text(git(projectPath, ['rev-parse', '--git-common-dir']))));
+  // Ссылка на месте корня увела бы и чтение, и сверку в чужую папку.
+  const gitDir = (await lstat(dir)).isDirectory() ? await checkoutGitDir(common, dir) : null;
+  if (gitDir === null || gitDir === common) throw new FlowGitError('copy-replaced', `${dir} is not a linked worktree of ${projectPath}`);
+  return { dir, gitDir, pin: ['--git-dir', gitDir, '--work-tree', dir] };
+}
+
+export type FlowCopyState =
+  | { state: 'missing' }
+  | { state: 'replaced' }
+  /** `ownBranch` — HEAD на ветке копии, `fromBase` — происходит от её базы. */
+  | { state: 'present'; head: string; ownBranch: boolean; fromBase: boolean };
+
+/** Что лежит на месте копии. Сразу после создания `head` обязан совпасть с базой: это сверяет вызывающий. */
+export async function inspectCopy(projectPath: string, copy: WorktreeInfo): Promise<FlowCopyState> {
+  assertObjectId(copy.base, 'copy base');
+  try {
+    await lstat(path.resolve(projectPath, copy.path));
+  } catch (error) {
+    if (isMissing(error)) return { state: 'missing' };
+    throw error;
+  }
+  let at: CopyAt;
+  try {
+    at = await openCopy(projectPath, copy);
+  } catch (error) {
+    if (error instanceof FlowGitError) return { state: 'replaced' };
+    throw error;
+  }
+  const head = await text(git(at.dir, [...at.pin, 'rev-parse', '--verify', 'HEAD^{commit}']));
+  const ownBranch = (await readFile(path.join(at.gitDir, 'HEAD'), 'utf8')).trim() === `ref: refs/heads/${copy.branch}`;
+  const fromBase = await holds(git(projectPath, ['merge-base', '--is-ancestor', copy.base, head]));
+  return { state: 'present', head, ownBranch, fromBase };
+}
+
+// --- Снимок ---
+
+/** Что в снимок молча не берём. Решает человек. */
+export interface Contested {
+  /**
+   * `branch` — исполнитель ушёл с ветки копии; `history` — его HEAD не происходит от базы; `changed` — копия изменилась между
+   * повторами одного снимка (`before` и `after` — обе версии); `index` — индекс не читается; `index-only` — содержимое есть
+   * только в индексе; `submodule` — изменён подмодуль; `repository` — вложенный репозиторий.
+   */
+  kind: 'branch' | 'history' | 'changed' | 'index' | 'index-only' | 'submodule' | 'repository';
+  path: string | null;
+  before?: string;
+  after?: string;
+}
+
+export interface SnapshotInput {
+  projectPath: string;
+  /** `base` — точный SHA, от которого создали копию. */
+  copy: WorktreeInfo;
+  runId: string;
+  attemptId: string;
+  /** Повтор того же снимка берёт прежний номер; новый снимок, в том числе после решения человека, — следующий. */
+  number: number;
+  /** HEAD исполнителя, записанный до снимка (`inspectCopy`). */
+  head: string;
+  author: { name: string; email: string };
+  /** ISO-время: с тем же временем и текстом то же дерево даёт тот же коммит. */
+  date: string;
+  message: string;
+  /** Спорное, с которым человек согласился: остаётся как есть и в снимок не входит, подмодуль — как в индексе. */
+  accepted?: readonly Pick<Contested, 'kind' | 'path'>[];
+}
+
+/**
+ * `sha` без изменений — сама база: проверки всё равно идут. `excluded` — отслеживаемые файлы Parley, которые исполнитель
+ * изменил: в снимке они как в базе, правки лежат в ссылке `-tree`, а копию уборка оставляет до решения человека.
+ */
+export type SnapshotResult = { status: 'taken'; sha: string; changed: boolean; excluded: string[] } | { status: 'contested'; items: Contested[] };
+
+interface IndexEntry { mode: string; oid: string; stage: string; name: string }
+type IndexGit = (args: readonly string[], input?: string) => Promise<Buffer>;
+const indexGit = (at: CopyAt, file: string): IndexGit => (args, input) =>
+  git(at.dir, [...at.pin, ...args], { env: { GIT_INDEX_FILE: file }, ...(input === undefined ? {} : { input }) });
+
+/** Строки `ls-files --stage` и `ls-tree -r`: поля, табуляция, путь. */
+const stagedEntries = (output: Buffer): IndexEntry[] => fields(output).map((line) => {
+  const tab = line.indexOf('\t');
+  const [mode = '', oid = '', stage = ''] = line.slice(0, tab).split(' ');
+  return { mode, oid, stage, name: line.slice(tab + 1) };
+});
+const treeEntries = async (projectPath: string, commit: string): Promise<IndexEntry[]> =>
+  fields(await git(projectPath, ['ls-tree', '-r', '-z', '--full-tree', commit])).map((line) => {
+    const tab = line.indexOf('\t');
+    const [mode = '', , oid = ''] = line.slice(0, tab).split(' ');
+    return { mode, oid, stage: '0', name: line.slice(tab + 1) };
+  });
+const linksOf = (entries: readonly IndexEntry[]): Map<string, string> => new Map(entries.filter((entry) => entry.mode === GITLINK).map((entry) => [entry.name, entry.oid]));
+
+/**
+ * Временная копия индекса исполнителя и дерево из неё. Конфликтные записи дерева не дают и уходят из копии: их содержимое
+ * есть в коммитах. `null` — индекса нет или он не читается.
+ */
+async function copyIndex(at: CopyAt, file: string): Promise<{ entries: IndexEntry[]; tree: string } | null> {
+  const run = indexGit(at, file);
+  const source = path.join(at.gitDir, 'index');
+  try {
+    const { mtimeMs } = await stat(source);
+    await copyFile(source, file);
+    // Git сравнивает содержимое файла, изменённого в один миг с индексом: копия не должна казаться новее оригинала.
+    await utimes(file, Math.floor(mtimeMs / 1000), Math.floor(mtimeMs / 1000));
+    const entries = stagedEntries(await run(['ls-files', '--stage', '-z']));
+    const unmerged = [...new Set(entries.filter((entry) => entry.stage !== '0').map((entry) => entry.name))];
+    if (unmerged.length > 0) await run(['update-index', '--force-remove', '-z', '--stdin'], unmerged.join('\0'));
+    return { entries: entries.filter((entry) => entry.stage === '0'), tree: await text(run(['write-tree'])) };
+  } catch {
+    return null;
+  }
+}
+
+/** Папка подмодуля не тронута: пуста либо её HEAD, индекс и файлы совпадают с `oid`, а своих коммитов и stash в ней нет. */
+async function submoduleClean(at: CopyAt, run: IndexGit, name: string, oid: string, temp: string): Promise<boolean> {
+  const dir = path.join(at.dir, name);
+  try {
+    if (!(await lstat(dir)).isDirectory()) return false;
+    if ((await readdir(dir)).length === 0) return true;
+  } catch (error) {
+    return isMissing(error);
+  }
+  try {
+    // Сдвиг коммита git читает сам, без дочернего процесса в папке подмодуля.
+    if ((await run(['diff-files', '--raw', '--ignore-submodules=dirty', '--', `:(top,literal)${name}`])).length > 0) return false;
+    const marker = path.join(dir, '.git');
+    const own = (await lstat(marker)).isDirectory() ? marker : path.resolve(dir, (await readFile(marker, 'utf8')).replace(/^gitdir: /, '').trim());
+    // Файлы сверяет git-каталог хоста: конфигурацию подмодуля мог написать агент, а она запускает программы.
+    const gitDir = path.join(temp, `${randomUUID()}.git`);
+    const format = oid.length === 64 ? 'sha256' : 'sha1';
+    await git(temp, ['init', '--quiet', '--bare', '--template=', `--object-format=${format}`, gitDir]);
+    const inside = (args: string[]): Promise<Buffer> => git(dir, ['--git-dir', gitDir, '--work-tree', dir, ...args], { env: { GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(own, 'objects') } });
+    await copyFile(path.join(own, 'index'), path.join(gitDir, 'index'));
+    if (await text(inside(['write-tree'])) !== await text(inside(['rev-parse', `${oid}^{tree}`]))) return false;
+    if ((await git(temp, ['--git-dir', own, 'rev-list', '--max-count=1', '--branches', '--glob=refs/stas[h]', '--not', '--remotes', oid])).length > 0) return false;
+    await rm(path.join(gitDir, 'index'));
+    await inside(['read-tree', oid]);
+    for (const inner of linksOf(stagedEntries(await inside(['ls-files', '--stage', '-z']))).keys()) {
+      if (await lstat(path.join(dir, inner, '.git')).then(() => true, () => false)) return false;
+    }
+    // Свежий индекс без сведений о файлах: содержимое сверяет `--refresh`, он же отвечает кодом 1 на правку.
+    if (!(await holds(inside(['update-index', '--ignore-submodules', '--refresh'])))) return false;
+    return (await inside(['ls-files', '--others', '--exclude-standard', '-z'])).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+interface BuiltTree {
+  /** Дерево снимка: файлы Parley в нём как в базе. */
+  tree: string;
+  /** То же дерево с правками отслеживаемых файлов Parley и его записи. */
+  full: string;
+  entries: IndexEntry[];
+  contested: Contested[];
+}
+
+/**
+ * Дерево из файлов копии поверх индекса `file`. Подмодули и вложенные репозитории `add` не трогает: на них он запустил бы
+ * git с конфигурацией агента.
+ */
+async function buildTree(at: CopyAt, file: string, base: readonly IndexEntry[], temp: string): Promise<BuiltTree> {
+  const run = indexGit(at, file);
+  const baseLinks = linksOf(base);
+  // `assume-unchanged` спрятал бы правку, `skip-worktree` — файл, который на диске есть.
+  const hidden: string[] = [];
+  for (const line of fields(await run(['ls-files', '-v', '-z']))) {
+    const [flag, name] = [line[0]!, line.slice(2)];
+    if (flag.toLowerCase() === flag && flag !== '?') hidden.push(name);
+    else if (flag === 'S' && await lstat(path.join(at.dir, name)).then(() => true, () => false)) hidden.push(name);
+  }
+  if (hidden.length > 0) {
+    await run(['update-index', '--no-assume-unchanged', '-z', '--stdin'], hidden.join('\0'));
+    await run(['update-index', '--no-skip-worktree', '-z', '--stdin'], hidden.join('\0'));
+  }
+
+  const links = linksOf(stagedEntries(await run(['ls-files', '--stage', '-z'])));
+  const contested: Contested[] = [];
+  for (const name of new Set([...baseLinks.keys(), ...links.keys()])) {
+    const oid = links.get(name);
+    if (oid !== undefined && !baseLinks.has(name)) contested.push({ kind: 'repository', path: name });
+    else if (oid === undefined || oid !== baseLinks.get(name) || !(await submoduleClean(at, run, name, oid, temp))) contested.push({ kind: 'submodule', path: name });
+  }
+  const repositories = fields(await run(['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...STATE_EXCLUDES]))
+    .filter((name) => name.endsWith('/')).map((name) => name.slice(0, -1));
+  contested.push(...repositories.map((name): Contested => ({ kind: 'repository', path: name })));
+
+  const excluded = [...links.keys(), ...repositories].map((name) => `:(exclude,top,literal)${name}`);
+  await run(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], ['.', ...STATE_EXCLUDES, ...excluded].join('\0'));
+  const stateFiles = async (): Promise<string[]> => stagedEntries(await run(['ls-files', '--stage', '-z'])).map((entry) => entry.name).filter(isStateFile);
+  const tracked = await stateFiles();
+  if (tracked.length > 0) await run(['update-index', '--remove', '-z', '--stdin'], tracked.join('\0'));
+  const [full, entries] = [await text(run(['write-tree'])), stagedEntries(await run(['ls-files', '--stage', '-z']))];
+  const reset = [
+    ...(await stateFiles()).map((name) => `0 ${'0'.repeat(full.length)}\t${name}`),
+    ...base.filter((entry) => isStateFile(entry.name)).map((entry) => `${entry.mode} ${entry.oid}\t${entry.name}`),
+  ];
+  if (reset.length > 0) await run(['update-index', '-z', '--index-info'], `${reset.join('\0')}\0`);
+  return { tree: await text(run(['write-tree'])), full, entries, contested };
+}
+
+const snapshotRecord = (sha: string): string => `Files of snapshot ${sha}`;
+
+/** Снимок, записанный этой попыткой; `null` — ссылки на него ещё нет. Чужой коммит под нашей ссылкой — ошибка. */
+async function readSnapshot(projectPath: string, ref: string): Promise<{ sha: string; full: string; head: string } | null> {
+  const [sha, full, head] = [await readCommit(projectPath, ref), await readCommit(projectPath, `${ref}-tree`), await readCommit(projectPath, `${ref}-head`)];
+  if (sha === null) return null;
+  if (full === null || head === null || await text(git(projectPath, ['log', '-1', '--format=%s', full])) !== snapshotRecord(sha)) {
+    throw new FlowGitError('ref-taken', `${ref} does not belong to this snapshot`);
+  }
+  return { sha, full, head };
+}
+
+/**
+ * Снимок копии одним коммитом поверх базы. Ссылка на него уже есть — берём её и копию не читаем. Сначала сохраняются HEAD и
+ * индекс исполнителя, затем все его файлы, и только потом ссылка на снимок; копия и её индекс не меняются. После обрыва
+ * файлы копии сверяются с сохранёнными. Сбой фильтра — ошибка git, ссылки на снимок тогда нет.
+ */
+export async function takeSnapshot(input: SnapshotInput): Promise<SnapshotResult> {
+  const { projectPath, copy, runId, attemptId, number, head, author, date, message, accepted = [] } = input;
+  assertObjectId(copy.base, 'copy base');
+  assertObjectId(head, 'recorded head');
+  if (!Number.isSafeInteger(number) || number < 1 || message.trim() === '') throw new FlowGitError('bad-input', 'A snapshot needs a number and a message');
+  const ref = flowRef(runId, attemptId, String(number));
+  const taken = async (sha: string): Promise<SnapshotResult> => ({ status: 'taken', sha, changed: sha !== copy.base, excluded: await excludedFiles(projectPath, ref, sha) });
+  const known = await readSnapshot(projectPath, ref);
+  if (known !== null) {
+    if (known.head !== head) throw new FlowGitError('ref-taken', `${ref} was taken from another head`);
+    return taken(known.sha);
+  }
+
+  const at = await openCopy(projectPath, copy);
+  const state = await inspectCopy(projectPath, copy);
+  if (state.state !== 'present') throw new FlowGitError('copy-replaced', `${at.dir} changed while it was being read`);
+  const changed = (before: string, after: string): SnapshotResult => ({ status: 'contested', items: [{ kind: 'changed', path: null, before, after }] });
+  if (state.head !== head) {
+    await keepRef(projectPath, `${ref}-head`, head);
+    return changed(head, state.head);
+  }
+  const keptHead = await keepRef(projectPath, `${ref}-head`, head);
+  if (keptHead !== head) return changed(keptHead, head);
+
+  const identity = { GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email,
+    GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
+  const commit = (tree: string, parent: string, body: string): Promise<string> => text(git(projectPath, ['commit-tree', tree, '-p', parent, '-F', '-'], { env: identity, input: body }));
+  const isAccepted = ({ kind, path: where }: Contested): boolean => accepted.some((item) => item.kind === kind && item.path === where);
+
+  const temp = await mkdtemp(path.join(tmpdir(), 'parley-flow-'));
+  try {
+    const file = path.join(temp, 'index');
+    const items: Contested[] = [];
+    if (!state.ownBranch) items.push({ kind: 'branch', path: null });
+    if (!state.fromBase) items.push({ kind: 'history', path: null });
+
+    const index = await copyIndex(at, file);
+    if (index === null) {
+      const unreadable: Contested = { kind: 'index', path: null };
+      if (!isAccepted(unreadable)) return { status: 'contested', items: [...items.filter((item) => !isAccepted(item)), unreadable] };
+      await rm(file, { force: true });
+      await indexGit(at, file)(['read-tree', head]);
+    } else {
+      const staged = await commit(index.tree, head, `Index of ${attemptId}`);
+      const keptIndex = await keepRef(projectPath, `${ref}-index`, staged);
+      if (keptIndex !== staged) return changed(keptIndex, staged);
+    }
+
+    const { tree, full, entries, contested } = await buildTree(at, file, await treeEntries(projectPath, copy.base), temp);
+    items.push(...contested);
+    // Содержимое, которого после снимка не осталось бы нигде, кроме ссылки на индекс.
+    const [names, contents] = [new Set(entries.map((entry) => entry.name)), new Set([...entries, ...await treeEntries(projectPath, head)].map((entry) => entry.oid))];
+    items.push(...(index?.entries ?? []).filter((entry) => !names.has(entry.name) && !contents.has(entry.oid))
+      .map((entry): Contested => ({ kind: 'index-only', path: entry.name })));
+
+    const open = items.filter((item) => !isAccepted(item));
+    if (open.length > 0) return { status: 'contested', items: open };
+    const sha = tree === await treeOf(projectPath, copy.base) ? copy.base : await commit(tree, copy.base, message);
+    const files = await commit(full, copy.base, snapshotRecord(sha));
+    const keptFiles = await keepRef(projectPath, `${ref}-tree`, files);
+    if (keptFiles !== files) return changed(keptFiles, files);
+    const kept = await keepRef(projectPath, ref, sha);
+    if (kept !== sha) throw new FlowGitError('ref-taken', `${ref} was created by someone else`);
+    return taken(sha);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
+/** Правки отслеживаемых файлов Parley, которых нет в снимке `sha`. */
+async function excludedFiles(projectPath: string, ref: string, sha: string): Promise<string[]> {
+  return fields(await git(projectPath, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', sha, `${ref}-tree`]));
+}
+
+// --- Внутренняя голова и выданная ветка ---
+
+export const readFlowHead = (projectPath: string, runId: string): Promise<string | null> => readCommit(projectPath, flowRef(runId, 'head'));
+
+/** Сдвигает голову с `from` на `to`; `from: null` — первый раз. Уже на `to` — готово. `conflict` — третье значение. */
+export async function moveFlowHead(projectPath: string, runId: string, from: string | null, to: string): Promise<{ status: 'moved' } | { status: 'conflict'; current: string | null }> {
+  assertObjectId(to, 'flow head');
+  if (from !== null) assertObjectId(from, 'previous flow head');
+  const ref = flowRef(runId, 'head');
+  const current = await readCommit(projectPath, ref);
+  if (current === to) return { status: 'moved' };
+  if (current !== from) return { status: 'conflict', current };
+  try {
+    await git(projectPath, ['update-ref', ref, to, from ?? '0'.repeat(to.length)]);
+    return { status: 'moved' };
+  } catch (error) {
+    const now = await readCommit(projectPath, ref);
+    if (now === to) return { status: 'moved' };
+    if (now === from) throw error;
+    return { status: 'conflict', current: now };
+  }
+}
+
+/**
+ * Выдаёт человеку новую ветку `flow/<номер>` на проверенном SHA: занятое имя пропускается (`-2`, `-3`), прежние ветки не
+ * двигаются. Ветка с нашим SHA уже есть — это она: повтор после обрыва или круг без изменений. Ветка `flow` не даёт git
+ * создать `flow/…`: тогда имя `flow-<номер>`.
+ */
+export async function issueBranch(projectPath: string, taskNumber: string, sha: string): Promise<string> {
+  assertObjectId(sha, 'result');
+  if (!/^b-\d{3,}$/.test(taskNumber)) throw new FlowGitError('bad-input', `Invalid task number: ${JSON.stringify(taskNumber)}`);
+  const separator = await readCommit(projectPath, 'refs/heads/flow') === null ? '/' : '-';
+  const taken = (await text(git(projectPath, ['for-each-ref', '--format=%(refname)', 'refs/heads/']))).split('\n');
+  for (let n = 1; ; n += 1) {
+    const branch = `flow${separator}${taskNumber}${n === 1 ? '' : `-${n}`}`;
+    const ref = `refs/heads/${branch}`;
+    // Ветка `flow/b-001/…` занимает и имя `flow/b-001`.
+    if (taken.some((name) => name.startsWith(`${ref}/`))) continue;
+    if (await keepRef(projectPath, ref, sha) === sha) return branch;
+  }
+}
+
+// --- Артефакты ---
+
+export interface ArtifactInput { path: string; sha256: string }
+export interface ArtifactsResult {
+  /** `file` — имя в папке артефактов. */
+  stored: (ArtifactInput & { file: string })[];
+  failed: (ArtifactInput & { reason: 'outside' | 'missing' | 'changed' })[];
+}
+
+const hashFile = async (file: string): Promise<string> => {
+  const hash = createHash('sha256');
+  await pipeline(createReadStream(file), hash);
+  return hash.digest('hex');
+};
+
+/**
+ * Копирует артефакты сдачи из копии в `directory`. Имя файла — его хэш, поэтому повтор докопирует только недостающие. Корень
+ * копии сверяется перед чтением: на его месте могла оказаться ссылка наружу.
+ */
+export async function saveArtifacts(projectPath: string, copy: WorktreeInfo, directory: string, artifacts: readonly ArtifactInput[]): Promise<ArtifactsResult> {
+  const result: ArtifactsResult = { stored: [], failed: [] };
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  for (const artifact of artifacts) {
+    const { path: name, sha256 } = artifact;
+    const fail = (reason: ArtifactsResult['failed'][number]['reason']): void => { result.failed.push({ ...artifact, reason }); };
+    if (!/^[0-9a-f]{64}$/.test(sha256)) throw new FlowGitError('bad-input', `Invalid artifact hash: ${JSON.stringify(sha256)}`);
+    const target = path.join(directory, sha256);
+    if (await hashFile(target).then((hash) => hash === sha256, () => false)) {
+      result.stored.push({ ...artifact, file: sha256 });
+      continue;
+    }
+    let source: string;
+    try {
+      const root = await realpath((await openCopy(projectPath, copy)).dir);
+      source = await realpath(path.resolve(root, name));
+      const inside = path.relative(root, source);
+      if (inside === '' || inside.split(path.sep)[0] === '..' || path.isAbsolute(inside) || inside.split(path.sep).includes('.git')) { fail('outside'); continue; }
+      if (!(await stat(source)).isFile()) { fail('missing'); continue; }
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+      fail('missing');
+      continue;
+    }
+    const partial = `${target}.${randomUUID()}`;
+    try {
+      await copyFile(source, partial);
+      if (await hashFile(partial) !== sha256) { fail('changed'); continue; }
+      await rename(partial, target);
+      result.stored.push({ ...artifact, file: sha256 });
+    } finally {
+      await rm(partial, { force: true });
+    }
+  }
+  return result;
+}
+
+// --- Уборка ---
+
+export type RemoveFlowCopyResult =
+  /** `branchDeleted: false` — ветка копии сдвинута или открыта в другой рабочей копии, поэтому осталась. */
+  | { removed: true; branchDeleted: boolean }
+  /** На месте копии не она: другой git-каталог или другая ветка. */
+  | { removed: false; reason: 'replaced' }
+  /** Папки нет, а git её помнит: диск мог быть отключён. */
+  | { removed: false; reason: 'missing' }
+  | { removed: false; reason: 'changed'; changed: ('head' | 'index' | 'files')[] }
+  /** Снимок не взял правки этих файлов Parley: решает человек. */
+  | { removed: false; reason: 'excluded'; files: string[] }
+  | { removed: false; reason: 'refused'; detail: string };
+
+/** Рабочие копии проекта, которые помнит git: их папки и ветки. */
+async function listCopies(projectPath: string): Promise<{ path: string; branchRef: string | null }[]> {
+  const out = (await git(projectPath, ['worktree', 'list', '--porcelain', '-z'])).toString('utf8');
+  return out.split('\0\0').filter((entry) => entry !== '').map((entry) => {
+    const value = (name: string): string | null => entry.split('\0').find((line) => line.startsWith(`${name} `))?.slice(name.length + 1) ?? null;
+    return { path: value('worktree')!, branchRef: value('branch') };
+  });
+}
+
+/**
+ * Убирает копию с её веткой. Копию разработки (`snapshot` — последний снимок) — только если HEAD, индекс и файлы те же, что
+ * в снимке: незакоммиченное тогда уже сохранено. `discardExcluded` — человек решил, что исключённые из снимка правки файлов
+ * Parley не нужны. `snapshot: null` — одноразовая проверочная копия: незакоммиченное в ней не нужно, но стоять она обязана на
+ * своей базе. Папку уже убрали — доубирает ветку.
+ */
+export async function removeFlowCopy(
+  projectPath: string, copy: WorktreeInfo,
+  snapshot: (Pick<SnapshotInput, 'runId' | 'attemptId' | 'number'> & { discardExcluded?: boolean }) | null,
+): Promise<RemoveFlowCopyResult> {
+  assertObjectId(copy.base, 'copy base');
+  const ref = snapshot && flowRef(snapshot.runId, snapshot.attemptId, String(snapshot.number));
+  const saved = ref === null ? null : await readSnapshot(projectPath, ref);
+  const tip = ref === null ? copy.base : saved?.head;
+  const state = await inspectCopy(projectPath, copy);
+  if (state.state === 'replaced' || (state.state === 'present' && !state.ownBranch)) return { removed: false, reason: 'replaced' };
+  if (state.state === 'present') {
+    // Снимка ещё нет: в копии единственный экземпляр работы.
+    if (ref !== null && saved === null) return { removed: false, reason: 'changed', changed: ['files'] };
+    const changed: ('head' | 'index' | 'files')[] = state.head === tip ? [] : ['head'];
+    if (ref !== null && saved !== null) changed.push(...await changedSince(projectPath, copy, ref, saved.full));
+    if (changed.length > 0) return { removed: false, reason: 'changed', changed };
+    const excluded = ref === null ? [] : await excludedFiles(projectPath, ref, ref);
+    if (excluded.length > 0 && snapshot?.discardExcluded !== true) return { removed: false, reason: 'excluded', files: excluded };
+    try {
+      await git(projectPath, ['worktree', 'remove', '--force', '--', copy.path]);
+    } catch (error) {
+      return { removed: false, reason: 'refused', detail: String((error as { stderr?: unknown }).stderr ?? error).trim() };
+    }
+  }
+  const copies = await listCopies(projectPath);
+  const dir = path.resolve(projectPath, copy.path);
+  // Git хранит путь без ссылок, а самой папки уже нет: разбираем её родителя.
+  const real = path.join(await realpath(path.dirname(dir)).catch(() => path.dirname(dir)), path.basename(dir));
+  if (copies.some((one) => one.path === dir || one.path === real)) return { removed: false, reason: 'missing' };
+  const branchRef = `refs/heads/${copy.branch}`;
+  const current = await readCommit(projectPath, branchRef);
+  if (current === null) return { removed: true, branchDeleted: true };
+  if (current !== tip || copies.some((one) => one.branchRef === branchRef)) return { removed: true, branchDeleted: false };
+  await git(projectPath, ['update-ref', '-d', branchRef, current]);
+  return { removed: true, branchDeleted: true };
+}
+
+/** Что изменилось в индексе и файлах копии после снимка; `saved` — коммит `-tree`. */
+async function changedSince(projectPath: string, copy: WorktreeInfo, ref: string, saved: string): Promise<('index' | 'files')[]> {
+  const changed: ('index' | 'files')[] = [];
+  const savedIndex = await readCommit(projectPath, `${ref}-index`);
+  const at = await openCopy(projectPath, copy);
+  const temp = await mkdtemp(path.join(tmpdir(), 'parley-flow-'));
+  try {
+    const index = await copyIndex(at, path.join(temp, 'index'));
+    if (index === null || savedIndex === null || index.tree !== await treeOf(projectPath, savedIndex)) changed.push('index');
+    // Чистый индекс из снимка: пометки агента на файлах сюда не попадают.
+    const file = path.join(temp, 'snapshot');
+    await indexGit(at, file)(['read-tree', saved]);
+    const { full, contested } = await buildTree(at, file, await treeEntries(projectPath, copy.base), temp);
+    if (contested.length > 0 || full !== await treeOf(projectPath, saved)) changed.push('files');
+    return changed;
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}

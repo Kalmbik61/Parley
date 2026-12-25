@@ -332,7 +332,8 @@ describe('диспетчер: запись own (задача 11.4)', () => {
     expect(w.store.get(row.id)).toMatchObject({ state: 'done', reason: null, branch: 'agent/b-012-1', filesChanged: 1 });
     expect(await w.git('ls-tree', '-r', '--name-only', 'refs/heads/agent/b-012-1')).toBe('README.md\nfix.txt');
     expect(w.card().state).toBe('review');
-    expect(await exists(path.join(w.copies, row.id))).toBe(false);
+    // Итог пишется раньше, чем удаляется копия, а захват идёт из события, которого тест не ждёт.
+    await vi.waitFor(async () => expect(await exists(path.join(w.copies, row.id))).toBe(false));
   });
 
   it('need, который тик видит в активности (событие пропущено), тоже останавливает запись', async () => {

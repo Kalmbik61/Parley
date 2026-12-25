@@ -930,7 +930,7 @@ export type { KimiPermissionMode, SessionRole } from './work/types.js';
 // Shared project domain. Runtime workPaths continue to use their original local project path.
 export { resolveMainCheckout, resolveSharedProjectContext } from './work/project-context.js';
 export type { SharedProjectContext, ProjectContextOptions } from './work/project-context.js';
-export { sharedProjectPaths, SharedStateError, inspectSharedIgnore, prepareSharedIgnore, withSharedProjectLock, readSharedFile, writeSharedFile, MAP_SNAPSHOT_LIMIT } from './work/store.js';
+export { sharedProjectPaths, SharedStateError, inspectSharedIgnore, prepareSharedIgnore, withSharedProjectLock, readSharedFile, readTransaction, writeSharedFile, MAP_SNAPSHOT_LIMIT } from './work/store.js';
 export type { BacklogFileChoice, SharedProjectPaths, SharedDiagnostic, SharedWriteOptions, SharedStateErrorCode, SharedFileSnapshot } from './work/store.js';
 export { parseBacklog, readBacklog, addBacklogItem, updateBacklogItem, removeBacklogItem, takeBacklogItem, completeBacklogItem } from './work/backlog.js';
 export type { BacklogItem, BacklogDocument, BacklogInput, BacklogPatch, BacklogWriteResult, BacklogSuggestion, SuggestionKind } from './work/backlog.js';
@@ -940,7 +940,7 @@ export { boardInboxPath, ensureBoardInbox, readBoardItems, boardTake, boardMove,
 export type { BoardSkipReason } from './work/board.js';
 export { listBacklogSuggestions, suggestBacklog, acceptBacklogSuggestion, dismissBacklogSuggestion } from './work/backlog-suggestions.js';
 export type { BacklogSuggestionInput, BacklogSuggestionResult, SuggestionOptions } from './work/backlog-suggestions.js';
-export { readProjectPreferences, setBacklogFile, setBacklogRule } from './work/project-preferences.js';
+export { readProjectPreferences, setBacklogFile, setBacklogRule, setStoredBacklogRule } from './work/project-preferences.js';
 export type { BacklogRule, ProjectPreferences } from './work/project-preferences.js';
 
 export { PLAN_ITEM_MAX, PLAN_TEXT_MAX, PLAN_SUBMISSIONS_MAX, PLAN_OLD_EVIDENCE_MAX, PlanConflictError, validateAutonomousDraft, activeRoomPlan, planItemSatisfied, planItemsComplete, cancelRoomPlan, reconcileRoomPlans, savePlanCheckpoint, setRoomMode, submitPlanItem, updatePlanItem, verifyPlanItem } from './work/plans.js';
@@ -1211,14 +1211,43 @@ export {
 } from './work/session-link-store.js';
 export type { ShareLink, LinkTarget, LinkPerson, LinkRights, LinkMessage, LinkMessageState, LinkErrorCode } from './work/session-link-store.js';
 export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissionProof, GuestAuthor, GuestMessageInput, GuestMessage, GuestQueueState, GuestAttachment, GuestResult } from './work/guest-store.js';
-export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
-export type { TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
-export { dbTaskProject, readTaskBacklog } from './work/task-backlog-view.js';
+export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, readSubmittedAt, readTaskEvents, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
+export type { TaskEvent, TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
+export { suggestTask } from './work/task-agent-commands.js';
+export { dbTaskProject, dismissTaskSuggestion, readTaskBacklog, taskBacklogSignal } from './work/task-backlog-view.js';
 export type { TaskBacklog } from './work/task-backlog-view.js';
-export { TaskStoreError, knownTaskProject, openTaskProject, readTask, readTaskList, readTaskProject } from './work/task-store.js';
-export type { TaskList, TaskProject, TaskStoreErrorCode } from './work/task-store.js';
-export { TASK_HUMAN, acceptTaskSuggestion, createTask, orderTask, removeTask, runTaskCommand, transferTask, updateTask } from './work/task-commands.js';
-export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskPatch, TaskResult, TaskSuggestionResult } from './work/task-commands.js';
+export { TaskStoreError, knownTaskProject, openTaskProject, readLastRun, readOpenRun, readRun, readTask, readTaskByNumber, readTaskList, readTaskProject } from './work/task-store.js';
+export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/task-store.js';
+export {
+  FLOW_ATTEMPT_STAGES, FLOW_ATTEMPT_STATES, FLOW_AUTHORS, FLOW_CONTESTED_KINDS, FLOW_DECISION_KINDS, FLOW_PAUSE_REASONS, FLOW_PERMISSION_MODES, FLOW_ROUTES, FLOW_PROPOSAL_STATES, FLOW_RUN_STATES, FLOW_STAGES, FLOW_VERDICTS,
+  FLOW_WAIT_REASONS, FlowDataError, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions,
+  readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
+} from './work/flow-store.js';
+export type {
+  FlowAttempt, FlowAttemptInput, FlowAttemptStage, FlowAttemptState, FlowCheck, FlowContested, FlowDecisionKind, FlowEvidence, FlowPermissionMode, FlowRoute, FlowWait, FlowCriterion, FlowDecision, FlowProposal, FlowProposalContent,
+  FlowProposalState, FlowQuestion, FlowResult, FlowReviewOutput, FlowRun, FlowStage, FlowStagePlan, FlowVerdict, FlowWaitReason,
+} from './work/flow-store.js';
+export {
+  FLOW_FAIL_LIMIT, FLOW_REWORK_LIMIT, FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition,
+  flowRunTransition, flowStuck, nextFlowLaunch, nextFlowStep,
+} from './work/flow-rules.js';
+export type {
+  FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowQueueItem, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,
+  FlowStep, FlowStepInput, FlowStuck,
+} from './work/flow-rules.js';
+export { FLOW_ROLE_DRAFTS, FLOW_TITLE_MAX, buildFlowBrief, parseFlowSubmission } from './work/flow-brief.js';
+export type { FlowBriefInput, FlowCheckInput, FlowSubmission, FlowSubmissionInput } from './work/flow-brief.js';
+export {
+  TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, moveTask, orderTask, previewTaskMove, readTaskMoveStates,
+  releaseEndedRuns, releaseTask, removeTask, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, updateTask,
+} from './work/task-commands.js';
+export { deliverTaskLetters } from './work/task-letters.js';
+export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
+export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';
+export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';
+export { cancelTaskExport, prepareTaskExport, runTaskExport, taskStoreMarker } from './work/task-export.js';
+export type { TaskExportOptions, TaskExportPlan, TaskExportResult, TaskExportStep } from './work/task-export.js';
+export type { TaskTransferProblem, TaskTransferProblemCode } from './work/task-transfers.js';
 export { TASK_PRIORITIES, newTask } from './work/task-model.js';
 export type { NewTaskInput, Task, TaskCloseKind, TaskColumn, TaskPriority } from './work/task-model.js';
 export { TASK_POSITION_GAP, decideTaskMove, placeTask } from './work/task-move.js';

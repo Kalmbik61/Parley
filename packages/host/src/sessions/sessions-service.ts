@@ -139,6 +139,7 @@ import {
   SpawnBudgetError,
   readMap,
   recentCreations,
+  releaseEndedRuns,
   reserveAttempt,
   roomOfSession,
   ResourceDeniedError,
@@ -156,6 +157,7 @@ import {
   transitionSession,
   trustKey,
   updateMap,
+  workDb,
   workPaths,
   writeBrief,
   writeLettersAsync,
@@ -254,6 +256,8 @@ export interface CreateSessionInput {
   agent?: string;
   /** Своя рабочая копия git — план пишется сразу, каталог заводит `launch()` (спека 8.1). */
   worktree?: boolean;
+  /** Точный коммит, от которого отвести worktree, вместо текущей ветки проекта. Только для движка и доски. */
+  worktreeBase?: string;
   workspace?: WorkSession['workspace'];
   /**
    * Модель и усилие из диалога запуска (дизайн комнат, 3.2; спека нормалайзера, 5.3). Пару проверяет
@@ -2593,8 +2597,8 @@ export function createSessionsService(
    * брифа свою ветку и базу (fix-guide, п. 3). Быстрой сессии `new` бриф не
    * пишется вовсе — ей и заводить его незачем.
    */
-  async function attachWorktreePlan(ref: SessionRef, brief: boolean): Promise<void> {
-    const base = await baseBranchOf(ref.projectPath);
+  async function attachWorktreePlan(ref: SessionRef, brief: boolean, exactBase?: string): Promise<void> {
+    const base = exactBase ?? await baseBranchOf(ref.projectPath);
     const { config } = await loadConfig();
     const updated = await updateMap(ref.projectPath, ref.workId, (map) => {
       const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
@@ -2672,6 +2676,7 @@ export function createSessionsService(
     const board = input.launchBy !== undefined;
     // Копию назначает движок или доска (агенту `own`, проверка ниже, когда известны роль и провайдер); worktree с ней — никогда.
     if (input.workspace !== undefined && ((input.requestedBy !== ENGINE && !board) || worktree === true || !input.workspace || !['clone', 'artifacts'].includes(input.workspace.kind) || !path.isAbsolute(input.workspace.path) || input.workspace.kind === 'clone' && (!input.workspace.branch || !input.workspace.sha))) throw new HostError('bad_request', hostText('engineAssignWorkspace'));
+    if (input.worktreeBase !== undefined && ((input.requestedBy !== ENGINE && !board) || worktree !== true || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(input.worktreeBase))) throw new HostError('bad_request', hostText('engineAssignWorkspace'));
     if (board && (input.launchBy !== 'board' || input.requestedBy !== undefined || input.swarm !== undefined)) throw new HostError('bad_request', hostText('boardLaunchNoRequester'));
     if (input.deferLaunch && input.requestedBy !== ENGINE && !board) throw new HostError('bad_request', hostText('engineDeferLaunch'));
     if ((input.requestedBy !== undefined || board) && (workId === null || !task.trim())) throw new HostError('bad_request', hostText('agentSessionNeedsTask'));
@@ -2834,7 +2839,7 @@ export function createSessionsService(
       }, trialProtocol));
       logged.sessionId = sessionId;
       const ref = { projectPath, workId, sessionId };
-      if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, true));
+      if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, true, input.worktreeBase));
       if (input.deferLaunch) return ref;
       const created = await timer.step('launch', () => createInteractive(ref, 'launch', choice));
       // Согласие пропало между проверкой и запуском (отозвано) или запуск встал в очередь машины: резерв, взятый при
@@ -3764,6 +3769,11 @@ export function createSessionsService(
     }
   }
 
+  /** Закрытая сессия больше не держит задачи. Сбой не отменяет закрытие: то же повторит тик диспетчера. */
+  const freeTasks = (): Promise<void> => releaseEndedRuns(workDb()).catch((error: unknown) => {
+    host.log.warn('releasing the tasks of closed sessions failed', { error: String(error) });
+  });
+
   async function close(ref: SessionRef, by?: 'human'): Promise<void> {
     const current = (await readMap(ref.projectPath, ref.workId)).sessions.find(s => s.id === ref.sessionId);
     const guest = findGuestSession(ref);
@@ -3788,6 +3798,7 @@ export function createSessionsService(
         if (session.lifecycle !== 'closed') transitionSession(map, ref.sessionId, 'closed');
       });
       kimiClaims.delete(key);
+      await freeTasks();
     } finally {
       closing.delete(key);
       if (guestCloseToken) guestStore!.releaseOperation(guestCloseToken);
@@ -3828,6 +3839,7 @@ export function createSessionsService(
       throw error;
     });
     kimiClaims.delete(refKey(ref));
+    await freeTasks();
     if (check) await checkGit(ref);
     gitWriteGrants.delete(refKey(ref));
   }
