@@ -11,6 +11,7 @@
  */
 
 import { resolveAutonomousProposal } from './autonomous-engine.js';
+import { planCards } from './plan-effects.js';
 import {
   addMember,
   addRecipeRoom,
@@ -235,12 +236,18 @@ export async function resolveRoomProposal(input: Params<'rooms.resolveProposal'>
   const { projectPath, workId, roomId, proposalId, action, note, rev, planId, planRev } = input;
   assertWork(projectPath, workId);
   let messageId = '';
+  const reserveCards = action === 'accept' ? await planCards(projectPath, workId) : undefined;
   await updateMap(projectPath, workId, (map, letters) => {
     try {
       const completion = map.rooms.find(row => row.id === roomId)?.proposal;
+      const accepting = completion?.plan?.id;
+      const revision = () => map.plans?.find(row => row.id === accepting)?.rev;
+      const before = revision();
       messageId = resolveAutonomousProposal(map, letters, roomId, proposalId, action, { note, rev, ...(planId === undefined ? {} : { planId }), ...(planRev === undefined ? {} : { planRev }) });
       if (action === 'return' && completion?.kind === 'completion')
         capturePlanNotice(map, letters, roomId, 'completion-returned', messageId, completion.planId);
+      // Устаревшую поправку приём возвращает на доработку: ревизия прежняя, и набор карточек тоже.
+      if (accepting !== undefined && revision() !== before) reserveCards?.(map, accepting);
       reservePlanEffects(map, letters);
     } catch (error) {
       throw asHostError(error);
