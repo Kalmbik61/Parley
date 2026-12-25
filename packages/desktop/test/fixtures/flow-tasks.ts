@@ -5,6 +5,8 @@ import type { DispatchView, TaskEventView, TaskEvents, TaskMethodName, TaskMetho
 import type { WindowWorkEntry } from '@parley/core';
 import type { FlowBridge } from '../../src/renderer/flow/task-store.js';
 import type { FlowTask } from '../../src/renderer/flow/task-model.js';
+import type { NeedsYouItem } from '../../src/renderer/flow/NeedsYou.js';
+import type { ChangedRow } from '../../src/renderer/flow/Changed.js';
 import { makeRoom, makeSession, makeWork } from '../../src/renderer/test-utils/work-fixtures.js';
 
 export const FLOW_PROJECT = '/fixture/shop';
@@ -134,4 +136,29 @@ export function createFlowFixtureBridge(initial: readonly FlowTask[]): FlowFixtu
       } as TaskMethodResults[M];
     },
   };
+}
+
+/** Выдуманные строки «Ждёт вас» и «Изменилось» (8.1б): по одной на вид, в порядке хоста. */
+export function makeNeedsYou(now = new Date('2026-12-26T12:00:00.000Z')): NeedsYouItem[] {
+  const ago = (minutes: number): string => new Date(now.getTime() - minutes * 60_000).toISOString();
+  const row = (n: number, kind: NeedsYouItem['kind'], title: string, patch: Partial<NeedsYouItem> = {}): NeedsYouItem =>
+    ({ cause: `${kind}-${n}`, kind, taskId: `task-${n}`, number: `P-${n}`, title, who: 'Checkout team', at: ago(n * 7), ...patch });
+  return [
+    row(1, 'question', 'Keep the basket after sign-out', { text: 'Should a guest basket survive sign-out?', options: ['Keep it', 'Clear it'], session: true }),
+    row(2, 'proposal', 'Faster search results', { text: 'Will change the project in a separate copy. 3 criteria, 2 stages. Nothing runs yet.' }),
+    row(3, 'stop', 'Export orders to a spreadsheet', { who: 'Claude', text: 'The vendor returned an error. The work done so far is kept.', session: true }),
+    row(4, 'result', 'Show delivery dates in the basket', { text: 'Dates are shown for every item. 3 of 3 criteria pass.', session: true }),
+    row(5, 'findings', 'Why the payment page is slow', { who: 'Codex', text: 'Most of the time goes into two requests that repeat on every keystroke.' }),
+    row(6, 'due', 'Renew the certificate', { who: undefined, at: undefined, dueDate: '2026-12-22' }),
+  ];
+}
+
+export function makeChanged(now = new Date('2026-12-26T12:00:00.000Z')): ChangedRow[] {
+  const event = (seq: number, patch: Partial<TaskEventView>): TaskEventView => ({
+    seq, actor: 'agent', kind: 'column', at: new Date(now.getTime() - (20 - seq) * 60_000).toISOString(), taskId: 'task-7', fromColumn: null, toColumn: null, runId: null, round: null, data: null, ...patch,
+  });
+  return [{ taskId: 'task-7', number: 'P-7', title: 'Remember the chosen currency', events: [
+    event(11, { kind: 'assigned', data: { taken: 'room:checkout' } }),
+    event(12, { fromColumn: 'backlog', toColumn: 'in-progress' }),
+  ] }];
 }
