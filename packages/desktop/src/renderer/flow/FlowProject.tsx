@@ -17,6 +17,7 @@ import { useBoardStore } from '../board/board-store.js';
 import { columnRule } from '../board/column-rule.js';
 import { SuggestedStrip } from '../board/SuggestedStrip.js';
 import { Settings } from 'lucide-react';
+import { toast } from 'sonner';
 import { useHostSupports } from '../lib/capabilities.js';
 import { Button } from '../ui/button.js';
 import { FlowSettings } from './FlowSettings.js';
@@ -128,10 +129,20 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
     });
     if (request.who !== 'team') return;
     // Задача уже есть; повтор тем же ключом не создаст вторую и снова отдаст запрос команде.
-    await writer.call('tasks.flow.request' as never, {
-      projectId: created.task.projectId, commandId: `${request.commandId}:team`, taskId: created.task.id, version: created.task.version,
-      intake: { criteria, wishes: request.wishes ?? '', created: true },
-    } as never);
+    const ask = async (commandId: string): Promise<void> => {
+      try {
+        const version = store.getState().tasks.find(task => task.id === created.task.id)?.version ?? created.task.version;
+        await writer.call('tasks.flow.request' as never, {
+          projectId: created.task.projectId, commandId, taskId: created.task.id, version, intake: { criteria, wishes: request.wishes ?? '', created: true },
+        } as never);
+      } catch (error) {
+        // Задача уже на доске: форма закрывается, чтобы вторая не появилась, а причину и повтор даёт сообщение.
+        toast.error(S.flow.newTask.teamRefused(created.task.number, decodeIpcError(error).message), {
+          duration: Infinity, action: { label: S.flow.newTask.askTeamAgain, onClick: () => { void ask(crypto.randomUUID()); } },
+        });
+      }
+    };
+    await ask(`${request.commandId}:team`);
   };
   // «A team» включается, когда хост говорит, что движок готов.
   const [teamReason, setTeamReason] = useState<string | undefined>(S.flow.newTask.engineNotReady);

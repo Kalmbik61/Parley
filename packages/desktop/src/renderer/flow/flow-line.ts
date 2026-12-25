@@ -6,7 +6,7 @@ import type { FlowTask } from './task-model.js';
 export function flowLine({ execution: { flow, proposal } }: FlowTask): string {
   const F = S.flow.team;
   if (flow === undefined || flow.state === 'released') {
-    return proposal === undefined ? '' : proposal.state === 'parsing' ? F.parsing : F.ready;
+    return proposal === undefined ? '' : proposal.asks === true ? F.reason.question : proposal.state === 'parsing' ? F.parsing : F.ready;
   }
   // Причина ожидания точнее состояния; работающему без очереди добавить нечего.
   const tail = flow.waitReason !== null ? F.reason[flow.waitReason]

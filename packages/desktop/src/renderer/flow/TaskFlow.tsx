@@ -81,7 +81,7 @@ const FlowButton = ({ pending, className = '', ...props }: ComponentProps<typeof
   <Button type="button" size="sm" variant="outline" aria-disabled={pending || undefined} className={`aria-disabled:opacity-50 ${className}`} {...props} />;
 
 /** Поле с отправкой: ответ, подсказка, замечание, критерий. Набранное стирается только после удачной записи. */
-function Send({ label, button, options = [], initial = '', pending, onSend, onCancel }: {
+export function Send({ label, button, options = [], initial = '', pending, onSend, onCancel }: {
   label: string; button: string; options?: readonly string[]; initial?: string; pending: boolean;
   onSend(text: string): Promise<boolean>; onCancel?: (() => void) | undefined;
 }): JSX.Element {
