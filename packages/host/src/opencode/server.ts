@@ -71,6 +71,8 @@ export interface OpencodeStartRequest {
   env: Record<string, string | undefined>;
   /** The server-only config environment of the launch plan (`LaunchPlan.opencodeServer.env`). */
   serverEnv: Record<string, string>;
+  /** Checks the working folder right before the spawn; a throw means no process. */
+  verifyCwd?: (cwd: string) => void;
 }
 
 /** Runs `ps` (or a spy in tests): the only process query of this module. */
@@ -236,6 +238,7 @@ export function createOpencodeSupervisor(options: OpencodeSupervisorOptions): Op
 
   /** One start attempt: the lifeline, the listening line, then `/api/info` with the password. */
   async function attempt(ref: SessionRef, request: OpencodeStartRequest, password: string): Promise<Live> {
+    request.verifyCwd?.(request.cwd);
     const child = spawn(lifeline.command, [
       ...lifeline.args, String(graceMs), request.binary, 'serve', '--hostname', '127.0.0.1', '--port', '0',
     ], {

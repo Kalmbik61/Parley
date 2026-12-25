@@ -12,7 +12,7 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, lstatSync, readFileSync, statSync } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -153,6 +153,24 @@ export type FlowCopyState =
   | { state: 'replaced' }
   /** `ownBranch` — HEAD на ветке копии, `fromBase` — происходит от её базы. */
   | { state: 'present'; head: string; ownBranch: boolean; fromBase: boolean };
+
+/**
+ * Закрепляет папку копии: возвращает сверку, которую зовут вплотную к созданию процесса. Она синхронная, чтобы между ней и
+ * запуском ничего не успело случиться, и смотрит на ту папку, в которой процесс действительно начнёт работу.
+ */
+export async function pinCopy(projectPath: string, copy: WorktreeInfo): Promise<(cwd: string) => boolean> {
+  const { dir, gitDir } = await openCopy(projectPath, copy);
+  const identity = (): string => JSON.stringify([dir, gitDir].map((at) => { const { dev, ino } = lstatSync(at, { bigint: true }); return `${dev}:${ino}`; }).concat(readFileSync(path.join(dir, '.git'), 'utf8')));
+  const pinned = identity();
+  return (cwd) => {
+    try {
+      const [own, actual] = [lstatSync(dir, { bigint: true }), statSync(cwd, { bigint: true })];
+      return own.isDirectory() && own.dev === actual.dev && own.ino === actual.ino && identity() === pinned;
+    } catch {
+      return false;
+    }
+  };
+}
 
 /** Что лежит на месте копии. Сразу после создания `head` обязан совпасть с базой: это сверяет вызывающий. */
 export async function inspectCopy(projectPath: string, copy: WorktreeInfo): Promise<FlowCopyState> {
