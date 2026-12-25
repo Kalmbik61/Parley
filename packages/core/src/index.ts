@@ -1213,6 +1213,8 @@ export type { ShareLink, LinkTarget, LinkPerson, LinkRights, LinkMessage, LinkMe
 export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissionProof, GuestAuthor, GuestMessageInput, GuestMessage, GuestQueueState, GuestAttachment, GuestResult } from './work/guest-store.js';
 export { appendTaskEvent, bindTaskNumber, ensureTaskProject, taskJournalGaps, taskProjectPath } from './work/task-events.js';
 export type { TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
+export { TaskStoreError, knownTaskProject, openTaskProject, readTask, readTaskList, readTaskProject } from './work/task-store.js';
+export type { TaskList, TaskProject, TaskStoreErrorCode } from './work/task-store.js';
 export { TASK_PRIORITIES, newTask } from './work/task-model.js';
 export type { NewTaskInput, Task, TaskCloseKind, TaskColumn, TaskPriority } from './work/task-model.js';
 export { TASK_POSITION_GAP, decideTaskMove, placeTask } from './work/task-move.js';

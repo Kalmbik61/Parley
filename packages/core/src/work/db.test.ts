@@ -74,7 +74,7 @@ describe('workDb', () => {
 
   it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(32);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(33);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -1100,4 +1100,33 @@ it('шаг 31 ставит признак общего браузера живы
     expect(triggers(db)).toEqual(triggers(fresh));
     expect(triggers(db).map(row => row['name'])).toContain('session_link_browser_change');
   } finally { db.close(); fresh.close(); }
+});
+
+it('шаг 33 с версии 31 и 32: таблицы задач совпадают с новой базой, проекты остаются в файлах, повтор шага безопасен', () => {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const schema = (db: InstanceType<typeof DatabaseSync>) => db.prepare("SELECT name, sql FROM sqlite_master WHERE name LIKE 'task%' ORDER BY name").all();
+  const fresh = new DatabaseSync(':memory:');
+  try {
+    runMigrations(fresh);
+    for (const from of [31, 32]) {
+      const db = new DatabaseSync(':memory:');
+      try {
+        runMigrations(db, MIGRATIONS.filter(step => step.version <= from));
+        db.exec(`INSERT INTO works(project_path,id,title,status,updated_at,work_json,extra_json) VALUES('/synthetic','w-01','Test','active','','{}','{}')`);
+        if (from === 32) db.exec(`INSERT INTO task_projects(id,path,created_at,journal_seq) VALUES('p-1','/synthetic','',4);
+          INSERT INTO task_numbers(project_id,number,task_id) VALUES('p-1','b-007','t-7');`);
+        runMigrations(db);
+        db.exec('PRAGMA user_version = 32');
+        runMigrations(db);
+
+        expect(schema(db)).toEqual(schema(fresh));
+        expect(db.prepare('PRAGMA user_version').get()!['user_version']).toBe(WORK_DB_SCHEMA_VERSION);
+        expect(db.prepare('SELECT title FROM works').all()).toEqual([{ title: 'Test' }]);
+        expect(db.prepare('SELECT id, mode, kind, generation, journal_seq FROM task_projects').all())
+          .toEqual(from === 32 ? [{ id: 'p-1', mode: 'files', kind: 'project', generation: 0, journal_seq: 4 }] : []);
+        expect(db.prepare('SELECT number, task_id, moved_to FROM task_numbers').all())
+          .toEqual(from === 32 ? [{ number: 'b-007', task_id: 't-7', moved_to: null }] : []);
+      } finally { db.close(); }
+    }
+  } finally { fresh.close(); }
 });
