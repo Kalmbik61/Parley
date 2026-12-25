@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BacklogSuggestion, SuggestionKind } from './backlog.js';
 import type { BoardItem } from './board-meta.js';
+import { readSubmittedAt } from './task-events.js';
 import { sql } from './sql-statements.js';
 import { readTransaction } from './store.js';
 import { knownTaskProject, readTaskList, type TaskProject } from './task-store.js';
@@ -25,21 +26,22 @@ export interface TaskBacklog {
 }
 
 // `taken` появится вместе с резервом исполнения (5.3г.1): до него назначения в базе нет.
-const itemOf = (task: Task): BoardItem => ({
+const itemOf = (task: Task, submittedAt: string | undefined): BoardItem => ({
   id: task.number, title: task.title, details: task.description, checked: task.column === 'done', section: task.section,
   state: task.column,
   ...(task.author === null ? {} : { by: task.author }),
   ...(task.closed === null ? {} : { done: task.closed.at.slice(0, 10) }),
   ...(task.createdAt === null ? {} : { created: task.createdAt }),
-  ...(task.column === 'review' ? { review: task.updatedAt } : {}),
+  ...(submittedAt === undefined ? {} : { review: submittedAt }),
 });
 
 /** Карточки по номерам (в файле новые тоже дописывались в конец) и ждущие предложения, с одного снимка базы. */
 export function readTaskBacklog(db: DatabaseSync, projectId: string): TaskBacklog {
   return readTransaction(db, () => {
+    const submitted = readSubmittedAt(db, projectId);
     const items = readTaskList(db, projectId).tasks
       .sort((a, b) => Number(a.number.slice(2)) - Number(b.number.slice(2)))
-      .map(itemOf);
+      .map((task) => itemOf(task, submitted.get(task.id)));
     const suggestions = sql(db, "SELECT * FROM task_suggestions WHERE project_id = ? AND status = 'pending' ORDER BY created_at, id")
       .all(projectId).map((row): BacklogSuggestion => ({
         id: String(row['id']), kind: row['kind'] as SuggestionKind, title: String(row['title']), details: String(row['details']),

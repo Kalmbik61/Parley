@@ -21,7 +21,7 @@ import { sql } from './sql-statements.js';
 import { MISSING_SHARED_VERSION, SharedStateError, readSharedFile, sharedProjectPaths, viewMap, withBacklogChoice, writeLocked } from './store.js';
 import type { SharedFileSnapshot, SharedProjectPaths } from './store.js';
 import { TASK_SYSTEM } from './task-commands.js';
-import { appendTaskEvent, taskProjectPath } from './task-events.js';
+import { appendTaskEvent, readSubmittedAt, taskProjectPath } from './task-events.js';
 import { newTask, type Task, type TaskColumn } from './task-model.js';
 import { TASK_POSITION_GAP } from './task-move.js';
 import { renderTaskFiles } from './task-files.js';
@@ -42,7 +42,11 @@ export type TaskImportResult =
   | { state: 'active'; importId: string };
 
 interface PreparedOwner { ref: string; workPath: string; kind: 'session' | 'room'; live: boolean; sentAt: string | null }
-interface PreparedCard { task: Task; owner: PreparedOwner | null }
+interface PreparedCard {
+  task: Task; owner: PreparedOwner | null;
+  /** Время сдачи из board.json у карточки в Review или Done; null — его там нет. */
+  submittedAt: string | null;
+}
 interface PreparedImport {
   taskSeq: number; suggestionSeq: number;
   cards: PreparedCard[];
@@ -284,6 +288,7 @@ async function stage(db: DatabaseSync, project: { id: string; path: string; gene
     cards.push({
       task: taskOf(item, { id, projectId: project.id, at, previous: previous.get(item.id!) }),
       owner: owner && { ...owner, sentAt: item.sent ?? null },
+      submittedAt: item.state === 'review' || item.state === 'done' ? item.review ?? null : null,
     });
   }
   if (problems.length > 0) throw new Blocked(problems);
@@ -395,7 +400,8 @@ export function applyTaskImport(db: DatabaseSync, importId: string): string[] {
     deleteTask(db, task);
   }
   const unknownTime: string[] = [];
-  for (const { task, owner } of prepared.cards) {
+  const submitted = readSubmittedAt(db, projectId);
+  for (const { task, owner, submittedAt } of prepared.cards) {
     if (bind(task.number, task.id) !== task.id) throw new Error(`The number ${task.number} was bound after the import was staged`);
     sql(db, 'UPDATE task_numbers SET moved_to = NULL WHERE task_id = ?').run(task.id);
     saveTask(db, task);
@@ -403,10 +409,11 @@ export function applyTaskImport(db: DatabaseSync, importId: string): string[] {
     const from = columnOf(db, task);
     const gap = from !== task.column;
     if (gap) unknownTime.push(task.number);
-    if (gap || run) event({
+    const restated = (task.column === 'review' || task.column === 'done') && (submitted.get(task.id) ?? null) !== submittedAt;
+    if (gap || run || restated) event({
       kind: gap ? 'column' : 'updated', taskId: task.id, ...(run ? { runId: run.id, round: run.round } : {}),
       ...(gap ? { ...(from === null ? {} : { fromColumn: from }), toColumn: task.column } : {}),
-      data: { import: importId, ...(gap ? { gap: 'time-unknown' } : {}), ...(owner ? { taken: owner.ref } : {}) },
+      data: { import: importId, ...(gap && task.column === 'review' || restated ? { submittedAt } : {}), ...(gap ? { gap: 'time-unknown' } : {}), ...(owner ? { taken: owner.ref } : {}) },
     });
   }
   for (const column of ['backlog', 'in-progress', 'review', 'done'] as const) bumpColumnOrder(db, projectId, column);
@@ -417,9 +424,7 @@ export function applyTaskImport(db: DatabaseSync, importId: string): string[] {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(projectId, item.id, item.kind, item.title, item.details, item.why, item.workId, item.sessionId,
       item.createdAt, item.status, item.backlogId === undefined ? null : bind(item.backlogId, randomUUID()));
   }
-  // Граница журнала: выгрузка отличает по ней события, случившиеся уже в базе.
-  sql(db, "UPDATE task_transfers SET state = 'active', finished_at = ?, data_json = json_set(data_json, '$.journalSeq', ?) WHERE id = ?")
-    .run(at, readTaskProject(db, projectId).seq, importId);
+  sql(db, "UPDATE task_transfers SET state = 'active', finished_at = ? WHERE id = ?").run(at, importId);
   return unknownTime;
 }
 

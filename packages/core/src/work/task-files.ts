@@ -9,6 +9,7 @@ import { boardItems } from './board-meta.js';
 import type { BoardItem, BoardItemMeta, BoardMeta } from './board-meta.js';
 import { sql } from './sql-statements.js';
 import { SHARED_FILE_LIMIT, SharedStateError } from './store.js';
+import { readSubmittedAt } from './task-events.js';
 import type { Task } from './task-model.js';
 import { readTaskList } from './task-store.js';
 import { parseBoardStrict, readLastRun, transferFiles } from './task-transfers.js';
@@ -37,16 +38,9 @@ function ownerOf(db: DatabaseSync, task: Task, run: LastRun | null): string | nu
   return moved.get(task.projectId, task.id, last, last) ? null : run.owner;
 }
 
-/** Время последнего прихода в Review после перевода проекта. */
-function reviewedAt(db: DatabaseSync, task: Task, journalSeq: number): string | undefined {
-  const row = sql(db, "SELECT at FROM task_events WHERE project_id = ? AND task_id = ? AND to_column = 'review' AND seq > ? ORDER BY seq DESC LIMIT 1")
-    .get(task.projectId, task.id, journalSeq);
-  return row && String(row['at']);
-}
-
 /** Строка board.json: у нетронутой карточки прежняя, иначе — даты из базы. Неизвестная дата не выдумывается. */
 function metaOf(task: Task, was: BoardItem | undefined, row: BoardItemMeta | undefined, run: LastRun | null, owner: string | null,
-  importedAt: string, reviewed: string | undefined): BoardItemMeta | undefined {
+  importedAt: string, submittedAt: string | undefined): BoardItemMeta | undefined {
   const next: BoardItemMeta = { ...row };
   if (!was && task.createdAt !== null) next.created = task.createdAt;
   if (task.column === 'backlog') {
@@ -54,8 +48,8 @@ function metaOf(task: Task, was: BoardItem | undefined, row: BoardItemMeta | und
   } else {
     // Назначение, перенесённое без времени отправки, получило время переноса: в файл оно не идёт.
     if (owner !== null && run && !(was?.taken === owner && run.createdAt <= importedAt)) next.sent = run.createdAt;
-    if (task.column === 'in-progress') delete next.review;
-    else if (reviewed !== undefined) next.review = reviewed;
+    if (submittedAt === undefined) delete next.review;
+    else next.review = submittedAt;
   }
   return Object.keys(next).length === 0 ? row : next;
 }
@@ -100,7 +94,7 @@ export function renderTaskFiles(db: DatabaseSync, projectId: string, base: TaskT
   const template = files.backlog.after;
   const board = parseBoardStrict(files.board.before ?? '', files.board.before === null);
   const importedAt = base.finishedAt!;
-  const { journalSeq } = base.data as { journalSeq: number };
+  const submitted = readSubmittedAt(db, projectId);
   const problems: TaskTransferProblem[] = [];
   const losses: RenderedFiles['losses'] = [];
 
@@ -120,7 +114,7 @@ export function renderTaskFiles(db: DatabaseSync, projectId: string, base: TaskT
     targets.set(task.number, { task, owner });
 
     const was = before.get(task.number);
-    const row = metaOf(task, was, board.items[task.number], run, owner, importedAt, reviewedAt(db, task, journalSeq));
+    const row = metaOf(task, was, board.items[task.number], run, owner, importedAt, submitted.get(task.id));
     if (row) meta.items[task.number] = row;
     const lost = [
       ...(ownerless ? ['column'] : []), ...(task.priority === 'none' ? [] : ['priority']),
