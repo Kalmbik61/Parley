@@ -1146,7 +1146,7 @@ describe("карточки плана в базе", () => {
       const { tasks, orderVersions } = store.readTaskList(db, projectId);
       const { id, version } = task(number);
       const nextTaskId = tasks.find((row) => row.column === toColumn)?.id;
-      return commands.moveTask(db, command(), { taskId: id, version }, { toColumn, orderVersion: orderVersions[toColumn], nextTaskId, ...extra }, { rule: false });
+      return commands.moveTask(db, command(), { taskId: id, version }, { toColumn, orderVersion: orderVersions[toColumn], nextTaskId, run: run(number), ...extra }, { rule: false });
     };
     const events = (number: string) =>
       db.prepare("SELECT actor, kind, to_column, data_json FROM task_events WHERE task_id = ? ORDER BY seq").all(task(number).id)

@@ -37,6 +37,12 @@ describe('tasks wire boundary', () => {
     expect(taskMethodSchemas['tasks.update'].safeParse({ ...change, patch: {} }).success).toBe(false);
   });
 
+  it('carries the assignment the window has shown', () => {
+    const move = { ...change, toColumn: 'done', orderVersion: 0 };
+    for (const run of [null, { id: 'run-1', owner: null }, { id: 'run-1', owner: 'w-01/s-01' }]) expect(taskMethodSchemas['tasks.move'].parse({ ...move, run })).toEqual({ ...move, run });
+    for (const run of [{ id: 'run-1' }, { owner: 'w-01/s-01' }, { id: 'run-1', owner: null, generation: 2 }, 'run-1']) expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, run }).success).toBe(false);
+  });
+
   it('takes a return note only together with its consequence', () => {
     const move = { ...change, toColumn: 'in-progress', orderVersion: 0 };
     const ok = (extra: object) => taskMethodSchemas['tasks.move'].safeParse({ ...move, ...extra }).success;

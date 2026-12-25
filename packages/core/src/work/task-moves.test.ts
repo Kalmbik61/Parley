@@ -13,7 +13,7 @@ import { resetProjectContextCache } from './project-context.js';
 import { addRoom, archiveRoom } from './rooms.js';
 import { createWork, readMap, updateMap } from './store.js';
 import {
-  createTask, moveTask, previewTaskMove, releaseEndedRuns, reserveTaskRun, readTaskMoveStates, runTaskCommand, submitTask, takeTask,
+  createTask, dropQueuedRun, moveTask, previewTaskMove, releaseEndedRuns, reserveTaskRun, readTaskMoveStates, runTaskCommand, submitTask, takeTask,
   type TaskCommand, type TaskMove, type TaskMoveContext, type TaskOwner,
 } from './task-commands.js';
 import { deliverTaskLetters } from './task-letters.js';
@@ -36,8 +36,13 @@ const place = (toColumn: TaskColumn): Pick<TaskMove, 'toColumn' | 'orderVersion'
   const { tasks, orderVersions } = readTaskList(db, projectId);
   return { toColumn, orderVersion: orderVersions[toColumn], nextTaskId: tasks.find((task) => task.column === toColumn)?.id };
 };
+/** Назначение, которое окно показало человеку. */
+const seen = (task: Task): TaskMove['run'] => {
+  const owner = readTaskMoveStates(db, projectId).get(task.id)?.owner;
+  return owner ? { id: owner.runId, owner: owner.ref } : null;
+};
 const move = (task: Task, toColumn: TaskColumn, extra: Partial<TaskMove> = {}, context: Partial<TaskMoveContext> = {}, by = command()) =>
-  moveTask(db, by, { taskId: task.id, version: now(task).version }, { ...place(toColumn), ...extra }, { rule: false, ...context });
+  moveTask(db, by, { taskId: task.id, version: now(task).version }, { ...place(toColumn), run: seen(task), ...extra }, { rule: false, ...context });
 const events = (task: Task) => db.prepare('SELECT actor, kind, from_column, to_column, run_id, round, data_json FROM task_events WHERE task_id = ? ORDER BY seq').all(task.id)
   .map(({ data_json, ...row }) => ({ ...row, data: data_json === null ? null : JSON.parse(String(data_json)) as Record<string, unknown> }));
 const dump = (): unknown => ['tasks', 'task_columns', 'task_events', 'task_commands', 'task_outbox', 'task_runs'].map((table) => db.prepare(`SELECT * FROM ${table}`).all());
@@ -150,9 +155,11 @@ describe('карточка у сессии', () => {
 
     const by = command();
     const change = { taskId: task.id, version: now(task).version };
-    const to = { ...place('backlog'), requires: ['withdraw', 'confirm'] } as const;
+    const to = { ...place('backlog'), run, requires: ['withdraw', 'confirm'] } as const;
     const first = await moveTask(db, by, change, to, { rule: false });
     expect(await moveTask(db, by, change, to, { rule: false })).toEqual(first);
+    // Тот же ключ с другим показанным исполнителем — другая команда.
+    await expect(moveTask(db, by, change, { ...to, run: null }, { rule: false })).rejects.toMatchObject(conflict);
     expect(readOpenRun(db, task.id)).toBeNull();
     expect(events(task).at(-1)).toMatchObject({ kind: 'column', run_id: run.id, data: { released: run.owner, reason: 'withdrawn' } });
     await Promise.all([deliverTaskLetters(db), deliverTaskLetters(db)]);
@@ -179,7 +186,7 @@ describe('карточка у сессии', () => {
 
   it('приёмка отличается от закрытия: принятая, непринятая и закрытая повторно без новой работы', async () => {
     const { task, run } = await taken('s-01', true);
-    expect(readTaskMoveStates(db, projectId).get(task.id)).toEqual({ owner: { ref: run.owner, exclusive: false }, submitted: true, unaccepted: true, analysis: false });
+    expect(readTaskMoveStates(db, projectId).get(task.id)).toEqual({ owner: { runId: run.id, ref: run.owner, exclusive: false }, submitted: true, unaccepted: true, analysis: false });
     await expect(move(task, 'done')).rejects.toMatchObject(conflict);
     await move(task, 'done', { requires: ['accept'] });
     expect(now(task).closed?.kind).toBe('accepted');
@@ -309,12 +316,50 @@ describe('исполнитель кончился', () => {
   });
 });
 
+describe('подтверждение относится к показанному назначению', () => {
+  it('исполнитель сменился, появился или исчез — отказ без изменений и писем, даже если версия карточки прежняя', async () => {
+    const { task, run } = await taken('s-01', true);
+    const { version } = now(task);
+    const note = { requires: ['return-note'], note: 'Fix it' } as const;
+    for (const other of [null, undefined, { id: 'other', owner: run.owner }, { id: run.id, owner: `${workId}/s-02` }, { id: run.id, owner: null }]) {
+      const before = dump();
+      await expect(move(task, 'in-progress', { ...note, run: other })).rejects.toMatchObject(conflict);
+      expect(dump()).toEqual(before);
+    }
+    // Сессию закрыли, пока человек писал замечание: версия та же, а получателя уже нет.
+    await lifecycle('s-01', 'closed');
+    const before = dump();
+    await expect(move(task, 'in-progress', { ...note, run })).rejects.toMatchObject(conflict);
+    expect([dump(), now(task).version]).toEqual([before, version]);
+    // Он увидел, что исполнителя нет, и подтвердил это: замечание остаётся в истории.
+    await move(task, 'in-progress', { ...note, run: null });
+    expect(events(task).at(-1)).toMatchObject({ data: { decision: 'return', note: 'Fix it' } });
+    await deliverTaskLetters(db);
+    expect(letters()).toEqual([]);
+  });
+
+  it('очередь заменили другой: прежнее подтверждение новую не снимает', async () => {
+    const { task, run } = await dedicated();
+    const change = { taskId: task.id, version: now(task).version };
+    const to = { ...place('done'), run, requires: ['confirm', 'stop-run'] } as const;
+    dropQueuedRun(db, run.id);
+    await runTaskCommand(db, command({ actor: 'system' }), { op: 'dispatch' }, (tx) => reserveTaskRun(db, tx, now(task), 'system', { workProjectPath: folder }));
+    expect(now(task).version).toBe(change.version);
+    const before = dump();
+    expect(() => previewTaskMove(db, command(), change, to, { rule: false })).toThrow('task-conflict');
+    expect(dump()).toEqual(before);
+    // Место в своей колонке исполнителя не касается.
+    const other = await create('Other');
+    await move(task, 'backlog', { run: null, orderVersion: place('backlog').orderVersion, nextTaskId: other.id });
+  });
+});
+
 describe('выделенный запуск', () => {
   it.each([['работает', 's-01'], ['в очереди', undefined]])('%s: перенос проходит только после остановки, проверка ничего не меняет', async (_name, sessionId) => {
     const { task, run } = await dedicated(sessionId);
     const by = command();
     const change = { taskId: task.id, version: now(task).version };
-    const to = { ...place('done'), requires: ['confirm', 'stop-run'] } as const;
+    const to = { ...place('done'), run, requires: ['confirm', 'stop-run'] } as const;
     const before = dump();
     expect(previewTaskMove(db, by, change, to, { rule: false })).toEqual({ stop: run });
     expect(() => previewTaskMove(db, by, change, { ...to, requires: [] }, { rule: false })).toThrow('task-conflict');
