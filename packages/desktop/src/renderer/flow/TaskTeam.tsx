@@ -152,10 +152,14 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
   return (
     <div className="flex min-w-0 flex-col gap-2" data-task-team="">
       {error !== null && <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">{error}</p>}
-      {open && proposal !== null && content === null && (
+      {open && proposal !== null && (content === null || proposal.reason !== null) && (
         <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3 text-sm" data-team-parsing={proposal.state}>
-          <span>{proposal.reason ?? S.flow.team.parsing}</span>
-          {proposal.reason !== null && (
+          <span>{proposal.reason === null ? S.flow.team.parsing : (S.flow.team.reason as Record<string, string>)[proposal.reason] ?? proposal.reason}</span>
+          {/* Процесс разбора ещё жив или неизвестен: сначала остановить его, заново — после этого. */}
+          {proposal.action === 'stop-process' && proposal.attempt !== null ? (
+            <Button type="button" size="sm" className="self-start" data-flow-action="stop-process"
+              onClick={() => { void guarded(() => apply(bridge.call('tasks.flow.stopProcess', { projectId, taskId, attemptId: proposal.attempt!.id }))); }}>{S.flow.team.stopProcess}</Button>
+          ) : proposal.reason !== null && content === null && (
             <Button type="button" size="sm" className="self-start"
               onClick={() => { void guarded(() => apply(bridge.call('tasks.flow.request', { ...command(), version: taskRef.current.version }))); }}>{S.flow.team.startOver}</Button>
           )}

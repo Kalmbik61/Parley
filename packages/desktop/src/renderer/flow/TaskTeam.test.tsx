@@ -42,6 +42,14 @@ describe('TaskTeam', () => {
     await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.start', expect.objectContaining({ taskId: task.id, version: task.version, proposalVersion: 3 })));
   });
 
+  it('готовое предложение с живым разбором: причина названа, процесс можно остановить', async () => {
+    const call = show(view({ proposal: { ...proposal, reason: 'unknown', action: 'stop-process', attempt: { id: 'attempt-9' } as never } }));
+    expect(await screen.findByText(S.flow.team.reason.unknown)).toBeTruthy();
+    expect(screen.getByRole('button', { name: S.flow.proposal.start })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: S.flow.team.stopProcess }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.stopProcess', { projectId: task.projectId, taskId: task.id, attemptId: 'attempt-9' }));
+  });
+
   it('сдвинутая ветка: приёмка спрашивает и повторяется только с согласия и с новым коммитом', async () => {
     const accepts: Record<string, unknown>[] = [];
     show(view({ run }), async (method, params) => {
