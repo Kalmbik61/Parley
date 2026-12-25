@@ -15,7 +15,7 @@ import type { TaskAttachment, TaskFileErrorCode } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
 
-const MAX_FILE_BYTES = 100 * 1024 * 1024;
+export const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_NAME_BYTES = 200;
 
 function taskIdOf({ projectId, actor, commandId }: TaskCommand): string {
