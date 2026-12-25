@@ -7,6 +7,7 @@ import type { FlowBridge } from '../../src/renderer/flow/task-store.js';
 import type { FlowTask } from '../../src/renderer/flow/task-model.js';
 import type { NeedsYouItem } from '../../src/renderer/flow/NeedsYou.js';
 import type { ChangedRow } from '../../src/renderer/flow/Changed.js';
+import type { GoalView } from '../../src/renderer/flow/Goals.js';
 import { makeRoom, makeSession, makeWork } from '../../src/renderer/test-utils/work-fixtures.js';
 
 export const FLOW_PROJECT = '/fixture/shop';
@@ -161,4 +162,22 @@ export function makeChanged(now = new Date('2026-12-26T12:00:00.000Z')): Changed
     event(11, { kind: 'assigned', data: { taken: 'room:checkout' } }),
     event(12, { fromColumn: 'backlog', toColumn: 'in-progress' }),
   ] }];
+}
+
+/** Выдуманные цели (8.2в): по состоянию на 26 декабря. Даты начала и срока задают долю прошедшего времени. */
+export function makeGoal(patch: Partial<GoalView> = {}): GoalView {
+  return { id: 'goal-1', name: 'Payment without errors', result: 'Fewer than 1 of 100 payments fail; now it is 4.', startDate: '2026-12-01', dueDate: '2027-01-10', assessment: null,
+    documents: [], tasks: [], ...patch };
+}
+
+export function makeGoals(): GoalView[] {
+  const done = (index: number, kind: 'accepted' | 'unaccepted' = 'accepted'): FlowTask => makeTask(index, { column: 'done', closed: { at: '2026-12-20T09:00:00.000Z', kind } });
+  const open = (index: number): FlowTask => makeTask(index, { column: 'in-progress', closed: null });
+  const file = (id: string, path: string, missing = false) => ({ id, kind: 'project' as const, label: null, path, missing });
+  return [
+    makeGoal({ tasks: [done(1), done(2, 'unaccepted'), open(3), open(4)], documents: [file('d1', 'docs/payments.md'), file('d2', 'docs/old-findings.md', true)] }),
+    makeGoal({ id: 'goal-2', name: 'Search answers in a second', result: 'The search page shows results in under a second.', dueDate: '2026-12-31', tasks: [done(5), open(6), open(7), open(8)] }),
+    makeGoal({ id: 'goal-3', name: 'Delivery dates are visible', result: 'Every item in the basket has a date.', tasks: [done(9), done(10)] }),
+    makeGoal({ id: 'goal-4', name: 'Spreadsheet export', result: 'An accountant gets the orders without asking.' }),
+  ];
 }
