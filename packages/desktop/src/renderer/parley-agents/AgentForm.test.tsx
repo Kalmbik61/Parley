@@ -27,6 +27,8 @@ const provider = (id: string, label: string, patch: Partial<ProviderInfo> = {}):
   ...patch,
 });
 
+/** Новый агент открывается обычной сессией: «только чтение» выбирают. */
+const pickReads = (): void => { fireEvent.click(screen.getByText(S.parleyAgents.modes.reads)); };
 const type = (label: string, value: string): void => { fireEvent.change(screen.getByLabelText(label), { target: { value } }); };
 const click = (label: string): void => { fireEvent.click(screen.getByRole('button', { name: label })); };
 const creates = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter((call) => call.method === 'agents.create');
@@ -58,6 +60,7 @@ it('создание: agents.create с mode/color/provider/tools/instructions; s
   setupProviders([provider('claude', 'Claude')]);
   const onClose = vi.fn();
   render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
+  pickReads();
   type(F.name, 'Night Watch');
   type(F.instructions, 'Read the log.\n');
   fireEvent.click(screen.getByLabelText(F.files));
@@ -83,12 +86,26 @@ it('кириллическое имя сохраняется через agents.c
   expect(creates(bridge)[0]!.params).toEqual(expect.objectContaining({ name: 'Страж' }));
 });
 
+it('новый агент по умолчанию — обычная сессия', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.create', () => ({ stem: 'helper' }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  setupProviders([provider('kimi', 'Kimi')]);
+  render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} />);
+  expect(document.querySelector('[data-agent-mode="session"]')?.getAttribute('aria-pressed')).toBe('true');
+  type(F.name, 'Helper');
+  type(F.instructions, 'Help.\n');
+  fireEvent.click(screen.getByRole('button', { name: F.save }));
+  await waitFor(() => expect(creates(bridge)[0]!.params).toMatchObject({ mode: 'session', provider: 'kimi' }));
+});
+
 it('переключение режима скрывает What it may read и обновляет провайдера; недопустимый провайдер не остаётся', () => {
   setupProviders([
     provider('kimi', 'Kimi', { agentModes: { reads: { ok: true }, session: { ok: false, reason: 'not supported' }, own: { ok: false, reason: 'not supported' } } }),
     provider('claude', 'Claude', { agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason: 'not supported' } } }),
   ]);
   render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  pickReads();
   expect(screen.getByText(F.whatItMayRead)).toBeTruthy();
   expect((screen.getByLabelText(F.runsOn) as HTMLButtonElement).textContent).toContain('Claude');
   fireEvent.click(screen.getByText(S.parleyAgents.modes.session));
@@ -111,6 +128,7 @@ it('own (11.5): без допущенного провайдера не выби
     provider(id, label, { agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason } } });
   setupProviders([noOwn('claude', 'Claude', 'Update Claude Code to 2.1.345 or newer.'), noOwn('qwen', 'Qwen', 'Qwen cannot work on its own.')]);
   render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  pickReads();
   const own = document.querySelector<HTMLButtonElement>('[data-agent-mode="own"]')!;
   expect(own.disabled).toBe(true);
   expect(own.textContent).toContain(F.ownUnavailable);
@@ -184,6 +202,7 @@ it('own (12.10): строка об одном ходе — только у Kimi 
 it('RTL: поля следуют порядку макета v2: Name, Instructions, What it may read, Runs on, Description', () => {
   setupProviders([provider('claude', 'Claude')]);
   render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  pickReads();
   const name = screen.getByLabelText(F.name);
   const instructions = screen.getByLabelText(F.instructions);
   const whatItMayRead = screen.getByText(F.whatItMayRead);
@@ -211,6 +230,7 @@ it('RTL: причина unready-провайдера видна под Select, �
     provider('kimi', 'Kimi', { agentModes: { reads: { ok: false, reason: 'no agents' }, session: { ok: false, reason: 'no agents' }, own: { ok: false, reason: 'no agents' } } }),
   ]);
   render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  pickReads();
   expect(screen.getByLabelText(F.runsOn)).toBeTruthy();
   expect(screen.queryByText(F.noProvider)).toBeNull();
   expect(screen.getByText(F.providerReason('Kimi', 'no agents'))).toBeTruthy();
@@ -433,6 +453,7 @@ it('RTL: Try it только у Reads, имя и инструкции из од�
   const bridge = createFakeBridge();
   try {
     render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} onOpenTryRun={() => {}} />);
+    pickReads();
     const button = () => screen.getByRole('button', { name: T.start }) as HTMLButtonElement;
     const panel = () => screen.queryByRole('complementary', { name: T.title });
     expect(panel()).not.toBeNull();
@@ -470,6 +491,7 @@ it('RTL: отказ пробного запуска остаётся в пане
   bridge.setHandler('agents.runNow', () => { throw new Error('Transport failed'); });
   try {
     render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} onOpenTryRun={() => {}} />);
+    pickReads();
     type(F.name, 'Draft');
     type(F.instructions, 'Instructions');
     type(R.form.task, 'Look');

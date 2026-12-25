@@ -595,7 +595,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     const ready = vi.fn<(entry: ProviderEntry) => Promise<string | null>>(async () => gate.notReady);
     const versions: Record<string, string> = { claude: '2.1.337', codex: '0.177.1', qwen: '0.29.6', kimi: '2.8.1' };
     const version = vi.fn((command: string) => versions[command] ?? null);
-    const readsReady = createAgentRunReady({ ready, version, probe: async () => null });
+    const readsReady = createAgentRunReady({ ready });
     const scheduledProblem = vi.fn<() => Promise<HostText | null>>(async () => null);
     const providers = vi.fn(async () => registry);
     const rearm = vi.fn();
@@ -892,25 +892,16 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     ['codex', 'gpt-6-astra'],
     ['qwen', 'qwen3-coder-plus'],
     ['kimi', 'kimi-k2.5'],
-  ] as const)('таймер Reads на %s проверяет версию, сохраняет модель и запускается по id без профиля Session', async (provider, model) => {
+  ] as const)('таймер Reads на %s не сверяет версию, сохраняет модель и запускается по id без профиля Session', async (provider, model) => {
     const t = setup();
     await seed();
     const entry = PROVIDERS[provider];
     t.registry[provider] = entry;
     t.scheduledProblem.mockResolvedValue(hostText('scheduledSessionClaudeTrust'));
     const target = sched({ provider, model });
-    const unavailable = { code: 'bad_request', message: expect.stringContaining(`Update the ${entry.label} CLI`) };
-
-    t.version.mockReturnValueOnce('0.0.1');
-    await expect(t.run('agents.saveSchedule', target)).rejects.toMatchObject(unavailable);
-    expect(t.store.list()).toEqual([]);
-
     const { id } = await t.run('agents.saveSchedule', target);
     expect(t.store.get(id)).toMatchObject({ provider, model, state: 'active' });
     await t.run('agents.setSchedule', { id, state: 'paused' });
-    t.version.mockReturnValueOnce('0.0.1');
-    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toMatchObject(unavailable);
-    expect(t.store.get(id)).toMatchObject({ provider, model, state: 'paused' });
     await t.run('agents.setSchedule', { id, state: 'active' });
     const before = t.store.get(id);
 

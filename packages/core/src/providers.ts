@@ -820,9 +820,6 @@ export function assistantCommand(
 export const AGENT_RUN_FAMILIES = ['claude'] as const;
 export type AgentRunFamily = (typeof AGENT_RUN_FAMILIES)[number];
 
-/** Проверенная версия CLI семейств `AGENT_RUN_FAMILIES` по имени команды: ниже — запуск не допускается. Взято из аудита этапа 0. */
-export const AGENT_RUN_MIN_VERSIONS: Readonly<Record<string, string>> = { claude: '2.1.337' };
-
 /**
  * Список аргументов запуска агента для Claude, записанный целиком: его доказала проба этапа 0 (ключ `claude` файла
  * `test/fixtures/agent-run/argv.json`, аудит docs/audits/2026-12-07/agent-run-confinement.md). Он не зависит от
@@ -839,31 +836,21 @@ const CLAUDE_AGENT_RUN_ARGS: readonly string[] = [
 /** Шаблоны запуска по семейству. Запись провайдера шаблон не задаёт и не меняет (решение П11). */
 const AGENT_RUN_TEMPLATES: Readonly<Record<AgentRunFamily, readonly string[]>> = { claude: CLAUDE_AGENT_RUN_ARGS };
 
-export type AgentRunBlock = 'unsupported' | 'custom-command' | 'version-unknown' | 'version-old';
+export type AgentRunBlock = 'unsupported' | 'custom-command' | 'address';
 
 /**
  * Почему запись нельзя запускать без человека; `null` — можно. Эталонная команда семейства берётся из `PROVIDERS`
  * в коде, а не из реестра после `providers.json`: иначе подменённая команда стала бы эталоном сама для себя.
+ * Версия CLI не сверяется (m-14808): у Claude витрину инструментов проверяет стартовое событие каждого запуска
+ * (`streamStart`, `streamAlarm`), у Codex, Kimi и Qwen запись запирает общая песочница.
  */
-export function agentRunBlock(entry: ProviderEntry, version: string | null): AgentRunBlock | null {
-  // Codex, Kimi и Qwen: запись, команда и версия — те же, что у режима `own` (отказа `address` у них не бывает).
-  if (ownCopyKind(entry) === 'shared') return ownCopyBlock(entry, version) as AgentRunBlock | null;
+export function agentRunBlock(entry: ProviderEntry): AgentRunBlock | null {
+  // Codex, Kimi и Qwen: запись и команда — те же, что у режима `own`.
+  if (ownCopyKind(entry) === 'shared') return ownCopyShapeProblem(entry);
   const family = providerFamily(entry);
   if (family === null || !(AGENT_RUN_FAMILIES as readonly string[]).includes(family)) return 'unsupported';
-  if (entry.runner.command !== PROVIDERS[family as AgentRunFamily].runner.command) return 'custom-command';
-  const have = version === null ? null : parseVersion(version);
-  if (have === null) return 'version-unknown';
-  const need = parseVersion(AGENT_RUN_MIN_VERSIONS[entry.runner.command] ?? '');
-  if (need === null) return 'version-unknown';
-  for (let i = 0; i < 3; i += 1) {
-    if (have[i] !== need[i]) return (have[i] as number) > (need[i] as number) ? null : 'version-old';
-  }
-  return null;
+  return entry.runner.command === PROVIDERS[family as AgentRunFamily].runner.command ? null : 'custom-command';
 }
-
-/** Нижняя версия CLI для запуска без человека; `null` — её нет. */
-export const agentRunMinVersion = (entry: ProviderEntry): string | null =>
-  ownCopyKind(entry) === 'shared' ? ownCopyMinVersion(entry) : AGENT_RUN_MIN_VERSIONS[entry.runner.command] ?? null;
 
 /**
  * Значения запуска без человека: названные в `required` обязательны, и ни одно из `names` не начинается с `-` — иначе CLI
@@ -879,8 +866,7 @@ export function assertAgentRunValues(values: Readonly<Record<string, string | nu
 }
 
 /**
- * Команда запуска агента; `null` — семейство не допущено или команда подменена. Версию проверяет вызывающий через
- * `agentRunBlock`. Для допущенной записи `prompt`, `mcpConfig` и `systemPrompt` обязательны, а они и `model` не
+ * Команда запуска агента; `null` — семейство не допущено или команда подменена. Для допущенной записи `prompt`, `mcpConfig` и `systemPrompt` обязательны, а они и `model` не
  * начинаются с `-`: иначе CLI прочёл бы значение как флаг, а `substituteArgs` молча убрал бы флаг без значения.
  * Это ошибка вызывающего, а не состояние провайдера, поэтому бросаем исключение; в тексте только имя поля, не значение.
  */
@@ -888,8 +874,7 @@ export function agentRunCommand(
   entry: ProviderEntry,
   subs: RunnerSubstitutions,
 ): { command: string; args: string[] } | null {
-  const block = agentRunBlock(entry, null);
-  if (block === 'unsupported' || block === 'custom-command' || ownCopyKind(entry) === 'shared') return null;
+  if (agentRunBlock(entry) !== null || ownCopyKind(entry) === 'shared') return null;
   assertAgentRunValues(subs as Record<string, string | undefined>, ['prompt', 'model', 'mcpConfig', 'systemPrompt'], ['prompt', 'mcpConfig', 'systemPrompt']);
   const family = providerFamily(entry) as AgentRunFamily;
   return { command: entry.runner.command, args: substituteArgs(AGENT_RUN_TEMPLATES[family], subs) };
@@ -1032,6 +1017,18 @@ export function ownCopyBlock(entry: ProviderEntry, version: string | null): OwnC
     if (have[i] !== need[i]) return (have[i] as number) > (need[i] as number) ? null : 'version-old';
   }
   return null;
+}
+
+/**
+ * Отказ режима `own` у сессии человека или карточки. Версия CLI не сверяется нигде, кроме одного пути (m-14808, m-15194):
+ * Claude по подписке без токена агентов держится на настройках самого CLI, а незнакомый ключ настроек он пропускает молча.
+ * С токеном сессия идёт под общей песочницей Parley, и версия не важна. Гостевые запуски по-прежнему спрашивают
+ * `ownCopyBlock`.
+ */
+export function ownRunBlock(entry: ProviderEntry, version: string | null, agentToken: boolean): OwnCopyBlock | null {
+  if (ownCopyKind(entry) !== 'subscription' || agentToken) return ownCopyShapeProblem(entry);
+  // shortcut: a version floor stands in for an isolation check on this one path, replace it with the check of task 3.3.
+  return ownCopyBlock(entry, version);
 }
 
 /**

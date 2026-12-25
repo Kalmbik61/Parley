@@ -31,7 +31,6 @@ import {
   workDb,
   createWork,
   findRunnerBinary,
-  ownCopyBlock,
   grantTrust,
   isMember,
   isOwnSession,
@@ -169,7 +168,7 @@ import { loadAgentCatalogCache } from './parley-agents/catalog-cache.js';
 import { AGENT_RUN_PATH, createRunEndpoint } from './parley-agents/run-endpoint.js';
 import { createRunExecutor } from './parley-agents/run-executor.js';
 import { createRunPidRouter } from './parley-agents/run-pids.js';
-import { agentModesFor, assertOwnProvider, ownCopyBlockText, ownSandboxText } from './parley-agents/agent-modes.js';
+import { agentModesFor, assertOwnProvider, ownSandboxText } from './parley-agents/agent-modes.js';
 import { createCodexToolsProbe } from './own-sandbox/codex-tools.js';
 import { createHeldLogins, type HeldLoginsOptions } from './own-sandbox/held-login.js';
 import { createAgentRunReady } from './parley-agents/run-ready.js';
@@ -1525,11 +1524,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   };
   const assistantLaunchEnv = async (entry: ProviderEntry): Promise<NodeJS.ProcessEnv> => providerLaunchEnv(entry, process.env, {}, await secretOf(entry));
   // Автономный запуск агента (план агентов, 3.4): обычная готовность, затем `agentRunBlock`. Одна функция — и допуск запуска, и флаг `agentRuns`.
-  const agentRunReady = createAgentRunReady({
-    ready: sessionReady,
-    version: (command) => providerVersions.get(command),
-    probe: (command) => providerVersions.fresh(command),
-  });
+  const agentRunReady = createAgentRunReady({ ready: sessionReady });
   const assistantCards = createCardStore(sideDb);
   const reminders = createReminderStore({ home: parleyHome(), log: (line) => log.info(line) });
   assistantService = createAssistantService({
@@ -1641,11 +1636,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const assertOwnEntry = (entry: ProviderEntry): Promise<void> => assertOwnProvider(entry, {
     ...ownLoginContext,
     async renew(held, adapter) {
-      // Старый CLI служебно не запускаем: на нём обновление входа не проверялось.
-      const { command } = held.runner;
-      const block = ownCopyBlock(held, await providerVersions.fresh(command));
-      if (block !== null) throw new HostError('bad_request', ownCopyBlockText(held, block));
-      await ownLogins.ensure(adapter, await findRunnerBinary(command, process.env));
+      await ownLogins.ensure(adapter, await findRunnerBinary(held.runner.command, process.env));
     },
   });
   const codexRunTools = options.ownSandbox?.codexTools ?? createCodexToolsProbe({ warn: (text) => log.warn(text) });

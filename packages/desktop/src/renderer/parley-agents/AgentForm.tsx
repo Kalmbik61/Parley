@@ -100,7 +100,8 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
     } else if (stem === null && initial !== undefined) {
       setDraft(normalize({ ...EMPTY, ...initial, stem: initial.stem ?? undefined }));
     } else {
-      setDraft(normalize({ ...EMPTY }));
+      // Новый агент по умолчанию — обычная сессия любого вендора.
+      setDraft(normalize(modesReady.includes('session') ? { ...EMPTY, mode: 'session' } : EMPTY));
     }
     setLoaded(stem === null); setGone(false);
     setBusy(false); setError(null); setConfirmDelete(false); setSavedName('');
