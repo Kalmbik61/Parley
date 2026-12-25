@@ -81,6 +81,25 @@ describe('FlowBoard', () => {
     expect(screen.getByText('Suggested strip')).toBeTruthy();
   });
 
+  it('принятая карточка отдаёт фокус соседней, а не уходит на начало страницы', () => {
+    const tasks = Array.from({ length: 3 }, (_, i) => makeTask(i + 1, { column: 'review' }));
+    const actions = { onAccept: vi.fn() };
+    const view = render(board({ tasks, actions }));
+    const accept = document.querySelectorAll<HTMLElement>('[data-card-action="accept"]')[0]!;
+    act(() => { accept.focus(); });
+    view.rerender(board({ tasks: tasks.slice(1), actions }));
+    expect(document.activeElement?.getAttribute('data-task')).toBe('b-002');
+  });
+
+  it('без подписки доска говорит об этом; первая неудача чтения не показывает пустые колонки', () => {
+    const onRefresh = vi.fn();
+    const view = render(board({ offline: true, onRefresh }));
+    fireEvent.click(screen.getByText(S.board.refresh));
+    expect(screen.getByRole('status').textContent).toContain(S.flow.offline);
+    view.rerender(board({ status: 'error', tasks: [], onRefresh }));
+    expect(screen.queryByText(S.flow.emptyColumn.backlog)).toBeNull();
+  });
+
   it('устаревший список оставляет данные и предлагает Refresh', () => {
     const onRefresh = vi.fn();
     render(board({ status: 'stale', onRefresh }));

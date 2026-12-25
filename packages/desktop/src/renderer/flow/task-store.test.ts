@@ -92,7 +92,7 @@ describe('task store', () => {
     expect(pending[1]!.method).toBe('tasks.subscribe');
     pending[1]!.reject(new Error('lost'));
     await settle();
-    expect(store.getState().live).toBe(false);
+    expect(store.getState()).toMatchObject({ live: false, offline: true });
 
     void store.refresh();
     void store.reconnect();
@@ -100,6 +100,22 @@ describe('task store', () => {
     pending[2]!.resolve(page('old connection'));
     await settle();
     expect(store.getState().tasks[0]!.title).toBe('new connection');
+    store.close();
+  });
+
+  it('отказ подписки лечится: Refresh читает и подписывается заново', async () => {
+    const bridge = createFlowFixtureBridge(many(1));
+    const real = bridge.call.bind(bridge);
+    let refuse = true;
+    bridge.call = ((method: never, params: never) =>
+      (refuse && method === 'tasks.subscribe' ? Promise.reject(new Error('lost')) : real(method, params))) as FlowBridge['call'];
+    const store = createTaskStore(bridge, FLOW_PROJECT);
+    await settle();
+    expect(store.getState().offline).toBe(true);
+    refuse = false;
+    await store.refresh();
+    await settle();
+    expect(store.getState()).toMatchObject({ live: true, offline: false });
     store.close();
   });
 

@@ -48,7 +48,7 @@ function Harness(): JSX.Element {
   return (
     <TooltipProvider>
       <div className="h-full bg-background text-foreground">
-        <FlowBoard bridge={board} projectPath={FLOW_PROJECT} tasks={state.tasks} status={state.status} today="2026-12-25"
+        <FlowBoard bridge={board} projectPath={FLOW_PROJECT} tasks={state.tasks} status={state.status} offline={state.offline} today="2026-12-25"
           onRefresh={() => void store.refresh()} actions={actions} rules={rules} suggestions={<SuggestedStrip bridge={board} projects={[project]} />} />
       </div>
     </TooltipProvider>

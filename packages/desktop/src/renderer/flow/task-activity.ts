@@ -16,7 +16,7 @@ export function taskCard(task: FlowTask, projectPath: string): BoardCard {
     item: {
       id: task.number, title: task.title, details: task.description, checked: task.column === 'done', section: task.section,
       ...(task.taken === undefined ? {} : { taken: task.taken }),
-      ...(task.column === 'review' ? { review: task.updatedAt } : {}),
+      ...(task.column === 'review' && task.submittedAt ? { review: task.submittedAt } : {}),
     },
     state: task.column,
     index: 0,

@@ -2,7 +2,7 @@
  * Карточка задачи во Flow: номер, название, приоритет, срок и живая строка агента. Постоянные кнопки — только приёмка,
  * возврат и повтор; остальное в меню. Действие, которого вызывающий не дал, не рисуется.
  */
-import { memo, useCallback, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { MoreHorizontal } from 'lucide-react';
 import type { DispatchView } from '@parley/protocol';
 import { displayCalendarDay } from '../../shared/app-locale.js';
@@ -31,7 +31,8 @@ import { isOverdue, type FlowTask } from './task-model.js';
 export interface TaskCardActions {
   onOpen?(task: FlowTask): void;
   onAccept?(task: FlowTask): void;
-  onReturn?(task: FlowTask, note: string): void;
+  /** `false` — возврат не записан: замечание остаётся. */
+  onReturn?(task: FlowTask, note: string): boolean | void | Promise<boolean | void>;
   onBackToBacklog?(task: FlowTask): void;
   onToReview?(task: FlowTask): void;
   onMarkDone?(task: FlowTask): void;
@@ -75,10 +76,30 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const [returning, setReturning] = useState(() => returnDrafts.get(task.id) ?? null);
   // Черновик привязан к адресату и визиту задачи в Review.
   const draft = returning !== null && returning.key === returnKey ? returning : null;
+  const [sending, setSending] = useState(false);
+  const returnButton = useRef<HTMLButtonElement | null>(null);
+  const cancelled = useRef(false);
   const setDraft = useCallback((next: { key: string; note: string } | null): void => {
     if (next === null) returnDrafts.delete(task.id); else returnDrafts.set(task.id, next);
     setReturning(next);
   }, [task.id]);
+  const cancel = (): void => { cancelled.current = true; setDraft(null); };
+  // После отмены фокус возвращается на Return, а не на начало страницы.
+  useEffect(() => {
+    if (draft !== null || !cancelled.current) return;
+    cancelled.current = false;
+    returnButton.current?.focus();
+  }, [draft]);
+  const send = async (note: string): Promise<void> => {
+    setSending(true);
+    try {
+      if (await actions.onReturn?.(task, note) !== false) setDraft(null);
+    } catch {
+      // Причину показывает тот, кто пишет; замечание остаётся для повтора.
+    } finally {
+      setSending(false);
+    }
+  };
 
   const retry = state === 'backlog' && alive === null ? retryRow : null;
   const attemptsUsed = retry !== null && retry.attempts >= ATTEMPTS_MAX;
@@ -102,7 +123,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const overdue = isOverdue(task, today);
   const showTarget = inWork && (target !== null || task.taken !== undefined) && !(gone && ownSessionEnded);
   return (
-    <article ref={node as unknown as React.RefObject<HTMLElement>} data-task={task.number} aria-label={`${task.number} ${task.title}`}
+    <article ref={node as unknown as React.RefObject<HTMLElement>} tabIndex={-1} data-task={task.number} aria-label={`${task.number} ${task.title}`}
       className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm data-[attention]:border-primary/30 data-[attention]:bg-primary/10"
       data-attention={alive?.state === 'needs-you' || targetLost || returnFailed !== null || state === 'review' ? '' : undefined}>
       <div className="flex min-h-6 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -194,7 +215,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           ? retry.reason !== 'attempts-used' && <span className={muted}>{S.board.dispatch.attemptsUsed(ATTEMPTS_MAX)}</span>
           : <div><Button type="button" size="sm" data-card-action="dispatch-start-again" onClick={() => act('board.dispatch.retry', retry)}>{S.board.dispatch.startAgain}</Button></div>
       )}
-      {review !== null && (
+      {review !== null && card.item.review !== undefined && (
         <p className={`line-clamp-3 whitespace-pre-line ${muted}`}>
           {review.author === null ? missingReviewReport(review.target)
             : `${review.author.label}: ${review.author.summary?.trim() || S.board.reviewResult.artifacts}`}
@@ -206,22 +227,23 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
             <Button type="button" size="sm" data-card-action="accept" onClick={() => actions.onAccept?.(task)}>{S.board.accept}</Button>
           )}
           {returnKey !== null && (
-            <Button type="button" size="sm" variant="outline" data-card-action="return" onClick={() => setDraft({ key: returnKey, note: '' })}>{S.board.return}</Button>
+            <Button ref={returnButton} type="button" size="sm" variant="outline" data-card-action="return" onClick={() => setDraft({ key: returnKey, note: '' })}>{S.board.return}</Button>
           )}
         </div>
       )}
       {draft !== null && (
         <div className="flex min-w-0 flex-col gap-1.5">
           <Textarea value={draft.note} rows={3} autoFocus placeholder={S.board.returnNote} aria-label={S.board.returnNote}
-            onChange={event => setDraft({ key: draft.key, note: event.target.value })} />
+            onChange={event => setDraft({ key: draft.key, note: event.target.value })}
+            onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); cancel(); } }} />
           <div className="flex gap-1.5">
-            <Button type="button" size="sm" data-card-action="return-send" disabled={draft.note.trim() === ''}
-              onClick={() => { actions.onReturn?.(task, draft.note.trim()); setDraft(null); }}>{S.board.returnSend}</Button>
-            <Button type="button" size="sm" variant="outline" data-card-action="return-cancel" onClick={() => setDraft(null)}>{S.board.cancel}</Button>
+            <Button type="button" size="sm" data-card-action="return-send" disabled={sending || draft.note.trim() === ''}
+              onClick={() => { void send(draft.note.trim()); }}>{S.board.returnSend}</Button>
+            <Button type="button" size="sm" variant="outline" data-card-action="return-cancel" onClick={cancel}>{S.board.cancel}</Button>
           </div>
         </div>
       )}
-      {state === 'review' && <div className={muted}>{S.board.reported(relativeTimeAgo(task.updatedAt, now))}</div>}
+      {card.item.review !== undefined && <div className={muted}>{S.board.reported(relativeTimeAgo(card.item.review, now))}</div>}
       {reviewFailure !== null && (
         <div className="line-clamp-3 min-w-0 text-xs text-destructive [overflow-wrap:anywhere]" data-task-review-failed="">
           {S.board.reviewRunFailed(reviewFailure.detail || (reviewFailure.reason === null ? S.board.failed : S.board.dispatch.reason[reviewFailure.reason]))}

@@ -22,8 +22,10 @@ export interface FlowState {
   seq: number;
   tasks: FlowTask[];
   orderVersions: Record<TaskColumn, number>;
-  /** Подписка стоит: без неё список меняется только по Refresh. */
+  /** Подписка стоит. */
   live: boolean;
+  /** Подписаться не вышло: список меняется только по Refresh, и доска об этом говорит. */
+  offline: boolean;
 }
 
 export interface TaskStore extends Pick<StoreApi<FlowState>, 'getState' | 'subscribe'> {
@@ -42,7 +44,7 @@ const errorCode = (error: unknown): unknown => decodeIpcError(error).data?.['cod
 
 export function createTaskStore(bridge: FlowBridge, projectPath: string): TaskStore {
   const store = createStore<FlowState>(() => ({
-    status: 'loading', projectId: null, seq: 0, tasks: [], live: false,
+    status: 'loading', projectId: null, seq: 0, tasks: [], live: false, offline: false,
     orderVersions: { backlog: 0, 'in-progress': 0, review: 0, done: 0 },
   }));
   let closed = false;
@@ -96,11 +98,12 @@ export function createTaskStore(bridge: FlowBridge, projectPath: string): TaskSt
       await bridge.call('tasks.subscribe', { projectId });
       if (closed) { void bridge.call('tasks.unsubscribe', { projectId }).catch(() => {}); return; }
       if (mine !== generation) return;
-      store.setState({ live: true });
+      store.setState({ live: true, offline: false });
       // Изменения между чтением и подпиской событием не придут.
       schedule();
     } catch {
-      // Без подписки список остаётся прежним; `live: false` показывает Refresh.
+      // Без подписки список остаётся прежним; Refresh читает заново и подписывается ещё раз.
+      if (!closed && mine === generation) store.setState({ offline: true });
     } finally {
       if (mine === generation) subscribing = false;
     }
@@ -140,7 +143,7 @@ export function createTaskStore(bridge: FlowBridge, projectPath: string): TaskSt
       generation += 1;
       reading = null;
       subscribing = false;
-      store.setState({ live: false });
+      store.setState({ live: false, offline: false });
       return refresh();
     },
     close: () => {

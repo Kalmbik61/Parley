@@ -698,6 +698,7 @@ const en = {
     stale: 'The list changed while it was being read. Refresh to read it again.',
     failed: 'Tasks could not be read. Refresh to try again.',
     loading: 'Loading tasks…',
+    offline: 'Live updates are off. Refresh to read the latest changes.',
     move: {
       reorder: 'Change the place in this column',
       to: (column: string): string => `Move to ${column}`,
@@ -1569,6 +1570,7 @@ const ru = {
     stale: 'Список менялся, пока его читали. Нажмите «Обновить».',
     failed: 'Не удалось прочитать задачи. Нажмите «Обновить».',
     loading: 'Загрузка задач…',
+    offline: 'Изменения сейчас не приходят сами. Нажмите «Обновить».',
     move: {
       reorder: 'Изменить место в колонке',
       to: (column: string): string => `Перенести в «${column}»`,

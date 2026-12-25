@@ -1,5 +1,5 @@
 /** Карточка задачи (этап 6, 6.2в): по проверке на каждое состояние; правила — общие с прежней доской. */
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DispatchView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
@@ -91,7 +91,7 @@ describe('TaskCard', () => {
     expect(document.querySelector('[data-task-run="running"]')).not.toBeNull();
   });
 
-  it('Review: отчёт, Accept и Return с замечанием; черновик переживает уход из разметки', () => {
+  it('Review: отчёт, Accept и Return с замечанием; черновик переживает уход из разметки', async () => {
     const fixture = makeFlowFixture(14);
     const task = fixture.tasks.find(row => row.column === 'review')!;
     const first = show(task);
@@ -103,8 +103,9 @@ describe('TaskCard', () => {
     first.unmount();
     show(task);
     expect((screen.getByLabelText(S.board.returnNote) as HTMLTextAreaElement).value).toBe(' fix it ');
-    fireEvent.click(button('return-send')!);
+    await act(async () => { fireEvent.click(button('return-send')!); });
     expect(actions.onReturn).toHaveBeenCalledWith(task, 'fix it');
+    expect(screen.queryByLabelText(S.board.returnNote)).toBeNull();
   });
 
   it('сбор изменений у own — без кнопок приёмки; после него только Accept', () => {
@@ -123,6 +124,41 @@ describe('TaskCard', () => {
     const task = makeTask(1, { column: 'review', taken: 'w-01/s-01' });
     show(task, [run(task, { trigger: 'rule:review', state: 'failed', reason: 'start-failed', detail: 'Reviewer did not start', createdAt: '2026-12-21T00:00:00.000Z' })]);
     expect(document.querySelector('[data-task-review-failed]')!.textContent).toContain('Reviewer did not start');
+  });
+
+  it('правка названия при открытом замечании не стирает ни замечание, ни отчёт', () => {
+    const task = makeFlowFixture(14).tasks.find(row => row.column === 'review')!;
+    const view = show(task);
+    fireEvent.click(button('return')!);
+    fireEvent.change(screen.getByLabelText(S.board.returnNote), { target: { value: 'half written' } });
+    view.rerender(<TaskCard bridge={bridge as never} projectPath={FLOW_PROJECT} today={TODAY} actions={actions}
+      task={{ ...task, title: 'Renamed', version: 2, updatedAt: '2026-12-25T12:00:00.000Z' }} />);
+    expect((screen.getByLabelText(S.board.returnNote) as HTMLTextAreaElement).value).toBe('half written');
+    expect(text()).toContain('Fixture result');
+    fireEvent.click(button('return-cancel')!);
+    expect(document.activeElement).toBe(button('return'));
+  });
+
+  it('без времени сдачи нет ни даты, ни отчёта: updatedAt её не заменяет', () => {
+    const task = makeTask(1, { column: 'review', taken: 'w-01/s-01' });
+    show(task);
+    expect(text()).not.toContain(S.board.reported('').trim());
+    expect(text()).not.toContain(S.board.reviewResult.noReport);
+    expect(button('accept')).not.toBeNull();
+  });
+
+  it('отказ возврата оставляет замечание; Esc закрывает его и возвращает фокус на Return', async () => {
+    const task = makeFlowFixture(14).tasks.find(row => row.column === 'review')!;
+    const onReturn = vi.fn(async () => false);
+    show(task, [], { actions: { onReturn } });
+    fireEvent.click(button('return')!);
+    fireEvent.change(screen.getByLabelText(S.board.returnNote), { target: { value: 'keep me' } });
+    await act(async () => { fireEvent.click(button('return-send')!); });
+    expect(onReturn).toHaveBeenCalledWith(task, 'keep me');
+    expect((screen.getByLabelText(S.board.returnNote) as HTMLTextAreaElement).value).toBe('keep me');
+    fireEvent.keyDown(screen.getByLabelText(S.board.returnNote), { key: 'Escape' });
+    expect(screen.queryByLabelText(S.board.returnNote)).toBeNull();
+    expect(document.activeElement).toBe(button('return'));
   });
 
   it('Done: дата закрытия; правило колонки — в меню backlog', () => {

@@ -15,6 +15,8 @@ export interface FlowBoardProps {
   projectPath: string;
   tasks: readonly FlowTask[];
   status: FlowStatus;
+  /** Подписка на изменения не стоит: список сам не обновится. */
+  offline?: boolean | undefined;
   today: string;
   onRefresh(): void;
   /** Должен быть постоянным объектом: от него зависит, перерисуются ли карточки. */
@@ -27,12 +29,14 @@ export interface FlowBoardProps {
   onAdd?: ((column: TaskColumn) => void) | undefined;
 }
 
-export function FlowBoard({ bridge, projectPath, tasks, status, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd }: FlowBoardProps): JSX.Element {
+export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd }: FlowBoardProps): JSX.Element {
   const columns = useMemo(() => tasksByColumn(tasks), [tasks]);
   const renderCard = useCallback((task: FlowTask) => (
     <TaskCard bridge={bridge} projectPath={projectPath} task={task} today={today} actions={actions} rule={ruleFor?.(task)} />
   ), [bridge, projectPath, today, actions, ruleFor]);
-  const problem = status === 'stale' ? S.flow.stale : status === 'error' ? S.flow.failed : null;
+  const problem = status === 'stale' ? S.flow.stale : status === 'error' ? S.flow.failed : offline ? S.flow.offline : null;
+  // Пока первого списка нет, пустые колонки утверждали бы, что задач нет.
+  const unread = tasks.length === 0 && status !== 'ready';
   return (
     <div className="@container flex h-full min-h-0 flex-col gap-2 p-(--space-3)">
       {problem !== null && (
@@ -41,8 +45,8 @@ export function FlowBoard({ bridge, projectPath, tasks, status, today, onRefresh
           <Button type="button" size="sm" onClick={onRefresh}>{S.board.refresh}</Button>
         </div>
       )}
-      {status === 'loading' && tasks.length === 0
-        ? <p className="text-sm text-muted-foreground">{S.flow.loading}</p>
+      {unread
+        ? status === 'loading' && <p className="text-sm text-muted-foreground">{S.flow.loading}</p>
         : (
           <div className="scrollbar-sleek flex min-h-0 flex-1 gap-3 overflow-x-auto" data-flow-board="">
             {FLOW_COLUMNS.map(column => (
