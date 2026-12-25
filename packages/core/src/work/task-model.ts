@@ -8,6 +8,8 @@ import type { BacklogState } from './board-card.js';
 export const TASK_PRIORITIES = ['urgent', 'high', 'medium', 'low', 'none'] as const;
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 export type TaskColumn = BacklogState;
+/** Слева направо, как на доске. */
+export const TASK_COLUMNS = ['backlog', 'in-progress', 'review', 'done'] as const satisfies readonly TaskColumn[];
 /** Приёмка; закрытие без приёмки результата агентов; ручное закрытие; прочитанный анализ. */
 export type TaskCloseKind = 'accepted' | 'unaccepted' | 'manual' | 'analysis';
 

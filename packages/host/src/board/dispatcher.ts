@@ -31,11 +31,11 @@ import {
   ResourceDeniedError, RoleChoiceError, SharedStateError, TaskStoreError, WorkNotFoundError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, roleId, sessionLabel, sessionRole, startDecision,
   boardCardMessage, isGitRepo, reviewTask, sharedProjectPaths, startText,
   OWN_COPY_MAX_MINUTES, OwnProjectFileError, ownBranch, ownCaptureDetail, ownNeedReason, workPaths,
-  TASK_HUMAN, attachedFiles, createTask, dbTaskProject, deliverTaskLetters, moveTask, previewTaskMove, readTask, readTaskProject, releaseEndedRuns, undoTaskMove,
+  TASK_HUMAN, attachedFiles, createTask, dbTaskProject, deliverTaskLetters, moveTask, moveTasks, previewTaskMove, readTask, readTaskProject, releaseEndedRuns, undoTaskMove, undoTaskMoves,
 } from '@parley/core';
 import type {
   ParsedAgent, BoardItem, CloneWorkspace, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, NeedKind,
-  ResourceLimits, RunObservation, RunVerdict, NewTaskParts, TaskChange, TaskCommand, TaskFields, TaskMove, TaskMoveResult, TaskResult, TaskRun, WorkMap, WorkSession,
+  ResourceLimits, RunObservation, RunVerdict, NewTaskParts, TaskBulkMove, TaskBulkResult, TaskChange, TaskColumn, TaskCommand, TaskFields, TaskMove, TaskMoveResult, TaskPlace, TaskResult, TaskRun, WorkMap, WorkSession,
 } from '@parley/core';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import {
@@ -56,9 +56,9 @@ import { observeRun, runRoomId, runSessionId, summaryHash } from './observe.js';
 import type { SessionLive } from '../activity/activity-service.js';
 
 type MovedFrom = 'backlog' | 'in-progress' | 'review';
-/** Параметры `tasks.move`; `generation` — поколение хранения, которое прочёл хост. */
 /** Кому сразу отдать новую задачу: роль, работа и её проект, как у `delegate`. */
 export type TaskAgent = { role: string } & Pick<DispatchRow, 'provider' | 'model' | 'workId' | 'workProjectPath' | 'worktree'>;
+/** Параметры `tasks.move`; `generation` — поколение хранения, которое прочёл хост. */
 export type TaskMoveParams = Pick<TaskCommand, 'projectId' | 'commandId' | 'generation'> & TaskChange & TaskMove;
 
 export interface BoardDispatcher {
@@ -73,6 +73,9 @@ export interface BoardDispatcher {
   moveTask(params: TaskMoveParams): Promise<TaskMoveResult>;
   /** Отмена такого переноса по ключу его команды. Правило не ставит, а поставленное этим переносом снимает, пока идёт отсчёт. */
   undoMove(params: Pick<TaskCommand, 'projectId' | 'commandId' | 'generation'> & { moveCommandId: string }): Promise<TaskResult>;
+  /** Перенос набора одной командой: никого не останавливает и письма не шлёт. Запусков правила больше, чем вмещает очередь, — отказ. */
+  moveTasks(command: TaskCommand, moves: readonly TaskBulkMove[], place: TaskPlace & Pick<TaskMove, 'toColumn'>): Promise<TaskBulkResult>;
+  undoMoves(command: TaskCommand, moveCommandId: string): Promise<TaskBulkResult>;
   /** Триггер `run`: один живой Run на агента, затем предел ждущих работы. */
   checkAgentRun(workId: string, role: string): void;
   /** Предел ждущих записей работы (BOARD_WAITING_MAX). */
@@ -2277,14 +2280,14 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
 
   const ruleColumn = (from: MovedFrom): 'in-progress' | 'review' => (from === 'backlog' ? 'in-progress' : 'review');
 
-  /** У проекта есть действующее правило In progress: о нём окно предупреждает до переноса. */
-  async function hasStartRule(projectPath: string): Promise<boolean> {
+  /** Действующее правило колонки: о запуске из In progress окно предупреждает до переноса. */
+  async function columnRule(projectPath: string, column: TaskColumn): Promise<ReturnType<ScheduleStore['list']>[number] | null> {
     const wanted = await projectKey(projectPath);
     for (const schedule of deps.rules?.schedules.list() ?? []) {
-      if (schedule.kind === 'column' && schedule.state === 'active' && schedule.columnKey === 'in-progress'
-        && await projectKey(schedule.projectPath) === wanted) return true;
+      if (schedule.kind === 'column' && schedule.state === 'active' && schedule.columnKey === column
+        && await projectKey(schedule.projectPath) === wanted) return schedule;
     }
-    return false;
+    return null;
   }
 
   /**
@@ -2325,7 +2328,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const command: TaskCommand = { projectId, commandId, generation, actor: TASK_HUMAN };
     const change = { taskId, version };
     const { path: projectPath } = readTaskProject(store.db, projectId);
-    const rule = await hasStartRule(projectPath);
+    const rule = await columnRule(projectPath, 'in-progress') !== null;
     const stop = previewTaskMove(store.db, command, change, move, { rule })?.stop;
     if (stop) await stopTaskRun(stop);
     const result = await moveTask(store.db, command, change, move, { rule, stopped: stop?.id });
@@ -2348,18 +2351,51 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   const roleModel = async (role: string, provider: string, choice: string | null): Promise<string | null> =>
     role.startsWith('parley:') && deps.runModel !== undefined ? deps.runModel(role, provider, choice) : choice;
 
-  async function undoMove({ projectId, commandId, generation, moveCommandId }: Parameters<BoardDispatcher['undoMove']>[0]): Promise<TaskResult> {
-    let dropped: DispatchRow | null = null;
-    const result = await undoTaskMove(store.db, { projectId, commandId, generation, actor: TASK_HUMAN }, moveCommandId, (run, kept) => {
+  async function moveTasksByHuman(command: TaskCommand, moves: readonly TaskBulkMove[], place: TaskPlace & Pick<TaskMove, 'toColumn'>): Promise<TaskBulkResult> {
+    const { toColumn } = place;
+    const { path: projectPath } = readTaskProject(store.db, command.projectId);
+    const [rule, review] = [await columnRule(projectPath, 'in-progress'), await columnRule(projectPath, 'review')];
+    const confirmed = new Set(moves.filter(({ requires }) => requires?.includes('start-rule')).map(({ taskId }) => taskId));
+    // Те же переносы, после которых правило ставит и `moveTaskByHuman`.
+    const starts = (tasks: TaskBulkResult['tasks']) => tasks.filter(({ id, from }) => from !== toColumn
+      && (toColumn === 'in-progress' ? confirmed.has(id) : review !== null && toColumn === 'review' && from === 'in-progress'));
+    const result = await moveTasks(store.db, command, moves, place, { rule: rule !== null, check: (tasks) => {
+      const workId = (toColumn === 'review' ? review : rule)?.workId;
+      if (workId && starts(tasks).length > 0) checkWaiting(workId, starts(tasks).length);
+    } });
+    // Как и у одной карточки: повтор команды после новых изменений ничего не запускает.
+    const current = ({ id, version, from }: TaskBulkResult['tasks'][number]): boolean => from !== toColumn && readTask(store.db, command.projectId, id)?.version === version;
+    for (const task of result.tasks) if (current(task)) dispatcher.cardChanged(projectPath, task.number);
+    for (const task of starts(result.tasks)) if (current(task)) await dispatcher.ruleAfterMove(task.number, projectPath, task.from as MovedFrom);
+    return result;
+  }
+
+  /** Отменяет перенос командой `undo`: очередь, которую поставило правило этого переноса, снимается вместе с ним. */
+  async function undoing<T>(undo: (queued: (run: TaskRun, kept: boolean) => boolean) => Promise<T>): Promise<T> {
+    const dropped: DispatchRow[] = [];
+    const result = await undo((run, kept) => {
       const row = store.forRun(run.id);
       if (row?.state !== 'waiting') return false;
       if (kept) return true;
       if (row.trigger !== 'rule:in-progress') return false;
-      dropped = store.update(row.id, { state: 'cancelled', reason: null, doneAt: iso() }, { state: 'waiting' });
-      return dropped !== null;
+      const gone = store.update(row.id, { state: 'cancelled', reason: null, doneAt: iso() }, { state: 'waiting' });
+      if (gone !== null) dropped.push(gone);
+      return gone !== null;
     });
-    if (dropped !== null) changed(dropped);
+    for (const row of dropped) changed(row);
+    return result;
+  }
+
+  async function undoMove({ projectId, commandId, generation, moveCommandId }: Parameters<BoardDispatcher['undoMove']>[0]): Promise<TaskResult> {
+    const result = await undoing((queued) => undoTaskMove(store.db, { projectId, commandId, generation, actor: TASK_HUMAN }, moveCommandId, queued));
     dispatcher.cardChanged(readTaskProject(store.db, projectId).path, result.task.number);
+    return result;
+  }
+
+  async function undoMoves(command: TaskCommand, moveCommandId: string): Promise<TaskBulkResult> {
+    const result = await undoing((queued) => undoTaskMoves(store.db, command, moveCommandId, queued));
+    const { path: projectPath } = readTaskProject(store.db, command.projectId);
+    for (const { number } of result.tasks) dispatcher.cardChanged(projectPath, number);
     return result;
   }
 
@@ -2392,8 +2428,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
   }
 
-  function checkWaiting(workId: string): void {
-    if (store.waiting(workId) >= BOARD_WAITING_MAX) {
+  function checkWaiting(workId: string, more = 1): void {
+    if (store.waiting(workId) + more > BOARD_WAITING_MAX) {
       throw new HostError('conflict', hostText('boardTooManyWaiting', { max: BOARD_WAITING_MAX }));
     }
   }
@@ -2410,7 +2446,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
 
   const dispatcher: BoardDispatcher = {
     moveTask: moveTaskByHuman,
+    moveTasks: moveTasksByHuman,
     undoMove,
+    undoMoves,
     checkAgentRun,
     checkWaiting,
     async startRule(cardId, projectPath, from) {

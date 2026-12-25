@@ -3,9 +3,9 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from
 import type { Server } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FLOW_TASKS_FEATURE, METHODS, taskGetResult, taskHistoryResult, taskListResult } from '@parley/protocol';
+import { FLOW_TASKS_FEATURE, METHODS, taskBulkResult, taskGetResult, taskHistoryResult, taskListResult } from '@parley/protocol';
 import type { TaskMethodResults } from '@parley/protocol';
-import { addBacklogItem, addSession, attachedFiles, closeWorkDb, createWork, moveTask, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, undoTaskMove, updateMap, withSharedProjectLock, workDb } from '@parley/core';
+import { addBacklogItem, addSession, attachedFiles, closeWorkDb, createWork, moveTask, moveTasks, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, undoTaskMove, undoTaskMoves, updateMap, withSharedProjectLock, workDb } from '@parley/core';
 import { connectRaw, hello, waitConnected } from '../../test/helpers.js';
 import type { RawMessage, TestClient } from '../../test/helpers.js';
 import { createBacklogService } from '../backlog/backlog-service.js';
@@ -33,6 +33,8 @@ const dispatcher: NonNullable<Parameters<typeof createTaskHandlers>[1]> = { card
   moveTask: ({ projectId, commandId, generation, taskId, version, ...move }) =>
     moveTask(workDb(), { projectId, commandId, generation, actor: 'human' }, { taskId, version }, move, { rule: false }),
   createTask: async () => { throw new Error('created with an agent'); },
+  moveTasks: (command, moves, place) => moveTasks(workDb(), command, moves, place, { rule: false }),
+  undoMoves: (command, moveCommandId) => undoTaskMoves(workDb(), command, moveCommandId, () => false),
   undoMove: ({ moveCommandId, ...command }) => undoTaskMove(workDb(), { ...command, actor: 'human' }, moveCommandId, () => false) };
 const clients: TestClient[] = [];
 
@@ -214,6 +216,25 @@ describe('методы', () => {
     }
   });
 
+  it('набор правится и переносится целиком, отказ называет карточку, отмена возвращает всех', async () => {
+    const { call, send } = await window();
+    const id = await stored();
+    const made = [];
+    for (const title of ['One', 'Two']) made.push((await call('tasks.create', { ...command(id), title })).task);
+    const tasks = (version: number) => made.map((task) => ({ taskId: task.id, version }));
+    const patched = await call('tasks.bulk', { ...command(id), tasks: tasks(1), patch: { priority: 'high' } });
+    expect(taskBulkResult.parse(patched).tasks).toEqual(made.map((task) => ({ id: task.id, version: 2 })));
+    expect(cardChanged.mock.calls).toEqual(made.map((task) => [project, task.number]));
+    expect((await send('tasks.bulk', { ...command(id), tasks: [tasks(2)[0], tasks(1)[1]], patch: { priority: 'low' } })).error)
+      .toMatchObject({ code: 'conflict', data: { code: 'task-conflict', number: made[1]!.number } });
+    const { orderVersions } = await call('tasks.list', { projectPath: project });
+    await call('tasks.bulk', { projectId: id, commandId: 'bulk-1', tasks: tasks(2), move: { toColumn: 'done', orderVersion: orderVersions.done } });
+    const columns = async () => (await call('tasks.list', { projectPath: project })).tasks.map((task) => [task.title, task.column, task.priority]);
+    expect(await columns()).toEqual([['Two', 'done', 'high'], ['One', 'done', 'high']]);
+    await call('tasks.undoBulk', { ...command(id), moveCommandId: 'bulk-1' });
+    expect(await columns()).toEqual([['Two', 'backlog', 'high'], ['One', 'backlog', 'high']]);
+  });
+
   it('страницы списка читаются на одной позиции журнала; изменение между ними требует нового чтения', async () => {
     const { call, send } = await window();
     const id = await stored();
@@ -256,7 +277,8 @@ it('ни один записывающий метод задач не прохо
   const params: Record<string, object> = {
     'tasks.create': { projectId: id, title: 'Late' }, 'tasks.update': { ...change, patch: { title: 'Late' } }, 'tasks.remove': change,
     'tasks.transfer': { ...change, toProjectId: otherId }, 'tasks.move': { ...change, toColumn: 'done', orderVersion: 0 },
-    'tasks.undoMove': { projectId: id, moveCommandId: 'move-1' },
+    'tasks.undoMove': { projectId: id, moveCommandId: 'move-1' }, 'tasks.undoBulk': { projectId: id, moveCommandId: 'move-1' },
+    'tasks.bulk': { projectId: id, tasks: [{ taskId: task.id, version: 1 }], patch: { priority: 'high' } },
     'tasks.transition.check': { projectPath: project, to: 'files' }, 'tasks.transition.run': { projectId: id, checkId: 'x' },
   };
   const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get'];

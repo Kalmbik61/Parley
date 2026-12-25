@@ -80,16 +80,21 @@ export const taskListResult = z.strictObject({
 });
 export const taskGetResult = z.strictObject({ projectId: id, seq, task: taskCard });
 export const taskHistoryResult = z.strictObject({ projectId: id, events: z.array(taskEvent).max(200), nextAfter: seq.nullable() });
+/** Карточек целиком здесь нет: окно узнаёт о них из `tasks.changed`, как о любой чужой правке. */
+export const taskBulkResult = z.strictObject({ projectId: id, seq, tasks: z.array(z.strictObject({ id, version })).max(200) });
 export const taskRemoveResult = z.strictObject({ projectId: id, seq });
 export const tasksChanged = z.strictObject({ projectId: id, seq });
 
 const dueDate = z.iso.date();
-const editable = {
-  description: description.optional(), section: title.nullable().optional(), priority: taskPriority.optional(),
+const sortable = {
+  section: title.nullable().optional(), priority: taskPriority.optional(),
   dueDate: dueDate.nullable().optional(), workId: workId.nullable().optional(),
 };
+const editable = { description: description.optional(), ...sortable };
 const command = { projectId: id, commandId: id };
 const change = { ...command, taskId: id, version };
+
+const run = z.strictObject({ id, owner: text.nullable() }).nullable().optional();
 
 export const taskMoveRequirement = z.enum(['confirm', 'stop-run', 'withdraw', 'accept', 'return-note', 'start-proposal', 'start-rule']);
 export const taskMethodSchemas = {
@@ -124,7 +129,7 @@ export const taskMethodSchemas = {
   'tasks.move': z.strictObject({
     ...change, toColumn: backlogState, previousTaskId: id.optional(), nextTaskId: id.optional(), orderVersion: seq,
     requires: z.array(taskMoveRequirement).refine(value => new Set(value).size === value.length).optional(), note: description.optional(),
-    run: z.strictObject({ id, owner: text.nullable() }).nullable().optional(),
+    run,
   }).refine(value => value.previousTaskId !== value.taskId && value.nextTaskId !== value.taskId
     && (value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId)
     && (value.note !== undefined) === (value.requires?.includes('return-note') ?? false)),
@@ -134,6 +139,23 @@ export const taskMethodSchemas = {
    * или взяли в работу, а также после `stop-run`, `withdraw`, `accept` и `return-note`: у такого переноса отмены нет.
    */
   'tasks.undoMove': z.strictObject({ ...command, moveCommandId: id }).refine(value => value.moveCommandId !== value.commandId),
+  /**
+   * Одна правка полей (`patch`) или один перенос (`move`) для набора: целиком или никак, отказ называет карточку в `number`.
+   * Перенос ставит набор подряд в указанное место, взаимный порядок — как на доске; кто уже в этой колонке, не двигается.
+   * `run` и `requires` — как у `tasks.move`. Любое последствие, кроме `start-rule`, здесь не подтвердить: такой набор
+   * отклоняется, его карточки переносят по одной. Запусков правила больше, чем вмещает очередь работы, — тоже отказ.
+   */
+  'tasks.bulk': z.strictObject({
+    ...command,
+    tasks: z.array(z.strictObject({ taskId: id, version, run, requires: z.tuple([z.literal('start-rule')]).optional() })).min(1).max(200)
+      .refine(value => new Set(value.map(task => task.taskId)).size === value.length),
+    patch: z.strictObject(sortable).refine(value => Object.keys(value).length !== 0).optional(),
+    move: z.strictObject({ toColumn: backlogState, previousTaskId: id.optional(), nextTaskId: id.optional(), orderVersion: seq })
+      .refine(value => value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId).optional(),
+  }).refine(value => (value.patch === undefined) !== (value.move === undefined)
+    && (value.move !== undefined || value.tasks.every(task => task.run === undefined && task.requires === undefined))),
+  /** Отмена переноса `tasks.bulk` по его ключу: возвращаются все карточки или никто. Условия — как у `tasks.undoMove`. */
+  'tasks.undoBulk': z.strictObject({ ...command, moveCommandId: id }).refine(value => value.moveCommandId !== value.commandId),
 };
 export type TaskMethodName = keyof typeof taskMethodSchemas;
 export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
@@ -148,6 +170,8 @@ export interface TaskMethodResults {
   'tasks.remove': z.infer<typeof taskRemoveResult>;
   'tasks.move': z.infer<typeof taskGetResult>;
   'tasks.undoMove': z.infer<typeof taskGetResult>;
+  'tasks.bulk': z.infer<typeof taskBulkResult>;
+  'tasks.undoBulk': z.infer<typeof taskBulkResult>;
   /** Задача в целевом проекте. */
   'tasks.transfer': z.infer<typeof taskGetResult>;
 }
