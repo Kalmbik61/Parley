@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { attachedFiles, closeWorkDb, createTask, openTaskProject, readTaskList, withAttachments, workDb } from '@parley/core';
+import { addTaskDocument, attachedFiles, closeWorkDb, createTask, openTaskProject, readTaskDetails, readTaskList, withAttachments, workDb } from '@parley/core';
 import type { TaskCommand } from '@parley/core';
 import type { TaskAttachment } from '@parley/protocol';
-import { dropUnfinishedCopies, withTaskFiles } from './task-attachments.js';
+import { dropUnfinishedCopies, withTaskDocument, withTaskFiles } from './task-attachments.js';
 
 /** Что делают с исходным файлом, пока его копируют. */
 const copying = vi.hoisted(() => ({ meanwhile: null as (() => Promise<void>) | null }));
@@ -195,4 +195,26 @@ it('вложением считается только файл в папке з
   const inside = path.join(root, 'home', 'task-files', 't-1', 'a b.txt');
   expect(attachedFiles(`@"${inside}" @"/etc/passwd" @"${root}/home/task-files/../parley.db" @"${inside}"`)).toEqual([inside]);
   expect(withAttachments('', [inside])).toBe(`@"${inside}"`);
+});
+
+it('документ после обрыва: повтор команды убирает оба своих остатка, чужие файлы папки прежние', async () => {
+  const task = await create(command(), [await source('kept.txt')]);
+  const dir = path.join(root, 'home', 'task-files', task.id);
+  const by = command('c-2');
+  const { path: from } = await source('note.txt', 'whole');
+  let half: string[] = [];
+  copying.meanwhile = async () => { half = (await readdir(dir)).filter((name) => name !== 'kept.txt'); };
+  let file = '';
+  await expect(withTaskDocument(workDb(), by, task.id, from, async (copy) => { file = copy; throw new Error('the database is full'); })).rejects.toThrow('the database is full');
+  copying.meanwhile = () => appendFile(from, ' and more');
+  await expect(withTaskDocument(workDb(), by, task.id, from, async () => { throw new Error('not reached'); })).rejects.toMatchObject({ data: { code: 'task-file-changed' } });
+  copying.meanwhile = null;
+  await writeFile(from, 'whole');
+  expect([half.length, await readdir(dir)]).toEqual([1, ['kept.txt']]);
+  // Хост погиб: недописанная копия и готовая, но не записанная в базу.
+  await writeFile(path.join(dir, half[0]!), 'ha');
+  await writeFile(file, 'old');
+  await withTaskDocument(workDb(), by, task.id, from, (copy) => addTaskDocument(workDb(), by, { taskId: task.id, version: task.version }, { kind: 'attachment', source: copy }));
+  expect(readTaskDetails(workDb(), task.id).documents.map((item) => item.path)).toEqual([file]);
+  expect([await readFile(file, 'utf8'), (await readdir(dir)).sort()]).toEqual(['whole', [path.basename(file), 'kept.txt'].sort()]);
 });
