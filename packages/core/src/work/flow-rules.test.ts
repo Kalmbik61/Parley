@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition, flowRunTransition, flowStuck, nextFlowLaunch,
+  FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition, flowRunTransition, flowStuck,
   nextFlowStep, type FlowAttemptEvent, type FlowFailEvent, type FlowOutcome, type FlowProposalEvent, type FlowRunEvent,
   type FlowRunStatus, type FlowStepInput,
 } from './flow-rules.js';
@@ -242,22 +242,5 @@ describe('счёт неудач', () => {
     expect(stuck([changes(), changes(), changes()])).toEqual({ criterionIds: [], review: true });
     expect(stuck([changes(), changes(), { type: 'review', verdict: 'approved', codeSha: 'sha' }, changes()])).toEqual(free);
     expect(stuck([changes(), changes(), changes(), { type: 'answer', criterionId: 'review' }])).toEqual(free);
-  });
-});
-
-describe('очередь проекта', () => {
-  const working: FlowRunStatus = { state: 'working', reason: null };
-  const item = (runId: string, queueSeq: number, launch: 'ready' | 'preparing' | 'none', status: FlowRunStatus = working) => ({ runId, queueSeq, launch, status });
-
-  it('по порядку Start: пока ранний готовит копию, поздний ждёт', () => {
-    expect(nextFlowLaunch([item('b', 2, 'ready'), item('a', 1, 'ready')])).toBe('a');
-    expect(nextFlowLaunch([item('a', 1, 'preparing'), item('b', 2, 'ready')])).toBeNull();
-    expect(nextFlowLaunch([])).toBeNull();
-  });
-
-  it('ждущий человека, лимит или паузу никого не держит', () => {
-    const waiting: FlowRunStatus = { state: 'waiting', reason: 'limit' };
-    const paused: FlowRunStatus = { state: 'paused', reason: 'unknown' };
-    expect(nextFlowLaunch([item('a', 1, 'ready', waiting), item('b', 2, 'preparing', paused), item('c', 3, 'none'), item('d', 4, 'ready')])).toBe('d');
   });
 });

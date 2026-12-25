@@ -87,6 +87,7 @@ export function createFlowLaunches(database: () => DatabaseSync): FlowLaunches {
 
   function promptOf({ attempt, effect }: FlowProcessStep): string | undefined {
     if (effect.kind === 'launch') return undefined;
+    if (effect.kind === 'remind') return flowFollowUp({ kind: 'remind' });
     if (effect.kind === 'answer') {
       const question = readFlowQuestions(database(), attempt.taskId).find(({ id }) => id === effect.questionId);
       if (question?.attemptId !== attempt.id) throw stale();

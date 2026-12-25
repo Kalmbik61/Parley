@@ -47,6 +47,7 @@ import {
   PARLEY,
   providerFamily,
   providerLabel,
+  listParleyAgents,
   readParleyAgent,
   recogniseCodexStartupPrompt,
   updateMap,
@@ -111,7 +112,9 @@ import { createHostHandlers } from './methods/index.js';
 import { createCachedCatalog } from './methods/role-catalog-cache.js';
 import { createWorksService, shownWorks, type WorksService, type WorksView } from './works/works-service.js';
 import { createFlowEndpoint } from './flow/endpoint.js';
+import { createFlowEngine, type FlowEngine } from './flow/engine.js';
 import { createFlowLaunches } from './flow/launch.js';
+import { createFlowReady } from './flow/ready.js';
 import { createActivityService } from './activity/activity-service.js';
 import { createCapacityFeed } from './capacity/capacity-feed.js';
 import { createCapacityService } from './capacity/capacity-service.js';
@@ -1260,6 +1263,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const guestRuntime = routeGuestRuntime(sandboxedGuestRuntime, trustedGuestRuntime, isTrustedGuest);
   handle.context.onShutdown(async () => ownLogins.stop());
   const flowLaunches = createFlowLaunches(workDb);
+  let flowEngine: FlowEngine | undefined;
+  // Раньше `sessionsService.stopAll`: остановленное хостом движок не должен принять за конец этапа.
+  handle.context.onShutdown(async () => flowEngine?.stop());
   sessionsService = createSessionsService(
     handle.context,
     worksService,
@@ -2467,6 +2473,19 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Состояние входа аккаунтов (К5): в фоне, `providers.changed` придёт, когда ответы CLI будут разобраны.
   void authService.refreshAll();
   await activityService.start();
+  if (worksFailure === null) {
+    flowEngine = createFlowEngine({
+      database: workDb, launches: flowLaunches, sessions: sessionsService, pty: ptyManager, activity: activityService, send,
+      ready: createFlowReady({ ready: sessionReady, limits: (provider) => limitsService.get(provider) }),
+      readAgent: (stem) => readParleyAgent(stem, agentRunsHome), listAgents: () => listParleyAgents(agentRunsHome),
+      async lastReply(ref) {
+        const last = (await feedService.snapshot(ref).catch(() => null))?.items.findLast((item) => item.kind === 'text' && item.text.trim() !== '');
+        return last?.kind === 'text' ? last.text : null;
+      },
+      log: (line, data) => log.warn(line, data),
+    });
+    flowEngine.start();
+  }
   planEffects.start();
   autonomousEngine.start();
   swarmsService.start();

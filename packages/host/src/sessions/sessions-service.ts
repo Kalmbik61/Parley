@@ -1781,11 +1781,14 @@ export function createSessionsService(
       // Убранная копия (`removedAt` или каталог пропал) поднимается из своей ветки (`reuseBranch`).
       const planned = session.worktree;
       let needsWorktree = false;
+      // Копия этапа создана и помечена, а записать это в карту прежний хост не успел: продолжаем с этого места.
+      let unrecorded = false;
       if (planned !== null) {
         needsWorktree = planned.createdAt === null || Boolean(planned.removedAt);
         if (flow !== undefined) {
           needsWorktree = await feed.flow!.copy(ref, planned, flow) === 'create';
           if (!needsWorktree) await verifyScheduledTrust(planned.path);
+          unrecorded = !needsWorktree && planned.createdAt === null;
         } else if (scheduled) {
           const exists = await lstat(planned.path).then(() => true, (error: NodeJS.ErrnoException) => {
             if (error.code === 'ENOENT') return false;
@@ -1802,12 +1805,12 @@ export function createSessionsService(
           }
         }
       }
-      if (planned !== null && needsWorktree) {
+      if (planned !== null && (needsWorktree || unrecorded)) {
         const worktree = planned;
         const reuseBranch = flow === undefined && worktree.createdAt !== null;
         try {
-          await timer.step('worktree', () => createWorktree(ref.projectPath, worktree, { reuseBranch }));
-          if (flow !== undefined) await feed.flow!.claim(ref, worktree);
+          if (!unrecorded) await timer.step('worktree', () => createWorktree(ref.projectPath, worktree, { reuseBranch }));
+          if (flow !== undefined && !unrecorded) await feed.flow!.claim(ref, worktree);
         } catch (error) {
           const text = hostText('worktreeCreateFailed', { session: sessionTag(ref.sessionId), detail: (error as Error).message });
           host.broadcast('host.notice', {

@@ -7,11 +7,12 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { MCP_SERVER_NAME } from '../names.js';
-import { PROVIDERS, type ProviderEntry } from '../providers.js';
+import { modelIdError, PROVIDERS, type ProviderEntry } from '../providers.js';
 import type { FlowPermissionMode } from './flow-store.js';
+import { isOpencodeModel } from './opencode-config.js';
 
-/** Чего записи не хватает: доставить задание, сдать результат, передать модель, доказать режим разрешений; `settings` — мешают настройки человека. */
-export type FlowRunnerProblem = 'prompt' | 'mcp' | 'model' | 'mode' | 'settings';
+/** Чего записи не хватает: доставить задание, сдать результат, передать модель, доказать режим разрешений; `model-name` — имя модели запуск не примет; `settings` — мешают настройки человека. */
+export type FlowRunnerProblem = 'prompt' | 'mcp' | 'model' | 'model-name' | 'mode' | 'settings';
 
 /** Шаблоны и команда — те, что в коде: только про них известно, что лишних флагов нет. */
 function isStock(entry: ProviderEntry): boolean {
@@ -34,6 +35,7 @@ export function flowRunnerProblem(
   if (!typed && !every('{prompt}')) return 'prompt';
   if (!typed && (mcpConfig === undefined || !every('{mcpConfig}'))) return 'mcp';
   if (launch.model !== null && !grok && mcpConfig !== 'opencode-server' && mcpConfig !== 'kimi-native' && !args.some((arg) => arg.includes('{model}'))) return 'model';
+  if (launch.model !== null && (modelIdError(launch.model) !== null || (mcpConfig === 'opencode-server' && !isOpencodeModel(launch.model)))) return 'model-name';
   // В Windows Grok идёт по ACP, а там режим берётся из его настроек.
   if (launch.permissionMode === 'ask' && (!isStock(entry) || (grok && platform === 'win32'))) return 'mode';
   return null;
