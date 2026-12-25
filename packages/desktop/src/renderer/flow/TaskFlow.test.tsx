@@ -1,5 +1,5 @@
 /** Узкая панель карточки команды (7.7а). */
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FlowWait, FlowWaitReason } from '@parley/core';
 import { S } from '../../shared/strings.js';
@@ -30,7 +30,7 @@ const show = (run: Partial<TaskFlowProps['run']> = {}, patch: Partial<TaskFlowPr
   run={{ state: 'working', waitReason: null, waits: [], headSha: 'sha2', branch: null, branchSha: null,
     stages: ['develop', 'test', 'review'].map(stage => ({ stage: stage as 'develop', agent: 'dev', spares: [], why: '', namedByHuman: false })), ...run }}
   criteriaVersion={1}
-  attempts={[{ stage: 'develop', state: 'finished', agent: 'dev', model: 'm1' }, { stage: 'test', state: 'running', agent: 'dev', model: null }]}
+  attempts={[{ id: 'd', stage: 'develop', state: 'finished', agent: 'dev', model: 'm1', copyPath: null }, { id: 'a', stage: 'test', state: 'running', agent: 'dev', model: null, copyPath: '/copies/a' }]}
   criteria={[{ id: 'c1', text: 'Filters stay', removedAt: null }, { id: 'c2', text: 'Gone', removedAt: '2026-12-25' }]}
   checks={[{ criterionId: 'c1', verdict: 'pass', codeSha: 'sha1', criteriaVersion: 1, expected: null, actual: null }]}
   questions={[{ id: 'q1', text: 'Keep the phone field?', options: ['Remove it'], state: 'open', answer: null }]}
@@ -66,31 +66,80 @@ describe('панель команды', () => {
     expect(action('open-session')).not.toBeNull();
   });
 
-  it('ответ на вопрос уходит с его id', () => {
+  it('ответ на вопрос уходит с его id', async () => {
     const calls = actions();
     show({ state: 'waiting', waitReason: 'question', waits: [wait('question')] }, { actions: calls });
     fireEvent.click(screen.getByRole('button', { name: 'Remove it' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: F.send }).getAttribute('aria-disabled')).toBeNull());
     fireEvent.change(screen.getByRole('textbox', { name: F.answer }), { target: { value: ' keep ' } });
     fireEvent.click(screen.getByRole('button', { name: F.send }));
     expect(calls.onAnswer.mock.calls).toEqual([['q1', 'Remove it'], ['q1', 'keep']]);
   });
 
-  it('приёмка берёт показанные SHA и версию; вернуть без замечания нельзя; Stop переспрашивает', () => {
+  it('приёмка берёт показанные SHA и версию; вернуть без замечания нельзя; Stop переспрашивает', async () => {
     const calls = actions();
     show({ state: 'review', branch: 'flow/b-001', branchSha: '0123456789' }, { actions: calls, result: 'Filters are kept.' });
     fireEvent.click(action('accept')!);
     expect(calls.onAccept).toHaveBeenCalledWith({ sha: 'sha2', criteriaVersion: 1 });
     expect(document.querySelector('[data-flow-branch]')?.textContent).toContain('flow/b-001 · 01234567');
+    await waitFor(() => expect(action('return')!.getAttribute('aria-disabled')).toBeNull());
     fireEvent.click(action('return')!);
     const send = screen.getByRole('button', { name: F.sendBack }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
     fireEvent.change(screen.getByRole('textbox', { name: F.remark }), { target: { value: 'Dates are lost' } });
     fireEvent.click(send);
     expect(calls.onReturn).toHaveBeenCalledWith('Dates are lost');
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: F.remark })).toBeNull());
     fireEvent.click(action('stop')!);
     expect(calls.onStop).not.toHaveBeenCalled();
     fireEvent.click(action('stop-confirm')!);
     expect(calls.onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('пока запись идёт, второй нет; отказ виден у кнопки, а набранное цело', async () => {
+    let fail: (error: Error) => void = () => {};
+    const onAnswer = vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; }));
+    show({ state: 'waiting', waitReason: 'question', waits: [wait('question')] }, { actions: { onAnswer } });
+    const box = screen.getByRole('textbox', { name: F.answer }) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'keep it' } });
+    fireEvent.click(screen.getByRole('button', { name: F.send }));
+    fireEvent.click(screen.getByRole('button', { name: F.send }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove it' }));
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    fail(new Error('no write'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(`${F.failed} no write`));
+    expect(box.value).toBe('keep it');
+  });
+
+  it('критерий меняют из причины; Return отменяется по Esc, и фокус возвращается', async () => {
+    const onChangeCriterion = vi.fn();
+    const first = show({ state: 'waiting', waitReason: 'criterion', waits: [wait('criterion')] }, { actions: { onChangeCriterion } });
+    fireEvent.click(action('change-criterion')!);
+    const box = screen.getByRole('textbox', { name: F.criterionText }) as HTMLTextAreaElement;
+    expect(box.value).toBe('Filters stay');
+    fireEvent.change(box, { target: { value: 'Filters stay after reload' } });
+    fireEvent.click(screen.getByRole('button', { name: F.saveCriterion }));
+    expect(onChangeCriterion).toHaveBeenCalledWith('c1', 'Filters stay after reload');
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: F.criterionText })).toBeNull());
+    first.unmount();
+    show({ state: 'review' }, { actions: actions() });
+    fireEvent.click(action('return')!);
+    fireEvent.keyDown(screen.getByRole('textbox', { name: F.remark }), { key: 'Escape' });
+    expect(screen.queryByRole('textbox', { name: F.remark })).toBeNull();
+    expect(document.activeElement).toBe(action('return'));
+  });
+
+  it('что помешало сохранить копию: этап, что сделать и где она; остановка объясняет, чего ждёт', () => {
+    const onOpenCopy = vi.fn();
+    const first = show({ state: 'waiting', waitReason: 'capture', waits: [wait('capture')] }, { actions: { onOpenCopy } });
+    const card = document.querySelector('[data-reason="capture"]')!;
+    for (const text of [F.stage(F.stageName.test), F.fix.submodule, '/copies/a', F.thenContinue]) expect(card.textContent).toContain(text);
+    fireEvent.click(action('open-copy')!);
+    expect(onOpenCopy).toHaveBeenCalledWith('/copies/a');
+    first.unmount();
+    show({ state: 'stopping' }, { actions: actions() });
+    expect(document.querySelector('[data-flow-stopping]')?.textContent).toContain(F.stoppingNote);
+    expect(action('open-session')).not.toBeNull();
   });
 
   it('без колбэков кнопок нет', () => {
