@@ -5,7 +5,7 @@ import {
 } from '@parley/core';
 import type { TaskCommand, TaskResult } from '@parley/core';
 import type { ErrorCode, TaskErrorCode, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
-import { writesTasks } from '../backlog/task-access.js';
+import { CARD_READS, writesTasks } from '../backlog/task-access.js';
 import type { TasksService } from '../backlog/tasks-service.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import type { RequestInfo } from '../context.js';
@@ -15,9 +15,6 @@ import { hostText } from '../host-text.js';
 const PAGE_ROWS = 200;
 /** Описание — до 64 КиБ, событие правки несёт два: страница ограничена и размером. */
 const PAGE_BYTES = 2 * 1024 * 1024;
-
-/** Что доступно окну без `flowTasksV1`; остальные методы пишут. */
-const READS: ReadonlySet<string> = new Set<TaskMethodName>(['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe']);
 
 type ReadyMethod = Exclude<TaskMethodName, 'tasks.move'>;
 export type TaskHandlers = { [M in ReadyMethod]: (params: TaskMethodParams<M>, request?: RequestInfo) => Promise<TaskMethodResults[M]> };
@@ -119,7 +116,7 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
   };
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, async (params: never, request?: RequestInfo) => {
     // До обработчика: он подписывает запись именем человека. Новый метод вне списка чтения закрыт сразу.
-    if (!READS.has(method) && !writesTasks(request)) throw refusal('task-forbidden');
+    if (!CARD_READS.has(method) && !writesTasks(request)) throw refusal('task-forbidden');
     try { return await (handler as (params: never, request?: RequestInfo) => Promise<unknown>)(params, request); } catch (error) { throw safe(error); }
   }])) as TaskHandlers;
 }

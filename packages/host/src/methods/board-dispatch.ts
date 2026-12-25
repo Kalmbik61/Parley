@@ -6,7 +6,7 @@ import { dispatchView } from '@parley/protocol';
 import type { BoardDispatchMethodName, DispatchView } from '@parley/protocol';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import { requestLocale, type AnyHandler, type Handler, type RequestInfo } from '../context.js';
-import { storedCardNumber, storedProject, writesTasks } from '../backlog/task-access.js';
+import { CARD_READS, storedCardNumber, storedProject, writesTasks } from '../backlog/task-access.js';
 import { knownMap } from '../backlog/take-card.js';
 import { safeError } from './backlog.js';
 import { HostError } from '../errors.js';
@@ -68,9 +68,6 @@ async function canonical(projectPath: string): Promise<string> {
     throw new HostError('not_found', hostText('activeTargetWorkspace'));
   }
 }
-
-/** Остальные методы запускают, останавливают или меняют запись карточки. */
-const READS: ReadonlySet<string> = new Set<BoardDispatchMethodName>(['board.dispatch.list', 'board.dispatch.resultDiff']);
 
 /** Отказ прежнему окну до обработчика, то есть до резерва: проект — из запроса или из записи, на которую он ссылается. */
 async function requireAccess(params: { projectPath?: string; rowId?: string; cardId?: string }, request: RequestInfo, deps: BoardDispatchMethodDeps): Promise<void> {
@@ -144,7 +141,7 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
     'board.dispatch.clear': (async ({ rowId }, request) => answer(dispatcher.clear(rowId), request)) as Handler<'board.dispatch.clear'> as AnyHandler,
     'board.dispatch.resultDiff': (async ({ rowId }) => readBoardResultDiff(deps.get(rowId))) as Handler<'board.dispatch.resultDiff'> as AnyHandler,
   };
-  return Object.fromEntries(Object.entries(handlers).map(([method, handler]): [string, AnyHandler] => [method, READS.has(method) ? handler
+  return Object.fromEntries(Object.entries(handlers).map(([method, handler]): [string, AnyHandler] => [method, CARD_READS.has(method) ? handler
     : async (params: never, request) => {
       await requireAccess(params, request, deps);
       return handler(params, request);
