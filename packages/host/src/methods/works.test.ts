@@ -340,7 +340,9 @@ describe('providers.list', () => {
       await hello(client, token);
 
       client.send({ id: 1, method: 'providers.list', params: {} });
-      const response = await client.next();
+      // Пробы настоящих CLI этой машины могут занять дольше, чем ждёт лента ёмкости: событие приходит раньше ответа.
+      let response = await client.next();
+      while (response.id !== 1) response = await client.next();
       const providers = (response.result as { providers: Array<{ id: string; available: boolean }> })
         .providers;
       expect(providers.find((p) => p.id === 'claude')?.available).toBe(true);
