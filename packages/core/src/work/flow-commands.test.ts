@@ -269,7 +269,8 @@ describe('этапы', () => {
     await expect(beginFlowStage(db, system(), { ...at, headSha: 'sha-9' }, launch())).rejects.toMatchObject(conflict);
     await expect(beginFlowStage(db, system(), at, launch('stranger'))).rejects.toMatchObject(conflict);
     await expect(publishFlow(db, system(), runId, { branch: 'x', sha: 'sha-0' })).rejects.toMatchObject(conflict);
-    const { attempt } = await beginFlowStage(db, system(), at, launch('spare'));
+    const { attempt } = await beginFlowStage(db, system(), at, { ...launch('spare'), instead: 'Sign in first' });
+    expect(run(runId).stages.map(({ agent, why }) => [agent, why])).toEqual([['dev', 'Round 1: spare instead of dev. Sign in first'], ['dev', ''], ['dev', '']]);
     expect(attempt).toMatchObject({ state: 'reserved', permissionMode: 'ask', baseSha: 'sha-0', number: 1 });
     expect(readFlowStep(db, runId)).toBeNull();
     await expect(beginFlowStage(db, system(), at, launch())).rejects.toMatchObject(conflict);

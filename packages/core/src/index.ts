@@ -1256,7 +1256,7 @@ export { flowLaunchProblem, grokBlanketAllows } from './work/flow-policy.js';
 export type { FlowRunnerProblem } from './work/flow-policy.js';
 export type { FlowEffect } from './work/flow-effects.js';
 export { FLOW_ROLE_DRAFTS, FLOW_TITLE_MAX, buildFlowBrief, flowFollowUp, parseFlowSubmission } from './work/flow-brief.js';
-export type { FlowBriefInput, FlowCheckInput, FlowSubmission, FlowSubmissionInput } from './work/flow-brief.js';
+export type { FlowBriefAgent, FlowBriefInput, FlowCheckInput, FlowSubmission, FlowSubmissionInput } from './work/flow-brief.js';
 export {
   TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, isTaskCommandDone, moveTask, moveTasks, orderTask, previewTaskMove, readTaskMoveStates,
   releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, undoTaskMove, undoTaskMoves, updateTask, updateTasks,

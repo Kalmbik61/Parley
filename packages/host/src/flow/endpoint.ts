@@ -59,7 +59,8 @@ function refusal(error: unknown): Error {
   return new Error('unavailable: the tasks of this project cannot be changed now. Ask the person.');
 }
 
-export function createFlowEndpoint(database: () => DatabaseSync, log: Pick<Log, 'warn'>): (ref: SessionRef, request: FlowToolRequest) => Promise<object> {
+/** `proposalProblems` — почему предложение команды принять нельзя. */
+export function createFlowEndpoint(database: () => DatabaseSync, log: Pick<Log, 'warn'>, proposalProblems: (projectPath: string, attempt: FlowAttempt, output: unknown) => Promise<string[]>): (ref: SessionRef, request: FlowToolRequest) => Promise<object> {
   async function perform(ref: SessionRef, request: FlowToolRequest): Promise<object> {
     const db = database();
     const project = knownTaskProject(db, ref.projectPath);
@@ -72,8 +73,13 @@ export function createFlowEndpoint(database: () => DatabaseSync, log: Pick<Log, 
     }
     const { criteriaVersion, summary, artifacts: names, checks, output } = request;
     // Повтору нужна прежняя квитанция, даже если копии уже нет: файлы сверяет только новая сдача, и только своя.
-    const artifacts = isTaskCommandDone(db, command) ? names.map((name) => ({ path: name, sha256: '', file: '' }))
-      : await inspect(project.path, ownFlowAttempt(db, command, request).attempt, names);
+    let artifacts: FlowSubmit['artifacts'] = names.map((name) => ({ path: name, sha256: '', file: '' }));
+    if (!isTaskCommandDone(db, command)) {
+      const { attempt } = ownFlowAttempt(db, command, request);
+      const problems = attempt.stage === 'parse' ? await proposalProblems(project.path, attempt, output) : [];
+      if (problems.length > 0) throw invalid(problems);
+      artifacts = await inspect(project.path, attempt, names);
+    }
     const { resultId, seq } = await submitFlow(db, command, { taskId, attemptId, criteriaVersion, summary, artifacts, checks, output });
     return { resultId, seq, commandId, next: 'Accepted. End your turn now and do not change your folder.' };
   }

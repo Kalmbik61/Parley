@@ -23,6 +23,7 @@ import type { PtyManager } from '../pty/pty-manager.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import { inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, readProjectHead, removeFlowCopy, sessionBranches, takeSnapshot } from './git.js';
 import type { FlowLaunches } from './launch.js';
+import { createFlowOrchestrator, english, type FlowAgent } from './orchestrator.js';
 import { closeFlowProcess, copyIsIdle } from './processes.js';
 import type { FlowAgentProblem, FlowAgentChoice } from './ready.js';
 
@@ -69,10 +70,11 @@ export interface FlowEngine {
   candidates(projectPath: string): Promise<FlowCandidate[]>;
   /** «Stop the process»: группа вышла — попытка прервана; не подтвердилось — отказ. */
   stopProcess(projectPath: string, attemptId: string): Promise<void>;
+  /** Почему предложение разбора принять нельзя: словами для его автора. */
+  proposalProblems(projectPath: string, attempt: FlowAttempt, output: unknown): Promise<string[]>;
   branchHead(projectPath: string, branch: string): Promise<string | null>;
 }
 
-const english = (text: HostText | string): string => (typeof text === 'string' ? text : text.english);
 const copyOf = (attempt: FlowAttempt): WorktreeInfo | null =>
   (attempt.copyPath === null || attempt.branch === null || attempt.baseSha === null ? null : { path: attempt.copyPath, branch: attempt.branch, base: attempt.baseSha, createdAt: null } as WorktreeInfo);
 
@@ -344,16 +346,8 @@ export function createFlowEngine(deps: FlowEngineDeps): FlowEngine {
 
   // --- Следующий этап ---
 
-  /** Агент из файла: чем его запускать или почему нельзя. */
-  async function agentChoice(projectPath: string, stem: string): Promise<{ agent: ParleyAgent & { provider: string } } | { problem: HostText | string }> {
-    const parsed = await deps.readAgent(stem);
-    if (parsed?.status !== 'valid') return { problem: hostText('flowAgentMissing', { agent: stem }) };
-    const { agent } = parsed;
-    if (agent.provider === undefined) return { problem: hostText('flowAgentProvider', { agent: agent.name }) };
-    const problem = await deps.ready(projectPath, { provider: agent.provider, model: agent.model ?? null, permissionMode: 'ask' });
-    return problem === null ? { agent: { ...agent, provider: agent.provider } } : { problem: problem.text };
-  }
-  const launchOf = (attemptId: string, stage: FlowAttemptStage, agent: ParleyAgent & { provider: string }, brief: Omit<Parameters<typeof buildFlowBrief>[0], 'stage' | 'attemptId' | 'folder' | 'instructions'>): FlowLaunch => ({
+  const orchestrator = createFlowOrchestrator(deps);
+  const launchOf = (attemptId: string, stage: FlowAttemptStage, agent: FlowAgent, brief: Omit<Parameters<typeof buildFlowBrief>[0], 'stage' | 'attemptId' | 'folder' | 'instructions'>): FlowLaunch => ({
     attemptId, agent: agent.stem, agentHash: agent.hash, provider: agent.provider, model: agent.model ?? null,
     brief: buildFlowBrief({ ...brief, stage, attemptId, folder: FOLDER, instructions: `${FLOW_ROLE_DRAFTS[stage]}\n\n${agent.instructions}` }),
     ...(brief.remarks?.length || brief.hint ? { input: { ...(brief.remarks?.length ? { remarks: [...brief.remarks] } : {}), ...(brief.hint ? { hint: brief.hint } : {}) } } : {}),
@@ -396,7 +390,7 @@ export function createFlowEngine(deps: FlowEngineDeps): FlowEngine {
     }
     let first: HostText | string | undefined;
     for (const stem of [plan.agent, ...(plan.namedByHuman ? [] : plan.spares)]) {
-      const choice = await agentChoice(projectPath, stem);
+      const choice = await orchestrator.choose(projectPath, stem);
       if ('problem' in choice) { first ??= choice.problem; continue; }
       const { remarks, hint } = feedback(run);
       const launch = launchOf(randomUUID(), stage, choice.agent, {
@@ -404,7 +398,7 @@ export function createFlowEngine(deps: FlowEngineDeps): FlowEngine {
         criteria: readFlowCriteria(db(), task.id).filter(({ removedAt }) => removedAt === null), judgesCriteria: !run.stages.some((one) => one.stage === 'test'),
         ...(stage === 'develop' ? { remarks, ...(hint === undefined ? {} : { hint }) } : {}),
       });
-      return void await beginFlowStage(db(), commandOf(run.projectId), { runId, stage, headSha }, launch);
+      return void await beginFlowStage(db(), commandOf(run.projectId), { runId, stage, headSha }, { ...launch, ...(first === undefined ? {} : { instead: english(first) }) });
     }
     await setup(plan.agent, english(first!));
   }
@@ -500,26 +494,25 @@ export function createFlowEngine(deps: FlowEngineDeps): FlowEngine {
       if (!('head' in head)) throw new HostError('conflict', head);
       const task = readTask(db(), knownTaskProject(db(), projectPath)!.id, taskId);
       if (task === null) throw new HostError('not_found', 'The task no longer exists.');
-      const { agents } = await deps.listAgents();
-      let first: HostText | string = hostText('flowNoAgents');
-      for (const [index, stem] of (agent === null ? agents.filter(({ provider }) => provider !== undefined).map((one) => one.stem) : [agent]).entries()) {
-        const choice = await agentChoice(projectPath, stem);
-        if ('problem' in choice) { if (index === 0) first = choice.problem; continue; }
-        const request = [task.description,
-          ...(ask?.criteria.length ? [`The person will accept it when:\n${ask.criteria.map((one) => `- ${one}`).join('\n')}`] : []),
-          ...(ask?.wishes.trim() ? [`Wishes of the person about the team:\n${ask.wishes.trim()}`] : [])].join('\n\n');
-        return { baseSha: head.head, launch: launchOf(randomUUID(), 'parse', choice.agent, {
-          taskId, criteriaVersion: task.criteriaVersion, title: task.title, request, criteria: readFlowCriteria(db(), taskId).filter(({ removedAt }) => removedAt === null),
-          agents: agents.map(({ stem: name, description }) => ({ name, description })),
-        }) };
-      }
-      throw new HostError('conflict', first);
+      const lead = await orchestrator.lead(projectPath, agent);
+      if ('problem' in lead) throw new HostError('conflict', lead.problem);
+      const request = [task.description,
+        ...(ask?.criteria.length ? [`The person will accept it when:\n${ask.criteria.map((one) => `- ${one}`).join('\n')}`] : []),
+        ...(ask?.wishes.trim() ? [`Wishes of the person about the team:\n${ask.wishes.trim()}`] : [])].join('\n\n');
+      return { baseSha: head.head, launch: launchOf(randomUUID(), 'parse', lead.agent, {
+        taskId, criteriaVersion: task.criteriaVersion, title: task.title, request, criteria: readFlowCriteria(db(), taskId).filter(({ removedAt }) => removedAt === null),
+        agents: lead.roster,
+      }) };
+    },
+    proposalProblems(projectPath, attempt, output) {
+      const criteria = readFlowCriteria(db(), attempt.taskId).filter(({ author, removedAt }) => author === 'human' && removedAt === null).map(({ text }) => text);
+      return orchestrator.problems(projectPath, output, [...new Set([...attempt.input?.criteria ?? [], ...criteria])]);
     },
     async startCheck(projectPath, stages) {
       const head = await requireHead(projectPath);
       const problems: FlowStartCheck['problems'] = 'head' in head ? [] : [{ stage: null, text: head }];
       for (const { stage, agent, spares, namedByHuman } of stages) {
-        const found = await Promise.all([agent, ...(namedByHuman ? [] : spares)].map((stem) => agentChoice(projectPath, stem)));
+        const found = await Promise.all([agent, ...(namedByHuman ? [] : spares)].map((stem) => orchestrator.choose(projectPath, stem)));
         const [main] = found;
         if (main !== undefined && 'problem' in main && !found.some((one) => 'agent' in one)) problems.push({ stage, text: main.problem });
       }

@@ -31,6 +31,7 @@ let key = 0;
 let registry: ReturnType<typeof createBrowserEndpoint>;
 let endpoint: ReturnType<typeof createToolsEndpoint>;
 const warn = vi.fn();
+const proposals = vi.fn<(project: string, attempt: unknown, output: unknown) => Promise<string[]>>(async () => []);
 
 const db = () => workDb();
 const command = (actor = 'human'): TaskCommand => ({ projectId, commandId: `c-${++key}`, actor, generation: 1 });
@@ -119,11 +120,12 @@ beforeEach(async () => {
   db().prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(projectId);
   await saveConfig({ worktreeRoot: path.join(root, 'copies') });
   warn.mockClear();
+  proposals.mockClear();
   const log = { info() {}, warn, error() {} };
   registry = createBrowserEndpoint({ log, clients: () => [], roomsOf: () => [] });
   endpoint = createToolsEndpoint({
     log, authenticate: (req) => registry.authenticate(req),
-    contextFor: (ref, snapshot) => hostToolContext(ref, snapshot, { providerRows: async () => [], onWorksChange: () => () => {}, flow: createFlowEndpoint(workDb, log) }),
+    contextFor: (ref, snapshot) => hostToolContext(ref, snapshot, { providerRows: async () => [], onWorksChange: () => () => {}, flow: createFlowEndpoint(workDb, log, proposals) }),
   });
 });
 afterEach(async () => {
@@ -178,6 +180,23 @@ describe('сдача', () => {
     expect(await call(dev, 'task_submit', { ...args, artifacts: ['other.md'] })).toMatch(/^conflict/);
     expect(await call(dev, 'task_submit', { commandId: 'k-3' })).toMatch(/^stale_attempt/);
     expect(await call(dev, 'task_ask')).toMatch(/^stale_attempt/);
+  });
+
+  it('предложение проверяет хост: отказ — словами, сдачи нет; повтор квитанции и другие этапы его не спрашивают', async () => {
+    const parse = await parsing();
+    proposals.mockResolvedValueOnce(['output.stages must include "review".']);
+    expect(await call(parse, 'task_submit', { output: proposal })).toBe('invalid: output.stages must include "review".');
+    expect(proposals).toHaveBeenLastCalledWith(project, expect.objectContaining({ id: parse.attemptId }), proposal);
+    expect(readFlowProposal(db(), parse.taskId)).toMatchObject({ state: 'parsing', content: null });
+    const args = { commandId: 'k-1', output: proposal };
+    const receipt = await call(parse, 'task_submit', args);
+    proposals.mockResolvedValue(['the agent is gone']);
+    expect(await call(parse, 'task_submit', args)).toEqual(receipt);
+    proposals.mockResolvedValue([]);
+    proposals.mockClear();
+    await call(await developing(), 'task_submit');
+    // Один раз — у своего разбора, у разработки — ни разу.
+    expect(proposals).toHaveBeenCalledTimes(1);
   });
 
   it('после Stop не принимается ничего', async () => {
@@ -265,7 +284,7 @@ describe('вопрос', () => {
 describe('сбой', () => {
   it('причина идёт в журнал, агенту — повторить тем же ключом', async () => {
     const dev = await developing();
-    const perform = createFlowEndpoint(() => { throw new Error('disk I/O error at /private/db'); }, { warn });
+    const perform = createFlowEndpoint(() => { throw new Error('disk I/O error at /private/db'); }, { warn }, proposals);
     const failed = await perform(dev.ref, { tool: 'task_ask', taskId: dev.taskId, attemptId: dev.attemptId, commandId: 'k', text: 'Which?' }).catch((error: unknown) => String(error));
     expect(failed).toMatch(/unavailable.*same commandId/);
     expect(failed).not.toContain('disk');

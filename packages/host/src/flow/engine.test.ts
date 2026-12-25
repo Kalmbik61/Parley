@@ -238,10 +238,29 @@ describe('путь задачи', () => {
     problems = { develop: { reason: 'setup', text: 'Sign in first' } };
     const spare = await start([plan('develop', { spares: ['gone', 'other'] })]);
     expect((await stageOf(spare, 'develop')).agent).toBe('other');
+    expect(runOf(spare).stages[0]!.why).toBe('Round 1: other instead of develop. Sign in first');
     const named = await start([plan('develop', { spares: ['other'], namedByHuman: true })]);
     await until(() => runOf(named).state === 'waiting');
     expect(runOf(named).waits).toEqual([{ reason: 'setup', stage: 'develop', agent: 'develop', detail: 'Sign in first' }]);
     expect(await engine.startCheck(project, [plan('develop', { namedByHuman: true }), plan('test')])).toMatchObject({ uncommitted: 0, problems: [{ stage: 'develop', text: 'Sign in first' }] });
+  });
+});
+
+describe('Оркестратор', () => {
+  it('встроенный ведёт разбор без чужой инструкции; условия человека из формы и с карточки в предложении обязательны', async () => {
+    const runId = await start([plan('develop')]);
+    const { task } = await createTask(db(), command(), { title: 'Second' });
+    const { launch, baseSha } = await engine.planParse(project, task.id, null, { criteria: ['Fast'], wishes: '' });
+    expect(launch).toMatchObject({ agent: 'Orchestrator', agentHash: null, provider: 'claude', model: null });
+    expect(launch.brief).not.toContain('Work as');
+    expect(launch.brief).toContain('- dev (');
+    await requestFlow(db(), command(), { taskId: task.id, version: task.version }, { ...launch, input: { criteria: ['Fast'] } }, baseSha);
+    const dev = (stage: FlowStage) => plan(stage, { agent: 'dev' });
+    const output = { title: 'Goal', route: 'change', criteria: [{ text: 'Works', author: 'human' }], stages: [dev('develop'), dev('test'), dev('review')] };
+    const [fresh, known] = [readFlowAttempts(db(), task.id)[0]!, readFlowAttempts(db(), runOf(runId).taskId)[0]!];
+    expect(await engine.proposalProblems(project, fresh, output)).toEqual([expect.stringContaining('"Fast"')]);
+    expect(await engine.proposalProblems(project, known, output)).toEqual([expect.stringContaining('"It is blue"')]);
+    expect(await engine.proposalProblems(project, fresh, { ...output, criteria: [{ text: 'Fast', author: 'human' }] })).toEqual([]);
   });
 });
 

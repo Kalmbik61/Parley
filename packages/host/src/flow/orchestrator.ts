@@ -1,0 +1,96 @@
+/**
+ * Оркестратор (спецификация движка 2026-12-25, §3, §5.4; план 2026-12-24, §7.2, §7.9; задача 7.4б): кого ему предложить и
+ * что из его ответа принять. Модель только предлагает, права на выбор остаются у хоста: агент — из библиотеки и готов к
+ * работе, тесты и ревью на месте, условия человека целы. Имён вендоров здесь нет, они приходят из реестра.
+ */
+import {
+  FLOW_STAGES, loadProviders, parseFlowSubmission, type FlowBriefAgent, type FlowProposalContent, type ParleyAgent, type ParsedAgent,
+} from '@parley/core';
+import { hostText, type HostText } from '../host-text.js';
+import type { FlowAgentChoice, FlowAgentProblem } from './ready.js';
+
+/** Встроенный Оркестратор: он есть всегда, а от агента библиотеки берёт только вендора и модель. */
+export const FLOW_ORCHESTRATOR = 'Orchestrator';
+
+export interface FlowOrchestratorDeps {
+  ready(projectPath: string, choice: FlowAgentChoice): Promise<FlowAgentProblem | null>;
+  readAgent(stem: string): Promise<ParsedAgent | null>;
+  listAgents(): Promise<{ agents: ParleyAgent[] }>;
+}
+export type FlowAgent = Omit<ParleyAgent, 'hash' | 'provider'> & { hash: string | null; provider: string };
+type Problem = { problem: HostText | string };
+
+export const english = (text: HostText | string): string => (typeof text === 'string' ? text : text.english);
+
+export function createFlowOrchestrator(deps: FlowOrchestratorDeps) {
+  const settle = async (projectPath: string, agent: ParleyAgent, ready: FlowOrchestratorDeps['ready']): Promise<{ agent: FlowAgent } | Problem> => {
+    if (agent.provider === undefined) return { problem: hostText('flowAgentProvider', { agent: agent.name }) };
+    const problem = await ready(projectPath, { provider: agent.provider, model: agent.model ?? null, permissionMode: 'ask' });
+    return problem === null ? { agent: { ...agent, provider: agent.provider } } : { problem: problem.text };
+  };
+  /** Агент из файла: чем его запускать или почему нельзя. */
+  async function choose(projectPath: string, stem: string): Promise<{ agent: FlowAgent } | Problem> {
+    const parsed = await deps.readAgent(stem);
+    return parsed?.status === 'valid' ? settle(projectPath, parsed.agent, deps.ready) : { problem: hostText('flowAgentMissing', { agent: stem }) };
+  }
+  /** Вся библиотека с готовностью. Вендора с одной моделью спрашиваем один раз: проверка запускает его CLI. */
+  async function library(projectPath: string): Promise<{ agent: ParleyAgent; problem: HostText | string | null }[]> {
+    const asked = new Map<string, Promise<FlowAgentProblem | null>>();
+    const ready: FlowOrchestratorDeps['ready'] = (at, choice) => {
+      const key = JSON.stringify([choice.provider, choice.model]);
+      const answer = asked.get(key) ?? deps.ready(at, choice);
+      asked.set(key, answer);
+      return answer;
+    };
+    const { agents } = await deps.listAgents();
+    return Promise.all(agents.map(async (agent) => {
+      const found = await settle(projectPath, agent, ready);
+      return { agent, problem: 'problem' in found ? found.problem : null };
+    }));
+  }
+
+  return {
+    choose,
+    /** Чем запустить разбор и из кого Оркестратору выбирать; `stem` — разбор поручили этому агенту. */
+    async lead(projectPath: string, stem: string | null): Promise<Problem | { agent: FlowAgent; roster: FlowBriefAgent[] }> {
+      const all = await library(projectPath);
+      const registry = await loadProviders();
+      const roster = all.map(({ agent: { stem: id, name, description, provider = '' }, problem }): FlowBriefAgent => ({
+        id, name, description, vendor: Object.hasOwn(registry, provider) ? registry[provider]!.label : provider, unavailable: problem && english(problem),
+      }));
+      if (stem !== null) {
+        const chosen = await choose(projectPath, stem);
+        return 'problem' in chosen ? chosen : { ...chosen, roster };
+      }
+      const free = all.find(({ problem }) => problem === null);
+      if (free === undefined) return { problem: all.find(({ agent }) => agent.provider !== undefined)?.problem ?? hostText('flowNoAgents') };
+      // Роль у Оркестратора своя: чужая инструкция («ты пишешь код») ему мешала бы.
+      return { agent: { ...free.agent as FlowAgent, stem: FLOW_ORCHESTRATOR, hash: null, instructions: '' }, roster };
+    },
+    /**
+     * Почему предложение принять нельзя — словами для его автора, он и исправит. Неверную форму называет сама сдача.
+     * `kept` — условия, которые дал человек.
+     */
+    async problems(projectPath: string, output: unknown, kept: readonly string[]): Promise<string[]> {
+      if (!parseFlowSubmission({ stage: 'parse', output, criteria: [] }).ok) return [];
+      const { criteria, stages } = output as FlowProposalContent;
+      const errors = kept.filter((text) => !criteria.some((one) => one.author === 'human' && one.text.trim() === text.trim()))
+        .map((text) => `output.criteria must keep the person's criterion word for word, with "author": "human": ${JSON.stringify(text)}.`);
+      for (const stage of FLOW_STAGES) {
+        if (!stages.some((one) => one.stage === stage)) errors.push(`output.stages must include "${stage}". Only the person can remove a stage, and they do it before the start.`);
+      }
+      const all = new Map((await library(projectPath)).map(({ agent, problem }) => [agent.stem, problem]));
+      stages.forEach(({ agent, spares, namedByHuman }, i) => {
+        [agent, ...spares].forEach((id, j) => {
+          const at = `output.stages[${i}].${j === 0 ? 'agent' : `spares[${j - 1}]`}`;
+          const problem = all.get(id);
+          if (problem === undefined) errors.push(`${at} "${id}" is not an id from the list of agents.`);
+          // Названного человеком не подменяем и не отвергаем: почему он не готов, человек увидит до Start.
+          else if (problem !== null && !(j === 0 && namedByHuman)) errors.push(`${at} "${id}" is not available: ${english(problem)}`);
+          if (j > 0 && [agent, ...spares].indexOf(id) < j) errors.push(`${at} repeats "${id}".`);
+        });
+      });
+      return errors;
+    },
+  };
+}

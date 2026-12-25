@@ -878,7 +878,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       onWorksChange: mapChangeSignal(worksService),
       roleCatalog: (cwd) => roleCatalog(cwd, { codex: true }),
       attempts: (ref, request) => attemptsEndpoint.perform(ref, request, () => browserEndpoint.isRegistered(ref)),
-      flow: createFlowEndpoint(workDb, log),
+      flow: createFlowEndpoint(workDb, log, (...proposal) => flowEngine!.proposalProblems(...proposal)),
       turnBoundary: turnBoundarySource(worksService, activityService),
       // Лента ёмкости заведена ниже по файлу; вызов поздний, как у `sessionsService`. Сбой снимка не должен ронять
       // инструмент: `null` — в ответе `machine: null`.

@@ -33,8 +33,11 @@ describe('задание этапа', () => {
     const plain = buildFlowBrief(input);
     expect(plain).not.toContain('## Fix these');
     expect(plain).not.toContain('## Hint');
-    const full = buildFlowBrief({ ...input, remarks: ['dates are lost'], hint: 'look at storage', agents: [{ name: 'Developer', description: 'writes code' }] });
-    for (const part of ['- dates are lost', 'look at storage', '- Developer: writes code']) expect(full).toContain(part);
+    const full = buildFlowBrief({ ...input, remarks: ['dates are lost'], hint: 'look at storage', agents: [
+      { id: 'dev', name: 'Developer', vendor: 'Acme', description: 'writes code', unavailable: null },
+      { id: 'tester', name: 'tester', vendor: 'Other', description: 'checks', unavailable: 'Sign in first' },
+    ] });
+    for (const part of ['- dates are lost', 'look at storage', '- dev ("Developer", vendor Acme): writes code', '- tester (vendor Other, NOT AVAILABLE: Sign in first): checks']) expect(full).toContain(part);
   });
 
   it('имён вендоров в файле нет', () => {
