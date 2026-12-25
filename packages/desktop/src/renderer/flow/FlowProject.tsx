@@ -2,7 +2,7 @@
  * Вкладка Flow для проекта в базе: стор задач, записи, правило колонки, предложения и панель задачи. Проект в файлах
  * стор называет `files` — тогда рисуется прежняя доска (`fallback`).
  */
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -55,11 +55,14 @@ export function FlowProject({ bridge, project, header, fallback }: {
   const [question, setQuestion] = useState<(MoveQuestion & { answer(value: { note: string } | null): void }) | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
-  // Правило меняется чаще, чем должны перерисовываться карточки: действия читают его в момент нажатия.
+  // Правило и проект меняются чаще, чем должны перерисовываться карточки: действия читают их в момент нажатия.
+  // Действия живут столько же, сколько стор: они помнят незаконченную запись.
+  const latest = useRef(project);
+  latest.current = project;
   const actions = useMemo(() => createTaskActions(writer, store, {
     ask: asked => new Promise(resolve => setQuestion({ ...asked, answer: value => { setQuestion(null); resolve(value); } })),
-    ruleAgent: () => active(columnRule(useParleyAgentsStore.getState().schedules, project, 'in-progress')),
-  }), [writer, store, project]);
+    ruleAgent: () => active(columnRule(useParleyAgentsStore.getState().schedules, latest.current, 'in-progress')),
+  }), [writer, store]);
   const cardActions = useMemo((): TaskCardActions => ({
     onOpen: task => setOpenId(task.id),
     onAccept: task => { void actions.move(task, 'done', { confirmed: true }); },
@@ -68,11 +71,11 @@ export function FlowProject({ bridge, project, header, fallback }: {
     onToReview: task => { void actions.move(task, 'review'); },
     onMarkDone: task => { void actions.move(task, 'done'); },
     onStartRule: task => {
-      const rule = columnRule(useParleyAgentsStore.getState().schedules, project, task.column === 'review' ? 'review' : 'in-progress');
+      const rule = columnRule(useParleyAgentsStore.getState().schedules, latest.current, task.column === 'review' ? 'review' : 'in-progress');
       if (rule !== undefined) void startColumnRule(bridge, taskCard(task, projectPath), rule.projectPath);
     },
     onPriority: (task, priority) => { void actions.setPriority(task, priority); },
-  }), [actions, bridge, project, projectPath]);
+  }), [actions, bridge, projectPath]);
   // Порядок колонки выбирает человек только при ручной сортировке.
   const [sorted, setSorted] = useState(false);
   const drag = useMemo((): FlowDragControl => ({
