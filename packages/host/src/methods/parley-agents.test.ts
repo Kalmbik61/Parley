@@ -1706,11 +1706,11 @@ describe('agents.activity', () => {
       ...Object.fromEntries(cards.map((id, i) => [id, cardStates[i]![1]])),
     });
     expect(items.find(item => item.id === waitingCard)).toEqual({
-      kind: 'card', id: waitingCard, agent: 'reviewer', title: 'Review card', source: { kind: 'rule', name: 'Review' },
+      kind: 'card', id: waitingCard, provider: 'claude', model: null, agent: 'reviewer', title: 'Review card', source: { kind: 'rule', name: 'Review' },
       state: 'waits', startedAt: at(-30), cardId: backlog.id,
     });
     expect(items.find(item => item.id === 'draft')).toEqual({
-      kind: 'run', id: 'draft', agent: '(draft)', title: 'Check draft', source: { kind: 'run' }, state: 'waits',
+      kind: 'run', id: 'draft', provider: 'claude', model: null, agent: '(draft)', title: 'Check draft', source: { kind: 'run' }, state: 'waits',
       startedAt: at(-20), endedAt: at(-19),
     });
     expect(items.find(item => item.id === 'scheduled')?.source).toEqual({ kind: 'schedule' });

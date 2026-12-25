@@ -15,6 +15,7 @@ import { isoMs } from '../lib/iso-time.js';
 import { useNow } from '../lib/use-now.js';
 import { cn } from '../lib/cn.js';
 import { AgentAvatar } from '../parley-agents/AgentAvatar.js';
+import { AgentProviderWords } from '../parley-agents/AgentProvider.js';
 import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { openRunSession, ScheduleHistory } from '../parley-agents/ScheduleHistory.js';
 import { ScheduleForm } from '../parley-agents/ScheduleForm.js';
@@ -95,6 +96,7 @@ function Row({ schedule, onOpen }: { schedule: ScheduleView; onOpen: () => void 
           <span className="min-w-0 flex-1 truncate">{name}</span>
           <span className={cn('max-w-[55%] shrink-0 truncate', needsYou ? 'font-semibold text-primary' : 'text-muted-foreground')}>{state}</span>
         </span>
+        <span className="flex min-w-0 text-muted-foreground"><AgentProviderWords provider={schedule.provider} model={schedule.model} /></span>
         <span className="truncate text-muted-foreground">{scheduleWhenText(schedule)}{next}</span>
       </span>
     </button>

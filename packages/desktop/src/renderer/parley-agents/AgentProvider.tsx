@@ -3,9 +3,20 @@ import { AgentIcon } from '../components/AgentIcon.js';
 import { useProvidersStore } from '../store/providers.js';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip.js';
 
-export function AgentProvider({ provider, model }: { provider: string | undefined; model?: string | null }): JSX.Element {
+/** Вендор и модель словами: «Claude · haiku»; модель не выбрана — «default model». */
+export function useAgentProviderText(provider: string | undefined, model: string | null | undefined): { label: string; text: string } {
   const name = useProvidersStore(s => s.providers.find(row => row.id === provider)?.label);
   const label = name ?? (provider || S.parleyAgents.providerDefault);
+  return { label, text: `${label} · ${model || S.parleyAgents.modelDefault}` };
+}
+
+/** Те же слова без значка и подсказки — для строк, которые сами кнопки. */
+export function AgentProviderWords({ provider, model }: { provider: string | undefined; model?: string | null | undefined }): JSX.Element {
+  return <span className="min-w-0 truncate" data-agent-provider-text="">{useAgentProviderText(provider, model).text}</span>;
+}
+
+export function AgentProvider({ provider, model }: { provider: string | undefined; model?: string | null | undefined }): JSX.Element {
+  const { label, text } = useAgentProviderText(provider, model);
 
   return (
     <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
@@ -18,7 +29,7 @@ export function AgentProvider({ provider, model }: { provider: string | undefine
         </TooltipTrigger>
         <TooltipContent className="max-w-64 [overflow-wrap:anywhere]">{label}</TooltipContent>
       </Tooltip>
-      {model && <span className="min-w-0 [overflow-wrap:anywhere]">{model}</span>}
+      <span className="min-w-0 [overflow-wrap:anywhere]" data-agent-provider-text="">{text}</span>
     </span>
   );
 }

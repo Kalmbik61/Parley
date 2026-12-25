@@ -98,6 +98,8 @@ test.describe('Читающий агент на Codex (сквозная приё
     const form = window.locator('[data-agent-form="new"]');
     await form.getByLabel('Name', { exact: true }).fill('README reader');
     await form.getByLabel('Instructions', { exact: true }).fill('Read the README and report what the project is.');
+    // Пустой агент открывается обычной сессией; читающий режим выбирают явно.
+    await form.locator('[data-agent-mode="reads"]').click();
     await form.getByRole('checkbox', { name: 'Files' }).check();
     await form.getByRole('button', { name: 'Save', exact: true }).click();
 

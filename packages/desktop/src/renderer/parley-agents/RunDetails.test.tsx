@@ -111,11 +111,11 @@ it('провайдер: значок подписан названием, неи
   setup(makeDetail('r1', { provider: 'claude', model: 'opus' }));
   const icon = await screen.findByRole('img', { name: 'Claude Code' });
   expect(icon.querySelector('img')?.getAttribute('src')).toMatch(/claude\.svg$/);
-  expect(screen.getByText('opus')).toBeTruthy();
+  expect(screen.getByText(/opus/)).toBeTruthy();
   fireEvent.mouseDown(screen.getByRole('tab', { name: D.tabs.task }), { button: 0 });
   const task = within(screen.getByRole('tabpanel', { name: D.tabs.task }));
   expect(task.getByRole('img', { name: 'Claude Code' })).toBeTruthy();
-  expect(task.getByText('opus')).toBeTruthy();
+  expect(task.getByText(/opus/)).toBeTruthy();
   expect(task.getByText('Look around')).toBeTruthy();
   cleanup();
   setup(makeDetail('r1', { provider: 'mystery', model: null }));

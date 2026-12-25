@@ -168,7 +168,7 @@ const runView = (run: AgentRun, locale: AppLocale | undefined): AgentRunView => 
 });
 const runDetail = (run: AgentRun, locale: AppLocale | undefined): AgentRunDetail => ({ ...runView(run, locale), toolRefs: run.toolRefs.map((ref) => ({ ...ref })) });
 
-type ActivityRun = Pick<AgentRun, 'id' | 'agent' | 'task' | 'trigger' | 'scheduleId' | 'state' | 'reason' | 'startedAt' | 'endedAt' | 'createdAt'>;
+type ActivityRun = Pick<AgentRun, 'id' | 'agent' | 'task' | 'trigger' | 'scheduleId' | 'state' | 'reason' | 'provider' | 'model' | 'startedAt' | 'endedAt' | 'createdAt'>;
 
 function runActivityState({ state, reason }: ActivityRun): AgentActivityState | null {
   switch (state) {
@@ -199,7 +199,7 @@ const ACTIVITY_PRIORITY: Record<AgentActivityState, number> = {
 };
 
 function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: NonNullable<AgentRunMethodDeps['activity']>): Handler<'agents.activity'> {
-  const listRuns = db.prepare(`SELECT id, agent, task, trigger, state, reason, schedule_id AS scheduleId,
+  const listRuns = db.prepare(`SELECT id, agent, task, trigger, state, reason, provider, model, schedule_id AS scheduleId,
     started_at AS startedAt, ended_at AS endedAt, created_at AS createdAt
     FROM agent_runs WHERE state <> 'skipped' ORDER BY rowid DESC`);
 
@@ -230,7 +230,7 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
       const mapped = runActivityState(run);
       if (mapped === null) continue;
       add({
-        kind: 'run', id: run.id, agent: agentLabel(run.agent, locale), title: run.task,
+        kind: 'run', id: run.id, agent: agentLabel(run.agent, locale), title: run.task, provider: run.provider, model: run.model,
         source: { kind: run.trigger === 'schedule' ? 'schedule' : 'run' },
         state: mapped, startedAt: run.startedAt ?? run.createdAt,
         ...(run.startedAt === null ? { notStarted: true } : {}),
@@ -277,7 +277,7 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
       }
       const stem = row.target.role.slice('parley:'.length);
       add({
-        kind: 'card', id: row.id, agent: stem, title: row.cardId,
+        kind: 'card', id: row.id, agent: stem, title: row.cardId, provider: row.provider, model: row.model,
         source: cardActivitySource(row.trigger), state: mapped,
         startedAt: notStarted ? row.createdAt : row.startAt,
         ...(notStarted ? { notStarted: true } : {}),

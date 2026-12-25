@@ -22,7 +22,8 @@ it('показывает только расписания своей работ
   expect(screen.queryByText('Agent s2')).toBeNull();
   const button = screen.getByRole('button', { name: /Agent s1/ });
   // Пауза — без времени следующего запуска.
-  expect(button.textContent).not.toContain(' · ');
+  expect(button.textContent).not.toMatch(/\d:\d\d/);
+  expect(button.textContent).toContain('default model');
   fireEvent.click(button);
   expect(card).not.toHaveBeenCalled();
 });
