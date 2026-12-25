@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MIGRATIONS, WORK_DB_FILE, closeWorkDb, runMigrations, workDb } from './db.js';
+import { MIGRATIONS, WORK_DB_FILE, WORK_DB_SCHEMA_VERSION, closeWorkDb, runMigrations, workDb } from './db.js';
 import { appendTaskEvent, bindTaskNumber, ensureTaskProject, taskProjectPath, type TaskEventInput } from './task-events.js';
 
 let root = '';
@@ -57,7 +57,7 @@ describe('схема', () => {
     write(() => ensureTaskProject(workDb(), '/synthetic'));
     closeWorkDb();
 
-    expect(workDb().prepare('PRAGMA user_version').get()).toEqual({ user_version: 32 });
+    expect(workDb().prepare('PRAGMA user_version').get()).toEqual({ user_version: WORK_DB_SCHEMA_VERSION });
     expect(workDb().prepare('SELECT title FROM works').all()).toEqual([{ title: 'Test' }]);
     expect(workDb().prepare('SELECT path FROM task_projects').all()).toEqual([{ path: '/synthetic' }]);
   });

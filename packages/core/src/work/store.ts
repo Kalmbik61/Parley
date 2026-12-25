@@ -349,6 +349,11 @@ export async function retryLocked<T>(lockTimeoutMs: number | undefined, attempt:
   }
 }
 
+/** Одна транзакция записи на соединении вызывающего; чужой замок ждётся, не усыпляя цикл событий (`retryLocked`). */
+export function writeLocked<T>(db: DatabaseSync, body: () => T, lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS): Promise<T> {
+  return retryLocked(lockTimeoutMs, (sliceMs) => writeTransaction(db, lockTimeoutMs, body, sliceMs));
+}
+
 /** Чтение нескольких запросов с одного снимка базы; внутри уже открытой транзакции (запись, переезд) своей не открывает. */
 export function readTransaction<T>(db: DatabaseSync, body: () => T): T {
   if (db.isTransaction) return body();

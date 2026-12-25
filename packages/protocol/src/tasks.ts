@@ -4,7 +4,7 @@
  * В `METHODS` их добавят вместе с обработчиками: `hello` объявляет каждое имя оттуда.
  */
 import { z } from 'zod';
-import type { Task, TaskCloseKind, TaskEventKind, TaskPriority } from '@parley/core';
+import type { Task, TaskCloseKind, TaskEventKind, TaskPriority, TaskStoreErrorCode } from '@parley/core';
 import { backlogState } from './backlog.js';
 
 const projectPath = z.string().min(1).max(32768);
@@ -22,9 +22,12 @@ const cursor = z.string().min(1).max(512);
 export const taskPriority = z.enum(['urgent', 'high', 'medium', 'low', 'none']);
 export const taskCloseKind = z.enum(['accepted', 'unaccepted', 'manual', 'analysis']);
 export const taskEventKind = z.enum([
-  'created', 'column', 'assigned', 'submitted', 'closed', 'cycle-entered', 'cycle-left', 'attempt-started', 'attempt-ended', 'removed',
+  'created', 'column', 'assigned', 'submitted', 'closed', 'cycle-entered', 'cycle-left', 'attempt-started', 'attempt-ended',
+  'updated', 'removed',
 ]);
-export const taskErrorCode = z.enum(['task-conflict', 'task-not-found', 'task-invalid', 'task-cursor-stale']);
+export const taskErrorCode = z.enum([
+  'task-conflict', 'task-not-found', 'task-invalid', 'task-forbidden', 'task-project-files', 'task-cursor-stale',
+]);
 export type TaskErrorCode = z.infer<typeof taskErrorCode>;
 
 /** Чтение сохраняет более длинный и необычный рукописный текст; границы нового ввода — в командах. */
@@ -105,5 +108,6 @@ export const taskTypesMatchCore: [
   Equal<z.infer<typeof taskCloseKind>, TaskCloseKind>,
   Equal<z.infer<typeof taskEventKind>, TaskEventKind>,
   Equal<keyof z.infer<typeof taskCard>, keyof Task>,
-] = [true, true, true, true];
+  Equal<Exclude<TaskErrorCode, 'task-cursor-stale'>, TaskStoreErrorCode>,
+] = [true, true, true, true, true];
 export const taskCardMatchesCore = (card: z.infer<typeof taskCard>): Task => card;

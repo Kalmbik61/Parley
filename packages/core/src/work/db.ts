@@ -524,6 +524,57 @@ CREATE INDEX IF NOT EXISTS task_events_task ON task_events(project_id, task_id, 
 CREATE INDEX IF NOT EXISTS task_events_session ON task_events(project_id, session, task_id) WHERE session IS NOT NULL;
 `;
 
+/**
+ * Хранилище задач (спецификация 2026-12-25, §2). `mode` проекта — кто хранит карточки (`files` или `db`), `generation` —
+ * поколение записи: растёт при переключении и лишает прежнего писателя права записи. `task_seq` и `suggestion_seq` —
+ * последние выданные номера `b-NNN` и `sg-NN`. `task_project_paths` помнит, под какими папками проект открывали: общий
+ * путь лежит в `task_projects.path`. Строка `task_numbers` переживает удаление задачи, `moved_to` ведёт на неё же в
+ * другом проекте. Цели, циклы и назначения придут со своими таблицами.
+ */
+const TASK_STORE_COLUMNS = [
+  ['task_projects', 'kind', "TEXT NOT NULL DEFAULT 'project'"],
+  ['task_projects', 'mode', "TEXT NOT NULL DEFAULT 'files'"],
+  ['task_projects', 'generation', 'INTEGER NOT NULL DEFAULT 0'],
+  ['task_projects', 'task_seq', 'INTEGER NOT NULL DEFAULT 0'],
+  ['task_projects', 'suggestion_seq', 'INTEGER NOT NULL DEFAULT 0'],
+  ['task_numbers', 'moved_to', 'TEXT REFERENCES task_numbers(task_id)'],
+] as const;
+
+const SCHEMA_TASK_STORE = `
+CREATE TABLE IF NOT EXISTS task_project_paths (
+  path TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id));
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, number TEXT NOT NULL,
+  title TEXT NOT NULL, description TEXT NOT NULL, section TEXT, author TEXT, work_id TEXT, due_date TEXT,
+  priority TEXT NOT NULL, board_column TEXT NOT NULL, position INTEGER NOT NULL,
+  goal_id TEXT, cycle_id TEXT, cycle_entered_at TEXT,
+  criteria_version INTEGER NOT NULL, last_work_at TEXT, closed_at TEXT, closed_kind TEXT, archived_at TEXT,
+  version INTEGER NOT NULL, created_at TEXT, updated_at TEXT NOT NULL,
+  UNIQUE (project_id, number),
+  FOREIGN KEY (project_id, number) REFERENCES task_numbers(project_id, number),
+  FOREIGN KEY (project_id, id) REFERENCES task_numbers(project_id, task_id));
+CREATE INDEX IF NOT EXISTS tasks_order ON tasks (project_id, board_column, position);
+CREATE TABLE IF NOT EXISTS task_columns (
+  project_id TEXT NOT NULL REFERENCES task_projects(id), board_column TEXT NOT NULL, order_version INTEGER NOT NULL,
+  PRIMARY KEY (project_id, board_column));
+CREATE TABLE IF NOT EXISTS task_suggestions (
+  project_id TEXT NOT NULL REFERENCES task_projects(id), id TEXT NOT NULL, kind TEXT NOT NULL,
+  title TEXT NOT NULL, details TEXT NOT NULL, why TEXT NOT NULL, work_id TEXT NOT NULL, session_id TEXT NOT NULL,
+  created_at TEXT NOT NULL, status TEXT NOT NULL, task_id TEXT,
+  PRIMARY KEY (project_id, id),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id));
+CREATE TABLE IF NOT EXISTS task_commands (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id), caller TEXT NOT NULL,
+  command_id TEXT NOT NULL, fingerprint TEXT NOT NULL, result_json TEXT NOT NULL, at TEXT NOT NULL,
+  UNIQUE (project_id, caller, command_id));
+CREATE TABLE IF NOT EXISTS task_outbox (
+  project_id TEXT NOT NULL REFERENCES task_projects(id), effect_key TEXT NOT NULL,
+  command_id TEXT NOT NULL REFERENCES task_commands(id) DEFERRABLE INITIALLY DEFERRED,
+  target TEXT NOT NULL, payload_json TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, acked_at TEXT,
+  PRIMARY KEY (project_id, effect_key));
+`;
+
 export const MIGRATIONS: readonly MigrationStep[] = [
   // 1: основа (`works`, `entries`).
   { version: 1, up: (db) => db.exec(SCHEMA_BASE) },
@@ -692,6 +743,14 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   { version: 31, up: (db) => db.exec(SCHEMA_SESSION_LINK_BROWSER) },
   // 32: идентичность проекта задач, номера и журнал событий (этап 5, задача 5.2а): таблицы пока пусты.
   { version: 32, up: (db) => db.exec(SCHEMA_TASK_EVENTS) },
+  // 33: хранилище задач (этап 5, задача 5.3б): карточки, режим проекта, предложения, квитанции команд и доставка.
+  { version: 33, up: (db) => {
+    for (const [table, name, type] of TASK_STORE_COLUMNS) {
+      const has = db.prepare(`PRAGMA table_info(${table})`).all().some((column) => column['name'] === name);
+      if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+    }
+    db.exec(SCHEMA_TASK_STORE);
+  } },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
