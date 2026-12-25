@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeWorkDb, workDb } from './db.js';
 import { appendTaskEvent, ensureTaskProject, type TaskEventInput } from './task-events.js';
-import { readTaskAcceptance, readTaskWeeks } from './task-overview.js';
+import { readRecentAcceptance, readTaskAcceptance, readTaskWeeks } from './task-overview.js';
 
 const { DatabaseSync: Database } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 
@@ -97,6 +97,14 @@ describe('история решений', () => {
   });
 });
 
+it('историю отдаёт только принятым за последние восемь дней', () => {
+  for (const id of ['now', 'edge', 'old', 'open']) created(id, 30);
+  accept('now', 1);
+  const task = (id: string, ago: number, column: 'done' | 'review' = 'done') => ({ id, column, closed: { at: new Date(NOW - ago * 86_400_000).toISOString(), kind: 'accepted' as const } });
+  expect([...readRecentAcceptance(db, projectId, [task('now', 1), task('edge', 7), task('old', 8), task('open', 1, 'review')], NOW).keys()]).toEqual(['now', 'edge']);
+  expect(readRecentAcceptance(db, projectId, [task('now', 1)], NOW).get('now')).toEqual({ returned: false, reopened: false, complete: true });
+});
+
 describe('шесть недель', () => {
   const weeks = () => readTaskWeeks(db, projectId, NOW);
 
@@ -110,6 +118,12 @@ describe('шесть недель', () => {
     created('loaded', 3, { data: { import: 'load' } });
     created('moved', 3, { data: { from: { projectId: other, taskId: 'none' } } });
     expect(weeks()).toMatchObject([{ added: 0, done: 1 }, { added: 1, done: 1 }]);
+  });
+
+  it('удалённая из файла и вернувшаяся карточка входит в «добавлено»', () => {
+    created('seed', 30);
+    created('back', 3); event('back', 2, { kind: 'removed', fromColumn: 'backlog' }); move('back', 1, 'backlog', 'backlog', { import: 'load' });
+    expect(weeks().at(-1)!.added).toBe(1);
   });
 
   it('Undo переноса из Done возвращает прежний день закрытия, повторно открытая из окна уходит', () => {

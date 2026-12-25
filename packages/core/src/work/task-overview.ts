@@ -5,8 +5,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { computerZone } from './db.js';
 import { sql } from './sql-statements.js';
-import { closedDay, dayInZone, isDoneThisWeek, type TaskAcceptance } from './task-metrics.js';
-import type { TaskCloseKind, TaskColumn } from './task-model.js';
+import { closedDay, dayInZone, daysBetween, isDoneThisWeek, type TaskAcceptance } from './task-metrics.js';
+import type { Task, TaskCloseKind, TaskColumn } from './task-model.js';
 
 interface Row {
   seq: number; at: string; kind: string; taskId: string; fromColumn: TaskColumn | null; toColumn: TaskColumn | null;
@@ -67,7 +67,27 @@ export function readTaskAcceptance(db: DatabaseSync, projectId: string, taskId?:
   return new Map([...byTask(eventsOf(db, projectId, taskId))].map(([id, rows]) => [id, acceptanceOf(db, rows)]));
 }
 
+/** Приёмку окно считает за неделю; запас в день — на разницу поясов окна и проекта. */
+const RECENT_DAYS = 8;
+
+/**
+ * История решений только тех из названных задач, что приняты за последние дни: остальным она не нужна, а чтение всего
+ * журнала на каждой странице списка заметно задерживает хост.
+ */
+export function readRecentAcceptance(db: DatabaseSync, projectId: string, tasks: readonly Pick<Task, 'id' | 'column' | 'closed'>[], now = Date.now()): Map<string, TaskAcceptance> {
+  const timeZone = zoneOf(db, projectId);
+  const today = dayInZone(now, timeZone);
+  return new Map(tasks
+    .filter((task) => task.column === 'done' && task.closed?.kind === 'accepted' && daysBetween(closedDay(task.closed.at, timeZone), today) < RECENT_DAYS)
+    .map((task) => [task.id, acceptanceOf(db, eventsOf(db, projectId, task.id))]));
+}
+
 export interface TaskWeek { start: string; end: string; added: number; done: number }
+
+const zoneOf = (db: DatabaseSync, projectId: string): string => {
+  const stored = sql(db, 'SELECT time_zone FROM task_projects WHERE id = ?').get(projectId)?.['time_zone'];
+  return typeof stored === 'string' ? stored : computerZone();
+};
 
 const WEEKS = 6;
 const dayBefore = (day: string, days: number): string => new Date(Date.parse(day) - days * 86_400_000).toISOString().slice(0, 10);
@@ -82,8 +102,7 @@ interface Step { day: string; column: TaskColumn | null; closed: string | null }
 export function readTaskWeeks(db: DatabaseSync, projectId: string, now = Date.now()): TaskWeek[] {
   const first = sql(db, 'SELECT MIN(at) AS at FROM task_events WHERE project_id = ?').get(projectId)?.['at'];
   if (typeof first !== 'string') return [];
-  const stored = sql(db, 'SELECT time_zone FROM task_projects WHERE id = ?').get(projectId)?.['time_zone'];
-  const timeZone = typeof stored === 'string' ? stored : computerZone();
+  const timeZone = zoneOf(db, projectId);
   const today = dayInZone(now, timeZone);
   const since = dayInZone(first, timeZone);
   const closed = new Map((sql(db, "SELECT id, closed_at, closed_kind FROM tasks WHERE project_id = ? AND board_column = 'done' AND closed_at IS NOT NULL")
@@ -93,11 +112,9 @@ export function readTaskWeeks(db: DatabaseSync, projectId: string, now = Date.no
     const steps: Step[] = [];
     const bySeq = new Map(rows.map((row) => [row.seq, row]));
     let added: string | null = null;
-    let removed: string | null = null;
     for (const row of rows) {
       if (row.toColumn === null && row.kind !== 'removed') continue;
       const day = dayInZone(row.at, timeZone);
-      if (row.kind === 'removed') removed = day;
       if (row.kind === 'created' && row.fromTask === null && row.imported === null) added = day;
       const column = row.kind === 'removed' ? null : row.toColumn;
       let closedOn: string | null = null;
@@ -118,7 +135,7 @@ export function readTaskWeeks(db: DatabaseSync, projectId: string, now = Date.no
       last.closed = closedDay(card.at, timeZone);
       last.day = last.closed;
     }
-    return { added, removed, steps };
+    return { added, steps };
   });
   const thisWeek = [...closed.values()].filter((card) => isDoneThisWeek({ column: 'done', closed: card }, today, timeZone)).length;
 
@@ -128,7 +145,8 @@ export function readTaskWeeks(db: DatabaseSync, projectId: string, now = Date.no
     const inside = (day: string | null): boolean => day !== null && day >= start && day <= end;
     return {
       start, end,
-      added: tasks.filter((task) => inside(task.added) && (task.removed === null || task.removed > end)).length,
+      // Удалённая и потом вернувшаяся на конец окна снова на доске: спрашиваем, где она стояла тогда.
+      added: tasks.filter((task) => inside(task.added) && task.steps.findLast((step) => step.day <= end)?.column !== null).length,
       done: end === today ? thisWeek : tasks.filter((task) => {
         const state = task.steps.findLast((step) => step.day <= end);
         return state?.column === 'done' && inside(state.closed);
