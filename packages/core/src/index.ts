@@ -1276,7 +1276,7 @@ export { finishCycle, previewCycleFinish, readCycle, readCycleReport, readCycles
 export type {
   CycleChange, CycleFields, CycleFinish, CycleFinishResult, CycleOutcome, CyclePreview, CycleReport, CycleReportResult, CycleReportTask, CycleResult, CycleTotals, TaskCycle,
 } from './work/task-cycle-commands.js';
-export { createTaskView, readTaskViews, removeTaskView, setColumnLimit, updateTaskView } from './work/task-views.js';
+export { createTaskView, readTaskViews, removeTaskView, setColumnLimit, setStallHours, updateTaskView } from './work/task-views.js';
 export type { TaskColumnLimits, TaskView, TaskViewSettings, TaskViews, TaskViewsResult } from './work/task-views.js';
 export { attachedFiles, isTaskFilesLinked, taskFilesDir, taskFilesRoot, withAttachments } from './work/task-attachments.js';
 export { noExtras, readLabels, readTaskDetails, readTaskExtras } from './work/task-extras-store.js';

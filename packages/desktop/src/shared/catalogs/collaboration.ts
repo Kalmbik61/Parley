@@ -818,6 +818,12 @@ const en = {
       note: 'Tasks keep their columns and numbers. Agents do not stop and do not start.', left: (count: number): string => `${count} left to decide`, confirm: 'Finish the cycle',
       conflict: 'The tasks changed while you were deciding. Nothing is written: check the list and decide on the changed ones.',
     },
+    settings: {
+      title: 'Flow settings', intro: 'These apply to this project in every window.',
+      stalled: 'Stalled after, days', stalledHint: 'A task in progress or in review with no work for longer than this counts as stalled. From 1 to 30 days.',
+      save: 'Save', loading: 'Loading…', needs: 'Enter a whole number of days from 1 to 30.',
+      changed: 'The value was changed in another window. Check it and save again.', failed: 'It did not work.',
+    },
     cycles: {
       title: 'Cycles', intro: 'A cycle is what you want done by a date. Any length, one at a time. A task can live without a cycle.', new: 'New cycle', none: 'No cycles yet.',
       group: { active: 'Now', planned: 'Next', finished: 'Finished' }, all: 'All cycles', finished: 'Finished', notStarted: 'Not started', timeUp: 'Time is up',
@@ -1986,6 +1992,12 @@ const ru = {
       startNew: 'Начать новый цикл сегодня', startToday: (name: string): string => `Начать «${name}» сегодня`, newDates: (now: string, planned: string): string => `${now} вместо ${planned}`,
       note: 'Колонки и номера задач не меняются. Агенты не останавливаются и не запускаются.', left: (count: number): string => `Осталось решить: ${count}`, confirm: 'Завершить цикл',
       conflict: 'Пока вы решали, задачи изменились. Ничего не записано: проверьте список и решите по изменившимся.',
+    },
+    settings: {
+      title: 'Настройки Flow', intro: 'Действуют на этот проект во всех окнах.',
+      stalled: 'Застряла через, дней', stalledHint: 'Задача в работе или на проверке, над которой не работали дольше, считается застрявшей. От 1 до 30 дней.',
+      save: 'Сохранить', loading: 'Загружаю…', needs: 'Введите целое число дней от 1 до 30.',
+      changed: 'Значение изменили в другом окне. Проверьте и сохраните ещё раз.', failed: 'Не получилось.',
     },
     cycles: {
       title: 'Циклы', intro: 'Цикл — это что нужно сделать к дате. Любой длины, по одному за раз. Задача может жить и без цикла.', new: 'Новый цикл', none: 'Циклов пока нет.',
