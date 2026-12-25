@@ -123,7 +123,7 @@ export function createManageAgents(deps: {
   /** Готовый набор обработчиков хоста. */
   handlers: () => Record<string, AnyHandler | undefined>;
   host: () => HostContext;
-  humanRequests: Pick<HumanRequests, 'current'>;
+  humanRequests: Pick<HumanRequests, 'begin'>;
   schedules: Pick<ScheduleStore, 'get' | 'list'>;
   /** Сессия по карте работы; нет — `undefined`. */
   session: (ref: SessionRef) => WorkSession | undefined;
@@ -297,6 +297,8 @@ export function createManageAgents(deps: {
   return async (ref, raw) => {
     const session = deps.session(ref);
     if (session === undefined || session.lifecycle === 'closed' || session.guest !== undefined || isOwnSession(session)) refuse('Agents can be changed only from a live Parley session.');
+    // До первого ожидания: подтвердить вызов может только ход, в котором он сделан.
+    const humanRequest = deps.humanRequests.begin(ref);
     const request = readRequest(raw);
     if (request.do === 'list') return { status: 'list', items: await list(request.what, request.id) };
     const { ban, ...plan } = checked(await (request.what === 'agent' ? planAgent(ref, session, request)
@@ -308,7 +310,7 @@ export function createManageAgents(deps: {
     if (request.do === 'edit' && agentChangeDiff(change).fields.length === 0) refuse('Nothing changes: the record already has these values.');
     if (ban) return propose(change, ban);
     if (request.apply === 'propose') return propose(change, 'asked');
-    const human = await deps.humanRequests.current(ref);
+    const human = await humanRequest();
     return human === null ? propose(change, 'not-confirmed') : execute(change, human.text);
   };
 }

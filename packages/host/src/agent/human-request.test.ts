@@ -56,7 +56,7 @@ const VENDORS: Record<string, Vendor> = {
   grok: { prompt: (state, text, at) => grokPrompt(state, newGrokJournalFold('g').run, text, iso(at)).state, end: stop },
 };
 
-describe.each(Object.entries(VENDORS))('кто начал ход: %s', (_name, vendor) => {
+describe.each(Object.entries(VENDORS))('кто начал ход: %s', (vendorName, vendor) => {
   let time = 0;
   let state: FeedState;
   let live: { activity: string; heldByBackground: boolean } | undefined;
@@ -66,7 +66,7 @@ describe.each(Object.entries(VENDORS))('кто начал ход: %s', (_name, v
   const ends = (): void => { time += 200; state = vendor.end(state, time); live = { activity: 'idle', heldByBackground: false }; };
   const human = (text: string): void => { time += 5000; requests.sending(REF, text)(true); arrives(text); };
   const host = (text: string): void => { time += 5000; arrives(text); };
-  const current = async (): Promise<string | null> => (await requests.current(REF))?.text ?? null;
+  const current = async (): Promise<string | null> => (await requests.begin(REF)())?.text ?? null;
 
   beforeEach(() => {
     time = Date.UTC(2030, 0, 1);
@@ -81,7 +81,7 @@ describe.each(Object.entries(VENDORS))('кто начал ход: %s', (_name, v
 
   it('сообщение окна подтверждает ход до его конца, указатель — никогда', async () => {
     human('Create an agent');
-    expect(await requests.current(REF)).toEqual({ text: 'Create an agent', at: iso(time - 200) });
+    expect(await requests.begin(REF)()).toEqual({ text: 'Create an agent', at: iso(time - 200) });
     ends();
     expect(await current()).toBeNull();
     host(POINTER);
@@ -129,6 +129,52 @@ describe.each(Object.entries(VENDORS))('кто начал ход: %s', (_name, v
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('вызов прежнего хода не подтверждается сообщением, которое человек отправил позже', async () => {
+    human('Create an agent');
+    // Ход сменился, пока ждали подтверждения.
+    const checking = requests.begin(REF);
+    ends();
+    human('Delete agent a');
+    expect(await checking()).toBeNull();
+    // Исход прежней отправки ещё неизвестен, а человек уже пишет дальше.
+    ends();
+    time += 5000;
+    const settle = requests.sending(REF, 'Create an agent');
+    arrives('Create an agent');
+    const waiting = requests.begin(REF)();
+    ends();
+    human('Create an agent');
+    settle(true);
+    expect(await waiting).toBeNull();
+    // Ход кончился, нового нет.
+    const over = requests.begin(REF);
+    ends();
+    expect(await over()).toBeNull();
+    // Вызов сделан между ходами: следующий ход ему не свой.
+    time += 5000;
+    requests.sending(REF, 'Create another one')(true);
+    const between = requests.begin(REF);
+    arrives('Create another one');
+    expect(await between()).toBeNull();
+    expect(await current()).toBe('Create another one');
+  });
+
+  it('чужое письмо между вызовом и подтверждением снимает его, даже если человек написал снова', async () => {
+    human('Create an agent');
+    const checking = requests.begin(REF);
+    requests.foreign(REF);
+    human('Go on');
+    expect(await checking()).toBeNull();
+  });
+
+  it('дополнение человека в том же ходе вызов не отменяет, но и не становится его просьбой', async () => {
+    human('Create an agent');
+    const checking = requests.begin(REF);
+    human('And pause the schedule');
+    // Qwen, OpenCode и Grok начинают на дополнение новый ход.
+    expect((await checking())?.text ?? null).toBe(['qwen', 'opencode', 'grok'].includes(vendorName) ? null : 'Create an agent');
   });
 
   it('вставка из нескольких строк подтверждается, другой текст — нет', async () => {
@@ -218,7 +264,7 @@ describe('кто начал ход: сбои', () => {
   it('журнал не прочитан — подтверждения нет', async () => {
     const requests = createHumanRequests({ activity: idle, feed: { openTurn: async () => { throw new Error('unreadable'); } } });
     requests.sending(REF, 'Create an agent')(true);
-    expect(await requests.current(REF)).toBeNull();
+    expect(await requests.begin(REF)()).toBeNull();
   });
 
   it('ход, начатый концом фоновой задачи Claude Code, не подтверждён прежней просьбой', async () => {
@@ -227,8 +273,24 @@ describe('кто начал ход: сбои', () => {
     const requests = createHumanRequests({ activity: idle, now: () => at,
       feed: { openTurn: async () => ({ startedAt: state.turnStartedAt!, items: state.items }) } });
     requests.sending(REF, 'Create an agent')(true);
-    expect(await requests.current(REF)).not.toBeNull();
+    expect(await requests.begin(REF)()).not.toBeNull();
     state = claude.prompt(claude.end(state, at + 10), '<task-notification><task-id>t1</task-id><status>completed</status></task-notification>', at + 20);
-    expect(await requests.current(REF)).toBeNull();
+    expect(await requests.begin(REF)()).toBeNull();
+  });
+
+  it('ход, начатый во время первого чтения ленты, вызову не свой', async () => {
+    let at = Date.now();
+    let read = (): void => undefined;
+    let state = emptyFeedState();
+    const requests = createHumanRequests({ activity: idle, now: () => at, feed: { openTurn: async () => {
+      await new Promise<void>((resolve) => { read = resolve; });
+      return { startedAt: state.turnStartedAt!, items: state.items };
+    } } });
+    requests.sending(REF, 'Create an agent')(true);
+    const checking = requests.begin(REF)();
+    at += 50;
+    state = claude.prompt(state, 'Create an agent', at);
+    read();
+    expect(await checking).toBeNull();
   });
 });
