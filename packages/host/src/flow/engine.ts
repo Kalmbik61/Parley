@@ -98,9 +98,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     const { process } = readFlowProcess(db(), attempt);
     return Math.max(pty.get(ref)?.startedAt ?? 0, ...[process?.startedAtProcess, process?.sentAt, readFlowResult(db(), attempt.id)?.submittedAt].map((at) => Date.parse(at ?? '') || 0));
   }
-  /** Ход кончился после последнего поручения, а сданный — после сдачи; фоновой работы нет. */
+  /** Ход кончился после последнего поручения, а сданный — после сдачи; фоновой работы нет. Ход, который закрыл запуск нового процесса, агент не кончал. */
   const turnOver = (ref: SessionRef, attempt: FlowAttempt, now: SessionActivity | undefined): boolean =>
-    now !== undefined && now.turnEndedAt !== null && now.quietTurn !== true && !now.heldByBackground && now.runningBackground.length === 0 && Date.parse(now.turnEndedAt) >= since(ref, attempt);
+    now !== undefined && now.turnEndedAt !== null && now.endedByRestart !== true && now.quietTurn !== true && !now.heldByBackground && now.runningBackground.length === 0 && Date.parse(now.turnEndedAt) >= since(ref, attempt);
 
   // --- Поручения агенту ---
 
@@ -114,7 +114,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const now = handle && activity.get(handle.ref)?.activity;
       const from = Math.max(handle?.startedAt ?? 0, Date.parse(String(step.receipt?.['sentAt'])) || 0);
       const after = (at: string | null | undefined): boolean => at != null && Date.parse(at) > from;
-      const received = now !== undefined && (after(now.turnEndedAt) || (now.activity === 'working' && (now.turnBoundaryAt === null || after(now.turnBoundaryAt))));
+      const received = now !== undefined && ((now.endedByRestart !== true && after(now.turnEndedAt)) || (now.activity === 'working' && (now.turnBoundaryAt === null || after(now.turnBoundaryAt))));
       if (attempt.state === 'submitted' || received) await settle(attempt, key, 'done');
       return;
     }

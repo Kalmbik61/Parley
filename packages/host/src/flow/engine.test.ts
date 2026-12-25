@@ -354,6 +354,28 @@ describe('обрыв хоста', () => {
     expect(git('show', `${runOf(runId).branch}:b.txt`)).toBe('blue 1');
   });
 
+  it('после «Continue» ход, закрытый новым процессом, не конец нового: ни просьбы сдать, ни остановки, пока агент сам не кончит', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    // Агент погиб посреди хода, оба раза; новый процесс закрывает прежний ход своим временем старта.
+    for (let round = 0; round < 2; round += 1) {
+      await turn(attempt, { activity: 'working', turnEndedAt: null });
+      process.kill(pty.get(refOf(attempt))!.pid, 'SIGKILL');
+      await until(() => last(runId).state === 'interrupted');
+      await continueFlow(db(), command(), { taskId: attempt.taskId, kind: 'continue', reason: 'interrupted', attemptId: attempt.id });
+      engine.wake(project);
+      await until(() => last(runId).state === 'running' && pty.get(refOf(attempt)) !== undefined);
+      await turn(attempt, { activity: 'unseen', endedByRestart: true });
+      await sleep(50);
+      await engine.settled(project);
+      expect([last(runId).state, readFlowSteps(db(), projectId).some(({ effect }) => effect.kind === 'remind')]).toEqual(['running', false]);
+      expect(pty.get(refOf(attempt))).toBeDefined();
+    }
+    await handIn(attempt);
+    await turn(attempt, { endedByRestart: undefined as never });
+    await until(() => runOf(runId).state === 'review');
+  });
+
   it('две готовые задачи идут в порядке Start при медленной подготовке первой и после перезапуска', async () => {
     let open = (): void => {};
     const [first, second] = [await start([plan('develop')]), await start([plan('develop')])];

@@ -76,6 +76,20 @@ describe('activityOf: таблица переходов 4.2', () => {
     expect(restarted.source).toBe('hooks');
   });
 
+  it('ход, закрытый новым процессом, отличим от конца хода самого агента; клиентам признак не уходит', () => {
+    const died = [event('UserPromptSubmit'), hook('SessionStart', { source: 'resume' })];
+    const restarted = activity(died);
+    expect(restarted.endedByRestart).toBe(true);
+    expect(presentedActivity(restarted)).not.toHaveProperty('endedByRestart');
+    for (const events of [
+      [event('UserPromptSubmit'), event('Stop')],
+      [event('UserPromptSubmit'), event('Stop'), hook('SessionStart', { source: 'resume' })],
+      [...died, event('UserPromptSubmit')],
+      [...died, event('UserPromptSubmit'), event('Stop')],
+      [...died, hook('Notification', { notificationType: 'idle_prompt' })],
+    ]) expect(activity(events)).not.toHaveProperty('endedByRestart');
+  });
+
   it('SessionStart(resume) посреди вопроса к человеку: ход окончен', () => {
     const result = activity([
       event('UserPromptSubmit'),
