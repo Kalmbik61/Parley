@@ -44,6 +44,8 @@ export interface DispatchStore {
   forRun(taskRunId: string): DispatchRow | null;
   /** Назначение записи всё ещё последнее у задачи; у своего запуска оно ещё и не снято. Проект на файлах — `true`. */
   isCurrent(row: DispatchRow): boolean;
+  /** Карточка сейчас у исполнителя записи, а не просто за ней в очереди. Проверка в Review и проект на файлах — `true`. */
+  holds(row: DispatchRow): boolean;
   /**
    * `null` — строки нет или её состояние уже другое (при `expect`): тогда ничего не записано. Итоговое состояние той же
    * транзакцией снимает резерв, если карточку так и не взяли.
@@ -312,6 +314,11 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
       if (row.taskRunId == null) return true;
       const run = readRun(db, row.taskRunId);
       return run !== null && readLastRun(db, run.taskId)?.id === run.id && (row.trigger === 'rule:review' || run.releasedAt === null);
+    },
+    holds(row) {
+      if (row.taskRunId == null || row.trigger === 'rule:review') return true;
+      const run = readRun(db, row.taskRunId);
+      return run !== null && run.releasedAt === null && run.owner !== null && run.owner === row.runRef;
     },
     update(id, given, expect) {
       // Новый `detail` без своего ключа: прежний ключ относился к прежней причине.
