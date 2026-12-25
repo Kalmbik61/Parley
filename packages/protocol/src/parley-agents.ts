@@ -86,6 +86,7 @@ export const parleyAgentsMethodSchemas = {
       stem, projectPath: z.string().min(1), workId: z.string().regex(/^w-\d+$/).max(128).optional(),
       task: z.string(), provider: z.string().min(1), model: z.string().min(1).optional(),
       accept: z.array(z.enum(['run', 'card'])).optional(),
+      seen,
       draft: z.never().optional(),
     }),
     z.strictObject({
@@ -97,7 +98,7 @@ export const parleyAgentsMethodSchemas = {
       projectPath: z.string().min(1), task: z.string(), provider: z.string().min(1), model: z.string().min(1).optional(),
     }),
   ]),
-  'agents.runScheduleNow': z.strictObject({ id: z.string().min(1) }),
+  'agents.runScheduleNow': z.strictObject({ id: z.string().min(1), seen }),
   'agents.runs': z.object({ scheduleId: z.string().min(1).optional(), limit: z.number().int().min(1).max(200).optional() }),
   'agents.scheduleHistory': z.object({ scheduleId: z.string().min(1), limit: z.number().int().min(1).max(200).optional() }),
   'agents.activity': z.object({ state: activityState.optional(), limit: z.number().int().min(1).max(200).optional() }),

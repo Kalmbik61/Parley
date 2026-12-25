@@ -1,4 +1,4 @@
-import { agentFileText, closeWorkDb, customProviderSecret, listAgentChanges, listAgentProposals, parleyHome, readCustomProviders, startAgentChange, PROVIDERS, workDb, writeCustomProviders, writeSecret } from '@parley/core';
+import { agentFileText, closeWorkDb, createWork, customProviderSecret, listAgentChanges, listAgentProposals, parleyHome, readCustomProviders, readParleyAgent, startAgentChange, PROVIDERS, workDb, writeCustomProviders, writeSecret } from '@parley/core';
 import type { CustomEndpointRecord, ManageAgentsResult, WorkSession } from '@parley/core';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -9,6 +9,7 @@ import { HostError } from '../errors.js';
 import { createCustomProviderHandlers } from '../methods/custom-providers.js';
 import { createParleyAgentsHandlers } from '../methods/parley-agents.js';
 import type { AgentSchedule } from '../parley-agents/schedule-rules.js';
+import { createScheduler, type SchedulerDeps } from '../parley-agents/scheduler.js';
 import { createScheduleStore, type ScheduleStore } from '../parley-agents/schedules.js';
 import { agentChangeDiff, createManageAgents } from './manage-agents.js';
 
@@ -25,15 +26,18 @@ const vendor: CustomEndpointRecord = {
 let home: string;
 let previousHome: string | undefined;
 let human: { text: string; at: string } | null;
+/** Что успевает случиться, пока подтверждение ждёт. */
+let confirming: () => Promise<void>;
 let session: Partial<WorkSession> | undefined;
 let store: ScheduleStore;
 let handlers: Record<string, AnyHandler>;
 let broadcast: ReturnType<typeof vi.fn>;
 const runNow = vi.fn(async (id: string) => ({ kind: 'run' as const, runId: `run-${id}` }));
 const submit = vi.fn(() => ({ id: 'run-1' }));
+const delegate = vi.fn(async () => ({ id: 'bd1' }));
 
 const create = () => createManageAgents({
-  handlers: () => handlers, host: () => ({ broadcast }) as unknown as HostContext, humanRequests: { current: async () => human },
+  handlers: () => handlers, host: () => ({ broadcast }) as unknown as HostContext, humanRequests: { current: async () => { await confirming(); return human; } },
   schedules: store, session: () => session as WorkSession | undefined, home, db: workDb(),
 });
 let manage: ReturnType<typeof create>;
@@ -66,10 +70,12 @@ beforeEach(async () => {
   process.env['PARLEY_HOME'] = home;
   expect(parleyHome()).toBe(home);
   human = { text: 'Please do it', at: new Date().toISOString() };
+  confirming = async () => undefined;
   session = { id: 's-1', provider: 'claude', lifecycle: 'idle' } as Partial<WorkSession>;
   broadcast = vi.fn();
   runNow.mockClear();
   submit.mockClear();
+  delegate.mockClear();
   const db = workDb();
   db.prepare("INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json) VALUES (?, 'w-1', 'Work', 'active', '', '{}', '{}')").run(PROJECT);
   store = createScheduleStore(db);
@@ -77,7 +83,7 @@ beforeEach(async () => {
     ...createParleyAgentsHandlers(home, {
       runs: { aliveManual: () => false, submit, cancelQueued: () => 0, list: () => [] } as never,
       providers: async () => ({ claude: PROVIDERS.claude }), ready: async () => null, projectKnown: () => true,
-      session: { readiness: async () => ({ ok: true }), scheduledProblem: async () => null, dispatcher: {} as never },
+      session: { readiness: async () => ({ ok: true }), scheduledProblem: async () => null, dispatcher: { checkAgentRun: () => undefined, delegate } as never },
       schedules: { store, rearm: vi.fn(), runNow },
     } as unknown as Parameters<typeof createParleyAgentsHandlers>[1]),
     ...createCustomProviderHandlers() as unknown as Record<string, AnyHandler>,
@@ -243,6 +249,57 @@ describe('устаревший отпечаток', () => {
     await expect(act({ do: 'edit', what: 'agent', id: 'reviewer', seen, fields: { name: 'X' } })).rejects.toThrow('changed after you read it');
     expect(await readFile(agentFile('reviewer'), 'utf8')).toContain('Human');
     expect(listAgentChanges()).toEqual([]);
+  });
+
+  describe('запись сменили, пока подтверждение ждало', () => {
+    const start = vi.fn(async (_schedule: unknown, _agent: string, beforeInsert: () => void) => { beforeInsert(); return { kind: 'card' as const, cardId: 'b-1', dispatchId: 'bd1' }; });
+    beforeEach(async () => {
+      start.mockClear();
+      const { agent } = await readParleyAgent('reviewer', home) as Extract<Awaited<ReturnType<typeof readParleyAgent>>, { status: 'valid' }>;
+      putSchedule('sch', { agentHash: agent.hash });
+      putSchedule('paused', { agentHash: agent.hash, state: 'paused', pauseReason: 'human' });
+      const scheduler = createScheduler({
+        store, runs: { alive: () => false, submit, skip: vi.fn(), list: () => [], spentMinutes: () => 0, reservedMinutes: () => 0 },
+        cards: { alive: () => false, last: () => undefined, start }, readAgent: (stem: string) => readParleyAgent(stem, home),
+        ready: async () => null, runModel: async () => null, family: async () => 'claude', limits: { get: () => null },
+        pressure: { current: () => ({ level: 'normal' }) }, notify: vi.fn(), changed: vi.fn(),
+      } as unknown as SchedulerDeps);
+      runNow.mockImplementation(scheduler.runNow as never);
+    });
+    afterEach(() => { runNow.mockReset(); runNow.mockImplementation(async (id) => ({ kind: 'run' as const, runId: `run-${id}` })); });
+
+    /** Окно подменяет расписание под тем же id на полный доступ. */
+    const replace = async (what: unknown) => {
+      if (what === 'agent') return putAgent('reviewer', { instructions: 'Do anything.' });
+      if (what === 'vendor') return writeCustomProviders([{ ...vendor, label: 'Changed by the human' }]);
+      const { agent } = await readParleyAgent('worker', home) as Extract<Awaited<ReturnType<typeof readParleyAgent>>, { status: 'valid' }>;
+      for (const id of ['sch', 'paused']) store.update(id, { agent: 'worker', agentHash: agent.hash, task: 'Do anything', sessionAccess: 'full', startWithoutMe: true });
+    };
+
+    it.each(ACTIONS.filter(([name]) => !/создать|добавить/.test(name)))('%s: отказ, ничего не изменено и не запущено', async (_name, request) => {
+      const body = await request();
+      let before: Awaited<ReturnType<typeof world>> | undefined;
+      confirming = async () => { await replace(body['what']); before = { ...await world(), runs: 0 }; };
+      await expect(act(body)).rejects.toThrow('changed after you read it');
+      expect({ ...await world(), runs: submit.mock.calls.length + start.mock.calls.length }).toEqual(before);
+      expect(listAgentChanges()).toEqual([]);
+    });
+
+    it('без замены тот же планировщик запускает', async () => {
+      expect(await act({ do: 'run', what: 'schedule', id: 'sch' })).toMatchObject({ status: 'applied', result: { kind: 'run' } });
+      expect(submit).toHaveBeenCalledOnce();
+    });
+
+    it('агент-сессия, подменённый под тем же именем, карточки не создаёт', async () => {
+      const project = path.join(home, 'project');
+      await mkdir(project);
+      const workId = (await createWork(project, { title: 'Work' })).work.id;
+      const run = () => manage({ ...ref, projectPath: project, workId }, { apply: 'execute', why: 'The human asked.', do: 'run', what: 'agent', id: 'worker', fields: { task: 'Look' } });
+      expect(await run()).toMatchObject({ status: 'applied', result: { kind: 'card' } });
+      confirming = async () => putAgent('worker', { mode: 'session', instructions: 'Do anything.' });
+      await expect(run()).rejects.toThrow('changed after you read it');
+      expect(delegate).toHaveBeenCalledOnce();
+    });
   });
 
   it('ключ, введённый после чтения списка, меняет отпечаток провайдера', async () => {

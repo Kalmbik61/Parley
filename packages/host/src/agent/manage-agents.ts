@@ -160,7 +160,7 @@ export function createManageAgents(deps: {
     if (request.do === 'delete') return { method: 'agents.delete', objectId: id, before: { file: text }, params: { stem: id, seen: now } };
     if (request.do === 'run') {
       return { method: 'agents.runNow', objectId: id, before: null, params: {
-        provider: agent.provider ?? session.provider, ...given, stem: id, projectPath: ref.projectPath, workId: ref.workId, accept: ['run', 'card'],
+        provider: agent.provider ?? session.provider, ...given, stem: id, projectPath: ref.projectPath, workId: ref.workId, accept: ['run', 'card'], seen: now,
       } };
     }
     return { method: 'agents.save', objectId: id, before: { file: text }, params: { ...agentFields(agent), ...given, stem: id, replace: true, seen: now } };
@@ -188,7 +188,7 @@ export function createManageAgents(deps: {
     if (request.do === 'pause') return { ...base, method: 'agents.setSchedule', params: { id, state: 'paused', seen: now } };
     const params: Fields = { ...Object.fromEntries(FIELDS.schedule.map((field) => [field, row[field as keyof AgentSchedule]])), ...fields };
     const ban = row.sessionAccess === 'full' || await needsAccess(params['kind'], params['agent']) ? 'full-access' : null;
-    if (request.do === 'run') return { ...base, method: 'agents.runScheduleNow', params: { id }, ban };
+    if (request.do === 'run') return { ...base, method: 'agents.runScheduleNow', params: { id, seen: now }, ban };
     if (request.do === 'resume') return { ...base, method: 'agents.setSchedule', params: { id, state: 'active', seen: now }, ban };
     return { ...base, method: 'agents.saveSchedule', ban, params: {
       ...params, id, projectPath: row.projectPath, workId: row.workId, startWithoutMe: row.startWithoutMe, seen: now,
