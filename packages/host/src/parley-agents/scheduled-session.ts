@@ -3,7 +3,7 @@ import { readFile, readdir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { isClaudeCode, isTrusted, qwenHome, qwenSystemSettingsPath, scheduledClaudeProjectTrusted, scheduledClaudeStateFile, type ProviderEntry } from '@parley/core';
+import { isClaudeCode, isTrusted, qwenHome, qwenSystemSettingsPath, resolveMainCheckout, scheduledClaudeProjectTrusted, scheduledClaudeStateFile, type ProviderEntry } from '@parley/core';
 import { object } from '../capabilities/redact.js';
 import { grokProfilePath } from '../grok/native-terminal.js';
 import { hostText, type HostText } from '../host-text.js';
@@ -133,7 +133,11 @@ export async function scheduledLaunchTrust(
       }
     }
     const home = boundKimiHome ?? await kimiHome(process.env, cwd);
-    return { problem: await kimiTrustDisabled(home) || await kimiFolderTrusted(home, checkout) ? null : problem };
+    // Kimi 2.10.1 keeps one receipt per repository, under the main checkout: a linked worktree and a subfolder
+    // inherit it, and a receipt for the worktree itself is ignored. Nothing has to be written for the copy.
+    // An older Kimi that still asks per folder shows its trust screen, which refuses an unattended start.
+    const root = await resolveMainCheckout(project) ?? project;
+    return { problem: await kimiTrustDisabled(home) || await kimiFolderTrusted(home, root) ? null : problem };
   }
   return { problem: null };
 }

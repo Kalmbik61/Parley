@@ -548,6 +548,8 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
        * список в `providers.json`; тогда действуют прежние `low`, `medium` и `high`.
        */
       models?: ModelOption[] | null;
+      /** Передаётся ли провайдеру модель при запуске; поля нет — старый хост, окно судит по `models`. */
+      takesModel?: boolean;
       /** Принимает ли провайдер усилие при запуске: нет — окно прячет контрол. */
       effort?: boolean;
       /**

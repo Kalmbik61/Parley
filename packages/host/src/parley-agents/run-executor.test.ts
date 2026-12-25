@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AGENT_RUN_ENV_DROP,
   AGENT_RUN_MCP_NAME,
-  AGENT_RUN_MIN_VERSIONS,
   PROVIDERS,
   agentFileText,
   agentRunCommand,
@@ -16,7 +15,6 @@ import {
   type ProviderEntry,
 } from '@parley/core';
 import type { TurnEnd, TurnHandle, TurnSpec } from '../assistant/turn.js';
-import { agentRunBlockText } from './run-ready.js';
 import { RUN_FINISH_GRACE_MS, RUN_MINUTES_DEFAULT, RUN_WATCH_MS, createRunExecutor, type RunExecutorDeps, type RunRequest, type RunResult } from './run-executor.js';
 import { createRunTokens, type RunFinish, type RunTokens } from './run-tokens.js';
 
@@ -39,9 +37,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 const entry = PROVIDERS.claude as unknown as ProviderEntry;
-/** Минимальная версия CLI для запуска без человека: из кода ядра, а не из текста теста. */
-const MIN_VERSION = AGENT_RUN_MIN_VERSIONS[entry.runner.command]!;
-const [MAJOR, MINOR, PATCH] = MIN_VERSION.split('.').map(Number) as [number, number, number];
+/** Проверенная версия из аудита этапа 0; запуск её не сверяет (m-14808). */
+const MIN_VERSION = '2.1.337';
 const AGENT = { name: 'Reviewer', description: 'Reads the repo', tools: ['files', 'git'] as ('files' | 'git')[], instructions: 'Look at recent commits and report.' };
 const INIT = { type: 'system', subtype: 'init', session_id: 'sid-1', tools: ['mcp__parley-agent__finish'], mcp_servers: [{ name: 'parley-agent', status: 'connected' }] };
 const DELTA = (text: string) => ({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
@@ -305,52 +302,34 @@ describe('исполнитель запуска: шаги 1–2 не запус�
   });
 });
 
-describe('исполнитель запуска: версию CLI держит сам исполнитель', () => {
-  const older = `${MAJOR}.${MINOR}.${PATCH - 1}`;
-  const newer = `${MAJOR}.${MINOR}.${PATCH + 1}`;
-
-  it('версия неизвестна (null) — provider-not-ready с названием причины; ready «всё хорошо» этого не обходит', async () => {
-    const version = vi.fn(async () => null);
-    const s = setup({ deps: { ready: async () => null, version } });
-    const result = await s.execute(request()).done;
-    expect(stateOf(result)).toBe('failed:provider-not-ready');
-    expect(result.end.summary).toBe(`${agentRunBlockText(entry, 'version-unknown')} (version-unknown)`);
-    expect(version).toHaveBeenCalledWith(entry.runner.command);
-    expect(s.run).not.toHaveBeenCalled();
-    expect(s.issued).toEqual([]);
-    await expectClean(s);
-  });
-
-  it('версия старше минимума — provider-not-ready, процесса и токена нет', async () => {
-    const s = setup({ deps: { version: async () => older } });
-    const result = await s.execute(request()).done;
-    expect(stateOf(result)).toBe('failed:provider-not-ready');
-    expect(result.end.summary).toBe(`${agentRunBlockText(entry, 'version-old')} (version-old)`);
-    expect(result.end.summary).toContain(MIN_VERSION);
-    expect(s.run).not.toHaveBeenCalled();
-    expect(s.issued).toEqual([]);
-    await expectClean(s);
-  });
-
-  it('минимум и версия новее — запуск идёт', async () => {
-    for (const version of [MIN_VERSION, newer, `${MAJOR + 1}.0.0`]) {
+describe('исполнитель запуска: версия CLI не решает (m-14808)', () => {
+  it('старая, проверенная, новая и неизвестная версия — запуск идёт', async () => {
+    for (const version of ['0.0.1', MIN_VERSION, '99.0.0', null]) {
       const s = setup({ deps: { version: async () => version } });
-      expect(stateOf(await s.execute(request()).done)).toBe('failed:no-result');
+      expect(stateOf(await s.execute(request()).done), String(version)).toBe('failed:no-result');
       expect(s.run).toHaveBeenCalledTimes(1);
-      expect(s.issued).toHaveLength(1);
     }
   });
 
-  it('ready отказал — версию не спрашивают; версия спрашивается после ready и до адреса маршрута и токена', async () => {
-    const refused = vi.fn(async () => null);
-    const first = setup({ deps: { ready: async () => 'Sign in first', version: refused } });
-    expect(stateOf(await first.execute(request()).done)).toBe('failed:provider-not-ready');
-    expect(refused).not.toHaveBeenCalled();
-    // версия старая и адреса маршрута нет: отказ по версии приходит раньше, чем «Parley is still starting»
+  it('на старой версии чужой инструмент в стартовом событии всё так же останавливает запуск', async () => {
+    const s = setup({ end: null, during: (ctx) => ctx.feed(INIT, FOREIGN), deps: { version: async () => '0.0.1' } });
+    expect(stateOf(await s.execute(request()).done)).toBe('failed:tool-escape');
+    expect(s.cancel).toHaveBeenCalled();
+  });
+
+  it('CLI отверг флаг и вышел до стартового события — в итоге его ответ', async () => {
+    const s = setup({ end: { ok: false, kind: 'other', message: "error: unknown option '--tools'" } });
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:start');
+    expect(result.end.summary).toBe("The CLI did not start: error: unknown option '--tools'");
+  });
+
+  it('ready отказал — до адреса маршрута и токена не доходит', async () => {
     const endpointUrl = vi.fn(() => null);
-    const second = setup({ deps: { version: async () => older, endpointUrl } });
-    expect(stateOf(await second.execute(request()).done)).toBe('failed:provider-not-ready');
+    const s = setup({ deps: { ready: async () => 'Sign in first', endpointUrl } });
+    expect(stateOf(await s.execute(request()).done)).toBe('failed:provider-not-ready');
     expect(endpointUrl).not.toHaveBeenCalled();
+    expect(s.issued).toEqual([]);
   });
 });
 

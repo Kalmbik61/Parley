@@ -483,3 +483,18 @@ it('RTL: отказ пробного запуска остаётся в пане
     useWorksStore.setState({ entries });
   }
 });
+
+it('модель: пишется вместе с провайдером, вводится свой id; провайдер без модели об этом говорит', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.create', () => ({ stem: 'watch' }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  setupProviders([provider('claude', 'Claude', { takesModel: true, models: [{ id: 'opus', label: 'Opus' }] })]);
+  const onClose = vi.fn();
+  render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
+  type(F.name, 'Night Watch');
+  type(F.instructions, 'Read the log.\n');
+  type(S.parleyAgents.runs.form.model, 'my-own-model');
+  fireEvent.click(screen.getByRole('button', { name: F.save }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(creates(bridge)[0]!.params).toMatchObject({ provider: 'claude', model: 'my-own-model' });
+});

@@ -128,19 +128,21 @@ export interface TaskRun {
   id: string;
   taskId: string;
   /**
-   * `agent` — запуск, выделенный под карточку диспетчером: его останавливают вместе с ней. Прочие только отдают карточку.
-   * `plan` — карточку ведёт принятый план комнаты.
+   * `agent` — запуск, выделенный под карточку диспетчером: его останавливают вместе с ней. `flow` — карточку ведёт команда:
+   * владельца-сессии у неё нет, а отдать карточку может только сам флоу. `plan` — карточку ведёт принятый план комнаты.
+   * Прочие только отдают карточку.
    */
-  kind: 'session' | 'room' | 'agent' | 'plan';
+  kind: 'session' | 'room' | 'agent' | 'flow' | 'plan';
   /** Кто назначил; у `plan` — ID плана. */
   initiator: string;
   /** Папка работы исполнителя: у связанной копии она отличается от папки проекта карточки. */
   workProjectPath: string | null;
-  /** `w-NN/s-NN` или `w-NN/r-NN`; null — в очереди, сессии ещё нет. */
+  /** `w-NN/s-NN` или `w-NN/r-NN`; null — в очереди, сессии ещё нет, или карточку ведёт флоу. */
   owner: string | null;
   round: number;
   generation: number;
-  state: 'queued' | 'working';
+  /** `waiting`, `paused`, `stopping` и `review` бывают только у флоу. */
+  state: 'queued' | 'working' | 'waiting' | 'paused' | 'stopping' | 'review';
   createdAt: string;
   releasedAt: string | null;
 }

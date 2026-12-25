@@ -24,7 +24,7 @@ import { createScheduleStore } from '../parley-agents/schedules.js';
 import { dispatchAgentCard } from '../methods/parley-agents.js';
 import type { CreateSessionInput, CreatedSession } from '../sessions/sessions-service.js';
 import { createDispatchStore } from './dispatch-store.js';
-import { createBoardDispatcher, type OwnCopyIo } from './dispatcher.js';
+import { createBoardDispatcher, type BoardDispatcherDeps, type OwnCopyIo } from './dispatcher.js';
 
 const exec = promisify(execFile);
 const ROLE = 'parley:reviewer';
@@ -90,7 +90,7 @@ async function world() {
 type World = Awaited<ReturnType<typeof world>>;
 
 /** Экземпляр хоста: второй на том же мире — «после перезапуска». */
-function hostOf(w: World, options: { mode?: 'session' | 'own'; ownCopy?: Partial<OwnCopyIo> } = {}) {
+function hostOf(w: World, options: { mode?: 'session' | 'own'; ownCopy?: Partial<OwnCopyIo>; runModel?: BoardDispatcherDeps['runModel'] } = {}) {
   const mode = options.mode ?? 'session';
   const hooks = {
     /** После записи сессии в карту, до ответа диспетчеру. */
@@ -158,6 +158,7 @@ function hostOf(w: World, options: { mode?: 'session' | 'own'; ownCopy?: Partial
     notify: ({ text }) => notices.push(text.english),
     ownAgent: async () => mode === 'own',
     ...(options.ownCopy === undefined ? {} : { ownCopy: options.ownCopy }),
+    ...(options.runModel === undefined ? {} : { runModel: options.runModel }),
     now: w.now,
     log: (line) => logs.push(line),
   });
@@ -323,6 +324,17 @@ describe('резерв и запись диспетчера', () => {
 });
 
 describe('правило Review', () => {
+  it('пока карточку ведёт флоу, правило молчит, а прямая постановка отклоняется', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const rule = w.schedule({ kind: 'column', columnKey: 'review' });
+    await submitted(w);
+    w.db.prepare("UPDATE task_runs SET kind = 'flow', owner = NULL, state = 'review' WHERE task_id = ?").run(w.task.id);
+    expect(await host.dispatcher.startRule(w.task.number, w.projectPath, 'in-progress')).toBeNull();
+    await expect(host.delegate({ trigger: 'rule:review', scheduleId: rule.id })).rejects.toMatchObject({ code: 'conflict' });
+    expect(w.store.listProject(w.projectPath)).toEqual([]);
+  });
+
   it('привязано к сдавшему назначению, второго владельца нет; одно перемещение — один запуск, новое — новый', async () => {
     const w = await world();
     const host = hostOf(w);
@@ -385,6 +397,15 @@ describe('новая задача сразу с агентом', () => {
     expect(w.store.listProject(w.projectPath)).toHaveLength(1);
     // Тот же ключ, другой агент.
     await expect(host.dispatcher.createTask(command, { title: 'New', description: 'Do it' }, { ...agentOf(w), model: null })).rejects.toMatchObject({ code: 'task-conflict' });
+  });
+
+  it('«As agent»: в записи и в сессии модель агента, как и при назначении готовой карточки', async () => {
+    const w = await world();
+    const host = hostOf(w, { runModel: async (_role, _provider, choice) => choice ?? 'agent-model' });
+    const { task } = await host.dispatcher.createTask(w.command(), { title: 'New' }, { ...agentOf(w), model: null });
+    expect(w.store.listProject(w.projectPath)).toMatchObject([{ cardId: task.number, model: 'agent-model' }]);
+    await host.dispatcher.tick();
+    expect(host.sessions.create).toHaveBeenCalledWith(expect.objectContaining({ model: 'agent-model' }));
   });
 
   it('после перезапуска хоста первый тик, который ничего не стартует сам, эту задачу не держит', async () => {

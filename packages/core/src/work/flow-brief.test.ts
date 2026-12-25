@@ -1,0 +1,100 @@
+/** Задания этапов и разбор сдачи (7.4а). */
+
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { FLOW_ROLE_DRAFTS, buildFlowBrief, parseFlowSubmission, type FlowBriefInput, type FlowSubmissionInput } from './flow-brief.js';
+import { FLOW_ATTEMPT_STAGES } from './flow-store.js';
+
+const input: FlowBriefInput = {
+  stage: 'develop', taskId: 't-1', attemptId: 'a-7', criteriaVersion: 3, title: 'Keep report filters',
+  request: 'Please keep the filters.', folder: '/copies/one', instructions: 'Be careful.',
+  criteria: [{ id: 'c1', text: 'Filters survive a restart' }, { id: 'c2', text: 'Dates survive too' }],
+};
+
+describe('задание этапа', () => {
+  it.each(FLOW_ATTEMPT_STAGES)('%s: роль, задача, критерии с номерами, папка, сдача и вопрос', (stage) => {
+    const brief = buildFlowBrief({ ...input, stage });
+    for (const part of ['Be careful.', 'Keep report filters', 'Please keep the filters.', '1. [c1] Filters survive a restart',
+      '2. [c2] Dates survive too', '/copies/one', 'task_submit with taskId "t-1", attemptId "a-7", criteriaVersion 3',
+      'task_ask', 'language of their request']) expect(brief).toContain(part);
+    expect(FLOW_ROLE_DRAFTS[stage]).not.toBe('');
+  });
+
+  it('проверяющему сказано не править код и писать «ожидали / получили»', () => {
+    for (const stage of ['test', 'review'] as const) {
+      expect(buildFlowBrief({ ...input, stage })).toContain('do not fix the code');
+      expect(FLOW_ROLE_DRAFTS[stage]).toContain('what you expected and what you got');
+    }
+    expect(buildFlowBrief({ ...input, stage: 'review' })).not.toContain('one entry in `checks`');
+    expect(buildFlowBrief({ ...input, stage: 'review', judgesCriteria: true })).toContain('one entry in `checks`');
+  });
+
+  it('замечания, подсказка и список агентов — только когда есть', () => {
+    const plain = buildFlowBrief(input);
+    expect(plain).not.toContain('## Fix these');
+    expect(plain).not.toContain('## Hint');
+    const full = buildFlowBrief({ ...input, remarks: ['dates are lost'], hint: 'look at storage', agents: [{ name: 'Developer', description: 'writes code' }] });
+    for (const part of ['- dates are lost', 'look at storage', '- Developer: writes code']) expect(full).toContain(part);
+  });
+
+  it('имён вендоров в файле нет', () => {
+    const source = readFileSync(new URL('./flow-brief.ts', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/claude|codex|qwen|kimi|grok|opencode|\bglm\b|openai|anthropic|gemini/i);
+  });
+});
+
+const STAGE = { stage: 'develop', agent: 'developer', spares: [], why: 'writes code', namedByHuman: false };
+const PROPOSAL = { title: 'Keep report filters', route: 'change', criteria: [{ text: 'Filters survive', author: 'human' }], stages: [STAGE] };
+const parse = (patch: Partial<FlowSubmissionInput>) => parseFlowSubmission({ stage: 'parse', criteria: ['c1', 'c2'], ...patch });
+const errorsOf = (patch: Partial<FlowSubmissionInput>): string[] => {
+  const result = parse(patch);
+  return result.ok ? [] : result.errors;
+};
+
+describe('разбор сдачи', () => {
+  it('верное предложение проходит как есть', () => {
+    expect(parse({ output: PROPOSAL })).toEqual({ ok: true, output: PROPOSAL, checks: [] });
+  });
+
+  it('длинное название, лишнее поле и пропущенные части дают список всех ошибок', () => {
+    const errors = errorsOf({ output: { ...PROPOSAL, title: 'x'.repeat(61), extra: 1, criteria: [], stages: [{ ...STAGE, stage: 'test', agent: '' }, { ...STAGE, stage: 'test' }] } });
+    expect(errors).toEqual([
+      'output has an unknown field "extra".',
+      'output.title is longer than 60 characters.',
+      'output.criteria must not be empty.',
+      'output.stages[0].agent must be a non-empty string.',
+      'output.stages[1].stage is listed twice.',
+      'output.stages must include "develop".',
+    ]);
+    expect(errorsOf({ output: { ...PROPOSAL, title: '😀'.repeat(60) } })).toEqual([]);
+    expect(errorsOf({})).toEqual(['output must be an object.']);
+  });
+
+  it('пропущенный, чужой и повторный вердикт; fail без «получили», not-checked без причины', () => {
+    const checks = [{ criterionId: 'c1', verdict: 'fail', expected: 'a' }, { criterionId: 'c1', verdict: 'pass' }, { criterionId: 'zz', verdict: 'not-checked' }];
+    expect(errorsOf({ stage: 'test', judgesCriteria: true, checks })).toEqual([
+      'checks[0].actual is required for "fail".',
+      'checks[1].criterionId "c1" has two verdicts.',
+      'checks[2].criterionId is not a criterion of this task.',
+      'checks[2].reason is required for "not-checked".',
+      'checks has no verdict for criterion "c2".',
+    ]);
+    expect(errorsOf({ stage: 'test', judgesCriteria: true })).toHaveLength(2);
+    // Тестам флаг не нужен: забытый `judgesCriteria` не пропускает неполную проверку.
+    expect(errorsOf({ stage: 'test' })).toEqual(['checks has no verdict for criterion "c1".', 'checks has no verdict for criterion "c2".']);
+    expect(errorsOf({ stage: 'test', checks: [{ criterionId: 'c1', verdict: 'pass' }] })).toEqual(['checks has no verdict for criterion "c2".']);
+    expect(parse({ stage: 'test', judgesCriteria: true, checks: [{ criterionId: 'c1', verdict: 'pass' }, { criterionId: 'c2', verdict: 'not-checked', reason: 'no device' }] }).ok).toBe(true);
+  });
+
+  it('ревью: замечания обязательны при changes; разработчик не присылает ни вердиктов, ни output', () => {
+    expect(parse({ stage: 'review', output: { verdict: 'approved', notes: [] } }).ok).toBe(true);
+    expect(errorsOf({ stage: 'review', output: { verdict: 'changes', notes: [] } })).toEqual(['output.notes must not be empty when the verdict is "changes".']);
+    expect(errorsOf({ stage: 'review', judgesCriteria: true, output: { verdict: 'approved', notes: [] } })).toHaveLength(2);
+    // Тесты прошли, а ревьюер прислал fail: сдача отклонена, а не опубликована молча.
+    expect(errorsOf({ stage: 'review', output: { verdict: 'approved', notes: [] }, checks: [{ criterionId: 'c1', verdict: 'fail', expected: 'a', actual: 'b' }] }))
+      .toEqual([expect.stringContaining('the review takes no checks')]);
+    expect(errorsOf({ stage: 'review' })).toEqual(['output must be an object.']);
+    expect(errorsOf({ stage: 'develop', output: {}, checks: [] })).toEqual(['Stage "develop" takes no output.', 'Stage "develop" takes no checks.']);
+    expect(parse({ stage: 'develop' })).toEqual({ ok: true, output: null, checks: [] });
+  });
+});

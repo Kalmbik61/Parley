@@ -122,10 +122,8 @@ export {
   assistantCommand,
   AGENT_RUN_ENV_DROP,
   AGENT_RUN_FAMILIES,
-  AGENT_RUN_MIN_VERSIONS,
   agentRunBlock,
   agentRunCommand,
-  agentRunMinVersion,
   agentRunEnv,
   OWN_CLAUDE_TOOLS,
   OWN_COPY_MIN_VERSIONS,
@@ -136,6 +134,8 @@ export {
   ownCopyBlock,
   ownCopyKind,
   ownCopyMinVersion,
+  ownCopyShapeProblem,
+  ownRunBlock,
   ownProviderHost,
   ownCopyEnv,
   codexModelsFile,
@@ -158,6 +158,8 @@ export {
   ownsHookToken,
   claudeConfigDirFor,
   modelChoiceError,
+  modelIdError,
+  agentModel,
   printCommand,
   providersFile,
   providersWithHistory,
@@ -364,6 +366,7 @@ export {
   AGENTS_MAX,
   agentColor,
   agentFileText,
+  agentFileUpdate,
   parseAgentFile,
 } from './parley-agents/file.js';
 export type { AgentColor, AgentFileCode, AgentFileInput, AgentMode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
@@ -1129,7 +1132,7 @@ export { fetchLatestVersion, installMethod, isNewer } from './cli-updates.js';
 export { GROK_ACP_ARGS, grokSubscriptionEnv, probeGrokCli, probeGrokLoginHint, probeGrokVersion } from './grok-cli.js';
 export type { GrokCliProbe } from './grok-cli.js';
 export type { CliUpdateProvider, InstallMethod, LatestVersionSource } from './cli-updates.js';
-export { CLI_INSTALL_TOOLS, CLI_TOOLS, LATEST_SOURCE_URLS, isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
+export { CLI_INSTALL_TOOLS, CLI_TOOLS, LATEST_SOURCE_URLS, parseOpenCodeVersion } from './cli-tools.js';
 export type {
   CliDescriptor,
   CliInstallDescriptor,
@@ -1218,6 +1221,35 @@ export { dbTaskProject, dismissTaskSuggestion, readTaskBacklog, taskBacklogSigna
 export type { TaskBacklog } from './work/task-backlog-view.js';
 export { TaskStoreError, knownTaskProject, openTaskProject, readLastRun, readOpenRun, readRun, readTask, readTaskByNumber, readTaskList, readTaskProject } from './work/task-store.js';
 export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/task-store.js';
+export {
+  FLOW_ATTEMPT_STAGES, FLOW_ATTEMPT_STATES, FLOW_AUTHORS, FLOW_CONTESTED_KINDS, FLOW_DECISION_KINDS, FLOW_PAUSE_REASONS, FLOW_PERMISSION_MODES, FLOW_ROUTES, FLOW_PROPOSAL_STATES, FLOW_RUN_STATES, FLOW_STAGES, FLOW_VERDICTS,
+  FLOW_WAIT_REASONS, FlowDataError, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions,
+  readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
+} from './work/flow-store.js';
+export type {
+  FlowAttempt, FlowAttemptInput, FlowAttemptStage, FlowAttemptState, FlowCheck, FlowContested, FlowDecisionKind, FlowEvidence, FlowPermissionMode, FlowRoute, FlowWait, FlowCriterion, FlowDecision, FlowProposal, FlowProposalContent,
+  FlowProposalState, FlowQuestion, FlowResult, FlowReviewOutput, FlowRun, FlowStage, FlowStagePlan, FlowVerdict, FlowWaitReason,
+} from './work/flow-store.js';
+export {
+  FLOW_FAIL_LIMIT, FLOW_REWORK_LIMIT, FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition,
+  flowRunTransition, flowStuck, nextFlowLaunch, nextFlowStep,
+} from './work/flow-rules.js';
+export type {
+  FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowQueueItem, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,
+  FlowStep, FlowStepInput, FlowStuck,
+} from './work/flow-rules.js';
+export {
+  FlowCommandError, acceptFlow, answerFlow, askFlow, beginFlowStage, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal,
+  finishFlowStage, finishFlowStop, publishFlow, readFlowStep, recordFlowAttempt, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
+} from './work/flow-commands.js';
+export type {
+  FlowAttemptFacts, FlowAttemptResult, FlowContinue, FlowEngineWait, FlowLaunch, FlowProposalResult, FlowReturnSeen, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,
+  FlowSubmitResult, FlowTaskResult,
+} from './work/flow-commands.js';
+export { FLOW_TARGET } from './work/flow-effects.js';
+export type { FlowEffect } from './work/flow-effects.js';
+export { FLOW_ROLE_DRAFTS, FLOW_TITLE_MAX, buildFlowBrief, parseFlowSubmission } from './work/flow-brief.js';
+export type { FlowBriefInput, FlowCheckInput, FlowSubmission, FlowSubmissionInput } from './work/flow-brief.js';
 export {
   TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, isTaskCommandDone, moveTask, orderTask, previewTaskMove, readTaskMoveStates,
   releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, undoTaskMove, updateTask,

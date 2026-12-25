@@ -46,7 +46,9 @@ export function readTaskBacklog(db: DatabaseSync, projectId: string): TaskBacklo
       .sort((a, b) => Number(a.number.slice(2)) - Number(b.number.slice(2)))
       .map((task) => {
         const run = task.column === 'backlog' ? null : readLastRun(db, task.id);
-        return itemOf(task, submitted.get(task.id), run, ownerOf(db, task, run));
+        // Карточка флоу занята, хотя сессии-владельца у неё нет: прежнему виду достаточно слова `flow`.
+        const owner = run?.open && run.kind === 'flow' ? run.kind : ownerOf(db, task, run);
+        return itemOf(task, submitted.get(task.id), run, owner);
       });
     const suggestions = sql(db, "SELECT * FROM task_suggestions WHERE project_id = ? AND status = 'pending' ORDER BY created_at, id")
       .all(projectId).map((row): BacklogSuggestion => ({

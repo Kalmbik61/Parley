@@ -13,7 +13,8 @@ import { resetProjectContextCache } from './project-context.js';
 import { addRoom, archiveRoom } from './rooms.js';
 import { createWork, readMap, updateMap } from './store.js';
 import {
-  createTask, dropQueuedRun, moveTask, previewTaskMove, releaseEndedRuns, reserveTaskRun, readTaskMoveStates, runTaskCommand, submitTask, takeTask, undoTaskMove, updateTask,
+  createTask, dropQueuedRun, moveTask, previewTaskMove, releaseEndedRuns, releaseTask, removeTask, reserveTaskRun, readTaskMoveStates, runTaskCommand, submitTask,
+  takeTask, undoTaskMove, updateTask,
   type TaskCommand, type TaskMove, type TaskMoveContext, type TaskOwner,
 } from './task-commands.js';
 import { deliverTaskLetters } from './task-letters.js';
@@ -507,5 +508,89 @@ describe('выделенный запуск', () => {
     await move(task, 'in-progress');
     expect(readOpenRun(db, task.id)).toEqual(run);
     expect((await takeTask(db, command({ actor: 'system' }), task.id, session('s-01'), run.id)).task).toMatchObject({ column: 'in-progress' });
+  });
+});
+
+describe('карточка флоу', () => {
+  const AT = '2026-12-25T10:00:00.000Z';
+  /** Флоу держит карточку в колонке `column`. */
+  const held = async (column: TaskColumn): Promise<{ task: Task; run: TaskRun }> => {
+    const task = await create();
+    db.prepare('UPDATE tasks SET board_column = ? WHERE id = ?').run(column, task.id);
+    db.prepare(`INSERT INTO task_runs (id, project_id, task_id, kind, initiator, round, generation, state, created_at)
+      VALUES (?, ?, ?, 'flow', 'human', 1, 1, 'working', ?)`).run(`flow-${task.id}`, projectId, task.id, AT);
+    return { task, run: readOpenRun(db, task.id)! };
+  };
+  const proposal = (task: Task, state: string): void => {
+    db.prepare(`INSERT INTO task_attempts (id, project_id, task_id, round, stage, number, start_key, brief, criteria_version, agent, provider,
+        permission_mode, state, created_at, updated_at) VALUES (?, ?, ?, 1, 'parse', 1, ?, 'Read it', 1, 'lead', 'any', 'ask', 'running', ?, ?)`)
+      .run(`parse-${task.id}`, projectId, task.id, `parse-${task.id}`, AT, AT);
+    db.prepare(`INSERT INTO flow_proposals (task_id, project_id, version, attempt_id, state, content_json, created_at, updated_at)
+      VALUES (?, ?, 1, ?, ?, '{}', ?, ?)`).run(task.id, projectId, `parse-${task.id}`, state, AT, AT);
+  };
+  const right = (task: Task) => db.prepare('SELECT state, version, content_json FROM flow_proposals WHERE task_id = ?').get(task.id);
+  const steps = () => db.prepare("SELECT state, payload_json FROM task_outbox WHERE target LIKE 'flow:%'").all()
+    .map((row) => [row['state'], JSON.parse(String(row['payload_json'])) as unknown]);
+
+  it('снять назначение и перенести её прежними командами нельзя, переставить внутри колонки можно', async () => {
+    const { task, run } = await held('in-progress');
+    const review = (await held('review')).task;
+    const before = dump();
+    await expect(releaseTask(db, command({ actor: 'system' }), run)).rejects.toMatchObject(conflict);
+    for (const [one, to, requires] of [[task, 'backlog', ['confirm', 'stop-run']], [task, 'done', ['confirm', 'stop-run']], [review, 'in-progress', []], [review, 'done', []]] as const) {
+      await expect(move(one, to, { requires: [...requires] }, { stopped: run.id })).rejects.toMatchObject(conflict);
+    }
+    expect(dump()).toEqual(before);
+    expect((await move(task, 'in-progress', { nextTaskId: undefined })).task.column).toBe('in-progress');
+    expect(readOpenRun(db, task.id)).toEqual(run);
+  });
+
+  it('взятие, резерв, перенос и удаление карточки снимают право разбора и просят его остановить один раз', async () => {
+    const actions: [string, (task: Task) => Promise<unknown>][] = [
+      ['взятие', (task) => takeTask(db, command(), task.id, session('s-01'))],
+      ['резерв', (task) => runTaskCommand(db, command({ actor: 'system' }), {}, (tx) => reserveTaskRun(db, tx, now(task), 'system', { workProjectPath: folder }))],
+      ['закрытие', (task) => move(task, 'done')],
+      ['удаление', (task) => removeTask(db, command(), { taskId: task.id, version: now(task).version })],
+    ];
+    for (const [name, act] of actions) {
+      const task = await create(name);
+      proposal(task, 'ready');
+      await act(task);
+      expect(right(task), name).toEqual({ state: 'dismissed', version: 2, content_json: '{}' });
+      expect(steps().filter(([, step]) => (step as { attemptId: string }).attemptId === `parse-${task.id}`), name)
+        .toEqual([['pending', { kind: 'cancel', attemptId: `parse-${task.id}` }]]);
+    }
+  });
+
+  it('отданную команде карточку отмена переноса не возвращает, а перестановку отменяет', async () => {
+    const [task, reordered] = [await create(), await create()];
+    await move(task, 'done');
+    const back = command();
+    await move(now(task), 'backlog', {}, {}, back);
+    const order = command();
+    await move(reordered, 'backlog', {}, {}, order);
+    for (const one of [task, reordered]) proposal(one, 'ready');
+    const before = dump();
+    await expect(undoTaskMove(db, command(), back.commandId, () => true)).rejects.toMatchObject(conflict);
+    expect(dump()).toEqual(before);
+    await undoTaskMove(db, command(), order.commandId, () => true);
+    expect([task, reordered].map((one) => right(one)?.['state'])).toEqual(['ready', 'ready']);
+  });
+
+  it('пока идёт разбор, перенос закрыт; готовое предложение запускает Start, а не перенос', async () => {
+    const [parsing, ready] = [await create(), await create()];
+    proposal(parsing, 'parsing');
+    proposal(ready, 'ready');
+    await expect(move(parsing, 'done')).rejects.toMatchObject(conflict);
+    for (const requires of [[], ['start-proposal']] as const) await expect(move(ready, 'in-progress', { requires: [...requires] })).rejects.toMatchObject(conflict);
+    expect([right(parsing), right(ready)]).toMatchObject([{ state: 'parsing', version: 1 }, { state: 'ready', version: 1 }]);
+  });
+
+  it('доставка писем не трогает шаги движка', async () => {
+    const task = await create();
+    proposal(task, 'ready');
+    await move(task, 'done');
+    await deliverTaskLetters(db);
+    expect(steps()).toEqual([['pending', { kind: 'cancel', attemptId: `parse-${task.id}` }]]);
   });
 });

@@ -16,6 +16,7 @@ import {
   secretHint,
   selectableModels,
   supportsEffort,
+  supportsModel,
   writeClaudeToken,
   writeSecret,
 } from '@parley/core';
@@ -186,6 +187,7 @@ export function createProvidersList(
           ...(entry.runner.secret === undefined ? {} : { keyHint: key === null ? null : secretHint(key) }),
           family: entry.family ?? null,
           models: selectableModels(entry),
+          takesModel: supportsModel(entry),
           effort: supportsEffort(entry),
           argsOverridden: entry.argsOverridden === true,
           ...(check === undefined ? {} : { check }),
@@ -199,9 +201,9 @@ export function createProvidersList(
           } : {}),
           // Hints only, from `qwenAuthHints`: presence and two non-secret strings (spec 2026-11-11, 3.6).
           ...(entry.family === 'qwen' && entry.custom === undefined ? { qwenAuth: await qwenAuthHints() } : {}),
-          // A count from `opencode auth list` (spec 2026-11-12, 4.12), asked for an installed 2.x only; the answer never waits for the probe.
+          // A count from `opencode auth list` (spec 2026-11-12, 4.12), asked for a ready 2.x only (1.x has no such command); the answer never waits for the probe.
           ...(entry.family === 'opencode' && entry.custom === undefined && opencodeAuth !== undefined
-            ? { opencodeAuth: readiness.needs === null && readiness.error === null ? await openAuth(opencodeAuth) : null }
+            ? { opencodeAuth: readiness.needs === null && readiness.error === null && !/^1\./.test(readiness.version ?? '') ? await openAuth(opencodeAuth) : null }
             : {}),
         };
       }),

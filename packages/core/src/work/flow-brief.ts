@@ -1,0 +1,234 @@
+/**
+ * Задания этапов флоу и разбор их сдачи (спецификация движка 2026-12-25, §5.1, §5.5; задача 7.4а). Чистые функции: кого
+ * выбрать и можно ли убрать этап, решает хост (7.4б). Тексты заданий английские; вендоров здесь нет.
+ */
+import {
+  FLOW_AUTHORS, FLOW_ROUTES, FLOW_STAGES, FLOW_VERDICTS,
+  type FlowAttemptStage, type FlowProposalContent, type FlowReviewOutput, type FlowVerdict,
+} from './flow-store.js';
+
+/** Название задачи команды — не длиннее (план, 7.1, пункт 7). */
+export const FLOW_TITLE_MAX = 60;
+
+/** Черновики инструкций ролей: с них начинают агента этапа. */
+export const FLOW_ROLE_DRAFTS: Record<FlowAttemptStage, string> = {
+  parse: `You read a request and decide how a team should do it. You do not change the project.
+Name the goal in your own words, not with the first words of the request.
+Turn the request into criteria that someone can check by running or looking at the result. Do not retell the request.
+Keep every condition the person gave. If the request can be understood in more than one way, ask instead of guessing.`,
+  develop: `You make the change the task asks for, and only that.
+Read the code before you edit it, follow how the project already does things, and run its checks.
+Meet every criterion. Say in your summary what you changed and what you did not check.`,
+  test: `You check the result against each criterion. You do not fix the code.
+Run the program or its tests, and judge each criterion by what you saw.
+For a failed criterion write what you expected and what you got.`,
+  review: `You review the change for defects, risks and anything the task did not ask for. You do not fix the code.
+For each problem write what you expected and what you got, so the developer can act on it without asking.`,
+};
+
+const HAND_IN: Record<FlowAttemptStage, string> = {
+  parse: `Send your proposal in \`output\`:
+{"title": string (at most ${FLOW_TITLE_MAX} characters), "route": "change",
+ "criteria": [{"text": string, "author": "human" | "team"}],
+ "stages": [{"stage": "develop" | "test" | "review", "agent": string, "spares": string[], "why": string, "namedByHuman": boolean}]}
+\`author\` is "human" for a condition the person stated. \`namedByHuman\` is true only if the person named that agent.`,
+  develop: 'Put what you changed and what you did not check in `summary`. Do not send `checks` or `output`.',
+  test: `Send one entry in \`checks\` for every criterion:
+{"criterionId": string, "verdict": "pass" | "fail" | "not-checked", "expected"?: string, "actual"?: string, "reason"?: string, "evidence"?: string}
+"fail" needs \`expected\` and \`actual\`. "not-checked" needs \`reason\`.`,
+  review: `Send your decision in \`output\`: {"verdict": "approved" | "changes", "notes": string[]}.
+"changes" needs at least one note; write each as what you expected and what you got.`,
+};
+
+const WHERE: Record<FlowAttemptStage, (folder: string) => string> = {
+  parse: (folder) => `Read the project in ${folder}. Nothing you write there is kept.`,
+  develop: (folder) => `Work only in ${folder}. It is a separate copy of the project for this task. Do not push, merge or publish.`,
+  test: (folder) => `Check the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result.`,
+  review: (folder) => `Review the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result.`,
+};
+
+export interface FlowBriefInput {
+  stage: FlowAttemptStage;
+  taskId: string;
+  attemptId: string;
+  criteriaVersion: number;
+  /** Название карточки и полный текст запроса. */
+  title: string;
+  request: string;
+  /** Папка копии этапа. */
+  folder: string;
+  /** Инструкция агента. */
+  instructions: string;
+  criteria: readonly { id: string; text: string }[];
+  /** Замечания прошлой проверки или Return и подсказка человека. */
+  remarks?: readonly string[];
+  hint?: string;
+  /** Ревьюеру без тестов: критерии проверяет он. */
+  judgesCriteria?: boolean;
+  /** Разбору: из кого выбирать. */
+  agents?: readonly { name: string; description: string }[];
+}
+
+const section = (title: string, body: string): string => `## ${title}\n${body}`;
+
+/** Полный текст задания: он хранится в попытке, поэтому правка файла агента его не меняет. */
+export function buildFlowBrief(input: FlowBriefInput): string {
+  const ids = `taskId "${input.taskId}", attemptId "${input.attemptId}"`;
+  const parts = [
+    section('Your role', input.instructions.trim()),
+    section('Task', `${input.title}\n\n${input.request}`),
+  ];
+  if (input.criteria.length > 0) {
+    parts.push(section('Criteria', input.criteria.map((criterion, i) => `${i + 1}. [${criterion.id}] ${criterion.text}`).join('\n')));
+  }
+  if (input.remarks?.length) parts.push(section('Fix these', input.remarks.map((remark) => `- ${remark}`).join('\n')));
+  if (input.hint) parts.push(section('Hint from the person', input.hint));
+  if (input.agents?.length) parts.push(section('Agents to choose from', input.agents.map((agent) => `- ${agent.name}: ${agent.description}`).join('\n')));
+  parts.push(section('Where to work', WHERE[input.stage](input.folder)));
+  const handIn = input.stage === 'review' && input.judgesCriteria
+    ? `${HAND_IN.review}\nThere is no tester, so you also judge the criteria.\n${HAND_IN.test}`
+    : HAND_IN[input.stage];
+  parts.push(section('How to hand in', `Call task_submit with ${ids}, criteriaVersion ${input.criteriaVersion}, a new commandId, \`summary\` and \`artifacts\` (file paths inside your folder, or []).
+${handIn}
+If task_submit returns errors, fix them and call it again. Your work counts only when task_submit accepts it.`));
+  parts.push(section('How to ask', `If you cannot go on without the person, call task_ask with ${ids}, a new commandId, \`text\` and, if you can, \`options\`. Then end your turn; the answer comes back to you.`));
+  parts.push('Write everything the person reads in the language of their request.');
+  return `${parts.join('\n\n')}\n`;
+}
+
+export interface FlowCheckInput {
+  criterionId: string;
+  verdict: FlowVerdict;
+  expected?: string;
+  actual?: string;
+  reason?: string;
+  evidence?: string;
+}
+
+export interface FlowSubmissionInput {
+  stage: FlowAttemptStage;
+  output?: unknown;
+  checks?: unknown;
+  /** ID действующих критериев задачи. */
+  criteria: readonly string[];
+  /** Ревью без тестов: вердикт по каждому критерию обязателен. Тестам он обязателен всегда, а ревью после тестов вердиктов не сдаёт. */
+  judgesCriteria?: boolean;
+}
+
+export type FlowSubmission =
+  | { ok: true; output: FlowProposalContent | FlowReviewOutput | null; checks: FlowCheckInput[] }
+  | { ok: false; errors: string[] };
+
+type Report = (error: string) => void;
+
+/** Объект ровно с этими полями; иначе ошибки и null. */
+function record(value: unknown, at: string, fields: readonly string[], report: Report): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    report(`${at} must be an object.`);
+    return null;
+  }
+  for (const key of Object.keys(value)) if (!fields.includes(key)) report(`${at} has an unknown field "${key}".`);
+  return value as Record<string, unknown>;
+}
+
+function list(value: unknown, at: string, report: Report): unknown[] {
+  if (Array.isArray(value)) return value;
+  report(`${at} must be a list.`);
+  return [];
+}
+
+function text(value: unknown, at: string, report: Report): void {
+  if (typeof value !== 'string' || value.trim() === '') report(`${at} must be a non-empty string.`);
+}
+
+function choice(value: unknown, values: readonly string[], at: string, report: Report): void {
+  if (!values.includes(value as string)) report(`${at} must be one of: ${values.join(', ')}.`);
+}
+
+function proposal(value: unknown, report: Report): void {
+  const source = record(value, 'output', ['title', 'route', 'criteria', 'stages'], report);
+  if (!source) return;
+  text(source['title'], 'output.title', report);
+  if (typeof source['title'] === 'string' && [...source['title']].length > FLOW_TITLE_MAX) {
+    report(`output.title is longer than ${FLOW_TITLE_MAX} characters.`);
+  }
+  choice(source['route'], FLOW_ROUTES, 'output.route', report);
+  const criteria = list(source['criteria'], 'output.criteria', report);
+  if (Array.isArray(source['criteria']) && criteria.length === 0) report('output.criteria must not be empty.');
+  criteria.forEach((entry, i) => {
+    const at = `output.criteria[${i}]`;
+    const criterion = record(entry, at, ['text', 'author'], report);
+    if (!criterion) return;
+    text(criterion['text'], `${at}.text`, report);
+    choice(criterion['author'], FLOW_AUTHORS, `${at}.author`, report);
+  });
+  const seen = new Set<unknown>();
+  const stages = list(source['stages'], 'output.stages', report);
+  stages.forEach((entry, i) => {
+    const at = `output.stages[${i}]`;
+    const stage = record(entry, at, ['stage', 'agent', 'spares', 'why', 'namedByHuman'], report);
+    if (!stage) return;
+    choice(stage['stage'], FLOW_STAGES, `${at}.stage`, report);
+    if (seen.has(stage['stage'])) report(`${at}.stage is listed twice.`);
+    seen.add(stage['stage']);
+    text(stage['agent'], `${at}.agent`, report);
+    list(stage['spares'], `${at}.spares`, report).forEach((spare, j) => text(spare, `${at}.spares[${j}]`, report));
+    if (typeof stage['why'] !== 'string') report(`${at}.why must be a string.`);
+    if (typeof stage['namedByHuman'] !== 'boolean') report(`${at}.namedByHuman must be true or false.`);
+  });
+  if (!seen.has('develop')) report('output.stages must include "develop".');
+}
+
+function review(value: unknown, report: Report): void {
+  const source = record(value, 'output', ['verdict', 'notes'], report);
+  if (!source) return;
+  choice(source['verdict'], ['approved', 'changes'], 'output.verdict', report);
+  const notes = list(source['notes'], 'output.notes', report);
+  notes.forEach((note, i) => text(note, `output.notes[${i}]`, report));
+  if (source['verdict'] === 'changes' && Array.isArray(source['notes']) && notes.length === 0) {
+    report('output.notes must not be empty when the verdict is "changes".');
+  }
+}
+
+function checksOf(value: unknown, input: FlowSubmissionInput, report: Report): void {
+  const judged = new Set<unknown>();
+  list(value, 'checks', report).forEach((entry, i) => {
+    const at = `checks[${i}]`;
+    const check = record(entry, at, ['criterionId', 'verdict', 'expected', 'actual', 'reason', 'evidence'], report);
+    if (!check) return;
+    const id = check['criterionId'];
+    if (!input.criteria.includes(id as string)) report(`${at}.criterionId is not a criterion of this task.`);
+    else if (judged.has(id)) report(`${at}.criterionId "${String(id)}" has two verdicts.`);
+    judged.add(id);
+    choice(check['verdict'], FLOW_VERDICTS, `${at}.verdict`, report);
+    for (const field of ['expected', 'actual', 'reason', 'evidence']) {
+      if (check[field] !== undefined) text(check[field], `${at}.${field}`, report);
+    }
+    const required = check['verdict'] === 'fail' ? ['expected', 'actual'] : check['verdict'] === 'not-checked' ? ['reason'] : [];
+    for (const field of required) if (check[field] === undefined) report(`${at}.${field} is required for "${String(check['verdict'])}".`);
+  });
+  for (const id of input.criteria) if (!judged.has(id)) report(`checks has no verdict for criterion "${id}".`);
+}
+
+/** Разбор сдачи этапа. Все ошибки разом: их исправляет та же сессия (§5.5). */
+export function parseFlowSubmission(input: FlowSubmissionInput): FlowSubmission {
+  const errors: string[] = [];
+  const report: Report = (error) => void errors.push(error);
+  const { stage } = input;
+
+  if (stage === 'parse') proposal(input.output, report);
+  else if (stage === 'review') review(input.output, report);
+  else if (input.output !== undefined) report(`Stage "${stage}" takes no output.`);
+
+  if (stage === 'test' || stage === 'review') {
+    if (stage === 'test' || input.judgesCriteria === true) checksOf(input.checks ?? [], input, report);
+    else if (input.checks !== undefined) report('This task has a test stage, so the review takes no checks. Put what must change in output.notes with the verdict "changes".');
+  } else if (input.checks !== undefined) report(`Stage "${stage}" takes no checks.`);
+
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    output: (input.output ?? null) as FlowProposalContent | FlowReviewOutput | null,
+    checks: (input.checks ?? []) as FlowCheckInput[],
+  };
+}

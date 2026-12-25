@@ -95,14 +95,11 @@ describe('GLM launch boundaries', () => {
     expect(await readdir(path.join(project, '.parley', 'works'))).toEqual(worksBefore);
     expect(launches).toEqual([]);
   });
-  it.each(['2.1.286', null, 'unknown'])('unsupported CLI %s refuses before map writes', async (value) => {
+  it.each(['2.1.286', '2.1.287', null, 'unknown'])('the CLI version %s does not decide the launch (m-14808)', async (value) => {
     version = value;
     await writeSecret('zai', 'fake-key');
-    const before = await readMap(project, workId);
-    await expect(service().create(input())).rejects.toThrow(/2\.1\.287/);
-    expect(await readMap(project, workId)).toEqual(before);
-    expect(register).not.toHaveBeenCalled();
-    expect(launches).toEqual([]);
+    await service().create(input());
+    expect(launches).toHaveLength(1);
   });
   it('custom command refuses before map writes or probing', async () => {
     await writeFile(path.join(home, 'providers.json'), JSON.stringify({ glm: { command: 'wrapper' } }));
@@ -215,8 +212,8 @@ describe('GLM launch boundaries', () => {
     await sessions.launch(ref, 'resume');
     expect(launches.map((launch) => launch.env.ANTHROPIC_AUTH_TOKEN)).toEqual(['first-key', 'rotated-key']);
     version = '2.1.286';
-    await expect(sessions.launch(ref, 'resume')).rejects.toThrow(/2\.1\.287/);
-    expect(launches).toHaveLength(2);
+    await sessions.launch(ref, 'resume');
+    expect(launches).toHaveLength(3);
     expect(probe).toHaveBeenCalledTimes(4);
   });
 });
