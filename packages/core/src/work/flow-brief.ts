@@ -111,7 +111,7 @@ export interface FlowSubmissionInput {
   checks?: unknown;
   /** ID действующих критериев задачи. */
   criteria: readonly string[];
-  /** Этап обязан дать вердикт по каждому: тесты, а без них ревью. */
+  /** Ревью без тестов: вердикт по каждому критерию обязателен. Тестам он обязателен всегда. */
   judgesCriteria?: boolean;
 }
 
@@ -190,7 +190,7 @@ function review(value: unknown, report: Report): void {
   }
 }
 
-function checksOf(value: unknown, input: FlowSubmissionInput, report: Report): void {
+function checksOf(value: unknown, input: FlowSubmissionInput, all: boolean, report: Report): void {
   const judged = new Set<unknown>();
   list(value, 'checks', report).forEach((entry, i) => {
     const at = `checks[${i}]`;
@@ -207,7 +207,7 @@ function checksOf(value: unknown, input: FlowSubmissionInput, report: Report): v
     const required = check['verdict'] === 'fail' ? ['expected', 'actual'] : check['verdict'] === 'not-checked' ? ['reason'] : [];
     for (const field of required) if (check[field] === undefined) report(`${at}.${field} is required for "${String(check['verdict'])}".`);
   });
-  if (!input.judgesCriteria) return;
+  if (!all) return;
   for (const id of input.criteria) if (!judged.has(id)) report(`checks has no verdict for criterion "${id}".`);
 }
 
@@ -222,7 +222,8 @@ export function parseFlowSubmission(input: FlowSubmissionInput): FlowSubmission 
   else if (input.output !== undefined) report(`Stage "${stage}" takes no output.`);
 
   if (stage === 'test' || stage === 'review') {
-    if (input.checks !== undefined || input.judgesCriteria) checksOf(input.checks ?? [], input, report);
+    const all = stage === 'test' || input.judgesCriteria === true;
+    if (input.checks !== undefined || all) checksOf(input.checks ?? [], input, all, report);
   } else if (input.checks !== undefined) report(`Stage "${stage}" takes no checks.`);
 
   if (errors.length > 0) return { ok: false, errors };

@@ -80,6 +80,9 @@ describe('разбор сдачи', () => {
       'checks has no verdict for criterion "c2".',
     ]);
     expect(errorsOf({ stage: 'test', judgesCriteria: true })).toHaveLength(2);
+    // Тестам флаг не нужен: забытый `judgesCriteria` не пропускает неполную проверку.
+    expect(errorsOf({ stage: 'test' })).toEqual(['checks has no verdict for criterion "c1".', 'checks has no verdict for criterion "c2".']);
+    expect(errorsOf({ stage: 'test', checks: [{ criterionId: 'c1', verdict: 'pass' }] })).toEqual(['checks has no verdict for criterion "c2".']);
     expect(parse({ stage: 'test', judgesCriteria: true, checks: [{ criterionId: 'c1', verdict: 'pass' }, { criterionId: 'c2', verdict: 'not-checked', reason: 'no device' }] }).ok).toBe(true);
   });
 
