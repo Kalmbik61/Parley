@@ -3,7 +3,7 @@ import path from 'node:path';
 import {
   SharedStateError, boardMove, boardTransfer, ensureBoardInbox, planBacklogIds, readBoardItems, inspectSharedIgnore, acceptBacklogSuggestion, addBacklogItem, dismissBacklogSuggestion, listBacklogSuggestions,
   readMap, readProjectPreferences, readSharedFile, readWorksIndex, setBacklogFile, setBacklogRule, sharedProjectPaths,
-  updateBacklogItem, removeBacklogItem,
+  updateBacklogItem, removeBacklogItem, dbTaskProject, readTaskBacklog, workDb,
 } from '@parley/core';
 import type { SharedDiagnostic } from '@parley/core';
 import { BACKLOG_SNAPSHOT_MAX_BYTES, backlogMethodSchemas, backlogSnapshot } from '@parley/protocol';
@@ -65,31 +65,47 @@ async function authors(sharedProjectPath: string, suggestions: Awaited<ReturnTyp
   return result;
 }
 
+/** Общий конец снимка из файлов и из базы: авторы предложений, диагностика, лимиты. Ничего не обрезается. */
+async function assemble(projectPath: string, paths: Awaited<ReturnType<typeof sharedProjectPaths>>,
+  data: { exists: boolean; version: string; boardVersion: string; items: Awaited<ReturnType<typeof readBoardItems>>['items'];
+    suggestions: Awaited<ReturnType<typeof listBacklogSuggestions>>; rule: BacklogSnapshot['rule'] },
+  diagnostics: SharedDiagnostic[]): Promise<BacklogSnapshot> {
+  const authorById = await authors(paths.context.projectPath, data.suggestions);
+  const assembled = { projectPath, sharedProjectPath: paths.context.projectPath,
+    file: { relativePath: paths.backlogChoice === 'todos' ? path.basename(paths.backlog) : path.basename(paths.dir) === '.harnas' ? '.harnas/backlog.md' : '.parley/backlog.md',
+      exists: data.exists, choice: paths.backlogChoice, todos: paths.todosFile },
+    version: data.version, items: data.items, boardVersion: data.boardVersion,
+    suggestions: data.suggestions.map(row => ({ id: row.id, kind: row.kind, title: row.title, details: row.details,
+      why: row.why, workId: row.workId, sessionId: row.sessionId, createdAt: row.createdAt, status: 'pending' as const,
+      ...(authorById.has(row.id) ? { author: authorById.get(row.id)! } : {}) })),
+    rule: data.rule, diagnostics: [...new Map([...diagnostics, ...await inspectSharedIgnore(paths)].map(row => [row.code, { code: row.code }])).values()] };
+  if (assembled.items.length > 10_000 || assembled.suggestions.length > 10_000 ||
+      Buffer.byteLength(JSON.stringify(assembled), 'utf8') > BACKLOG_SNAPSHOT_MAX_BYTES)
+    throw new HostError('internal', hostText('backlogSnapshotTooLarge'), { code: 'backlog-snapshot-too-large' });
+  const projected = backlogSnapshot.safeParse(assembled);
+  if (!projected.success) throw new SharedStateError('backlog-invalid');
+  return projected.data;
+}
+
 /** Reads are side-effect free. Retry a bounded set of file versions instead of creating a lock/state directory on GET. */
 export async function readBacklogSnapshot(projectPath: string, diagnostics: SharedDiagnostic[] = []): Promise<BacklogSnapshot> {
   absolute(projectPath);
   const paths = await sharedProjectPaths(projectPath);
+  const inDb = dbTaskProject(workDb(), paths.context.projectPath);
+  if (inDb) {
+    const tasks = readTaskBacklog(workDb(), inDb.id);
+    return assemble(projectPath, paths, { exists: true, version: tasks.version, boardVersion: tasks.version, items: tasks.items,
+      suggestions: tasks.suggestions, rule: (await readProjectPreferences(projectPath)).backlogRule }, diagnostics);
+  }
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = await Promise.all([readSharedFile(paths.backlog), readSharedFile(paths.suggestions), readSharedFile(paths.preferences)]);
     const board = await readBoardItems(projectPath);
     const suggestions = await listBacklogSuggestions(projectPath);
     const preferences = await readProjectPreferences(projectPath);
-    const authorById = await authors(paths.context.projectPath, suggestions);
     const after = await Promise.all([readSharedFile(paths.backlog), readSharedFile(paths.suggestions), readSharedFile(paths.preferences)]);
     if (before.some((file, index) => file.version !== after[index]!.version) || board.version !== before[0]!.version) continue;
-    const assembled = { projectPath, sharedProjectPath: paths.context.projectPath,
-      file: { relativePath: paths.backlogChoice === 'todos' ? path.basename(paths.backlog) : path.basename(paths.dir) === '.harnas' ? '.harnas/backlog.md' : '.parley/backlog.md',
-        exists: before[0]!.version !== 'missing', choice: paths.backlogChoice, todos: paths.todosFile },
-      version: before[0]!.version, items: board.items, boardVersion: board.boardVersion,
-      suggestions: suggestions.map(row => ({ id: row.id, kind: row.kind, title: row.title, details: row.details,
-        why: row.why, workId: row.workId, sessionId: row.sessionId, createdAt: row.createdAt, status: 'pending' as const,
-        ...(authorById.has(row.id) ? { author: authorById.get(row.id)! } : {}) })),
-      rule: preferences.backlogRule, diagnostics: [...new Map([...diagnostics, ...await inspectSharedIgnore(paths)].map(row => [row.code, { code: row.code }])).values()] };
-    if (Buffer.byteLength(JSON.stringify(assembled), 'utf8') > BACKLOG_SNAPSHOT_MAX_BYTES)
-      throw new HostError('internal', hostText('backlogSnapshotTooLarge'), { code: 'backlog-snapshot-too-large' });
-    const projected = backlogSnapshot.safeParse(assembled);
-    if (!projected.success) throw new SharedStateError('backlog-invalid');
-    return projected.data;
+    return assemble(projectPath, paths, { exists: before[0]!.version !== 'missing', version: before[0]!.version,
+      boardVersion: board.boardVersion, items: board.items, suggestions, rule: preferences.backlogRule }, diagnostics);
   }
   throw new SharedStateError('backlog-conflict');
 }

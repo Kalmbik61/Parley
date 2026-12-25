@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { parseBacklog } from './backlog.js';
+import { workDb } from './db.js';
+import { dbTaskProject, readTaskBacklog } from './task-backlog-view.js';
 import type { ProjectContextOptions } from './project-context.js';
 import { parseProjectMemory } from './project-memory.js';
 import { stateDir } from './state-dir.js';
@@ -163,6 +165,13 @@ async function memoryRecords(paths: SharedProjectPaths): Promise<Rec[]> {
 }
 
 async function backlogRecords(paths: SharedProjectPaths): Promise<Rec[]> {
+  const db = workDb();
+  const project = dbTaskProject(db, paths.context.projectPath);
+  // Переведённый проект: в файле остались прежние тексты и состояния, его не читаем.
+  if (project) return readTaskBacklog(db, project.id).items.map(item => ({
+    source: 'backlog', title: item.title, date: null, state: item.checked ? 'done' : 'open', id: item.id!,
+    text: item.details ? `${item.title}\n${item.details}` : item.title,
+  }));
   const snapshot = await readSharedFile(paths.backlog);
   if (snapshot.version === MISSING_SHARED_VERSION) return [];
   const items = parseBacklog(snapshot.text);

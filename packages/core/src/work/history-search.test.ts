@@ -2,6 +2,9 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { addBacklogItem } from './backlog.js';
+import { closeWorkDb, workDb } from './db.js';
+import { TASK_HUMAN, createTask } from './task-commands.js';
+import { openTaskProject } from './task-store.js';
 import { searchHistory } from './history-search.js';
 import { addSession, setResult, transitionSession } from './map.js';
 import { addProjectMemory } from './project-memory.js';
@@ -202,5 +205,23 @@ describe('search_history: поиск по записям проекта', () => 
     await seed(path.join(project, '.claude', 'skills', 'y', 'SKILL.md'), '# y\nskilltoken lives here\n');
     await seed(path.join(home, '.codex', 'memories', 'memory.md'), 'skilltoken in native memory\n');
     expect((await searchHistory(project, { query: 'skilltoken' })).total).toBe(0);
+  });
+});
+
+describe('поиск по проекту в базе', () => {
+  it('видит новый и закрытый после переноса тексты и не читает прежний файл', async () => {
+    await addBacklogItem(project, { title: 'Stale walrus' });
+    const db = workDb();
+    const opened = await openTaskProject(db, project);
+    db.prepare("UPDATE task_projects SET mode = 'db', task_seq = 1 WHERE id = ?").run(opened.id);
+    const { task } = await createTask(db, { projectId: opened.id, commandId: 'c-1', actor: TASK_HUMAN, generation: opened.generation },
+      { title: 'Fresh walrus', description: 'Kept in the database' });
+    const search = () => searchHistory(project, { query: 'walrus', scope: 'backlog' });
+    expect((await search()).hits).toMatchObject([{ title: 'Fresh walrus', state: 'open', id: task.number }]);
+    db.prepare("UPDATE tasks SET board_column = 'done' WHERE id = ?").run(task.id);
+    const after = await search();
+    expect(after.hits).toMatchObject([{ title: 'Fresh walrus', state: 'done' }]);
+    expect(after.hits[0]).not.toHaveProperty('file');
+    closeWorkDb();
   });
 });
