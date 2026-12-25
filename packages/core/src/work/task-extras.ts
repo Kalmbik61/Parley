@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { taskFilesDir } from './task-attachments.js';
 import { AGENT_COLORS } from '../parley-agents/file.js';
 import { sql } from './sql-statements.js';
-import { addLabel, labelKey, readDocuments, readItems, readLabels, readLinks, touchTask, type TaskDocumentKind, type TaskItem, type TaskLabel, type TaskLinkKind } from './task-extras-store.js';
+import { addLabel, labelKey, readDocuments, readItems, readLabels, readLinks, readTaskLabelIds, touchTask, writeTaskLabelIds, type DocumentOwner, type TaskDocumentKind, type TaskItem, type TaskLabel, type TaskLinkKind } from './task-extras-store.js';
 import { requireHuman, requireTask, runTaskCommand, type TaskChange, type TaskCommand, type TaskCommandTx, type TaskResult } from './task-commands.js';
 import type { Task } from './task-model.js';
 import { TaskStoreError, readTask, saveTask } from './task-store.js';
@@ -110,10 +110,9 @@ export async function setTaskLabels(db: DatabaseSync, command: TaskCommand, chan
   return editTask(db, command, change, { op: 'labels-set', labelIds: wanted }, (tx, task) => {
     const known = new Set(readLabels(db, tx.project.id).map((label) => label.id));
     if (wanted.some((id) => !known.has(id))) throw new TaskStoreError('task-not-found');
-    const before = sql(db, 'SELECT label_id FROM task_labels WHERE task_id = ? ORDER BY label_id').all(task.id).map((row) => String(row['label_id']));
+    const before = readTaskLabelIds(db, task.id);
     if (before.join() === wanted.join()) return null;
-    sql(db, 'DELETE FROM task_labels WHERE task_id = ?').run(task.id);
-    for (const id of wanted) sql(db, 'INSERT INTO task_labels (project_id, task_id, label_id) VALUES (?, ?, ?)').run(tx.project.id, task.id, id);
+    writeTaskLabelIds(db, tx.project.id, task.id, wanted);
     return { before: { labelIds: before }, after: { labelIds: wanted } };
   });
 }
@@ -230,48 +229,91 @@ function fileInside(root: string, file: string): string {
   return relative;
 }
 
-/**
- * `source` — полный путь. У `project` хранится путь внутри проекта, файл вне него отклоняется. У `attachment` это уже
- * готовая копия в папке задачи: её кладёт хост.
- */
-export async function addTaskDocument(db: DatabaseSync, command: TaskCommand, change: TaskChange,
-  { kind, source, label }: { kind: TaskDocumentKind; source: string; label?: string | undefined }): Promise<TaskResult> {
+/** Владелец списка документов и его проект. */
+export interface DocumentList { column: DocumentOwner; id: string; projectId: string }
+
+export const documentName = (label: string | undefined): string | null => {
   const name = label?.trim() || null;
-  if (!path.isAbsolute(source) || (name !== null && (name.length > 256 || /[\r\n\0]/.test(name)))) throw invalid();
-  return editTask(db, command, change, { op: 'document-add', kind, source, label: name }, (tx, task) => {
-    const relative = fileInside(kind === 'project' ? tx.project.path : taskFilesDir(task.id), source);
-    const stored = kind === 'project' ? relative.split(path.sep).join('/') : path.join(taskFilesDir(task.id), relative);
-    const documents = readDocuments(db, task.id);
-    if (documents.some((document) => document.kind === kind && document.path === stored)) return null;
-    if (documents.length >= DOCUMENTS_MAX) throw invalid();
-    const id = randomUUID();
-    sql(db, `INSERT INTO document_links (id, project_id, task_id, position, label, kind, path, created_at)
-      SELECT ?, ?, ?, COALESCE(MAX(position), 0) + 1, ?, ?, ?, ? FROM document_links WHERE task_id = ?`)
-      .run(id, tx.project.id, task.id, name, kind, stored, tx.at, task.id);
-    return { after: { document: { id, kind, path: stored, label: name } } };
-  });
+  if (name !== null && (name.length > 256 || /[\r\n\0]/.test(name))) throw invalid();
+  return name;
+};
+
+/**
+ * Проверка пути одна на всех: настоящий файл внутри `root`. У `project` хранится путь внутри него, у копии — полный.
+ * `extension` сверяется с настоящим путём после ссылок: ссылка `.md` на другой файл не проходит.
+ */
+function storedDocument(root: string, kind: TaskDocumentKind, source: string, extension = ''): string {
+  if (!path.isAbsolute(source)) throw invalid();
+  const relative = fileInside(root, source);
+  if (!relative.toLowerCase().endsWith(extension)) throw invalid();
+  return kind === 'project' ? relative.split(path.sep).join('/') : path.join(root, relative);
+}
+
+/** Добавляет в конец списка; уже привязанный файл — `null`. */
+export function insertDocument(db: DatabaseSync, list: DocumentList, root: string,
+  { kind, source, label, extension }: { kind: TaskDocumentKind; source: string; label: string | null; extension?: string }, at: string): Record<string, unknown> | null {
+  const stored = storedDocument(root, kind, source, extension);
+  const documents = readDocuments(db, list.id, list.column);
+  if (documents.some((document) => document.kind === kind && document.path === stored)) return null;
+  if (documents.length >= DOCUMENTS_MAX) throw invalid();
+  const id = randomUUID();
+  sql(db, `INSERT INTO document_links (id, project_id, ${list.column}, position, label, kind, path, created_at)
+    SELECT ?, ?, ?, COALESCE(MAX(position), 0) + 1, ?, ?, ?, ? FROM document_links WHERE ${list.column} = ?`)
+    .run(id, list.projectId, list.id, label, kind, stored, at, list.id);
+  return { after: { document: { id, kind, path: stored, label } } };
+}
+
+/** «Указать файл»: путь меняется, место в списке и подпись остаются. */
+export function relinkDocument(db: DatabaseSync, list: DocumentList, root: string, documentId: string, source: string, extension?: string): Record<string, unknown> | null {
+  const document = readDocuments(db, list.id, list.column).find((item) => item.id === documentId);
+  if (!document) throw new TaskStoreError('task-not-found');
+  const stored = storedDocument(root, document.kind, source, extension);
+  if (stored === document.path) return null;
+  if (readDocuments(db, list.id, list.column).some((item) => item.kind === document.kind && item.path === stored)) throw new TaskStoreError('task-conflict');
+  sql(db, 'UPDATE document_links SET path = ? WHERE id = ?').run(stored, documentId);
+  return { before: { document }, after: { document: { ...document, path: stored } } };
 }
 
 /** Ставит документ сразу после `afterDocumentId`; null — в начало. */
-export async function moveTaskDocument(db: DatabaseSync, command: TaskCommand, change: TaskChange, documentId: string, afterDocumentId: string | null): Promise<TaskResult> {
+export function reorderDocument(db: DatabaseSync, list: DocumentList, documentId: string, afterDocumentId: string | null): Record<string, unknown> | null {
   if (documentId === afterDocumentId) throw invalid();
-  return editTask(db, command, change, { op: 'document-move', documentId, afterDocumentId }, (_tx, task) => {
-    const before = readDocuments(db, task.id).map((document) => document.id);
-    if (![documentId, ...(afterDocumentId === null ? [] : [afterDocumentId])].every((id) => before.includes(id))) throw new TaskStoreError('task-not-found');
-    const after = before.filter((id) => id !== documentId);
-    after.splice(afterDocumentId === null ? 0 : after.indexOf(afterDocumentId) + 1, 0, documentId);
-    if (before.join() === after.join()) return null;
-    for (const [index, id] of after.entries()) sql(db, 'UPDATE document_links SET position = ? WHERE id = ?').run(index + 1, id);
-    return { before: { documentIds: before }, after: { documentIds: after } };
-  });
+  const before = readDocuments(db, list.id, list.column).map((document) => document.id);
+  if (![documentId, ...(afterDocumentId === null ? [] : [afterDocumentId])].every((id) => before.includes(id))) throw new TaskStoreError('task-not-found');
+  const after = before.filter((id) => id !== documentId);
+  after.splice(afterDocumentId === null ? 0 : after.indexOf(afterDocumentId) + 1, 0, documentId);
+  if (before.join() === after.join()) return null;
+  for (const [index, id] of after.entries()) sql(db, 'UPDATE document_links SET position = ? WHERE id = ?').run(index + 1, id);
+  return { before: { documentIds: before }, after: { documentIds: after } };
 }
 
 /** Снимает ссылку; сам файл остаётся. */
+export function dropDocument(db: DatabaseSync, list: DocumentList, documentId: string): Record<string, unknown> {
+  const document = readDocuments(db, list.id, list.column).find((item) => item.id === documentId);
+  if (!document) throw new TaskStoreError('task-not-found');
+  sql(db, 'DELETE FROM document_links WHERE id = ?').run(documentId);
+  return { removed: { document } };
+}
+
+const taskList = (task: { id: string }, projectId: string): DocumentList => ({ column: 'task_id', id: task.id, projectId });
+
+/**
+ * `source` — полный путь. У `project` файл вне проекта отклоняется. У `attachment` это уже готовая копия в папке задачи:
+ * её кладёт хост.
+ */
+export async function addTaskDocument(db: DatabaseSync, command: TaskCommand, change: TaskChange,
+  { kind, source, label }: { kind: TaskDocumentKind; source: string; label?: string | undefined }): Promise<TaskResult> {
+  const name = documentName(label);
+  if (!path.isAbsolute(source)) throw invalid();
+  return editTask(db, command, change, { op: 'document-add', kind, source, label: name }, (tx, task) =>
+    insertDocument(db, taskList(task, tx.project.id), kind === 'project' ? tx.project.path : taskFilesDir(task.id), { kind, source, label: name }, tx.at));
+}
+
+export async function moveTaskDocument(db: DatabaseSync, command: TaskCommand, change: TaskChange, documentId: string, afterDocumentId: string | null): Promise<TaskResult> {
+  if (documentId === afterDocumentId) throw invalid();
+  return editTask(db, command, change, { op: 'document-move', documentId, afterDocumentId }, (tx, task) =>
+    reorderDocument(db, taskList(task, tx.project.id), documentId, afterDocumentId));
+}
+
 export async function removeTaskDocument(db: DatabaseSync, command: TaskCommand, change: TaskChange, documentId: string): Promise<TaskResult> {
-  return editTask(db, command, change, { op: 'document-remove', documentId }, (_tx, task) => {
-    const document = readDocuments(db, task.id).find((item) => item.id === documentId);
-    if (!document) throw new TaskStoreError('task-not-found');
-    sql(db, 'DELETE FROM document_links WHERE id = ?').run(documentId);
-    return { removed: { document } };
-  });
+  return editTask(db, command, change, { op: 'document-remove', documentId }, (tx, task) => dropDocument(db, taskList(task, tx.project.id), documentId));
 }

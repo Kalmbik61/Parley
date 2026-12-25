@@ -3,13 +3,13 @@ import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
   SharedStateError, TASK_HUMAN, TaskStoreError,
-  addTaskDocument, addTaskItem, addTaskLink, createLabel, createTask, createTaskView, finishCycle, isTaskCommandDone, moveTaskDocument, moveTaskItem, noExtras,
-  previewCycleFinish, readCycleReport, startCycle,
+  addGoalDocument, addTaskDocument, addTaskItem, addTaskLink, createCycle, createGoal, createLabel, createTask, createTaskView, finishCycle, isTaskCommandDone, moveTaskDocument,
+  markChangedRead, moveGoalDocument, moveTaskItem, relinkGoalDocument, removeGoalDocument, noExtras, previewCycleFinish, readAttention, readChanged, snoozeAttention, readCycleReport, readCycles, readGoals, removeCycle, removeGoal, startCycle, updateCycle, updateGoal,
   openTaskProject, readLabels, readSubmittedAt, readTask, readTaskDetails, readTaskEvents, readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject,
   readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setTaskLabels,
   transferTask, updateLabel, updateTask, updateTaskItem, updateTaskView, updateTasks, withAttachments, workDb,
 } from '@parley/core';
-import type { NewTaskParts, TaskBulkResult, TaskCommand, TaskMoveSummary, TaskResult } from '@parley/core';
+import type { GoalResult, NewTaskParts, TaskBulkResult, TaskCommand, TaskMoveSummary, TaskResult } from '@parley/core';
 import type { ErrorCode, TaskErrorCode, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
 import { withTaskDocument, withTaskFiles } from '../backlog/task-attachments.js';
 import { CARD_READS, writesTasks } from '../backlog/task-access.js';
@@ -81,6 +81,12 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     } });
   const bulk = ({ projectId, seq, tasks }: TaskBulkResult): TaskMethodResults['tasks.bulk'] =>
     ({ projectId, seq, tasks: tasks.map(({ id, version }) => ({ id, version })) });
+  /** Цели с пометкой пропавших файлов: так отвечают чтение и каждая правка. */
+  const goals = ({ projectId, seq, goals: list }: GoalResult): TaskMethodResults['tasks.goals'] => {
+    const { path: root } = readTaskProject(workDb(), projectId);
+    return { projectId, seq, goals: list.map((goal) => ({ ...goal,
+      documents: goal.documents.map((document) => ({ ...document, kind: 'project' as const, missing: missingFile(root, document.path) })) })) };
+  };
   const watch = (request: RequestInfo | undefined): { service: TasksService; request: RequestInfo } => {
     if (!service || !request) throw new HostError('internal', hostText('backlogWatchUnavailable'), { code: 'backlog-watch-unavailable' });
     return { service, request };
@@ -226,6 +232,39 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     'tasks.view.remove': async ({ projectId, commandId, viewId, version }) => removeTaskView(workDb(), command({ projectId, commandId }), { viewId, version }),
     'tasks.column.limit': async ({ projectId, commandId, column, limit, previous }) =>
       setColumnLimit(workDb(), command({ projectId, commandId }), column, { limit, previous }),
+    'tasks.needs': async ({ projectId }) => readTransaction(workDb(), () => {
+      storedProject(projectId);
+      return readAttention(workDb(), projectId);
+    }),
+    'tasks.needs.snooze': async ({ projectId, commandId, ...what }) => snoozeAttention(workDb(), command({ projectId, commandId }), what),
+    'tasks.updates': async ({ projectId }) => readTransaction(workDb(), () => {
+      storedProject(projectId);
+      return readChanged(workDb(), projectId);
+    }),
+    'tasks.updates.read': async ({ projectId, commandId, ...what }) => markChangedRead(workDb(), command({ projectId, commandId }), what),
+    'tasks.goals': async ({ projectId }) => readTransaction(workDb(), () => {
+      const { seq } = storedProject(projectId);
+      return goals({ projectId, seq, goals: readGoals(workDb(), projectId) });
+    }),
+    'tasks.goal.create': async ({ projectId, commandId, ...fields }) => goals(await createGoal(workDb(), command({ projectId, commandId }), fields)),
+    'tasks.goal.update': async ({ projectId, commandId, goalId, version, ...patch }) =>
+      goals(await updateGoal(workDb(), command({ projectId, commandId }), { goalId, version }, patch)),
+    'tasks.goal.remove': async ({ projectId, commandId, goalId, version }) => goals(await removeGoal(workDb(), command({ projectId, commandId }), { goalId, version })),
+    'tasks.goal.document.add': async ({ projectId, commandId, goalId, version, path: source, label }) =>
+      goals(await addGoalDocument(workDb(), command({ projectId, commandId }), { goalId, version }, { source, label })),
+    'tasks.goal.document.relink': async ({ projectId, commandId, goalId, version, documentId, path: source }) =>
+      goals(await relinkGoalDocument(workDb(), command({ projectId, commandId }), { goalId, version }, documentId, source)),
+    'tasks.goal.document.move': async ({ projectId, commandId, goalId, version, documentId, afterDocumentId }) =>
+      goals(await moveGoalDocument(workDb(), command({ projectId, commandId }), { goalId, version }, documentId, afterDocumentId)),
+    'tasks.goal.document.remove': async ({ projectId, commandId, goalId, version, documentId }) =>
+      goals(await removeGoalDocument(workDb(), command({ projectId, commandId }), { goalId, version }, documentId)),
+    'tasks.cycles': async ({ projectId }) => readTransaction(workDb(), () => {
+      const { seq } = storedProject(projectId);
+      return { projectId, seq, cycles: readCycles(workDb(), projectId) };
+    }),
+    'tasks.cycle.create': async ({ projectId, commandId, ...fields }) => createCycle(workDb(), command({ projectId, commandId }), fields),
+    'tasks.cycle.update': async ({ projectId, commandId, cycleId, version, ...patch }) => updateCycle(workDb(), command({ projectId, commandId }), { cycleId, version }, patch),
+    'tasks.cycle.remove': async ({ projectId, commandId, cycleId, version }) => removeCycle(workDb(), command({ projectId, commandId }), { cycleId, version }),
     // Ни диспетчера, ни правил колонок: задачи остаются на своих местах, исполнители работают дальше.
     'tasks.cycle.start': async ({ projectId, commandId, cycleId, version }) => startCycle(workDb(), command({ projectId, commandId }), { cycleId, version }),
     'tasks.cycle.preview': async ({ projectId, cycleId }) => readTransaction(workDb(), () => {

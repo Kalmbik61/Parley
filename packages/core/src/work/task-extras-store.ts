@@ -42,6 +42,14 @@ export function readTaskExtras(db: DatabaseSync, projectId: string): Map<string,
   return extras;
 }
 
+export const readTaskLabelIds = (db: DatabaseSync, taskId: string): string[] =>
+  sql(db, 'SELECT label_id FROM task_labels WHERE task_id = ? ORDER BY label_id').all(taskId).map((row) => String(row['label_id']));
+
+export function writeTaskLabelIds(db: DatabaseSync, projectId: string, taskId: string, labelIds: readonly string[]): void {
+  sql(db, 'DELETE FROM task_labels WHERE task_id = ?').run(taskId);
+  for (const id of labelIds) sql(db, 'INSERT INTO task_labels (project_id, task_id, label_id) VALUES (?, ?, ?)').run(projectId, taskId, id);
+}
+
 export const noExtras = (): TaskCardExtras => ({ labelIds: [], items: { done: 0, total: 0 }, blockedBy: [] });
 
 export function readLinks(db: DatabaseSync, taskId: string): TaskLink[] {
@@ -65,9 +73,12 @@ export const readItems = (db: DatabaseSync, taskId: string): TaskItem[] =>
   sql(db, 'SELECT id, text, done FROM task_items WHERE task_id = ? ORDER BY position, id').all(taskId)
     .map((row) => ({ id: String(row['id']), text: String(row['text']), done: row['done'] === 1 }));
 
-/** Документы карточки в порядке человека. Есть ли ещё сам файл, проверяет хост. */
-export const readDocuments = (db: DatabaseSync, taskId: string): TaskDocument[] =>
-  sql(db, 'SELECT id, kind, path, label FROM document_links WHERE task_id = ? ORDER BY position, id').all(taskId)
+/** Чей список документов: задачи или цели. */
+export type DocumentOwner = 'task_id' | 'goal_id';
+
+/** Документы задачи или цели в порядке человека. Есть ли ещё сам файл, проверяет хост. */
+export const readDocuments = (db: DatabaseSync, ownerId: string, owner: DocumentOwner = 'task_id'): TaskDocument[] =>
+  sql(db, `SELECT id, kind, path, label FROM document_links WHERE ${owner} = ? ORDER BY position, id`).all(ownerId)
     .map((row) => ({ id: String(row['id']), kind: row['kind'] as TaskDocumentKind, path: String(row['path']), label: row['label'] === null ? null : String(row['label']) }));
 
 export const readTaskDetails = (db: DatabaseSync, taskId: string): TaskDetails =>

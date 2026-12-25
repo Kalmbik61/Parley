@@ -1281,6 +1281,13 @@ export { noExtras, readLabels, readTaskDetails, readTaskExtras } from './work/ta
 export type { TaskCardExtras, TaskDetails, TaskDocument, TaskDocumentKind, TaskItem, TaskLabel, TaskLink, TaskLinkKind } from './work/task-extras-store.js';
 export { addTaskDocument, addTaskItem, addTaskLink, moveTaskDocument, removeTaskDocument, createLabel, moveTaskItem, removeLabel, removeTaskItem, removeTaskLink, setTaskLabels, updateLabel, updateTaskItem } from './work/task-extras.js';
 export type { TaskLabelResult } from './work/task-extras.js';
+export { markChangedRead, readAttention, readChanged, snoozeAttention } from './work/task-attention.js';
+export type { AttentionItem, AttentionKind, AttentionResult, ChangedResult, ChangedTask } from './work/task-attention.js';
+export { addGoalDocument, createGoal, moveGoalDocument, relinkGoalDocument, removeGoalDocument, projectZone, readGoals, removeGoal, updateGoal } from './work/task-goals.js';
+export type { Goal, GoalAssessment, GoalPatch, GoalResult } from './work/task-goals.js';
+export { createCycle, removeCycle, updateCycle } from './work/task-cycle-commands.js';
+export type { CyclePatch, CyclesResult } from './work/task-cycle-commands.js';
+export type { CycleState } from './work/task-cycles.js';
 export type { NewTaskParts, TaskBulkMove, TaskBulkResult, TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
 export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';
 export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';

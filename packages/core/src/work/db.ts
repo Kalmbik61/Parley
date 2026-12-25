@@ -701,6 +701,16 @@ CREATE TABLE IF NOT EXISTS task_transfer_files (
  * задачами посчиталась бы дважды; `coverage` в него не входит, потому что у той же строки меняется. `input` — весь вход вместе
  * с кэшем, `null` — неизвестно.
  */
+/**
+ * Отсрочки «Ждёт вас» и позиция чтения «Изменилось» (этап 8, задача 8.1а). Сами причины не хранятся: их считают из задач.
+ * `cause` — ключ причины; пустой — строка позиции чтения задачи.
+ */
+const SCHEMA_TASK_ATTENTION = `
+CREATE TABLE IF NOT EXISTS task_attention (
+  project_id TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, cause TEXT NOT NULL,
+  snoozed_until TEXT, read_seq INTEGER, PRIMARY KEY (task_id, cause));
+CREATE INDEX IF NOT EXISTS task_attention_project ON task_attention (project_id);
+`;
 const SCHEMA_TASK_USAGE = `
 CREATE TABLE IF NOT EXISTS task_usage (
   project_id TEXT NOT NULL REFERENCES task_projects(id), work_path TEXT NOT NULL, session TEXT NOT NULL, agent_key TEXT NOT NULL, day TEXT NOT NULL,
@@ -1017,8 +1027,7 @@ export const MIGRATIONS: readonly MigrationStep[] = [
     db.exec(TASK_GOAL_DOCUMENTS);
     db.prepare('UPDATE task_projects SET time_zone = ? WHERE time_zone IS NULL').run(computerZone());
   } },
-  // 41: место для «Ждёт вас» (задача 8.1а). При сведении её шаг встаёт сюда: база, поднятая с пустым, его уже не получит.
-  { version: 41, up: () => {} },
+  { version: 41, up: (db) => db.exec(SCHEMA_TASK_ATTENTION) },
   // 42: расход по агентам (этап 8, задача 8.4б).
   { version: 42, up: (db) => db.exec(SCHEMA_TASK_USAGE) },
 ];

@@ -123,13 +123,15 @@ export function readTaskEvents(db: DatabaseSync, projectId: string, { taskId, af
   const rows = taskId === undefined
     ? sql(db, 'SELECT * FROM task_events WHERE project_id = ? AND seq > ? ORDER BY seq LIMIT ?').all(projectId, after, limit)
     : sql(db, 'SELECT * FROM task_events WHERE project_id = ? AND task_id = ? AND seq > ? ORDER BY seq LIMIT ?').all(projectId, taskId, after, limit);
-  return rows.map((row) => ({
-    seq: Number(row['seq']), at: String(row['at']), actor: String(row['actor']), kind: row['kind'] as TaskEventKind, taskId: row['task_id'] as string | null,
-    fromColumn: row['from_column'] as BacklogState | null, toColumn: row['to_column'] as BacklogState | null, cycleId: row['cycle_id'] as string | null,
-    runId: row['run_id'] as string | null, round: row['round'] as number | null, attemptId: row['attempt_id'] as string | null,
-    data: row['data_json'] === null ? null : JSON.parse(String(row['data_json'])) as Record<string, unknown>,
-  }));
+  return rows.map(eventOf);
 }
+
+export const eventOf = (row: Record<string, unknown>): TaskEvent => ({
+  seq: Number(row['seq']), at: String(row['at']), actor: String(row['actor']), kind: row['kind'] as TaskEventKind, taskId: row['task_id'] as string | null,
+  fromColumn: row['from_column'] as BacklogState | null, toColumn: row['to_column'] as BacklogState | null, cycleId: row['cycle_id'] as string | null,
+  runId: row['run_id'] as string | null, round: row['round'] as number | null, attemptId: row['attempt_id'] as string | null,
+  data: row['data_json'] === null ? null : JSON.parse(String(row['data_json'])) as Record<string, unknown>,
+});
 
 export type FileTaskEvent = Omit<TaskEventInput, 'projectId' | 'commandId' | 'commandIndex' | 'taskId' | 'at'>;
 

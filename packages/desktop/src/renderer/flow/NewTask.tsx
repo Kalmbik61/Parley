@@ -3,6 +3,7 @@
  * файлы и диктовка. Черновик у каждого проекта свой и переживает закрытие формы и перезапуск окна. Задачу создаёт
  * вызывающий (`onCreate`): без него кнопки нет.
  */
+import { Chevron, SUMMARY } from './disclosure.js';
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { create } from 'zustand';
@@ -108,8 +109,8 @@ const lines = (text: string): string[] => text.split('\n').map(line => line.trim
 function Fold({ title, hint, filled, children }: { title: string; hint: string; filled: boolean; children: ReactNode }): JSX.Element {
   const [open, setOpen] = useState(filled);
   return (
-    <details open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-sm">{title} <span className="text-xs text-muted-foreground">{hint}</span></summary>
+    <details className="group" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary className={SUMMARY}><Chevron />{title} <span className="text-xs text-muted-foreground">{hint}</span></summary>
       {children}
     </details>
   );
@@ -334,8 +335,8 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
             </Fold>
           )}
 
-          <details>
-            <summary className="cursor-pointer text-sm">{N.more} <span className="text-xs text-muted-foreground">{N.optional}</span></summary>
+          <details className="group">
+            <summary className={SUMMARY}><Chevron />{N.more} <span className="text-xs text-muted-foreground">{N.optional}</span></summary>
             <div className="mt-1.5 grid grid-cols-1 gap-2 min-[520px]:grid-cols-2">
               <label className={caption}>{N.priority}
                 <select value={draft.priority} disabled={busy} className={control} onChange={event => patch({ priority: event.target.value as TaskPriority })}>
