@@ -12,13 +12,17 @@ import { createBacklogService } from '../backlog/backlog-service.js';
 import type { BacklogService } from '../backlog/backlog-service.js';
 import { createTasksService } from '../backlog/tasks-service.js';
 import type { TasksService } from '../backlog/tasks-service.js';
+import type { TaskTransitions } from '../backlog/task-transition.js';
 import { createHostContext } from '../context.js';
 import type { AnyHandler } from '../context.js';
 import { hostPaths } from '../paths.js';
 import { createHostServer } from '../server.js';
 import { createBacklogHandlers } from './backlog.js';
+import { createTaskTransitionHandlers } from './task-transition.js';
 import { createTaskHandlers } from './tasks.js';
 
+/** Перевод проверен в `task-transition.test.ts`; здесь важно, что без признака до него не доходит. */
+const transitions: TaskTransitions = { get: vi.fn(), check: vi.fn(), run: vi.fn(), recover: vi.fn() };
 let root: string;
 let project: string;
 let server: Server;
@@ -40,7 +44,7 @@ beforeEach(async () => {
   const handle = createHostContext({ version: 'fixture', paths: hostPaths(root), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never,
     onIdleChange: vi.fn(), registerShutdownHook: vi.fn(), requestShutdown: async () => {} });
   server = createHostServer({ context: handle.context, token: 'token', helloTimeoutMs: 1000, notificationHandlers: {},
-    methodHandlers: { ...createBacklogHandlers(services.backlog), ...createTaskHandlers(services.tasks, dispatcher) } as Record<string, AnyHandler>,
+    methodHandlers: { ...createBacklogHandlers(services.backlog), ...createTaskHandlers(services.tasks, dispatcher), ...createTaskTransitionHandlers(transitions) } as Record<string, AnyHandler>,
     registerClient: handle.addClient, unregisterClient: (client) => { handle.removeClient(client); services.tasks.removeClient(client.id); services.backlog.removeClient(client.id); } });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(`${root}/s`, resolve); });
 });
@@ -205,16 +209,17 @@ it('ни один записывающий метод задач не прохо
   const params: Record<string, object> = {
     'tasks.create': { projectId: id, title: 'Late' }, 'tasks.update': { ...change, patch: { title: 'Late' } }, 'tasks.remove': change,
     'tasks.transfer': { ...change, toProjectId: otherId }, 'tasks.move': { ...change, toColumn: 'done', orderVersion: 0 },
+    'tasks.transition.check': { projectPath: project, to: 'files' }, 'tasks.transition.run': { projectId: id, checkId: 'x' },
   };
-  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe'];
+  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get'];
   const writers = Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !reads.includes(name));
   // Появился новый пишущий метод — здесь нужен его ввод.
   expect(writers.sort()).toEqual(Object.keys(params).sort());
   const old = await window([]);
-  const handlers = createTaskHandlers(services.tasks, dispatcher) as unknown as Record<string, (params: object, request?: unknown) => Promise<unknown>>;
+  const handlers = { ...createTaskHandlers(services.tasks, dispatcher), ...createTaskTransitionHandlers(transitions) } as unknown as Record<string, (params: object, request?: unknown) => Promise<unknown>>;
   const denied = { code: 'bad_request', data: { code: 'task-forbidden' } };
   for (const name of writers) {
-    const input = { ...params[name], commandId: `denied-${name}` };
+    const input = { ...params[name], ...(name.startsWith('tasks.transition.') ? {} : { commandId: `denied-${name}` }) };
     expect((await old.send(name, input)).error, name).toMatchObject(denied);
     await expect(handlers[name]!(input), name).rejects.toMatchObject(denied);
     await expect(handlers[name]!(input, { client: { features: new Set() } }), name).rejects.toMatchObject(denied);
@@ -222,6 +227,7 @@ it('ни один записывающий метод задач не прохо
   expect(await call('tasks.list', { projectPath: project })).toEqual(before);
   expect((await call('tasks.list', { projectPath: other })).tasks).toEqual([]);
   expect((await old.call('tasks.list', { projectPath: project })).tasks).toHaveLength(1);
+  expect([transitions.check, transitions.run].flatMap((method) => vi.mocked(method).mock.calls)).toEqual([]);
 });
 
 describe('подписки', () => {

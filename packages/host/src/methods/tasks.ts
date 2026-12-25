@@ -125,9 +125,14 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     'tasks.transfer': async ({ projectId, commandId, taskId, version, toProjectId }) => card(await transferTask(workDb(), command({ projectId, commandId }),
       { taskId, version }, { projectId: toProjectId, generation: readTaskProject(workDb(), toProjectId).generation })),
   };
+  return guardTaskHandlers(handlers);
+}
+
+/** Общая граница методов `tasks.*`: право записи и безопасные ошибки. */
+export function guardTaskHandlers<T extends object>(handlers: T): T {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, async (params: never, request?: RequestInfo) => {
     // До обработчика: он подписывает запись именем человека. Новый метод вне списка чтения закрыт сразу.
     if (!CARD_READS.has(method) && !writesTasks(request)) throw refusal('task-forbidden');
     try { return await (handler as (params: never, request?: RequestInfo) => Promise<unknown>)(params, request); } catch (error) { throw safe(error); }
-  }])) as TaskHandlers;
+  }])) as T;
 }

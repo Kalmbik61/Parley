@@ -45,7 +45,7 @@ describe('tasks wire boundary', () => {
   });
 
   it('announces only the methods that have a handler and keeps every one of them away from the phone', () => {
-    expect(Object.keys(METHODS).filter((name) => name.startsWith('tasks.')).sort()).toEqual(Object.keys(taskMethodSchemas).sort());
+    expect(Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !name.startsWith('tasks.transition.')).sort()).toEqual(Object.keys(taskMethodSchemas).sort());
     for (const name of [...Object.keys(taskMethodSchemas), 'tasks.changed']) expect(isRemoteForbidden(name)).toBe(true);
   });
 

@@ -33,9 +33,9 @@ describe('tasks.transition wire boundary', () => {
     for (const wrong of [{ removed: ['4'] }, { ownerless: 'done' }, { replace: { '/project/TODO.md': 'yes' } }]) expect(ask(wrong)).toBe(false);
   });
 
-  it('is not announced before its handler exists and stays away from the phone', () => {
+  it('is announced and stays away from the phone', () => {
     for (const name of Object.keys(taskTransitionMethodSchemas)) {
-      expect(Object.keys(METHODS)).not.toContain(name);
+      expect(Object.keys(METHODS)).toContain(name);
       expect(isRemoteForbidden(name)).toBe(true);
     }
   });

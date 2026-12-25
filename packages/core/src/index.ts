@@ -1228,6 +1228,10 @@ export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './wo
 export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';
 export { cancelTaskExport, prepareTaskExport, runTaskExport, taskStoreMarker } from './work/task-export.js';
 export type { TaskExportOptions, TaskExportPlan, TaskExportResult, TaskExportStep } from './work/task-export.js';
+export { recoverTaskSwitch, switchTasksToDb } from './work/task-switch.js';
+export type { TaskSwitchResult, TaskSwitchStep } from './work/task-switch.js';
+export { readTransfer, runningTransfers } from './work/task-transfers.js';
+export type { TaskTransfer } from './work/task-transfers.js';
 export type { TaskTransferProblem, TaskTransferProblemCode } from './work/task-transfers.js';
 export { TASK_PRIORITIES, newTask } from './work/task-model.js';
 export type { NewTaskInput, Task, TaskCloseKind, TaskColumn, TaskPriority } from './work/task-model.js';

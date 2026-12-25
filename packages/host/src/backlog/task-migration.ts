@@ -3,8 +3,8 @@
  * пробуждений, дожидается начатых и проверяет, что проекту ничего не мешает. Само переключение — задача 5.3з.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { ALIVE_STATES, SharedStateError, readMap, readWorksIndex, sharedProjectPaths, withSharedProjectLock, workDb } from '@parley/core';
-import type { DispatchRow, SharedProjectPaths, WorkMap } from '@parley/core';
+import { ALIVE_STATES, SharedStateError, readMap, readTaskProject, readWorksIndex, runningTransfers, sharedProjectPaths, withSharedProjectLock, workDb } from '@parley/core';
+import type { DispatchRow, SharedProjectPaths, TaskTransfer, WorkMap } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import type { DispatchStore } from '../board/dispatch-store.js';
 import type { AnyHandler } from '../context.js';
@@ -19,7 +19,7 @@ export type TaskBlockerCode =
   | 'session-live' | 'launch-queued' | 'dispatch-active' | 'plan-intent'
   /** Карту работы не прочитать или папку работы не сопоставить с проектом: что в ней, неизвестно. */
   | 'map-unreadable'
-  /** Не закончена обратная выгрузка либо проект уже за другим барьером. */
+  /** Не закончен прежний перевод либо проект уже за другим барьером. */
   | 'transfer-running'
   | 'lock-busy';
 export interface TaskBlocker {
@@ -35,13 +35,15 @@ export interface TaskGate {
   assertOpen(projectPath: string): void;
   /**
    * Барьер вокруг `body`: вход закрыт, начатое закончено, помех нет. Снимается вместе с концом `body`, кроме случая, когда
-   * осталась незаконченная выгрузка: до `done` или `cancelled` старый процесс мог бы писать в файлы проекта, который ещё в базе.
+   * перевод остался незаконченным: до его конца или отмены старый процесс мог бы писать в файлы проекта, который ещё в базе.
    */
   barrier<T>(projectPaths: readonly string[], body: () => Promise<T>): Promise<TaskAdmission<T>>;
   /** Допуск к переводу в базу: барьер, затем замки общих путей в одном порядке и вторая проверка под ними. */
   admit<T>(projectPaths: readonly string[], body: (locked: SharedProjectPaths[]) => Promise<T>): Promise<TaskAdmission<T>>;
-  /** Старт хоста: проекты с выгрузкой, оборванной прежним хостом, сразу за барьером. */
-  holdRunningExports(): Promise<void>;
+  /** Что мешает прямо сейчас; ничего не закрывает. Пути — общие. */
+  blockers(projectPaths: readonly string[]): Promise<TaskBlocker[]>;
+  /** Старт хоста: проекты, чей перевод оборвался вместе с прежним хостом, сразу за барьером. */
+  holdRunning(): Promise<void>;
 }
 
 export interface TaskGateDeps {
@@ -59,7 +61,7 @@ interface Barrier {
   targets: ReadonlySet<string>;
   /** Пути, про которые доказано, что они чужие. Неизвестный путь считается своим. */
   others: Set<string>;
-  /** Выгрузка не закончена: барьер пережил свою операцию. */
+  /** Перевод не закончен: барьер пережил свою операцию. */
   held: boolean;
 }
 /** Начатая операция: её вложенные шаги барьер не останавливает, иначе она оборвалась бы на полпути. */
@@ -75,8 +77,8 @@ const moving = (): HostError => new HostError('conflict', hostText('taskProjectM
 async function sharedPathOf(projectPath: string): Promise<string | null> {
   try { return (await sharedProjectPaths(projectPath)).context.projectPath; } catch { return null; }
 }
-const runningExport = (projectPath: string): boolean => workDb().prepare(`SELECT 1 FROM task_transfers t JOIN task_projects p ON p.id = t.project_id
-  WHERE p.path = ? AND t.kind = 'export' AND t.state = 'running' LIMIT 1`).get(projectPath) !== undefined;
+const pathOf = (transfer: TaskTransfer): string => readTaskProject(workDb(), transfer.projectId).path;
+const isRunning = (projectPath: string): boolean => runningTransfers(workDb()).some((transfer) => pathOf(transfer) === projectPath);
 
 export function createTaskGate(deps: TaskGateDeps): TaskGate {
   const active = new Map<string, number>();
@@ -165,13 +167,13 @@ export function createTaskGate(deps: TaskGateDeps): TaskGate {
   function open(barrier: Barrier): void {
     // Не удалось спросить базу — барьер остаётся.
     barrier.held = true;
-    barrier.held = [...barrier.targets].some(runningExport);
+    barrier.held = [...barrier.targets].some(isRunning);
     if (!barrier.held) barriers.delete(barrier);
   }
 
   async function closed<T>(projectPaths: readonly string[], body: () => Promise<T>): Promise<TaskAdmission<T>> {
     const targets = new Set(await Promise.all(projectPaths.map(async (projectPath) => (await sharedProjectPaths(projectPath)).context.projectPath)));
-    // Барьер незаконченной выгрузки переходит к тому, кто пришёл её закончить.
+    // Барьер незаконченного перевода переходит к тому, кто пришёл её закончить.
     const kept = [...barriers].find((row) => row.held && [...targets].every((target) => row.targets.has(target)));
     try {
       if (!kept) await requireClear(targets);
@@ -179,7 +181,8 @@ export function createTaskGate(deps: TaskGateDeps): TaskGate {
       mine.held = false;
       try {
         if (!await drained(mine)) throw new NotAdmitted([...targets].map((projectPath) => ({ code: 'operations-active', projectPath })));
-        await requireClear(targets);
+        // Удержанный барьер стоит с допуска: нового за ним появиться не могло, а карты могли остаться от прежнего хоста.
+        if (!kept) await requireClear(targets);
         return { state: 'done', result: await body() };
       } finally {
         open(mine);
@@ -216,6 +219,11 @@ export function createTaskGate(deps: TaskGateDeps): TaskGate {
     },
     assertOpen(projectPath) { if (!inside(projectPath) && closedFor(projectPath) !== undefined) throw moving(); },
     barrier: closed,
+    async blockers(projectPaths) {
+      const targets = new Set(projectPaths);
+      const taken = projectPaths.filter((projectPath) => [...barriers].some((other) => other.targets.has(projectPath)));
+      return [...taken.map((projectPath): TaskBlocker => ({ code: 'transfer-running', projectPath })), ...await blockers(targets)];
+    },
     async admit<T>(projectPaths: readonly string[], body: (locked: SharedProjectPaths[]) => Promise<T>) {
       const locked = (await Promise.all(projectPaths.map((projectPath) => sharedProjectPaths(projectPath))))
         .filter((paths, index, all) => all.findIndex((other) => other.context.projectPath === paths.context.projectPath) === index)
@@ -226,7 +234,7 @@ export function createTaskGate(deps: TaskGateDeps): TaskGate {
         const [next, ...others] = rest;
         if (next !== undefined) return withSharedProjectLock(next, () => underLocks(others), deps.lockTimeoutMs === undefined ? {} : { lockTimeoutMs: deps.lockTimeoutMs });
         await requireClear(targets);
-        const exporting = [...targets].filter(runningExport);
+        const exporting = [...targets].filter(isRunning);
         if (exporting.length > 0) throw new NotAdmitted(exporting.map((projectPath) => ({ code: 'transfer-running', projectPath })));
         return body(locked);
       };
@@ -237,13 +245,11 @@ export function createTaskGate(deps: TaskGateDeps): TaskGate {
         }
       });
     },
-    async holdRunningExports() {
-      const rows = workDb().prepare(`SELECT DISTINCT p.path FROM task_transfers t JOIN task_projects p ON p.id = t.project_id
-        WHERE t.kind = 'export' AND t.state = 'running'`).all();
-      for (const row of rows) {
-        const held: Barrier = { targets: new Set([String(row['path'])]), others: new Set(), held: true };
+    async holdRunning() {
+      for (const projectPath of new Set(runningTransfers(workDb()).map(pathOf))) {
+        const held: Barrier = { targets: new Set([projectPath]), others: new Set(), held: true };
         barriers.add(held);
-        for (const projectPath of await workPaths()) await learn(projectPath, held);
+        for (const known of await workPaths()) await learn(known, held);
       }
     },
   };
@@ -273,7 +279,9 @@ interface CardParams {
 const CARD_GROUPS = /^(?:backlog|tasks|board\.dispatch)\./;
 /** Запуск агента из окна сам создаёт карточку. */
 const AGENT_STARTS: ReadonlySet<string> = new Set(['agents.runNow', 'agents.runScheduleNow']);
-export const changesCards = (method: string): boolean => (CARD_GROUPS.test(method) && !CARD_READS.has(method)) || AGENT_STARTS.has(method);
+/** Сам перевод ставит барьер: посчитанный операцией, он ждал бы своего конца. */
+const TRANSITIONS: ReadonlySet<string> = new Set(['tasks.transition.check', 'tasks.transition.run']);
+export const changesCards = (method: string): boolean => (CARD_GROUPS.test(method) && !CARD_READS.has(method) && !TRANSITIONS.has(method)) || AGENT_STARTS.has(method);
 
 /**
  * Каждый метод окна, который меняет карточки, считается операцией своих проектов целиком. Проект, который не удалось

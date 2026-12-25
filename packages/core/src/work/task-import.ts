@@ -37,6 +37,11 @@ export type TaskImportResult =
     assigned: string[];
     /** Когда карточка сменила колонку, журнал не знает. */
     unknownTime: string[];
+    /** Карточки в работе и сданные, чей исполнитель закрыт: назначение снимается. */
+    ended: string[];
+    tasks: { number: string; title: string; column: TaskColumn }[];
+    /** Ждущие предложения. */
+    pending: number;
   }
   /** Проект уже в базе: повтор ничего не готовит. */
   | { state: 'active'; importId: string };
@@ -192,19 +197,22 @@ export async function importSourcesUnchanged(locked: SharedProjectPaths, digest:
 export interface TaskImportOptions {
   /** Номера, про которые человек подтвердил: карточки удалены. */
   confirmedRemoved?: readonly string[];
+  /** Замок этого проекта уже у вызывающего. */
+  locked?: SharedProjectPaths;
 }
 
 /**
  * Снимает снимок бэклога под замком проекта, сверяет его и готовит скрытое поколение карточек. Повтор с теми же файлами
- * сохраняет ID и номера, выданные строкам без них.
+ * сохраняет ID и номера, выданные строкам без них, а если не изменилось ничего — и ID подготовки.
  */
 export async function prepareTaskImport(projectPath: string, options: TaskImportOptions = {}): Promise<TaskImportResult> {
   const db = workDb();
   const project = await openTaskProject(db, projectPath);
   if (project.mode === 'db') return { state: 'active', importId: lastTransfer(db, project.id, 'import', 'active')!.id };
-  const locked = await sharedProjectPaths(projectPath);
+  const locked = options.locked ?? await sharedProjectPaths(projectPath);
+  const body = () => stage(db, project, locked, new Set(options.confirmedRemoved));
   try {
-    return await withBacklogFilesLock(locked, project.generation, () => stage(db, project, locked, new Set(options.confirmedRemoved)));
+    return await (options.locked ? body() : withBacklogFilesLock(locked, project.generation, body));
   } catch (error) {
     if (error instanceof Blocked) return { state: 'blocked', problems: error.problems };
     throw error;
@@ -300,7 +308,9 @@ async function stage(db: DatabaseSync, project: { id: string; path: string; gene
   };
   if (!await importSourcesUnchanged(locked, digest)) throw new Blocked([{ code: 'source-changed', path: files.backlog.path }]);
 
-  const importId = randomUUID();
+  // Время подготовки не в счёт: карточке без дат оно достаётся вместо них.
+  const content = (data: PreparedImport): string => JSON.stringify({ ...data, cards: data.cards.map((card) => ({ ...card, task: { ...card.task, updatedAt: '' } })) });
+  const importId = before?.digest === digest && content(before.data as PreparedImport) === content(prepared) ? before.id : randomUUID();
   const transfer: TransferFile[] = (Object.keys(files) as TransferRole[]).map((role) => {
     const content = fileText(files[role]);
     return { role, path: files[role].path, before: content,
@@ -327,6 +337,8 @@ async function stage(db: DatabaseSync, project: { id: string; path: string; gene
   const was = new Set(fileNumbers);
   const reserved = new Set(state.operations.map((row) => row.backlogId));
   return { state: 'staged', importId, cards: cards.length, unknownTime,
+    ended: cards.filter(({ task, owner }) => owner?.live === false && task.column !== 'done').map(({ task }) => task.number),
+    tasks: cards.map(({ task: { number, title, column } }) => ({ number, title, column })), pending: state.suggestions.filter((row) => row.status === 'pending').length,
     assigned: parsed.flatMap((item) => (was.has(item.id!) || reserved.has(item.id!) ? [] : [item.id!])) };
 }
 
@@ -373,7 +385,7 @@ const columnOf = (db: DatabaseSync, task: Task): TaskColumn | null => {
 export function applyTaskImport(db: DatabaseSync, importId: string): string[] {
   if (!db.isTransaction) throw new Error('applyTaskImport needs an open transaction');
   const transfer = readTransfer(db, importId);
-  if (transfer?.state !== 'staged') throw new Error('The task import is not staged');
+  if (transfer?.state !== 'staged' && transfer?.state !== 'running') throw new Error('The task import is not staged');
   const { projectId } = transfer;
   const project = readTaskProject(db, projectId);
   if (project.mode !== 'files' || project.generation !== transfer.generation) throw new Error('The task import belongs to another generation');
