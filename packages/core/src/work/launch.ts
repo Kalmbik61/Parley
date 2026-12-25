@@ -744,7 +744,10 @@ async function plan(
       ...(lean ? { lean: true } : {}),
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
       ...(options.agent !== undefined ? { allowBrowser: true } : {}),
-      ...(flowMode === 'ask' ? { ask: await blanketAllows([path.join(qwenHome(), 'settings.json'), path.join(cwd, '.qwen', 'settings.json')]) } : {}),
+      ...(flowMode === 'ask' ? { ask: await blanketAllows([
+        process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'] || path.join(path.dirname(qwenSystemSettingsPath()), 'system-defaults.json'),
+        path.join(qwenHome(), 'settings.json'), path.join(cwd, '.qwen', 'settings.json'),
+      ]) } : {}),
     });
     qwenSettingsFile = written.file;
     if (written.kept.length > 0) {

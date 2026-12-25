@@ -2,16 +2,17 @@
  * Права агента этапа (спецификация движка 2026-12-25, §8, Р3–Р5). `ask` — с запросами, `auto` — без них. Режим задаётся
  * явно: настройки человека его не решают, а записи, про которую это нельзя доказать, `ask` не достаётся.
  */
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { MCP_SERVER_NAME } from '../names.js';
-import { modelIdError, PROVIDERS, type ProviderEntry } from '../providers.js';
+import { isClaudeCode, modelIdError, PROVIDERS, type ProviderEntry } from '../providers.js';
 import type { FlowPermissionMode } from './flow-store.js';
 import { isOpencodeModel } from './opencode-config.js';
+import { qwenSystemSettingsPath } from './qwen-settings-file.js';
 
-/** Чего записи не хватает: доставить задание, сдать результат, передать модель, доказать режим разрешений; `model-name` — имя модели запуск не примет; `settings` — мешают настройки человека. */
+/** Чего записи не хватает: доставить задание, сдать результат, передать модель, доказать режим разрешений; `model-name` — имя модели запуск не примет; `settings` — мешают настройки человека или администратора. */
 export type FlowRunnerProblem = 'prompt' | 'mcp' | 'model' | 'model-name' | 'mode' | 'settings';
 
 /** Шаблоны и команда — те, что в коде: только про них известно, что лишних флагов нет. */
@@ -115,7 +116,7 @@ const homeOf = (env: NodeJS.ProcessEnv, cwd: string, variable: string, name: str
 export async function codexAskArgs(cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<string[] | null> {
   const args = ['-c', 'approval_policy="on-request"'];
   const extra = new Set<string>();
-  for (const file of [path.join(homeOf(env, cwd, 'CODEX_HOME', '.codex'), 'config.toml'), path.join(cwd, '.codex', 'config.toml')]) {
+  for (const file of ['/etc/codex/config.toml', path.join(homeOf(env, cwd, 'CODEX_HOME', '.codex'), 'config.toml'), path.join(cwd, '.codex', 'config.toml')]) {
     const settings = await readSettings(file);
     if (settings === null) return null;
     if (JSON.stringify(settings).includes('"approvals_reviewer"')) extra.add('approvals_reviewer="user"');
@@ -130,13 +131,52 @@ export async function codexAskArgs(cwd: string, env: NodeJS.ProcessEnv = process
   return [...args, ...[...extra].flatMap((value) => ['-c', value])];
 }
 
-/** Всё, что мешает этапу по записи и по настройкам человека. У Kimi Code его `allow` действует раньше вопроса, и запуском это не изменить. */
+const CLAUDE_SYSTEM = { darwin: '/Library/Application Support/ClaudeCode', win32: 'C:\\Program Files\\ClaudeCode', linux: '/etc/claude-code' };
+const KIMI_SYSTEM = { darwin: '/Library/Application Support/Kimi/Code', win32: 'C:\\Program Files\\Kimi\\Code', linux: '/etc/kimi/code' };
+/** Файлы и папки администратора, которые сильнее флагов и файлов запуска. У OpenCode таких путей в программе нет. */
+export function systemSettings(entry: ProviderEntry, cwd: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string[] {
+  const at = (paths: typeof CLAUDE_SYSTEM): string => paths[platform === 'darwin' || platform === 'win32' ? platform : 'linux'];
+  const { mcpConfig } = entry.runner;
+  if (entry.id === 'codex') return ['/etc/codex/managed_config.toml', '/etc/codex/requirements.toml', path.join(homeOf(env, cwd, 'CODEX_HOME', '.codex'), 'managed_config.toml')];
+  if (mcpConfig === 'qwen-system-settings') return [qwenSystemSettingsPath(env, platform)];
+  if (mcpConfig === 'kimi-native') return [at(KIMI_SYSTEM)];
+  if (entry.family === 'grok') {
+    const profile = homeOf(env, cwd, 'GROK_HOME', '.grok');
+    return ['/etc/grok', path.join(profile, 'managed_config.toml'), path.join(profile, 'requirements.toml'), at(CLAUDE_SYSTEM)];
+  }
+  return isClaudeCode(entry) ? [at(CLAUDE_SYSTEM)] : [];
+}
+
+/** Как у вендоров называется режим разрешений и какие его значения спрашивают человека. */
+const MODE_KEYS = new Set(['approvalMode', 'approval_mode', 'approval_policy', 'approvals_reviewer', 'default_tools_approval_mode', 'defaultMode', 'permissionMode', 'permission_mode', 'default_permission_mode', 'always_approve', 'yolo']);
+const ASKING: unknown[] = ['default', 'plan', 'ask', 'manual', 'prompt', 'user', 'on-request', 'untrusted', false];
+/** Обязательные списки Codex: без нашего значения он возьмёт другое сам. */
+const REQUIRED: Record<string, string> = { allowed_approval_policies: 'on-request', allowed_approvals_reviewers: 'user' };
+function loosens(value: unknown): boolean {
+  if (value === null || typeof value !== 'object') return false;
+  return Object.entries(value).some(([key, item]) => (MODE_KEYS.has(key) && (typeof item !== 'object' || item === null) && !ASKING.includes(item))
+    || (Object.hasOwn(REQUIRED, key) && !listOf(item).includes(REQUIRED[key])) || loosens(item));
+}
+
+/** Разрешает ли системная политика работать без вопросов. Файл, который не прочесть, считаем таким же. */
+export async function systemAllows(paths: readonly string[]): Promise<boolean> {
+  for (const at of paths) {
+    const files = await readdir(at, { recursive: true }).then((names) => names.filter((name) => /\.(?:json|toml)$/.test(name)).map((name) => path.join(at, name)),
+      (error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : [at]));
+    if ((await blanketAllows(files)).length > 0) return true;
+    for (const file of files) if (loosens(await readSettings(file))) return true;
+  }
+  return false;
+}
+
+/** Всё, что мешает этапу по записи, настройкам человека и системной политике. У Kimi Code его `allow` действует раньше вопроса, и запуском это не изменить. */
 export async function flowLaunchProblem(
   entry: ProviderEntry, launch: { permissionMode: FlowPermissionMode; model: string | null }, folders: readonly string[], env: NodeJS.ProcessEnv = process.env,
 ): Promise<FlowRunnerProblem | null> {
   const problem = flowRunnerProblem(entry, launch);
   if (problem !== null || launch.permissionMode === 'auto') return problem;
   const cwd = folders[0]!;
+  if (await systemAllows(systemSettings(entry, cwd, env))) return 'settings';
   if (entry.id === 'codex') return await codexAskArgs(cwd, env) === null ? 'settings' : null;
   if (entry.runner.mcpConfig !== 'kimi-native') return null;
   const files = [path.join(homeOf(env, cwd, 'KIMI_CODE_HOME', '.kimi-code'), 'config.toml'), ...folders.map((folder) => path.join(folder, '.kimi-code', 'local.toml'))];

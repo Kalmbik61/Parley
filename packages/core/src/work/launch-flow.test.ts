@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PROVIDERS, type ProviderEntry } from '../providers.js';
 import { flowFollowUp } from './flow-brief.js';
-import { blanketAllows, codexAskArgs, flowLaunchProblem, flowRunnerProblem, grokBlanketAllows } from './flow-policy.js';
+import { blanketAllows, codexAskArgs, flowLaunchProblem, flowRunnerProblem, grokBlanketAllows, systemAllows, systemSettings } from './flow-policy.js';
 import type { FlowPermissionMode } from './flow-store.js';
 import { createPendingSession, planLaunch, planNew, planResume, type LaunchOptions } from './launch.js';
 import { QWEN_SYSTEM_SETTINGS_ENV } from './qwen-settings-file.js';
@@ -201,6 +201,27 @@ describe('режим разрешений этапа', () => {
     expect(await blanketAllows([file])).toEqual(['Bash', 'Edit', 'WebFetch', 'Write']);
     await put(file, { permissions: { allow: ['*'] } });
     expect(await blanketAllows([file])).toEqual(['Bash', 'Edit', 'WebFetch', 'Write']);
+  });
+
+  it('системная политика сильнее нашей: разрешает без вопросов или не читается — причина до старта', async () => {
+    const qwen = (permissionMode: FlowPermissionMode) => flowLaunchProblem(PROVIDERS.qwen, { permissionMode, model: null }, [copy, project]);
+    const system = home('system', 'settings.json');
+    vi.stubEnv(QWEN_SYSTEM_SETTINGS_ENV, system);
+    expect(await qwen('ask')).toBeNull();
+    for (const loose of [{ tools: { approvalMode: 'yolo' } }, { tools: { allowed: ['write_file'] } }, { permissions: { allow: ['Shell'] } }, '{']) {
+      await put(system, loose);
+      expect([await qwen('ask'), await qwen('auto')], JSON.stringify(loose)).toEqual(['settings', null]);
+      await expect(flowSession('qwen').then((started) => rights(started, 'ask', false))).rejects.toThrow('allow everything without asking');
+    }
+    await put(system, { tools: { approvalMode: 'default' }, permissions: { allow: ['Shell(git status)'], ask: ['Shell'] } });
+    expect(await qwen('ask')).toBeNull();
+
+    const file = home('admin', 'policy.d', 'managed.toml');
+    const allows = async (text: string): Promise<boolean> => { await put(file, text); return systemAllows([home('admin')]); };
+    for (const text of ['approval_policy = "never"', 'approvals_reviewer = "auto_review"', 'allowed_approval_policies = ["never"]', '[mcp_servers.a]\ndefault_tools_approval_mode = "approve"', '[ui]\npermission_mode = "always-approve"', '[permission]\nallow = ["Bash"]']) expect(await allows(text), text).toBe(true);
+    for (const text of ['approval_policy = "on-request"', 'allowed_approval_policies = ["untrusted", "on-request"]', '[ui]\npermission_mode = "default"', '[permission]\ndeny = ["Bash"]']) expect(await allows(text), text).toBe(false);
+    expect(await systemAllows([home('nothing')])).toBe(false);
+    for (const entry of Object.values(PROVIDERS)) expect(systemSettings(entry, copy, {}, 'linux').length > 0, entry.id).toBe(entry.id !== 'opencode');
   });
 
   it('Grok: правила из его файлов и файлов Claude проекта становятся вопросами', async () => {
