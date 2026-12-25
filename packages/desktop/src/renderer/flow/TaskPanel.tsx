@@ -245,7 +245,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
           <TaskDocuments key={`documents:${task.id}`} bridge={bridge} documents={details.documents} files={files} workKey={workKey} edit={edit} />
         </>
       )}
-      <TaskHistory bridge={bridge} projectId={projectId} taskId={task.id} version={task.version} />
+      <TaskHistory bridge={bridge} projectId={projectId} projectPath={projectPath} taskId={task.id} version={task.version} />
     </aside>
   );
 }
