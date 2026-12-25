@@ -37,8 +37,8 @@ export function decideTaskMove(state: TaskMoveState, to: TaskColumn): TaskMoveDe
   const done = (): TaskMoveDecision => ({ allowed: true, requires, offers, closeAs });
   if (from === to) return done();
   if (proposal === 'parsing') return { allowed: false, reason: 'parsing' };
-  // В Review исполнение переводит сдача, а не человек.
-  if (to === 'review' && owner) return { allowed: false, reason: 'submit-required' };
+  // В Review работу агентов переводит сдача, а не человек — и после того, как назначение снято.
+  if (to === 'review' && (owner || submitted || unaccepted)) return { allowed: false, reason: 'submit-required' };
 
   const accept = from === 'review' && to === 'done' && submitted && unaccepted && !analysis;
   const rework = to === 'in-progress' && (from === 'review' || from === 'done');

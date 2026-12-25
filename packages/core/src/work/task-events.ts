@@ -5,12 +5,13 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BacklogState } from './board-card.js';
+import { workDb } from './db.js';
 import { sharedProjectPaths } from './store.js';
 import type { ProjectContextOptions } from './project-context.js';
 
 export type TaskEventKind =
   | 'created' | 'column' | 'assigned' | 'submitted' | 'closed'
-  | 'cycle-entered' | 'cycle-left' | 'attempt-started' | 'attempt-ended';
+  | 'cycle-entered' | 'cycle-left' | 'attempt-started' | 'attempt-ended' | 'removed';
 
 export interface TaskEventInput {
   projectId: string;
@@ -52,12 +53,26 @@ export function bindTaskNumber(db: DatabaseSync, projectId: string, number: stri
   return String(db.prepare('SELECT task_id FROM task_numbers WHERE project_id = ? AND number = ?').get(projectId, number)!['task_id']);
 }
 
-/** Добавляет событие в открытой транзакции вызывающего и возвращает его номер в проекте; повтор возвращает прежний. */
+/**
+ * Добавляет событие в открытой транзакции вызывающего и возвращает его номер в проекте. Точный повтор (всё, кроме
+ * времени) возвращает прежний номер; тот же ключ с другим содержимым — ошибка.
+ */
 export function appendTaskEvent(db: DatabaseSync, event: TaskEventInput): number {
   if (!db.isTransaction) throw new Error('appendTaskEvent needs an open transaction');
-  const previous = db.prepare('SELECT seq FROM task_events WHERE project_id = ? AND command_id = ? AND command_index = ?')
+  const content = [
+    event.actor, event.kind, event.taskId ?? null, event.fromColumn ?? null, event.toColumn ?? null, event.cycleId ?? null,
+    event.runId ?? null, event.round ?? null, event.attemptId ?? null, event.data === undefined ? null : JSON.stringify(event.data),
+  ];
+  const previous = db.prepare(`SELECT seq, actor, kind, task_id, from_column, to_column, cycle_id, run_id, round, attempt_id, data_json
+    FROM task_events WHERE project_id = ? AND command_id = ? AND command_index = ?`)
     .get(event.projectId, event.commandId, event.commandIndex);
-  if (previous) return Number(previous['seq']);
+  if (previous) {
+    const { seq, ...stored } = previous;
+    if (Object.values(stored).some((value, index) => value !== content[index])) {
+      throw new Error(`Task event conflict: ${event.commandId}/${event.commandIndex}`);
+    }
+    return Number(seq);
+  }
   const row = db.prepare('UPDATE task_projects SET journal_seq = journal_seq + 1 WHERE id = ? RETURNING journal_seq')
     .get(event.projectId);
   if (!row) throw new Error(`Unknown task project: ${event.projectId}`);
@@ -65,8 +80,49 @@ export function appendTaskEvent(db: DatabaseSync, event: TaskEventInput): number
   db.prepare(`INSERT INTO task_events (project_id, seq, command_id, command_index, at, actor, kind, task_id,
       from_column, to_column, cycle_id, run_id, round, attempt_id, data_json)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    event.projectId, seq, event.commandId, event.commandIndex, event.at ?? new Date().toISOString(), event.actor, event.kind,
-    event.taskId ?? null, event.fromColumn ?? null, event.toColumn ?? null, event.cycleId ?? null, event.runId ?? null,
-    event.round ?? null, event.attemptId ?? null, event.data === undefined ? null : JSON.stringify(event.data));
+    event.projectId, seq, event.commandId, event.commandIndex, event.at ?? new Date().toISOString(), ...content);
   return seq;
+}
+
+export type FileTaskEvent = Omit<TaskEventInput, 'projectId' | 'commandId' | 'commandIndex' | 'taskId' | 'at'>;
+
+/**
+ * Событие об уже записанном изменении файла бэклога или board.json (режим файлов). Сбой журнала не отменяет запись
+ * карточки и не уходит наверх: в истории остаётся пропуск, который покажет сверка (`taskJournalGaps`).
+ */
+export function recordFileTaskEvent(sharedPath: string, number: string, event: FileTaskEvent): void {
+  try {
+    const db = workDb();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const projectId = ensureTaskProject(db, sharedPath);
+      appendTaskEvent(db, { ...event, projectId, commandId: randomUUID(), commandIndex: 0, taskId: bindTaskNumber(db, projectId, number) });
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  } catch { /* пропуск в журнале */ }
+}
+
+export interface TaskJournalGap {
+  number: string;
+  journalColumn: BacklogState;
+  column: BacklogState;
+  /** Когда карточка сменила колонку, неизвестно. */
+  at: null;
+}
+
+/** Карточки, чья колонка расходится с последней записанной в журнале. Карточки без событий здесь не видны. */
+export function taskJournalGaps(db: DatabaseSync, sharedPath: string, cards: Iterable<{ number: string; column: BacklogState }>): TaskJournalGap[] {
+  const last = db.prepare(`SELECT e.to_column FROM task_events e
+    JOIN task_numbers n ON n.project_id = e.project_id AND n.task_id = e.task_id
+    JOIN task_projects p ON p.id = e.project_id
+    WHERE p.path = ? AND n.number = ? AND e.to_column IS NOT NULL ORDER BY e.seq DESC LIMIT 1`);
+  const gaps: TaskJournalGap[] = [];
+  for (const { number, column } of cards) {
+    const journalColumn = last.get(sharedPath, number)?.['to_column'] as BacklogState | undefined;
+    if (journalColumn !== undefined && journalColumn !== column) gaps.push({ number, journalColumn, column, at: null });
+  }
+  return gaps;
 }
