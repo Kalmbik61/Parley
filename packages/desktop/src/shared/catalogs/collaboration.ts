@@ -685,6 +685,11 @@ const en = {
       },
     },
   },
+  flow: {
+    priority: { urgent: 'Urgent', high: 'High', medium: 'Medium', low: 'Low' },
+    due: (date: string): string => `Due ${date}`,
+    overdue: (date: string): string => `Overdue: was due ${date}`,
+  },
   board: {
     title: 'Board',
     filter: 'Project filter',
@@ -1528,6 +1533,11 @@ const ru = {
         instructionsTooLong: (max: number) => `Инструкции больше ${max} КиБ.`,
       },
     },
+  },
+  flow: {
+    priority: { urgent: 'Срочно', high: 'Высокий', medium: 'Средний', low: 'Низкий' },
+    due: (date: string): string => `Срок ${date}`,
+    overdue: (date: string): string => `Просрочено: срок был ${date}`,
   },
   board: {
     title: "Доска",

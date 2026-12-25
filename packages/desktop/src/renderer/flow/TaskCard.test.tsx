@@ -1,0 +1,142 @@
+/** Карточка задачи (этап 6, 6.2в): по проверке на каждое состояние; правила — общие с прежней доской. */
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DispatchView } from '@parley/protocol';
+import { S } from '../../shared/strings.js';
+import { useWorksStore } from '../store/works.js';
+import { useActivityStore } from '../store/activity.js';
+import { useDispatchStore } from '../board/dispatch-store.js';
+import { FLOW_PROJECT, makeDispatch, makeFlowFixture, makeTask } from '../../../test/fixtures/flow-tasks.js';
+import type { FlowTask } from './task-model.js';
+import { TaskCard, type TaskCardActions } from './TaskCard.js';
+
+const bridge = { call: vi.fn(async (): Promise<unknown> => []), on: vi.fn(() => () => {}) };
+const TODAY = '2026-12-25';
+const actions = { onAccept: vi.fn(), onReturn: vi.fn(), onBackToBacklog: vi.fn(), onToReview: vi.fn(), onMarkDone: vi.fn(), onStartRule: vi.fn() } satisfies TaskCardActions;
+const run = (task: FlowTask, patch: Partial<DispatchView> = {}): DispatchView => makeDispatch(task, patch);
+const own = { name: 'Developer', color: 'blue', mode: 'own' } as const;
+
+function show(task: FlowTask, rows: DispatchView[] = [], extra: { rule?: string; actions?: TaskCardActions } = {}) {
+  useDispatchStore.setState({ supported: true, rows: new Map([[FLOW_PROJECT, rows]]) });
+  return render(<TaskCard bridge={bridge as never} projectPath={FLOW_PROJECT} task={task} today={TODAY}
+    actions={extra.actions ?? actions} rule={extra.rule} />);
+}
+const text = (): string => document.querySelector('article')!.textContent ?? '';
+const button = (id: string): HTMLElement | null => document.querySelector(`[data-card-action="${id}"]`);
+const menu = (): string[] => {
+  const trigger = screen.queryByLabelText(S.board.cardMenu);
+  if (trigger === null) return [];
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  return [...document.querySelectorAll('[role="menuitem"]')].map(item => item.getAttribute('data-card-action') ?? '');
+};
+
+beforeEach(() => {
+  useWorksStore.setState({ entries: makeFlowFixture(14).entries });
+  useActivityStore.setState({ byRef: {} });
+  bridge.call.mockClear();
+  for (const action of Object.values(actions)) action.mockClear();
+});
+afterEach(cleanup);
+
+describe('TaskCard', () => {
+  it('пустые поля не занимают места; приоритет и срок видны, просрочка названа словами', () => {
+    show(makeTask(1));
+    expect(document.querySelector('[data-task-priority]')).toBeNull();
+    expect(document.querySelector('[data-task-due]')).toBeNull();
+    cleanup();
+    show(makeTask(1, { priority: 'high', dueDate: '2026-12-01' }));
+    expect(text()).toContain(S.flow.priority.high);
+    expect(text()).toContain(S.flow.overdue('2026-12-01'));
+    cleanup();
+    show(makeTask(1, { dueDate: '2026-12-30' }));
+    expect(text()).toContain(S.flow.due('2026-12-30'));
+  });
+
+  it('отсчёт до старта: полоса и «Start now»/«Cancel» в меню', () => {
+    const task = makeTask(1);
+    show(task, [run(task, { state: 'waiting', startAt: '2099-01-01T00:00:00.000Z', attempts: 0, runRef: null })]);
+    expect(document.querySelector('[data-task-run="waiting"]')).not.toBeNull();
+    expect(menu()).toEqual(['dispatch-start-now', 'dispatch-cancel', 'done']);
+  });
+
+  it('ошибка с повтором; «Start again» зовёт хост, попытки кончились — кнопки нет', () => {
+    const task = makeTask(1);
+    const failed = run(task, { state: 'failed', reason: 'start-failed', detail: 'Model not found' });
+    show(task, [failed]);
+    expect(text()).toContain('Model not found');
+    fireEvent.click(button('dispatch-start-again')!);
+    expect(bridge.call).toHaveBeenCalledWith('board.dispatch.retry', { rowId: failed.id });
+    cleanup();
+    show(task, [run(task, { state: 'failed', reason: 'attempts-used', attempts: 3 })]);
+    expect(button('dispatch-start-again')).toBeNull();
+    expect(text()).toContain(S.board.dispatch.attemptsUsed(3));
+  });
+
+  it('сессия закрыта — так и сказано, в меню «Back to Backlog»', () => {
+    show(makeTask(1, { column: 'in-progress', taken: 'w-01/s-02' }));
+    expect(text()).toContain(S.board.targetGone);
+    expect(menu()).toEqual(['review', 'backlog']);
+  });
+
+  it('возврат не доставлен', () => {
+    const task = makeTask(1, { column: 'in-progress' });
+    show(task, [run(task, { state: 'failed', reason: 'return-failed' })]);
+    expect(document.querySelector('[data-task-run="return-failed"]')).not.toBeNull();
+  });
+
+  it('агент работает: имя, поставщик и строка состояния', () => {
+    const task = makeTask(1, { column: 'in-progress', taken: 'w-01/s-01' });
+    show(task, [run(task, { agent: { name: 'Developer', color: 'blue', mode: 'shared' } })]);
+    expect(text()).toContain('Developer · Claude');
+    expect(document.querySelector('[data-task-run="running"]')).not.toBeNull();
+  });
+
+  it('Review: отчёт, Accept и Return с замечанием; черновик переживает уход из разметки', () => {
+    const fixture = makeFlowFixture(14);
+    const task = fixture.tasks.find(row => row.column === 'review')!;
+    const first = show(task);
+    expect(text()).toContain('Fixture result');
+    fireEvent.click(button('accept')!);
+    expect(actions.onAccept).toHaveBeenCalledWith(task);
+    fireEvent.click(button('return')!);
+    fireEvent.change(screen.getByLabelText(S.board.returnNote), { target: { value: ' fix it ' } });
+    first.unmount();
+    show(task);
+    expect((screen.getByLabelText(S.board.returnNote) as HTMLTextAreaElement).value).toBe(' fix it ');
+    fireEvent.click(button('return-send')!);
+    expect(actions.onReturn).toHaveBeenCalledWith(task, 'fix it');
+  });
+
+  it('сбор изменений у own — без кнопок приёмки; после него только Accept', () => {
+    const task = makeTask(1, { column: 'review', taken: 'w-01/s-01' });
+    show(task, [run(task, { state: 'capturing', agent: own })]);
+    expect(button('accept')).toBeNull();
+    expect(button('return')).toBeNull();
+    cleanup();
+    show(task, [run(task, { state: 'done', agent: own, branch: 'agent/fixture-1', filesChanged: 3 })]);
+    expect(button('accept')).not.toBeNull();
+    expect(button('return')).toBeNull();
+    expect(text()).toContain('agent/fixture-1');
+  });
+
+  it('правило Review не сработало', () => {
+    const task = makeTask(1, { column: 'review', taken: 'w-01/s-01' });
+    show(task, [run(task, { trigger: 'rule:review', state: 'failed', reason: 'start-failed', detail: 'Reviewer did not start', createdAt: '2026-12-21T00:00:00.000Z' })]);
+    expect(document.querySelector('[data-task-review-failed]')!.textContent).toContain('Reviewer did not start');
+  });
+
+  it('Done: дата закрытия; правило колонки — в меню backlog', () => {
+    show(makeTask(1, { column: 'done', closed: { at: '2026-12-22T10:00:00.000Z', kind: 'manual' } }));
+    expect(text()).toContain(S.board.doneOn('2026-12-22'));
+    cleanup();
+    show(makeTask(1), [], { rule: 'Developer' });
+    expect(menu()).toEqual(['start-rule', 'done']);
+  });
+
+  it('без действий вызывающего нет ни кнопок, ни меню', () => {
+    show(makeTask(1, { column: 'review', taken: 'w-01/s-01' }), [], { actions: {} });
+    expect(button('accept')).toBeNull();
+    expect(button('return')).toBeNull();
+    expect(screen.queryByLabelText(S.board.cardMenu)).toBeNull();
+  });
+});
