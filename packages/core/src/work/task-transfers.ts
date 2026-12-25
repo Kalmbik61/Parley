@@ -25,6 +25,8 @@ export interface TaskTransferProblem {
   path?: string;
   /** Уточнение для человека: название карточки, код ошибки чтения, владелец. */
   detail?: string;
+  /** Где лежит прежняя версия файла, который выгрузка заменяла. */
+  saved?: string;
 }
 
 export type TransferRole = 'backlog' | 'preferences' | 'board' | 'suggestions';

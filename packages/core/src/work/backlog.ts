@@ -202,8 +202,14 @@ export function allocateMissing(source: string, state: Pick<BacklogLocalState, '
   });
   return applyReplacements(source, replacements);
 }
-export function insertBlock(source: string, block: string, section?: string): string {
+/** `section: null` — без раздела: выше первого заголовка. Не задан — в конец файла, в его последний раздел. */
+export function insertBlock(source: string, block: string, section?: string | null): string {
   const eol = eolOf(source);
+  if (section === null) {
+    const at = Math.max(sectionHeadings(source)[0]?.start ?? source.length, source.startsWith('\uFEFF') ? 1 : 0);
+    const before = source.slice(0, at);
+    return before + (/(?:^\uFEFF?|[\r\n])$/.test(before) ? '' : eol) + block + source.slice(at);
+  }
   if (!source) source = `# Backlog${eol}`;
   const headings = sectionHeadings(source);
   if (section) {
@@ -220,7 +226,7 @@ export function insertBlock(source: string, block: string, section?: string): st
   const separator = source.endsWith('\n') || source.endsWith('\r') ? '' : eol;
   return source + separator + block;
 }
-export function appendSource(source: string, id: string, input: BacklogInput): string {
+export function appendSource(source: string, id: string, input: Omit<BacklogInput, 'section'> & { section?: string | null }): string {
   const eol = eolOf(source);
   const tokens = input.by ? [`by: ${input.by}`] : [];
   const block = renderLine({ id, title: input.title.trim(), details: '', checked: false, section: null }, tokens, eol) +
@@ -399,7 +405,7 @@ export async function ensureBacklogIdsInTransaction(tx: BacklogTransaction, opti
 
 /** Меняет или убирает (`null`) один пункт текста: остальные байты и неизвестные пометки строки остаются. */
 export function patchBlock(source: string, item: ParsedItem, patch: BacklogPatch | null): string {
-  if (patch === null) return source.slice(0, item.start) + source.slice(item.end);
+  if (patch === null) return (item.start === 0 && item.body.startsWith('\uFEFF') ? '\uFEFF' : '') + source.slice(0, item.start) + source.slice(item.end);
   if (Object.keys(patch).length === 0) return source;
   const updated = { ...item, ...patch };
   let tokens = [...item.tokens];
