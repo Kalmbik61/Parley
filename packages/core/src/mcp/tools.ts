@@ -1099,7 +1099,7 @@ async function report(
       const { review, skipped, reviewAt }: NonNullable<typeof board> & { reviewAt?: string } =
         stored === null ? await markBoardReview(context.projectPath, backlogIds, takenBy, planBacklogIds(map))
           : callId === undefined ? { review: [], skipped: backlogIds.map((id) => ({ id, reason: 'host-required' })) }
-            : await submitTasks(workDb(), hostCommand(stored, `${context.workId}/${sessionId}`, callId), backlogIds, takenBy, planBacklogIds(map));
+            : await submitTasks(workDb(), hostCommand(stored, `${context.workId}/${sessionId}`, callId), backlogIds, takenBy);
       board = { review, skipped };
       if (reviewAt !== undefined) {
         try {

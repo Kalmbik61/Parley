@@ -1,4 +1,4 @@
-import { readTaskProject, workDb } from '@parley/core';
+import { readTaskProject, taskFilesSignal, workDb } from '@parley/core';
 import type { Client } from '../client.js';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
@@ -21,10 +21,11 @@ const MAX_SUBSCRIPTIONS = 128;
 export function createTasksService({ pollMs = 250 }: { pollMs?: number } = {}): TasksService {
   const projects = new Map<string, { position: string; clients: Map<string, Subscriber> }>();
   let timer: ReturnType<typeof setInterval> | null = null;
-  // Поколение растёт при переводе проекта туда и обратно: список тоже надо перечитать.
+  // Поколение растёт при переводе проекта туда и обратно: список тоже надо перечитать. Файлы проекта в базе правят только
+  // мимо Parley, и об этом окно узнаёт из `tasks.transition.get`.
   const read = (projectId: string): { seq: number; position: string } => {
-    const { seq, generation } = readTaskProject(workDb(), projectId);
-    return { seq, position: `${generation}:${seq}` };
+    const { seq, generation, mode } = readTaskProject(workDb(), projectId);
+    return { seq, position: `${generation}:${seq}:${mode === 'db' ? taskFilesSignal(workDb(), projectId) : ''}` };
   };
   const poll = (): void => {
     for (const [projectId, entry] of projects) {

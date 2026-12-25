@@ -1220,7 +1220,7 @@ export { TaskStoreError, knownTaskProject, openTaskProject, readLastRun, readOpe
 export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/task-store.js';
 export {
   TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, moveTask, orderTask, previewTaskMove, readTaskMoveStates,
-  releaseEndedRuns, releaseTask, removeTask, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, updateTask,
+  releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, updateTask,
 } from './work/task-commands.js';
 export { deliverTaskLetters } from './work/task-letters.js';
 export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
@@ -1228,6 +1228,11 @@ export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './wo
 export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';
 export { cancelTaskExport, prepareTaskExport, runTaskExport, taskStoreMarker } from './work/task-export.js';
 export type { TaskExportOptions, TaskExportPlan, TaskExportResult, TaskExportStep } from './work/task-export.js';
+export { recoverTaskSwitch, switchTasksToDb } from './work/task-switch.js';
+export type { TaskSwitchResult, TaskSwitchStep } from './work/task-switch.js';
+export { readTaskExternalEdits, taskFilesSignal } from './work/task-external.js';
+export { readTransfer, runningTransfers } from './work/task-transfers.js';
+export type { TaskTransfer } from './work/task-transfers.js';
 export type { TaskTransferProblem, TaskTransferProblemCode } from './work/task-transfers.js';
 export { TASK_PRIORITIES, newTask } from './work/task-model.js';
 export type { NewTaskInput, Task, TaskCloseKind, TaskColumn, TaskPriority } from './work/task-model.js';

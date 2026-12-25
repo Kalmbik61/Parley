@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  addBacklogItem, addRoom, addSession, boardTake, boardTransfer, closeWorkDb, createWork, flushPlanEffects, openTaskProject, readBacklog, readBoardItems, readMap, reservePlanEffects, resolveProposal, setProposal, sharedProjectPaths, submitPlanItem, transitionSession, updateMap,
+  addBacklogItem, addRoom, addSession, archiveRoom, boardTake, boardTransfer, closeWorkDb, createWork, flushPlanEffects, openTaskProject, readBacklog, readBoardItems, readMap, reservePlanEffects, resolveProposal, setProposal, sharedProjectPaths, submitPlanItem, transitionSession, updateMap,
   withSharedProjectLock, workDb,
 } from '@parley/core';
 import type { WorkMap } from '@parley/core';
@@ -33,7 +33,7 @@ afterEach(async () => { closeWorkDb(); vi.unstubAllEnvs(); await rm(root, { recu
 
 const moving = { code: 'conflict', data: { code: 'task-project-moving' } };
 function gateOf(deps: Partial<TaskGateDeps> = {}) {
-  return createTaskGate({ liveSessions: () => [], starting: () => false, dispatches: () => aliveDispatches(createDispatchStore(workDb())), waitMs: 5000, ...deps });
+  return createTaskGate({ holdsHostLock: async () => true, liveSessions: () => [], starting: () => false, dispatches: () => aliveDispatches(createDispatchStore(workDb())), waitMs: 5000, ...deps });
 }
 function latch() {
   let release!: () => void;
@@ -158,13 +158,14 @@ describe('помехи', () => {
     return result.blockers;
   };
   /** Завершённый план с карточкой b-004: намерение появляется так же, как у настоящей комнаты. */
-  const plan = (at: string, workId: string, status: 'pending' | 'written' | 'conflict') => updateMap(at, workId, (map, letters) => {
+  const plan = (at: string, workId: string, status: 'pending' | 'written' | 'conflict' | null) => updateMap(at, workId, (map, letters) => {
     const now = new Date().toISOString();
     addSession(map, { provider: 'claude', label: 'Second', task: '' });
     addRoom(map, { title: 'Plan', creator: 'human', members: ['s-01', 's-02'], lead: 's-01', mode: 'checklist' }, now);
     const draft = { mode: 'checklist' as const, goal: 'Done', backlog: ['b-004'], items: [{ id: 1, title: 'Item', owner: 's-02', scope: 'src' }] };
     const made = setProposal(map, 'r-01', 's-01', 'Decision', now, { plan: draft });
     resolveProposal(map, letters, 'r-01', made.proposalId, 'accept', { rev: made.rev, planId: map.rooms[0]!.proposal!.plan!.id, planRev: 0 }, now);
+    if (status === null) return;
     submitPlanItem(map, letters, 'pl-01', 0, 1, 's-02', { text: 'Measured', artifacts: [] }, now);
     reservePlanEffects(map, letters, 20, now);
     map.planBacklogIntents![0]!.status = status;
@@ -201,6 +202,20 @@ describe('помехи', () => {
     const workId = await work();
     await plan(project, workId, status);
     expect(await blocked()).toEqual([{ code: 'plan-intent', projectPath: project, workId, number: 'b-004', planId: 'pl-01' }]);
+  });
+
+  it('идущий план называет свои карточки, отменённый не мешает', async () => {
+    const workId = await work();
+    await plan(project, workId, null);
+    expect(await blocked()).toEqual([{ code: 'plan-active', projectPath: project, workId, number: 'b-004', planId: 'pl-01' }]);
+    await updateMap(project, workId, (map, letters) => { archiveRoom(map, letters, 'r-01'); });
+    expect(await blocked()).toEqual([]);
+  });
+
+  it('без замка хоста перевод не начинается: чужих запусков этот процесс не видит', async () => {
+    const body = vi.fn();
+    await expect(gateOf({ holdsHostLock: async () => false }).admit([project], body)).rejects.toMatchObject({ data: { code: 'host-lock-lost' } });
+    expect(body).not.toHaveBeenCalled();
   });
 
   it('эффект плана, вставший после намерения, не даёт перевести проект; записанный — даёт', async () => {
@@ -281,7 +296,7 @@ describe('незаконченная обратная выгрузка', () => {
     // Обрыв после возврата маркера: файлы уже открыты старому процессу, проект ещё в базе.
     await expect(gate.barrier([project], async () => { set('running'); throw new Error('killed'); })).rejects.toThrow('killed');
     const restarted = gateOf();
-    await restarted.holdRunningExports();
+    await restarted.holdRunning();
     const starts = vi.fn();
     for (const held of [gate, restarted]) {
       await expect(held.run([project], async () => 'late')).rejects.toMatchObject(moving);
@@ -329,7 +344,7 @@ describe('последние рубежи и методы окна', () => {
       { dispatch: () => ({ cardProjectPath: project, workProjectPath: other }), schedule: () => ({ projectPath: other }) });
     const seen = async (name: string, params: object) => { run.mockClear(); await (methods[name] as (params: object) => Promise<unknown>)(params); return run.mock.calls[0]?.[0]; };
     const reads = ['backlog.get', 'backlog.inbox', 'backlog.subscribe', 'backlog.unsubscribe', 'board.dispatch.list', 'board.dispatch.resultDiff',
-      'tasks.get', 'tasks.history', 'tasks.list', 'tasks.subscribe', 'tasks.unsubscribe', 'agents.run', 'agents.runSteps', 'agents.runs'];
+      'tasks.get', 'tasks.history', 'tasks.list', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.transition.check', 'tasks.transition.run', 'agents.run', 'agents.runSteps', 'agents.runs'];
     expect(names.filter((name) => !changesCards(name)).sort()).toEqual(reads.sort());
     for (const name of names) expect((await seen(name, { projectPath: project })) !== undefined, name).toBe(!reads.includes(name));
     expect(await seen('backlog.transfer', { projectPath: project, toProjectPath: other })).toEqual([project, other]);

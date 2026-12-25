@@ -158,6 +158,7 @@ import { createFeedService } from './feed/feed-service.js';
 import { ensureCodexHookLauncher } from './feed/codex-hook-launcher.js';
 import { createBacklogService } from './backlog/backlog-service.js';
 import { createTasksService } from './backlog/tasks-service.js';
+import { createTaskTransitions, type TaskTransitionStep } from './backlog/task-transition.js';
 import { aliveDispatches, createTaskGate, gatedDispatchStore, gatedPty } from './backlog/task-migration.js';
 import { createPlanEffectsService } from './rooms/plan-effects.js';
 import { autonomousEngineIO, createAutonomousEngine } from './rooms/autonomous-engine.js';
@@ -249,6 +250,8 @@ export interface HostOptions {
   /** Срок всей остановки, мс (по умолчанию 15 с). */
   shutdownTotalMs?: number;
   version?: string;
+  /** Точки остановки перевода бэклога; ставит только испытание с обрывом. */
+  onTaskTransition?: (step: TaskTransitionStep) => void | Promise<void>;
   /**
    * Проба версии CLI провайдеров на старте (`<команда> --version`, одна на команду). Без неё
    * ничего не запускается и `providers.list` отдаёт `version: null`: подключает её только
@@ -498,13 +501,15 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   // Барьер перевода бэклога (этап 5, 5.3е.1). PTY и записи диспетчера заводятся ниже: до них спрашивать некому.
   const taskGate = createTaskGate({
+    holdsHostLock: () => holdsPidLock(paths.pid),
     liveSessions: () => ptyManager.list().map((live) => live.ref),
     starting: (ref) => sessionsService.starting(ref),
     dispatches: () => aliveDispatches(dispatchStore),
   });
-  // Выгрузка, оборванная прежним хостом: проект за барьером до первого запуска и первой записи.
+  // Перевод, оборванный вместе с прежним хостом, заканчивается или отменяется до первого запуска, подписки и записи.
   // База не читается — хост всё равно поднимается: проекты в базе в этом случае не читаются и не пишутся сами по себе.
-  await taskGate.holdRunningExports().catch((error: unknown) => { log.error('незаконченные выгрузки бэклога не прочитаны', { error: String(error) }); });
+  const taskTransitions = createTaskTransitions({ gate: taskGate, log: (line) => log.warn(line), ...(options.onTaskTransition ? { onStep: options.onTaskTransition } : {}) });
+  await taskTransitions.recover().catch((error: unknown) => { log.error('незаконченные переводы бэклога не прочитаны', { error: String(error) }); });
   // Сервис зовёт onFailure по разу на каждый код сбоя (конфликт снимка, журнал решения), а у человека одна карточка
   // с одним текстом: повтор для той же работы только вытеснял бы из строки статуса прежние уведомления.
   const planEffectNoticed = new Set<string>();
@@ -2057,6 +2062,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   handle.context.onShutdown(closeActiveVoice);
   const handlers = createHostHandlers({
     taskGate,
+    taskTransitions,
     mcpOAuth,
     agentRuns: {
       runs: agentRuns,
@@ -2687,10 +2693,14 @@ async function acquirePidLock(lockPath: string, log: Log): Promise<boolean> {
   }
 }
 
+async function holdsPidLock(lockPath: string): Promise<boolean> {
+  const held = await readHostLock(lockPath).catch(() => null);
+  return held !== null && parseHostLock(held.text).pid === process.pid;
+}
+
 /** Снимает замок, только если он наш: чужой (новый хост уже взял) не трогается. */
 async function releasePidLock(lockPath: string): Promise<void> {
-  const held = await readHostLock(lockPath).catch(() => null);
-  if (held !== null && parseHostLock(held.text).pid === process.pid) await rm(lockPath, { force: true });
+  if (await holdsPidLock(lockPath)) await rm(lockPath, { force: true });
 }
 
 /** Имена дома в окружении — новое и прежнее. */

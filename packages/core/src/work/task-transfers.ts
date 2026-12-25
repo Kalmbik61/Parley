@@ -92,19 +92,23 @@ export function readLastRun(db: DatabaseSync, taskId: string): LastRun | null {
 }
 
 export interface TaskTransfer {
-  id: string; projectId: string; state: string; generation: number; digest: string;
+  id: string; projectId: string; kind: 'import' | 'export'; state: string; generation: number; digest: string;
   /** Когда перевод вступил в силу. */
   finishedAt: string | null;
   data: unknown;
 }
 const transferOf = (row: Record<string, unknown> | undefined): TaskTransfer | null => (row ? {
-  id: String(row['id']), projectId: String(row['project_id']), state: String(row['state']), generation: Number(row['generation']),
+  id: String(row['id']), projectId: String(row['project_id']), kind: row['kind'] as TaskTransfer['kind'], state: String(row['state']), generation: Number(row['generation']),
   digest: String(row['digest']), finishedAt: row['finished_at'] === null ? null : String(row['finished_at']), data: JSON.parse(String(row['data_json'])),
 } : null);
 export const readTransfer = (db: DatabaseSync, id: string): TaskTransfer | null => transferOf(sql(db, 'SELECT * FROM task_transfers WHERE id = ?').get(id));
 /** Последний перевод проекта в этом состоянии. */
 export const lastTransfer = (db: DatabaseSync, projectId: string, kind: 'import' | 'export', state: string): TaskTransfer | null =>
   transferOf(sql(db, 'SELECT * FROM task_transfers WHERE project_id = ? AND kind = ? AND state = ? ORDER BY generation DESC, rowid DESC LIMIT 1').get(projectId, kind, state));
+
+/** Переводы, начатые и не законченные: сейчас или прежним процессом. */
+export const runningTransfers = (db: DatabaseSync): TaskTransfer[] =>
+  sql(db, "SELECT * FROM task_transfers WHERE state = 'running' ORDER BY rowid").all().map((row) => transferOf(row)!);
 
 const textOf = (bytes: unknown): string | null => (bytes === null ? null : Buffer.from(bytes as Uint8Array).toString('utf8'));
 export function transferFiles(db: DatabaseSync, transferId: string): Record<TransferRole, TransferFile> {
