@@ -9,6 +9,8 @@ export interface FlowFilters {
   /** `null` — любой; `nobody`, `agent:<stem>` или `owner:<taken>`. */
   who: string | null;
   query: string;
+  goalId?: string | null | undefined;
+  cycleId?: string | null | undefined;
 }
 
 export const NO_FILTERS: FlowFilters = { priorities: [], labelIds: [], who: null, query: '' };
@@ -33,13 +35,15 @@ export const PRIORITIES: readonly TaskPriority[] = ['urgent', 'high', 'medium', 
 export interface TaskWho { agent?: string | undefined; owner?: string | undefined }
 
 export const hasFilters = (filters: FlowFilters): boolean =>
-  filters.priorities.length > 0 || filters.labelIds.length > 0 || filters.who !== null || filters.query.trim() !== '';
+  filters.priorities.length > 0 || filters.labelIds.length > 0 || filters.who !== null || filters.query.trim() !== '' || filters.goalId != null || filters.cycleId != null;
 
 export function filterTasks(tasks: readonly FlowTask[], filters: FlowFilters, whoOf: (task: FlowTask) => TaskWho): FlowTask[] {
   const query = filters.query.trim().toLowerCase();
   return tasks.filter(task => {
     if (filters.priorities.length > 0 && !filters.priorities.includes(task.priority)) return false;
     if (filters.labelIds.length > 0 && !filters.labelIds.some(label => task.labelIds.includes(label))) return false;
+    if (filters.goalId != null && task.goalId !== filters.goalId) return false;
+    if (filters.cycleId != null && task.cycleId !== filters.cycleId) return false;
     if (query !== '' && !`${task.number} ${task.title}`.toLowerCase().includes(query)) return false;
     if (filters.who === null) return true;
     const who = whoOf(task);

@@ -1,4 +1,5 @@
 /** Фильтр над доской: поиск, меню приоритета и исполнителя, включённые фильтры по одному и счётчик. */
+import { Fragment } from 'react';
 import { X } from 'lucide-react';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
@@ -10,6 +11,7 @@ import { Input } from '../ui/input.js';
 import { KeyHint } from './KeyHint.js';
 import { LabelChip } from './TaskLabels.js';
 import type { TaskLabelView } from './task-extras.js';
+import { usePlanningData } from './planning.js';
 import { NO_FILTERS, PRIORITIES, hasFilters, type FlowFilters } from './filters.js';
 
 export interface WhoOption { value: string; label: string }
@@ -22,12 +24,19 @@ export function FilterMenu({ filters, onChange, options, labels, shown, total, o
 }): JSX.Element {
   const words = S.flow.view;
   const toggleLabel = (id: string, on: boolean): FlowFilters => ({ ...filters, labelIds: on ? [...filters.labelIds, id] : filters.labelIds.filter(row => row !== id) });
+  const planning = usePlanningData();
   const chips: { key: string; label: string; next: FlowFilters; unavailable?: boolean }[] = [
     ...filters.priorities.map(value => ({ key: value, label: priorityName(value), next: { ...filters, priorities: filters.priorities.filter(row => row !== value) } })),
     // Удалённая метка задачи не прячет: фильтр показан недоступным, пока человек его не уберёт.
     ...filters.labelIds.map(id => {
       const found = labels.find(label => label.id === id);
       return { key: `label-${id}`, label: found?.name ?? words.labelGone, next: toggleLabel(id, false), unavailable: found === undefined };
+    }),
+    ...([['goalId', planning.goals, words.goalGone], ['cycleId', planning.cycles, words.cycleGone]] as const).flatMap(([key, list, gone]) => {
+      const id = filters[key];
+      if (id == null) return [];
+      const found = list?.find(item => item.id === id);
+      return [{ key, label: found?.name ?? gone, next: { ...filters, [key]: null }, unavailable: found === undefined }];
     }),
     ...(filters.who === null ? [] : [{ key: 'who', label: options.find(row => row.value === filters.who)?.label ?? words.nobody, next: { ...filters, who: null } }]),
     ...(filters.query.trim() === '' ? [] : [{ key: 'query', label: words.searchFor(filters.query.trim()), next: { ...filters, query: '' } }]),
@@ -60,6 +69,17 @@ export function FilterMenu({ filters, onChange, options, labels, shown, total, o
               ))}
             </>
           )}
+          {([['goalId', planning.goals, S.flow.goals.title, words.anyGoal], ['cycleId', planning.cycles?.filter(cycle => cycle.state !== 'closed'), S.flow.cycles.title, words.anyCycle]] as const)
+            .map(([key, list, title, any]) => list != null && list.length > 0 && (
+              <Fragment key={key}>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>{title}</DropdownMenuLabel>
+                <DropdownMenuRadioGroup value={filters[key] ?? ''} onValueChange={value => onChange({ ...filters, [key]: value === '' ? null : value })}>
+                  <DropdownMenuRadioItem value="">{any}</DropdownMenuRadioItem>
+                  {list.map(item => <DropdownMenuRadioItem key={item.id} value={item.id}>{item.name}</DropdownMenuRadioItem>)}
+                </DropdownMenuRadioGroup>
+              </Fragment>
+            ))}
           <DropdownMenuSeparator />
           <DropdownMenuLabel>{words.who}</DropdownMenuLabel>
           <DropdownMenuRadioGroup value={filters.who ?? ''} onValueChange={value => onChange({ ...filters, who: value === '' ? null : value })}>

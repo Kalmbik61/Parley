@@ -26,7 +26,7 @@ import { FlowTable } from './FlowTable.js';
 import { columnTitle } from './move-text.js';
 import { DisplayMenu } from './DisplayMenu.js';
 import { FilterMenu, type WhoOption } from './FilterMenu.js';
-import { DEFAULT_DISPLAY, NO_FILTERS, PRIORITIES, filterTasks, hasFilters, sortColumn, type FlowSort, type TaskWho } from './filters.js';
+import { DEFAULT_DISPLAY, NO_FILTERS, PRIORITIES, filterTasks, hasFilters, sortColumn, type FlowFilters, type FlowSort, type TaskWho } from './filters.js';
 import { TaskCard, type TaskCardActions } from './TaskCard.js';
 import { FLOW_COLUMNS, tasksByColumn, type FlowTask } from './task-model.js';
 import type { FlowStatus } from './task-store.js';
@@ -62,10 +62,14 @@ export interface FlowBoardProps {
   views?: ViewsControl | undefined;
   /** Вкладка активна: клавиши `N`, `F`, `1`, `2` её. */
   keys?: boolean | undefined;
+  /** Фильтр по цели или циклу, заданный извне; новый объект применяется заново. */
+  show?: Pick<FlowFilters, 'goalId' | 'cycleId'> | undefined;
 }
 
-export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel, drag, onSortChange, bulk, views, keys = false }: FlowBoardProps): JSX.Element {
+export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel, drag, onSortChange, bulk, views, keys = false, show }: FlowBoardProps): JSX.Element {
   const [filters, setFilters] = useState(NO_FILTERS);
+  // «Show on the board» со страницы цели или цикла: один фильтр вместо прежних.
+  useEffect(() => { if (show !== undefined) setFilters({ ...NO_FILTERS, ...show }); }, [show]);
   const [display, setDisplay] = useState(DEFAULT_DISPLAY);
   const rows = useDispatchStore(state => (state.supported ? state.rows.get(projectPath) : undefined));
   const entries = useWorksStore(state => state.entries);

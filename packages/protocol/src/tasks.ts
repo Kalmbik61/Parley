@@ -125,6 +125,7 @@ export const taskViewSettings = z.strictObject({
   fields: z.record(z.string().min(1).max(64), z.boolean()).refine(value => Object.keys(value).length <= 64),
   filters: z.strictObject({
     priorities: z.array(taskPriority).max(5), labelIds: z.array(id).max(64), who: z.string().min(1).max(512).nullable(), query: z.string().max(1024),
+    goalId: id.nullable().optional(), cycleId: id.nullable().optional(),
   }),
 });
 export const taskView = z.strictObject({ id, name: z.string().max(256), version, settings: taskViewSettings });

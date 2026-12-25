@@ -17,7 +17,10 @@ export const NO_LIMITS: ColumnLimits = { backlog: null, 'in-progress': null, rev
 
 export const viewSettings = (display: FlowDisplay, filters: FlowFilters): ViewSettings => ({
   layout: display.layout, rows: display.rows, sort: display.sort, fields: { ...display.fields },
-  filters: { priorities: [...filters.priorities], labelIds: [...filters.labelIds], who: filters.who, query: filters.query },
+  filters: {
+    priorities: [...filters.priorities], labelIds: [...filters.labelIds], who: filters.who, query: filters.query,
+    ...(filters.goalId == null ? {} : { goalId: filters.goalId }), ...(filters.cycleId == null ? {} : { cycleId: filters.cycleId }),
+  },
 });
 
 /** Поле состава, которого это окно не знает, пропускается; которого нет в виде — берётся по умолчанию. */
