@@ -15,6 +15,7 @@ import type { AppLocale } from '@parley/core/i18n';
 import type { AgentActivityItem, AgentActivityState, AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView, SessionRef } from '@parley/protocol';
 import { requestLocale, type AnyHandler, type Handler, type RequestInfo } from '../context.js';
 import { knownMap, readProjectCards } from '../backlog/take-card.js';
+import { storedProject } from '../backlog/task-access.js';
 import { projectKey } from '../board/dispatcher.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import type { DispatchStore } from '../board/dispatch-store.js';
@@ -30,6 +31,7 @@ import type { AgentSchedule, PauseReason } from '../parley-agents/schedule-rules
 import { hasUsableNumbers } from '../parley-agents/schedules.js';
 import type { ScheduleStore } from '../parley-agents/schedules.js';
 import type { Scheduler } from '../parley-agents/scheduler.js';
+import { safeError } from './backlog.js';
 import { dispatchViewOf } from './board-dispatch.js';
 
 /** Запись и удаление идут по одному: два `save` подряд не теряют друг друга, `exists` не гонится с записью. */
@@ -607,7 +609,14 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return { kind: 'run', runId: run.id };
   }
 
-  const runNow: Handler<'agents.runNow'> = async (params) => {
+  /** Запуск создаёт карточку: в проекте с карточками в базе это может только окно, которое умеет с ними работать. */
+  const allowCard = async (projectPath: string, request: RequestInfo): Promise<void> => {
+    try { await storedProject(projectPath, request); } catch (error) {
+      // Папка проекта не читается — об этом скажет сам запуск.
+      if (error instanceof SharedStateError && error.code === 'backlog-moved') throw safeError(error);
+    }
+  };
+  const runNow: Handler<'agents.runNow'> = async (params, request) => {
     if (params.draft !== undefined) {
       const draftText = agentFileText({ ...params.draft, description: 'Draft run', mode: 'reads' });
       const { task } = await checkRunTarget({ ...params, draftText });
@@ -615,6 +624,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     }
     const { agent, task } = await checkRunTarget(params, params.accept ?? []);
     if (agent.mode !== 'reads') {
+      await allowCard(params.projectPath, request);
       return dispatchAgentCard(methodDeps.session!.dispatcher, { ...params, agentId: agent.id, task, mode: agent.mode }, { trigger: 'run', start: 'now' });
     }
     return submitManual(params.stem, params, task);
@@ -637,7 +647,12 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   const iso = (ms: number): string => new Date(ms).toISOString();
   const runSavedSchedule = scheduleDeps.runNow;
   if (runSavedSchedule !== undefined) {
-    const runScheduleNow: Handler<'agents.runScheduleNow'> = ({ id }) => runSavedSchedule(id);
+    const runScheduleNow: Handler<'agents.runScheduleNow'> = async ({ id }, request) => {
+      const schedule = store.get(id);
+      const parsed = schedule === null ? null : await readParleyAgent(schedule.agent, home);
+      if (schedule !== null && !(parsed?.status === 'valid' && parsed.agent.mode === 'reads')) await allowCard(schedule.projectPath, request);
+      return runSavedSchedule(id);
+    };
     withRuns['agents.runScheduleNow'] = runScheduleNow as AnyHandler;
   }
 
