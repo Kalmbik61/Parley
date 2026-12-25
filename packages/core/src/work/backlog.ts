@@ -12,7 +12,7 @@ export interface BacklogItem {
   id: string | null; title: string; details: string; checked: boolean; section: string | null;
   taken?: string; done?: string; by?: string;
 }
-interface ParsedItem extends BacklogItem {
+export interface ParsedItem extends BacklogItem {
   start: number; lineEnd: number; end: number; body: string; eol: string; tokens: string[];
 }
 export interface BacklogDocument { source: string; items: BacklogItem[]; version: string }
@@ -66,7 +66,7 @@ export function parseBacklog(source: string): BacklogItem[] {
     ...(item.taken === undefined ? {} : { taken: item.taken }), ...(item.done === undefined ? {} : { done: item.done }),
     ...(item.by === undefined ? {} : { by: item.by }) }));
 }
-function parseItems(source: string): ParsedItem[] {
+export function parseItems(source: string): ParsedItem[] {
   if (/(?:^|[\r\n])<<<<<<<(?:[ \t]|[\r\n]|$)/.test(source)) throw new SharedStateError('backlog-merge-conflict');
   const lines: { start: number; end: number; body: string; eol: string }[] = [];
   let offset = 0;
@@ -116,7 +116,7 @@ function parseItems(source: string): ParsedItem[] {
   return items;
 }
 
-function localState(text: string, missing: boolean): BacklogLocalState {
+export function localState(text: string, missing: boolean): BacklogLocalState {
   if (missing) return { version: 1, backlogSeq: 0, suggestionSeq: 0, suggestions: [], operations: [] };
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw new SharedStateError('suggestions-invalid'); }
@@ -187,7 +187,8 @@ function applyReplacements(source: string, replacements: { start: number; end: n
   for (const row of replacements.sort((a, b) => b.start - a.start)) source = source.slice(0, row.start) + row.text + source.slice(row.end);
   return source;
 }
-function allocateMissing(source: string, state: BacklogLocalState): string {
+/** Дописывает номера строкам без них по порядку файла; счётчик не ниже любого номера в тексте. */
+export function allocateMissing(source: string, state: Pick<BacklogLocalState, 'backlogSeq'>): string {
   const items = parseItems(source);
   for (const item of items) if (item.id) {
     const sequence = Number(item.id.slice(2)); if (!boundedSequence(sequence)) fail();
@@ -219,7 +220,7 @@ function insertBlock(source: string, block: string, section?: string): string {
   const separator = source.endsWith('\n') || source.endsWith('\r') ? '' : eol;
   return source + separator + block;
 }
-function appendSource(source: string, id: string, input: BacklogInput): string {
+export function appendSource(source: string, id: string, input: BacklogInput): string {
   const eol = eolOf(source);
   const tokens = input.by ? [`by: ${input.by}`] : [];
   const block = renderLine({ id, title: input.title.trim(), details: '', checked: false, section: null }, tokens, eol) +
@@ -250,9 +251,14 @@ export function mergeBacklogInto(target: string, source: string): string {
   return result;
 }
 
+/** Всё, что в тексте не карточки: байты между ними. */
+export function backlogForeignText(source: string): string {
+  return applyReplacements(source, parseItems(source).map(item => ({ start: item.start, end: item.end, text: '' })));
+}
+
 /** Текст без пунктов (строк `- [ ]` с подробностями); null — кроме заголовков и пустых строк ничего не осталось. */
 export function backlogLeftover(source: string): string | null {
-  const rest = applyReplacements(source, parseItems(source).map(item => ({ start: item.start, end: item.end, text: '' })));
+  const rest = backlogForeignText(source);
   return rest.split(/\r\n|\n|\r/).every(line => !line.trim() || /^ {0,3}#{1,6}[ \t]/.test(line.replace(/^\uFEFF/, ''))) ? null : rest;
 }
 

@@ -1221,6 +1221,8 @@ export {
   TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, orderTask, releaseTask, removeTask, runTaskCommand, takeTask, transferTask, updateTask,
 } from './work/task-commands.js';
 export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskOwner, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
+export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';
+export type { TaskImportOptions, TaskImportResult, TaskTransferProblem, TaskTransferProblemCode } from './work/task-import.js';
 export { TASK_PRIORITIES, newTask } from './work/task-model.js';
 export type { NewTaskInput, Task, TaskCloseKind, TaskColumn, TaskPriority } from './work/task-model.js';
 export { TASK_POSITION_GAP, decideTaskMove, placeTask } from './work/task-move.js';
