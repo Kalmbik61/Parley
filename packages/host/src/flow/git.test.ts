@@ -521,32 +521,24 @@ describe('уборка', () => {
 describe('артефакты', () => {
   const sha256 = (body: string): string => createHash('sha256').update(body).digest('hex');
 
-  it('сохраняет по хэшу, повтор докопирует недостающее; чужой путь, пропавший и изменённый файл — отказ по каждому', async () => {
+  it('хэш считает сам и сохраняет под ним; чужой путь и пропавший файл — отказ по каждому', async () => {
     const dir = path.join(root, 'artifacts');
     write(root, 'secret.txt', 'secret');
     write(copy.path, 'ignored/отчёт.txt', 'report');
     write(copy.path, 'b.txt', 'b');
     symlinkSync(path.join(root, 'secret.txt'), path.join(copy.path, 'link.txt'));
-    const good = [{ path: 'ignored/отчёт.txt', sha256: sha256('report') }, { path: 'b.txt', sha256: sha256('b') }];
-    const bad = [
-      { path: '../../../secret.txt', sha256: sha256('secret') }, { path: 'link.txt', sha256: sha256('secret') }, { path: '.git', sha256: sha256('x') },
-      { path: 'none.txt', sha256: sha256('y') }, { path: 'b.txt', sha256: sha256('other') },
-    ];
-    const result = await saveArtifacts(project, copy, dir, [...good, ...bad]);
-    expect(result.stored.map((item) => item.path)).toEqual(good.map((item) => item.path));
-    expect(result.failed.map((item) => item.reason)).toEqual(['outside', 'outside', 'outside', 'missing', 'changed']);
-    expect((await readdir(dir)).sort()).toEqual(good.map((item) => item.sha256).sort());
-
-    rmSync(path.join(dir, good[0]!.sha256));
-    rmSync(path.join(copy.path, 'b.txt'));
-    expect((await saveArtifacts(project, copy, dir, good)).failed).toEqual([]);
-    expect(readFileSync(path.join(dir, good[0]!.sha256), 'utf8')).toBe('report');
+    const [report, b] = [sha256('report'), sha256('b')];
+    const result = await saveArtifacts(project, copy, dir, ['ignored/отчёт.txt', 'b.txt', path.join(root, 'secret.txt'), '../../../secret.txt', 'link.txt', '.git', 'none.txt', '.']);
+    expect(result.stored).toEqual([{ path: 'ignored/отчёт.txt', sha256: report, file: report }, { path: 'b.txt', sha256: b, file: b }]);
+    expect(result.failed.map((item) => item.reason)).toEqual(['outside', 'outside', 'outside', 'outside', 'missing', 'outside']);
+    expect((await readdir(dir)).sort()).toEqual([report, b].sort());
+    expect(readFileSync(path.join(dir, report), 'utf8')).toBe('report');
   });
 
   it('на месте корня копии ссылка наружу или чужая папка — ничего не читаем', async () => {
     const outside = path.join(root, 'outside');
     write(outside, 'secret.txt', 'secret');
-    const wanted = [{ path: 'secret.txt', sha256: sha256('secret') }];
+    const wanted = ['secret.txt'];
     const dir = path.join(root, 'artifacts');
     renameSync(copy.path, `${copy.path}.away`);
     symlinkSync(outside, copy.path);

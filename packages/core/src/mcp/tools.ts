@@ -89,6 +89,7 @@ import {
 import { capacityReport, type CapacityReport } from '../work/capacity-report.js';
 import { currentPlanEffect, planEffectOwnsLetter } from '../work/plan-effects.js';
 import { planTasksNext } from '../work/plan-tasks.js';
+import { FLOW_TOOLS, flowTool, isFlowTool, mayUseFlowTools } from './flow-tools.js';
 import { PLAN_DRAFT_SCHEMA, PLAN_TOOLS, isPlanTool, planTool } from './plan-tools.js';
 import { PLAN_TASKS_TOOL, planTasks } from './plan-tasks.js';
 import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, SESSION_CREATION_UNAVAILABLE, createSession, requestAgentSwitch } from './session-tools.js';
@@ -1040,7 +1041,7 @@ async function report(
   args: Record<string, unknown>,
   callId: string | undefined,
 ): Promise<unknown> {
-  const status = enumArg(args, 'status', ['done', 'failed', 'progress'] as const);
+  const asked = enumArg(args, 'status', ['done', 'failed', 'progress'] as const);
   const summary = stringArg(args, 'summary');
   const artifacts = artifactsArg(args);
   const backlogIds = backlogIdsArg(args);
@@ -1063,12 +1064,15 @@ async function report(
     session.artifacts = artifacts;
     // Покрытие (спека «видимые дыры», 3.4) пишется в этой же записи, раньше смены `result` (`finishSession` ниже): хост,
     // увидев `done`, уже видит покрытие. Записывает только сдающий трутень или проверяющий; поле без значения прежнее не стирает.
-    if (coverage !== null && status === 'done') {
+    if (coverage !== null && asked === 'done') {
       const member = swarmOfSession(current, sessionId)?.member;
       if (member !== undefined && member.role !== 'queen') member.coverage = coverage;
     }
   });
-  let notice: string | null = null;
+  // Этап флоу сдаёт `task_submit`: отчёт такой сессии — только заметка.
+  const flowStage = mayUseFlowTools(requireSession(map, sessionId));
+  const status = flowStage ? 'progress' : asked;
+  let notice: string | null = flowStage ? 'Saved as a note only. Hand in your stage with task_submit.' : null;
   let notified: string[] | undefined;
   let warning: string | undefined;
   if (status !== 'progress') {
@@ -2503,7 +2507,7 @@ export function createToolRunner(context: McpContext): ToolRunner {
       if (context.toolProfile === 'own' || (caller !== undefined && isOwnSession(caller))) {
         return TOOLS.filter((tool) => ownToolAllowed(tool.name));
       }
-      return [...TOOLS, ...(navigator ? [await navigator.list()] : [])];
+      return [...TOOLS, ...(mayUseFlowTools(caller) ? FLOW_TOOLS : []), ...(navigator ? [await navigator.list()] : [])];
     },
     async call(name, args, meta, signal, callId): Promise<CallToolResult> {
       try {
@@ -2526,6 +2530,7 @@ export function createToolRunner(context: McpContext): ToolRunner {
           return await context.mcpBroker(mcpBrokerRequest(name, args), signal);
         }
         const result = name === 'find_skill' ? await navigator!.find(args)
+          : isFlowTool(name) ? await flowTool(context, caller, name, args)
           : await dispatch(context, name, args, signal, callId);
         // Гид — готовый текст: заворачивать его в JSON-строку с экранированием
         // значило бы отдать агенту документ, который ему же и разбирать.

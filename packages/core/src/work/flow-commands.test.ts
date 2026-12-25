@@ -16,7 +16,7 @@ import {
   type FlowContinue, type FlowLaunch, type FlowReturnSeen, type FlowSubmit,
 } from './flow-commands.js';
 import {
-  readFlowAttempt, readFlowAttempts, readFlowCriteria, readFlowDecisions, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
+  readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
   type FlowProposalContent, type FlowRun, type FlowStage, type FlowVerdict,
 } from './flow-store.js';
 import { addSession, transitionSession } from './map.js';
@@ -278,7 +278,7 @@ describe('этапы', () => {
   it('сдаёт только своя сессия и один раз; повтор ключа — та же квитанция даже после смены этапа', async () => {
     const { taskId, runId } = await started();
     const id = await stage(runId, 'develop');
-    const input = submission(taskId, id);
+    const input = submission(taskId, id, { artifacts: [{ path: 'a.txt', sha256: 'h', file: 'h' }] });
     await expect(submitFlow(db, agent('someone'), input)).rejects.toMatchObject({ code: 'task-forbidden' });
     await expect(submitFlow(db, agent(id), { ...input, taskId: 'none' })).rejects.toMatchObject({ code: 'task-forbidden' });
     await expect(submitFlow(db, agent(id), { ...input, checks: [] })).rejects.toMatchObject({ code: 'flow-invalid' });
@@ -288,10 +288,21 @@ describe('этапы', () => {
     await expect(submitFlow(db, agent(id), { ...input, summary: 'Other' })).rejects.toMatchObject(conflict);
     await expect(finishFlowStage(db, system(), id)).rejects.toMatchObject(conflict);
     await finishFlowStage(db, system(), id, 'sha-1');
-    expect(await submitFlow(db, by, input)).toEqual(receipt);
+    expect(await submitFlow(db, by, { ...input, artifacts: [{ path: 'a.txt', sha256: '', file: '' }] })).toEqual(receipt);
+    expect(readFlowResult(db, id)!.artifacts).toEqual(input.artifacts);
+    await expect(submitFlow(db, by, { ...input, artifacts: [] })).rejects.toMatchObject(conflict);
     await expect(submitFlow(db, by, { ...input, summary: 'Other' })).rejects.toMatchObject(conflict);
     await expect(submitFlow(db, agent(id), input)).rejects.toMatchObject(staleAttempt);
     expect(readFlowStep(db, runId)).toEqual({ kind: 'stage', stage: 'test' });
+  });
+
+  it('вердикт о коде, который уже не голова запуска, не принимается', async () => {
+    const { taskId, runId } = await started();
+    await develop(runId, 'sha-1');
+    const id = await stage(runId, 'test');
+    db.prepare("UPDATE task_runs SET head_sha = 'sha-2' WHERE id = ?").run(runId);
+    await expect(submitFlow(db, agent(id), submission(taskId, id, { checks: checks(taskId, []) }))).rejects.toMatchObject(staleAttempt);
+    expect(readFlowChecks(db, taskId)).toEqual([]);
   });
 
   it('процесс нашёлся живым — запуск идёт дальше; погиб — «Continue» продолжает ту же попытку', async () => {
