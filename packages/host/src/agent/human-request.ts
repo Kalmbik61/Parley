@@ -40,8 +40,11 @@ export interface HumanRequests {
   foreign(ref: SessionRef): void;
   /** Агент получил письма, и все они — просьбы человека из окна этой сессии. */
   asked(ref: SessionRef, request: HumanRequest): void;
-  /** Последнее сообщение человека в открытом ходе; `null` — ход начал не человек или это не доказано. */
-  current(ref: SessionRef): Promise<HumanRequest | null>;
+  /**
+   * Агент позвал хост: зовётся до первого ожидания и привязывает вызов к идущему ходу. Вернувшаяся функция отдаёт последнее
+   * сообщение человека в этом ходе; `null` — ход начал не человек, это не доказано или ход уже другой.
+   */
+  begin(ref: SessionRef): () => Promise<HumanRequest | null>;
 }
 
 /** Отправитель чистит текст человека, Claude Code оборачивает вставку, Qwen получает пробелы вместо табуляции. */
@@ -72,6 +75,8 @@ export function createHumanRequests(deps: {
     clearTimeout(timer);
   }
 
+  const openTurn = (ref: SessionRef): ReturnType<FeedService['openTurn']> => deps.feed.openTurn(ref).catch(() => null);
+
   return {
     sending(ref, text) {
       const key = refKey(ref);
@@ -99,56 +104,68 @@ export function createHumanRequests(deps: {
       letters.set(refKey(ref), { request, received: now() });
     },
 
-    async current(ref) {
-      await outcomes(refKey(ref));
-      if (!sent.has(refKey(ref)) && !letters.has(refKey(ref))) return null;
-      const turn = await deps.feed.openTurn(ref).catch(() => null);
-      // Читаем после ожидания: чужое письмо могло прийти, пока перечитывался журнал.
-      const left = [...(sent.get(refKey(ref)) ?? [])];
-      if (turn === null) return null;
-      const { items } = turn;
-      let latest: HumanRequest | null = null;
-      // Указатели в ходе и начат ли он одним из них (идём с конца, поэтому решает самый ранний промпт).
-      let pointers = false;
-      let byPointer = false;
-      for (let i = items.length - 1; i >= 0; i -= 1) {
-        const item = items[i]!;
-        if (item.kind === 'turn') break;
-        if (item.kind !== 'prompt') continue;
-        const at = Date.parse(item.at);
-        const text = plain(item.text);
-        const match = left.findLastIndex((entry) => same(entry.text, text) && at >= entry.at - CLOCK_SLACK_MS
-          && (!entry.idle || at <= entry.at + PROMPT_WAIT_MS));
-        const before = items.slice(0, i).findLast((row) => row.kind === 'turn' || row.kind === 'prompt');
-        // Qwen и OpenCode закрывают ход самим промптом, посланным вдогонку: черта с его временем — не конец хода.
-        const skipOwnTurn = (): void => { if (before?.kind === 'turn' && before.at === item.at) i = items.indexOf(before); };
-        if (match < 0) {
-          if (!isPointerText(item.text)) return null;
-          pointers = true;
-          byPointer = true;
-          skipOwnTurn();
-          continue;
-        }
-        byPointer = false;
-        const entry = left.splice(match, 1)[0]!;
-        if (entry.pending !== null) return null;
-        latest ??= { text: entry.text, at: new Date(entry.at).toISOString() };
-        if (entry.idle) {
-          // Указатель посреди хода из окна приносит почту, о которой человек не просил.
-          if (pointers) return null;
-          // Отправка уже начала прежний ход: тот же текст ещё раз прислал не человек.
-          const used = items.slice(0, i).some((row) => row.kind === 'prompt' && same(entry.text, plain(row.text))
-            && Date.parse(row.at) >= entry.at - CLOCK_SLACK_MS);
-          // Агент только казался свободным: в этом же ходе уже был чужой промпт.
-          return used || (before?.kind === 'prompt' && before.at >= turn.startedAt) ? null : latest;
-        }
-        skipOwnTurn();
-      }
-      if (!byPointer) return null;
+    begin(ref) {
+      const calledAt = now();
+      const known = new Set(sent.get(refKey(ref)));
+      // Письмо годится, только полученное до вызова.
       const letter = letters.get(refKey(ref));
-      const started = Date.parse(turn.startedAt);
-      if (letter === undefined || letter.received < started) return null;
-      return (spoiled.get(refKey(ref)) ?? -Infinity) >= started - CLOCK_SLACK_MS ? null : letter.request;
+      if (known.size === 0 && letter === undefined) return async () => null;
+      const started = openTurn(ref);
+      return async () => {
+        const own = await started;
+        // Пока журнал читался, мог открыться следующий ход: вызов сделан раньше него.
+        if (own === null || Date.parse(own.startedAt) > calledAt) return null;
+        await outcomes(refKey(ref));
+        const turn = await openTurn(ref);
+        // Читаем после ожидания: чужое письмо могло прийти, пока перечитывался журнал.
+        const left = [...(sent.get(refKey(ref)) ?? [])];
+        if (turn === null || turn.startedAt !== own.startedAt) return null;
+        const { items } = turn;
+        let latest: HumanRequest | null = null;
+        // Указатели в ходе и начат ли он одним из них (идём с конца, поэтому решает самый ранний промпт).
+        let pointers = false;
+        let byPointer = false;
+        for (let i = items.length - 1; i >= 0; i -= 1) {
+          const item = items[i]!;
+          if (item.kind === 'turn') break;
+          if (item.kind !== 'prompt') continue;
+          const at = Date.parse(item.at);
+          const text = plain(item.text);
+          const match = left.findLastIndex((entry) => same(entry.text, text) && at >= entry.at - CLOCK_SLACK_MS
+            && (!entry.idle || at <= entry.at + PROMPT_WAIT_MS));
+          const before = items.slice(0, i).findLast((row) => row.kind === 'turn' || row.kind === 'prompt');
+          // Qwen и OpenCode закрывают ход самим промптом, посланным вдогонку: черта с его временем — не конец хода.
+          const skipOwnTurn = (): void => { if (before?.kind === 'turn' && before.at === item.at) i = items.indexOf(before); };
+          if (match < 0) {
+            if (!isPointerText(item.text)) return null;
+            pointers = true;
+            byPointer = true;
+            skipOwnTurn();
+            continue;
+          }
+          byPointer = false;
+          const entry = left.splice(match, 1)[0]!;
+          if (entry.pending !== null) return null;
+          // Дополнение, посланное после вызова, на него уже не отвечает.
+          if (known.has(entry)) latest ??= { text: entry.text, at: new Date(entry.at).toISOString() };
+          if (entry.idle) {
+            // Указатель посреди хода из окна приносит почту, о которой человек не просил.
+            if (pointers) return null;
+            // Ход начат сообщением, которое ушло уже после вызова.
+            if (!known.has(entry)) return null;
+            // Отправка уже начала прежний ход: тот же текст ещё раз прислал не человек.
+            const used = items.slice(0, i).some((row) => row.kind === 'prompt' && same(entry.text, plain(row.text))
+              && Date.parse(row.at) >= entry.at - CLOCK_SLACK_MS);
+            // Агент только казался свободным: в этом же ходе уже был чужой промпт.
+            return used || (before?.kind === 'prompt' && before.at >= turn.startedAt) ? null : latest;
+          }
+          skipOwnTurn();
+        }
+        if (!byPointer) return null;
+        const startedAt = Date.parse(turn.startedAt);
+        if (letter === undefined || letter.received < startedAt) return null;
+        return (spoiled.get(refKey(ref)) ?? -Infinity) >= startedAt - CLOCK_SLACK_MS ? null : letter.request;
+      };
     },
   };
 }

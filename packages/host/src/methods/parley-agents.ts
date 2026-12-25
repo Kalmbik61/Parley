@@ -483,7 +483,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return { status: 'saved' as const, id: parsed.agent.id };
   }
 
-  const fileSeen = async (stem: string): Promise<string | null> => agentSeen(await readFile(path.join(dir, `${stem}.md`), 'utf8').catch(() => null));
+  const fileText = (stem: string): Promise<string | null> => readFile(path.join(dir, `${stem}.md`), 'utf8').catch(() => null);
+  const fileSeen = async (stem: string): Promise<string | null> => agentSeen(await fileText(stem));
 
   if (restore !== undefined) {
     restore.file = (stem, text, seen, request) => serialized(async () => {
@@ -623,7 +624,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
    * не принимает то, что «Run now» отказал бы. Процесс здесь не стартует и ничего не пишется.
    */
   async function checkRunTarget(
-    params: ({ stem: string } | { draftText: string }) & {
+    /** `expected` — отпечаток файла, который подтвердил человек: агент разбирается из тех же байтов, что с ним сверены. */
+    params: ({ stem: string; expected?: string | null | undefined } | { draftText: string }) & {
       projectPath: string; provider: string; model?: string | null | undefined; task: string; sessionAccess?: AgentSchedule['sessionAccess'];
     },
     acceptedReplies?: readonly string[],
@@ -631,9 +633,14 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     columnKey?: AgentSchedule['columnKey'] | undefined,
   ): Promise<{ agent: ParleyAgent; task: string; model: string | null }> {
     const stem = 'stem' in params ? params.stem : DRAFT_AGENT;
-    const parsed = 'draftText' in params
+    let parsed = 'draftText' in params
       ? parseAgentFile(DRAFT_AGENT_FILE, params.draftText)
       : await readParleyAgent(stem, home);
+    if (parsed !== null && 'stem' in params && params.expected !== undefined) {
+      const text = await fileText(stem);
+      requireSeen(params.expected, agentSeen(text));
+      parsed = text === null ? null : parseAgentFile(`${stem}.md`, text);
+    }
     if (parsed === null) throw new HostError('not_found', hostText('agentNotFound', { stem }));
     if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
     if (!methodDeps.projectKnown(params.projectPath)) throw new HostError('bad_request', hostText('agentRunProjectUnknown'));
@@ -705,7 +712,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       const { task, model } = await checkRunTarget({ ...params, draftText });
       return submitManual(DRAFT_AGENT, { ...params, model }, task, draftText);
     }
-    const { agent, task, model } = await checkRunTarget(params, params.accept ?? []);
+    const { agent, task, model } = await checkRunTarget({ ...params, expected: params.seen }, params.accept ?? []);
     const { seen } = params;
     const check = seen === undefined ? undefined : async () => requireSeen(seen, await fileSeen(params.stem));
     if (agent.mode !== 'reads') {
