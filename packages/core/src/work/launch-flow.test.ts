@@ -13,6 +13,11 @@ import { QWEN_SYSTEM_SETTINGS_ENV } from './qwen-settings-file.js';
 import { createWork, flowWorkId, readMap, readWorksIndex, updateMap } from './store.js';
 import type { WorkSession } from './types.js';
 
+vi.mock('./flow-policy.js', async (original) => {
+  const policy = await original<typeof import('./flow-policy.js')>();
+  return { ...policy, codexAskArgs: vi.fn(policy.codexAskArgs) };
+});
+
 const BRIEF = '## Your role\nBuild it.\n\n## Task\nMake the button blue.\n';
 let root = '';
 let project = '';
@@ -139,7 +144,7 @@ describe('режим разрешений этапа', () => {
     const allow = ['Bash', 'Edit(**)', 'Bash(git status)', 'Read', 'mcp__other', 'mcp__parley'];
     await put(home('.claude', 'settings.json'), { permissions: { defaultMode: 'bypassPermissions', allow } });
     await put(path.join(copy, '.claude', 'settings.local.json'), { permissions: { allow: ['Write(*)'] } });
-    await put(home('.qwen', 'settings.json'), { tools: { approvalMode: 'yolo' }, permissions: { allow: ['Shell', 'Shell(git status)'] }, tools: { allowed: ['write_file'] } });
+    await put(home('.qwen', 'settings.json'), { tools: { approvalMode: 'yolo', allowed: ['write_file'] }, permissions: { allow: ['Shell', 'Shell(git status)'] } });
     await put(home('.codex', 'config.toml'), 'approvals_reviewer = "auto_review"\nsandbox_mode = "danger-full-access"\n');
   });
 
@@ -163,6 +168,11 @@ describe('режим разрешений этапа', () => {
       expect(await rights(started, 'ask', resume), `ask, resume ${resume}`).toEqual(ask);
       expect(await rights(started, 'auto', resume), `auto, resume ${resume}`).toEqual(auto);
     }
+  });
+
+  it('Codex: настройки испортились между проверкой и сборкой команды — отказ, а не запуск без вопросов', async () => {
+    vi.mocked(codexAskArgs).mockResolvedValueOnce(null);
+    await expect(flowSession('codex').then((started) => rights(started, 'ask', false))).rejects.toThrow('allow everything without asking');
   });
 
   it('каждая запись реестра либо запускается в обоих режимах, либо получает причину', () => {
