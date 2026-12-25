@@ -95,7 +95,6 @@ test.describe('Читающий агент на Codex (сквозная приё
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
 
     await window.locator('[data-new-agent]').click();
-    await window.locator('[data-blank-agent]').click();
     const form = window.locator('[data-agent-form="new"]');
     await form.getByLabel('Name', { exact: true }).fill('README reader');
     await form.getByLabel('Instructions', { exact: true }).fill('Read the README and report what the project is.');

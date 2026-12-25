@@ -498,3 +498,14 @@ it('модель: пишется вместе с провайдером, вво�
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   expect(creates(bridge)[0]!.params).toMatchObject({ provider: 'claude', model: 'my-own-model' });
 });
+
+it('новый агент: «Start from» заполняет форму примером, «Blank» очищает; сессия не запускается', () => {
+  const bridge = createFakeBridge();
+  render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} />);
+  const name = (): string => (screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value;
+  fireEvent.click(screen.getByRole('button', { name: 'Commit watcher' }));
+  expect(name()).toBe('Commit watcher');
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.form.blank }));
+  expect(name()).toBe('');
+  expect(bridge.calls.map(call => call.method)).not.toContain('sessions.create');
+});

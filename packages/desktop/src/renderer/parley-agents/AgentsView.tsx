@@ -1,5 +1,5 @@
 /** Вид вкладки «Agents»: шапка с переключателем разделов и кнопкой «New agent», галерея агентов, запуски и расписания. */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -12,9 +12,7 @@ import { BLOCK, BLOCK_BODY, BLOCK_HEADING, BLOCKS_GAP } from './block-style.js';
 import { AgentForm } from './AgentForm.js';
 import type { AgentInitialDraft } from './agent-draft.js';
 import { AgentGallery } from './AgentGallery.js';
-import { AgentStart } from './AgentStart.js';
-import { isBy, subscribeRunSessionChanges, useParleyAgentsStore } from './agents-store.js';
-import { BuilderCard } from './BuilderPanel.js';
+import { subscribeRunSessionChanges, useParleyAgentsStore } from './agents-store.js';
 import { ProposalStrip } from './ProposalStrip.js';
 import { RunDetails } from './RunDetails.js';
 import { RunNowForm } from './RunNowForm.js';
@@ -29,11 +27,9 @@ const TAB_ON = 'shrink-0 rounded-md bg-card px-2 py-1 text-sm font-medium shadow
 
 export interface AgentsViewProps {
   bridge: ParleyBridge;
-  /** Вкладка на экране: у фоновой работы она смонтирована, но человек её не видит. */
-  active?: boolean;
 }
 
-export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Element {
+export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const supported = useParleyAgentsStore(s => s.supported);
   const status = useParleyAgentsStore(s => s.status);
   const agents = useParleyAgentsStore(s => s.agents);
@@ -44,7 +40,6 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
   const budget = useParleyAgentsStore(s => s.budget);
   const schedulesFailed = useParleyAgentsStore(s => s.schedulesFailed);
   const proposals = useParleyAgentsStore(s => s.proposals);
-  const builder = useParleyAgentsStore(s => s.builder);
   const load = useParleyAgentsStore(s => s.load);
   const loadProposals = useParleyAgentsStore(s => s.loadProposals);
   const loadRuns = useParleyAgentsStore(s => s.loadRuns);
@@ -56,7 +51,6 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
   const showRuns = showActivity || methods.has('agents.runs');
   const stepsAvailable = methods.has('agents.runSteps');
   const showProposals = methods.has('agents.proposals');
-  const canBuild = showProposals && methods.has('sessions.create');
   const showSchedules = methods.has('agents.schedules');
   const gallerySchedules = !showSchedules ? [] : budget === null || schedulesFailed ? null : schedules;
   const canRunSchedule = showSchedules && methods.has('agents.runScheduleNow');
@@ -75,20 +69,12 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
   const [proposalForm, setProposalForm] = useState<AgentProposalView | null>(null);
   type FormTarget = { stem: string | null; initial?: AgentInitialDraft | undefined };
   const [form, setForm] = useState<FormTarget | null>(null);
-  const [start, setStart] = useState(false);
   const [scheduleForm, setScheduleForm] = useState<'new' | string | null>(null);
   const [scheduleAgent, setScheduleAgent] = useState<string | null>(null);
   const [runNow, setRunNow] = useState<string | null>(null);
   const [openRun, setOpenRun] = useState<string | null>(null);
 
-  const listOnScreen = supported && form === null && proposalForm === null && scheduleForm === null && runNow === null && openRun === null && !start;
-  // Агент создан, пока открыт экран начала: показываем список с новой карточкой.
-  const wasCreating = useRef(false);
-  useEffect(() => {
-    if (builder === null && wasCreating.current) { setStart(false); setSection('agents'); }
-    wasCreating.current = builder?.status === 'creating';
-  }, [builder]);
-
+  const listOnScreen = supported && form === null && proposalForm === null && scheduleForm === null && runNow === null && openRun === null;
   const [activityRefresh, setActivityRefresh] = useState(0);
   useEffect(() => {
     if (!listOnScreen || !showActivity || section !== 'runs') return;
@@ -121,15 +107,8 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
   }
   if (runNow !== null) return <RunNowForm bridge={bridge} stem={runNow} onClose={() => setRunNow(null)} />;
   if (openRun !== null) return <RunDetails bridge={bridge} runId={openRun} stepsAvailable={stepsAvailable} onClose={() => setOpenRun(null)} />;
-  if (start) {
-    return <AgentStart builderBridge={canBuild || builder !== null ? bridge : undefined} active={active}
-      onBack={() => setStart(false)} onSelect={(initial) => { setForm({ stem: null, initial }); setStart(false); }} />;
-  }
-
   const reason = (code: string): string => S.parleyAgents.reasons[code] ?? S.parleyAgents.unknownReason;
-  // Предложение своей сессии окно принимает само: в списке «на проверку» его нет, пока принятие не отказало.
-  const toReview = builder?.ref == null || builder.status === 'failed' ? proposals : proposals.filter(row => !isBy(row, builder.ref!));
-  const empty = status === 'ready' && agents.length === 0 && invalid.length === 0 && toReview.length === 0 && builder === null;
+  const empty = status === 'ready' && agents.length === 0 && invalid.length === 0 && proposals.length === 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
@@ -149,7 +128,7 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
             </button>
           ))}
         </span>
-        <button type="button" className={BUTTON} onClick={() => setStart(true)}>{S.parleyAgents.newAgent}</button>
+        <button type="button" className={BUTTON} onClick={() => setForm({ stem: null })}>{S.parleyAgents.newAgent}</button>
         <button type="button" className={ICON_BUTTON} aria-label={S.parleyAgents.refresh} title={S.parleyAgents.refresh} onClick={() => {
           refresh();
           if (showActivity) void useParleyAgentsStore.getState().loadActivity(bridge);
@@ -169,8 +148,7 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
                 <p className="text-muted-foreground">{S.parleyAgents.emptyHint}</p>
               </div>
             )}
-            {builder !== null && <BuilderCard builder={builder} onOpen={() => setStart(true)} />}
-            <ProposalStrip bridge={bridge} proposals={toReview} onEdit={setProposalForm} />
+            <ProposalStrip bridge={bridge} proposals={proposals} onEdit={setProposalForm} />
             {gallerySchedules === null && agents.length > 0 && (schedulesFailed
               ? <p role="alert" className="text-sm text-destructive">{S.parleyAgents.schedules.readFailed}</p>
               : <p role="status" className="text-sm text-muted-foreground">{S.parleyAgents.schedules.loading}</p>)}
@@ -182,7 +160,7 @@ export function AgentsView({ bridge, active = true }: AgentsViewProps): JSX.Elem
               canRunSchedule={canRunSchedule}
               onViewSchedules={() => setSection('schedules')}
               canSchedule={showSchedules && scheduleCan.save}
-              onNew={() => setStart(true)}
+              onNew={() => setForm({ stem: null })}
               onRun={setRunNow}
               onSchedule={(stem) => { setScheduleAgent(stem); setScheduleForm('new'); }}
               onEdit={(stem) => setForm({ stem })}
