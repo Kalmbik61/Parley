@@ -29,5 +29,6 @@ export function taskCard(task: FlowTask, projectPath: string): BoardCard {
     },
     state: task.column,
     index: 0,
+    stored: true,
   };
 }

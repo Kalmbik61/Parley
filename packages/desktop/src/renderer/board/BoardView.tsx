@@ -34,7 +34,10 @@ const filterValue = (filter: BoardFilter, keys: ReadonlyMap<string, string>): st
   return 'all';
 };
 
-export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
+export function BoardView({ bridge, onMoveToParley }: {
+  bridge: ParleyBridge;
+  onMoveToParley?: ((projectPath: string) => void) | undefined;
+}): JSX.Element {
   const supported = useBoardStore(state => state.supported);
   const cardToOpen = useBoardStore(state => state.cardToOpen);
   const filter = useBoardStore(state => state.filter);
@@ -167,7 +170,7 @@ export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
         <button type="button" className="shrink-0 rounded-md px-2 py-1 text-sm hover:bg-accent" onClick={dictateIntoForm}>{S.board.dictate}</button>
         {single !== null && (
           <div className="ml-auto">
-            <ProjectMenu bridge={bridge} project={single} onOpenFile={path => { void bridge.app.openBacklog(path); }} />
+            <ProjectMenu bridge={bridge} project={single} onOpenFile={path => { void bridge.app.openBacklog(path); }} onMoveToParley={onMoveToParley} />
           </div>
         )}
       </div>

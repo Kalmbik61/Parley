@@ -106,8 +106,11 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
         const position = previous !== undefined && next !== undefined ? (previous.position + next.position) / 2
           : previous !== undefined ? previous.position + 1 : next !== undefined ? next.position - 1 : 0;
         store.preview(task.id, { column: to, position });
+        // Назначение, которое человек видел на карточке: если оно сменилось, хост откажет и ничего не остановит.
+        const { owner } = task.execution;
         await bridge.call('tasks.move', {
           projectId, commandId, taskId: task.id, version: task.version, toColumn: to, orderVersion, ...neighbours,
+          run: owner === null ? null : { id: owner.runId, owner: owner.ref },
           ...(decision.requires.length === 0 ? {} : { requires: decision.requires }),
           ...(decision.requires.includes('return-note') ? { note: note ?? '' } : {}),
         });

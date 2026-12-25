@@ -122,6 +122,8 @@ export function dispatchSession(row: DispatchView, map: WindowWorkMap | null) {
 interface AgentLive {
   needDetail?: string | null;
   category?: ProgressLine['category'] | null;
+  /** Карточка из базы задач. */
+  stored?: boolean;
 }
 
 const withDetail = (line: string, detail: string | null | undefined): string =>
@@ -159,7 +161,10 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       if (agent) return withDetail(strings.agentWaiting, live.needDetail);
       if (row.reason === 'silent' && row.detail === 'workspace-unreadable') return S.board.dispatch.waitsFor(S.board.dispatch.workUnreadable);
       return row.reason === 'silent' ? S.board.dispatch.noActivity : S.board.dispatch.waitsFor(reasonText(row));
-    case 'returning': return S.board.dispatch.failed(`${sentence(reasonText(row))} ${S.board.dispatch.returnFailed}`);
+    case 'returning':
+      // Карточку в базе хост держит, пока процесс не закроется, и освобождает сам.
+      if (live.stored === true) return row.reason === null ? S.board.dispatch.stopping : `${sentence(reasonText(row))} ${S.board.dispatch.stopping}`;
+      return S.board.dispatch.failed(`${sentence(reasonText(row))} ${S.board.dispatch.returnFailed}`);
     // Агент `own` сдал работу: хост собирает копию в ветку (задача 11.4); строку ветки показывает `BranchLine`.
     case 'capturing': return strings.capturing;
     case 'failed':

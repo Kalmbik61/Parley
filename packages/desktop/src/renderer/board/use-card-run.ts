@@ -49,7 +49,7 @@ export function useCardRun(bridge: BoardBridge, card: BoardCard, otherTarget: Ta
   const node = useRef<HTMLLIElement | null>(null);
   const category = useDispatchProgress(bridge, node, run?.ref ?? null, stamp);
   const now = useSecondTick(alive?.state === 'waiting' || (agent != null && alive?.state === 'running' && wait === null));
-  const line = dispatch === null ? '' : dispatchLine(dispatch, now, map, wait, { needDetail: run?.needDetail ?? null, category });
+  const line = dispatch === null ? '' : dispatchLine(dispatch, now, map, wait, { needDetail: run?.needDetail ?? null, category, stored: card.stored === true });
   const branch = ownResult(agentOutcome);
   // Живая запись `own` сессию не открывает: цель карточки видна, но не ведёт в сессию (Р10).
   const ownLive = isOwnLive(alive);

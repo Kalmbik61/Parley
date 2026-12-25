@@ -32,6 +32,13 @@ describe('createTaskActions', () => {
     expect(sent).toHaveBeenCalledWith(expect.objectContaining({ toColumn: 'in-progress', requires: ['return-note'], note: 'redo' }));
   });
 
+  it('перенос называет назначение, которое было на карточке', async () => {
+    const taken = makeTask(1, { column: 'in-progress', execution: { owner: { runId: 'run-1', ref: 'w-01/s-01', exclusive: true }, submitted: false, unaccepted: false, analysis: false } });
+    const { actions, sent } = await setup(taken);
+    expect(await actions.move(taken, 'backlog')).toBe(true);
+    expect(sent).toHaveBeenCalledWith(expect.objectContaining({ run: { id: 'run-1', owner: 'w-01/s-01' } }));
+  });
+
   it('отказ в вопросе ничего не пишет; Accept на карточке не переспрашивает', async () => {
     const { actions, sent, asked } = await setup(submitted, undefined, async () => null);
     expect(await actions.move(submitted, 'done')).toBe(false);
