@@ -56,8 +56,8 @@ export interface SchedulerDeps {
   };
   ready(schedule: AgentSchedule, mode: AgentMode): Promise<{ reason: PauseReason; text: HostText | string } | null>;
   readAgent(stem: string): Promise<ParsedAgent | null>;
-  /** Модель агента для этого провайдера (`agentModel` core); `null` — по умолчанию провайдера. */
-  inheritedModel(agent: ParleyAgent, provider: string): Promise<string | null>;
+  /** Модель запуска (`agentModel` core): выбор расписания или модель агента; `null` — по умолчанию провайдера. */
+  runModel(agent: ParleyAgent, provider: string, choice: string | null): Promise<string | null>;
   /** Семейство CLI провайдера; `null` — неизвестно. */
   family(provider: string): Promise<string | null>;
   limits: Pick<LimitsService, 'get'>;
@@ -341,7 +341,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     await lookupFamily(listed.provider);
     if (stopped) return;
     // Карточка берёт модель агента сама, в `delegate`; здесь — только для запуска Reads.
-    const model = agent?.mode === 'reads' ? listed.model ?? await deps.inheritedModel(agent, listed.provider) : null;
+    const model = agent?.mode === 'reads' ? await deps.runModel(agent, listed.provider, listed.model) : null;
     if (stopped) return;
 
     const admitted = admit(listed, agent, readiness?.reason ?? null, manual, starts.accepted !== accepted);

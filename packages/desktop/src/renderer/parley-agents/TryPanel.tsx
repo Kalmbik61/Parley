@@ -19,12 +19,14 @@ interface TryPanelProps {
   bridge: ParleyBridge;
   draft: TryDraft;
   provider: string | undefined;
+  /** Модель черновика; без неё — по умолчанию провайдера. */
+  model?: string | undefined;
   locked: boolean;
   valid: boolean;
   onOpenRun(runId: string): void;
 }
 
-export function TryPanel({ bridge, draft, provider, locked, valid, onOpenRun }: TryPanelProps): JSX.Element {
+export function TryPanel({ bridge, draft, provider, model, locked, valid, onOpenRun }: TryPanelProps): JSX.Element {
   const T = S.parleyAgents.tryPanel;
   const R = S.parleyAgents.runs;
   const id = useId();
@@ -48,7 +50,7 @@ export function TryPanel({ bridge, draft, provider, locked, valid, onOpenRun }: 
     setStarting(true);
     setError(null);
     try {
-      const result = await bridge.call('agents.runNow', { draft, projectPath: project, task, provider });
+      const result = await bridge.call('agents.runNow', { draft, projectPath: project, task, provider, ...(model === undefined ? {} : { model }) });
       if (result.kind !== 'run') { setError(R.form.failed); return; }
       setRunId(result.runId);
       // После первого чтения строку обновляет AgentsSync по agents.changed.

@@ -188,7 +188,7 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
 
   /**
    * Форма «Run now» агента: провайдер выбран явно, если `provider` (если хост его не допускает, клик по пункту упадёт с
-   * причиной); `model` — подпись пункта в списке моделей; задача введена.
+   * причиной); `model` — id модели; задача введена.
    */
   async function fillRunNow(window: Page, stem: string, agentName: string, options: { provider: boolean; model?: string; task?: string }): Promise<Locator> {
     await window.locator(`[data-agent="${stem}"]`).getByRole('button', { name: `Run: ${agentName}`, exact: true }).click();
@@ -204,9 +204,8 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
       await option.click();
     }
     if (options.model !== undefined) {
-      await form.getByRole('combobox', { name: 'Model' }).click();
-      await window.getByRole('option', { name: options.model, exact: true }).click();
-      await expect(form.getByRole('combobox', { name: 'Model' })).toHaveText(options.model);
+      await form.getByRole('combobox', { name: 'Model' }).fill(options.model);
+      await expect(form.getByRole('combobox', { name: 'Model' })).toHaveValue(options.model);
     }
     // Без задачи запустить нельзя.
     await expect(form.getByRole('button', { name: 'Run now', exact: true })).toBeDisabled();
@@ -412,7 +411,7 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
       const haiku = listed.providers.find((row) => row.id === 'claude')?.models?.find((model) => model.id === 'haiku');
       if (haiku === undefined) throw new Error('The host lists no haiku model for claude: refusing to run the live scenario on a bigger model');
 
-      const form = await fillRunNow(window, 'scout', 'Scout', { provider: true, model: haiku.label, task: LIVE_TASK });
+      const form = await fillRunNow(window, 'scout', 'Scout', { provider: true, model: haiku.id, task: LIVE_TASK });
       await form.getByRole('button', { name: 'Run now', exact: true }).click();
       await expect(form).toHaveCount(0, { timeout: 20_000 });
 
