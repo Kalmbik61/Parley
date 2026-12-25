@@ -10,9 +10,11 @@ import {
   readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setStallHours, setTaskLabels,
   taskFilesRoot, transferTask, updateLabel, updateTask, updateTaskItem, updateTaskView, updateTasks, withAttachments, workDb,
 } from '@parley/core';
-import type { GoalResult, NewTaskParts, TaskBulkResult, TaskCommand, TaskDocumentKind, TaskMoveSummary, TaskResult } from '@parley/core';
+import type { AttentionResult, DispatchReason, GoalResult, NewTaskParts, TaskBulkResult, TaskCommand, TaskDocumentKind, TaskMoveSummary, TaskResult } from '@parley/core';
 import type { ErrorCode, TaskErrorCode, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
 import { withTaskDocument, withTaskFiles } from '../backlog/task-attachments.js';
+import { requestLocale } from '../context.js';
+import { detailFor } from './board-dispatch.js';
 import { CARD_READS, writesTasks } from '../backlog/task-access.js';
 import type { TasksService } from '../backlog/tasks-service.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
@@ -108,6 +110,10 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     return { projectId, seq, goals: list.map((goal) => ({ ...goal,
       documents: goal.documents.map((document) => ({ ...document, kind: 'project' as const, missing: missingFile('project', root, document.path) })) })) };
   };
+  /** Причину остановки переводит хост; ключ каталога наружу не уходит. */
+  const needs = ({ projectId, seq, items }: AttentionResult, request: RequestInfo | undefined): TaskMethodResults['tasks.needs'] => ({ projectId, seq,
+    items: items.map(({ textKey, ...item }) => (item.kind !== 'stop' ? item : { ...item,
+      text: detailFor({ detail: item.text ?? '', detailText: textKey, reason: item.reason as DispatchReason | null }, request && requestLocale(request)) || null })) });
   const watch = (request: RequestInfo | undefined): { service: TasksService; request: RequestInfo } => {
     if (!service || !request) throw new HostError('internal', hostText('backlogWatchUnavailable'), { code: 'backlog-watch-unavailable' });
     return { service, request };
@@ -260,11 +266,11 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     'tasks.column.limit': async ({ projectId, commandId, column, limit, previous }) =>
       setColumnLimit(workDb(), command({ projectId, commandId }), column, { limit, previous }),
     'tasks.settings': async ({ projectId, commandId, stallHours, previous }) => setStallHours(workDb(), command({ projectId, commandId }), { stallHours, previous }),
-    'tasks.needs': async ({ projectId }) => readTransaction(workDb(), () => {
+    'tasks.needs': async ({ projectId }, request) => needs(readTransaction(workDb(), () => {
       storedProject(projectId);
       return readAttention(workDb(), projectId);
-    }),
-    'tasks.needs.snooze': async ({ projectId, commandId, ...what }) => snoozeAttention(workDb(), command({ projectId, commandId }), what),
+    }), request),
+    'tasks.needs.snooze': async ({ projectId, commandId, ...what }, request) => needs(await snoozeAttention(workDb(), command({ projectId, commandId }), what), request),
     'tasks.updates': async ({ projectId }) => readTransaction(workDb(), () => {
       storedProject(projectId);
       return readChanged(workDb(), projectId);

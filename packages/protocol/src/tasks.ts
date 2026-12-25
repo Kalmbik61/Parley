@@ -149,7 +149,7 @@ export const taskAttentionItem = z.strictObject({
 /** По одной неотложенной причине на задачу, в порядке строк, и все отложенные. */
 export const taskNeedsResult = z.strictObject({ projectId: id, seq, items: z.array(taskAttentionItem).max(2000) });
 /** «Изменилось»: по строке на задачу с её новыми чужими событиями, свежие выше. */
-export const taskUpdatesResult = z.strictObject({ projectId: id, seq, rows: z.array(z.strictObject({ taskId: id, number, title: text, events: z.array(taskEvent).max(20) })).max(100) });
+export const taskUpdatesResult = z.strictObject({ projectId: id, seq, rows: z.array(z.strictObject({ taskId: id, number, title: text, events: z.array(taskEvent).max(20) })).max(100), more: z.int().min(0) });
 /** Все цели проекта: так отвечают и чтение, и каждая правка. */
 export const taskGoalsResult = z.strictObject({ projectId: id, seq, goals: z.array(taskGoal).max(500) });
 

@@ -891,7 +891,7 @@ const en = {
       return: 'Return…', note: (number: string): string => `What to change in ${number}`, notePlaceholder: 'What has to change', sendBack: 'Return with this note',
       read: 'Read the findings', close: 'Close the task', noAccept: 'Nothing to accept: the code did not change.',
       newDate: 'New date', openSession: 'Open the session',
-      changed: 'Changed', nothingNew: 'Nothing new since you last looked.', open: 'Open', hide: 'Hide',
+      changed: 'Changed', nothingNew: 'Nothing new since you last looked.', more: (count: number): string => `and ${count} more`, open: 'Open', hide: 'Hide',
     },
     panel: {
       history: 'History', historyFailed: 'The history could not be read.', more: 'Show more', priority: 'Priority', none: 'None',
@@ -2066,7 +2066,7 @@ const ru = {
       return: 'Вернуть…', note: (number: string): string => `Что изменить в ${number}`, notePlaceholder: 'Что нужно изменить', sendBack: 'Вернуть с замечанием',
       read: 'Читать выводы', close: 'Закрыть задачу', noAccept: 'Принимать нечего: код не менялся.',
       newDate: 'Новый срок', openSession: 'Открыть сессию',
-      changed: 'Изменилось', nothingNew: 'С прошлого раза ничего нового.', open: 'Открыть', hide: 'Скрыть',
+      changed: 'Изменилось', nothingNew: 'С прошлого раза ничего нового.', more: (count: number): string => `и ещё ${count}`, open: 'Открыть', hide: 'Скрыть',
     },
     panel: {
       history: 'История', historyFailed: 'Не удалось прочитать историю.', more: 'Показать ещё', priority: 'Приоритет', none: 'Нет',

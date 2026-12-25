@@ -11,8 +11,10 @@ import { eventText } from './TaskHistory.js';
 
 export interface ChangedRow { taskId: string; number: string; title: string; events: readonly TaskEventView[] }
 
-export function Changed({ rows, who, onRead, onOpen, onHide, now = new Date() }: {
+export function Changed({ rows, more = 0, who, onRead, onOpen, onHide, now = new Date() }: {
   rows: readonly ChangedRow[];
+  /** Сколько задач с новым не поместилось. */
+  more?: number;
   /** Имя сессии или комнаты по адресу. */
   who?: (ref: string) => string;
   onRead(taskId: string, seq: number): void;
@@ -45,6 +47,7 @@ export function Changed({ rows, who, onRead, onOpen, onHide, now = new Date() }:
           </details>
         );
       })}
+      {more > 0 && <p className="m-0 text-xs text-muted-foreground">{N.more(more)}</p>}
     </section>
   );
 }

@@ -30,7 +30,7 @@ const WORDED: ReadonlySet<DispatchReason | null> = new Set<DispatchReason>(['sta
  * Причина на языке окна: по ключу записи. Записи до 12.10 ключа не имеют, и фразу Parley в них от чужой не отличить —
  * английскую строку русское окно не получает, у него остаётся общая фраза по коду.
  */
-function detailFor(row: DispatchRow, locale: AppLocale | undefined): string {
+export function detailFor(row: Pick<DispatchRow, 'detail' | 'detailText' | 'reason'>, locale: AppLocale | undefined): string {
   const text = storedHostText(row.detailText);
   if (text !== null) return text.in(locale).split('\n')[0]!.trim();
   return locale === 'ru' && WORDED.has(row.reason) ? '' : row.detail;

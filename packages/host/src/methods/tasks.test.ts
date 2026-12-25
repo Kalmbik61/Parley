@@ -329,6 +329,20 @@ describe('методы', () => {
     await vi.waitFor(() => expect(two.events).toContainEqual({ event: 'tasks.changed', data: { projectId: id, seq: after.seq } }));
   });
 
+  it('остановка в «Ждёт вас» приходит словами, а не ключом каталога', async () => {
+    const id = await stored();
+    const { call } = await window();
+    const { task } = await call('tasks.create', { ...command(id), title: 'Stopped' });
+    const at = '2026-12-26T10:00:00.000Z';
+    workDb().prepare("INSERT INTO task_runs (id, project_id, task_id, kind, initiator, round, generation, state, created_at) VALUES ('run-1', ?, ?, 'agent', 'human', 1, 1, 'open', ?)").run(id, task.id, at);
+    workDb().prepare(`INSERT INTO board_dispatch (id, card_project_path, work_project_path, card_id, work_id, trigger, target_json, provider, worktree, state, reason, detail_text, start_at, created_at, updated_at, task_run_id, waiting_since)
+      VALUES ('bd-1', ?, ?, ?, 'w-01', 'delegate', '{}', 'claude', 0, 'needs-you', 'silent', '{"key":"boardStartUnclear","values":{}}', ?, ?, ?, 'run-1', ?)`)
+      .run(project, project, task.number, at, at, at, at);
+    const { items } = taskNeedsResult.parse(await call('tasks.needs', { projectId: id }));
+    expect(items).toMatchObject([{ kind: 'stop', cause: `stop:bd-1:${at}:silent` }]);
+    expect(items[0]!.text).toMatch(/^[^{]+$/);
+  });
+
   it('страницы списка читаются на одной позиции журнала; изменение между ними требует нового чтения', async () => {
     const { call, send } = await window();
     const id = await stored();

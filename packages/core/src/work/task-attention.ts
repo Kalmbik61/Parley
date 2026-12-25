@@ -4,6 +4,7 @@
  * причина того же вида имеет другой ключ и видна сразу.
  */
 import type { DatabaseSync } from 'node:sqlite';
+import type { DispatchText } from './board-dispatch.js';
 import { sql } from './sql-statements.js';
 import { readTransaction } from './store.js';
 import { readTaskMoveStates, requireHuman, runTaskCommand, type TaskCommand } from './task-commands.js';
@@ -31,13 +32,15 @@ export interface AttentionItem {
   /** Код причины остановки. */
   reason: string | null;
   text: string | null;
+  /** Причина ключом каталога хоста: переводит её хост, `text` тогда не нужен. */
+  textKey: DispatchText | null;
   options: string[];
   dueDate: string | null;
   snoozedUntil: string | null;
 }
 export interface AttentionResult { projectId: string; seq: number; items: AttentionItem[] }
 
-type Cause = Pick<AttentionItem, 'cause' | 'kind'> & Partial<Pick<AttentionItem, 'at' | 'reason' | 'text' | 'options' | 'owner'>>;
+type Cause = Pick<AttentionItem, 'cause' | 'kind'> & Partial<Pick<AttentionItem, 'at' | 'reason' | 'text' | 'textKey' | 'options' | 'owner'>>;
 
 /**
  * Источники команды: вопросы, ожидания и предложения (`task_questions`, `flow_proposals`). Пока движок не подключён (8.1в),
@@ -45,19 +48,29 @@ type Cause = Pick<AttentionItem, 'cause' | 'kind'> & Partial<Pick<AttentionItem,
  */
 const teamCauses = (): Map<string, Cause[]> => new Map();
 
+function dispatchText(json: string | null): DispatchText | null {
+  if (json === null) return null;
+  try {
+    return JSON.parse(json) as DispatchText;
+  } catch {
+    return null;
+  }
+}
+
 /** Остановка обычного агента: его запись диспетчера просит человека или упала. Берётся только последний запуск задачи. */
 function stopCauses(db: DatabaseSync, projectId: string): Map<string, Cause> {
   const found = new Map<string, Cause>();
-  const rows = sql(db, `SELECT r.task_id, r.owner, d.id, d.reason, d.attempts, d.detail, d.detail_text, d.updated_at
+  const rows = sql(db, `SELECT r.task_id, r.owner, d.id, d.reason, d.detail, d.detail_text, d.waiting_since, d.updated_at
     FROM task_runs r JOIN board_dispatch d ON d.task_run_id = r.id
     WHERE r.project_id = ? AND d.state IN ('needs-you', 'failed')
       AND r.generation = (SELECT MAX(generation) FROM task_runs WHERE task_id = r.task_id)
     ORDER BY d.updated_at`).all(projectId);
   for (const row of rows) {
     const reason = row['reason'] as string | null;
+    const since = row['waiting_since'] as string | null;
     found.set(String(row['task_id']), {
-      cause: `stop:${String(row['id'])}:${Number(row['attempts'])}:${reason ?? ''}`, kind: 'stop', owner: row['owner'] as string | null,
-      at: String(row['updated_at']), reason, text: (row['detail_text'] as string | null) ?? (String(row['detail']) || null),
+      cause: `stop:${String(row['id'])}:${since ?? ''}:${reason ?? ''}`, kind: 'stop', owner: row['owner'] as string | null,
+      at: since ?? String(row['updated_at']), reason, text: String(row['detail']) || null, textKey: dispatchText(row['detail_text'] as string | null),
     });
   }
   return found;
@@ -105,7 +118,7 @@ export function readAttention(db: DatabaseSync, projectId: string, now = new Dat
         if (!asleep && shown) return [];
         shown ||= !asleep;
         return [{
-          at: null, reason: null, text: null, options: [], owner: null, ...cause, taskId: task.id, number: task.number, title: task.title,
+          at: null, reason: null, text: null, textKey: null, options: [], owner: null, ...cause, taskId: task.id, number: task.number, title: task.title,
           version: task.version, dueDate: task.dueDate, snoozedUntil: asleep ? until : null,
         }];
       });
@@ -155,32 +168,36 @@ const CHANGED_TASKS_MAX = 100;
 const CHANGED_EVENTS_MAX = 20;
 
 export interface ChangedTask { taskId: string; number: string; title: string; events: TaskEvent[] }
-export interface ChangedResult { projectId: string; seq: number; rows: ChangedTask[] }
+/** `more` — задач с новым, не поместившихся в ответ. */
+export interface ChangedResult { projectId: string; seq: number; rows: ChangedTask[]; more: number }
 
 /** Назначения и смены колонки после позиции чтения, по строке на задачу; свежие выше. Своих действий человека нет (Р2). */
 export function readChanged(db: DatabaseSync, projectId: string, now = new Date().toISOString()): ChangedResult {
   return readTransaction(db, () => {
     const { seq } = readTaskProject(db, projectId);
-    const rows = sql(db, `SELECT e.*, t.number, t.title FROM task_events e
+    // Обрезка — по задачам: одна шумная не вытесняет остальные.
+    const rows = sql(db, `SELECT * FROM (SELECT e.*, t.number, t.title,
+        ROW_NUMBER() OVER (PARTITION BY e.task_id ORDER BY e.seq DESC) AS nth, MAX(e.seq) OVER (PARTITION BY e.task_id) AS newest
+      FROM task_events e
       JOIN tasks t ON t.id = e.task_id AND t.project_id = e.project_id
       LEFT JOIN task_attention a ON a.task_id = e.task_id AND a.cause = ''
       WHERE e.project_id = ? AND e.actor <> 'human' AND t.archived_at IS NULL
         AND (e.kind = 'assigned' OR (e.from_column IS NOT NULL AND e.to_column IS NOT NULL AND e.from_column <> e.to_column))
-        AND ((a.read_seq IS NULL AND e.at > ?) OR e.seq > a.read_seq)
-      ORDER BY e.seq DESC LIMIT ?`).all(projectId, new Date(Date.parse(now) - UNREAD_WINDOW_MS).toISOString(), CHANGED_TASKS_MAX * CHANGED_EVENTS_MAX);
+        AND ((a.read_seq IS NULL AND e.at > ?) OR e.seq > a.read_seq))
+      WHERE nth <= ? ORDER BY newest DESC, seq`).all(projectId, new Date(Date.parse(now) - UNREAD_WINDOW_MS).toISOString(), CHANGED_EVENTS_MAX);
     const found = new Map<string, ChangedTask>();
+    const left = new Set<string>();
     for (const row of rows) {
       const taskId = String(row['task_id']);
       let task = found.get(taskId);
       if (!task) {
-        if (found.size === CHANGED_TASKS_MAX) continue;
+        if (found.size === CHANGED_TASKS_MAX) { left.add(taskId); continue; }
         task = { taskId, number: String(row['number']), title: String(row['title']), events: [] };
         found.set(taskId, task);
       }
-      // Читаем от свежих, отдаём по порядку.
-      if (task.events.length < CHANGED_EVENTS_MAX) task.events.unshift(eventOf(row));
+      task.events.push(eventOf(row));
     }
-    return { projectId, seq, rows: [...found.values()] };
+    return { projectId, seq, rows: [...found.values()], more: left.size };
   });
 }
 
