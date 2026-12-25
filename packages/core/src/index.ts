@@ -1234,18 +1234,19 @@ export type {
 } from './work/flow-store.js';
 export {
   FLOW_FAIL_LIMIT, FLOW_REWORK_LIMIT, FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition,
-  flowRunTransition, flowStuck, nextFlowLaunch, nextFlowStep,
+  flowRunTransition, flowStuck, nextFlowStep,
 } from './work/flow-rules.js';
 export type {
-  FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowQueueItem, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,
+  FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,
   FlowStep, FlowStepInput, FlowStuck,
 } from './work/flow-rules.js';
 export {
-  FlowCommandError, acceptFlow, answerFlow, askFlow, beginFlowProcess, beginFlowStage, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, flowAttemptListens,
+  FlowCommandError, acceptFlow, answerFlow, askFlow, beginFlowCapture, beginFlowProcess, beginFlowStage, flowReminded, keepFlowCopy, lastFlowCapture, openFlowRuns,
+  projectFlowAttempts, readFlowProcess, readFlowSteps, remindFlow, settleFlowStep, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, flowAttemptListens,
   finishFlowStage, finishFlowStop, interruptedFlowStarts, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
 } from './work/flow-commands.js';
 export type {
-  FlowAttemptFacts, FlowAttemptResult, FlowContinue, FlowEngineWait, FlowLaunch, FlowProcess, FlowProcessEffect, FlowProcessStep, FlowProposalResult, FlowReturnSeen, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,
+  FlowAttemptFacts, FlowAttemptResult, FlowCapture, FlowContinue, FlowPendingStep, FlowEngineWait, FlowLaunch, FlowProcess, FlowProcessEffect, FlowProcessStep, FlowProposalResult, FlowReturnSeen, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,
   FlowSubmitResult, FlowTaskResult,
 } from './work/flow-commands.js';
 export { FLOW_TARGET } from './work/flow-effects.js';

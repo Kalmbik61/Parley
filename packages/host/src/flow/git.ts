@@ -17,7 +17,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, r
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { STATE_DIRS, checkoutGitDir, type WorktreeInfo } from '@parley/core';
+import { BRANCH_PREFIX, STATE_DIRS, checkoutGitDir, type WorktreeInfo } from '@parley/core';
 
 export type FlowGitErrorCode = 'bad-input' | 'copy-replaced' | 'ref-taken';
 export class FlowGitError extends Error {
@@ -79,6 +79,18 @@ export async function readCommit(projectPath: string, name: string): Promise<str
     if ((error as { code?: unknown }).code === 1) return null;
     throw error;
   }
+}
+/** Ветки сессий Parley в проекте. */
+export const sessionBranches = async (projectPath: string): Promise<Set<string>> =>
+  new Set((await text(git(projectPath, ['for-each-ref', '--format=%(refname:short)', `refs/heads/${BRANCH_PREFIX}`]))).split('\n'));
+/** От чего пойдёт работа команды: HEAD и число файлов, которых в копии не будет. Строкой — почему нельзя. */
+export async function readProjectHead(projectPath: string): Promise<{ head: string; uncommitted: number } | 'no-git' | 'subfolder' | 'no-commit'> {
+  const top = await text(git(projectPath, ['rev-parse', '--show-toplevel'])).catch(() => null);
+  if (top === null || top === '') return 'no-git';
+  if (await realpath(top) !== await realpath(projectPath)) return 'subfolder';
+  const head = await readCommit(projectPath, 'HEAD');
+  if (head === null) return 'no-commit';
+  return { head, uncommitted: fields(await git(projectPath, ['status', '--porcelain', '-z', '--no-renames', '--', '.', ...STATE_EXCLUDES])).length };
 }
 const treeOf = (projectPath: string, commit: string): Promise<string> => text(git(projectPath, ['rev-parse', '--verify', '--end-of-options', `${commit}^{tree}`]));
 

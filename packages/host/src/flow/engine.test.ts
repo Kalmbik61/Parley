@@ -1,0 +1,527 @@
+/** Движок флоу (7.3г): настоящие база, git, карта и процессы-заглушки; обрыв хоста до и после каждой границы. */
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import {
+  answerFlow, askFlow, changeFlowCriteria, closeWorkDb, continueFlow, createTask, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempts, readFlowCriteria, readFlowProcess,
+  readFlowProposal, readFlowQuestions, readFlowRun, readFlowSteps, readMap, readTask, requestFlow, returnFlow, saveConfig, startFlow, stopFlow, submitFlow, workDb,
+  type FlowAttempt, type FlowRun, type FlowStage, type FlowStagePlan, type ParleyAgent, type SessionActivity, type TaskCommand,
+} from '@parley/core';
+import { refKey, type SessionRef } from '@parley/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ActivityService } from '../activity/activity-service.js';
+import type { HostContext } from '../context.js';
+import { createPtyManager, type PtyManager } from '../pty/pty-manager.js';
+import { createSessionsService, type SessionsService } from '../sessions/sessions-service.js';
+import type { WorksService } from '../works/works-service.js';
+import { createFlowEngine, type FlowEngine } from './engine.js';
+import { createFlowLaunches } from './launch.js';
+import { copyIsIdle } from './processes.js';
+import type { FlowAgentProblem } from './ready.js';
+
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+/** Где «умирает хост»: до или после вызова. После смерти ни запись, ни git больше не проходят. */
+const crash = vi.hoisted(() => ({ at: '', when: 'before', dead: false }));
+const mortal = vi.hoisted(() => (names: string[], module: Record<string, unknown>): Record<string, unknown> => ({
+  ...module,
+  ...Object.fromEntries(names.map((name) => [name, async (...args: unknown[]) => {
+    const die = (): never => { crash.dead = true; throw new Error('the host is dead'); };
+    if (crash.dead || (crash.at === name && crash.when === 'before')) die();
+    const result = await (module[name] as (...all: unknown[]) => unknown)(...args);
+    if (crash.dead || (crash.at === name && crash.when === 'after')) die();
+    return result;
+  }])),
+}));
+vi.mock('@parley/core', async (original) => mortal([
+  'createPendingSession', 'recordFlowAttempt', 'beginFlowProcess', 'recordFlowProcess', 'settleFlowStep', 'beginFlowStage', 'beginFlowCapture', 'finishFlowStage', 'publishFlow', 'finishFlowStop',
+], await original()));
+vi.mock('./git.js', async (original) => mortal(['claimCopy', 'takeSnapshot', 'moveFlowHead', 'issueBranch', 'removeFlowCopy'], await original()));
+
+const STUB = fileURLToPath(new URL('../../test/stub-agent.mjs', import.meta.url));
+let root = '';
+let project = '';
+let projectId = '';
+let key = 0;
+let pty: PtyManager;
+let sessions: SessionsService;
+let engine: FlowEngine;
+let live: Map<string, SessionActivity>;
+let listeners: Set<(ref: SessionRef) => void>;
+let sent: string[] = [];
+let launched: string[] = [];
+let logged: unknown[] = [];
+let problems: Record<string, FlowAgentProblem> = {};
+let slow: (() => Promise<unknown>) | null = null;
+
+const db = () => workDb();
+const command = (actor = 'human'): TaskCommand => ({ projectId, commandId: `c-${++key}`, actor, generation: 1 });
+const git = (...args: string[]): string => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-C', project, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const host = (): HostContext => ({
+  version: '0.0.0', startedAt: '', paths: { dir: '', socket: '', token: '', pid: '', log: '' }, log: { info: () => {}, warn: () => {}, error: () => {} },
+  clients: () => [], liveSessions: () => 0, broadcast: () => {}, onShutdown: () => {}, shutdown: async () => {}, busy: () => {}, hold: () => {},
+});
+const agent = (stem: string): ParleyAgent => ({ stem, id: `parley:${stem}`, name: stem, description: '', tools: [], instructions: `Work as ${stem}.`, mode: 'reads', color: 'blue', provider: 'claude', hash: stem }) as unknown as ParleyAgent;
+const still: SessionActivity = {
+  activity: 'idle', subagents: 0, tasks: [], waitingFor: null, heldByBackground: false, runningBackground: [], turnEndedAt: null, turnBoundaryAt: null, lastEventAt: null,
+  source: 'hooks', hooksMissing: false, need: null,
+} as unknown as SessionActivity;
+
+/** Хост поднимается на том же диске: в памяти у него ничего нет. */
+async function boot(): Promise<void> {
+  Object.assign(crash, { at: '', dead: false });
+  live = new Map();
+  listeners = new Set();
+  const activity = {
+    start: async () => {}, stop: async () => {}, markSeen: () => {}, logFile: () => null, onChange: (listener: (ref: SessionRef) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    get: (ref: SessionRef) => ({ activity: live.get(refKey(ref)) ?? (pty.get(ref) ? still : undefined) }),
+  } as unknown as ActivityService;
+  const works = { start: async () => {}, snapshot: () => ({ entries: [], branches: {} }), entry: () => undefined, firstReadDone: () => false, onChange: () => () => {}, stop: async () => {} } as unknown as WorksService;
+  const launches = createFlowLaunches(workDb);
+  pty = createPtyManager(host());
+  sessions = createSessionsService(host(), works, pty, activity, { flow: launches });
+  await launches.recover();
+  engine = createFlowEngine({
+    database: workDb, launches: { ...launches, prepare: async (...at) => { await slow?.(); return launches.prepare(...at); } }, pty, activity,
+    sessions: { ...sessions, launch: async (ref, ...rest) => { if (crash.dead) throw new Error('the host is dead'); launched.push(ref.sessionId); return sessions.launch(ref, ...rest); } },
+    send: async ({ text }) => { sent.push(text); return { inserted: true, submitted: true, reason: null }; },
+    ready: async (_project, { provider, model }) => problems[model ?? provider] ?? null,
+    readAgent: async (stem) => (stem === 'gone' ? null : { status: 'valid', agent: { ...agent(stem), model: stem } }),
+    listAgents: async () => ({ agents: [agent('dev')] }), lastReply: async () => 'I think it is done',
+    log: (line, data) => { logged.push([line, data]); }, tickMs: 60_000,
+  });
+  engine.start();
+  await engine.settled(project);
+}
+/** Хост умер: его процессы тоже. */
+async function reboot(): Promise<void> {
+  await engine.stop();
+  crash.dead = false;
+  crash.at = '';
+  await sessions.stopAll();
+  await boot();
+}
+
+const plan = (stage: FlowStage, extra: Partial<FlowStagePlan> = {}): FlowStagePlan => ({ stage, agent: stage, spares: [], why: '', namedByHuman: false, ...extra });
+const ALL = [plan('develop'), plan('test'), plan('review')];
+const runOf = (id: string): FlowRun => readFlowRun(db(), id)!;
+const attemptsOf = (id: string): FlowAttempt[] => readFlowAttempts(db(), runOf(id).taskId).filter(({ runId }) => runId === id);
+const last = (id: string): FlowAttempt => attemptsOf(id).at(-1)!;
+const refOf = ({ workId, sessionId }: FlowAttempt): SessionRef => ({ projectPath: project, workId: workId!, sessionId: sessionId! });
+const waitsOf = (id: string): string[] => runOf(id).waits.map(({ reason }) => reason);
+
+/** Карточка, которую команда уже разобрала, и её Start. */
+async function start(stages = ALL): Promise<string> {
+  const { task } = await createTask(db(), command(), { title: 'Blue button' });
+  const { launch, baseSha } = await engine.planParse(project, task.id, 'planner', { criteria: ['It is blue'], wishes: 'Be quick' });
+  await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
+  const parse = await running(() => readFlowAttempts(db(), task.id)[0]!);
+  await submitFlow(db(), command(`${parse.workId}/${parse.sessionId}`), {
+    taskId: task.id, attemptId: parse.id, criteriaVersion: parse.criteriaVersion, summary: 'Plan', artifacts: [],
+    output: { title: 'Blue button', route: 'change', criteria: [{ text: 'It is blue', author: 'human' }], stages },
+  });
+  await turn(parse);
+  await until(() => readFlowAttempts(db(), task.id)[0]!.state === 'finished');
+  const { run } = await startFlow(db(), command(), { taskId: task.id, version: readTask(db(), projectId, task.id)!.version }, { proposalVersion: readFlowProposal(db(), task.id)!.version, headSha: baseSha });
+  return run.id;
+}
+async function until(done: () => boolean, ms = 5_000): Promise<void> {
+  for (const end = Date.now() + ms; ; await sleep(10)) {
+    await engine.settled(project);
+    if (done()) return;
+    if (Date.now() > end) throw new Error(`Timed out. ${JSON.stringify([db().prepare('SELECT stage, state, reason FROM task_attempts ORDER BY created_at').all(), readFlowSteps(db(), projectId).map(({ key: step, begun }) => [step, begun]), launched, logged.slice(-3)])}`);
+  }
+}
+/** Ждёт, пока у попытки появится живой процесс. */
+async function running(read: () => FlowAttempt): Promise<FlowAttempt> {
+  await until(() => read()?.state === 'running' && pty.get(refOf(read())) !== undefined);
+  return read();
+}
+async function signal(attempt: FlowAttempt, change: Partial<SessionActivity>): Promise<void> {
+  const ref = refOf(attempt);
+  live.set(refKey(ref), { ...still, ...live.get(refKey(ref)), ...change });
+  for (const listener of listeners) listener(ref);
+  await engine.settled(project);
+}
+/** Агент закончил ход. */
+async function turn(attempt: FlowAttempt, change: Partial<SessionActivity> = {}): Promise<void> {
+  await sleep(5);
+  const at = new Date().toISOString();
+  await signal(attempt, { activity: 'idle', turnEndedAt: at, turnBoundaryAt: at, need: null, ...change });
+}
+async function handIn(attempt: FlowAttempt, verdict: 'pass' | 'fail' = 'pass'): Promise<void> {
+  const { taskId, id, stage, criteriaVersion } = attempt;
+  const criterionId = readFlowCriteria(db(), taskId).find(({ removedAt }) => removedAt === null)!.id;
+  if (stage === 'develop') await writeFile(path.join(attempt.copyPath!, 'b.txt'), `blue ${attempt.number}\n`);
+  await submitFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), {
+    taskId, attemptId: id, criteriaVersion, summary: 'Done', artifacts: [],
+    ...(stage === 'test' ? { checks: [verdict === 'pass' ? { criterionId, verdict, evidence: 'Seen' } : { criterionId, verdict, expected: 'blue', actual: 'red' }] } : {}),
+    ...(stage === 'review' ? { output: { verdict: 'approved', notes: [] } } : {}),
+  });
+}
+async function finish(attempt: FlowAttempt, verdict?: 'pass' | 'fail'): Promise<void> {
+  await handIn(attempt, verdict);
+  await turn(attempt);
+}
+const stageOf = async (runId: string, stage: FlowStage, number = 1): Promise<FlowAttempt> => running(() => attemptsOf(runId).find((one) => one.stage === stage && one.number === number)!);
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-flow-engine-')));
+  project = path.join(root, 'project');
+  [sent, launched, logged, problems, slow] = [[], [], [], {}, null];
+  for (const [name, value] of Object.entries({ HOME: root, PARLEY_HOME: path.join(root, 'home'), PARLEY_CLAUDE_BIN: STUB, PARLEY_SKILL_NAVIGATOR: '0', CLAUDE_CONFIG_DIR: undefined })) vi.stubEnv(name, value);
+  execFileSync('git', ['init', '-q', '-b', 'main', project]);
+  await writeFile(path.join(project, 'a.txt'), 'a\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+  // Правила команды Parley кладёт в проект сам.
+  await writeFile(path.join(project, '.git', 'info', 'exclude'), 'PARLEY.md\n');
+  projectId = (await openTaskProject(db(), project)).id;
+  db().prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(projectId);
+  await saveConfig({ worktreeRoot: path.join(root, 'копии') });
+  await grantTrust(project, 'window');
+  await boot();
+});
+afterEach(async () => {
+  await engine.stop();
+  Object.assign(crash, { at: '', dead: false });
+  await sessions.stopAll();
+  closeWorkDb();
+  vi.unstubAllEnvs();
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+describe('путь задачи', () => {
+  it('разбор, разработка, тесты и ревью доводят до ветки; каждый этап в своей копии, мусор проверки в результат не попал, копии убраны', async () => {
+    const runId = await start();
+    const develop = await stageOf(runId, 'develop');
+    expect(develop.brief).toContain('Work as develop.');
+    await finish(develop);
+    const test = await stageOf(runId, 'test');
+    expect(readFileSync(path.join(test.copyPath!, 'b.txt'), 'utf8')).toBe('blue 1\n');
+    await writeFile(path.join(test.copyPath!, 'junk.txt'), 'junk');
+    await finish(test);
+    await finish(await stageOf(runId, 'review'));
+    await until(() => runOf(runId).state === 'review');
+    const run = runOf(runId);
+    expect(git('show', `${run.branch}:b.txt`)).toBe('blue 1');
+    expect(git('ls-tree', '--name-only', run.branch!)).toBe('a.txt\nb.txt');
+    expect(git('rev-parse', run.branch!)).toBe(run.branchSha);
+    expect(attemptsOf(runId).map(({ stage, state }) => [stage, state])).toEqual([['develop', 'finished'], ['test', 'finished'], ['review', 'finished']]);
+    expect(attemptsOf(runId).filter(({ copyPath }) => existsSync(copyPath!))).toEqual([]);
+    expect(readFlowSteps(db(), projectId)).toEqual([]);
+    expect(git('status', '--porcelain')).toBe('');
+  });
+
+  it('провал возвращает разработчика с тем, что увидел тестировщик; Return — с замечанием человека', async () => {
+    const runId = await start([plan('develop'), plan('test')]);
+    await finish(await stageOf(runId, 'develop'));
+    await finish(await stageOf(runId, 'test'), 'fail');
+    const again = await stageOf(runId, 'develop', 2);
+    expect(again.input?.remarks).toEqual(['It is blue: expected blue, got red']);
+    await finish(again);
+    await finish(await stageOf(runId, 'test', 2));
+    await until(() => runOf(runId).state === 'review');
+    const run = runOf(runId);
+    const task = readTask(db(), projectId, run.taskId)!;
+    await returnFlow(db(), command(), { taskId: task.id, runId, codeSha: run.branchSha!, criteriaVersion: task.criteriaVersion, version: task.version, column: task.column }, 'Make it darker');
+    engine.wake(project);
+    await until(() => last(runId).round === 2 && last(runId).state === 'running');
+    expect([last(runId).input, last(runId).brief.includes('Make it darker')]).toEqual([null, true]);
+  });
+
+  it('агент не готов: берётся запасной, а названного человеком не заменяют', async () => {
+    problems = { develop: { reason: 'setup', text: 'Sign in first' } };
+    const spare = await start([plan('develop', { spares: ['gone', 'other'] })]);
+    expect((await stageOf(spare, 'develop')).agent).toBe('other');
+    const named = await start([plan('develop', { spares: ['other'], namedByHuman: true })]);
+    await until(() => runOf(named).state === 'waiting');
+    expect(runOf(named).waits).toEqual([{ reason: 'setup', stage: 'develop', agent: 'develop', detail: 'Sign in first' }]);
+    expect(await engine.startCheck(project, [plan('develop', { namedByHuman: true }), plan('test')])).toMatchObject({ uncommitted: 0, problems: [{ stage: 'develop', text: 'Sign in first' }] });
+  });
+});
+
+describe('обрыв хоста', () => {
+  const BORDERS = ['createPendingSession', 'recordFlowAttempt', 'claimCopy', 'beginFlowProcess', 'recordFlowProcess', 'beginFlowStage', 'beginFlowCapture', 'takeSnapshot', 'moveFlowHead', 'settleFlowStep', 'finishFlowStage', 'removeFlowCopy', 'issueBranch', 'publishFlow'];
+  it.each(BORDERS.flatMap((at) => [[at, 'before'], [at, 'after']]).filter((border) => border.join() !== 'claimCopy,before'))('%s, %s: второй попытки и второй проверки нет, работа цела', async (at, when) => {
+    const runId = await start([plan('develop'), plan('test')]);
+    Object.assign(crash, { at, when });
+    engine.wake(project);
+    let died = 0;
+    for (const end = Date.now() + 30_000; crash.dead || runOf(runId).state !== 'review';) {
+      if (Date.now() > end) throw new Error(`Stuck: ${JSON.stringify([runOf(runId).waits, attemptsOf(runId).map(({ stage, state, reason }) => [stage, state, reason]), logged.slice(-2)])}`);
+      await engine.settled(project);
+      if (crash.dead) { died += 1; await reboot(); continue; }
+      const run = runOf(runId);
+      const attempt = last(runId);
+      if (run.state === 'paused' && run.waitReason === 'interrupted') await continueFlow(db(), command(), { taskId: run.taskId, kind: 'continue', reason: 'interrupted', attemptId: attempt.id });
+      else if (run.state === 'waiting') throw new Error(`Waits for ${JSON.stringify(run.waits)}`);
+      else if (attempt?.state === 'running' && pty.get(refOf(attempt))) await finish(attempt);
+      else await sleep(10);
+      engine.wake(project);
+    }
+    await engine.settled(project);
+    expect(died).toBe(1);
+    const run = runOf(runId);
+    expect(attemptsOf(runId).map(({ stage, state, number }) => [stage, state, number])).toEqual([['develop', 'finished', 1], ['test', 'finished', 1]]);
+    expect(git('show', `${run.branch}:b.txt`)).toBe('blue 1');
+    expect(git('for-each-ref', '--format=%(refname:short)', 'refs/heads/flow')).toBe(run.branch);
+    // Повторно поднимают только после доказанного конца прежнего процесса, и той же сессией.
+    expect(new Set(launched).size).toBe(3);
+    const { workId } = attemptsOf(runId)[0]!;
+    expect((await readMap(project, workId!)).sessions).toHaveLength(3);
+    await reboot();
+    expect(attemptsOf(runId).filter(({ copyPath }) => existsSync(copyPath!))).toEqual([]);
+    expect(git('for-each-ref', '--format=%(refname:short)', 'refs/heads/parley')).toBe('');
+    expect(readFlowSteps(db(), projectId)).toEqual([]);
+  });
+
+  it('копию создали, а пометить не успели: чужой её считаем и мы, агента в ней не запускаем, человек продолжает новой попыткой', async () => {
+    const runId = await start([plan('develop')]);
+    Object.assign(crash, { at: 'claimCopy', when: 'before' });
+    engine.wake(project);
+    await until(() => crash.dead);
+    await reboot();
+    await until(() => runOf(runId).state === 'waiting');
+    expect(waitsOf(runId)).toEqual(['setup']);
+    expect(readFlowProcess(db(), last(runId))).toEqual({ process: null, lost: false });
+    expect([last(runId).state, last(runId).reason, existsSync(last(runId).copyPath!)]).toEqual(['refused', 'copy kept: replaced', true]);
+    await continueFlow(db(), command(), { taskId: last(runId).taskId, kind: 'continue', reason: 'setup', attemptId: null });
+    engine.wake(project);
+    await finish(await stageOf(runId, 'develop', 2));
+    await until(() => runOf(runId).state === 'review');
+  });
+
+  it.each([['takeSnapshot', 'after'], ['moveFlowHead', 'after'], ['finishFlowStop', 'after'], ['finishFlowStop', 'before']])('Stop вокруг границы %s (%s): работа сохранена, следующий этап не начат', async (at, when) => {
+    const runId = await start();
+    const attempt = await stageOf(runId, 'develop');
+    Object.assign(crash, { at, when });
+    if (at.startsWith('finish')) await writeFile(path.join(attempt.copyPath!, 'b.txt'), 'half\n');
+    else {
+      await finish(attempt);
+      expect(crash.dead).toBe(true);
+      await engine.stop();
+      crash.dead = false;
+    }
+    await stopFlow(db(), command(), runId, 'backlog');
+    engine.wake(project);
+    await engine.settled(project);
+    await reboot();
+    await until(() => runOf(runId).releasedAt !== null);
+    expect(attemptsOf(runId).map(({ stage, state }) => [stage, state])).toEqual([['develop', 'cancelled']]);
+    expect(git('show', `refs/parley/flow/${runId}/${attempt.id}/1:b.txt`)).toBe(at.startsWith('finish') ? 'half' : 'blue 1');
+    expect(readTask(db(), projectId, runOf(runId).taskId)!.column).toBe('backlog');
+    expect(readFlowSteps(db(), projectId)).toEqual([]);
+    expect(existsSync(attempt.copyPath!)).toBe(false);
+  });
+
+  it('между квитанцией и концом хода: ждём конца того же хода, а погибший процесс её не отменяет', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await turn(attempt, { activity: 'working', turnEndedAt: null });
+    const early = new Date().toISOString();
+    await handIn(attempt);
+    // Конец прежнего хода, пришедший после сдачи.
+    await signal(attempt, { turnEndedAt: early });
+    expect(last(runId).state).toBe('submitted');
+    expect(pty.get(refOf(attempt))).toBeDefined();
+    await reboot();
+    await until(() => runOf(runId).state === 'review');
+    expect(git('show', `${runOf(runId).branch}:b.txt`)).toBe('blue 1');
+  });
+
+  it('две готовые задачи идут в порядке Start при медленной подготовке первой и после перезапуска', async () => {
+    let open = (): void => {};
+    const [first, second] = [await start([plan('develop')]), await start([plan('develop')])];
+    await engine.stop();
+    await sessions.stopAll();
+    // Обе ждут запуска: у второй шаг записан раньше.
+    db().exec("DELETE FROM task_outbox WHERE state = 'pending'");
+    db().prepare("DELETE FROM task_attempts WHERE stage = 'develop'").run();
+    launched = [];
+    slow = () => new Promise<void>((resolve) => { open = resolve; });
+    void boot();
+    await vi.waitFor(() => expect(attemptsOf(second)).toHaveLength(1));
+    await sleep(100);
+    expect(launched).toEqual([]);
+    slow = null;
+    open();
+    await until(() => last(second).state === 'running');
+    expect(launched).toEqual([last(first).sessionId, last(second).sessionId]);
+  });
+});
+
+describe('конец хода', () => {
+  it('без сдачи: одна просьба, потом остановка со снимком и последней репликой; «Ask again» поднимает ту же сессию', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await writeFile(path.join(attempt.copyPath!, 'b.txt'), 'half\n');
+    await turn(attempt);
+    await until(() => sent.length === 1);
+    expect(sent[0]).toContain('Call task_submit now');
+    // Конец хода, который был до просьбы, её не закрывает.
+    await engine.settled(project);
+    expect(last(runId).state).toBe('running');
+    await turn(attempt);
+    await until(() => runOf(runId).state === 'waiting');
+    expect(runOf(runId).waits).toEqual([{ reason: 'not-submitted', attemptId: attempt.id, lastReply: 'I think it is done' }]);
+    expect(pty.get(refOf(attempt))).toBeUndefined();
+    expect(git('show', `refs/parley/flow/${runId}/${attempt.id}/1:b.txt`)).toBe('half');
+    expect(runOf(runId).headSha).toBe(git('rev-parse', 'HEAD'));
+    await continueFlow(db(), command(), { taskId: attempt.taskId, kind: 'ask-again', reason: 'not-submitted', attemptId: attempt.id });
+    engine.wake(project);
+    const same = await stageOf(runId, 'develop');
+    expect(same.sessionId).toBe(attempt.sessionId);
+    await finish(same);
+    await until(() => runOf(runId).state === 'review');
+    expect(sent).toHaveLength(1);
+  });
+
+  it('фоновая работа и открытый вопрос ход не кончают; ответ уходит той же сессии один раз', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await turn(attempt, { runningBackground: ['shell'] });
+    const { questionId } = await askFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), { taskId: attempt.taskId, attemptId: attempt.id, text: 'Which blue?' });
+    await turn(attempt, { runningBackground: [] });
+    expect([sent, runOf(runId).state, readFlowQuestions(db(), attempt.taskId)[0]!.state]).toEqual([[], 'waiting', 'open']);
+    await answerFlow(db(), command(), attempt.taskId, questionId, 'Navy');
+    engine.wake(project);
+    await until(() => sent.length === 1);
+    expect(sent[0]).toContain('Navy');
+    await engine.settled(project);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('ошибка вендора останавливает этап с её текстом, движок сам не повторяет', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await turn(attempt, { failure: { since: new Date().toISOString(), error: 'server_error', text: 'Overloaded', turnId: null } });
+    await until(() => runOf(runId).state === 'paused');
+    expect([runOf(runId).waitReason, last(runId).reason, sent, launched.length]).toEqual(['interrupted', 'Overloaded', [], 2]);
+    expect(pty.get(refOf(attempt))).toBeUndefined();
+    // Ошибка прошлого хода видна и после продолжения, но новый ход ею не кончается.
+    await continueFlow(db(), command(), { taskId: attempt.taskId, kind: 'continue', reason: 'interrupted', attemptId: attempt.id });
+    engine.wake(project);
+    await stageOf(runId, 'develop');
+    await signal(attempt, {});
+    expect([runOf(runId).state, last(runId).state, launched.length]).toEqual(['working', 'running', 3]);
+  });
+
+  it('лимит и запрос разрешения ждут, не закрывая сессию, и проходят сами; разбор ждёт так же', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    const need = (kind: 'limit' | 'approval') => ({ kind, since: new Date().toISOString(), detail: null, resetsAt: kind === 'limit' ? '2027-01-01T00:00:00.000Z' : null, window: null, account: null });
+    await turn(attempt, { need: need('limit') });
+    expect(runOf(runId).waits).toEqual([{ reason: 'limit', attemptId: attempt.id, resetAt: '2027-01-01T00:00:00.000Z' }]);
+    await signal(attempt, { activity: 'blocked', turnEndedAt: null, need: need('approval') });
+    expect(waitsOf(runId)).toEqual(['permission']);
+    await signal(attempt, { activity: 'working', need: null });
+    expect([runOf(runId).state, waitsOf(runId), pty.get(refOf(attempt)) !== undefined]).toEqual(['working', [], true]);
+
+    const { task } = await createTask(db(), command(), { title: 'Second' });
+    const { launch, baseSha } = await engine.planParse(project, task.id, null);
+    await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
+    engine.wake(project);
+    const parse = await running(() => readFlowAttempts(db(), task.id)[0]!);
+    await signal(parse, { activity: 'blocked', need: need('approval') });
+    expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: 'permission' });
+    await signal(parse, { activity: 'working', need: null });
+    expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: null });
+  });
+
+  it('старый вызов MCP не доказывает, что задание получено; начало хода — доказывает', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    const old = new Date(Date.now() - 60_000).toISOString();
+    await signal(attempt, { lastEventAt: new Date().toISOString(), turnBoundaryAt: old, turnEndedAt: old });
+    expect(readFlowSteps(db(), projectId).map(({ effect }) => effect.kind)).toEqual(['launch']);
+    expect([last(runId).state, sent]).toEqual(['running', []]);
+    await signal(attempt, { activity: 'working', turnEndedAt: null, turnBoundaryAt: new Date().toISOString() });
+    expect(readFlowSteps(db(), projectId)).toEqual([]);
+  });
+
+  it('новые условия останавливают идущую проверку и начинают её заново', async () => {
+    const runId = await start([plan('develop'), plan('test')]);
+    await finish(await stageOf(runId, 'develop'));
+    const test = await stageOf(runId, 'test');
+    await changeFlowCriteria(db(), command(), { taskId: test.taskId, version: readTask(db(), projectId, test.taskId)!.version }, [{ text: 'It is navy' }]);
+    engine.wake(project);
+    const again = await stageOf(runId, 'test', 2);
+    expect(attemptsOf(runId)[1]!.state).toBe('cancelled');
+    expect(pty.get(refOf(test))).toBeUndefined();
+    expect(again.brief).toContain('It is navy');
+  });
+});
+
+describe('процессы', () => {
+  it('помощник, о котором вендор не сообщил, завершён вместе с группой до снимка', async () => {
+    const runId = await start([plan('develop')]);
+    const bin = path.join(root, 'helper-agent.mjs');
+    writeFileSync(bin, `#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const helper = spawn(process.execPath, ['-e', "process.on('SIGHUP', () => {}); process.on('SIGTERM', () => {}); let n = 0; setInterval(() => require('fs').writeFileSync('helper.txt', String(++n)), 20)"], { stdio: 'ignore' });
+writeFileSync(${JSON.stringify(path.join(root, 'helper.pid'))}, String(helper.pid));
+process.stdin.resume();
+`, { mode: 0o755 });
+    // Этап продолжают уже этим агентом.
+    vi.stubEnv('PARLEY_CLAUDE_BIN', bin);
+    const first = await stageOf(runId, 'develop');
+    await engine.stopProcess(project, first.id);
+    expect(last(runId).state).toBe('interrupted');
+    await continueFlow(db(), command(), { taskId: first.taskId, kind: 'continue', reason: 'interrupted', attemptId: first.id });
+    engine.wake(project);
+    const attempt = await stageOf(runId, 'develop');
+    await until(() => existsSync(path.join(attempt.copyPath!, 'helper.txt')));
+    const pid = Number(await readFile(path.join(root, 'helper.pid'), 'utf8'));
+    expect(isAlive(pid)).toBe(true);
+    await finish(attempt);
+    await until(() => runOf(runId).state === 'review');
+    expect(isAlive(pid)).toBe(false);
+    expect(Number(git('show', `${runOf(runId).branch}:helper.txt`))).toBeGreaterThan(0);
+  });
+
+  it('процесс пережил хост: исход неизвестен, пока человек не остановит его; второго старта нет', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await engine.stop();
+    await sessions.stopAll();
+    // Вместо погибшего агента в записи стоит процесс, который хосту больше не принадлежит.
+    const survivor = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    try {
+      const process = { pid: survivor.pid!, startedAtProcess: await processStartedAt(survivor.pid!) };
+      db().prepare("UPDATE task_outbox SET receipt_json = ? WHERE effect_key = ?").run(JSON.stringify(process), `flow:${attempt.id}:launch:1`);
+      launched = [];
+      await boot();
+      expect([runOf(runId).waitReason, last(runId).state, launched, isAlive(survivor.pid!)]).toEqual(['unknown', 'unknown', [], true]);
+      expect(readFlowProcess(db(), attempt).process).toEqual(process);
+      await engine.stopProcess(project, attempt.id);
+      expect([runOf(runId).waitReason, last(runId).state]).toEqual(['interrupted', 'interrupted']);
+    } finally {
+      survivor.kill('SIGKILL');
+    }
+  });
+
+  it('кто работает в копии, видно и по пути с кириллицей', async () => {
+    const dir = path.join(root, 'копия');
+    execFileSync('mkdir', ['-p', path.join(dir, 'sub')]);
+    expect(await copyIsIdle(dir)).toBe(true);
+    const inside = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: path.join(dir, 'sub'), stdio: 'ignore' });
+    try { await vi.waitFor(async () => expect(await copyIsIdle(dir)).toBe(false)); } finally { inside.kill('SIGKILL'); }
+  });
+});
+
+it('без git, коммита и переезда в базу команда недоступна, и причина названа', async () => {
+  const reason = async (): Promise<string> => { const { headSha, problems: [problem] } = await engine.startCheck(project, []); return `${headSha}${(problem!.text as { english: string }).english}`; };
+  db().prepare("UPDATE task_projects SET mode = 'files' WHERE id = ?").run(projectId);
+  expect(await reason()).toContain('database');
+  db().prepare("UPDATE task_projects SET mode = 'db' WHERE id = ?").run(projectId);
+  await rm(path.join(project, '.git'), { recursive: true });
+  expect(await reason()).toContain('git repository');
+  git('init', '-q');
+  expect(await reason()).toContain('one commit');
+});
