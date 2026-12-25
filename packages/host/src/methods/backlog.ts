@@ -7,18 +7,19 @@ import {
   updateBacklogItem, removeBacklogItem, dbTaskProject, readTaskBacklog, workDb,
 } from '@parley/core';
 import type { SharedDiagnostic, TaskProject } from '@parley/core';
-import { FLOW_TASKS_FEATURE, BACKLOG_SNAPSHOT_MAX_BYTES, backlogMethodSchemas, backlogSnapshot } from '@parley/protocol';
+import { BACKLOG_SNAPSHOT_MAX_BYTES, backlogMethodSchemas, backlogSnapshot } from '@parley/protocol';
 import type { BacklogAuthor, BacklogMethodName, BacklogMethodParams, BacklogMethodResults, BacklogSnapshot } from '@parley/protocol';
 import type { RequestInfo } from '../context.js';
 import type { BacklogService } from '../backlog/backlog-service.js';
 import { HostError } from '../errors.js';
+import { storedProject } from '../backlog/task-access.js';
 import { knownMap, takeCard } from '../backlog/take-card.js';
 import { taskHostError } from './tasks.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 
 export type BacklogHandlers = { [M in BacklogMethodName]: (params: BacklogMethodParams<M>, request?: RequestInfo) => Promise<BacklogMethodResults[M]> };
 
-function safeError(error: unknown): HostError {
+export function safeError(error: unknown): HostError {
   if (error instanceof HostError) return error;
   if (error instanceof TaskStoreError) return taskHostError(error);
   const code = error instanceof SharedStateError ? error.code : 'backlog-operation-failed';
@@ -113,15 +114,6 @@ export async function readBacklogSnapshot(projectPath: string, diagnostics: Shar
   throw new SharedStateError('backlog-conflict');
 }
 
-/**
- * Проект, чьи карточки в базе; null — в файлах. Окну, которое не заявило `flowTasksV1`, он открыт только на чтение: взятие
- * и предложения отклоняются здесь, прочие прежние изменения — в самих функциях записи файлов, тоже `backlog-moved`.
- */
-async function storedProject(projectPath: string, request: RequestInfo | undefined): Promise<TaskProject | null> {
-  const project = dbTaskProject(workDb(), (await sharedProjectPaths(projectPath)).context.projectPath);
-  if (project && !request?.client.features.has(FLOW_TASKS_FEATURE)) throw new SharedStateError('backlog-moved');
-  return project;
-}
 const commandOf = (project: TaskProject) => ({ projectId: project.id, commandId: randomUUID(), actor: TASK_HUMAN, generation: project.generation });
 
 async function take({ version, ...params }: BacklogMethodParams<'backlog.take'>, request: RequestInfo | undefined): Promise<SharedDiagnostic[]> {

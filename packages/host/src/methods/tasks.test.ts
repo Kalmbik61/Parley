@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import type { Server } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FLOW_TASKS_FEATURE, taskGetResult, taskHistoryResult, taskListResult } from '@parley/protocol';
+import { FLOW_TASKS_FEATURE, METHODS, taskGetResult, taskHistoryResult, taskListResult } from '@parley/protocol';
 import type { TaskMethodResults } from '@parley/protocol';
 import { addBacklogItem, addSession, closeWorkDb, createWork, openTaskProject, sharedProjectPaths, suggestBacklog, updateMap, workDb } from '@parley/core';
 import { connectRaw, hello, waitConnected } from '../../test/helpers.js';
@@ -160,6 +160,37 @@ describe('методы', () => {
     do { const answer: TaskMethodResults['tasks.history'] = await call('tasks.history', { projectId: id, after }); events.push(...answer.events); after = answer.nextAfter; } while (after !== null);
     expect(events.map((row) => row.seq)).toEqual(Array.from({ length: 41 }, (_, index) => index + 1));
   }, 20_000);
+});
+
+it('ни один записывающий метод задач не проходит без признака или без запроса; новый метод закрыт сразу', async () => {
+  const id = await stored();
+  const { call } = await window();
+  const { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const otherId = await stored(other);
+  const before = await call('tasks.list', { projectPath: project });
+  const change = { projectId: id, taskId: task.id, version: 1 };
+  const params: Record<string, object> = {
+    'tasks.create': { projectId: id, title: 'Late' }, 'tasks.update': { ...change, patch: { title: 'Late' } }, 'tasks.remove': change,
+    'tasks.transfer': { ...change, toProjectId: otherId },
+  };
+  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe'];
+  const writers = Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !reads.includes(name));
+  // Появился новый пишущий метод — здесь нужен его ввод.
+  expect(writers.sort()).toEqual(Object.keys(params).sort());
+  const old = await window([]);
+  const handlers = createTaskHandlers(services.tasks) as unknown as Record<string, (params: object, request?: unknown) => Promise<unknown>>;
+  const denied = { code: 'bad_request', data: { code: 'task-forbidden' } };
+  for (const name of writers) {
+    const input = { ...params[name], commandId: `denied-${name}` };
+    expect((await old.send(name, input)).error, name).toMatchObject(denied);
+    await expect(handlers[name]!(input), name).rejects.toMatchObject(denied);
+    await expect(handlers[name]!(input, { client: { features: new Set() } }), name).rejects.toMatchObject(denied);
+  }
+  expect(await call('tasks.list', { projectPath: project })).toEqual(before);
+  expect((await call('tasks.list', { projectPath: other })).tasks).toEqual([]);
+  expect((await old.call('tasks.list', { projectPath: project })).tasks).toHaveLength(1);
 });
 
 describe('подписки', () => {
