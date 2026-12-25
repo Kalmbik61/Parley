@@ -2,7 +2,7 @@
  * «Сделано по дням» (8.3г): состав и сделанное — линии по журналу, пунктир — ровный темп той же функцией `cyclePace`,
  * что и число на странице. Ось — плановые даты. Цифры повторены таблицей; у графика есть подпись для чтения с экрана.
  */
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { cyclePace, daysBetween } from '@parley/core/task-metrics';
 import { displayCalendarDay, displayLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
@@ -10,7 +10,8 @@ import { Chevron, SUMMARY } from './disclosure.js';
 
 export interface CyclePointView { day: string; scope: number; done: number }
 
-const W = 640;
+/** Ширина до измерения; дальше — настоящая, в пикселях, чтобы подписи не росли вместе с окном. */
+const DEFAULT_W = 640;
 const H = 200;
 const LEFT = 30;
 const BOTTOM = 24;
@@ -29,6 +30,15 @@ export function CycleChart({ startDate, endDate, total, points, lastLabel }: {
 }): JSX.Element | null {
   const C = S.flow.cycles;
   const [hover, setHover] = useState<number | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const [W, setWidth] = useState(DEFAULT_W);
+  useLayoutEffect(() => {
+    const node = box.current;
+    if (node === null || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => { if (node.clientWidth > 0) setWidth(node.clientWidth); });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [points.length]);
   if (points.length === 0) return null;
   const length = daysBetween(startDate, endDate) + 1;
   // Просроченный цикл идёт дальше плановых дат: ось тянется за фактом, пунктир остаётся на полном составе.
@@ -40,19 +50,20 @@ export function CycleChart({ startDate, endDate, total, points, lastLabel }: {
   const index = points.map(point => Math.max(0, daysBetween(startDate, point.day)));
   const line = (value: (point: CyclePointView) => number): string => points.map((point, i) => `${i === 0 ? 'M' : 'L'}${x(index[i]!).toFixed(1)} ${y(value(point)).toFixed(1)}`).join('');
   const pace = Array.from({ length: slots + 1 }, (_, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)} ${y(cyclePace(total, { startDate, endDate }, addDays(startDate, i))).toFixed(1)}`).join('');
-  const every = Math.max(1, Math.ceil((slots + 1) / 8));
+  // Подписи дней не ближе 56 px друг к другу.
+  const every = Math.max(1, Math.ceil((slots + 1) / Math.max(2, Math.floor(W / 56))));
   const last = points.length - 1;
   const read = hover ?? last;
   const point = points[read]!;
   const name = (i: number): string => (i === last ? lastLabel : C.morning(shortDay(points[i]!.day)));
   const key = (swatch: string, label: string): JSX.Element => <span className="inline-flex items-center gap-1.5"><i className={`inline-block w-4 ${swatch}`} />{label}</span>;
   return (
-    <div className="flex min-w-0 flex-col gap-1.5" data-cycle-chart>
+    <div ref={box} className="flex min-w-0 flex-col gap-1.5" data-cycle-chart>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
         {key('h-0.5 bg-muted-foreground', C.inCycle)}{key('h-0.5 bg-primary', C.doneLine)}{key('border-t border-dashed border-foreground', C.evenPace)}
       </div>
       <p className="m-0 text-xs tabular-nums" data-cycle-readout>{C.readout(name(read), point.scope, point.done, cyclePace(total, { startDate, endDate }, point.day))}</p>
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label={C.chartLabel(points[last]!.done, points[last]!.scope)} onMouseLeave={() => setHover(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} role="img" aria-label={C.chartLabel(points[last]!.done, points[last]!.scope)} onMouseLeave={() => setHover(null)}>
         {[0, top / 2, top].map(value => (
           <g key={value}><path d={`M${LEFT} ${y(value)}H${W}`} className="stroke-border" fill="none" /><text x={LEFT - 8} y={y(value) + 4} textAnchor="end" className="fill-muted-foreground text-[11px]">{value}</text></g>
         ))}

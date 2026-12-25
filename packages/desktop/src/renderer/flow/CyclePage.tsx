@@ -25,7 +25,7 @@ export interface CyclePageActions {
 const box = 'flex min-w-0 flex-col gap-2 rounded-3xl border border-border bg-card px-4 py-3.5';
 const head = 'm-0 text-sm font-semibold';
 const row = 'flex min-w-0 flex-wrap items-baseline gap-x-2 border-t border-border py-1.5 text-sm first:border-t-0';
-const link = 'min-w-0 flex-1 text-left font-medium underline-offset-2 [overflow-wrap:anywhere] hover:underline';
+const link = 'min-w-0 flex-[1_1_160px] text-left font-medium underline-offset-2 [overflow-wrap:anywhere] hover:underline';
 
 const Numbers = ({ items }: { items: readonly [string, string, string, string?][] }): JSX.Element => (
   <dl className="m-0 grid grid-cols-2 gap-x-3 gap-y-3 rounded-3xl border border-border bg-card px-4 py-3.5 min-[640px]:grid-cols-4">
