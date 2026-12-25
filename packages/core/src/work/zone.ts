@@ -1,9 +1,14 @@
 /** Часовые пояса через `Intl`, без зависимостей: общее для лимитов вендоров (`stuck.ts`) и чисел обзора. */
 
+/** Создавать формат дорого, а свёртки журнала спрашивают день тысячи раз: один формат на пояс. */
+const clocks = new Map<string, Intl.DateTimeFormat>();
+
 /** Формат стенных часов пояса; `null` — `Intl` такого пояса не знает. */
 export function zoneClock(timeZone: string): Intl.DateTimeFormat | null {
+  const known = clocks.get(timeZone);
+  if (known !== undefined) return known;
   try {
-    return new Intl.DateTimeFormat('en-US', {
+    const clock = new Intl.DateTimeFormat('en-US', {
       timeZone,
       hourCycle: 'h23',
       year: 'numeric',
@@ -13,6 +18,8 @@ export function zoneClock(timeZone: string): Intl.DateTimeFormat | null {
       minute: 'numeric',
       second: 'numeric',
     });
+    clocks.set(timeZone, clock);
+    return clock;
   } catch {
     return null;
   }

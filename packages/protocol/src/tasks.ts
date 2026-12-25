@@ -4,7 +4,7 @@
  * В `METHODS` каждый попадает вместе с обработчиком: `hello` объявляет все имена оттуда.
  */
 import { z } from 'zod';
-import type { CycleFinishResult, CyclePreview, CycleReportResult, CycleResult, Task, TaskCloseKind, TaskColumnLimits, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode, TaskView } from '@parley/core';
+import type { CycleFinishResult, CyclePreview, CycleReportResult, CycleResult, Task, TaskCloseKind, TaskColumnLimits, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode, TaskUsage, TaskView } from '@parley/core';
 import { backlogState } from './backlog.js';
 
 /**
@@ -57,6 +57,8 @@ export const taskCard = z.strictObject({
   archivedAt: iso.nullable(), version, createdAt: iso.nullable(), updatedAt: iso,
   /** Последняя сдача в Review, из журнала (`readSubmittedAt`); null — не сдана или время неизвестно. */
   submittedAt: iso.nullable(),
+  /** История решений из журнала (`readTaskAcceptance`); нет поля — хост старый. */
+  acceptance: z.strictObject({ returned: z.boolean(), reopened: z.boolean(), complete: z.boolean() }).optional(),
   /** Из чего окно считает последствия переноса, как и хост (`readTaskMoveStates`). */
   execution: z.strictObject({
     /** `ref: null` — запуск ещё в очереди. `exclusive` — запуск выделен под карточку. */
@@ -180,6 +182,8 @@ export const taskMoveRequirement = z.enum(['confirm', 'stop-run', 'withdraw', 'a
 export const taskMethodSchemas = {
   'tasks.list': z.strictObject({ projectPath, cursor: cursor.optional() }),
   'tasks.get': z.strictObject({ projectId: id, taskId: id }),
+  /** Недельный график Overview (только окна, целиком покрытые журналом) и расход по агентам за последние семь дней. */
+  'tasks.overview': z.strictObject({ projectId: id }),
   'tasks.history': z.strictObject({ projectId: id, taskId: id.optional(), after: seq.optional() }),
   'tasks.subscribe': z.strictObject({ projectId: id }),
   'tasks.unsubscribe': z.strictObject({ projectId: id }),
@@ -283,9 +287,20 @@ export const taskMethodSchemas = {
 };
 export type TaskMethodName = keyof typeof taskMethodSchemas;
 export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
+/** Неизвестный расход — `null`, а не ноль; ровно одно из `agent` и `vendor` непустое. */
+const taskUsage = z.strictObject({
+  agent: z.string().nullable(), vendor: z.string().nullable(), input: z.number().nullable(), output: z.number().nullable(),
+  completeness: z.enum(['complete', 'partial', 'unknown']), stale: z.boolean(),
+});
+export const taskOverviewResult = z.strictObject({
+  projectId: id, seq,
+  usage: z.array(taskUsage),
+  weeks: z.array(z.strictObject({ start: z.string(), end: z.string(), added: z.int().min(0), done: z.int().min(0) })).max(6),
+});
 export interface TaskMethodResults {
   'tasks.list': z.infer<typeof taskListResult>;
   'tasks.get': z.infer<typeof taskGetResult>;
+  'tasks.overview': z.infer<typeof taskOverviewResult>;
   'tasks.history': z.infer<typeof taskHistoryResult>;
   'tasks.subscribe': { ok: true };
   'tasks.unsubscribe': { ok: true };
@@ -331,15 +346,16 @@ export const taskTypesMatchCore: [
   Equal<z.infer<typeof taskPriority>, TaskPriority>,
   Equal<z.infer<typeof taskCloseKind>, TaskCloseKind>,
   Equal<z.infer<typeof taskEventKind>, TaskEventKind>,
-  Equal<Exclude<keyof z.infer<typeof taskCard>, 'submittedAt' | 'execution' | 'labelIds' | 'items' | 'blockedBy'>, keyof Task>,
+  Equal<Exclude<keyof z.infer<typeof taskCard>, 'submittedAt' | 'acceptance' | 'execution' | 'labelIds' | 'items' | 'blockedBy'>, keyof Task>,
   Equal<Exclude<TaskErrorCode, 'task-cursor-stale'>, TaskStoreErrorCode>,
   Equal<z.infer<typeof taskMoveRequirement>, TaskMoveRequirement>,
   Equal<z.infer<typeof taskCard>['execution'], TaskMoveSummary>,
   Equal<z.infer<typeof taskView>, TaskView>,
   Equal<z.infer<typeof taskColumnLimits>, TaskColumnLimits>,
+  Equal<z.infer<typeof taskUsage>, TaskUsage>,
   Equal<z.infer<typeof taskCycleResult>, CycleResult>,
   Equal<z.infer<typeof taskCycleFinishResult>, CycleFinishResult>,
   Equal<z.infer<typeof taskCyclePreviewResult>, CyclePreview>,
   Equal<z.infer<typeof taskCycleReportResult>, CycleReportResult>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true, true];
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true];
 export const taskCardMatchesCore = (card: z.infer<typeof taskCard>): Task => card;
