@@ -18,7 +18,7 @@ import type { HostContext } from '../context.js';
 import { createPtyManager, type PtyManager } from '../pty/pty-manager.js';
 import { createSessionsService, type SessionsService } from '../sessions/sessions-service.js';
 import type { WorksService } from '../works/works-service.js';
-import { createFlowEngine, type FlowEngine } from './engine.js';
+import { createFlowEngine, type RunningFlowEngine } from './engine.js';
 import { createFlowLaunches } from './launch.js';
 import { copyIsIdle } from './processes.js';
 import type { FlowAgentProblem } from './ready.js';
@@ -49,7 +49,7 @@ let projectId = '';
 let key = 0;
 let pty: PtyManager;
 let sessions: SessionsService;
-let engine: FlowEngine;
+let engine: RunningFlowEngine;
 let live: Map<string, SessionActivity>;
 let listeners: Set<(ref: SessionRef) => void>;
 let sent: string[] = [];
@@ -324,6 +324,7 @@ describe('обрыв хоста', () => {
     const attempt = await stageOf(runId, 'develop');
     await turn(attempt, { activity: 'working', turnEndedAt: null });
     const early = new Date().toISOString();
+    await sleep(5);
     await handIn(attempt);
     // Конец прежнего хода, пришедший после сдачи.
     await signal(attempt, { turnEndedAt: early });
@@ -423,7 +424,7 @@ describe('конец хода', () => {
     expect([runOf(runId).state, waitsOf(runId), pty.get(refOf(attempt)) !== undefined]).toEqual(['working', [], true]);
 
     const { task } = await createTask(db(), command(), { title: 'Second' });
-    const { launch, baseSha } = await engine.planParse(project, task.id, null);
+    const { launch, baseSha } = await engine.planParse(project, task.id, null, { criteria: [], wishes: '' });
     await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
     engine.wake(project);
     const parse = await running(() => readFlowAttempts(db(), task.id)[0]!);

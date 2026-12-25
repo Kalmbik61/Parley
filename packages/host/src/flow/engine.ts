@@ -12,7 +12,7 @@ import {
   lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions,
   readFlowProcess, readFlowProcessStep, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readFlowStep, readFlowSteps, readMap, readTask, readTaskProject, recordFlowAttempt,
   remindFlow, settleFlowStep, waitFlow,
-  type FlowAttempt, type FlowAttemptStage, type FlowEngineWait, type FlowLaunch, type FlowPendingStep, type FlowPermissionMode, type FlowReviewOutput, type FlowRun, type FlowStage, type FlowStagePlan,
+  type FlowAttempt, type FlowAttemptStage, type FlowEngineWait, type FlowLaunch, type FlowPendingStep, type FlowReviewOutput, type FlowRun,
   type ParsedAgent, type ParleyAgent, type SessionActivity, type SessionNeed, type TaskCommand, type WorktreeInfo,
 } from '@parley/core';
 import type { SendResult, SessionRef } from '@parley/protocol';
@@ -21,6 +21,7 @@ import { HostError } from '../errors.js';
 import { hostText, type HostText } from '../host-text.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
+import type { FlowEngine } from './actions.js';
 import { inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, readProjectHead, removeFlowCopy, sessionBranches, takeSnapshot } from './git.js';
 import type { FlowLaunches } from './launch.js';
 import { closeFlowProcess, copyIsIdle } from './processes.js';
@@ -47,36 +48,19 @@ export interface FlowEngineDeps {
   tickMs?: number;
 }
 
-export interface FlowStartCheck {
-  headSha: string;
-  uncommitted: number;
-  problems: { stage: FlowStage | null; text: HostText | string }[];
-}
-
-export interface FlowCandidate { id: string; name: string; provider: string; model: string | null; permissionMode: FlowPermissionMode }
-
-export interface FlowEngine {
+export interface RunningFlowEngine extends FlowEngine {
+  /** До `start` движок отвечает на вопросы, но ничего не делает. */
   start(): void;
   stop(): Promise<void>;
-  /** После каждой записи флоу: движок перечитает базу. Возвращается сразу, ошибок не отдаёт. */
-  wake(projectPath: string): void;
   /** Проход до конца, вместе с уже идущим. */
   settled(projectPath: string): Promise<void>;
-  /** Чем запустить разбор: готовый агент, текст задания и HEAD проекта. */
-  planParse(projectPath: string, taskId: string, agent: string | null, ask?: { criteria: readonly string[]; wishes: string }): Promise<{ launch: FlowLaunch; baseSha: string }>;
-  startCheck(projectPath: string, stages: readonly FlowStagePlan[]): Promise<FlowStartCheck>;
-  /** Кого человек может поставить на этап: агенты, у которых назван провайдер. */
-  candidates(projectPath: string): Promise<FlowCandidate[]>;
-  /** «Stop the process»: группа вышла — попытка прервана; не подтвердилось — отказ. */
-  stopProcess(projectPath: string, attemptId: string): Promise<void>;
-  branchHead(projectPath: string, branch: string): Promise<string | null>;
 }
 
 const english = (text: HostText | string): string => (typeof text === 'string' ? text : text.english);
 const copyOf = (attempt: FlowAttempt): WorktreeInfo | null =>
   (attempt.copyPath === null || attempt.branch === null || attempt.baseSha === null ? null : { path: attempt.copyPath, branch: attempt.branch, base: attempt.baseSha, createdAt: null } as WorktreeInfo);
 
-export function createFlowEngine(deps: FlowEngineDeps): FlowEngine {
+export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   const { sessions, pty, activity, launches } = deps;
   const db = (): DatabaseSync => deps.database();
   const commandOf = (projectId: string): TaskCommand =>
@@ -414,7 +398,7 @@ export function createFlowEngine(deps: FlowEngineDeps): FlowEngine {
   const passes = new Map<string, Promise<void>>();
   const again = new Set<string>();
   const swept = new Set<string>();
-  let stopped = false;
+  let stopped = true;
   let timer: NodeJS.Timeout | undefined;
   const unsubscribe: (() => void)[] = [];
 
@@ -475,6 +459,7 @@ export function createFlowEngine(deps: FlowEngineDeps): FlowEngine {
 
   return {
     start() {
+      stopped = false;
       const changed = (ref: SessionRef): void => { if (projectFlow(ref)) wake(ref.projectPath); };
       /** Есть ли у сессии открытая попытка: события остальных сессий движку не нужны. */
       const projectFlow = ({ workId, sessionId }: SessionRef): boolean =>
@@ -506,8 +491,8 @@ export function createFlowEngine(deps: FlowEngineDeps): FlowEngine {
         const choice = await agentChoice(projectPath, stem);
         if ('problem' in choice) { if (index === 0) first = choice.problem; continue; }
         const request = [task.description,
-          ...(ask?.criteria.length ? [`The person will accept it when:\n${ask.criteria.map((one) => `- ${one}`).join('\n')}`] : []),
-          ...(ask?.wishes.trim() ? [`Wishes of the person about the team:\n${ask.wishes.trim()}`] : [])].join('\n\n');
+          ...(ask.criteria.length > 0 ? [`The person will accept it when:\n${ask.criteria.map((one) => `- ${one}`).join('\n')}`] : []),
+          ...(ask.wishes.trim() !== '' ? [`Wishes of the person about the team:\n${ask.wishes.trim()}`] : [])].join('\n\n');
         return { baseSha: head.head, launch: launchOf(randomUUID(), 'parse', choice.agent, {
           taskId, criteriaVersion: task.criteriaVersion, title: task.title, request, criteria: readFlowCriteria(db(), taskId).filter(({ removedAt }) => removedAt === null),
           agents: agents.map(({ stem: name, description }) => ({ name, description })),
@@ -517,7 +502,7 @@ export function createFlowEngine(deps: FlowEngineDeps): FlowEngine {
     },
     async startCheck(projectPath, stages) {
       const head = await requireHead(projectPath);
-      const problems: FlowStartCheck['problems'] = 'head' in head ? [] : [{ stage: null, text: head }];
+      const problems: Awaited<ReturnType<FlowEngine['startCheck']>>['problems'] = 'head' in head ? [] : [{ stage: null, text: head }];
       for (const { stage, agent, spares, namedByHuman } of stages) {
         const found = await Promise.all([agent, ...(namedByHuman ? [] : spares)].map((stem) => agentChoice(projectPath, stem)));
         const [main] = found;
