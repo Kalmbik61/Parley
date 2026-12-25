@@ -108,8 +108,9 @@ function setup(options: {
     events.push('take');
     await hooks.take();
     const target = input.target as { workId: string; sessionId?: string; roomId?: string };
-    card().taken = `${target.workId}/${target.sessionId ?? target.roomId}`;
-    card().state = 'in-progress';
+    const item = cards.find((candidate) => candidate.id === input.id)!;
+    item.taken = `${target.workId}/${target.sessionId ?? target.roomId}`;
+    item.state = 'in-progress';
     return [];
   });
   const moveCard = vi.fn(async (_path: string, id: string, to: 'backlog') => {
@@ -1746,6 +1747,98 @@ describe('board dispatcher: start now on a live timer (Д2)', () => {
     const row = await t.delegate({ trigger: 'run', start: 'now', target: { kind: 'role', role: 'parley:reviewer' } });
     await fire(t, 1_000);
     expect(t.row(row.id).state).toBe('running');
+    t.dispatcher.stop();
+  });
+
+  /** Первая карточка в работе с этой секунды, вторая просит старт сейчас. */
+  async function pair(t: ReturnType<typeof setup>) {
+    t.cards.push({ id: 'b-013', title: 'second', details: '', checked: false, section: null, state: 'backlog' });
+    t.dispatcher.start();
+    const role = { kind: 'role', role: 'parley:reviewer' } as const;
+    const first = await t.delegate({ start: 'now' });
+    await fire(t, 1_000);
+    expect(t.row(first.id).state).toBe('running');
+    return { first: first.id, second: () => t.delegate({ cardId: 'b-013', trigger: 'run', start: 'now', target: role }) };
+  }
+
+  it('первая карточка сдана — вторая стартует сразу, паузы между стартами нет', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const { first, second } = await pair(t);
+    t.card().state = 'review';
+    await t.dispatcher.tick();
+    expect(t.row(first).state).toBe('done');
+    const { id } = await second();
+    await fire(t, 1_000);
+    expect(t.row(id).state).toBe('running');
+    t.dispatcher.stop();
+  });
+
+  it('первая ещё работает — вторая стартует, как только кончится пауза, а не на минутном шаге', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const { id } = await (await pair(t)).second();
+    await fire(t, 1_000);
+    expect(t.row(id)).toMatchObject({ state: 'waiting', reason: 'spacing' });
+    await fire(t, BOARD_START_SPACING_MS - 3_000);
+    expect(t.row(id).state).toBe('waiting');
+    await fire(t, 3_000);
+    expect(t.row(id).state).toBe('running');
+    t.dispatcher.stop();
+  });
+
+  it('место освободилось — ждавшая предела запусков карточка стартует сразу', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const { first, second } = await pair(t);
+    for (const cardId of ['b-020', 'b-021']) t.store.insert({ ...t.row(first), cardId, state: 'starting', runRef: null });
+    await fire(t, BOARD_START_SPACING_MS);
+    const { id } = await second();
+    await fire(t, 1_000);
+    expect(t.row(id)).toMatchObject({ state: 'waiting', reason: 'limit-alive' });
+    // Человек вернул первую карточку.
+    delete t.card().taken;
+    t.card().state = 'backlog';
+    t.dispatcher.cardChanged(CARD_PROJECT, 'b-012');
+    await fire(t, 2_000);
+    expect(t.row(first).state).toBe('cancelled');
+    expect(t.row(id).state).toBe('running');
+    t.dispatcher.stop();
+  });
+
+  it('отказ вендора виден сразу: и у работающей сессии, и пришедший во время подъёма', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const { first } = await pair(t);
+    const refuse = (sessionId: string): void => {
+      const since = new Date(t.now()).toISOString();
+      t.activity.set(sessionId, { activity: { activity: 'unseen', turnEndedAt: since, failure: { since, error: null, text: 'boom', turnId: null } } } as unknown as SessionLive);
+    };
+    refuse(t.row(first).runRef!.split('/')[1]!);
+    t.dispatcher.recheck();
+    await fire(t, 1_000);
+    expect(t.row(first)).toMatchObject({ state: 'needs-you', reason: 'vendor-error', detail: 'boom' });
+    await fire(t, BOARD_START_SPACING_MS);
+    t.sessions.launch.mockImplementationOnce(async (ref: SessionRef) => { refuse(ref.sessionId); return undefined as never; });
+    const next = await t.delegate({ cardId: 'b-013', trigger: 'run', start: 'now', target: { kind: 'role', role: 'parley:reviewer' } });
+    await fire(t, 2_000);
+    expect(t.row(next.id)).toMatchObject({ state: 'needs-you', reason: 'vendor-error' });
+    t.dispatcher.stop();
+  });
+
+  it('событие сразу после сна машины паузу и догонку сроков не обходит', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    await t.delegate();
+    t.dispatcher.start();
+    t.advance(2 * 60 * 60_000);
+    t.dispatcher.recheck(); // таймер ещё не проснулся
+    await fire(t, BOARD_TICK_MS);
+    t.dispatcher.recheck(); // идёт пауза после сна
+    await fire(t, 1_000);
+    expect(t.store.tickedAt()).toBeNull();
+    await fire(t, BOARD_WAKE_DELAY_MS);
+    expect(t.sessions.create).not.toHaveBeenCalled();
     t.dispatcher.stop();
   });
 

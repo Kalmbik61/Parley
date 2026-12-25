@@ -72,6 +72,7 @@ export interface DispatchStore {
   tickedAt(): string | null;
   markTick(at: string): void;
   waiting(workId: string): number;
+  /** Последний старт, кроме запусков со сдачей (`done`): паузу между стартами они уже не держат. */
   lastStartAt(): string | null;
   /** Оставляет на карточку `keepPerCard` последних завершённых строк; живые и строка с наибольшим номером целы; строки starts старше суток удаляются. */
   prune(keepPerCard: number): void;
@@ -431,7 +432,7 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
       return r.n;
     },
     lastStartAt() {
-      const r = db.prepare('SELECT MAX(at) AS at FROM board_dispatch_starts').get() as unknown as { at: string | null };
+      const r = db.prepare("SELECT MAX(at) AS at FROM board_dispatch_starts WHERE row_id NOT IN (SELECT id FROM board_dispatch WHERE state = 'done')").get() as unknown as { at: string | null };
       return r.at;
     },
     prune(keepPerCard) {

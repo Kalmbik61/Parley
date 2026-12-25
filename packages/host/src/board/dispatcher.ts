@@ -115,6 +115,8 @@ export interface BoardDispatcher {
   recover(): Promise<void>;
   /** Признак жизни сессии запуска (активность): только запоминается в памяти, ничего не пишет и запись не завершает. */
   sign(ref: SessionRef, at: number): void;
+  /** Ход сессии запуска кончился или она получила отказ вендора: разобрать записи сейчас, а не на минутном шаге. */
+  recheck(): void;
   /**
    * `need` в свёртке активности сессии запуска в момент события (задача 11.4): запись агента `own` останавливается и
    * получает `failed` с причиной по виду, не дожидаясь карты (она узнаёт о вопросе только через 120 с). Прочие — ничего.
@@ -403,6 +405,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   let asked = new Set<string>();
   /** Просьба «сейчас» пришла во время тика: следующий тик — сразу, а не через `tickMs`. */
   let wakeSoon = false;
+  /** Когда кончится пауза между стартами, из-за которой на этом тике кто-то ждёт. */
+  let spacingEnds: number | null = null;
   /** Записи, начатые или поднятые этим экземпляром хоста: `recover()` их не трогает. */
   const own = new Set<string>();
   /** `starting` прошлого экземпляра, чью работу не удалось прочитать при `recover()`: тик повторяет до BOARD_READ_FAILURES_MAX. */
@@ -444,6 +448,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const full = patch.state !== undefined && TERMINAL.has(patch.state) && patch.doneAt === undefined ? { ...patch, doneAt: iso() } : patch;
     const row = store.update(id, full, expect);
     if (row !== null) changed(row);
+    // Место освободилось: ждущие карточки не ждут минутного шага.
+    if (row !== null && patch.state !== undefined && TERMINAL.has(patch.state) && store.listByState(['waiting']).length > 0) recheck();
     return row;
   }
 
@@ -1394,6 +1400,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
     const running = write(withRef.id, { state: 'running', reason: null, detail: '', lastSeenAt: iso() }, { state: 'starting' });
     if (running === null) await settle(withRef, session, true, { state: 'cancelled', reason: null });
+    // Отказ пришёл ещё во время подъёма, когда за этой сессией не следили.
+    else if (deps.activityOf?.(session)?.activity.failure !== undefined) recheck();
   }
 
   // ---- старт по рецепту (задача 2.3) ----
@@ -1714,6 +1722,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         failNow(row, 'attempts-used', hostText('boardAttemptsUsed', { max: BOARD_ATTEMPTS_MAX }), 'waiting');
       } else {
         waitWith(decision.reason, decision.reason === 'limit-alive' ? aliveRunsList(alive) : '');
+        if (decision.reason === 'spacing') spacingEnds = Date.parse(lastStart!) + BOARD_START_SPACING_MS;
       }
       return;
     }
@@ -2229,6 +2238,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   async function tick(): Promise<void> {
     if (ticking || stopped) return;
     ticking = true;
+    spacingEnds = null;
     try {
       const at = now();
       store.markTick(iso(at));
@@ -2257,7 +2267,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       ticking = false;
       const soon = wakeSoon;
       wakeSoon = false;
-      arm(soon ? 0 : tickMs);
+      arm(soon ? 0 : spacingEnds === null ? tickMs : Math.min(tickMs, Math.max(0, spacingEnds - now())));
     }
   }
 
@@ -2266,6 +2276,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     asked.add(rowId);
     if (ticking) wakeSoon = true;
     else arm(0);
+  }
+
+  /** Тик без ожидания минутного шага. Сон машины разбирает `onTimer`: опоздавший таймер и паузу после сна не трогаем. */
+  function recheck(): void {
+    if (ticking) wakeSoon = true;
+    else if (!afterSleep && now() - armedFor <= 2 * tickMs) arm(0);
   }
 
   function onTimer(): void {
@@ -2728,6 +2744,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       const key = refKey(ref);
       if (at > (signs.get(key) ?? 0)) signs.set(key, at);
     },
+    recheck,
     async need(ref, kind) {
       const row = store.listByState(['running', 'needs-you']).find((candidate) =>
         isOwnRow(candidate) && candidate.workId === ref.workId && candidate.workProjectPath === ref.projectPath
