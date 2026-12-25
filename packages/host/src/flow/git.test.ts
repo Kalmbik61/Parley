@@ -404,6 +404,29 @@ describe('уборка', () => {
     expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });
   });
 
+  it('без снимка копия уходит, только пока в ней ничего не меняли: git удаляет её без --force', async () => {
+    const kept = { removed: false, reason: 'unsaved' };
+    write(copy.path, 'only-here.txt', 'o\n');
+    expect(await removeFlowCopy(project, copy, 'none')).toEqual(kept);
+    git(copy.path, 'add', '-A');
+    git(copy.path, 'commit', '-q', '-m', 'agent');
+    expect(await removeFlowCopy(project, copy, 'none')).toEqual(kept);
+    expect(readFileSync(path.join(copy.path, 'only-here.txt'), 'utf8')).toBe('o\n');
+    copy = await newCopy('s-02');
+    expect(await removeFlowCopy(project, copy, 'none')).toEqual({ removed: true, branchDeleted: true });
+  });
+
+  it('уборка, оборванная после перехода ветки на снимок, доводится; поздний файл её останавливает', async () => {
+    write(copy.path, 'a.txt', 'x\n');
+    await taken();
+    git(copy.path, 'reset', '-q', '--mixed', 'refs/parley/flow/run-1/dev-1/1-tree');
+    write(copy.path, 'late.txt', 'l\n');
+    expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: false, reason: 'changed', changed: ['files'] });
+    rmSync(path.join(copy.path, 'late.txt'));
+    expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });
+    expect(branches()).toBe('');
+  });
+
   it('правка, подготовка или коммит после снимка оставляют копию', async () => {
     write(copy.path, 'a.txt', 'x\n');
     await taken();

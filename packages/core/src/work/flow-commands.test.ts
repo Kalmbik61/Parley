@@ -495,6 +495,9 @@ describe('вопросы и повторы', () => {
     await recordFlowAttempt(db, system(), id, 'die');
     expect(run(runId)).toMatchObject({ state: 'paused', waitReason: 'interrupted', waits: [{ reason: 'question' }] });
     await go(taskId, 'start-over', 'interrupted', id);
+    // Отменяет движок: сначала он сохранит работу попытки.
+    expect([readFlowAttempt(db, id)?.state, effects('cancel')]).toEqual(['interrupted', [{ kind: 'cancel', attemptId: id }]]);
+    await recordFlowAttempt(db, system(), id, 'cancel', { reason: 'cancelled' });
     expect(run(runId)).toMatchObject({ state: 'working', waits: [] });
     expect(readFlowQuestions(db, taskId)).toMatchObject([{ state: 'withdrawn' }]);
     await expect(submitFlow(db, agent(id), submission(taskId, id))).rejects.toMatchObject(staleAttempt);
@@ -808,6 +811,7 @@ describe('рабочее событие: `lastWorkAt` без роста верс
     await recordFlowAttempt(db, system(), first, 'started');
     await recordFlowAttempt(db, system(), first, 'die');
     await step(taskId, 'start-over', true, () => go(taskId, 'start-over', 'interrupted', first));
+    await recordFlowAttempt(db, system(), first, 'cancel', { reason: 'cancelled' });
     await develop(runId, 'sha-1');
     const checker = await stage(runId, 'test');
     await step(taskId, 'handed-in', true, () => submitFlow(db, agent(checker), submission(taskId, checker, { checks: checks(taskId, []) })));
