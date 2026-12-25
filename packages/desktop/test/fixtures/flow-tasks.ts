@@ -1,7 +1,7 @@
 /**
  * Выдуманные задачи для тестов и стенда доски: все колонки и все состояния агента. Данных настоящих проектов здесь нет.
  */
-import type { DispatchView, TaskEvents, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
+import type { DispatchView, TaskEventView, TaskEvents, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
 import type { WindowWorkEntry } from '@parley/core';
 import type { FlowBridge } from '../../src/renderer/flow/task-store.js';
 import type { FlowTask } from '../../src/renderer/flow/task-model.js';
@@ -76,6 +76,20 @@ export interface FlowFixtureBridge extends FlowBridge {
 }
 
 const PAGE = 200;
+const HISTORY_PAGE = 3;
+
+/** Выдуманная история: создание, взятие, запуск, правка и сдача. */
+const history = (task: FlowTask | undefined): TaskEventView[] => {
+  if (task === undefined) return [];
+  const rows: Pick<TaskEventView, 'kind' | 'data' | 'toColumn'>[] = [
+    { kind: 'created', data: null, toColumn: 'backlog' }, { kind: 'assigned', data: { taken: 'w-01/s-01' }, toColumn: 'in-progress' },
+    { kind: 'attempt-started', data: { agent: { provider: 'claude', role: 'Executor' } }, toColumn: null },
+    { kind: 'updated', data: { after: { priority: 'high' } }, toColumn: null }, { kind: 'submitted', data: null, toColumn: 'review' },
+  ];
+  return rows.map((row, i) => ({
+    ...row, seq: i + 1, at: AT, actor: 'human', taskId: task.id, fromColumn: null, cycleId: null, runId: null, round: null, attemptId: null,
+  }));
+};
 
 /** Мост с задачами в памяти: страницы, курсор на позиции журнала, подписка. */
 export function createFlowFixtureBridge(initial: readonly FlowTask[]): FlowFixtureBridge {
@@ -92,6 +106,21 @@ export function createFlowFixtureBridge(initial: readonly FlowTask[]): FlowFixtu
     async call<M extends TaskMethodName>(method: M, params: TaskMethodParams<M>): Promise<TaskMethodResults[M]> {
       calls.push({ method, params });
       if (method === 'tasks.subscribe' || method === 'tasks.unsubscribe') return { ok: true } as TaskMethodResults[M];
+      if (method === 'tasks.history') {
+        const { taskId, after = 0 } = params as TaskMethodParams<'tasks.history'>;
+        const all = history(tasks.find(task => task.id === taskId));
+        const events = all.filter(event => event.seq > after).slice(0, HISTORY_PAGE);
+        return { projectId: FLOW_PROJECT_ID, events, nextAfter: (events.at(-1)?.seq ?? 0) < (all.at(-1)?.seq ?? 0) ? events.at(-1)!.seq : null } as TaskMethodResults[M];
+      }
+      if (method === 'tasks.update' || method === 'tasks.remove' || method === 'tasks.transfer') {
+        const { taskId, version } = params as TaskMethodParams<'tasks.remove'>;
+        const task = tasks.find(row => row.id === taskId);
+        if (task === undefined || task.version !== version) throw { code: 'conflict', message: 'conflict', data: { code: 'task-conflict' } };
+        const next = method === 'tasks.update'
+          ? { ...task, ...(params as TaskMethodParams<'tasks.update'>).patch, version: version + 1 } as FlowTask : null;
+        this.change(rows => (next === null ? rows.filter(row => row.id !== taskId) : rows.map(row => (row.id === taskId ? next : row))));
+        return (next === null ? { projectId: FLOW_PROJECT_ID, seq } : { projectId: FLOW_PROJECT_ID, seq, task: next }) as TaskMethodResults[M];
+      }
       if (method !== 'tasks.list') throw new Error(`fixture: ${method} is not supported`);
       const cursor = (params as TaskMethodParams<'tasks.list'>).cursor;
       const [at, from] = cursor === undefined ? [seq, 0] : cursor.split(':').map(Number) as [number, number];

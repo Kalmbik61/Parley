@@ -1,0 +1,56 @@
+/** Панель задачи на выдуманных задачах (этап 6, 6.4а): стенд `test/flow-harness`, 1440 и 800 px. `FLOW_SHOTS` — снимки. */
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import { chromium, expect, test, type Browser } from '@playwright/test';
+import { createServer, type ViteDevServer } from 'vite';
+
+const dirname = path.dirname(fileURLToPath(import.meta.url));
+const shots = process.env.FLOW_SHOTS;
+
+let server: ViteDevServer;
+let browser: Browser;
+let base = '';
+
+test.beforeAll(async () => {
+  server = await createServer({
+    configFile: false, root: path.resolve(dirname, '../test/flow-harness'), logLevel: 'error',
+    plugins: [react(), tailwindcss()], server: { port: 0, fs: { allow: [path.resolve(dirname, '../../..')] } },
+  });
+  await server.listen();
+  base = server.resolvedUrls!.local[0]!;
+  browser = await chromium.launch();
+});
+test.afterAll(async () => { await browser?.close(); await server?.close(); });
+
+for (const [width, theme, locale] of [[1440, 'light', 'en'], [1440, 'dark', 'ru'], [800, 'dark', 'en']] as const) {
+  test(`панель задачи ${width} px, ${theme}, ${locale}`, async () => {
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.goto(`${base}?count=14&theme=${theme}&locale=${locale}`);
+    const card = page.locator('article[data-task="b-001"]');
+    await card.locator('button').first().click();
+    const panel = page.locator('[data-task-panel]');
+    await expect(panel).toBeVisible();
+    const box = (await panel.boundingBox())!;
+    expect(Math.round(box.x + box.width)).toBe(width);
+    // Широкое окно: доска остаётся рядом. Узкое: панель лежит поверх неё.
+    const board = (await page.locator('[data-flow-board]').boundingBox())!;
+    if (width === 1440) expect(board.x + board.width).toBeLessThanOrEqual(box.x + 1);
+    else expect(board.x + board.width).toBeGreaterThan(box.x);
+    await panel.locator('input').first().fill('Renamed in the panel');
+    await panel.locator('textarea').first().click();
+    await expect(card).toContainText('Renamed in the panel');
+    if (shots !== undefined) await page.screenshot({ path: path.join(shots, `flow-panel-${width}-${theme}-${locale}.png`) });
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(card).toBeFocused();
+    expect(errors).toEqual([]);
+    await page.close();
+  });
+}

@@ -3,7 +3,7 @@
  * `?count=500&theme=dark&locale=ru`. Accept и Return меняют только фикстуру.
  */
 import { createRoot } from 'react-dom/client';
-import { useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import type { BacklogSnapshot } from '@parley/protocol';
 import { setAppLocale } from '../../src/shared/app-locale.js';
 import { useDispatchStore } from '../../src/renderer/board/dispatch-store.js';
@@ -15,7 +15,8 @@ import { FlowBoard } from '../../src/renderer/flow/FlowBoard.js';
 import type { TaskCardActions } from '../../src/renderer/flow/TaskCard.js';
 import type { FlowTask } from '../../src/renderer/flow/task-model.js';
 import { createTaskStore } from '../../src/renderer/flow/task-store.js';
-import { FLOW_PROJECT, createFlowFixtureBridge, makeFlowFixture } from '../fixtures/flow-tasks.js';
+import { TaskPanel } from '../../src/renderer/flow/TaskPanel.js';
+import { FLOW_PROJECT, FLOW_PROJECT_ID, createFlowFixtureBridge, makeFlowFixture } from '../fixtures/flow-tasks.js';
 import './harness.css';
 
 const query = new URLSearchParams(location.search);
@@ -45,11 +46,15 @@ const rules = { 'in-progress': [{ key: FLOW_PROJECT, project: 'shop', agent: 'De
 
 function Harness(): JSX.Element {
   const state = useSyncExternalStore(store.subscribe, store.getState);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const opened = state.tasks.find(task => task.id === openId);
   return (
     <TooltipProvider>
       <div className="h-full bg-background text-foreground">
         <FlowBoard bridge={board} projectPath={FLOW_PROJECT} tasks={state.tasks} status={state.status} offline={state.offline} today="2026-12-25"
-          onRefresh={() => void store.refresh()} actions={actions} rules={rules} suggestions={<SuggestedStrip bridge={board} projects={[project]} />} />
+          onRefresh={() => void store.refresh()} actions={{ ...actions, onOpen: task => setOpenId(task.id) }} rules={rules} suggestions={<SuggestedStrip bridge={board} projects={[project]} />}
+          panel={opened && <TaskPanel bridge={bridge} board={board} projectId={FLOW_PROJECT_ID} projectPath={FLOW_PROJECT} task={opened} actions={actions}
+            transferTargets={[{ projectId: 'p-other', title: 'docs' }]} onClose={() => setOpenId(null)} />} />
       </div>
     </TooltipProvider>
   );

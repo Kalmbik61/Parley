@@ -27,9 +27,11 @@ export interface FlowBoardProps {
   /** Полоса предложений над Backlog. */
   suggestions?: ReactNode;
   onAdd?: ((column: TaskColumn) => void) | undefined;
+  /** Панель открытой задачи справа; на узком окне — поверх доски. */
+  panel?: ReactNode;
 }
 
-export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd }: FlowBoardProps): JSX.Element {
+export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel }: FlowBoardProps): JSX.Element {
   const columns = useMemo(() => tasksByColumn(tasks), [tasks]);
   const renderCard = useCallback((task: FlowTask) => (
     <TaskCard bridge={bridge} projectPath={projectPath} task={task} today={today} actions={actions} rule={ruleFor?.(task)} />
@@ -38,7 +40,8 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
   // Пока первого списка нет, пустые колонки утверждали бы, что задач нет.
   const unread = tasks.length === 0 && status !== 'ready';
   return (
-    <div className="@container flex h-full min-h-0 flex-col gap-2 p-(--space-3)">
+    <div className="@container relative flex h-full min-h-0">
+    <div className="@container flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-(--space-3)">
       {problem !== null && (
         <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>{problem}</span>
@@ -56,6 +59,8 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
             ))}
           </div>
         )}
+    </div>
+    {panel}
     </div>
   );
 }
