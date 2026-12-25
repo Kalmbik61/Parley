@@ -125,7 +125,7 @@ describe('board-drafts', () => {
     await putCardDraft(bridge, cardOf(projectOf(snapshot)), roomTarget);
     happy();
     await claimCardDraft(bridge, ROOM_KEY, useUiStore.getState().composerDrafts[ROOM_KEY]!, TAKE_ROOM);
-    expect(call).toHaveBeenCalledWith('backlog.take', { projectPath: '/p', id: 'b-001', version: 'v1', target: TAKE_ROOM });
+    expect(call).toHaveBeenCalledWith('backlog.take', { projectPath: '/p', id: 'b-001', version: 'v1', target: TAKE_ROOM, commandId: expect.any(String) });
     expect(useBoardStore.getState().slots.get('/p')?.snapshot?.version).toBe('v2');
     // Связь снята: второй Send с тем же номером карточку уже не берёт.
     call.mockClear();
@@ -180,8 +180,8 @@ describe('board-drafts', () => {
     await claimCardDraft(bridge, ROOM_KEY, draft, TAKE_ROOM);
     // По очереди: второй take несёт версию, которую вернул первый.
     expect(call).toHaveBeenCalledTimes(2);
-    expect(call).toHaveBeenNthCalledWith(1, 'backlog.take', { projectPath: '/p', id: 'b-001', version: 'v1', target: TAKE_ROOM });
-    expect(call).toHaveBeenNthCalledWith(2, 'backlog.take', { projectPath: '/p', id: 'b-002', version: 'v2', target: TAKE_ROOM });
+    expect(call).toHaveBeenNthCalledWith(1, 'backlog.take', { projectPath: '/p', id: 'b-001', version: 'v1', target: TAKE_ROOM, commandId: expect.any(String) });
+    expect(call).toHaveBeenNthCalledWith(2, 'backlog.take', { projectPath: '/p', id: 'b-002', version: 'v2', target: TAKE_ROOM, commandId: expect.any(String) });
     expect(useBoardStore.getState().slots.get('/p')?.snapshot?.version).toBe('v3');
     // Связи сняты: следующий Send с теми же номерами ничего не берёт.
     call.mockClear();
@@ -198,7 +198,7 @@ describe('board-drafts', () => {
     happy();
     await claimCardDraft(bridge, ROOM_KEY, 'Board card b-002: Fix typo', TAKE_ROOM);
     expect(call).toHaveBeenCalledTimes(1);
-    expect(call).toHaveBeenCalledWith('backlog.take', { projectPath: '/p', id: 'b-002', version: 'v1', target: TAKE_ROOM });
+    expect(call).toHaveBeenCalledWith('backlog.take', { projectPath: '/p', id: 'b-002', version: 'v1', target: TAKE_ROOM, commandId: expect.any(String) });
     // Связь стёртой тоже снята: её номер в следующем тексте карточку уже не берёт.
     call.mockClear();
     await claimCardDraft(bridge, ROOM_KEY, 'b-001 b-002', TAKE_ROOM);

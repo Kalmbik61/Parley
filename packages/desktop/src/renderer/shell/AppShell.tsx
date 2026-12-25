@@ -840,7 +840,7 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
               (item.taken !== undefined && item.taken !== taken)) throw new Error('The backlog item changed.');
           // An unchanged same-target marker may have committed before its reply was lost.
           if (item.taken === taken) return;
-          await bridge.call('backlog.take', { projectPath: context.projectPath, id: context.id, version: snapshot.version, target });
+          await bridge.call('backlog.take', { projectPath: context.projectPath, id: context.id, version: snapshot.version, target, commandId: crypto.randomUUID() });
         }}
         onOpenChange={(open) => {
           if (!open) closeNewSessionDialog();

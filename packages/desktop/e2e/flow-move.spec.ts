@@ -55,9 +55,9 @@ test.afterEach(async () => {
   await rm(project, { recursive: true, force: true });
 });
 
-async function open(): Promise<{ window: Page; errors: string[] }> {
+async function open(extra: Record<string, string> = {}): Promise<{ window: Page; errors: string[] }> {
   app = await electron.launch({ args: [path.resolve(dirname, '../out/main/index.js')],
-    env: { ...process.env, PARLEY_HOME: home, PARLEY_TERMINAL_RENDERER: 'dom', PARLEY_SKIP_VERSION_PROBE: '' } as Record<string, string> });
+    env: { ...process.env, PARLEY_HOME: home, PARLEY_TERMINAL_RENDERER: 'dom', PARLEY_SKIP_VERSION_PROBE: '', ...extra } as Record<string, string> });
   const window = await app.firstWindow();
   const errors: string[] = [];
   window.on('pageerror', error => errors.push(error.message));
@@ -158,5 +158,28 @@ test('500 задач: пять переносов подряд', async () => {
   const long = frames.filter(ms => ms > 33).length;
   console.log(`5 moves on 500 tasks: ${Date.now() - started} ms, ${frames.length} frames, worst ${worst.toFixed(1)} ms, over 33 ms: ${long}; cards in DOM ${await window.locator('article[data-task]').count()}`);
   await expect.poll(async () => (await order('done')).length).toBe(5);
+  expect(errors).toEqual([]);
+});
+
+test('задача из базы, брошенная на сессию, уходит ей, как карточка прежней доски', async () => {
+  test.setTimeout(120_000);
+  await seed(2);
+  const { window, errors } = await open({ PARLEY_CLAUDE_BIN: path.resolve(dirname, 'stub-echo-agent.mjs') });
+  const call = (method: string, params: unknown): Promise<unknown> => window.evaluate(([m, p]) => (globalThis as unknown as {
+    parley: { call(m: string, p: unknown): Promise<unknown> } }).parley.call(m as string, p), [method, params] as const);
+  const works = (await call('works.list', {})) as { entries: { map: { work: { id: string } } }[] };
+  await call('sessions.create', { projectPath: project, workId: works.entries[0]!.map.work.id, provider: 'claude', label: 'Synthetic session', task: 'synthetic', parent: null });
+  const row = window.locator('[data-testid="app-shell"]').getByText('Synthetic session').first();
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  const target = (await row.boundingBox())!;
+  console.log('ROW', JSON.stringify(target), await window.getByText('Synthetic session').count());
+  await drag(window, card(window, 'b-002'), target.x + 10, target.y + target.height / 2, false);
+  await window.screenshot({ path: '/private/tmp/claude-501/s/276447833490/scratchpad/drop-session.png' });
+  await window.mouse.up();
+  await window.waitForTimeout(1500);
+  for (const wait of [6000, 8000]) { await window.waitForTimeout(wait); console.log('TOAST', (await window.locator('[data-sonner-toast]').allTextContents()).join('|'), await columnOf('b-002'), JSON.stringify(await call('backlog.get', { projectPath: project }).then(r => (r as { items: unknown[] }).items.length))); }
+  console.log('TOAST', (await window.locator('[data-sonner-toast]').allTextContents()).join('|'), await columnOf('b-002'));
+  // Отправка идёт с отменой: задача уходит в работу, когда время отмены вышло.
+  await expect.poll(() => columnOf('b-002'), { timeout: 30_000 }).toBe('in-progress');
   expect(errors).toEqual([]);
 });

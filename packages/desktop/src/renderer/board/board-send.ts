@@ -115,7 +115,8 @@ export async function sendCardNow(bridge: BoardBridge, card: BoardCard, target: 
       ({ id, version } = fresh.project.inbox ? await transferCard(bridge, fresh, projectPath) : await ensureId(bridge, fresh));
       if (fresh.project.inbox) projectOfItem = projectPath;
       const taken = await bridge.call('backlog.take', {
-        projectPath: projectOfItem, id, version,
+        // Задачу из базы хост берёт только с ключом команды; у проекта на файлах он лишний и не мешает.
+        projectPath: projectOfItem, id, version, commandId: crypto.randomUUID(),
         target: target.kind === 'room'
           ? { projectPath, workId: target.entry.map.work.id, roomId: target.id }
           : { projectPath, workId: target.entry.map.work.id, sessionId: target.id },
