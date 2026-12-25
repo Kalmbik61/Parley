@@ -1493,7 +1493,7 @@ export async function withBacklogChoice(paths: SharedProjectPaths): Promise<Shar
 }
 
 export interface SharedFileSnapshot { text: string; version: string }
-const SHARED_FILE_LIMIT = 1024 * 1024;
+export const SHARED_FILE_LIMIT = 1024 * 1024;
 /**
  * Потолок чтения общего файла проекта, если звавший просит его поднять (`readSharedFile(file, limit)`). Карты работ давно
  * не файлы — они в базе (спека хранилища 6.9), и бэклог хоста читает их через `readMap`; константа осталась экспортом

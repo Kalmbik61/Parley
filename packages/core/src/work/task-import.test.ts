@@ -11,7 +11,8 @@ import { addSession, transitionSession } from './map.js';
 import { addRoom } from './rooms.js';
 import { createWork, sharedProjectPaths, updateMap, writeLocked } from './store.js';
 import { knownTaskProject, openTaskProject, readOpenRun, readTaskByNumber, readTaskList } from './task-store.js';
-import { applyTaskImport, prepareTaskImport, readLastRun, type TaskImportOptions, type TaskTransferProblem } from './task-import.js';
+import { applyTaskImport, prepareTaskImport, type TaskImportOptions } from './task-import.js';
+import { readLastRun, type TaskTransferProblem } from './task-transfers.js';
 
 let root = '';
 let project = '';

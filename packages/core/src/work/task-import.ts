@@ -14,7 +14,7 @@ import type { BacklogLocalState, BacklogSuggestion, ParsedItem } from './backlog
 import { parseTaken } from './board-card.js';
 import { ALIVE_STATES } from './board-dispatch.js';
 import { boardItems, boardMetaPath } from './board-meta.js';
-import type { BoardItem, BoardMeta } from './board-meta.js';
+import type { BoardItem } from './board-meta.js';
 import { workDb } from './db.js';
 import { isRoomArchived, isRoomClosed } from './rooms.js';
 import { sql } from './sql-statements.js';
@@ -24,26 +24,10 @@ import { TASK_SYSTEM } from './task-commands.js';
 import { appendTaskEvent, taskProjectPath } from './task-events.js';
 import { newTask, type Task, type TaskColumn } from './task-model.js';
 import { TASK_POSITION_GAP } from './task-move.js';
+import { renderTaskFiles } from './task-files.js';
+import { Blocked, checkPreferences, lastTransfer, parseBoardStrict, readLastRun, readSource, readTransfer, saveTransfer, strict } from './task-transfers.js';
+import type { TaskTransferProblem, TransferFile, TransferRole } from './task-transfers.js';
 import { bumpColumnOrder, deleteTask, knownTaskProject, openTaskProject, readOpenRun, readTaskList, readTaskProject, saveTask } from './task-store.js';
-
-export type TaskTransferProblemCode =
-  /** Карточки лежат в нескольких файлах, а выбора человека нет или он не различает их. */
-  | 'source-ambiguous'
-  | 'source-missing' | 'source-invalid' | 'source-changed'
-  | 'card-invalid' | 'date-invalid' | 'number-duplicate' | 'number-overflow'
-  /** На номер ссылаются, а карточки нет и удаление ничем не подтверждено. */
-  | 'card-missing'
-  | 'operation-conflict' | 'owner-unknown' | 'card-busy' | 'verification-failed'
-  /** Только обратная выгрузка: колонка без назначения в файле непредставима и ждёт решения человека. */
-  | 'column-without-owner' | 'card-unrepresentable';
-
-export interface TaskTransferProblem {
-  code: TaskTransferProblemCode;
-  number?: string;
-  path?: string;
-  /** Уточнение для человека: название карточки, код ошибки чтения, владелец. */
-  detail?: string;
-}
 
 export type TaskImportResult =
   | { state: 'blocked'; problems: TaskTransferProblem[] }
@@ -57,9 +41,6 @@ export type TaskImportResult =
   /** Проект уже в базе: повтор ничего не готовит. */
   | { state: 'active'; importId: string };
 
-export type TransferRole = 'backlog' | 'preferences' | 'board' | 'suggestions';
-export interface TransferFile { role: TransferRole; path: string; before: string | null; after: string | null }
-
 interface PreparedOwner { ref: string; workPath: string; kind: 'session' | 'room'; live: boolean; sentAt: string | null }
 interface PreparedCard { task: Task; owner: PreparedOwner | null }
 interface PreparedImport {
@@ -72,57 +53,10 @@ interface PreparedImport {
   confirmed: string[];
 }
 
-class Blocked extends Error {
-  constructor(readonly problems: TaskTransferProblem[]) { super('Task transfer blocked'); }
-}
-
 const hash = (text: string): string => createHash('sha256').update(text).digest('hex');
 const isDay = (value: string): boolean =>
   /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
-const isTime = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value));
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const numberOf = (id: string): number => Number(id.slice(2));
-
-/** Строгое чтение: пустой файл, отсутствие и ошибка — разные исходы. */
-async function source(file: string): Promise<SharedFileSnapshot> {
-  try {
-    return await readSharedFile(file);
-  } catch (error) {
-    if (error instanceof SharedStateError) throw new Blocked([{ code: 'source-invalid', path: file, detail: error.code }]);
-    throw error;
-  }
-}
-
-/** Разбирает файл проекта; ошибка прежнего парсера становится причиной остановки. */
-function strict<T>(file: string, read: () => T): T {
-  try {
-    return read();
-  } catch (error) {
-    if (error instanceof SharedStateError || error instanceof SyntaxError) {
-      throw new Blocked([{ code: 'source-invalid', path: file, detail: error instanceof SharedStateError ? error.code : 'invalid-json' }]);
-    }
-    throw error;
-  }
-}
-
-/** `board.json` без снисхождения `readBoardMeta`, которое превращает повреждённый файл в пустой. */
-export function parseBoardStrict(text: string, missing: boolean): BoardMeta {
-  if (missing) return { version: 1, items: {} };
-  const data: unknown = JSON.parse(text);
-  if (!isObject(data) || data['version'] !== 1 || !isObject(data['items'])) throw new SyntaxError('board.json');
-  for (const [id, row] of Object.entries(data['items'])) {
-    if (!/^b-\d{3,}$/.test(id) || !isObject(row) ||
-        (['created', 'sent', 'review'] as const).some((name) => row[name] !== undefined && !isTime(row[name]))) throw new SyntaxError('board.json');
-  }
-  return data as unknown as BoardMeta;
-}
-
-function checkPreferences(text: string, missing: boolean): void {
-  if (missing) return;
-  const data: unknown = JSON.parse(text);
-  if (!isObject(data) || data['version'] !== 1 || !['ask', 'problems', 'everything', undefined].includes(data['backlogRule'] as string | undefined) ||
-      !['state', 'todos', undefined].includes(data['backlogFile'] as string | undefined)) throw new SyntaxError('preferences.json');
-}
 
 /** Прочие места, где у проекта мог лежать бэклог, с их карточками. Нечитаемый файл считается занятым: `cards` — null. */
 async function otherBacklogs(paths: SharedProjectPaths): Promise<{ path: string; todos: boolean; cards: ParsedItem[] | null }[]> {
@@ -143,15 +77,6 @@ async function otherBacklogs(paths: SharedProjectPaths): Promise<{ path: string;
     if (cards === null || cards.length > 0) found.push({ ...file, cards });
   }
   return found;
-}
-
-/** Последнее назначение карточки, снятое или открытое. */
-export interface LastRun { id: string; owner: string | null; workPath: string | null; round: number; generation: number; createdAt: string; open: boolean }
-export function readLastRun(db: DatabaseSync, taskId: string): LastRun | null {
-  const row = sql(db, 'SELECT * FROM task_runs WHERE task_id = ? ORDER BY generation DESC LIMIT 1').get(taskId);
-  const text = (value: unknown): string | null => (value === null ? null : String(value));
-  return row ? { id: String(row['id']), owner: text(row['owner']), workPath: text(row['work_project_path']), round: Number(row['round']),
-    generation: Number(row['generation']), createdAt: String(row['created_at']), open: row['released_at'] === null } : null;
 }
 
 /** Чья это ссылка `taken`; null — работы, сессии или комнаты нет либо она не единственная. */
@@ -204,7 +129,7 @@ interface Snapshot { paths: SharedProjectPaths; files: Record<TransferRole, Shar
 
 async function readSnapshot(locked: SharedProjectPaths): Promise<Snapshot> {
   const paths = await withBacklogChoice(locked);
-  const read = async (file: string) => ({ path: file, ...await source(file) });
+  const read = async (file: string) => ({ path: file, ...await readSource(file) });
   return { paths, files: {
     backlog: await read(paths.backlog), preferences: await read(paths.preferences),
     board: await read(boardMetaPath(paths)), suggestions: await read(paths.suggestions),
@@ -249,33 +174,6 @@ function settle(snapshot: Snapshot, state: BacklogLocalState): string {
     if (row.status === 'pending' && operation) Object.assign(row, { status: 'accepted', backlogId: operation.backlogId });
   }
   return text;
-}
-
-/** Последний перевод проекта в этом состоянии. */
-export function lastTransfer(db: DatabaseSync, projectId: string, kind: 'import' | 'export', state: string): { id: string; generation: number; digest: string; data: unknown } | null {
-  const row = sql(db, 'SELECT * FROM task_transfers WHERE project_id = ? AND kind = ? AND state = ? ORDER BY generation DESC, rowid DESC LIMIT 1').get(projectId, kind, state);
-  return row ? { id: String(row['id']), generation: Number(row['generation']), digest: String(row['digest']), data: JSON.parse(String(row['data_json'])) } : null;
-}
-
-const textOf = (bytes: unknown): string | null => (bytes === null ? null : Buffer.from(bytes as Uint8Array).toString('utf8'));
-export function transferFiles(db: DatabaseSync, transferId: string): Record<TransferRole, TransferFile> {
-  const rows = sql(db, 'SELECT * FROM task_transfer_files WHERE transfer_id = ?').all(transferId).map((row): [string, TransferFile] => [String(row['role']), {
-    role: row['role'] as TransferRole, path: String(row['path']), before: textOf(row['before_bytes']), after: textOf(row['after_bytes']),
-  }]);
-  return Object.fromEntries(rows) as Record<TransferRole, TransferFile>;
-}
-
-/** Сохраняет подготовленный перевод вместо прежнего неначатого. */
-export function saveTransfer(db: DatabaseSync, row: { id: string; projectId: string; kind: 'import' | 'export'; state: string; generation: number; digest: string; data: unknown },
-  files: readonly TransferFile[]): void {
-  sql(db, 'DELETE FROM task_transfers WHERE project_id = ? AND kind = ? AND state = ?').run(row.projectId, row.kind, row.state);
-  sql(db, 'INSERT INTO task_transfers (id, project_id, kind, state, generation, digest, data_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(row.id, row.projectId, row.kind, row.state, row.generation, row.digest, JSON.stringify(row.data), new Date().toISOString());
-  const bytes = (text: string | null): Buffer | null => (text === null ? null : Buffer.from(text, 'utf8'));
-  for (const file of files) {
-    sql(db, 'INSERT INTO task_transfer_files (transfer_id, role, path, before_bytes, after_bytes) VALUES (?, ?, ?, ?, ?)')
-      .run(row.id, file.role, file.path, bytes(file.before), bytes(file.after));
-  }
 }
 
 const fileText = (file: SharedFileSnapshot): string | null => (file.version === MISSING_SHARED_VERSION ? null : file.text);
@@ -353,6 +251,7 @@ async function stage(db: DatabaseSync, project: { id: string; path: string; gene
   // Испорченная пометка номера: прежний парсер принял бы её за часть названия, а строка получила бы второй номер.
   const damaged = parseItems(files.backlog.text).filter((item) => item.id === null && /<!--\s*b-/.test(item.title));
   if (damaged.length > 0) throw new Blocked(damaged.map((item) => ({ code: 'card-invalid', path: files.backlog.path, detail: item.title.slice(0, 200) })));
+  state.suggestionSeq = Math.max(state.suggestionSeq, Number(counters['suggestion_seq']));
   const text = settle(snapshot, state);
   const parsed = parseItems(text);
   const items = boardItems({ source: text, version: '', items: parseBacklog(text) }, meta);
@@ -391,7 +290,7 @@ async function stage(db: DatabaseSync, project: { id: string; path: string; gene
   arrange(cards, items, previous);
 
   const prepared: PreparedImport = {
-    taskSeq: state.backlogSeq, suggestionSeq: Math.max(state.suggestionSeq, Number(counters['suggestion_seq'])),
+    taskSeq: state.backlogSeq, suggestionSeq: state.suggestionSeq,
     cards, suggestions: state.suggestions, gone, confirmed: unproven,
   };
   if (!await importSourcesUnchanged(locked, digest)) throw new Blocked([{ code: 'source-changed', path: files.backlog.path }]);
@@ -410,6 +309,13 @@ async function stage(db: DatabaseSync, project: { id: string; path: string; gene
     db.exec('SAVEPOINT rehearsal');
     unknownTime = applyTaskImport(db, importId);
     const mismatched = compareImport(db, project.id, items, prepared);
+    // Обратное чтение: неизменённые карточки обязаны дать те же байты, иначе вернуться к файлам без потерь не выйдет.
+    const back = renderTaskFiles(db, project.id, readTransfer(db, importId)!);
+    for (const file of transfer) {
+      if ((file.role === 'backlog' || file.role === 'board') && back.files[file.role] !== file.after) mismatched.push({ code: 'verification-failed', path: file.path });
+    }
+    if (JSON.stringify(localState(back.files.suggestions ?? '', back.files.suggestions === null)) !== JSON.stringify(state)) mismatched.push({ code: 'verification-failed', path: files.suggestions.path });
+    mismatched.push(...back.problems);
     db.exec('ROLLBACK TO rehearsal; RELEASE rehearsal');
     if (mismatched.length > 0) throw new Blocked(mismatched);
   });
@@ -461,12 +367,12 @@ const columnOf = (db: DatabaseSync, task: Task): TaskColumn | null => {
  */
 export function applyTaskImport(db: DatabaseSync, importId: string): string[] {
   if (!db.isTransaction) throw new Error('applyTaskImport needs an open transaction');
-  const row = sql(db, "SELECT * FROM task_transfers WHERE id = ? AND kind = 'import' AND state = 'staged'").get(importId);
-  if (!row) throw new Error('The task import is not staged');
-  const projectId = String(row['project_id']);
+  const transfer = readTransfer(db, importId);
+  if (transfer?.state !== 'staged') throw new Error('The task import is not staged');
+  const { projectId } = transfer;
   const project = readTaskProject(db, projectId);
-  if (project.mode !== 'files' || project.generation !== Number(row['generation'])) throw new Error('The task import belongs to another generation');
-  const prepared = JSON.parse(String(row['data_json'])) as PreparedImport;
+  if (project.mode !== 'files' || project.generation !== transfer.generation) throw new Error('The task import belongs to another generation');
+  const prepared = transfer.data as PreparedImport;
   const at = new Date().toISOString();
   let commandIndex = 0;
   const event = (input: Omit<Parameters<typeof appendTaskEvent>[1], 'projectId' | 'commandId' | 'commandIndex' | 'actor' | 'at'>): number =>
@@ -511,7 +417,9 @@ export function applyTaskImport(db: DatabaseSync, importId: string): string[] {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(projectId, item.id, item.kind, item.title, item.details, item.why, item.workId, item.sessionId,
       item.createdAt, item.status, item.backlogId === undefined ? null : bind(item.backlogId, randomUUID()));
   }
-  sql(db, "UPDATE task_transfers SET state = 'active', finished_at = ? WHERE id = ?").run(at, importId);
+  // Граница журнала: выгрузка отличает по ней события, случившиеся уже в базе.
+  sql(db, "UPDATE task_transfers SET state = 'active', finished_at = ?, data_json = json_set(data_json, '$.journalSeq', ?) WHERE id = ?")
+    .run(at, readTaskProject(db, projectId).seq, importId);
   return unknownTime;
 }
 

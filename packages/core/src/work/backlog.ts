@@ -202,7 +202,7 @@ export function allocateMissing(source: string, state: Pick<BacklogLocalState, '
   });
   return applyReplacements(source, replacements);
 }
-function insertBlock(source: string, block: string, section?: string): string {
+export function insertBlock(source: string, block: string, section?: string): string {
   const eol = eolOf(source);
   if (!source) source = `# Backlog${eol}`;
   const headings = sectionHeadings(source);
@@ -397,6 +397,23 @@ export async function ensureBacklogIdsInTransaction(tx: BacklogTransaction, opti
   throw new SharedStateError('backlog-conflict');
 }
 
+/** Меняет или убирает (`null`) один пункт текста: остальные байты и неизвестные пометки строки остаются. */
+export function patchBlock(source: string, item: ParsedItem, patch: BacklogPatch | null): string {
+  if (patch === null) return source.slice(0, item.start) + source.slice(item.end);
+  if (Object.keys(patch).length === 0) return source;
+  const updated = { ...item, ...patch };
+  let tokens = [...item.tokens];
+  for (const key of ['taken', 'done'] as const) if (patch[key] !== undefined) {
+    tokens = tokens.filter(token => !token.startsWith(`${key}: `));
+    if (patch[key] !== null) tokens.push(`${key}: ${patch[key]}`);
+  }
+  const line = (item.start === 0 && item.body.startsWith('\uFEFF') ? '\uFEFF' : '') +
+    renderLine({ ...item, title: updated.title, checked: updated.checked }, tokens, item.eol || (patch.details ? eolOf(source) : ''));
+  const block = patch.details === undefined ? line + source.slice(item.lineEnd, item.end) :
+    line + (patch.details ? patch.details.split(/\r\n|\n|\r/).map(detail => `  ${detail}${item.eol || eolOf(source)}`).join('') : '');
+  return source.slice(0, item.start) + block + source.slice(item.end);
+}
+
 async function changeBacklog(projectPath: string, locator: string | number, patch: BacklogPatch | null, options: BacklogWriteOptions): Promise<BacklogWriteResult> {
   // A positional handwritten locator is meaningful only in the exact human-observed Markdown snapshot.
   if (typeof locator === 'string' ? !validId(locator) :
@@ -421,20 +438,7 @@ async function changeBacklog(projectPath: string, locator: string | number, patc
       const item = parseItems(source)[index];
       if (!item?.id) fail();
       const id = item.id;
-      if (patch === null) source = source.slice(0, item.start) + source.slice(item.end);
-      else if (Object.keys(patch).length > 0) {
-        const updated = { ...item, ...patch };
-        let tokens = [...item.tokens];
-        for (const key of ['taken', 'done'] as const) if (patch[key] !== undefined) {
-          tokens = tokens.filter(token => !token.startsWith(`${key}: `));
-          if (patch[key] !== null) tokens.push(`${key}: ${patch[key]}`);
-        }
-        const line = (item.start === 0 && item.body.startsWith('\uFEFF') ? '\uFEFF' : '') +
-          renderLine({ ...item, title: updated.title, checked: updated.checked }, tokens, item.eol || (patch.details ? eolOf(source) : ''));
-        const block = patch.details === undefined ? line + source.slice(item.lineEnd, item.end) :
-          line + (patch.details ? patch.details.split(/\r\n|\n|\r/).map(detail => `  ${detail}${item.eol || eolOf(source)}`).join('') : '');
-        source = source.slice(0, item.start) + block + source.slice(item.end);
-      }
+      source = patchBlock(source, item, patch);
       await saveBacklogLocal(tx);
       const diagnostics = await prepareSharedIgnore(tx.paths, options);
       await options.beforeCommit?.(tx.paths.backlog, attempt);
