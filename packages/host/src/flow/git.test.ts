@@ -101,6 +101,23 @@ describe('снимок', () => {
     expect([git(project, 'status', '--porcelain'), git(project, 'rev-parse', 'HEAD'), git(project, 'branch', '--list', 'main')]).toEqual(before);
   });
 
+  it('файлы хуков человека снимок не берёт и уборка не считает работой, а закоммиченное исполнителем остаётся', async () => {
+    write(copy.path, '.omc/project-memory.json', '{}');
+    expect(await taken()).toBe(copy.base);
+    write(copy.path, 'a.txt', 'one\n');
+    write(copy.path, '.claude/commands/check.md', 'check\n');
+    write(copy.path, '.omc/agreed.md', 'agreed\n');
+    git(copy.path, 'add', '.omc/agreed.md');
+    const sha = await taken({ number: 2 });
+    expect(files(sha)).toEqual(expect.arrayContaining(['.claude/commands/check.md', '.omc/agreed.md']));
+    expect(files(sha)).not.toContain('.omc/project-memory.json');
+    expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2 })).toEqual({ removed: true, branchDeleted: true });
+
+    copy = await newCopy();
+    write(copy.path, '.omc/project-memory.json', '{}');
+    expect(await removeFlowCopy(project, copy, 'none')).toEqual({ removed: true, branchDeleted: true });
+  });
+
   it('повтор берёт ту же ссылку и копию не читает; без изменений снимок — сама база', async () => {
     write(copy.path, 'a.txt', 'one\n');
     const { head } = input();
