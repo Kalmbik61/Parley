@@ -861,7 +861,7 @@ export async function deleteWorkFiles(
 function listWorks(db: DatabaseSync): WorkIndexEntry[] {
   const rows = sql(
     db,
-    'SELECT project_path, id, title, status, updated_at FROM works ORDER BY rowid',
+    "SELECT project_path, id, title, status, updated_at, json_extract(work_json, '$.flowTask') AS flow_task FROM works ORDER BY rowid",
   ).all();
   return rows.map((row) => ({
     id: String(row['id']),
@@ -869,6 +869,7 @@ function listWorks(db: DatabaseSync): WorkIndexEntry[] {
     title: String(row['title']),
     status: String(row['status']) as WorkStatus,
     updatedAt: String(row['updated_at']),
+    ...(row['flow_task'] === null ? {} : { flowTask: String(row['flow_task']) }),
   }));
 }
 
@@ -987,6 +988,15 @@ function savePrunedCopy(entry: WorkIndexEntry): { version: number; incarnation: 
 export interface NewWork {
   title: string;
   goal?: string;
+  /** Скрытый Workspace этой задачи (`Work.flowTask`). */
+  flowTask?: string;
+}
+
+/** Скрытый Workspace задачи; `null` — его ещё нет. */
+export function flowWorkId(projectPath: string, taskId: string): string | null {
+  const row = sql(storeDb(), `SELECT id FROM works WHERE project_path = ? AND json_extract(work_json, '$.flowTask') = ? ORDER BY rowid LIMIT 1`)
+    .get(projectPath, taskId);
+  return row ? String(row['id']) : null;
 }
 
 /**
@@ -1009,6 +1019,7 @@ export async function createWork(
       status: 'active',
       createdAt: at,
       updatedAt: at,
+      ...(init.flowTask === undefined ? {} : { flowTask: init.flowTask }),
     },
     sessions: [],
     rooms: [],

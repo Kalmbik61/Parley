@@ -179,6 +179,7 @@ import type { ConsentsService } from '../consents/consents-service.js';
 import type { ProjectMcp } from '../consents/project-mcp.js';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
+import { FlowStartRefused, isFlowSession, refuseFlowSession, type FlowAdmission, type FlowGate } from '../flow/launch.js';
 import { serialized } from '../methods/custom-providers.js';
 import { createCodexToolsProbe, type CodexToolsProbe } from '../own-sandbox/codex-tools.js';
 import { cliErrorLine, OWN_FIRST_TURN_MS, OWN_OUTPUT_TAIL, type OwnRunFault } from '../own-sandbox/run-fault.js';
@@ -399,6 +400,8 @@ export interface LaunchChoice {
    * `by` у него всё равно `wake`.
    */
   launchClass?: LaunchClass;
+  /** Шаг движка флоу (ключ `task_outbox`), ради которого поднимают процесс. Даёт его только движок; без него сессия флоу не идёт. */
+  flowStep?: string;
   /** Указатель первым ходом `resume`, если провайдер его принимает. */
   prompt?: string;
   /** Пакет передачи при замене агента: первым сообщением `launch` после брифа. */
@@ -600,6 +603,8 @@ export interface SessionsFeedOptions {
   projectMcp?: Pick<ProjectMcp, 'inspect'>;
   /** Looks up pre-profile board timer sessions before a process can be restored. */
   legacyScheduledSession?(ref: SessionRef, session: WorkSession): boolean;
+  /** Допуск сессий флоу (`flow/launch.ts`): без него и без шага движка такая сессия не поднимается. */
+  flow?: FlowGate;
   scheduledBoardStart?: {
     allowed(ref: SessionRef, profile?: ScheduledBoardProfile): Promise<boolean>;
     cancel(ref: SessionRef, problem?: HostText): Promise<void>;
@@ -1389,6 +1394,10 @@ export function createSessionsService(
     const preparedGuest = findGuestSession(ref);
     if (preparedGuest && createGuestStore(preparedGuest).state().state === 'closed') throw guestUnavailable('Finish has closed this guest session');
     if (preparedGuest && createGuestStore(preparedGuest).operation() && !guestCreating.has(key)) throw guestUnavailable('A guest lifecycle operation is in progress');
+    // Шаг флоу несёт поручение: «уже запущена» ответило бы, что агент его получил.
+    if (options.flowStep !== undefined && (launching.has(key) || closing.has(key) || grokTransfers.has(key) || pty.get(ref) !== undefined)) {
+      throw new HostError('conflict', hostText('flowSessionLive'));
+    }
     if (launching.has(key) || closing.has(key) || grokTransfers.has(key)) return { outcome: 'started' };
     const live = pty.get(ref);
     if (live !== undefined) {
@@ -1449,6 +1458,8 @@ export function createSessionsService(
     let overLimit: string | null = null;
     let processStarted = false;
     let scheduledFromQueue = false;
+    /** Намерение запуска этапа флоу записано, а процесс ещё нет: сбой отсюда — неизвестный исход. */
+    let flowBegun: FlowAdmission | undefined;
     let agentChannel: { url: string; token: string } | undefined;
     let dropQwenTrust: (() => Promise<void>) | undefined;
     let ownStartEnded: (() => void) | undefined;
@@ -1468,7 +1479,26 @@ export function createSessionsService(
       // A trusted guest launches like an ordinary session; only the sandboxed one takes the restricted guest branches below.
       const sandboxed = guest && !isTrustedGuest(session);
       if (guest) await verifyGuestSession(ref, guestChecks, 'launch', !guestCreating.has(key));
+      let flow: FlowAdmission | undefined;
+      if (isFlowSession(session) || options.flowStep !== undefined) {
+        if (feed.flow === undefined || options.flowStep === undefined || !isFlowSession(session)) throw new HostError('conflict', hostText('flowSessionPanel'));
+        flow = await feed.flow.check(ref, session, options.flowStep);
+        // Модель, текст и вид запуска — из попытки: выбор вызывающего сюда не доходит.
+        mode = flow.first ? 'launch' : 'resume';
+        options = { flowStep: options.flowStep, ...(options.by === undefined ? {} : { by: options.by }), ...(flow.prompt === undefined ? {} : { prompt: flow.prompt }) };
+      }
+      /** Сверяет папку этапа вплотную к созданию каждого его процесса. */
+      let verifyCwd: ((cwd: string) => void) | undefined;
+      const beginFlow = async (): Promise<void> => {
+        if (flow === undefined || flowBegun !== undefined) return;
+        if (stoppedWhileStarting.has(key) || closing.has(key)) throw new FlowStartRefused(hostText('flowStepStale'));
+        verifyCwd = await feed.flow!.begin(ref, flow);
+        flowBegun = flow;
+        if (stoppedWhileStarting.has(key) || closing.has(key)) throw new FlowStartRefused(hostText('flowStepStale'));
+      };
       const scheduled = session.scheduledAgent === true;
+      // Права на папку проверяем без карточек согласия: ответить на них посреди автоматического запуска некому.
+      const unattended = scheduled || flow !== undefined;
       if (scheduled && (session.origin !== 'board' || session.workspace !== undefined)) throw new ScheduledBoardStartRefused();
       scheduledFromQueue = scheduled && session.queued != null;
       const legacyTimer = !scheduled && session.origin === 'board' && feed.legacyScheduledSession?.(ref, session) === true;
@@ -1508,7 +1538,7 @@ export function createSessionsService(
       }
       // Первый запуск нового агента после замены (спека замены агента, 5.3): новый разговор с пакетом передачи — и у
       // самой замены, и у Resume после отказа, и после согласия на папку Codex.
-      if (options.handover === undefined && options.forkFrom === undefined && mode !== 'new') {
+      if (flow === undefined && options.handover === undefined && options.forkFrom === undefined && mode !== 'new') {
         if (awaitingAgent(session)) {
           mode = 'launch';
           options = { ...options, handover: pendingHandovers.get(key) ?? (await recollectHandover(ref, session)) };
@@ -1533,7 +1563,11 @@ export function createSessionsService(
       // Первым: отказ готовности провайдера не оставляет следа в карте, в том числе резерва бюджета.
       const entry = await timer.step('provider', () => readyProvider(session.provider, true));
       const scheduledClaude = scheduled && isClaudeCode(entry);
-      const worktreeRefused = () => new ScheduledBoardStartRefused(hostText('scheduledSessionWorktree'));
+      const worktreeRefused = () => flow === undefined
+        ? new ScheduledBoardStartRefused(hostText('scheduledSessionWorktree'))
+        : new FlowStartRefused(hostText('flowCopyReplaced', { path: session.worktree?.path ?? '' }));
+      const trustRefused = (problem: HostText) => flow === undefined
+        ? new ScheduledBoardStartRefused(problem) : new FlowStartRefused(hostText('flowSessionTrust', { provider: providerLabel(entry) }));
       const branch = session.worktree?.branch;
       const branchSuffix = `${ref.workId}/${ref.sessionId}`;
       if (scheduled && session.worktree !== null
@@ -1553,10 +1587,10 @@ export function createSessionsService(
         }
         const kimiBinding = session.kimiNativeBinding ?? session.kimiTerminal ?? session.kimiChatCheckpoint;
         const trust = await scheduledLaunchTrust(entry, trustPath, cwd ?? ref.projectPath, kimiBinding?.home, spawnEnv);
-        if (trust.problem !== null) throw new ScheduledBoardStartRefused(trust.problem);
+        if (trust.problem !== null) throw trustRefused(trust.problem);
         return trust;
       };
-      if (scheduled) await verifyScheduledTrust();
+      if (unattended) await verifyScheduledTrust();
       if (entry.family === 'grok' && feed.grok === undefined) {
         throw new HostError('conflict', 'The Grok ACP runtime is unavailable.');
       }
@@ -1630,7 +1664,7 @@ export function createSessionsService(
       // Guest trust is confined to its verified clone; its runtime never grants trust to the source folder.
       if (!sandboxed && sandboxAdapter === undefined && byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })) {
         trusted = await timer.step('trust', () => isTrusted(ref.projectPath));
-        if (!trusted && scheduled) throw new ScheduledBoardStartRefused(hostText('scheduledSessionTrust'));
+        if (!trusted && unattended) throw trustRefused(hostText('scheduledSessionTrust'));
         if (!trusted && feed.consents !== undefined) {
           const by = options.by ?? 'human';
           // Кто просил: подъём и ручной resume — `resume`, человек и доска — `launch`, агент (`create_session`, автозапуск) —
@@ -1662,7 +1696,7 @@ export function createSessionsService(
       // Серверы без решения — карточка и `held`, до бюджета, worktree и процесса, как у доверия к папке Codex. Папка —
       // worktree сессии, если он уже есть, иначе проект: решение хранится по репозиторию и от выбора не зависит.
       // Сессия `own` запускается с `--strict-mcp-config` и без `.mcp.json`: спрашивать о его серверах нечего.
-      if (!scheduled && entry.runner.command === 'claude' && !isOwnSession(session) && feed.projectMcp !== undefined && feed.consents?.requestProjectMcp !== undefined) {
+      if (!unattended && entry.runner.command === 'claude' && !isOwnSession(session) && feed.projectMcp !== undefined && feed.consents?.requestProjectMcp !== undefined) {
         const found = await timer.step('projectMcp', () => feed.projectMcp!.inspect(session.workspace?.path ?? session.worktree?.path ?? ref.projectPath, { configDir: claudeConfigDirFor(entry, process.env) }));
         if (found.undecided.length > 0) {
           const by = options.by ?? 'human';
@@ -1721,6 +1755,7 @@ export function createSessionsService(
                 reason: ticket.reason,
                 live: ticket.live,
                 limit: ticket.limit,
+                ...(options.flowStep === undefined ? {} : { flowStep: options.flowStep }),
               });
             },
             // Служебная запись, не событие работы: карточка работы не всплывает в сайдбаре.
@@ -1748,9 +1783,15 @@ export function createSessionsService(
       // Убранная копия (`removedAt` или каталог пропал) поднимается из своей ветки (`reuseBranch`).
       const planned = session.worktree;
       let needsWorktree = false;
+      // Копия этапа создана и помечена, а записать это в карту прежний хост не успел: продолжаем с этого места.
+      let unrecorded = false;
       if (planned !== null) {
         needsWorktree = planned.createdAt === null || Boolean(planned.removedAt);
-        if (scheduled) {
+        if (flow !== undefined) {
+          needsWorktree = await feed.flow!.copy(ref, planned, flow) === 'create';
+          if (!needsWorktree) await verifyScheduledTrust(planned.path);
+          unrecorded = !needsWorktree && planned.createdAt === null;
+        } else if (scheduled) {
           const exists = await lstat(planned.path).then(() => true, (error: NodeJS.ErrnoException) => {
             if (error.code === 'ENOENT') return false;
             throw worktreeRefused();
@@ -1766,11 +1807,12 @@ export function createSessionsService(
           }
         }
       }
-      if (planned !== null && needsWorktree) {
+      if (planned !== null && (needsWorktree || unrecorded)) {
         const worktree = planned;
-        const reuseBranch = worktree.createdAt !== null;
+        const reuseBranch = flow === undefined && worktree.createdAt !== null;
         try {
-          await timer.step('worktree', () => createWorktree(ref.projectPath, worktree, { reuseBranch }));
+          if (!unrecorded) await timer.step('worktree', () => createWorktree(ref.projectPath, worktree, { reuseBranch }));
+          if (flow !== undefined && !unrecorded) await feed.flow!.claim(ref, worktree);
         } catch (error) {
           const text = hostText('worktreeCreateFailed', { session: sessionTag(ref.sessionId), detail: (error as Error).message });
           host.broadcast('host.notice', {
@@ -1806,7 +1848,7 @@ export function createSessionsService(
             delete target.worktree.removedAt;
           }
         }));
-        if (scheduled) await verifyScheduledTrust(worktree.path);
+        if (unattended) await verifyScheduledTrust(worktree.path);
 
         // Клон зависимостей из основной копии (сбой шага запуск не останавливает: `run` не бросает).
         const seed = await timer.step('deps', () => depsSeeder.run(ref, worktree));
@@ -1956,6 +1998,7 @@ export function createSessionsService(
       if (scheduledClaude) await verifyTimer();
       const plan = await timer.step('plan', () => planFn(ref.projectPath, ref.workId, session, {
         channel: false,
+        ...(flow === undefined ? {} : { flow: { permissionMode: flow.permissionMode } }),
         ...(entry.family === 'grok' ? { grokAcp: true as const } : {}),
         ...(trust === undefined ? {} : { trust }),
         ...(codexApprovals === undefined ? {} : { codexWriteApprovals: codexApprovals }),
@@ -2149,10 +2192,11 @@ export function createSessionsService(
             await verifyScheduledTrust(plan.cwd);
             await verifyTimer();
           }
-          server = await timer.step('opencode-server', () => opencode.start(ref, { binary: command, cwd: plan.cwd, env, serverEnv }));
+          await beginFlow();
+          server = await timer.step('opencode-server', () => opencode.start(ref, { binary: command, cwd: plan.cwd, env, serverEnv, ...(verifyCwd === undefined ? {} : { verifyCwd }) }));
         } catch (error) {
           if (hookUrl !== undefined) hooks?.unregister(ref);
-          if (error instanceof ScheduledBoardStartRefused) throw error;
+          if (error instanceof ScheduledBoardStartRefused || error instanceof FlowStartRefused) throw error;
           host.broadcast('host.notice', {
             kind: 'launch-failed', ref,
             text: `session ${ref.sessionId} failed to launch: ${(error as Error).message}`,
@@ -2270,7 +2314,7 @@ export function createSessionsService(
             args = sandboxRun.args;
             env = sandboxRun.env;
           }
-          const launchTrust = scheduled && !scheduledClaude ? await verifyScheduledTrust(plan.cwd) : undefined;
+          const launchTrust = unattended && !scheduledClaude ? await verifyScheduledTrust(plan.cwd) : undefined;
           if (launchTrust?.qwenTrust !== undefined) {
             const dir = await mkdtemp(path.join(tmpdir(), 'parley-scheduled-trust-'));
             const unsubscribe = pty.on('exit', (exited) => {
@@ -2291,6 +2335,7 @@ export function createSessionsService(
           if (guest && (stoppedWhileStarting.has(key) || closing.has(key)
             || findGuestSession(ref) && createGuestStore(findGuestSession(ref)!).state().state === 'closed')) throw guestUnavailable('Guest startup was stopped');
           if (timerStart) await verifyTimer();
+          await beginFlow();
           gitWriteGrants.set(key, Boolean(session.provider === 'codex' && !session.workspace && session.worktree &&
             plan.args.some(arg => arg.startsWith('sandbox_workspace_write.writable_roots='))));
           const track = (spawned: PtyHandle): PtyHandle => {
@@ -2328,6 +2373,7 @@ export function createSessionsService(
             }
             // Windows keeps GROK_ACP_ARGS, session/new, and the ACP child as the PTY.
             if (process.platform === 'win32') {
+              verifyCwd?.(cwd);
               grokOpened = await feed.grok.open(ref, {
                 ...plan.grokAcp, cwd, command, env: { ...clean, GROK_HOME: home },
                 ...(grokBinding.replayRequired === true ? { replayHistory: true } : {}),
@@ -2347,6 +2393,8 @@ export function createSessionsService(
                 env: clean, mcp: parley,
                 ...(plan.grokAcp.rules === undefined ? {} : { rules: plan.grokAcp.rules }),
                 ...(plan.grokAcp.alwaysApprove === true ? { alwaysApprove: true as const } : {}),
+                ...(plan.grokAcp.ask === true ? { ask: true as const } : {}),
+                ...(plan.grokAcp.model === undefined ? {} : { model: plan.grokAcp.model }),
                 ...(session.lean === true ? { lean: true } : {}),
               });
               await unixGrok.verify();
@@ -2356,7 +2404,7 @@ export function createSessionsService(
               grokConversationId = id;
               feed.grokJournal?.prepare(ref, { home, cwd, sessionId: id });
               refuseShuttingDown();
-              const terminal = pty.start(ref, unixGrok.launch);
+              const terminal = pty.start(ref, flow === undefined ? unixGrok.launch : { ...unixGrok.launch, killGroup: true, ...(verifyCwd === undefined ? {} : { verifyCwd }) });
               grokHomes.set(key, unixGrok);
               return track(terminal);
             }
@@ -2370,10 +2418,11 @@ export function createSessionsService(
             ...(sandboxRun?.process === undefined ? grokOpened === undefined ? {} : { process: grokOpened.process } : { process: sandboxRun.process }),
             ...(kimiBinding === undefined ? {} : { kimiNative: true }),
             // Сессия `own`: остановка — всей группой процессов (`PtyLaunch.killGroup`).
-            ...(isOwnSession(session) || guest ? { killGroup: true as const } : {}),
+            ...(isOwnSession(session) || guest || flow !== undefined ? { killGroup: true as const } : {}),
             ...(guest ? { guest: true as const } : {}),
             // Общая песочница: после группы хост добивает процессы этого запуска по его метке (Р9, `own-reaper.ts`).
             ...(sandboxRun === undefined ? {} : { ownSandboxRunService: sandboxRun.runService }),
+            ...(verifyCwd === undefined ? {} : { verifyCwd }),
             command,
             args,
             cwd: sandboxed ? sandboxRun!.cwd : kimiBinding?.cwd ?? plan.cwd,
@@ -2448,6 +2497,11 @@ export function createSessionsService(
           // Процесс уже идёт: слот потрачен, даже если запись старта в карту не удалась.
           if (attemptId !== null) await settleLaunch(ref, attemptId, 'spent');
         }
+        if (flowBegun !== undefined) {
+          await feed.flow!.started(flowBegun, { pid: handle.pid, startedAtProcess: await processStartedAt(handle.pid) },
+            grokOpened?.sessionId ?? grokConversationId ?? plan.providerSessionId ?? session.providerSessionId);
+          flowBegun = undefined;
+        }
         await startTaskSegments(ref);
       })();
       // Выходу нужен только момент, а не результат: ошибку старта получит вызывающий.
@@ -2502,7 +2556,13 @@ export function createSessionsService(
       const error = queuedTerminalFailure ? new ScheduledBoardStartRefused(hostText('boardStartFailedNoCause')) : cause;
       // Отказ роли (спека 2026-11-12, 2.6) уже ушёл уведомлением `role-missing` со своим текстом: общий `launch-failed`
       // встал бы первым в строке статуса и спрятал его.
-      if (notify && error instanceof HostError && !(error instanceof ScheduledBoardStartRefused)
+      // Отказ этапа флоу движок покажет в карточке задачи: сессия скрыта, и уведомление о ней ни к чему не ведёт.
+      if (flowBegun !== undefined) {
+        await feed.flow!.lost(flowBegun, (cause as Error).message).catch((lostError: unknown) => {
+          host.log.error('исход запуска этапа не записался', { ref, error: String(lostError) });
+        });
+      }
+      if (notify && choice.flowStep === undefined && error instanceof HostError && !(error instanceof ScheduledBoardStartRefused)
         && error.data?.['reason'] !== HOST_ERROR_REASONS.roleChange) host.broadcast('host.notice', {
         kind: 'launch-failed', ref,
         text: hostText('launchFailed', { sessionId: ref.sessionId, detail: error.displayMessage(host.locale?.()) }).in(host.locale?.()),
@@ -3053,6 +3113,7 @@ export function createSessionsService(
         throw new HostError('not_found', hostText('sessionNotInWorkspace', { sessionId: ref.sessionId, workId: ref.workId }));
       }
       if (isGuestSession(session)) throw guestUnavailable('The guest agent model and effort cannot change; create a new guest session');
+      refuseFlowSession(session);
       const entry = (await loadProviders())[session.provider];
       if (entry === undefined || !isClaudeCode(entry)) {
         throw new HostError('bad_request', hostText('modelChangeClaudeOnly'));
@@ -3380,6 +3441,7 @@ export function createSessionsService(
       throw new HostError('not_found', `session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
     }
     if (isGuestSession(session)) throw guestUnavailable('The guest agent cannot switch provider or role; create a new guest session');
+    refuseFlowSession(session);
     if (session.scheduledAgent === true || (session.origin === 'board' && !isOwnSession(session) && feed.legacyScheduledSession?.(ref, session))) {
       throw new HostError('bad_request', hostText('scheduledSessionSwitch'));
     }
@@ -3814,6 +3876,7 @@ export function createSessionsService(
     const guest = findGuestSession(ref);
     const current = (await readMap(ref.projectPath, ref.workId)).sessions.find(s => s.id === ref.sessionId);
     if (!guest && current && isGuestSession(current)) throw guestUnavailable('The guest result must remain available for recovery');
+    if (current) refuseFlowSession(current);
     if (guest) {
       const result = createGuestStore(guest).state().result;
       if (!['published', 'empty', 'in-place'].includes(result.state) || result.cleanup !== 'done') throw guestUnavailable('Finish and preserve the guest result before deleting the session');

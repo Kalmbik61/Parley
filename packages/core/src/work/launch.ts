@@ -75,6 +75,9 @@ const TRUSTED_GUEST_CODEX_ARGS = ['--dangerously-bypass-approvals-and-sandbox'] 
 import { OWN_CODEX_DEFERRED_TOOLS } from './own-codex.js';
 import { ownKimiMcp } from './own-kimi.js';
 import { ownQwenSettings } from './own-qwen.js';
+import { blanketAllows, codexAskArgs, flowLaunchProblem, type FlowRunnerProblem } from './flow-policy.js';
+import type { FlowPermissionMode } from './flow-store.js';
+import { qwenHome } from '../qwen/home.js';
 import { ensureStateDir } from './state-dir.js';
 import { QWEN_SYSTEM_SETTINGS_ENV, QwenSettingsError, qwenSystemSettingsPath, readQwenBase, writeQwenSettings } from './qwen-settings-file.js';
 import { OPENCODE_SERVER_URL_SLOT, opencodeServerEnv } from './opencode-config.js';
@@ -95,6 +98,8 @@ export type ProviderMcpLaunchPlan =
 
 /** Чего хочет запуск сверх самой сессии. */
 export interface LaunchOptions {
+  /** Сессия флоу: режим её попытки. Есть только у запуска, который пропустил допуск хоста (`host/src/flow/launch.ts`). */
+  flow?: { permissionMode: FlowPermissionMode };
   /** Host ownership for Grok's structured transport. Standalone terminal launch must not use this plan. */
   grokAcp?: true;
   /**
@@ -219,8 +224,12 @@ export interface LaunchPlan {
   grokAcp?: {
     mcpServers: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }>;
     savedId: string | null;
-    /** A trusted guest: the TUI starts with `--always-approve`. */
+    /** A trusted guest or a flow stage without prompts: the TUI starts with `--always-approve`. */
     alwaysApprove?: true;
+    /** A flow stage that asks: the mode is named, because the human's Grok config may approve everything. */
+    ask?: true;
+    /** A flow stage: the model of its attempt. */
+    model?: string;
     firstContext?: string;
     /** The current session layer for the native TUI (`--rules`), on every launch and resume. */
     rules?: string;
@@ -234,6 +243,17 @@ export interface LaunchPlan {
   /** `own` под общей песочницей: файл сервера MCP, который CLI читает из своего дома в `state` (Kimi, 12.8), или системные настройки запуска (Qwen, 12.9). */
   ownMcp?: string;
 }
+
+const FLOW_REFUSALS: Record<FlowRunnerProblem, string> = {
+  prompt: 'This runner cannot deliver the task: its template has no {prompt}.',
+  mcp: 'This runner cannot hand in the result: it does not connect the Parley MCP server.',
+  model: 'This runner does not accept a model.',
+  'model-name': 'This runner cannot start with this model name.',
+  mode: 'Parley cannot confirm that this runner asks before it acts.',
+  settings: 'The settings of this runner allow everything without asking.',
+};
+
+const refuseFlow = (problem: FlowRunnerProblem): never => { throw new Error(FLOW_REFUSALS[problem]); };
 
 async function entryOf(provider: string): Promise<ProviderEntry> {
   const registry = await loadProviders();
@@ -372,6 +392,11 @@ async function plan(
   // Доверенный гость — обычная сессия: свой `cwd` (копия или папка проекта), но без правил автономной сессии и без вопросов о разрешениях.
   const trustedGuest = isTrustedGuest(session);
   const scheduled = session.scheduledAgent === true;
+  const flow = session.flowAttempt !== undefined;
+  // Режим сессии флоу — из строки её попытки, его даёт допуск хоста. Без проверенной копии она ушла бы в папку проекта.
+  if (flow !== (options.flow !== undefined) || (flow && (mode === 'new' || !session.worktree?.createdAt || session.role !== null || options.forkFrom !== undefined))) {
+    throw new Error('The flow session could not be verified.');
+  }
   if (scheduled && (session.origin !== 'board' || session.workspace !== undefined)) {
     throw new Error('The scheduled session could not be verified.');
   }
@@ -388,8 +413,12 @@ async function plan(
   const claudeConfigEnv = isOwnSession(session) ? undefined : claudeConfigDirFor(entry, process.env);
   const incompatibility = providerCompatibilityError(entry);
   if (incompatibility !== null) throw new Error(incompatibility);
+  const flowMode = options.flow?.permissionMode;
   const paths = workPaths(projectPath, workId);
   const cwd = session.workspace?.path ?? session.worktree?.path ?? projectPath;
+  const flowProblem = flowMode === undefined ? null
+    : await flowLaunchProblem(entry, { permissionMode: flowMode, model: session.model ?? null }, [cwd, projectPath]);
+  if (flowProblem !== null) refuseFlow(flowProblem);
   const scheduledCodex = scheduled && entry.id === 'codex';
   const scheduledClaude = scheduled && isClaudeCode(entry);
   if (scheduledClaude && !(await scheduledClaudeProjectTrusted(entry, projectPath, cwd, { allowParleyGrant: true }))) {
@@ -497,6 +526,8 @@ async function plan(
   // `{mcpConfig}`, системный файл настроек Qwen Code — окружением процесса, без подстановки.
   const opencode = entry.runner.mcpConfig === 'opencode-server';
   const kimi = entry.runner.mcpConfig === 'kimi-native';
+  // Первое сообщение печатает хост, если шаблон его не берёт.
+  const typed = entry.runner.mcpConfig === 'qwen-system-settings' || opencode;
   // Реестр не подменяет серверы провайдера: их схемы не грузятся на старте, а ищутся средством поиска CLI.
   // Сервер, которого в этом поиске нет, вызывается через mcp_find и mcp_call.
   const mcpRoute = entry.runner.mcpConfig === 'qwen-system-settings' || opencode || kimi || grok
@@ -635,9 +666,11 @@ async function plan(
   // Под общей песочницей родной песочницы Codex нет: режим целиком задаёт аргумент адаптера.
   if (!sharedCodex && !trustedWrite && (workspace || role.sandboxMode !== null)) subs.sandbox = `sandbox_mode=${JSON.stringify(workspace ? workspace.kind === 'clone' ? 'workspace-write' : 'read-only' : role.sandboxMode)}`;
   if (scheduledCodex) subs.sandbox = `sandbox_mode=${JSON.stringify(role.readOnly ? 'read-only' : 'danger-full-access')}`;
+  if (flow) subs.sandbox = `sandbox_mode=${JSON.stringify(flowMode === 'auto' ? 'danger-full-access' : 'workspace-write')}`;
   // Политика одобрений Codex — по роли и режиму, одинаково при запуске и `resume` (спека 2026-10-21, 5.1); доверие — как выдал хост.
   if (entry.id === 'codex' && !sharedCodex) {
-    subs.approvals = scheduledCodex ? ['-c', 'approval_policy="never"']
+    subs.approvals = scheduledCodex || flowMode === 'auto' ? ['-c', 'approval_policy="never"']
+      : flow ? await codexAskArgs(cwd) ?? refuseFlow('settings')
       : workspace ? ['-c', 'approval_policy="never"', ...(workspace.kind === 'clone'
       ? ['-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true'] : [])]
       : trustedWrite ? [...TRUSTED_GUEST_CODEX_ARGS]
@@ -646,7 +679,7 @@ async function plan(
   }
   if ((workspace ? workspace.kind === 'artifacts' : role.readOnly) && isClaudeCode(entry)) subs.disallowedTools = workspace?.kind === 'artifacts' ? 'Edit,Write,NotebookEdit,Bash' : 'Edit,Write,NotebookEdit';
   assertRoleDelivery(entry, role, [template]);
-  if (entry.id === 'codex' && !scheduledCodex && !workspace && !role.readOnly && role.sandboxMode === 'workspace-write' && session.worktree && template.includes('{approvals}')) {
+  if (entry.id === 'codex' && !scheduledCodex && flowMode !== 'auto' && !workspace && !role.readOnly && role.sandboxMode === 'workspace-write' && session.worktree && template.includes('{approvals}')) {
     const roots = await prepareWorktreeGitWrites(projectPath, workId, session.id, session.worktree);
     subs.approvals = [...(subs.approvals ?? []), '-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`];
   }
@@ -662,7 +695,7 @@ async function plan(
     subs.settingsFile = await writeWorkSettings(projectPath, workId, {
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
       // Файл с мостом пакета — свой у сессии: общий файл работы отдал бы мост сессиям, которым он не положен.
-      ...(skillNavigator || lean || scheduledClaude || workspace || trustedGuest || hasProjectMcp || packetBridge !== undefined ? { sessionId: session.id } : {}),
+      ...(skillNavigator || lean || scheduledClaude || flow || workspace || trustedGuest || hasProjectMcp || packetBridge !== undefined ? { sessionId: session.id } : {}),
       // Сессия `own` не берёт серверы `.mcp.json`: у неё один сервер Parley и `--strict-mcp-config`.
       ...(hasProjectMcp && !own ? { projectMcp: options.projectMcp } : {}),
       // Только провайдер `claude`: GLM и прочие аккаунты на том же CLI срез не затрагивает.
@@ -674,6 +707,10 @@ async function plan(
         ...(options.scheduledClaudeMcpServers === undefined ? {} : { mcpServers: options.scheduledClaudeMcpServers }),
         ...(customSettings === undefined ? {} : { base: await readClaudeSettings(customSettings, cwd) }),
       } } : {}),
+      ...(flowMode === undefined ? {} : { flow: flowMode === 'auto'
+        ? { auto: true as const, ...(options.scheduledClaudeMcpServers === undefined ? {} : { mcpServers: options.scheduledClaudeMcpServers }) }
+        : { ask: await blanketAllows([path.join(claudeConfigDir, 'settings.json'),
+          ...[cwd, projectPath].flatMap(folder => ['settings.json', 'settings.local.json'].map(name => path.join(folder, '.claude', name)))]) } }),
       ...(own ? { own: { deny: await ownDenyRules(workspace!.path) } } : {}),
       ...(shared ? { sharedSandbox: true } : {}),
       ...(disablePlugins.length > 0 ? { disablePlugins } : {}),
@@ -707,12 +744,16 @@ async function plan(
       ...(lean ? { lean: true } : {}),
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
       ...(options.agent !== undefined ? { allowBrowser: true } : {}),
+      ...(flowMode === 'ask' ? { ask: await blanketAllows([
+        process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'] || path.join(path.dirname(qwenSystemSettingsPath()), 'system-defaults.json'),
+        path.join(qwenHome(), 'settings.json'), path.join(cwd, '.qwen', 'settings.json'),
+      ]) } : {}),
     });
     qwenSettingsFile = written.file;
     if (written.kept.length > 0) {
       warnings.push(`The Qwen system settings file sets ${written.kept.join(', ')}; Parley keeps the administrator's value instead of its default.`);
     }
-    subs.approvalMode = trustedWrite || (scheduled && !role.readOnly) ? 'yolo' : 'auto';
+    subs.approvalMode = flowMode === 'ask' ? 'default' : flowMode === 'auto' || trustedWrite || (scheduled && !role.readOnly) ? 'yolo' : 'auto';
   }
   if (skillList === 'removed') subs.skillCatalog = CODEX_SKILL_CATALOG_OVERRIDE;
   // Хуки Codex — только в режиме `parley` настройки `codexWriteApprovals` (спека 2026-10-21, 5.2): без доверия в `/hooks`
@@ -844,7 +885,7 @@ async function plan(
     // комнаты, роли, решения) — одна строка с новой ревизией и отсылкой к карте. Без изменений и без нового
     // поручения указатель на письма уходит как был, и повторного подбора скилла ему не навязывают.
     let notice = '';
-    if (!scheduled && !quiet && (template.includes('{prompt}') || kimi || grok)) {
+    if (!scheduled && !flow && !quiet && (template.includes('{prompt}') || kimi || grok)) {
       const loaded = await loadBrief(projectPath, workId, session.id, { create: false });
       if (loaded?.refreshed) {
         const what = loaded.changed?.length ? `${loaded.changed.join(', ')} changed` : 'the task, rooms, roles or decisions were amended';
@@ -852,7 +893,7 @@ async function plan(
       }
     }
     const prompt = [notice, options.prompt ?? ''].filter((part) => part !== '').join('\n\n');
-    if (prompt !== '' && (template.includes('{prompt}') || kimi || grok)) subs.prompt = prompt;
+    if (prompt !== '' && (template.includes('{prompt}') || kimi || grok || (flow && typed))) subs.prompt = prompt;
   } else {
     // Быстрая сессия стартует без промпта: карту и правила агент получает
     // через MCP, бриф ей не пишется (5.1). Тихая — тоже: её бриф уже уехал
@@ -861,6 +902,7 @@ async function plan(
     if (mode !== 'new' && !quiet) {
       brief = scheduled
         ? await loadScheduledBrief(projectPath, workId, session)
+        : flow ? session.task
         : await readBrief(projectPath, workId, session.id);
     }
     // Сессию без разговора, поднятую письмом, указатель догоняет её первым сообщением: будильник уже
@@ -884,10 +926,11 @@ async function plan(
     const id = resuming ? subs.providerSessionId : providerSessionId;
     if (id !== undefined && id !== null) subs.sessionId = id;
     const launch = opencodeRoleLaunch(role);
-    if (launch.autoFlag !== undefined) subs.autoFlag = launch.autoFlag;
+    if (launch.autoFlag !== undefined && flowMode !== 'ask') subs.autoFlag = launch.autoFlag;
     opencodeServer = { env: opencodeServerEnv({
       mcp: params,
       readOnly: launch.readOnly,
+      ...(flowMode === 'ask' ? { ask: true } : {}),
       ...(lean && options.leanMcpServers !== undefined ? { disableMcpServers: options.leanMcpServers } : {}),
       ...(subs.model === undefined ? {} : { model: subs.model }),
       ...(instructionsFile === undefined ? {} : { instructions: [instructionsFile] }),
@@ -896,7 +939,7 @@ async function plan(
 
   const kimiInstructions = kimi ? buildSessionLayer({ guidance: sharedKimi ? OWN_GUIDANCE : '', role: role.roleText, ...fileRules }).text : '';
   const scheduledKimi = kimi && scheduled && !role.readOnly;
-  const kimiPermissionMode = trustedWrite ? 'yolo' : scheduledKimi ? 'auto' : resuming ? undefined : session.kimiPermissionMode;
+  const kimiPermissionMode = flowMode !== undefined ? flowMode === 'ask' ? 'manual' : 'auto' : trustedWrite ? 'yolo' : scheduledKimi ? 'auto' : resuming ? undefined : session.kimiPermissionMode;
   const kimiNative: LaunchPlan['kimiNative'] = kimi && !sharedKimi ? {
     ...(kimiPermissionMode === undefined ? {} : { permissionMode: kimiPermissionMode }),
     mcpEnv: mcpConfig(params).mcpServers[MCP_SERVER_NAME]?.env ?? {},
@@ -912,14 +955,16 @@ async function plan(
     mcpServers: Object.entries(mcpConfig(params).mcpServers).map(([name, { command, args, env }]) =>
       ({ name, command, args, env: Object.entries(env).map(([name, value]) => ({ name, value })) })),
     savedId: session.providerSessionId,
-    ...(trustedGuest ? { alwaysApprove: true as const } : {}),
+    ...(trustedGuest || flowMode === 'auto' ? { alwaysApprove: true as const } : {}),
+    ...(flowMode === 'ask' ? { ask: true as const } : {}),
+    ...(flow && subs.model !== undefined ? { model: subs.model } : {}),
     ...(grokContext === undefined ? {} : { firstContext: grokContext }),
     ...(grokRules === undefined ? {} : { rules: grokRules }),
   } : undefined;
   const { command, args: runnerArgs } = grok ? { command: entry.runner.command, args: [...GROK_ACP_ARGS] }
     : resuming ? resumeCommand(entry, subs) : startCommand(entry, subs);
   // Kimi rejects --auto with --yolo or its aliases. A custom runner may already set a mode.
-  const args = scheduledKimi || (trustedWrite && kimi)
+  const args = scheduledKimi || (flow && kimi) || (trustedWrite && kimi)
     ? runnerArgs.filter(arg => !['--auto', '--yolo', '-y', '--yes', '--auto-approve'].includes(arg))
     : runnerArgs;
   if (kimi) {
@@ -934,8 +979,9 @@ async function plan(
   }
   // Один ход без окна (12.9): слой сессии идёт системным промптом, бриф — аргументом.
   if (sharedQwen) args.push('--prompt', subs.prompt ?? '');
-  const deferredPrompt = sharedKimi || sharedQwen ? undefined : grok || kimi || ((entry.runner.mcpConfig === 'qwen-system-settings' || opencode) && !resuming && !template.includes('{prompt}'))
+  const deferredPrompt = sharedKimi || sharedQwen ? undefined : grok || kimi || (typed && (!resuming || flow) && !template.includes('{prompt}'))
     ? subs.prompt : undefined;
+  if (flow && subs.prompt === undefined) throw new Error('The flow session could not be verified.');
   if (forkFrom !== undefined) {
     // Форк, а не продолжение копии (5.4.1, п. 1): у нового агента свой id, и один разговор не живёт в двух корнях.
     const at = args.findIndex((arg, index) => arg === '--resume' && args[index + 1] === forkFrom);
@@ -948,6 +994,7 @@ async function plan(
   // `own`: только настройки Parley (ни пользовательских, ни проектных), один сервер MCP и явный список встроенных инструментов.
   if (own && !sharedOwn) args.unshift('--setting-sources', '', '--tools', OWN_CLAUDE_TOOLS.join(','), ...(args.includes('--strict-mcp-config') ? [] : ['--strict-mcp-config']));
   if (scheduledClaude) args.unshift('--permission-mode', 'dontAsk');
+  if (flow && isClaudeCode(entry)) args.unshift('--permission-mode', flowMode === 'ask' ? 'default' : 'dontAsk');
   if (trustedGuest && isClaudeCode(entry)) args.unshift(...(role.readOnly ? ['--permission-mode', 'dontAsk'] : TRUSTED_GUEST_CLAUDE_ARGS));
   if (scheduledPositionalPrompt) {
     const mcpIndex = mcp === undefined ? -1 : args.indexOf(mcp);

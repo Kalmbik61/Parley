@@ -15,6 +15,8 @@ export type FlowEffect =
   /** Продолжить ту же сессию. */
   | { kind: 'continue' | 'ask-again'; attemptId: string; decisionId: string }
   | { kind: 'answer'; attemptId: string; questionId: string; text: string }
+  /** Ход кончился без сдачи: один раз попросить ту же сессию сдать. */
+  | { kind: 'remind'; attemptId: string }
   /** Снять копию следующим номером; со спорным из `accepted` человек согласился. */
   | { kind: 'capture'; attemptId: string; number: number; accepted: FlowContested[] }
   /** Остановить процесс попытки, которая больше не нужна. */

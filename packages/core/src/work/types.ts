@@ -53,6 +53,8 @@ export interface QueuedLaunch {
   /** Сколько CLI было живо и зарезервировано в момент постановки, и потолок: для слова «limit 18/18». */
   live: number;
   limit: number | null;
+  /** Шаг движка флоу, который ждёт слота (`LaunchChoice.flowStep`): после очереди допуск сверяет его заново. */
+  flowStep?: string;
 }
 
 /**
@@ -290,6 +292,8 @@ export interface WorkSession {
   origin?: string;
   /** Trusted launch profile for a board session created by a schedule. */
   scheduledAgent?: true;
+  /** ID попытки флоу, которую ведёт сессия: только с `origin: 'flow'`. Запускает и продолжает её один движок. */
+  flowAttempt?: string;
   /** Сессия создана запуском рецепта комнаты: `key` — ключ этого запуска, `row` — строка рецепта, для которой её создали, `at` — когда. По нему считается часовой лимит, и по нему продолжается незавершённый запуск. */
   recipeStart?: { key: string; row: number; at: string };
   /** Сессии, чьи резюме и артефакты попали в бриф. */
@@ -868,6 +872,8 @@ export interface WorkResources {
 
 export interface Work {
   id: string;
+  /** ID задачи, чьи этапы идут в этом Workspace. Такой Workspace скрыт: в списках окна, телефона и агентов его нет. */
+  flowTask?: string;
   title: string;
   goal: string;
   status: WorkStatus;
@@ -993,6 +999,8 @@ export interface WorkIndexEntry {
   title: string;
   status: WorkStatus;
   updatedAt: string;
+  /** Скрытый Workspace задачи (`Work.flowTask`). */
+  flowTask?: string;
 }
 
 export interface WorksIndex {

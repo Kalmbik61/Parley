@@ -76,6 +76,20 @@ describe('activityOf: таблица переходов 4.2', () => {
     expect(restarted.source).toBe('hooks');
   });
 
+  it('ход, закрытый новым процессом, отличим от конца хода самого агента; клиентам признак не уходит', () => {
+    const died = [event('UserPromptSubmit'), hook('SessionStart', { source: 'resume' })];
+    const restarted = activity(died);
+    expect(restarted.endedByRestart).toBe(true);
+    expect(presentedActivity(restarted)).not.toHaveProperty('endedByRestart');
+    for (const events of [
+      [event('UserPromptSubmit'), event('Stop')],
+      [event('UserPromptSubmit'), event('Stop'), hook('SessionStart', { source: 'resume' })],
+      [...died, event('UserPromptSubmit')],
+      [...died, event('UserPromptSubmit'), event('Stop')],
+      [...died, hook('Notification', { notificationType: 'idle_prompt' })],
+    ]) expect(activity(events)).not.toHaveProperty('endedByRestart');
+  });
+
   it('SessionStart(resume) посреди вопроса к человеку: ход окончен', () => {
     const result = activity([
       event('UserPromptSubmit'),
@@ -3194,3 +3208,51 @@ describe('activityOf: прерывание Esc (false-done, этап D)', () => 
   });
 });
 
+describe('activityOf: failure — ошибка вендора, не лимит и не вход (6.2е)', () => {
+  const TEXT = 'API Error: 404 model not found';
+  const refused = { since: sec(3), error: 'not_found_error', text: TEXT, turnId: null };
+
+  it('StopFailure даёт failure с текстом и кодом вендора; need нет; конец хода следом её не теряет', () => {
+    const events = [submit(1), failure(3, 'not_found_error', TEXT)];
+    expect(activity(events)).toMatchObject({ failure: refused, need: null });
+    expect(activity([...events, event('Stop', null, sec(4)), notice(5, 'idle_prompt')]).failure).toEqual(refused);
+  });
+
+  it('ход вендора переносится, без текста берутся подробности, длинный текст обрезается', () => {
+    const named = hook('StopFailure', { error: 'x', errorDetails: 'y'.repeat(3000), turnId: 't1' }, sec(3));
+    expect(activity([submit(1), named]).failure).toEqual({ since: sec(3), error: 'x', text: 'y'.repeat(1000), turnId: 't1' });
+  });
+
+  it.each([['rate_limit', 'limit'], ['authentication_failed', 'sign-in']])('%s остаётся need: %s, failure нет', (error, kind) => {
+    const result = activity([submit(1), failure(2, 'server_error', 'boom'), failure(3, error, 'text')]);
+    expect(result.need?.kind).toBe(kind);
+    expect(result.failure).toBeUndefined();
+  });
+
+  it('прерывание человеком — не отказ; новый ход прежний отказ снимает', () => {
+    expect(activity([submit(1), event('Stop', null, sec(3))]).failure).toBeUndefined();
+    expect(activity([submit(1), failure(3, 'server_error', TEXT), submit(4)]).failure).toBeUndefined();
+    expect(activity([submit(1), failure(3, 'server_error', TEXT), submit(4), event('Stop', null, sec(5))]).failure).toBeUndefined();
+  });
+
+  it('ошибка только в логе тоже отказ; время берётся из лога, а не из позднего чтения журнала', () => {
+    expect(activityOf({ events: [submit(1)], log: apiErrorLog(3, 'server_error', TEXT), seen: false, now: NOW }).failure).toMatchObject({ since: sec(3), text: TEXT });
+    expect(activityOf({ events: [submit(1), failure(50, 'server_error', TEXT)], log: apiErrorLog(3, 'server_error', TEXT), seen: false, now: NOW }).failure?.since).toBe(sec(3));
+  });
+
+  it('запись работы новее отказа его снимает', () => {
+    const log: ActivityLog = { lastRecordAt: sec(9), lastUserRecordAt: sec(8), lastApiError: null };
+    const events = [submit(1), failure(3, 'server_error', TEXT)];
+    expect(activityOf({ events, log, seen: false, now: NOW }).failure).toBeUndefined();
+    // `Stop`, дописанный после работы, снятое не возвращает.
+    expect(activityOf({ events: [...events, event('Stop', null, sec(10))], log, seen: false, now: NOW }).failure).toBeUndefined();
+  });
+
+  it('presentedActivity наружу failure не отдаёт', () => {
+    const raw = activity([submit(1), failure(3, 'server_error', TEXT)]);
+    const { failure: _failure, ...rest } = raw;
+    expect(_failure).toBeDefined();
+    expect(presentedActivity(raw)).toEqual(rest);
+    expect(presentedActivity(raw)).not.toHaveProperty('failure');
+  });
+});

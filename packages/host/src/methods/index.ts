@@ -11,6 +11,8 @@ import type { TasksService } from '../backlog/tasks-service.js';
 import { gatedMethods, type TaskGate } from '../backlog/task-migration.js';
 import type { TaskTransitions } from '../backlog/task-transition.js';
 import { createTaskTransitionHandlers } from './task-transition.js';
+import { createTaskFlowHandlers } from './task-flow.js';
+import type { FlowEngine } from '../flow/actions.js';
 import type { CapacityFeed } from '../capacity/capacity-feed.js';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { Client } from '../client.js';
@@ -152,6 +154,8 @@ export interface MethodDeps {
   backlog?: BacklogService;
   /** Подписки `tasks.changed` проектов, чьи карточки в базе. */
   tasks?: TasksService;
+  /** Движок команды агентов; без него `tasks.flow.*` только показывают состояние. */
+  flowEngine?: FlowEngine;
   /** Барьер перевода бэклога: методы, которые меняют карточки, считаются операциями своего проекта. */
   taskGate?: TaskGate;
   taskTransitions?: TaskTransitions;
@@ -345,7 +349,8 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
 
   const methods: Partial<Record<MethodName, AnyHandler>> = {
     ...createBacklogHandlers(deps.backlog, deps.boardDispatch?.dispatcher),
-    ...createTaskHandlers(deps.tasks, deps.boardDispatch?.dispatcher),
+    ...createTaskHandlers(deps.tasks, deps.boardDispatch?.dispatcher, deps.activity),
+    ...createTaskFlowHandlers({ engine: deps.flowEngine, dispatcher: deps.boardDispatch?.dispatcher }),
     ...(deps.taskTransitions === undefined ? {} : createTaskTransitionHandlers(deps.taskTransitions)),
     ...(deps.boardDispatch === undefined ? {} : createBoardDispatchHandlers(deps.boardDispatch)),
     ...createJournalHandlers(deps.works),

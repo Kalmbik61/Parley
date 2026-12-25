@@ -123,6 +123,11 @@ describe('методы', () => {
     const created = await call('tasks.create', create);
     expect(taskGetResult.parse(created).task).toMatchObject({ number: 'b-001', author: null, priority: 'high', column: 'backlog', submittedAt: null });
     expect(await call('tasks.create', create)).toEqual(created);
+    const fresh = { returned: false, reopened: false, complete: true };
+    expect(created.task.acceptance).toEqual(fresh);
+    expect((await call('tasks.list', { projectPath: project })).tasks[0]!.acceptance).toEqual(fresh);
+    // Журнал моложе недели: окон для графика ещё нет.
+    expect(await call('tasks.overview', { projectId: id })).toEqual({ projectId: id, seq: created.seq, weeks: [], usage: [] });
     const { task } = await call('tasks.update', { ...command(id), taskId: created.task.id, version: 1, patch: { description: 'Text' } });
     expect(cardChanged.mock.calls).toEqual([[project, 'b-001']]);
     expect((await send('tasks.update', { ...command(id), taskId: task.id, version: 1, patch: { title: 'Stale' } })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict' } });
@@ -136,7 +141,8 @@ describe('методы', () => {
     expect((await call('tasks.get', { projectId: id, taskId: task.id })).task).toEqual(task);
     await stored(other);
     const moved = await call('tasks.transfer', transfer);
-    expect(moved).toMatchObject({ projectId: otherId, task: { title: 'Card', description: 'Text' } });
+    // История переехавшей задачи продолжается от создания в прежнем проекте.
+    expect(moved).toMatchObject({ projectId: otherId, task: { title: 'Card', description: 'Text', acceptance: fresh } });
     await call('tasks.remove', { ...command(otherId), taskId: moved.task.id, version: moved.task.version });
     expect((await send('tasks.get', { projectId: otherId, taskId: moved.task.id })).error).toMatchObject({ code: 'not_found', data: { code: 'task-not-found' } });
     const history = await call('tasks.history', { projectId: id, taskId: task.id });
@@ -388,8 +394,8 @@ it('ни один записывающий метод задач не прохо
     'tasks.label.remove': { projectId: id, labelId: 'x', version: 1 }, 'tasks.labels.set': { ...change, labelIds: [] },
     'tasks.transition.check': { projectPath: project, to: 'files' }, 'tasks.transition.run': { projectId: id, checkId: 'x' },
   };
-  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.views', 'tasks.labels', 'tasks.details', 'tasks.goals', 'tasks.cycles', 'tasks.cycle.preview', 'tasks.cycle.report', 'tasks.needs', 'tasks.updates'];
-  const writers = Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !reads.includes(name));
+  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.views', 'tasks.labels', 'tasks.details', 'tasks.goals', 'tasks.cycles', 'tasks.needs', 'tasks.updates', 'tasks.cycle.preview', 'tasks.cycle.report', 'tasks.overview'];
+  const writers = Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !name.startsWith('tasks.flow.') && !reads.includes(name));
   // Появился новый пишущий метод — здесь нужен его ввод.
   expect(writers.sort()).toEqual(Object.keys(params).sort());
   const old = await window([]);

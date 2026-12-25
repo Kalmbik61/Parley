@@ -8,6 +8,7 @@ import path from 'node:path';
 import type { RoleCatalog } from '../roles/types.js';
 import { envName, envValue, LEGACY_STATE_DIR, STATE_DIR, STATE_DIRS } from '../names.js';
 import { AGENT_TOKEN_ENV, AGENT_URL_ENV, type AgentChannel, type ToolProfile } from '../work/mcp-config.js';
+import type { FlowToolRequest } from './flow-tools.js';
 import type { ProviderRow } from './provider-rows.js';
 import type { MapChanges } from './watch-map.js';
 
@@ -96,6 +97,8 @@ export interface McpContext {
   attempts?: (request: AttemptChannelRequest, signal?: AbortSignal) => Promise<unknown>;
   /** Агенты, расписания и провайдеры человека: исполняет хост, он же решает, выполнить или предложить. Нет — вызов не в хосте. */
   manage?: (request: ManageAgentsRequest) => Promise<ManageAgentsResult>;
+  /** Сдача и вопрос этапа флоу: исполняет только хост, отказ — исключение с текстом для агента. В окружении его нет. */
+  flow?: (request: FlowToolRequest) => Promise<unknown>;
   /** Как часто сверять версию работы в базе: карта перечитывается, только когда версия сменилась (спека хранилища 6.9). Тесты ускоряют. */
   pollMs?: number;
   /**

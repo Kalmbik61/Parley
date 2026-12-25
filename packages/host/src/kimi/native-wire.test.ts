@@ -3,7 +3,7 @@ import { appendFile, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createKimiWire, projectKimiWire, proveKimiEmptyStartup } from './native-wire.js';
+import { createKimiWire, kimiTurnFailure, projectKimiWire, proveKimiEmptyStartup } from './native-wire.js';
 
 /** Swaps a folder right before each host step on a file, as the agent of an own run could. */
 const step = vi.hoisted(() => ({ before: undefined as ((call: 'open' | 'realpath', file: string) => Promise<void>) | undefined }));
@@ -139,6 +139,14 @@ it('projects only positively attributed human parts, closed blocks, and turn end
   } })).toMatchObject({ kind: 'text', id: 'part', text: 'Closed block' });
   expect(projectKimiWire({ ...row, type: 'context.append_loop_event', event: { type: 'step.end' } })).toBeUndefined();
   expect(projectKimiWire({ ...row, type: 'turn.ended', reason: 'completed' })).toMatchObject({ kind: 'end', reason: 'completed' });
+});
+
+it('reads the provider error of a failed turn and nothing from other ends', () => {
+  const row = { type: 'turn.ended', agentId: 'main', time: 12, turnId: 'turn-1', reason: 'failed', error: { code: 'provider.api_error', message: 'model not found' } };
+  expect(kimiTurnFailure(row)).toEqual({ error: 'provider.api_error', text: 'model not found', at: new Date(12).toISOString(), turnId: 'turn-1' });
+  expect(kimiTurnFailure({ ...row, error: undefined, turnId: undefined })).toEqual({ error: 'failed', text: '', at: new Date(12).toISOString() });
+  expect(kimiTurnFailure({ ...row, reason: 'cancelled' })).toBeUndefined();
+  expect(kimiTurnFailure({ ...row, reason: 'completed' })).toBeUndefined();
 });
 
 it('detects the 2.8.1 unload_tools poison and rejects lookalike failures', () => {

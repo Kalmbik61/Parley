@@ -199,6 +199,8 @@ type SegmentData = {
   process?: { pid: number; startedAt: string | null };
   /** Чего о привязке не известно: начало, конец или чья из нескольких карточек плана. */
   gap?: 'start-unknown' | 'end-unknown' | 'card-shared';
+  /** Команда только читает запрос: расход есть, а работы над задачей ещё нет. */
+  reading?: true;
 };
 interface FoldedTask {
   number: string;
@@ -258,28 +260,35 @@ function sessionTasks(db: DatabaseSync, projectId: string, session: string): Map
   }));
 }
 
+interface BoundCard { number: string; shared: boolean; agent?: string; reading?: boolean }
 interface SegmentRef { projectPath: string; workId: string; sessionId: string }
 
-/** Карточки, которыми сессия занята не через `taken`: запуск диспетчера (в том числе проверка) и попытки плана. */
-async function boundCards(db: DatabaseSync, ref: SegmentRef): Promise<{ number: string; shared: boolean }[]> {
+/**
+ * Карточки, которыми сессия занята не через `taken`: запуск диспетчера (в том числе проверка), попытки плана и этап команды.
+ * Агента этапа знает только его попытка: роли у такой сессии нет.
+ */
+async function boundCards(db: DatabaseSync, ref: SegmentRef, sharedPath: string): Promise<BoundCard[]> {
   const dispatched = db.prepare(`SELECT card_id FROM board_dispatch WHERE work_project_path = ? AND run_ref = ?
     AND state IN ('starting', 'running', 'needs-you')`).all(ref.projectPath, `${ref.workId}/${ref.sessionId}`)
     .map(row => ({ number: String(row['card_id']), shared: false }));
+  const staged = db.prepare(`SELECT n.number, a.agent, a.stage FROM task_attempts a JOIN task_numbers n ON n.project_id = a.project_id AND n.task_id = a.task_id
+    JOIN task_projects p ON p.id = a.project_id WHERE p.path = ? AND a.work_id = ? AND a.session_id = ?`)
+    .all(sharedPath, ref.workId, ref.sessionId).map(row => ({ number: String(row['number']), shared: false, agent: String(row['agent']), reading: row['stage'] === 'parse' }));
   const map = await readMap(ref.projectPath, ref.workId);
   const planned = (map.plans ?? [])
     .filter(plan => plan.status === 'active' && plan.autonomous?.attempts.some(row => row.worker === ref.sessionId || row.verifier === ref.sessionId))
     .flatMap(plan => plan.backlog.map(number => ({ number, shared: plan.backlog.length > 1 })));
-  return [...dispatched, ...planned];
+  return [...dispatched, ...staged, ...planned];
 }
 
 async function segmentChange(ref: SegmentRef, change: (db: DatabaseSync, projectId: string, key: { session: string; workPath: string }) => void,
-  prepare?: (db: DatabaseSync) => Promise<void>): Promise<void> {
+  prepare?: (db: DatabaseSync, sharedPath: string) => Promise<void>): Promise<void> {
   try {
     const db = workDb();
     // Пока ни одна карточка не менялась, писать нечего: путь проекта (git) не ищем.
     if (!db.prepare('SELECT 1 FROM task_events LIMIT 1').get()) return;
     const sharedPath = await taskProjectPath(ref.projectPath);
-    await prepare?.(db);
+    await prepare?.(db, sharedPath);
     db.exec('BEGIN IMMEDIATE');
     try {
       const projectId = db.prepare('SELECT id FROM task_projects WHERE path = ?').get(sharedPath)?.['id'];
@@ -297,7 +306,7 @@ async function segmentChange(ref: SegmentRef, change: (db: DatabaseSync, project
  * (хост перезапустился), закрывается с пометкой `end-unknown`.
  */
 export async function startTaskSegments(ref: SegmentRef): Promise<void> {
-  let bound: Awaited<ReturnType<typeof boundCards>> = [];
+  let bound: BoundCard[] = [];
   let worker: Pick<SegmentData, 'agent' | 'process'> = {};
   await segmentChange(ref, (db, projectId, key) => {
     const me = sessionKey(key);
@@ -321,14 +330,14 @@ export async function startTaskSegments(ref: SegmentRef): Promise<void> {
       }
       if (running) continue;
       appendTaskEvent(db, { projectId, commandId, commandIndex: index++, actor: 'system', kind: 'attempt-started', taskId,
-        attemptId: randomUUID(), data: { ...key, ...worker, ...(card?.shared ? { gap: 'card-shared' } : {}) } });
+        attemptId: randomUUID(), data: { ...key, ...worker, ...(card?.shared ? { gap: 'card-shared' } : {}), ...(card?.reading ? { reading: true } : {}) } });
     }
-  }, async db => {
-    bound = await boundCards(db, ref);
+  }, async (db, sharedPath) => {
+    bound = await boundCards(db, ref, sharedPath);
     const session = (await readMap(ref.projectPath, ref.workId)).sessions.find(row => row.id === ref.sessionId);
     if (!session) return;
     worker = {
-      agent: { provider: session.provider, model: session.model ?? null, role: session.role?.name ?? null },
+      agent: { provider: session.provider, model: session.model ?? null, role: bound.find(card => card.agent !== undefined)?.agent ?? session.role?.name ?? null },
       ...(session.pid === null ? {} : { process: { pid: session.pid, startedAt: session.startedAtProcess ?? null } }),
     };
   });

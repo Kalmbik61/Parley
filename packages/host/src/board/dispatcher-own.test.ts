@@ -295,6 +295,18 @@ describe('диспетчер: запись own (задача 11.4)', () => {
     expect(await exists(path.join(w.copies, row.id))).toBe(false);
   });
 
+  it('отказ вендора у own — остановка: failed: vendor-error, текст вендора на карточке и в уведомлении', async () => {
+    const w = await world();
+    const run = dispatcherOf(w);
+    const { row, ref } = await startOwn(w, run);
+    const since = new Date(w.now()).toISOString();
+    run.activity.set(ref.sessionId, { activity: { activity: 'unseen', need: null, turnEndedAt: since, failure: { since, error: null, text: 'model not found\nmore', turnId: null } } } as unknown as SessionLive);
+    await run.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'failed', reason: 'vendor-error', detail: 'model not found' });
+    expect(run.notices.at(-1)).toContain('the provider returned an error: model not found');
+    expect(w.card()).toMatchObject({ state: 'backlog' });
+  });
+
   it.each([
     ['approval', 'asked-approval'], ['question', 'asked-question'], ['startup', 'asked-question'], ['sign-in', 'sign-in'], ['limit', 'limit'],
   ] as const)('need %s в свёртке активности — остановка в момент события, failed: %s, карточка в Backlog, копия удалена', async (kind, reason) => {

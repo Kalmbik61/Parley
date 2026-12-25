@@ -278,6 +278,23 @@ describe('резерв и запись диспетчера', () => {
     expect(w.run()).toMatchObject({ id: again!.taskRunId, state: 'working' });
   });
 
+  it('отказ вендора, retry: сессия остановлена, прежний запуск снят, новая попытка берёт задачу другой сессией', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate();
+    await host.tick();
+    const before = w.store.get(row.id)!;
+    w.store.update(row.id, { state: 'needs-you', reason: 'vendor-error', detail: 'boom' });
+    expect(await host.dispatcher.retry(row.id)).toMatchObject({ state: 'waiting', reason: null, detail: '' });
+    expect(host.sessions.close).toHaveBeenCalledTimes(1);
+    expect(w.current().column).toBe('backlog');
+    expect(w.run()).toMatchObject({ state: 'queued', owner: null });
+    for (let i = 0; i < 3 && w.store.get(row.id)?.state !== 'running'; i += 1) await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'running', attempts: 2 });
+    expect(w.store.get(row.id)!.runRef).not.toBe(before.runRef);
+    expect(w.run()).toMatchObject({ state: 'working', owner: w.store.get(row.id)!.runRef });
+  });
+
   it('запоздалый возврат записи не снимает новое назначение той же сессии', async () => {
     const w = await world();
     const host = hostOf(w);

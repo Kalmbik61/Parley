@@ -14,6 +14,7 @@ import {
   SCHEMA_BOARD_DISPATCH,
   WORK_DB_SCHEMA_VERSION,
   closeWorkDb,
+  computerZone,
   ensureBoardDispatchSchema,
   runMigrations,
   workDb,
@@ -1174,6 +1175,11 @@ it('шаг 40 с версии 39 и повтор: пояс компьютера 
     expect(() => cycle('c-3', 'active')).toThrow('UNIQUE');
     expect(() => cycle('c-4', 'planned', '2026-12-20')).toThrow('CHECK');
   } finally { db.close(); fresh.close(); }
+});
+
+it('пояс при непонятном TZ — UTC: база всё равно открывается', () => {
+  vi.stubEnv('TZ', 'not-a-zone');
+  try { expect(computerZone()).toBe('UTC'); } finally { vi.unstubAllEnvs(); }
 });
 
 it('шаг 40 записывает пояс компьютера проектам, у которых его нет', () => {

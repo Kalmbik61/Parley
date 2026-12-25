@@ -232,6 +232,19 @@ describe('WakeService', () => {
     await waitFor(() => stream().includes(`echo: ${pointer(1)}`), 3000);
   });
 
+  it('1б: сессии флоу хост пишет, только пока её этап действует', async () => {
+    const { workId, sessionId } = await activeSession();
+    await updateMap(project, workId, (map) => { Object.assign(map.sessions[0]!, { origin: 'flow', flowAttempt: 'attempt-1' }); });
+    let allowed = false;
+    const { stream } = await rig(sessionId, workId, {}, { flowMayType: () => allowed });
+    await sendLetter(workId, sessionId);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(stream()).not.toContain('New messages');
+    allowed = true;
+    await sendLetter(workId, sessionId);
+    await waitFor(() => stream().includes(`echo: ${pointer(2)}`), 3000);
+  });
+
   it('2: письмо во время хода — указатель уходит только после Stop', async () => {
     const { workId, sessionId } = await activeSession();
     // Как при настоящем запуске: `events/` заводит запись настроек до старта

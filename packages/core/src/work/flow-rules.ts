@@ -268,21 +268,3 @@ export function nextFlowStep(input: FlowStepInput): FlowStep {
   }
   return { kind: 'publish', checked: checks.length > 0 };
 }
-
-/** Флоу в очереди проекта. `launch`: этап ждёт запуска, копия готовится или запускать нечего. */
-export interface FlowQueueItem {
-  runId: string;
-  queueSeq: number;
-  status: FlowRunStatus;
-  launch: 'ready' | 'preparing' | 'none';
-}
-
-/**
- * Чей этап передать в очередь машины (§5.2): по одному, в порядке Start. Пока ранний готовит копию, поздний ждёт.
- * Флоу, который ждёт человека, лимит или паузу, никого не держит.
- */
-export function nextFlowLaunch(items: readonly FlowQueueItem[]): string | null {
-  const [first] = items.filter((item) => item.status.state === 'working' && item.launch !== 'none')
-    .sort((a, b) => a.queueSeq - b.queueSeq || a.runId.localeCompare(b.runId));
-  return first?.launch === 'ready' ? first.runId : null;
-}
