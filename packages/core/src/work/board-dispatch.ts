@@ -81,7 +81,8 @@ export interface DispatchRow {
   attempts: number; // начатых попыток этого Delegate
   retries: number; // повторов внутри текущей попытки
   // Только у returning. `attempts` — номер попытки после отката: до его конца по прежнему номеру ищется созданное.
-  returnTo: { state: 'waiting' | 'cancelled' | 'failed'; reason: DispatchReason | null; attempts?: number } | null;
+  // `stuck` — запуск не останавливается дольше минуты, человеку об этом уже сказано.
+  returnTo: { state: 'waiting' | 'cancelled' | 'failed'; reason: DispatchReason | null; attempts?: number; stuck?: DispatchText } | null;
   returnTries: number; // попыток вернуть карточку
   seenResult: string | null;
   seenSummaryHash: string | null; // последнее увиденное в строке сессии

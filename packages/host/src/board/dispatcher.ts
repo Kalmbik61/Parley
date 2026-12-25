@@ -179,6 +179,8 @@ export interface BoardDispatcherDeps {
   ownTokenRun?(ref: SessionRef): boolean;
   now?(): number;
   tickMs?: number;
+  /** Сколько за один раз ждать остановки сессии (для проверок). */
+  stopWaitMs?: number;
   log?(line: string): void;
 }
 
@@ -217,6 +219,9 @@ interface Outcome {
 type Release = SessionRef | null | (() => Promise<boolean>);
 
 const HOUR_MS = 60 * 60_000;
+/** Процесс не выходит и после SIGKILL — ждать дальше нельзя: на этом ожидании встали бы все карточки. */
+const STOP_WAIT_MS = 15_000;
+const STUCK_AFTER_MS = 60_000;
 /** Длина названия комнаты у функции запуска рецепта (`start-recipe.ts`, TITLE_MAX). */
 const ROOM_TITLE_MAX = 120;
 /** Отказы бюджета у функции запуска рецепта: запись ждёт, попытка не тратится (спека, «Интерфейс с sg-98»). */
@@ -1949,6 +1954,27 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     for (const id of [...roomRefs.keys()]) if (!watchedRows.has(id)) roomRefs.delete(id);
   }
 
+  const stopInTime = (stopping: Promise<boolean>): Promise<boolean> => {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), deps.stopWaitMs ?? STOP_WAIT_MS); });
+    return Promise.race([stopping, late]).finally(() => clearTimeout(timer));
+  };
+
+  /** Запуск не останавливается дольше минуты: человек один раз узнаёт, какая сессия держит карточку. Перезапуск не повторяет. */
+  async function sayStuck(id: string): Promise<void> {
+    const row = store.get(id);
+    // `updatedAt` не меняется, пока остановка не выходит: это время перехода в `returning`.
+    if (row?.state !== 'returning' || row.returnTo?.stuck !== undefined || now() - Date.parse(row.updatedAt) < STUCK_AFTER_MS) return;
+    const map = await deps.readMap(row.workProjectPath, row.workId).catch(() => null);
+    const key = recipeKey(row.cardId, row.id, row.attempts);
+    const live = map === null ? [] : row.target.kind === 'recipe' ? map.sessions.filter((session) => session.recipeStart?.key === key && session.lifecycle !== 'closed')
+      : row.runRef === null ? startedSessions(row, map) : map.sessions.filter((session) => session.id === runSessionId(row) && session.lifecycle !== 'closed');
+    const text = live.length === 0 ? hostText('boardStopUnknown', { card: row.cardId })
+      : hostText('boardStopStuck', { card: row.cardId, sessions: live.map((session) => `"${session.label}" (${session.id})`).join(', ') });
+    const to = row.returnTo ?? { state: 'cancelled' as const, reason: null };
+    if (write(id, { returnTo: { ...to, stuck: text.stored! } }, { state: 'returning' }) !== null) deps.notify({ cardId: row.cardId, text });
+  }
+
   /** `returning`: возврат на каждом тике; удался — `returnTo`; BOARD_RETURN_TRIES_MAX неудач — `failed: return-failed`. */
   async function finishReturning(id: string): Promise<void> {
     const row = store.get(id);
@@ -1960,11 +1986,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     try {
       if (isStored(row)) {
         // Не закрылось — карточка остаётся за запуском, следующий тик попробует снова. Счёт попыток — только у возврата.
-        if (!(await stopStored(row))) return;
+        if (!(await stopInTime(stopStored(row)))) return void await sayStuck(id);
         if (isOwnRow(row) && existsSync(row.copyPath!)) await discardCopy(row);
       } else if (processRefusal && row.returnTries === 0) {
         // После перезапуска возвращаем карточку только после остановки её процесса.
-        if (!(await stopDispatchSession(row))) return;
+        if (!(await stopInTime(stopDispatchSession(row)))) return void await sayStuck(id);
         if (isOwnRow(row)) await discardCopy(row);
       }
       const returned = await returnCard(row);
@@ -1974,7 +2000,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         const ref = runRefOf(row);
         if (ref !== null) await closeQuiet(ref);
       }
-      const to = row.returnTo ?? { state: 'cancelled' as const, reason: null };
+      const { stuck, ...to } = row.returnTo ?? { state: 'cancelled' as const, reason: null };
       const tries = row.returnTries + 1;
       const gaveUp = !returned && tries >= BOARD_RETURN_TRIES_MAX;
       let wrote: DispatchRow | null;
@@ -1985,7 +2011,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
           state: 'failed', reason: 'return-failed', ...(processRefusal || startRefusal ? {} : { detail: to.reason ?? '' }), returnTo: null, returnTries: tries,
         }, { state: 'returning' });
       } else {
-        wrote = write(id, { returnTries: tries }, { state: 'returning' });
+        wrote = write(id, { returnTries: tries, ...(stuck === undefined ? {} : { returnTo: to }) }, { state: 'returning' });
       }
       if (wrote !== null && closeRefusedStart) {
         const problem = storedHostText(row.detailText) ?? plain(row.detail);
