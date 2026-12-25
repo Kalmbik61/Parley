@@ -7,7 +7,9 @@ import {
   reservePlanTasks,
   summarizePlanEffects,
   updateMap,
+  flushPlanBacklog,
   flushPlanEffects,
+  isSettledIntent,
   flushDecisionJournal,
   taskProjectPath,
   workDb,
@@ -56,6 +58,7 @@ export interface PlanEffectsServiceIO {
   updateMap: typeof updateMap;
   flush: typeof flushPlanEffects;
   flushJournal?: typeof flushDecisionJournal;
+  settleBacklog?: typeof flushPlanBacklog;
   /** Чтение писем для пробного расчёта (`previewLetterTx`, спека хранилища 6.2); тесты подставляют письма карты в памяти. */
   previewLetters?: typeof previewLetterTx;
 }
@@ -156,6 +159,7 @@ export function createPlanEffectsService(
 ): PlanEffectsService {
   const io = options.io ?? { readMap, updateMap, flush: flushPlanEffects };
   const flushJournal = io.flushJournal ?? flushDecisionJournal;
+  const settleBacklog = io.settleBacklog ?? flushPlanBacklog;
   const now = options.now ?? Date.now;
   const states = new Map<string, State>();
   const noticed = new Set<string>();
@@ -254,6 +258,15 @@ export function createPlanEffectsService(
           if (row.status === "conflict") state.backlogConflicts.add(row.key);
       }
       state.retryConflicts = false;
+      // Записанный конфликт сам не повторяется, но карточку, отозванную человеком, плану ждать нечего: такое намерение
+      // закрывается и здесь, иначе оно навсегда держало бы проект.
+      if (current.planBacklogIntents?.some((row) => row.status === "conflict")) {
+        await settleBacklog(state.projectPath, state.workId, {
+          excludedKeys: new Set(current.planBacklogIntents.map((row) => row.key)),
+          writesTasks: true,
+        });
+        current = await io.readMap(state.projectPath, state.workId);
+      }
       const pendingJournal = current.decisionExports?.some(
         row => row.status === "pending" && !state.journalConflicts.has(row.file),
       );
@@ -264,7 +277,7 @@ export function createPlanEffectsService(
         ) ||
         current.planBacklogIntents?.some(
           (row) =>
-            row.status !== "written" && !state.backlogConflicts.has(row.key),
+            !isSettledIntent(row) && !state.backlogConflicts.has(row.key),
         );
       if (
         state.retryAttempt < 4 &&
