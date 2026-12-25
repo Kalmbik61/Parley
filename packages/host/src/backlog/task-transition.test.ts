@@ -153,6 +153,29 @@ describe('служба', () => {
     expect([await read('backlog.md'), mode(), JSON.parse((await read('backlog-suggestions.json'))!).version]).toEqual([edited, 'files', 1]);
   });
 
+  it('сдача и возврат прежней сборкой, правка Markdown и потеря метки видны с номером и ничего не меняют в задачах', async () => {
+    const { check, run, get } = service();
+    const { projectId, checkId } = await check({ projectPath: project, to: 'db' });
+    await run(projectId, checkId!);
+    const version = readTaskBacklog(workDb(), projectId).version;
+    const meta = JSON.parse((await read('board.json'))!) as { items: Record<string, Record<string, string>> };
+    meta.items['b-002']!['review'] = T(5);
+    delete meta.items['b-003']!['review'];
+    await writeFile(file('board.json'), JSON.stringify(meta));
+    await writeFile(file('backlog.md'), (await read('backlog.md'))!.replace('- [ ] First', '- [x] First'));
+    const { external } = taskTransitionState.parse(await get(project));
+    expect(external.map(({ kind, number, title }) => [kind, number, title])).toEqual([['submitted', 'b-002', 'Taken'], ['returned', 'b-003', 'Handed in'], ['edited', 'b-001', 'First']]);
+    await writeFile(file('backlog-suggestions.json'), '{"version":1}');
+    await writeFile(file('board.json'), 'broken');
+    expect((await get(project)).external.map(({ kind, number }) => [kind, number])).toEqual([['guard-lost', null], ['edited', null], ['edited', 'b-001']]);
+    expect(readTaskBacklog(workDb(), projectId).version).toBe(version);
+    expect(effects()).toEqual([0, 0, 0]);
+    // Вернуться к файлам поверх правки можно только с разрешением на каждый файл.
+    const back = await check({ projectPath: project, to: 'files', decisions: { ownerless: 'backlog' } });
+    expect(back.problems.map(({ code }) => code)).toEqual(['source-changed', 'source-changed', 'source-changed']);
+    const replace = Object.fromEntries(back.problems.map((row) => [row.path!, row.detail!]));
+    expect(await check({ projectPath: project, to: 'files', decisions: { ownerless: 'backlog', replace } })).toMatchObject({ state: 'ready' });
+  });
 });
 
 describe('настоящий хост и SIGKILL', () => {
@@ -228,5 +251,28 @@ describe('настоящий хост и SIGKILL', () => {
     expect(await contents()).toEqual(before);
     await second.call('backlog.add' as never, { projectPath: project, title: 'Allowed again' });
     await second.stop();
+  }, 60_000);
+
+  it('возврат оборвался после замены последнего файла, прежняя сборка дописала карточку: запись цела и показана', async () => {
+    const first = await boot('suggestions');
+    const ready = await first.call('tasks.transition.check', { projectPath: project, to: 'db' });
+    await first.call('tasks.transition.run', { projectId: ready.projectId, checkId: ready.checkId! });
+    const back = await first.call('tasks.transition.check', { projectPath: project, to: 'files', decisions: { ownerless: 'backlog' } });
+    await first.doomed(ready.projectId, back.checkId!);
+    // Метки уже нет, а проект ещё в базе: 0.48 пишет в файл как прежде.
+    const written = `${await read('backlog.md')}- [ ] Written by the old build <!-- b-006 -->\n`;
+    await writeFile(file('backlog.md'), written);
+
+    const second = await boot();
+    const { mode: now, interrupted } = await second.call('tasks.transition.get', { projectPath: project });
+    expect([now, interrupted]).toMatchObject(['db', { to: 'files', checkId: back.checkId, problems: [{ code: 'source-changed', path: file('backlog.md') }] }]);
+    expect(await read('backlog.md')).toBe(written);
+    expect(await readFile(interrupted!.problems[0]!.saved!, 'utf8')).toContain('First');
+    await expect(second.call('tasks.create' as never, { projectId: ready.projectId, commandId: 'c-9', title: 'Late' })).rejects.toThrow('task-project-moving');
+    // Человек убрал правку в сторону: тот же переход заканчивается.
+    await rm(file('backlog.md'));
+    expect(await second.call('tasks.transition.run', { projectId: ready.projectId, checkId: back.checkId! })).toMatchObject({ state: 'done', receipt: { to: 'files' } });
+    await second.stop();
+    expect([mode(), (await readBoardItems(project)).items.length]).toEqual(['files', 5]);
   }, 60_000);
 });

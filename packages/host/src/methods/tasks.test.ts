@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FLOW_TASKS_FEATURE, METHODS, taskGetResult, taskHistoryResult, taskListResult } from '@parley/protocol';
 import type { TaskMethodResults } from '@parley/protocol';
-import { addBacklogItem, addSession, closeWorkDb, createWork, moveTask, openTaskProject, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, updateMap, workDb } from '@parley/core';
+import { addBacklogItem, addSession, closeWorkDb, createWork, moveTask, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, updateMap, withSharedProjectLock, workDb } from '@parley/core';
 import { connectRaw, hello, waitConnected } from '../../test/helpers.js';
 import type { RawMessage, TestClient } from '../../test/helpers.js';
 import { createBacklogService } from '../backlog/backlog-service.js';
@@ -247,6 +247,21 @@ describe('подписки', () => {
     await vi.waitFor(() => expect(one.events).toHaveLength(3));
     expect(two.events).toHaveLength(count);
     expect((await one.send('tasks.subscribe', { projectId: 'unknown' })).error).toMatchObject({ data: { code: 'task-not-found' } });
+  });
+
+  it('правка файла переведённого проекта мимо Parley приходит тем же событием', async () => {
+    const { call, events } = await window();
+    await addBacklogItem(project, { title: 'Card' });
+    const plan = await prepareTaskImport(project);
+    if (plan.state !== 'staged') throw new Error(JSON.stringify(plan));
+    const { id } = await openTaskProject(workDb(), project);
+    const paths = await sharedProjectPaths(project);
+    expect(await withSharedProjectLock(paths, () => switchTasksToDb(paths, plan.importId))).toEqual({ state: 'done' });
+    await call('tasks.subscribe', { projectId: id });
+    const count = events.length;
+    await writeFile(path.join(project, '.parley', 'board.json'), '{"version":1,"items":{}}');
+    await vi.waitFor(() => expect(events.length).toBeGreaterThan(count));
+    expect(events.at(-1)).toMatchObject({ event: 'tasks.changed', data: { projectId: id } });
   });
 
   it('прежняя подписка backlog.changed узнаёт об изменениях базы, в том числе о предложениях', async () => {

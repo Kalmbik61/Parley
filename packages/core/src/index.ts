@@ -1230,6 +1230,7 @@ export { cancelTaskExport, prepareTaskExport, runTaskExport, taskStoreMarker } f
 export type { TaskExportOptions, TaskExportPlan, TaskExportResult, TaskExportStep } from './work/task-export.js';
 export { recoverTaskSwitch, switchTasksToDb } from './work/task-switch.js';
 export type { TaskSwitchResult, TaskSwitchStep } from './work/task-switch.js';
+export { readTaskExternalEdits, taskFilesSignal } from './work/task-external.js';
 export { readTransfer, runningTransfers } from './work/task-transfers.js';
 export type { TaskTransfer } from './work/task-transfers.js';
 export type { TaskTransferProblem, TaskTransferProblemCode } from './work/task-transfers.js';
