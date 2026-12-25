@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import type { ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
+import { displayLocale } from '../../shared/app-locale.js';
 import { hostMethods } from '../lib/capabilities.js';
 import { isoMs } from '../lib/iso-time.js';
 import { useHostStore } from '../store/host.js';
@@ -293,7 +294,7 @@ export function ScheduleList({ bridge, schedules, budget, readFailed, can, onNew
                     <li key={schedule.id} className="flex min-w-0 items-center gap-2 py-1.5 text-xs" data-next-run={schedule.id}>
                       <time className="w-20 shrink-0" dateTime={schedule.nextDueAt}>
                         <span className="block font-medium">{localScheduleTime(due)}</span>
-                        <span className="block text-muted-foreground">{localScheduleDate(due)}</span>
+                        <span className="block text-muted-foreground">{due.toLocaleDateString(displayLocale(), { dateStyle: 'medium' })}</span>
                       </time>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{schedule.name || schedule.agentName || schedule.agent}</span>

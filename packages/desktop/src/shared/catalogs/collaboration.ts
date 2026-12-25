@@ -314,6 +314,7 @@ const en = {
     card: {
       run: 'Run',
       manualRun: 'Run a different task',
+      more: 'More actions',
       viewSchedules: 'View schedules',
       chooseSchedule: 'Choose a schedule',
       schedule: 'Schedule',
@@ -505,7 +506,7 @@ const en = {
       nextCard: 'On the next card',
       entersColumn: (column: string) => `A card enters ${column}`,
       atTime: (days: string, time: string) => `${days} at ${time}`,
-      dispatchStates: { waiting: 'Waiting', starting: 'Starting', running: 'Running', 'needs-you': 'Needs you', returning: 'Returning', capturing: 'Collecting changes', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', expired: 'Expired' },
+      dispatchStates: { waiting: 'queued', starting: 'Starting', running: 'Running', 'needs-you': 'Needs you', returning: 'Returning', capturing: 'Collecting changes', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', expired: 'Expired' },
       budget: (spent: number, limit: number, reserved = 0) =>
         `Unattended time, last 24 hours: ${spent} of ${limit} min${reserved > 0 ? ` · ${reserved} min reserved for runs waiting or under way` : ''}`,
       newSchedule: 'New schedule',
@@ -519,7 +520,7 @@ const en = {
       },
       state: {
         running: 'running',
-        waiting: 'waiting in the queue',
+        waiting: 'queued',
         next: (duration: string) => `next run in ${duration}`,
         due: 'next run is due',
         /** Пауза без причины. */
@@ -1159,6 +1160,7 @@ const ru = {
     card: {
       run: 'Запустить',
       manualRun: 'Запустить другую задачу',
+      more: 'Другие действия',
       viewSchedules: 'К расписаниям',
       chooseSchedule: 'Выберите расписание',
       schedule: 'Расписание',
@@ -1347,7 +1349,7 @@ const ru = {
       nextCard: 'При следующей карточке',
       entersColumn: (column: string) => `Карточка входит в колонку «${column}»`,
       atTime: (days: string, time: string) => `${days} в ${time}`,
-      dispatchStates: { waiting: 'Ждёт', starting: 'Начинает', running: 'Идёт', 'needs-you': 'Ждёт вас', returning: 'Возвращается', capturing: 'Собирает изменения', done: 'Готово', failed: 'Сбой', cancelled: 'Отменён', expired: 'Срок вышел' },
+      dispatchStates: { waiting: 'в очереди', starting: 'Начинает', running: 'Идёт', 'needs-you': 'Ждёт вас', returning: 'Возвращается', capturing: 'Собирает изменения', done: 'Готово', failed: 'Сбой', cancelled: 'Отменён', expired: 'Срок вышел' },
       budget: (spent: number, limit: number, reserved = 0) =>
         `Время без присмотра за последние 24 часа: ${spent} из ${limit} мин${reserved > 0 ? ` · ${reserved} мин занято ждущими и идущими запусками` : ''}`,
       newSchedule: 'Новое расписание',
@@ -1361,7 +1363,7 @@ const ru = {
       },
       state: {
         running: 'идёт',
-        waiting: 'ждёт в очереди',
+        waiting: 'в очереди',
         next: (duration: string) => `следующий запуск через ${duration}`,
         due: 'пора запускать',
         paused: 'на паузе',

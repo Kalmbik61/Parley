@@ -58,6 +58,11 @@ afterEach(cleanup);
 
 const connectRuns = (methods: string[]): void => { useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods } }); };
 
+/** Вторичные действия карточки агента лежат в меню «⋯». */
+function openMore(name = 'Name a'): void {
+  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.card.more}: ${name}` }), { pointerType: 'mouse', button: 0, isPrimary: true });
+}
+
 it('хост без agents.list: вместо списка сообщение о новом хосте', () => {
   render(<AgentsView bridge={createFakeBridge()} />);
   expect(screen.getByText(S.parleyAgents.unavailable)).toBeTruthy();
@@ -83,8 +88,7 @@ it('пункт Edit в меню карточки открывает форму �
   const bridge = createFakeBridge();
   bridge.setHandler('agents.get', ({ stem }) => ({ agent: { ...agent(stem), instructions: 'Body' } }));
   render(<AgentsView bridge={bridge} />);
-  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Name a` }), { pointerType: 'mouse', button: 0, isPrimary: true });
-  fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.edit}: Name a` }));
+  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.menu.edit}: Name a` }));
   await waitFor(() => expect((screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value).toBe('Name a'));
 });
 
@@ -99,7 +103,7 @@ it('Duplicate открывает форму нового агента с коп�
   bridge.setHandler('agents.get', () => ({ agent: { ...agent('a', { name: 'Alpha', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'] }), instructions: 'Body' } }));
   bridge.setHandler('agents.create', () => ({ stem: 'alpha-copy' }));
   render(<AgentsView bridge={bridge} />);
-  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Alpha` }), { pointerType: 'mouse', button: 0, isPrimary: true });
+  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.card.more}: Alpha` }), { pointerType: 'mouse', button: 0, isPrimary: true });
   fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.duplicate}: Alpha` }));
   await waitFor(() => expect((screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value).toBe('Alpha copy'));
   expect(bridge.calls.some(call => call.method === 'agents.create')).toBe(false);
@@ -477,7 +481,8 @@ it.each(['timer', 'empty'] as const)('основной Run ждёт успешн
   expect(screen.queryByRole('button', { name: `${A.filterScheduled} (0)` })).toBeNull();
   fireEvent.click(primary);
   expect(screen.queryByLabelText(A.runs.form.task)).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: `${A.card.manualRun}: Name a` }));
+  openMore();
+  fireEvent.click(screen.getByRole('menuitem', { name: `${A.card.manualRun}: Name a` }));
   expect(await screen.findByLabelText(A.runs.form.task)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: A.runs.form.back }));
 
@@ -485,7 +490,9 @@ it.each(['timer', 'empty'] as const)('основной Run ждёт успешн
   if (result === 'empty') {
     expect(screen.getByRole('alert').textContent).toBe(A.schedules.readFailed);
     expect(screen.getByRole<HTMLButtonElement>('button', runName).disabled).toBe(true);
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: `${A.card.manualRun}: Name a` }).disabled).toBe(false);
+    openMore();
+    expect(screen.getByRole('menuitem', { name: `${A.card.manualRun}: Name a` }).getAttribute('aria-disabled')).toBeNull();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     expect(screen.queryByText(A.card.noSchedule)).toBeNull();
     expect(screen.queryByRole('status')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: A.refresh }));
@@ -520,7 +527,9 @@ it('основной Run запускает единственный тайме�
   const primary = screen.getByRole<HTMLButtonElement>('button', { name: `${A.card.run}: Name a` });
   fireEvent.click(primary);
   expect(primary.disabled).toBe(true);
-  expect(screen.getByRole('button', { name: `${A.card.manualRun}: Name a` })).toBeTruthy();
+  openMore();
+  expect(screen.getByRole('menuitem', { name: `${A.card.manualRun}: Name a` })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
   expect(screen.queryByLabelText(A.runs.form.task)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: A.sections.schedules }));
   fireEvent.click(screen.getByRole('button', { name: A.schedules.runNow }));
@@ -573,7 +582,8 @@ it('единственный старый таймер Session блокируе�
   expect(run.disabled).toBe(true);
   fireEvent.click(run);
   expect(screen.getByText(A.schedules.state.pause['resave-required']!)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: A.card.viewSchedules }));
+  openMore();
+  fireEvent.click(screen.getByRole('menuitem', { name: A.card.viewSchedules }));
   fireEvent.click(screen.getByRole('button', { name: `${A.schedules.reviewSchedule}: Night Watch` }));
   expect(screen.getByRole('heading', { name: A.schedules.form.titleEdit })).toBeTruthy();
   expect(screen.getByText(A.schedules.form.permissions.session)).toBeTruthy();
@@ -591,7 +601,8 @@ it('старый хост не получает запрос запуска та
   expect(run.disabled).toBe(true);
   expect(screen.getByText(A.schedules.runUnavailable)).toBeTruthy();
   fireEvent.click(run);
-  fireEvent.click(screen.getByRole('button', { name: `${A.card.manualRun}: Name a` }));
+  openMore();
+  fireEvent.click(screen.getByRole('menuitem', { name: `${A.card.manualRun}: Name a` }));
   expect(await screen.findByLabelText(A.runs.form.task)).toBeTruthy();
   expect(bridge.calls.some(call => call.method === 'agents.runScheduleNow' || call.method === 'agents.runNow')).toBe(false);
 });
@@ -766,7 +777,8 @@ it('предложения: блок над галереей; Refresh читае
   expect(gallery).not.toBeNull();
   expect(proposalHeading.compareDocumentPosition(gallery!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.refresh }));
-  await waitFor(() => expect(bridge.calls.filter(call => call.method === 'agents.proposals').length).toBe(1));
+  // Первое чтение — при открытии вкладки, второе — по Refresh.
+  await waitFor(() => expect(bridge.calls.filter(call => call.method === 'agents.proposals').length).toBe(2));
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.proposals.edit }));
   expect((screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value).toBe('Proposal p1');
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.form.back }));

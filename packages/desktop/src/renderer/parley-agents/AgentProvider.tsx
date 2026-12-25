@@ -5,9 +5,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip.js';
 
 /** Вендор и модель словами: «Claude · haiku»; модель не выбрана — «default model». */
 export function useAgentProviderText(provider: string | undefined, model: string | null | undefined): { label: string; text: string } {
-  const name = useProvidersStore(s => s.providers.find(row => row.id === provider)?.label);
+  const row = useProvidersStore(s => s.providers.find(entry => entry.id === provider));
+  const name = row?.label;
+  const word = row?.models?.find(entry => entry.id === model)?.label ?? model;
   const label = name ?? (provider || S.parleyAgents.providerDefault);
-  return { label, text: `${label} · ${model || S.parleyAgents.modelDefault}` };
+  return { label, text: `${label} · ${word || S.parleyAgents.modelDefault}` };
 }
 
 /** Те же слова без значка и подсказки — для строк, которые сами кнопки. */

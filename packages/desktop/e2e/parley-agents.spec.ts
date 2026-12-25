@@ -344,7 +344,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(window.getByRole('dialog')).toHaveCount(0);
 
     // ── 4. Правка: имя и описание меняются, основа имени файла — нет ──────────────────────────────────────────
-    await openAgentMenu(window, 'commit-watcher', 'Edit: Commit watcher');
+    await window.locator('[data-agent="commit-watcher"]').getByRole('button', { name: 'Edit: Commit watcher', exact: true }).click();
     const edit = window.locator('[data-agent-form="edit"]');
     await expect(edit).toBeVisible();
     await expect(edit.getByLabel('File name', { exact: true })).toHaveCount(0);
@@ -358,7 +358,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(window.locator('[data-agent="commit-watcher"]')).toContainText('Watches commits and flags risky changes before they land.');
 
     // ── 5. Удаление после подтверждения: файла нет, строки нет ───────────────────────────────────────────────
-    await openAgentMenu(window, 'commit-watcher', 'Edit: Commit watcher Pro');
+    await window.locator('[data-agent="commit-watcher"]').getByRole('button', { name: 'Edit: Commit watcher Pro', exact: true }).click();
     await expect(window.locator('[data-agent-form="edit"]')).toBeVisible();
     await window.getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(window.getByText('Delete the agent “Commit watcher Pro” (commit-watcher.md)? Its file is removed from the Parley folder.')).toBeVisible();
@@ -452,7 +452,9 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
 
     const agent = window.locator('[data-agent="release-helper"]');
-    await expect(agent.getByRole('button', { name: 'Open as session', exact: true })).toBeVisible({ timeout: 20_000 });
+    await agent.locator('[data-agent-menu]').click({ timeout: 20_000 });
+    await expect(window.getByRole('menuitem', { name: 'Open as session', exact: true })).toBeVisible();
+    await window.keyboard.press('Escape');
     await agent.getByRole('button', { name: 'Run: Release helper', exact: true }).click();
     const run = window.locator('[data-run-now-form="release-helper"]');
     await expect(run.getByRole('combobox', { name: 'Provider' })).toContainText('Claude', { timeout: 20_000 });

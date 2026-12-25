@@ -3,7 +3,7 @@
  * оно предложено) в один щелчок; Edit открывает заполненную форму; Return… отправляет замечание автору, и новая версия приходит в
  * эту же карточку.
  */
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
@@ -64,6 +64,9 @@ function ProposalCard({ bridge, proposal, onEdit }: { bridge: ParleyBridge; prop
   const who = by === null ? null : author === undefined ? by.sessionId : `${by.sessionId} ${author.label}`.trim();
   const waitsForAuthor = proposal.returned !== undefined && authorOpen;
   const consent = needsFullAccess(proposal, proposal.mode);
+  const returnButton = useRef<HTMLButtonElement>(null);
+  /** Поле замечания закрыто без отправки — фокус возвращается на «Return…», а не на body. */
+  const closeReturn = (): void => { setReturning(false); setTimeout(() => returnButton.current?.focus()); };
 
   const act = async (run: () => Promise<void>, failed: string): Promise<void> => {
     if (busy) return;
@@ -124,11 +127,11 @@ function ProposalCard({ bridge, proposal, onEdit }: { bridge: ParleyBridge; prop
         </div>
       ) : returning ? (
         <div className="flex min-w-0 flex-col gap-2">
-          <Textarea aria-label={P.returnLabel} placeholder={P.returnLabel} value={note} maxLength={2000} disabled={busy} onChange={event => setNote(event.target.value)} />
+          <Textarea autoFocus onKeyDown={event => { if (event.key === 'Escape') closeReturn(); }} aria-label={P.returnLabel} placeholder={P.returnLabel} value={note} maxLength={2000} disabled={busy} onChange={event => setNote(event.target.value)} />
           {!authorOpen && <p className="text-xs text-muted-foreground">{P.authorClosed}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <Button size="xs" disabled={busy || !authorOpen || note.trim() === ''} onClick={() => void sendBack()}>{P.sendBack}</Button>
-            <Button size="xs" variant="ghost" disabled={busy} onClick={() => setReturning(false)}>{S.parleyAgents.form.cancel}</Button>
+            <Button size="xs" variant="ghost" disabled={busy} onClick={closeReturn}>{S.parleyAgents.form.cancel}</Button>
             <Button size="xs" variant="ghost" className="ms-auto" disabled={busy} onClick={() => void dismiss()}>{P.decline}</Button>
           </div>
         </div>
@@ -140,7 +143,7 @@ function ProposalCard({ bridge, proposal, onEdit }: { bridge: ParleyBridge; prop
             <Button size="xs" variant="outline" disabled={busy} onClick={() => onEdit(proposal)}>{P.edit}</Button>
             {by === null
               ? <Button size="xs" variant="ghost" disabled={busy} onClick={() => void dismiss()}>{P.dismiss}</Button>
-              : <Button size="xs" variant="ghost" disabled={busy} onClick={() => setReturning(true)}>{P.return}</Button>}
+              : <Button ref={returnButton} size="xs" variant="ghost" disabled={busy} onClick={() => setReturning(true)}>{P.return}</Button>}
           </div>
         </>
       )}
