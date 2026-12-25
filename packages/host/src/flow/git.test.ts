@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createWorktree, plannedWorktree, type WorktreeInfo } from '@parley/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { claimCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, saveArtifacts, takeSnapshot, type SnapshotInput } from './git.js';
+import { claimCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, saveArtifacts, takeSnapshot, trackedChanges, type SnapshotInput } from './git.js';
 
 // Каждый тест запускает десятки процессов git.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -515,6 +515,34 @@ describe('уборка', () => {
     expect(await removeFlowCopy(project, copy, null)).toMatchObject({ removed: false, reason: 'refused' });
     git(project, 'worktree', 'unlock', copy.path);
     expect(await removeFlowCopy(project, copy, null)).toEqual({ removed: true, branchDeleted: true });
+  });
+});
+
+describe('код проверочной копии', () => {
+  it('называет изменённое и стёртое, а новые файлы, файлы Parley и пустые места частичного чекаута — нет', async () => {
+    write(copy.path, 'new.txt', 'new');
+    git(copy.path, 'add', 'new.txt');
+    expect(await trackedChanges(project, copy)).toEqual([]);
+    git(copy.path, 'update-index', '--skip-worktree', 'gone.txt', 'kept.txt');
+    rmSync(path.join(copy.path, 'gone.txt'));
+    expect(await trackedChanges(project, copy)).toEqual([]);
+    write(copy.path, 'kept.txt', 'hidden\n');
+    write(copy.path, 'a.txt', 'changed\n');
+    rmSync(path.join(copy.path, 'old name.txt'));
+    expect(await trackedChanges(project, copy)).toEqual(['a.txt', 'kept.txt', 'old name.txt']);
+    // Те же байты с другим временем — не правка.
+    git(copy.path, 'checkout', '-q', 'HEAD', '--', 'a.txt', 'old name.txt');
+    write(copy.path, 'kept.txt', 'kept\n');
+    expect(await trackedChanges(project, copy)).toEqual([]);
+  });
+
+  it('отслеживаемые файлы Parley меняет сам Parley: в счёт они не идут', async () => {
+    write(project, '.parley/notes.md', 'one\n');
+    git(project, 'add', '-f', '.parley/notes.md');
+    git(project, 'commit', '-q', '-m', 'notes');
+    const other = await newCopy('s-02');
+    write(other.path, '.parley/notes.md', 'two\n');
+    expect(await trackedChanges(project, other)).toEqual([]);
   });
 });
 

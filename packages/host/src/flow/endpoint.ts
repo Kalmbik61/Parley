@@ -10,8 +10,9 @@ import {
   type FlowAttempt, type FlowSubmit, type FlowToolRequest, type TaskCommand, type WorktreeInfo,
 } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
+import { MAX_FILE_BYTES } from '../backlog/task-attachments.js';
 import type { Log } from '../log.js';
-import { FlowGitError, inspectCopy, saveArtifacts } from './git.js';
+import { FlowGitError, inspectCopy, saveArtifacts, trackedChanges } from './git.js';
 
 /** Файлы сдач задачи; имя файла — его хэш (`task_results.artifacts_json`). */
 export const flowArtifactsDir = (taskId: string): string => path.join(taskFilesDir(taskId), 'artifacts');
@@ -29,11 +30,17 @@ async function inspect(projectPath: string, attempt: FlowAttempt, names: readonl
     const state = await inspectCopy(projectPath, copy);
     if (state.state !== 'present') throw invalid([REPLACED]);
     if (state.head !== copy.base) throw invalid([`Your verdict is about commit ${copy.base}, but your folder is at ${state.head}. Check out ${copy.base} and check again.`]);
+    const changed = await trackedChanges(projectPath, copy);
+    if (changed.length > 0) {
+      const names = changed.slice(0, 20).map((name) => `"${name}"`).join(', ') + (changed.length > 20 ? ` and ${changed.length - 20} more` : '');
+      throw invalid([`You changed files of the code you check: ${names}. Restore them to commit ${copy.base}, then check again and send new verdicts.`]);
+    }
   }
   if (names.length === 0) return [];
   const { stored, failed } = await saveArtifacts(projectPath, copy, flowArtifactsDir(attempt.taskId), names);
   if (failed.length > 0) {
-    throw invalid(failed.map(({ path: name, reason }) => `artifacts: "${name}" ${reason === 'outside' ? 'is outside your folder.' : 'is not a file in your folder.'}`));
+    const why = { outside: 'is outside your folder.', missing: 'is not a file in your folder.', large: `is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.` };
+    throw invalid(failed.map(({ path: name, reason }) => `artifacts: "${name}" ${why[reason]}`));
   }
   return stored;
 }

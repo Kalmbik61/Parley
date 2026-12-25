@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { BRANCH_PREFIX, STATE_DIRS, checkoutGitDir, type WorktreeInfo } from '@parley/core';
+import { MAX_FILE_BYTES } from '../backlog/task-attachments.js';
 
 export type FlowGitErrorCode = 'bad-input' | 'copy-replaced' | 'ref-taken';
 export class FlowGitError extends Error {
@@ -494,12 +495,37 @@ export async function issueBranch(projectPath: string, taskNumber: string, sha: 
   }
 }
 
+// --- Проверочная копия ---
+
+/**
+ * Отслеживаемые файлы копии, которые не совпадают с её базой: проверка шла бы по коду, которого нет в коммите. Новые файлы
+ * сборки не в счёт. Индекс берём свой: в индексе проверяющего правку можно спрятать.
+ */
+export async function trackedChanges(projectPath: string, copy: WorktreeInfo): Promise<string[]> {
+  const at = await openCopy(projectPath, copy);
+  const temp = await mkdtemp(path.join(tmpdir(), 'parley-flow-'));
+  try {
+    const run = indexGit(at, path.join(temp, 'index'));
+    await run(['read-tree', copy.base]);
+    // Код 1 — есть отличия: какие, скажет `diff-files`. В папке подмодуля git не запускаем: его настройки мог написать агент.
+    await holds(run(['update-index', '-q', '--ignore-submodules', '--refresh']));
+    const changed = fields(await run(['diff-files', '--name-only', '-z', '--ignore-submodules=dirty', '--', '.', ...STATE_EXCLUDES]));
+    if (changed.length === 0) return [];
+    // Файлов вне частичного чекаута на диске и не было.
+    const sparse = new Set(fields(await git(at.dir, [...at.pin, 'ls-files', '-t', '-z'])).filter((line) => line.startsWith('S ')).map((line) => line.slice(2)));
+    const present = await Promise.all(changed.map(async (name) => !sparse.has(name) || await lstat(path.join(at.dir, name)).then(() => true, () => false)));
+    return changed.filter((_name, i) => present[i]);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
 // --- Артефакты ---
 
 export interface ArtifactsResult {
   /** `file` — имя в папке артефактов. */
   stored: { path: string; sha256: string; file: string }[];
-  failed: { path: string; reason: 'outside' | 'missing' }[];
+  failed: { path: string; reason: 'outside' | 'missing' | 'large' }[];
 }
 
 const hashFile = async (file: string): Promise<string> => {
@@ -523,7 +549,9 @@ export async function saveArtifacts(projectPath: string, copy: WorktreeInfo, dir
       source = await realpath(path.resolve(root, name));
       const inside = path.relative(root, source);
       if (inside === '' || inside.split(path.sep)[0] === '..' || path.isAbsolute(inside) || inside.split(path.sep).includes('.git')) { fail('outside'); continue; }
-      if (!(await stat(source)).isFile()) { fail('missing'); continue; }
+      const info = await stat(source);
+      if (!info.isFile()) { fail('missing'); continue; }
+      if (info.size > MAX_FILE_BYTES) { fail('large'); continue; }
     } catch (error) {
       if (!isMissing(error)) throw error;
       fail('missing');

@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -191,10 +191,13 @@ describe('сдача', () => {
     const dev = await developing();
     writeFileSync(path.join(root, 'secret.txt'), 'secret');
     symlinkSync(path.join(root, 'secret.txt'), path.join(dev.copy, 'link.txt'));
-    const names = [path.join(root, 'secret.txt'), '../../secret.txt', 'link.txt', 'none.txt'];
+    writeFileSync(path.join(dev.copy, 'huge.bin'), '');
+    truncateSync(path.join(dev.copy, 'huge.bin'), 100 * 1024 * 1024 + 1);
+    const names = [path.join(root, 'secret.txt'), '../../secret.txt', 'link.txt', 'none.txt', 'huge.bin'];
     const refused = String(await call(dev, 'task_submit', { artifacts: [...names, 'a.txt'] }));
     expect(refused).toMatch(/^invalid/);
     for (const name of names) expect(refused).toContain(`"${name}"`);
+    expect(refused).toContain('"huge.bin" is larger than 100 MB');
     expect(refused).not.toContain('"a.txt"');
     expect(readFlowResult(db(), dev.attemptId)).toBeNull();
     expect(await readdir(flowArtifactsDir(dev.taskId))).toEqual([sha256('a\n')]);
@@ -226,6 +229,19 @@ describe('вердикты', () => {
     expect(await call(tester, 'task_submit', { checks: verdicts(tester) })).toMatch(new RegExp(`^invalid.*${baseSha!}`));
     expect(readFlowChecks(db(), tester.taskId)).toEqual([]);
     git(tester.copy, 'checkout', '-q', baseSha!);
+    // Правка без коммита, в том числе спрятанная от его индекса и стёртый файл: проверяли не тот код.
+    const refused = async (): Promise<string> => String(await call(tester, 'task_submit', { checks: verdicts(tester) }));
+    writeFileSync(path.join(tester.copy, 'a.txt'), 'fixed\n');
+    expect(await refused()).toMatch(/^invalid.*"a\.txt".*Restore/);
+    git(tester.copy, 'update-index', '--assume-unchanged', 'a.txt');
+    expect(await refused()).toContain('"a.txt"');
+    git(tester.copy, 'update-index', '--no-assume-unchanged', 'a.txt');
+    git(tester.copy, 'add', 'a.txt');
+    expect(await refused()).toContain('"a.txt"');
+    rmSync(path.join(tester.copy, 'a.txt'));
+    expect(await refused()).toContain('"a.txt"');
+    git(tester.copy, 'checkout', '-qf', baseSha!, '--', 'a.txt');
+    expect(readFlowChecks(db(), tester.taskId)).toEqual([]);
     // Сборка и отчёты проверяющего коду не мешают.
     writeFileSync(path.join(tester.copy, 'log.txt'), 'ok');
     expect(await call(tester, 'task_submit', { checks: verdicts(tester), artifacts: ['log.txt'] })).toMatchObject({ resultId: tester.attemptId });
