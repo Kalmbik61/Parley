@@ -2,7 +2,7 @@
  * Карточка задачи во Flow: номер, название, приоритет, срок и живая строка агента. Постоянные кнопки — только приёмка,
  * возврат и повтор; остальное в меню. Действие, которого вызывающий не дал, не рисуется.
  */
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { SignalHigh, SignalLow, SignalMedium, TriangleAlert } from 'lucide-react';
 import type { DispatchView } from '@parley/protocol';
 import { displayCalendarDay } from '../../shared/app-locale.js';
@@ -24,6 +24,8 @@ import { Button } from '../ui/button.js';
 import { Textarea } from '../ui/textarea.js';
 import { DEFAULT_DISPLAY, type CardFields } from './filters.js';
 import { taskCard } from './task-activity.js';
+import { LabelsContext } from './task-extras.js';
+import { LabelChip } from './TaskLabels.js';
 import { isOverdue, type FlowTask } from './task-model.js';
 import { TaskMenu } from './TaskMenu.js';
 
@@ -79,6 +81,8 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const card = taskCard(task, projectPath);
   const { state } = card;
   const entries = useWorksStore(s => s.entries);
+  const labels = useContext(LabelsContext).filter(label => task.labelIds.includes(label.id));
+  const blocked = state !== 'done' && task.blockedBy.length > 0;
   const byRef = useActivityStore(s => state === 'in-progress' && task.taken !== undefined ? s.byRef : NO_ACTIVITY);
   const inWork = state === 'in-progress' || state === 'review';
   const cardRun = useCardRun(bridge, card, state === 'in-progress' ? targetInfo(resolveTaken(task.taken, card.project, entries), byRef, new Date()) : null);
@@ -135,6 +139,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   return (
     <article ref={node as unknown as React.RefObject<HTMLElement>} tabIndex={-1} data-task={task.number} aria-label={`${task.number} ${task.title}`}
       className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm data-[attention]:border-primary/30 data-[attention]:bg-primary/10"
+      data-blocked={blocked ? '' : undefined}
       data-attention={alive?.state === 'needs-you' || targetLost || returnFailed !== null || (state === 'review' && !capturing) ? '' : undefined}>
       <div className="flex min-h-6 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">{task.number}</span>
@@ -154,6 +159,13 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           {task.section !== null && <span className="min-w-0 truncate">{task.section}</span>}
         </div>
       )}
+      {(labels.length > 0 || task.items.total > 0) && (
+        <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+          {labels.map(label => <LabelChip key={label.id} label={label} />)}
+          {task.items.total > 0 && <span data-task-progress title={S.flow.extras.subtasks}>{S.flow.extras.progress(task.items.done, task.items.total)}</span>}
+        </div>
+      )}
+      {blocked && <div className="min-w-0 text-xs font-medium text-destructive [overflow-wrap:anywhere]" data-task-blocked>{S.flow.extras.blockedBy(task.blockedBy.join(', '))}</div>}
       {fields.agent && showTarget && (
         <div className={`flex items-center gap-1.5 ${muted}`}>
           {gone ? <span className="min-w-0 truncate">{S.board.targetGone}</span>

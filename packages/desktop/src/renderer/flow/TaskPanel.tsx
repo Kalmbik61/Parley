@@ -2,7 +2,14 @@
  * Панель задачи справа от доски: поля, исполнитель, результат с приёмкой, история, удаление и перенос в другой проект.
  * Записи идут командами `tasks.*` с версией задачи; приёмку и возврат даёт вызывающий, как у карточки.
  */
-import { useEffect, useRef, useState } from 'react';
+import type { ParleyBridge } from '../../shared/bridge.js';
+import { TaskDocuments } from './TaskDocuments.js';
+import { TaskItems } from './TaskItems.js';
+import { TaskLabels } from './TaskLabels.js';
+import { TaskLinks } from './TaskLinks.js';
+import type { Edit } from './task-edit.js';
+import { LabelsContext, useDetails } from './task-extras.js';
+import { useEffect, useRef, useState, useContext } from 'react';
 import { MoreHorizontal, X } from 'lucide-react';
 import type { TaskMethodParams } from '@parley/protocol';
 import { decodeIpcError } from '../../shared/ipc-error.js';
@@ -40,10 +47,19 @@ export interface TaskPanelProps {
   actions?: TaskCardActions | undefined;
   /** Куда задачу можно перенести; без списка пункта нет. */
   transferTargets?: readonly { projectId: string; title: string }[] | undefined;
+  /** Задачи проекта: из них выбирают связь. */
+  tasks?: readonly FlowTask[] | undefined;
+  /** Выбор файлов окна для документов. */
+  files?: Pick<ParleyBridge['app'], 'chooseFiles'> | undefined;
+  /** Работа проекта, во вкладках которой открывается документ. */
+  workKey?: string | undefined;
   onClose(): void;
 }
 
-export function TaskPanel({ bridge, board, projectId, projectPath, task, actions = {}, transferTargets = [], onClose }: TaskPanelProps): JSX.Element {
+export function TaskPanel({ bridge, board, projectId, projectPath, task, actions = {}, transferTargets = [], tasks = [], files, workKey, onClose }: TaskPanelProps): JSX.Element {
+  const labels = useContext(LabelsContext);
+  const details = useDetails(bridge, projectId, task.id, task.version);
+  const [leaving, setLeaving] = useState<string | null>(null);
   const card = taskCard(task, projectPath);
   const entries = useWorksStore(s => s.entries);
   const activity = useActivityStore(s => s.byRef);
@@ -58,7 +74,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
   // Открыли или сменили задачу: фокус в панели, прежние вопросы и ошибки не переезжают.
   useEffect(() => {
     panel.current?.focus();
-    setError(null); setConfirm(null); setNote(null);
+    setError(null); setConfirm(null); setNote(null); setLeaving(null);
   }, [task.id]);
 
   const close = (): void => {
@@ -78,6 +94,16 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
   };
   const change = (commandId: string) => ({ projectId, commandId, taskId: task.id, version: task.version });
   const save = (patch: TaskPatch): Promise<boolean> => command(id => bridge.call('tasks.update', { ...change(id), patch }));
+  const edit: Edit = call => command(id => call(change(id)));
+  const transfer = (toProjectId: string): void => {
+    setLeaving(null);
+    void command(id => bridge.call('tasks.transfer', { ...change(id), toProjectId })).then(done => { if (done) close(); });
+  };
+  // Что останется в этом проекте: человек видит это до переноса.
+  const dropped = [
+    ...(details?.links ?? []).map(link => `${S.flow.extras.linkKind[link.kind]} ${link.number}`),
+    ...(details?.documents ?? []).filter(document => document.kind === 'project').map(document => document.path),
+  ];
 
   const session = dispatch === null ? undefined : dispatchSession(dispatch, map);
   const sessionRef = dispatch !== null && session !== undefined
@@ -115,7 +141,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
             <DropdownMenuContent align="end">
               {canTransfer && targets.map(row => (
                 <DropdownMenuItem key={row.projectId} data-panel-action="transfer"
-                  onSelect={() => { void command(id => bridge.call('tasks.transfer', { ...change(id), toProjectId: row.projectId })).then(done => { if (done) close(); }); }}>
+                  onSelect={() => { if (dropped.length === 0) transfer(row.projectId); else setLeaving(row.projectId); }}>
                   {S.flow.panel.transferTo(row.title)}
                 </DropdownMenuItem>
               ))}
@@ -134,6 +160,16 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
           <Button type="button" size="sm" variant="secondary" onClick={() => setConfirm(null)}>{S.board.cancel}</Button>
           <Button type="button" size="sm" variant="destructive" data-panel-action="delete-confirm"
             onClick={() => { setConfirm(null); void command(id => bridge.call('tasks.remove', change(id))).then(done => { if (done) close(); }); }}>{S.board.delete}</Button>
+        </div>
+      )}
+      {leaving !== null && (
+        <div className="flex flex-col gap-1.5 text-sm" data-transfer-confirm>
+          <span>{S.flow.extras.dropped}</span>
+          {dropped.map(line => <span key={line} className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{line}</span>)}
+          <div className="flex gap-1.5">
+            <Button type="button" size="sm" variant="secondary" onClick={() => setLeaving(null)}>{S.board.cancel}</Button>
+            <Button type="button" size="sm" data-panel-action="transfer-confirm" onClick={() => transfer(leaving)}>{S.flow.extras.move}</Button>
+          </div>
         </div>
       )}
       <TaskProps key={task.id} projectPath={projectPath} task={task} status={columnTitle(task.column)} save={save} />
@@ -187,6 +223,14 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
               </div>
             </div>
           )}
+        </>
+      )}
+      <TaskLabels key={`labels:${task.id}`} bridge={bridge} task={task} labels={labels} edit={edit} write={command} />
+      {details !== null && (
+        <>
+          <TaskItems key={`items:${task.id}`} bridge={bridge} items={details.items} edit={edit} />
+          <TaskLinks key={`links:${task.id}`} bridge={bridge} task={task} tasks={tasks} links={details.links} edit={edit} />
+          <TaskDocuments key={`documents:${task.id}`} bridge={bridge} documents={details.documents} files={files} workKey={workKey} edit={edit} />
         </>
       )}
       <TaskHistory bridge={bridge} projectId={projectId} taskId={task.id} version={task.version} />
