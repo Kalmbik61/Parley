@@ -77,6 +77,19 @@ describe('dispatch store', () => {
     expect(store.lastStartAt()).toBe('2026-12-08T11:30:00.000Z');
   });
 
+  it('lastStartAt skips handed-in runs only', () => {
+    const store = createDispatchStore(openMemoryDb(), clock);
+    const [first, second] = [store.insert(base({ cardId: 'a' })), store.insert(base({ cardId: 'b' }))];
+    store.noteStart(first.id, 'w-1', 1, '2026-12-08T11:01:00.000Z');
+    store.noteStart(second.id, 'w-1', 1, '2026-12-08T11:02:00.000Z');
+    store.update(second.id, { state: 'failed' });
+    expect(store.lastStartAt()).toBe('2026-12-08T11:02:00.000Z');
+    store.update(second.id, { state: 'done' });
+    expect(store.lastStartAt()).toBe('2026-12-08T11:01:00.000Z');
+    store.update(first.id, { state: 'done' });
+    expect(store.lastStartAt()).toBeNull();
+  });
+
   it('aliveRuns and waiting are per work', () => {
     const store = createDispatchStore(openMemoryDb(), clock);
     store.insert(base({ cardId: 'a', state: 'running' }));

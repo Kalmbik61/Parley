@@ -14,7 +14,7 @@ const sameRef = (a: SessionRef, b: SessionRef): boolean =>
 /** Смена активности отслеживаемой сессии зовёт `sign`; чужая — нет. Возвращает отписку. */
 export function wireSigns(deps: {
   activity: Pick<ActivityService, 'onChange'>;
-  dispatcher: Pick<BoardDispatcher, 'sign' | 'need'>;
+  dispatcher: Pick<BoardDispatcher, 'sign' | 'need' | 'recheck'>;
   watched(): SessionRef[];
   now?(): number;
 }): () => void {
@@ -23,6 +23,7 @@ export function wireSigns(deps: {
   // пересчёт переводит `unseen` в `idle`: для аренды это одно состояние «ход окончен», и взгляд её не продлевает.
   // Прочие пересчёты (метрики, субагенты) без смены `activity` — тоже не признак.
   const last = new Map<string, string>();
+  const failures = new Map<string, string | undefined>();
   return deps.activity.onChange((ref, value) => {
     if (!deps.watched().some((watched) => sameRef(watched, ref))) return;
     const key = `${ref.workId}/${ref.sessionId}`;
@@ -30,6 +31,11 @@ export function wireSigns(deps: {
     const before = last.get(key);
     last.set(key, state);
     if (before === undefined ? state !== 'idle' : before !== state) deps.dispatcher.sign(ref, now());
+    // Ход кончился — запуск мог сдать; отказ вендора появился или прошёл: карточка узнаёт сразу.
+    const failure = value.activity.failure?.since;
+    const refused = failures.get(key) !== failure;
+    failures.set(key, failure);
+    if (refused || (before === 'working' && state !== 'working')) deps.dispatcher.recheck();
     // Вопрос, одобрение, вход, лимит — в момент события (задача 11.4): запись `own` останавливается до того, как карта
     // узнает о вопросе (через 120 с). Прочим записям `need` ничего не делает.
     const need = value.activity.need;
