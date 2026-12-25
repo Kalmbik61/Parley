@@ -120,9 +120,10 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
       if (chosen === undefined || provider === undefined || work === undefined) throw new Error('the agent cannot start');
       agent = { role: chosen.id, provider: provider.id, model: null, workId: work.map.work.id, workProjectPath: work.projectPath, worktree: false };
     }
-    const created = await actions.create({ ...preset.current,
+    const created = await actions.create({
       commandId: request.commandId, title: request.title, description, priority: request.priority, dueDate: request.dueDate,
       workId: work?.map.work.id ?? null,
+      ...(request.goalId === undefined ? {} : { goalId: request.goalId }), ...(request.cycleId === undefined ? {} : { cycleId: request.cycleId }),
       ...(request.attachments.length === 0 ? {} : { attachments: request.attachments }),
       ...(agent === undefined ? {} : { agent }),
     });
@@ -170,6 +171,7 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
       if (rule !== undefined) void startColumnRule(bridge, taskCard(task, projectPath), rule.projectPath);
     },
     onPriority: (task, priority) => actions.setPriority(task, priority),
+    onPlan: (task, to) => actions.setPlanning(task, to),
   }), [actions, bridge, projectPath]);
   const bulk = useMemo((): BulkControl => ({ patch: (ids, patch) => actions.bulkPatch(ids, patch), move: (ids, to) => actions.bulkMove(ids, to) }), [actions]);
   // Порядок колонки выбирает человек только при ручной сортировке.
@@ -273,7 +275,7 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
           panel={section === 'board' && panel} />
       </div>
       <NewTask open={adding} onClose={() => setAdding(false)} onReopen={() => setAdding(true)} bridge={bridge} projectPath={projectPath}
-        workspaces={works} teamUnavailable={teamReason} onCreate={create} />
+        workspaces={works} preset={preset.current} teamUnavailable={teamReason} onCreate={create} />
       {assigned !== null && <DelegateDialog bridge={bridge} card={assigned} open onClose={() => setAssigning(null)} />}
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}
       {ruleForm !== null && <ScheduleForm bridge={bridge} id={ruleForm.id} columnRule={ruleForm} onClose={() => setRuleForm(null)} />}

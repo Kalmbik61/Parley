@@ -121,7 +121,7 @@ const viewName = z.string().min(1).max(64).refine(value => value.trim() !== '' &
  * пропускает. `labelIds` может назвать удалённую метку: такой фильтр окно показывает недоступным.
  */
 export const taskViewSettings = z.strictObject({
-  layout: z.enum(['board', 'table']), rows: z.enum(['none', 'priority']), sort: z.enum(['manual', 'priority', 'due']),
+  layout: z.enum(['board', 'table']), rows: z.enum(['none', 'priority', 'goal', 'cycle']), sort: z.enum(['manual', 'priority', 'due']),
   fields: z.record(z.string().min(1).max(64), z.boolean()).refine(value => Object.keys(value).length <= 64),
   filters: z.strictObject({
     priorities: z.array(taskPriority).max(5), labelIds: z.array(id).max(64), who: z.string().min(1).max(512).nullable(), query: z.string().max(1024),

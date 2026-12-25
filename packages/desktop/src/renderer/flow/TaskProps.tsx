@@ -2,10 +2,11 @@
  * Поля задачи в панели: название и описание правятся на месте и сохраняются при выходе из поля; Esc отменяет правку.
  * Если задачу изменили в другом окне, введённый текст не пропадает: видны обе версии.
  */
-import { useId, useRef, useState } from 'react';
+import { Fragment, useId, useRef, useState } from 'react';
 import { S } from '../../shared/strings.js';
 import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
+import { usePlanningData } from './planning.js';
 import type { FlowTask } from './task-model.js';
 import type { TaskPatch } from './TaskPanel.js';
 
@@ -82,6 +83,7 @@ export function TaskProps({ projectPath, task, status, save }: { projectPath: st
   const entries = useWorksStore(s => s.entries);
   const works = entries.filter(entry => entry.projectPath === projectPath);
   const id = useId();
+  const planning = usePlanningData();
   const name = 'text-[12.5px] text-muted-foreground';
   return (
     <div className="flex flex-col gap-3">
@@ -104,6 +106,20 @@ export function TaskProps({ projectPath, task, status, save }: { projectPath: st
         <label className={name} htmlFor={`${id}-due`}>{S.flow.panel.due}</label>
         <input id={`${id}-due`} type="date" className={control} value={task.dueDate ?? ''} data-task-field="due"
           onChange={event => { void save({ dueDate: event.target.value === '' ? null : event.target.value }); }} />
+        {([
+          ['goalId', 'goal', planning.goals, task.goalId, S.flow.view.goal, S.flow.view.noGoal],
+          ['cycleId', 'cycle', planning.cycles, task.cycleId, S.flow.view.cycle, S.flow.view.noCycle],
+        ] as const).map(([key, field, list, value, title, none]) => list !== null && (
+          <Fragment key={key}>
+            <label className={name} htmlFor={`${id}-${field}`}>{title}</label>
+            <select id={`${id}-${field}`} className={control} value={value ?? ''} data-task-field={field}
+              onChange={event => { void save({ [key]: event.target.value === '' ? null : event.target.value }); }}>
+              <option value="">{none}</option>
+              {/* Завершённый цикл виден, только если задача в нём: добавить в него нельзя. */}
+              {list.filter(item => item.id === value || !('state' in item) || item.state !== 'closed').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </Fragment>
+        ))}
         <label className={name} htmlFor={`${id}-workspace`}>{S.flow.panel.workspace}</label>
         <select id={`${id}-workspace`} className={control} value={task.workId ?? ''} data-task-field="workspace"
           onChange={event => { void save({ workId: event.target.value === '' ? null : event.target.value }); }}>
