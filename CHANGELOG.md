@@ -6,6 +6,13 @@ All notable changes to Parley are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **Tasks can live in Parley's database.** "Move tasks into Parley" in the project menu checks the project first, stops nothing by itself and shows what holds the move; "Move tasks back to files" writes the files again. Until you move a project, its tasks stay in Markdown with the previous board. Agents keep using the same task tools.
+- **Flow tab.** The Board is now called Flow. A project whose tasks are in Parley shows them as a board or a table with Backlog, In progress, Review and Done, with filters, display settings, drag and drop, bulk changes and moving cards from the keyboard. You accept a result or return it with a note.
+- **Task panel.** A task in Parley has a panel with its properties, subtasks, links, documents, labels and history.
+- **New task for stored projects.** Describe what needs doing, attach files, paste a screenshot or dictate, then leave the card in Backlog or give it to one agent that starts at once.
+
 ### Changed
 
 - **The CLI version no longer decides whether a session starts.** GLM, Qwen Code, OpenCode, Grok Build, providers with their own address and extra Claude accounts start on any version of their CLI, including one Parley cannot read. A CLI that rejects a flag or does not start shows its own answer. Features that only show more, such as Chat, still need their versions.

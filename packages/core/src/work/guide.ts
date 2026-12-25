@@ -199,12 +199,12 @@ messages, newest first, a \`cursor\` before:N goes on to older ones, after:N to 
 the command is in PATH, models with their efforts, limits). It is not part of the map: ask for it
 only before creating a session.
 
-\`backlog_list(filter?, text?)\` — read this project's backlog; filter is open (default),
+\`backlog_list(filter?, text?)\` — read this project's tasks (topic \`tasks\`); filter is open (default),
 taken, done or all. Reads do not assign IDs or create files. Pending suggestions are included.
 \`backlog_suggest(kind, title, details?, why)\` — one finding outside your task: bug, debt or
 idea, with a reason. Check backlog_list first; do not expand your task. The project rule
 answers added: b-NNN, suggested: sg-NN, or already in backlog: an existing ID.
-\`backlog_take(id)\` — mark an item as yours when the human asks you to take it from the board.
+\`backlog_take(id)\` — mark an item as yours when the human asks you to take it.
 Otherwise these tools cannot edit, remove or close existing items. Before completion, collect worthwhile loose
 ends as suggestions. A project with its own TODOS.md specifies its policy in PARLEY.md.
 
@@ -212,7 +212,7 @@ ${MEMORY_PARAGRAPH}
 
 \`report(status, summary, artifacts)\` — \`done\` or \`failed\`: the result is handed in, the
 session stays reachable. \`progress\` is a summary along the way; the result does not change.
-A repeated call overwrites the summary and the artifacts. \`done\` and \`failed\` also mail one letter to your room lead (if you lead the room: its owner) and to your task giver — the session that created you and the last session that sent you a task; the answer lists them in \`notified\`. The same summary again within a minute sends nothing new. \`backlog\` lists the board cards (b-NNN) a done result finishes; they move to Review for the human.
+A repeated call overwrites the summary and the artifacts. \`done\` and \`failed\` also mail one letter to your room lead (if you lead the room: its owner) and to your task giver — the session that created you and the last session that sent you a task; the answer lists them in \`notified\`. The same summary again within a minute sends nothing new. \`backlog\` lists the task numbers (b-NNN) a done result finishes; they move to Review for the human.
 A summary is two or three sentences to the point: neighbouring sessions will read it in their
 brief and the human in the window. Artifacts are result files; the path is always relative
 to the project root; the contents are not copied into the map, only the path and the kind
@@ -287,6 +287,37 @@ In Codex code mode, one \`exec\` script that starts with \`// @exec: {"yield_tim
 workspace. Without \`room\`, \`to\` is exactly one session; with \`room\` it is one id or a list, an empty or
 missing \`to\` is a broadcast, and the sender and the addressees must be participants of the room (the owner and the
 live lead may also write to each other: see topic \`rooms\`). A message lives in the map until the addressee picks it up; the etiquette and the kinds of messages are in topic \`letters\`.`,
+  },
+  {
+    topic: 'tasks',
+    summary: 'project tasks: where they live, New task, what you do on request and what you only propose',
+    text: `## Tasks
+
+The human keeps a project's tasks (b-NNN) in the Flow tab: Backlog, In progress, Review, Done.
+They are stored either in the project's files (\`.parley/backlog.md\`) or in Parley's database.
+Only the human moves a project between the two, in the project menu of the Flow tab: "Move tasks
+into Parley" and "Move tasks back to files". Parley checks first, stops nothing by itself and
+lists what holds the move, a running session included. After a move into Parley the file stays in
+the project but Parley no longer updates it: do not read it as the current list and do not edit
+it. A move back writes the files again.
+
+The same tools work in both cases. With tasks in the database, writing needs the running Parley
+host: if a call says the tasks change only through the Parley host, ask the human to restart your
+session from Parley.
+
+The human adds a task with "New task": a card that waits in Backlog, or one agent that starts on
+it. You have no tool for that window.
+
+On the human's request: \`backlog_take(id)\` marks a task as yours. When your result finishes
+tasks you hold, name them in \`report(status: done, backlog: ["b-012"])\`: they move to Review.
+The answer lists what was skipped and why. Accepting into Done or returning is the human's.
+On your own you only propose: \`backlog_suggest\` for a finding outside your task (the project
+rule adds it or asks the human). Do not take a task, create one through files or widen your task
+on your own.
+
+A session that is a stage of a team task has \`task_submit\` and \`task_ask\` in its tool list:
+hand the stage in with \`task_submit\` (its \`report\` is kept only as a note) and ask the human
+with \`task_ask\`.`,
   },
   {
     topic: 'mcp',

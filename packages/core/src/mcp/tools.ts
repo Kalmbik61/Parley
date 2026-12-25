@@ -507,7 +507,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'backlog_take', annotations: WRITES,
-    description: 'Mark one backlog item as taken by you when the human asks you to take it from the board.',
+    description: 'Mark one backlog item as taken by you when the human asks you to take it.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', pattern: '^b-\\d{3,}$' } },
       required: ['id'], additionalProperties: false },
   },
