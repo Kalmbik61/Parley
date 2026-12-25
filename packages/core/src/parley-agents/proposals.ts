@@ -170,7 +170,8 @@ export function markAgentProposal(id: string, written: string | undefined, home?
     const store = await readStore(home);
     await writeStore({ ...store, proposals: store.proposals.map((row) => {
       if (row.id !== id) return row;
-      const { written: _previous, ...rest } = row;
+      const rest = { ...row };
+      delete rest.written;
       return written === undefined ? rest : { ...rest, written };
     }) }, home);
   });
