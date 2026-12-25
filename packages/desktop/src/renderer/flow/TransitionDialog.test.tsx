@@ -94,15 +94,30 @@ describe('переход задач', () => {
     expect(document.querySelector('[data-external]')?.textContent).toContain(T.external.submitted);
   });
 
-  it('оборванный переход: где сохранённый файл и «Finish the move»', async () => {
-    const { run } = show([{ ...ready, state: 'interrupted', checkId: 'c9', cards: null,
-      problems: [{ code: 'source-changed', path: '/p/b.md', detail: 'c'.repeat(64), saved: '/saved/b.md' }] }],
-    { run: () => ({ state: 'done', receipt: { id: 'c9', projectId: 'p1', to: 'db', at: '', cards: 3 } }) });
-    await waitFor(() => expect(confirm()?.textContent).toBe(T.finish));
+  it('оборванный перенос в файлы заканчивают: где сохранённый файл; кнопка доступна и при помехе, и без причины', async () => {
+    const broken: TaskTransitionCheck = { ...ready, to: 'files', state: 'interrupted', checkId: 'c9', cards: null,
+      problems: [{ code: 'source-changed', path: '/p/b.md', detail: 'c'.repeat(64), saved: '/saved/b.md' }] };
+    const results = [{ state: 'refused', check: broken }, { state: 'done', receipt: { id: 'c9', projectId: 'p1', to: 'files', at: '', cards: 3 } }];
+    const { run } = show([broken, { ...broken, problems: [] }], { run: () => results.shift() });
+    await waitFor(() => expect(confirm()?.textContent).toBe(T.finish.files));
     expect(document.body.textContent).toContain('/saved/b.md');
     expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(confirm()!.disabled).toBe(false);
     fireEvent.click(confirm()!);
-    await waitFor(() => expect(run).toHaveBeenCalledWith({ projectId: 'p1', checkId: 'c9' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(T.stillBroken));
+    fireEvent.click(confirm()!);
+    await waitFor(() => expect(screen.getByText(T.done(3, T.place.files))).toBeTruthy());
+    expect(run).toHaveBeenLastCalledWith({ projectId: 'p1', checkId: 'c9' });
+  });
+
+  it('оборванный перенос в базу отменяют; свежая сверка — не ошибка, её подтверждают заново', async () => {
+    const results = [{ state: 'refused', check: ready }, { state: 'done', receipt: { id: 'c1', projectId: 'p1', to: 'db', at: '', cards: 3 } }];
+    show([{ ...ready, state: 'interrupted', cards: null }, ready], { run: () => results.shift() });
+    await waitFor(() => expect(confirm()?.textContent).toBe(T.finish.db));
+    fireEvent.click(confirm()!);
+    await waitFor(() => expect(confirm()?.textContent).toBe(T.confirm.db));
+    await waitFor(() => expect(screen.getByText(T.cancelled)).toBeTruthy());
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('ошибка сверки оставляет только повтор', async () => {

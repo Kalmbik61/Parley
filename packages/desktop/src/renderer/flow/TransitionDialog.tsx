@@ -104,7 +104,8 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
   const [decisions, setDecisions] = useState<Decisions>({});
   const [busy, setBusy] = useState<'checking' | 'moving' | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const [refused, setRefused] = useState(false);
+  /** Чем кончился запуск, который ничего не перенёс. */
+  const [refused, setRefused] = useState<'changed' | 'cancelled' | 'still' | null>(null);
   const [moved, setMoved] = useState<number | null>(null);
   const shown = useRef<TaskTransitionCheck | null>(null);
   /** Номер последнего запроса: ответ прежнего не подменяет новый. */
@@ -137,7 +138,7 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
     setCheck(null);
     setDecisions({});
     setExternal([]);
-    setRefused(false);
+    setRefused(null);
     setMoved(null);
     void load({});
     // Ответы закрытого диалога не нужны.
@@ -155,16 +156,17 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
     moving.current = true;
     setBusy('moving');
     setFailed(null);
-    setRefused(false);
+    setRefused(null);
     try {
       const result = await bridge.call('tasks.transition.run', { projectId: confirmed.projectId, checkId: confirmed.checkId });
       if (result.state === 'done') {
         setMoved(result.receipt.cards);
         setBusy(null);
       } else {
-        // Ничего не переведено. Сверяем заново с решениями человека: хост в отказе о них не знает.
-        setRefused(true);
+        // Ничего не перенесено. Сверяем заново с решениями человека: хост в отказе о них не знает.
         await load(decisions);
+        // Оборванный перенос в базу хост не доделывает, а отменяет: свежая сверка `ready` — это не отказ.
+        setRefused(confirmed.state !== 'interrupted' ? 'changed' : shown.current?.state === 'ready' ? 'cancelled' : 'still');
       }
     } catch (error) {
       setFailed(decodeIpcError(error).message);
@@ -208,7 +210,8 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
             <>
               {check === null && failed === null && <p className={note}>{T.checking}</p>}
               {failed !== null && <p role="alert" className="m-0 text-sm text-destructive [overflow-wrap:anywhere]">{T.failed} {failed}</p>}
-              {refused && <p role="alert" className="m-0 text-sm text-destructive">{T.refused}</p>}
+              {refused === 'cancelled' ? <p role="status" className={line}>{T.cancelled}</p>
+                : refused !== null && <p role="alert" className="m-0 text-sm text-destructive">{refused === 'still' ? T.stillBroken : T.refused}</p>}
               {changed.length > 0 && (
                 <div role="status" data-changes className="flex min-w-0 flex-col rounded-xl border border-primary p-2">
                   <p className="m-0 text-sm font-medium">{T.changedTitle}</p>
@@ -289,9 +292,9 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
         </div>
         <DialogFooter data-dialog-footer>
           <Button type="button" variant="outline" disabled={busy === 'moving'} onClick={onClose}>{moved === null ? S.common.cancel : S.common.close}</Button>
-          {moved === null && !interrupted && <Button type="button" variant="outline" disabled={!idle} data-check onClick={() => { setRefused(false); void load(decisions); }}>{T.checkAgain}</Button>}
+          {moved === null && !interrupted && <Button type="button" variant="outline" disabled={!idle} data-check onClick={() => { setRefused(null); void load(decisions); }}>{T.checkAgain}</Button>}
           {moved === null && check?.checkId != null && (check.state === 'ready' || interrupted) && (
-            <Button type="button" disabled={!idle} data-confirm onClick={() => { void run(); }}>{interrupted ? T.finish : T.confirm[target]}</Button>
+            <Button type="button" disabled={!idle} data-confirm onClick={() => { void run(); }}>{interrupted ? T.finish[target] : T.confirm[target]}</Button>
           )}
         </DialogFooter>
       </DialogContent>
