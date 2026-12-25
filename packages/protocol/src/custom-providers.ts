@@ -122,7 +122,8 @@ export const customProviderMethodSchemas = {
   // Обе формы разбираются и в типе: `Params<'providers.saveCustom'>` равен `CustomProviderSaveParams`, обработчик хоста
   // сужает его по `kind` (спека подписок 5.1; приведение к форме с адресом решения 2 снято задачей хоста).
   'providers.saveCustom': saveCustomRecord,
-  'providers.deleteCustom': z.object({ id: customId, removeFolder: z.boolean() }),
+  // `seen`: отмена добавления, сделанного агентом, не удаляет запись, которую с тех пор меняли.
+  'providers.deleteCustom': z.object({ id: customId, removeFolder: z.boolean(), seen: z.string().nullable().optional() }),
   // Состояние входа и вход в аккаунт (спека подписок 5.5): отдельный путь PTY, не `pty-manager` сессий.
   'providers.authStatus': signInProvider,
   'providers.signIn': z.object({ provider: z.string(), region: kimiLoginRegion.optional() }),

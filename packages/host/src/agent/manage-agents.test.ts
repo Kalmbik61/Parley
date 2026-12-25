@@ -1,17 +1,17 @@
 import { agentFileText, closeWorkDb, createWork, customProviderSecret, listAgentChanges, listAgentProposals, parleyHome, readCustomProviders, readParleyAgent, startAgentChange, PROVIDERS, workDb, writeCustomProviders, writeSecret } from '@parley/core';
 import type { CustomEndpointRecord, ManageAgentsResult, WorkSession } from '@parley/core';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeHome, tempHome } from '../../test/helpers.js';
 import type { AnyHandler, HostContext } from '../context.js';
 import { HostError } from '../errors.js';
 import { createCustomProviderHandlers } from '../methods/custom-providers.js';
-import { createParleyAgentsHandlers } from '../methods/parley-agents.js';
+import { createParleyAgentsHandlers, type AgentRestore } from '../methods/parley-agents.js';
 import type { AgentSchedule } from '../parley-agents/schedule-rules.js';
 import { createScheduler, type SchedulerDeps } from '../parley-agents/scheduler.js';
 import { createScheduleStore, type ScheduleStore } from '../parley-agents/schedules.js';
-import { agentChangeDiff, createManageAgents } from './manage-agents.js';
+import { agentChangeDiff, createAgentChangeMethods, createManageAgents } from './manage-agents.js';
 
 const PROJECT = '/projects/alpha';
 const ref = { projectPath: PROJECT, workId: 'w-1', sessionId: 's-1' };
@@ -31,6 +31,7 @@ let confirming: () => Promise<void>;
 let session: Partial<WorkSession> | undefined;
 let store: ScheduleStore;
 let handlers: Record<string, AnyHandler>;
+let restore: AgentRestore;
 let broadcast: ReturnType<typeof vi.fn>;
 const runNow = vi.fn(async (id: string) => ({ kind: 'run' as const, runId: `run-${id}` }));
 const submit = vi.fn(() => ({ id: 'run-1' }));
@@ -79,13 +80,14 @@ beforeEach(async () => {
   const db = workDb();
   db.prepare("INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json) VALUES (?, 'w-1', 'Work', 'active', '', '{}', '{}')").run(PROJECT);
   store = createScheduleStore(db);
+  restore = {};
   handlers = {
     ...createParleyAgentsHandlers(home, {
       runs: { aliveManual: () => false, submit, cancelQueued: () => 0, list: () => [] } as never,
       providers: async () => ({ claude: PROVIDERS.claude }), ready: async () => null, projectKnown: () => true,
       session: { readiness: async () => ({ ok: true }), scheduledProblem: async () => null, dispatcher: { checkAgentRun: () => undefined, delegate } as never },
       schedules: { store, rearm: vi.fn(), runNow },
-    } as unknown as Parameters<typeof createParleyAgentsHandlers>[1]),
+    } as unknown as Parameters<typeof createParleyAgentsHandlers>[1], restore),
     ...createCustomProviderHandlers() as unknown as Record<string, AnyHandler>,
   };
   manage = create();
@@ -410,4 +412,107 @@ it('ключа нет ни в списке, ни в ответах, ни в ба
   expect(rows.map((row) => row.state)).toEqual(['proposed', 'applied']);
   expect(rows[1]!.request).toBe('Rename Acme, the key is […]');
   expect(JSON.stringify(workDb().prepare('SELECT * FROM agent_changes').all())).not.toContain(KEY);
+});
+
+describe('Undo, Accept и Dismiss', () => {
+  beforeEach(() => { putSchedule('sch'); putSchedule('paused', { state: 'paused', pauseReason: 'human' }); });
+
+  const methods = () => createAgentChangeMethods({
+    handlers: () => handlers, host: () => ({ broadcast }) as unknown as HostContext, schedules: store, restore, db: workDb(), home,
+  });
+  let window: ReturnType<typeof methods>;
+  beforeEach(() => { window = methods(); });
+  const call = <T = Record<string, unknown>>(method: keyof ReturnType<typeof methods>, params: Record<string, unknown> = {}): Promise<T> =>
+    window[method]!(params as never, { client: {} as never, host: { broadcast } as unknown as HostContext }) as Promise<T>;
+  /** Состояние без времён: отмена расписания назначает новый запуск. */
+  const state = async () => {
+    const now = await world();
+    return { ...now, runs: 0, schedules: now.schedules.map((row) => ({ ...row, nextDueAt: null, updatedAt: null })).sort((a, b) => a.id.localeCompare(b.id)) };
+  };
+  const UNDOABLE = ACTIONS.filter(([name]) => !name.startsWith('запустить'));
+  /** Человек или CLI поменяли ту же запись после агента. */
+  const touch = async (change: { object: string; objectId: string | null }) => {
+    const id = change.objectId!;
+    if (change.object === 'agent') await putAgent(id, { instructions: 'Changed by hand.\n' });
+    else if (change.object === 'vendor') await writeCustomProviders((await readCustomProviders()).map((row) => (row.id === id ? { ...row, label: 'By hand' } : row)) as CustomEndpointRecord[]);
+    else if (store.get(id) === null) putSchedule(id);
+    else store.update(id, { task: 'Changed by hand' });
+  };
+
+  it.each(UNDOABLE)('%s: Undo возвращает как было, повторный отвечает тем же, и после перезапуска хоста', async (_name, request) => {
+    const body = await request();
+    const before = await state();
+    await act(body);
+    window = methods();
+    const answer = await call('agents.undoChange', { id: 'chg-01' });
+    expect(answer).toMatchObject({ ok: true });
+    expect(await state()).toEqual(before);
+    expect(await call('agents.undoChange', { id: 'chg-01' })).toEqual(answer);
+    expect(listAgentChanges()[0]!.state).toBe('undone');
+  });
+
+  it.each(UNDOABLE)('%s: запись с тех пор меняли — отказ, ничего не тронуто', async (_name, request) => {
+    await act(await request());
+    await touch(listAgentChanges()[0]!);
+    const before = await world();
+    await expect(call('agents.undoChange', { id: 'chg-01' })).rejects.toBeInstanceOf(HostError);
+    expect(await world()).toEqual(before);
+    expect(listAgentChanges()[0]!.state).toBe('applied');
+  });
+
+  it('отказы по связям: агент в расписании, нет агента расписания, ключ для нового адреса, запуск', async () => {
+    await act({ do: 'create', what: 'agent', id: 'tester', fields: { name: 'Tester', description: 'Tests', instructions: 'Test it.' } });
+    putSchedule('mine', { agent: 'tester' });
+    await expect(call('agents.undoChange', { id: 'chg-01' })).rejects.toThrow('A schedule uses this agent');
+
+    await act({ do: 'delete', what: 'schedule', id: 'mine', seen: await seenOf('schedule', 'mine') });
+    await rm(agentFile('tester'));
+    await expect(call('agents.undoChange', { id: 'chg-02' })).rejects.toThrow('agent of this schedule is gone');
+
+    await act({ do: 'edit', what: 'vendor', id: 'custom-acme', seen: await seenOf('vendor', 'custom-acme'), fields: { baseUrl: NEW } });
+    await writeSecret(customProviderSecret('custom-acme'), KEY);
+    await expect(call('agents.undoChange', { id: 'chg-03' })).rejects.toThrow('A key is saved for the new address');
+    expect((await readCustomProviders())[0]).toMatchObject({ baseUrl: NEW });
+
+    await act({ do: 'run', what: 'agent', id: 'reviewer', fields: { task: 'Look' } });
+    await expect(call('agents.undoChange', { id: 'chg-04' })).rejects.toThrow('cannot be undone');
+  });
+
+  it('отмена правки агента не включает расписание, вставшее на паузу из-за неё, и говорит об этом', async () => {
+    await act({ do: 'edit', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer'), fields: { instructions: 'Read twice.' } });
+    store.update('sch', { state: 'paused', pauseReason: 'agent-changed' });
+    expect(await call('agents.undoChange', { id: 'chg-01' })).toEqual({ ok: true, resume: 1 });
+    expect(store.get('sch')).toMatchObject({ state: 'paused' });
+  });
+
+  it('два одновременных Undo — один возврат', async () => {
+    await act({ do: 'delete', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer') });
+    await expect(Promise.all([call('agents.undoChange', { id: 'chg-01' }), call('agents.undoChange', { id: 'chg-01' })]))
+      .resolves.toEqual([{ ok: true, resume: 0 }, { ok: true, resume: 0 }]);
+    expect((await readParleyAgent('reviewer', home))?.status).toBe('valid');
+  });
+
+  it('Accept выполняет сохранённое и заново сверяет отпечаток; Dismiss убирает строку', async () => {
+    human = null;
+    const edit = async (task: string) => act({ do: 'edit', what: 'schedule', id: 'sch', seen: await seenOf('schedule', 'sch'), fields: { task } });
+    await edit('Accepted task');
+    await edit('Stale task');
+    await call('agents.acceptChange', { id: 'chg-01' });
+    expect(store.get('sch')).toMatchObject({ task: 'Accepted task' });
+    await expect(call('agents.acceptChange', { id: 'chg-02' })).rejects.toMatchObject({ code: 'conflict' });
+    expect(store.get('sch')).toMatchObject({ task: 'Accepted task' });
+    await expect(call('agents.acceptChange', { id: 'chg-01' })).rejects.toThrow('already been decided');
+    await call('agents.dismissChange', { id: 'chg-02' });
+    const { changes } = await call<{ changes: { id: string; state: string; fields: unknown[] }[] }>('agents.changes');
+    expect(changes).toMatchObject([{ id: 'chg-01', state: 'applied', fields: [{ field: 'task', before: 'Look at the diff', after: 'Accepted task' }] }]);
+  });
+
+  it('полный доступ Accept даёт только с согласием человека', async () => {
+    human = null;
+    await act({ do: 'create', what: 'schedule', fields: { agent: 'worker', task: 'Work', when: { every: 60 } } });
+    await expect(call('agents.acceptChange', { id: 'chg-01' })).rejects.toThrow('consent');
+    expect(store.list()).toHaveLength(2);
+    await call('agents.acceptChange', { id: 'chg-01', fullAccess: true });
+    expect(store.list().find((row) => row.agent === 'worker')).toMatchObject({ sessionAccess: 'full' });
+  });
 });

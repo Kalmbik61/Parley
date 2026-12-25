@@ -146,11 +146,12 @@ export function createCustomProviderHandlers(
       return { id, ...(seen === undefined ? {} : { seen: providerSeen(record, hasKey) }) };
     });
 
-  const deleteCustom: Handler<'providers.deleteCustom'> = ({ id, removeFolder }, request) =>
+  const deleteCustom: Handler<'providers.deleteCustom'> = ({ id, removeFolder, seen }, request) =>
     serialized(async () => {
       const records = await readCustomProviders();
       const existing = records.find((record) => record.id === id);
       if (existing === undefined) throw new HostError('bad_request', hostText('unknownCustomProvider'));
+      if (seen !== undefined) requireSeen(seen, providerSeen(existing, (await readSecret(customProviderSecret(id))) !== null));
       // Папка с живыми сессиями не удаляется (спека подписок 10); запись без папки — как прежде, сессии дорабатывают ход.
       if (removeFolder && liveProvider?.(id) === true) {
         const name = isAccountRecord(existing) ? accountLabel(existing, records) : existing.label;

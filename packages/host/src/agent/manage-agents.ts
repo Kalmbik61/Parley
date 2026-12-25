@@ -7,21 +7,22 @@
  */
 import {
   AGENT_CHANGE_PROPOSALS_MAX, AGENT_CHANGE_REQUEST_MAX, agentFileText, agentsDir, baseUrlError, customProviderSecret, dropAgentChange,
-  finishAgentChange, isAccountRecord, isOwnSession, listParleyAgents, loseAgentChange, parseAgentFile, proposeAgent, proposeAgentChange,
+  finishAgentChange, getAgentChange, isAccountRecord, isOwnSession, listAgentChanges, listParleyAgents, loseAgentChange, moveAgentChange, parseAgentFile, proposeAgent, proposeAgentChange,
   readCustomProviders, readParleyAgent, readSecret, startAgentChange,
 } from '@parley/core';
 import type {
   AgentChange, AgentChangeAction, AgentChangeObject, AgentChangeReason, AgentFileInput, CustomEndpointRecord, ManageAgentsRequest,
   ManageAgentsResult, NewAgentChange, ParleyAgent, WorkSession,
 } from '@parley/core';
-import { FLOW_TASKS_FEATURE, METHODS, type MethodName, type SessionRef } from '@parley/protocol';
+import { FLOW_TASKS_FEATURE, METHODS, type AgentChangeView, type MethodName, type Params, type SessionRef } from '@parley/protocol';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { Client } from '../client.js';
-import type { AnyHandler, HostContext } from '../context.js';
+import type { AnyHandler, Handler, HostContext, RequestInfo } from '../context.js';
 import { HostError } from '../errors.js';
+import type { AgentRestore } from '../methods/parley-agents.js';
 import type { AgentSchedule } from '../parley-agents/schedule-rules.js';
 import type { ScheduleStore } from '../parley-agents/schedules.js';
 import type { HumanRequests } from './human-request.js';
@@ -117,6 +118,39 @@ export function agentChangeDiff(change: Pick<AgentChange, 'action' | 'object' | 
     fields, fullAccess: change.reason === 'full-access',
     keyAddress: address === undefined ? null : { before: String(address.before), after: String(address.after) },
   };
+}
+
+/**
+ * Выполнить записанное действие и закрыть его строку (`running`). Отказ обработчика ничего не изменил — строку возвращает
+ * `refused`; сбой посреди записи оставляет исход неизвестным.
+ */
+async function perform(
+  deps: { handlers: () => Record<string, AnyHandler | undefined>; host: () => HostContext; db: DatabaseSync },
+  id: string,
+  change: Pick<NewAgentChange, 'method' | 'action' | 'objectId'>,
+  params: Record<string, unknown>,
+  refused: () => void,
+): Promise<{ id: string; seen: string | null; result: Record<string, unknown> | null }> {
+  let done: Fields;
+  try {
+    const handler = deps.handlers()[change.method];
+    if (handler === undefined) throw new HostError('conflict', 'This action is not available on this host.');
+    done = await handler(params as never, { client: CLIENT, host: deps.host() }) as Fields;
+    if (done['status'] === 'exists') throw new HostError('conflict', `Agent ${String(change.objectId)} already exists.`);
+  } catch (error) {
+    if (error instanceof HostError && error.code !== 'internal') {
+      refused();
+      throw error;
+    }
+    // Сбой посреди записи: могло и записаться.
+    loseAgentChange(id, deps.db);
+    throw new Error(`The result of ${id} is unknown: read the list before trying again.`, { cause: error });
+  }
+  const objectId = change.objectId ?? (done['id'] as string);
+  const seen = (done['seen'] as string | null | undefined) ?? null;
+  const result = change.action === 'run' ? done : null;
+  finishAgentChange(id, { objectId, afterSeen: seen, result }, deps.db);
+  return { id: objectId, seen, result };
 }
 
 export function createManageAgents(deps: {
@@ -246,33 +280,15 @@ export function createManageAgents(deps: {
     }
     const made = proposeAgentChange(change, reason, db);
     if (made === null) refuse(`${AGENT_CHANGE_PROPOSALS_MAX} proposals already wait for the human.`);
+    if (!made.duplicate) deps.host().broadcast('agents.changed', { what: 'changes' });
     return { status: 'proposed', change: made.change.id, reason, duplicate: made.duplicate };
   }
 
   async function execute(change: NewAgentChange, words: string): Promise<ManageAgentsResult> {
-    const handler = deps.handlers()[change.method] ?? refuse('This action is not available on this host.');
     const { id } = startAgentChange(change, quoted(words).slice(0, AGENT_CHANGE_REQUEST_MAX), db);
-    let done: Fields;
-    try {
-      done = await handler(change.params as never, { client: CLIENT, host: deps.host() }) as Fields;
-    } catch (error) {
-      if (error instanceof HostError && error.code !== 'internal') {
-        dropAgentChange(id, db);
-        throw error;
-      }
-      // Сбой посреди записи: могло и записаться.
-      loseAgentChange(id, db);
-      throw new Error(`The result of ${id} is unknown: read the list before trying again.`, { cause: error });
-    }
-    if (done['status'] === 'exists') {
-      dropAgentChange(id, db);
-      refuse(`Agent ${String(change.objectId)} already exists.`);
-    }
-    const objectId = change.objectId ?? (done['id'] as string);
-    const seen = (done['seen'] as string | null | undefined) ?? null;
-    const result = change.action === 'run' ? done : null;
-    finishAgentChange(id, { objectId, afterSeen: seen, result }, db);
-    return { status: 'applied', change: id, id: objectId, seen, result };
+    const done = await perform(deps, id, change, change.params, () => dropAgentChange(id, db));
+    deps.host().broadcast('agents.changed', { what: 'changes' });
+    return { status: 'applied', change: id, ...done };
   }
 
   async function list(what: AgentChangeObject, id: string | undefined): Promise<Fields[]> {
@@ -310,5 +326,132 @@ export function createManageAgents(deps: {
     if (request.apply === 'propose') return propose(change, 'asked');
     const human = await deps.humanRequests.current(ref);
     return human === null ? propose(change, 'not-confirmed') : execute(change, human.text);
+  };
+}
+
+const changeView = (change: AgentChange): AgentChangeView => ({
+  id: change.id, state: change.state as AgentChangeView['state'], action: change.action, object: change.object,
+  objectId: change.objectId, why: change.why, request: change.request, reason: change.reason, by: change.by,
+  createdAt: change.createdAt, updatedAt: change.updatedAt, ...agentChangeDiff(change),
+});
+
+/** Сколько строк получает окно. */
+const CHANGES_SHOWN = 100;
+
+/**
+ * Строки Agents для человека: что агент сделал или предложил, отмена и решение по предложению (задача 4.3а). Всё, что
+ * пишет, идёт теми же обработчиками и очередями, что и окно; отказ ничего не меняет и возвращает причину.
+ */
+export function createAgentChangeMethods(deps: {
+  handlers: () => Record<string, AnyHandler | undefined>;
+  host: () => HostContext;
+  schedules: Pick<ScheduleStore, 'get' | 'list'>;
+  restore: AgentRestore;
+  db: DatabaseSync;
+  home?: string;
+}): Record<'agents.changes' | 'agents.undoChange' | 'agents.acceptChange' | 'agents.dismissChange', AnyHandler> {
+  const { db, home, schedules, restore } = deps;
+  const changed = (): void => deps.host().broadcast('agents.changed', { what: 'changes' });
+  const found = (id: string): AgentChange => {
+    const row = getAgentChange(id, db);
+    if (row === null) throw new HostError('not_found', 'This change is not in the list.');
+    return row;
+  };
+  /** Отмена и решения идут по одному: два нажатия дают один возврат. */
+  let queue: Promise<unknown> = Promise.resolve();
+  const serialized = <T>(run: () => Promise<T>): Promise<T> => {
+    const next = queue.then(run, run);
+    queue = next.catch(() => undefined);
+    return next;
+  };
+  const call = async (method: MethodName, params: unknown, request: RequestInfo): Promise<void> => {
+    const handler = deps.handlers()[method];
+    if (handler === undefined) throw new HostError('conflict', 'This action is not available on this host.');
+    await handler(params as never, request);
+  };
+  const conflict = (message: string): never => { throw new HostError('conflict', message); };
+
+  async function revert(change: AgentChange, request: RequestInfo): Promise<number> {
+    const id = change.objectId!;
+    const before = change.before;
+    if (change.action === 'run') return conflict('A started run cannot be undone.');
+    if (change.object === 'agent') {
+      if (change.action === 'create') {
+        if (schedules.list().some((row) => row.agent === id)) conflict('A schedule uses this agent; delete the schedule first.');
+        await call('agents.delete', { stem: id, seen: change.afterSeen }, request);
+        return 0;
+      }
+      const file = restore.file ?? conflict('This action is not available on this host.');
+      await file(id, String(before!['file']), change.afterSeen, request);
+      return change.action === 'edit' ? schedules.list().filter((row) => row.agent === id && row.pauseReason === 'agent-changed').length : 0;
+    }
+    if (change.object === 'schedule') {
+      if (change.action === 'create') {
+        await call('agents.deleteSchedule', { id, seen: change.afterSeen }, request);
+        return 0;
+      }
+      const row = before as unknown as AgentSchedule;
+      if (change.action === 'delete' && (await readParleyAgent(row.agent, home))?.status !== 'valid') conflict('The agent of this schedule is gone.');
+      const put = restore.schedule ?? conflict('This action is not available on this host.');
+      put(row, change.afterSeen, request);
+      return 0;
+    }
+    if (change.action === 'create') {
+      const used = (await listParleyAgents(home)).agents.some((agent) => agent.provider === id) || schedules.list().some((row) => row.provider === id);
+      if (used) conflict('An agent or a schedule uses this vendor.');
+      // Живые сессии и изменённую запись (в том числе введённый ключ) отклоняет сам обработчик.
+      await call('providers.deleteCustom', { id, removeFolder: true, seen: change.afterSeen }, request);
+      return 0;
+    }
+    const record = before!['record'] as Fields;
+    const moved = record['baseUrl'] !== change.params['baseUrl'] || record['auth'] !== change.params['auth'];
+    // Ключ, введённый или принятый уже для нового адреса, на прежний не уходит.
+    if (moved && await keyStored(id)) conflict('A key is saved for the new address; change the vendor in the window.');
+    await call('providers.saveCustom', { ...record, kind: 'endpoint', id, seen: change.afterSeen }, request);
+    return 0;
+  }
+
+  const changes: Handler<'agents.changes'> = async () => ({
+    changes: listAgentChanges(undefined, db).filter((row) => row.state !== 'dismissed').slice(0, CHANGES_SHOWN).map(changeView),
+  });
+
+  /** Сколько расписаний осталось на паузе: повторный Undo отвечает тем же. */
+  const undone = new Map<string, number>();
+  const undo: Handler<'agents.undoChange'> = ({ id }, request) => serialized(async () => {
+    const change = found(id);
+    if (change.state === 'undone') return { ok: true as const, resume: undone.get(id) ?? 0 };
+    if (change.state !== 'applied') conflict('There is nothing to undo.');
+    const resume = await revert(change, request);
+    moveAgentChange(id, 'applied', 'undone', db);
+    undone.set(id, resume);
+    changed();
+    return { ok: true as const, resume };
+  });
+
+  const accept: Handler<'agents.acceptChange'> = ({ id, fullAccess }: Params<'agents.acceptChange'>) => serialized(async () => {
+    const change = found(id);
+    if (change.state !== 'proposed') conflict('This proposal has already been decided.');
+    if (change.reason === 'full-access' && fullAccess !== true) conflict('Full access needs your consent.');
+    moveAgentChange(id, 'proposed', 'running', db);
+    // Полный доступ расписанию даёт только согласие человека.
+    const params = fullAccess === true && change.method === 'agents.saveSchedule' ? { ...change.params, sessionAccess: 'full' } : change.params;
+    try {
+      await perform(deps, id, change, params, () => { moveAgentChange(id, 'running', 'proposed', db); });
+    } finally {
+      changed();
+    }
+    return { ok: true as const };
+  });
+
+  const dismiss: Handler<'agents.dismissChange'> = ({ id }) => serialized(async () => {
+    found(id);
+    if (!moveAgentChange(id, 'proposed', 'dismissed', db)) conflict('This proposal has already been decided.');
+    changed();
+    return { ok: true as const };
+  });
+
+  return {
+    'agents.changes': changes as AnyHandler, 'agents.undoChange': undo as AnyHandler,
+    'agents.acceptChange': accept as AnyHandler, 'agents.dismissChange': dismiss as AnyHandler,
   };
 }

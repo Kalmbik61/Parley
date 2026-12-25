@@ -80,7 +80,7 @@ import { createPtyHandlers } from './pty.js';
 import type { ProcessMonitor } from '../pty/process-monitor.js';
 import { createCustomProviderHandlers } from './custom-providers.js';
 import { createParleyAgentsHandlers } from './parley-agents.js';
-import type { AgentRunMethodDeps } from './parley-agents.js';
+import type { AgentRestore, AgentRunMethodDeps } from './parley-agents.js';
 import {
   createProvidersCheck,
   createProvidersClearKey,
@@ -122,6 +122,8 @@ export interface MethodDeps {
   mcpOAuth?: McpOAuthService;
   /** Очередь автономных запусков агентов Parley и готовность провайдеров к ним (задача 3.4); без неё методы запусков не регистрируются. */
   agentRuns?: Omit<AgentRunMethodDeps, 'projectKnown'>;
+  /** Сюда обработчики `agents.*` кладут возврат записей для Undo. */
+  agentRestore?: AgentRestore;
   /** Запись реестра MCP изменилась (`mcp.save`/`setEnabled`/`remove`, успешная проверка): сброс состояния сервера в сессиях. */
   onMcpServerChanged?: (id: string) => void | Promise<void>;
   works: WorksService;
@@ -365,6 +367,7 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
         ? undefined
         // Проект известен, если он есть в снимке работ хоста: тот же признак, что `projectKnown` проверок телефона (host.ts).
         : { ...deps.agentRuns, projectKnown: (projectPath) => deps.works.snapshot().entries.some((entry) => entry.projectPath === projectPath) },
+      deps.agentRestore,
     ),
     // Запуски и правки расписаний ждут снимка работ; `agents.schedules` только читает.
     ...(deps.capacityFeed === undefined ? {} : { 'capacity.get': createCapacityHandlers({ capacityFeed: deps.capacityFeed }).capacityGet as AnyHandler }),

@@ -375,7 +375,7 @@ export { AGENT_MODES_READY } from './parley-agents/modes.js';
 export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, returnAgentProposal, takeAgentProposal } from './parley-agents/proposals.js';
 export type { AgentProposal, ProposeResult } from './parley-agents/proposals.js';
 export {
-  AGENT_CHANGE_PROPOSALS_MAX, AGENT_CHANGE_REQUEST_MAX, dropAgentChange, finishAgentChange, listAgentChanges, loseAgentChange,
+  AGENT_CHANGE_PROPOSALS_MAX, AGENT_CHANGE_REQUEST_MAX, dropAgentChange, finishAgentChange, listAgentChanges, getAgentChange, loseAgentChange, moveAgentChange,
   proposeAgentChange, startAgentChange,
 } from './parley-agents/changes.js';
 export type { AgentChange, AgentChangeAction, AgentChangeObject, AgentChangeReason, AgentChangeState, NewAgentChange } from './parley-agents/changes.js';
