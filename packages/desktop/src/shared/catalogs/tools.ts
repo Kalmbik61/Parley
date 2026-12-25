@@ -201,7 +201,7 @@ const en = {
      * когда один путь открыт из разных корней; подсказка и вопросы о файле — всегда так же.
      */
     fileWithRoot: (name: string, root: string): string => `${name} · ${root}`,
-    board: 'Board',
+    flow: 'Flow',
     agents: 'Agents',
   },
 
@@ -620,7 +620,7 @@ const ru = {
     tooManyGroups: 'В одной работе может быть не более 8 групп', missingSession: 'Сессия удалена', missingRoom: 'Комната удалена',
     closeOthers: 'Закрыть остальные', closeToRight: 'Закрыть справа', unsaved: 'Несохранённые изменения',
     fileWithRoot: (name, root) => `${name} · ${root}`,
-    board: "Доска",
+    flow: "Flow",
     agents: "Агенты",
   },
   browser: {

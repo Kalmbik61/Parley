@@ -814,13 +814,13 @@ describe('AppShell — вход Board сайдбара', () => {
     act(() => useLayoutStore.getState().setActiveWork(keyOf('w-02')));
     await waitFor(() => expect(useLayoutStore.getState().hydrated[keyOf('w-02')]).toBe(true));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Board' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flow' }));
 
     const tabsOf = (key: string): string[] => {
       const layout = useLayoutStore.getState().layouts[key];
       return layout === undefined ? [] : groups(layout).flatMap((group) => group.tabs.map((tab) => tab.id));
     };
-    expect(tabsOf(keyOf('w-02'))).toEqual([tabId.board()]);
+    expect(tabsOf(keyOf('w-02'))).toEqual([tabId.flow()]);
     expect(tabsOf(keyOf('w-01'))).toEqual([]);
   });
 });

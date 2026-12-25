@@ -299,7 +299,7 @@ it('Session: активная работа по умолчанию, провай
   const action = options?.action as { onClick: () => void };
   action.onClick();
   expect(useLayoutStore.getState().activeWorkKey).toBe(key);
-  expect(findTab(useLayoutStore.getState().layouts[key]!, tabId.board())).toBeTruthy();
+  expect(findTab(useLayoutStore.getState().layouts[key]!, tabId.flow())).toBeTruthy();
   expect(useBoardStore.getState().filter).toEqual({ kind: 'project', path: '/tmp/proj-a' });
 });
 

@@ -361,7 +361,7 @@ it('Run агента Own (11.5): форма 7.9 с подписью об отд�
   useLayoutStore.getState().hydrate(key, null);
   (options?.action as { onClick: () => void }).onClick();
   expect(useLayoutStore.getState().activeWorkKey).toBe(key);
-  expect(findTab(useLayoutStore.getState().layouts[key]!, tabId.board())).toBeTruthy();
+  expect(findTab(useLayoutStore.getState().layouts[key]!, tabId.flow())).toBeTruthy();
   expect(useBoardStore.getState().filter).toEqual({ kind: 'project', path: '/tmp/proj-a' });
 });
 

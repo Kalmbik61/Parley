@@ -831,12 +831,25 @@ describe('parseWorkLayout', () => {
     expect(parseWorkLayout(raw)).toBeNull();
   });
 
-  it('вкладка board переживает parseWorkLayout, а board с чужим id даёт null', () => {
-    const layout = openTab(emptyLayout(), { kind: 'board', id: 'board' }, 'active');
+  it('вкладка flow переживает parseWorkLayout, а flow с чужим id даёт null', () => {
+    const layout = openTab(emptyLayout(), { kind: 'flow', id: 'flow' }, 'active');
     expect(parseWorkLayout(JSON.parse(JSON.stringify(layout)))).toEqual(layout);
     const raw = JSON.parse(JSON.stringify(layout)) as { root: { tabs: unknown[] } };
-    raw.root.tabs[0] = { kind: 'board', id: 'other' };
+    raw.root.tabs[0] = { kind: 'flow', id: 'other' };
     expect(parseWorkLayout(raw)).toBeNull();
+  });
+
+  it('сохранённая вкладка board открывается как flow на том же месте, без второй вкладки', () => {
+    const layout = openTab(openTab(openTab(emptyLayout(), { kind: 'mail', id: 'mail' }, 'active'),
+      { kind: 'flow', id: 'flow' }, 'active'), { kind: 'agents', id: 'agents' }, 'active');
+    const stored = JSON.parse(JSON.stringify(layout).replaceAll('"flow"', '"board"')) as { root: { activeTabId: string }; closedTabs: unknown[] };
+    stored.root.activeTabId = 'board';
+    stored.closedTabs = [{ kind: 'board', id: 'board' }];
+    const parsed = parseWorkLayout(stored)!;
+    expect(groups(parsed)[0]!.tabs.map(tab => tab.id)).toEqual(['mail', 'flow', 'agents']);
+    expect(groups(parsed)[0]!.activeTabId).toBe('flow');
+    expect(parsed.closedTabs).toEqual([{ kind: 'flow', id: 'flow' }]);
+    expect(groups(openTab(parsed, { kind: 'flow', id: 'flow' }, 'active'))[0]!.tabs).toHaveLength(3);
   });
 
   it('вкладка agents переживает parseWorkLayout, а agents с чужим id даёт null', () => {

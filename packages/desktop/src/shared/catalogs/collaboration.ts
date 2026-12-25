@@ -686,6 +686,7 @@ const en = {
     },
   },
   flow: {
+    title: 'Flow',
     priority: { urgent: 'Urgent', high: 'High', medium: 'Medium', low: 'Low' },
     due: (date: string): string => `Due ${date}`,
     overdue: (date: string): string => `Overdue: was due ${date}`,
@@ -1556,6 +1557,7 @@ const ru = {
     },
   },
   flow: {
+    title: 'Flow',
     priority: { urgent: 'Срочно', high: 'Высокий', medium: 'Средний', low: 'Низкий' },
     due: (date: string): string => `Срок ${date}`,
     overdue: (date: string): string => `Просрочено: срок был ${date}`,

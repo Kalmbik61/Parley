@@ -74,7 +74,7 @@ function TabIcon({ tab, meta, dot }: Pick<TabProps, 'tab' | 'meta' | 'dot'>): JS
       return dot === null ? null : <AgentStateDot state={dot.state} lifecycle={dot.lifecycle} />;
     case 'mail':
       return <MailIcon className={ICON} aria-hidden="true" />;
-    case 'board':
+    case 'flow':
       return <Kanban className={ICON} aria-hidden="true" />;
     case 'agents':
       return <Bot className={ICON} aria-hidden="true" />;

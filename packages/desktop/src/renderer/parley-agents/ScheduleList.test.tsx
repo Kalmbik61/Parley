@@ -441,7 +441,7 @@ it('Run now таймера Session шлёт id и открывает созда�
   if (action == null || typeof action !== 'object' || !('onClick' in action)) throw new Error('Expected an Open board action');
   action.onClick({} as Parameters<typeof action.onClick>[0]);
   expect(useLayoutStore.getState().activeWorkKey).toBe(key);
-  expect(findTab(useLayoutStore.getState().layouts[key]!, tabId.board())).toBeTruthy();
+  expect(findTab(useLayoutStore.getState().layouts[key]!, tabId.flow())).toBeTruthy();
   expect(useBoardStore.getState().cardToOpen).toEqual({ projectPath: '/tmp/proj', id: 'b-031' });
 });
 
