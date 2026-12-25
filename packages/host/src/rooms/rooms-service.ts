@@ -161,7 +161,7 @@ export async function deliverRecipeToNewLeads(projectPath: string, map: WorkMap)
  * Письмо человека. Без комнаты — ровно один адресат-сессия; в комнате адресаты
  * должны быть её участниками, пустой `to` — рассылка всем (`recipientsOf`). Комната в архиве — отказ.
  */
-export async function sendHumanLetter(input: Params<'rooms.send'>, options: { via?: MessageVia } = {}): Promise<string> {
+export async function sendHumanLetter(input: Params<'rooms.send'>, options: { via?: MessageVia; typed?: true } = {}): Promise<string> {
   const { projectPath, workId, roomId, to, text, kind, replyTo } = input;
   assertWork(projectPath, workId);
   // Письмо человека — только письма, без разбора карты (спека хранилища 6.2): `writeLettersAsync` кладёт одну строку.
@@ -185,6 +185,7 @@ export async function sendHumanLetter(input: Params<'rooms.send'>, options: { vi
         roomId,
         ...(replyTo === undefined ? {} : { replyTo }),
         ...(options.via === undefined ? {} : { via: options.via }),
+        ...(options.typed === undefined ? {} : { typed: options.typed }),
       }).id;
     }
 
@@ -199,6 +200,7 @@ export async function sendHumanLetter(input: Params<'rooms.send'>, options: { vi
       kind,
       roomId: null,
       ...(options.via === undefined ? {} : { via: options.via }),
+      ...(options.typed === undefined ? {} : { typed: options.typed }),
     }).id;
   });
 }

@@ -875,7 +875,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       providerRows: listProviderRows,
       onWorksChange: mapChangeSignal(worksService),
       roleCatalog: (cwd) => roleCatalog(cwd, { codex: true }),
-      lettersDelivered: (ref) => humanRequests.foreign(ref),
+      lettersDelivered: (ref, request) => (request === undefined ? humanRequests.foreign(ref) : humanRequests.asked(ref, request)),
       attempts: (ref, request) => attemptsEndpoint.perform(ref, request, () => browserEndpoint.isRegistered(ref)),
       // Собирается ниже, вместе с обработчиками методов.
       manage: (ref, request) => manageAgents(ref, request),

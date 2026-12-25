@@ -69,6 +69,27 @@ describe('lettersDelivered', () => {
     expect(lettersDelivered).toHaveBeenCalledTimes(1);
   });
 
+  it('письма, которые человек написал в окне одной этой сессии, — его просьба; с любым другим — чужой текст', async () => {
+    const typed = async (extra: { roomId?: string; to?: string[]; text?: string } = {}): Promise<void> => {
+      await updateMap(project, workId, (_map, letters) => {
+        letters.add({ roomId: null, from: 'human', to: ['s-01'], text: 'Delete the agent', kind: 'note', typed: true, ...extra });
+      });
+    };
+    await typed();
+    await call('check_inbox', {});
+    expect(lettersDelivered).toHaveBeenLastCalledWith({ text: 'Delete the agent', at: expect.any(String) });
+    // Всей комнате — не просьба одной сессии.
+    await typed({ roomId: 'r-01', to: [] });
+    await call('check_inbox', {});
+    expect(lettersDelivered).toHaveBeenLastCalledWith(undefined);
+    // Вместе с письмом агента, в любом порядке.
+    for (const order of [[typed, letter], [letter, typed]]) {
+      for (const send of order) await send();
+      await call('check_inbox', {});
+      expect(lettersDelivered).toHaveBeenLastCalledWith(undefined);
+    }
+  });
+
   it('письма в ответе хука на указатель', async () => {
     await letter();
     expect(takeInlineMail(context('s-01'), 's-01')?.text).toContain('Delete the agent');

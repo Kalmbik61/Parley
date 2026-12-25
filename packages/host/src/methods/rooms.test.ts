@@ -28,6 +28,7 @@ import type { RunningHost } from '../host.js';
 import { hostPaths } from '../paths.js';
 import { createPtyManager } from '../pty/pty-manager.js';
 import { sendHumanLetter } from '../rooms/rooms-service.js';
+import { roomsSend } from './rooms.js';
 import { createSessionsService } from '../sessions/sessions-service.js';
 import type { WorksService } from '../works/works-service.js';
 import { createRoomsArchive, roomsCreate, roomsSend } from './rooms.js';
@@ -293,6 +294,19 @@ describe('rooms.create / rooms.send', () => {
     expect(first?.via).toBe('assistant');
     expect(second).toBeDefined();
     expect(second).not.toHaveProperty('via');
+  });
+
+  it('отметку «написал человек в окне» ставит только rooms.send местного окна', async () => {
+    const { client, dir, workId, ids } = await setup();
+    const [a] = ids as [string];
+    const params = { projectPath: dir, workId, roomId: null, to: [a], text: 'просьба', kind: 'note' as const };
+    // Параметром отметку не задать: схема лишнее поле не пропускает дальше.
+    await call(client, 'rooms.send', { ...params, typed: true });
+    await sendHumanLetter(params);
+    await sendHumanLetter(params, { via: 'telegram' });
+    await roomsSend(params, { client: { role: 'remote' } as never, host: { log: { info: () => undefined } } as never });
+    const marks = readStoredMap(dir, workId).messages.map((message) => message.typed ?? false);
+    expect(marks).toEqual([true, false, false, false]);
   });
 });
 

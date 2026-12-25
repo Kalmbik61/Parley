@@ -41,11 +41,12 @@ export const roomsCreate: Handler<'rooms.create'> = async (params, { host }) => 
   return { roomId };
 };
 
-export const roomsSend: Handler<'rooms.send'> = async (params, { host }) => {
+export const roomsSend: Handler<'rooms.send'> = async (params, { host, client }) => {
   const startedAt = performance.now();
   // Метка окна — мс эпохи: без неё (старое окно) или из будущего (расхождение часов) ожидание не считается.
   const queueMs = params.requestedAt === undefined ? null : Math.max(0, Date.now() - params.requestedAt);
-  const messageId = await sendHumanLetter(params);
+  // Отметка «написал человек в окне» — по роли клиента, не по параметрам: телефон её не получает.
+  const messageId = await sendHumanLetter(params, client.role === undefined ? { typed: true } : {});
   host.log.info('письмо принято', {
     op: 'rooms.send',
     messageId,

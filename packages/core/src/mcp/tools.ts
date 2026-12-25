@@ -1630,19 +1630,25 @@ function takeInbox(
     if (revision !== null && revision !== context.agentRevision) throw new Error(STALE_AGENT);
     // Сессию усыпляет хост или уже усыпил (`inboxFenced`): письма не выдаются и не помечаются, но и ошибки нет — они поднимут её
     // после сна. Тоже в этой записи: отметка, поставленная после проверки в `waitFor`, письма не заберёт.
-    if (inboxFenced(requireSession(current, sessionId))) return { messages: [], extras: {} };
+    if (inboxFenced(requireSession(current, sessionId))) return { messages: [], extras: {}, mail: [] };
     // Одна страница (`inboxPage`): прочитанными помечается только отданное, остальное ждёт следующего вызова.
+    const unread = letters.unreadFor(sessionId);
     const page = inboxPage(
-      letters.unreadFor(sessionId),
+      unread,
       (message) => inboxView(message, current, sessionId, (id) => letters.byId(id)),
       openAssignmentsNotice(current, sessionId),
       limit,
     );
     letters.markRead(sessionId, page.ids, at);
-    return { messages: page.messages, extras: page.extras };
+    return { messages: page.messages, extras: page.extras, mail: unread.filter((message) => page.ids.includes(message.id)) };
   }, lockTimeoutMs === undefined ? undefined : { lockTimeoutMs });
-  if (taken.messages.length > 0) context.lettersDelivered?.();
-  return taken;
+  const { mail, ...answer } = taken;
+  if (mail.length > 0) {
+    const asked = mail.every((message) => message.typed === true && message.to.length === 1 && message.to[0] === sessionId);
+    const last = mail.at(-1)!;
+    context.lettersDelivered?.(asked ? { text: last.text, at: last.at } : undefined);
+  }
+  return answer;
 }
 
 /** Первая строка текста, которым хост доставляет письма вместе с указателем (`takeInlineMail`). */

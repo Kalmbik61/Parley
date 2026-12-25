@@ -4,8 +4,11 @@
  * CLI записывают указатели хоста как ввод человека, поэтому своим словам вендора верить нельзя. Хост помнит отправленное из окна и
  * сверяет с этим каждый промпт открытого хода из ленты. Любой промпт, которого окно не отправляло (указатель, расписание, гость,
  * телефон, терминал), оставляет ход неподтверждённым: новому пути печати ничего объявлять не нужно.
+ *
+ * Второй путь — письмо: ход, начатый указателем хоста, подтверждён, если все письма, полученные в нём, человек написал в окне
+ * одной этой сессии (задача 4.2д).
  */
-import { cleanMultiline } from '@parley/core';
+import { cleanMultiline, isPointerText } from '@parley/core';
 import { refKey } from '@parley/protocol';
 import type { SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
@@ -26,6 +29,8 @@ export interface HumanRequests {
   sending(ref: SessionRef, text: string): () => void;
   /** В ход попало чужое: прежние отправки его больше не подтверждают. */
   foreign(ref: SessionRef): void;
+  /** Агент получил письма, и все они — просьбы человека из окна этой сессии. */
+  asked(ref: SessionRef, request: HumanRequest): void;
   /** Последнее сообщение человека в открытом ходе; `null` — ход начал не человек или это не доказано. */
   current(ref: SessionRef): Promise<HumanRequest | null>;
 }
@@ -45,6 +50,9 @@ export function createHumanRequests(deps: {
 }): HumanRequests {
   const now = deps.now ?? Date.now;
   const sent = new Map<string, Sent[]>();
+  /** Когда сессия последний раз получила чужое и последняя её просьба письмом: годятся только полученные в открытом ходе. */
+  const spoiled = new Map<string, number>();
+  const letters = new Map<string, { request: HumanRequest; received: number }>();
 
   return {
     sending(ref, text) {
@@ -62,39 +70,61 @@ export function createHumanRequests(deps: {
 
     foreign(ref) {
       sent.delete(refKey(ref));
+      spoiled.set(refKey(ref), now());
+    },
+
+    asked(ref, request) {
+      letters.set(refKey(ref), { request, received: now() });
     },
 
     async current(ref) {
-      if (!sent.has(refKey(ref))) return null;
+      if (!sent.has(refKey(ref)) && !letters.has(refKey(ref))) return null;
       const turn = await deps.feed.openTurn(ref).catch(() => null);
       // Читаем после ожидания: чужое письмо могло прийти, пока перечитывался журнал.
       const left = [...(sent.get(refKey(ref)) ?? [])];
       if (turn === null) return null;
       const { items } = turn;
       let latest: HumanRequest | null = null;
+      // Указатели в ходе и начат ли он одним из них (идём с конца, поэтому решает самый ранний промпт).
+      let pointers = false;
+      let byPointer = false;
       for (let i = items.length - 1; i >= 0; i -= 1) {
         const item = items[i]!;
-        if (item.kind === 'turn') return null;
+        if (item.kind === 'turn') break;
         if (item.kind !== 'prompt') continue;
         const at = Date.parse(item.at);
         const text = plain(item.text);
         const match = left.findLastIndex((entry) => same(entry.text, text) && at >= entry.at - CLOCK_SLACK_MS
           && (!entry.idle || at <= entry.at + PROMPT_WAIT_MS));
-        if (match < 0) return null;
+        const before = items.slice(0, i).findLast((row) => row.kind === 'turn' || row.kind === 'prompt');
+        // Qwen и OpenCode закрывают ход самим промптом, посланным вдогонку: черта с его временем — не конец хода.
+        const skipOwnTurn = (): void => { if (before?.kind === 'turn' && before.at === item.at) i = items.indexOf(before); };
+        if (match < 0) {
+          if (!isPointerText(item.text)) return null;
+          pointers = true;
+          byPointer = true;
+          skipOwnTurn();
+          continue;
+        }
+        byPointer = false;
         const entry = left.splice(match, 1)[0]!;
         latest ??= { text: entry.text, at: new Date(entry.at).toISOString() };
-        const before = items.slice(0, i).findLast((row) => row.kind === 'turn' || row.kind === 'prompt');
         if (entry.idle) {
+          // Указатель посреди хода из окна приносит почту, о которой человек не просил.
+          if (pointers) return null;
           // Отправка уже начала прежний ход: тот же текст ещё раз прислал не человек.
           const used = items.slice(0, i).some((row) => row.kind === 'prompt' && same(entry.text, plain(row.text))
             && Date.parse(row.at) >= entry.at - CLOCK_SLACK_MS);
           // Агент только казался свободным: в этом же ходе уже был чужой промпт.
           return used || (before?.kind === 'prompt' && before.at >= turn.startedAt) ? null : latest;
         }
-        // Qwen и OpenCode закрывают ход самим промптом, посланным вдогонку: черта с его временем — не конец хода.
-        if (before?.kind === 'turn' && before.at === item.at) i = items.indexOf(before);
+        skipOwnTurn();
       }
-      return null;
+      if (!byPointer) return null;
+      const letter = letters.get(refKey(ref));
+      const started = Date.parse(turn.startedAt);
+      if (letter === undefined || letter.received < started) return null;
+      return (spoiled.get(refKey(ref)) ?? -Infinity) >= started - CLOCK_SLACK_MS ? null : letter.request;
     },
   };
 }

@@ -91,6 +91,30 @@ describe.each(Object.entries(VENDORS))('кто начал ход: %s', (_name, v
     expect(await current()).toBe('Create another one');
   });
 
+  it('ход, начатый указателем, подтверждён, только пока все полученные в нём письма — просьбы человека', async () => {
+    const ask = { text: 'Create an agent', at: iso(time) };
+    host(POINTER);
+    expect(await current()).toBeNull();
+    requests.asked(REF, ask);
+    expect(await requests.current(REF)).toEqual(ask);
+    // Первое чужое письмо снимает подтверждение до конца хода.
+    time += 100; requests.foreign(REF);
+    time += 100; requests.asked(REF, ask);
+    expect(await current()).toBeNull();
+    ends();
+    // Следующий ход по указателю без новой просьбы прежней не наследует.
+    host(POINTER);
+    expect(await current()).toBeNull();
+  });
+
+  it('письмо человека посреди хода, который начал не указатель и не человек, ничего не подтверждает', async () => {
+    host('background task finished');
+    requests.asked(REF, { text: 'Create an agent', at: iso(time) });
+    expect(await current()).toBeNull();
+    host(POINTER);
+    expect(await current()).toBeNull();
+  });
+
   it('до начала хода и после отмены отправки подтверждения нет', async () => {
     const cancel = requests.sending(REF, 'Create an agent');
     expect(await current()).toBeNull();
