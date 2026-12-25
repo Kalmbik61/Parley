@@ -105,6 +105,7 @@ export type FlowEvidence = { text: string } | { artifact: string };
 export type FlowJson = Record<string, unknown>;
 
 export interface FlowRun extends TaskRun {
+  projectId: string;
   route: FlowRoute | null;
   /** Почему стоит: у `waiting` — старшая из `waits`, у `paused` — своя причина. */
   waitReason: FlowWaitReason | null;
@@ -353,6 +354,7 @@ export function readFlowRun(db: DatabaseSync, runId: string): FlowRun | null {
   }
   return {
     ...run,
+    projectId: c.text('project_id'),
     state,
     route: c.oneOfOrNull('route', FLOW_ROUTES),
     waitReason,

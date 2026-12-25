@@ -443,7 +443,7 @@ const setReleased = (db: DatabaseSync, runId: string, at: string): unknown =>
   sql(db, 'UPDATE task_runs SET released_at = ? WHERE id = ? AND released_at IS NULL').run(at, runId);
 
 /** Действующее назначение. Кончившегося исполнителя снимает здесь же: колонка, сдача и версия карточки прежние. */
-function currentRun(db: DatabaseSync, tx: TaskCommandTx, taskId: string): TaskRun | null {
+export function currentRun(db: DatabaseSync, tx: TaskCommandTx, taskId: string): TaskRun | null {
   const run = readOpenRun(db, taskId);
   if (!run || !hasEnded(db, tx.project, run)) return run;
   setReleased(db, run.id, tx.at);

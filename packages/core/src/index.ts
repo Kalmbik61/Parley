@@ -1235,6 +1235,16 @@ export type {
   FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowQueueItem, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,
   FlowStep, FlowStepInput, FlowStuck,
 } from './work/flow-rules.js';
+export {
+  FlowCommandError, acceptFlow, answerFlow, askFlow, beginFlowStage, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal,
+  finishFlowStage, finishFlowStop, publishFlow, readFlowStep, recordFlowAttempt, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
+} from './work/flow-commands.js';
+export type {
+  FlowAttemptFacts, FlowAttemptResult, FlowContinue, FlowEngineWait, FlowLaunch, FlowProposalResult, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,
+  FlowSubmitResult, FlowTaskResult,
+} from './work/flow-commands.js';
+export { FLOW_TARGET } from './work/flow-effects.js';
+export type { FlowEffect } from './work/flow-effects.js';
 export { FLOW_ROLE_DRAFTS, FLOW_TITLE_MAX, buildFlowBrief, parseFlowSubmission } from './work/flow-brief.js';
 export type { FlowBriefInput, FlowCheckInput, FlowSubmission, FlowSubmissionInput } from './work/flow-brief.js';
 export {

@@ -247,7 +247,7 @@ describe('счёт неудач', () => {
 
 describe('очередь проекта', () => {
   const working: FlowRunStatus = { state: 'working', reason: null };
-  const item = (runId: string, queueSeq: number, launch: 'ready' | 'preparing' | 'none', status = working) => ({ runId, queueSeq, launch, status });
+  const item = (runId: string, queueSeq: number, launch: 'ready' | 'preparing' | 'none', status: FlowRunStatus = working) => ({ runId, queueSeq, launch, status });
 
   it('по порядку Start: пока ранний готовит копию, поздний ждёт', () => {
     expect(nextFlowLaunch([item('b', 2, 'ready'), item('a', 1, 'ready')])).toBe('a');
