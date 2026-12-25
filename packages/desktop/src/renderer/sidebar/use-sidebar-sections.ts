@@ -51,7 +51,8 @@ export function useSidebarAttention(): Record<string, WorkAttention> {
 
 /** Скрытые сессии не попадают в строки и счётчики. */
 export function sidebarEntry(entry: WindowWorkEntry): WindowWorkEntry {
-  const sessions = entry.map.sessions.filter((session) => !isLiveOwnSession(session));
+  // Сессии запусков по расписанию открывают из блока Scheduled agents или из истории, а не из общего списка.
+  const sessions = entry.map.sessions.filter((session) => !isLiveOwnSession(session) && session.scheduledAgent !== true);
   return sessions.length === entry.map.sessions.length ? entry : { ...entry, map: { ...entry.map, sessions } };
 }
 

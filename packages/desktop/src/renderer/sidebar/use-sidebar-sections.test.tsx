@@ -13,7 +13,7 @@ import { useActivityStore } from '../store/activity.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
 import { activityMap, makeActivity, makeSession, makeWork } from '../test-utils/work-fixtures.js';
-import { useSidebarAttention, useSidebarSections, useSidebarSectionsStore, useSidebarSectionsSync } from './use-sidebar-sections.js';
+import { sidebarEntry, useSidebarAttention, useSidebarSections, useSidebarSectionsStore, useSidebarSectionsSync } from './use-sidebar-sections.js';
 
 const a = makeWork('w-a', { projectPath: '/p/one', createdAt: '2026-09-27T08:00:00.000Z', sessions: [makeSession('s-01', 'a')] });
 const b = makeWork('w-b', { projectPath: '/p/one', createdAt: '2026-09-27T08:01:00.000Z', sessions: [makeSession('s-01', 'b')] });
@@ -199,4 +199,9 @@ describe('hiddenProjects и ссылка «N archived» (спека архива
     act(() => useUiStore.getState().setProjectArchivedShown(gone, false));
     expect(section()?.works).toEqual([]);
   });
+});
+
+it('сессия запуска по расписанию не стоит в общем списке, обычная — стоит', () => {
+  const entry = makeWork('w-s', { sessions: [makeSession('s-01', 'a'), { ...makeSession('s-02', 'run'), scheduledAgent: true }] });
+  expect(sidebarEntry(entry).map.sessions.map(session => session.id)).toEqual(['s-01']);
 });

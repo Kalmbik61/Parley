@@ -68,6 +68,7 @@ import { RoomsMenu } from './RoomsMenu.js';
 import { SessionRow } from './SessionRow.js';
 import { SwarmRow } from './SwarmRow.js';
 import { useAgentGroups } from './agent-groups.js';
+import { ScheduledAgents } from './ScheduledAgents.js';
 import { NO_GUIDES, treeGuides, workRows, type CardRoomRow, type CardRow, type TreeGuide } from './sort.js';
 import { useCursorStop } from './use-sidebar-keys.js';
 import { selectionReset } from './selection.js';
@@ -463,6 +464,7 @@ export const WorkCard = memo(function WorkCard({
       )) : null}
       {closed.length > 0 ? renderBlock('closed-sessions', S.sidebar.closedSessions, S.sidebar.hideClosed, closed.length, expanded, rows.length > 0 || hasAgents, (shown) => showClosedSessions(key, shown), closed.map((row) => renderRow(row, NO_GUIDES))) : null}
       {archived.length > 0 ? renderBlock('archived-rooms', S.sidebar.archivedRooms, S.sidebar.hideArchivedRooms, archived.length, archivedShown, rows.length > 0 || hasAgents || closed.length > 0, (shown) => showArchivedRooms(key, shown), archived.map((row) => renderRoomRow(row))) : null}
+      <ScheduledAgents bridge={bridge} projectPath={projectPath} map={map} canAdd={active && map.work.status === 'active'} />
       {active && map.work.status === 'active' ? (
         <button
           type="button"
