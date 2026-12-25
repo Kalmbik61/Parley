@@ -4,12 +4,14 @@ import type { FlowTask } from './task-model.js';
 
 export interface FlowFilters {
   priorities: readonly TaskPriority[];
+  /** Любая из меток. */
+  labelIds: readonly string[];
   /** `null` — любой; `nobody`, `agent:<stem>` или `owner:<taken>`. */
   who: string | null;
   query: string;
 }
 
-export const NO_FILTERS: FlowFilters = { priorities: [], who: null, query: '' };
+export const NO_FILTERS: FlowFilters = { priorities: [], labelIds: [], who: null, query: '' };
 
 export type FlowSort = 'manual' | 'priority' | 'due';
 
@@ -31,12 +33,13 @@ export const PRIORITIES: readonly TaskPriority[] = ['urgent', 'high', 'medium', 
 export interface TaskWho { agent?: string | undefined; owner?: string | undefined }
 
 export const hasFilters = (filters: FlowFilters): boolean =>
-  filters.priorities.length > 0 || filters.who !== null || filters.query.trim() !== '';
+  filters.priorities.length > 0 || filters.labelIds.length > 0 || filters.who !== null || filters.query.trim() !== '';
 
 export function filterTasks(tasks: readonly FlowTask[], filters: FlowFilters, whoOf: (task: FlowTask) => TaskWho): FlowTask[] {
   const query = filters.query.trim().toLowerCase();
   return tasks.filter(task => {
     if (filters.priorities.length > 0 && !filters.priorities.includes(task.priority)) return false;
+    if (filters.labelIds.length > 0 && !filters.labelIds.some(label => task.labelIds.includes(label))) return false;
     if (query !== '' && !`${task.number} ${task.title}`.toLowerCase().includes(query)) return false;
     if (filters.who === null) return true;
     const who = whoOf(task);

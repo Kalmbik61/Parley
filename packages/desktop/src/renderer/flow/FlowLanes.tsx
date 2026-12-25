@@ -78,7 +78,7 @@ function LaneCell({ scroller, offset, tasks, label, renderCard, drop, dragged }:
   );
 }
 
-export function FlowLanes({ columns, renderCard, rules, top, onAdd, empty, dropPath, dragged = null }: {
+export function FlowLanes({ columns, renderCard, rules, top, onAdd, empty, dropPath, dragged = null, countOf }: {
   columns: TasksByColumn;
   renderCard(task: FlowTask): ReactNode;
   rules?: Partial<Record<TaskColumn, readonly RuleControl[]>> | undefined;
@@ -90,6 +90,7 @@ export function FlowLanes({ columns, renderCard, rules, top, onAdd, empty, dropP
   /** Путь проекта для бросков; без него карточки не принимаются. */
   dropPath?: string | undefined;
   dragged?: string | null | undefined;
+  countOf?: ((column: TaskColumn) => ReactNode) | undefined;
 }): JSX.Element {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [content, setContent] = useState<HTMLDivElement | null>(null);
@@ -119,7 +120,7 @@ export function FlowLanes({ columns, renderCard, rules, top, onAdd, empty, dropP
             <div className="flex min-h-6 items-center gap-1 px-1">
               <h3 className="flex min-w-0 flex-1 items-baseline gap-1.5 text-sm font-medium">
                 <span className="truncate">{title(column)}</span>
-                <span className="text-xs text-muted-foreground" data-flow-count="">{columns[column].length}</span>
+                {countOf?.(column) ?? <span className="text-xs text-muted-foreground" data-flow-count="">{columns[column].length}</span>}
               </h3>
               <ColumnRuleMenu title={title(column)} rules={rules?.[column] ?? []} />
               {onAdd !== undefined && column === 'backlog' && (

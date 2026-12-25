@@ -7,18 +7,26 @@ import {
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from '../ui/dropdown-menu.js';
 import { Input } from '../ui/input.js';
+import { LabelChip } from './TaskLabels.js';
+import type { TaskLabelView } from './task-extras.js';
 import { NO_FILTERS, PRIORITIES, hasFilters, type FlowFilters } from './filters.js';
 
 export interface WhoOption { value: string; label: string }
 
 const priorityName = (value: (typeof PRIORITIES)[number]): string => (value === 'none' ? S.flow.view.noPriority : S.flow.priority[value]);
 
-export function FilterMenu({ filters, onChange, options, shown, total }: {
-  filters: FlowFilters; onChange(next: FlowFilters): void; options: readonly WhoOption[]; shown: number; total: number;
+export function FilterMenu({ filters, onChange, options, labels, shown, total }: {
+  filters: FlowFilters; onChange(next: FlowFilters): void; options: readonly WhoOption[]; labels: readonly TaskLabelView[]; shown: number; total: number;
 }): JSX.Element {
   const words = S.flow.view;
-  const chips: { key: string; label: string; next: FlowFilters }[] = [
+  const toggleLabel = (id: string, on: boolean): FlowFilters => ({ ...filters, labelIds: on ? [...filters.labelIds, id] : filters.labelIds.filter(row => row !== id) });
+  const chips: { key: string; label: string; next: FlowFilters; unavailable?: boolean }[] = [
     ...filters.priorities.map(value => ({ key: value, label: priorityName(value), next: { ...filters, priorities: filters.priorities.filter(row => row !== value) } })),
+    // Удалённая метка задачи не прячет: фильтр показан недоступным, пока человек его не уберёт.
+    ...filters.labelIds.map(id => {
+      const found = labels.find(label => label.id === id);
+      return { key: `label-${id}`, label: found?.name ?? words.labelGone, next: toggleLabel(id, false), unavailable: found === undefined };
+    }),
     ...(filters.who === null ? [] : [{ key: 'who', label: options.find(row => row.value === filters.who)?.label ?? words.nobody, next: { ...filters, who: null } }]),
     ...(filters.query.trim() === '' ? [] : [{ key: 'query', label: words.searchFor(filters.query.trim()), next: { ...filters, query: '' } }]),
   ];
@@ -36,6 +44,18 @@ export function FilterMenu({ filters, onChange, options, shown, total }: {
               {priorityName(value)}
             </DropdownMenuCheckboxItem>
           ))}
+          {labels.length > 0 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>{S.flow.extras.labels}</DropdownMenuLabel>
+              {labels.map(label => (
+                <DropdownMenuCheckboxItem key={label.id} checked={filters.labelIds.includes(label.id)} onSelect={event => event.preventDefault()}
+                  onCheckedChange={on => onChange(toggleLabel(label.id, on === true))}>
+                  <LabelChip label={label} />
+                </DropdownMenuCheckboxItem>
+              ))}
+            </>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuLabel>{words.who}</DropdownMenuLabel>
           <DropdownMenuRadioGroup value={filters.who ?? ''} onValueChange={value => onChange({ ...filters, who: value === '' ? null : value })}>
@@ -47,7 +67,8 @@ export function FilterMenu({ filters, onChange, options, shown, total }: {
       </DropdownMenu>
       {chips.map(chip => (
         <button key={chip.key} type="button" data-filter-chip={chip.key} aria-label={words.remove(chip.label)} onClick={() => onChange(chip.next)}
-          className="inline-flex h-6 items-center gap-1 rounded-full bg-muted px-2 text-xs hover:bg-foreground/10">
+          data-unavailable={chip.unavailable === true ? '' : undefined}
+          className="inline-flex h-6 items-center gap-1 rounded-full bg-muted px-2 text-xs hover:bg-foreground/10 data-[unavailable]:line-through data-[unavailable]:text-muted-foreground">
           {chip.label}<X className="size-3" aria-hidden="true" />
         </button>
       ))}

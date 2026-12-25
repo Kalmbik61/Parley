@@ -37,6 +37,21 @@ const board = (patch: Partial<FlowBoardProps> = {}): JSX.Element => (
 const cards = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('article[data-task]')];
 
 describe('FlowBoard', () => {
+  it('метка из вида, которой больше нет, задач не прячет: фильтр показан недоступным', () => {
+    const views = {
+      views: [{ id: 'v-1', name: 'Gone', version: 1, settings: { layout: 'board' as const, rows: 'none' as const, sort: 'manual' as const, fields: {},
+        filters: { priorities: [], labelIds: ['removed'], who: null, query: '' } } }],
+      limits: { backlog: 1, 'in-progress': null, review: null, done: null },
+      create: vi.fn(), update: vi.fn(), remove: vi.fn(), setLimit: vi.fn(),
+    };
+    render(board({ tasks: [makeTask(1), makeTask(2)], views }));
+    fireEvent.keyDown(document.querySelector('[data-views]')!, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Gone' }));
+    expect(cards()).toHaveLength(2);
+    expect(document.querySelector('[data-unavailable]')!.textContent).toContain(S.flow.view.labelGone);
+    expect(document.querySelector('[data-flow-count][data-over]')!.textContent).toBe('2 / 1');
+  });
+
   it('на 500 задачах в разметке меньше 100 карточек, счётчики колонок — полные', () => {
     render(board());
     expect(cards().length).toBeGreaterThan(8);

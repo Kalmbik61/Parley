@@ -5,7 +5,7 @@
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { closeWorkDb, createTask, openTaskProject, readTaskByNumber, readTaskList, workDb } from '@parley/core';
+import { closeWorkDb, createTask, openTaskProject, readTaskByNumber, readTaskList, readTaskViews, updateTaskView, workDb } from '@parley/core';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
@@ -55,7 +55,7 @@ test.afterEach(async () => {
   await rm(project, { recursive: true, force: true });
 });
 
-async function open(extra: Record<string, string> = {}): Promise<{ window: Page; errors: string[] }> {
+async function open(extra: Record<string, string> = {}, again = false): Promise<{ window: Page; errors: string[] }> {
   app = await electron.launch({ args: [path.resolve(dirname, '../out/main/index.js')],
     env: { ...process.env, PARLEY_HOME: home, PARLEY_TERMINAL_RENDERER: 'dom', PARLEY_SKIP_VERSION_PROBE: '', ...extra } as Record<string, string> });
   const window = await app.firstWindow();
@@ -65,7 +65,7 @@ async function open(extra: Record<string, string> = {}): Promise<{ window: Page;
   // Все четыре колонки целиком на экране: иначе указатель у края прокручивает доску и цель уезжает из-под него.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.setZoomFactor(0.6));
   await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
-  await window.evaluate(projectPath => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } })
+  if (!again) await window.evaluate(projectPath => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } })
     .parley.call('works.create', { projectPath, title: 'e2e-move', goal: '' }), project);
   await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ timeout: 20_000 });
   await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
@@ -229,4 +229,41 @@ test('выбор нескольких: Shift берёт диапазон, общ
   await window.keyboard.press('Escape');
   await expect(window.locator('[data-bulk-bar]')).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test('вид и лимит колонки переживают перезапуск окна; чужая правка вида видна без него', async () => {
+  await seed(3);
+  const first = await open();
+  let window = first.window;
+  await window.getByRole('searchbox').fill('task 2');
+  await window.locator('[data-views]').click();
+  await window.locator('[data-view-action="new"]').click();
+  await window.getByRole('textbox', { name: 'View name' }).fill('Synthetic view');
+  await window.locator('[data-view-confirm]').click();
+  await expect(window.locator('[data-views]')).toHaveText('Synthetic view');
+
+  await window.getByRole('button', { name: /^Limit of Backlog/ }).click();
+  await window.getByRole('spinbutton').fill('2');
+  await window.keyboard.press('Enter');
+  const limit = window.locator('[data-flow-count][data-over]');
+  await expect(limit).toHaveText('1 / 2');
+  if (shots !== undefined) await window.screenshot({ path: path.join(shots, 'flow-views.png') });
+
+  await stopApp(app);
+  const second = await open({}, true);
+  window = second.window;
+  await expect(window.locator('[data-flow-count][data-over]')).toHaveText('3 / 2');
+  await window.locator('[data-views]').click();
+  await window.getByRole('menuitemradio', { name: 'Synthetic view' }).click();
+  await expect(window.locator('article[data-task]')).toHaveCount(1);
+  await expect(window.getByRole('searchbox')).toHaveValue('task 2');
+
+  // Правка не из этого окна приходит сама.
+  await inHome(async () => {
+    const view = readTaskViews(workDb(), projectId).views[0]!;
+    const { generation } = workDb().prepare('SELECT generation FROM task_projects WHERE id = ?').get(projectId) as { generation: number };
+    await updateTaskView(workDb(), { projectId, commandId: 'other-window', actor: 'human', generation }, { viewId: view.id, version: view.version }, { name: 'Renamed elsewhere' });
+  });
+  await expect(window.locator('[data-views]')).toHaveText('Renamed elsewhere', { timeout: 20_000 });
+  expect([...first.errors, ...second.errors]).toEqual([]);
 });

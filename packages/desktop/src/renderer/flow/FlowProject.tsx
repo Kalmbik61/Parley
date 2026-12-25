@@ -22,6 +22,7 @@ import { useWorksStore } from '../store/works.js';
 import { useLayoutStore } from '../layout/store.js';
 import { workKey } from '../../shared/work-keys.js';
 import { LabelsContext, useLabels } from './task-extras.js';
+import { useViews } from './views.js';
 import { NewTask, type NewTaskRequest } from './NewTask.js';
 import { FlowBoard } from './FlowBoard.js';
 import type { BulkControl } from './BulkBar.js';
@@ -49,6 +50,9 @@ export function FlowProject({ bridge, project, header, fallback }: {
   const connections = useHostStore(s => s.connections);
   const [connected] = useState(connections);
   const labels = useLabels(bridge, state.projectId, state.seq);
+  const views = useViews(bridge, state.projectId, state.seq);
+  const limits = useRef(views.limits);
+  limits.current = views.limits;
   useEffect(() => () => store.close(), [store]);
   useEffect(() => { if (connections !== connected) void store.reconnect(); }, [connections, connected, store]);
 
@@ -128,7 +132,11 @@ export function FlowProject({ bridge, project, header, fallback }: {
       const priority = to.priority !== undefined && to.priority !== task.priority ? S.flow.priorityLabel(to.priority === 'none' ? S.flow.panel.none : S.flow.priority[to.priority]) : null;
       if (to.column === task.column && sorted) return { allowed: priority !== null, placed: false, text: priority ?? S.flow.sortedOrder };
       const option = moveOption(facts, to.column, actions.names(task));
-      return { allowed: option.allowed, placed: !sorted, text: priority === null ? option.text : `${option.text}. ${priority}` };
+      // Лимит переносу не мешает, но предупреждает ещё до броска.
+      const limit = limits.current[to.column];
+      const after = tasksByColumn(store.getState().tasks.filter(row => row.archivedAt === null))[to.column].length + 1;
+      const over = to.column !== task.column && limit !== null && after > limit ? S.flow.views.overLimit(after, limit) : null;
+      return { allowed: option.allowed, placed: !sorted, text: [option.text, priority, over].filter(part => part !== null).join('. ') };
     },
     drop(task, to, before) {
       return (async () => {
@@ -173,7 +181,7 @@ export function FlowProject({ bridge, project, header, fallback }: {
         <FlowBoard bridge={bridge} projectPath={projectPath} tasks={state.tasks} status={state.status} offline={state.offline}
           today={new Date().toISOString().slice(0, 10)} onRefresh={() => { void store.refresh(); }} actions={cardActions} ruleFor={ruleFor}
           rules={{ 'in-progress': control('in-progress', inProgress), review: control('review', review) }}
-          onAdd={() => setAdding(true)} bulk={bulk} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}
+          onAdd={() => setAdding(true)} views={views} bulk={bulk} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}
           suggestions={<SuggestedStrip bridge={bridge} projects={[project]} />}
           panel={opened !== undefined && state.projectId !== null && (
             <TaskPanel bridge={writer} board={bridge} projectId={state.projectId} projectPath={projectPath} task={opened}

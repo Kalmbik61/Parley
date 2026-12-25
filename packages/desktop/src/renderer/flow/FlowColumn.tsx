@@ -23,6 +23,8 @@ interface FlowColumnProps {
   /** Колонка принимает брошенную карточку. */
   drop?: FlowColumnDrop | undefined;
   dragged?: string | null | undefined;
+  /** Счётчик с лимитом колонки; без него — число видимых задач. */
+  count?: ReactNode;
 }
 
 const ESTIMATE_PX = 104;
@@ -30,7 +32,7 @@ const GAP_PX = 8;
 /** До первого замера списка: сколько карточек нарисовать сразу. */
 const INITIAL_RECT = { width: 264, height: 640 };
 
-export function FlowColumn({ title, empty, tasks, renderCard, rules = [], top, onAdd, drop, dragged = null }: FlowColumnProps): JSX.Element {
+export function FlowColumn({ title, empty, tasks, renderCard, rules = [], top, onAdd, drop, dragged = null, count }: FlowColumnProps): JSX.Element {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const focus = useKeptFocus(tasks, scroller, dragged);
   const dropId = `flow-column\u0001${drop?.column ?? title}`;
@@ -56,7 +58,7 @@ export function FlowColumn({ title, empty, tasks, renderCard, rules = [], top, o
       <div className="flex min-h-6 items-center gap-1 px-1">
         <h3 className="flex min-w-0 flex-1 items-baseline gap-1.5 text-sm font-medium">
           <span className="truncate">{title}</span>
-          <span className="text-xs text-muted-foreground" data-flow-count="">{tasks.length}</span>
+          {count ?? <span className="text-xs text-muted-foreground" data-flow-count="">{tasks.length}</span>}
         </h3>
         <ColumnRuleMenu title={title} rules={rules} />
         {onAdd !== undefined && (
