@@ -20,7 +20,7 @@ import { createSessionsService, type SessionsService } from '../sessions/session
 import type { WorksService } from '../works/works-service.js';
 import { createFlowEngine, type RunningFlowEngine } from './engine.js';
 import { createFlowLaunches } from './launch.js';
-import { copyIsIdle } from './processes.js';
+import { copyProcesses } from './processes.js';
 import type { FlowAgentProblem } from './ready.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -307,7 +307,7 @@ describe('обрыв хоста', () => {
     await reboot();
     await until(() => runOf(runId).state === 'waiting');
     expect(waitsOf(runId)).toEqual(['setup']);
-    expect(readFlowProcess(db(), last(runId))).toEqual({ process: null, lost: false });
+    expect(readFlowProcess(db(), last(runId))).toEqual({ process: null, lost: null });
     expect([last(runId).state, last(runId).reason, existsSync(last(runId).copyPath!)]).toEqual(['refused', 'copy kept: replaced', true]);
     await continueFlow(db(), command(), { taskId: last(runId).taskId, kind: 'continue', reason: 'setup', attemptId: null });
     engine.wake(project);
@@ -577,12 +577,54 @@ process.stdin.resume();
     }
   });
 
+  it('сдавший агент пережил хост: группу закрываем сами, этап доводим', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await handIn(attempt);
+    await engine.stop();
+    await sessions.stopAll();
+    const survivor = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    try {
+      db().prepare('UPDATE task_outbox SET receipt_json = ? WHERE effect_key = ?')
+        .run(JSON.stringify({ pid: survivor.pid!, startedAtProcess: await processStartedAt(survivor.pid!) }), `flow:${attempt.id}:launch:1`);
+      await boot();
+      await until(() => runOf(runId).state === 'review');
+      expect([survivor.signalCode, launched.length]).toEqual(['SIGTERM', 2]);
+    } finally {
+      survivor.kill('SIGKILL');
+    }
+  });
+
+  it('PID записать не успели: «Stop the process» закрывает только доказанно свой процесс, а чужой называет', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await engine.stop();
+    await sessions.stopAll();
+    const at = (time: string): unknown => db().prepare("UPDATE task_outbox SET receipt_json = NULL, state = 'pending', created_at = ? WHERE effect_key = ?").run(time, `flow:${attempt.id}:launch:1`);
+    const agentLeft = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: attempt.copyPath!, detached: true, stdio: 'ignore' });
+    try {
+      // Процесс старше шага: этот этап его запустить не мог.
+      at(new Date(Date.now() + 3_600_000).toISOString());
+      await boot();
+      expect(last(runId).state).toBe('unknown');
+      const refused = await engine.stopProcess(project, attempt.id).then(() => null, (error: Error) => error.message);
+      expect(refused).toContain(`Process ${agentLeft.pid}`);
+      expect(refused).toContain(attempt.copyPath);
+      expect(isAlive(agentLeft.pid!)).toBe(true);
+      at(attempt.createdAt);
+      await engine.stopProcess(project, attempt.id);
+      expect([runOf(runId).waitReason, last(runId).state, agentLeft.signalCode]).toEqual(['interrupted', 'interrupted', 'SIGTERM']);
+    } finally {
+      agentLeft.kill('SIGKILL');
+    }
+  });
+
   it('кто работает в копии, видно и по пути с кириллицей', async () => {
     const dir = path.join(root, 'копия');
     execFileSync('mkdir', ['-p', path.join(dir, 'sub')]);
-    expect(await copyIsIdle(dir)).toBe(true);
+    expect(await copyProcesses(dir)).toEqual([]);
     const inside = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: path.join(dir, 'sub'), stdio: 'ignore' });
-    try { await vi.waitFor(async () => expect(await copyIsIdle(dir)).toBe(false)); } finally { inside.kill('SIGKILL'); }
+    try { await vi.waitFor(async () => expect(await copyProcesses(dir)).toEqual([inside.pid])); } finally { inside.kill('SIGKILL'); }
   });
 });
 

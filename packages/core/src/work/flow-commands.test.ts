@@ -189,7 +189,7 @@ describe('предложение', () => {
     await begin(second.attemptId);
 
     await recordFlowAttempt(db, system(), second.attemptId, 'lose');
-    expect(readFlowProposal(db, taskId)).toMatchObject({ state: 'failed', reason: 'unknown', action: null });
+    expect(readFlowProposal(db, taskId)).toMatchObject({ state: 'failed', reason: 'unknown', action: 'stop-process' });
     await expect(requestFlow(db, command(), change(taskId), launch('lead'), 'sha-0')).rejects.toMatchObject(conflict);
     await recordFlowAttempt(db, system(), second.attemptId, 'die');
     expect(readFlowProposal(db, taskId)).toMatchObject({ state: 'failed', reason: 'interrupted', action: 'continue' });
@@ -212,8 +212,11 @@ describe('предложение', () => {
     await recordFlowAttempt(db, system(), parse, 'lose');
     await submitFlow(db, agent(parse), submission(taskId, parse, { output: content() }));
     expect(readFlowProposal(db, taskId)).toMatchObject({ state: 'ready', reason: null });
+    // Процесс не закрылся: предложение годно, но остановить его может только человек.
     await recordFlowAttempt(db, system(), parse, 'lose');
-    expect(readFlowProposal(db, taskId)).toMatchObject({ state: 'ready', reason: null });
+    expect(readFlowProposal(db, taskId)).toMatchObject({ state: 'ready', reason: 'unknown', action: 'stop-process' });
+    await recordFlowAttempt(db, system(), parse, 'die');
+    expect(readFlowProposal(db, taskId)).toMatchObject({ state: 'ready', reason: null, action: null });
   });
 });
 

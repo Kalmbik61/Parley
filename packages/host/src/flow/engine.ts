@@ -26,7 +26,7 @@ import type { FlowEngine } from './actions.js';
 import { inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, readProjectHead, removeFlowCopy, sessionBranches, takeSnapshot } from './git.js';
 import type { FlowLaunches } from './launch.js';
 import { createFlowOrchestrator, english, type FlowAgent } from './orchestrator.js';
-import { closeFlowProcess, copyIsIdle } from './processes.js';
+import { closeFlowProcess, closeLostProcess, copyProcesses } from './processes.js';
 import type { FlowAgentProblem, FlowAgentChoice } from './ready.js';
 
 /** Как часто проверять то, о чём никто не сообщит: повтор после сбоя, занятый терминал, очередь машины. */
@@ -84,7 +84,10 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   async function gone(ref: SessionRef, attempt: FlowAttempt, stop = false): Promise<boolean> {
     if (busy(ref)) return false;
     const { process, lost } = readFlowProcess(db(), attempt);
-    if (lost && (attempt.copyPath === null || !await copyIsIdle(attempt.copyPath))) return false;
+    if (lost !== null) {
+      if (attempt.copyPath === null) return false;
+      if (!(stop ? await closeLostProcess(attempt.copyPath, lost) : (await copyProcesses(attempt.copyPath))?.length === 0)) return false;
+    }
     return process === null || closeFlowProcess(process, stop);
   }
   /** `close` — попытка кончилась: заодно снять сессию с очереди машины и закрыть. */
@@ -259,13 +262,15 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     const pending = stepsOf(attempt);
     if (attempt.state === 'unknown') {
       // Доказать можно два исхода: поручение дошло до живого процесса или процесс вышел вместе с группой.
-      if (!live) { if (await gone(ref, attempt)) await died(attempt, 'the process has stopped'); }
-      else if (!pending.some(({ begun }) => begun) && readFlowResult(db(), id) === null) await record(attempt, 'started');
+      const handedIn = readFlowResult(db(), id) !== null;
+      if (!live) { if (await gone(ref, attempt, handedIn)) await died(attempt, 'the process has stopped'); }
+      else if (!pending.some(({ begun }) => begun) && !handedIn) await record(attempt, 'started');
       return;
     }
     if (attempt.state === 'submitted') {
       if (live && !turnOver(ref, attempt, now)) return;
-      if (!(live ? await halt(ref, attempt) : await gone(ref, attempt))) return void await record(attempt, 'lose', { reason: 'the process did not stop' });
+      // Без ручки ждать нечего: работа сдана, а агент остался без терминала.
+      if (!(live ? await halt(ref, attempt) : await gone(ref, attempt, true))) return void await record(attempt, 'lose', { reason: 'the process did not stop' });
       return complete(projectPath, attempt);
     }
     if (attempt.state !== 'running') return;
@@ -512,7 +517,11 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const attempt = readFlowAttempt(db(), attemptId);
       const ref = attempt && refOf(projectPath, attempt);
       if (!attempt || !ref || attempt.projectId !== projectOf(projectPath) || flowAttemptEnded(attempt.state)) throw new HostError('conflict', hostText('flowStepStale'));
-      if (!await halt(ref, attempt)) throw new HostError('conflict', hostText('flowStopUnproven'));
+      if (!await halt(ref, attempt)) {
+        const { process, lost } = readFlowProcess(db(), attempt);
+        const left = lost === null || attempt.copyPath === null ? [process?.pid ?? []].flat() : await copyProcesses(attempt.copyPath) ?? [];
+        throw new HostError('conflict', left.length === 0 ? hostText('flowStopUnproven') : hostText('flowStopForeign', { pid: left.join(', '), path: attempt.copyPath ?? '' }));
+      }
       // Сданной попытке выход процесса нужен, чтобы закончить. Выход остальных мог уже записать проход.
       const going = (): boolean => ['starting', 'running', 'unknown'].includes(readFlowAttempt(db(), attemptId)!.state);
       if (going()) await died(readFlowAttempt(db(), attemptId)!, 'stopped by the person').catch((error: unknown) => { if (going()) throw error; });

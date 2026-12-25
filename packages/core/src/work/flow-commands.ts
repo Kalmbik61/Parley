@@ -475,7 +475,7 @@ function mayStart(db: DatabaseSync, attempt: FlowAttempt): boolean {
 }
 
 /** Что делать человеку с разбором, который не дошёл до конца. */
-const PARSE_ACTIONS: Partial<Record<FlowAttemptEvent, string>> = { die: 'continue', 'give-up': 'ask-again', refuse: 'start-over' };
+const PARSE_ACTIONS: Partial<Record<FlowAttemptEvent, string>> = { lose: 'stop-process', die: 'continue', 'give-up': 'ask-again', refuse: 'start-over' };
 
 /**
  * Записывает, что случилось с процессом попытки: `null` — только новые сведения. Вместе с попыткой меняются запуск
@@ -498,12 +498,12 @@ export async function recordFlowAttempt(db: DatabaseSync, command: TaskCommand, 
       if (facts.workId !== undefined) sql(db, 'UPDATE flow_proposals SET work_id = ? WHERE attempt_id = ?').run(facts.workId, attemptId);
       if (event === 'started') parsing(db, tx, attempt, reparse);
       else if (event === 'lose' || event === 'die' || event === 'give-up' || event === 'refuse') {
-        // Готовому предложению конец его разбора уже не важен.
-        parsing(db, tx, attempt, (proposal) => (proposal.state === 'ready' ? {} : {
+        // Готовому предложению конец его разбора уже не важен, а вот живой процесс человек должен видеть.
+        parsing(db, tx, attempt, (proposal) => (proposal.state === 'ready' && event !== 'lose' ? {} : {
           state: proposal.state === 'parsing' ? flowProposalTransition('parsing', 'parse-failed') : proposal.state,
           reason: attempt.state, action: PARSE_ACTIONS[event] ?? null,
         }));
-      }
+      } else if (event === 'submit') parsing(db, tx, attempt, () => ({ reason: null, action: null }));
     } else if (event === 'started' || event === 'submit') recover(db, tx, run);
     else if (event === 'lose' || event === 'die') moveRun(db, tx, run, { type: 'lose', reason: event === 'lose' ? 'unknown' : 'interrupted' });
     else if (run.state !== 'stopping') {
@@ -629,13 +629,14 @@ export async function settleFlowStep(db: DatabaseSync, command: TaskCommand, key
   });
 }
 
-/** Последний записанный процесс попытки; `lost` — запуск начали, а процесс не записали. */
-export function readFlowProcess(db: DatabaseSync, attempt: Pick<FlowAttempt, 'id' | 'projectId'>): { process: FlowProcess | null; lost: boolean } {
-  const rows = sql(db, `SELECT state, attempts, receipt_json FROM task_outbox WHERE project_id = ? AND target LIKE ?
+/** Последний записанный процесс попытки; `lost` — запуск начали, а процесс не записали: когда появился его шаг. */
+export function readFlowProcess(db: DatabaseSync, attempt: Pick<FlowAttempt, 'id' | 'projectId'>): { process: FlowProcess | null; lost: string | null } {
+  const rows = sql(db, `SELECT state, attempts, receipt_json, created_at FROM task_outbox WHERE project_id = ? AND target LIKE ?
     AND json_extract(payload_json, '$.attemptId') = ? AND json_extract(payload_json, '$.kind') IN (SELECT value FROM json_each(?)) ORDER BY rowid`)
     .all(attempt.projectId, `${FLOW_TARGET}%`, attempt.id, JSON.stringify(PROCESS_KINDS));
   const receipts = rows.flatMap((row) => (row['receipt_json'] === null ? [] : [JSON.parse(String(row['receipt_json'])) as FlowProcess]));
-  return { process: receipts.at(-1) ?? null, lost: rows.some((row) => row['state'] === 'pending' && Number(row['attempts']) > 0 && row['receipt_json'] === null) };
+  const lost = rows.find((row) => row['state'] === 'pending' && Number(row['attempts']) > 0 && row['receipt_json'] === null);
+  return { process: receipts.at(-1) ?? null, lost: lost === undefined ? null : String(lost['created_at']) };
 }
 
 const stepKey = (attemptId: string, kind: 'remind' | 'capture', number: number): string => `${attemptId}:${kind}:${number}`;

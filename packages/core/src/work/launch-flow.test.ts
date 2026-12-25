@@ -69,6 +69,15 @@ describe('сессия флоу', () => {
     expect(next.deferredPrompt ?? next.args.at(-1)).toBe(prompt);
   });
 
+  it.each(['claude', 'qwen'])('%s: разговора у вендора нет — продолжение начинает заново с полным заданием, а не через --resume', async (provider) => {
+    for (const dir of ['.claude', '.qwen']) await mkdir(path.join(root, 'home', dir, 'projects', 'other'), { recursive: true });
+    vi.stubEnv('PARLEY_CLAUDE_PROJECTS_DIR', path.join(root, 'home', '.claude', 'projects'));
+    const { workId, session } = await flowSession(provider);
+    const next = await planResume(project, workId, { ...session, providerSessionId: '11111111-1111-4111-8111-111111111111' }, { flow: flow.flow!, prompt: 'Go on' });
+    expect(next.args).not.toContain('--resume');
+    expect(next.deferredPrompt ?? next.args.at(-1)).toBe(`${BRIEF}\n\nGo on`);
+  });
+
   it('без допуска, копии, с ролью или пустым запуском плана нет', async () => {
     const { workId, session } = await flowSession('claude');
     const refused = 'The flow session could not be verified.';
