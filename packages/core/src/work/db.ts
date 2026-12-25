@@ -515,9 +515,13 @@ CREATE TABLE IF NOT EXISTS task_events (
   at TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL,
   task_id TEXT, from_column TEXT, to_column TEXT, cycle_id TEXT, run_id TEXT, round INTEGER, attempt_id TEXT,
   data_json TEXT,
+  -- Сессия отрезка или назначения: по ней старт и выход процесса находят свои задачи, не читая весь журнал.
+  session TEXT GENERATED ALWAYS AS (coalesce(json_extract(data_json, '$.session'), json_extract(data_json, '$.taken'))) VIRTUAL,
   PRIMARY KEY (project_id, seq),
   UNIQUE (project_id, command_id, command_index),
   FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id));
+CREATE INDEX IF NOT EXISTS task_events_task ON task_events(project_id, task_id, seq);
+CREATE INDEX IF NOT EXISTS task_events_session ON task_events(project_id, session, task_id) WHERE session IS NOT NULL;
 `;
 
 export const MIGRATIONS: readonly MigrationStep[] = [

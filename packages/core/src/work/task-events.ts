@@ -101,10 +101,12 @@ export function recordFileTaskEvent(sharedPath: string, number: string, event: F
       // Комнату по сессиям не раскладываем: пропуск привязки виден в самом назначении.
       const data = typeof event.data?.['taken'] === 'string' && event.data['taken'].includes('/r-')
         ? { ...event.data, gap: 'room-sessions-unknown' } : event.data;
+      // Карточка ушла из работы — её отрезки кончаются здесь, даже если процесс живёт дальше. Читаем их до события:
+      // после него прежние отрезки уже за чертой.
+      const leaves = event.kind === 'removed' || event.toColumn === 'backlog' || event.toColumn === 'done';
+      const open = leaves ? readTask(db, projectId, taskId, number).open : undefined;
       appendTaskEvent(db, { ...event, ...(data ? { data } : {}), projectId, commandId, commandIndex: 0, taskId });
-      // Карточка ушла из работы — её отрезки кончаются здесь, даже если процесс живёт дальше.
-      if (event.kind === 'removed' || event.toColumn === 'backlog' || event.toColumn === 'done') {
-        const open = foldTasks(db, projectId).get(taskId)?.open ?? new Map<string, SegmentData>();
+      if (open) {
         [...open].forEach(([attemptId, segment], index) => appendTaskEvent(db, {
           projectId, commandId, commandIndex: index + 1, actor: event.actor, kind: 'attempt-ended', taskId, attemptId,
           data: { session: segment.session, workPath: segment.workPath },
@@ -161,15 +163,17 @@ interface FoldedTask {
 }
 const sessionKey = (data: { session: string; workPath: string }): string => `${data.workPath}\0${data.session}`;
 
-// shortcut: весь журнал проекта на каждый старт и выход процесса; индекс или таблица отрезков — когда журнал вырастет до десятков тысяч событий.
-function foldTasks(db: DatabaseSync, projectId: string): Map<string, FoldedTask> {
-  const tasks = new Map<string, FoldedTask>();
-  const rows = db.prepare(`SELECT e.task_id, n.number, e.kind, e.to_column, e.attempt_id, e.data_json FROM task_events e
-    JOIN task_numbers n ON n.project_id = e.project_id AND n.task_id = e.task_id WHERE e.project_id = ? ORDER BY e.seq`).all(projectId);
+/**
+ * Состояние задачи по событиям с последнего ухода из работы: всё, что было раньше, на отрезки уже не влияет
+ * (ушедшая карточка закрывает их и отменяет назначение).
+ */
+function readTask(db: DatabaseSync, projectId: string, taskId: string, number: string): FoldedTask {
+  const task: FoldedTask = { number, column: null, removed: false, holder: undefined, touched: new Set(), open: new Map() };
+  const rows = db.prepare(`SELECT kind, to_column, attempt_id, data_json FROM task_events
+    WHERE project_id = ? AND task_id = ? AND seq >= coalesce((SELECT seq FROM task_events
+      WHERE project_id = ? AND task_id = ? AND (to_column IN ('backlog', 'done') OR kind = 'removed') ORDER BY seq DESC LIMIT 1), 0)
+    ORDER BY seq`).all(projectId, taskId, projectId, taskId);
   for (const row of rows) {
-    const taskId = String(row['task_id']);
-    let task = tasks.get(taskId);
-    if (!task) tasks.set(taskId, task = { number: String(row['number']), column: null, removed: false, holder: undefined, touched: new Set(), open: new Map() });
     const data = row['data_json'] === null ? {} : JSON.parse(String(row['data_json'])) as Record<string, unknown>;
     if (row['kind'] === 'attempt-started') {
       const segment = data as SegmentData;
@@ -191,7 +195,18 @@ function foldTasks(db: DatabaseSync, projectId: string): Map<string, FoldedTask>
       task.touched.clear();
     }
   }
-  return tasks;
+  return task;
+}
+
+/** Задачи, где сессия была назначена или имела отрезок, — по индексу `task_events_session`. */
+function sessionTasks(db: DatabaseSync, projectId: string, session: string): Map<string, FoldedTask> {
+  const rows = db.prepare(`SELECT DISTINCT e.task_id, n.number FROM task_events e
+    JOIN task_numbers n ON n.project_id = e.project_id AND n.task_id = e.task_id
+    WHERE e.project_id = ? AND e.session = ?`).all(projectId, session);
+  return new Map(rows.map(row => {
+    const taskId = String(row['task_id']);
+    return [taskId, readTask(db, projectId, taskId, String(row['number']))];
+  }));
 }
 
 interface SegmentRef { projectPath: string; workId: string; sessionId: string }
@@ -239,10 +254,10 @@ export async function startTaskSegments(ref: SegmentRef): Promise<void> {
     const me = sessionKey(key);
     // Карточка плана или запуска может быть ещё без событий: заводим ей номер.
     for (const card of bound) bindTaskNumber(db, projectId, card.number);
-    const tasks = foldTasks(db, projectId);
+    const tasks = sessionTasks(db, projectId, key.session);
     for (const card of bound) {
       const taskId = bindTaskNumber(db, projectId, card.number);
-      if (!tasks.has(taskId)) tasks.set(taskId, { number: card.number, column: null, removed: false, holder: undefined, touched: new Set(), open: new Map() });
+      if (!tasks.has(taskId)) tasks.set(taskId, readTask(db, projectId, taskId, card.number));
     }
     const commandId = randomUUID();
     let index = 0;
@@ -280,7 +295,7 @@ export async function endTaskSegments(ref: SegmentRef): Promise<void> {
       appendTaskEvent(db, { projectId, commandId, commandIndex: index++, actor: 'system', kind: 'attempt-ended', taskId, attemptId,
         data: { ...key, ...(gap ? { gap } : {}) } });
     };
-    for (const [taskId, task] of foldTasks(db, projectId)) {
+    for (const [taskId, task] of sessionTasks(db, projectId, key.session)) {
       for (const [attemptId, segment] of task.open) if (sessionKey(segment) === me) end(taskId, attemptId);
       // Карточку взяла уже идущая сессия: начала отрезка никто не видел.
       if (task.holder === key.session && !task.touched.has(me)) end(taskId, randomUUID(), 'start-unknown');

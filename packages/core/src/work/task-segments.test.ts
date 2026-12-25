@@ -8,9 +8,12 @@ import { addBacklogItem } from './backlog.js';
 import { boardMove, boardTake, markBoardReview } from './board.js';
 import { closeWorkDb, workDb } from './db.js';
 import { startSession } from './launch.js';
+import { autonomousPlan } from '../../test/autonomous-map.js';
 import { addSession } from './map.js';
+import { addRoom } from './rooms.js';
 import { createWork, updateMap } from './store.js';
 import { endTaskSegments, startTaskSegments } from './task-events.js';
+import { HUMAN } from './types.js';
 
 let root = '';
 let project = '';
@@ -89,6 +92,33 @@ describe('отрезки попыток', () => {
     await endTaskSegments(ref);
     await run(11);
     expect(short()).toEqual([['attempt-started', 10, null], ['attempt-ended', null, null]]);
+  });
+
+  it.each(['worker', 'verifier'] as const)('Autonomous: сессия попытки (%s) получает отрезки по карточкам плана', async (field) => {
+    await addBacklogItem(project, { title: 'Two' });
+    const plan = autonomousPlan();
+    plan.backlog = ['b-001', 'b-002'];
+    Object.assign(plan.autonomous!.attempts[0]!, { worker: null, verifier: null, [field]: ref.sessionId });
+    await updateMap(project, ref.workId, map => {
+      addRoom(map, { title: 'Room', creator: HUMAN, members: [ref.sessionId], lead: ref.sessionId });
+      plan.roomId = map.rooms[0]!.id;
+      map.plans = [plan];
+    });
+    await run(10);
+    await endTaskSegments(ref);
+    await run(11);
+    expect(short()).toEqual([
+      ['attempt-started', 10, 'card-shared'], ['attempt-started', 10, 'card-shared'],
+      ['attempt-ended', null, null], ['attempt-ended', null, null],
+      ['attempt-started', 11, 'card-shared'], ['attempt-started', 11, 'card-shared'],
+    ]);
+    // Отменённый план карточками сессию не держит; уже начатые отрезки всё равно закрываются.
+    await endTaskSegments(ref);
+    await boardMove(project, 'b-001', 'done');
+    await updateMap(project, ref.workId, map => { map.plans![0]!.status = 'cancelled'; });
+    const before = segments().length;
+    await run(12);
+    expect(segments().slice(before).map(row => row.data.process?.pid)).toEqual([12]);
   });
 
   it('проверка по правилу колонки получает отрезок по записи диспетчера', async () => {
