@@ -159,6 +159,7 @@ export {
   claudeConfigDirFor,
   modelChoiceError,
   modelIdError,
+  agentModel,
   printCommand,
   providersFile,
   providersWithHistory,

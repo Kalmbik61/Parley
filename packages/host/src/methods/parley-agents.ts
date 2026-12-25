@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   RULE_PROMPT_MAX, ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
   SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
-  isOwnSession, listAgentProposals, listParleyAgents, modelIdError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
+  isOwnSession, listAgentProposals, listParleyAgents, agentModel, modelIdError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
 } from '@parley/core';
 import type { AgentMode, DispatchRow, DispatchState, ParleyAgent, ProviderEntry, SessionActivity } from '@parley/core';
 import { sessionAttention } from '@parley/core/attention';
@@ -529,7 +529,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     acceptedReplies?: readonly string[],
     scheduleKind?: AgentSchedule['kind'],
     columnKey?: AgentSchedule['columnKey'] | undefined,
-  ): Promise<{ agent: ParleyAgent; task: string }> {
+  ): Promise<{ agent: ParleyAgent; task: string; model: string | null }> {
     const stem = 'stem' in params ? params.stem : DRAFT_AGENT;
     const parsed = 'draftText' in params
       ? parseAgentFile(DRAFT_AGENT_FILE, params.draftText)
@@ -571,7 +571,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     const max = scheduleKind === 'column' ? RULE_PROMPT_MAX : AGENT_RUN_TASK_MAX;
     if (task.length < 1 || task.length > max) throw new HostError('bad_request', hostText('agentRunTaskLength', { max }));
     if (agentRunTaskHasNul(task)) throw new HostError('bad_request', hostText('agentRunTaskNul'));
-    return { agent: parsed.agent, task };
+    return { agent: parsed.agent, task, model: agentModel(entry, parsed.agent, params.model ?? null) };
   }
   /** Запись провайдера по собственному свойству реестра: `__proto__` и `constructor` провайдерами не бывают. */
   async function providerEntry(provider: string): Promise<ProviderEntry> {
@@ -581,12 +581,12 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return entry;
   }
 
-  function submitManual(agent: string, params: { projectPath: string; provider: string; model?: string | undefined }, task: string, draftText?: string): { kind: 'run'; runId: string } {
+  function submitManual(agent: string, params: { projectPath: string; provider: string; model: string | null }, task: string, draftText?: string): { kind: 'run'; runId: string } {
     // Проверка и запись в очередь идут без `await` между ними: два запроса подряд не пройдут оба.
     if (runs.aliveManual(agent)) throw new HostError('conflict', hostText('agentRunAlreadyActive'));
     const run = runs.submit({
       scheduleId: null, agent, expectedHash: null, projectPath: params.projectPath, task,
-      provider: params.provider, model: params.model ?? null, trigger: 'manual', maxMinutes: RUN_MINUTES_DEFAULT,
+      provider: params.provider, model: params.model, trigger: 'manual', maxMinutes: RUN_MINUTES_DEFAULT,
       ...(draftText === undefined ? {} : { draftText }),
     });
     return { kind: 'run', runId: run.id };
@@ -595,14 +595,14 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   const runNow: Handler<'agents.runNow'> = async (params) => {
     if (params.draft !== undefined) {
       const draftText = agentFileText({ ...params.draft, description: 'Draft run', mode: 'reads' });
-      const { task } = await checkRunTarget({ ...params, draftText });
-      return submitManual(DRAFT_AGENT, params, task, draftText);
+      const { task, model } = await checkRunTarget({ ...params, draftText });
+      return submitManual(DRAFT_AGENT, { ...params, model }, task, draftText);
     }
-    const { agent, task } = await checkRunTarget(params, params.accept ?? []);
+    const { agent, task, model } = await checkRunTarget(params, params.accept ?? []);
     if (agent.mode !== 'reads') {
       return dispatchAgentCard(methodDeps.session!.dispatcher, { ...params, agentId: agent.id, task, mode: agent.mode }, { trigger: 'run', start: 'now' });
     }
-    return submitManual(params.stem, params, task);
+    return submitManual(params.stem, { ...params, model }, task);
   };
   const listRuns: Handler<'agents.runs'> = async (params, request) => ({
     runs: runs.list({ ...(params.scheduleId === undefined ? {} : { scheduleId: params.scheduleId }), ...(params.limit === undefined ? {} : { limit: params.limit }) })

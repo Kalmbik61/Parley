@@ -440,6 +440,17 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(t.runs.get(bare.runId)?.model).toBeNull();
   });
 
+  it('«Run now» без своей модели берёт модель агента только на его провайдере', async () => {
+    const t = setup();
+    const text = (model: string) => agentFileText({ name: 'Reviewer', description: 'Reviews diffs', tools: ['files'], instructions: 'Read.\n', provider: 'claude', model });
+    await seed('reviewer', text('agent-model'));
+    await seed('other', text('agent-model'));
+    const inherited = await t.runReads(now());
+    expect(t.runs.get(inherited.runId)?.model).toBe('agent-model');
+    const chosen = await t.runReads(now({ stem: 'other', model: 'opus' }));
+    expect(t.runs.get(chosen.runId)?.model).toBe('opus');
+  });
+
   it('задание: 1–2000 знаков после обрезки, граница в обе стороны; пробелы по краям не пишутся', async () => {
     const t = setup();
     await seed();

@@ -38,6 +38,7 @@ import {
   loadProviders,
   isClaudeCode,
   modelChoiceError,
+  agentModel,
   printCommand,
   providerReadinessError,
   providersFile,
@@ -1933,6 +1934,17 @@ describe('effortsFor: уровни для выбора модели (спека 
     expect(effortsFor(PROVIDERS.claude, 'opus')?.[0]?.label).toBe('Low');
     expect(ids(effortsFor(PROVIDERS.claude, 'opus'))).toEqual(FIVE);
     expect(ids(effortsFor(custom(null), undefined))).toEqual(['low', 'medium', 'high']);
+  });
+});
+
+describe('agentModel', () => {
+  it('своя модель сильнее; модель агента — только на его провайдере и где модель вообще передаётся', () => {
+    const agent = { provider: 'claude', model: 'my-own' };
+    expect(agentModel(PROVIDERS.claude, agent, 'opus')).toBe('opus');
+    expect(agentModel(PROVIDERS.claude, agent, null)).toBe('my-own');
+    expect(agentModel(PROVIDERS.codex, agent, null)).toBeNull();
+    expect(agentModel({ ...PROVIDERS.claude, runner: { ...PROVIDERS.claude.runner, args: ['{prompt}'] } }, agent, null)).toBeNull();
+    expect(agentModel(PROVIDERS.claude, { model: 'my-own' }, null)).toBeNull();
   });
 });
 

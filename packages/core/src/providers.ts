@@ -1363,6 +1363,14 @@ export function modelIdError(model: string): string | null {
 }
 
 /**
+ * Модель запуска: своя (расписания, карточки, «Run now»), иначе модель агента, но только на его провайдере;
+ * провайдер без выбора модели (нет `{model}` в шаблоне) её не берёт. `null` — по умолчанию провайдера.
+ */
+export function agentModel(entry: ProviderEntry, agent: { provider?: string; model?: string }, choice: string | null): string | null {
+  return choice ?? (agent.provider === entry.id && supportsModel(entry) ? agent.model ?? null : null);
+}
+
+/**
  * Выбор модели против записи реестра: `null` — значение годится, иначе текст отказа. Одно правило на
  * два входа, `sessions.create` хоста и `spawn_session` MCP, чтобы они не разошлись: одно слово, не с
  * дефиса (CLI принял бы его за флаг), и — если у провайдера есть список (`selectableModels`) — из списка.
