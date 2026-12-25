@@ -16,7 +16,7 @@ import { Button } from '../ui/button.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { Switch } from '../ui/switch.js';
 import { AgentAvatar } from './AgentAvatar.js';
-import { AgentProvider } from './AgentProvider.js';
+import { AgentProvider, useScheduleModel } from './AgentProvider.js';
 import { openBoard } from './open-board.js';
 import { ScheduleHistory } from './ScheduleHistory.js';
 import { useParleyAgentsStore } from './agents-store.js';
@@ -114,6 +114,7 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
   const whenForResume = timer ? schedule.when ?? { every: schedule.everyMinutes } : null;
   const cannotResume = paused && !needsResave && whenForResume !== null
     && (nextRuns(whenForResume, now.getTime())[0]?.getTime() ?? Infinity) >= scheduleExpiry(now.getTime(), schedule.expiresDays);
+  const model = useScheduleModel(schedule);
   const state = scheduleStateText(schedule, now.getTime());
   const runBlocked = timer ? scheduleRunBlocked(schedule, now.getTime()) : null;
   const waiting = isWaiting(schedule);
@@ -177,7 +178,7 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
         <span className="min-w-0 truncate text-xs text-muted-foreground" title={schedule.task} data-schedule-task>
           {schedule.name ? `${agentName} · ` : ''}{schedule.task}
         </span>
-        <AgentProvider provider={schedule.provider} model={schedule.model} />
+        <AgentProvider provider={schedule.provider} model={model} />
       </div>
       <div className={`flex min-w-0 flex-1 basis-36 flex-col items-start text-xs ${waiting ? '' : 'text-muted-foreground'}`}>
         <span className="break-words" data-schedule-status>{state}</span>

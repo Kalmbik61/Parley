@@ -15,7 +15,7 @@ import { isoMs } from '../lib/iso-time.js';
 import { useNow } from '../lib/use-now.js';
 import { cn } from '../lib/cn.js';
 import { AgentAvatar } from '../parley-agents/AgentAvatar.js';
-import { AgentProviderWords } from '../parley-agents/AgentProvider.js';
+import { AgentProviderWords, useScheduleModel } from '../parley-agents/AgentProvider.js';
 import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { openRunSession, ScheduleHistory } from '../parley-agents/ScheduleHistory.js';
 import { ScheduleForm } from '../parley-agents/ScheduleForm.js';
@@ -73,6 +73,7 @@ function Row({ schedule, onOpen }: { schedule: ScheduleView; onOpen: () => void 
   const L = S.parleyAgents.schedules;
   const now = useNow(60_000);
   const color = useParleyAgentsStore(s => s.agents.find(row => row.stem === schedule.agent)?.color ?? 'slate');
+  const model = useScheduleModel(schedule);
   const row = schedule.lastDispatch;
   const sessionId = row?.runRef?.split('/')[1];
   const session = useWorksStore(s => sessionId === undefined ? undefined : s.entries
@@ -87,7 +88,7 @@ function Row({ schedule, onOpen }: { schedule: ScheduleView; onOpen: () => void 
     runs: schedule.lastRun == null ? [] : [schedule.lastRun],
     dispatches: row === undefined ? [] : [row],
   });
-  const state = needsYou ? L.needsYou : schedule.running ? scheduleStateText(schedule, now.getTime()) : paused ? L.state.paused : last?.state ?? L.noRuns;
+  const state = needsYou ? L.needsYou : schedule.running ? scheduleStateText(schedule, now.getTime()) : paused ? L.state.paused : last?.state ?? L.noRunsShort;
   // На паузе время следующего запуска не показывается (m-14515).
   const next = !paused && schedule.kind === 'timer' && isoMs(schedule.nextDueAt) !== null
     ? ` · ${localScheduleTime(new Date(schedule.nextDueAt))}` : '';
@@ -100,7 +101,7 @@ function Row({ schedule, onOpen }: { schedule: ScheduleView; onOpen: () => void 
           <span className="min-w-0 flex-1 truncate">{name}</span>
           <span className={cn('max-w-[55%] shrink-0 truncate', needsYou ? 'font-semibold text-primary' : 'text-muted-foreground')}>{state}</span>
         </span>
-        <span className="flex min-w-0 text-muted-foreground"><AgentProviderWords provider={schedule.provider} model={schedule.model} /></span>
+        <span className="flex min-w-0 text-muted-foreground"><AgentProviderWords provider={schedule.provider} model={model} /></span>
         <span className="truncate text-muted-foreground">{scheduleWhenText(schedule)}{next}</span>
       </span>
     </button>

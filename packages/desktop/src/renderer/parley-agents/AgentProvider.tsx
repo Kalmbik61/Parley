@@ -1,15 +1,26 @@
+import type { ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { AgentIcon } from '../components/AgentIcon.js';
+import { useParleyAgentsStore } from './agents-store.js';
 import { useProvidersStore } from '../store/providers.js';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip.js';
 
-/** Вендор и модель словами: «Claude · haiku»; модель не выбрана — «default model». */
+/**
+ * Модель запуска расписания — по правилу хоста (`agentModel` core): своя у расписания, иначе модель агента того же
+ * провайдера, иначе не названа.
+ */
+export function useScheduleModel(schedule: Pick<ScheduleView, 'agent' | 'provider' | 'model'>): string | null | undefined {
+  const inherited = useParleyAgentsStore(s => s.agents.find(row => row.stem === schedule.agent && row.provider === schedule.provider)?.model);
+  return schedule.model ?? inherited;
+}
+
+/** Вендор и модель словами: «Claude · Haiku»; модель не названа — только вендор. */
 export function useAgentProviderText(provider: string | undefined, model: string | null | undefined): { label: string; text: string } {
   const row = useProvidersStore(s => s.providers.find(entry => entry.id === provider));
   const name = row?.label;
   const word = row?.models?.find(entry => entry.id === model)?.label ?? model;
   const label = name ?? (provider || S.parleyAgents.providerDefault);
-  return { label, text: `${label} · ${word || S.parleyAgents.modelDefault}` };
+  return { label, text: word ? `${label} · ${word}` : label };
 }
 
 /** Те же слова без значка и подсказки — для строк, которые сами кнопки. */

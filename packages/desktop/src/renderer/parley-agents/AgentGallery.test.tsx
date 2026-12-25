@@ -74,7 +74,8 @@ it('показывает значок Codex в обеих темах и подс
   expect(icon.querySelector('img')?.getAttribute('src')).toMatch(/codex\.svg$/);
   act(() => useUiStore.setState({ dark: true }));
   expect(icon.querySelector('img')?.getAttribute('src')).toMatch(/codex-light\.svg$/);
-  expect(screen.queryByText('Codex')).toBeNull();
+  // Модель не выбрана — словами назван только вендор.
+  expect(screen.getByText('Codex').hasAttribute('data-agent-provider-text')).toBe(true);
 
   fireEvent.pointerMove(icon, { pointerType: 'mouse' });
   expect((await screen.findByRole('tooltip')).textContent).toBe('Codex');
