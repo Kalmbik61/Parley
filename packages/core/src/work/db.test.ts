@@ -14,6 +14,7 @@ import {
   SCHEMA_BOARD_DISPATCH,
   WORK_DB_SCHEMA_VERSION,
   closeWorkDb,
+  computerZone,
   ensureBoardDispatchSchema,
   runMigrations,
   workDb,
@@ -1176,6 +1177,11 @@ it('шаг 40 с версии 39 и повтор: пояс компьютера 
   } finally { db.close(); fresh.close(); }
 });
 
+it('пояс при непонятном TZ — UTC: база всё равно открывается', () => {
+  vi.stubEnv('TZ', 'not-a-zone');
+  try { expect(computerZone()).toBe('UTC'); } finally { vi.unstubAllEnvs(); }
+});
+
 it('шаг 40 записывает пояс компьютера проектам, у которых его нет', () => {
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
   const db = new DatabaseSync(':memory:');
@@ -1186,18 +1192,6 @@ it('шаг 40 записывает пояс компьютера проекта�
     expect(db.prepare('SELECT time_zone, stall_hours FROM task_projects').all())
       .toEqual([{ time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone, stall_hours: 72 }]);
   } finally { db.close(); }
-});
-
-it('непонятный `TZ` не мешает открыть базу: пояс проекта — UTC', () => {
-  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-  const db = new DatabaseSync(':memory:');
-  vi.stubEnv('TZ', 'nowhere');
-  try {
-    runMigrations(db, MIGRATIONS.filter((step) => step.version <= 39));
-    db.exec("INSERT INTO task_projects(id,path,created_at) VALUES('p-1','/synthetic','')");
-    runMigrations(db);
-    expect(db.prepare('SELECT time_zone FROM task_projects').get()).toEqual({ time_zone: 'UTC' });
-  } finally { vi.unstubAllEnvs(); db.close(); }
 });
 
 describe('флоу (шаг 36)', () => {

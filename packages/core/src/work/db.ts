@@ -624,7 +624,10 @@ CREATE INDEX IF NOT EXISTS tasks_cycle ON tasks (cycle_id) WHERE cycle_id IS NOT
 `;
 const TASK_GOAL_DOCUMENTS = 'CREATE UNIQUE INDEX IF NOT EXISTS document_links_goal ON document_links (goal_id, kind, path) WHERE goal_id IS NOT NULL;';
 
-/** Пояс компьютера: сроки проекта считаются в нём и не сдвигаются, когда человек уезжает. При непонятном `TZ` Node пояса не знает. */
+/**
+ * Пояс компьютера: сроки проекта считаются в нём и не сдвигаются, когда человек уезжает. При непонятном `TZ` среда пояса
+ * не называет, хотя тип обещает строку.
+ */
 export const computerZone = (): string => (Intl.DateTimeFormat().resolvedOptions().timeZone as string | undefined) ?? 'UTC';
 
 /**

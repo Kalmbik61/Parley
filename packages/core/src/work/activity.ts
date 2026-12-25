@@ -126,6 +126,11 @@ export interface SessionActivity {
   /** Ход открыт, а `unseen`/`idle` выведены только из тишины (`Stop` ещё должен прийти). Для показа — `presentedActivity`. */
   quietTurn?: true;
   /**
+   * Ход закрыл запуск нового процесса: прежний умер посреди хода. Агент этого хода не кончал, и о работе нового процесса
+   * такой конец ничего не говорит. Для хоста, клиентам не уходит.
+   */
+  endedByRestart?: true;
+  /**
    * Время последней границы хода в потоке событий: начало хода (`UserPromptSubmit`), его конец (`Stop`, `StopFailure`,
    * `idle_prompt`, который ход действительно кончает) или запуск процесса (`SessionStart` не `compact`). В отличие от
    * `turnEndedAt` позднее начало хода его не сбрасывает. Не граница: строки `wait_for`, кадр спиннера Codex, инструменты,
@@ -341,6 +346,8 @@ export function activityOf({
   let endedInProcess = false;
   // Тишина открытого хода: `phase` ушёл в `ended` только из-за тишины, хотя `Stop` ещё должен прийти.
   let quietTurn = false;
+  // Конец хода, поставленный запуском нового процесса (`endedByRestart`).
+  let restartEndedAt: string | null = null;
   // Чего ждёт сессия: эпизод от появления потребности до её снятия. Как и `phase`, меняется замыканиями.
   let need = null as SessionNeed | null;
   // Ошибка вендора, оборвавшая последний ход и не ставшая `need`.
@@ -357,6 +364,7 @@ export function activityOf({
   const start = (): void => {
     phase = 'working';
     turnEndedAt = null;
+    restartEndedAt = null;
     source = 'hooks';
     // Ход начался (промпт, кадр спиннера, ответ на форму, продолжение после лимита): ждать человека больше нечего.
     need = null;
@@ -365,6 +373,7 @@ export function activityOf({
   const end = (at: string): void => {
     phase = 'ended';
     turnEndedAt = at;
+    restartEndedAt = null;
     endedInProcess = true;
     source = 'hooks';
     // Ход кончился: ожидание `wait_for` его не переживает, как и обычный субагент —
@@ -462,7 +471,10 @@ export function activityOf({
           // Запущен новый процесс: то, чего ждал прежний (вопрос, лимит, вход), позади.
           need = null;
           failure = null;
-          if (phase === 'working' || phase === 'blocked') end(event.at);
+          if (phase === 'working' || phase === 'blocked') {
+            end(event.at);
+            restartEndedAt = event.at;
+          }
           endedInProcess = false;
         }
         break;
@@ -707,19 +719,21 @@ export function activityOf({
     hooksMissing: events === null,
     need: publishedNeed,
     ...(quiet ? { quietTurn: true as const } : {}),
+    ...(restartEndedAt !== null && turnEndedAt === restartEndedAt ? { endedByRestart: true as const } : {}),
     ...(failure !== null && phase === 'ended' ? { failure } : {}),
   };
 }
 
 /**
  * Активность для показа клиентам: тишина открытого хода (`quietTurn`) выглядит как `working`, а не как конец хода.
- * Сырое значение остаётся для писем, сна и сжатия. `failure` — дело хоста. Нет ни того ни другого — возвращает тот же объект.
+ * Сырое значение остаётся для писем, сна и сжатия. `failure` и `endedByRestart` — дело хоста. Нечего убирать — возвращает тот же объект.
  */
 export function presentedActivity(activity: SessionActivity): SessionActivity {
-  if (activity.quietTurn !== true && activity.failure === undefined) return activity;
+  if (activity.quietTurn !== true && activity.failure === undefined && activity.endedByRestart !== true) return activity;
   const rest: SessionActivity = { ...activity };
   delete rest.quietTurn;
   delete rest.failure;
+  delete rest.endedByRestart;
   if (activity.quietTurn !== true) return rest;
   // Вопрос человеку (`blocked`) важнее тишины: статус не трогаем, только убираем служебное поле.
   if (activity.activity === 'blocked') return rest;

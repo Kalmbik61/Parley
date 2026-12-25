@@ -227,6 +227,7 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
     const startedAt = Date.now();
     // Не `process`: имя затенило бы глобальный `process` до конца функции.
     if (launch.provider === 'grok' && launch.process === undefined && launch.grokTerminal !== true) throw new Error('Grok must run through the host ACP runtime.');
+    if (launch.process === undefined) launch.verifyCwd?.(launch.cwd);
     const ptyProcess = launch.process ?? spawnPty(launch, size);
     const screen = createScreen(size.cols, size.rows);
     const batcher = new OutputBatcher((data) => {

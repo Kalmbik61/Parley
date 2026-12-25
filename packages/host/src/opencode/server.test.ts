@@ -120,6 +120,15 @@ describe('OpenCode server supervisor (O5)', () => {
     expect(sup.log.some((line) => line.msg.includes('address in use') && (line.data as { attempt: number }).attempt === 1)).toBe(true);
   });
 
+  it('2a. the working folder is checked right before every spawn: a refusal on the retry leaves no process', async () => {
+    const sup = supervisor();
+    const seen: string[] = [];
+    const verifyCwd = (cwd: string): void => { seen.push(cwd); if (seen.length === 2) throw new Error('the folder was replaced'); };
+    await expect(sup.start(ref, { ...request({ STUB_OPENCODE_SERVE_MODE: `addr-in-use-once=${path.join(dir, 'marker')}` }), verifyCwd })).rejects.toThrow('the folder was replaced');
+    expect(seen).toEqual([dir, dir]);
+    expect(sup.get(ref)).toBeUndefined();
+  });
+
   it('3. a server that never answers: the start fails after the timeout and nothing is left running or recorded', async () => {
     const sup = supervisor({ readyTimeoutMs: 800 });
     await expect(sup.start(ref, request({ STUB_OPENCODE_SERVE_MODE: 'never-ready', STUB_OPENCODE_CHILD: '1' })))

@@ -584,7 +584,7 @@ export function providerFamily(entry: ProviderEntry | WorkProvider): ProviderFam
 
 /** Сообщает ли CLI о помощниках агента: кого он запустил и чем они заняты. */
 export const reportsHelpers = (entry: ProviderEntry): boolean =>
-  entry.runner.mcpConfig === 'kimi-native' || byFamily(entry, { claude: true, codex: true, qwen: false, opencode: false, neutral: false });
+  entry.runner.mcpConfig === 'kimi-native' || entry.family === 'claude' || entry.family === 'codex';
 
 /**
  * Dispatch by trusted family. Grok has its own ACP handlers; older call sites that don't opt in

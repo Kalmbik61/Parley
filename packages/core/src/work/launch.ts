@@ -253,6 +253,8 @@ const FLOW_REFUSALS: Record<FlowRunnerProblem, string> = {
   settings: 'The settings of this runner allow everything without asking.',
 };
 
+const refuseFlow = (problem: FlowRunnerProblem): never => { throw new Error(FLOW_REFUSALS[problem]); };
+
 async function entryOf(provider: string): Promise<ProviderEntry> {
   const registry = await loadProviders();
   const entry = registry[provider];
@@ -416,7 +418,7 @@ async function plan(
   const cwd = session.workspace?.path ?? session.worktree?.path ?? projectPath;
   const flowProblem = flowMode === undefined ? null
     : await flowLaunchProblem(entry, { permissionMode: flowMode, model: session.model ?? null }, [cwd, projectPath]);
-  if (flowProblem !== null) throw new Error(FLOW_REFUSALS[flowProblem]);
+  if (flowProblem !== null) refuseFlow(flowProblem);
   const scheduledCodex = scheduled && entry.id === 'codex';
   const scheduledClaude = scheduled && isClaudeCode(entry);
   if (scheduledClaude && !(await scheduledClaudeProjectTrusted(entry, projectPath, cwd, { allowParleyGrant: true }))) {
@@ -668,7 +670,7 @@ async function plan(
   // Политика одобрений Codex — по роли и режиму, одинаково при запуске и `resume` (спека 2026-10-21, 5.1); доверие — как выдал хост.
   if (entry.id === 'codex' && !sharedCodex) {
     subs.approvals = scheduledCodex || flowMode === 'auto' ? ['-c', 'approval_policy="never"']
-      : flow ? await codexAskArgs(cwd) ?? []
+      : flow ? await codexAskArgs(cwd) ?? refuseFlow('settings')
       : workspace ? ['-c', 'approval_policy="never"', ...(workspace.kind === 'clone'
       ? ['-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true'] : [])]
       : trustedWrite ? [...TRUSTED_GUEST_CODEX_ARGS]
@@ -742,7 +744,10 @@ async function plan(
       ...(lean ? { lean: true } : {}),
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
       ...(options.agent !== undefined ? { allowBrowser: true } : {}),
-      ...(flowMode === 'ask' ? { ask: await blanketAllows([path.join(qwenHome(), 'settings.json'), path.join(cwd, '.qwen', 'settings.json')]) } : {}),
+      ...(flowMode === 'ask' ? { ask: await blanketAllows([
+        process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'] || path.join(path.dirname(qwenSystemSettingsPath()), 'system-defaults.json'),
+        path.join(qwenHome(), 'settings.json'), path.join(cwd, '.qwen', 'settings.json'),
+      ]) } : {}),
     });
     qwenSettingsFile = written.file;
     if (written.kept.length > 0) {
