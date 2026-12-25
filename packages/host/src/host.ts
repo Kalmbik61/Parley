@@ -62,7 +62,6 @@ import {
   providerReadinessError,
   recipeToolHidden,
   readHostLock,
-  readBoardItems,
   readMap,
   readSecret,
   rewriteArtifactRefs,
@@ -179,7 +178,7 @@ import { AGENT_RUN_TASK_MAX, agentRunTaskHasNul, dispatchAgentCard, scheduleNoti
 import { createBoardDispatcher, type BoardDispatcher } from './board/dispatcher.js';
 import { createDispatchStore } from './board/dispatch-store.js';
 import { lastLetterFrom, wireSigns } from './board/signs.js';
-import { returnTakenCard, takeCard } from './backlog/take-card.js';
+import { readProjectCards, returnTakenCard, takeCard } from './backlog/take-card.js';
 import { createScheduler } from './parley-agents/scheduler.js';
 import type { Scheduler } from './parley-agents/scheduler.js';
 import { createScheduleStore } from './parley-agents/schedules.js';
@@ -1711,7 +1710,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
     sessions: sessionsService,
     take: takeCard,
-    readCards: async (projectPath) => (await readBoardItems(projectPath)).items,
+    readCards: readProjectCards,
     returnCard: (projectPath, id, runRef) => returnTakenCard({ projectPath, id, taken: runRef }),
     readMap: (projectPath, workId) => readMap(projectPath, workId),
     markReview: (projectPath, ids, takenBy) => markBoardReview(projectPath, ids, takenBy),

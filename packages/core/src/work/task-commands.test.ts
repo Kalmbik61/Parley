@@ -13,9 +13,10 @@ import { resetProjectContextCache } from './project-context.js';
 import { addSession, transitionSession } from './map.js';
 import { createWork, updateMap } from './store.js';
 import {
-  acceptTaskSuggestion, createTask, orderTask, releaseTask, removeTask, runTaskCommand, takeTask, transferTask, updateTask,
+  acceptTaskSuggestion, createTask, dropQueuedRun, orderTask, releaseTask, removeTask, reserveTaskRun, runTaskCommand, takeTask, transferTask, updateTask,
   type TaskCommand, type TaskCommandTx, type TaskFields, type TaskOwner,
 } from './task-commands.js';
+import { readTaskBacklog } from './task-backlog-view.js';
 import type { Task } from './task-model.js';
 import { openTaskProject, readOpenRun, readTask, readTaskList, type TaskProject } from './task-store.js';
 
@@ -469,6 +470,40 @@ describe('резерв', () => {
     await expect(takeTask(a, command(), task.id, one)).rejects.toMatchObject(code('task-conflict'));
     expect(() => queue(2)).toThrow('UNIQUE');
     expect(runs()).toHaveLength(1);
+  });
+
+  it('резерв запуска: берёт карточку только он, возврат на новую попытку оставляет его в очереди, снятый не берёт', async () => {
+    const [one, two] = await owners();
+    const task = await create('Card');
+    const reserve = () => runTaskCommand(a, command({ actor: 'system' }), { op: 'dispatch' }, (tx) =>
+      reserveTaskRun(a, tx, readTask(a, project.id, task.id)!, 'system', { kind: 'session', workProjectPath: project.path }));
+    const queued = await reserve();
+    expect(queued).toMatchObject({ owner: null, state: 'queued', generation: 1 });
+    expect(list().tasks).toMatchObject([{ column: 'backlog', version: 1 }]);
+    expect(readTaskBacklog(a, project.id).items[0]).not.toHaveProperty('taken');
+    await expect(reserve()).rejects.toMatchObject(code('task-conflict'));
+    await expect(takeTask(a, command(), task.id, two)).rejects.toMatchObject(code('task-conflict'));
+
+    const { run } = await takeTask(b, command({ actor: 'system' }), task.id, one, queued.id);
+    expect(run).toMatchObject({ id: queued.id, owner: ref(one), state: 'working', generation: 1 });
+    expect(readTaskBacklog(a, project.id).items[0]).toMatchObject({ state: 'in-progress', taken: ref(one) });
+    // Взятый резерв второй раз владельца не меняет, а «снять из очереди» его не касается.
+    await expect(takeTask(a, command(), task.id, two, queued.id)).rejects.toMatchObject({ ...code('task-conflict'), owner: ref(one) });
+    dropQueuedRun(a, queued.id);
+    expect(readOpenRun(a, task.id)).toEqual(run);
+
+    await releaseTask(a, command(), run, () => true);
+    expect(readOpenRun(a, task.id)).toMatchObject({ id: queued.id, owner: null, state: 'queued' });
+    // Новая попытка держит тот же резерв того же поколения: возврат прежней отличается только владельцем.
+    const next = await takeTask(b, command({ actor: 'system' }), task.id, two, queued.id);
+    await expect(releaseTask(a, command(), run)).rejects.toMatchObject(code('task-conflict'));
+    expect(readOpenRun(a, task.id)).toEqual(next.run);
+    await releaseTask(a, command(), next.run, () => true);
+    expect(list().tasks).toMatchObject([{ column: 'backlog' }]);
+    dropQueuedRun(a, queued.id);
+    expect(readOpenRun(a, task.id)).toBeNull();
+    await expect(takeTask(a, command(), task.id, one, queued.id)).rejects.toMatchObject(code('task-conflict'));
+    expect((await reserve()).generation).toBe(2);
   });
 
   it('поздний ответ прежнего назначения не снимает новое, даже если владелец тот же', async () => {

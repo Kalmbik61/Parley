@@ -15,7 +15,7 @@ import { appendTaskEvent, taskProjectPath, type TaskEventInput } from './task-ev
 import { TASK_PRIORITIES, newTask, type Task, type TaskColumn } from './task-model.js';
 import { placeTask } from './task-move.js';
 import {
-  TaskStoreError, allocateTaskNumber, bumpColumnOrder, columnOrderVersion, columnSlots, deleteTask, knownTaskProject, readOpenRun,
+  TaskStoreError, allocateTaskNumber, bumpColumnOrder, columnOrderVersion, columnSlots, deleteTask, knownTaskProject, readLastRun, readOpenRun,
   readTask, readTaskProject, saveTask, type TaskProject, type TaskRun,
 } from './task-store.js';
 
@@ -133,6 +133,11 @@ function requireHuman(command: TaskCommand): void {
   if (command.actor !== TASK_HUMAN) throw new TaskStoreError('task-forbidden');
 }
 
+/** Команды, которые кроме человека выполняет и сам хост. Агенту они закрыты. */
+function requireHost(command: TaskCommand): void {
+  if (![TASK_HUMAN, TASK_SYSTEM].includes(command.actor)) throw new TaskStoreError('task-forbidden');
+}
+
 async function humanCommand<T>(db: DatabaseSync, command: TaskCommand, input: object, body: TaskCommandBody<T>): Promise<T> {
   requireHuman(command);
   return runTaskCommand(db, command, input, body);
@@ -181,10 +186,12 @@ function addTask(db: DatabaseSync, tx: TaskCommandTx, fields: Defined<TaskFields
   return { projectId, seq, task };
 }
 
+/** Создаёт человек или хост: карточку запуска по расписанию никто не нажимал. */
 export async function createTask(db: DatabaseSync, command: TaskCommand, fields: TaskFields): Promise<TaskResult> {
+  requireHost(command);
   const input = checkedFields(fields);
   if (input.title === undefined) throw invalid();
-  return humanCommand(db, command, { op: 'create', ...input }, (tx) => addTask(db, tx, input));
+  return runTaskCommand(db, command, { op: 'create', ...input }, (tx) => addTask(db, tx, input));
 }
 
 export async function updateTask(db: DatabaseSync, command: TaskCommand, change: TaskChange, patch: TaskPatch): Promise<TaskResult> {
@@ -262,11 +269,12 @@ async function freeCardCheck(db: DatabaseSync, command: TaskCommand, change: Tas
   };
 }
 
+/** Удаляет человек; хост — карточку запуска, который не состоялся. */
 export async function removeTask(db: DatabaseSync, command: TaskCommand, change: TaskChange): Promise<{ projectId: string; seq: number }> {
-  requireHuman(command);
+  requireHost(command);
   const requireFree = await freeCardCheck(db, command, change);
   const { taskId, version } = change;
-  return humanCommand(db, command, { op: 'remove', taskId, version }, (tx) => {
+  return runTaskCommand(db, command, { op: 'remove', taskId, version }, (tx) => {
     const projectId = tx.project.id;
     const task = requireTask(db, projectId, change);
     requireFree(tx, task);
@@ -388,33 +396,65 @@ function reassigned(db: DatabaseSync, tx: TaskCommandTx, task: Task, column: Tas
   return next;
 }
 
+const busy = (run: TaskRun): TaskStoreError => new TaskStoreError('task-conflict', undefined, run.owner);
+
+function addRun(db: DatabaseSync, tx: TaskCommandTx, taskId: string, initiator: string,
+  { kind, workProjectPath, owner, state }: Pick<TaskRun, 'kind' | 'workProjectPath' | 'owner' | 'state'>): TaskRun {
+  const last = readLastRun(db, taskId);
+  const run: TaskRun = {
+    id: randomUUID(), taskId, kind, initiator, workProjectPath, owner, round: last?.round ?? 1, generation: (last?.generation ?? 0) + 1,
+    state, createdAt: tx.at, releasedAt: null,
+  };
+  sql(db, `INSERT INTO task_runs (id, project_id, task_id, kind, initiator, work_project_path, owner, round, generation, state, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(run.id, tx.project.id, taskId, kind, initiator, workProjectPath, owner, run.round, run.generation, state, tx.at);
+  return run;
+}
+
+/**
+ * Резервирует свободную карточку Backlog под запуск, у которого ещё нет сессии. Живёт внутри команды вызывающего
+ * (`runTaskCommand`): запись о запуске фиксируется вместе с резервом. Карточка не двигается, пока её не взяли (`takeTask`).
+ */
+export function reserveTaskRun(db: DatabaseSync, tx: TaskCommandTx, task: Task, initiator: string,
+  place: Pick<TaskRun, 'kind' | 'workProjectPath'>): TaskRun {
+  const open = readOpenRun(db, task.id);
+  if (open) throw busy(open);
+  if (task.column !== 'backlog') throw conflict();
+  return addRun(db, tx, task.id, initiator, { ...place, owner: null, state: 'queued' });
+}
+
+/** Снимает резерв запуска, который кончился, так и не взяв карточку. Взятую освобождает `releaseTask`. Внутри чужой транзакции. */
+export function dropQueuedRun(db: DatabaseSync, runId: string): void {
+  sql(db, "UPDATE task_runs SET released_at = ? WHERE id = ? AND state = 'queued' AND released_at IS NULL").run(new Date().toISOString(), runId);
+}
+
 /**
  * Отдаёт карточку живой сессии или комнате и ставит её в In progress. Повтор для того же адресата возвращает прежнее
- * назначение, другой получает конфликт со ссылкой на владельца. Сессия может взять карточку только себе.
+ * назначение, другой получает конфликт со ссылкой на владельца. Сессия может взять карточку только себе. `queuedRunId` —
+ * резерв, под который сессию создали: он получает владельца, а без него или по снятому резерву карточка не достаётся.
  */
-export async function takeTask(db: DatabaseSync, command: TaskCommand, taskId: string, owner: TaskOwner): Promise<TaskRunResult> {
+export async function takeTask(db: DatabaseSync, command: TaskCommand, taskId: string, owner: TaskOwner, queuedRunId?: string): Promise<TaskRunResult> {
   const { projectPath, workId } = owner;
   const ref = `${workId}/${'sessionId' in owner ? owner.sessionId : owner.roomId}`;
   if (![TASK_HUMAN, TASK_SYSTEM, ref].includes(command.actor)) throw new TaskStoreError('task-forbidden');
-  return runTaskCommand(db, command, { op: 'take', taskId, projectPath, owner: ref }, (tx) => {
+  return runTaskCommand(db, command, { op: 'take', taskId, projectPath, owner: ref, queuedRunId }, (tx) => {
     const projectId = tx.project.id;
     const task = readTask(db, projectId, taskId);
     if (!task) throw new TaskStoreError('task-not-found');
     const open = readOpenRun(db, taskId);
-    if (open) {
-      if (open.owner !== ref || open.workProjectPath !== projectPath) throw new TaskStoreError('task-conflict', undefined, open.owner ?? undefined);
+    const queued = open?.state === 'queued' && open.id === queuedRunId ? open : null;
+    if (open && !queued) {
+      if (open.owner !== ref || open.workProjectPath !== projectPath) throw busy(open);
       return { projectId, seq: tx.project.seq, task, run: open };
     }
-    if (task.column === 'done' || !isLive(owner)) throw conflict();
+    if ((queuedRunId !== undefined && !queued) || task.column === 'done' || !isLive(owner)) throw conflict();
 
-    const last = sql(db, 'SELECT MAX(generation) AS generation, MAX(round) AS round FROM task_runs WHERE task_id = ?').get(taskId)!;
-    const run: TaskRun = {
-      id: randomUUID(), taskId, kind: 'sessionId' in owner ? 'session' : 'room', initiator: command.actor, workProjectPath: projectPath,
-      owner: ref, round: Number(last['round'] ?? 1), generation: Number(last['generation'] ?? 0) + 1, state: 'working', createdAt: tx.at, releasedAt: null,
-    };
-    sql(db, `INSERT INTO task_runs (id, project_id, task_id, kind, initiator, work_project_path, owner, round, generation, state, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(run.id, projectId, taskId, run.kind, run.initiator, projectPath, ref, run.round, run.generation, run.state, tx.at);
+    const working = { kind: 'sessionId' in owner ? 'session' : 'room', workProjectPath: projectPath, owner: ref, state: 'working' } as const;
+    const run: TaskRun = queued ? { ...queued, ...working } : addRun(db, tx, taskId, command.actor, working);
+    if (queued) {
+      sql(db, 'UPDATE task_runs SET kind = ?, work_project_path = ?, owner = ?, state = ? WHERE id = ?')
+        .run(run.kind, projectPath, ref, run.state, run.id);
+    }
     const next = reassigned(db, tx, task, 'in-progress');
     const seq = tx.event({
       kind: 'assigned', taskId, fromColumn: task.column, toColumn: next.column, runId: run.id, round: run.round, data: { taken: ref },
@@ -425,18 +465,21 @@ export async function takeTask(db: DatabaseSync, command: TaskCommand, taskId: s
 
 /**
  * Снимает назначение и возвращает карточку в Backlog. `run` — назначение, которое видел вызывающий: ответ прежнего
- * исполнителя с другим ID или поколением получает конфликт и нового владельца не трогает.
+ * исполнителя с другим ID, поколением или владельцем получает конфликт и нового владельца не трогает. `keepsQueue` решает
+ * под замком, ждёт ли запуск новой попытки: тогда тот же резерв остаётся за ним без владельца, а поколение не растёт.
  */
-export async function releaseTask(db: DatabaseSync, command: TaskCommand, run: Pick<TaskRun, 'id' | 'taskId' | 'generation'>): Promise<TaskResult> {
-  if (![TASK_HUMAN, TASK_SYSTEM].includes(command.actor)) throw new TaskStoreError('task-forbidden');
-  const { id, taskId, generation } = run;
-  return runTaskCommand(db, command, { op: 'release', id, taskId, generation }, (tx) => {
+export async function releaseTask(db: DatabaseSync, command: TaskCommand, run: Pick<TaskRun, 'id' | 'taskId' | 'generation' | 'owner'>,
+  keepsQueue: () => boolean = () => false): Promise<TaskResult> {
+  requireHost(command);
+  const { id, taskId, generation, owner } = run;
+  return runTaskCommand(db, command, { op: 'release', id, taskId, generation, owner }, (tx) => {
     const projectId = tx.project.id;
     const task = readTask(db, projectId, taskId);
     if (!task) throw new TaskStoreError('task-not-found');
     const open = readOpenRun(db, taskId);
-    if (open?.id !== id || open.generation !== generation) throw conflict();
-    sql(db, 'UPDATE task_runs SET released_at = ? WHERE id = ?').run(tx.at, id);
+    if (open?.id !== id || open.generation !== generation || open.owner !== owner) throw conflict();
+    if (keepsQueue()) sql(db, "UPDATE task_runs SET owner = NULL, state = 'queued' WHERE id = ?").run(id);
+    else sql(db, 'UPDATE task_runs SET released_at = ? WHERE id = ?').run(tx.at, id);
     const next = reassigned(db, tx, task, 'backlog');
     const seq = tx.event({
       kind: 'column', taskId, fromColumn: task.column, toColumn: next.column, runId: id, round: open.round, data: { released: open.owner },

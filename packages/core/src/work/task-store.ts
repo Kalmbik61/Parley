@@ -19,9 +19,10 @@ export type TaskStoreErrorCode = 'task-conflict' | 'task-not-found' | 'task-inva
 export class TaskStoreError extends Error {
   /**
    * `projectPath` есть у `task-project-files` (этот проект ещё хранит карточки в файлах) и у `task-project-unavailable`
-   * (его папки нет). `owner` — у конфликта с занятой карточкой: кто её держит (`w-NN/s-NN`, `w-NN/r-NN`).
+   * (его папки нет). `owner` — у конфликта с занятой карточкой: кто её держит (`w-NN/s-NN`, `w-NN/r-NN`), `null` — она
+   * в очереди на запуск.
    */
-  constructor(readonly code: TaskStoreErrorCode, readonly projectPath?: string, readonly owner?: string) {
+  constructor(readonly code: TaskStoreErrorCode, readonly projectPath?: string, readonly owner?: string | null) {
     super(code);
     this.name = 'TaskStoreError';
   }
@@ -138,14 +139,27 @@ export interface TaskRun {
   releasedAt: string | null;
 }
 
+const runOf = (row: Row): TaskRun => ({
+  id: String(row['id']), taskId: String(row['task_id']), kind: row['kind'] as TaskRun['kind'], initiator: String(row['initiator']),
+  workProjectPath: nullable(row['work_project_path']), owner: nullable(row['owner']), round: Number(row['round']),
+  generation: Number(row['generation']), state: row['state'] as TaskRun['state'], createdAt: String(row['created_at']),
+  releasedAt: nullable(row['released_at']),
+});
+
 export function readOpenRun(db: DatabaseSync, taskId: string): TaskRun | null {
   const row = sql(db, 'SELECT * FROM task_runs WHERE task_id = ? AND released_at IS NULL').get(taskId);
-  return row ? {
-    id: String(row['id']), taskId, kind: row['kind'] as TaskRun['kind'], initiator: String(row['initiator']),
-    workProjectPath: nullable(row['work_project_path']), owner: nullable(row['owner']), round: Number(row['round']),
-    generation: Number(row['generation']), state: row['state'] as TaskRun['state'], createdAt: String(row['created_at']),
-    releasedAt: null,
-  } : null;
+  return row ? runOf(row) : null;
+}
+
+/** Последнее назначение карточки, в том числе уже снятое. */
+export function readLastRun(db: DatabaseSync, taskId: string): TaskRun | null {
+  const row = sql(db, 'SELECT * FROM task_runs WHERE task_id = ? ORDER BY generation DESC LIMIT 1').get(taskId);
+  return row ? runOf(row) : null;
+}
+
+export function readRun(db: DatabaseSync, runId: string): TaskRun | null {
+  const row = sql(db, 'SELECT * FROM task_runs WHERE id = ?').get(runId);
+  return row ? runOf(row) : null;
 }
 
 export interface TaskList {

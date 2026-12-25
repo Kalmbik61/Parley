@@ -1215,10 +1215,10 @@ export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, re
 export type { TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
 export { dbTaskProject, readTaskBacklog } from './work/task-backlog-view.js';
 export type { TaskBacklog } from './work/task-backlog-view.js';
-export { TaskStoreError, knownTaskProject, openTaskProject, readOpenRun, readTask, readTaskByNumber, readTaskList, readTaskProject } from './work/task-store.js';
+export { TaskStoreError, knownTaskProject, openTaskProject, readLastRun, readOpenRun, readRun, readTask, readTaskByNumber, readTaskList, readTaskProject } from './work/task-store.js';
 export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/task-store.js';
 export {
-  TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, orderTask, releaseTask, removeTask, runTaskCommand, takeTask, transferTask, updateTask,
+  TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, orderTask, releaseTask, removeTask, reserveTaskRun, runTaskCommand, takeTask, transferTask, updateTask,
 } from './work/task-commands.js';
 export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskOwner, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
 export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';

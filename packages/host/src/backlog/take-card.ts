@@ -1,10 +1,9 @@
-import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
-  SharedStateError, TASK_SYSTEM, TaskStoreError, boardMove, boardTake, isRoomArchived, isRoomClosed, openTaskProject, readBacklog, readMap,
-  readOpenRun, readTaskByNumber, releaseTask, sharedProjectPaths, takeTask, workDb, workVersion,
+  SharedStateError, TASK_SYSTEM, TaskStoreError, boardMove, boardTake, dbTaskProject, isRoomArchived, isRoomClosed, openTaskProject, readBacklog,
+  readBoardItems, readMap, readTaskBacklog, readTaskByNumber, sharedProjectPaths, takeTask, workDb, workVersion,
 } from '@parley/core';
-import type { SharedDiagnostic, TaskCommand, TaskProject } from '@parley/core';
+import type { BoardItem, SharedDiagnostic, TaskProject } from '@parley/core';
 import { hostText } from '../host-text.js';
 import { HostError } from '../errors.js';
 
@@ -19,6 +18,13 @@ export type TakeCardInput = {
   index?: number | undefined;
   version?: string | undefined;
   target: TakeTarget;
+  /** Резерв диспетчера, под который создана цель: карточку в очереди берёт только он (проект в базе). */
+  queuedRunId?: string | undefined;
+  /**
+   * Ключ намерения взять карточку, один на все доставки (проект в базе требует его): повтор после потерянного ответа не
+   * занимает карточку, которую с тех пор вернули.
+   */
+  commandId?: string | undefined;
   /** Кто берёт карточку — для журнала задач. */
   actor?: string | undefined;
 };
@@ -33,21 +39,29 @@ export async function knownMap(projectPath: string, workId: string) {
   return { map, project: projectPath, revision: `${workId}:${version}` };
 }
 
-const commandOf = (project: TaskProject, actor: string): TaskCommand =>
-  ({ projectId: project.id, commandId: randomUUID(), actor, generation: project.generation });
+/** Карточки проекта по его общей папке: из базы, если проект переведён, иначе из файла. */
+export async function readProjectCards(projectPath: string): Promise<BoardItem[]> {
+  const inDb = dbTaskProject(workDb(), projectPath);
+  return inDb ? readTaskBacklog(workDb(), inDb.id).items : (await readBoardItems(projectPath)).items;
+}
 
 /** Проект хранит карточки в базе: занята карточка или нет, решает только открытый резерв. */
 async function takeStoredCard(project: TaskProject, input: TakeCardInput): Promise<void> {
   // Место в списке и версия относятся к снимку файла, который после перехода карточками не владеет.
   if (input.id === undefined || input.version !== undefined) throw new SharedStateError('backlog-conflict');
+  if (input.commandId === undefined) throw new HostError('bad_request', 'A card in the database is taken with a command id.');
   const task = readTaskByNumber(workDb(), project.id, input.id);
   if (!task) throw new HostError('not_found', hostText('backlogItemGone'));
   try {
-    await takeTask(workDb(), commandOf(project, input.actor ?? TASK_SYSTEM), task.id, input.target);
+    const command = { projectId: project.id, commandId: input.commandId, actor: input.actor ?? TASK_SYSTEM, generation: project.generation };
+    await takeTask(workDb(), command, task.id, input.target, input.queuedRunId);
   } catch (error) {
     if (error instanceof TaskStoreError && error.code === 'task-not-found') throw new HostError('not_found', hostText('backlogItemGone'));
-    // Диспетчер и окно узнают потерянную карточку по прежнему коду.
-    if (error instanceof TaskStoreError && error.code === 'task-conflict') throw new SharedStateError('backlog-conflict');
+    // Диспетчер и окно узнают потерянную карточку по прежнему коду; у занятой `owner` — кто её держит, `null` — очередь.
+    if (error instanceof TaskStoreError && error.code === 'task-conflict') {
+      if (error.owner === undefined) throw new SharedStateError('backlog-conflict');
+      throw new HostError('conflict', hostText('boardCardBusy'), { code: 'backlog-conflict', owner: error.owner });
+    }
     throw error;
   }
 }
@@ -94,17 +108,13 @@ export async function takeCard(input: TakeCardInput): Promise<SharedDiagnostic[]
  * Возврат карточки, взятой запуском доски (спека диспетчера, Р12): одна проверка-и-перенос. Карточки нет, она закрыта
  * или взята не `taken` — `true`, ничего не сделано (возвращать нечего, чужую не трогаем). Иначе — в Backlog с той версией
  * документа, что только что прочитана: если между чтением и записью карточку переотправили, `boardMove` бросает
- * конфликт, и возврат повторит следующий тик. Ошибка ввода-вывода тоже бросается. В базе ту же роль играет поколение
- * прочитанного назначения.
+ * конфликт, и возврат повторит следующий тик. Ошибка ввода-вывода тоже бросается. Карточку в базе возвращает только запись,
+ * которая её взяла и помнит своё назначение (`DispatchStore.returnTask`): по одному владельцу прежнее взятие не отличить
+ * от нового.
  */
 export async function returnTakenCard(input: { projectPath: string; id: string; taken: string }): Promise<boolean> {
   const project = await openTaskProject(workDb(), input.projectPath);
-  if (project.mode === 'db') {
-    const task = readTaskByNumber(workDb(), project.id, input.id);
-    const run = task && readOpenRun(workDb(), task.id);
-    if (run?.owner === input.taken) await releaseTask(workDb(), commandOf(project, TASK_SYSTEM), run);
-    return true;
-  }
+  if (project.mode === 'db') throw new SharedStateError('backlog-conflict');
   const document = await readBacklog(input.projectPath);
   const item = document.items.find(row => row.id === input.id);
   if (!item || item.checked || item.taken !== input.taken) return true;

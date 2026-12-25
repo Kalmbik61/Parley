@@ -1,0 +1,460 @@
+/**
+ * Диспетчер и проект с карточками в базе (этап 5, задача 5.3г.2): резерв вместе с записью, проверка в Review, старт с
+ * неизвестным исходом, изменения без сдачи. База, карта, взятие карточки, git и копия — настоящие во временном доме;
+ * заменён только запускатель сессий.
+ */
+import { execFile } from 'node:child_process';
+import * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, DEFAULT_RESOURCE_LIMITS, addSession, appendTaskEvent, closeWorkDb, createTask, createWork,
+  openTaskProject, readLastRun, readMap, readOpenRun, readTaskList, releaseTask, takeTask, transitionSession, updateMap, workDb, workPaths,
+} from '@parley/core';
+import type { DispatchRow, ParsedAgent, Task, TaskCommand, WorkMap } from '@parley/core';
+import { readProjectCards, returnTakenCard, takeCard } from '../backlog/take-card.js';
+import { captureCopy } from '../agents-copy/own-copy.js';
+import type { AgentSchedule } from '../parley-agents/schedule-rules.js';
+import { createScheduleStore } from '../parley-agents/schedules.js';
+import { dispatchAgentCard } from '../methods/parley-agents.js';
+import type { CreateSessionInput, CreatedSession } from '../sessions/sessions-service.js';
+import { createDispatchStore } from './dispatch-store.js';
+import { createBoardDispatcher, type OwnCopyIo } from './dispatcher.js';
+
+const exec = promisify(execFile);
+const ROLE = 'parley:reviewer';
+let root = '';
+
+beforeEach(async () => {
+  root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'parley-dispatch-tasks-')));
+  vi.stubEnv('PARLEY_HOME', path.join(root, 'home'));
+});
+afterEach(async () => {
+  closeWorkDb();
+  vi.unstubAllEnvs();
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+async function world() {
+  const projectPath = path.join(root, 'app');
+  await fs.mkdir(projectPath);
+  const env = {
+    PATH: process.env.PATH, HOME: root, LC_ALL: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
+  };
+  const git = async (...args: string[]) => (await exec('git', ['-C', projectPath, ...args], { env })).stdout.trim();
+  await git('init', '-q', '-b', 'main');
+  await fs.writeFile(path.join(projectPath, 'README.md'), 'readme\n');
+  await git('add', '.');
+  await git('commit', '-q', '-m', 'initial');
+
+  const db = workDb();
+  const { id: projectId } = await openTaskProject(db, projectPath);
+  db.prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(projectId);
+  const workId = (await createWork(projectPath, { title: 'Work' })).work.id;
+  let clock = Date.now();
+  let key = 0;
+  const command = (): TaskCommand => ({ projectId, commandId: `c-${++key}`, actor: 'human', generation: 1 });
+  const { task } = await createTask(db, command(), { title: 'Fix the types', description: 'Fix the types' });
+  const schedules = createScheduleStore(db, () => clock);
+  const at = new Date(clock).toISOString();
+  const schedule = (extra: Partial<AgentSchedule>): AgentSchedule => {
+    const row: AgentSchedule = {
+      id: 'sc-1', name: 'Nightly', agent: 'reviewer', agentHash: 'hash', projectPath, task: 'Fix the types', provider: 'claude', model: null, workId,
+      kind: 'timer', columnKey: null, everyMinutes: 1440, when: { every: 1440 }, expiresDays: 7, state: 'active', pauseReason: null,
+      startWithoutMe: false, maxMinutes: 10, failures: 0, nextDueAt: at, expiresAt: new Date(clock + 86_400_000).toISOString(),
+      createdAt: at, updatedAt: at, sessionAccess: 'full', ...(extra.kind === 'column' ? { everyMinutes: 0, when: null } : {}), ...extra,
+    };
+    schedules.insert(row);
+    return row;
+  };
+  return {
+    projectPath, projectId, workId, db, git, task, command, schedules, schedule,
+    store: createDispatchStore(db, () => clock),
+    now: () => clock,
+    advance: (ms: number) => { clock += ms; },
+    current: (): Task => readTaskList(db, projectId).tasks.find((one) => one.id === task.id)!,
+    run: () => readOpenRun(db, task.id),
+    starts: () => Number(db.prepare('SELECT COUNT(*) AS n FROM board_dispatch_starts').get()!['n']),
+    map: () => readMap(projectPath, workId),
+    copies: path.join(workPaths(projectPath, workId).dir, 'agent-copies'),
+  };
+}
+type World = Awaited<ReturnType<typeof world>>;
+
+/** Экземпляр хоста: второй на том же мире — «после перезапуска». */
+function hostOf(w: World, options: { mode?: 'session' | 'own'; ownCopy?: Partial<OwnCopyIo> } = {}) {
+  const mode = options.mode ?? 'session';
+  const hooks = {
+    /** После записи сессии в карту, до ответа диспетчеру. */
+    created: (): void => undefined,
+    launch: (): void => undefined,
+    readMap: (): void => undefined,
+  };
+  const sessions = {
+    create: vi.fn(async (input: CreateSessionInput): Promise<CreatedSession> => {
+      let sessionId = '';
+      await updateMap(input.projectPath, input.workId!, (map) => {
+        sessionId = addSession(map, {
+          provider: input.provider, label: input.label, task: input.task, origin: 'board',
+          ...(input.role === undefined ? {} : { role: input.role }), ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
+          ...(input.scheduledAgent === undefined ? {} : { scheduledAgent: input.scheduledAgent }),
+        }).id;
+      });
+      hooks.created();
+      return { projectPath: input.projectPath, workId: input.workId!, sessionId };
+    }),
+    launch: vi.fn(async (ref: { projectPath: string; workId: string; sessionId: string }) => {
+      hooks.launch();
+      await updateMap(ref.projectPath, ref.workId, (map) => { transitionSession(map, ref.sessionId, 'active'); });
+      return 'started' as const;
+    }),
+    close: vi.fn(async (ref: { projectPath: string; workId: string; sessionId: string }) => {
+      await updateMap(ref.projectPath, ref.workId, (map) => {
+        if (map.sessions.find((one) => one.id === ref.sessionId)?.lifecycle !== 'closed') transitionSession(map, ref.sessionId, 'closed');
+      });
+    }),
+  };
+  const agent = {
+    stem: 'reviewer', id: ROLE, name: 'Reviewer', description: 'Reviews', tools: [], instructions: 'Review.', mode, color: 'slate', hash: 'hash',
+  };
+  const logs: string[] = [];
+  const dispatcher = createBoardDispatcher({
+    store: w.store,
+    rules: { schedules: w.schedules, readAgent: async () => ({ status: 'valid', agent }) as unknown as ParsedAgent, changed: () => undefined },
+    sessions,
+    take: takeCard,
+    readCards: readProjectCards,
+    returnCard: (projectPath, id, taken) => returnTakenCard({ projectPath, id, taken }),
+    readMap: async (projectPath, workId): Promise<WorkMap> => {
+      hooks.readMap();
+      return readMap(projectPath, workId);
+    },
+    limits: async () => DEFAULT_RESOURCE_LIMITS,
+    roleTitle: async () => 'Reviewer',
+    startRecipe: async () => { throw new Error('no recipes'); },
+    recipeName: async () => null,
+    archiveRoom: async () => undefined,
+    leanAgents: async () => false,
+    markReview: async () => { throw new Error('the submission comes with 5.3г.4'); },
+    notify: () => undefined,
+    ownAgent: async () => mode === 'own',
+    ...(options.ownCopy === undefined ? {} : { ownCopy: options.ownCopy }),
+    now: w.now,
+    log: (line) => logs.push(line),
+  });
+  const delegate = (extra: Partial<Parameters<typeof dispatcher.delegate>[0]> = {}): Promise<DispatchRow> => dispatcher.delegate({
+    cardProjectPath: w.projectPath, workProjectPath: w.projectPath, cardId: w.task.number, workId: w.workId,
+    target: { kind: 'role', role: ROLE }, provider: 'claude', model: null, worktree: false, ...extra,
+  });
+  const tick = async (): Promise<void> => {
+    w.advance(BOARD_START_DELAY_MS);
+    await dispatcher.tick();
+  };
+  return { dispatcher, sessions, hooks, delegate, tick, logs };
+}
+
+/** Карточка у живой сессии, затем в Review: переход колонки запишет 5.3г.4, здесь его пишет тест. */
+async function submitted(w: World): Promise<{ owner: string; runId: string }> {
+  let sessionId = '';
+  await updateMap(w.projectPath, w.workId, (map) => { sessionId = addSession(map, { provider: 'claude', label: 'Author', task: '' }).id; });
+  const { run } = await takeTask(w.db, w.command(), w.task.id, { projectPath: w.projectPath, workId: w.workId, sessionId });
+  enterReview(w);
+  return { owner: run.owner!, runId: run.id };
+}
+function enterReview(w: World): void {
+  const commandId = w.command().commandId;
+  w.db.exec('BEGIN IMMEDIATE');
+  w.db.prepare("UPDATE tasks SET board_column = 'review', version = version + 1 WHERE id = ?").run(w.task.id);
+  appendTaskEvent(w.db, {
+    projectId: w.projectId, commandId, commandIndex: 0, actor: 'human', kind: 'column', taskId: w.task.id, fromColumn: 'in-progress', toColumn: 'review',
+  });
+  w.db.exec('COMMIT');
+}
+
+describe('резерв и запись диспетчера', () => {
+  it.each([['manual', 'rule', 'timer'], ['rule', 'timer', 'manual'], ['timer', 'manual', 'rule']] as const)(
+    'одновременные ручной старт, правило и расписание создают одну запись и одну сессию (%s, %s, %s)', async (...order) => {
+      const w = await world();
+      const host = hostOf(w);
+      const timer = w.schedule({});
+      w.schedule({ id: 'sc-2', kind: 'column', columnKey: 'in-progress' });
+      const start = {
+        manual: () => host.delegate(),
+        rule: () => host.dispatcher.startRule(w.task.number, w.projectPath),
+        timer: () => host.delegate({ trigger: 'schedule', scheduleId: timer.id }),
+      };
+      const results = await Promise.allSettled(order.map((name) => start[name]()));
+
+      expect(results.filter((one) => one.status === 'fulfilled')).toHaveLength(1);
+      for (const one of results) if (one.status === 'rejected') expect(one.reason).toMatchObject({ code: 'conflict', message: 'This card already waits to start or runs.' });
+      const [row, ...others] = w.store.listProject(w.projectPath);
+      expect(others).toEqual([]);
+      expect(w.run()).toMatchObject({ id: row!.taskRunId, state: 'queued', owner: null, generation: 1 });
+
+      await host.tick();
+      await host.tick();
+      expect(host.sessions.create).toHaveBeenCalledTimes(1);
+      expect(w.starts()).toBe(1);
+      expect(w.store.get(row!.id)).toMatchObject({ state: 'running', runRef: `${w.workId}/s-01` });
+      expect(w.run()).toMatchObject({ id: row!.taskRunId, state: 'working', owner: `${w.workId}/s-01` });
+      expect(w.current().column).toBe('in-progress');
+    });
+
+  it('отказ проверки перед вставкой не оставляет ни резерва, ни записи; очередь закрыта для другой сессии, пока старт не отменят', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    await expect(host.delegate({ beforeInsert: () => { throw new Error('boom'); } })).rejects.toThrow('boom');
+    expect(w.store.listProject(w.projectPath)).toEqual([]);
+    expect(readLastRun(w.db, w.task.id)).toBeNull();
+
+    const row = await host.delegate();
+    await updateMap(w.projectPath, w.workId, (map) => { addSession(map, { provider: 'claude', label: 'Other', task: '' }); });
+    const other = {
+      projectPath: w.projectPath, id: w.task.number, target: { projectPath: w.projectPath, workId: w.workId, sessionId: 's-01' }, commandId: 'other',
+    };
+    await expect(takeCard(other)).rejects.toMatchObject({ code: 'conflict', data: { code: 'backlog-conflict', owner: null } });
+    host.dispatcher.cancel(row.id);
+    expect(w.run()).toBeNull();
+    await takeCard(other);
+    expect(w.run()).toMatchObject({ owner: `${w.workId}/s-01`, generation: 2 });
+  });
+
+  it('неудачный подъём держит тот же резерв до повтора; итог его снимает, «Start again» берёт новое поколение', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    host.hooks.launch = () => { throw new Error('no provider'); };
+    const row = await host.delegate();
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'waiting', retries: 1 });
+    expect(w.run()).toMatchObject({ id: row.taskRunId, state: 'queued', owner: null, generation: 1 });
+    expect(w.current().column).toBe('backlog');
+
+    for (let i = 0; i < 4; i += 1) await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'failed', reason: 'retries-used' });
+    expect(w.run()).toBeNull();
+
+    host.hooks.launch = () => undefined;
+    const again = await host.dispatcher.retry(row.id);
+    expect(again).toMatchObject({ state: 'waiting' });
+    expect(w.run()).toMatchObject({ id: again!.taskRunId, state: 'queued', generation: 2 });
+    await host.tick();
+    expect(w.store.get(row.id)?.state).toBe('running');
+    expect(w.run()).toMatchObject({ id: again!.taskRunId, state: 'working' });
+  });
+
+  it('запоздалый возврат записи не снимает новое назначение той же сессии', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate();
+    await host.tick();
+    const running = w.store.get(row.id)!;
+    expect(running.state).toBe('running');
+    w.store.update(row.id, { state: 'cancelled' });
+    await w.store.returnTask(running);
+    expect(w.run()).toBeNull();
+    expect(w.current().column).toBe('backlog');
+
+    const target = { projectPath: w.projectPath, workId: w.workId, sessionId: running.runRef!.split('/')[1]! };
+    await takeCard({ projectPath: w.projectPath, id: w.task.number, target, commandId: 'again' });
+    const second = w.run()!;
+    expect(second).toMatchObject({ owner: running.runRef, generation: 2 });
+    await w.store.returnTask(running);
+    expect(w.run()).toEqual(second);
+    expect(w.current().column).toBe('in-progress');
+  });
+
+  it('отмена посреди подъёма снимает уже взятое назначение и возвращает карточку', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate();
+    host.hooks.launch = () => { host.dispatcher.cancel(row.id); };
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled' });
+    expect(w.run()).toBeNull();
+    expect(w.current().column).toBe('backlog');
+    expect((await w.map()).sessions).toMatchObject([{ lifecycle: 'closed' }]);
+  });
+
+  it('карточка запуска создаётся в базе и исчезает, если запуск не состоялся', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const params = { workId: w.workId, projectPath: w.projectPath, task: 'Check the docs\nAll of them', agentId: ROLE, provider: 'claude' };
+    const { cardId } = await dispatchAgentCard(host.dispatcher, params, { trigger: 'run', start: 'now' });
+    expect(readTaskList(w.db, w.projectId).tasks.find((one) => one.number === cardId)).toMatchObject({ title: 'Check the docs', description: params.task });
+    const before = readTaskList(w.db, w.projectId).tasks.length;
+    const refusing = { ...host.dispatcher, checkAgentRun: () => undefined };
+    await expect(dispatchAgentCard(refusing, params, { trigger: 'run', start: 'now' })).rejects.toMatchObject({ code: 'conflict' });
+    expect(readTaskList(w.db, w.projectId).tasks).toHaveLength(before);
+    await expect(fs.stat(path.join(w.projectPath, '.parley', 'backlog.md'))).rejects.toThrow('ENOENT');
+  });
+});
+
+describe('правило Review', () => {
+  it('привязано к сдавшему назначению, второго владельца нет; одно перемещение — один запуск, новое — новый', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    w.schedule({ kind: 'column', columnKey: 'review' });
+    const { owner, runId } = await submitted(w);
+    const move = () => host.dispatcher.startRule(w.task.number, w.projectPath, 'in-progress');
+    const [first, second] = await Promise.all([move(), move()]);
+    expect(second?.id).toBe(first?.id);
+    expect(first).toMatchObject({ trigger: 'rule:review', taskRunId: runId });
+
+    await host.tick();
+    expect(w.store.get(first!.id)?.state).toBe('running');
+    expect(w.run()).toMatchObject({ id: runId, owner, state: 'working' });
+    // Проверка закончилась: то же перемещение её не повторяет, владелец прежний.
+    w.store.update(first!.id, { state: 'done' });
+    expect((await move())?.id).toBe(first!.id);
+    expect(w.run()).toMatchObject({ id: runId, owner });
+    expect(host.sessions.create).toHaveBeenCalledTimes(1);
+
+    enterReview(w);
+    expect((await move())?.id).not.toBe(first!.id);
+  });
+
+  it('у карточки сменилось назначение — ждущая проверка прежнего не стартует', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    w.schedule({ kind: 'column', columnKey: 'review' });
+    await submitted(w);
+    const row = await host.dispatcher.startRule(w.task.number, w.projectPath, 'in-progress');
+    await releaseTask(w.db, w.command(), w.run()!);
+    await submitted(w);
+    await host.tick();
+    expect(w.store.get(row!.id)).toMatchObject({ state: 'cancelled', reason: 'card-gone' });
+    expect(host.sessions.create).not.toHaveBeenCalled();
+    expect(w.run()).toMatchObject({ generation: 2, state: 'working' });
+  });
+});
+
+describe('старт с неизвестным исходом', () => {
+  const lost = (): never => { throw new Error('the answer was lost'); };
+
+  it('запускатель создал сессию и упал до записи связи — та же сессия привязана, старт один', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    host.hooks.created = lost;
+    const row = await host.delegate();
+    await host.tick();
+    await host.tick();
+    expect(host.sessions.create).toHaveBeenCalledTimes(1);
+    expect(w.starts()).toBe(1);
+    expect(w.store.get(row.id)).toMatchObject({ state: 'running', attempts: 1, runRef: `${w.workId}/s-01` });
+    expect(w.run()).toMatchObject({ id: row.taskRunId, owner: `${w.workId}/s-01` });
+    expect((await w.map()).sessions).toMatchObject([{ lifecycle: 'active' }]);
+  });
+
+  it('карта не читается — пауза с причиной и резервом, в том числе после перезапуска; прочиталась — привязка, старт один', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    host.hooks.created = () => {
+      host.hooks.readMap = () => { throw new Error('database is locked'); };
+      lost();
+    };
+    const row = await host.delegate();
+    for (let i = 0; i <= BOARD_READ_FAILURES_MAX; i += 1) await host.tick();
+    const paused = { state: 'needs-you', reason: 'start-failed', runRef: null, attempts: 1 };
+    expect(w.store.get(row.id)).toMatchObject({ ...paused, detail: expect.stringContaining('cannot confirm') });
+    expect(w.run()).toMatchObject({ id: row.taskRunId, state: 'queued' });
+    await expect(host.delegate({ trigger: 'run' })).rejects.toMatchObject({ code: 'conflict' });
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject(paused);
+
+    const next = hostOf(w);
+    await next.dispatcher.recover();
+    await next.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'running', runRef: `${w.workId}/s-01` });
+    expect(w.starts()).toBe(1);
+    expect(host.sessions.create.mock.calls.length + next.sessions.create.mock.calls.length).toBe(1);
+  });
+
+  it('под ключом старта две сессии — пауза без третьей; закрылись обе — старт доказанно не состоялся, резерв тот же', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    host.hooks.created = lost;
+    const create = host.sessions.create.getMockImplementation()!;
+    host.sessions.create.mockImplementationOnce(async (input) => {
+      await create(input).catch(() => undefined);
+      return create(input);
+    });
+    const row = await host.delegate();
+    for (let i = 0; i < 6; i += 1) await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'needs-you', runRef: null });
+    expect((await w.map()).sessions).toHaveLength(2);
+    expect(w.starts()).toBe(1);
+    // Правка карточки паузу не снимает.
+    host.dispatcher.cardChanged(w.projectPath, w.task.number);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(w.store.get(row.id)?.state).toBe('needs-you');
+
+    await updateMap(w.projectPath, w.workId, (map) => { for (const one of map.sessions) transitionSession(map, one.id, 'closed'); });
+    await host.dispatcher.tick();
+    expect(w.store.get(row.id)?.state).toMatch(/waiting|running/);
+    expect(w.run()?.id).toBe(row.taskRunId);
+  });
+
+  it('паузу снимает только человек: отмена освобождает карточку, «Keep waiting» сверяет сразу', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    host.hooks.created = () => {
+      host.hooks.readMap = () => { throw new Error('database is locked'); };
+      lost();
+    };
+    const row = await host.delegate();
+    for (let i = 0; i <= BOARD_READ_FAILURES_MAX; i += 1) await host.tick();
+    expect(host.dispatcher.keepWaiting(row.id)).toMatchObject({ state: 'starting' });
+    for (let i = 0; i <= BOARD_READ_FAILURES_MAX; i += 1) await host.tick();
+    expect(w.store.get(row.id)?.state).toBe('needs-you');
+    expect(host.dispatcher.cancel(row.id)).toMatchObject({ state: 'cancelled' });
+    expect(w.run()).toBeNull();
+  });
+});
+
+describe('агент own вышел без сдачи', () => {
+  const branch = (task: Task) => `agent/${task.number}-1`;
+  async function working(w: World, host: ReturnType<typeof hostOf>) {
+    const row = await host.delegate({ trigger: 'run' });
+    await host.tick();
+    const started = w.store.get(row.id)!;
+    expect(started).toMatchObject({ state: 'running' });
+    await fs.writeFile(path.join(started.copyPath!, 'fix.txt'), 'half done\n');
+    const sessionId = started.runRef!.split('/')[1]!;
+    return { row: started, ref: { projectPath: w.projectPath, workId: w.workId, sessionId } };
+  }
+
+  it('изменения уходят в ветку, карточка — не в Review, копия удалена', async () => {
+    const w = await world();
+    const host = hostOf(w, { mode: 'own' });
+    const { row, ref } = await working(w, host);
+    await host.sessions.close(ref);
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'failed', reason: 'session-closed', branch: branch(w.task), filesChanged: 1 });
+    expect(await w.git('show', `${branch(w.task)}:fix.txt`)).toBe('half done');
+    expect(w.current().column).toBe('backlog');
+    expect(w.run()).toBeNull();
+    await expect(fs.stat(path.join(w.copies, row.id))).rejects.toThrow('ENOENT');
+  });
+
+  it('сборка не удалась — копия остаётся и после тиков; следующий хост собирает её и только потом удаляет', async () => {
+    const w = await world();
+    const host = hostOf(w, { mode: 'own', ownCopy: { capture: async () => { throw new Error('disk is full'); } } });
+    const { row, ref } = await working(w, host);
+    await host.sessions.close(ref);
+    await host.tick();
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'failed', branch: null });
+    expect(host.logs.join('\n')).toContain('disk is full');
+    expect(await fs.readFile(path.join(row.copyPath!, 'fix.txt'), 'utf8')).toBe('half done\n');
+
+    const capture = vi.fn(captureCopy);
+    const next = hostOf(w, { mode: 'own', ownCopy: { capture } });
+    await next.dispatcher.recover();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(w.store.get(row.id)).toMatchObject({ state: 'failed', branch: branch(w.task), filesChanged: 1 });
+    await expect(fs.stat(path.join(w.copies, row.id))).rejects.toThrow('ENOENT');
+  });
+});
