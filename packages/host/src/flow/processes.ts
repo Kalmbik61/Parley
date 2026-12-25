@@ -27,20 +27,23 @@ async function empty(pid: number, ms: number): Promise<boolean> {
   }
 }
 
-/**
- * В копии не работает ни один процесс: запуск начали, а PID записать не успели. Рабочую папку процессов знает `lsof`; нет его
- * или он не видит даже нас — не доказано.
- */
-export async function copyIsIdle(copy: string): Promise<boolean> {
+/** Кто работает в копии: рабочую папку процессов знает `lsof`. `null` — его нет или он не видит даже нас. */
+export async function copyProcesses(copy: string): Promise<number[] | null> {
   const dir = await realpath(copy).catch(() => path.resolve(copy));
   // Код 1 `lsof` возвращает и из-за чужих процессов, в которые ему не заглянуть.
   const output = await new Promise<string>((resolve) => { execFile('lsof', ['-w', '-a', '-d', 'cwd', '-Fpn'], { encoding: 'latin1', maxBuffer: 1 << 26, timeout: 10_000 }, (_error, stdout) => resolve(stdout)); });
   const lines = output.split('\n');
-  if (!lines.includes(`p${process.pid}`)) return false;
+  if (!lines.includes(`p${process.pid}`)) return null;
   // Не-ASCII байты имени `lsof` печатает как `\\xHH`.
-  const names = lines.filter((line) => line.startsWith('n'))
-    .map((line) => Buffer.from(line.slice(1).replace(/\\x([0-9a-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))), 'latin1').toString('utf8'));
-  return !names.some((name) => name === dir || name.startsWith(`${dir}${path.sep}`));
+  const nameOf = (line: string): string =>
+    Buffer.from(line.slice(1).replace(/\\x([0-9a-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))), 'latin1').toString('utf8');
+  const inside = new Set<number>();
+  let pid = 0;
+  for (const line of lines) {
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    else if (line.startsWith('n') && (nameOf(line) === dir || nameOf(line).startsWith(`${dir}${path.sep}`))) inside.add(pid);
+  }
+  return [...inside];
 }
 
 /**
@@ -61,4 +64,24 @@ export async function closeFlowProcess(recorded: FlowProcess, stop: boolean): Pr
   if (process.platform === 'win32') return true;
   signal(-pid, 'SIGKILL');
   return empty(pid, 2000);
+}
+
+/**
+ * Закрывает процесс, который запустили, а PID записать не успели. Останавливаем только доказанно свой: единственный ведущий
+ * группы в копии, появился после шага `since`, а запустил его хост — живой или уже погибший, тогда родитель у него PID 1.
+ * Оболочка, которую человек открыл в этой папке, условию не отвечает. Доказательство — пустая копия.
+ */
+export async function closeLostProcess(copy: string, since: string): Promise<boolean> {
+  const pids = await copyProcesses(copy);
+  if (pids === null || pids.length === 0) return pids !== null;
+  const ours: FlowProcess[] = [];
+  for (const pid of pids) {
+    const line = await new Promise<string>((resolve) => { execFile('ps', ['-o', 'ppid=,pgid=', '-p', String(pid)], (_error, stdout) => resolve(stdout)); });
+    const [parent, group] = line.trim().split(/\s+/).map(Number);
+    const startedAtProcess = await processStartedAt(pid);
+    if (group !== pid || (parent !== 1 && parent !== process.pid) || startedAtProcess === null) continue;
+    if (Date.parse(startedAtProcess) >= Date.parse(since) - START_TOLERANCE_MS) ours.push({ pid, startedAtProcess });
+  }
+  if (ours.length !== 1 || !await closeFlowProcess(ours[0]!, true)) return false;
+  return (await copyProcesses(copy))?.length === 0;
 }

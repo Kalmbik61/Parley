@@ -212,6 +212,7 @@ describe('предложение', () => {
     await recordFlowAttempt(db, system(), parse, 'lose');
     await submitFlow(db, agent(parse), submission(taskId, parse, { output: content() }));
     expect(readFlowProposal(db, taskId)).toMatchObject({ state: 'ready', reason: null });
+    // Процесс не закрылся: предложение годно, но остановить его может только человек.
     await recordFlowAttempt(db, system(), parse, 'lose');
     expect(readFlowProposal(db, taskId)).toMatchObject({ state: 'ready', reason: 'unknown', action: 'stop-process' });
     await recordFlowAttempt(db, system(), parse, 'die');

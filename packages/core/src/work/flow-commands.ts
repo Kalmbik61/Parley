@@ -629,13 +629,14 @@ export async function settleFlowStep(db: DatabaseSync, command: TaskCommand, key
   });
 }
 
-/** Последний записанный процесс попытки; `lost` — запуск начали, а процесс не записали. */
-export function readFlowProcess(db: DatabaseSync, attempt: Pick<FlowAttempt, 'id' | 'projectId'>): { process: FlowProcess | null; lost: boolean } {
-  const rows = sql(db, `SELECT state, attempts, receipt_json FROM task_outbox WHERE project_id = ? AND target LIKE ?
+/** Последний записанный процесс попытки; `lost` — запуск начали, а процесс не записали: когда появился его шаг. */
+export function readFlowProcess(db: DatabaseSync, attempt: Pick<FlowAttempt, 'id' | 'projectId'>): { process: FlowProcess | null; lost: string | null } {
+  const rows = sql(db, `SELECT state, attempts, receipt_json, created_at FROM task_outbox WHERE project_id = ? AND target LIKE ?
     AND json_extract(payload_json, '$.attemptId') = ? AND json_extract(payload_json, '$.kind') IN (SELECT value FROM json_each(?)) ORDER BY rowid`)
     .all(attempt.projectId, `${FLOW_TARGET}%`, attempt.id, JSON.stringify(PROCESS_KINDS));
   const receipts = rows.flatMap((row) => (row['receipt_json'] === null ? [] : [JSON.parse(String(row['receipt_json'])) as FlowProcess]));
-  return { process: receipts.at(-1) ?? null, lost: rows.some((row) => row['state'] === 'pending' && Number(row['attempts']) > 0 && row['receipt_json'] === null) };
+  const lost = rows.find((row) => row['state'] === 'pending' && Number(row['attempts']) > 0 && row['receipt_json'] === null);
+  return { process: receipts.at(-1) ?? null, lost: lost === undefined ? null : String(lost['created_at']) };
 }
 
 const stepKey = (attemptId: string, kind: 'remind' | 'capture', number: number): string => `${attemptId}:${kind}:${number}`;
