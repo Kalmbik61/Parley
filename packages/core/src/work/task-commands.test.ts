@@ -10,11 +10,14 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WORK_DB_FILE, closeWorkDb, workDb } from './db.js';
 import { resetProjectContextCache } from './project-context.js';
+import { addSession, transitionSession } from './map.js';
+import { createWork, updateMap } from './store.js';
 import {
-  acceptTaskSuggestion, createTask, orderTask, removeTask, runTaskCommand, transferTask, updateTask, type TaskCommand, type TaskFields,
+  acceptTaskSuggestion, createTask, orderTask, releaseTask, removeTask, runTaskCommand, takeTask, transferTask, updateTask,
+  type TaskCommand, type TaskFields, type TaskOwner,
 } from './task-commands.js';
 import type { Task } from './task-model.js';
-import { openTaskProject, readTask, readTaskList, type TaskProject } from './task-store.js';
+import { openTaskProject, readOpenRun, readTask, readTaskList, type TaskProject } from './task-store.js';
 
 const { DatabaseSync: Database } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 
@@ -45,7 +48,7 @@ const titles = (of = project): string[] => list(of).tasks.map((task) => task.tit
 const events = (of = project) => a.prepare('SELECT seq, actor, kind, task_id, from_column, to_column, data_json FROM task_events WHERE project_id = ? ORDER BY seq')
   .all(of.id).map((row) => ({ ...row, data_json: row['data_json'] === null ? null : JSON.parse(String(row['data_json'])) as unknown }));
 /** Всё, что могла тронуть команда. */
-const dump = (): unknown => ['task_projects', 'task_numbers', 'tasks', 'task_columns', 'task_suggestions', 'task_events', 'task_commands', 'task_outbox']
+const dump = (): unknown => ['task_projects', 'task_numbers', 'tasks', 'task_columns', 'task_suggestions', 'task_events', 'task_commands', 'task_outbox', 'task_runs']
   .map((table) => a.prepare(`SELECT * FROM ${table}`).all());
 const code = (value: string, projectPath?: string) => ({ code: value, ...(projectPath === undefined ? {} : { projectPath }) });
 const suggest = (id: string, title: string, status = 'pending'): void => {
@@ -356,5 +359,101 @@ describe('принятие предложения', () => {
     await expect(acceptTaskSuggestion(a, command(), 'sg-04')).rejects.toMatchObject(code('task-conflict'));
     await expect(acceptTaskSuggestion(a, command(), 'sg-05')).rejects.toMatchObject(code('task-not-found'));
     expect(list().tasks).toHaveLength(2);
+  });
+});
+
+describe('резерв', () => {
+  /** Работа с двумя живыми сессиями. */
+  const owners = async (projectPath = project.path): Promise<[TaskOwner, TaskOwner]> => {
+    const { work } = await createWork(projectPath, { title: 'Work' });
+    await updateMap(projectPath, work.id, (map) => {
+      for (const label of ['One', 'Two']) transitionSession(map, addSession(map, { provider: 'claude', label, task: '' }).id, 'active');
+    });
+    return [{ projectPath, workId: work.id, sessionId: 's-01' }, { projectPath, workId: work.id, sessionId: 's-02' }];
+  };
+  const ref = (owner: TaskOwner): string => `${owner.workId}/${'sessionId' in owner ? owner.sessionId : owner.roomId}`;
+  const runs = () => a.prepare('SELECT owner, generation, round, released_at IS NULL AS open FROM task_runs ORDER BY generation').all();
+
+  it('из двух одновременных взятий проходит одно, второй видит владельца', async () => {
+    const [one, two] = await owners();
+    await create('Above');
+    const task = await create('Card');
+    const results = await Promise.allSettled([
+      takeTask(a, command({ actor: ref(one) }), task.id, one), takeTask(b, command({ actor: ref(two) }), task.id, two),
+    ]);
+
+    const won = results.find((result) => result.status === 'fulfilled')!;
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(results.find((result) => result.status === 'rejected')).toMatchObject({ reason: { code: 'task-conflict', owner: won.value.run.owner } });
+    expect(won.value).toMatchObject({
+      task: { column: 'in-progress', version: 2 }, run: { taskId: task.id, kind: 'session', workProjectPath: project.path, generation: 1, round: 1, state: 'working' },
+    });
+    expect(readOpenRun(a, task.id)).toEqual(won.value.run);
+    expect(runs()).toHaveLength(1);
+    expect(events().at(-1)).toMatchObject({ actor: won.value.run.owner, kind: 'assigned', from_column: 'backlog', to_column: 'in-progress', data_json: { taken: won.value.run.owner } });
+    expect(list().orderVersions).toMatchObject({ backlog: 3, 'in-progress': 1 });
+  });
+
+  it('повтор своего вызова возвращает то же назначение; занятую карточку не удалить и не перенести', async () => {
+    const [one] = await owners();
+    const other = await open(folder('two'));
+    const task = await create('Card');
+    const taken = await takeTask(a, command(), task.id, one);
+    const before = list();
+    expect(await takeTask(b, command({ actor: ref(one) }), task.id, one)).toEqual(taken);
+    expect(list()).toEqual(before);
+
+    await expect(removeTask(a, command(), see(taken.task))).rejects.toMatchObject(code('task-conflict'));
+    await expect(transferTask(a, command(), see(taken.task), { projectId: other.id, generation: 1 })).rejects.toMatchObject(code('task-conflict'));
+    expect(list()).toEqual(before);
+  });
+
+  it('очередь без сессии уже занимает карточку, и второй открытый резерв не пускает сама база', async () => {
+    const [one] = await owners();
+    const task = await create('Card');
+    const queue = (generation: number) => a.prepare(`INSERT INTO task_runs (id, project_id, task_id, kind, initiator, round, generation, state, created_at)
+      VALUES (?, ?, ?, 'session', 'system', 1, ?, 'queued', '')`).run(`run-${generation}`, project.id, task.id, generation);
+    queue(1);
+    await expect(takeTask(a, command(), task.id, one)).rejects.toMatchObject(code('task-conflict'));
+    expect(() => queue(2)).toThrow('UNIQUE');
+    expect(runs()).toHaveLength(1);
+  });
+
+  it('поздний ответ прежнего назначения не снимает новое, даже если владелец тот же', async () => {
+    const [one] = await owners();
+    const task = await create('Card');
+    const first = (await takeTask(a, command(), task.id, one)).run;
+    const released = await releaseTask(a, command({ actor: 'system' }), first);
+    expect(released.task).toMatchObject({ column: 'backlog', version: 3 });
+    expect(events().at(-1)).toMatchObject({ actor: 'system', kind: 'column', from_column: 'in-progress', to_column: 'backlog', data_json: { released: ref(one) } });
+
+    const second = (await takeTask(a, command(), task.id, one)).run;
+    expect(second.generation).toBe(2);
+    const before = dump();
+    await expect(releaseTask(b, command({ actor: 'system' }), first)).rejects.toMatchObject(code('task-conflict'));
+    await expect(releaseTask(b, command({ actor: 'system' }), { ...second, generation: 1 })).rejects.toMatchObject(code('task-conflict'));
+    expect(dump()).toEqual(before);
+    expect(runs()).toEqual([{ owner: ref(one), generation: 1, round: 1, open: 0 }, { owner: ref(one), generation: 2, round: 1, open: 1 }]);
+  });
+
+  it('сессия, закрытая пока взятие ждало замок, чужая сессия, закрытая карточка и неизвестный адресат получают отказ', async () => {
+    const [one, two] = await owners();
+    const task = await create('Card');
+    const done = await create('Done');
+    a.prepare("UPDATE tasks SET board_column = 'done' WHERE id = ?").run(done.id);
+    await expect(takeTask(a, command({ actor: ref(two) }), task.id, one)).rejects.toMatchObject(code('task-forbidden'));
+    await expect(takeTask(a, command(), done.id, one)).rejects.toMatchObject(code('task-conflict'));
+    await expect(takeTask(a, command(), task.id, { ...one, sessionId: 's-09' })).rejects.toMatchObject(code('task-conflict'));
+    await expect(takeTask(a, command(), task.id, { projectPath: one.projectPath, workId: one.workId, roomId: 'r-01' })).rejects.toMatchObject(code('task-conflict'));
+    await expect(takeTask(a, command(), task.id, { ...one, workId: 'w-9999' })).rejects.toMatchObject(code('task-conflict'));
+
+    b.exec('BEGIN IMMEDIATE');
+    const refused = expect(takeTask(a, command(), task.id, one)).rejects.toMatchObject(code('task-conflict'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    b.prepare("UPDATE entries SET json = json_set(json, '$.lifecycle', 'closed') WHERE work_id = ? AND kind = 'session' AND key = 's-01'").run(one.workId);
+    b.prepare('UPDATE works SET version = version + 1 WHERE id = ?').run(one.workId);
+    b.exec('COMMIT');
+    await refused;
+    expect(runs()).toEqual([]);
   });
 });

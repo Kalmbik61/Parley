@@ -74,7 +74,7 @@ describe('workDb', () => {
 
   it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(33);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(34);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -1102,7 +1102,7 @@ it('шаг 31 ставит признак общего браузера живы
   } finally { db.close(); fresh.close(); }
 });
 
-it('шаг 33 с версии 31 и 32: таблицы задач совпадают с новой базой, проекты остаются в файлах, повтор шага безопасен', () => {
+it('шаги 33 и 34 с версии 31 и 32: таблицы задач совпадают с новой базой, проекты остаются в файлах, повтор шагов безопасен', () => {
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
   const schema = (db: InstanceType<typeof DatabaseSync>) => db.prepare("SELECT name, sql FROM sqlite_master WHERE name LIKE 'task%' ORDER BY name").all();
   const fresh = new DatabaseSync(':memory:');

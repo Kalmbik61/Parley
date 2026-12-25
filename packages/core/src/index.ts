@@ -1213,10 +1213,12 @@ export type { ShareLink, LinkTarget, LinkPerson, LinkRights, LinkMessage, LinkMe
 export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissionProof, GuestAuthor, GuestMessageInput, GuestMessage, GuestQueueState, GuestAttachment, GuestResult } from './work/guest-store.js';
 export { appendTaskEvent, bindTaskNumber, ensureTaskProject, taskJournalGaps, taskProjectPath } from './work/task-events.js';
 export type { TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
-export { TaskStoreError, knownTaskProject, openTaskProject, readTask, readTaskList, readTaskProject } from './work/task-store.js';
-export type { TaskList, TaskProject, TaskStoreErrorCode } from './work/task-store.js';
-export { TASK_HUMAN, acceptTaskSuggestion, createTask, orderTask, removeTask, runTaskCommand, transferTask, updateTask } from './work/task-commands.js';
-export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskPatch, TaskResult, TaskSuggestionResult } from './work/task-commands.js';
+export { TaskStoreError, knownTaskProject, openTaskProject, readOpenRun, readTask, readTaskByNumber, readTaskList, readTaskProject } from './work/task-store.js';
+export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/task-store.js';
+export {
+  TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, orderTask, releaseTask, removeTask, runTaskCommand, takeTask, transferTask, updateTask,
+} from './work/task-commands.js';
+export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskOwner, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
 export { TASK_PRIORITIES, newTask } from './work/task-model.js';
 export type { NewTaskInput, Task, TaskCloseKind, TaskColumn, TaskPriority } from './work/task-model.js';
 export { TASK_POSITION_GAP, decideTaskMove, placeTask } from './work/task-move.js';

@@ -571,6 +571,23 @@ CREATE TABLE IF NOT EXISTS task_outbox (
   PRIMARY KEY (project_id, effect_key));
 `;
 
+/**
+ * Назначения задач (спецификация 2026-12-25, §4). Строка без `released_at` — единственный владелец карточки, в том числе
+ * в очереди: второго не пускает частичный уникальный индекс. `generation` растёт с каждым назначением задачи и отличает
+ * ответ прежнего исполнителя. `owner` — `w-NN/s-NN` или `w-NN/r-NN` в работе проекта `work_project_path`; пусто, пока
+ * сессии ещё нет.
+ */
+const SCHEMA_TASK_RUNS = `
+CREATE TABLE IF NOT EXISTS task_runs (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+  kind TEXT NOT NULL, initiator TEXT NOT NULL, work_project_path TEXT, owner TEXT,
+  round INTEGER NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL,
+  created_at TEXT NOT NULL, released_at TEXT,
+  UNIQUE (task_id, generation),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id));
+CREATE UNIQUE INDEX IF NOT EXISTS task_runs_open ON task_runs (task_id) WHERE released_at IS NULL;
+`;
+
 export const MIGRATIONS: readonly MigrationStep[] = [
   // 1: основа (`works`, `entries`).
   { version: 1, up: (db) => db.exec(SCHEMA_BASE) },
@@ -747,6 +764,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
     }
     db.exec(SCHEMA_TASK_STORE);
   } },
+  // 34: назначения задач с единственным открытым резервом на карточку (этап 5, задача 5.3г.1).
+  { version: 34, up: (db) => db.exec(SCHEMA_TASK_RUNS) },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
