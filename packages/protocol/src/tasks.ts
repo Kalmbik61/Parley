@@ -124,6 +124,10 @@ export const taskColumnLimits = z.strictObject({ backlog: taskColumnLimit, 'in-p
 /** Виды в порядке создания и лимиты всех колонок: так отвечают и чтение, и каждая правка. */
 export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.array(taskView).max(100), limits: taskColumnLimits });
 export const tasksChanged = z.strictObject({ projectId: id, seq });
+export const goalAssessment = z.enum(['reached', 'not-reached']);
+export const taskGoal = z.strictObject({ id, name: z.string().max(256), result: z.string().max(4096), startDate: iso, dueDate: iso, assessment: goalAssessment.nullable(), version });
+/** Все цели проекта: так отвечают и чтение, и каждая правка. */
+export const taskGoalsResult = z.strictObject({ projectId: id, seq, goals: z.array(taskGoal).max(500) });
 
 const dueDate = z.iso.date();
 const sortable = {
@@ -229,6 +233,14 @@ export const taskMethodSchemas = {
   'tasks.view.remove': z.strictObject({ ...command, viewId: id, version }),
   /** `previous` — лимит, который показан человеку: его успели сменить — `task-conflict`. */
   'tasks.column.limit': z.strictObject({ ...command, column: backlogState, limit: taskColumnLimit, previous: taskColumnLimit }),
+  'tasks.goals': z.strictObject({ projectId: id }),
+  /** `dueDate` — позже сегодняшнего дня проекта. */
+  'tasks.goal.create': z.strictObject({ ...command, name: title, result: z.string().max(4096), dueDate: z.iso.date() }),
+  'tasks.goal.update': z.strictObject({
+    ...command, goalId: id, version, name: title.optional(), result: z.string().max(4096).optional(), dueDate: z.iso.date().optional(),
+    assessment: goalAssessment.nullable().optional(),
+  }).refine(value => [value.name, value.result, value.dueDate, value.assessment].some(field => field !== undefined)),
+  'tasks.goal.remove': z.strictObject({ ...command, goalId: id, version }),
 };
 export type TaskMethodName = keyof typeof taskMethodSchemas;
 export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
@@ -265,6 +277,10 @@ export interface TaskMethodResults {
   'tasks.view.update': z.infer<typeof taskViewsResult>;
   'tasks.view.remove': z.infer<typeof taskViewsResult>;
   'tasks.column.limit': z.infer<typeof taskViewsResult>;
+  'tasks.goals': z.infer<typeof taskGoalsResult>;
+  'tasks.goal.create': z.infer<typeof taskGoalsResult>;
+  'tasks.goal.update': z.infer<typeof taskGoalsResult>;
+  'tasks.goal.remove': z.infer<typeof taskGoalsResult>;
   /** Задача в целевом проекте. */
   'tasks.transfer': z.infer<typeof taskGetResult>;
 }
