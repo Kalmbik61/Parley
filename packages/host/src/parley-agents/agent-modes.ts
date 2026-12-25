@@ -1,4 +1,4 @@
-import { assertRoleDelivery, ownCopyBlock, ownCopyKind, ownCopyMinVersion, OwnLoginError, ownProviderHost, ownSandboxAdapter, readClaudeToken, RoleChoiceError } from '@parley/core';
+import { assertRoleDelivery, ownCopyKind, ownCopyMinVersion, OwnLoginError, ownProviderHost, ownRunBlock, ownCopyShapeProblem, ownSandboxAdapter, readClaudeToken, RoleChoiceError } from '@parley/core';
 import type { OwnCliAdapter, OwnCopyBlock, OwnLoginProblem, OwnProjectFileError, ProviderEntry, ResolvedRoleChoice } from '@parley/core';
 import type { AppLocale } from '@parley/core/i18n';
 
@@ -81,7 +81,7 @@ export function ownCopyBlockText(entry: ProviderEntry, block: OwnCopyBlock): Hos
     case 'address':
       return hostText('agentOwnAddress', { provider: entry.label });
     case 'version-unknown':
-      return hostText('agentOwnVersionUnknown', { provider: entry.label, command: entry.runner.command });
+      return hostText('agentOwnVersionUnknown', { provider: entry.label });
     case 'version-old':
       return hostText('agentOwnVersionOld', { provider: entry.label, version: ownCopyMinVersion(entry) ?? '' });
   }
@@ -97,11 +97,6 @@ export function ownSandboxText(problem: OwnSandboxProblem): HostText {
   return hostText(SANDBOX_TEXT[problem.kind]);
 }
 
-/** Отказ режима `own`, который зависит только от записи провайдера, а не от готовности и версии CLI, или `null`. */
-function ownFixedBlock(entry: ProviderEntry): OwnCopyBlock | null {
-  const block = ownCopyBlock(entry, null);
-  return block === 'unsupported' || block === 'custom-command' || block === 'address' ? block : null;
-}
 
 const LOGIN_TEXT = {
   missing: 'agentOwnLoginMissing', unsafe: 'agentOwnLoginUnsafe', unsupported: 'agentOwnLoginUnsupported', expired: 'agentOwnLoginExpired',
@@ -144,7 +139,7 @@ export interface OwnProviderCheck extends OwnLoginContext {
  */
 export async function assertOwnProvider(entry: ProviderEntry, check: OwnProviderCheck): Promise<void> {
   const lookup = check.lookup ?? defaultLookup;
-  const fixed = ownFixedBlock(entry);
+  const fixed = ownCopyShapeProblem(entry);
   if (fixed !== null) throw new HostError('bad_request', ownCopyBlockText(entry, fixed));
   const host = ownCopyKind(entry) === 'address' ? ownProviderHost(entry) : null;
   if (host !== null && (await lookup(host)).some(({ address }) => isBlockedAddress(address))) {
@@ -163,25 +158,26 @@ export async function assertOwnProvider(entry: ProviderEntry, check: OwnProvider
 
 /**
  * Режим `own` (задача 11.2 плана agents v2): сначала допуск провайдера, который не зависит от готовности (`unsupported`,
- * `custom-command`, `address`), затем обычная готовность и доставка роли (как у `session`), затем версия CLI, затем общая
- * песочница (12.10) — у тех, кто под ней идёт. Claude по подписке зависит от неё только с подключённым токеном (12.11).
+ * `custom-command`, `address`), затем обычная готовность и доставка роли (как у `session`), затем общая песочница (12.10) —
+ * у тех, кто под ней идёт. Claude по подписке идёт под ней только с подключённым токеном (12.11); без него граница —
+ * настройки самого CLI, и тут нужна проверенная версия (`ownRunBlock`).
  */
 async function ownModeStatus(entry: ProviderEntry, session: AgentModeStatus, version: string | null, deps: AgentModeCheckDeps): Promise<AgentModeStatus> {
   const { locale } = deps;
-  const fixed = ownFixedBlock(entry);
+  const fixed = ownCopyShapeProblem(entry);
   if (fixed !== null) return { ok: false, reason: ownCopyBlockText(entry, fixed).in(locale) };
   if (!session.ok) return session;
-  const block = ownCopyBlock(entry, version);
-  if (block !== null) return { ok: false, reason: ownCopyBlockText(entry, block).in(locale) };
   // Нечитаемое хранилище формы не роняет: последнее слово за запуском.
   const shared = ownCopyKind(entry) !== 'subscription' || await readClaudeToken().catch(() => null) !== null;
+  const block = ownRunBlock(entry, version, shared);
+  if (block !== null) return { ok: false, reason: ownCopyBlockText(entry, block).in(locale) };
   const problem = shared ? await deps.sandbox() : null;
   return problem === null ? { ok: true } : { ok: false, reason: ownSandboxText(problem).in(locale) };
 }
 
-/** `reads`: запись, готовность, версия (`agentRunReason`), затем песочница у тех, кто читает из неё; вход человека проверяет запуск. */
-async function readsModeStatus(entry: ProviderEntry, notReady: string | null, version: string | null, deps: AgentModeCheckDeps): Promise<AgentModeStatus> {
-  const reason = agentRunReason(entry, notReady, version);
+/** `reads`: запись и готовность (`agentRunReason`), затем песочница у тех, кто читает из неё; вход человека проверяет запуск. */
+async function readsModeStatus(entry: ProviderEntry, notReady: string | null, deps: AgentModeCheckDeps): Promise<AgentModeStatus> {
+  const reason = agentRunReason(entry, notReady);
   if (reason !== null) return { ok: false, reason };
   const problem = ownCopyKind(entry) === 'shared' ? await deps.sandbox() : null;
   return problem === null ? { ok: true } : { ok: false, reason: ownSandboxText(problem).in(deps.locale) };
@@ -194,7 +190,7 @@ export async function agentModesFor(entry: ProviderEntry, deps: AgentModeCheckDe
   let asked: Promise<OwnSandboxProblem | null> | undefined;
   const once: AgentModeCheckDeps = { ...deps, sandbox: () => (asked ??= deps.sandbox()) };
   const [reads, session] = await Promise.all([
-    readsModeStatus(entry, notReady, version, once),
+    readsModeStatus(entry, notReady, once),
     sessionModeStatus(entry, notReady, deps.locale),
   ]);
   return { reads, session, own: await ownModeStatus(entry, session, version, once) };

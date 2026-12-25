@@ -19,6 +19,7 @@ import { useUiStore } from '../store/ui.js';
 import { AGENT_DESCRIPTION_MAX, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_NAME_MAX, draftProblem, type AgentInitialDraft, type AgentProblem } from './agent-draft.js';
 import { TryPanel } from './TryPanel.js';
 import { AGENT_COLOR_VARS } from './AgentAvatar.js';
+import { ModelField } from './ModelField.js';
 import { OneTurnNote } from './OneTurnNote.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { okProviders, providerForMode } from './provider-for-mode.js';
@@ -108,7 +109,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
         if (current !== generation.current) return;
         if (result.agent === null) { setGone(true); return; }
         const { agent } = result;
-        setDraft(normalize({ stem: agent.stem, name: agent.name, description: agent.description, tools: agent.tools, instructions: agent.instructions, mode: agent.mode, color: agent.color, provider: agent.provider }));
+        setDraft(normalize({ stem: agent.stem, name: agent.name, description: agent.description, tools: agent.tools, instructions: agent.instructions, mode: agent.mode, color: agent.color, provider: agent.provider, model: agent.model }));
         setSavedName(agent.name);
         setLoaded(true);
       }).catch((err: unknown) => {
@@ -146,6 +147,8 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
     mode: draft.mode!,
     color: draft.color!,
     ...(draft.provider !== undefined && draft.provider !== '' ? { provider: draft.provider } : {}),
+    // Модель принадлежит своему провайдеру: подставленный вместо неготового её не получает.
+    ...(draft.model !== undefined && draft.model !== '' && (wantedProvider.current ?? draft.provider) === draft.provider ? { model: draft.model } : {}),
   };
 
   /** Сохранение: новый агент — `agents.create`, правка — `agents.save`, предложение — `agents.acceptProposal`. */
@@ -327,7 +330,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
               ) : (
                 <>
                   {okForMode.length > 0 ? (
-                    <Select {...(draft.provider !== undefined ? { value: draft.provider } : {})} onValueChange={(provider) => { wantedProvider.current = provider; patch({ provider }); }} disabled={locked}>
+                    <Select {...(draft.provider !== undefined ? { value: draft.provider } : {})} onValueChange={(provider) => { wantedProvider.current = provider; patch({ provider, ...(provider === draft.provider ? {} : { model: undefined }) }); }} disabled={locked}>
                       <SelectTrigger aria-label={F.runsOn}>
                         <SelectValue placeholder={F.providerDefault} />
                       </SelectTrigger>
@@ -341,6 +344,8 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
                     <p className="text-xs text-muted-foreground">{F.noProvider}</p>
                   )}
                   {draft.mode === 'own' && <OneTurnNote provider={draft.provider} />}
+                  <ModelField value={draft.model ?? null} provider={providers.find(row => row.id === draft.provider)} disabled={locked}
+                    onChange={(model) => { wantedProvider.current = draft.provider; patch({ model: model ?? undefined }); }} />
                   {unreadyForMode.length > 0 && (
                     <div className="space-y-1 text-xs text-muted-foreground">
                       {unreadyForMode.map((provider) => {
@@ -370,6 +375,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
               bridge={bridge}
               draft={{ name: fields.name, instructions: fields.instructions, tools: fields.tools }}
               provider={fields.provider}
+              model={fields.model}
               locked={locked}
               valid={draftProblem({ ...fields, description: '' }) === null}
               onOpenRun={onOpenTryRun}

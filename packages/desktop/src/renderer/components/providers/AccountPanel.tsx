@@ -53,7 +53,7 @@ export function AccountPanel({ provider, onSaved, onDeleted }: AccountPanelProps
   const signedIn = account?.signedIn ?? null;
   const signingIn = account?.signingIn === true;
   const showTerminal = provider !== null && (runs > 0 || signingIn);
-  // CLI старше минимума или его нет (`needs: 'cli'`, спека подписок 10): состояние входа не узнать и войти нечем — вместо
+  // CLI нет (`needs: 'cli'`, спека подписок 10): состояние входа не узнать и войти нечем — вместо
   // «Checking…» и кнопки Sign in форма называет требование.
   const cliProblem = provider !== null && provider.needs === 'cli' ? S.accounts.needsCli(provider.label) : null;
 

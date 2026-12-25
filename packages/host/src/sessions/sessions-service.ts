@@ -120,7 +120,7 @@ import {
   isOwnSession,
   isGuestSession,
   claudeTokenAdapter,
-  ownCopyBlock,
+  ownRunBlock,
   ownCopyKind,
   ownCopyEnv,
   OwnLoginError,
@@ -1562,12 +1562,12 @@ export function createSessionsService(
 
       // Общая песочница (задачи 12.4, 12.5): у записи провайдера есть адаптер — запуск только под ней и только при готовом
       // допуске; без адаптера — путь этапа 11 побайтно. Непригодная запись (подмена команды, адрес) отказывает раньше.
-      if (isOwnSession(session)) {
-        const block = ownCopyBlock(entry, await providerVersionOf(session.provider));
-        if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
-      }
       // Claude по подписке: токен агентов подключён — общий путь, нет — путь этапа 11 (12.11). Прочим сессиям токен не читается.
       const claudeToken = isOwnSession(session) && ownCopyKind(entry) === 'subscription' && await readClaudeToken() !== null;
+      if (isOwnSession(session)) {
+        const block = ownRunBlock(entry, await providerVersionOf(session.provider), claudeToken);
+        if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
+      }
       const sandboxAdapter = isOwnSession(session) ? ownSandboxAdapter(entry, feed.ownSandbox?.adapters, claudeToken) : undefined;
       if (sandboxAdapter !== undefined) {
         const problem = await ownSandboxProblem(feed.ownSandbox?.gate ?? OWN_SANDBOX_DEFAULT_GATE);
@@ -2059,7 +2059,7 @@ export function createSessionsService(
       // Сессия `own`: допуск ещё раз на этом CLI (его могли обновить или откатить после создания) и окружение — список
       // разрешённых переменных хоста, переменные запуска и git без чужой настройки (`ownCopyEnv`), а не наследство хоста.
       if (isOwnSession(session)) {
-        const block = ownCopyBlock(entry, await providerVersionOf(session.provider));
+        const block = ownRunBlock(entry, await providerVersionOf(session.provider), sandboxAdapter !== undefined);
         if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
         // Claude с адресом: поверх — адрес и ключ провайдера (12.5); окружение хоста в них не участвует.
         env = ownCopyEnv(process.env, ownCopyKind(entry) === 'address'
@@ -2710,7 +2710,7 @@ export function createSessionsService(
     const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
     if (!entry) throw new HostError('bad_request', hostText('unknownProvider', { provider, lookup: 'get_map {field: "providers"}' }));
     // Сессия доски для агента `own` (задача 11.2 плана agents v2): только в отдельной копии и только на допущенном провайдере
-    // (`ownCopyBlock`: id, встроенные команда и аргументы, версия CLI). Копию доска даёт только такому агенту. Всё — до карты.
+    // (`ownRunBlock`: id, встроенные команда и аргументы). Копию доска даёт только такому агенту. Всё — до карты.
     const agentFile = board && role?.source === 'parley' ? await readParleyAgent(role.name) : null;
     const ownAgent = agentFile?.status === 'valid' && agentFile.agent.mode === 'own';
     if (input.scheduledAgent !== undefined) {
@@ -2724,7 +2724,8 @@ export function createSessionsService(
     if (board && input.workspace !== undefined && (!ownAgent || input.workspace?.kind !== 'clone')) throw new HostError('bad_request', hostText('engineAssignWorkspace'));
     if (ownAgent) {
       if (!input.workspace) throw new HostError('bad_request', hostText('ownNeedsCopy'));
-      const block = ownCopyBlock(entry, await providerVersionOf(provider));
+      const agentToken = ownCopyKind(entry) === 'subscription' && await readClaudeToken() !== null;
+      const block = ownRunBlock(entry, await providerVersionOf(provider), agentToken);
       if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
     }
     if (kimiPermissionMode !== undefined && (provider !== 'kimi' || entry.runner.mcpConfig !== 'kimi-native' || !isKimiPermissionMode(kimiPermissionMode) || input.requestedBy !== undefined)) {
@@ -2736,7 +2737,7 @@ export function createSessionsService(
     await timer.step('role', async () => {
       await prepareSessionRole(projectPath, entry, { roleId: roleId(role), provider, mode: 'create' }, feed.roleCatalog ? await feed.roleCatalog(projectPath) : undefined);
     });
-    const resolved = await timer.step('model', () => resolveModelChoice(provider, input.model ?? undefined, input.effort ?? undefined));
+    const resolved = await timer.step('model', () => resolveModelChoice(provider, input.model ?? undefined, input.effort ?? undefined, { anyModel: board }));
     // `exactOptionalPropertyTypes`: явный `undefined` ключом в `LaunchChoice` не проходит.
     const choice: LaunchChoice = {
       ...(board ? { by: 'board' } : input.requestedBy === undefined ? {} : { by: input.requestedBy }),

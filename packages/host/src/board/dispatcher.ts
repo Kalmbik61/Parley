@@ -132,6 +132,8 @@ export interface BoardDispatcherDeps {
   readMap(workProjectPath: string, workId: string): Promise<WorkMap>;
   limits(): Promise<ResourceLimits>;
   roleTitle(workProjectPath: string, role: string): Promise<string | null>;
+  /** Модель агента роли `parley:*` для провайдера, когда своей у запуска нет; `null` — по умолчанию провайдера. */
+  runModel?(role: string, provider: string, choice: string | null): Promise<string | null>;
   /** Имя агента Parley по `stem` для отказа второму Run; нет — в тексте остаётся `stem`. */
   agentName?(stem: string): string | null;
   /** Этап 2: `RecipeStarter.start` — тот же экземпляр, что у `/agent/recipes`. */
@@ -1001,7 +1003,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const timer = scheduleId == null ? null : deps.rules?.schedules.get(scheduleId);
     if (!timer || timer.kind !== 'timer' || timer.state !== 'active' || !(Date.parse(timer.expiresAt) > now())
       || timer.workId !== input.workId || timer.projectPath !== input.workProjectPath
-      || timer.provider !== input.provider || timer.model !== input.model
+      // Пустая модель записи при своей модели расписания — вендор без выбора модели: это та же работа.
+      || timer.provider !== input.provider || (timer.model !== null && input.model !== null && timer.model !== input.model)
       || target.kind !== 'role' || target.role !== `parley:${timer.agent}`) return null;
     // Как в dispatchAgentCard и при записи backlog: заголовок из первой строки, переводы строк в теле — LF.
     if (card?.title !== timer.task.split(/[\r\n]/, 1)[0]!.slice(0, 120).trim()
@@ -1062,7 +1065,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     return timer.sessionAccess === 'full' && session?.scheduledAgent === true && session.lifecycle !== 'closed'
       && matchesScheduledSession(current, session) && session.task === cardStartText(current, fresh, timer)
       && (profile === undefined || (timer.agent === profile.agent && timer.agentHash === profile.agentHash
-        && timer.provider === profile.provider && timer.model === profile.model));
+        && timer.provider === profile.provider && (timer.model === null || profile.model === null || timer.model === profile.model)));
   }
 
   // ---- старт ----
@@ -1628,7 +1631,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     let prompt = row.prompt;
     if (deps.rules && (row.trigger === 'rule:review' || row.trigger === 'rule:in-progress')) {
       const rule = row.scheduleId && deps.rules.schedules.get(row.scheduleId);
-      if (!rule || rule.projectPath !== row.workProjectPath || rule.model !== row.model || rule.provider !== row.provider
+      if (!rule || rule.projectPath !== row.workProjectPath || (rule.model !== null && row.model !== null && rule.model !== row.model) || rule.provider !== row.provider
         || rule.state !== 'active' || rule.kind !== 'column' || rule.workId !== row.workId
         || 'rule:' + rule.columnKey !== row.trigger || target.kind !== 'role' || target.role !== 'parley:' + rule.agent) {
         write(row.id, { state: 'cancelled', reason: null }, { state: 'waiting' });
@@ -2357,6 +2360,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       if ((trigger === 'rule:review' || trigger === 'rule:in-progress') && store.capturing(input.cardProjectPath, input.cardId)) {
         throw new HostError('conflict', hostText('boardCardBusy'));
       }
+      // «As agent»: запись и сессия получают уже выбранную модель, и история показывает именно её.
+      // У вендора без выбора модели в записи пусто, что бы ни было выбрано.
+      const model = target.kind === 'role' && target.role.startsWith('parley:') && deps.runModel !== undefined
+        ? await deps.runModel(target.role, input.provider, input.model ?? null) : input.model ?? null;
       let prompt = input.prompt ?? '';
       if (trigger === 'schedule') {
         const timer = timerForCard(input, card);
@@ -2376,7 +2383,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       const row = await store.enqueue({
         cardProjectPath: input.cardProjectPath, workProjectPath: input.workProjectPath, cardId: input.cardId, workId: input.workId,
         // Решение 14: у рецепта рабочие копии решают его строки — «Own worktree» записи не действует.
-        trigger, scheduleId: input.scheduleId ?? null, target, provider: input.provider, model: input.model, worktree: target.kind === 'recipe' ? false : input.worktree, prompt,
+        trigger, scheduleId: input.scheduleId ?? null, target, provider: input.provider, model, worktree: target.kind === 'recipe' ? false : input.worktree, prompt,
         state: 'waiting', reason: null, detail: '', startAt: iso(now() + (input.start === 'now' ? 0 : BOARD_START_DELAY_MS)), attempts: 0, retries: 0,
         returnTo: null, returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: null,
         lastSeenAt: null, ackAt: null, doneAt: null,

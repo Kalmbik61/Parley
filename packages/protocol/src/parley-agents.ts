@@ -11,11 +11,13 @@ import type { SessionRef } from './types.js';
 const AGENT_MODES = ['reads', 'session', 'own'] as const;
 const AGENT_COLORS = ['clay', 'olive', 'slate', 'plum', 'ochre', 'teal'] as const;
 const AGENT_PROVIDER_MAX = 64;
+const AGENT_MODEL_MAX = 200;
 
 const stem = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
 const mode = z.enum(AGENT_MODES).optional();
 const color = z.enum(AGENT_COLORS).optional();
 const provider = z.string().min(1).max(AGENT_PROVIDER_MAX).optional();
+const model = z.string().min(1).max(AGENT_MODEL_MAX).optional();
 const activityState = z.enum(['queued', 'running', 'waits', 'done', 'nothing', 'failed', 'cancelled']);
 
 export const scheduleWhenSchema = z.union([
@@ -36,6 +38,7 @@ export const parleyAgentsMethodSchemas = {
     mode,
     color,
     provider,
+    model,
     tools: z.array(z.enum(['files', 'git'])).max(2),
     instructions: z.string().min(1).max(32768),
   }),
@@ -48,6 +51,7 @@ export const parleyAgentsMethodSchemas = {
     mode,
     color,
     provider,
+    model,
     replace: z.boolean(),
   }),
   'agents.delete': z.object({ stem }),
@@ -64,6 +68,7 @@ export const parleyAgentsMethodSchemas = {
       mode,
       color,
       provider,
+      model,
     }).optional(),
   }),
   'agents.dismissProposal': z.object({ id: z.string().min(1) }),
@@ -81,7 +86,7 @@ export const parleyAgentsMethodSchemas = {
         instructions: z.string().min(1).max(32768),
         tools: z.array(z.enum(['files', 'git'])).max(2),
       }),
-      projectPath: z.string().min(1), task: z.string(), provider: z.string().min(1),
+      projectPath: z.string().min(1), task: z.string(), provider: z.string().min(1), model: z.string().min(1).optional(),
     }),
   ]),
   'agents.runScheduleNow': z.strictObject({ id: z.string().min(1) }),
@@ -130,7 +135,8 @@ export interface AgentSummary {
   mode: AgentMode;
   color: AgentColor;
   provider?: string;
-  /** sha256 (hex) текста файла. */
+  model?: string;
+  /** sha256 (hex) текста файла без строки `model`. */
   hash: string;
 }
 

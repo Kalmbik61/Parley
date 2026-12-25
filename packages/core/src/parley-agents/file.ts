@@ -15,6 +15,7 @@ export type AgentMode = (typeof AGENT_MODES)[number];
 export const AGENT_COLORS = ['clay', 'olive', 'slate', 'plum', 'ochre', 'teal'] as const;
 export type AgentColor = (typeof AGENT_COLORS)[number];
 export const AGENT_PROVIDER_MAX = 64;
+export const AGENT_MODEL_MAX = 200;
 export type AgentFileCode =
   | 'invalid-id' | 'missing-frontmatter' | 'invalid-yaml' | 'invalid-schema'
   | 'invalid-utf8' | 'file-too-large' | 'unreadable' | 'discovery-limit';
@@ -29,7 +30,9 @@ export interface ParleyAgent {
   mode: AgentMode;
   color: AgentColor;
   provider?: string;
-  /** sha256 (hex) текста файла. */
+  /** Модель по умолчанию для запусков на том же провайдере; любой id, не только из списка вендора. */
+  model?: string;
+  /** sha256 (hex) текста файла без строки `model`: смена одной модели не ставит расписания на паузу. */
   hash: string;
 }
 export interface AgentFileInput {
@@ -41,6 +44,7 @@ export interface AgentFileInput {
   mode?: AgentMode | undefined;
   color?: AgentColor | undefined;
   provider?: string | undefined;
+  model?: string | undefined;
 }
 export type ParsedAgent =
   | { status: 'valid'; agent: ParleyAgent }
@@ -52,7 +56,7 @@ const hasControl = (value: string): boolean => [...value].some(char => {
   return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
     || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
 });
-const KEYS = ['name', 'description', 'tools', 'mode', 'color', 'provider'];
+const KEYS = ['name', 'description', 'tools', 'mode', 'color', 'provider', 'model'];
 
 /** Имя файла без `.md`, если оно подходит под образец; иначе `null`. */
 function fileStem(file: string): string | null {
@@ -69,9 +73,23 @@ const isColor = (value: unknown): value is AgentColor =>
 /** Провайдер: однострочная строка без управляющих символов, 1–64 знака. */
 const isProvider = (value: unknown): value is string =>
   typeof value === 'string' && !!value.trim() && value.length <= AGENT_PROVIDER_MAX && !hasControl(value);
+/** Значение `--model`: одно слово, не с дефиса (CLI принял бы его за флаг), без управляющих символов. Одно правило на все входы. */
+export const isModelId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= AGENT_MODEL_MAX && /^[^\s-]\S*$/.test(value) && !hasControl(value);
 /** Однострочная строка без управляющих символов, не пустая после обрезки пробелов. */
 const label = (value: unknown, max: number): value is string =>
   typeof value === 'string' && !!value.trim() && value.length <= max && !hasControl(value);
+
+/** Пометка строки `provider`, которую Parley дописал в файл без провайдера ради модели: в хеш она не входит. */
+const ADDED_PROVIDER = '# set by Parley with the model';
+const closingLine = (text: string): RegExpMatchArray | undefined =>
+  [...text.matchAll(/^---[ \t]*\r?$/gm)][text.charCodeAt(0) === 0xfeff ? 0 : 1];
+/** Текст, по которому считается хеш: без строки `model` и без дописанной строки `provider` заголовка. */
+function hashedText(text: string, closing: number): string {
+  return text.slice(0, closing)
+    .replace(/^model[ \t]*:.*\r?\n/m, '')
+    .replace(new RegExp(`^provider:.*${ADDED_PROVIDER}\\r?\\n`, 'm'), '') + text.slice(closing);
+}
 
 /** Детерминированный цвет агента по хешу `stem`. */
 export function agentColor(stem: string): AgentColor {
@@ -95,10 +113,11 @@ export function parseAgentFile(file: string, text: string): ParsedAgent {
   if (data.mode !== undefined && !isMode(data.mode)) return fail('invalid-schema');
   if (data.color !== undefined && !isColor(data.color)) return fail('invalid-schema');
   if (data.provider !== undefined && !isProvider(data.provider)) return fail('invalid-schema');
+  if (data.model !== undefined && !isModelId(data.model)) return fail('invalid-schema');
   const rawTools = data.tools === undefined ? [] : data.tools;
   if (!Array.isArray(rawTools) || !rawTools.every(isToolGroup) || new Set(rawTools).size !== rawTools.length) return fail('invalid-schema');
   // Тело — всё после закрывающей черты заголовка, байт в байт.
-  const closing = [...text.matchAll(/^---[ \t]*\r?$/gm)][text.charCodeAt(0) === 0xfeff ? 0 : 1];
+  const closing = closingLine(text);
   if (!closing || closing.index === undefined) return fail('invalid-yaml');
   const end = closing.index + closing[0].length;
   const instructions = text.slice(end + (text[end] === '\n' ? 1 : 0));
@@ -109,7 +128,9 @@ export function parseAgentFile(file: string, text: string): ParsedAgent {
     stem, id: `parley:${stem}`, name: data.name, description: data.description,
     tools: [...rawTools] as AgentToolGroup[], instructions, mode, color,
     ...(data.provider !== undefined ? { provider: data.provider } : {}),
-    hash: createHash('sha256').update(text).digest('hex'),
+    ...(data.model !== undefined ? { model: data.model } : {}),
+    // Только строки заголовка: тело инструкций хешируется как есть. У файла без `model` хеш прежний.
+    hash: createHash('sha256').update(hashedText(text, closing.index)).digest('hex'),
   } };
 }
 
@@ -126,6 +147,30 @@ export function agentFileText(input: AgentFileInput): string {
     lines.push(`color: ${input.color}`);
   }
   if (input.provider !== undefined) lines.push(`provider: ${quoted(input.provider)}`);
+  if (input.model !== undefined) lines.push(`model: ${quoted(input.model)}`);
   lines.push('---');
   return `${lines.join('\n')}\n${input.instructions}`;
+}
+
+/**
+ * Сохранение, меняющее у файла только модель: прежний текст с новой строкой `model` — хеш и расписания остаются. Сравнивается
+ * смысл, а не байты: порядок и кавычки заголовка, явный цвет по умолчанию и переводы строк файла, написанного вручную, не
+ * переписываются. `null` — изменилось что-то ещё (или текст не поправить построчно): файл пишется заново.
+ */
+export function agentFileUpdate(file: string, before: string, input: AgentFileInput): string | null {
+  const old = parseAgentFile(file, before);
+  const next = parseAgentFile(file, agentFileText(input));
+  if (old.status !== 'valid' || next.status !== 'valid') return null;
+  const meaning = ({ agent }: typeof old): string => JSON.stringify([agent.name.trim(), agent.description.trim(), [...agent.tools].sort(),
+    agent.mode, agent.color, agent.instructions.replace(/\r\n?/g, '\n')]);
+  const { provider, model } = next.agent;
+  if (meaning(old) !== meaning(next) || (old.agent.provider !== undefined && old.agent.provider !== provider)) return null;
+  const closing = closingLine(before)!.index!;
+  const eol = before.includes('\r\n') ? '\r\n' : '\n';
+  let header = before.slice(0, closing).replace(/^model[ \t]*:.*\r?\n/m, '');
+  if (old.agent.provider === undefined && provider !== undefined) header += `provider: ${quoted(provider)} ${ADDED_PROVIDER}${eol}`;
+  if (model !== undefined) header += `model: ${quoted(model)}${eol}`;
+  const text = header + before.slice(closing);
+  const result = parseAgentFile(file, text);
+  return result.status === 'valid' && result.agent.model === model && result.agent.provider === provider ? text : null;
 }

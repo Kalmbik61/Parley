@@ -112,6 +112,9 @@ export function AgentCard({ agent, providerId, scheduleText, activityState, time
           <div className="flex min-w-0 flex-wrap items-center gap-1">
             <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{modeLabel}</span>
             <AgentProvider provider={providerId} />
+            {agent.model !== undefined && agent.provider === providerId && (
+              <span className="max-w-full truncate rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground" title={agent.model} data-agent-model="">{agent.model}</span>
+            )}
           </div>
         </div>
       </div>

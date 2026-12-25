@@ -88,7 +88,7 @@ describe('ProviderCard', () => {
     },
   );
 
-  it('GLM разрешает сохранить ключ до установки CLI и объясняет минимум версии и Coding Plan', async () => {
+  it('GLM разрешает сохранить ключ до установки CLI и называет нужный CLI и Coding Plan', async () => {
     bridge.setHandler('providers.setKey', () => ({ keyHint: '••••1234' }));
     const reload = vi.fn(async () => {});
     render(
@@ -99,7 +99,7 @@ describe('ProviderCard', () => {
       />,
     );
     expect(screen.getByText(/Requires an active GLM Coding Plan/)).toBeTruthy();
-    expect(screen.getByText(/2\.1\.287/)).toBeTruthy();
+    expect(screen.getByText(S.providerCard.glmCli)).toBeTruthy();
     const input = screen.getByLabelText('Z.ai API key') as HTMLInputElement;
     expect(input.type).toBe('password');
     expect(input.disabled).toBe(false);
@@ -593,7 +593,7 @@ describe('ProviderCard — аккаунт подписки (спека подп�
     const { container } = render(
       <ProviderCard provider={account({ signedIn: null }, { needs: 'cli', version: '2.1.302' })} onReload={async () => {}} onRestartHost={() => {}} />,
     );
-    expect(screen.getByText('Claude Code 2 requires Claude Code 2.1.304 or newer')).toBeTruthy();
+    expect(screen.getByText(S.accounts.needsCli('Claude Code 2'))).toBeTruthy();
     expect(container.querySelector('[data-account-needs-cli]')).toBeTruthy();
     expect(screen.queryByText('Checking…')).toBeNull();
     expect(screen.queryByText('Not signed in')).toBeNull();
@@ -890,13 +890,12 @@ describe('ProviderCard: OpenCode (spec 2026-11-12, 4.9, 4.12)', () => {
     expect(document.querySelector('[data-opencode-legacy]')).toBeNull();
   });
 
-  it('1.x found: the legacy message with the version, Install… offered, no sign-in hint', () => {
+  it('1.x found: it may start, the card only warns and offers Install…', () => {
     withInstall();
-    show(oc({ available: false, needs: 'cli', version: '1.19.5' }));
-    expect(document.querySelector('[data-opencode-legacy]')!.textContent).toBe('OpenCode 1.x found (1.19.5); Parley supports 2.x. Install OpenCode 2 and check again.');
+    show(oc({ version: '1.19.5' }));
+    expect(document.querySelector('[data-opencode-legacy]')!.textContent).toBe(S.providerCard.opencode.legacy('1.19.5'));
     expect(document.querySelector('[data-not-installed]')).toBeNull();
     expect(screen.getByRole('button', { name: 'Install…' })).toBeTruthy();
-    expect(document.querySelector('[data-opencode-auth]')).toBeNull();
   });
 
   it.each([

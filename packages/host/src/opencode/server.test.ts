@@ -129,6 +129,13 @@ describe('OpenCode server supervisor (O5)', () => {
     expect(sup.get(ref)).toBeUndefined();
   });
 
+  it('3b. a CLI that rejects a flag: the start fails with its own words, without the password', async () => {
+    const binary = path.join(dir, 'old-opencode');
+    await writeFile(binary, '#!/bin/sh\necho "error: unknown flag --hostname ($OPENCODE_SERVER_PASSWORD)" >&2\nexit 1\n', { mode: 0o755 });
+    await expect(supervisor().start(ref, { ...request(), binary }))
+      .rejects.toThrow(/exited before it was ready \(code 1\): error: unknown flag --hostname \(\*\*\*\)/);
+  });
+
   it('4. a server crash: onExit with a readable reason, its group gone, its record removed', async () => {
     const sup = supervisor();
     const exits: Array<{ ref: SessionRef; reason: string; code: number | null }> = [];

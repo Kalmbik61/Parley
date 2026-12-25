@@ -1,5 +1,5 @@
 /**
- * Форма «Delegate…»: роль или рецепт (этап 2), провайдер, работа, свой worktree. Модель и усилие не спрашиваются — их берёт роль.
+ * Форма «Delegate…»: роль или рецепт (этап 2), провайдер, работа, свой worktree. Модель по умолчанию берёт агент или роль, можно ввести свою; усилие не спрашивается.
  * Рецепт уходит как `{ kind: 'recipe', recipeId }`; форма показывает состав и статусы ролей, а рецепт с неготовой ролью недоступен.
  */
 import { useEffect, useMemo, useState } from 'react';
@@ -13,6 +13,7 @@ import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog.js';
 import { AgentAvatar } from '../parley-agents/AgentAvatar.js';
+import { ModelField } from '../parley-agents/ModelField.js';
 import { OneTurnNote } from '../parley-agents/OneTurnNote.js';
 import { useLayoutStore } from '../layout/store.js';
 import { useWorksStore } from '../store/works.js';
@@ -55,6 +56,7 @@ export function DelegateDialog({ bridge, card, open, onClose, agentsOnly = false
   const [recipeId, setRecipeId] = useState('');
   const [roleId, setRoleId] = useState(DEFAULT_ROLE);
   const [providerId, setProviderId] = useState('');
+  const [model, setModel] = useState<string | null>(null);
   const [worktree, setWorktree] = useState(false);
   const [worktreeAvailable, setWorktreeAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -115,7 +117,7 @@ export function DelegateDialog({ bridge, card, open, onClose, agentsOnly = false
       await beforeDelegate?.(id, version);
       await bridge.call('board.dispatch.delegate', {
         projectPath: card.project.projectPath, workProjectPath: entry.projectPath, cardId: id, workId: entry.map.work.id,
-        target: mode === 'recipe' ? { kind: 'recipe', recipeId } : { kind: 'role', role: agent?.id ?? roleId }, provider, model: null, worktree: mode === 'role' && !ownCopy && worktreeAvailable && worktree,
+        target: mode === 'recipe' ? { kind: 'recipe', recipeId } : { kind: 'role', role: agent?.id ?? roleId }, provider, model: mode === 'role' ? model : null, worktree: mode === 'role' && !ownCopy && worktreeAvailable && worktree,
       });
       if (beforeDelegate === undefined) void useDispatchStore.getState().refresh(bridge, card.project.projectPath);
       onClose();
@@ -182,7 +184,7 @@ export function DelegateDialog({ bridge, card, open, onClose, agentsOnly = false
                   <span className="text-xs font-medium text-muted-foreground">{D.yourAgents}</span>
                   {agents.map(item => (
                     <Button key={item.id} type="button" size="sm" variant={agentId === item.id ? 'default' : 'outline'}
-                      aria-pressed={agentId === item.id} className="justify-start gap-2" onClick={() => { setAgentId(item.id); setProviderId(item.provider ?? ''); }}>
+                      aria-pressed={agentId === item.id} className="justify-start gap-2" onClick={() => { setAgentId(item.id); setProviderId(item.provider ?? ''); setModel(null); }}>
                       <AgentAvatar agent={item} size="xs" />
                       <span className="min-w-0 flex-1 truncate text-left">{item.name}</span>
                       <span className="shrink-0 text-xs">{S.parleyAgents.modes[item.mode]}</span>
@@ -203,10 +205,11 @@ export function DelegateDialog({ bridge, card, open, onClose, agentsOnly = false
           )}
           <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">{D.providerField}
             <select value={provider} data-delegate-field="provider" disabled={noProvider} className="h-8 min-w-0 rounded-md border bg-background px-2 text-sm text-foreground"
-              onChange={event => setProviderId(event.target.value)}>
+              onChange={event => { setProviderId(event.target.value); setModel(null); }}>
               {choices.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
             </select>
           </label>
+          {mode === 'role' && <ModelField value={model} provider={providers.find(item => item.id === provider)} agent={agent} onChange={setModel} />}
           {agent !== undefined && providers.map(item => {
             const state = item.agentModes?.[agent.mode];
             return state?.ok === true ? null : (

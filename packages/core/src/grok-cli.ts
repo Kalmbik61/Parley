@@ -2,8 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { CLI_TOOLS, GROK_MIN_VERSION, parseGrokVersion } from './cli-tools.js';
-import { isNewer } from './cli-updates.js';
+import { CLI_TOOLS, parseGrokVersion } from './cli-tools.js';
 import { resolveRunnerBinary } from './work/find-binary.js';
 
 export const GROK_ACP_ARGS = ['--no-auto-update', 'agent', '--no-leader', 'stdio'] as const;
@@ -84,7 +83,7 @@ async function initializeGrok(binary: string, env: NodeJS.ProcessEnv, cwd: strin
 export type GrokCliProbe =
   | { status: 'missing'; binary: null; version: null }
   | { status: 'unsupported'; binary: string; version: string | null }
-  | { status: 'supported'; binary: string; version: string };
+  | { status: 'supported'; binary: string; version: string | null };
 
 const pendingProbes = new WeakMap<NodeJS.ProcessEnv, Promise<GrokCliProbe>>();
 
@@ -102,8 +101,6 @@ async function runGrokCliProbe(env: NodeJS.ProcessEnv, timeoutMs: number): Promi
   if (found === null) return { status: 'missing', binary: null, version: null };
   const binary = found.path;
   const version = await probeGrokVersion(binary, env, timeoutMs);
-  if (version === null || isNewer(version, GROK_MIN_VERSION)) return { status: 'unsupported', binary, version };
-
   const initialize = await withGrokProbeDirectory((cwd) => initializeGrok(binary, {
     ...grokSubscriptionEnv(env), HOME: cwd, USERPROFILE: cwd, GROK_HOME: path.join(cwd, '.grok'),
   }, cwd, timeoutMs));

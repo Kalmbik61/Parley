@@ -19,7 +19,7 @@ const liveQueueHint = /^↑ to edit · ctrl-s to steer immediately$/i;
 const divider = /^─{5,}$/;
 const queueBarrier = /^❯\s+(?:\/compact(?:\s|$)|Compact, then switch to )/i;
 const queueHint = /^.*↑.*(?:ctrl-s to steer immediately|will send after (?:compaction|current task))$/i;
-const dialog = /Trust this folder\?|Ready to submit your answers\?|^(?:Select permission mode|Follow-up behavior)$|▶\s*\d+\. (?:Approve|Reject)|^\s*\?\s+\S|(?:Sign in|Log in) to (?:Kimi|continue)/i;
+const dialog = /Trust this (?:folder|project)\?|Ready to submit your answers\?|^(?:Select permission mode|Follow-up behavior)$|▶\s*\d+\. (?:Approve|Reject)|^\s*\?\s+\S|(?:Sign in|Log in) to (?:Kimi|continue)/i;
 const top = /^╭─+(?: ↑ [1-9]\d* more ─+)?╮$/;
 const bottom = /^╰─+(?: ↓ [1-9]\d* more ─+)?╯$/;
 
@@ -66,7 +66,7 @@ export function kimiModeMenu(view: readonly string[]): { selected: number; curre
 
 export function kimiStartupDialog(view: readonly string[]): 'trust' | 'login' | undefined {
   const lines = view.map(line => line.trim());
-  if (lines.includes('Trust this folder?') && lines.includes('↑↓ navigate · Enter select · Esc exit')) return 'trust';
+  if (lines.some(line => /^Trust this (?:folder|project)\?$/.test(line)) && lines.includes('↑↓ navigate · Enter select · Esc exit')) return 'trust';
   if (lines.some(line => /^(?:│\s*)?Sign in to Kimi Code(?:\s*│)?$/.test(line))) return 'login';
 }
 

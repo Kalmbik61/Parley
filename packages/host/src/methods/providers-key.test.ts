@@ -118,12 +118,12 @@ describe('providers.check over RPC', () => {
     expect(await glm(client)).toMatchObject({ check: { state: 'failed', reason: 'authentication' } });
   });
 
-  it('CLI ниже минимальной версии — null без сети', async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>();
+  it('версия CLI проверку ключа не отменяет (m-14808)', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response('{}', { status: 200 }));
     const { client } = await boot({ version: () => '2.1.200', glmCheck: { fetch } });
     await rpc(client, 'providers.setKey', { provider: 'glm', key: 'synthetic-old-cli' });
-    expect((await rpc(client, 'providers.check', { provider: 'glm' })).at(-1)?.result).toEqual({ check: null });
-    expect(fetch).not.toHaveBeenCalled();
+    await rpc(client, 'providers.check', { provider: 'glm' });
+    expect(fetch).toHaveBeenCalled();
   });
 
   it('провайдер, который ключ не хранит, — bad_request', async () => {
@@ -203,7 +203,7 @@ describe('provider readiness and key mutations over RPC', () => {
     let version = '2.1.286';
     const { client } = await boot({ version: () => version });
     await rpc(client, 'providers.setKey', { provider: 'glm', key: 'fake-update-2345' });
-    expect(await glm(client)).toMatchObject({ available: false, needs: 'cli', version });
+    expect(await glm(client)).toMatchObject({ available: true, needs: null, version });
     version = '2.1.287';
     const seen = await rpc(client, 'providers.list');
     const result = seen.at(-1)?.result as Result<'providers.list'>;

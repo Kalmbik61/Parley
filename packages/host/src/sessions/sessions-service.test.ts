@@ -4419,12 +4419,30 @@ describe('сессия доски для агента own (задача 11.2 п�
   });
 
   it.each([
-    ['2.1.344', 'Update the Claude CLI to 2.1.345 or newer to work in a separate copy.'],
-    [null, 'Parley could not read the Claude CLI version.'],
-  ])('версия CLI %s — отказ до карты', async (version, text) => {
+    ['2.1.344', 'only from version 2.1.345. Connect the agent token in Settings → Providers, or use an ordinary session.'],
+    [null, 'Parley could not read the Claude CLI version'],
+  ])('версия CLI %s без токена агентов — отказ своей копии до карты (m-15194)', async (version, text) => {
     const { work, service, input } = await setup(version);
     await expect(service.create(input)).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining(text) });
     expect(await sessionsOf(work.work.id)).toHaveLength(0);
+  });
+
+  it('с токеном агентов своя копия идёт под общей песочницей, и версия CLI не сверяется', async () => {
+    const { work, service, input } = await setup('0.0.1');
+    await writeClaudeToken(`sk-ant-oat01-${'FAKEfake0123_-'.repeat(7)}`);
+    try {
+      await service.create(input);
+      expect(await sessionsOf(work.work.id)).toHaveLength(1);
+    } finally {
+      await clearSecret('claude-token');
+    }
+  });
+
+  it('обычная сессия Claude на той же версии стартует', async () => {
+    const { work, service } = await setup('0.0.1');
+    const ordinary = { projectPath: project, workId: work.work.id, provider: 'claude', label: '', task: 'Read', parent: null, worktree: false };
+    await service.create(ordinary);
+    expect(await sessionsOf(work.work.id)).toHaveLength(1);
   });
 
   it('GLM и claude со своими аргументами в providers.json — отказ до карты', async () => {

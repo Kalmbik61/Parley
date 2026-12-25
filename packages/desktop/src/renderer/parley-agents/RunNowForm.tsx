@@ -46,7 +46,7 @@ export function RunNowForm({ bridge, stem, onClose }: RunNowFormProps): JSX.Elem
         stem, task, provider,
         ...(workspace === null
           ? { projectPath: project, ...(model === null ? {} : { model }) }
-          : { projectPath: workspace.projectPath, workId: workspace.id, accept: ['run', 'card'] }),
+          : { projectPath: workspace.projectPath, workId: workspace.id, accept: ['run', 'card'], ...(model === null ? {} : { model }) }),
       });
       if (result.kind === 'card' && workspace !== null) {
         toast(F.cardCreated(result.cardId), { action: { label: F.openBoard, onClick: () => openBoard(workspace) } });
@@ -65,7 +65,7 @@ export function RunNowForm({ bridge, stem, onClose }: RunNowFormProps): JSX.Elem
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)" data-run-now-form={stem}>
       <h2 className="shrink-0 truncate font-heading text-lg" title={F.title(agentName)}>{F.title(agentName)}</h2>
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 text-sm">
-        <RunTargetFields target={target} busy={busy} workspace={workspaceField} />
+        <RunTargetFields target={target} busy={busy} workspace={workspaceField} agent={agent} />
         <TaskField value={task} disabled={busy} onChange={setTask} hint={session ? F.sessionNote : F.taskHint} />
         {own && <p className="text-xs text-muted-foreground" data-run-own-copy="">{S.board.dispatch.ownCopy}</p>}
       </div>

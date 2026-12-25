@@ -43,6 +43,7 @@ function setup(options: {
   const store = createDispatchStore(db, () => clock);
   const schedules = createScheduleStore(db, () => clock);
   const readAgent = vi.fn<() => Promise<ParsedAgent | null>>(async () => null);
+  const runModel = vi.fn<(role: string, provider: string, choice: string | null) => Promise<string | null>>(async (_role, _provider, choice) => choice);
   const events: string[] = [];
   const cards: BoardItem[] = [
     { id: 'b-012', title: 'Update zod', details: 'Fix the types.', checked: false, section: null, state: 'backlog' },
@@ -181,6 +182,7 @@ function setup(options: {
     },
     returnCard,
     heldOf: (ref) => held.has(ref.sessionId),
+    runModel,
     agentName: (stem) => (stem === 'reviewer' ? 'Code reviewer' : null),
     readMap: async () => {
       hooks.onReadMap();
@@ -213,7 +215,7 @@ function setup(options: {
   });
   const row = (id: string): DispatchRow => store.get(id)!;
   return {
-    db, store, schedules, readAgent, dispatcher, sessions, take, moveCard, markReview, cards, card, events, created, closed, notices, hooks, delegate, row,
+    runModel, db, store, schedules, readAgent, dispatcher, sessions, take, moveCard, markReview, cards, card, events, created, closed, notices, hooks, delegate, row,
     work, activity, letters, held, returnCard, startRecipe, archiveRoom, recipeHooks, delegateRecipe, teamFor,
     session: (id: string) => work.sessions.find((candidate) => candidate.id === id)!,
     advance(ms: number) { clock += ms; },
@@ -255,6 +257,42 @@ function savedStart(t: ReturnType<typeof setup>, row: DispatchRow) {
     task: startText({ ...t.card(), project: 'app' }, 1, row.id, row.trigger, name),
   };
 }
+
+it('a schedule without its own model starts with the model of the agent and stays allowed after the agent model changes', async () => {
+  const t = scheduledSetup();
+  try {
+    t.runModel.mockImplementation(async (_role, _provider, choice) => choice ?? 'my-own-model');
+    const queued = await t.enqueue();
+    expect(queued.model).toBe('my-own-model');
+    t.runModel.mockImplementation(async (_role, _provider, choice) => choice ?? 'other-model');
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(queued.id)).toMatchObject({ state: 'running', model: 'my-own-model' });
+    expect(t.sessions.create.mock.calls.at(-1)![0]).toMatchObject({ model: 'my-own-model' });
+    expect(await t.dispatcher.scheduledStartAllowed(t.sessions.launch.mock.calls[0]![0])).toBe(true);
+    expect(t.runModel).toHaveBeenCalledTimes(1);
+  } finally {
+    t.dispatcher.stop();
+    t.db.close();
+  }
+});
+
+it('a schedule with a model on a vendor without a model choice starts with an empty model', async () => {
+  const t = scheduledSetup();
+  try {
+    t.schedules.update(t.schedules.list()[0]!.id, { model: 'picked-model' });
+    t.runModel.mockResolvedValue(null);
+    const queued = await t.enqueue();
+    expect(queued.model).toBeNull();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(queued.id)).toMatchObject({ state: 'running', model: null });
+    expect(await t.dispatcher.scheduledStartAllowed(t.sessions.launch.mock.calls[0]![0])).toBe(true);
+  } finally {
+    t.dispatcher.stop();
+    t.db.close();
+  }
+});
 
 it.each(['starting', 'running'] as const)('finishes a refused schedule in %s without losing the reason', async phase => {
   const t = scheduledSetup();

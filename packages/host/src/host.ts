@@ -31,7 +31,6 @@ import {
   workDb,
   createWork,
   findRunnerBinary,
-  ownCopyBlock,
   grantTrust,
   isMember,
   isOwnSession,
@@ -43,7 +42,8 @@ import {
   loadConfig,
   markBoardReview,
   loadProviders,
-  modelChoiceError,
+  modelIdError,
+  agentModel,
   PARLEY,
   providerFamily,
   providerLabel,
@@ -170,7 +170,7 @@ import { loadAgentCatalogCache } from './parley-agents/catalog-cache.js';
 import { AGENT_RUN_PATH, createRunEndpoint } from './parley-agents/run-endpoint.js';
 import { createRunExecutor } from './parley-agents/run-executor.js';
 import { createRunPidRouter } from './parley-agents/run-pids.js';
-import { agentModesFor, assertOwnProvider, ownCopyBlockText, ownSandboxText } from './parley-agents/agent-modes.js';
+import { agentModesFor, assertOwnProvider, ownSandboxText } from './parley-agents/agent-modes.js';
 import { createCodexToolsProbe } from './own-sandbox/codex-tools.js';
 import { createHeldLogins, type HeldLoginsOptions } from './own-sandbox/held-login.js';
 import { createAgentRunReady } from './parley-agents/run-ready.js';
@@ -1538,11 +1538,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   };
   const assistantLaunchEnv = async (entry: ProviderEntry): Promise<NodeJS.ProcessEnv> => providerLaunchEnv(entry, process.env, {}, await secretOf(entry));
   // Автономный запуск агента (план агентов, 3.4): обычная готовность, затем `agentRunBlock`. Одна функция — и допуск запуска, и флаг `agentRuns`.
-  const agentRunReady = createAgentRunReady({
-    ready: sessionReady,
-    version: (command) => providerVersions.get(command),
-    probe: (command) => providerVersions.fresh(command),
-  });
+  const agentRunReady = createAgentRunReady({ ready: sessionReady });
   const assistantCards = createCardStore(sideDb);
   const reminders = createReminderStore({ home: parleyHome(), log: (line) => log.info(line) });
   assistantService = createAssistantService({
@@ -1654,11 +1650,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const assertOwnEntry = (entry: ProviderEntry): Promise<void> => assertOwnProvider(entry, {
     ...ownLoginContext,
     async renew(held, adapter) {
-      // Старый CLI служебно не запускаем: на нём обновление входа не проверялось.
-      const { command } = held.runner;
-      const block = ownCopyBlock(held, await providerVersions.fresh(command));
-      if (block !== null) throw new HostError('bad_request', ownCopyBlockText(held, block));
-      await ownLogins.ensure(adapter, await findRunnerBinary(command, process.env));
+      await ownLogins.ensure(adapter, await findRunnerBinary(held.runner.command, process.env));
     },
   });
   const codexRunTools = options.ownSandbox?.codexTools ?? createCodexToolsProbe({ warn: (text) => log.warn(text) });
@@ -1715,6 +1707,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const agentSchedules = createScheduleStore(sideDb);
   // Диспетчер доски (план доски, 1.8b): строится рядом с планировщиком агентов, стартует после чтения работ (ниже).
   const dispatchStore = gatedDispatchStore(createDispatchStore(sideDb), taskGate);
+  const runModel = async (agent: { provider?: string; model?: string }, provider: string, choice: string | null): Promise<string | null> => {
+    const registry = await loadProviders();
+    return Object.hasOwn(registry, provider) ? agentModel(registry[provider] as ProviderEntry, agent, choice) : choice;
+  };
   const boardDispatcher = createBoardDispatcher({
     store: dispatchStore,
     ...(options.ownSandbox?.boardTickMs === undefined ? {} : { tickMs: options.ownSandbox.boardTickMs }),
@@ -1741,6 +1737,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
     archiveRoom: (projectPath, workId, roomId) => archiveHumanRoom({ projectPath, workId, roomId, stopSessions: false }, sessionsService),
     agentName: (stem) => agentCatalog.lookup(stem)?.name ?? null,
+    runModel: async (role, provider, choice) => {
+      const parsed = await readParleyAgent(role.slice('parley:'.length), agentRunsHome);
+      return parsed?.status === 'valid' ? runModel(parsed.agent, provider, choice) : choice;
+    },
     activityOf: (ref) => activityService.get(ref),
     // Агент `own` (задача 11.4): старт через отдельную копию. Тот же файл агента, что читает проверка `sessions.create`.
     ownAgent: async (role) => {
@@ -1792,7 +1792,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       const registry = await loadProviders();
       const entry = Object.hasOwn(registry, schedule.provider) ? registry[schedule.provider] : undefined;
       if (entry === undefined) return { reason: 'target-unavailable', text: hostText('agentRunProviderUnknown', { provider: schedule.provider }) };
-      const modelError = schedule.model === null ? null : modelChoiceError(entry, schedule.model);
+      const modelError = schedule.model === null ? null : modelIdError(schedule.model);
       if (modelError !== null) return { reason: 'target-unavailable', text: modelError };
       if (mode === 'session') {
         const problem = await sessionScheduleProblem(entry, schedule.projectPath);
@@ -1808,6 +1808,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       return status.ok ? null : { reason: 'dispatch-failed', text: status.reason };
     },
     readAgent: (stem) => readParleyAgent(stem, agentRunsHome),
+    runModel,
     // Семейство CLI провайдера из реестра: аккаунты и свои endpoint делят один бинарь, тревога `tool-escape` касается их всех.
     family: async (provider) => {
       const registry = await loadProviders();

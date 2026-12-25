@@ -56,6 +56,8 @@ export interface SchedulerDeps {
   };
   ready(schedule: AgentSchedule, mode: AgentMode): Promise<{ reason: PauseReason; text: HostText | string } | null>;
   readAgent(stem: string): Promise<ParsedAgent | null>;
+  /** Модель запуска (`agentModel` core): выбор расписания или модель агента; `null` — по умолчанию провайдера. */
+  runModel(agent: ParleyAgent, provider: string, choice: string | null): Promise<string | null>;
   /** Семейство CLI провайдера; `null` — неизвестно. */
   family(provider: string): Promise<string | null>;
   limits: Pick<LimitsService, 'get'>;
@@ -338,6 +340,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     if (stopped) return;
     await lookupFamily(listed.provider);
     if (stopped) return;
+    // Карточка берёт модель агента сама, в `delegate`; здесь — только для запуска Reads.
+    const model = agent?.mode === 'reads' ? await deps.runModel(agent, listed.provider, listed.model) : null;
+    if (stopped) return;
 
     const admitted = admit(listed, agent, readiness?.reason ?? null, manual, starts.accepted !== accepted);
     if (admitted === null) return;
@@ -363,7 +368,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     if (agent.mode === 'reads') {
       readRevisions.set(schedule.id, scheduleRevision(schedule));
       try {
-        const run = runs.submit(runInput(schedule));
+        const run = runs.submit({ ...runInput(schedule), model });
         starts.accepted++;
         safeChanged();
         return { kind: 'run', runId: run.id };

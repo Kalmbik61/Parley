@@ -92,6 +92,7 @@ export function AgentGallery({ bridge, agents, schedules, canRun, canRunSchedule
       provider: detail.provider,
       tools: detail.tools,
       instructions: detail.instructions,
+      ...(detail.model === undefined ? {} : { model: detail.model }),
     };
     onDuplicate(draft);
   };
