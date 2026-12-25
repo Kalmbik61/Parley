@@ -23,19 +23,22 @@ export interface RenderedFiles {
   losses: { number: string; fields: string[] }[];
 }
 
+/** Меняла ли карточка колонку после события `seq`. Закрытие не в счёт: исполнителя оно не лишает. */
+const movedAfter = (db: DatabaseSync, task: Task, seq: number): boolean => sql(db, `SELECT 1 FROM task_events
+  WHERE project_id = ? AND task_id = ? AND seq > ? AND to_column IS NOT NULL AND from_column IS NOT to_column AND to_column <> 'done' LIMIT 1`)
+  .get(task.projectId, task.id, seq) !== undefined;
+
 /**
- * Чья карточка сейчас. Открытое назначение — его владельца. Снятое считается, только если карточка после него не меняла
- * колонку (сессия закрылась, а работа осталась в In progress или Review) либо закрылась: ручной ход после отзыва прежнего
- * владельца не возвращает.
+ * Чья карточка сейчас. Открытое назначение — его владельца. Снятое считается, только если карточка осталась на месте
+ * (сессия закрылась, а работа в In progress или Review) либо закрылась. Отсчёт — от события снятия (`data.released`):
+ * поздние события того же назначения, вроде конца процесса, прежнего владельца не возвращают.
  */
-function ownerOf(db: DatabaseSync, task: Task, run: LastRun | null): string | null {
+export function ownerOf(db: DatabaseSync, task: Task, run: LastRun | null): string | null {
   if (!run || task.column === 'backlog') return null;
   if (run.open) return run.owner;
-  const moved = sql(db, `SELECT 1 FROM task_events WHERE project_id = ? AND task_id = ? AND to_column IS NOT NULL AND from_column IS NOT to_column AND to_column <> 'done'
-    AND (seq > ? OR (seq = ? AND to_column = 'backlog')) LIMIT 1`);
-  const last = Number(sql(db, 'SELECT coalesce(MAX(seq), 0) AS seq FROM task_events WHERE project_id = ? AND task_id = ? AND run_id = ?')
-    .get(task.projectId, task.id, run.id)!['seq']);
-  return moved.get(task.projectId, task.id, last, last) ? null : run.owner;
+  const released = sql(db, `SELECT seq, to_column FROM task_events WHERE project_id = ? AND task_id = ? AND run_id = ?
+    AND json_type(data_json, '$.released') IS NOT NULL ORDER BY seq DESC LIMIT 1`).get(task.projectId, task.id, run.id);
+  return !released || released['to_column'] === 'backlog' || movedAfter(db, task, Number(released['seq'])) ? null : run.owner;
 }
 
 /** Строка board.json: у нетронутой карточки прежняя, иначе — даты из базы. Неизвестная дата не выдумывается. */
@@ -54,11 +57,11 @@ function metaOf(task: Task, was: BoardItem | undefined, row: BoardItemMeta | und
   return Object.keys(next).length === 0 ? row : next;
 }
 
-function patchOf(task: Task, item: ParsedItem | null, owner: string | null): BacklogPatch {
+function patchOf(task: Task, item: ParsedItem | null, owner: string | null, moved: boolean): BacklogPatch {
   const checked = task.column === 'done';
   const done = checked ? task.closed?.at.slice(0, 10) : undefined;
-  // У закрытой карточки без назначения в базе строка помнит прежнюю ссылку.
-  const taken = owner ?? (checked && item?.checked ? item.taken : undefined);
+  // У карточки, закрытой ещё в файле, строка помнит прежнюю ссылку, пока карточку не открывали снова.
+  const taken = owner ?? (checked && item?.checked && !moved ? item.taken : undefined);
   return {
     ...(item && item.title !== task.title ? { title: task.title } : {}),
     ...(item && item.details !== task.description ? { details: task.description } : {}),
@@ -95,6 +98,7 @@ export function renderTaskFiles(db: DatabaseSync, projectId: string, base: TaskT
   const board = parseBoardStrict(files.board.before ?? '', files.board.before === null);
   const importedAt = base.finishedAt!;
   const submitted = readSubmittedAt(db, projectId);
+  const { journalSeq } = base.data as { journalSeq: number };
   const problems: TaskTransferProblem[] = [];
   const losses: RenderedFiles['losses'] = [];
 
@@ -119,7 +123,7 @@ export function renderTaskFiles(db: DatabaseSync, projectId: string, base: TaskT
     const lost = [
       ...(ownerless ? ['column'] : []), ...(task.priority === 'none' ? [] : ['priority']),
       ...(['dueDate', 'workId', 'goalId', 'cycleId', 'archivedAt'] as const).filter((name) => task[name] !== null),
-      ...(task.closed && task.closed.kind !== 'manual' ? ['closed'] : []), ...(task.section === null && was?.section ? ['section'] : []),
+      ...(task.closed && task.closed.kind !== 'manual' ? ['closed'] : []),
     ];
     if (lost.length > 0) losses.push({ number: task.number, fields: lost });
   }
@@ -128,19 +132,19 @@ export function renderTaskFiles(db: DatabaseSync, projectId: string, base: TaskT
   // Снизу вверх: смещения блоков выше ещё верны.
   for (const block of [...blocks].reverse()) {
     const target = targets.get(block.id!);
-    text = patchBlock(text, block, target ? patchOf(target.task, block, target.owner) : null);
+    text = patchBlock(text, block, target ? patchOf(target.task, block, target.owner, movedAfter(db, target.task, journalSeq)) : null);
   }
   try {
     for (const { task, owner } of targets.values()) {
       const was = before.get(task.number);
       if (!was) {
         text = appendSource(text, task.number, { title: task.title, details: task.description,
-          ...(task.section === null ? {} : { section: task.section }), ...(task.author === null ? {} : { by: task.author }) });
-        text = patchBlock(text, parseItems(text).find((item) => item.id === task.number)!, patchOf(task, null, owner));
-      } else if (task.section !== null && task.section !== was.section) {
+          section: task.section, ...(task.author === null ? {} : { by: task.author }) });
+        text = patchBlock(text, parseItems(text).find((item) => item.id === task.number)!, patchOf(task, null, owner, false));
+      } else if (task.section !== was.section) {
         const block = parseItems(text).find((item) => item.id === task.number)!;
         const raw = text.slice(block.start, block.end).replace(/^\uFEFF/, '');
-        text = insertBlock(text.slice(0, block.start) + text.slice(block.end), /[\r\n]$/.test(raw) ? raw : raw + (/\r\n|\n|\r/.exec(text)?.[0] ?? '\n'), task.section);
+        text = insertBlock(patchBlock(text, block, null), /[\r\n]$/.test(raw) ? raw : raw + (/\r\n|\n|\r/.exec(text)?.[0] ?? '\n'), task.section);
       }
     }
     if (blocks.length === targets.size && blocks.every((block) => targets.get(block.id!)?.task.section === block.section) &&
@@ -188,7 +192,7 @@ function readBack(result: RenderedFiles['files'], files: ReturnType<typeof trans
   for (const { task, owner } of targets.values()) {
     const item = read.get(task.number);
     if (!item || item.title !== task.title || item.details !== task.description || item.state !== task.column || (item.by ?? null) !== task.author ||
-        (task.section !== null && item.section !== task.section) || (task.column !== 'done' && (item.taken ?? null) !== owner) ||
+        item.section !== task.section || (task.column !== 'done' && (item.taken ?? null) !== owner) ||
         (task.column === 'done' && item.done !== task.closed?.at.slice(0, 10)) ||
         (item.created !== undefined && item.created !== task.createdAt)) {
       problems.push({ code: 'card-unrepresentable', number: task.number, detail: task.title });

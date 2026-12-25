@@ -17,7 +17,7 @@ import {
   buildRoleCatalog,
   codexModelsFile,
   createPendingSession,
-  createWork, addBacklogItem, boardTake, workDb,
+  createWork, addBacklogItem, boardTake, workDb, createTask, openTaskProject, readOpenRun, readTask, takeTask,
   createGuestStore,
   registerPreparedGuestSession,
   createWorktree,
@@ -247,6 +247,24 @@ it('closes a finished guest card with its preserved result and history', async (
   expect(session.guest).toEqual({ state: 'closed' });
   expect(findGuestSession(ref)).not.toBeNull();
   expect(createGuestStore(ref).state().result).toMatchObject({ state: 'published', branch: 'guest/synthetic-result' });
+});
+
+it('закрытие и удаление сессии освобождают её задачи; колонка прежняя', async () => {
+  const { id: projectId } = await openTaskProject(workDb(), project);
+  workDb().prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(projectId);
+  const map = await createWork(project, { title: 'Tasks' });
+  const sessions = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+  for (const end of ['close', 'delete'] as const) {
+    let sessionId = '';
+    await updateMap(project, map.work.id, current => { sessionId = addSession(current, { provider: 'claude', label: 'Author', task: '' }).id; });
+    const ref = { projectPath: project, workId: map.work.id, sessionId };
+    const command = (name: string) => ({ projectId, commandId: `${end}-${name}`, actor: 'human', generation: 1 });
+    const { task } = await createTask(workDb(), command('create'), { title: 'Card' });
+    await takeTask(workDb(), command('take'), task.id, ref);
+    await sessions[end](ref);
+    expect(readOpenRun(workDb(), task.id)).toBeNull();
+    expect(readTask(workDb(), projectId, task.id)?.column).toBe('in-progress');
+  }
 });
 
 async function tempArgsFile(): Promise<string> {

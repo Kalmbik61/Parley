@@ -2,7 +2,7 @@ import { hostText } from '../host-text.js';
 import { watch } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
-import { sharedProjectPaths } from '@parley/core';
+import { sharedProjectPaths, taskBacklogSignal, workDb } from '@parley/core';
 import type { BacklogChanged, BacklogSnapshot } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import { readBacklogSnapshot } from '../methods/backlog.js';
@@ -14,12 +14,16 @@ interface Entry {
   key: string; projectPath: string; dir: string; root: WatchHandle; directory: WatchHandle | null;
   directoryIdentity: string | null; subscribers: Map<string, Subscriber>; timer: ReturnType<typeof setTimeout> | null;
   arming: Promise<void> | null; rootIdentity: string; reading: boolean; dirty: boolean; closed: boolean; version: string;
+  /** Состояние проекта в базе (`taskBacklogSignal`) при последнем опросе. */
+  signal: string;
   lastReadAt: number; fallback: ReturnType<typeof setTimeout> | null;
 }
 export interface BacklogServiceOptions {
   debounceMs?: number;
   /** Минимум между началами двух чтений снимка; по умолчанию 1000. */
   minIntervalMs?: number;
+  /** Как часто спрашивать базу об изменениях переведённых проектов: наблюдатель папки их не видит. */
+  pollMs?: number;
   watchDirectory?: (directory: string, changed: (filename?: string | null) => void) => WatchHandle;
   snapshot?: typeof readBacklogSnapshot;
 }
@@ -55,6 +59,14 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
   const subscribers = new Map<string, Entry>();
   const pending = new Map<string, Subscriber>();
   let closed = false;
+  let poll: ReturnType<typeof setInterval> | null = null;
+  const signalOf = (key: string): string | null => { try { return taskBacklogSignal(workDb(), key); } catch { return null; } };
+  const pollDb = (): void => {
+    for (const entry of entries.values()) {
+      const signal = signalOf(entry.key);
+      if (signal !== null && signal !== entry.signal) { entry.signal = signal; schedule(entry); }
+    }
+  };
   const subscriptionKey = (projectPath: string, clientId: string): string => `${clientId}\0${projectPath}`;
   const dispose = (entry: Entry): void => {
     if (entry.closed) return;
@@ -62,6 +74,7 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
     if (entry.timer !== null) clearTimeout(entry.timer);
     if (entry.fallback !== null) clearTimeout(entry.fallback);
     entry.root.close(); entry.directory?.close(); entries.delete(entry.key);
+    if (entries.size === 0 && poll !== null) { clearInterval(poll); poll = null; }
     for (const key of entry.subscribers.keys()) subscribers.delete(key);
     entry.subscribers.clear();
   };
@@ -155,7 +168,8 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
               });
             } catch { throw unavailable(); }
             entry = { key: paths.context.projectPath, projectPath: paths.context.projectPath, dir: paths.dir, root, directory: null, directoryIdentity: null,
-              subscribers: new Map(), timer: null, arming: null, rootIdentity: `${rootInfo.dev}:${rootInfo.ino}`, reading: false, dirty: false, closed: false, version: '', lastReadAt: Date.now(), fallback: null };
+              subscribers: new Map(), timer: null, arming: null, rootIdentity: `${rootInfo.dev}:${rootInfo.ino}`, reading: false, dirty: false, closed: false, version: '', signal: signalOf(paths.context.projectPath) ?? '', lastReadAt: Date.now(), fallback: null };
+            if (poll === null) { poll = setInterval(pollDb, options.pollMs ?? 250); poll.unref(); }
             entries.set(entry.key, entry); root.on('error', () => { if (entry) fail(entry); });
           }
         }

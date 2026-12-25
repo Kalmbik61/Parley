@@ -476,7 +476,7 @@ describe('резерв', () => {
     const [one, two] = await owners();
     const task = await create('Card');
     const reserve = () => runTaskCommand(a, command({ actor: 'system' }), { op: 'dispatch' }, (tx) =>
-      reserveTaskRun(a, tx, readTask(a, project.id, task.id)!, 'system', { kind: 'session', workProjectPath: project.path }));
+      reserveTaskRun(a, tx, readTask(a, project.id, task.id)!, 'system', { workProjectPath: project.path }));
     const queued = await reserve();
     expect(queued).toMatchObject({ owner: null, state: 'queued', generation: 1 });
     expect(list().tasks).toMatchObject([{ column: 'backlog', version: 1 }]);

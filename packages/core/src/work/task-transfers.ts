@@ -7,6 +7,7 @@ import type { BoardMeta } from './board-meta.js';
 import { sql } from './sql-statements.js';
 import { SharedStateError, readSharedFile } from './store.js';
 import type { SharedFileSnapshot } from './store.js';
+import type { TaskRun } from './task-store.js';
 
 export type TaskTransferProblemCode =
   /** Карточки лежат в нескольких файлах, а выбора человека нет или он не различает их. */
@@ -25,6 +26,8 @@ export interface TaskTransferProblem {
   path?: string;
   /** Уточнение для человека: название карточки, код ошибки чтения, владелец. */
   detail?: string;
+  /** Где лежит прежняя версия файла, который выгрузка заменяла. */
+  saved?: string;
 }
 
 export type TransferRole = 'backlog' | 'preferences' | 'board' | 'suggestions';
@@ -81,11 +84,11 @@ export function checkPreferences(text: string, missing: boolean): void {
 }
 
 /** Последнее назначение карточки, снятое или открытое. */
-export interface LastRun { id: string; owner: string | null; workPath: string | null; round: number; generation: number; createdAt: string; open: boolean }
+export interface LastRun { id: string; kind: TaskRun['kind']; owner: string | null; workPath: string | null; round: number; generation: number; createdAt: string; open: boolean }
 export function readLastRun(db: DatabaseSync, taskId: string): LastRun | null {
   const row = sql(db, 'SELECT * FROM task_runs WHERE task_id = ? ORDER BY generation DESC LIMIT 1').get(taskId);
   const text = (value: unknown): string | null => (value === null ? null : String(value));
-  return row ? { id: String(row['id']), owner: text(row['owner']), workPath: text(row['work_project_path']), round: Number(row['round']),
+  return row ? { id: String(row['id']), kind: row['kind'] as TaskRun['kind'], owner: text(row['owner']), workPath: text(row['work_project_path']), round: Number(row['round']),
     generation: Number(row['generation']), createdAt: String(row['created_at']), open: row['released_at'] === null } : null;
 }
 

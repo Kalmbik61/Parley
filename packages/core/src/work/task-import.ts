@@ -413,7 +413,7 @@ export function applyTaskImport(db: DatabaseSync, importId: string): string[] {
     if (gap || run || restated) event({
       kind: gap ? 'column' : 'updated', taskId: task.id, ...(run ? { runId: run.id, round: run.round } : {}),
       ...(gap ? { ...(from === null ? {} : { fromColumn: from }), toColumn: task.column } : {}),
-      data: { import: importId, ...(gap && task.column === 'review' || restated ? { submittedAt } : {}), ...(gap ? { gap: 'time-unknown' } : {}), ...(owner ? { taken: owner.ref } : {}) },
+      data: { import: importId, ...(gap && task.column === 'review' || restated ? { submittedAt } : {}), ...(gap ? { gap: 'time-unknown' } : {}), ...(owner ? { taken: owner.ref, ...(run?.released ? { released: owner.ref } : {}) } : {}) },
     });
   }
   for (const column of ['backlog', 'in-progress', 'review', 'done'] as const) bumpColumnOrder(db, projectId, column);
@@ -424,20 +424,22 @@ export function applyTaskImport(db: DatabaseSync, importId: string): string[] {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(projectId, item.id, item.kind, item.title, item.details, item.why, item.workId, item.sessionId,
       item.createdAt, item.status, item.backlogId === undefined ? null : bind(item.backlogId, randomUUID()));
   }
-  sql(db, "UPDATE task_transfers SET state = 'active', finished_at = ? WHERE id = ?").run(at, importId);
+  // Граница журнала: по ней выгрузка узнаёт, двигали ли карточку уже в базе.
+  sql(db, "UPDATE task_transfers SET state = 'active', finished_at = ?, data_json = json_set(data_json, '$.journalSeq', ?) WHERE id = ?")
+    .run(at, readTaskProject(db, projectId).seq, importId);
   return unknownTime;
 }
 
 /** Назначение из файла: живому владельцу — открытый резерв, закрывшемуся — снятый. Прежнее своё сохраняется. */
-function applyOwner(db: DatabaseSync, task: Task, owner: PreparedOwner | null, at: string): { id: string; round: number } | null {
+function applyOwner(db: DatabaseSync, task: Task, owner: PreparedOwner | null, at: string): { id: string; round: number; released: boolean } | null {
   const live = owner?.live === true && task.column !== 'done';
   const last = readLastRun(db, task.id);
   // То же назначение: прежний адресат и время отправки.
   const same = last !== null && last.owner === owner?.ref && last.workPath === owner.workPath && (owner.sentAt === null || last.createdAt === owner.sentAt);
   if (last?.open && !(same && live)) sql(db, 'UPDATE task_runs SET released_at = ? WHERE id = ?').run(at, last.id);
-  if (same && (last.open || !live)) return last;
+  if (same && (last.open || !live)) return { id: last.id, round: last.round, released: !live };
   if (!owner) return null;
-  const run = { id: randomUUID(), round: last?.round ?? 1 };
+  const run = { id: randomUUID(), round: last?.round ?? 1, released: !live };
   sql(db, `INSERT INTO task_runs (id, project_id, task_id, kind, initiator, work_project_path, owner, round, generation, state, created_at, released_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?)`).run(run.id, task.projectId, task.id, owner.kind, TASK_SYSTEM, owner.workPath, owner.ref,
     run.round, (last?.generation ?? 0) + 1, owner.sentAt ?? at, live ? null : at);

@@ -141,6 +141,7 @@ it('флоу держит карточку без владельца-сесси�
   const insert = db.prepare(`INSERT INTO task_runs (id, project_id, task_id, kind, initiator, round, generation, state, created_at)
     VALUES (?, ?, ?, ?, 'human', 1, 1, ?, '2026-12-25T10:00:00.000Z')`);
   insert.run('f1', id, held.id, 'flow', 'waiting');
+  db.prepare("UPDATE tasks SET board_column = 'in-progress' WHERE id = ?").run(held.id);
   insert.run('r1', id, queued.id, 'session', 'queued');
 
   expect(readOpenRun(db, held.id)).toMatchObject({ id: 'f1', kind: 'flow', owner: null, state: 'waiting' });

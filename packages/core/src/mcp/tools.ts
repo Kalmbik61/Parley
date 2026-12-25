@@ -67,6 +67,11 @@ import type { HistoryScope } from '../work/history-search.js';
 import { readProjectMemory } from '../work/project-memory.js';
 import type { MemoryKind } from '../work/project-memory.js';
 import { readProjectPreferences } from '../work/project-preferences.js';
+import { workDb } from '../work/db.js';
+import { suggestTask } from '../work/task-agent-commands.js';
+import { dbTaskProject, readTaskBacklog } from '../work/task-backlog-view.js';
+import { takeTask, type TaskCommand } from '../work/task-commands.js';
+import { TaskStoreError, readTaskByNumber, type TaskProject } from '../work/task-store.js';
 import { finishSession } from '../work/metrics.js';
 import { REPORT_UPDATE_WINDOW_MS, isReportLetterAbout, reportLetterText, reportRecipients, type ReportRecipient } from '../work/task-giver.js';
 import { isOwnSession, OWN_TOOL_REFUSED, ownToolAllowed } from '../work/own-session.js';
@@ -1884,8 +1889,19 @@ async function closeSession(
 const NO_SESSION =
   'no session is set (PARLEY_SESSION_ID is empty): only get_map and read_guide are available. Create a session through Parley or `parley-core work session new` — then the other tools work.';
 
+const HOST_TASKS_ONLY = 'The tasks of this project change only through the Parley host: ask the human to restart this session from Parley.';
+
+/**
+ * Команда задач переведённого проекта. Ключ — `callId` вызова: его даёт только хост, и повтор того же вызова, даже
+ * забытый кэшем хоста, находит квитанцию. Местный исполнитель (без канала или после 404) ключа не имеет и не пишет.
+ */
+function hostCommand(project: TaskProject, actor: string, callId: string | undefined): TaskCommand {
+  if (callId === undefined) throw new Error(HOST_TASKS_ONLY);
+  return { projectId: project.id, commandId: callId, actor, generation: project.generation };
+}
+
 /** Only the immutable launched caller supplies project/work/session identity; tool arguments cannot redirect it. */
-async function backlogTool(context: McpContext, name: string, args: Record<string, unknown>): Promise<unknown> {
+async function backlogTool(context: McpContext, name: string, args: Record<string, unknown>, callId: string | undefined): Promise<unknown> {
   try {
     const allowed = name === 'backlog_list' ? ['filter', 'text'] : name === 'backlog_take' ? ['id'] : ['kind', 'title', 'details', 'why'];
     if (Object.keys(args).some(key => !allowed.includes(key))) throw new SharedStateError('backlog-invalid');
@@ -1894,17 +1910,20 @@ async function backlogTool(context: McpContext, name: string, args: Record<strin
     const map = await readMap(context.projectPath, context.workId);
     const caller = map.sessions.find(row => row.id === sessionId);
     if (!caller || map.work.id !== context.workId) throw new Error('Backlog tools require a known launched session.');
+    const paths = await sharedProjectPaths(context.projectPath);
+    const stored = dbTaskProject(workDb(), paths.context.projectPath);
+    const actor = `${context.workId}/${sessionId}`;
     if (name === 'backlog_list') {
       const filter = args.filter ?? 'open'; const text = args.text ?? '';
       if (!['open', 'taken', 'done', 'all'].includes(String(filter)) || typeof filter !== 'string' ||
         typeof text !== 'string' || text.length > 4096 || text.includes('\0')) throw new SharedStateError('backlog-invalid');
-      const document = await readBoardItems(context.projectPath);
+      const tasks = stored === null ? null : readTaskBacklog(workDb(), stored.id);
+      const document = tasks ?? await readBoardItems(context.projectPath);
       const needle = text.toLowerCase();
       const items = document.items.filter(row => (filter === 'all' || (filter === 'done' ? row.checked :
         filter === 'taken' ? !row.checked && row.taken !== undefined : !row.checked)) &&
         (!needle || `${row.title}\n${row.details}\n${row.section ?? ''}`.toLowerCase().includes(needle)));
-      const pending = await listBacklogSuggestions(context.projectPath);
-      const paths = await sharedProjectPaths(context.projectPath);
+      const pending = tasks?.suggestions ?? await listBacklogSuggestions(context.projectPath);
       const result = { version: document.version, items, suggestions: pending.map(row => ({ id: row.id, kind: row.kind,
         title: row.title, details: row.details, why: row.why, workId: row.workId, sessionId: row.sessionId })),
         rule: (await readProjectPreferences(context.projectPath)).backlogRule, diagnostics: await inspectSharedIgnore(paths) };
@@ -1915,18 +1934,28 @@ async function backlogTool(context: McpContext, name: string, args: Record<strin
     if (name === 'backlog_take') {
       if (caller.lifecycle === 'closed' || map.work.status !== 'active') throw new Error('A live launched session is required to take backlog work.');
       if (typeof args.id !== 'string' || !/^b-\d{3,}$/.test(args.id)) throw new SharedStateError('backlog-invalid');
-      const taken = await boardTake(context.projectPath, args.id, `${context.workId}/${sessionId}`);
+      if (stored) {
+        const command = hostCommand(stored, actor, callId);
+        const task = readTaskByNumber(workDb(), stored.id, args.id);
+        if (!task) throw new TaskStoreError('task-not-found');
+        await takeTask(workDb(), command, task.id, { projectPath: context.projectPath, workId: context.workId, sessionId });
+        return { message: `taken: ${args.id}`, id: args.id };
+      }
+      const taken = await boardTake(context.projectPath, args.id, actor);
       return { message: `taken: ${taken.id}`, id: taken.id };
     }
     if (caller.lifecycle === 'closed' || map.work.status !== 'active') throw new Error('A live launched session is required to suggest backlog work.');
     if (!['bug', 'debt', 'idea'].includes(String(args.kind)) || typeof args.kind !== 'string' ||
         typeof args.title !== 'string' || typeof args.why !== 'string' ||
         (args.details !== undefined && typeof args.details !== 'string')) throw new SharedStateError('suggestions-invalid');
-    const result = await suggestBacklog(context.projectPath, { kind: args.kind as 'bug' | 'debt' | 'idea', title: args.title,
-      why: args.why, ...(typeof args.details === 'string' ? { details: args.details } : {}), workId: context.workId, sessionId });
+    const input = { kind: args.kind as 'bug' | 'debt' | 'idea', title: args.title,
+      why: args.why, ...(typeof args.details === 'string' ? { details: args.details } : {}), workId: context.workId, sessionId };
+    const result = stored === null ? await suggestBacklog(context.projectPath, input)
+      : { ...await suggestTask(workDb(), hostCommand(stored, actor, callId), input, (await readProjectPreferences(context.projectPath)).backlogRule),
+        diagnostics: [] };
     let feedUnavailable = false;
     // Строка в ленту — только открытым комнатам: в архивную комнату не пишет никто, кроме человека.
-    if (result.status !== 'duplicate' && map.rooms.some(room => room.members.includes(sessionId) && !isRoomArchived(room))) {
+    if (result.status !== 'duplicate' && !('repeated' in result && result.repeated) && map.rooms.some(room => room.members.includes(sessionId) && !isRoomArchived(room))) {
       try {
         writeLetters(context.projectPath, context.workId, (letters, current) => {
           const label = sessionId.replace(/^s-/, 'S');
@@ -1940,9 +1969,13 @@ async function backlogTool(context: McpContext, name: string, args: Record<strin
       diagnostics: result.diagnostics, ...(feedUnavailable ? { feedUnavailable: true } : {}) };
   } catch (error) {
     if (error instanceof SharedStateError) throw new Error(`Backlog operation failed (${error.code}).`);
+    if (error instanceof TaskStoreError) {
+      const holder = error.owner === undefined ? '' : `, ${error.owner === null ? 'the card waits in the launch queue' : `held by ${error.owner}`}`;
+      throw new Error(`Backlog operation failed (${error.code}${holder}).`);
+    }
     // Never return parser/filesystem/raw-input errors through the generic MCP error handler.
     const safe = error instanceof Error && ['Backlog tools require a known launched session.',
-      'A live launched session is required to suggest backlog work.', 'A live launched session is required to take backlog work.', 'The backlog snapshot is too large.'].includes(error.message);
+      'A live launched session is required to suggest backlog work.', 'A live launched session is required to take backlog work.', 'The backlog snapshot is too large.', HOST_TASKS_ONLY].includes(error.message);
     throw new Error(safe ? (error as Error).message : 'Backlog operation could not be completed.');
   }
 }
@@ -2057,8 +2090,9 @@ async function dispatch(
   name: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  callId?: string,
 ): Promise<unknown> {
-  if (name === 'backlog_list' || name === 'backlog_suggest' || name === 'backlog_take') return backlogTool(context, name, args);
+  if (name === 'backlog_list' || name === 'backlog_suggest' || name === 'backlog_take') return backlogTool(context, name, args, callId);
   if (name === 'remember' || name === 'memory_read' || name === 'search_history') return memoryTool(context, name, args);
   if (name === 'propose_agent') return proposeAgentTool(context, args);
   if (name === 'get_map') return getMap(context, args, signal);
@@ -2400,6 +2434,8 @@ export interface ToolRunner {
     args: Record<string, unknown>,
     meta: Record<string, unknown> | undefined,
     signal?: AbortSignal,
+    /** Ключ вызова, один на все его повторы. Передаёт только хост: по нему он пишет задачи, которые хранит база. */
+    callId?: string,
   ): Promise<CallToolResult>;
 }
 
@@ -2460,7 +2496,7 @@ export function createToolRunner(context: McpContext): ToolRunner {
       }
       return [...TOOLS, ...(navigator ? [await navigator.list()] : [])];
     },
-    async call(name, args, meta, signal): Promise<CallToolResult> {
+    async call(name, args, meta, signal, callId): Promise<CallToolResult> {
       try {
         const caller = await callerSession(context);
         if (caller !== undefined && isGuestSession(caller)) {
@@ -2481,7 +2517,7 @@ export function createToolRunner(context: McpContext): ToolRunner {
           return await context.mcpBroker(mcpBrokerRequest(name, args), signal);
         }
         const result = name === 'find_skill' ? await navigator!.find(args)
-          : await dispatch(context, name, args, signal);
+          : await dispatch(context, name, args, signal, callId);
         // Гид — готовый текст: заворачивать его в JSON-строку с экранированием
         // значило бы отдать агенту документ, который ему же и разбирать.
         const text = typeof result === 'string' ? result : `${JSON.stringify(result, null, 2)}\n`;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { METHODS } from './methods.js';
-import { REMOTE_STAGES } from './remote/allowlist.js';
+import { REMOTE_STAGES, isRemoteForbidden } from './remote/allowlist.js';
 import { taskCard, taskMethodSchemas, tasksChanged } from './tasks.js';
 
 const card = {
@@ -37,6 +37,18 @@ describe('tasks wire boundary', () => {
     expect(taskMethodSchemas['tasks.update'].safeParse({ ...change, patch: {} }).success).toBe(false);
   });
 
+  it('takes a return note only together with its consequence', () => {
+    const move = { ...change, toColumn: 'in-progress', orderVersion: 0 };
+    const ok = (extra: object) => taskMethodSchemas['tasks.move'].safeParse({ ...move, ...extra }).success;
+    expect(ok({ requires: ['stop-run', 'return-note'], note: 'Fix the test' })).toBe(true);
+    for (const extra of [{ note: 'Alone' }, { requires: ['return-note'] }, { requires: ['confirm'], note: 'Extra' }, { requires: ['confirm', 'confirm'] }, { requires: ['other'] }]) expect(ok(extra)).toBe(false);
+  });
+
+  it('announces only the methods that have a handler and keeps every one of them away from the phone', () => {
+    expect(Object.keys(METHODS).filter((name) => name.startsWith('tasks.')).sort()).toEqual(Object.keys(taskMethodSchemas).filter((name) => name !== 'tasks.move').sort());
+    for (const name of [...Object.keys(taskMethodSchemas), 'tasks.changed']) expect(isRemoteForbidden(name)).toBe(true);
+  });
+
   it('rejects a self neighbour, a duplicated neighbour and a transfer into the same project', () => {
     const move = { ...change, toColumn: 'review', orderVersion: 0 };
     expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, previousTaskId: 't-2', nextTaskId: 't-3' }).success).toBe(true);
@@ -46,9 +58,8 @@ describe('tasks wire boundary', () => {
     expect(taskMethodSchemas['tasks.transfer'].safeParse({ ...change, toProjectId: 'p-1' }).success).toBe(false);
   });
 
-  it('is not published yet: neither the host list nor the remote lists know the methods', () => {
+  it('no remote stage opens the methods', () => {
     for (const name of Object.keys(taskMethodSchemas)) {
-      expect(METHODS).not.toHaveProperty([name]);
       for (const stage of Object.values(REMOTE_STAGES)) expect(stage.methods).not.toContain(name);
     }
   });
