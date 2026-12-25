@@ -1218,9 +1218,11 @@ export type { TaskBacklog } from './work/task-backlog-view.js';
 export { TaskStoreError, knownTaskProject, openTaskProject, readLastRun, readOpenRun, readRun, readTask, readTaskByNumber, readTaskList, readTaskProject } from './work/task-store.js';
 export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/task-store.js';
 export {
-  TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, orderTask, releaseTask, removeTask, reserveTaskRun, runTaskCommand, takeTask, transferTask, updateTask,
+  TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, moveTask, orderTask, previewTaskMove, readTaskMoveStates,
+  releaseEndedRuns, releaseTask, removeTask, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, updateTask,
 } from './work/task-commands.js';
-export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskOwner, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
+export { deliverTaskLetters } from './work/task-letters.js';
+export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
 export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';
 export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';
 export { cancelTaskExport, prepareTaskExport, runTaskExport, taskStoreMarker } from './work/task-export.js';

@@ -139,6 +139,7 @@ import {
   SpawnBudgetError,
   readMap,
   recentCreations,
+  releaseEndedRuns,
   reserveAttempt,
   roomOfSession,
   ResourceDeniedError,
@@ -156,6 +157,7 @@ import {
   transitionSession,
   trustKey,
   updateMap,
+  workDb,
   workPaths,
   writeBrief,
   writeLettersAsync,
@@ -3764,6 +3766,11 @@ export function createSessionsService(
     }
   }
 
+  /** Закрытая сессия больше не держит задачи. Сбой не отменяет закрытие: то же повторит тик диспетчера. */
+  const freeTasks = (): Promise<void> => releaseEndedRuns(workDb()).catch((error: unknown) => {
+    host.log.warn('releasing the tasks of closed sessions failed', { error: String(error) });
+  });
+
   async function close(ref: SessionRef, by?: 'human'): Promise<void> {
     const current = (await readMap(ref.projectPath, ref.workId)).sessions.find(s => s.id === ref.sessionId);
     const guest = findGuestSession(ref);
@@ -3788,6 +3795,7 @@ export function createSessionsService(
         if (session.lifecycle !== 'closed') transitionSession(map, ref.sessionId, 'closed');
       });
       kimiClaims.delete(key);
+      await freeTasks();
     } finally {
       closing.delete(key);
       if (guestCloseToken) guestStore!.releaseOperation(guestCloseToken);
@@ -3828,6 +3836,7 @@ export function createSessionsService(
       throw error;
     });
     kimiClaims.delete(refKey(ref));
+    await freeTasks();
     if (check) await checkGit(ref);
     gitWriteGrants.delete(refKey(ref));
   }

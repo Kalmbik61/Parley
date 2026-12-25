@@ -1,0 +1,343 @@
+/** Команды перехода (этап 5, 5.3г.4): перенос человеком, сдача, конец исполнителя и письма. */
+
+import { mkdirSync } from 'node:fs';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import type { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { closeWorkDb, workDb } from './db.js';
+import { readLetters } from './letter-store.js';
+import { addSession, transitionSession } from './map.js';
+import { resetProjectContextCache } from './project-context.js';
+import { addRoom, archiveRoom } from './rooms.js';
+import { createWork, readMap, updateMap } from './store.js';
+import {
+  createTask, moveTask, previewTaskMove, releaseEndedRuns, reserveTaskRun, readTaskMoveStates, runTaskCommand, submitTask, takeTask,
+  type TaskCommand, type TaskMove, type TaskMoveContext, type TaskOwner,
+} from './task-commands.js';
+import { deliverTaskLetters } from './task-letters.js';
+import type { Task, TaskColumn } from './task-model.js';
+import { openTaskProject, readLastRun, readOpenRun, readTask, readTaskList, type TaskRun } from './task-store.js';
+
+let root = '';
+let db: DatabaseSync;
+let projectId = '';
+let folder = '';
+let workId = '';
+let key = 0;
+
+const command = (extra: Partial<TaskCommand> = {}): TaskCommand => ({ projectId, commandId: `c-${++key}`, actor: 'human', generation: 1, ...extra });
+const create = async (title = 'Card'): Promise<Task> => (await createTask(db, command(), { title })).task;
+const now = (task: Task): Task => readTask(db, projectId, task.id)!;
+const session = (sessionId: string): TaskOwner & { sessionId: string } => ({ projectPath: folder, workId, sessionId });
+/** Перенос наверх колонки. */
+const place = (toColumn: TaskColumn): Pick<TaskMove, 'toColumn' | 'orderVersion' | 'nextTaskId'> => {
+  const { tasks, orderVersions } = readTaskList(db, projectId);
+  return { toColumn, orderVersion: orderVersions[toColumn], nextTaskId: tasks.find((task) => task.column === toColumn)?.id };
+};
+const move = (task: Task, toColumn: TaskColumn, extra: Partial<TaskMove> = {}, context: Partial<TaskMoveContext> = {}, by = command()) =>
+  moveTask(db, by, { taskId: task.id, version: now(task).version }, { ...place(toColumn), ...extra }, { rule: false, ...context });
+const events = (task: Task) => db.prepare('SELECT actor, kind, from_column, to_column, run_id, round, data_json FROM task_events WHERE task_id = ? ORDER BY seq').all(task.id)
+  .map(({ data_json, ...row }) => ({ ...row, data: data_json === null ? null : JSON.parse(String(data_json)) as Record<string, unknown> }));
+const dump = (): unknown => ['tasks', 'task_columns', 'task_events', 'task_commands', 'task_outbox', 'task_runs'].map((table) => db.prepare(`SELECT * FROM ${table}`).all());
+const letters = () => readLetters(folder, workId, { limit: 100 }).filter((letter) => letter.from === 'human').map(({ to, text, roomId }) => ({ to, text, roomId }));
+const conflict = { code: 'task-conflict' };
+const lifecycle = (sessionId: string, to: 'sleeping' | 'closed') => updateMap(folder, workId, (map) => { transitionSession(map, sessionId, to); });
+
+/** Карточка у сессии; `submitted` — и сдана ею. */
+async function taken(sessionId = 's-01', submitted = false): Promise<{ task: Task; run: TaskRun }> {
+  const task = await create();
+  const { run } = await takeTask(db, command(), task.id, session(sessionId));
+  if (submitted) await submitTask(db, command({ actor: run.owner! }), run);
+  return { task, run };
+}
+/** Запуск, выделенный диспетчером под карточку. */
+async function dedicated(sessionId?: string): Promise<{ task: Task; run: TaskRun }> {
+  const task = await create();
+  const queued = await runTaskCommand(db, command({ actor: 'system' }), { op: 'dispatch' }, (tx) =>
+    reserveTaskRun(db, tx, now(task), 'system', { workProjectPath: folder }));
+  if (sessionId === undefined) return { task, run: queued };
+  return { task, run: (await takeTask(db, command({ actor: 'system' }), task.id, session(sessionId), queued.id)).run };
+}
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-task-moves-')));
+  vi.stubEnv('PARLEY_HOME', path.join(root, 'home'));
+  resetProjectContextCache();
+  db = workDb();
+  folder = path.join(root, 'project');
+  mkdirSync(folder);
+  projectId = (await openTaskProject(db, folder)).id;
+  db.prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(projectId);
+  workId = (await createWork(folder, { title: 'Work' })).work.id;
+  await updateMap(folder, workId, (map) => {
+    for (const label of ['One', 'Two']) transitionSession(map, addSession(map, { provider: 'claude', label, task: '' }).id, 'active');
+  });
+});
+afterEach(async () => {
+  closeWorkDb();
+  vi.unstubAllEnvs();
+  await rm(root, { recursive: true, force: true });
+});
+
+describe('перенос карточки без работы агентов', () => {
+  it('встаёт между соседями, помнит прежние место и закрытие; порядок и колонка переживают перезапуск', async () => {
+    const [third, second, first] = [await create('3'), await create('2'), await create('1')];
+    await move(second, 'review');
+    await move(third, 'review');
+    const { orderVersions } = readTaskList(db, projectId);
+    const between = { previousTaskId: third.id, nextTaskId: second.id };
+    const moved = await moveTask(db, command(), { taskId: first.id, version: 1 }, { toColumn: 'review', orderVersion: orderVersions.review, ...between }, { rule: false });
+    expect(moved).toMatchObject({ from: 'backlog', task: { column: 'review', version: 2, closed: null } });
+    expect(events(second).at(-1)).toMatchObject({
+      actor: 'human', kind: 'column', from_column: 'backlog', to_column: 'review', run_id: null,
+      data: { before: { position: second.position, previousTaskId: first.id, nextTaskId: third.id, closed: null } },
+    });
+
+    await move(first, 'done');
+    const { closed } = now(first);
+    expect(closed).toMatchObject({ kind: 'manual' });
+    await move(first, 'backlog');
+    expect(events(first).slice(-2)).toMatchObject([
+      { kind: 'closed', to_column: 'done', data: { closeAs: 'manual' } }, { kind: 'column', from_column: 'done', data: { before: { closed } } },
+    ]);
+    expect(events(first).at(-2)!.data).not.toHaveProperty('acceptedBy');
+    expect(now(first).closed).toBeNull();
+
+    closeWorkDb();
+    db = workDb();
+    expect(readTaskList(db, projectId).tasks.map(({ title, column }) => [title, column])).toEqual([['1', 'backlog'], ['3', 'review'], ['2', 'review']]);
+  });
+
+  it('в своей колонке это перестановка; повтор команды возвращает прежний ответ', async () => {
+    const [low, top] = [await create('low'), await create('top')];
+    const by = command();
+    const change = { taskId: low.id, version: 1 };
+    const to = { toColumn: 'backlog', orderVersion: 2, nextTaskId: top.id } as const;
+    const first = await moveTask(db, by, change, to, { rule: false });
+    expect(first).toMatchObject({ from: 'backlog', task: { version: 2 } });
+    expect(readTaskList(db, projectId).tasks.map((task) => task.title)).toEqual(['low', 'top']);
+    const before = dump();
+    expect(await moveTask(db, by, change, to, { rule: true })).toEqual(first);
+    expect(dump()).toEqual(before);
+  });
+
+  it('устаревшие версия, порядок и соседи, правило, о котором не предупредили, и чужой автор — отказ без изменений', async () => {
+    const task = await create();
+    const other = await create('Other');
+    const before = dump();
+    await expect(moveTask(db, command(), { taskId: task.id, version: 9 }, place('review'), { rule: false })).rejects.toMatchObject(conflict);
+    await expect(move(task, 'review', { orderVersion: 7 })).rejects.toMatchObject(conflict);
+    await expect(move(task, 'review', { nextTaskId: other.id })).rejects.toMatchObject(conflict);
+    await expect(move(task, 'in-progress', {}, { rule: true })).rejects.toMatchObject(conflict);
+    await expect(move(task, 'in-progress', { requires: ['start-rule'] })).rejects.toMatchObject(conflict);
+    await expect(move(task, 'done', {}, {}, command({ actor: `${workId}/s-01` }))).rejects.toMatchObject({ code: 'task-forbidden' });
+    expect(dump()).toEqual(before);
+    expect((await move(task, 'in-progress', { requires: ['start-rule'] }, { rule: true })).task.column).toBe('in-progress');
+  });
+});
+
+describe('карточка у сессии', () => {
+  it('отзыв требует подтверждения, оставляет сессию живой и пишет ей одно письмо; отказ не пишет ничего', async () => {
+    const { task, run } = await taken();
+    const before = dump();
+    await expect(move(task, 'backlog')).rejects.toMatchObject(conflict);
+    await expect(move(task, 'backlog', { requires: ['confirm', 'stop-run'] })).rejects.toMatchObject(conflict);
+    expect(dump()).toEqual(before);
+    await deliverTaskLetters(db);
+    expect(letters()).toEqual([]);
+
+    const by = command();
+    const change = { taskId: task.id, version: now(task).version };
+    const to = { ...place('backlog'), requires: ['withdraw', 'confirm'] } as const;
+    const first = await moveTask(db, by, change, to, { rule: false });
+    expect(await moveTask(db, by, change, to, { rule: false })).toEqual(first);
+    expect(readOpenRun(db, task.id)).toBeNull();
+    expect(events(task).at(-1)).toMatchObject({ kind: 'column', run_id: run.id, data: { released: run.owner, reason: 'withdrawn' } });
+    await Promise.all([deliverTaskLetters(db), deliverTaskLetters(db)]);
+    await deliverTaskLetters(db);
+    expect(letters()).toEqual([{ to: ['s-01'], roomId: null, text: expect.stringContaining(`took card ${task.number}`) }]);
+    expect((await readMap(folder, workId)).sessions[0]!.lifecycle).toBe('active');
+  });
+
+  it('старый отчёт не двигает ни возвращённую карточку, ни взятую заново', async () => {
+    const { task, run } = await taken();
+    await move(task, 'backlog', { requires: ['confirm', 'withdraw'] });
+    const report = () => submitTask(db, command({ actor: run.owner! }), run);
+    await expect(report()).rejects.toMatchObject(conflict);
+    const next = (await takeTask(db, command(), task.id, session('s-01'))).run;
+    await expect(report()).rejects.toMatchObject(conflict);
+    expect(now(task).column).toBe('in-progress');
+    await expect(submitTask(db, command({ actor: `${workId}/s-02` }), next)).rejects.toMatchObject({ code: 'task-forbidden' });
+
+    const { task: submitted, seq } = await submitTask(db, command({ actor: next.owner! }), next);
+    expect(submitted.column).toBe('review');
+    expect(events(task).at(-1)).toMatchObject({ actor: next.owner, kind: 'submitted', from_column: 'in-progress', to_column: 'review', run_id: next.id });
+    expect((await submitTask(db, command({ actor: next.owner! }), next)).seq).toBe(seq);
+  });
+
+  it('приёмка отличается от закрытия: принятая, непринятая и закрытая повторно без новой работы', async () => {
+    const { task, run } = await taken('s-01', true);
+    expect(readTaskMoveStates(db, projectId).get(task.id)).toEqual({ owner: { ref: run.owner, exclusive: false }, submitted: true, unaccepted: true, analysis: false });
+    await expect(move(task, 'done')).rejects.toMatchObject(conflict);
+    await move(task, 'done', { requires: ['accept'] });
+    expect(now(task).closed?.kind).toBe('accepted');
+    expect(readOpenRun(db, task.id)).toBeNull();
+    expect(events(task).at(-1)).toMatchObject({
+      actor: 'human', kind: 'closed', data: { closeAs: 'accepted', acceptedBy: 'human', submission: { runId: run.id, owner: run.owner }, released: run.owner },
+    });
+    await move(task, 'backlog');
+    await move(task, 'done');
+    expect(now(task).closed?.kind).toBe('manual');
+
+    const { task: dropped } = await taken();
+    await move(dropped, 'backlog', { requires: ['confirm', 'withdraw'] });
+    await move(dropped, 'done');
+    expect(now(dropped).closed?.kind).toBe('unaccepted');
+    expect(events(dropped).at(-1)!.data).not.toHaveProperty('acceptedBy');
+    await deliverTaskLetters(db);
+    expect(letters()).toHaveLength(1);
+  });
+
+  it('возврат требует замечания: назначение прежнее, круг новый, замечание — в письме и в событии', async () => {
+    const { task, run } = await taken('s-01', true);
+    const before = dump();
+    await expect(move(task, 'in-progress', { requires: ['return-note'] })).rejects.toMatchObject(conflict);
+    await expect(move(task, 'in-progress', { requires: ['return-note'], note: ' \n ' })).rejects.toMatchObject({ code: 'task-invalid' });
+    await expect(move(task, 'in-progress', { note: 'Tests' })).rejects.toMatchObject(conflict);
+    await expect(takeTask(db, command(), task.id, session('s-02'))).rejects.toMatchObject(conflict);
+    expect(dump()).toEqual(before);
+
+    await move(task, 'in-progress', { requires: ['return-note'], note: 'Add the tests' });
+    expect(readOpenRun(db, task.id)).toEqual({ ...run, round: 2 });
+    expect(events(task).at(-1)).toMatchObject({ kind: 'column', round: 2, data: { decision: 'return', note: 'Add the tests', submission: { runId: run.id } } });
+    await deliverTaskLetters(db);
+    expect(letters()).toEqual([{ to: ['s-01'], roomId: null, text: expect.stringContaining('Add the tests') }]);
+    expect(readTaskMoveStates(db, projectId).get(task.id)).toMatchObject({ submitted: false, unaccepted: true });
+    await submitTask(db, command({ actor: run.owner! }), run);
+    expect(events(task).at(-1)).toMatchObject({ kind: 'submitted', round: 2 });
+  });
+
+  it('возврат принятой задачи: исполнителя уже нет, круг засчитан следующему', async () => {
+    const { task } = await taken('s-01', true);
+    await move(task, 'done', { requires: ['accept'] });
+    await move(task, 'in-progress', { requires: ['return-note'], note: 'Broken again' });
+    expect(now(task)).toMatchObject({ column: 'in-progress', closed: null });
+    await deliverTaskLetters(db);
+    expect(letters()).toEqual([]);
+    expect((await takeTask(db, command(), task.id, session('s-02'))).run).toMatchObject({ round: 2, generation: 2 });
+  });
+});
+
+describe('исполнитель кончился', () => {
+  it('сон сохраняет назначение; закрытие снимает его один раз, колонка, версия и сдача прежние', async () => {
+    const { task, run } = await taken();
+    const { task: handed } = await taken('s-01', true);
+    await lifecycle('s-01', 'sleeping');
+    await releaseEndedRuns(db);
+    expect(readOpenRun(db, task.id)).toEqual(run);
+
+    const versions = [now(task).version, now(handed).version];
+    await lifecycle('s-01', 'closed');
+    await releaseEndedRuns(db);
+    const before = dump();
+    await releaseEndedRuns(db);
+    expect(dump()).toEqual(before);
+    expect(readOpenRun(db, task.id)).toBeNull();
+    expect([now(task).version, now(handed).version]).toEqual(versions);
+    expect([now(task).column, now(handed).column]).toEqual(['in-progress', 'review']);
+    expect(events(task).at(-1)).toMatchObject({ actor: 'system', kind: 'updated', run_id: run.id, from_column: null, data: { released: run.owner, reason: 'owner-closed' } });
+
+    // Сданное ждёт человека, а не нового исполнителя.
+    await expect(takeTask(db, command(), handed.id, session('s-02'))).rejects.toMatchObject(conflict);
+    await move(handed, 'done', { requires: ['accept'] });
+    expect(events(handed).at(-1)!.data).toMatchObject({ acceptedBy: 'human', submission: { owner: run.owner } });
+    const next = (await takeTask(db, command(), task.id, session('s-02'))).run;
+    await releaseEndedRuns(db);
+    expect(readOpenRun(db, task.id)).toEqual(next);
+  });
+
+  it('закрылся между показом и переносом: другие последствия — конфликт; взять карточку можно, не дожидаясь уборки', async () => {
+    const { task } = await taken();
+    await lifecycle('s-01', 'closed');
+    const before = dump();
+    await expect(move(task, 'backlog', { requires: ['confirm', 'withdraw'] })).rejects.toMatchObject(conflict);
+    expect(dump()).toEqual(before);
+    expect((await takeTask(db, command(), task.id, session('s-02'))).run).toMatchObject({ owner: `${workId}/s-02`, generation: 2 });
+    expect(events(task).slice(-2)).toMatchObject([{ kind: 'updated', data: { reason: 'owner-closed' } }, { kind: 'assigned' }]);
+  });
+
+  it('письмо возврата закрывшейся сессии не доставляется и не ждёт вечно', async () => {
+    const { task } = await taken('s-01', true);
+    await move(task, 'in-progress', { requires: ['return-note'], note: 'Again' });
+    await lifecycle('s-01', 'closed');
+    await deliverTaskLetters(db);
+    expect(letters()).toEqual([]);
+    expect(db.prepare('SELECT state, attempts FROM task_outbox').all()).toEqual([{ state: 'undeliverable', attempts: 1 }]);
+  });
+
+  it('комната: сон и закрытие одного участника не снимают карточку, архив снимает; письмо уходит ведущему в комнату', async () => {
+    let roomId = '';
+    await updateMap(folder, workId, (map) => { roomId = addRoom(map, { title: 'Room', creator: 'human', members: ['s-01', 's-02'], lead: 's-02' }).id; });
+    const task = await create();
+    const { run } = await takeTask(db, command(), task.id, { projectPath: folder, workId, roomId });
+    await lifecycle('s-01', 'closed');
+    await releaseEndedRuns(db);
+    expect(readOpenRun(db, task.id)).toEqual(run);
+    await submitTask(db, command({ actor: 'system' }), run);
+    await move(task, 'in-progress', { requires: ['return-note'], note: 'Again' });
+    await deliverTaskLetters(db);
+    expect(letters()).toMatchObject([{ to: ['s-02'], roomId }]);
+
+    await updateMap(folder, workId, (map, tx) => { archiveRoom(map, tx, roomId); });
+    await releaseEndedRuns(db);
+    expect(readOpenRun(db, task.id)).toBeNull();
+    expect(now(task).column).toBe('in-progress');
+  });
+
+  it('пока запуск ведёт диспетчер, его карточку освобождает он', async () => {
+    const { task, run } = await dedicated('s-01');
+    db.prepare(`INSERT INTO board_dispatch (id, card_project_path, work_project_path, card_id, work_id, trigger, target_json, provider, worktree, state, start_at, created_at, updated_at)
+      VALUES ('bd1', ?, ?, ?, ?, 'delegate', '{}', 'claude', 0, 'running', '', '', '')`).run(folder, folder, task.number, workId);
+    await lifecycle('s-01', 'closed');
+    await releaseEndedRuns(db);
+    expect(readOpenRun(db, task.id)).toEqual(run);
+    db.exec("UPDATE board_dispatch SET state = 'done'");
+    await releaseEndedRuns(db);
+    expect(readOpenRun(db, task.id)).toBeNull();
+  });
+});
+
+describe('выделенный запуск', () => {
+  it.each([['работает', 's-01'], ['в очереди', undefined]])('%s: перенос проходит только после остановки, проверка ничего не меняет', async (_name, sessionId) => {
+    const { task, run } = await dedicated(sessionId);
+    const by = command();
+    const change = { taskId: task.id, version: now(task).version };
+    const to = { ...place('done'), requires: ['confirm', 'stop-run'] } as const;
+    const before = dump();
+    expect(previewTaskMove(db, by, change, to, { rule: false })).toEqual({ stop: run });
+    expect(() => previewTaskMove(db, by, change, { ...to, requires: [] }, { rule: false })).toThrow('task-conflict');
+    await expect(moveTask(db, by, change, to, { rule: false })).rejects.toMatchObject(conflict);
+    expect(dump()).toEqual(before);
+
+    // Остановка закрывает сессию, и уборка может снять назначение раньше переноса.
+    if (sessionId !== undefined) await lifecycle(sessionId, 'closed');
+    await releaseEndedRuns(db);
+    const moved = await moveTask(db, by, change, to, { rule: false, stopped: run.id });
+    expect(moved.task).toMatchObject({ column: 'done', closed: { kind: sessionId === undefined ? 'manual' : 'unaccepted' } });
+    expect(events(task).at(-1)).toMatchObject({ run_id: run.id, data: { released: run.owner, reason: 'stopped' } });
+    expect(readLastRun(db, task.id)!.releasedAt).not.toBeNull();
+    expect(previewTaskMove(db, by, change, to, { rule: false })).toBeNull();
+    expect(await moveTask(db, by, change, to, { rule: false })).toEqual(moved);
+    await deliverTaskLetters(db);
+    expect(letters()).toEqual([]);
+  });
+
+  it('очередь входит в In progress вместе с карточкой и резерв сохраняет', async () => {
+    const { task, run } = await dedicated();
+    await move(task, 'in-progress');
+    expect(readOpenRun(db, task.id)).toEqual(run);
+    expect((await takeTask(db, command({ actor: 'system' }), task.id, session('s-01'), run.id)).task).toMatchObject({ column: 'in-progress' });
+  });
+});
