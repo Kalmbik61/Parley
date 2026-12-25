@@ -69,6 +69,13 @@ async function canonical(projectPath: string): Promise<string> {
   }
 }
 
+/** Работа запуска — известная и живая работа того же проекта, как у `takeCard`. */
+export async function requireWork(cardProjectPath: string, { workProjectPath, workId }: { workProjectPath: string; workId: string }): Promise<void> {
+  if (await canonical(workProjectPath) !== cardProjectPath) throw new HostError('bad_request', hostText('targetOtherProject'));
+  const map = (await knownMap(workProjectPath, workId).catch(() => null))?.map;
+  if (!map || map.work.status !== 'active') throw new HostError('not_found', hostText('activeTargetWorkspace'));
+}
+
 /** Отказ прежнему окну до обработчика, то есть до резерва: проект — из запроса или из записи, на которую он ссылается. */
 async function requireAccess(params: { projectPath?: string; rowId?: string; cardId?: string }, request: RequestInfo, deps: BoardDispatchMethodDeps): Promise<void> {
   if (writesTasks(request)) return;
@@ -100,12 +107,7 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
 
   const delegate: Handler<'board.dispatch.delegate'> = async (params, request) => {
     const cardProjectPath = await canonical(params.projectPath);
-    absolute(params.workProjectPath);
-    // Работа — известная и живая работа того же проекта, как у `takeCard`.
-    const workProject = await canonical(params.workProjectPath);
-    if (workProject !== cardProjectPath) throw new HostError('bad_request', hostText('targetOtherProject'));
-    const map = (await knownMap(params.workProjectPath, params.workId).catch(() => null))?.map;
-    if (!map || map.work.status !== 'active') throw new HostError('not_found', hostText('activeTargetWorkspace'));
+    await requireWork(cardProjectPath, params);
     return dispatchViewOf(await dispatcher.delegate({
       cardProjectPath, workProjectPath: params.workProjectPath, cardId: params.cardId, workId: params.workId,
       target: params.target, provider: params.provider, model: params.model, worktree: params.worktree,

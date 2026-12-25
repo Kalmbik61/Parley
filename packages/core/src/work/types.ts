@@ -632,7 +632,8 @@ export interface PlanEffect {
 /** Captured completion, then separately prepared file version; never a map/Markdown atomic claim. */
 export interface PlanBacklogIntent {
   key: string; planId: string; rev: number; backlogId: string; completedAt: string;
-  status: 'pending' | 'written' | 'conflict';
+  /** `withdrawn` — карточку в базе человек отозвал у плана: намерение исполнено не будет, карточка не закрывается. */
+  status: 'pending' | 'written' | 'conflict' | 'withdrawn';
   expectedVersion?: string; itemFingerprint?: string;
   code?: 'backlog-conflict' | 'backlog-unavailable';
 }

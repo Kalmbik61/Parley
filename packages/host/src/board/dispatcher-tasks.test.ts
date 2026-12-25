@@ -12,9 +12,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, DEFAULT_RESOURCE_LIMITS, WorkNotFoundError, addRoom, addSession, appendTaskEvent, archiveRoom, closeWorkDb, createTask,
-  createWork, isRoomArchived, moveTask, openTaskProject, readLastRun, readLetters, readMap, readOpenRun, readTaskList, readTaskMoveStates, releaseTask, setResult, takeTask,
-  transitionSession, updateMap, workDb, workPaths,
+  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, DEFAULT_RESOURCE_LIMITS, WorkNotFoundError, addRoom, addSession, appendTaskEvent, archiveRoom, attachedFiles, closeWorkDb, createTask,
+  createWork, isRoomArchived, moveTask, openTaskProject, readLastRun, readLetters, readMap, readOpenRun, readTaskList, readTaskMoveStates, releaseTask, setResult, takeTask, taskFilesDir,
+  transitionSession, updateMap, withAttachments, workDb, workPaths,
 } from '@parley/core';
 import type { DispatchRow, ParsedAgent, Task, TaskColumn, TaskCommand, TaskMove, WorkMap } from '@parley/core';
 import { readProjectCards, returnTakenCard, takeCard } from '../backlog/take-card.js';
@@ -358,6 +358,70 @@ describe('правило Review', () => {
     expect(w.store.get(row!.id)).toMatchObject({ state: 'cancelled', reason: 'card-gone' });
     expect(host.sessions.create).not.toHaveBeenCalled();
     expect(w.run()).toMatchObject({ generation: 2, state: 'working' });
+  });
+});
+
+describe('новая задача сразу с агентом', () => {
+  const agentOf = (w: World) => ({ role: ROLE, provider: 'claude', model: 'model-1', workId: w.workId, workProjectPath: w.projectPath, worktree: false });
+
+  it('задача, резерв и запись появляются вместе и стартуют без отсчёта; повтор команды второго запуска не даёт', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const seen: string[] = [];
+    host.dispatcher.onChanged((_path, row) => { seen.push(row.state); });
+    const command = w.command();
+    const create = () => host.dispatcher.createTask(command, { title: 'New', description: 'Do it' }, agentOf(w));
+    const [first, second] = await Promise.all([create(), create()]);
+    expect(second).toEqual(first);
+    const rows = w.store.listProject(w.projectPath);
+    expect(rows).toMatchObject([{ cardId: first.task.number, trigger: 'delegate', state: 'waiting', startAt: new Date(w.now()).toISOString(), model: 'model-1' }]);
+    expect(readOpenRun(w.db, first.task.id)).toMatchObject({ id: rows[0]!.taskRunId, state: 'queued', initiator: 'human' });
+    expect(seen).toEqual(['waiting']);
+    await host.dispatcher.tick();
+    expect(host.sessions.create).toHaveBeenCalledTimes(1);
+    expect(w.store.get(rows[0]!.id)).toMatchObject({ state: 'running' });
+    expect(readTaskList(w.db, w.projectId).tasks.find((task) => task.id === first.task.id)).toMatchObject({ column: 'in-progress' });
+    expect(await create()).toEqual(first);
+    expect(w.store.listProject(w.projectPath)).toHaveLength(1);
+    // Тот же ключ, другой агент.
+    await expect(host.dispatcher.createTask(command, { title: 'New', description: 'Do it' }, { ...agentOf(w), model: null })).rejects.toMatchObject({ code: 'task-conflict' });
+  });
+
+  it('после перезапуска хоста первый тик, который ничего не стартует сам, эту задачу не держит', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    await host.dispatcher.recover();
+    await host.dispatcher.createTask(w.command(), { title: 'New' }, agentOf(w));
+    await host.dispatcher.tick();
+    expect(host.sessions.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('очередь полна, роль неизвестна или запись не вставилась — задачи нет', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const before = readTaskList(w.db, w.projectId);
+    const create = (extra = {}) => host.dispatcher.createTask(w.command(), { title: 'New' }, { ...agentOf(w), ...extra });
+    await expect(create({ role: 'nobody' })).rejects.toMatchObject({ code: 'bad_request' });
+    const waiting = vi.spyOn(w.store, 'waiting').mockReturnValue(1000);
+    await expect(create()).rejects.toMatchObject({ code: 'conflict' });
+    waiting.mockRestore();
+    const insert = vi.spyOn(w.store, 'insert').mockImplementation(() => { throw new Error('disk full'); });
+    await expect(create()).rejects.toThrow('disk full');
+    insert.mockRestore();
+    expect(readTaskList(w.db, w.projectId)).toEqual(before);
+    expect(w.db.prepare('SELECT COUNT(*) AS n FROM task_runs').get()).toEqual({ n: 0 });
+    expect(w.store.listProject(w.projectPath)).toEqual([]);
+  });
+
+  it('приложенные файлы стоят в задании агента первыми и не теряются за длинным описанием', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const file = path.join(taskFilesDir('t-1'), 'shot.png');
+    await host.dispatcher.createTask(w.command(), { title: 'New', description: withAttachments('x'.repeat(20_000), [file]) }, agentOf(w));
+    await host.dispatcher.tick();
+    const { task } = host.sessions.create.mock.calls[0]![0];
+    expect(attachedFiles(task!)).toEqual([file]);
+    expect(task!.indexOf(file)).toBeLessThan(task!.indexOf('xxx'));
   });
 });
 
@@ -964,6 +1028,81 @@ describe('перенос человеком', () => {
     expect(w.store.listProject(w.projectPath)).toHaveLength(1);
     await host.move('in-progress', { requires: ['start-rule'] });
     expect(w.store.listProject(w.projectPath)).toMatchObject([{ state: 'waiting' }, { id: rows[0]!.id, state: 'cancelled' }]);
+  });
+
+  it('отмена переноса снимает правило, пока идёт отсчёт, и сама ничего не запускает', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    w.schedule({ kind: 'column', columnKey: 'in-progress' });
+    const undo = (moveCommandId: string) => host.dispatcher.undoMove({ projectId: w.projectId, commandId: w.command().commandId, generation: 1, moveCommandId });
+    const seen: string[] = [];
+    host.dispatcher.onChanged((_path, row) => { seen.push(row.state); });
+    await host.move('in-progress', { requires: ['start-rule'] }, 'move-1');
+    await undo('move-1');
+    expect(w.current().column).toBe('backlog');
+    expect(w.store.listProject(w.projectPath)).toMatchObject([{ trigger: 'rule:in-progress', state: 'cancelled', runRef: null }]);
+    expect(seen.at(-1)).toBe('cancelled');
+    expect(w.run()).toBeNull();
+    await host.tick();
+    expect(host.sessions.create).not.toHaveBeenCalled();
+
+    // Отмена выхода из In progress возвращает карточку в колонку правила, но правило молчит.
+    await host.move('done', {}, 'move-2');
+    await undo('move-2');
+    await host.move('in-progress', { requires: ['start-rule'] }, 'move-3');
+    host.dispatcher.cancel(w.store.listProject(w.projectPath)[0]!.id);
+    await host.move('backlog', {}, 'move-4');
+    const count = w.store.listProject(w.projectPath).length;
+    await undo('move-4');
+    expect(w.current().column).toBe('in-progress');
+    await host.tick();
+    expect(w.store.listProject(w.projectPath)).toHaveLength(count);
+    expect(host.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it('правило уже начало старт или человек поставил другого агента — отмены переноса нет', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const rule = w.schedule({ kind: 'column', columnKey: 'in-progress' });
+    const undo = (moveCommandId: string) => host.dispatcher.undoMove({ projectId: w.projectId, commandId: w.command().commandId, generation: 1, moveCommandId });
+    await host.move('in-progress', { requires: ['start-rule'] }, 'move-1');
+    let refused: unknown;
+    host.sessions.create.mockImplementationOnce(async () => {
+      refused = await undo('move-1').catch((error: unknown) => error);
+      throw new Error('the provider failed');
+    });
+    await host.tick();
+    expect(refused).toMatchObject({ code: 'task-conflict' });
+    expect(w.current().column).toBe('in-progress');
+
+    host.dispatcher.cancel(w.store.listProject(w.projectPath)[0]!.id);
+    w.schedules.update(rule.id, { state: 'paused' });
+    await host.move('backlog', {}, 'move-2');
+    const row = await host.delegate();
+    await expect(undo('move-2')).rejects.toMatchObject({ code: 'task-conflict' });
+    expect(w.store.get(row.id)).toMatchObject({ state: 'waiting' });
+    expect(w.current().column).toBe('backlog');
+  });
+
+  it('агент, ждавший ещё до переноса, остаётся в очереди; его старт начался — отмены нет', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const undo = (moveCommandId: string) => host.dispatcher.undoMove({ projectId: w.projectId, commandId: w.command().commandId, generation: 1, moveCommandId });
+    const row = await host.delegate();
+    await host.move('in-progress', {}, 'move-1');
+    await undo('move-1');
+    expect(w.current().column).toBe('backlog');
+    expect(w.store.get(row.id)).toMatchObject({ state: 'waiting' });
+    await host.move('in-progress', {}, 'move-2');
+    let refused: unknown;
+    const create = host.sessions.create.getMockImplementation()!;
+    host.sessions.create.mockImplementationOnce(async (input) => {
+      refused = await undo('move-2').catch((error: unknown) => error);
+      return create(input);
+    });
+    await host.tick();
+    expect(refused).toMatchObject({ code: 'task-conflict' });
+    expect(w.store.get(row.id)).toMatchObject({ state: 'running' });
   });
 
   it('карточку закрытой сессии освобождает тик, и её можно запустить прямо из In progress', async () => {
