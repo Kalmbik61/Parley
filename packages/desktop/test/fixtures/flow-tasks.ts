@@ -191,11 +191,11 @@ export function makeCycles(): CycleView[] {
     lastWorkAt: new Date(Date.parse('2026-12-25T09:00:00.000Z') - index * 3_600_000).toISOString(),
     cycleEnteredAt: index < 12 ? '2026-12-20T09:00:00.000Z' : '2026-12-23T09:00:00.000Z',
   }));
-  const running: CycleView = { id: 'cycle-2', name: 'Week 52', purpose: 'Payment works end to end', startDate: '2026-12-21', endDate: '2026-12-27', state: 'active',
+  const running: CycleView = { id: 'cycle-2', version: 1, name: 'Week 52', purpose: 'Payment works end to end', startDate: '2026-12-21', endDate: '2026-12-27', state: 'active',
     tasks, added: [tasks[12]!.id, tasks[13]!.id],
     points: [[21, 12, 0], [22, 12, 1], [23, 12, 3], [24, 14, 4], [25, 14, 6]].map(([day, scope, done]) => ({ day: `2026-12-${day}`, scope: scope!, done: done! })) };
-  const next: CycleView = { id: 'cycle-3', name: 'Week 1', purpose: 'Search is fast', startDate: '2026-12-28', endDate: '2027-01-03', state: 'planned', tasks: tasks.slice(0, 0), added: [], points: [] };
-  const finished: CycleView = { id: 'cycle-1', name: 'Week 51', purpose: 'The basket keeps its items', startDate: '2026-12-14', endDate: '2026-12-20', state: 'finished', tasks: [], added: [], points: [],
+  const next: CycleView = { id: 'cycle-3', version: 1, name: 'Week 1', purpose: 'Search is fast', startDate: '2026-12-28', endDate: '2027-01-03', state: 'planned', tasks: tasks.slice(0, 0), added: [], points: [] };
+  const finished: CycleView = { id: 'cycle-1', version: 1, name: 'Week 51', purpose: 'The basket keeps its items', startDate: '2026-12-14', endDate: '2026-12-20', state: 'finished', tasks: [], added: [], points: [],
     report: { finishedAt: '2026-12-19T16:00:00.000Z', total: 5, done: 3, unaccepted: 1, added: 1, days: 6,
       points: [[14, 4, 0], [15, 4, 0], [16, 4, 1], [17, 5, 1], [18, 5, 2], [19, 5, 3]].map(([day, scope, done]) => ({ day: `2026-12-${day}`, scope: scope!, done: done! })),
       items: ([['accepted', 'Keep items for a week'], ['manual', 'Remove the old banner'], ['unaccepted', 'Fix the total'], ['moved', 'Show stock'], ['no-cycle', 'Gift wrapping']] as const)

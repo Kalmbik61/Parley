@@ -805,6 +805,15 @@ const en = {
       documents: 'Documents', addProjectFile: 'Add a project file', attachFile: 'Attach a file', attached: 'attached copy', missing: 'the file is missing', find: 'Find it', copyPath: 'Copy path',
       dropped: 'These stay behind when the task moves to another project:', move: 'Move anyway',
     },
+    finish: {
+      title: 'Finish the cycle', summary: (done: number, total: number, name: string): string => `${done} of ${total} done in “${name}”.`,
+      nothingLeft: 'Nothing is left over.', decide: (count: number): string => `${count} not finished: say where each one goes.`,
+      all: 'All of them:', toNext: 'To the next cycle', to: (name: string): string => `To “${name}”`, nextCycle: 'Next cycle', noCycle: 'No cycle',
+      willGoOn: (agent: string): string => `${agent} is working, will go on`, noNext: 'There is no next cycle yet: create it here',
+      startNew: 'Start the new cycle today', startToday: (name: string): string => `Start “${name}” today`, newDates: (now: string, planned: string): string => `${now} instead of ${planned}`,
+      note: 'Tasks keep their columns and numbers. Agents do not stop and do not start.', left: (count: number): string => `${count} left to decide`, confirm: 'Finish the cycle',
+      conflict: 'The tasks changed while you were deciding. Nothing is written: check the list and decide on the changed ones.',
+    },
     cycles: {
       title: 'Cycles', intro: 'A cycle is what you want done by a date. Any length, one at a time. A task can live without a cycle.', new: 'New cycle', none: 'No cycles yet.',
       group: { active: 'Now', planned: 'Next', finished: 'Finished' }, all: 'All cycles', finished: 'Finished', notStarted: 'Not started', timeUp: 'Time is up',
@@ -1940,6 +1949,15 @@ const ru = {
       closed: 'закрыта', unlink: (number: string): string => `Убрать связь с ${number}`, blockedBy: (numbers: string): string => `Ждёт ${numbers}`,
       documents: 'Документы', addProjectFile: 'Добавить файл проекта', attachFile: 'Приложить файл', attached: 'приложенная копия', missing: 'файла нет', find: 'Указать файл', copyPath: 'Скопировать путь',
       dropped: 'При переносе в другой проект это останется здесь:', move: 'Всё равно перенести',
+    },
+    finish: {
+      title: 'Завершить цикл', summary: (done: number, total: number, name: string): string => `В «${name}» сделано ${done} из ${total}.`,
+      nothingLeft: 'Незаконченных нет.', decide: (count: number): string => `Не закончено: ${count}. Решите, куда идёт каждая.`,
+      all: 'Все сразу:', toNext: 'В следующий цикл', to: (name: string): string => `В «${name}»`, nextCycle: 'Следующий цикл', noCycle: 'Без цикла',
+      willGoOn: (agent: string): string => `${agent} работает и продолжит`, noNext: 'Следующего цикла ещё нет: создайте его здесь',
+      startNew: 'Начать новый цикл сегодня', startToday: (name: string): string => `Начать «${name}» сегодня`, newDates: (now: string, planned: string): string => `${now} вместо ${planned}`,
+      note: 'Колонки и номера задач не меняются. Агенты не останавливаются и не запускаются.', left: (count: number): string => `Осталось решить: ${count}`, confirm: 'Завершить цикл',
+      conflict: 'Пока вы решали, задачи изменились. Ничего не записано: проверьте список и решите по изменившимся.',
     },
     cycles: {
       title: 'Циклы', intro: 'Цикл — это что нужно сделать к дате. Любой длины, по одному за раз. Задача может жить и без цикла.', new: 'Новый цикл', none: 'Циклов пока нет.',

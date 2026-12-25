@@ -24,6 +24,8 @@ export interface CycleReportView {
 
 export interface CycleView {
   id: string;
+  /** Версия для завершения: чужое изменение цикла — конфликт. */
+  version: number;
   name: string;
   purpose: string;
   startDate: string;
