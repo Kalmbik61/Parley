@@ -16,7 +16,7 @@ export const backlogDiagnostic = z.strictObject({ code: z.enum(['parley-gitignor
 export const backlogErrorCode = z.enum([
   'project-unavailable', 'git-context-unverified', 'main-project-unavailable', 'shared-state-unsafe',
   'shared-file-too-large', 'shared-file-unreadable', 'backlog-lock-timeout', 'backlog-conflict',
-  'backlog-merge-conflict', 'backlog-invalid', 'preferences-invalid', 'suggestions-invalid', 'backlog-operation-failed', 'backlog-watch-unavailable', 'backlog-snapshot-too-large',
+  'backlog-merge-conflict', 'backlog-invalid', 'backlog-moved', 'preferences-invalid', 'suggestions-invalid', 'backlog-operation-failed', 'backlog-watch-unavailable', 'backlog-snapshot-too-large',
 ]);
 
 export const backlogState = z.enum(['backlog', 'in-progress', 'review', 'done']);

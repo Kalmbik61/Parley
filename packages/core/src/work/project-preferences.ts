@@ -1,7 +1,8 @@
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { assertBacklogReadable, backlogLeftover, backlogMode, ensureBacklogIdsInTransaction, mergeBacklogInto, raiseBacklogSeq, saveBacklogLocal, withBacklogTransaction } from './backlog.js';
-import { MISSING_SHARED_VERSION, SharedStateError, readSharedFile, sharedProjectPaths, withSharedProjectLock, writeSharedFile } from './store.js';
+import { fileBacklogGeneration, withBacklogFilesLock } from './backlog-lock.js';
+import { MISSING_SHARED_VERSION, SharedStateError, readSharedFile, sharedProjectPaths, writeSharedFile } from './store.js';
 import type { BacklogFileChoice, SharedDiagnostic, SharedProjectPaths, SharedWriteOptions } from './store.js';
 
 export type BacklogRule = 'ask' | 'problems' | 'everything';
@@ -30,7 +31,7 @@ export async function readProjectPreferences(projectPath: string, options: Share
 export async function setBacklogRule(projectPath: string, rule: BacklogRule, options: SharedWriteOptions = {}): Promise<ProjectPreferences> {
   if (!validRule(rule)) throw new SharedStateError('preferences-invalid');
   const paths = await sharedProjectPaths(projectPath, options);
-  return withSharedProjectLock(paths, async () => {
+  return withBacklogFilesLock(paths, fileBacklogGeneration(paths), async () => {
     const before = await preferencesRecord(paths);
     await writeSharedFile(paths.preferences, `${JSON.stringify({ ...before.value, backlogRule: rule }, null, 2)}\n`, before);
     return { backlogRule: rule };

@@ -39,6 +39,8 @@ export const taskCard = z.strictObject({
   criteriaVersion: version, lastWorkAt: iso.nullable(),
   closed: z.strictObject({ at: iso, kind: taskCloseKind }).nullable(),
   archivedAt: iso.nullable(), version, createdAt: iso.nullable(), updatedAt: iso,
+  /** Последняя сдача в Review, из журнала (`readSubmittedAt`); null — не сдана или время неизвестно. */
+  submittedAt: iso.nullable(),
 });
 /** Версия порядка каждой колонки. */
 export const taskOrderVersions = z.strictObject({ backlog: seq, 'in-progress': seq, review: seq, done: seq });
@@ -108,7 +110,7 @@ export const taskTypesMatchCore: [
   Equal<z.infer<typeof taskPriority>, TaskPriority>,
   Equal<z.infer<typeof taskCloseKind>, TaskCloseKind>,
   Equal<z.infer<typeof taskEventKind>, TaskEventKind>,
-  Equal<keyof z.infer<typeof taskCard>, keyof Task>,
+  Equal<Exclude<keyof z.infer<typeof taskCard>, 'submittedAt'>, keyof Task>,
   Equal<Exclude<TaskErrorCode, 'task-cursor-stale'>, TaskStoreErrorCode>,
 ] = [true, true, true, true, true];
 export const taskCardMatchesCore = (card: z.infer<typeof taskCard>): Task => card;

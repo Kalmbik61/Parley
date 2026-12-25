@@ -1211,7 +1211,7 @@ export {
 } from './work/session-link-store.js';
 export type { ShareLink, LinkTarget, LinkPerson, LinkRights, LinkMessage, LinkMessageState, LinkErrorCode } from './work/session-link-store.js';
 export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissionProof, GuestAuthor, GuestMessageInput, GuestMessage, GuestQueueState, GuestAttachment, GuestResult } from './work/guest-store.js';
-export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
+export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, readSubmittedAt, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
 export type { TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
 export { dbTaskProject, readTaskBacklog } from './work/task-backlog-view.js';
 export type { TaskBacklog } from './work/task-backlog-view.js';
@@ -1221,6 +1221,11 @@ export {
   TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, orderTask, releaseTask, removeTask, reserveTaskRun, runTaskCommand, takeTask, transferTask, updateTask,
 } from './work/task-commands.js';
 export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskOwner, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
+export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';
+export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';
+export { cancelTaskExport, prepareTaskExport, runTaskExport, taskStoreMarker } from './work/task-export.js';
+export type { TaskExportOptions, TaskExportPlan, TaskExportResult, TaskExportStep } from './work/task-export.js';
+export type { TaskTransferProblem, TaskTransferProblemCode } from './work/task-transfers.js';
 export { TASK_PRIORITIES, newTask } from './work/task-model.js';
 export type { NewTaskInput, Task, TaskCloseKind, TaskColumn, TaskPriority } from './work/task-model.js';
 export { TASK_POSITION_GAP, decideTaskMove, placeTask } from './work/task-move.js';

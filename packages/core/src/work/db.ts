@@ -593,6 +593,23 @@ CREATE TABLE IF NOT EXISTS task_runs (
 CREATE UNIQUE INDEX IF NOT EXISTS task_runs_open ON task_runs (task_id) WHERE released_at IS NULL;
 `;
 
+/**
+ * Переводы проекта между файлами и базой (спецификация 2026-12-25, §7; этап 5, задачи 5.3е.2 и 5.3ж). `kind` — `import` или
+ * `export`, `generation` — поколение проекта, для которого перевод готовили. В `before_bytes` исходный файл байт в байт
+ * (NULL — файла не было), в `after_bytes` — он же после перевода: у импорта файлы не меняются, и там текст с выданными
+ * номерами, основа обратной выгрузки.
+ */
+const SCHEMA_TASK_TRANSFERS = `
+CREATE TABLE IF NOT EXISTS task_transfers (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id), kind TEXT NOT NULL, state TEXT NOT NULL,
+  generation INTEGER NOT NULL, digest TEXT NOT NULL, data_json TEXT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT);
+CREATE INDEX IF NOT EXISTS task_transfers_state ON task_transfers (project_id, kind, state);
+CREATE TABLE IF NOT EXISTS task_transfer_files (
+  transfer_id TEXT NOT NULL REFERENCES task_transfers(id) ON DELETE CASCADE, role TEXT NOT NULL, path TEXT NOT NULL,
+  before_bytes BLOB, after_bytes BLOB,
+  PRIMARY KEY (transfer_id, role));
+`;
+
 export const MIGRATIONS: readonly MigrationStep[] = [
   // 1: основа (`works`, `entries`).
   { version: 1, up: (db) => db.exec(SCHEMA_BASE) },
@@ -771,6 +788,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   } },
   // 34: назначения задач с единственным открытым резервом на карточку (этап 5, задача 5.3г.1).
   { version: 34, up: (db) => db.exec(SCHEMA_TASK_RUNS) },
+  // 35: снимки и журналы перевода проекта в базу и обратно (этап 5, задача 5.3е.2).
+  { version: 35, up: (db) => db.exec(SCHEMA_TASK_TRANSFERS) },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

@@ -19,7 +19,7 @@ export type BacklogHandlers = { [M in BacklogMethodName]: (params: BacklogMethod
 function safeError(error: unknown): HostError {
   if (error instanceof HostError) return error;
   const code = error instanceof SharedStateError ? error.code : 'backlog-operation-failed';
-  const category = ['backlog-conflict', 'backlog-merge-conflict', 'backlog-lock-timeout'].includes(code) ? 'conflict' :
+  const category = ['backlog-conflict', 'backlog-merge-conflict', 'backlog-lock-timeout', 'backlog-moved'].includes(code) ? 'conflict' :
     ['project-unavailable', 'git-context-unverified', 'main-project-unavailable'].includes(code) ? 'not_found' : 'internal';
   // Do not include the supplied path, Markdown, parser exception, or filesystem error in messages/logs.
   return new HostError(category, hostText('backlogFailed'), { code });
