@@ -475,7 +475,7 @@ function mayStart(db: DatabaseSync, attempt: FlowAttempt): boolean {
 }
 
 /** Что делать человеку с разбором, который не дошёл до конца. */
-const PARSE_ACTIONS: Partial<Record<FlowAttemptEvent, string>> = { die: 'continue', 'give-up': 'ask-again', refuse: 'start-over' };
+const PARSE_ACTIONS: Partial<Record<FlowAttemptEvent, string>> = { lose: 'stop-process', die: 'continue', 'give-up': 'ask-again', refuse: 'start-over' };
 
 /**
  * Записывает, что случилось с процессом попытки: `null` — только новые сведения. Вместе с попыткой меняются запуск
@@ -498,12 +498,12 @@ export async function recordFlowAttempt(db: DatabaseSync, command: TaskCommand, 
       if (facts.workId !== undefined) sql(db, 'UPDATE flow_proposals SET work_id = ? WHERE attempt_id = ?').run(facts.workId, attemptId);
       if (event === 'started') parsing(db, tx, attempt, reparse);
       else if (event === 'lose' || event === 'die' || event === 'give-up' || event === 'refuse') {
-        // Готовому предложению конец его разбора уже не важен.
-        parsing(db, tx, attempt, (proposal) => (proposal.state === 'ready' ? {} : {
+        // Готовому предложению конец его разбора уже не важен, а вот живой процесс человек должен видеть.
+        parsing(db, tx, attempt, (proposal) => (proposal.state === 'ready' && event !== 'lose' ? {} : {
           state: proposal.state === 'parsing' ? flowProposalTransition('parsing', 'parse-failed') : proposal.state,
           reason: attempt.state, action: PARSE_ACTIONS[event] ?? null,
         }));
-      }
+      } else if (event === 'submit') parsing(db, tx, attempt, () => ({ reason: null, action: null }));
     } else if (event === 'started' || event === 'submit') recover(db, tx, run);
     else if (event === 'lose' || event === 'die') moveRun(db, tx, run, { type: 'lose', reason: event === 'lose' ? 'unknown' : 'interrupted' });
     else if (run.state !== 'stopping') {

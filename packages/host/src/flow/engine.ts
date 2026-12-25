@@ -259,13 +259,15 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     const pending = stepsOf(attempt);
     if (attempt.state === 'unknown') {
       // Доказать можно два исхода: поручение дошло до живого процесса или процесс вышел вместе с группой.
-      if (!live) { if (await gone(ref, attempt)) await died(attempt, 'the process has stopped'); }
-      else if (!pending.some(({ begun }) => begun) && readFlowResult(db(), id) === null) await record(attempt, 'started');
+      const handedIn = readFlowResult(db(), id) !== null;
+      if (!live) { if (await gone(ref, attempt, handedIn)) await died(attempt, 'the process has stopped'); }
+      else if (!pending.some(({ begun }) => begun) && !handedIn) await record(attempt, 'started');
       return;
     }
     if (attempt.state === 'submitted') {
       if (live && !turnOver(ref, attempt, now)) return;
-      if (!(live ? await halt(ref, attempt) : await gone(ref, attempt))) return void await record(attempt, 'lose', { reason: 'the process did not stop' });
+      // Без ручки ждать нечего: работа сдана, а агент остался без терминала.
+      if (!(live ? await halt(ref, attempt) : await gone(ref, attempt, true))) return void await record(attempt, 'lose', { reason: 'the process did not stop' });
       return complete(projectPath, attempt);
     }
     if (attempt.state !== 'running') return;
