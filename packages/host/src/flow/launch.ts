@@ -14,7 +14,7 @@ import {
 import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import { hostText, type HostText } from '../host-text.js';
-import { claimCopy, inspectCopy } from './git.js';
+import { claimCopy, inspectCopy, pinCopy } from './git.js';
 
 /** Процесса не было: попытка, копия или права не прошли проверку. */
 export class FlowStartRefused extends HostError {
@@ -50,8 +50,11 @@ export interface FlowGate {
   copy(ref: SessionRef, worktree: WorktreeInfo, admission: FlowAdmission): Promise<'create' | 'ready'>;
   /** Помечает только что созданную копию своей. */
   claim(ref: SessionRef, worktree: WorktreeInfo): Promise<void>;
-  /** Последняя сверка и запись намерения: сразу после неё появляется процесс. */
-  begin(ref: SessionRef, admission: FlowAdmission): Promise<void>;
+  /**
+   * Последняя сверка и запись намерения: сразу после неё появляется процесс. Возвращает сверку папки, которую создающий
+   * процесс зовёт со своей рабочей папкой вплотную к запуску; папку подменили — отказ.
+   */
+  begin(ref: SessionRef, admission: FlowAdmission): Promise<(cwd: string) => void>;
   started(admission: FlowAdmission, process: FlowProcess, conversationId: string | null): Promise<void>;
   /** Намерение записано, а исход запуска неизвестен. */
   lost(admission: FlowAdmission, reason: string): Promise<void>;
@@ -87,6 +90,7 @@ export function createFlowLaunches(database: () => DatabaseSync): FlowLaunches {
 
   function promptOf({ attempt, effect }: FlowProcessStep): string | undefined {
     if (effect.kind === 'launch') return undefined;
+    if (effect.kind === 'remind') return flowFollowUp({ kind: 'remind' });
     if (effect.kind === 'answer') {
       const question = readFlowQuestions(database(), attempt.taskId).find(({ id }) => id === effect.questionId);
       if (question?.attemptId !== attempt.id) throw stale();
@@ -164,14 +168,18 @@ export function createFlowLaunches(database: () => DatabaseSync): FlowLaunches {
       const session = (await readMap(ref.projectPath, ref.workId)).sessions.find((candidate) => candidate.id === ref.sessionId);
       const { attempt, key } = admission.step;
       if (!session?.worktree?.createdAt) throw mismatch();
+      const { worktree } = session;
       const now = await check(ref, session, key);
-      if (now.step.attempt.id !== attempt.id || await copy(ref, session.worktree, now) !== 'ready') throw mismatch();
+      const replaced = (): FlowStartRefused => new FlowStartRefused(hostText('flowCopyReplaced', { path: worktree.path }));
+      const own = await pinCopy(ref.projectPath, worktree).catch(() => { throw replaced(); });
+      if (now.step.attempt.id !== attempt.id || await copy(ref, worktree, now) !== 'ready') throw mismatch();
       try {
         await beginFlowProcess(database(), commandOf(attempt), attempt.id, key);
       } catch (error) {
         if (error instanceof TaskStoreError && error.code === 'task-conflict') throw stale();
         throw error;
       }
+      return (cwd) => { if (!own(cwd)) throw replaced(); };
     },
     async started({ step: { attempt, key } }, process, conversationId) {
       await recordFlowProcess(database(), commandOf(attempt), attempt.id, key, process, conversationId === null ? {} : { conversationId });

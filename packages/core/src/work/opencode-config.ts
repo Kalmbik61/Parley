@@ -69,6 +69,8 @@ export interface OpencodeConfigParams {
 }
 
 const MODEL = /^[^\s/#]+\/[^\s#]+(#[^\s#]+)?$/;
+/** `provider/model[#variant]`: a bare name is refused at launch. */
+export const isOpencodeModel = (model: string): boolean => MODEL.test(model);
 
 /** Permission rules of the session: the role's denies first, `parley_*` allow last so Parley's tools never ask. */
 export function opencodePermissions(readOnly: boolean, ask = false): OpencodePermission[] {
@@ -83,7 +85,7 @@ export function buildOpencodeConfig({ mcp, disableMcpServers, readOnly = false, 
   for (const file of instructions ?? []) {
     if (!path.isAbsolute(file)) throw new Error(`OpenCode needs an absolute instructions path: ${file}`);
   }
-  if (model !== undefined && !MODEL.test(model)) throw new Error(`OpenCode model must look like provider/model[#variant]: ${model}`);
+  if (model !== undefined && !isOpencodeModel(model)) throw new Error(`OpenCode model must look like provider/model[#variant]: ${model}`);
   const server = mcpConfig(mcp).mcpServers[MCP_SERVER_NAME];
   if (server === undefined) throw new Error('Parley MCP server config is missing');
   const command = [server.command, ...server.args];

@@ -860,6 +860,7 @@ export type { ChannelProbe } from './work/channel.js';
 export { BROWSER_TOOL_HINTS, BROWSER_TOOL_LIMITS, BROWSER_TOOL_OPS, BROWSER_TOOLS, PAGE_DATA_NOTE } from './mcp/browser-tools.js';
 export { contextFromEnv } from './mcp/context.js';
 export type { McpContext } from './mcp/context.js';
+export type { FlowToolRequest } from './mcp/flow-tools.js';
 export type { ProviderRow } from './mcp/provider-rows.js';
 export {
   AGENT_TOOLS_PATH,
@@ -1223,6 +1224,8 @@ export {
 } from './work/session-link-store.js';
 export type { ShareLink, LinkTarget, LinkPerson, LinkRights, LinkMessage, LinkMessageState, LinkErrorCode } from './work/session-link-store.js';
 export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissionProof, GuestAuthor, GuestMessageInput, GuestMessage, GuestQueueState, GuestAttachment, GuestResult } from './work/guest-store.js';
+export { readTaskAcceptance, readTaskWeeks } from './work/task-overview.js';
+export type { TaskWeek } from './work/task-overview.js';
 export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, readSubmittedAt, readTaskEvents, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
 export type { TaskEvent, TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
 export { suggestTask } from './work/task-agent-commands.js';
@@ -1243,18 +1246,19 @@ export type {
 } from './work/flow-store.js';
 export {
   FLOW_FAIL_LIMIT, FLOW_REWORK_LIMIT, FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition,
-  flowRunTransition, flowStuck, nextFlowLaunch, nextFlowStep,
+  flowRunTransition, flowStuck, nextFlowStep,
 } from './work/flow-rules.js';
 export type {
-  FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowQueueItem, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,
+  FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,
   FlowStep, FlowStepInput, FlowStuck,
 } from './work/flow-rules.js';
 export {
-  FlowCommandError, acceptFlow, answerFlow, askFlow, beginFlowProcess, beginFlowStage, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, flowAttemptListens,
-  finishFlowStage, finishFlowStop, interruptedFlowStarts, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
+  FlowCommandError, acceptFlow, answerFlow, askFlow, beginFlowCapture, beginFlowProcess, beginFlowStage, flowReminded, keepFlowCopy, lastFlowCapture, openFlowRuns,
+  projectFlowAttempts, readFlowProcess, readFlowSteps, remindFlow, settleFlowStep, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, flowAttemptListens,
+  finishFlowStage, finishFlowStop, interruptedFlowStarts, ownFlowAttempt, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
 } from './work/flow-commands.js';
 export type {
-  FlowAttemptFacts, FlowAttemptResult, FlowContinue, FlowEngineWait, FlowLaunch, FlowProcess, FlowProcessEffect, FlowProcessStep, FlowProposalResult, FlowReturnSeen, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,
+  FlowAttemptFacts, FlowAttemptResult, FlowCapture, FlowContinue, FlowPendingStep, FlowEngineWait, FlowLaunch, FlowProcess, FlowProcessEffect, FlowProcessStep, FlowProposalResult, FlowReturnSeen, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,
   FlowSubmitResult, FlowTaskResult,
 } from './work/flow-commands.js';
 export { FLOW_TARGET } from './work/flow-effects.js';
@@ -1262,7 +1266,7 @@ export { flowLaunchProblem, grokBlanketAllows } from './work/flow-policy.js';
 export type { FlowRunnerProblem } from './work/flow-policy.js';
 export type { FlowEffect } from './work/flow-effects.js';
 export { FLOW_ROLE_DRAFTS, FLOW_TITLE_MAX, buildFlowBrief, flowFollowUp, parseFlowSubmission } from './work/flow-brief.js';
-export type { FlowBriefInput, FlowCheckInput, FlowSubmission, FlowSubmissionInput } from './work/flow-brief.js';
+export type { FlowBriefAgent, FlowBriefInput, FlowCheckInput, FlowSubmission, FlowSubmissionInput } from './work/flow-brief.js';
 export {
   TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, isTaskCommandDone, moveTask, moveTasks, orderTask, previewTaskMove, readTaskMoveStates,
   releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, undoTaskMove, undoTaskMoves, updateTask, updateTasks,
@@ -1279,8 +1283,13 @@ export { noExtras, readLabels, readTaskDetails, readTaskExtras } from './work/ta
 export type { TaskCardExtras, TaskDetails, TaskDocument, TaskDocumentKind, TaskItem, TaskLabel, TaskLink, TaskLinkKind } from './work/task-extras-store.js';
 export { addTaskDocument, addTaskItem, addTaskLink, moveTaskDocument, removeTaskDocument, createLabel, moveTaskItem, removeLabel, removeTaskItem, removeTaskLink, setTaskLabels, updateLabel, updateTaskItem } from './work/task-extras.js';
 export type { TaskLabelResult } from './work/task-extras.js';
-export { createGoal, projectZone, readGoals, removeGoal, updateGoal } from './work/task-goals.js';
+export { markChangedRead, readAttention, readChanged, snoozeAttention } from './work/task-attention.js';
+export type { AttentionItem, AttentionKind, AttentionResult, ChangedResult, ChangedTask } from './work/task-attention.js';
+export { addGoalDocument, createGoal, moveGoalDocument, relinkGoalDocument, removeGoalDocument, projectZone, readGoals, removeGoal, updateGoal } from './work/task-goals.js';
 export type { Goal, GoalAssessment, GoalPatch, GoalResult } from './work/task-goals.js';
+export { createCycle, removeCycle, updateCycle } from './work/task-cycle-commands.js';
+export type { CyclePatch, CyclesResult } from './work/task-cycle-commands.js';
+export type { CycleState } from './work/task-cycles.js';
 export type { NewTaskParts, TaskBulkMove, TaskBulkResult, TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskFlowSummary, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
 export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';
 export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';

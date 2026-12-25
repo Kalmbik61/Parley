@@ -13,9 +13,21 @@ export const FLOW_TITLE_MAX = 60;
 /** Черновики инструкций ролей: с них начинают агента этапа. */
 export const FLOW_ROLE_DRAFTS: Record<FlowAttemptStage, string> = {
   parse: `You read a request and decide how a team should do it. You do not change the project.
-Name the goal in your own words, not with the first words of the request.
-Turn the request into criteria that someone can check by running or looking at the result. Do not retell the request.
-Keep every condition the person gave. If the request can be understood in more than one way, ask instead of guessing.`,
+Read the request to its last line before you decide: people often explain first and say what they want at the end. Look in the project for what the request leaves out.
+
+Title: the result the person wants, in your own words, as one short phrase. Not the first words of the request, and not the story behind it.
+
+Criteria: what someone can check by running the result or looking at it, one thing in each. Keep every condition the person gave. Do not retell the request and do not add wishes of your own.
+
+Team: always "develop", "test" and "review". Only the person can remove a stage, before the start; if they asked to skip one, keep it and say in its \`why\` that they can remove it.
+Choose agents by what their descriptions say. Test and review should go to an agent of another vendor than the developer. If the list has no fitting one, say so in \`why\`.
+In \`spares\` put other agents that could do the stage, or [] if there are none. In \`why\` say in one sentence why this agent fits.
+
+Ask the person instead of guessing when:
+- the request does not say what must change, or two readings of it would give different results;
+- the person only wants to know something: this team can only change the project, so ask what to change and do not offer an answer without a change;
+- the person named an agent or set a condition that you cannot follow, for example the agent is not available.
+Do not ask about details that the project or common sense answers.`,
   develop: `You make the change the task asks for, and only that.
 Read the code before you edit it, follow how the project already does things, and run its checks.
 Meet every criterion. Say in your summary what you changed and what you did not check.`,
@@ -66,7 +78,15 @@ export interface FlowBriefInput {
   /** Ревьюеру без тестов: критерии проверяет он. */
   judgesCriteria?: boolean;
   /** Разбору: из кого выбирать. */
-  agents?: readonly { name: string; description: string }[];
+  agents?: readonly FlowBriefAgent[];
+}
+export interface FlowBriefAgent {
+  id: string;
+  name: string;
+  description: string;
+  vendor: string;
+  /** Почему сейчас не может работать; null — готов. */
+  unavailable: string | null;
 }
 
 const section = (title: string, body: string): string => `## ${title}\n${body}`;
@@ -83,7 +103,10 @@ export function buildFlowBrief(input: FlowBriefInput): string {
   }
   if (input.remarks?.length) parts.push(section('Fix these', input.remarks.map((remark) => `- ${remark}`).join('\n')));
   if (input.hint) parts.push(section('Hint from the person', input.hint));
-  if (input.agents?.length) parts.push(section('Agents to choose from', input.agents.map((agent) => `- ${agent.name}: ${agent.description}`).join('\n')));
+  if (input.agents?.length) {
+    parts.push(section('Agents to choose from', `Use the id before the brackets.\n${input.agents.map(({ id, name, vendor, description, unavailable }) =>
+      `- ${id} (${[...(name === id ? [] : [`"${name}"`]), ...(vendor === '' ? [] : [`vendor ${vendor}`]), ...(unavailable === null ? [] : [`NOT AVAILABLE: ${unavailable}`])].join(', ')}): ${description}`).join('\n')}`));
+  }
   parts.push(section('Where to work', WHERE[input.stage](input.folder)));
   const handIn = input.stage === 'review' && input.judgesCriteria
     ? `${HAND_IN.review}\nThere is no tester, so you also judge the criteria.\n${HAND_IN.test}`
@@ -97,10 +120,10 @@ If task_submit returns errors, fix them and call it again. Your work counts only
 }
 
 /** Что сказать той же сессии, когда её продолжают. Свой текст человека стоит после нашего: с дефиса сообщение не начнётся. */
-export function flowFollowUp(why: { kind: 'continue' | 'ask-again'; hint: string | null } | { kind: 'answer'; question: string; answer: string }): string {
+export function flowFollowUp(why: { kind: 'remind' } | { kind: 'continue' | 'ask-again'; hint: string | null } | { kind: 'answer'; question: string; answer: string }): string {
   if (why.kind === 'answer') return `The person answered your question.\n\nQuestion: ${why.question}\n\nAnswer: ${why.answer}\n\nGo on with your task and hand it in with task_submit.`;
-  const hint = why.hint === null ? '' : `\n\nHint from the person: ${why.hint}`;
-  return why.kind === 'ask-again'
+  const hint = why.kind === 'remind' || why.hint === null ? '' : `\n\nHint from the person: ${why.hint}`;
+  return why.kind !== 'continue'
     ? `Your turn ended without a hand-in. Do not start new work. Call task_submit now with what you have done.${hint}`
     : `Your work was interrupted. Check the state of your folder, then go on with the same task and hand it in with task_submit.${hint}`;
 }

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink,
 import type { Server } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FLOW_TASKS_FEATURE, METHODS, taskBulkResult, taskCycleFinishResult, taskCyclePreviewResult, taskCycleReportResult, taskCycleResult, taskGetResult, taskHistoryResult, taskListResult, taskViewsResult, taskGoalsResult } from '@parley/protocol';
+import { FLOW_TASKS_FEATURE, METHODS, taskBulkResult, taskCycleFinishResult, taskCyclePreviewResult, taskCycleReportResult, taskCycleResult, taskGetResult, taskGoalsResult, taskNeedsResult, taskHistoryResult, taskListResult, taskViewsResult } from '@parley/protocol';
 import type { TaskMethodResults } from '@parley/protocol';
 import { addBacklogItem, addSession, attachedFiles, closeWorkDb, createWork, moveTask, moveTasks, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, undoTaskMove, undoTaskMoves, updateMap, withSharedProjectLock, workDb } from '@parley/core';
 import { connectRaw, hello, waitConnected } from '../../test/helpers.js';
@@ -123,6 +123,11 @@ describe('методы', () => {
     const created = await call('tasks.create', create);
     expect(taskGetResult.parse(created).task).toMatchObject({ number: 'b-001', author: null, priority: 'high', column: 'backlog', submittedAt: null });
     expect(await call('tasks.create', create)).toEqual(created);
+    const fresh = { returned: false, reopened: false, complete: true };
+    expect(created.task.acceptance).toEqual(fresh);
+    expect((await call('tasks.list', { projectPath: project })).tasks[0]!.acceptance).toEqual(fresh);
+    // Журнал моложе недели: окон для графика ещё нет.
+    expect(await call('tasks.overview', { projectId: id })).toEqual({ projectId: id, seq: created.seq, weeks: [], usage: [] });
     const { task } = await call('tasks.update', { ...command(id), taskId: created.task.id, version: 1, patch: { description: 'Text' } });
     expect(cardChanged.mock.calls).toEqual([[project, 'b-001']]);
     expect((await send('tasks.update', { ...command(id), taskId: task.id, version: 1, patch: { title: 'Stale' } })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict' } });
@@ -136,7 +141,8 @@ describe('методы', () => {
     expect((await call('tasks.get', { projectId: id, taskId: task.id })).task).toEqual(task);
     await stored(other);
     const moved = await call('tasks.transfer', transfer);
-    expect(moved).toMatchObject({ projectId: otherId, task: { title: 'Card', description: 'Text' } });
+    // История переехавшей задачи продолжается от создания в прежнем проекте.
+    expect(moved).toMatchObject({ projectId: otherId, task: { title: 'Card', description: 'Text', acceptance: fresh } });
     await call('tasks.remove', { ...command(otherId), taskId: moved.task.id, version: moved.task.version });
     expect((await send('tasks.get', { projectId: otherId, taskId: moved.task.id })).error).toMatchObject({ code: 'not_found', data: { code: 'task-not-found' } });
     const history = await call('tasks.history', { projectId: id, taskId: task.id });
@@ -307,6 +313,19 @@ describe('методы', () => {
     expect((await one.call('tasks.get', { projectId: id, taskId: task.task.id })).task).toMatchObject({ goalId: null, number: task.task.number });
   });
 
+  it('«Ждёт вас»: ответ проходит строгую схему, отсрочка видна второму окну', async () => {
+    const id = await stored();
+    const one = await window();
+    const two = await window();
+    await two.call('tasks.subscribe', { projectId: id });
+    const { task } = await one.call('tasks.create', { ...command(id), title: 'Late', dueDate: '2000-01-01' });
+    const before = taskNeedsResult.parse(await one.call('tasks.needs', { projectId: id }));
+    expect(before.items).toMatchObject([{ kind: 'due', taskId: task.id, snoozedUntil: null }]);
+    const after = taskNeedsResult.parse(await one.call('tasks.needs.snooze', { ...command(id), taskId: task.id, cause: before.items[0]!.cause, snooze: true }));
+    expect(after.items[0]!.snoozedUntil).not.toBeNull();
+    await vi.waitFor(() => expect(two.events).toContainEqual({ event: 'tasks.changed', data: { projectId: id, seq: after.seq } }));
+  });
+
   it('страницы списка читаются на одной позиции журнала; изменение между ними требует нового чтения', async () => {
     const { call, send } = await window();
     const id = await stored();
@@ -354,10 +373,18 @@ it('ни один записывающий метод задач не прохо
     'tasks.view.create': { projectId: id, name: 'Late', settings: { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true }, filters: { priorities: ['high'], labelIds: [], who: null, query: '' } } },
     'tasks.view.update': { projectId: id, viewId: 'x', version: 1, name: 'Late' }, 'tasks.view.remove': { projectId: id, viewId: 'x', version: 1 },
     'tasks.column.limit': { projectId: id, column: 'done', limit: 1, previous: null },
-    'tasks.cycle.start': { projectId: id, cycleId: 'x', version: 1 },
-    'tasks.cycle.finish': { projectId: id, cycleId: 'x', version: 1, tasks: [], next: null, startNext: false },
+    'tasks.needs.snooze': { projectId: id, taskId: 'x', cause: 'due:2099-01-01', snooze: true },
+    'tasks.updates.read': { projectId: id, taskId: 'x', seq: 1 },
     'tasks.goal.create': { projectId: id, name: 'Late', result: 'Late', dueDate: '2099-01-01' },
     'tasks.goal.update': { projectId: id, goalId: 'x', version: 1, assessment: null }, 'tasks.goal.remove': { projectId: id, goalId: 'x', version: 1 },
+    'tasks.goal.document.add': { projectId: id, goalId: 'x', version: 1, path: '/x.md' },
+    'tasks.goal.document.relink': { projectId: id, goalId: 'x', version: 1, documentId: 'x', path: '/x.md' },
+    'tasks.goal.document.move': { projectId: id, goalId: 'x', version: 1, documentId: 'x', afterDocumentId: null },
+    'tasks.goal.document.remove': { projectId: id, goalId: 'x', version: 1, documentId: 'x' },
+    'tasks.cycle.create': { projectId: id, name: 'Late', purpose: '', goalId: null, startDate: '2099-01-01', endDate: '2099-01-07' },
+    'tasks.cycle.update': { projectId: id, cycleId: 'x', version: 1, name: 'Late' }, 'tasks.cycle.remove': { projectId: id, cycleId: 'x', version: 1 },
+    'tasks.cycle.start': { projectId: id, cycleId: 'x', version: 1 },
+    'tasks.cycle.finish': { projectId: id, cycleId: 'x', version: 1, tasks: [], next: null, startNext: false },
     'tasks.item.add': { ...change, text: 'Late' }, 'tasks.item.update': { ...change, itemId: 'x', done: true },
     'tasks.item.move': { ...change, itemId: 'x', afterItemId: null }, 'tasks.item.remove': { ...change, itemId: 'x' },
     'tasks.link.add': { ...change, otherTaskId: 'x', kind: 'blocks' }, 'tasks.link.remove': { ...change, otherTaskId: 'x', kind: 'blocks' },
@@ -367,7 +394,7 @@ it('ни один записывающий метод задач не прохо
     'tasks.label.remove': { projectId: id, labelId: 'x', version: 1 }, 'tasks.labels.set': { ...change, labelIds: [] },
     'tasks.transition.check': { projectPath: project, to: 'files' }, 'tasks.transition.run': { projectId: id, checkId: 'x' },
   };
-  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.views', 'tasks.labels', 'tasks.details', 'tasks.cycle.preview', 'tasks.cycle.report', 'tasks.goals'];
+  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.views', 'tasks.labels', 'tasks.details', 'tasks.goals', 'tasks.cycles', 'tasks.needs', 'tasks.updates', 'tasks.cycle.preview', 'tasks.cycle.report', 'tasks.overview'];
   const writers = Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !name.startsWith('tasks.flow.') && !reads.includes(name));
   // Появился новый пишущий метод — здесь нужен его ввод.
   expect(writers.sort()).toEqual(Object.keys(params).sort());

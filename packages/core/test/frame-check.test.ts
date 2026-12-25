@@ -302,6 +302,7 @@ describe('исключения рамки: statusline.ts среди них бо�
       'packages/host/src/grok/native-terminal.ts | запись в каталоги агентов',
       'packages/core/src/skills/claude.ts | запись в каталоги агентов',
       'packages/core/src/work/agents.ts | YOLO-флаги',
+      'packages/core/src/work/flow-policy.ts | YOLO-флаги',
       'packages/host/src/capabilities/claude.ts | запись в каталоги агентов',
       'packages/host/src/capabilities/native-plugin-inventory.ts | запись в каталоги агентов',
       'packages/host/src/capabilities/native-plugin-inventory.ts | запись в каталоги агентов',

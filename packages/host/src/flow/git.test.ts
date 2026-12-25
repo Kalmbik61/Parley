@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createWorktree, plannedWorktree, type WorktreeInfo } from '@parley/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { claimCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, saveArtifacts, takeSnapshot, type SnapshotInput } from './git.js';
+import { claimCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, saveArtifacts, takeSnapshot, trackedChanges, type SnapshotInput } from './git.js';
 
 // Каждый тест запускает десятки процессов git.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -518,35 +518,55 @@ describe('уборка', () => {
   });
 });
 
+describe('код проверочной копии', () => {
+  it('называет изменённое и стёртое, а новые файлы, файлы Parley и пустые места частичного чекаута — нет', async () => {
+    write(copy.path, 'new.txt', 'new');
+    git(copy.path, 'add', 'new.txt');
+    expect(await trackedChanges(project, copy)).toEqual([]);
+    git(copy.path, 'update-index', '--skip-worktree', 'gone.txt', 'kept.txt');
+    rmSync(path.join(copy.path, 'gone.txt'));
+    expect(await trackedChanges(project, copy)).toEqual([]);
+    write(copy.path, 'kept.txt', 'hidden\n');
+    write(copy.path, 'a.txt', 'changed\n');
+    rmSync(path.join(copy.path, 'old name.txt'));
+    expect(await trackedChanges(project, copy)).toEqual(['a.txt', 'kept.txt', 'old name.txt']);
+    // Те же байты с другим временем — не правка.
+    git(copy.path, 'checkout', '-q', 'HEAD', '--', 'a.txt', 'old name.txt');
+    write(copy.path, 'kept.txt', 'kept\n');
+    expect(await trackedChanges(project, copy)).toEqual([]);
+  });
+
+  it('отслеживаемые файлы Parley меняет сам Parley: в счёт они не идут', async () => {
+    write(project, '.parley/notes.md', 'one\n');
+    git(project, 'add', '-f', '.parley/notes.md');
+    git(project, 'commit', '-q', '-m', 'notes');
+    const other = await newCopy('s-02');
+    write(other.path, '.parley/notes.md', 'two\n');
+    expect(await trackedChanges(project, other)).toEqual([]);
+  });
+});
+
 describe('артефакты', () => {
   const sha256 = (body: string): string => createHash('sha256').update(body).digest('hex');
 
-  it('сохраняет по хэшу, повтор докопирует недостающее; чужой путь, пропавший и изменённый файл — отказ по каждому', async () => {
+  it('хэш считает сам и сохраняет под ним; чужой путь и пропавший файл — отказ по каждому', async () => {
     const dir = path.join(root, 'artifacts');
     write(root, 'secret.txt', 'secret');
     write(copy.path, 'ignored/отчёт.txt', 'report');
     write(copy.path, 'b.txt', 'b');
     symlinkSync(path.join(root, 'secret.txt'), path.join(copy.path, 'link.txt'));
-    const good = [{ path: 'ignored/отчёт.txt', sha256: sha256('report') }, { path: 'b.txt', sha256: sha256('b') }];
-    const bad = [
-      { path: '../../../secret.txt', sha256: sha256('secret') }, { path: 'link.txt', sha256: sha256('secret') }, { path: '.git', sha256: sha256('x') },
-      { path: 'none.txt', sha256: sha256('y') }, { path: 'b.txt', sha256: sha256('other') },
-    ];
-    const result = await saveArtifacts(project, copy, dir, [...good, ...bad]);
-    expect(result.stored.map((item) => item.path)).toEqual(good.map((item) => item.path));
-    expect(result.failed.map((item) => item.reason)).toEqual(['outside', 'outside', 'outside', 'missing', 'changed']);
-    expect((await readdir(dir)).sort()).toEqual(good.map((item) => item.sha256).sort());
-
-    rmSync(path.join(dir, good[0]!.sha256));
-    rmSync(path.join(copy.path, 'b.txt'));
-    expect((await saveArtifacts(project, copy, dir, good)).failed).toEqual([]);
-    expect(readFileSync(path.join(dir, good[0]!.sha256), 'utf8')).toBe('report');
+    const [report, b] = [sha256('report'), sha256('b')];
+    const result = await saveArtifacts(project, copy, dir, ['ignored/отчёт.txt', 'b.txt', path.join(root, 'secret.txt'), '../../../secret.txt', 'link.txt', '.git', 'none.txt', '.']);
+    expect(result.stored).toEqual([{ path: 'ignored/отчёт.txt', sha256: report, file: report }, { path: 'b.txt', sha256: b, file: b }]);
+    expect(result.failed.map((item) => item.reason)).toEqual(['outside', 'outside', 'outside', 'outside', 'missing', 'outside']);
+    expect((await readdir(dir)).sort()).toEqual([report, b].sort());
+    expect(readFileSync(path.join(dir, report), 'utf8')).toBe('report');
   });
 
   it('на месте корня копии ссылка наружу или чужая папка — ничего не читаем', async () => {
     const outside = path.join(root, 'outside');
     write(outside, 'secret.txt', 'secret');
-    const wanted = [{ path: 'secret.txt', sha256: sha256('secret') }];
+    const wanted = ['secret.txt'];
     const dir = path.join(root, 'artifacts');
     renameSync(copy.path, `${copy.path}.away`);
     symlinkSync(outside, copy.path);

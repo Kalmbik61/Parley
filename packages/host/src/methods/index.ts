@@ -349,7 +349,7 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
 
   const methods: Partial<Record<MethodName, AnyHandler>> = {
     ...createBacklogHandlers(deps.backlog, deps.boardDispatch?.dispatcher),
-    ...createTaskHandlers(deps.tasks, deps.boardDispatch?.dispatcher),
+    ...createTaskHandlers(deps.tasks, deps.boardDispatch?.dispatcher, deps.activity),
     ...createTaskFlowHandlers({ engine: deps.flowEngine, dispatcher: deps.boardDispatch?.dispatcher }),
     ...(deps.taskTransitions === undefined ? {} : createTaskTransitionHandlers(deps.taskTransitions)),
     ...(deps.boardDispatch === undefined ? {} : createBoardDispatchHandlers(deps.boardDispatch)),

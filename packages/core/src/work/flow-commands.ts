@@ -15,6 +15,7 @@ import {
 import {
   readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions, readFlowProposal, readFlowQuestions,
   readFlowResult, readFlowRun,
+  type FlowContested, type FlowJson,
   type FlowAttempt, type FlowAttemptInput, type FlowCriterion, type FlowDecision, type FlowProposal, type FlowProposalContent, type FlowReviewOutput,
   type FlowRun, type FlowStage, type FlowStagePlan, type FlowWait, type FlowWaitReason,
 } from './flow-store.js';
@@ -47,6 +48,8 @@ export interface FlowLaunch {
   /** Полный текст задания. */
   brief: string;
   input?: FlowAttemptInput | undefined;
+  /** Этап ведёт запасной: почему не выбранный агент. */
+  instead?: string | undefined;
 }
 /** Что узнал хост о попытке; отсутствующее остаётся прежним. */
 export interface FlowAttemptFacts {
@@ -83,10 +86,21 @@ const insert = (db: DatabaseSync, table: string, row: Record<string, string | nu
   sql(db, `INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...Object.values(row));
 };
 
-const note = (tx: TaskCommandTx, subject: { taskId: string; run?: FlowRun | null; attemptId?: string }, flow: string, data: object = {}): number => tx.event({
-  kind: 'updated', taskId: subject.taskId, ...(subject.run ? { runId: subject.run.id, round: subject.run.round } : {}),
-  ...(subject.attemptId === undefined ? {} : { attemptId: subject.attemptId }), data: { flow, ...data },
-});
+/**
+ * Рабочие события команды: по ним задача не считается застрявшей. Состояние процесса, ожидание и действия хоста сюда не
+ * входят, разбор и правка предложения — тоже: карточка ещё в Backlog, а поздняя сдача разбора её не касается. Приёмка, возврат, публикация и конец Stop отмечают работу сами (`reassigned`).
+ */
+const WORK_NOTES: ReadonlySet<string> = new Set([
+  'stage', 'handed-in', 'question', 'answer', 'stop', 'continue', 'ask-again', 'start-over', 'hint', 'allow-rework',
+]);
+/** Событие флоу без смены версии карточки: окно не должно получать конфликт из-за работы агента. */
+function note(db: DatabaseSync, tx: TaskCommandTx, subject: { taskId: string; run?: FlowRun | null; attemptId?: string }, flow: string, data: object = {}): number {
+  if (subject.run && WORK_NOTES.has(flow)) sql(db, 'UPDATE tasks SET last_work_at = ? WHERE id = ?').run(tx.at, subject.taskId);
+  return tx.event({
+    kind: 'updated', taskId: subject.taskId, ...(subject.run ? { runId: subject.run.id, round: subject.run.round } : {}),
+    ...(subject.attemptId === undefined ? {} : { attemptId: subject.attemptId }), data: { flow, ...data },
+  });
+}
 
 function requireRun(db: DatabaseSync, tx: TaskCommandTx, runId: string): FlowRun {
   const run = readFlowRun(db, runId);
@@ -356,7 +370,7 @@ export async function requestFlow(db: DatabaseSync, command: TaskCommand, change
     }
     const attempt = addAttempt(db, tx, task, null, 'parse', launch, baseSha);
     saveProposal(db, tx, taskId, { state, version: (proposal?.version ?? 0) + 1, attemptId: attempt.id, content: proposal?.content ?? null, reason: null, action: null });
-    return { projectId: tx.project.id, seq: note(tx, { taskId, attemptId: attempt.id }, 'parse'), proposal: readFlowProposal(db, taskId)! };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId, attemptId: attempt.id }, 'parse'), proposal: readFlowProposal(db, taskId)! };
   });
 }
 
@@ -369,7 +383,7 @@ export async function editFlowProposal(db: DatabaseSync, command: TaskCommand, c
   return flowCommand(db, command, { op: 'flow-edit', taskId, version, content }, (tx) => {
     const proposal = requireProposal(db, tx, change);
     saveProposal(db, tx, taskId, { ...proposal, state: flowProposalTransition(proposal.state, 'edit'), version: version + 1, content });
-    return { projectId: tx.project.id, seq: note(tx, { taskId }, 'proposal-edited'), proposal: readFlowProposal(db, taskId)! };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId }, 'proposal-edited'), proposal: readFlowProposal(db, taskId)! };
   });
 }
 
@@ -380,7 +394,7 @@ export async function dismissFlowProposal(db: DatabaseSync, command: TaskCommand
   return flowCommand(db, command, { op: 'flow-dismiss', taskId, version }, (tx) => {
     flowProposalTransition(requireProposal(db, tx, change).state, 'dismiss');
     revokeFlowProposal(db, tx, taskId);
-    return { projectId: tx.project.id, seq: note(tx, { taskId }, 'proposal-dismissed'), proposal: readFlowProposal(db, taskId)! };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId }, 'proposal-dismissed'), proposal: readFlowProposal(db, taskId)! };
   });
 }
 
@@ -437,9 +451,17 @@ export async function beginFlowStage(db: DatabaseSync, command: TaskCommand, at:
     const step = stepOf(db, run);
     const plan = run.stages.find((one) => one.stage === stage);
     if (step?.kind !== 'stage' || step.stage !== stage || run.headSha !== headSha || !plan) throw conflict();
-    if (launch.agent !== plan.agent && (plan.namedByHuman || !plan.spares.includes(launch.agent))) throw conflict();
+    if (launch.agent !== plan.agent) {
+      if (plan.namedByHuman || !plan.spares.includes(launch.agent)) throw conflict();
+      // Замену человек видит там же, где причину выбора.
+      const swap = `Round ${run.round}: ${launch.agent} instead of ${plan.agent}. ${launch.instead ?? ''}`.trimEnd();
+      if (!plan.why.includes(swap)) {
+        const stages = run.stages.map((one) => (one === plan ? { ...one, why: [one.why, swap].filter(Boolean).join('\n') } : one));
+        sql(db, 'UPDATE task_runs SET stages_json = ? WHERE id = ?').run(JSON.stringify(stages), runId);
+      }
+    }
     const attempt = addAttempt(db, tx, readTask(db, run.projectId, run.taskId)!, run, stage, launch, headSha);
-    return { projectId: tx.project.id, seq: note(tx, { taskId: run.taskId, run, attemptId: attempt.id }, 'stage', { stage }), attempt };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId: run.taskId, run, attemptId: attempt.id }, 'stage', { stage }), attempt };
   });
 }
 
@@ -486,19 +508,24 @@ export async function recordFlowAttempt(db: DatabaseSync, command: TaskCommand, 
       if (event === 'give-up') openWait(db, tx, run, { reason: 'not-submitted', attemptId, lastReply: facts.lastReply ?? null });
       if (event === 'refuse') openWait(db, tx, run, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: facts.reason ?? '' });
     }
-    return { projectId: tx.project.id, seq: note(tx, { taskId: attempt.taskId, run, attemptId }, 'attempt', { state: attempt.state }), attempt };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId: attempt.taskId, run, attemptId }, 'attempt', { state: attempt.state }), attempt };
   });
 }
 
 /** Шаг, ради которого поднимают процесс попытки. */
-export type FlowProcessEffect = Extract<FlowEffect, { kind: 'launch' | 'continue' | 'ask-again' | 'answer' }>;
+export type FlowProcessEffect = Extract<FlowEffect, { kind: 'launch' | 'continue' | 'ask-again' | 'answer' | 'remind' }>;
 export interface FlowProcessStep { key: string; attempt: FlowAttempt; effect: FlowProcessEffect }
 /** Процесс шага: по PID и времени старта его узнают после перезапуска хоста. */
-export interface FlowProcess { pid: number; startedAtProcess: string | null }
+export interface FlowProcess {
+  pid: number;
+  startedAtProcess: string | null;
+  /** Поручение напечатали в уже идущий процесс: когда. */
+  sentAt?: string;
+}
 
-const PROCESS_KINDS: readonly string[] = ['launch', 'continue', 'ask-again', 'answer'] satisfies FlowProcessEffect['kind'][];
+const PROCESS_KINDS: readonly string[] = ['launch', 'continue', 'ask-again', 'answer', 'remind'] satisfies FlowProcessEffect['kind'][];
 const STARTABLE: Record<FlowProcessEffect['kind'], readonly FlowAttempt['state'][]> = {
-  launch: ['reserved'], continue: ['starting', 'running'], 'ask-again': ['starting'], answer: ['starting', 'running'],
+  launch: ['reserved'], continue: ['starting', 'running'], 'ask-again': ['starting'], answer: ['starting', 'running'], remind: ['running'],
 };
 
 /**
@@ -529,7 +556,7 @@ export async function beginFlowProcess(db: DatabaseSync, command: TaskCommand, a
     sql(db, 'UPDATE task_outbox SET attempts = 1 WHERE project_id = ? AND effect_key = ?').run(tx.project.id, key);
     const attempt = step.effect.kind === 'launch' ? moveAttempt(db, tx, step.attempt, 'start') : step.attempt;
     const run = attempt.runId === null ? null : requireRun(db, tx, attempt.runId);
-    return { projectId: tx.project.id, seq: note(tx, { taskId: attempt.taskId, run, attemptId }, 'process', { state: attempt.state }), attempt };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId: attempt.taskId, run, attemptId }, 'process', { state: attempt.state }), attempt };
   });
 }
 
@@ -546,7 +573,7 @@ export async function recordFlowProcess(db: DatabaseSync, command: TaskCommand, 
     const attempt = moveAttempt(db, tx, before, before.state === 'starting' ? 'started' : null, facts);
     if (attempt.runId === null) parsing(db, tx, attempt, reparse);
     const run = attempt.runId === null ? null : requireRun(db, tx, attempt.runId);
-    return { projectId: tx.project.id, seq: note(tx, { taskId: attempt.taskId, run, attemptId }, 'attempt', { state: attempt.state }), attempt };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId: attempt.taskId, run, attemptId }, 'attempt', { state: attempt.state }), attempt };
   });
 }
 
@@ -568,6 +595,113 @@ export function interruptedFlowStarts(db: DatabaseSync): FlowAttempt[] {
     .filter((attempt): attempt is FlowAttempt => attempt?.state === 'starting' || attempt?.state === 'running');
 }
 
+/** Шаг, который движок ещё не закончил. */
+export interface FlowPendingStep {
+  key: string;
+  /** ID запуска, а у разбора — его попытки. */
+  subject: string;
+  effect: FlowEffect;
+  /** Намерение записано: шаг уже могли выполнить. */
+  begun: boolean;
+  /** Чем он подтверждён или с чем начат. */
+  receipt: FlowJson | null;
+}
+/** Незаконченные шаги проекта в порядке появления. */
+export function readFlowSteps(db: DatabaseSync, projectId: string): FlowPendingStep[] {
+  return sql(db, "SELECT effect_key, target, payload_json, attempts, receipt_json FROM task_outbox WHERE project_id = ? AND state = 'pending' AND target LIKE ? ORDER BY rowid")
+    .all(projectId, `${FLOW_TARGET}%`).map((row) => ({
+      key: String(row['effect_key']), subject: String(row['target']).slice(FLOW_TARGET.length), effect: JSON.parse(String(row['payload_json'])) as FlowEffect, begun: Number(row['attempts']) > 0,
+      receipt: row['receipt_json'] === null ? null : JSON.parse(String(row['receipt_json'])) as FlowJson,
+    }));
+}
+
+/** `done` — подтверждён, `dropped` — выполнять уже нечего, `retry` — начат, но доказанно не выполнен: его можно взять снова. */
+export async function settleFlowStep(db: DatabaseSync, command: TaskCommand, key: string, outcome: 'done' | 'dropped' | 'retry'): Promise<FlowSeq> {
+  requireSystem(command);
+  return flowCommand(db, command, { op: 'flow-step', key, outcome }, (tx) => {
+    const set = outcome === 'retry' ? 'attempts = 0, receipt_json = NULL' : `state = '${outcome === 'done' ? 'delivered' : 'undeliverable'}', acked_at = ?`;
+    const { changes } = sql(db, `UPDATE task_outbox SET ${set} WHERE project_id = ? AND effect_key = ? AND state = 'pending' AND target LIKE ?`)
+      .run(...(outcome === 'retry' ? [] : [tx.at]), tx.project.id, key, `${FLOW_TARGET}%`);
+    if (changes !== 1) throw conflict();
+    return { projectId: tx.project.id, seq: tx.project.seq };
+  });
+}
+
+/** Последний записанный процесс попытки; `lost` — запуск начали, а процесс не записали. */
+export function readFlowProcess(db: DatabaseSync, attempt: Pick<FlowAttempt, 'id' | 'projectId'>): { process: FlowProcess | null; lost: boolean } {
+  const rows = sql(db, `SELECT state, attempts, receipt_json FROM task_outbox WHERE project_id = ? AND target LIKE ?
+    AND json_extract(payload_json, '$.attemptId') = ? AND json_extract(payload_json, '$.kind') IN (SELECT value FROM json_each(?)) ORDER BY rowid`)
+    .all(attempt.projectId, `${FLOW_TARGET}%`, attempt.id, JSON.stringify(PROCESS_KINDS));
+  const receipts = rows.flatMap((row) => (row['receipt_json'] === null ? [] : [JSON.parse(String(row['receipt_json'])) as FlowProcess]));
+  return { process: receipts.at(-1) ?? null, lost: rows.some((row) => row['state'] === 'pending' && Number(row['attempts']) > 0 && row['receipt_json'] === null) };
+}
+
+const stepKey = (attemptId: string, kind: 'remind' | 'capture', number: number): string => `${attemptId}:${kind}:${number}`;
+/** Просили ли уже сессию сдать результат. */
+export const flowReminded = (db: DatabaseSync, attempt: Pick<FlowAttempt, 'id' | 'projectId'>): boolean =>
+  sql(db, 'SELECT 1 FROM task_outbox WHERE project_id = ? AND effect_key = ?').get(attempt.projectId, `${FLOW_TARGET}${stepKey(attempt.id, 'remind', 1)}`) !== undefined;
+
+/** Просит ту же сессию сдать результат — один раз на попытку. */
+export async function remindFlow(db: DatabaseSync, command: TaskCommand, attemptId: string): Promise<FlowSeq> {
+  requireSystem(command);
+  return flowCommand(db, command, { op: 'flow-remind', attemptId }, (tx) => {
+    const attempt = requireAttempt(db, tx, attemptId);
+    if (attempt.state !== 'running' || openQuestions(db, attempt).length > 0 || flowReminded(db, attempt)) throw conflict();
+    planFlowEffect(tx, attempt.runId ?? attempt.id, stepKey(attemptId, 'remind', 1), { kind: 'remind', attemptId });
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId: attempt.taskId, attemptId }, 'remind') };
+  });
+}
+
+/** Снимок с записанными входами: повтор после обрыва снимает то же самое. */
+export interface FlowCapture { key: string; number: number; accepted: FlowContested[]; head: string; at: string }
+const captures = (db: DatabaseSync, attempt: Pick<FlowAttempt, 'id' | 'projectId'>) =>
+  sql(db, 'SELECT effect_key, payload_json, state, receipt_json FROM task_outbox WHERE project_id = ? AND effect_key LIKE ? ORDER BY rowid')
+    .all(attempt.projectId, `${FLOW_TARGET}${attempt.id}:capture:%`)
+    .map((row) => ({
+      key: String(row['effect_key']), effect: JSON.parse(String(row['payload_json'])) as Extract<FlowEffect, { kind: 'capture' }>, pending: row['state'] === 'pending',
+      receipt: row['receipt_json'] === null ? null : JSON.parse(String(row['receipt_json'])) as { head: string; at: string },
+    }));
+/** Номер последнего начатого снимка попытки. */
+export const lastFlowCapture = (db: DatabaseSync, attempt: Pick<FlowAttempt, 'id' | 'projectId'>): number | null =>
+  captures(db, attempt).findLast(({ receipt }) => receipt !== null)?.effect.number ?? null;
+
+/** Берёт незаконченный снимок попытки или заводит следующий. `head` — HEAD копии сейчас; начатый снимок держится своего. */
+export async function beginFlowCapture(db: DatabaseSync, command: TaskCommand, attemptId: string, head: string): Promise<FlowCapture> {
+  requireSystem(command);
+  return flowCommand(db, command, { op: 'flow-capture', attemptId, head }, (tx) => {
+    const attempt = requireAttempt(db, tx, attemptId);
+    if (attempt.stage !== 'develop' || attempt.endedAt !== null) throw conflict();
+    if (!captures(db, attempt).some(({ pending }) => pending)) {
+      const number = 1 + Math.max(0, ...captures(db, attempt).map(({ effect }) => effect.number));
+      planFlowEffect(tx, attempt.runId!, stepKey(attemptId, 'capture', number), { kind: 'capture', attemptId, number, accepted: [] });
+    }
+    const { key, effect, receipt } = captures(db, attempt).find(({ pending }) => pending)!;
+    const input = receipt ?? { head, at: tx.at };
+    if (!receipt) sql(db, 'UPDATE task_outbox SET attempts = 1, receipt_json = ? WHERE project_id = ? AND effect_key = ?').run(JSON.stringify(input), tx.project.id, key);
+    return { key, number: effect.number, accepted: effect.accepted, ...input };
+  });
+}
+
+/** Копия закрытой попытки осталась на диске: почему. */
+export async function keepFlowCopy(db: DatabaseSync, command: TaskCommand, attemptId: string, reason: string): Promise<FlowSeq> {
+  requireSystem(command);
+  return flowCommand(db, command, { op: 'flow-keep-copy', attemptId, reason }, (tx) => {
+    const attempt = requireAttempt(db, tx, attemptId);
+    if (attempt.endedAt === null) throw conflict();
+    sql(db, 'UPDATE task_attempts SET reason = ?, updated_at = ? WHERE id = ?').run(reason, tx.at, attemptId);
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId: attempt.taskId, attemptId }, 'copy-kept', { reason }) };
+  });
+}
+
+/** Открытые запуски флоу проекта в порядке Start. */
+export const openFlowRuns = (db: DatabaseSync, projectId: string): FlowRun[] =>
+  sql(db, "SELECT id FROM task_runs WHERE project_id = ? AND kind = 'flow' AND released_at IS NULL ORDER BY queue_seq, id").all(projectId)
+    .map((row) => readFlowRun(db, String(row['id']))!);
+/** Попытки проекта: незакрытые либо закрытые, у которых была копия. */
+export const projectFlowAttempts = (db: DatabaseSync, projectId: string, which: 'active' | 'ended'): FlowAttempt[] =>
+  sql(db, `SELECT id FROM task_attempts WHERE project_id = ? AND ended_at IS ${which === 'active' ? 'NULL' : 'NOT NULL AND copy_path IS NOT NULL'} ORDER BY created_at, id`)
+    .all(projectId).map((row) => readFlowAttempt(db, String(row['id']))!);
+
 /** Причины, которые открывает и закрывает сам движок. */
 export type FlowEngineWait = Extract<FlowWait, { reason: 'permission' | 'limit' | 'setup' | 'capture' }>;
 
@@ -586,16 +720,16 @@ export async function waitFlow(db: DatabaseSync, command: TaskCommand, subject: 
     } else if (run.taskId !== taskId || run.waits.some(same) === open) throw conflict();
     else if (open) openWait(db, tx, run, wait);
     else closeWaits(db, tx, run, same);
-    return { projectId: tx.project.id, seq: note(tx, { taskId, run }, open ? 'wait' : 'wait-over', { reason: wait.reason }) };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId, run }, open ? 'wait' : 'wait-over', { reason: wait.reason }) };
   });
 }
 
 // Сдача и вопрос: пишет сессия попытки.
 
 /** Попытка, от имени которой говорит сессия. Чужая неотличима от несуществующей. */
-function ownAttempt(db: DatabaseSync, tx: TaskCommandTx, { taskId, attemptId }: { taskId: string; attemptId: string }): { attempt: FlowAttempt; run: FlowRun | null } {
+export function ownFlowAttempt(db: DatabaseSync, { projectId, actor }: Pick<TaskCommand, 'projectId' | 'actor'>, { taskId, attemptId }: { taskId: string; attemptId: string }): { attempt: FlowAttempt; run: FlowRun | null } {
   const attempt = readFlowAttempt(db, attemptId);
-  if (attempt?.projectId !== tx.project.id || attempt.taskId !== taskId || attempt.sessionId === null || tx.actor !== `${attempt.workId}/${attempt.sessionId}`) {
+  if (attempt?.projectId !== projectId || attempt.taskId !== taskId || attempt.sessionId === null || actor !== `${attempt.workId}/${attempt.sessionId}`) {
     throw new TaskStoreError('task-forbidden');
   }
   const run = attempt.runId === null ? null : readFlowRun(db, attempt.runId);
@@ -618,13 +752,14 @@ export interface FlowSubmitResult extends FlowSeq { resultId: string }
 /** Сдача этапа: одна на попытку. Квитанция ещё не конец — следующий этап откроет `finishFlowStage`. */
 export async function submitFlow(db: DatabaseSync, command: TaskCommand, submit: FlowSubmit): Promise<FlowSubmitResult> {
   const { taskId, attemptId, criteriaVersion, summary, artifacts, output, checks } = submit;
-  return flowCommand(db, command, { op: 'flow-submit', taskId, attemptId, criteriaVersion, summary, artifacts, output, checks }, (tx) => {
-    const { attempt, run } = ownAttempt(db, tx, submit);
+  // Повтор узнаём по именам файлов: самих файлов и копии к этому времени может не быть.
+  return flowCommand(db, command, { op: 'flow-submit', taskId, attemptId, criteriaVersion, summary, artifacts: artifacts.map(({ path }) => path), output, checks }, (tx) => {
+    const { attempt, run } = ownFlowAttempt(db, command, submit);
     if (readFlowResult(db, attemptId) || criteriaVersion !== attempt.criteriaVersion) throw conflict();
     const { stage } = attempt;
     const checker = stage === 'test' || stage === 'review';
-    // Условия изменились: проверка по прежним уже никому не нужна.
-    if (checker && readTask(db, tx.project.id, taskId)!.criteriaVersion !== criteriaVersion) throw stale();
+    // Условия или код изменились: проверка прежних уже никому не нужна.
+    if (checker && (readTask(db, tx.project.id, taskId)!.criteriaVersion !== criteriaVersion || run!.headSha !== attempt.baseSha)) throw stale();
     const parsed = parseFlowSubmission({
       stage, output, checks, criteria: activeCriteria(db, taskId).map(({ id }) => id), judgesCriteria: !run?.stages.some((one) => one.stage === 'test'),
     });
@@ -648,7 +783,7 @@ export async function submitFlow(db: DatabaseSync, command: TaskCommand, submit:
         ...reparse(proposal), state: flowProposalTransition('parsing', 'parsed'), version: proposal.version + 1, content: parsed.output as FlowProposalContent,
       }));
     }
-    return { projectId: tx.project.id, seq: note(tx, { taskId, run, attemptId }, 'handed-in', { stage }), resultId: attemptId };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId, run, attemptId }, 'handed-in', { stage }), resultId: attemptId };
   }, true);
 }
 
@@ -677,7 +812,7 @@ export async function finishFlowStage(db: DatabaseSync, command: TaskCommand, at
       run = readFlowRun(db, run.id)!;
     }
     run &&= settle(db, tx, run);
-    return { projectId: tx.project.id, seq: note(tx, { taskId: attempt.taskId, run, attemptId }, 'stage-finished', { stage: attempt.stage }), run };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId: attempt.taskId, run, attemptId }, 'stage-finished', { stage: attempt.stage }), run };
   });
 }
 
@@ -689,7 +824,7 @@ export async function askFlow(db: DatabaseSync, command: TaskCommand, ask: { tas
   Promise<FlowSeq & { questionId: string; state: 'open' }> {
   const { taskId, attemptId, text, options = [] } = ask;
   return flowCommand(db, command, { op: 'flow-ask', taskId, attemptId, text, options }, (tx) => {
-    const { attempt, run } = ownAttempt(db, tx, ask);
+    const { attempt, run } = ownFlowAttempt(db, command, ask);
     if (![text, ...options].every(goodText)) throw new FlowCommandError('flow-invalid', ['text and every option must be a non-empty string.']);
     // Вопрос доказывает, что процесс жив.
     if (attempt.state !== 'running') moveAttempt(db, tx, attempt, 'started');
@@ -700,7 +835,7 @@ export async function askFlow(db: DatabaseSync, command: TaskCommand, ask: { tas
     });
     if (run) openWait(db, tx, recover(db, tx, run), { reason: 'question', questionId });
     else parsing(db, tx, attempt, (proposal) => ({ ...reparse(proposal), reason: 'question', action: 'answer' }));
-    return { projectId: tx.project.id, seq: note(tx, { taskId, run, attemptId }, 'question', { questionId }), questionId, state: 'open' as const };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId, run, attemptId }, 'question', { questionId }), questionId, state: 'open' as const };
   }, true);
 }
 
@@ -721,7 +856,7 @@ export async function answerFlow(db: DatabaseSync, command: TaskCommand, taskId:
     const run = attempt.runId === null ? null : requireRun(db, tx, attempt.runId);
     if (run) closeWaits(db, tx, run, (wait) => wait.reason === 'question' && wait.questionId === questionId);
     else if (openQuestions(db, attempt).length === 0) parsing(db, tx, attempt, (proposal) => (proposal.reason === 'question' ? { reason: null, action: null } : {}));
-    return { projectId: tx.project.id, seq: note(tx, { taskId, run, attemptId: attempt.id }, 'answer', { questionId }) };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId, run, attemptId: attempt.id }, 'answer', { questionId }) };
   });
 }
 
@@ -775,7 +910,7 @@ export async function continueFlow(db: DatabaseSync, command: TaskCommand, actio
     // Подсказка отвечает на все остановившиеся критерии сразу.
     next &&= closeWaits(db, tx, next, (one) => one.reason === reason && (!('attemptId' in one) || one.attemptId === attemptId));
     next &&= unpause(db, tx, next);
-    return { projectId: tx.project.id, seq: note(tx, { taskId, run: next, ...(attemptId === null ? {} : { attemptId }) }, kind) };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId, run: next, ...(attemptId === null ? {} : { attemptId }) }, kind) };
   });
 }
 
@@ -897,7 +1032,7 @@ export async function stopFlow(db: DatabaseSync, command: TaskCommand, runId: st
     sql(db, "UPDATE task_questions SET state = 'withdrawn', withdrawn_reason = 'stopped' WHERE run_id = ? AND state = 'open'").run(runId);
     decide(db, tx, run, run.taskId, 'stop', { codeSha: run.headSha });
     planFlowEffect(tx, runId, `${runId}:stop:1`, { kind: 'stop', to });
-    return { projectId: tx.project.id, seq: note(tx, { taskId: run.taskId, run }, 'stop', { to }), run };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId: run.taskId, run }, 'stop', { to }), run };
   });
 }
 

@@ -299,3 +299,54 @@ export async function finishCycle(db: DatabaseSync, command: TaskCommand, { cycl
     return { projectId, seq: readTaskProject(db, projectId).seq, cycle: readCycle(db, projectId, cycleId), next };
   });
 }
+
+// Запланированные циклы (8.3б).
+
+export interface CyclesResult { projectId: string; seq: number; cycles: TaskCycle[] }
+export type CyclePatch = { [K in keyof CycleFields]?: CycleFields[K] | undefined };
+
+async function planCommand(db: DatabaseSync, command: TaskCommand, input: object, body: (tx: TaskCommandTx) => void): Promise<CyclesResult> {
+  requireHuman(command);
+  return runTaskCommand(db, command, input, (tx) => {
+    body(tx);
+    const projectId = tx.project.id;
+    return { projectId, seq: readTaskProject(db, projectId).seq, cycles: readCycles(db, projectId) };
+  });
+}
+
+/** Новый цикл всегда запланированный: даты его сами не запускают. */
+export async function createCycle(db: DatabaseSync, command: TaskCommand, fields: CycleFields): Promise<CyclesResult> {
+  const clean = checkedCycle(fields);
+  return planCommand(db, command, { op: 'cycle-create', ...clean }, (tx) => { addCycle(db, tx, clean); });
+}
+
+/** У идущего меняются только название и цель периода: от дат зависит темп за прошедшие дни. */
+export async function updateCycle(db: DatabaseSync, command: TaskCommand, { cycleId, version }: CycleChange, patch: CyclePatch): Promise<CyclesResult> {
+  if (Object.values(patch).every((value) => value === undefined)) throw invalid();
+  return planCommand(db, command, { op: 'cycle-update', cycleId, version, ...patch }, (tx) => {
+    const before = readCycle(db, tx.project.id, cycleId);
+    const fixed = [patch.goalId, patch.startDate, patch.endDate].some((value) => value !== undefined);
+    if (before.version !== version || before.state === 'closed' || (before.state === 'active' && fixed)) throw conflict();
+    const next = checkedCycle({
+      name: patch.name ?? before.name, purpose: patch.purpose ?? before.purpose, goalId: patch.goalId === undefined ? before.goalId : patch.goalId,
+      startDate: patch.startDate ?? before.startDate, endDate: patch.endDate ?? before.endDate,
+    });
+    if (next.goalId !== null) requireGoal(db, tx.project.id, next.goalId);
+    sql(db, 'UPDATE cycles SET name = ?, purpose = ?, goal_id = ?, start_date = ?, end_date = ?, version = ?, updated_at = ? WHERE id = ?')
+      .run(next.name, next.purpose, next.goalId, next.startDate, next.endDate, version + 1, tx.at, cycleId);
+    tx.event({ kind: 'updated', cycleId, data: { cycle: 'updated', after: next } });
+  });
+}
+
+/** Удалить можно только запланированный: задачи выходят из него, оставаясь в своих колонках. */
+export async function removeCycle(db: DatabaseSync, command: TaskCommand, { cycleId, version }: CycleChange): Promise<CyclesResult> {
+  return planCommand(db, command, { op: 'cycle-remove', cycleId, version }, (tx) => {
+    const projectId = tx.project.id;
+    requireCycle(db, projectId, { cycleId, version }, 'planned');
+    for (const task of readCycleTasks(db, projectId, cycleId)) {
+      saveTask(db, changeCycle(tx, { ...task, version: task.version + 1, updatedAt: tx.at }, null, 'edit'));
+    }
+    sql(db, 'DELETE FROM cycles WHERE project_id = ? AND id = ?').run(projectId, cycleId);
+    tx.event({ kind: 'updated', cycleId, data: { cycle: 'removed' } });
+  });
+}

@@ -10,9 +10,9 @@ import type { RequestInfo } from '../context.js';
 
 /** Методы карточек, которые ничего не меняют. Новый метод, пока его здесь нет, считается пишущим. */
 export const CARD_READS: ReadonlySet<string> = new Set<MethodName>([
-  'tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.labels', 'tasks.details', 'tasks.views', 'tasks.goals',
+  'tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.labels', 'tasks.details', 'tasks.views', 'tasks.goals', 'tasks.cycles', 'tasks.needs', 'tasks.updates',
+  'tasks.cycle.preview', 'tasks.cycle.report', 'tasks.overview',
   'tasks.flow.get', 'tasks.flow.check', 'tasks.flow.copy',
-  'tasks.cycle.preview', 'tasks.cycle.report',
   'board.dispatch.list', 'board.dispatch.resultDiff',
   'backlog.get', 'backlog.subscribe', 'backlog.unsubscribe', 'backlog.inbox',
 ]);

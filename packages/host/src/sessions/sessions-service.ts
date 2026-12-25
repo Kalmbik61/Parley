@@ -1487,10 +1487,12 @@ export function createSessionsService(
         mode = flow.first ? 'launch' : 'resume';
         options = { flowStep: options.flowStep, ...(options.by === undefined ? {} : { by: options.by }), ...(flow.prompt === undefined ? {} : { prompt: flow.prompt }) };
       }
+      /** Сверяет папку этапа вплотную к созданию каждого его процесса. */
+      let verifyCwd: ((cwd: string) => void) | undefined;
       const beginFlow = async (): Promise<void> => {
         if (flow === undefined || flowBegun !== undefined) return;
         if (stoppedWhileStarting.has(key) || closing.has(key)) throw new FlowStartRefused(hostText('flowStepStale'));
-        await feed.flow!.begin(ref, flow);
+        verifyCwd = await feed.flow!.begin(ref, flow);
         flowBegun = flow;
         if (stoppedWhileStarting.has(key) || closing.has(key)) throw new FlowStartRefused(hostText('flowStepStale'));
       };
@@ -1781,11 +1783,14 @@ export function createSessionsService(
       // Убранная копия (`removedAt` или каталог пропал) поднимается из своей ветки (`reuseBranch`).
       const planned = session.worktree;
       let needsWorktree = false;
+      // Копия этапа создана и помечена, а записать это в карту прежний хост не успел: продолжаем с этого места.
+      let unrecorded = false;
       if (planned !== null) {
         needsWorktree = planned.createdAt === null || Boolean(planned.removedAt);
         if (flow !== undefined) {
           needsWorktree = await feed.flow!.copy(ref, planned, flow) === 'create';
           if (!needsWorktree) await verifyScheduledTrust(planned.path);
+          unrecorded = !needsWorktree && planned.createdAt === null;
         } else if (scheduled) {
           const exists = await lstat(planned.path).then(() => true, (error: NodeJS.ErrnoException) => {
             if (error.code === 'ENOENT') return false;
@@ -1802,12 +1807,12 @@ export function createSessionsService(
           }
         }
       }
-      if (planned !== null && needsWorktree) {
+      if (planned !== null && (needsWorktree || unrecorded)) {
         const worktree = planned;
         const reuseBranch = flow === undefined && worktree.createdAt !== null;
         try {
-          await timer.step('worktree', () => createWorktree(ref.projectPath, worktree, { reuseBranch }));
-          if (flow !== undefined) await feed.flow!.claim(ref, worktree);
+          if (!unrecorded) await timer.step('worktree', () => createWorktree(ref.projectPath, worktree, { reuseBranch }));
+          if (flow !== undefined && !unrecorded) await feed.flow!.claim(ref, worktree);
         } catch (error) {
           const text = hostText('worktreeCreateFailed', { session: sessionTag(ref.sessionId), detail: (error as Error).message });
           host.broadcast('host.notice', {
@@ -2188,7 +2193,7 @@ export function createSessionsService(
             await verifyTimer();
           }
           await beginFlow();
-          server = await timer.step('opencode-server', () => opencode.start(ref, { binary: command, cwd: plan.cwd, env, serverEnv }));
+          server = await timer.step('opencode-server', () => opencode.start(ref, { binary: command, cwd: plan.cwd, env, serverEnv, ...(verifyCwd === undefined ? {} : { verifyCwd }) }));
         } catch (error) {
           if (hookUrl !== undefined) hooks?.unregister(ref);
           if (error instanceof ScheduledBoardStartRefused || error instanceof FlowStartRefused) throw error;
@@ -2368,6 +2373,7 @@ export function createSessionsService(
             }
             // Windows keeps GROK_ACP_ARGS, session/new, and the ACP child as the PTY.
             if (process.platform === 'win32') {
+              verifyCwd?.(cwd);
               grokOpened = await feed.grok.open(ref, {
                 ...plan.grokAcp, cwd, command, env: { ...clean, GROK_HOME: home },
                 ...(grokBinding.replayRequired === true ? { replayHistory: true } : {}),
@@ -2398,7 +2404,7 @@ export function createSessionsService(
               grokConversationId = id;
               feed.grokJournal?.prepare(ref, { home, cwd, sessionId: id });
               refuseShuttingDown();
-              const terminal = pty.start(ref, flow === undefined ? unixGrok.launch : { ...unixGrok.launch, killGroup: true });
+              const terminal = pty.start(ref, flow === undefined ? unixGrok.launch : { ...unixGrok.launch, killGroup: true, ...(verifyCwd === undefined ? {} : { verifyCwd }) });
               grokHomes.set(key, unixGrok);
               return track(terminal);
             }
@@ -2416,6 +2422,7 @@ export function createSessionsService(
             ...(guest ? { guest: true as const } : {}),
             // Общая песочница: после группы хост добивает процессы этого запуска по его метке (Р9, `own-reaper.ts`).
             ...(sandboxRun === undefined ? {} : { ownSandboxRunService: sandboxRun.runService }),
+            ...(verifyCwd === undefined ? {} : { verifyCwd }),
             command,
             args,
             cwd: sandboxed ? sandboxRun!.cwd : kimiBinding?.cwd ?? plan.cwd,
