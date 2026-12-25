@@ -26,7 +26,8 @@ export const taskEventKind = z.enum([
   'updated', 'removed',
 ]);
 export const taskErrorCode = z.enum([
-  'task-conflict', 'task-not-found', 'task-invalid', 'task-forbidden', 'task-project-files', 'task-cursor-stale',
+  'task-conflict', 'task-not-found', 'task-invalid', 'task-forbidden', 'task-project-files', 'task-project-unavailable',
+  'task-cursor-stale',
 ]);
 export type TaskErrorCode = z.infer<typeof taskErrorCode>;
 

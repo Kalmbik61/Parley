@@ -1,7 +1,7 @@
 /** Команды задач (этап 5, 5.3б.2) на двух соединениях с одной временной базой. */
 
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
@@ -14,7 +14,7 @@ import { addSession, transitionSession } from './map.js';
 import { createWork, updateMap } from './store.js';
 import {
   acceptTaskSuggestion, createTask, orderTask, releaseTask, removeTask, runTaskCommand, takeTask, transferTask, updateTask,
-  type TaskCommand, type TaskFields, type TaskOwner,
+  type TaskCommand, type TaskCommandTx, type TaskFields, type TaskOwner,
 } from './task-commands.js';
 import type { Task } from './task-model.js';
 import { openTaskProject, readOpenRun, readTask, readTaskList, type TaskProject } from './task-store.js';
@@ -142,6 +142,55 @@ describe('одна команда — одна транзакция', () => {
     expect(await body(false)).toBe(2);
     expect(b.prepare('SELECT effect_key, target, payload_json, state, attempts FROM task_outbox').all())
       .toEqual([{ effect_key: 'letter-1', target: 'w-01/s-01', payload_json: '{"text":"Hi"}', state: 'pending', attempts: 0 }]);
+  });
+
+  it('тело с обещанием откатывается целиком, а его продолжение ничего не пишет', async () => {
+    const task = await create('First');
+    const before = dump();
+    let late: unknown;
+    const body = async (tx: TaskCommandTx): Promise<void> => {
+      tx.event({ kind: 'updated', taskId: task.id });
+      tx.deliver({ key: 'letter-1', target: 'w-01/s-01', payload: {} });
+      await Promise.resolve();
+      try {
+        tx.deliver({ key: 'letter-2', target: 'w-01/s-01', payload: {} });
+      } catch (error) {
+        late = error;
+      }
+      throw new Error('boom');
+    };
+    // @ts-expect-error тело команды обязано быть синхронным
+    await expect(runTaskCommand(a, command(), { op: 'x' }, body)).rejects.toThrow('must be synchronous');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(late).toMatchObject({ message: 'The task command has already finished' });
+    expect(dump()).toEqual(before);
+  });
+
+  it('проект без папки только читается: отказ и своей команде, и переносу в него, но прежний ответ повторяется', async () => {
+    const other = await open(folder('two'));
+    const same = command();
+    const first = await createTask(a, same, { title: 'First' });
+    const there = await create('There', {}, other);
+    const before = dump();
+    rmSync(project.path, { recursive: true });
+    const refused = code('task-project-unavailable', project.path);
+    await expect(updateTask(a, command(), see(first.task), { title: 'X' })).rejects.toMatchObject(refused);
+    await expect(removeTask(a, command(), see(first.task))).rejects.toMatchObject(refused);
+    await expect(transferTask(a, command(), see(first.task), { projectId: other.id, generation: 1 })).rejects.toMatchObject(refused);
+    await expect(transferTask(a, command({ projectId: other.id }), see(there), { projectId: project.id, generation: 1 })).rejects.toMatchObject(refused);
+    expect(await createTask(a, same, { title: 'First' })).toEqual(first);
+    expect(titles()).toEqual(['First']);
+    expect(dump()).toEqual(before);
+  });
+
+  it('агент получает один и тот же отказ, есть карточка или нет', async () => {
+    const task = await create('First');
+    const agent = () => command({ actor: 'w-01/s-01' });
+    for (const seen of [see(task), { taskId: 'none', version: 1 }]) {
+      await expect(removeTask(a, agent(), seen)).rejects.toMatchObject(code('task-forbidden'));
+      await expect(transferTask(a, agent(), seen, { projectId: 'none', generation: 1 })).rejects.toMatchObject(code('task-forbidden'));
+    }
+    await expect(removeTask(a, command({ actor: 'w-01/s-01', projectId: 'none' }), see(task))).rejects.toMatchObject(code('task-forbidden'));
   });
 
   it('агент, прежнее поколение, проект на файлах и неизвестный проект ничего не пишут', async () => {
@@ -286,6 +335,8 @@ describe('перенос между проектами', () => {
     const other = await open(folder('two'));
     await create('There', {}, other);
     const task = await create('Moving', { description: 'D', section: 'S', priority: 'high', dueDate: '2026-12-31', workId: 'w-01' });
+    // Команд для целей и циклов ещё нет: поля ставит сам тест.
+    a.prepare("UPDATE tasks SET goal_id = 'g-1', cycle_id = 'c-1', cycle_entered_at = 'e' WHERE id = ?").run(task.id);
     const same = command();
     const target = { projectId: other.id, generation: 1 };
     const [moved, repeated] = await Promise.all([transferTask(a, same, see(task), target), transferTask(b, same, see(task), target)]);
@@ -294,13 +345,14 @@ describe('перенос между проектами', () => {
     expect(moved).toMatchObject({
       projectId: other.id, seq: 2,
       task: { number: 'b-002', projectId: other.id, title: 'Moving', description: 'D', priority: 'high', dueDate: '2026-12-31',
-        section: null, workId: null, column: 'backlog', version: 1, createdAt: task.createdAt },
+        section: null, workId: null, goalId: null, cycleId: null, cycleEnteredAt: null, column: 'backlog', version: 1, createdAt: task.createdAt },
     });
     expect(moved.task.id).not.toBe(task.id);
     expect(list().tasks).toEqual([]);
     expect(titles(other)).toEqual(['Moving', 'There']);
     expect(a.prepare('SELECT task_id, moved_to FROM task_numbers WHERE project_id = ?').all(project.id)).toEqual([{ task_id: task.id, moved_to: moved.task.id }]);
-    expect(events().at(-1)).toMatchObject({ kind: 'removed', task_id: task.id, data_json: { number: 'b-001', to: { projectId: other.id, taskId: moved.task.id, number: 'b-002' } } });
+    expect(events().at(-1)).toMatchObject({ kind: 'removed', task_id: task.id, data_json: {
+      number: 'b-001', before: { section: 'S', workId: 'w-01', goalId: 'g-1', cycleId: 'c-1', cycleEnteredAt: 'e' }, to: { projectId: other.id, taskId: moved.task.id, number: 'b-002' } } });
     expect(events(other).at(-1)).toMatchObject({ kind: 'created', task_id: moved.task.id, data_json: { from: { projectId: project.id, taskId: task.id, number: 'b-001' } } });
   });
 

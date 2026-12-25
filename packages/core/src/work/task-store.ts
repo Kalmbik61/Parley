@@ -14,12 +14,12 @@ import { ensureTaskProject, taskProjectPath } from './task-events.js';
 import type { Task, TaskCloseKind, TaskColumn, TaskPriority } from './task-model.js';
 import type { TaskSlot } from './task-move.js';
 
-export type TaskStoreErrorCode = 'task-conflict' | 'task-not-found' | 'task-invalid' | 'task-forbidden' | 'task-project-files';
+export type TaskStoreErrorCode = 'task-conflict' | 'task-not-found' | 'task-invalid' | 'task-forbidden' | 'task-project-files' | 'task-project-unavailable';
 
 export class TaskStoreError extends Error {
   /**
-   * `projectPath` есть у `task-project-files`: этот проект ещё хранит карточки в файлах. `owner` — у конфликта с занятой
-   * карточкой: кто её держит (`w-NN/s-NN`, `w-NN/r-NN`).
+   * `projectPath` есть у `task-project-files` (этот проект ещё хранит карточки в файлах) и у `task-project-unavailable`
+   * (его папки нет). `owner` — у конфликта с занятой карточкой: кто её держит (`w-NN/s-NN`, `w-NN/r-NN`).
    */
   constructor(readonly code: TaskStoreErrorCode, readonly projectPath?: string, readonly owner?: string) {
     super(code);

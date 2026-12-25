@@ -541,6 +541,7 @@ const TASK_STORE_COLUMNS = [
 ] as const;
 
 const SCHEMA_TASK_STORE = `
+CREATE UNIQUE INDEX IF NOT EXISTS task_numbers_identity ON task_numbers (project_id, number, task_id);
 CREATE TABLE IF NOT EXISTS task_project_paths (
   path TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id));
 CREATE TABLE IF NOT EXISTS tasks (
@@ -551,8 +552,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   criteria_version INTEGER NOT NULL, last_work_at TEXT, closed_at TEXT, closed_kind TEXT, archived_at TEXT,
   version INTEGER NOT NULL, created_at TEXT, updated_at TEXT NOT NULL,
   UNIQUE (project_id, number),
-  FOREIGN KEY (project_id, number) REFERENCES task_numbers(project_id, number),
-  FOREIGN KEY (project_id, id) REFERENCES task_numbers(project_id, task_id));
+  FOREIGN KEY (project_id, number, id) REFERENCES task_numbers(project_id, number, task_id));
 CREATE INDEX IF NOT EXISTS tasks_order ON tasks (project_id, board_column, position);
 CREATE TABLE IF NOT EXISTS task_columns (
   project_id TEXT NOT NULL REFERENCES task_projects(id), board_column TEXT NOT NULL, order_version INTEGER NOT NULL,
