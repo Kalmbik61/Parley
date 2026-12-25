@@ -59,7 +59,7 @@ type MovedFrom = 'backlog' | 'in-progress' | 'review';
 /** Кому сразу отдать новую задачу: роль, работа и её проект, как у `delegate`. */
 export type TaskAgent = { role: string } & Pick<DispatchRow, 'provider' | 'model' | 'workId' | 'workProjectPath' | 'worktree'>;
 /** Параметры `tasks.move`; `generation` — поколение хранения, которое прочёл хост. */
-export type TaskMoveParams = Pick<TaskCommand, 'projectId' | 'commandId' | 'generation'> & TaskChange & TaskMove;
+export type TaskMoveParams = Pick<TaskCommand, 'projectId' | 'commandId' | 'generation'> & TaskChange & TaskMove & { cancelStart?: string | undefined };
 
 export interface BoardDispatcher {
   /** `from` — карточку только что перенёс человек, из этой колонки: из Backlog — правило In progress, иначе — Review. */
@@ -2345,14 +2345,29 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
   }
 
-  async function moveTaskByHuman({ projectId, commandId, generation, taskId, version, ...move }: TaskMoveParams): Promise<TaskMoveResult> {
+  async function moveTaskByHuman({ projectId, commandId, generation, taskId, version, cancelStart, ...move }: TaskMoveParams): Promise<TaskMoveResult> {
     const command: TaskCommand = { projectId, commandId, generation, actor: TASK_HUMAN };
     const change = { taskId, version };
     const { path: projectPath } = readTaskProject(store.db, projectId);
     const rule = await columnRule(projectPath, 'in-progress') !== null;
-    const stop = previewTaskMove(store.db, command, change, move, { rule })?.stop;
-    if (stop) await stopTaskRun(stop);
-    const result = await moveTask(store.db, command, change, move, { rule, stopped: stop?.id });
+    const start = cancelStart === undefined ? null : store.get(cancelStart);
+    // Отсчёт уже кончился запуском: переносить и отменять молча нечего. `cancelled` — повтор той же команды.
+    if (start !== null && start.state !== 'waiting' && start.state !== 'cancelled') {
+      throw new HostError('conflict', hostText('boardCardBusy'), { code: 'task-conflict' });
+    }
+    const held = start?.state === 'waiting' ? start.id : null;
+    const unscheduled = held === null ? undefined : start?.taskRunId ?? undefined;
+    const stop = previewTaskMove(store.db, command, change, move, { rule, unscheduled })?.stop;
+    // Пока идёт перенос, тик эту запись не поднимает.
+    if (held !== null) ownBusy.add(held);
+    let result: TaskMoveResult;
+    try {
+      if (stop) await stopTaskRun(stop);
+      result = await moveTask(store.db, command, change, move, { rule, stopped: stop?.id, unscheduled });
+      if (held !== null) dispatcher.cancel(held);
+    } finally {
+      if (held !== null) ownBusy.delete(held);
+    }
     // Перенос записан: дальше отказов нет. Повтор команды после новых изменений карточки ничего не запускает.
     const { task, from } = result;
     if (from !== task.column && readTask(store.db, projectId, taskId)?.version === task.version) {

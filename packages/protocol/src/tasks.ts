@@ -243,6 +243,8 @@ export const taskMethodSchemas = {
     ...change, toColumn: backlogState, previousTaskId: id.optional(), nextTaskId: id.optional(), orderVersion: seq,
     requires: z.array(taskMoveRequirement).refine(value => new Set(value).size === value.length).optional(), note: description.optional(),
     run,
+    /** Отсчёт до запуска по этой задаче, который человек согласился отменить: хост снимает его вместе с переносом. */
+    cancelStart: z.string().regex(/^bd\d+$/).max(128).optional(),
   }).refine(value => value.previousTaskId !== value.taskId && value.nextTaskId !== value.taskId
     && (value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId)
     && (value.note !== undefined) === (value.requires?.includes('return-note') ?? false)),

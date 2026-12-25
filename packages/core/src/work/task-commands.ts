@@ -800,17 +800,21 @@ export interface TaskMoveContext {
   rule: boolean;
   /** ID выделенного запуска, который хост уже остановил ради этого переноса. */
   stopped?: string | undefined;
+  /** ID запуска в очереди, отсчёт которого человек отменил вместе с переносом: он снимается той же транзакцией. */
+  unscheduled?: string | undefined;
 }
 export interface TaskMoveResult extends TaskResult { from: TaskColumn }
 type AllowedMove = Extract<TaskMoveDecision, { allowed: true }>;
 
 /** Последствия считаются заново. Запрещено или не то, что подтвердил человек, — конфликт. */
-function planMove(db: DatabaseSync, project: TaskProject, change: TaskChange, move: TaskMove, { rule, stopped }: TaskMoveContext):
+function planMove(db: DatabaseSync, project: TaskProject, change: TaskChange, move: TaskMove, { rule, stopped, unscheduled }: TaskMoveContext):
   { task: Task; run: TaskRun | null; decision: AllowedMove; work: TaskWork } {
   const task = requireTask(db, project.id, change);
   const last = readLastRun(db, task.id);
   // Остановка закрывает сессию, и снять её назначение могли раньше самого переноса.
-  const run = last && (last.id === stopped || (last.releasedAt === null && !hasEnded(db, project, last))) ? last : null;
+  const held = last && (last.id === stopped || (last.releasedAt === null && !hasEnded(db, project, last))) ? last : null;
+  // Отменяемый отсчёт ещё никому не отдал карточку: для переноса исполнителя нет.
+  const run = held !== null && held.id === unscheduled && held.state === 'queued' ? null : held;
   // Карточку флоу двигают его команды: Stop, Accept и Return сверяют SHA и сами ведут резерв.
   if (run?.kind === 'flow' && move.toColumn !== task.column) throw busy(run);
   // У ID назначения одно поколение, поэтому пары достаточно. Перестановка в своей колонке исполнителя не касается.
@@ -868,6 +872,7 @@ function applyMove(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, move
   const { closeAs } = decision;
   const needs = (name: TaskMoveRequirement): boolean => decision.requires.includes(name);
   if (needs('stop-run') && context.stopped !== run!.id) throw conflict();
+  if (context.unscheduled !== undefined) dropQueuedRun(db, context.unscheduled);
   const last = readLastRun(db, taskId);
   if (!run) currentRun(db, tx, taskId);
   revokeFlowProposal(db, tx, taskId);

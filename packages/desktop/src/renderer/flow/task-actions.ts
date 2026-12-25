@@ -59,8 +59,8 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
   ask: AskMove;
   /** Агент правила колонки In progress; `undefined` — правила нет. */
   ruleAgent(): string | undefined;
-  /** Отсчёт до запуска агента по задаче: `cancel` его снимает и говорит, снят ли. */
-  scheduled?(task: FlowTask): { cancel(): Promise<boolean> } | undefined;
+  /** ID записи с отсчётом до запуска агента по задаче. */
+  scheduled?(task: FlowTask): string | undefined;
 }): TaskActions {
   /** Задачи, чья запись ещё идёт: второе нажатие ничего не отправляет. */
   const busy = new Set<string>();
@@ -131,6 +131,8 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
     if (requires.includes('accept')) return command => call('tasks.flow.accept', { ...command, ...seen });
     return to === 'backlog' || to === 'done' ? command => call('tasks.flow.stop', { ...command, runId: flow.runId, to }) : null;
   };
+  const cancelStart = (rowId: string): Promise<unknown> =>
+    (bridge.call as unknown as (method: 'board.dispatch.cancel', params: { rowId: string }) => Promise<unknown>)('board.dispatch.cancel', { rowId });
   const picked = (ids: readonly string[]): FlowTask[] => {
     const byId = new Map(store.getState().tasks.map(task => [task.id, task]));
     return ids.flatMap(id => byId.get(id) ?? []);
@@ -193,7 +195,12 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
     },
     moveState: state,
     names,
-    async move(task, to, request = {}) {
+    async move(card, to, request = {}) {
+      // Уход из колонки с отсчётом до запуска. Запуск в очереди карточку ещё никому не отдал: раз отсчёт отменяют,
+      // последствия переноса считаются без него (хост считает так же).
+      const scheduled = to === card.column ? undefined : options.scheduled?.(card);
+      const task = scheduled !== undefined && card.execution.owner?.ref === null
+        ? { ...card, execution: { ...card.execution, owner: null } } : card;
       const facts = state(task);
       const decision = decideTaskMove(facts, to);
       if (!decision.allowed) { toast(moveOption(facts, to).text); return false; }
@@ -207,8 +214,7 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       const needsNote = decision.requires.includes('return-note') && request.note === undefined;
       let note = request.note;
       const { question } = moveOption(facts, to, names(task));
-      // Уход из колонки с отсчётом до запуска: без согласия отсчёт не остаётся и не идёт дальше сам.
-      const scheduled = to === task.column ? undefined : options.scheduled?.(task);
+      // Без согласия отсчёт не остаётся и не идёт дальше сам.
       if (scheduled !== undefined) {
         const answer = await options.ask({
           title: `${task.number} ${task.title}`, note: needsNote,
@@ -216,7 +222,6 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
         });
         if (answer === null) return false;
         if (decision.requires.includes('return-note')) note ??= answer.note;
-        if (!await scheduled.cancel()) return false;
       } else if (question !== null && (needsNote || (request.confirmed !== true && request.note === undefined))) {
         // Возврат без исполнителя разрешён, но человек должен знать, что замечание никто не получит.
         const lost = decision.requires.includes('return-note') && task.execution.owner === null && task.execution.flow === undefined;
@@ -226,7 +231,10 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       }
       // Карточку команды двигают её команды (§3): обычный перенос хост отклонит.
       const team = to === task.column ? null : teamCommand(task, to, decision.requires, note);
-      if (team !== null) return write(task.id, (commandId, projectId) => team({ projectId, commandId, taskId: task.id }), true);
+      if (team !== null) return write(task.id, async (commandId, projectId) => {
+        if (scheduled !== undefined) await cancelStart(scheduled);
+        await team({ projectId, commandId, taskId: task.id });
+      }, true);
       let moveCommandId = '';
       const moved = await write(task.id, async (commandId, projectId) => {
         moveCommandId = commandId;
@@ -242,6 +250,7 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
           run: owner === null ? null : { id: owner.runId, owner: owner.ref },
           ...(decision.requires.length === 0 ? {} : { requires: decision.requires }),
           ...(decision.requires.includes('return-note') ? { note: note ?? '' } : {}),
+          ...(scheduled === undefined ? {} : { cancelStart: scheduled }),
         });
       }, true);
       // Отмены нет у переноса, который уже остановил запуск, забрал задачу, принял или вернул работу.

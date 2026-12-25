@@ -170,24 +170,23 @@ describe('действия с набором', () => {
 });
 
 describe('перенос задачи, у которой назначен запуск', () => {
-  it('спрашивает об отмене запуска: отказ ничего не меняет, согласие сначала снимает отсчёт', async () => {
+  it('спрашивает об отмене запуска: отказ ничего не меняет, согласие отправляет отмену той же командой, что и перенос', async () => {
     const task = makeTask(1);
     const fixture = createFlowFixtureBridge([task]);
-    const order: string[] = [];
+    const moves: unknown[] = [];
     const bridge = { on: fixture.on.bind(fixture), call: ((method: never, params: never) =>
-      (method === 'tasks.move' ? Promise.resolve(order.push('move')) : fixture.call(method, params))) as FlowBridge['call'] };
+      (method === 'tasks.move' ? Promise.resolve(moves.push(params)) : fixture.call(method, params))) as FlowBridge['call'] };
     const store = createTaskStore(bridge, FLOW_PROJECT);
     await settle();
     let agree = false;
     const asked = vi.fn<AskMove>(async () => (agree ? { note: '' } : null));
-    const cancel = vi.fn(async () => { order.push('cancel'); return true; });
-    const actions = createTaskActions(bridge, store, { ask: asked, ruleAgent: () => undefined, scheduled: () => ({ cancel }) });
+    const actions = createTaskActions(bridge, store, { ask: asked, ruleAgent: () => undefined, scheduled: () => 'bd7' });
     expect(await actions.move(task, 'done')).toBe(false);
     expect(asked.mock.calls[0]![0].text).toContain(S.flow.cancelStart);
-    expect(order).toEqual([]);
+    expect(moves).toEqual([]);
     agree = true;
     expect(await actions.move(task, 'done')).toBe(true);
-    expect(order).toEqual(['cancel', 'move']);
+    expect(moves).toEqual([expect.objectContaining({ toColumn: 'done', cancelStart: 'bd7' })]);
     expect(await actions.bulkMove([task.id], 'done')).toEqual([task.id]);
   });
 });

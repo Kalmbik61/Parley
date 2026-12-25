@@ -295,6 +295,37 @@ describe('резерв и запись диспетчера', () => {
     expect(w.run()).toMatchObject({ state: 'working', owner: w.store.get(row.id)!.runRef });
   });
 
+  it('перенос с отменой отсчёта: одна команда двигает задачу и снимает запись; повтор и начавшийся запуск', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate();
+    const before = w.current();
+    const params = {
+      projectId: w.projectId, commandId: w.command().commandId, generation: 1, taskId: w.task.id, version: before.version, toColumn: 'in-progress' as const,
+      orderVersion: readTaskList(w.db, w.projectId).orderVersions['in-progress'], cancelStart: row.id,
+      // Окно не знает о запуске в очереди: его создание не меняет журнал задач.
+      run: null,
+    };
+    expect((await host.dispatcher.moveTask(params)).task.column).toBe('in-progress');
+    expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled' });
+    expect(w.run()).toBeNull();
+    // Повтор той же команды отвечает тем же, хотя отсчёта уже нет.
+    expect((await host.dispatcher.moveTask(params)).task.column).toBe('in-progress');
+    await host.tick();
+    expect((await w.map()).sessions).toEqual([]);
+  });
+
+  it('перенос с отменой отсчёта, который уже кончился запуском: отказ, задача на месте', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate();
+    // Отсчёт вышел между вопросом человеку и переносом.
+    w.store.update(row.id, { state: 'starting' });
+    const column = w.current().column;
+    await expect(host.move('in-progress', { cancelStart: row.id, run: null })).rejects.toMatchObject({ data: { code: 'task-conflict' } });
+    expect(w.current().column).toBe(column);
+  });
+
   it('запоздалый возврат записи не снимает новое назначение той же сессии', async () => {
     const w = await world();
     const host = hostOf(w);

@@ -12,7 +12,7 @@ import { boardProjects, findBacklogCard, type BoardProject } from '../board/boar
 import { scheduleSend } from '../board/board-send.js';
 import { DelegateDialog } from '../board/DelegateDialog.js';
 import { cardDispatch } from '../board/dispatch-text.js';
-import { dispatchAction, useDispatchStore } from '../board/dispatch-store.js';
+import { useDispatchStore } from '../board/dispatch-store.js';
 import { useBoardStore } from '../board/board-store.js';
 import { columnRule } from '../board/column-rule.js';
 import { SuggestedStrip } from '../board/SuggestedStrip.js';
@@ -135,11 +135,7 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
     ruleAgent: () => active(columnRule(useParleyAgentsStore.getState().schedules, latest.current, 'in-progress')),
     scheduled: task => {
       const { alive } = cardDispatch(useDispatchStore.getState().rows.get(projectPath) ?? [], task.number);
-      if (alive?.state !== 'waiting') return undefined;
-      return { cancel: async () => {
-        await dispatchAction(bridge, 'board.dispatch.cancel', alive, projectPath);
-        return cardDispatch(useDispatchStore.getState().rows.get(projectPath) ?? [], task.number).alive?.state !== 'waiting';
-      } };
+      return alive?.state === 'waiting' ? alive.id : undefined;
     },
   }), [writer, store]);
   const cardActions = useMemo((): TaskCardActions => ({
