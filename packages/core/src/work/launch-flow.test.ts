@@ -1,10 +1,13 @@
 /** Запуск сессии флоу (7.3а): задание доходит до каждого вендора, а без допуска и копии плана нет. */
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PROVIDERS, type ProviderEntry } from '../providers.js';
 import { flowFollowUp } from './flow-brief.js';
+import { blanketAllows, codexAskArgs, flowLaunchProblem, flowRunnerProblem, grokBlanketAllows } from './flow-policy.js';
+import type { FlowPermissionMode } from './flow-store.js';
 import { createPendingSession, planLaunch, planNew, planResume, type LaunchOptions } from './launch.js';
 import { QWEN_SYSTEM_SETTINGS_ENV } from './qwen-settings-file.js';
 import { createWork, flowWorkId, readMap, readWorksIndex, updateMap } from './store.js';
@@ -28,6 +31,8 @@ beforeEach(async () => {
   vi.stubEnv('PARLEY_HOME', path.join(root, 'home'));
   vi.stubEnv('CLAUDE_CONFIG_DIR', undefined);
   vi.stubEnv('CODEX_HOME', path.join(root, 'home', '.codex'));
+  vi.stubEnv('KIMI_CODE_HOME', '');
+  vi.stubEnv('QWEN_HOME', '');
   vi.stubEnv('PARLEY_SKILL_NAVIGATOR', '0');
   vi.stubEnv(QWEN_SYSTEM_SETTINGS_ENV, path.join(root, 'home', 'qwen.json'));
 });
@@ -95,5 +100,127 @@ describe('сессия флоу', () => {
       })).rejects.toThrow();
     }
     expect((await readMap(project, workId)).sessions).toHaveLength(1);
+  });
+});
+
+describe('режим разрешений этапа', () => {
+  const home = (...parts: string[]): string => path.join(root, 'home', ...parts);
+  const put = async (file: string, value: unknown): Promise<void> => {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, typeof value === 'string' ? value : JSON.stringify(value));
+  };
+  /** Права запуска одной строкой на вендора: флаги и то, что лежит в его файле или окружении. */
+  async function rights({ workId, session }: Awaited<ReturnType<typeof flowSession>>, permissionMode: FlowPermissionMode, resume: boolean): Promise<unknown> {
+    const { provider } = session;
+    const options: LaunchOptions = { flow: { permissionMode }, ...(provider === 'grok' ? { grokAcp: true as const } : {}) };
+    const saved = { ...session, providerSessionId: provider === 'opencode' ? 'ses_1' : '11111111-1111-4111-8111-111111111111' };
+    if (provider === 'claude' || provider === 'glm') await put(home('.claude', 'projects', 'x', `${saved.providerSessionId}.jsonl`), '{}');
+    const plan = await (resume ? planResume(project, workId, saved, { ...options, prompt: 'Go on' }) : planLaunch(project, workId, session, options));
+    const after = (flag: string): string[] => plan.args.flatMap((arg, at) => (arg === flag ? [plan.args[at + 1]!] : []));
+    const file = async (name: string): Promise<Record<string, unknown>> => JSON.parse(await readFile(name, 'utf8')) as Record<string, unknown>;
+    switch (provider) {
+      case 'claude': case 'glm': {
+        const settings = await file(after('--settings')[0]!);
+        return { flags: after('--permission-mode'), permissions: settings['permissions'], sandbox: settings['sandbox'] };
+      }
+      case 'codex': return after('-c').filter((value) => /^(?:sandbox_mode|approval_policy|approvals_reviewer)=/.test(value));
+      case 'qwen': return { flags: after('--approval-mode'), permissions: (await file(plan.env[QWEN_SYSTEM_SETTINGS_ENV]!))['permissions'] };
+      case 'opencode': {
+        const config = JSON.parse(plan.opencodeServer!.env['OPENCODE_CONFIG_CONTENT']!) as Record<string, unknown>;
+        return { auto: plan.args.includes('--auto'), permissions: config['permissions'], agents: config['agents'], main: config['default_agent'] };
+      }
+      case 'kimi': return { mode: plan.kimiNative!.permissionMode, flags: plan.args.filter((arg) => arg === '--auto' || arg === '--yolo') };
+      default: return { alwaysApprove: plan.grokAcp!.alwaysApprove, ask: plan.grokAcp!.ask };
+    }
+  }
+
+  // Человек разрешил себе всё: на режим этапа это не влияет.
+  beforeEach(async () => {
+    const allow = ['Bash', 'Edit(**)', 'Bash(git status)', 'Read', 'mcp__other', 'mcp__parley'];
+    await put(home('.claude', 'settings.json'), { permissions: { defaultMode: 'bypassPermissions', allow } });
+    await put(path.join(copy, '.claude', 'settings.local.json'), { permissions: { allow: ['Write(*)'] } });
+    await put(home('.qwen', 'settings.json'), { tools: { approvalMode: 'yolo' }, permissions: { allow: ['Shell', 'Shell(git status)'] }, tools: { allowed: ['write_file'] } });
+    await put(home('.codex', 'config.toml'), 'approvals_reviewer = "auto_review"\nsandbox_mode = "danger-full-access"\n');
+  });
+
+  const asks = (...actions: string[]) => actions.map((action) => ({ action, resource: '*', effect: 'ask' }));
+  const opencodeRules = [...asks('edit', 'write', 'shell', 'webfetch', 'websearch', '*_*'), { action: 'parley_*', resource: '*', effect: 'allow' }];
+  const claudeAsk = { flags: ['default'], sandbox: { autoAllowBashIfSandboxed: false },
+    permissions: { defaultMode: 'default', allow: ['mcp__parley'], ask: ['Bash', 'Edit(**)', 'Write(*)', 'mcp__other'] } };
+  const claudeAuto = { flags: ['dontAsk'], sandbox: undefined, permissions: { defaultMode: 'dontAsk', allow: expect.arrayContaining(['Bash', 'Edit', 'Write', 'mcp__parley__*']) as unknown } };
+
+  it.each<[string, unknown, unknown]>([
+    ['claude', claudeAsk, claudeAuto],
+    ['glm', claudeAsk, claudeAuto],
+    ['codex', ['sandbox_mode="workspace-write"', 'approval_policy="on-request"', 'approvals_reviewer="user"'], ['sandbox_mode="danger-full-access"', 'approval_policy="never"']],
+    ['qwen', { flags: ['default'], permissions: { allow: ['mcp__parley'], ask: ['Shell', 'write_file'] } }, { flags: ['yolo'], permissions: undefined }],
+    ['opencode', { auto: false, permissions: opencodeRules, main: 'build', agents: { build: { permissions: [...asks('subagent'), ...opencodeRules] }, general: { permissions: opencodeRules } } }, { auto: true, permissions: [opencodeRules.at(-1)], agents: undefined, main: undefined }],
+    ['kimi', { mode: 'manual', flags: [] }, { mode: 'auto', flags: ['--auto'] }],
+    ['grok', { alwaysApprove: undefined, ask: true }, { alwaysApprove: true, ask: undefined }],
+  ])('%s: одинаково при старте и продолжении, настройки человека режим не меняют', async (provider, ask, auto) => {
+    const started = await flowSession(provider);
+    for (const resume of [false, true]) {
+      expect(await rights(started, 'ask', resume), `ask, resume ${resume}`).toEqual(ask);
+      expect(await rights(started, 'auto', resume), `auto, resume ${resume}`).toEqual(auto);
+    }
+  });
+
+  it('каждая запись реестра либо запускается в обоих режимах, либо получает причину', () => {
+    const problem = (entry: ProviderEntry, permissionMode: FlowPermissionMode = 'ask', model: string | null = null) => flowRunnerProblem(entry, { permissionMode, model }, 'darwin');
+    const change = (runner: Partial<ProviderEntry['runner']>, base: ProviderEntry = PROVIDERS.claude): ProviderEntry => ({ ...base, runner: { ...base.runner, ...runner } });
+    for (const entry of Object.values(PROVIDERS)) for (const mode of ['ask', 'auto'] as const) expect(problem(entry, mode, 'm-1'), `${entry.id} ${mode}`).toBeNull();
+    expect(flowRunnerProblem(PROVIDERS.grok, { permissionMode: 'ask', model: null }, 'win32')).toBe('mode');
+
+    const { args = [], resumeArgs = [] } = PROVIDERS.claude.runner;
+    for (const runner of [{ command: '/opt/claude' }, { args: ['--dangerously-skip-permissions', ...args] }, { resumeArgs: ['--dangerously-skip-permissions', ...resumeArgs] }]) {
+      expect([problem(change(runner)), problem(change(runner), 'auto')]).toEqual(['mode', null]);
+    }
+    const without = (slot: string): ProviderEntry => change({ args: args.filter((arg) => arg !== slot) });
+    expect([without('{prompt}'), without('{mcpConfig}')].map((entry) => problem(entry, 'auto'))).toEqual(['prompt', 'mcp']);
+    const own: ProviderEntry = { id: 'own', label: 'Own', mark: 'Ow', hasHistory: false, linkBy: 'cwd+time', runner: { command: 'own', args: ['{prompt}'], resumeArgs: ['{prompt}'] } };
+    expect(problem(own)).toBe('mcp');
+    const connected = change({ args: ['{mcpConfig}', '{prompt}'], resumeArgs: ['{mcpConfig}', '{prompt}'], mcpConfig: 'json-file' }, own);
+    expect([problem(connected), problem(connected, 'auto'), problem(connected, 'auto', 'm-1')]).toEqual(['mode', null, 'model']);
+  });
+
+  it('безусловные разрешения находит, условные и чтение не трогает, а в нечитаемом файле подозревает всё', async () => {
+    const file = home('settings.json');
+    await put(file, { permissions: { allow: ['Bash(*)', 'Edit(//**)', 'Bash(npm test *)', 'Edit(src/**)', 'Glob', 'mcp__a__*', 'mcp__a__one', 'mcp__parley__*', 'mcp__parley_two', 7] } });
+    expect(await blanketAllows([file, home('missing.json')])).toEqual(['Bash(*)', 'Edit(//**)', 'mcp__a__*', 'mcp__parley_two']);
+    await put(file, '{ // comment\n}');
+    expect(await blanketAllows([file])).toEqual(['Bash', 'Edit', 'WebFetch', 'Write']);
+    await put(file, { permissions: { allow: ['*'] } });
+    expect(await blanketAllows([file])).toEqual(['Bash', 'Edit', 'WebFetch', 'Write']);
+  });
+
+  it('Grok: правила из его файлов и файлов Claude проекта становятся вопросами', async () => {
+    const [profile, config] = [home('.grok'), home('.grok', 'config.toml')];
+    await rm(path.join(copy, '.claude'), { recursive: true });
+    await put(config, `[permission]
+allow = ["Edit", "Bash(git *)", "MCPTool(linear__*)", "MCPTool(linear__get_*)", "MCPTool(parley__*)"]
+rules = [{ action = "allow", tool = "bash", pattern = "*" }, { action = "allow", tool = "read" }, { action = "ask", tool = "webfetch" }]`);
+    expect(await grokBlanketAllows(profile, copy)).toEqual(['Bash(*)', 'Edit', 'MCPTool(linear__*)']);
+    await put(config, '');
+    expect(await grokBlanketAllows(profile, copy)).toEqual([]);
+    await put(path.join(copy, '.claude', 'settings.json'), { permissions: { defaultMode: 'bypassPermissions' } });
+    expect(await grokBlanketAllows(profile, copy)).toEqual(['Bash', 'Edit', 'MCPTool', 'WebFetch', 'Write']);
+  });
+
+  it('Codex спрашивает о чужом сервере MCP, а что запуском не перебить — причина до старта', async () => {
+    const codex = home('.codex', 'config.toml');
+    const kimi = home('.kimi-code', 'config.toml');
+    const problem = (provider: 'codex' | 'kimi', permissionMode: FlowPermissionMode = 'ask') => flowLaunchProblem(PROVIDERS[provider], { permissionMode, model: null }, [copy, project]);
+    await put(codex, '[mcp_servers.linear]\ndefault_tools_approval_mode = "approve"\n[mcp_servers.docs]\ndefault_tools_approval_mode = "auto"\n');
+    expect(await codexAskArgs(copy)).toEqual(['-c', 'approval_policy="on-request"', '-c', 'mcp_servers.linear.default_tools_approval_mode="prompt"']);
+    await put(codex, '[mcp_servers."a.b"]\ndefault_tools_approval_mode = "approve"\n');
+    expect([await problem('codex'), await problem('codex', 'auto')]).toEqual(['settings', null]);
+
+    expect(await problem('kimi')).toBeNull();
+    await put(kimi, 'default_permission_mode = "auto"\n[permission]\nallow = ["Bash(git status)", "Read"]\n');
+    expect(await problem('kimi')).toBeNull();
+    for (const rules of ['allow = ["Bash"]', 'allow = "*"', 'allow = [{ tool = "Write", match = "**" }]', '[[permission.rules]]\ndecision = "allow"\npattern = "B*"', 'allow = [']) {
+      await put(kimi, `[permission]\n${rules}\n`);
+      expect([await problem('kimi'), await problem('kimi', 'auto')], rules).toEqual(['settings', null]);
+    }
   });
 });

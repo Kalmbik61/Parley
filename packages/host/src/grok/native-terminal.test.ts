@@ -190,3 +190,16 @@ console.log(JSON.stringify({mcpServers:[{name:'parley',transport:'stdio',target:
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('a flow stage names its mode and model and asks about what the human allowed without conditions', async () => {
+  const profile = await mkdtemp(path.join(tmpdir(), 'parley-grok-profile-'));
+  await writeFile(path.join(profile, 'config.toml'), '[ui]\npermission_mode = "always-approve"\n[permission]\nallow = ["Bash", "Edit(src/**)"]\n');
+  const terminal = await prepareGrokTerminal({ ...input, profile, ask: true, model: 'grok-4.6' });
+  try {
+    expect(terminal.launch.args.slice(5)).toEqual(['--permission-mode', 'default', '--allow', 'MCPTool(parley__*)', '--model', 'grok-4.6']);
+    expect(JSON.parse(await readFile(path.join(terminal.launch.env.HOME!, '.claude', 'settings.json'), 'utf8'))).toEqual({ permissions: { ask: ['Bash'] } });
+  } finally {
+    await terminal.dispose();
+    await rm(profile, { recursive: true });
+  }
+});

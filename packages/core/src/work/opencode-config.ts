@@ -32,6 +32,9 @@ export const OPENCODE_SERVER_URL_SLOT = 'parley:opencode-server-url';
  */
 export const OPENCODE_READ_ONLY_DENY = ['edit', 'write', 'shell', 'webfetch', 'websearch', 'subagent'] as const;
 
+/** What changes files, runs commands or leaves the machine: OpenCode allows all of it unless a rule says otherwise. `*_*` is every MCP tool. */
+export const OPENCODE_ASK = ['edit', 'write', 'shell', 'webfetch', 'websearch', '*_*'] as const;
+
 export interface OpencodePermission {
   action: string;
   resource: string;
@@ -42,6 +45,9 @@ export interface OpencodeConfig {
   mcp: Record<string, { type: 'local'; command: string[]; environment: Record<string, string> } | { type: 'local'; command: string[]; enabled: false }>;
   /** Ordered, the last match wins. */
   permissions: OpencodePermission[];
+  /** Rules of an agent come after all global ones, so the human's own rules for these two would win over `permissions`. */
+  agents?: Record<'build' | 'general', { permissions: OpencodePermission[] }>;
+  default_agent?: 'build';
   model?: string;
   /** Files OpenCode adds to the system prompt: the Parley session layer (spec §4.6 amendment, O5). */
   instructions?: string[];
@@ -54,6 +60,8 @@ export interface OpencodeConfigParams {
   disableMcpServers?: readonly string[];
   /** Read-only role: deny the tools of `OPENCODE_READ_ONLY_DENY`. */
   readOnly?: boolean;
+  /** A flow session that asks: `OPENCODE_ASK` prompts even if the human's config allows it. */
+  ask?: boolean;
   /** `provider/model` or `provider/model#variant`; omitted for "Default". */
   model?: string;
   /** Absolute paths of instruction files (the session layer file). */
@@ -63,14 +71,15 @@ export interface OpencodeConfigParams {
 const MODEL = /^[^\s/#]+\/[^\s#]+(#[^\s#]+)?$/;
 
 /** Permission rules of the session: the role's denies first, `parley_*` allow last so Parley's tools never ask. */
-export function opencodePermissions(readOnly: boolean): OpencodePermission[] {
+export function opencodePermissions(readOnly: boolean, ask = false): OpencodePermission[] {
   return [
+    ...(ask ? OPENCODE_ASK.map((action): OpencodePermission => ({ action, resource: '*', effect: 'ask' })) : []),
     ...(readOnly ? OPENCODE_READ_ONLY_DENY.map((action): OpencodePermission => ({ action, resource: '*', effect: 'deny' })) : []),
     { action: `${MCP_SERVER_NAME}_*`, resource: '*', effect: 'allow' },
   ];
 }
 
-export function buildOpencodeConfig({ mcp, disableMcpServers, readOnly = false, model, instructions }: OpencodeConfigParams): OpencodeConfig {
+export function buildOpencodeConfig({ mcp, disableMcpServers, readOnly = false, ask = false, model, instructions }: OpencodeConfigParams): OpencodeConfig {
   for (const file of instructions ?? []) {
     if (!path.isAbsolute(file)) throw new Error(`OpenCode needs an absolute instructions path: ${file}`);
   }
@@ -91,7 +100,12 @@ export function buildOpencodeConfig({ mcp, disableMcpServers, readOnly = false, 
         .map((id) => [id, { type: 'local' as const, command: ['parley-lean-disabled'], enabled: false as const }])),
       [MCP_SERVER_NAME]: { type: 'local', command, environment: { ...server.env } },
     },
-    permissions: opencodePermissions(readOnly),
+    permissions: opencodePermissions(readOnly, ask),
+    // A subagent of the human's own may allow everything, so `build` asks before it starts any. `general` may start none.
+    ...(ask ? { default_agent: 'build' as const, agents: {
+      build: { permissions: [{ action: 'subagent', resource: '*', effect: 'ask' as const }, ...opencodePermissions(readOnly, ask)] },
+      general: { permissions: opencodePermissions(readOnly, ask) },
+    } } : {}),
     ...(model === undefined ? {} : { model }),
     ...(instructions === undefined || instructions.length === 0 ? {} : { instructions: [...instructions] }),
     autoupdate: false,

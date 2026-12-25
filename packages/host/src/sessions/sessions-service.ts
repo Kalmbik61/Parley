@@ -2387,6 +2387,8 @@ export function createSessionsService(
                 env: clean, mcp: parley,
                 ...(plan.grokAcp.rules === undefined ? {} : { rules: plan.grokAcp.rules }),
                 ...(plan.grokAcp.alwaysApprove === true ? { alwaysApprove: true as const } : {}),
+                ...(plan.grokAcp.ask === true ? { ask: true as const } : {}),
+                ...(plan.grokAcp.model === undefined ? {} : { model: plan.grokAcp.model }),
                 ...(session.lean === true ? { lean: true } : {}),
               });
               await unixGrok.verify();
