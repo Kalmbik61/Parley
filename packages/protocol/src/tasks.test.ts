@@ -43,6 +43,12 @@ describe('tasks wire boundary', () => {
     for (const run of [{ id: 'run-1' }, { owner: 'w-01/s-01' }, { id: 'run-1', owner: null, generation: 2 }, 'run-1']) expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, run }).success).toBe(false);
   });
 
+  it('undoes a move by the key of its command', () => {
+    const undo = { projectId: 'p-1', commandId: 'c-2', moveCommandId: 'c-1' };
+    expect(taskMethodSchemas['tasks.undoMove'].parse(undo)).toEqual(undo);
+    for (const bad of [{ ...undo, moveCommandId: 'c-2' }, { ...undo, moveCommandId: undefined }, { ...undo, version: 1 }]) expect(taskMethodSchemas['tasks.undoMove'].safeParse(bad).success).toBe(false);
+  });
+
   it('takes a return note only together with its consequence', () => {
     const move = { ...change, toColumn: 'in-progress', orderVersion: 0 };
     const ok = (extra: object) => taskMethodSchemas['tasks.move'].safeParse({ ...move, ...extra }).success;

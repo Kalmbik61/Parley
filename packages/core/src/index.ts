@@ -1220,7 +1220,7 @@ export { TaskStoreError, knownTaskProject, openTaskProject, readLastRun, readOpe
 export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/task-store.js';
 export {
   TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, moveTask, orderTask, previewTaskMove, readTaskMoveStates,
-  releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, updateTask,
+  releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, undoTaskMove, updateTask,
 } from './work/task-commands.js';
 export { deliverTaskLetters } from './work/task-letters.js';
 export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';

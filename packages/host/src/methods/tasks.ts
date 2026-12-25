@@ -53,7 +53,7 @@ function storedProject(projectId: string) {
   return project;
 }
 
-export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<BoardDispatcher, 'cardChanged' | 'moveTask'>): TaskHandlers {
+export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<BoardDispatcher, 'cardChanged' | 'moveTask' | 'undoMove'>): TaskHandlers {
   const command = ({ projectId, commandId }: { projectId: string; commandId: string }): TaskCommand =>
     ({ projectId, commandId, actor: TASK_HUMAN, generation: readTaskProject(workDb(), projectId).generation });
   const card = ({ projectId, seq, task }: TaskResult): TaskMethodResults['tasks.get'] =>
@@ -121,6 +121,10 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
       // Переносом занят диспетчер: он останавливает запуск, рассылает письма и ставит правило колонки.
       if (!dispatcher) throw new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
       return card(await dispatcher.moveTask({ projectId, commandId, generation: readTaskProject(workDb(), projectId).generation, ...move }));
+    },
+    'tasks.undoMove': async ({ projectId, commandId, moveCommandId }) => {
+      if (!dispatcher) throw new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
+      return card(await dispatcher.undoMove({ projectId, commandId, generation: readTaskProject(workDb(), projectId).generation, moveCommandId }));
     },
     'tasks.transfer': async ({ projectId, commandId, taskId, version, toProjectId }) => card(await transferTask(workDb(), command({ projectId, commandId }),
       { taskId, version }, { projectId: toProjectId, generation: readTaskProject(workDb(), toProjectId).generation })),

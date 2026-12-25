@@ -11,7 +11,7 @@ import { ALIVE_STATES } from './board-dispatch.js';
 import { sql } from './sql-statements.js';
 import { isRoomArchived, isRoomClosed } from './rooms.js';
 import { SharedStateError, WorkNotFoundError, readTransaction, viewMap, writeLocked } from './store.js';
-import { appendTaskEvent, taskProjectPath, type TaskEventInput } from './task-events.js';
+import { appendTaskEvent, readSubmittedAt, taskProjectPath, type TaskEventInput } from './task-events.js';
 import { TASK_PRIORITIES, newTask, type Task, type TaskColumn } from './task-model.js';
 import { decideTaskMove, placeTask, type TaskMoveDecision, type TaskMoveRequirement, type TaskPlacement } from './task-move.js';
 import {
@@ -230,15 +230,23 @@ function renumber(db: DatabaseSync, { renumbered }: TaskPlacement): void {
   for (const slot of renumbered) sql(db, 'UPDATE tasks SET position = ? WHERE id = ?').run(slot.position, slot.id);
 }
 
+/** Место карточки до переноса: по нему её вернёт отмена. */
+function slotBefore(db: DatabaseSync, { projectId, id, column, position }: Task): { position: number; previousTaskId: string | null; nextTaskId: string | null } {
+  const slots = columnSlots(db, projectId, column);
+  const at = slots.findIndex((slot) => slot.id === id);
+  return { position, previousTaskId: slots[at - 1]?.id ?? null, nextTaskId: slots[at + 1]?.id ?? null };
+}
+
 function reorder(db: DatabaseSync, tx: TaskCommandTx, task: Task, place: TaskPlace): TaskResult {
   const projectId = tx.project.id;
   const placement = requirePlacement(db, projectId, task.column, task.id, place);
   if (placement.position === task.position && placement.renumbered.length === 0) return { projectId, seq: tx.project.seq, task };
+  const before = slotBefore(db, task);
   renumber(db, placement);
   const next: Task = { ...task, position: placement.position, version: task.version + 1, updatedAt: tx.at };
   saveTask(db, next);
   bumpColumnOrder(db, projectId, task.column);
-  const seq = tx.event({ kind: 'updated', taskId: task.id, data: { before: { position: task.position }, after: { position: next.position } } });
+  const seq = tx.event({ kind: 'updated', taskId: task.id, data: { before, after: { position: next.position } } });
   return { projectId, seq, task: next };
 }
 
@@ -718,10 +726,9 @@ function applyMove(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, move
   const last = readLastRun(db, taskId);
   if (!run) currentRun(db, tx, taskId);
 
-  const column = columnSlots(db, projectId, from);
-  const at = column.findIndex((slot) => slot.id === taskId);
-  const { position, closed, archivedAt, lastWorkAt } = task;
-  const before = { position, previousTaskId: column[at - 1]?.id ?? null, nextTaskId: column[at + 1]?.id ?? null, closed, archivedAt, lastWorkAt };
+  const { closed, archivedAt, lastWorkAt } = task;
+  const submittedAt = work.submitted ? readSubmittedAt(db, projectId, taskId).get(taskId) : undefined;
+  const before: MovedFromState = { ...slotBefore(db, task), closed, archivedAt, lastWorkAt, ...(submittedAt === undefined ? {} : { submittedAt }) };
   const placement = requirePlacement(db, projectId, toColumn, taskId, move);
   renumber(db, placement);
   const next: Task = {
@@ -751,6 +758,54 @@ function applyMove(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, move
     : needs('withdraw') ? `The human took card ${task.number} "${task.title}" back. Stop working on it: a later report will not move the card. Your session stays open.` : null;
   if (text !== null && run?.owner) tx.deliver({ key: `move:${seq}`, target: run.owner, payload: { projectPath: run.workProjectPath, text } });
   return { projectId, seq, task: next, from };
+}
+
+type MovedFromState = ReturnType<typeof slotBefore> & Pick<Task, 'closed' | 'archivedAt' | 'lastWorkAt'> & { submittedAt?: string };
+
+/**
+ * Отменяет перенос или перестановку по ключу их команды: возвращает колонку, место рядом с прежними соседями и закрытие.
+ * Ничего не запускает. Отказ — карточку с тех пор меняли, её взял исполнитель, перенос кого-то остановил или отозвал либо был
+ * решением о сдаче. `queued` решает судьбу резерва, который карточка держит сейчас: `kept` — он ждал в очереди и до переноса;
+ * `false` — отменять поздно. Взятие карточки меняет её версию и до этого вопроса не доходит. Вызывается внутри транзакции.
+ */
+export async function undoTaskMove(db: DatabaseSync, command: TaskCommand, moveCommandId: string,
+  queued: (run: TaskRun, kept: boolean) => boolean): Promise<TaskResult> {
+  return humanCommand(db, command, { op: 'undo-move', moveCommandId }, (tx) => {
+    const projectId = tx.project.id;
+    const done = sql(db, 'SELECT id, result_json FROM task_commands WHERE project_id = ? AND caller = ? AND command_id = ?').get(projectId, tx.actor, moveCommandId);
+    const moved = done && (JSON.parse(String(done['result_json'])) as Partial<TaskResult> | null)?.task;
+    const task = moved && readTask(db, projectId, moved.id);
+    if (!done || !task || task.version !== moved.version) throw conflict();
+    const event = sql(db, `SELECT seq, from_column, run_id, data_json FROM task_events
+      WHERE project_id = ? AND command_id = ? AND json_type(data_json, '$.before.position') IS NOT NULL`).get(projectId, String(done['id']));
+    if (!event) throw conflict();
+    const { before, decision, released } = JSON.parse(String(event['data_json'])) as { before: MovedFromState; decision?: string; released?: string | null };
+    if (decision !== undefined || released !== undefined) throw conflict();
+    // Перестановка колонку не меняла и исполнителя не касалась.
+    const column = (event['from_column'] ?? task.column) as TaskColumn;
+    if (column !== task.column) {
+      const run = readOpenRun(db, task.id);
+      if (run && !queued(run, run.id === event['run_id'])) throw conflict();
+    }
+
+    const others = columnSlots(db, projectId, column).filter((slot) => slot.id !== task.id);
+    const [above, below] = [before.previousTaskId, before.nextTaskId].map((id) => others.findIndex((slot) => slot.id === id)) as [number, number];
+    // Соседи разъехались — рядом с оставшимся; ушли оба — по прежнему номеру места.
+    const later = others.findIndex((slot) => slot.position > before.position);
+    const at = above !== -1 ? above + 1 : below !== -1 ? below : later !== -1 ? later : others.length;
+    const placement = placeTask(others, task.id, others[at - 1]?.id, others[at]?.id)!;
+    renumber(db, placement);
+    const next: Task = {
+      ...task, position: placement.position, version: task.version + 1, updatedAt: tx.at,
+      ...(column === task.column ? {} : { column, closed: before.closed, archivedAt: before.archivedAt, lastWorkAt: before.lastWorkAt }),
+    };
+    saveTask(db, next);
+    for (const changed of new Set([task.column, column])) bumpColumnOrder(db, projectId, changed);
+    // Сдача, которую перенос снял с приёмки, снова ждёт решения с прежним временем.
+    const data = { undo: Number(event['seq']), after: { position: next.position }, ...(before.submittedAt === undefined ? {} : { submittedAt: before.submittedAt }) };
+    const seq = tx.event({ taskId: task.id, data, ...(column === task.column ? { kind: 'updated' } : { kind: 'column', fromColumn: task.column, toColumn: column }) });
+    return { projectId, seq, task: next };
+  });
 }
 
 /** Принятый план и работа, где он живёт. Карточками плана владеет его комната. */

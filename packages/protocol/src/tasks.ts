@@ -108,6 +108,12 @@ export const taskMethodSchemas = {
   }).refine(value => value.previousTaskId !== value.taskId && value.nextTaskId !== value.taskId
     && (value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId)
     && (value.note !== undefined) === (value.requires?.includes('return-note') ?? false)),
+  /**
+   * Отмена переноса или перестановки: `moveCommandId` — ключ того `tasks.move`, `commandId` — новый ключ самой отмены.
+   * Возвращает колонку, прежних соседей и закрытие, правило колонки не запускает. `task-conflict` — карточку с тех пор меняли
+   * или взяли в работу, а также после `stop-run`, `withdraw`, `accept` и `return-note`: у такого переноса отмены нет.
+   */
+  'tasks.undoMove': z.strictObject({ ...command, moveCommandId: id }).refine(value => value.moveCommandId !== value.commandId),
 };
 export type TaskMethodName = keyof typeof taskMethodSchemas;
 export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
@@ -121,6 +127,7 @@ export interface TaskMethodResults {
   'tasks.update': z.infer<typeof taskGetResult>;
   'tasks.remove': z.infer<typeof taskRemoveResult>;
   'tasks.move': z.infer<typeof taskGetResult>;
+  'tasks.undoMove': z.infer<typeof taskGetResult>;
   /** Задача в целевом проекте. */
   'tasks.transfer': z.infer<typeof taskGetResult>;
 }

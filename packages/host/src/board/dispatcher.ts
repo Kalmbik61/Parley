@@ -31,11 +31,11 @@ import {
   ResourceDeniedError, RoleChoiceError, SharedStateError, TaskStoreError, WorkNotFoundError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, roleId, sessionLabel, sessionRole, startDecision,
   boardCardMessage, isGitRepo, reviewTask, sharedProjectPaths, startText,
   OWN_COPY_MAX_MINUTES, OwnProjectFileError, ownBranch, ownCaptureDetail, ownNeedReason, workPaths,
-  TASK_HUMAN, dbTaskProject, deliverTaskLetters, moveTask, previewTaskMove, readTask, readTaskProject, releaseEndedRuns,
+  TASK_HUMAN, dbTaskProject, deliverTaskLetters, moveTask, previewTaskMove, readTask, readTaskProject, releaseEndedRuns, undoTaskMove,
 } from '@parley/core';
 import type {
   ParsedAgent, BoardItem, CloneWorkspace, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, NeedKind,
-  ResourceLimits, RunObservation, RunVerdict, TaskChange, TaskCommand, TaskMove, TaskMoveResult, TaskRun, WorkMap, WorkSession,
+  ResourceLimits, RunObservation, RunVerdict, TaskChange, TaskCommand, TaskMove, TaskMoveResult, TaskResult, TaskRun, WorkMap, WorkSession,
 } from '@parley/core';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import {
@@ -69,6 +69,8 @@ export interface BoardDispatcher {
    * изменений. Выделенный запуск сначала останавливается; не остановился — отказ, карточка и назначение прежние.
    */
   moveTask(params: TaskMoveParams): Promise<TaskMoveResult>;
+  /** Отмена такого переноса по ключу его команды. Правило не ставит, а поставленное этим переносом снимает, пока идёт отсчёт. */
+  undoMove(params: Pick<TaskCommand, 'projectId' | 'commandId' | 'generation'> & { moveCommandId: string }): Promise<TaskResult>;
   /** Триггер `run`: один живой Run на агента, затем предел ждущих работы. */
   checkAgentRun(workId: string, role: string): void;
   /** Предел ждущих записей работы (BOARD_WAITING_MAX). */
@@ -2297,6 +2299,21 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     return result;
   }
 
+  async function undoMove({ projectId, commandId, generation, moveCommandId }: Parameters<BoardDispatcher['undoMove']>[0]): Promise<TaskResult> {
+    let dropped: DispatchRow | null = null;
+    const result = await undoTaskMove(store.db, { projectId, commandId, generation, actor: TASK_HUMAN }, moveCommandId, (run, kept) => {
+      const row = store.forRun(run.id);
+      if (row?.state !== 'waiting') return false;
+      if (kept) return true;
+      if (row.trigger !== 'rule:in-progress') return false;
+      dropped = store.update(row.id, { state: 'cancelled', reason: null, doneAt: iso() }, { state: 'waiting' });
+      return dropped !== null;
+    });
+    if (dropped !== null) changed(dropped);
+    dispatcher.cardChanged(readTaskProject(store.db, projectId).path, result.task.number);
+    return result;
+  }
+
   // ---- снятие ожидания ----
 
   async function reconcile(cardProjectPath: string, cardId: string): Promise<void> {
@@ -2336,6 +2353,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
 
   const dispatcher: BoardDispatcher = {
     moveTask: moveTaskByHuman,
+    undoMove,
     checkAgentRun,
     checkWaiting,
     async startRule(cardId, projectPath, from) {

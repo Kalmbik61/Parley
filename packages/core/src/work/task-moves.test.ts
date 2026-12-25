@@ -13,11 +13,12 @@ import { resetProjectContextCache } from './project-context.js';
 import { addRoom, archiveRoom } from './rooms.js';
 import { createWork, readMap, updateMap } from './store.js';
 import {
-  createTask, dropQueuedRun, moveTask, previewTaskMove, releaseEndedRuns, reserveTaskRun, readTaskMoveStates, runTaskCommand, submitTask, takeTask,
+  createTask, dropQueuedRun, moveTask, previewTaskMove, releaseEndedRuns, reserveTaskRun, readTaskMoveStates, runTaskCommand, submitTask, takeTask, undoTaskMove, updateTask,
   type TaskCommand, type TaskMove, type TaskMoveContext, type TaskOwner,
 } from './task-commands.js';
 import { deliverTaskLetters } from './task-letters.js';
 import type { Task, TaskColumn } from './task-model.js';
+import { readSubmittedAt } from './task-events.js';
 import { openTaskProject, readLastRun, readOpenRun, readTask, readTaskList, type TaskRun } from './task-store.js';
 
 let root = '';
@@ -140,6 +141,128 @@ describe('перенос карточки без работы агентов', (
     await expect(move(task, 'done', {}, {}, command({ actor: `${workId}/s-01` }))).rejects.toMatchObject({ code: 'task-forbidden' });
     expect(dump()).toEqual(before);
     expect((await move(task, 'in-progress', { requires: ['start-rule'] }, { rule: true })).task.column).toBe('in-progress');
+  });
+});
+
+describe('отмена переноса', () => {
+  const undo = (moveCommandId: string, by = command(), queued = (_run: TaskRun, kept: boolean) => kept) => undoTaskMove(db, by, moveCommandId, queued);
+  const titles = (column: TaskColumn) => readTaskList(db, projectId).tasks.filter((task) => task.column === column).map((task) => task.title);
+
+  it('возвращает колонку, прежних соседей и закрытие со старой датой; повтор ключа ничего не добавляет', async () => {
+    const [low, middle, top] = [await create('low'), await create('middle'), await create('top')];
+    await move(middle, 'done');
+    const closed = now(middle);
+    await move(low, 'done');
+    await move(top, 'done');
+    const by = command();
+    await move(middle, 'in-progress', {}, {}, by);
+    expect(now(middle).closed).toBeNull();
+    const again = command();
+    const result = await undo(by.commandId, again);
+    expect(result.task).toMatchObject({ column: 'done', closed: closed.closed, archivedAt: null, lastWorkAt: closed.lastWorkAt, version: closed.version + 2 });
+    expect(titles('done')).toEqual(['top', 'low', 'middle']);
+    expect(events(middle).at(-1)).toMatchObject({ actor: 'human', kind: 'column', from_column: 'in-progress', to_column: 'done', data: { undo: expect.any(Number) } });
+    const before = dump();
+    expect(await undo(by.commandId, again)).toEqual(result);
+    // Вторая отмена того же переноса и отмена самой отмены.
+    for (const id of [by.commandId, again.commandId]) await expect(undo(id)).rejects.toMatchObject(conflict);
+    expect(dump()).toEqual(before);
+  });
+
+  it('перестановка тоже отменяется, в том числе у работающей сессии', async () => {
+    const [low, middle, top] = [await create('low'), await create('middle'), await create('top')];
+    for (const task of [low, middle, top]) await move(task, 'in-progress');
+    await takeTask(db, command(), middle.id, session('s-01'));
+    const by = command();
+    await move(middle, 'in-progress', { nextTaskId: top.id }, {}, by);
+    expect(titles('in-progress')).toEqual(['middle', 'top', 'low']);
+    const run = readOpenRun(db, middle.id);
+    await undo(by.commandId);
+    expect(titles('in-progress')).toEqual(['top', 'middle', 'low']);
+    expect(readOpenRun(db, middle.id)).toEqual(run);
+  });
+
+  it.each(['review', 'backlog'] as const)('между прежними соседями встала новая карточка — возвращённая сразу под верхним (из %s)', async (to) => {
+    const [low, middle, top] = [await create('low'), await create('middle'), await create('top')];
+    const by = command();
+    await move(middle, to, to === 'backlog' ? { nextTaskId: top.id } : {}, {}, by);
+    const fresh = await create('new');
+    await move(fresh, 'backlog', { previousTaskId: top.id, nextTaskId: low.id });
+    await undo(by.commandId);
+    expect(titles('backlog')).toEqual(['top', 'middle', 'new', 'low']);
+  });
+
+  it('соседи разъехались — встаёт рядом с оставшимся, ушли оба — на прежнее место', async () => {
+    const [five, four, three, two, one] = [await create('5'), await create('4'), await create('3'), await create('2'), await create('1')];
+    const by = [command(), command(), command()];
+    await move(three, 'review', {}, {}, by[0]);
+    await move(two, 'review');
+    await undo(by[0]!.commandId);
+    expect(titles('backlog')).toEqual(['1', '3', '4', '5']);
+    await move(three, 'review', {}, {}, by[1]);
+    await move(four, 'review');
+    await undo(by[1]!.commandId);
+    expect(titles('backlog')).toEqual(['1', '3', '5']);
+    await move(three, 'review', {}, {}, by[2]);
+    await move(one, 'review');
+    await move(five, 'review');
+    const [late] = [await create('late')];
+    await undo(by[2]!.commandId);
+    expect(titles('backlog').sort()).toEqual(['3', late.title]);
+  });
+
+  it('карточку меняли, ключ чужой или не переноса — отказ без изменений', async () => {
+    const task = await create();
+    const [by, edit] = [command(), command()];
+    await move(task, 'review', {}, {}, by);
+    await updateTask(db, edit, { taskId: task.id, version: 2 }, { title: 'New' });
+    const before = dump();
+    for (const id of [by.commandId, edit.commandId, 'missing']) await expect(undo(id)).rejects.toMatchObject(conflict);
+    await expect(undo(by.commandId, command({ actor: `${workId}/s-01` }))).rejects.toMatchObject({ code: 'task-forbidden' });
+    expect(dump()).toEqual(before);
+  });
+
+  it('после остановки, отзыва, приёмки и возврата отмены нет', async () => {
+    const undone = async (task: Task, to: TaskColumn, extra: Partial<TaskMove>, context: Partial<TaskMoveContext> = {}) => {
+      const by = command();
+      await move(task, to, extra, context, by);
+      const before = dump();
+      await expect(undo(by.commandId, command(), () => true)).rejects.toMatchObject(conflict);
+      expect(dump()).toEqual(before);
+    };
+    await undone((await taken('s-01')).task, 'backlog', { requires: ['confirm', 'withdraw'] });
+    await undone((await taken('s-01', true)).task, 'done', { requires: ['accept'] });
+    await undone((await taken('s-01', true)).task, 'in-progress', { requires: ['return-note'], note: 'Fix' });
+    const { task, run } = await dedicated();
+    await undone(task, 'done', { requires: ['confirm', 'stop-run'] }, { stopped: run.id });
+  });
+
+  it('сдача без исполнителя снова ждёт приёмки с прежним временем', async () => {
+    const { task } = await taken('s-01', true);
+    await lifecycle('s-01', 'closed');
+    await releaseEndedRuns(db);
+    const at = readSubmittedAt(db, projectId, task.id);
+    const by = command();
+    await move(task, 'backlog', { requires: ['confirm'] }, {}, by);
+    expect(readTaskMoveStates(db, projectId).get(task.id)).toMatchObject({ submitted: false });
+    await undo(by.commandId);
+    expect(readTaskMoveStates(db, projectId).get(task.id)).toEqual({ owner: null, submitted: true, unaccepted: true, analysis: false });
+    expect(readSubmittedAt(db, projectId, task.id)).toEqual(at);
+    await move(task, 'done', { requires: ['accept'] });
+    expect(now(task).closed?.kind).toBe('accepted');
+  });
+
+  it('очередь, стоявшая до переноса, остаётся; взятую карточку отмена не забирает', async () => {
+    const { task, run } = await dedicated();
+    const by = command();
+    await move(task, 'in-progress', {}, {}, by);
+    await undo(by.commandId);
+    expect([now(task).column, readOpenRun(db, task.id)]).toEqual(['backlog', run]);
+    const next = command();
+    await move(task, 'in-progress', {}, {}, next);
+    await expect(undo(next.commandId, command(), () => false)).rejects.toMatchObject(conflict);
+    await takeTask(db, command({ actor: 'system' }), task.id, session('s-01'), run.id);
+    await expect(undo(next.commandId, command(), () => true)).rejects.toMatchObject(conflict);
   });
 });
 

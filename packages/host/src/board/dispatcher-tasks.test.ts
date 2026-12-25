@@ -966,6 +966,81 @@ describe('перенос человеком', () => {
     expect(w.store.listProject(w.projectPath)).toMatchObject([{ state: 'waiting' }, { id: rows[0]!.id, state: 'cancelled' }]);
   });
 
+  it('отмена переноса снимает правило, пока идёт отсчёт, и сама ничего не запускает', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    w.schedule({ kind: 'column', columnKey: 'in-progress' });
+    const undo = (moveCommandId: string) => host.dispatcher.undoMove({ projectId: w.projectId, commandId: w.command().commandId, generation: 1, moveCommandId });
+    const seen: string[] = [];
+    host.dispatcher.onChanged((_path, row) => { seen.push(row.state); });
+    await host.move('in-progress', { requires: ['start-rule'] }, 'move-1');
+    await undo('move-1');
+    expect(w.current().column).toBe('backlog');
+    expect(w.store.listProject(w.projectPath)).toMatchObject([{ trigger: 'rule:in-progress', state: 'cancelled', runRef: null }]);
+    expect(seen.at(-1)).toBe('cancelled');
+    expect(w.run()).toBeNull();
+    await host.tick();
+    expect(host.sessions.create).not.toHaveBeenCalled();
+
+    // Отмена выхода из In progress возвращает карточку в колонку правила, но правило молчит.
+    await host.move('done', {}, 'move-2');
+    await undo('move-2');
+    await host.move('in-progress', { requires: ['start-rule'] }, 'move-3');
+    host.dispatcher.cancel(w.store.listProject(w.projectPath)[0]!.id);
+    await host.move('backlog', {}, 'move-4');
+    const count = w.store.listProject(w.projectPath).length;
+    await undo('move-4');
+    expect(w.current().column).toBe('in-progress');
+    await host.tick();
+    expect(w.store.listProject(w.projectPath)).toHaveLength(count);
+    expect(host.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it('правило уже начало старт или человек поставил другого агента — отмены переноса нет', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const rule = w.schedule({ kind: 'column', columnKey: 'in-progress' });
+    const undo = (moveCommandId: string) => host.dispatcher.undoMove({ projectId: w.projectId, commandId: w.command().commandId, generation: 1, moveCommandId });
+    await host.move('in-progress', { requires: ['start-rule'] }, 'move-1');
+    let refused: unknown;
+    host.sessions.create.mockImplementationOnce(async () => {
+      refused = await undo('move-1').catch((error: unknown) => error);
+      throw new Error('the provider failed');
+    });
+    await host.tick();
+    expect(refused).toMatchObject({ code: 'task-conflict' });
+    expect(w.current().column).toBe('in-progress');
+
+    host.dispatcher.cancel(w.store.listProject(w.projectPath)[0]!.id);
+    w.schedules.update(rule.id, { state: 'paused' });
+    await host.move('backlog', {}, 'move-2');
+    const row = await host.delegate();
+    await expect(undo('move-2')).rejects.toMatchObject({ code: 'task-conflict' });
+    expect(w.store.get(row.id)).toMatchObject({ state: 'waiting' });
+    expect(w.current().column).toBe('backlog');
+  });
+
+  it('агент, ждавший ещё до переноса, остаётся в очереди; его старт начался — отмены нет', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const undo = (moveCommandId: string) => host.dispatcher.undoMove({ projectId: w.projectId, commandId: w.command().commandId, generation: 1, moveCommandId });
+    const row = await host.delegate();
+    await host.move('in-progress', {}, 'move-1');
+    await undo('move-1');
+    expect(w.current().column).toBe('backlog');
+    expect(w.store.get(row.id)).toMatchObject({ state: 'waiting' });
+    await host.move('in-progress', {}, 'move-2');
+    let refused: unknown;
+    const create = host.sessions.create.getMockImplementation()!;
+    host.sessions.create.mockImplementationOnce(async (input) => {
+      refused = await undo('move-2').catch((error: unknown) => error);
+      return create(input);
+    });
+    await host.tick();
+    expect(refused).toMatchObject({ code: 'task-conflict' });
+    expect(w.store.get(row.id)).toMatchObject({ state: 'running' });
+  });
+
   it('карточку закрытой сессии освобождает тик, и её можно запустить прямо из In progress', async () => {
     const w = await world();
     const host = hostOf(w);

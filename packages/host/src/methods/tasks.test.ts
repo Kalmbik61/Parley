@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FLOW_TASKS_FEATURE, METHODS, taskGetResult, taskHistoryResult, taskListResult } from '@parley/protocol';
 import type { TaskMethodResults } from '@parley/protocol';
-import { addBacklogItem, addSession, closeWorkDb, createWork, moveTask, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, updateMap, withSharedProjectLock, workDb } from '@parley/core';
+import { addBacklogItem, addSession, closeWorkDb, createWork, moveTask, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, undoTaskMove, updateMap, withSharedProjectLock, workDb } from '@parley/core';
 import { connectRaw, hello, waitConnected } from '../../test/helpers.js';
 import type { RawMessage, TestClient } from '../../test/helpers.js';
 import { createBacklogService } from '../backlog/backlog-service.js';
@@ -31,7 +31,8 @@ const cardChanged = vi.fn();
 /** Диспетчер без запусков: сам переход настоящий, остановка и правила колонок проверены в его тестах. */
 const dispatcher: NonNullable<Parameters<typeof createTaskHandlers>[1]> = { cardChanged,
   moveTask: ({ projectId, commandId, generation, taskId, version, ...move }) =>
-    moveTask(workDb(), { projectId, commandId, generation, actor: 'human' }, { taskId, version }, move, { rule: false }) };
+    moveTask(workDb(), { projectId, commandId, generation, actor: 'human' }, { taskId, version }, move, { rule: false }),
+  undoMove: ({ moveCommandId, ...command }) => undoTaskMove(workDb(), { ...command, actor: 'human' }, moveCommandId, () => false) };
 const clients: TestClient[] = [];
 
 beforeEach(async () => {
@@ -167,6 +168,21 @@ describe('методы', () => {
     expect(readTaskByNumber(workDb(), id, 'b-001')!.version).toBe(moved.task.version);
   });
 
+  it('отмена переноса по ключу его команды возвращает карточку целиком; повтор — прежний ответ, чужой ключ — конфликт', async () => {
+    const { call, send } = await window();
+    const id = await stored();
+    const { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+    const { orderVersions } = taskListResult.parse(await call('tasks.list', { projectPath: project }));
+    await call('tasks.move', { projectId: id, commandId: 'move-1', taskId: task.id, version: 1, toColumn: 'done', orderVersion: orderVersions.done });
+    const undo = { ...command(id), moveCommandId: 'move-1' };
+    const undone = await call('tasks.undoMove', undo);
+    expect(taskGetResult.parse(undone).task).toMatchObject({ column: 'backlog', closed: null, version: 3 });
+    expect(await call('tasks.undoMove', undo)).toEqual(undone);
+    for (const moveCommandId of ['move-1', 'missing']) {
+      expect((await send('tasks.undoMove', { ...command(id), moveCommandId })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict' } });
+    }
+  });
+
   it('страницы списка читаются на одной позиции журнала; изменение между ними требует нового чтения', async () => {
     const { call, send } = await window();
     const id = await stored();
@@ -209,6 +225,7 @@ it('ни один записывающий метод задач не прохо
   const params: Record<string, object> = {
     'tasks.create': { projectId: id, title: 'Late' }, 'tasks.update': { ...change, patch: { title: 'Late' } }, 'tasks.remove': change,
     'tasks.transfer': { ...change, toProjectId: otherId }, 'tasks.move': { ...change, toColumn: 'done', orderVersion: 0 },
+    'tasks.undoMove': { projectId: id, moveCommandId: 'move-1' },
     'tasks.transition.check': { projectPath: project, to: 'files' }, 'tasks.transition.run': { projectId: id, checkId: 'x' },
   };
   const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get'];
