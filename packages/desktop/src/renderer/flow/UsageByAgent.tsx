@@ -25,14 +25,13 @@ export function UsageByAgent({ rows }: { rows: readonly UsageView[] }): JSX.Elem
           const known = row.input !== null || row.output !== null;
           const hint = known ? [O.split(tokens(row.input ?? 0), tokens(row.output ?? 0)), row.stale ? O.stale : null].filter(Boolean).join('. ') : undefined;
           return (
-            <li key={`${row.name}:${index}`} className="grid grid-cols-[minmax(90px,130px)_minmax(0,1fr)] items-center gap-2 text-[13px]" title={hint}>
+            <li key={`${row.name}:${index}`} className="grid grid-cols-[minmax(80px,120px)_minmax(0,1fr)_auto] items-center gap-2 text-[13px]" title={hint}>
               <span className="truncate">{row.name ?? O.unknownAgent}</span>
-              {known ? (
-                <span className="flex min-w-0 items-center gap-2 tabular-nums">
-                  <span className="flex min-w-0 flex-1"><i className="h-3 rounded-r bg-primary" style={{ width: `${Math.max(1, (total(row) / most) * 100)}%` }} /></span>
-                  <span className="whitespace-nowrap">{row.completeness === 'complete' ? tokens(total(row)) : `${O.partial} ${tokens(total(row))}`}</span>
-                </span>
-              ) : <span className="text-muted-foreground">{O.unknown}</span>}
+              {/* Дорожка у всех строк одна: значения разной длины не должны менять масштаб столбиков. */}
+              <span className="flex min-w-0">{known && <i className="h-3 rounded-r bg-primary" style={{ width: `${Math.max(1, (total(row) / most) * 100)}%` }} />}</span>
+              <span className={`w-32 text-right tabular-nums ${known ? '' : 'text-muted-foreground'}`}>
+                {!known ? O.unknown : row.completeness === 'complete' ? tokens(total(row)) : `${O.partial} ${tokens(total(row))}`}
+              </span>
             </li>
           );
         })}

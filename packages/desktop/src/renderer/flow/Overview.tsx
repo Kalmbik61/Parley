@@ -47,7 +47,7 @@ const BOX = 'flex min-w-0 flex-col gap-2 rounded-3xl border border-border bg-car
 function Box({ title, note, children }: { title: string; note?: string; children: ReactNode }): JSX.Element {
   return (
     <section aria-label={title} className={BOX}>
-      <h2 className="m-0 flex flex-wrap items-baseline gap-x-2 text-sm font-semibold">{title}{note !== undefined && <small className="text-xs font-normal text-muted-foreground">{note}</small>}</h2>
+      <h2 className="m-0 flex flex-wrap items-baseline gap-x-2 text-base font-semibold">{title}{note !== undefined && <small className="text-xs font-normal text-muted-foreground">{note}</small>}</h2>
       {children}
     </section>
   );
