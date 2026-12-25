@@ -67,7 +67,7 @@ async function open(extra: Record<string, string> = {}, again = false): Promise<
   await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
   if (!again) await window.evaluate(projectPath => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } })
     .parley.call('works.create', { projectPath, title: 'e2e-move', goal: '' }), project);
-  await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ timeout: 20_000 });
+  await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
   await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
   await expect(window.locator('article[data-task]').first()).toBeVisible({ timeout: 20_000 });
   return { window, errors };

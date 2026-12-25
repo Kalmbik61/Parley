@@ -95,7 +95,7 @@ for (const locale of ['en', 'ru'] as const) {
     await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
     await window.evaluate(projectPath => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } })
       .parley.call('works.create', { projectPath, title: 'e2e-flow', goal: '' }), project);
-    await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ timeout: 20_000 });
+    await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
     await expect(window.locator('[data-flow-column]')).toHaveCount(4, { timeout: 20_000 });
 
@@ -158,7 +158,7 @@ test('New task с файлом: хост копирует приложенное
   await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
   await window.evaluate(projectPath => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } })
     .parley.call('works.create', { projectPath, title: 'e2e-flow', goal: '' }), project);
-  await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ timeout: 20_000 });
+  await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
   await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
   await window.locator('[data-new-task]').click({ timeout: 20_000 });
   const form = window.getByRole('dialog');

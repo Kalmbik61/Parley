@@ -40,7 +40,7 @@ test('проект на файлах переезжает в базу по пу�
   await call('works.create', { projectPath: project, title: 'e2e-transition', goal: '' });
   await call('backlog.add', { projectPath: project, title: 'Synthetic card one' });
   await call('backlog.add', { projectPath: project, title: 'Synthetic card two' });
-  await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ timeout: 20_000 });
+  await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
   await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
   // Меню есть у доски одного проекта.
   await window.getByRole('combobox', { name: 'Project filter' }).selectOption({ label: path.basename(project) });
