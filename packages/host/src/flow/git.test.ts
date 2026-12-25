@@ -106,7 +106,7 @@ describe('снимок', () => {
     expect(await taken({ head: sha })).toBe(sha);
 
     copy = await newCopy('s-02');
-    expect(await takeSnapshot(input({ attemptId: 'dev-2' }))).toEqual({ status: 'taken', sha: copy.base, changed: false });
+    expect(await takeSnapshot(input({ attemptId: 'dev-2' }))).toEqual({ status: 'taken', sha: copy.base, changed: false, excluded: [] });
   });
 
   it('обрыв до ссылки на снимок: повтор даёт тот же коммит; копия изменилась — видны обе версии', async () => {
@@ -230,6 +230,42 @@ describe('снимок', () => {
     expect(await takeSnapshot(input({ number: 5 }))).toMatchObject({ items: [{ kind: 'submodule', path: 'sub' }, { kind: 'repository' }] });
   });
 
+  it('правки отслеживаемых файлов Parley: снимок называет их и сохраняет отдельно, копия ждёт человека; неотслеживаемое — шум', async () => {
+    for (const name of ['.parley/memory.md', '.parley/agents/old.md', 'sub/.harnas/rules.md']) write(project, name, 'v1\n');
+    git(project, 'add', '-A');
+    git(project, 'commit', '-q', '-m', 'parley files');
+    copy = await newCopy('s-02');
+    write(copy.path, 'a.txt', 'x\n');
+    write(copy.path, '.parley/sessions.json', 'noise');
+    expect(await takeSnapshot(input())).toMatchObject({ status: 'taken', excluded: [] });
+    write(copy.path, '.parley/more.json', 'noise');
+    expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });
+
+    copy = await newCopy('s-03');
+    write(copy.path, '.parley/memory.md', 'committed\n');
+    git(copy.path, 'commit', '-qam', 'agent');
+    write(copy.path, 'a.txt', 'x\n');
+    write(copy.path, 'sub/.harnas/rules.md', 'edited\n');
+    rmSync(path.join(copy.path, '.parley/agents/old.md'));
+    write(copy.path, '.parley/agents/new.md', 'new\n');
+    git(copy.path, 'add', '.parley/agents/new.md');
+    write(copy.path, '.parley/sessions.json', 'noise');
+    const excluded = ['.parley/agents/new.md', '.parley/agents/old.md', '.parley/memory.md', 'sub/.harnas/rules.md'];
+    const result = await takeSnapshot(input({ number: 2 }));
+    expect(result).toMatchObject({ status: 'taken', changed: true, excluded });
+    expect(await takeSnapshot(input({ number: 2 }))).toEqual(result);
+    const sha = result.status === 'taken' ? result.sha : '';
+    expect(git(project, 'diff', '--name-only', copy.base, sha)).toBe('a.txt');
+    expect(show('refs/parley/flow/run-1/dev-1/2-state', 'sub/.harnas/rules.md')).toBe('edited\n');
+
+    const second = { ...snapshot, number: 2 };
+    expect(await removeFlowCopy(project, copy, second)).toEqual({ removed: false, reason: 'excluded', files: excluded });
+    write(copy.path, '.parley/memory.md', 'after the snapshot\n');
+    expect(await removeFlowCopy(project, copy, { ...second, discardExcluded: true })).toEqual({ removed: false, reason: 'changed', changed: ['files'] });
+    write(copy.path, '.parley/memory.md', 'committed\n');
+    expect(await removeFlowCopy(project, copy, { ...second, discardExcluded: true })).toEqual({ removed: true, branchDeleted: true });
+  });
+
   it('подменённый .git копии: ни снимка, ни уборки', async () => {
     const other = path.join(root, 'other');
     mkdirSync(other);
@@ -284,9 +320,14 @@ describe('внутренняя голова и выданная ветка', () 
     expect(await issueBranch(project, 'b-007', sha)).toBe('flow/b-007-5');
   });
 
-  it('ветка «flow» не даёт создать «flow/…»: понятный отказ', async () => {
+  it('ветка «flow» не даёт создать «flow/…»: выдаётся «flow-…»', async () => {
     git(project, 'branch', 'flow');
-    await expect(issueBranch(project, 'b-007', copy.base)).rejects.toMatchObject({ code: 'branch-blocked' });
+    write(copy.path, 'a.txt', 'x\n');
+    const sha = await taken();
+    for (let i = 0; i < 2; i += 1) expect(await issueBranch(project, 'b-007', copy.base)).toBe('flow-b-007');
+    git(project, 'branch', 'flow-b-007-2/sub', 'main');
+    expect(await issueBranch(project, 'b-007', sha)).toBe('flow-b-007-3');
+    expect(git(project, 'rev-parse', 'flow')).toBe(copy.base);
   });
 });
 
