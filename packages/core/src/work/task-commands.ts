@@ -396,7 +396,7 @@ function reassigned(db: DatabaseSync, tx: TaskCommandTx, task: Task, column: Tas
   return next;
 }
 
-const busy = (run: TaskRun): TaskStoreError => new TaskStoreError('task-conflict', undefined, run.owner ?? undefined);
+const busy = (run: TaskRun): TaskStoreError => new TaskStoreError('task-conflict', undefined, run.owner);
 
 function addRun(db: DatabaseSync, tx: TaskCommandTx, taskId: string, initiator: string,
   { kind, workProjectPath, owner, state }: Pick<TaskRun, 'kind' | 'workProjectPath' | 'owner' | 'state'>): TaskRun {
@@ -465,19 +465,19 @@ export async function takeTask(db: DatabaseSync, command: TaskCommand, taskId: s
 
 /**
  * Снимает назначение и возвращает карточку в Backlog. `run` — назначение, которое видел вызывающий: ответ прежнего
- * исполнителя с другим ID или поколением получает конфликт и нового владельца не трогает. `keepsQueue` решает под замком,
- * ждёт ли запуск новой попытки: тогда тот же резерв остаётся за ним без владельца.
+ * исполнителя с другим ID, поколением или владельцем получает конфликт и нового владельца не трогает. `keepsQueue` решает
+ * под замком, ждёт ли запуск новой попытки: тогда тот же резерв остаётся за ним без владельца, а поколение не растёт.
  */
-export async function releaseTask(db: DatabaseSync, command: TaskCommand, run: Pick<TaskRun, 'id' | 'taskId' | 'generation'>,
+export async function releaseTask(db: DatabaseSync, command: TaskCommand, run: Pick<TaskRun, 'id' | 'taskId' | 'generation' | 'owner'>,
   keepsQueue: () => boolean = () => false): Promise<TaskResult> {
   requireHost(command);
-  const { id, taskId, generation } = run;
-  return runTaskCommand(db, command, { op: 'release', id, taskId, generation }, (tx) => {
+  const { id, taskId, generation, owner } = run;
+  return runTaskCommand(db, command, { op: 'release', id, taskId, generation, owner }, (tx) => {
     const projectId = tx.project.id;
     const task = readTask(db, projectId, taskId);
     if (!task) throw new TaskStoreError('task-not-found');
     const open = readOpenRun(db, taskId);
-    if (open?.id !== id || open.generation !== generation) throw conflict();
+    if (open?.id !== id || open.generation !== generation || open.owner !== owner) throw conflict();
     if (keepsQueue()) sql(db, "UPDATE task_runs SET owner = NULL, state = 'queued' WHERE id = ?").run(id);
     else sql(db, 'UPDATE task_runs SET released_at = ? WHERE id = ?').run(tx.at, id);
     const next = reassigned(db, tx, task, 'backlog');

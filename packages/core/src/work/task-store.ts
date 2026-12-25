@@ -19,9 +19,10 @@ export type TaskStoreErrorCode = 'task-conflict' | 'task-not-found' | 'task-inva
 export class TaskStoreError extends Error {
   /**
    * `projectPath` есть у `task-project-files` (этот проект ещё хранит карточки в файлах) и у `task-project-unavailable`
-   * (его папки нет). `owner` — у конфликта с занятой карточкой: кто её держит (`w-NN/s-NN`, `w-NN/r-NN`).
+   * (его папки нет). `owner` — у конфликта с занятой карточкой: кто её держит (`w-NN/s-NN`, `w-NN/r-NN`), `null` — она
+   * в очереди на запуск.
    */
-  constructor(readonly code: TaskStoreErrorCode, readonly projectPath?: string, readonly owner?: string) {
+  constructor(readonly code: TaskStoreErrorCode, readonly projectPath?: string, readonly owner?: string | null) {
     super(code);
     this.name = 'TaskStoreError';
   }

@@ -494,6 +494,11 @@ describe('резерв', () => {
 
     await releaseTask(a, command(), run, () => true);
     expect(readOpenRun(a, task.id)).toMatchObject({ id: queued.id, owner: null, state: 'queued' });
+    // Новая попытка держит тот же резерв того же поколения: возврат прежней отличается только владельцем.
+    const next = await takeTask(b, command({ actor: 'system' }), task.id, two, queued.id);
+    await expect(releaseTask(a, command(), run)).rejects.toMatchObject(code('task-conflict'));
+    expect(readOpenRun(a, task.id)).toEqual(next.run);
+    await releaseTask(a, command(), next.run, () => true);
     expect(list().tasks).toMatchObject([{ column: 'backlog' }]);
     dropQueuedRun(a, queued.id);
     expect(readOpenRun(a, task.id)).toBeNull();

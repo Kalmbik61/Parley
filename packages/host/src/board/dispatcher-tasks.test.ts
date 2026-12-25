@@ -212,8 +212,10 @@ describe('резерв и запись диспетчера', () => {
 
     const row = await host.delegate();
     await updateMap(w.projectPath, w.workId, (map) => { addSession(map, { provider: 'claude', label: 'Other', task: '' }); });
-    const other = { projectPath: w.projectPath, id: w.task.number, target: { projectPath: w.projectPath, workId: w.workId, sessionId: 's-01' } };
-    await expect(takeCard(other)).rejects.toMatchObject({ code: 'backlog-conflict' });
+    const other = {
+      projectPath: w.projectPath, id: w.task.number, target: { projectPath: w.projectPath, workId: w.workId, sessionId: 's-01' }, commandId: 'other',
+    };
+    await expect(takeCard(other)).rejects.toMatchObject({ code: 'conflict', data: { code: 'backlog-conflict', owner: null } });
     host.dispatcher.cancel(row.id);
     expect(w.run()).toBeNull();
     await takeCard(other);
@@ -241,6 +243,27 @@ describe('резерв и запись диспетчера', () => {
     await host.tick();
     expect(w.store.get(row.id)?.state).toBe('running');
     expect(w.run()).toMatchObject({ id: again!.taskRunId, state: 'working' });
+  });
+
+  it('запоздалый возврат записи не снимает новое назначение той же сессии', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate();
+    await host.tick();
+    const running = w.store.get(row.id)!;
+    expect(running.state).toBe('running');
+    w.store.update(row.id, { state: 'cancelled' });
+    await w.store.returnTask(running);
+    expect(w.run()).toBeNull();
+    expect(w.current().column).toBe('backlog');
+
+    const target = { projectPath: w.projectPath, workId: w.workId, sessionId: running.runRef!.split('/')[1]! };
+    await takeCard({ projectPath: w.projectPath, id: w.task.number, target, commandId: 'again' });
+    const second = w.run()!;
+    expect(second).toMatchObject({ owner: running.runRef, generation: 2 });
+    await w.store.returnTask(running);
+    expect(w.run()).toEqual(second);
+    expect(w.current().column).toBe('in-progress');
   });
 
   it('отмена посреди подъёма снимает уже взятое назначение и возвращает карточку', async () => {

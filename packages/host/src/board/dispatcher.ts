@@ -319,6 +319,10 @@ function canStartOn(trigger: DispatchTrigger, card: BoardItem | undefined): card
   return trigger === 'rule:review' ? card?.state === 'review' : card?.state === 'backlog' && card.taken === undefined;
 }
 
+/** Взятие карточки из базы: резерв записи и ключ, общий для всех повторов этого взятия. */
+const storedTake = (row: DispatchRow) => (row.taskRunId == null ? {}
+  : { queuedRunId: row.taskRunId, commandId: `take:${row.id}:${row.attempts}:${row.runRef}` });
+
 /** Чем кончается первая строка задания сессии этой попытки (`startText`, правило колонки). */
 const startSuffix = (row: DispatchRow): string => {
   const tag = recordTag(row.id, row.attempts);
@@ -1144,7 +1148,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
           mayBeTaken = true;
           await deps.take({
             projectPath: withRef.cardProjectPath, id: withRef.cardId, target: { projectPath: withRef.workProjectPath, workId: withRef.workId, sessionId },
-            ...(withRef.taskRunId == null ? {} : { queuedRunId: withRef.taskRunId }),
+            ...storedTake(withRef),
           });
         }
       } catch (error) {
@@ -1357,7 +1361,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         mayBeTaken = true;
         await deps.take({
           projectPath: withRef.cardProjectPath, id: withRef.cardId, target: { projectPath: withRef.workProjectPath, workId: withRef.workId, roomId },
-          ...(withRef.taskRunId == null ? {} : { queuedRunId: withRef.taskRunId }),
+          ...storedTake(withRef),
         });
       }
     } catch (error) {
