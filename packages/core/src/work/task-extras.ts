@@ -1,8 +1,9 @@
 /** Команды меток, подзадач, связей и документов (доска, Х6–Х9): все — человека, с ключом, версией и событием. */
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { AGENT_COLORS } from '../parley-agents/file.js';
 import { sql } from './sql-statements.js';
-import { addLabel, labelKey, readLabels, type TaskLabel } from './task-extras-store.js';
+import { addLabel, labelKey, readItems, readLabels, type TaskItem, type TaskLabel } from './task-extras-store.js';
 import { requireHuman, requireTask, runTaskCommand, type TaskChange, type TaskCommand, type TaskCommandTx, type TaskResult } from './task-commands.js';
 import type { Task } from './task-model.js';
 import { TaskStoreError, saveTask } from './task-store.js';
@@ -111,5 +112,70 @@ export async function setTaskLabels(db: DatabaseSync, command: TaskCommand, chan
     sql(db, 'DELETE FROM task_labels WHERE task_id = ?').run(task.id);
     for (const id of wanted) sql(db, 'INSERT INTO task_labels (project_id, task_id, label_id) VALUES (?, ?, ?)').run(tx.project.id, task.id, id);
     return { before: { labelIds: before }, after: { labelIds: wanted } };
+  });
+}
+
+/** Подзадач на карточке не больше этого: список читается целиком. */
+const ITEMS_MAX = 200;
+
+function itemText(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed === '' || trimmed.length > 4096 || /[\r\n\0]/.test(trimmed)) throw invalid();
+  return trimmed;
+}
+
+function requireItem(items: readonly TaskItem[], itemId: string): TaskItem {
+  const item = items.find((other) => other.id === itemId);
+  if (!item) throw new TaskStoreError('task-not-found');
+  return item;
+}
+
+export async function addTaskItem(db: DatabaseSync, command: TaskCommand, change: TaskChange, text: string): Promise<TaskResult> {
+  const value = itemText(text);
+  return editTask(db, command, change, { op: 'item-add', text: value }, (tx, task) => {
+    if (readItems(db, task.id).length >= ITEMS_MAX) throw invalid();
+    const id = randomUUID();
+    sql(db, `INSERT INTO task_items (id, project_id, task_id, text, position, created_at, updated_at)
+      SELECT ?, ?, ?, ?, COALESCE(MAX(position), 0) + 1, ?, ? FROM task_items WHERE task_id = ?`)
+      .run(id, tx.project.id, task.id, value, tx.at, tx.at, task.id);
+    return { after: { item: { id, text: value, done: false } } };
+  });
+}
+
+/** Текст или отметка выполнения. */
+export async function updateTaskItem(db: DatabaseSync, command: TaskCommand, change: TaskChange, itemId: string,
+  patch: { text?: string | undefined; done?: boolean | undefined }): Promise<TaskResult> {
+  const text = patch.text === undefined ? undefined : itemText(patch.text);
+  if (text === undefined && patch.done === undefined) throw invalid();
+  return editTask(db, command, change, { op: 'item-update', itemId, text, done: patch.done }, (tx, task) => {
+    const before = requireItem(readItems(db, task.id), itemId);
+    const after = { ...before, text: text ?? before.text, done: patch.done ?? before.done };
+    if (after.text === before.text && after.done === before.done) return null;
+    sql(db, 'UPDATE task_items SET text = ?, done = ?, updated_at = ? WHERE id = ?').run(after.text, after.done ? 1 : 0, tx.at, itemId);
+    return { before: { item: before }, after: { item: after } };
+  });
+}
+
+/** Ставит пункт сразу после `afterItemId`; null — в начало. */
+export async function moveTaskItem(db: DatabaseSync, command: TaskCommand, change: TaskChange, itemId: string, afterItemId: string | null): Promise<TaskResult> {
+  if (itemId === afterItemId) throw invalid();
+  return editTask(db, command, change, { op: 'item-move', itemId, afterItemId }, (tx, task) => {
+    const items = readItems(db, task.id);
+    requireItem(items, itemId);
+    if (afterItemId !== null) requireItem(items, afterItemId);
+    const before = items.map((item) => item.id);
+    const after = before.filter((id) => id !== itemId);
+    after.splice(afterItemId === null ? 0 : after.indexOf(afterItemId) + 1, 0, itemId);
+    if (before.join() === after.join()) return null;
+    for (const [index, id] of after.entries()) sql(db, 'UPDATE task_items SET position = ? WHERE id = ?').run(index + 1, id);
+    return { before: { itemIds: before }, after: { itemIds: after } };
+  });
+}
+
+export async function removeTaskItem(db: DatabaseSync, command: TaskCommand, change: TaskChange, itemId: string): Promise<TaskResult> {
+  return editTask(db, command, change, { op: 'item-remove', itemId }, (_tx, task) => {
+    const item = requireItem(readItems(db, task.id), itemId);
+    sql(db, 'DELETE FROM task_items WHERE id = ?').run(itemId);
+    return { removed: { item } };
   });
 }

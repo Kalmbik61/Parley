@@ -1256,9 +1256,9 @@ export {
 } from './work/task-commands.js';
 export { deliverTaskLetters } from './work/task-letters.js';
 export { attachedFiles, taskFilesDir, withAttachments } from './work/task-attachments.js';
-export { noExtras, readLabels, readTaskExtras } from './work/task-extras-store.js';
-export type { TaskCardExtras, TaskLabel } from './work/task-extras-store.js';
-export { createLabel, removeLabel, setTaskLabels, updateLabel } from './work/task-extras.js';
+export { noExtras, readLabels, readTaskDetails, readTaskExtras } from './work/task-extras-store.js';
+export type { TaskCardExtras, TaskDetails, TaskItem, TaskLabel } from './work/task-extras-store.js';
+export { addTaskItem, createLabel, moveTaskItem, removeLabel, removeTaskItem, setTaskLabels, updateLabel, updateTaskItem } from './work/task-extras.js';
 export type { TaskLabelResult } from './work/task-extras.js';
 export type { NewTaskParts, TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
 export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';

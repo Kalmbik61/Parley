@@ -9,8 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WORK_DB_FILE, closeWorkDb, workDb } from './db.js';
 import { resetProjectContextCache } from './project-context.js';
 import { createTask, removeTask, transferTask, type TaskCommand } from './task-commands.js';
-import { createLabel, removeLabel, setTaskLabels, updateLabel } from './task-extras.js';
-import { readLabels, readTaskExtras } from './task-extras-store.js';
+import { addTaskItem, createLabel, moveTaskItem, removeLabel, removeTaskItem, setTaskLabels, updateLabel, updateTaskItem } from './task-extras.js';
+import { readItems, readLabels, readTaskExtras } from './task-extras-store.js';
 import type { Task } from './task-model.js';
 import { openTaskProject, readTask, readTaskProject, type TaskProject } from './task-store.js';
 
@@ -99,5 +99,34 @@ describe('метки', () => {
     expect(extras(moved)!.labelIds.map((id) => names.get(id))).toEqual(['Bug', 'ui']);
     await removeTask(a, command(other), see(moved));
     expect(count('task_labels')).toBe(0);
+  });
+});
+
+describe('подзадачи', () => {
+  it('добавить, отметить, переставить, удалить; карточка считает прогресс и растёт версией; пустой правки нет', async () => {
+    let task = await create('A');
+    for (const text of ['one', 'two', 'three']) task = (await addTaskItem(a, command(), see(task), text)).task;
+    const [one, two, three] = readItems(a, task.id);
+    task = (await updateTaskItem(a, command(), see(task), two!.id, { done: true })).task;
+    expect((await updateTaskItem(a, command(), see(task), two!.id, { done: true })).task.version).toBe(task.version);
+    expect(extras(task)!.items).toEqual({ done: 1, total: 3 });
+    task = (await moveTaskItem(a, command(), see(task), three!.id, null)).task;
+    task = (await moveTaskItem(a, command(), see(task), one!.id, two!.id)).task;
+    expect(readItems(a, task.id).map((item) => item.text)).toEqual(['three', 'two', 'one']);
+    await expect(removeTaskItem(b, command(), { taskId: task.id, version: 1 }, one!.id)).rejects.toMatchObject(code('task-conflict'));
+    task = (await removeTaskItem(a, command(), see(task), one!.id)).task;
+    await expect(updateTaskItem(a, command(), see(task), one!.id, { done: true })).rejects.toMatchObject(code('task-not-found'));
+    await expect(addTaskItem(a, command(), see(task), 'a\nb')).rejects.toMatchObject(code('task-invalid'));
+    expect(task.version).toBe(8);
+  });
+
+  it('пункт другой карточки не тронуть; в другой проект пункты едут вместе с отметками', async () => {
+    const first = (await addTaskItem(a, command(), see(await create('A')), 'mine')).task;
+    const second = await create('B');
+    const [item] = readItems(a, first.id);
+    await expect(removeTaskItem(a, command(), see(second), item!.id)).rejects.toMatchObject(code('task-not-found'));
+    const done = (await updateTaskItem(a, command(), see(first), item!.id, { done: true })).task;
+    const moved = (await transferTask(a, command(), see(done), { projectId: other.id, generation: 1 })).task;
+    expect(readItems(a, moved.id)).toEqual([{ id: item!.id, text: 'mine', done: true }]);
   });
 });

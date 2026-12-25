@@ -8,8 +8,11 @@ import { sql } from './sql-statements.js';
 import type { Task } from './task-model.js';
 
 export interface TaskLabel { id: string; name: string; color: string; version: number }
+export interface TaskItem { id: string; text: string; done: boolean }
 /** Что о карточке надо знать доске помимо неё самой. */
-export interface TaskCardExtras { labelIds: string[] }
+export interface TaskCardExtras { labelIds: string[]; items: { done: number; total: number } }
+/** Что показывает открытая карточка сверх того. */
+export interface TaskDetails { items: TaskItem[] }
 
 export const labelKey = (name: string): string => name.trim().normalize('NFC').toLowerCase();
 
@@ -23,10 +26,19 @@ export function readTaskExtras(db: DatabaseSync, projectId: string): Map<string,
   const of = (taskId: string): TaskCardExtras => extras.get(taskId) ?? extras.set(taskId, noExtras()).get(taskId)!;
   for (const row of sql(db, `SELECT t.task_id, t.label_id FROM task_labels t JOIN labels l ON l.id = t.label_id
     WHERE t.project_id = ? ORDER BY l.name_key`).all(projectId)) of(String(row['task_id'])).labelIds.push(String(row['label_id']));
+  for (const row of sql(db, 'SELECT task_id, SUM(done) AS done, COUNT(*) AS total FROM task_items WHERE project_id = ? GROUP BY task_id')
+    .all(projectId)) of(String(row['task_id'])).items = { done: Number(row['done']), total: Number(row['total']) };
   return extras;
 }
 
-export const noExtras = (): TaskCardExtras => ({ labelIds: [] });
+export const noExtras = (): TaskCardExtras => ({ labelIds: [], items: { done: 0, total: 0 } });
+
+/** Подзадачи карточки сверху вниз. */
+export const readItems = (db: DatabaseSync, taskId: string): TaskItem[] =>
+  sql(db, 'SELECT id, text, done FROM task_items WHERE task_id = ? ORDER BY position, id').all(taskId)
+    .map((row) => ({ id: String(row['id']), text: String(row['text']), done: row['done'] === 1 }));
+
+export const readTaskDetails = (db: DatabaseSync, taskId: string): TaskDetails => ({ items: readItems(db, taskId) });
 
 export function addLabel(db: DatabaseSync, projectId: string, name: string, color: string, at: string): TaskLabel {
   const label = { id: randomUUID(), name, color, version: 1 };
@@ -47,4 +59,5 @@ export function moveTaskExtras(db: DatabaseSync, source: Task, target: Task, at:
     const labelId = found ? String(found['id']) : addLabel(db, target.projectId, String(label['name']), String(label['color']), at).id;
     sql(db, 'INSERT INTO task_labels (project_id, task_id, label_id) VALUES (?, ?, ?)').run(target.projectId, target.id, labelId);
   }
+  sql(db, 'UPDATE task_items SET project_id = ?, task_id = ? WHERE task_id = ?').run(target.projectId, target.id, source.id);
 }

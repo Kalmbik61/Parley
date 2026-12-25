@@ -126,7 +126,8 @@ export function renderTaskFiles(db: DatabaseSync, projectId: string, base: TaskT
       ...(ownerless ? ['column'] : []), ...(task.priority === 'none' ? [] : ['priority']),
       ...(['dueDate', 'workId', 'goalId', 'cycleId', 'archivedAt'] as const).filter((name) => task[name] !== null),
       ...(task.closed && task.closed.kind !== 'manual' ? ['closed'] : []),
-      ...(extras.has(task.id) ? ['labels'] : []),
+      ...(extras.get(task.id)?.labelIds.length ? ['labels'] : []),
+      ...(extras.get(task.id)?.items.total ? ['items'] : []),
     ];
     if (lost.length > 0) losses.push({ number: task.number, fields: lost });
   }

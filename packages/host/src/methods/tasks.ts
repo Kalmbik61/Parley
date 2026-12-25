@@ -1,8 +1,8 @@
 /** Методы задач в базе (спецификация 2026-12-25, §8). Автора, поколение и право записи решает хост, а не запрос. */
 import path from 'node:path';
 import {
-  SharedStateError, TASK_HUMAN, TaskStoreError, createLabel, createTask, isTaskCommandDone, noExtras, openTaskProject, readLabels, readSubmittedAt, readTask, readTaskEvents,
-  readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject, readTransaction, removeLabel, removeTask, setTaskLabels, transferTask, updateLabel, updateTask,
+  SharedStateError, TASK_HUMAN, TaskStoreError, addTaskItem, createLabel, createTask, isTaskCommandDone, moveTaskItem, noExtras, openTaskProject, readLabels, readSubmittedAt, readTask, readTaskDetails, readTaskEvents,
+  readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject, readTransaction, removeLabel, removeTask, removeTaskItem, setTaskLabels, transferTask, updateLabel, updateTask, updateTaskItem,
   withAttachments, workDb,
 } from '@parley/core';
 import type { NewTaskParts, TaskCommand, TaskMoveSummary, TaskResult } from '@parley/core';
@@ -136,6 +136,19 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
       const result = await removeTask(workDb(), command({ projectId, commandId }), { taskId, version });
       return { projectId, seq: result.seq };
     },
+    'tasks.details': async ({ projectId, taskId }) => readTransaction(workDb(), () => {
+      const { seq } = storedProject(projectId);
+      if (!readTask(workDb(), projectId, taskId)) throw new TaskStoreError('task-not-found');
+      return { projectId, seq, ...readTaskDetails(workDb(), taskId) };
+    }),
+    'tasks.item.add': async ({ projectId, commandId, taskId, version, text }) =>
+      card(await addTaskItem(workDb(), command({ projectId, commandId }), { taskId, version }, text)),
+    'tasks.item.update': async ({ projectId, commandId, taskId, version, itemId, text, done }) =>
+      card(await updateTaskItem(workDb(), command({ projectId, commandId }), { taskId, version }, itemId, { text, done })),
+    'tasks.item.move': async ({ projectId, commandId, taskId, version, itemId, afterItemId }) =>
+      card(await moveTaskItem(workDb(), command({ projectId, commandId }), { taskId, version }, itemId, afterItemId)),
+    'tasks.item.remove': async ({ projectId, commandId, taskId, version, itemId }) =>
+      card(await removeTaskItem(workDb(), command({ projectId, commandId }), { taskId, version }, itemId)),
     'tasks.labels': async ({ projectId }) => readTransaction(workDb(), () => {
       const { seq } = storedProject(projectId);
       return { projectId, seq, labels: readLabels(workDb(), projectId) };
