@@ -1606,7 +1606,7 @@ function takeInbox(
   lockTimeoutMs?: number,
 ): { messages: ReturnType<typeof inboxView>[]; extras: InboxExtras } {
   const at = new Date().toISOString();
-  return writeLetters(context.projectPath, context.workId, (letters, current) => {
+  const taken = writeLetters(context.projectPath, context.workId, (letters, current) => {
     requireSession(current, sessionId);
     // Ограда агента ещё раз — в той же записи, где письма помечаются: `wait_for`, начатый до замены агента, иначе забрал бы
     // почту нового (спека передачи сессии 6.1). Отказ откатывает запись: письма остаются непрочитанными.
@@ -1625,6 +1625,8 @@ function takeInbox(
     letters.markRead(sessionId, page.ids, at);
     return { messages: page.messages, extras: page.extras };
   }, lockTimeoutMs === undefined ? undefined : { lockTimeoutMs });
+  if (taken.messages.length > 0) context.lettersDelivered?.();
+  return taken;
 }
 
 /** Первая строка текста, которым хост доставляет письма вместе с указателем (`takeInlineMail`). */
@@ -2471,6 +2473,20 @@ const isGuestSession = (session: WorkSession): boolean =>
   (Object.hasOwn(session, 'guestLaunch') || Object.hasOwn(session, 'guest')) && !isTrustedGuest(session);
 const GUEST_TOOL_REFUSED = 'Parley tools are unavailable to guest sessions.';
 
+/** Приносит ли ответ письма или слова других сессий. Почту отмечает сам `takeInbox`; карта без параметров — только обзор. */
+function bringsLetters(name: string, args: Record<string, unknown>, result: unknown): boolean {
+  const answer = (result ?? {}) as { summary?: unknown; stuck?: unknown; total?: unknown; messages?: unknown };
+  switch (name) {
+    case 'wait_for': return args['target'] !== 'inbox' && (answer.summary != null || answer.stuck !== undefined);
+    case 'read_room': return Array.isArray(answer.messages) && answer.messages.length > 0;
+    case 'search_history': return answer.total !== 0;
+    case 'get_map':
+      if (args['field'] === 'messages') return Array.isArray(answer.messages) && answer.messages.length > 0;
+      return args['session'] !== undefined || args['room'] !== undefined || ['message', 'summaries', 'packet'].includes(String(args['field']));
+    default: return false;
+  }
+}
+
 export function createToolRunner(context: McpContext): ToolRunner {
   const navigator = context.skillNavigator === true ? skillNavigator(context) : null;
   // Тред Codex привязывается один раз за жизнь исполнителя — с первого вызова, где `_meta.threadId` есть.
@@ -2508,6 +2524,7 @@ export function createToolRunner(context: McpContext): ToolRunner {
         }
         const result = name === 'find_skill' ? await navigator!.find(args)
           : await dispatch(context, name, args, signal);
+        if (bringsLetters(name, args, result)) context.lettersDelivered?.();
         // Гид — готовый текст: заворачивать его в JSON-строку с экранированием
         // значило бы отдать агенту документ, который ему же и разбирать.
         const text = typeof result === 'string' ? result : `${JSON.stringify(result, null, 2)}\n`;

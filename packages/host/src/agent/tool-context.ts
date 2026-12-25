@@ -67,6 +67,8 @@ export async function hostToolContext(
     onWorksChange(listener: () => void): () => void;
     /** Каталог ролей для `list_roles` (кэш хоста, тот же, что у `roles.list`); нет — исполнитель читает каталог сам. */
     roleCatalog?: (cwd: string) => Promise<RoleCatalog>;
+    /** Сессии отдан чужой текст (`McpContext.lettersDelivered`). */
+    lettersDelivered?: (ref: SessionRef) => void;
     /** Канал попыток внутри хоста: область задаёт токен, а не аргументы инструмента. */
     attempts?: (ref: SessionRef, request: unknown, signal?: AbortSignal) => Promise<unknown>;
     /** Границы хода для брошенного `wait_for` (только Codex, см. `TurnBoundarySource`); нет — вызов всегда живой. */
@@ -100,6 +102,7 @@ export async function hostToolContext(
     mapChanges: deps.onWorksChange,
     ...(deps.roleCatalog === undefined ? {} : { roleCatalog: deps.roleCatalog }),
     ...(deps.capacity === undefined ? {} : { capacity: () => deps.capacity!(ref) }),
+    ...(deps.lettersDelivered === undefined ? {} : { lettersDelivered: () => deps.lettersDelivered!(ref) }),
     ...(deps.attempts === undefined ? {} : { attempts: (request, signal) => deps.attempts!(ref, request, signal) }),
     // Граница хода новее начала вызова — вызов брошен (`wait_for`). Провайдер решает, есть ли проверка вообще; активность
     // читается в момент вопроса, а не при создании контекста.

@@ -1398,6 +1398,13 @@ describe('hostToolContext', () => {
     expect(await hostToolContext(scope(), {}, { providerRows: noRows, onWorksChange: () => () => {} })).not.toHaveProperty('attempts');
   });
 
+  it('names the trusted session when foreign text was delivered to it', async () => {
+    const lettersDelivered = vi.fn();
+    const context = await hostToolContext(scope(), {}, { providerRows: noRows, onWorksChange: () => () => {}, lettersDelivered });
+    context.lettersDelivered!();
+    expect(lettersDelivered).toHaveBeenCalledWith(scope());
+  });
+
   it('builds the context of the host-side executor from the token scope, with no agent channel', async () => {
     const onWorksChange = vi.fn(() => () => {});
     const context = await hostToolContext(scope(), { skillNavigator: true }, { providerRows: noRows, onWorksChange });
