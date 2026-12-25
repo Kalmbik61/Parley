@@ -45,6 +45,8 @@ const TABLE: Record<string, Hints> = {
   backlog_take: WRITE,
   remember: WRITE,
   propose_agent: WRITE,
+  agents_list: READ,
+  agents_change: WRITE,
   memory_read: READ,
   search_history: READ,
   list_roles: READ,
@@ -196,6 +198,7 @@ describe('аннотации инструментов parley: таблица', (
 
     expect(destructive.map((tool) => tool.name)).toEqual(['close_session']);
     expect(readOnly.map((tool) => tool.name).sort()).toEqual([
+      'agents_list',
       'attempt_status',
       'backlog_list',
       'get_capacity',

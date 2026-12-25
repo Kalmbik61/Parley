@@ -95,6 +95,7 @@ import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOO
 import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL, SWARM_UNAVAILABLE, createSwarm, swarmAdd } from './swarm-tools.js';
 import { RECIPE_START_UNAVAILABLE, START_RECIPE_TOOL, startRecipe } from './recipe-tools.js';
 import { fetchProviderRows } from './provider-rows.js';
+import { MANAGE_AGENTS_TOOLS, manageAgentsTool } from './manage-agents-tool.js';
 import { buildRoomPacket, type PacketTarget, type RoomPacketResult } from '../work/room-packet.js';
 import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isCreatedDescendant, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireOpenRoom } from '../work/rooms.js';
 import { agentStatus, asleepHint } from '../work/session-state.js';
@@ -531,6 +532,7 @@ export const TOOLS: Tool[] = [
       schedule: { type: 'object', description: '{task, every: minutes} or {task, at: "HH:MM", days: [1-7]}' },
     }, required: ['stem', 'name', 'description', 'instructions', 'why'], additionalProperties: false },
   },
+  ...MANAGE_AGENTS_TOOLS,
   {
     name: 'memory_read', annotations: READS,
     description: 'Read the project memory with details: all entries or only the given ids (m-NNN).',
@@ -2132,6 +2134,7 @@ async function dispatch(
   if (name === 'backlog_list' || name === 'backlog_suggest' || name === 'backlog_take') return backlogTool(context, name, args, callId);
   if (name === 'remember' || name === 'memory_read' || name === 'search_history') return memoryTool(context, name, args);
   if (name === 'propose_agent') return proposeAgentTool(context, args);
+  if (name === 'agents_list' || name === 'agents_change') return manageAgentsTool(context, name, args, () => providerCatalog(context, signal));
   if (name === 'get_map') return getMap(context, args, signal);
   if (name === 'get_capacity') {
     if (Object.keys(args).length > 0) throw new Error('get_capacity takes no arguments');
