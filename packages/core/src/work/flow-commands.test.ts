@@ -24,6 +24,7 @@ import { resetProjectContextCache } from './project-context.js';
 import { createWork, updateMap, writeLocked } from './store.js';
 import { createTask, moveTask, readTaskMoveStates, releaseTask, reservePlanTasks, removeTask, takeTask, type TaskCommand, type TaskOwner } from './task-commands.js';
 import type { Task } from './task-model.js';
+import { endTaskSegments, startTaskSegments } from './task-events.js';
 import { openTaskProject, readOpenRun, readTask, readTaskList, readTaskProject } from './task-store.js';
 
 const { DatabaseSync: Database } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
@@ -386,6 +387,28 @@ describe('процесс этапа', () => {
     expect(db.prepare('SELECT state, receipt_json FROM task_outbox WHERE effect_key = ?').get(step)).toEqual({ state: 'pending', receipt_json: JSON.stringify(pid) });
     await expect(recordFlowProcess(db, system(), id, step, { pid: 42, startedAtProcess: null })).rejects.toMatchObject(conflict);
     expect(run(runId).state).toBe('working');
+  });
+
+  it('сессия этапа открывает отрезок своей задачи от имени агента попытки: по нему считается расход', async () => {
+    const { taskId, id } = await reserved();
+    await recordFlowAttempt(db, system(), id, null, { workId, sessionId: 's-01' });
+    const ref = { projectPath: folder, workId, sessionId: 's-01' };
+    await startTaskSegments(ref);
+    await startTaskSegments(ref);
+    await endTaskSegments(ref);
+    const rows = db.prepare("SELECT kind, task_id, data_json FROM task_events WHERE kind LIKE 'attempt-%' ORDER BY seq").all();
+    expect(rows.map((row) => [row['kind'], row['task_id']])).toEqual([['attempt-started', taskId], ['attempt-ended', taskId]]);
+    expect(JSON.parse(String(rows[0]!['data_json']))).toMatchObject({ session: `${workId}/s-01`, agent: { provider: 'claude', role: 'dev' } });
+  });
+
+  it('чтение запроса идёт в расход, но непринятой работой карточку не делает', async () => {
+    const { task } = await createTask(db, command(), { title: 'Request' });
+    const lead = launch('lead');
+    await requestFlow(db, command(), change(task.id), lead, 'sha-0');
+    await recordFlowAttempt(db, system(), lead.attemptId, null, { workId, sessionId: 's-01' });
+    await startTaskSegments({ projectPath: folder, workId, sessionId: 's-01' });
+    expect(db.prepare("SELECT task_id FROM task_events WHERE kind = 'attempt-started'").all()).toEqual([{ task_id: task.id }]);
+    expect(readTaskMoveStates(db, projectId).get(task.id)?.unaccepted ?? false).toBe(false);
   });
 
   it('обрыв между намерением и PID: исход неизвестен, прежний шаг не запускается, «Continue» даёт новый', async () => {

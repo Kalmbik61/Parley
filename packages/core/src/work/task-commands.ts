@@ -557,7 +557,8 @@ const TASK_WORK = (where: string): string => `SELECT task_id,
     MAX(CASE WHEN to_column IN ('backlog', 'in-progress') AND from_column IS NOT to_column THEN seq END) AS restarted,
     MAX(CASE WHEN kind = 'submitted' OR json_extract(data_json, '$.submittedAt') IS NOT NULL THEN seq END) AS submitted,
     MAX(CASE WHEN json_extract(data_json, '$.closeAs') = 'accepted' THEN seq END) AS accepted,
-    MAX(CASE WHEN kind IN ('assigned', 'submitted', 'attempt-started') OR json_extract(data_json, '$.taken') IS NOT NULL THEN seq END) AS worked
+    MAX(CASE WHEN kind IN ('assigned', 'submitted') OR (kind = 'attempt-started' AND json_extract(data_json, '$.reading') IS NULL)
+      OR json_extract(data_json, '$.taken') IS NOT NULL THEN seq END) AS worked
   FROM task_events WHERE project_id = ? AND ${where} GROUP BY task_id`;
 const ALL_TASK_WORK = TASK_WORK('task_id IS NOT NULL');
 const ONE_TASK_WORK = TASK_WORK('task_id = ?');
