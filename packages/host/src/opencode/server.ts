@@ -35,7 +35,7 @@ const ADDRESS_IN_USE = /EADDRINUSE|address (?:already )?in use/i;
 export const OPENCODE_READY_TIMEOUT_MS = 15_000;
 export const OPENCODE_KILL_GRACE_MS = 2_000;
 export const OPENCODE_START_ATTEMPTS = 3;
-/** Stderr kept per start attempt, only to recognise "address in use"; never logged. */
+/** Stderr kept per start attempt, to recognise "address in use"; its tail, with the server password masked, ends up in the start error. */
 const STDERR_TAIL_BYTES = 4096;
 const STDERR_SHOWN_CHARS = 800;
 
