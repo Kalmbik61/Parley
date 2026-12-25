@@ -152,6 +152,7 @@ export {
   loadProviders,
   isClaudeCode,
   providerFamily,
+  reportsHelpers,
   byFamily,
   isManagedEntry,
   managedRecord,

@@ -51,6 +51,7 @@ import {
   supportsEffort,
   supportsModel,
   type ProviderEntry,
+  reportsHelpers,
 } from './providers.js';
 import { CLAUDE_EFFORTS, LEGACY_EFFORTS, effortLabel, type ModelOption } from './provider-models.js';
 import { overrideValue, overrideVariable } from './work/find-binary.js';
@@ -2367,4 +2368,9 @@ describe('запуск агента без человека: шаблоны и �
       for (const name of OWN_ENV_ALLOW) expect(name).not.toMatch(/^(SSH_|GIT_|ANTHROPIC_|CLAUDE_|PARLEY_|HARNAS_)|TOKEN|KEY/);
     });
   });
+});
+
+it('о помощниках сообщают только CLI, чьи события Parley читает; свой адрес — как его CLI, своя команда — нет', () => {
+  expect(Object.values(PROVIDERS).filter(reportsHelpers).map(({ id }) => id).sort()).toEqual(['claude', 'codex', 'glm', 'kimi']);
+  expect(reportsHelpers({ id: 'mine', label: 'Mine', runner: { command: 'mine', args: [], resumeArgs: [], mcpConfig: 'json-file' } })).toBe(false);
 });
