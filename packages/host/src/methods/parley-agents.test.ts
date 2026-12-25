@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { chmod, mkdir, readdir, rm, symlink, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +11,7 @@ import type { Params, Result, SessionRef } from '@parley/protocol';
 import { removeHome, tempHome } from '../../test/helpers.js';
 import { createDispatchStore } from '../board/dispatch-store.js';
 import type { AnyHandler, RequestInfo } from '../context.js';
+import { agentSeen } from '../agent/record-seen.js';
 import { hostText, type HostText } from '../host-text.js';
 import { RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
 import type { RunHandle, RunRequest, RunResult } from '../parley-agents/run-executor.js';
@@ -340,6 +342,20 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
   const draftNow = (name = 'Reviewer') => ({
     draft: { name, tools: ['files' as const], instructions: 'Only look at the README.' },
     projectPath: PROJECT, task: 'Check the diff', provider: 'claude',
+  });
+
+  it('модель и режим берутся из файла, с которым сверен `seen`: подмена на время проверки запуска не даёт', async () => {
+    const t = setup();
+    const file = (model: string) => agentFileText({ name: 'Reviewer', description: 'Reviews diffs', tools: ['files'], instructions: 'Read the diff.\n', provider: 'claude', model });
+    const seen = agentSeen(file('confirmed'));
+    await seed('reviewer', file('swapped'));
+    // Подтверждённый файл возвращается сразу после чтения: последняя сверка подмены уже не увидит.
+    t.projectKnown.mockImplementation(() => { writeFileSync(path.join(dir(), 'reviewer.md'), file('confirmed')); return true; });
+    await expect(t.run('agents.runNow', now({ seen }))).rejects.toMatchObject({ code: 'conflict' });
+    expect(t.runs.list({})).toEqual([]);
+    await seed('reviewer', file('confirmed'));
+    const { runId } = await t.runReads(now({ seen }));
+    expect(t.runs.get(runId)?.model).toBe('confirmed');
   });
 
   it('неверный черновик отклоняется до проверок цели и записи в очередь', async () => {
