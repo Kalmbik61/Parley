@@ -1,5 +1,5 @@
 /** Методы задач через настоящий сокет: два окна, прежнее окно без признака и телефон. Проект и база — во временной папке. */
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -174,21 +174,24 @@ describe('методы', () => {
     const id = await stored();
     const file = path.join(root, 'note.txt');
     await writeFile(file, 'text');
-    const create = { ...command(id), title: 'Card', description: 'Look', attachments: [file] };
+    const chosen = async (at: string) => { const { size, mtimeMs } = await stat(at); return { path: at, size, mtimeMs }; };
+    const picked = await chosen(file);
+    const create = { ...command(id), title: 'Card', description: 'Look', attachments: [picked] };
     const created = await call('tasks.create', create);
     const [copy] = attachedFiles(created.task.description);
     expect(copy).toBe(path.join(root, 'home', 'task-files', created.task.id, 'note.txt'));
     await rm(file);
+    const again = await chosen(copy!);
     expect(await call('tasks.create', create)).toEqual(created);
 
     const agent = { role: 'parley:reviewer', provider: 'claude', model: null, workId: 'w-9999', workProjectPath: project, worktree: false };
-    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [file] })).error).toMatchObject({ code: 'bad_request', message: expect.stringContaining('note.txt') });
-    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: ['note.txt'] })).error).toMatchObject({ data: { code: 'task-invalid' } });
-    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [copy], agent })).error).toMatchObject({ code: 'not_found' });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [picked] })).error).toMatchObject({ code: 'bad_request', message: expect.stringContaining('note.txt'), data: { code: 'task-file-unreadable', file } });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [{ ...picked, path: 'note.txt' }] })).error).toMatchObject({ data: { code: 'task-invalid' } });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [again], agent })).error).toMatchObject({ code: 'not_found' });
     // Предел описания — вместе с дописанными путями; отказ диспетчера приходит уже после копирования.
-    expect((await send('tasks.create', { ...command(id), title: 'Late', description: 'x'.repeat(65_536), attachments: [copy] })).error).toMatchObject({ data: { code: 'task-invalid' } });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', description: 'x'.repeat(65_536), attachments: [again] })).error).toMatchObject({ data: { code: 'task-invalid' } });
     const { work } = await createWork(project, { title: 'Work' });
-    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [copy], agent: { ...agent, workId: work.id } })).error).toMatchObject({ code: 'internal' });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [again], agent: { ...agent, workId: work.id } })).error).toMatchObject({ code: 'internal' });
     const other = path.join(root, 'other');
     await mkdir(other);
     expect((await send('tasks.create', { ...command(id), title: 'Late', agent: { ...agent, workProjectPath: other } })).error).toMatchObject({ code: 'bad_request' });

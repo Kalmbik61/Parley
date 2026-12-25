@@ -37,6 +37,16 @@ export const taskErrorCode = z.enum([
 ]);
 export type TaskErrorCode = z.infer<typeof taskErrorCode>;
 
+/**
+ * Файл, выбранный для новой задачи. `path` — настоящий путь (`fs.realpath`), `size` и `mtimeMs` — из `fs.stat` в момент выбора:
+ * хост копирует только тот файл, который видел человек.
+ */
+export const taskAttachment = z.strictObject({ path: projectPath.refine(value => !value.includes('\0')), size: z.int().min(0), mtimeMs: z.number() });
+export type TaskAttachment = z.infer<typeof taskAttachment>;
+/** Почему файл не приложен: `data.code` ошибки, рядом `data.file` — его `path` из запроса. */
+export const taskFileErrorCode = z.enum(['task-file-changed', 'task-file-unreadable', 'task-file-too-large']);
+export type TaskFileErrorCode = z.infer<typeof taskFileErrorCode>;
+
 /** Чтение сохраняет более длинный и необычный рукописный текст; границы нового ввода — в командах. */
 export const taskCard = z.strictObject({
   id, projectId: id, number, title: text, description: text, section: text.nullable(), author: text.nullable(),
@@ -89,11 +99,11 @@ export const taskMethodSchemas = {
   'tasks.subscribe': z.strictObject({ projectId: id }),
   'tasks.unsubscribe': z.strictObject({ projectId: id }),
   /**
-   * `attachments` — абсолютные пути: хост копирует файлы в папку задачи и дописывает к описанию упоминания `@"путь копии"`.
+   * `attachments` — хост копирует эти файлы в папку задачи и дописывает к описанию упоминания `@"путь копии"`.
    * `agent` — задача сразу достаётся агенту, старт без отсчёта. Отказ в любом из них — задачи нет.
    */
   'tasks.create': z.strictObject({
-    ...command, title, ...editable, attachments: z.array(projectPath.refine(value => !value.includes('\0'))).min(1).max(16).optional(),
+    ...command, title, ...editable, attachments: z.array(taskAttachment).min(1).max(16).optional(),
     agent: z.strictObject({
       role: z.string().min(1).max(256), provider: z.string().min(1).max(128), model: z.string().min(1).max(512).nullable(),
       workId, workProjectPath: projectPath, worktree: z.boolean(),
