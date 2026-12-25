@@ -1,8 +1,8 @@
 /** Методы задач в базе (спецификация 2026-12-25, §8). Автора, поколение и право записи решает хост, а не запрос. */
 import path from 'node:path';
 import {
-  SharedStateError, TASK_HUMAN, TaskStoreError, addTaskItem, createLabel, createTask, isTaskCommandDone, moveTaskItem, noExtras, openTaskProject, readLabels, readSubmittedAt, readTask, readTaskDetails, readTaskEvents,
-  readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject, readTransaction, removeLabel, removeTask, removeTaskItem, setTaskLabels, transferTask, updateLabel, updateTask, updateTaskItem,
+  SharedStateError, TASK_HUMAN, TaskStoreError, addTaskItem, addTaskLink, createLabel, createTask, isTaskCommandDone, moveTaskItem, noExtras, openTaskProject, readLabels, readSubmittedAt, readTask, readTaskDetails, readTaskEvents,
+  readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject, readTransaction, removeLabel, removeTask, removeTaskItem, removeTaskLink, setTaskLabels, transferTask, updateLabel, updateTask, updateTaskItem,
   withAttachments, workDb,
 } from '@parley/core';
 import type { NewTaskParts, TaskCommand, TaskMoveSummary, TaskResult } from '@parley/core';
@@ -149,6 +149,10 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
       card(await moveTaskItem(workDb(), command({ projectId, commandId }), { taskId, version }, itemId, afterItemId)),
     'tasks.item.remove': async ({ projectId, commandId, taskId, version, itemId }) =>
       card(await removeTaskItem(workDb(), command({ projectId, commandId }), { taskId, version }, itemId)),
+    'tasks.link.add': async ({ projectId, commandId, taskId, version, otherTaskId, kind }) =>
+      card(await addTaskLink(workDb(), command({ projectId, commandId }), { taskId, version }, otherTaskId, kind)),
+    'tasks.link.remove': async ({ projectId, commandId, taskId, version, otherTaskId, kind }) =>
+      card(await removeTaskLink(workDb(), command({ projectId, commandId }), { taskId, version }, otherTaskId, kind)),
     'tasks.labels': async ({ projectId }) => readTransaction(workDb(), () => {
       const { seq } = storedProject(projectId);
       return { projectId, seq, labels: readLabels(workDb(), projectId) };

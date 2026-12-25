@@ -3,10 +3,10 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { AGENT_COLORS } from '../parley-agents/file.js';
 import { sql } from './sql-statements.js';
-import { addLabel, labelKey, readItems, readLabels, type TaskItem, type TaskLabel } from './task-extras-store.js';
+import { addLabel, labelKey, readItems, readLabels, readLinks, touchTask, type TaskItem, type TaskLabel, type TaskLinkKind } from './task-extras-store.js';
 import { requireHuman, requireTask, runTaskCommand, type TaskChange, type TaskCommand, type TaskCommandTx, type TaskResult } from './task-commands.js';
 import type { Task } from './task-model.js';
-import { TaskStoreError, saveTask } from './task-store.js';
+import { TaskStoreError, readTask, saveTask } from './task-store.js';
 
 export interface TaskLabelResult { projectId: string; seq: number; labels: TaskLabel[] }
 
@@ -179,3 +179,34 @@ export async function removeTaskItem(db: DatabaseSync, command: TaskCommand, cha
     return { removed: { item } };
   });
 }
+
+const MIRRORED: Record<TaskLinkKind, TaskLinkKind> = { blocks: 'blocked-by', 'blocked-by': 'blocks', related: 'related' };
+
+/** Строка связи: у `blocks` направление значит, у `related` пара упорядочена, чтобы не задвоиться. */
+function linkRow(taskId: string, otherId: string, kind: TaskLinkKind): [string, string, 'blocks' | 'related'] {
+  if (kind === 'blocks') return [taskId, otherId, 'blocks'];
+  if (kind === 'blocked-by') return [otherId, taskId, 'blocks'];
+  return taskId < otherId ? [taskId, otherId, 'related'] : [otherId, taskId, 'related'];
+}
+
+/** Связь видна с обеих сторон, поэтому меняются обе карточки; версия сверяется у той, что правит человек. */
+async function editLink(db: DatabaseSync, command: TaskCommand, change: TaskChange, otherTaskId: string, kind: TaskLinkKind, add: boolean): Promise<TaskResult> {
+  if (change.taskId === otherTaskId) throw invalid();
+  return editTask(db, command, change, { op: add ? 'link-add' : 'link-remove', otherTaskId, kind }, (tx, task) => {
+    const other = readTask(db, tx.project.id, otherTaskId);
+    if (!other) throw new TaskStoreError('task-not-found');
+    const exists = readLinks(db, task.id).some((link) => link.taskId === other.id && link.kind === kind);
+    if (add === exists) return null;
+    const row = linkRow(task.id, other.id, kind);
+    if (add) sql(db, 'INSERT INTO task_links (project_id, from_task_id, to_task_id, kind, created_at) VALUES (?, ?, ?, ?, ?)').run(tx.project.id, ...row, tx.at);
+    else sql(db, 'DELETE FROM task_links WHERE from_task_id = ? AND to_task_id = ? AND kind = ?').run(...row);
+    const key = add ? 'after' : 'removed';
+    touchTask(db, tx, other.id, { [key]: { link: { number: task.number, kind: MIRRORED[kind] } } });
+    return { [key]: { link: { number: other.number, kind } } };
+  });
+}
+
+export const addTaskLink = (db: DatabaseSync, command: TaskCommand, change: TaskChange, otherTaskId: string, kind: TaskLinkKind): Promise<TaskResult> =>
+  editLink(db, command, change, otherTaskId, kind, true);
+export const removeTaskLink = (db: DatabaseSync, command: TaskCommand, change: TaskChange, otherTaskId: string, kind: TaskLinkKind): Promise<TaskResult> =>
+  editLink(db, command, change, otherTaskId, kind, false);

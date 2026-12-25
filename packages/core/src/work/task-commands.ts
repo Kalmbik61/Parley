@@ -351,7 +351,7 @@ export async function transferTask(db: DatabaseSync, command: TaskCommand, chang
     };
     saveTask(db, task);
     bumpColumnOrder(db, to.id, column);
-    moveTaskExtras(db, source, task, tx.at);
+    const { links } = moveTaskExtras(db, tx, source, task);
     const seq = tx.event({
       projectId: to.id, kind: 'created', taskId: id, toColumn: column,
       data: { from: { projectId: source.projectId, taskId, number: source.number } },
@@ -362,7 +362,10 @@ export async function transferTask(db: DatabaseSync, command: TaskCommand, chang
     bumpColumnOrder(db, source.projectId, column);
     tx.event({
       kind: 'removed', taskId, fromColumn: column,
-      data: { number: source.number, title, before: { section, workId, goalId, cycleId, cycleEnteredAt }, to: { projectId: to.id, taskId: id, number } },
+      data: {
+        number: source.number, title, to: { projectId: to.id, taskId: id, number },
+        before: { section, workId, goalId, cycleId, cycleEnteredAt, ...(links.length === 0 ? {} : { links: links.map(({ number: other, kind }) => ({ number: other, kind })) }) },
+      },
     });
     return { projectId: to.id, seq, task };
   });

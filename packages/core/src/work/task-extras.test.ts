@@ -9,8 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WORK_DB_FILE, closeWorkDb, workDb } from './db.js';
 import { resetProjectContextCache } from './project-context.js';
 import { createTask, removeTask, transferTask, type TaskCommand } from './task-commands.js';
-import { addTaskItem, createLabel, moveTaskItem, removeLabel, removeTaskItem, setTaskLabels, updateLabel, updateTaskItem } from './task-extras.js';
-import { readItems, readLabels, readTaskExtras } from './task-extras-store.js';
+import { addTaskItem, addTaskLink, removeTaskLink, createLabel, moveTaskItem, removeLabel, removeTaskItem, setTaskLabels, updateLabel, updateTaskItem } from './task-extras.js';
+import { readItems, readLabels, readLinks, readTaskExtras } from './task-extras-store.js';
 import type { Task } from './task-model.js';
 import { openTaskProject, readTask, readTaskProject, type TaskProject } from './task-store.js';
 
@@ -128,5 +128,41 @@ describe('подзадачи', () => {
     const done = (await updateTaskItem(a, command(), see(first), item!.id, { done: true })).task;
     const moved = (await transferTask(a, command(), see(done), { projectId: other.id, generation: 1 })).task;
     expect(readItems(a, moved.id)).toEqual([{ id: item!.id, text: 'mine', done: true }]);
+  });
+});
+
+describe('связи', () => {
+  const links = (task: Task) => readLinks(a, task.id).map((link) => `${link.kind} ${link.number}`);
+
+  it('видны с обеих сторон и без дублей; блокировка держится, пока блокирующая не закрыта; взаимная не мешает', async () => {
+    const [one, two] = [await create('A'), await create('B')];
+    let task = (await addTaskLink(a, command(), see(one), two.id, 'blocked-by')).task;
+    expect(links(task)).toEqual([`blocked-by ${two.number}`]);
+    expect(links(two)).toEqual([`blocks ${one.number}`]);
+    expect(fresh(two).version).toBe(two.version + 1);
+    expect(extras(task)!.blockedBy).toEqual([two.number]);
+    expect((await addTaskLink(a, command(), see(fresh(two)), one.id, 'blocks')).task.version).toBe(fresh(two).version);
+    await addTaskLink(a, command(), see(fresh(two)), one.id, 'related');
+    await addTaskLink(a, command(), see(fresh(one)), two.id, 'related');
+    expect(count('task_links')).toBe(2);
+    task = (await addTaskLink(a, command(), see(fresh(one)), two.id, 'blocks')).task;
+    expect(extras(fresh(two))!.blockedBy).toEqual([one.number]);
+    a.prepare("UPDATE tasks SET board_column = 'done' WHERE id = ?").run(two.id);
+    expect(extras(task)?.blockedBy ?? []).toEqual([]);
+    await expect(addTaskLink(a, command(), see(task), task.id, 'related')).rejects.toMatchObject(code('task-invalid'));
+    await expect(addTaskLink(a, command(), see(task), (await create('C', other)).id, 'related')).rejects.toMatchObject(code('task-not-found'));
+    await removeTaskLink(a, command(), see(task), two.id, 'blocked-by');
+    expect(links(fresh(one))).toEqual([`blocks ${two.number}`, `related ${two.number}`]);
+  });
+
+  it('перенос в другой проект снимает связи и пишет об этом; сосед растёт версией', async () => {
+    const [one, two] = [await create('A'), await create('B')];
+    const linked = (await addTaskLink(a, command(), see(one), two.id, 'blocks')).task;
+    const before = fresh(two).version;
+    await transferTask(a, command(), see(linked), { projectId: other.id, generation: 1 });
+    expect(count('task_links')).toBe(0);
+    expect(fresh(two).version).toBe(before + 1);
+    const removed = a.prepare("SELECT data_json FROM task_events WHERE project_id = ? AND kind = 'removed'").get(project.id)!;
+    expect(JSON.parse(String(removed['data_json'])).before.links).toEqual([{ number: two.number, kind: 'blocks' }]);
   });
 });

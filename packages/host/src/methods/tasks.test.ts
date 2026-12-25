@@ -256,6 +256,7 @@ it('ни один записывающий метод задач не прохо
     'tasks.undoMove': { projectId: id, moveCommandId: 'move-1' },
     'tasks.item.add': { ...change, text: 'Late' }, 'tasks.item.update': { ...change, itemId: 'x', done: true },
     'tasks.item.move': { ...change, itemId: 'x', afterItemId: null }, 'tasks.item.remove': { ...change, itemId: 'x' },
+    'tasks.link.add': { ...change, otherTaskId: 'x', kind: 'blocks' }, 'tasks.link.remove': { ...change, otherTaskId: 'x', kind: 'blocks' },
     'tasks.label.create': { projectId: id, name: 'Late', color: 'teal' }, 'tasks.label.update': { projectId: id, labelId: 'x', version: 1, name: 'Late' },
     'tasks.label.remove': { projectId: id, labelId: 'x', version: 1 }, 'tasks.labels.set': { ...change, labelIds: [] },
     'tasks.transition.check': { projectPath: project, to: 'files' }, 'tasks.transition.run': { projectId: id, checkId: 'x' },

@@ -57,12 +57,17 @@ export const taskCard = z.strictObject({
   labelIds: z.array(id),
   /** Подзадачи: сделано и всего; у карточки без них `total: 0`. */
   items: z.strictObject({ done: seq, total: seq }),
+  /** Номера ещё не закрытых задач, которые держат эту. Перенос этим не запрещён. */
+  blockedBy: z.array(number),
 });
+const linkKind = z.enum(['blocks', 'blocked-by', 'related']);
 const itemText = z.string().min(1).max(4096).refine(value => value.trim() !== '' && !/[\r\n\0]/.test(value));
 /** Открытая карточка сверх полей списка. */
 export const taskDetailsResult = z.strictObject({
   projectId: id, seq,
   items: z.array(z.strictObject({ id, text: z.string().max(4096), done: z.boolean() })),
+  /** Глазами этой карточки: `blocks` — она держит ту. */
+  links: z.array(z.strictObject({ taskId: id, number, title: text, column: backlogState, kind: linkKind })),
 });
 const labelName = z.string().min(1).max(64).refine(value => value.trim() !== '' && !/[\r\n\0]/.test(value));
 const labelColor = z.enum(['clay', 'olive', 'slate', 'plum', 'ochre', 'teal']);
@@ -124,6 +129,8 @@ export const taskMethodSchemas = {
   /** Пункт встаёт сразу после `afterItemId`; null — в начало. */
   'tasks.item.move': z.strictObject({ ...change, itemId: id, afterItemId: id.nullable() }).refine(value => value.itemId !== value.afterItemId),
   'tasks.item.remove': z.strictObject({ ...change, itemId: id }),
+  'tasks.link.add': z.strictObject({ ...change, otherTaskId: id, kind: linkKind }).refine(value => value.otherTaskId !== value.taskId),
+  'tasks.link.remove': z.strictObject({ ...change, otherTaskId: id, kind: linkKind }).refine(value => value.otherTaskId !== value.taskId),
   'tasks.labels': z.strictObject({ projectId: id }),
   'tasks.label.create': z.strictObject({ ...command, name: labelName, color: labelColor }),
   'tasks.label.update': z.strictObject({ ...command, labelId: id, version, name: labelName.optional(), color: labelColor.optional() })
@@ -169,6 +176,8 @@ export interface TaskMethodResults {
   'tasks.item.update': z.infer<typeof taskGetResult>;
   'tasks.item.move': z.infer<typeof taskGetResult>;
   'tasks.item.remove': z.infer<typeof taskGetResult>;
+  'tasks.link.add': z.infer<typeof taskGetResult>;
+  'tasks.link.remove': z.infer<typeof taskGetResult>;
   'tasks.labels': z.infer<typeof taskLabelsResult>;
   'tasks.label.create': z.infer<typeof taskLabelsResult>;
   'tasks.label.update': z.infer<typeof taskLabelsResult>;
@@ -187,7 +196,7 @@ export const taskTypesMatchCore: [
   Equal<z.infer<typeof taskPriority>, TaskPriority>,
   Equal<z.infer<typeof taskCloseKind>, TaskCloseKind>,
   Equal<z.infer<typeof taskEventKind>, TaskEventKind>,
-  Equal<Exclude<keyof z.infer<typeof taskCard>, 'submittedAt' | 'execution' | 'labelIds' | 'items'>, keyof Task>,
+  Equal<Exclude<keyof z.infer<typeof taskCard>, 'submittedAt' | 'execution' | 'labelIds' | 'items' | 'blockedBy'>, keyof Task>,
   Equal<Exclude<TaskErrorCode, 'task-cursor-stale'>, TaskStoreErrorCode>,
   Equal<z.infer<typeof taskMoveRequirement>, TaskMoveRequirement>,
   Equal<z.infer<typeof taskCard>['execution'], TaskMoveSummary>,

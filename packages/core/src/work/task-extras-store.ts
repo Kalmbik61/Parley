@@ -5,14 +5,18 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { sql } from './sql-statements.js';
-import type { Task } from './task-model.js';
+import type { TaskCommandTx } from './task-commands.js';
+import type { Task, TaskColumn } from './task-model.js';
 
 export interface TaskLabel { id: string; name: string; color: string; version: number }
 export interface TaskItem { id: string; text: string; done: boolean }
-/** Что о карточке надо знать доске помимо неё самой. */
-export interface TaskCardExtras { labelIds: string[]; items: { done: number; total: number } }
+/** Связь глазами одной из карточек: `blocks` — эта держит ту, `blocked-by` — та держит эту. */
+export type TaskLinkKind = 'blocks' | 'blocked-by' | 'related';
+export interface TaskLink { taskId: string; number: string; title: string; column: TaskColumn; kind: TaskLinkKind }
+/** Что о карточке надо знать доске помимо неё самой. `blockedBy` — номера ещё не закрытых блокирующих. */
+export interface TaskCardExtras { labelIds: string[]; items: { done: number; total: number }; blockedBy: string[] }
 /** Что показывает открытая карточка сверх того. */
-export interface TaskDetails { items: TaskItem[] }
+export interface TaskDetails { items: TaskItem[]; links: TaskLink[] }
 
 export const labelKey = (name: string): string => name.trim().normalize('NFC').toLowerCase();
 
@@ -28,17 +32,37 @@ export function readTaskExtras(db: DatabaseSync, projectId: string): Map<string,
     WHERE t.project_id = ? ORDER BY l.name_key`).all(projectId)) of(String(row['task_id'])).labelIds.push(String(row['label_id']));
   for (const row of sql(db, 'SELECT task_id, SUM(done) AS done, COUNT(*) AS total FROM task_items WHERE project_id = ? GROUP BY task_id')
     .all(projectId)) of(String(row['task_id'])).items = { done: Number(row['done']), total: Number(row['total']) };
+  for (const row of sql(db, `SELECT l.to_task_id AS task_id, b.number FROM task_links l JOIN tasks b ON b.id = l.from_task_id
+    WHERE l.project_id = ? AND l.kind = 'blocks' AND b.board_column <> 'done' ORDER BY b.number`).all(projectId)) {
+    of(String(row['task_id'])).blockedBy.push(String(row['number']));
+  }
   return extras;
 }
 
-export const noExtras = (): TaskCardExtras => ({ labelIds: [], items: { done: 0, total: 0 } });
+export const noExtras = (): TaskCardExtras => ({ labelIds: [], items: { done: 0, total: 0 }, blockedBy: [] });
+
+export function readLinks(db: DatabaseSync, taskId: string): TaskLink[] {
+  return sql(db, `SELECT t.id, t.number, t.title, t.board_column, l.kind, l.from_task_id = ? AS outgoing
+    FROM task_links l JOIN tasks t ON t.id = CASE WHEN l.from_task_id = ? THEN l.to_task_id ELSE l.from_task_id END
+    WHERE l.from_task_id = ? OR l.to_task_id = ? ORDER BY t.number, l.kind, outgoing`).all(taskId, taskId, taskId, taskId)
+    .map((row) => ({
+      taskId: String(row['id']), number: String(row['number']), title: String(row['title']), column: row['board_column'] as TaskColumn,
+      kind: row['kind'] === 'related' ? 'related' : row['outgoing'] === 1 ? 'blocks' : 'blocked-by',
+    }));
+}
+
+/** Связь соседней карточки изменилась не её правкой: версия и событие всё равно двигаются. */
+export function touchTask(db: DatabaseSync, tx: TaskCommandTx, taskId: string, data: Record<string, unknown>): void {
+  sql(db, 'UPDATE tasks SET version = version + 1, updated_at = ? WHERE id = ?').run(tx.at, taskId);
+  tx.event({ kind: 'updated', taskId, data });
+}
 
 /** Подзадачи карточки сверху вниз. */
 export const readItems = (db: DatabaseSync, taskId: string): TaskItem[] =>
   sql(db, 'SELECT id, text, done FROM task_items WHERE task_id = ? ORDER BY position, id').all(taskId)
     .map((row) => ({ id: String(row['id']), text: String(row['text']), done: row['done'] === 1 }));
 
-export const readTaskDetails = (db: DatabaseSync, taskId: string): TaskDetails => ({ items: readItems(db, taskId) });
+export const readTaskDetails = (db: DatabaseSync, taskId: string): TaskDetails => ({ items: readItems(db, taskId), links: readLinks(db, taskId) });
 
 export function addLabel(db: DatabaseSync, projectId: string, name: string, color: string, at: string): TaskLabel {
   const label = { id: randomUUID(), name, color, version: 1 };
@@ -49,15 +73,18 @@ export function addLabel(db: DatabaseSync, projectId: string, name: string, colo
 
 /**
  * Карточка переезжает в другой проект под новым ID: вызывается, пока прежняя ещё на месте. Метки идут по имени и
- * создаются там, где их нет.
+ * создаются там, где их нет, пункты едут. Связи остаются внутри проекта и снимаются: возвращает, что снято.
  */
-export function moveTaskExtras(db: DatabaseSync, source: Task, target: Task, at: string): void {
+export function moveTaskExtras(db: DatabaseSync, tx: TaskCommandTx, source: Task, target: Task): { links: TaskLink[] } {
   const labels = sql(db, `SELECT l.name, l.name_key, l.color FROM task_labels t JOIN labels l ON l.id = t.label_id WHERE t.task_id = ?`)
     .all(source.id);
   for (const label of labels) {
     const found = sql(db, 'SELECT id FROM labels WHERE project_id = ? AND name_key = ?').get(target.projectId, String(label['name_key']));
-    const labelId = found ? String(found['id']) : addLabel(db, target.projectId, String(label['name']), String(label['color']), at).id;
+    const labelId = found ? String(found['id']) : addLabel(db, target.projectId, String(label['name']), String(label['color']), tx.at).id;
     sql(db, 'INSERT INTO task_labels (project_id, task_id, label_id) VALUES (?, ?, ?)').run(target.projectId, target.id, labelId);
   }
   sql(db, 'UPDATE task_items SET project_id = ?, task_id = ? WHERE task_id = ?').run(target.projectId, target.id, source.id);
+  const links = readLinks(db, source.id);
+  for (const taskId of new Set(links.map((link) => link.taskId))) touchTask(db, tx, taskId, { removed: { linkTo: source.number } });
+  return { links };
 }
