@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { kimiComposer, kimiLazyStartup, kimiScreenVersion, kimiModeMenu, kimiPermissionMenu, kimiQuestionMenu } from './native-screen.js';
+import { kimiComposer, kimiLazyStartup, kimiScreenVersion, kimiModeMenu, kimiPermissionMenu, kimiQuestionMenu, kimiStartupDialog } from './native-screen.js';
 
 const screen = [
   ' ● SHARED_REPLY_',
@@ -18,6 +18,12 @@ it('requires the current composer, not just a matching line in an old viewport',
   expect(kimiComposer(screen.toSpliced(2, 1, ' │ > Trust this folder? │'))).toEqual({ empty: false });
   expect(kimiComposer(screen.toSpliced(2, 0, 'foo'))).toBeUndefined();
   expect(kimiComposer([...screen, '   ▶ 1. Approve once'])).toBeUndefined();
+});
+
+it.each(['Trust this folder?', 'Trust this project?'])('treats "%s" as the startup trust screen', title => {
+  expect(kimiStartupDialog([` ${title}`, ' ↑↓ navigate · Enter select · Esc exit'])).toBe('trust');
+  expect(kimiStartupDialog([` ● ${title}`, ' ↑↓ navigate · Enter select · Esc exit'])).toBeUndefined();
+  expect(kimiComposer(screen.toSpliced(1, 0, title))).toBeUndefined();
 });
 
 it('recognizes the actual stock scrolled draft with a blank first visible row', () => {

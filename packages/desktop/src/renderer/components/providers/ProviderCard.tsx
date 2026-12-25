@@ -76,7 +76,8 @@ export function ProviderCard({
   const qwenMissing = provider.id === 'qwen' && !provider.available && provider.needs !== 'sign-in';
   // OpenCode: not installed (no version), or a 1.x found (a version, but readiness refuses it): both offer the host's `Install…`.
   const opencodeMissing = provider.id === 'opencode' && !provider.available && provider.version == null;
-  const opencodeLegacy = provider.id === 'opencode' && !provider.available && provider.version != null && provider.needs !== 'sign-in';
+  // Не запрет, а подсказка: 1.x запускается, но Parley рассчитан на 2.x.
+  const opencodeLegacy = provider.id === 'opencode' && /^1\./.test(provider.version ?? '');
   const kimiMissing = provider.id === 'kimi' && !provider.available && provider.needs === 'cli';
   const grokMissing = isGrok && provider.needs === 'cli';
   const missingCli = grokMissing || (showInstall && !isGlm) || qwenMissing || opencodeMissing || opencodeLegacy || kimiMissing;
@@ -199,7 +200,7 @@ export function ProviderCard({
   if (account !== null) {
     const accountFiveHour = provider.limits?.fiveHour?.usedPercent;
     const accountWeek = provider.limits?.week?.usedPercent;
-    // CLI старше минимума или его нет (спека подписок 10): входить нечем, состояние входа не узнать — карточка называет
+    // CLI нет (спека подписок 10): входить нечем, состояние входа не узнать — карточка называет
     // требование вместо «Checking…» и кнопки Sign in.
     const cliProblem = provider.needs === 'cli' ? S.accounts.needsCli(name) : null;
     const state = account.signingIn

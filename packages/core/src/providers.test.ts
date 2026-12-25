@@ -12,10 +12,9 @@ import {
   PROVIDERS,
   AGENT_RUN_ENV_DROP,
   AGENT_RUN_FAMILIES,
-  AGENT_RUN_MIN_VERSIONS,
   agentRunBlock,
+  ownRunBlock,
   agentRunCommand,
-  agentRunMinVersion,
   agentRunEnv,
   OWN_CLAUDE_TOOLS,
   OWN_COPY_MIN_VERSIONS,
@@ -1486,9 +1485,9 @@ describe('providerReadinessError: бинарь не найден', () => {
       .toBe('command claude is not in PATH — provider claude is unavailable');
   });
 
-  it('при неизвестной версии сохраняет требование к версии рядом с оверрайдом', () => {
+  it('у записи с минимальной версией причина та же: CLI не найден, версия ни при чём', () => {
     const message = providerReadinessError(PROVIDERS.glm, readiness, { PARLEY_CLAUDE_BIN: '/dev/null' });
-    expect(message).toContain('Claude Code 2.1.287 or newer');
+    expect(message).not.toContain('2.1.287');
     expect(message).toContain('PARLEY_CLAUDE_BIN="/dev/null"');
   });
 });
@@ -2092,9 +2091,8 @@ describe('запуск агента без человека: шаблоны и �
   };
   const account: CustomProviderRecord = { kind: 'claude-account', id: 'custom-claude-2', label: '', link: true };
 
-  it('семейства и версии: допущен только claude, версия из аудита', () => {
+  it('допущен только claude', () => {
     expect([...AGENT_RUN_FAMILIES]).toEqual(['claude']);
-    expect(AGENT_RUN_MIN_VERSIONS).toEqual({ claude: '2.1.337' });
   });
 
   it('аргументы claude с подстановками равны ключу claude из argv.json', () => {
@@ -2158,30 +2156,24 @@ describe('запуск агента без человека: шаблоны и �
     const registry = await loadProviders();
     for (const id of ['glm', 'custom-local', 'custom-claude-2'] as const) {
       const entry = registry[id]!;
-      expect(agentRunBlock(entry, '2.1.337')).toBeNull();
+      expect(agentRunBlock(entry)).toBeNull();
       expect(agentRunCommand(entry, literal)).toEqual({ command: 'claude', args: fixtureClaude() });
     }
   });
 
   it.each(['opencode', 'grok'] as const)('%s не допущен: unsupported и нет команды', async (id) => {
     const entry = (await loadProviders())[id]!;
-    expect(agentRunBlock(entry, '99.0.0')).toBe('unsupported');
+    expect(agentRunBlock(entry)).toBe('unsupported');
     expect(agentRunCommand(entry, literal)).toBeNull();
   });
 
-  it.each(['codex', 'kimi', 'qwen'] as const)('%s: допуск и нижняя версия — те же, что у режима own; команды по шаблону Claude нет', async (id) => {
+  it.each(['codex', 'kimi', 'qwen'] as const)('%s: допущен без сверки версии; команды по шаблону Claude нет', async (id) => {
     const entry = (await loadProviders())[id]!;
-    const min = OWN_COPY_MIN_VERSIONS[id]!;
-    expect(agentRunMinVersion(entry)).toBe(min);
-    expect(agentRunBlock(entry, min)).toBeNull();
-    expect(agentRunBlock(entry, '99.0.0')).toBeNull();
-    expect(agentRunBlock(entry, '0.0.1')).toBe('version-old');
-    expect(agentRunBlock(entry, null)).toBe('version-unknown');
+    expect(agentRunBlock(entry)).toBeNull();
     expect(agentRunCommand(entry, literal)).toBeNull();
-    // Аккаунт подписки и подменённая команда — отказ, как в `ownCopyBlock`.
-    expect(agentRunBlock({ ...entry, id: `${id}-2`, account: account as NonNullable<ProviderEntry['account']> }, min)).toBe('unsupported');
+    expect(agentRunBlock({ ...entry, id: `${id}-2`, account: account as NonNullable<ProviderEntry['account']> })).toBe('unsupported');
     await write({ [id]: { command: `/opt/${id}` } });
-    expect(agentRunBlock((await loadProviders())[id]!, min)).toBe('custom-command');
+    expect(agentRunBlock((await loadProviders())[id]!)).toBe('custom-command');
   });
 
   it('команда claude, подменённая в providers.json, — custom-command у claude и у аккаунта-копии', async () => {
@@ -2190,19 +2182,23 @@ describe('запуск агента без человека: шаблоны и �
     const registry = await loadProviders();
     for (const id of ['claude', 'custom-claude-2'] as const) {
       expect(registry[id]!.runner.command).toBe('/opt/claude/bin/claude');
-      expect(agentRunBlock(registry[id]!, '2.1.337')).toBe('custom-command');
+      expect(agentRunBlock(registry[id]!)).toBe('custom-command');
       expect(agentRunCommand(registry[id]!, literal)).toBeNull();
     }
   });
 
-  it('версия: неизвестная, старая, равная и новая', () => {
-    expect(agentRunBlock(PROVIDERS.claude, null)).toBe('version-unknown');
-    expect(agentRunBlock(PROVIDERS.claude, 'no digits')).toBe('version-unknown');
-    expect(agentRunBlock(PROVIDERS.claude, '2.1.336 (Claude Code)')).toBe('version-old');
-    expect(agentRunBlock(PROVIDERS.claude, '1.9.999')).toBe('version-old');
-    expect(agentRunBlock(PROVIDERS.claude, '2.1.337 (Claude Code)')).toBeNull();
-    expect(agentRunBlock(PROVIDERS.claude, '2.2.0')).toBeNull();
-    expect(agentRunBlock(PROVIDERS.claude, '3.0.0')).toBeNull();
+  // m-14808, m-15194: версия CLI держит только «свою копию» Claude по подписке без токена агентов.
+  it('ownRunBlock: версия решает только у Claude по подписке без токена', async () => {
+    await writeCustomProviders([endpoint], customProvidersFile());
+    const registry = await loadProviders();
+    for (const version of ['0.0.1', null, 'unknown']) {
+      for (const id of ['glm', 'codex', 'kimi', 'qwen'] as const) expect(ownRunBlock(registry[id]!, version, false), `${id} ${String(version)}`).toBeNull();
+      expect(ownRunBlock(registry['claude']!, version, true)).toBeNull();
+    }
+    expect(ownRunBlock(registry['claude']!, '2.1.344', false)).toBe('version-old');
+    expect(ownRunBlock(registry['claude']!, null, false)).toBe('version-unknown');
+    expect(ownRunBlock(registry['claude']!, '2.1.345', false)).toBeNull();
+    expect(ownRunBlock(registry['custom-local']!, '2.1.345', false)).toBe('address');
   });
 
   it.each(['agentRunArgs', 'runArgs', 'agentArgs'])('поле %s в providers.json не действует: шаблон запуска остаётся семейным', async (field) => {
@@ -2212,7 +2208,7 @@ describe('запуск агента без человека: шаблоны и �
     // Загрузчик собирает запись по явному списку полей: чужого ключа ни в записи, ни в раннере нет.
     expect(entry).not.toHaveProperty(field);
     expect(entry.runner).not.toHaveProperty(field);
-    expect(agentRunBlock(entry, '2.1.337')).toBeNull();
+    expect(agentRunBlock(entry)).toBeNull();
     const command = agentRunCommand(entry, literal)!;
     expect(command.args).toEqual(fixtureClaude());
     expect(command.args).not.toContain(marker);

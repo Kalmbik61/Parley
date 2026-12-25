@@ -299,9 +299,9 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         }
         const problem = await guard(deps.ready(entry));
         if (problem !== null) return failed('provider-not-ready', problem);
-        // Версия — условие аудита; исполнитель проверяет её сам, сразу после `ready` и до всего остального в запуске.
+        // Запись исполнитель проверяет сам: ошибка подключения `ready` не обходит условие. Версия — только для пути песочницы.
         const version = await guard(deps.version(entry.runner.command));
-        const block = agentRunBlock(entry, version);
+        const block = agentRunBlock(entry);
         if (block !== null) return failed('provider-not-ready', `${agentRunBlockText(entry, block)} (${block})`);
         // Допуск песочницы и вход человека — до папки запуска.
         if (sharedDeps !== undefined) {
@@ -441,6 +441,8 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         if (closed !== null && end.kind !== 'start') return closed.failure === null ? noResult() : failed(closed.failure.reason, closed.failure.summary, extra);
         if (end.kind === 'limit') return failed('limit', `The provider's usage limit was reached: ${clip(scrub(end.message), MESSAGE_KEEP)}`, extra);
         if (end.kind === 'start') return failed('start', `The CLI did not start: ${clip(scrub(end.message), MESSAGE_KEEP)}`, extra);
+        // Стартового события не было: CLI не принял флаг или упал на запуске — показываем его ответ.
+        if (!seen.sawStart && end.kind === 'other') return failed('start', `The CLI did not start: ${clip(scrub(end.message), MESSAGE_KEEP)}`, extra);
         if (seen.error !== null) return failed('other', `The CLI reported an error: ${clip(scrub(seen.error), MESSAGE_KEEP)}`, extra);
         return noResult();
       } catch (error) {

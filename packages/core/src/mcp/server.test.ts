@@ -1027,7 +1027,7 @@ describe('GLM readiness in MCP', () => {
   async function versionStub(version: string): Promise<void> {
     await writeFile(process.env.PARLEY_CLAUDE_BIN!, `#!/bin/sh\necho "${version}"\n`, { mode: 0o755 });
   }
-  it('get_map reports unavailable without key, after key removal, or with old/unknown/custom CLI', async () => {
+  it('get_map reports unavailable without key, after key removal, or with a custom CLI; its version does not matter', async () => {
     const client = await connect('s-01');
     const available = async () => ((await callOk(client, 'get_map', { field: 'providers' }))['providers'] as { id: string; available: boolean }[]).find((entry) => entry.id === 'glm')!.available;
     await versionStub('2.1.287');
@@ -1039,7 +1039,7 @@ describe('GLM readiness in MCP', () => {
     await writeSecret('zai', 'fake-key');
     for (const version of ['2.1.286', 'unknown']) {
       await versionStub(version);
-      expect(await available()).toBe(false);
+      expect(await available()).toBe(true);
     }
     await writeFile(path.join(home, 'providers.json'), JSON.stringify({ glm: { command: 'wrapper' } }));
     expect(await available()).toBe(false);

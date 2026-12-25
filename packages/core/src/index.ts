@@ -122,10 +122,8 @@ export {
   assistantCommand,
   AGENT_RUN_ENV_DROP,
   AGENT_RUN_FAMILIES,
-  AGENT_RUN_MIN_VERSIONS,
   agentRunBlock,
   agentRunCommand,
-  agentRunMinVersion,
   agentRunEnv,
   OWN_CLAUDE_TOOLS,
   OWN_COPY_MIN_VERSIONS,
@@ -136,6 +134,8 @@ export {
   ownCopyBlock,
   ownCopyKind,
   ownCopyMinVersion,
+  ownCopyShapeProblem,
+  ownRunBlock,
   ownProviderHost,
   ownCopyEnv,
   codexModelsFile,
@@ -1132,7 +1132,7 @@ export { fetchLatestVersion, installMethod, isNewer } from './cli-updates.js';
 export { GROK_ACP_ARGS, grokSubscriptionEnv, probeGrokCli, probeGrokLoginHint, probeGrokVersion } from './grok-cli.js';
 export type { GrokCliProbe } from './grok-cli.js';
 export type { CliUpdateProvider, InstallMethod, LatestVersionSource } from './cli-updates.js';
-export { CLI_INSTALL_TOOLS, CLI_TOOLS, LATEST_SOURCE_URLS, isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
+export { CLI_INSTALL_TOOLS, CLI_TOOLS, LATEST_SOURCE_URLS, parseOpenCodeVersion } from './cli-tools.js';
 export type {
   CliDescriptor,
   CliInstallDescriptor,

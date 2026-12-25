@@ -1,8 +1,6 @@
 import type { ProviderCheckReason } from '@parley/protocol';
 import { ruNumber, type LocalizedMessages } from './desktop-messages.js';
 
-const ACCOUNT_MIN_CLAUDE_VERSION = '2.1.304';
-
 const en = {
   kimiPermission: {
     label: 'Kimi permission mode',
@@ -98,7 +96,7 @@ const en = {
     account: (command: string): string => `To change your account, run ${command} in the agent's terminal.`,
     glmDescription: 'GLM models in Claude Code, on your GLM Coding Plan (Z.ai).',
     glmPlan: 'Requires an active GLM Coding Plan.',
-    glmCli: 'Requires the official Claude Code CLI, version 2.1.287 or newer. Check again after installing or updating it.',
+    glmCli: 'Requires the official Claude Code CLI, installed on this Mac. Check again after installing it.',
     glmUnavailable: 'This GLM runner is unavailable. Use the official Claude Code CLI and check again.',
     glmLogout: 'Avoid /logout in GLM: it can change the shared local Claude Code sign-in used by your Claude sessions.',
     keyLabel: 'Z.ai API key',
@@ -205,7 +203,7 @@ const en = {
         none: 'No connected provider found. Sign in inside OpenCode: Connect provider, or `opencode auth login --standalone` in a terminal',
       },
       hintNote: 'This is a hint from `opencode auth list`, not a check that the sign-in works.',
-      legacy: (version: string): string => `OpenCode 1.x found (${version}); Parley supports 2.x. Install OpenCode 2 and check again.`,
+      legacy: (version: string): string => `OpenCode 1.x found (${version}); Parley is built for 2.x, so a session may fail to start. Install OpenCode 2.`,
     },
     notInstalled: 'Not installed',
     latestVersion: (latest: string): string => `latest ${latest}`,
@@ -328,8 +326,8 @@ const en = {
     signedIn: 'Signed in',
     notSignedIn: 'Not signed in',
     checking: 'Checking…',
-    /** Вместо состояния входа, когда CLI старше минимума или его нет (`needs: 'cli'`, спека подписок 10): входить нечем. */
-    needsCli: (name: string): string => `${name} requires Claude Code ${ACCOUNT_MIN_CLAUDE_VERSION} or newer`,
+    /** Вместо состояния входа, когда CLI нет (`needs: 'cli'`, спека подписок 10): входить нечем. */
+    needsCli: (name: string): string => `${name} needs the Claude Code CLI — install it and check again`,
     /** Второй Sign in при идущем входе другого аккаунта: хост отвечает `conflict` (замок входа один на хост, К17). */
     signInBusy: 'Another account is signing in — finish or cancel it first.',
     /** Delete с «Also delete its folder», пока у аккаунта идут сессии: хост отвечает `conflict` (спека подписок 10). */
@@ -967,7 +965,7 @@ const ru = {
     account: (command) => `Чтобы сменить аккаунт, выполните ${command} в терминале агента.`,
     glmDescription: 'Модели GLM в Claude Code по подписке GLM Coding Plan (Z.ai).',
     glmPlan: 'Нужна действующая подписка GLM Coding Plan.',
-    glmCli: 'Нужен официальный CLI Claude Code версии 2.1.287 или новее. После установки или обновления проверьте снова.',
+    glmCli: 'Нужен установленный официальный CLI Claude Code. После установки проверьте снова.',
     glmUnavailable: 'Этот способ запуска GLM недоступен. Используйте официальный CLI Claude Code и проверьте снова.',
     glmLogout: 'Избегайте /logout в GLM. Эта команда может изменить общий вход в Claude Code, который используют ваши сессии Claude.',
     keyLabel: 'Ключ API Z.ai', keyHint: (hint) => `Ключ ${hint}`,
@@ -1057,7 +1055,7 @@ const ru = {
         none: "Подключённые провайдеры не найдены. Войдите через Connect provider в OpenCode или выполните `opencode auth login --standalone` в терминале",
       },
       hintNote: "Данные получены из `opencode auth list`. Работоспособность входа не проверялась.",
-      legacy: (version: string): string => `Найден OpenCode 1.x (${version}). Parley поддерживает 2.x. Установите OpenCode 2 и снова нажмите «Проверить».`,
+      legacy: (version: string): string => `Найден OpenCode 1.x (${version}). Parley рассчитан на 2.x, сессия может не запуститься. Установите OpenCode 2.`,
     },
     notInstalled: "Не установлено",
     latestVersion: (latest: string): string => `последняя версия: ${latest}`,
@@ -1132,7 +1130,7 @@ const ru = {
     folderLine: (folder) => `Отдельные настройки Claude Code в ${folder}. Вход, история и память хранятся отдельно от обычного Claude Code.`,
     signInCaption: 'Войдите в другой аккаунт. Повторный вход в обычный аккаунт Claude Code не даст дополнительного лимита.',
     signedIn: 'Вход выполнен', notSignedIn: 'Вход не выполнен', checking: 'Проверяем…',
-    needsCli: (name) => `Для «${name}» нужен Claude Code ${ACCOUNT_MIN_CLAUDE_VERSION} или новее`,
+    needsCli: (name) => `Для «${name}» нужен CLI Claude Code: установите его и проверьте снова`,
     signInBusy: 'Уже выполняется вход в другой аккаунт. Завершите или отмените его.',
     deleteRunning: 'В аккаунте есть работающие сессии. Остановите их перед удалением папки.',
     signingIn: 'Выполняется вход…', signIn: 'Войти', cancel: 'Отмена', signOut: 'Выйти из аккаунта',

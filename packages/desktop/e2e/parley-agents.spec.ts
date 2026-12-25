@@ -178,6 +178,8 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     const form = window.locator('[data-agent-form="new"]');
     await form.getByLabel('Name', { exact: true }).fill('README reviewer');
     await form.getByLabel('Instructions', { exact: true }).fill('Read the README and explain what the project does.');
+    // Пустой агент открывается обычной сессией; пробный запуск — у «Reads and reports».
+    await form.locator('[data-agent-mode="reads"]').click();
     await form.getByRole('checkbox', { name: 'Files' }).check();
 
     const panel = form.getByRole('complementary', { name: 'Try it' });

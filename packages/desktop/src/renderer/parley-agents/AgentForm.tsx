@@ -82,6 +82,9 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
     return { ...base, mode, color, provider };
   };
 
+  /** Пустой новый агент — обычная сессия любого вендора; у дубликата и агента из файла без mode — Reads. */
+  const blank = (): AgentInitialDraft => (modesReady.includes('session') ? { ...EMPTY, mode: 'session' } : EMPTY);
+
   const [draft, setDraft] = useState<AgentInitialDraft>(() => normalize(EMPTY));
   const [loaded, setLoaded] = useState(!editing);
   const [gone, setGone] = useState(false);
@@ -106,7 +109,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
     } else if (stem === null && initial !== undefined) {
       setDraft(normalize({ ...EMPTY, ...initial, stem: initial.stem ?? undefined }));
     } else {
-      setDraft(normalize({ ...EMPTY }));
+      setDraft(normalize(stem === null ? blank() : EMPTY));
     }
     setLoaded(stem === null); setGone(false);
     setBusy(false); setError(null); setConfirmDelete(false); setSavedName(''); setFullAccess(false); setTemplate('');
@@ -147,7 +150,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
   const pickTemplate = (id: string): void => {
     const found = templates.find((item) => item.id === id);
     setTemplate(id);
-    setDraft(normalize(found === undefined ? EMPTY
+    setDraft(normalize(found === undefined ? blank()
       : { name: found.name, description: found.description, mode: found.mode, color: found.color, tools: [...found.tools], instructions: found.instructions }));
   };
 

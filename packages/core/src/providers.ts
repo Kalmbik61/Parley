@@ -6,7 +6,7 @@ import { AGENT_MODEL_MAX, isModelId } from './parley-agents/file.js';
 import { CLAUDE_MODELS, CODEX_MODELS, GLM_MODELS, LEGACY_EFFORTS, effortLabel, type EffortOption, type ModelOption } from './provider-models.js';
 import { accountProviderEntry, customProviderEntry, customProvidersFile, isAccountRecord, isCustomProviderId, isManagedProviderId, readCustomProviders, type CustomAccountRecord, type CustomEndpointRecord, type CustomProviderRecord } from './custom-providers.js';
 import { readSecret, type SecretId } from './secrets.js';
-import { GROK_MIN_VERSION, isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
+import { GROK_MIN_VERSION, parseOpenCodeVersion } from './cli-tools.js';
 import { probeGrokCli, probeGrokVersion } from './grok-cli.js';
 import { parseVersion } from './work/channel.js';
 import type { Provider } from './session-index.js';
@@ -44,7 +44,7 @@ export interface RunnerConfig {
   settingsModel?: string;
   /** Host retrieves this secret only immediately before launch. */
   secret?: SecretId;
-  /** Minimum verified CLI version; host checks it before launch side effects. */
+  /** Lowest CLI version verified for a view feature or a guest run. It never refuses an ordinary launch (m-14808). */
   minVersion?: string;
   /**
    * Имя бинаря в PATH. Запускается только то, что уже стоит у пользователя,
@@ -821,9 +821,6 @@ export function assistantCommand(
 export const AGENT_RUN_FAMILIES = ['claude'] as const;
 export type AgentRunFamily = (typeof AGENT_RUN_FAMILIES)[number];
 
-/** Проверенная версия CLI семейств `AGENT_RUN_FAMILIES` по имени команды: ниже — запуск не допускается. Взято из аудита этапа 0. */
-export const AGENT_RUN_MIN_VERSIONS: Readonly<Record<string, string>> = { claude: '2.1.337' };
-
 /**
  * Список аргументов запуска агента для Claude, записанный целиком: его доказала проба этапа 0 (ключ `claude` файла
  * `test/fixtures/agent-run/argv.json`, аудит docs/audits/2026-12-07/agent-run-confinement.md). Он не зависит от
@@ -840,31 +837,21 @@ const CLAUDE_AGENT_RUN_ARGS: readonly string[] = [
 /** Шаблоны запуска по семейству. Запись провайдера шаблон не задаёт и не меняет (решение П11). */
 const AGENT_RUN_TEMPLATES: Readonly<Record<AgentRunFamily, readonly string[]>> = { claude: CLAUDE_AGENT_RUN_ARGS };
 
-export type AgentRunBlock = 'unsupported' | 'custom-command' | 'version-unknown' | 'version-old';
+export type AgentRunBlock = 'unsupported' | 'custom-command' | 'address';
 
 /**
  * Почему запись нельзя запускать без человека; `null` — можно. Эталонная команда семейства берётся из `PROVIDERS`
  * в коде, а не из реестра после `providers.json`: иначе подменённая команда стала бы эталоном сама для себя.
+ * Версия CLI не сверяется (m-14808): у Claude витрину инструментов проверяет стартовое событие каждого запуска
+ * (`streamStart`, `streamAlarm`), у Codex, Kimi и Qwen запись запирает общая песочница.
  */
-export function agentRunBlock(entry: ProviderEntry, version: string | null): AgentRunBlock | null {
-  // Codex, Kimi и Qwen: запись, команда и версия — те же, что у режима `own` (отказа `address` у них не бывает).
-  if (ownCopyKind(entry) === 'shared') return ownCopyBlock(entry, version) as AgentRunBlock | null;
+export function agentRunBlock(entry: ProviderEntry): AgentRunBlock | null {
+  // Codex, Kimi и Qwen: запись и команда — те же, что у режима `own`.
+  if (ownCopyKind(entry) === 'shared') return ownCopyShapeProblem(entry);
   const family = providerFamily(entry);
   if (family === null || !(AGENT_RUN_FAMILIES as readonly string[]).includes(family)) return 'unsupported';
-  if (entry.runner.command !== PROVIDERS[family as AgentRunFamily].runner.command) return 'custom-command';
-  const have = version === null ? null : parseVersion(version);
-  if (have === null) return 'version-unknown';
-  const need = parseVersion(AGENT_RUN_MIN_VERSIONS[entry.runner.command] ?? '');
-  if (need === null) return 'version-unknown';
-  for (let i = 0; i < 3; i += 1) {
-    if (have[i] !== need[i]) return (have[i] as number) > (need[i] as number) ? null : 'version-old';
-  }
-  return null;
+  return entry.runner.command === PROVIDERS[family as AgentRunFamily].runner.command ? null : 'custom-command';
 }
-
-/** Нижняя версия CLI для запуска без человека; `null` — её нет. */
-export const agentRunMinVersion = (entry: ProviderEntry): string | null =>
-  ownCopyKind(entry) === 'shared' ? ownCopyMinVersion(entry) : AGENT_RUN_MIN_VERSIONS[entry.runner.command] ?? null;
 
 /**
  * Значения запуска без человека: названные в `required` обязательны, и ни одно из `names` не начинается с `-` — иначе CLI
@@ -880,8 +867,7 @@ export function assertAgentRunValues(values: Readonly<Record<string, string | nu
 }
 
 /**
- * Команда запуска агента; `null` — семейство не допущено или команда подменена. Версию проверяет вызывающий через
- * `agentRunBlock`. Для допущенной записи `prompt`, `mcpConfig` и `systemPrompt` обязательны, а они и `model` не
+ * Команда запуска агента; `null` — семейство не допущено или команда подменена. Для допущенной записи `prompt`, `mcpConfig` и `systemPrompt` обязательны, а они и `model` не
  * начинаются с `-`: иначе CLI прочёл бы значение как флаг, а `substituteArgs` молча убрал бы флаг без значения.
  * Это ошибка вызывающего, а не состояние провайдера, поэтому бросаем исключение; в тексте только имя поля, не значение.
  */
@@ -889,8 +875,7 @@ export function agentRunCommand(
   entry: ProviderEntry,
   subs: RunnerSubstitutions,
 ): { command: string; args: string[] } | null {
-  const block = agentRunBlock(entry, null);
-  if (block === 'unsupported' || block === 'custom-command' || ownCopyKind(entry) === 'shared') return null;
+  if (agentRunBlock(entry) !== null || ownCopyKind(entry) === 'shared') return null;
   assertAgentRunValues(subs as Record<string, string | undefined>, ['prompt', 'model', 'mcpConfig', 'systemPrompt'], ['prompt', 'mcpConfig', 'systemPrompt']);
   const family = providerFamily(entry) as AgentRunFamily;
   return { command: entry.runner.command, args: substituteArgs(AGENT_RUN_TEMPLATES[family], subs) };
@@ -1033,6 +1018,18 @@ export function ownCopyBlock(entry: ProviderEntry, version: string | null): OwnC
     if (have[i] !== need[i]) return (have[i] as number) > (need[i] as number) ? null : 'version-old';
   }
   return null;
+}
+
+/**
+ * Отказ режима `own` у сессии человека или карточки. Версия CLI не сверяется нигде, кроме одного пути (m-14808, m-15194):
+ * Claude по подписке без токена агентов держится на настройках самого CLI, а незнакомый ключ настроек он пропускает молча.
+ * С токеном сессия идёт под общей песочницей Parley, и версия не важна. Гостевые запуски по-прежнему спрашивают
+ * `ownCopyBlock`.
+ */
+export function ownRunBlock(entry: ProviderEntry, version: string | null, agentToken: boolean): OwnCopyBlock | null {
+  if (ownCopyKind(entry) !== 'subscription' || agentToken) return ownCopyShapeProblem(entry);
+  // shortcut: a version floor stands in for an isolation check on this one path, replace it with the check of task 3.3.
+  return ownCopyBlock(entry, version);
 }
 
 /**
@@ -1213,19 +1210,11 @@ export async function providerReadiness(entry: ProviderEntry, options: ProviderR
     return { version: cli.version, error: null, needs: cli.status !== 'supported' ? 'cli' : options.signedIn === false ? 'sign-in' : null };
   }
   if (!(await commandInPath(entry.runner.command, env))) return { needs: 'cli', error: null, version: null };
-  let version: string | null = null;
-  if (entry.runner.minVersion !== undefined) {
-    version = options.version !== undefined
-      ? options.version
+  // Версия CLI на запуск не влияет (m-14808): её узнают только ради вида (лента, строка провайдера).
+  const version = entry.runner.minVersion === undefined ? null
+    : options.version !== undefined ? options.version
       : await (options.probeVersion ?? ((command) => probeCliVersion(command, 3000, env)))(entry.runner.command);
-    const have = version === null ? null : parseVersion(version);
-    const need = parseVersion(entry.runner.minVersion);
-    const supported = have !== null && need !== null && (
-      have[0] > need[0] || (have[0] === need[0] && (have[1] > need[1] || (have[1] === need[1] && have[2] >= need[2])))
-    );
-    if (!supported) return { needs: 'cli', error: null, version };
-  }
-  // Вход — после CLI и версии: без подходящего `claude` проверять его не у кого (спека подписок 5.5).
+  // Вход — после CLI: без `claude` проверять его не у кого (спека подписок 5.5).
   if ((entry.account !== undefined && options.signedIn !== true) || (entry.id === 'kimi' && options.signedIn === false)) return { needs: 'sign-in', error: null, version };
   if (entry.runner.secret !== undefined && entry.runner.keyOptional !== true && !(options.keyPresent ?? ((await readSecret(entry.runner.secret)) !== null))) {
     return { needs: 'key', error: null, version };
@@ -1238,10 +1227,8 @@ export function providerReadinessError(entry: ProviderEntry, readiness: Provider
   if (readiness.error !== null) return readiness.error;
   // Провайдер окна называется своим именем (`entry.label`: у аккаунта с пустой меткой стандартное уже посчитано).
   const name = isManagedEntry(entry) || entry.family === 'qwen' ? entry.label : 'GLM';
-  // The CLI the version belongs to: Qwen Code has its own; every other versioned entry runs Claude Code.
-  const cli = entry.family === 'qwen' ? entry.runner.command : 'Claude Code';
   if (entry.family === 'grok') {
-    if (readiness.needs === 'cli') return `Install or update the official Grok Build CLI (${GROK_MIN_VERSION} or newer with ACP v1 support)`;
+    if (readiness.needs === 'cli') return 'Install or update the official Grok Build CLI with ACP v1 support';
     if (readiness.needs === 'sign-in') return 'Grok Build sign-in is required or has not been verified. Open Settings → Providers';
   }
   if (readiness.needs === 'sign-in' && entry.id === 'kimi') return 'Kimi Code is not signed in. Run kimi login and try again.';
@@ -1249,16 +1236,7 @@ export function providerReadinessError(entry: ProviderEntry, readiness: Provider
   if (readiness.needs === 'cli') {
     const override = binaryOverride(entry.runner.command, env);
     const hint = override === undefined ? '' : overrideMessage(override.name, override.value);
-    // DO1: a 1.x OpenCode is found but never run; the card says what to do instead of a generic "newer required".
-    if (entry.family === 'opencode' && readiness.version !== null && isOpenCodeLegacy(readiness.version)) {
-      const message = `OpenCode 1.x found (${readiness.version}); Parley supports 2.x: install OpenCode 2 and check again`;
-      return hint ? `${message}. ${hint}` : message;
-    }
-    if (entry.runner.minVersion === undefined) {
-      return hint || `command ${entry.runner.command} is not in PATH — provider ${entry.id} is unavailable`;
-    }
-    const requirement = `${name} requires ${cli} ${entry.runner.minVersion} or newer`;
-    return hint ? `${requirement}. ${hint}` : `${requirement}; install or update the CLI and check again`;
+    return hint || `command ${entry.runner.command} is not in PATH — provider ${isManagedEntry(entry) ? entry.label : entry.id} is unavailable`;
   }
   if (readiness.needs !== 'key') return null;
   return entry.custom === undefined

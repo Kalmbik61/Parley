@@ -160,12 +160,6 @@ export function parseOpenCodeVersion(output: string): string | null {
   return match === null ? null : (match[1] as string);
 }
 
-/** Строка 1.x: Parley поддерживает только 2.x (решение DO1), 1.x не запускается никогда. */
-export function isOpenCodeLegacy(version: string): boolean {
-  const major = Number(/^(\d+)\./.exec(version)?.[1]);
-  return Number.isFinite(major) && major < 2;
-}
-
 const opencode: CliDescriptor = {
   tool: 'opencode',
   latest: { kind: 'opencode-npm' },
