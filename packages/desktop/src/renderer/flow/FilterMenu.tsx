@@ -7,6 +7,7 @@ import {
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from '../ui/dropdown-menu.js';
 import { Input } from '../ui/input.js';
+import { KeyHint } from './KeyHint.js';
 import { LabelChip } from './TaskLabels.js';
 import type { TaskLabelView } from './task-extras.js';
 import { NO_FILTERS, PRIORITIES, hasFilters, type FlowFilters } from './filters.js';
@@ -15,7 +16,8 @@ export interface WhoOption { value: string; label: string }
 
 const priorityName = (value: (typeof PRIORITIES)[number]): string => (value === 'none' ? S.flow.view.noPriority : S.flow.priority[value]);
 
-export function FilterMenu({ filters, onChange, options, labels, shown, total }: {
+export function FilterMenu({ filters, onChange, options, labels, shown, total, open, onOpenChange }: {
+  open: boolean; onOpenChange(open: boolean): void;
   filters: FlowFilters; onChange(next: FlowFilters): void; options: readonly WhoOption[]; labels: readonly TaskLabelView[]; shown: number; total: number;
 }): JSX.Element {
   const words = S.flow.view;
@@ -34,8 +36,10 @@ export function FilterMenu({ filters, onChange, options, labels, shown, total }:
     <>
       <Input type="search" className="h-8 w-72" value={filters.query} placeholder={words.search} aria-label={words.search}
         onChange={event => onChange({ ...filters, query: event.target.value })} />
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild><Button type="button" size="sm" variant="secondary">{words.filter}</Button></DropdownMenuTrigger>
+      <DropdownMenu open={open} onOpenChange={onOpenChange}>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" size="sm" variant="secondary" aria-keyshortcuts="F">{words.filter}<KeyHint>F</KeyHint></Button>
+        </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="max-h-80 overflow-y-auto">
           <DropdownMenuLabel>{S.flow.panel.priority}</DropdownMenuLabel>
           {PRIORITIES.map(value => (

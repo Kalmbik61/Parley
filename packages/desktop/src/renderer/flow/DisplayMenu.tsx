@@ -5,6 +5,7 @@ import {
   DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from '../ui/dropdown-menu.js';
+import { KeyHint } from './KeyHint.js';
 import type { CardFields, FlowDisplay, FlowLayout, FlowRows, FlowSort } from './filters.js';
 
 export function DisplayMenu({ display, onChange }: { display: FlowDisplay; onChange(next: FlowDisplay): void }): JSX.Element {
@@ -15,7 +16,11 @@ export function DisplayMenu({ display, onChange }: { display: FlowDisplay; onCha
       <DropdownMenuContent align="start">
         <DropdownMenuLabel>{words.layout}</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={display.layout} onValueChange={layout => onChange({ ...display, layout: layout as FlowLayout })}>
-          {(['board', 'table'] as const).map(layout => <DropdownMenuRadioItem key={layout} value={layout}>{words.layouts[layout]}</DropdownMenuRadioItem>)}
+          {(['board', 'table'] as const).map((layout, index) => (
+            <DropdownMenuRadioItem key={layout} value={layout} aria-keyshortcuts={String(index + 1)}>
+              {words.layouts[layout]}<KeyHint>{index + 1}</KeyHint>
+            </DropdownMenuRadioItem>
+          ))}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         {display.layout === 'board' && (

@@ -17,6 +17,8 @@ import { LabelsContext } from './task-extras.js';
 import { ViewsMenu } from './ViewsMenu.js';
 import { fromSettings, viewSettings, type ViewsControl } from './views.js';
 import { FlowColumn } from './FlowColumn.js';
+import { useBoardKeys } from './board-keys.js';
+import { KeyHint } from './KeyHint.js';
 import { NO_SELECTION, keepVisible, selectTask } from './selection.js';
 import { DraggableTask, FlowDrag, type FlowColumnDrop, type FlowDragControl } from './FlowDrag.js';
 import { FlowLanes } from './FlowLanes.js';
@@ -58,9 +60,11 @@ export interface FlowBoardProps {
   bulk?: BulkControl | undefined;
   /** Сохранённые виды и лимиты колонок. */
   views?: ViewsControl | undefined;
+  /** Вкладка активна: клавиши `N`, `F`, `1`, `2` её. */
+  keys?: boolean | undefined;
 }
 
-export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel, drag, onSortChange, bulk, views }: FlowBoardProps): JSX.Element {
+export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel, drag, onSortChange, bulk, views, keys = false }: FlowBoardProps): JSX.Element {
   const [filters, setFilters] = useState(NO_FILTERS);
   const [display, setDisplay] = useState(DEFAULT_DISPLAY);
   const rows = useDispatchStore(state => (state.supported ? state.rows.get(projectPath) : undefined));
@@ -151,6 +155,13 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     <ColumnCount title={columnTitle(column)} shown={columns[column].length} total={totals[column].length} limit={views.limits[column]}
       onLimit={limit => { void views.setLimit(column, limit); }} />
   );
+  const [filterOpen, setFilterOpen] = useState(false);
+  useBoardKeys(keys, {
+    newTask: onAdd === undefined ? undefined : () => onAdd('backlog'),
+    filter: () => setFilterOpen(true),
+    board: () => setDisplay(current => ({ ...current, layout: 'board' })),
+    table: () => setDisplay(current => ({ ...current, layout: 'table' })),
+  });
   const orderOf = (to: FlowColumnDrop): string[] =>
     columns[to.column].filter(task => to.priority === undefined || display.rows !== 'priority' || task.priority === to.priority).map(task => task.id);
   const problem = status === 'stale' ? S.flow.stale : status === 'error' ? S.flow.failed : offline ? S.flow.offline : null;
@@ -216,10 +227,12 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
       )}
       {!unread && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <FilterMenu filters={filters} onChange={setFilters} options={options} labels={labels} shown={filtered.length} total={live.length} />
+          <FilterMenu open={filterOpen} onOpenChange={setFilterOpen} filters={filters} onChange={setFilters} options={options} labels={labels} shown={filtered.length} total={live.length} />
           <DisplayMenu display={display} onChange={next => { setDisplay(next); if (next.sort !== display.sort) onSortChange?.(next.sort); }} />
           {onAdd !== undefined && (
-            <Button type="button" size="sm" className="ml-auto" data-new-task="" onClick={() => onAdd('backlog')}>{S.flow.newTask.title}</Button>
+            <Button type="button" size="sm" className="ml-auto" data-new-task="" aria-keyshortcuts="N" onClick={() => onAdd('backlog')}>
+              {S.flow.newTask.title}<KeyHint>N</KeyHint>
+            </Button>
           )}
           {views !== undefined && (
             <ViewsMenu control={views} current={viewSettings(display, filters)} selected={viewId} onSelect={view => {

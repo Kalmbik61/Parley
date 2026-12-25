@@ -17,7 +17,7 @@ import { useHostSupports } from '../../lib/capabilities.js';
 import { useWorksStore } from '../../store/works.js';
 import { useLayoutStore } from '../store.js';
 
-export function FlowBody({ bridge }: { bridge: ParleyBridge; active: boolean }): JSX.Element {
+export function FlowBody({ bridge, active }: { bridge: ParleyBridge; active: boolean }): JSX.Element {
   const supported = useHostSupports('tasks.list');
   const filter = useBoardStore(state => state.filter);
   const projects = useBoardProjects();
@@ -63,7 +63,7 @@ export function FlowBody({ bridge }: { bridge: ParleyBridge; active: boolean }):
       )}
       <div className="min-h-0 flex-1">
         {!supported || project === undefined ? old
-          : <FlowProject key={`${project.projectPath}:${epoch}`} bridge={bridge} project={project} header={header} fallback={old} />}
+          : <FlowProject key={`${project.projectPath}:${epoch}`} bridge={bridge} project={project} header={header} fallback={old} visible={active} />}
       </div>
       {transition !== null && (
         <TransitionDialog open bridge={bridge} projectPath={transition.projectPath} to={transition.to}
