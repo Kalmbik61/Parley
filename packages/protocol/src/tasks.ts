@@ -88,7 +88,17 @@ export const taskMethodSchemas = {
   'tasks.history': z.strictObject({ projectId: id, taskId: id.optional(), after: seq.optional() }),
   'tasks.subscribe': z.strictObject({ projectId: id }),
   'tasks.unsubscribe': z.strictObject({ projectId: id }),
-  'tasks.create': z.strictObject({ ...command, title, ...editable }),
+  /**
+   * `attachments` — абсолютные пути: хост копирует файлы в папку задачи и дописывает к описанию упоминания `@"путь копии"`.
+   * `agent` — задача сразу достаётся агенту, старт без отсчёта. Отказ в любом из них — задачи нет.
+   */
+  'tasks.create': z.strictObject({
+    ...command, title, ...editable, attachments: z.array(projectPath.refine(value => !value.includes('\0'))).min(1).max(16).optional(),
+    agent: z.strictObject({
+      role: z.string().min(1).max(256), provider: z.string().min(1).max(128), model: z.string().min(1).max(512).nullable(),
+      workId, workProjectPath: projectPath, worktree: z.boolean(),
+    }).optional(),
+  }),
   'tasks.update': z.strictObject({
     ...change, patch: z.strictObject({ title: title.optional(), ...editable }).refine(value => Object.keys(value).length !== 0),
   }),
@@ -108,6 +118,12 @@ export const taskMethodSchemas = {
   }).refine(value => value.previousTaskId !== value.taskId && value.nextTaskId !== value.taskId
     && (value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId)
     && (value.note !== undefined) === (value.requires?.includes('return-note') ?? false)),
+  /**
+   * Отмена переноса или перестановки: `moveCommandId` — ключ того `tasks.move`, `commandId` — новый ключ самой отмены.
+   * Возвращает колонку, прежних соседей и закрытие, правило колонки не запускает. `task-conflict` — карточку с тех пор меняли
+   * или взяли в работу, а также после `stop-run`, `withdraw`, `accept` и `return-note`: у такого переноса отмены нет.
+   */
+  'tasks.undoMove': z.strictObject({ ...command, moveCommandId: id }).refine(value => value.moveCommandId !== value.commandId),
 };
 export type TaskMethodName = keyof typeof taskMethodSchemas;
 export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
@@ -121,6 +137,7 @@ export interface TaskMethodResults {
   'tasks.update': z.infer<typeof taskGetResult>;
   'tasks.remove': z.infer<typeof taskRemoveResult>;
   'tasks.move': z.infer<typeof taskGetResult>;
+  'tasks.undoMove': z.infer<typeof taskGetResult>;
   /** Задача в целевом проекте. */
   'tasks.transfer': z.infer<typeof taskGetResult>;
 }

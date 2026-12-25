@@ -213,9 +213,9 @@ export function deleteTask(db: DatabaseSync, task: Task): void {
 }
 
 /** Следующий свободный `b-NNN` и постоянный ID задачи. Счётчик не ниже любого прежнего номера: это обязан обеспечить перенос. */
-export function allocateTaskNumber(db: DatabaseSync, projectId: string): { id: string; number: string } {
+export function allocateTaskNumber(db: DatabaseSync, projectId: string, id: string = randomUUID()): { id: string; number: string } {
   const seq = Number(sql(db, 'UPDATE task_projects SET task_seq = task_seq + 1 WHERE id = ? RETURNING task_seq').get(projectId)!['task_seq']);
-  const task = { id: randomUUID(), number: `b-${String(seq).padStart(3, '0')}` };
+  const task = { id, number: `b-${String(seq).padStart(3, '0')}` };
   sql(db, 'INSERT INTO task_numbers (project_id, number, task_id) VALUES (?, ?, ?)').run(projectId, task.number, task.id);
   return task;
 }

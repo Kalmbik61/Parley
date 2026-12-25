@@ -1,16 +1,19 @@
 /** Методы задач в базе (спецификация 2026-12-25, §8). Автора, поколение и право записи решает хост, а не запрос. */
+import path from 'node:path';
 import {
-  SharedStateError, TASK_HUMAN, TaskStoreError, createTask, openTaskProject, readSubmittedAt, readTask, readTaskEvents, readTaskList, readTaskMoveStates, readTaskProject,
-  readTransaction, removeTask, transferTask, updateTask, workDb,
+  SharedStateError, TASK_HUMAN, TaskStoreError, createTask, isTaskCommandDone, openTaskProject, readSubmittedAt, readTask, readTaskEvents, readTaskList, readTaskMoveStates, readTaskProject,
+  readTransaction, removeTask, transferTask, updateTask, withAttachments, workDb,
 } from '@parley/core';
-import type { TaskCommand, TaskMoveSummary, TaskResult } from '@parley/core';
+import type { NewTaskParts, TaskCommand, TaskMoveSummary, TaskResult } from '@parley/core';
 import type { ErrorCode, TaskErrorCode, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
+import { withTaskFiles } from '../backlog/task-attachments.js';
 import { CARD_READS, writesTasks } from '../backlog/task-access.js';
 import type { TasksService } from '../backlog/tasks-service.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import type { RequestInfo } from '../context.js';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
+import { requireWork } from './board-dispatch.js';
 
 /** У перенесённой из файла карточки событий в журнале ещё нет. */
 const UNTOUCHED: TaskMoveSummary = { owner: null, submitted: false, unaccepted: false, analysis: false };
@@ -53,7 +56,7 @@ function storedProject(projectId: string) {
   return project;
 }
 
-export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<BoardDispatcher, 'cardChanged' | 'moveTask'>): TaskHandlers {
+export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<BoardDispatcher, 'cardChanged' | 'createTask' | 'moveTask' | 'undoMove'>): TaskHandlers {
   const command = ({ projectId, commandId }: { projectId: string; commandId: string }): TaskCommand =>
     ({ projectId, commandId, actor: TASK_HUMAN, generation: readTaskProject(workDb(), projectId).generation });
   const card = ({ projectId, seq, task }: TaskResult): TaskMethodResults['tasks.get'] =>
@@ -106,7 +109,20 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
       ready.service.unsubscribe(projectId, ready.request.client.id);
       return { ok: true };
     },
-    'tasks.create': async ({ projectId, commandId, ...fields }) => card(await createTask(workDb(), command({ projectId, commandId }), fields)),
+    'tasks.create': async ({ projectId, commandId, attachments = [], agent, ...fields }) => {
+      const by = command({ projectId, commandId });
+      // Повтор выполненной команды отвечает прежним, даже если работу уже убрали в архив.
+      if (agent !== undefined && !isTaskCommandDone(workDb(), by)) await requireWork(readTaskProject(workDb(), projectId).path, agent);
+      const create = (parts: NewTaskParts = {}, description = fields.description): Promise<TaskResult> => {
+        const input = { ...fields, description };
+        if (agent === undefined) return createTask(workDb(), by, input, parts);
+        if (!dispatcher) throw new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
+        return dispatcher.createTask(by, input, agent, parts);
+      };
+      if (attachments.length === 0) return card(await create());
+      if (attachments.some((file) => !path.isAbsolute(file))) throw new TaskStoreError('task-invalid');
+      return card(await withTaskFiles(workDb(), by, attachments, (id, files) => create({ id, input: { attachments } }, withAttachments(fields.description ?? '', files))));
+    },
     'tasks.update': async ({ projectId, commandId, taskId, version, patch: { title, ...fields } }) => {
       const result = card(await updateTask(workDb(), command({ projectId, commandId }), { taskId, version }, { ...fields, ...(title === undefined ? {} : { title }) }));
       // Карточка могла ждать запуска: диспетчер сверяет её, как и после прежней правки.
@@ -121,6 +137,10 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
       // Переносом занят диспетчер: он останавливает запуск, рассылает письма и ставит правило колонки.
       if (!dispatcher) throw new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
       return card(await dispatcher.moveTask({ projectId, commandId, generation: readTaskProject(workDb(), projectId).generation, ...move }));
+    },
+    'tasks.undoMove': async ({ projectId, commandId, moveCommandId }) => {
+      if (!dispatcher) throw new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
+      return card(await dispatcher.undoMove({ projectId, commandId, generation: readTaskProject(workDb(), projectId).generation, moveCommandId }));
     },
     'tasks.transfer': async ({ projectId, commandId, taskId, version, toProjectId }) => card(await transferTask(workDb(), command({ projectId, commandId }),
       { taskId, version }, { projectId: toProjectId, generation: readTaskProject(workDb(), toProjectId).generation })),

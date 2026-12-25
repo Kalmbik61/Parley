@@ -33,6 +33,8 @@ export interface DispatchStore {
    * `task-conflict`; у `rule:review` второго владельца нет, запись помнит проверяемое назначение. `check` выполняется прямо
    * перед вставкой. `onMove` — старт вызвало перемещение карточки: повтор того же перемещения возвращает прежнюю запись.
    */
+  /** То же внутри чужой команды: задача, её резерв и запись появляются вместе. */
+  attach(tx: TaskCommandTx, row: NewDispatch): DispatchRow;
   enqueue(row: NewDispatch, options?: { check?: () => void; onMove?: boolean }): Promise<DispatchRow>;
   /** Завершённая запись снова ждёт старта; в базе — с новым резервом. `null` — состояние уже другое. */
   requeue(row: DispatchRow, patch: Partial<DispatchRow>): Promise<DispatchRow | null>;
@@ -271,6 +273,9 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
       const out = db.prepare(sql).get(...fields.map((f) => toParam(f, full[f]))) as unknown as { id: string };
       return get(out.id)!;
     },
+    attach(tx, row) {
+      return this.insert({ ...row, taskRunId: bindRun(tx, row) });
+    },
     async enqueue(row, { check, onMove = false } = {}) {
       const project = dbTaskProject(db, row.cardProjectPath);
       if (project === null) {
@@ -281,7 +286,7 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
       const command = commandOf(project, initiatorOf(row), onMove ? moveKey(project, row) : undefined);
       const id = await runTaskCommand(db, command, { op: 'dispatch', cardId, trigger, scheduleId: scheduleId ?? null }, (tx) => {
         check?.();
-        return this.insert({ ...row, taskRunId: bindRun(tx, row) }).id;
+        return this.attach(tx, row).id;
       });
       const saved = get(id);
       // Прежнюю запись этого перемещения уже вычистили из истории.

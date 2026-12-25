@@ -40,6 +40,7 @@ import {
   transitionSession,
   unresolvedIntents,
   updateMap,
+  taskFilesDir,
   workPaths,
 } from '@parley/core';
 import type { OwnCliAdapter, RoleCatalog, RoomPlan, WorktreeInfo } from '@parley/core';
@@ -50,7 +51,7 @@ import type { ActivityService, SessionLive } from '../activity/activity-service.
 import { createFeedService } from '../feed/feed-service.js';
 import type { HostContext } from '../context.js';
 import type { ProviderVersions } from '../providers/versions.js';
-import { inspectCopy } from '../flow/git.js';
+import { claimCopy, inspectCopy } from '../flow/git.js';
 import { createGrokSessions } from '../grok/sessions.js';
 import { createPtyManager } from '../pty/pty-manager.js';
 import type { PtyManager } from '../pty/pty-manager.js';
@@ -2047,6 +2048,8 @@ describe('worktree (план, кусок 4.2)', () => {
     const copy = (await readMap(project, work.id)).sessions[0]!.worktree!;
     expect(copy).toMatchObject({ base, branch: `parley/${work.id}/${ref.sessionId}`, createdAt: null });
     expect(await service.launch(ref, 'launch', { by: 'board' })).toBe('started');
+    // Метку ставит движок; без неё копия для него чужая.
+    await claimCopy(project, copy);
     expect(await inspectCopy(project, copy)).toEqual({ state: 'present', head: base, ownBranch: true, fromBase: true });
     await service.stop(ref);
   });
@@ -4562,7 +4565,8 @@ describe('сессия доски для агента own (задача 11.2 п�
       const ready = { reaperReady: async () => true, probesBlock: async () => null };
       const { clone, spawn, service, input } = await setup('2.1.345', { ...channel(register), ownSandbox: { adapters: { claude: STUB_ADAPTER }, gate: ready, prepare } });
       try {
-        const ref = await service.create(input);
+        const attached = path.join(taskFilesDir('t-1'), 'shot.png');
+        const ref = await service.create({ ...input, task: `${input.task}\n\n@"${attached}" @"/etc/hosts"` });
         await service.launch(ref, 'launch', { by: 'board' });
         const options = spawn.mock.calls.at(-1)![1];
         expect(options).toMatchObject({ command: '/bin/sh', args: ['-c', 'exit 0'], killGroup: true, ownSandboxRunService: 'dev.parley.own.bd-001-1' });
@@ -4572,6 +4576,8 @@ describe('сессия доски для агента own (задача 11.2 п�
         expect(call.args[0]).toBe('--no-own-sandbox');
         const workDir = workPaths(project, ref.workId).dir;
         expect(call.extraRead).toEqual(expect.arrayContaining([path.join(workDir, 'settings', `${ref.sessionId}.json`), path.join(workDir, 'mcp', `${ref.sessionId}.json`)]));
+        expect(call.extraRead).toContain(attached);
+        expect(call.extraRead).not.toContain('/etc/hosts');
         const at = (flag: string) => call.args[call.args.indexOf(flag) + 1]!;
         const settings = JSON.parse(await readFile(at('--settings'), 'utf8'));
         expect(JSON.stringify(settings)).not.toContain('"command"');

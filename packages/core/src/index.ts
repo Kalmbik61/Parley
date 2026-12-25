@@ -989,7 +989,7 @@ export type { RememberInput, RememberOptions, MemorySuggestionResult, UndoableMe
 export { formatMemoryFactBlock, MEMORY_MAX_BYTES, MEMORY_TRUNCATION_MARKER } from './work/session-layer.js';
 export type { MemoryLayerWarning, SessionLayerWarning } from './work/session-layer.js';
 
-export { capturePlanNotice, reservePlanEffects, PLAN_LETTERS_PER_HOUR, flushPlanEffects, resumablePlanLetter, summarizePlanEffects } from './work/plan-effects.js';
+export { capturePlanNotice, isSettledIntent, reservePlanEffects, PLAN_LETTERS_PER_HOUR, flushPlanBacklog, flushPlanEffects, resumablePlanLetter, summarizePlanEffects } from './work/plan-effects.js';
 export type { PlanEffect, PlanBacklogIntent } from './work/types.js';
 export type { PlanEffectsSummary, PlanReservation } from './work/plan-effects.js';
 
@@ -1251,11 +1251,12 @@ export type { FlowEffect } from './work/flow-effects.js';
 export { FLOW_ROLE_DRAFTS, FLOW_TITLE_MAX, buildFlowBrief, parseFlowSubmission } from './work/flow-brief.js';
 export type { FlowBriefInput, FlowCheckInput, FlowSubmission, FlowSubmissionInput } from './work/flow-brief.js';
 export {
-  TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, moveTask, orderTask, previewTaskMove, readTaskMoveStates,
-  releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, updateTask,
+  TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, isTaskCommandDone, moveTask, orderTask, previewTaskMove, readTaskMoveStates,
+  releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, undoTaskMove, updateTask,
 } from './work/task-commands.js';
 export { deliverTaskLetters } from './work/task-letters.js';
-export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
+export { attachedFiles, taskFilesDir, withAttachments } from './work/task-attachments.js';
+export type { NewTaskParts, TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
 export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';
 export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';
 export { cancelTaskExport, prepareTaskExport, runTaskExport, taskStoreMarker } from './work/task-export.js';

@@ -316,8 +316,11 @@ export function reservePlanEffects(
     });
   return result;
 }
+/** Намерение, которое больше не ждёт: карточка закрыта или отозвана у плана человеком. */
+export const isSettledIntent = ({ status }: PlanBacklogIntent): boolean =>
+  status === "written" || status === "withdrawn";
 /**
- * Чистка хранилища эффектов. Без `all`: отменённые эффекты старше срока по `createdAt`, записанные экспорты и намерения
+ * Чистка хранилища эффектов. Без `all`: отменённые эффекты старше срока по `createdAt`, записанные экспорты и конченые намерения
  * бэклога планов, закончившихся (`completedAt ?? cancelledAt`) раньше срока. С `all` (перед ошибкой предела): возраст не
  * важен для эффектов и экспортов; намерения планов, завершённых позже срока, остаются — `reserve` создал бы их заново.
  * План без обеих дат и строки без плана остаются.
@@ -340,7 +343,7 @@ function prune(map: WorkMap, now: number, all: boolean): void {
   });
   map.planBacklogIntents = (map.planBacklogIntents ?? []).filter((row) => {
     const ended = endedAt(row.planId, row.rev);
-    return row.status !== "written" || ended === null || !(ended < cut);
+    return !isSettledIntent(row) || ended === null || !(ended < cut);
   });
 }
 function reserve(
@@ -575,7 +578,7 @@ export function validatePlanEffects(map: WorkMap): void {
         `${value.planId}/${value.rev}/${value.backlogId}/${value.completedAt}` ||
       keys.has(value.key) ||
       !completionProof(map, value) ||
-      !["pending", "written", "conflict"].includes(value.status) ||
+      !["pending", "written", "conflict", "withdrawn"].includes(value.status) ||
       (value.expectedVersion === undefined) !==
         (value.itemFingerprint === undefined) ||
       (value.expectedVersion !== undefined &&
@@ -666,7 +669,7 @@ async function updateIntent(
         );
         if (
           !value ||
-          value.status === "written" ||
+          isSettledIntent(value) ||
           !completionProof(map, value)
         )
           throw new NoPlanChange();
@@ -706,7 +709,7 @@ async function flushPlanTasks(
   excludedKeys?: ReadonlySet<string>,
 ): Promise<PlanBacklogFlushResult> {
   const { readMap, updateMap } = await import("./store.js");
-  const { finishPlanTask } = await import("./task-commands.js");
+  const { finishPlanTask, isPlanTaskWithdrawn } = await import("./task-commands.js");
   const { TaskStoreError } = await import("./task-store.js");
   const { dbTaskProject } = await import("./task-backlog-view.js");
   const db = (await import("./db.js")).workDb();
@@ -717,7 +720,7 @@ async function flushPlanTasks(
       workId,
       (map) => {
         const intent = map.planBacklogIntents?.find((row) => row.key === key);
-        if (!intent || intent.status === "written") throw new NoPlanChange();
+        if (!intent || isSettledIntent(intent)) throw new NoPlanChange();
         const before = JSON.stringify(intent);
         mutate(map, intent);
         if (before === JSON.stringify(intent)) throw new NoPlanChange();
@@ -726,10 +729,12 @@ async function flushPlanTasks(
     ).catch((error: unknown) => {
       if (!(error instanceof NoPlanChange)) throw error;
     });
-  for (const { key, planId, rev, backlogId } of (
+  for (const { key, planId, rev, backlogId, status } of (
     await readMap(projectPath, workId)
   ).planBacklogIntents ?? []) {
-    if (excludedKeys?.has(key)) continue;
+    // Конфликт сам не повторяется, но карточка, отозванная человеком, плану уже не вернётся: такое намерение кончено.
+    const excluded = excludedKeys?.has(key) ?? false;
+    if (excluded && status !== "conflict") continue;
     try {
       await write(key, (map, intent) => {
         const project = dbTaskProject(db, shared);
@@ -739,12 +744,18 @@ async function flushPlanTasks(
           throw new TaskStoreError("task-conflict");
         // Итог появляется только с решением человека о завершении; план-чеклист завершается без него.
         const accepted = plan.completionSummary !== null;
-        finishPlanTask(db, project, { projectPath, workId, plan }, backlogId, accepted);
-        intent.status = "written";
+        const held = { projectPath, workId, plan };
+        if (isPlanTaskWithdrawn(db, project, held, backlogId)) intent.status = "withdrawn";
+        else if (excluded) throw new NoPlanChange();
+        else {
+          finishPlanTask(db, project, held, backlogId, accepted);
+          intent.status = "written";
+        }
         delete intent.code;
       });
-      result.written.push(key);
+      if (!excluded) result.written.push(key);
     } catch (error) {
+      if (excluded) continue;
       const conflict =
         error instanceof TaskStoreError &&
         ["task-conflict", "task-not-found"].includes(error.code);
@@ -785,7 +796,7 @@ export async function flushPlanBacklog(
   const initial = await io.readMap(projectPath, workId);
   const result: PlanBacklogFlushResult = { written: [], failed: [] };
   for (const captured of initial.planBacklogIntents?.filter(
-    (row) => row.status !== "written" && !options.excludedKeys?.has(row.key),
+    (row) => !isSettledIntent(row) && !options.excludedKeys?.has(row.key),
   ) ?? []) {
     let conflict = false;
     let value = captured;
@@ -965,7 +976,7 @@ export function summarizePlanEffects(map: WorkMap): PlanEffectsSummary {
       (row) => row.status === "pending",
     ).length,
     pendingBacklog: (map.planBacklogIntents ?? []).filter(
-      (row) => row.status !== "written",
+      (row) => !isSettledIntent(row),
     ).length,
     conflictCount: conflicts.length,
     conflicts: conflicts.slice(0, 100).map((row) => ({
