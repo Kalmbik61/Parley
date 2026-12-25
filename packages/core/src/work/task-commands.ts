@@ -4,6 +4,7 @@
  * после возврата. Смену колонки человеком добавит 5.3г.4.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { validateBacklogInput } from './backlog.js';
 import { ALIVE_STATES } from './board-dispatch.js';
@@ -55,6 +56,8 @@ export interface TaskCommandTx {
   event(event: Omit<TaskEventInput, 'projectId' | 'commandId' | 'commandIndex' | 'actor' | 'at'> & { projectId?: string }): number;
   deliver(delivery: TaskDelivery): void;
 }
+/** Тело команды. Обещание запрещено: транзакция закрывается, как только тело вернулось. */
+export type TaskCommandBody<T> = ((tx: TaskCommandTx) => T) & (T extends PromiseLike<unknown> ? never : unknown);
 
 const conflict = (): TaskStoreError => new TaskStoreError('task-conflict');
 const invalid = (): TaskStoreError => new TaskStoreError('task-invalid');
@@ -67,13 +70,21 @@ const fingerprint = (input: unknown): string => createHash('sha256').update(JSON
 function requireWritable(project: TaskProject, generation: number): void {
   if (project.mode !== 'db') throw new TaskStoreError('task-project-files', project.path);
   if (project.generation !== generation) throw conflict();
+  // Папка исчезла: карточки проекта можно только читать.
+  let available: boolean;
+  try {
+    available = statSync(project.path).isDirectory();
+  } catch {
+    available = false;
+  }
+  if (!available) throw new TaskStoreError('task-project-unavailable', project.path);
 }
 
 /**
  * Выполняет команду один раз. Повтор ключа тем же автором с тем же вводом возвращает прежний ответ, даже если версии или
- * поколение уже ушли вперёд; другой ввод — конфликт. Исключение тела откатывает всё. `body` синхронное.
+ * поколение уже ушли вперёд; другой ввод — конфликт. Исключение тела откатывает всё. После возврата тела `tx` закрыт.
  */
-export function runTaskCommand<T>(db: DatabaseSync, command: TaskCommand, input: object, body: (tx: TaskCommandTx) => T): Promise<T> {
+export function runTaskCommand<T>(db: DatabaseSync, command: TaskCommand, input: object, body: TaskCommandBody<T>): Promise<T> {
   const { projectId, commandId, actor } = command;
   return writeLocked(db, () => {
     const project = readTaskProject(db, projectId);
@@ -89,14 +100,28 @@ export function runTaskCommand<T>(db: DatabaseSync, command: TaskCommand, input:
     const id = randomUUID();
     const at = new Date().toISOString();
     let commandIndex = 0;
+    let open = true;
+    const requireOpen = (): void => {
+      if (!open) throw new Error('The task command has already finished');
+    };
     const result = body({
       project, at,
-      event: (event) => appendTaskEvent(db, { projectId, ...event, commandId: id, commandIndex: commandIndex++, actor, at }),
+      event: (event) => {
+        requireOpen();
+        return appendTaskEvent(db, { projectId, ...event, commandId: id, commandIndex: commandIndex++, actor, at });
+      },
       deliver: ({ key, target, payload }) => {
+        requireOpen();
         sql(db, 'INSERT INTO task_outbox (project_id, effect_key, command_id, target, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
           .run(projectId, key, id, target, JSON.stringify(payload), at);
       },
     });
+    open = false;
+    if (typeof (result as { then?: unknown } | null | undefined)?.then === 'function') {
+      // Продолжение тела упрётся в закрытый `tx`; его отказ уже никто не ждёт.
+      void Promise.resolve(result).catch(() => undefined);
+      throw new Error('A task command body must be synchronous');
+    }
     sql(db, 'INSERT INTO task_commands (id, project_id, caller, command_id, fingerprint, result_json, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(id, projectId, actor, commandId, print, JSON.stringify(result), at);
     return result;
@@ -104,8 +129,12 @@ export function runTaskCommand<T>(db: DatabaseSync, command: TaskCommand, input:
 }
 
 /** Карточками напрямую управляет только человек; у агентов свои команды: предложить, взять, сдать. */
-async function humanCommand<T>(db: DatabaseSync, command: TaskCommand, input: object, body: (tx: TaskCommandTx) => T): Promise<T> {
+function requireHuman(command: TaskCommand): void {
   if (command.actor !== TASK_HUMAN) throw new TaskStoreError('task-forbidden');
+}
+
+async function humanCommand<T>(db: DatabaseSync, command: TaskCommand, input: object, body: TaskCommandBody<T>): Promise<T> {
+  requireHuman(command);
   return runTaskCommand(db, command, input, body);
 }
 
@@ -234,6 +263,7 @@ async function freeCardCheck(db: DatabaseSync, command: TaskCommand, change: Tas
 }
 
 export async function removeTask(db: DatabaseSync, command: TaskCommand, change: TaskChange): Promise<{ projectId: string; seq: number }> {
+  requireHuman(command);
   const requireFree = await freeCardCheck(db, command, change);
   const { taskId, version } = change;
   return humanCommand(db, command, { op: 'remove', taskId, version }, (tx) => {
@@ -249,10 +279,11 @@ export async function removeTask(db: DatabaseSync, command: TaskCommand, change:
 /**
  * Переносит свободную открытую карточку в другой переведённый проект одной транзакцией. В цели у неё новые ID и номер, в
  * источнике номер остаётся занятым и ссылается на неё, а история не переезжает. Раздел, Workspace, цель и цикл
- * принадлежат прежнему проекту и не переносятся. Возвращает карточку цели.
+ * принадлежат прежнему проекту и не переносятся: их прежние значения остаются в событии источника. Возвращает карточку цели.
  */
 export async function transferTask(db: DatabaseSync, command: TaskCommand, change: TaskChange,
   target: { projectId: string; generation: number }): Promise<TaskResult> {
+  requireHuman(command);
   if (target.projectId === command.projectId) throw invalid();
   const requireFree = await freeCardCheck(db, command, change);
   const { taskId, version } = change;
@@ -265,6 +296,7 @@ export async function transferTask(db: DatabaseSync, command: TaskCommand, chang
 
     const { id, number } = allocateTaskNumber(db, to.id);
     const { title, description, author, priority, dueDate, column, lastWorkAt, createdAt } = source;
+    const { section, workId, goalId, cycleId, cycleEnteredAt } = source;
     const task: Task = {
       ...newTask({ id, number, projectId: to.id, title, description, author, priority, dueDate, position: topPosition(db, to.id, column, id), now: tx.at }),
       column, lastWorkAt, createdAt,
@@ -281,7 +313,7 @@ export async function transferTask(db: DatabaseSync, command: TaskCommand, chang
     bumpColumnOrder(db, source.projectId, column);
     tx.event({
       kind: 'removed', taskId, fromColumn: column,
-      data: { number: source.number, title, to: { projectId: to.id, taskId: id, number } },
+      data: { number: source.number, title, before: { section, workId, goalId, cycleId, cycleEnteredAt }, to: { projectId: to.id, taskId: id, number } },
     });
     return { projectId: to.id, seq, task };
   });
