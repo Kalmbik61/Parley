@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
-  SharedStateError, TASK_SYSTEM, TaskStoreError, boardMove, boardTake, isRoomArchived, isRoomClosed, openTaskProject, readBacklog, readMap,
-  readOpenRun, readTaskByNumber, releaseTask, sharedProjectPaths, takeTask, workDb, workVersion,
+  SharedStateError, TASK_SYSTEM, TaskStoreError, boardMove, boardTake, dbTaskProject, isRoomArchived, isRoomClosed, openTaskProject, readBacklog,
+  readBoardItems, readMap, readOpenRun, readTaskBacklog, readTaskByNumber, releaseTask, sharedProjectPaths, takeTask, workDb, workVersion,
 } from '@parley/core';
-import type { SharedDiagnostic, TaskCommand, TaskProject } from '@parley/core';
+import type { BoardItem, SharedDiagnostic, TaskCommand, TaskProject } from '@parley/core';
 import { hostText } from '../host-text.js';
 import { HostError } from '../errors.js';
 
@@ -19,6 +19,8 @@ export type TakeCardInput = {
   index?: number | undefined;
   version?: string | undefined;
   target: TakeTarget;
+  /** Резерв диспетчера, под который создана цель: карточку в очереди берёт только он (проект в базе). */
+  queuedRunId?: string | undefined;
   /** Кто берёт карточку — для журнала задач. */
   actor?: string | undefined;
 };
@@ -33,6 +35,12 @@ export async function knownMap(projectPath: string, workId: string) {
   return { map, project: projectPath, revision: `${workId}:${version}` };
 }
 
+/** Карточки проекта по его общей папке: из базы, если проект переведён, иначе из файла. */
+export async function readProjectCards(projectPath: string): Promise<BoardItem[]> {
+  const inDb = dbTaskProject(workDb(), projectPath);
+  return inDb ? readTaskBacklog(workDb(), inDb.id).items : (await readBoardItems(projectPath)).items;
+}
+
 const commandOf = (project: TaskProject, actor: string): TaskCommand =>
   ({ projectId: project.id, commandId: randomUUID(), actor, generation: project.generation });
 
@@ -43,7 +51,7 @@ async function takeStoredCard(project: TaskProject, input: TakeCardInput): Promi
   const task = readTaskByNumber(workDb(), project.id, input.id);
   if (!task) throw new HostError('not_found', hostText('backlogItemGone'));
   try {
-    await takeTask(workDb(), commandOf(project, input.actor ?? TASK_SYSTEM), task.id, input.target);
+    await takeTask(workDb(), commandOf(project, input.actor ?? TASK_SYSTEM), task.id, input.target, input.queuedRunId);
   } catch (error) {
     if (error instanceof TaskStoreError && error.code === 'task-not-found') throw new HostError('not_found', hostText('backlogItemGone'));
     // Диспетчер и окно узнают потерянную карточку по прежнему коду.
