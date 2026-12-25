@@ -175,7 +175,7 @@ import { createAgentRunReady } from './parley-agents/run-ready.js';
 import { scheduledSessionProblem } from './parley-agents/scheduled-session.js';
 import { createAgentRuns, createRunJournal, type RunJournal } from './parley-agents/runs.js';
 import type { AgentRuns } from './parley-agents/runs.js';
-import { AGENT_RUN_TASK_MAX, agentRunTaskHasNul, dispatchAgentCard, scheduleNotice } from './methods/parley-agents.js';
+import { AGENT_RUN_TASK_MAX, agentRunTaskHasNul, dispatchAgentCard, scheduleNotice, watchAgentProposals } from './methods/parley-agents.js';
 import { createBoardDispatcher, type BoardDispatcher } from './board/dispatcher.js';
 import { createDispatchStore } from './board/dispatch-store.js';
 import { lastLetterFrom, wireSigns } from './board/signs.js';
@@ -1326,6 +1326,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     requestSleep: (ref, reason) => autoSleepService.requestSleep(ref, reason),
   });
   handle.context.onShutdown(() => swarmsService.stop());
+  const unwatchProposals = watchAgentProposals(resolvedHome, () => handle.context.broadcast('agents.changed', { what: 'agents' }));
+  handle.context.onShutdown(async () => unwatchProposals());
   // После остановки сессий: их `SessionEnd` ещё доходят до ленты и получают ответ. Потом всем
   // висящим хукам — `{}`, и приёмник закрывается.
   // Идущий запуск агента отменяется, пока сервер хуков и его маршрут запуска ещё открыты.

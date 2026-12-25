@@ -82,6 +82,8 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
     return subscribeRunSessionChanges(bridge, () => setActivityRefresh(value => value + 1));
   }, [bridge, listOnScreen, section, showActivity]);
   const refresh = (): void => { void load(bridge); if (showProposals) void loadProposals(bridge); if (!showActivity && showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); };
+  // Открытая вкладка перечитывает предложения: событие могли пропустить.
+  useEffect(() => { if (showProposals) void loadProposals(bridge); }, [bridge, showProposals]);
   useEffect(() => {
     if (!listOnScreen) return;
     window.addEventListener('focus', refresh);

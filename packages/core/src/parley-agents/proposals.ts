@@ -35,6 +35,8 @@ export interface AgentProposal {
   version?: number;
   /** Человек вернул с замечанием; снимается новой версией. */
   returned?: { note: string; at: string };
+  /** Stem файла, который Accept уже начал писать: повтор после обрыва продолжает с него, а не создаёт второго агента. */
+  written?: string;
 }
 
 export type ProposeResult =
@@ -61,7 +63,8 @@ function isProposal(value: unknown): value is AgentProposal {
     && (row.mode === undefined || (AGENT_MODES as readonly unknown[]).includes(row.mode))
     && (row.schedule === undefined || isSchedule(row.schedule))
     && (row.version === undefined || Number.isInteger(row.version))
-    && (row.returned === undefined || isReturned(row.returned));
+    && (row.returned === undefined || isReturned(row.returned))
+    && (row.written === undefined || isString(row.written));
 }
 function isSchedule(value: unknown): value is ProposedSchedule {
   if (value === null || typeof value !== 'object') return false;
@@ -114,7 +117,7 @@ function serial<T>(job: () => Promise<T>): Promise<T> {
   return run;
 }
 
-export function proposeAgent(input: Omit<AgentProposal, 'id' | 'createdAt' | 'version' | 'returned'>, home?: string): Promise<ProposeResult> {
+export function proposeAgent(input: Omit<AgentProposal, 'id' | 'createdAt' | 'version' | 'returned' | 'written'>, home?: string): Promise<ProposeResult> {
   return serial(async () => {
     if ((await readParleyAgent(input.stem, home)) !== null) return { status: 'exists' };
     const store = await readStore(home);
@@ -158,5 +161,17 @@ export function returnAgentProposal(id: string, note: string, home?: string): Pr
     const next = { ...found, returned: { note, at: new Date().toISOString() } };
     await writeStore({ ...store, proposals: store.proposals.map(row => (row === found ? next : row)) }, home);
     return next;
+  });
+}
+
+/** Помнит (или забывает) файл агента, который пишет Accept. */
+export function markAgentProposal(id: string, written: string | undefined, home?: string): Promise<void> {
+  return serial(async () => {
+    const store = await readStore(home);
+    await writeStore({ ...store, proposals: store.proposals.map((row) => {
+      if (row.id !== id) return row;
+      const { written: _previous, ...rest } = row;
+      return written === undefined ? rest : { ...rest, written };
+    }) }, home);
   });
 }
