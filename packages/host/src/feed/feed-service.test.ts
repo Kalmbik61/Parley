@@ -2914,6 +2914,16 @@ describe('лента Codex', () => {
     expect(snapshot.items.map((entry) => entry.kind)).toEqual(['prompt', 'tool', 'turn']);
   });
 
+  it('openTurn дочитывает журнал при закрытом чате; конец хода — null', async () => {
+    await writeRollout(file, [meta('th-main'), started(1), userMessage(2, 'um1', 'first'), complete(3)]);
+    start();
+    expect(await service.openTurn(REF)).toBeNull();
+    await appendRollout(file, [started(4), userMessage(5, 'um2', 'second')]);
+    expect(await service.openTurn(REF)).toMatchObject({ startedAt: stamp(4), items: [{}, {}, { kind: 'prompt', text: 'second' }] });
+    await appendRollout(file, [complete(6)]);
+    expect(await service.openTurn(REF)).toBeNull();
+  });
+
   it('дописанные строки приходят дельтой по изменению журналов', async () => {
     await writeRollout(file, [meta('th-main'), started(1)]);
     start();

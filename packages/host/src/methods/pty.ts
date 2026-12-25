@@ -12,6 +12,7 @@ import { hostText } from '../host-text.js';
 import { refKey } from '@parley/protocol';
 import type { SendResult, SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
+import type { HumanRequests } from '../agent/human-request.js';
 import type { Client } from '../client.js';
 import type { Handler, NotificationHandler } from '../context.js';
 import { HostError } from '../errors.js';
@@ -37,6 +38,8 @@ export interface PtyMethodDeps {
   /** Must authenticate the local owner and append to the same journal before delivery. */
   guestSend?: Handler<'pty.send'>;
   kimiAllowRaw?: (ref: SessionRef, data: string) => boolean;
+  /** «Кто попросил»: сообщение местного окна (не телефона, моста или гостя) может подтвердить ход. */
+  humanRequests?: Pick<HumanRequests, 'sending'>;
 }
 
 export interface PtyHandlers {
@@ -192,7 +195,13 @@ export function createPtyHandlers(deps: PtyMethodDeps): PtyHandlers {
         }
         return deps.guestSend(params, request);
       }
-      const result = await send(params, request.host.log);
+      const unsent = params.submit && request.client.role === undefined ? deps.humanRequests?.sending(params.ref, params.text) : undefined;
+      let result: SendResult | undefined;
+      try {
+        result = await send(params, request.host.log);
+      } finally {
+        if (result?.submitted !== true) unsent?.();
+      }
       // Метка для журнала задержек `feed.firstDelta`: ставится, только когда Enter дошёл; отказ и вставка без Enter агента не будят.
       if (result.submitted) deps.feed?.markSent(params.ref);
       return result;

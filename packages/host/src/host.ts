@@ -7,6 +7,7 @@ import { AGENT_RECIPES_PATH, createRecipeEndpoint } from './agent/recipe-endpoin
 import { createRecipeStarter } from './recipes/start-recipe.js';
 import { AGENT_SWARMS_PATH, createSwarmEndpoint } from './agent/swarm-endpoint.js';
 import { AGENT_ATTEMPTS_PATH, createAttemptsEndpoint } from './agent/attempts-endpoint.js';
+import { createHumanRequests } from './agent/human-request.js';
 import { hostToolContext, mapChangeSignal, turnBoundarySource } from './agent/tool-context.js';
 import { isRestrictedSessionRef, refuseOwnSessions } from './agent/own-guard.js';
 import type { IncomingMessage } from 'node:http';
@@ -61,6 +62,7 @@ import {
   sessionMcpExtraToolNames,
   providerReadinessError,
   recipeToolHidden,
+  parseTaskNotification,
   readHostLock,
   readBoardItems,
   readMap,
@@ -718,6 +720,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     turnInterrupted: (ref, prompt, returned) => guestConversation.interrupted(ref, prompt, returned),
     grokDecide: (ref, cardId, decision) => grokJournal.decide(ref, cardId, decision),
   });
+  const humanRequests = createHumanRequests({ activity: activityService, feed: feedService });
   // Канал агента к браузеру окна (спека браузера 2026-10-07, 3.7): путь `/agent/browser` на сервере хуков и свой
   // реестр токенов — у всех провайдеров. Операцию исполняет окно с возможностью `browser-agent`.
   const browserEndpoint = createBrowserEndpoint({
@@ -974,6 +977,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       if (guestRun && !isTrustedGuest(request.ref)) return throughGuest(() => feedService.onHook(request));
       void qwenBinding.onHook(request);
       readyJournal.onHook(request.ref);
+      // Конец фоновой задачи Claude Code приходит посреди хода человека промптом, которого лента не показывает.
+      if (request.body.hook_event_name === 'UserPromptSubmit' && parseTaskNotification(String(request.body.prompt ?? '')) !== null) {
+        humanRequests.foreign(request.ref);
+      }
       try {
         compactionService?.onHook(request.ref, request.body);
       } catch (error) {
@@ -2108,6 +2115,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     isGuest,
     guestSend,
     kimiAllowRaw: kimiNative.allowRaw,
+    humanRequests,
     assistant: assistantService,
     assistantRequests,
     voiceTelemetry,

@@ -1,0 +1,202 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  applyCodexRecords, applyHookEvent, applyOpencodeMessages, applyQwenRecords, closeFeedTurn, emptyCodexCursor, emptyFeedState,
+  emptyOpencodeCursor, emptyQwenCursor, type FeedState,
+} from '@parley/core';
+import type { SessionRef } from '@parley/protocol';
+import { grokPrompt, newGrokJournalFold } from '../feed/grok-feed.js';
+import { createHumanRequests, type HumanRequests } from './human-request.js';
+
+const REF: SessionRef = { projectPath: '/tmp/project', workId: 'w-01', sessionId: 's-01' };
+const POINTER = 'New messages (2) in r-01 "Lab". Call check_inbox.';
+const iso = (at: number): string => new Date(at).toISOString();
+
+interface Vendor {
+  /** Промпт в ленте вендора: первый в покое начинает ход, посреди хода — вдогонку. */
+  prompt(state: FeedState, text: string, at: number): FeedState;
+  end(state: FeedState, at: number): FeedState;
+}
+
+const stop = (state: FeedState, at: number): FeedState => closeFeedTurn(state, iso(at)).state;
+const claude: Vendor = {
+  prompt: (state, text, at) => applyHookEvent(state, { hook_event_name: 'UserPromptSubmit', prompt: text }, iso(at)).state,
+  end: (state, at) => applyHookEvent(state, { hook_event_name: 'Stop' }, iso(at)).state,
+};
+const codexEvent = (state: FeedState, at: number, payload: Record<string, unknown>): FeedState =>
+  applyCodexRecords(state, [{ ordinal: null, at: iso(at), type: 'event_msg', payload }], emptyCodexCursor()).update.state;
+const VENDORS: Record<string, Vendor> = {
+  claude: {
+    ...claude,
+    // Так Claude Code 2.1.358 передаёт вставку; одна строка приходит как есть.
+    prompt: (state, text, at) => claude.prompt(state, text.includes('\n')
+      ? `\n\n<pasted_content id="7f0c">\n${text}\n</pasted_content id="7f0c">\n` : text, at),
+  },
+  codex: {
+    prompt: (state, text, at) => codexEvent(state.turnStartedAt === null ? codexEvent(state, at, { type: 'task_started' }) : state, at,
+      { type: 'item_completed', started_at_ms: at, item: { type: 'UserMessage', id: `u${at}`,
+        content: [{ type: 'text', text: /^[/!$]/.test(text) ? `- ${text}` : text }] } }),
+    end: (state, at) => codexEvent(state, at, { type: 'task_complete' }),
+  },
+  qwen: {
+    prompt: (state, text, at) => applyQwenRecords(state, [{ uuid: `u${at}`, at: iso(at), type: 'user', provenance: 'real_user', subtype: null,
+      parts: [{ text: text.replace(/\t/g, '  ') }], usageMetadata: null, toolCallResult: null }], emptyQwenCursor()).update.state,
+    end: stop,
+  },
+  opencode: {
+    prompt: (state, text, at) => applyOpencodeMessages(state, [{ id: `m${at}`, type: 'user', time: { created: at }, text }],
+      emptyOpencodeCursor()).update.state,
+    end: stop,
+  },
+  // Как `nativeKimiEvent` ленты: промпт в покое открывает ход, посреди хода встаёт рядом.
+  kimi: {
+    prompt: (state, text, at) => ({ ...state, turnStartedAt: state.turnStartedAt ?? iso(at),
+      items: [...state.items, { kind: 'prompt', id: `prompt:${at}`, at: iso(at), text, images: 0 }] }),
+    end: stop,
+  },
+  grok: { prompt: (state, text, at) => grokPrompt(state, newGrokJournalFold('g').run, text, iso(at)).state, end: stop },
+};
+
+describe.each(Object.entries(VENDORS))('кто начал ход: %s', (_name, vendor) => {
+  let time = 0;
+  let state: FeedState;
+  let live: { activity: string; heldByBackground: boolean } | undefined;
+  let requests: HumanRequests;
+  /** Промпт доходит через 200 мс после отправки. */
+  const arrives = (text: string): void => { time += 200; state = vendor.prompt(state, text, time); live = { activity: 'working', heldByBackground: false }; };
+  const ends = (): void => { time += 200; state = vendor.end(state, time); live = { activity: 'idle', heldByBackground: false }; };
+  const human = (text: string): void => { time += 5000; requests.sending(REF, text); arrives(text); };
+  const host = (text: string): void => { time += 5000; arrives(text); };
+  const current = async (): Promise<string | null> => (await requests.current(REF))?.text ?? null;
+
+  beforeEach(() => {
+    time = Date.UTC(2030, 0, 1);
+    state = emptyFeedState();
+    live = { activity: 'idle', heldByBackground: false };
+    requests = createHumanRequests({
+      activity: { get: () => (live === undefined ? undefined : { activity: live }) as never },
+      feed: { openTurn: async () => (state.turnStartedAt === null ? null : { startedAt: state.turnStartedAt, items: state.items }) },
+      now: () => time,
+    });
+  });
+
+  it('сообщение окна подтверждает ход до его конца, указатель — никогда', async () => {
+    human('Create an agent');
+    expect(await requests.current(REF)).toEqual({ text: 'Create an agent', at: iso(time - 200) });
+    ends();
+    expect(await current()).toBeNull();
+    host(POINTER);
+    expect(await current()).toBeNull();
+    ends();
+    human('Create another one');
+    expect(await current()).toBe('Create another one');
+  });
+
+  it('до начала хода и после отмены отправки подтверждения нет', async () => {
+    const cancel = requests.sending(REF, 'Create an agent');
+    expect(await current()).toBeNull();
+    cancel();
+    arrives('Create an agent');
+    expect(await current()).toBeNull();
+  });
+
+  it('вставка из нескольких строк подтверждается, другой текст — нет', async () => {
+    human('Create an agent:\r\n\n  `name`\tlab\x07 ');
+    expect(await current()).not.toBeNull();
+    ends();
+    time += 5000;
+    requests.sending(REF, 'Delete agent a');
+    arrives('Delete agent b');
+    expect(await current()).toBeNull();
+  });
+
+  it('текст с `/`, `!` или `$` в начале подтверждается', async () => {
+    human('$HOME agent: create it');
+    expect(await current()).toBe('$HOME agent: create it');
+  });
+
+  it('указатель посреди хода человека снимает подтверждение, дополнение человека его не возвращает', async () => {
+    human('Create an agent');
+    arrives(POINTER);
+    expect(await current()).toBeNull();
+    human('Go on');
+    expect(await current()).toBeNull();
+  });
+
+  it('сообщение вдогонку оставляет подтверждённый ход подтверждённым, но следующего хода не подтверждает', async () => {
+    human('Create an agent');
+    human('And pause the schedule');
+    expect(await current()).toBe('And pause the schedule');
+    time += 100;
+    requests.sending(REF, 'One more thing');
+    ends();
+    arrives('One more thing');
+    expect(await current()).toBeNull();
+  });
+
+  it('сообщение занятому агенту не делает чужой ход просьбой человека', async () => {
+    host(POINTER);
+    human('Create an agent');
+    expect(await current()).toBeNull();
+  });
+
+  it('чужое письмо снимает подтверждение до конца хода, даже если пришло во время проверки', async () => {
+    human('Create an agent');
+    const checking = current();
+    requests.foreign(REF);
+    expect(await checking).toBeNull();
+    human('Go on');
+    expect(await current()).toBeNull();
+    ends();
+    human('Create an agent');
+    expect(await current()).toBe('Create an agent');
+  });
+
+  it('тот же текст позже — уже не отправка окна', async () => {
+    human('Check the deploy');
+    ends();
+    host('Check the deploy');
+    expect(await current()).toBeNull();
+    ends();
+    time += 5000;
+    requests.sending(REF, 'Check the logs');
+    time += 31_000;
+    arrives('Check the logs');
+    expect(await current()).toBeNull();
+  });
+
+  it('состояние агента неизвестно или он ждёт ответа — подтверждения нет', async () => {
+    for (const unknown of [undefined, { activity: 'blocked', heldByBackground: false }]) {
+      live = unknown;
+      human('Create an agent');
+      expect(await current()).toBeNull();
+      ends();
+    }
+  });
+
+  it('фоновые субагенты не мешают: сам ход уже окончен', async () => {
+    live = { activity: 'working', heldByBackground: true };
+    human('Create an agent');
+    expect(await current()).toBe('Create an agent');
+  });
+});
+
+describe('кто начал ход: сбои', () => {
+  const idle = { get: () => ({ activity: { activity: 'idle', heldByBackground: false } }) as never };
+
+  it('журнал не прочитан — подтверждения нет', async () => {
+    const requests = createHumanRequests({ activity: idle, feed: { openTurn: async () => { throw new Error('unreadable'); } } });
+    requests.sending(REF, 'Create an agent');
+    expect(await requests.current(REF)).toBeNull();
+  });
+
+  it('ход, начатый концом фоновой задачи Claude Code, не подтверждён прежней просьбой', async () => {
+    const at = Date.now();
+    let state = claude.prompt(emptyFeedState(), 'Create an agent', at);
+    const requests = createHumanRequests({ activity: idle, now: () => at,
+      feed: { openTurn: async () => ({ startedAt: state.turnStartedAt!, items: state.items }) } });
+    requests.sending(REF, 'Create an agent');
+    expect(await requests.current(REF)).not.toBeNull();
+    state = claude.prompt(claude.end(state, at + 10), '<task-notification><task-id>t1</task-id><status>completed</status></task-notification>', at + 20);
+    expect(await requests.current(REF)).toBeNull();
+  });
+});
