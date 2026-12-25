@@ -48,6 +48,8 @@ export interface FlowLaunch {
   /** Полный текст задания. */
   brief: string;
   input?: FlowAttemptInput | undefined;
+  /** Этап ведёт запасной: почему не выбранный агент. */
+  instead?: string | undefined;
 }
 /** Что узнал хост о попытке; отсутствующее остаётся прежним. */
 export interface FlowAttemptFacts {
@@ -438,7 +440,15 @@ export async function beginFlowStage(db: DatabaseSync, command: TaskCommand, at:
     const step = stepOf(db, run);
     const plan = run.stages.find((one) => one.stage === stage);
     if (step?.kind !== 'stage' || step.stage !== stage || run.headSha !== headSha || !plan) throw conflict();
-    if (launch.agent !== plan.agent && (plan.namedByHuman || !plan.spares.includes(launch.agent))) throw conflict();
+    if (launch.agent !== plan.agent) {
+      if (plan.namedByHuman || !plan.spares.includes(launch.agent)) throw conflict();
+      // Замену человек видит там же, где причину выбора.
+      const swap = `Round ${run.round}: ${launch.agent} instead of ${plan.agent}. ${launch.instead ?? ''}`.trimEnd();
+      if (!plan.why.includes(swap)) {
+        const stages = run.stages.map((one) => (one === plan ? { ...one, why: [one.why, swap].filter(Boolean).join('\n') } : one));
+        sql(db, 'UPDATE task_runs SET stages_json = ? WHERE id = ?').run(JSON.stringify(stages), runId);
+      }
+    }
     const attempt = addAttempt(db, tx, readTask(db, run.projectId, run.taskId)!, run, stage, launch, headSha);
     return { projectId: tx.project.id, seq: note(tx, { taskId: run.taskId, run, attemptId: attempt.id }, 'stage', { stage }), attempt };
   });
