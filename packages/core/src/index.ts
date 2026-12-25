@@ -1227,6 +1227,14 @@ export type {
   FlowProposalState, FlowQuestion, FlowResult, FlowReviewOutput, FlowRun, FlowStage, FlowStagePlan, FlowVerdict, FlowWaitReason,
 } from './work/flow-store.js';
 export {
+  FLOW_FAIL_LIMIT, FLOW_REWORK_LIMIT, FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition,
+  flowRunTransition, flowStuck, nextFlowLaunch, nextFlowStep,
+} from './work/flow-rules.js';
+export type {
+  FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowQueueItem, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,
+  FlowStep, FlowStepInput, FlowStuck,
+} from './work/flow-rules.js';
+export {
   TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, orderTask, releaseTask, removeTask, reserveTaskRun, runTaskCommand, takeTask, transferTask, updateTask,
 } from './work/task-commands.js';
 export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskOwner, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
