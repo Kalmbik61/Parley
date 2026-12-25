@@ -534,6 +534,12 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(rowTwo).toContainText('Looks for outdated dependencies.');
     await snapBoth(electronApp, window, 'proposal');
 
+    // Предложение из другого процесса доходит в открытое окно без переключения фокуса.
+    const late = await proposeAgent({ stem: 'late-helper', name: 'Late helper', description: 'Arrives while the tab is open.', tools: [], instructions: 'Help.', why: 'Seen often.', by: null }, home);
+    await expect(block.locator('[data-proposal]')).toHaveCount(3, { timeout: 20_000 });
+    await call(window, 'agents.dismissProposal', { id: (late as { id: string }).id });
+    await expect(block.locator('[data-proposal]')).toHaveCount(2, { timeout: 20_000 });
+
     // ── 2. «Decline» на первой карточке (предложение не из сессии: возвращать некому) ──────────────────────────────────────────────────────────────────────────
     await rowOne.getByRole('button', { name: 'Decline', exact: true }).click();
     await expect(block.locator('[data-proposal]').filter({ hasText: 'Release notes' })).toHaveCount(0, { timeout: 20_000 });

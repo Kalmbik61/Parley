@@ -175,7 +175,7 @@ export function AgentCard({ agent, providerId, scheduleLines, activityState, tim
               {S.parleyAgents.card.schedule}
             </Button>
           )}
-          <span className="flex-1" />
+          <div className="ml-auto flex items-center gap-1">
           <Button type="button" size="sm" variant="ghost" className="px-2" aria-label={`${S.parleyAgents.menu.edit}: ${agent.name}`}
             title={S.parleyAgents.menu.edit} disabled={locked} onClick={onEdit}>
             <SlidersHorizontal aria-hidden size={16} />
@@ -206,6 +206,7 @@ export function AgentCard({ agent, providerId, scheduleLines, activityState, tim
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+          </div>
         </div>
       )}
     </article>

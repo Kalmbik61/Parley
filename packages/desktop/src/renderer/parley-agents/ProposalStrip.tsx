@@ -7,12 +7,12 @@ import { useRef, useState } from 'react';
 import type { AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
-import { useProvidersStore } from '../store/providers.js';
 import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { Textarea } from '../ui/textarea.js';
 import { BLOCK, BLOCK_HEADING } from './block-style.js';
+import { AgentProviderWords } from './AgentProvider.js';
 import { AgentAvatar } from './AgentAvatar.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { hostSentence } from './run-text.js';
@@ -55,7 +55,6 @@ function ProposalCard({ bridge, proposal, onEdit }: { bridge: ParleyBridge; prop
   const [returning, setReturning] = useState(false);
   const [note, setNote] = useState('');
   const [fullAccess, setFullAccess] = useState(false);
-  const providers = useProvidersStore(s => s.providers);
   const { by } = proposal;
   // Работа автора: по ней пишется письмо и видно, открыта ли его сессия.
   const authorWork = useWorksStore(s => s.entries.find(row => row.map.work.id === by?.workId && row.map.sessions.some(session => session.id === by.sessionId)));
@@ -99,8 +98,6 @@ function ProposalCard({ bridge, proposal, onEdit }: { bridge: ParleyBridge; prop
     void useParleyAgentsStore.getState().loadProposals(bridge);
   }, P.returnFailed);
 
-  const provider = providers.find(row => row.id === proposal.provider)?.label ?? proposal.provider;
-  const runsOn = [provider, proposal.model].filter(Boolean).join(' · ');
   return (
     <li className="flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-3 text-sm" data-proposal={proposal.id}>
       <div className="flex min-w-0 items-center gap-2">
@@ -114,7 +111,7 @@ function ProposalCard({ bridge, proposal, onEdit }: { bridge: ParleyBridge; prop
       </div>
       <p className="min-w-0 break-words">{proposal.description} <span className="text-muted-foreground">{P.why(proposal.why)}</span></p>
       <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        {runsOn !== '' && <span>{runsOn}</span>}
+        {(proposal.provider !== undefined || proposal.model !== undefined) && <AgentProviderWords provider={proposal.provider} model={proposal.model} />}
         <span>{S.parleyAgents.modes[proposal.mode ?? 'reads']}</span>
         <ProposalSchedule proposal={proposal} />
       </div>

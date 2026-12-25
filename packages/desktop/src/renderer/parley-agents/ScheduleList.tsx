@@ -294,7 +294,7 @@ export function ScheduleList({ bridge, schedules, budget, readFailed, can, onNew
                     <li key={schedule.id} className="flex min-w-0 items-center gap-2 py-1.5 text-xs" data-next-run={schedule.id}>
                       <time className="w-20 shrink-0" dateTime={schedule.nextDueAt}>
                         <span className="block font-medium">{localScheduleTime(due)}</span>
-                        <span className="block text-muted-foreground">{due.toLocaleDateString(displayLocale(), { dateStyle: 'medium' })}</span>
+                        <span className="block text-muted-foreground">{due.toLocaleDateString(displayLocale(), { day: 'numeric', month: 'short' })}</span>
                       </time>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{schedule.name || schedule.agentName || schedule.agent}</span>
