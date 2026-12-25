@@ -22,7 +22,9 @@ export class TaskStoreError extends Error {
    * (его папки нет). `owner` — у конфликта с занятой карточкой: кто её держит (`w-NN/s-NN`, `w-NN/r-NN`), `null` — она
    * в очереди на запуск.
    */
-  constructor(readonly code: TaskStoreErrorCode, readonly projectPath?: string, readonly owner?: string | null) {
+  constructor(readonly code: TaskStoreErrorCode, readonly projectPath?: string, readonly owner?: string | null,
+    /** Номер карточки, из-за которой отказан весь набор плана. */
+    readonly number?: string) {
     super(code);
     this.name = 'TaskStoreError';
   }
@@ -125,9 +127,12 @@ export function readTaskByNumber(db: DatabaseSync, projectId: string, number: st
 export interface TaskRun {
   id: string;
   taskId: string;
-  /** `agent` — запуск, выделенный под карточку диспетчером: его останавливают вместе с ней. Прочие только отдают карточку. */
-  kind: 'session' | 'room' | 'agent';
-  /** Кто назначил. */
+  /**
+   * `agent` — запуск, выделенный под карточку диспетчером: его останавливают вместе с ней. Прочие только отдают карточку.
+   * `plan` — карточку ведёт принятый план комнаты.
+   */
+  kind: 'session' | 'room' | 'agent' | 'plan';
+  /** Кто назначил; у `plan` — ID плана. */
   initiator: string;
   /** Папка работы исполнителя: у связанной копии она отличается от папки проекта карточки. */
   workProjectPath: string | null;

@@ -1,14 +1,55 @@
 import {
+  TaskStoreError,
+  dbTaskProject,
   previewLetterTx,
   readMap,
   reservePlanEffects,
+  reservePlanTasks,
   summarizePlanEffects,
   updateMap,
   flushPlanEffects,
   flushDecisionJournal,
+  taskProjectPath,
+  workDb,
 } from "@parley/core";
 import type { PlanEffectsSummary, WorkMap } from "@parley/core";
+import { HostError } from "../errors.js";
+import { hostText } from "../host-text.js";
 import type { WorksService } from "../works/works-service.js";
+
+/**
+ * Резерв карточек принимаемого плана. Папка проекта разбирается до транзакции, а сам резерв зовут внутри неё: занятая
+ * карточка отменяет приём целиком. Карточки в файлах плану не отдают, как и раньше.
+ */
+export async function planCards(
+  projectPath: string,
+  workId: string,
+): Promise<(map: WorkMap, planId: string) => void> {
+  const shared = await taskProjectPath(projectPath).catch(
+    (error: unknown) => ({ error }),
+  );
+  return (map, planId) => {
+    const plan = map.plans?.find((row) => row.id === planId);
+    if (!plan?.backlog.length) return;
+    if (typeof shared !== "string") throw shared.error;
+    const project = dbTaskProject(workDb(), shared);
+    if (!project) return;
+    try {
+      reservePlanTasks(workDb(), project, { projectPath, workId, plan });
+    } catch (error) {
+      if (!(error instanceof TaskStoreError) || error.number === undefined)
+        throw error;
+      const { number: card, owner } = error;
+      throw new HostError(
+        "conflict",
+        owner
+          ? hostText("planCardTaken", { card, owner })
+          : hostText("planCardNotFree", { card }),
+        { code: error.code },
+      );
+    }
+  };
+}
 
 export interface PlanEffectsServiceIO {
   readMap: typeof readMap;
@@ -233,6 +274,7 @@ export function createPlanEffectsService(
         const flushed = await io.flush(state.projectPath, state.workId, {
           excludedSnapshotFiles: new Set(state.snapshotConflicts.keys()),
           excludedBacklogKeys: state.backlogConflicts,
+          writesTasks: true,
         });
         result = flushed.effects;
         for (const intent of current.planExports ?? [])
