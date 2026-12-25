@@ -1,21 +1,22 @@
 /** Предложение команды до Start (7.6а). */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { FlowProposalContent } from '@parley/core';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { S } from '../../shared/strings.js';
-import { Proposal, type ProposalAgent, type ProposalProps, type ProposalView } from './Proposal.js';
+import { Proposal, type ProposalAgent, type ProposalProps } from './Proposal.js';
 
 const P = S.flow.proposal;
 const agents: ProposalAgent[] = [
   { id: 'dev', name: 'Developer', vendor: 'Vendor A', model: 'm1', permission: 'ask' },
   { id: 'rev', name: 'Reviewer', vendor: 'Vendor B', model: 'm2', permission: 'ask' },
 ];
-const proposal: ProposalView = {
-  route: 'change', why: ['one vendor writes, another checks'], criteria: [{ text: 'Filters stay', author: 'team' }],
-  stages: [{ stage: 'develop', agent: 'dev', namedByHuman: false }, { stage: 'review', agent: 'rev', namedByHuman: false }],
+const proposal: FlowProposalContent = {
+  title: 'Filters', route: 'change', criteria: [{ text: 'Filters stay', author: 'team' }],
+  stages: [{ stage: 'develop', agent: 'dev', spares: [], why: 'writes', namedByHuman: false }, { stage: 'review', agent: 'rev', spares: [], why: 'checks', namedByHuman: false }],
 };
 
-const seen = vi.fn<(next: ProposalView) => void>();
+const seen = vi.fn<(next: FlowProposalContent) => void>();
 function Controlled(props: Partial<ProposalProps>): JSX.Element {
   const [value, setValue] = useState(props.proposal ?? proposal);
   return <Proposal agents={agents} onStart={vi.fn()} {...props} proposal={value} onChange={next => { seen(next); setValue(next); }} />;
@@ -39,7 +40,7 @@ describe('предложение', () => {
   it('смена агента помечает его названным человеком; этапы убираются и возвращаются в прежнем порядке', () => {
     render(<Controlled />);
     fireEvent.change(screen.getByRole('combobox', { name: P.agentOf(P.stage.develop) }), { target: { value: 'rev' } });
-    expect(seen.mock.lastCall![0].stages[0]).toEqual({ stage: 'develop', agent: 'rev', namedByHuman: true });
+    expect(seen.mock.lastCall![0].stages[0]).toEqual({ stage: 'develop', agent: 'rev', spares: [], why: '', namedByHuman: true });
     fireEvent.click(screen.getByRole('checkbox', { name: P.include(P.stage.test) }));
     expect(seen.mock.lastCall![0].stages.map(item => item.stage)).toEqual(['develop', 'test', 'review']);
     fireEvent.click(screen.getByRole('checkbox', { name: P.include(P.stage.test) }));
@@ -49,7 +50,7 @@ describe('предложение', () => {
   });
 
   it('виден режим разрешений; неизвестный агент и конфликт двух окон не дают начать', () => {
-    render(<Controlled proposal={{ ...proposal, stages: [{ stage: 'develop', agent: 'gone', namedByHuman: false }] }} />);
+    render(<Controlled proposal={{ ...proposal, stages: [{ stage: 'develop', agent: 'gone', spares: [], why: '', namedByHuman: false }] }} />);
     expect(screen.getByText(P.needsAgent)).toBeTruthy();
     expect(startButton().disabled).toBe(true);
     cleanup();

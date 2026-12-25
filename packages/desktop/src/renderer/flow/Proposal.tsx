@@ -4,41 +4,26 @@
  */
 import { useState } from 'react';
 import { X } from 'lucide-react';
+import type { FlowPermissionMode, FlowProposalContent, FlowStage, FlowStagePlan } from '@parley/core';
 import type { AgentSummary } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 
-export type ProposalStageKind = 'develop' | 'test' | 'review';
-const STAGES: readonly ProposalStageKind[] = ['develop', 'test', 'review'];
-
-export interface ProposalStage {
-  stage: ProposalStageKind;
-  /** ID агента. */
-  agent: string;
-  namedByHuman: boolean;
-}
-
-export interface ProposalView {
-  route: 'change' | 'analysis';
-  criteria: { text: string; author: 'human' | 'team' }[];
-  stages: ProposalStage[];
-  /** «Why this way». */
-  why: string[];
-}
+const STAGES: readonly FlowStage[] = ['develop', 'test', 'review'];
 
 export interface ProposalAgent extends Pick<AgentSummary, 'id' | 'name'> {
   model: string;
   vendor: string;
   /** `ask` — спрашивает разрешение, `auto` — нет. */
-  permission: 'ask' | 'auto';
+  permission: FlowPermissionMode;
 }
 
 export interface ProposalProps {
-  proposal: ProposalView;
+  proposal: FlowProposalContent;
   agents: readonly ProposalAgent[];
   /** Предложение изменили в другом окне, пока его правили здесь. */
   conflict?: boolean | undefined;
-  onChange?: ((next: ProposalView) => void) | undefined;
+  onChange?: ((next: FlowProposalContent) => void) | undefined;
   onStart?: (() => void) | undefined;
   onDismiss?: (() => void) | undefined;
 }
@@ -47,9 +32,9 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
   const P = S.flow.proposal;
   const [added, setAdded] = useState('');
   const editable = onChange !== undefined;
-  const change = (next: Partial<ProposalView>): void => onChange?.({ ...proposal, ...next });
-  const stageOf = (kind: ProposalStageKind) => proposal.stages.find(item => item.stage === kind);
-  const setStage = (kind: ProposalStageKind, next: ProposalStage | null): void => change({
+  const change = (next: Partial<FlowProposalContent>): void => onChange?.({ ...proposal, ...next });
+  const stageOf = (kind: FlowStage) => proposal.stages.find(item => item.stage === kind);
+  const setStage = (kind: FlowStage, next: FlowStagePlan | null): void => change({
     stages: STAGES.flatMap(item => (item === kind ? (next === null ? [] : [next]) : stageOf(item) ?? [])),
   });
   const addCriterion = (): void => {
@@ -59,6 +44,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
     setAdded('');
   };
   const checked = stageOf('test') !== undefined || stageOf('review') !== undefined;
+  const why = proposal.stages.map(item => item.why).filter(Boolean);
   const blocked = proposal.criteria.length === 0 ? P.needsCriteria
     : proposal.stages.some(item => !agents.some(agent => agent.id === item.agent)) ? P.needsAgent
       : null;
@@ -111,7 +97,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
                 <span className="flex w-24 shrink-0 items-center gap-1.5">
                   {editable && kind !== 'develop' && (
                     <input type="checkbox" aria-label={P.include(P.stage[kind])} checked={stage !== undefined}
-                      onChange={event => setStage(kind, event.target.checked && agents[0] ? { stage: kind, agent: agents[0].id, namedByHuman: false } : null)} />
+                      onChange={event => setStage(kind, event.target.checked && agents[0] ? { stage: kind, agent: agents[0].id, spares: [], why: '', namedByHuman: false } : null)} />
                   )}
                   {P.stage[kind]}
                 </span>
@@ -119,7 +105,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
                   <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
                     {editable ? (
                       <select aria-label={P.agentOf(P.stage[kind])} value={agent === undefined ? '' : stage.agent}
-                        onChange={event => setStage(kind, { stage: kind, agent: event.target.value, namedByHuman: true })}
+                        onChange={event => setStage(kind, { ...stage, agent: event.target.value, why: '', namedByHuman: true })}
                         className="h-7 min-w-0 max-w-full rounded-md border bg-background px-1 text-sm">
                         {agent === undefined && <option value="" disabled>{P.pickAgent}</option>}
                         {agents.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -136,10 +122,10 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
         {!checked && <p className="m-0 text-xs text-muted-foreground">{P.notChecked}</p>}
       </div>
 
-      {proposal.why.length > 0 && (
+      {why.length > 0 && (
         <details>
           <summary className="cursor-pointer text-sm">{P.why}</summary>
-          {proposal.why.map(line => <p key={line} className="m-0 mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">{line}</p>)}
+          {why.map((line, index) => <p key={index} className="m-0 mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">{line}</p>)}
         </details>
       )}
 

@@ -687,6 +687,31 @@ const en = {
   },
   flow: {
     title: 'Flow',
+    team: {
+      title: 'The team', noHelpers: 'this provider does not report helpers', now: 'Working now', queued: 'In queue', preparing: 'Preparing the next stage.',
+      state: { queued: 'in queue', working: 'working', waiting: 'waiting', paused: 'paused', stopping: 'stopping', review: 'result to accept' },
+      reason: {
+        question: 'The team asks you a question.', permission: 'An agent is asking for permission in its session.',
+        limit: 'The usage limit ran out. The work done so far is kept.', 'not-submitted': 'The agent finished without handing in a result.',
+        criterion: 'The same check has failed three times in a row.', rework: 'The task came back for rework six times in this round.',
+        setup: 'The agent for this stage is not ready.', capture: 'The work copy could not be saved as it is.',
+        unknown: 'Parley does not know how this attempt ended. Nothing is started again.',
+        interrupted: 'The agent’s process stopped before it finished.',
+      },
+      answer: 'Your answer', hint: 'What should the developer do differently?', send: 'Send', continue: 'Continue', askAgain: 'Ask to hand it in',
+      startOver: 'Start this stage over', allowRework: 'Allow six more', openSession: 'Open session', stopProcess: 'Stop the process',
+      resets: (time: string): string => `The limit resets: ${time}`, savedReply: 'Saved answer, not a result yet:', reviewRemarks: 'Review remarks',
+      expected: (expected: string, actual: string): string => `Expected: ${expected}. Got: ${actual}.`, reworks: (count: number): string => `Returns in this round: ${count}`,
+      contested: {
+        branch: 'The branch changed', history: 'The history was rewritten', changed: 'Files changed while saving', index: 'The index cannot be read',
+        'index-only': 'Content exists only in the index', submodule: 'A submodule changed', repository: 'A nested repository',
+      },
+      noResultText: 'The team handed in no description.', publishes: 'Accepting publishes nothing: you open the PR yourself.',
+      accept: 'Accept', return: 'Return…', remark: 'What to fix', sendBack: 'Send back', branch: 'Branch', stages: 'Stages',
+      stageState: { done: 'done', now: 'working', queued: 'in queue', problem: 'needs attention', todo: 'not started' },
+      verdict: { pass: 'passed', fail: 'failed', 'not-checked': 'not checked' }, answered: 'Your answers',
+      stop: 'Stop the team', stopNote: 'The agents stop. Everything done so far stays with the task.', stopConfirm: 'Stop',
+    },
     newTask: {
       title: 'New task', what: 'What needs to be done', placeholder: 'What needs to be done? Write it as you would to a colleague.',
       hint: 'Paste a screenshot or drop files here. Enter creates the task, Shift+Enter adds a line.', who: 'Who does it',
@@ -1635,6 +1660,31 @@ const ru = {
   },
   flow: {
     title: 'Flow',
+    team: {
+      title: 'Команда', noHelpers: 'этот провайдер не показывает помощников', now: 'Сейчас работает', queued: 'В очереди', preparing: 'Готовится следующий этап.',
+      state: { queued: 'в очереди', working: 'работает', waiting: 'ждёт', paused: 'на паузе', stopping: 'останавливается', review: 'результат на приёмке' },
+      reason: {
+        question: 'У команды есть к вам вопрос.', permission: 'Агент просит разрешение в своей сессии.',
+        limit: 'Кончился лимит. Сделанное сохранено.', 'not-submitted': 'Агент закончил, но не сдал результат.',
+        criterion: 'Одна и та же проверка не пройдена три раза подряд.', rework: 'Задача возвращалась в разработку шесть раз за этот круг.',
+        setup: 'Агент этого этапа не готов.', capture: 'Рабочую копию не удалось сохранить как есть.',
+        unknown: 'Parley не знает, чем кончилась попытка. Заново ничего не запускается.',
+        interrupted: 'Процесс агента остановился, не закончив.',
+      },
+      answer: 'Ваш ответ', hint: 'Что разработчику сделать по-другому?', send: 'Отправить', continue: 'Продолжить', askAgain: 'Попросить сдать',
+      startOver: 'Начать этап заново', allowRework: 'Разрешить ещё шесть', openSession: 'Открыть сессию', stopProcess: 'Остановить процесс',
+      resets: (time: string): string => `Лимит обновится: ${time}`, savedReply: 'Сохранённый ответ, это ещё не результат:', reviewRemarks: 'Замечания ревью',
+      expected: (expected: string, actual: string): string => `Ожидали: ${expected}. Получили: ${actual}.`, reworks: (count: number): string => `Возвратов за круг: ${count}`,
+      contested: {
+        branch: 'Ветка изменилась', history: 'История переписана', changed: 'Файлы менялись во время сохранения', index: 'Индекс не читается',
+        'index-only': 'Содержимое есть только в индексе', submodule: 'Изменён подмодуль', repository: 'Вложенный репозиторий',
+      },
+      noResultText: 'Команда не приложила описание.', publishes: 'Приёмка ничего не публикует: PR вы открываете сами.',
+      accept: 'Принять', return: 'Вернуть…', remark: 'Что исправить', sendBack: 'Вернуть на доработку', branch: 'Ветка', stages: 'Этапы',
+      stageState: { done: 'готово', now: 'идёт', queued: 'в очереди', problem: 'нужно внимание', todo: 'не начат' },
+      verdict: { pass: 'пройден', fail: 'не пройден', 'not-checked': 'не проверен' }, answered: 'Ваши ответы',
+      stop: 'Остановить команду', stopNote: 'Агенты остановятся. Всё сделанное останется в задаче.', stopConfirm: 'Остановить',
+    },
     newTask: {
       title: 'Новая задача', what: 'Что нужно сделать', placeholder: 'Что нужно сделать? Напишите так, как написали бы коллеге.',
       hint: 'Вставьте скриншот или перетащите файлы. Enter создаёт задачу, Shift+Enter переносит строку.', who: 'Кто делает',
