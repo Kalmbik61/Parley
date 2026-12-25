@@ -134,6 +134,8 @@ export const taskAttentionItem = z.strictObject({
 });
 /** По одной неотложенной причине на задачу, в порядке строк, и все отложенные. */
 export const taskNeedsResult = z.strictObject({ projectId: id, seq, items: z.array(taskAttentionItem).max(2000) });
+/** «Изменилось»: по строке на задачу с её новыми чужими событиями, свежие выше. */
+export const taskUpdatesResult = z.strictObject({ projectId: id, seq, rows: z.array(z.strictObject({ taskId: id, number, title: text, events: z.array(taskEvent).max(20) })).max(100) });
 /** Все цели проекта: так отвечают и чтение, и каждая правка. */
 export const taskGoalsResult = z.strictObject({ projectId: id, seq, goals: z.array(taskGoal).max(500) });
 
@@ -284,6 +286,9 @@ export const taskMethodSchemas = {
   'tasks.needs': z.strictObject({ projectId: id }),
   /** `snooze: false` возвращает причину сейчас; отложенная вернётся завтра в 09:00 по поясу проекта. */
   'tasks.needs.snooze': z.strictObject({ ...command, taskId: id, cause: z.string().min(1).max(512), snooze: z.boolean() }),
+  'tasks.updates': z.strictObject({ projectId: id }),
+  /** Прочитано до показанного события `seq`, а не до конца журнала. */
+  'tasks.updates.read': z.strictObject({ ...command, taskId: id, seq }),
   'tasks.goals': z.strictObject({ projectId: id }),
   /** `dueDate` — позже сегодняшнего дня проекта. */
   'tasks.goal.create': z.strictObject({ ...command, name: title, result: z.string().max(4096), dueDate: z.iso.date() }),
@@ -354,6 +359,8 @@ export interface TaskMethodResults {
   'tasks.column.limit': z.infer<typeof taskViewsResult>;
   'tasks.needs': z.infer<typeof taskNeedsResult>;
   'tasks.needs.snooze': z.infer<typeof taskNeedsResult>;
+  'tasks.updates': z.infer<typeof taskUpdatesResult>;
+  'tasks.updates.read': z.infer<typeof taskUpdatesResult>;
   'tasks.goals': z.infer<typeof taskGoalsResult>;
   'tasks.goal.create': z.infer<typeof taskGoalsResult>;
   'tasks.goal.update': z.infer<typeof taskGoalsResult>;

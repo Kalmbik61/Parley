@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { sql } from './sql-statements.js';
 import { readTransaction } from './store.js';
 import { readTaskMoveStates, requireHuman, runTaskCommand, type TaskCommand } from './task-commands.js';
-import { readSubmittedAt } from './task-events.js';
+import { eventOf, readSubmittedAt, type TaskEvent } from './task-events.js';
 import { projectZone } from './task-goals.js';
 import { dayInZone } from './task-metrics.js';
 import { TaskStoreError, readTaskList, readTaskProject } from './task-store.js';
@@ -144,5 +144,56 @@ export async function snoozeAttention(db: DatabaseSync, command: TaskCommand, { 
     // Без `taskId`: в историю задачи отсрочка не идёт, событие нужно только другим окнам.
     tx.event({ kind: 'updated', data: { attention: { taskId, cause, snooze } } });
     return readAttention(db, projectId, tx.at);
+  });
+}
+
+// «Изменилось» (8.1г).
+
+/** Ни разу не читанная задача показывает только неделю: весь журнал с переноса был бы шумом. */
+const UNREAD_WINDOW_MS = 7 * 86_400_000;
+const CHANGED_TASKS_MAX = 100;
+const CHANGED_EVENTS_MAX = 20;
+
+export interface ChangedTask { taskId: string; number: string; title: string; events: TaskEvent[] }
+export interface ChangedResult { projectId: string; seq: number; rows: ChangedTask[] }
+
+/** Назначения и смены колонки после позиции чтения, по строке на задачу; свежие выше. Своих действий человека нет (Р2). */
+export function readChanged(db: DatabaseSync, projectId: string, now = new Date().toISOString()): ChangedResult {
+  return readTransaction(db, () => {
+    const { seq } = readTaskProject(db, projectId);
+    const rows = sql(db, `SELECT e.*, t.number, t.title FROM task_events e
+      JOIN tasks t ON t.id = e.task_id AND t.project_id = e.project_id
+      LEFT JOIN task_attention a ON a.task_id = e.task_id AND a.cause = ''
+      WHERE e.project_id = ? AND e.actor <> 'human' AND t.archived_at IS NULL
+        AND (e.kind = 'assigned' OR (e.from_column IS NOT NULL AND e.to_column IS NOT NULL AND e.from_column <> e.to_column))
+        AND ((a.read_seq IS NULL AND e.at > ?) OR e.seq > a.read_seq)
+      ORDER BY e.seq DESC LIMIT ?`).all(projectId, new Date(Date.parse(now) - UNREAD_WINDOW_MS).toISOString(), CHANGED_TASKS_MAX * CHANGED_EVENTS_MAX);
+    const found = new Map<string, ChangedTask>();
+    for (const row of rows) {
+      const taskId = String(row['task_id']);
+      let task = found.get(taskId);
+      if (!task) {
+        if (found.size === CHANGED_TASKS_MAX) continue;
+        task = { taskId, number: String(row['number']), title: String(row['title']), events: [] };
+        found.set(taskId, task);
+      }
+      // Читаем от свежих, отдаём по порядку.
+      if (task.events.length < CHANGED_EVENTS_MAX) task.events.unshift(eventOf(row));
+    }
+    return { projectId, seq, rows: [...found.values()] };
+  });
+}
+
+/** Прочитано до `seq` включительно — до показанного события, а не до конца журнала; назад позиция не ходит. */
+export async function markChangedRead(db: DatabaseSync, command: TaskCommand, { taskId, seq }: { taskId: string; seq: number }): Promise<ChangedResult> {
+  requireHuman(command);
+  return runTaskCommand(db, command, { op: 'changed-read', taskId, seq }, (tx) => {
+    const projectId = tx.project.id;
+    if (seq > tx.project.seq) throw new TaskStoreError('task-invalid');
+    if (!sql(db, 'SELECT 1 FROM tasks WHERE project_id = ? AND id = ?').get(projectId, taskId)) throw new TaskStoreError('task-not-found');
+    sql(db, `INSERT INTO task_attention (project_id, task_id, cause, read_seq) VALUES (?, ?, '', ?)
+      ON CONFLICT (task_id, cause) DO UPDATE SET read_seq = MAX(read_seq, excluded.read_seq)`).run(projectId, taskId, seq);
+    tx.event({ kind: 'updated', data: { attention: { taskId, read: seq } } });
+    return readChanged(db, projectId, tx.at);
   });
 }

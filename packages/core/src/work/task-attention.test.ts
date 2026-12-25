@@ -1,7 +1,7 @@
 /** «Ждёт вас» (8.1а): отсрочка одной причины открывает следующую, новая сдача видна, срок снимается. */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openTaskTestProject } from '../../test/task-project.js';
-import { readAttention, snoozeAttention } from './task-attention.js';
+import { markChangedRead, readAttention, readChanged, snoozeAttention } from './task-attention.js';
 import { createTask, moveTask, updateTask } from './task-commands.js';
 
 let fixture: Awaited<ReturnType<typeof openTaskTestProject>>;
@@ -49,5 +49,31 @@ describe('ждёт вас', () => {
     const late = await updateTask(db, command(), { taskId: task.id, version: moved.task.version }, { dueDate: '2026-12-01' });
     await moveTask(db, command(), { taskId: task.id, version: late.task.version }, { toColumn: 'done', orderVersion: 0, requires: [] }, { rule: false });
     expect(readAttention(db, projectId, at).items).toEqual([]);
+  });
+});
+
+describe('изменилось', () => {
+  it('чужие назначения и смены колонки после позиции чтения; пришедшее во время чтения остаётся новым', async () => {
+    const { db, projectId, command } = fixture;
+    const { task } = await createTask(db, command(), { title: 'Watched' });
+    let next = 500;
+    const move = (actor: string, from: string, to: string, at = '2026-12-25T10:00:00.000Z'): number => {
+      next += 1;
+      db.prepare("INSERT INTO task_events (project_id, seq, command_id, command_index, actor, kind, at, task_id, from_column, to_column) VALUES (?, ?, ?, 0, ?, 'column', ?, ?, ?, ?)")
+        .run(projectId, next, `m-${next}`, actor, at, task.id, from, to);
+      db.prepare('UPDATE task_projects SET journal_seq = ? WHERE id = ?').run(next, projectId);
+      return next;
+    };
+    const now = '2026-12-26T12:00:00.000Z';
+    move('w-01/s-01', 'backlog', 'in-progress', '2026-12-01T10:00:00.000Z');
+    move('human', 'in-progress', 'backlog');
+    const shown = move('w-01/s-01', 'backlog', 'in-progress');
+    expect(readChanged(db, projectId, now).rows).toMatchObject([{ taskId: task.id, events: [{ seq: shown }] }]);
+    const late = move('w-01/s-01', 'in-progress', 'review');
+    const read = await markChangedRead(db, command(), { taskId: task.id, seq: shown });
+    expect(read.rows[0]!.events.map((event) => event.seq)).toEqual([late]);
+    expect((await markChangedRead(db, command(), { taskId: task.id, seq: late })).rows).toEqual([]);
+    await markChangedRead(db, command(), { taskId: task.id, seq: shown });
+    expect(readChanged(db, projectId, now).rows).toEqual([]);
   });
 });
