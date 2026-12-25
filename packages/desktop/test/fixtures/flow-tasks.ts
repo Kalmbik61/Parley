@@ -9,6 +9,9 @@ import type { NeedsYouItem } from '../../src/renderer/flow/NeedsYou.js';
 import type { ChangedRow } from '../../src/renderer/flow/Changed.js';
 import type { GoalView } from '../../src/renderer/flow/Goals.js';
 import type { CycleView } from '../../src/renderer/flow/Cycles.js';
+import type { CurrentCycleView } from '../../src/renderer/flow/Overview.js';
+import type { UsageView } from '../../src/renderer/flow/UsageByAgent.js';
+import type { WeekView } from '../../src/renderer/flow/WeeksChart.js';
 import { makeRoom, makeSession, makeWork } from '../../src/renderer/test-utils/work-fixtures.js';
 
 export const FLOW_PROJECT = '/fixture/shop';
@@ -201,4 +204,28 @@ export function makeCycles(): CycleView[] {
       items: ([['accepted', 'Keep items for a week'], ['manual', 'Remove the old banner'], ['unaccepted', 'Fix the total'], ['moved', 'Show stock'], ['no-cycle', 'Gift wrapping']] as const)
         .map(([outcome, title], index) => ({ taskId: `old-${index}`, number: `P-${30 + index}`, title, outcome, ...(outcome === 'moved' ? { movedTo: 'Week 52' } : {}) })) } };
   return [running, next, finished];
+}
+
+/** Overview (8.4в): задачи на каждое число, шесть недель, расход с неизвестным и неполным. */
+export function makeOverview(now = Date.parse('2026-12-26T12:00:00.000Z')): {
+  tasks: FlowTask[]; now: number; timeZone: string; stallHours: number; inProgressLimit: number | null;
+  cycle: CurrentCycleView | null; weeks: WeekView[]; usage: UsageView[];
+} {
+  const day = (back: number): string => new Date(now - back * 86_400_000).toISOString();
+  const done = (index: number, returned: boolean): FlowTask => makeTask(index, { column: 'done', closed: { kind: 'accepted', at: day(1) }, acceptance: { returned, reopened: false, complete: true } });
+  return {
+    now, timeZone: 'UTC', stallHours: 72, inProgressLimit: 3,
+    tasks: [
+      makeTask(1, { column: 'in-progress', lastWorkAt: day(5) }), makeTask(2, { column: 'in-progress', lastWorkAt: day(0) }),
+      makeTask(3, { column: 'review', lastWorkAt: day(0), submittedAt: day(2) }), done(4, false), done(5, true),
+      makeTask(6, { column: 'done', closed: { kind: 'closed', at: day(2) } }),
+    ],
+    cycle: { id: 'cycle-1', name: 'Checkout in one step', purpose: 'Buyers pay without leaving the cart.', done: 2, total: 6, pace: 4, daysLeft: 5 },
+    weeks: [6, 5, 4, 3, 2, 1].map((back, i) => ({ start: day(back * 7).slice(0, 10), end: day((back - 1) * 7).slice(0, 10), added: [4, 6, 3, 7, 5, 6][i]!, done: [2, 5, 4, 3, 6, 3][i]! })),
+    usage: [
+      { name: 'Developer', input: 1_800_000, output: 240_000, completeness: 'complete', stale: false },
+      { name: 'Reviewer', input: 620_000, output: 90_000, completeness: 'partial', stale: true },
+      { name: 'grok', input: null, output: null, completeness: 'unknown', stale: false },
+    ],
+  };
 }
