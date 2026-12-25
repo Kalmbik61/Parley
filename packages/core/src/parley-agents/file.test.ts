@@ -1,10 +1,6 @@
 import { createHash } from 'node:crypto';
-import { expect, it } from 'vitest';
-import {
-  AGENT_COLORS, AGENT_DOCUMENT_MAX_BYTES, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_MODES, AGENT_PROVIDER_MAX,
-  agentColor, agentFileText, parseAgentFile,
-  type AgentColor, type AgentFileCode,
-} from './file.js';
+import { describe, expect, it } from 'vitest';
+import { AGENT_COLORS, AGENT_DOCUMENT_MAX_BYTES, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_MODES, AGENT_PROVIDER_MAX, agentColor, agentFileText, parseAgentFile, type AgentColor, type AgentFileCode, agentFileUpdate } from './file.js';
 
 const doc = (header: string, body = 'Do the work.\n') => `---\n${header}\n---\n${body}`;
 const base = 'name: Watcher\ndescription: Watches things\ntools: [files, git]';
@@ -204,3 +200,27 @@ it('agentColor детерминирован и покрывает все шес�
   expect(colors.size).toBe(AGENT_COLORS.length);
   expect(agentColor('same')).toBe(agentColor('same'));
 });
+
+describe('agentFileUpdate', () => {
+  const byHand = '---\nname: Reviewer\ndescription: Reads diffs\ncolor: ' + agentColor('reviewer') + '\ntools: [git, files]\n---\nRead the diff.\n';
+  const input = { stem: 'reviewer', name: 'Reviewer', description: 'Reads diffs', tools: ['files' as const, 'git' as const], instructions: 'Read the diff.\n', mode: 'reads' as const, color: agentColor('reviewer') };
+  const hashOf = (text: string): string => (parseAgentFile('reviewer.md', text) as { agent: { hash: string } }).agent.hash;
+
+  it('смена одной модели у файла, написанного вручную без provider, не меняет хеш ни с первого раза, ни дальше', () => {
+    const first = agentFileUpdate('reviewer.md', byHand, { ...input, provider: 'claude', model: 'opus' })!;
+    expect(parseAgentFile('reviewer.md', first)).toMatchObject({ agent: { provider: 'claude', model: 'opus' } });
+    expect(hashOf(first)).toBe(hashOf(byHand));
+    const second = agentFileUpdate('reviewer.md', first, { ...input, provider: 'claude', model: 'haiku' })!;
+    expect(hashOf(second)).toBe(hashOf(byHand));
+    const cleared = agentFileUpdate('reviewer.md', second, { ...input, provider: 'claude' })!;
+    expect(hashOf(cleared)).toBe(hashOf(byHand));
+    expect(cleared).toContain('tools: [git, files]');
+  });
+
+  it('смена инструкции или вендора — не «только модель»', () => {
+    const first = agentFileUpdate('reviewer.md', byHand, { ...input, provider: 'claude', model: 'opus' })!;
+    expect(agentFileUpdate('reviewer.md', first, { ...input, provider: 'claude', model: 'opus', instructions: 'Other.\n' })).toBeNull();
+    expect(agentFileUpdate('reviewer.md', first, { ...input, provider: 'codex', model: 'opus' })).toBeNull();
+  });
+});
+

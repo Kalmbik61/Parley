@@ -86,7 +86,7 @@ export const parleyAgentsMethodSchemas = {
         instructions: z.string().min(1).max(32768),
         tools: z.array(z.enum(['files', 'git'])).max(2),
       }),
-      projectPath: z.string().min(1), task: z.string(), provider: z.string().min(1),
+      projectPath: z.string().min(1), task: z.string(), provider: z.string().min(1), model: z.string().min(1).optional(),
     }),
   ]),
   'agents.runScheduleNow': z.strictObject({ id: z.string().min(1) }),

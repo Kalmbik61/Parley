@@ -38,6 +38,7 @@ import {
   isClaudeCode,
   modelChoiceError,
   agentModel,
+  modelIdError,
   printCommand,
   providerReadinessError,
   providersFile,
@@ -1944,6 +1945,10 @@ describe('agentModel', () => {
     expect(agentModel(PROVIDERS.codex, agent, null)).toBeNull();
     expect(agentModel({ ...PROVIDERS.claude, runner: { ...PROVIDERS.claude.runner, args: ['{prompt}'] } }, agent, null)).toBeNull();
     expect(agentModel(PROVIDERS.claude, { model: 'my-own' }, null)).toBeNull();
+    // Вендор без выбора модели не берёт и выбранную явно.
+    expect(agentModel({ ...PROVIDERS.claude, runner: { ...PROVIDERS.claude.runner, args: ['{prompt}'] } }, agent, 'opus')).toBeNull();
+    expect(modelIdError('opus\u0007')).not.toBeNull();
+    expect(modelIdError('opus\u0000')).not.toBeNull();
   });
 });
 

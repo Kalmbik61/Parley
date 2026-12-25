@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, link, lstat, mkdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   RULE_PROMPT_MAX, ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
   SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
-  isOwnSession, listAgentProposals, listParleyAgents, agentModel, modelIdError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
+  isOwnSession, agentFileUpdate, listAgentProposals, listParleyAgents, agentModel, modelIdError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
 } from '@parley/core';
 import type { AgentMode, DispatchRow, DispatchState, ParleyAgent, ProviderEntry, SessionActivity } from '@parley/core';
 import { sessionAttention } from '@parley/core/attention';
@@ -414,10 +414,13 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   async function writeAgent(params: Params<'agents.save'>): Promise<Result<'agents.save'>> {
     const file = path.join(dir, `${params.stem}.md`);
     const description = params.description?.trim() ? params.description : descriptionFromInstructions(params.instructions);
-    const text = agentFileText({
+    const input = {
       stem: params.stem, name: params.name, description, tools: params.tools, instructions: params.instructions,
       mode: params.mode, color: params.color, provider: params.provider, model: params.model,
-    });
+    };
+    // Смена одной модели правит только её строку: расписания не встают на паузу.
+    const before = params.replace ? await readFile(file, 'utf8').catch(() => null) : null;
+    const text = (before === null ? null : agentFileUpdate(`${params.stem}.md`, before, input)) ?? agentFileText(input);
     // Файл должен пройти ту же проверку, что и при чтении каталога: иначе агент записался бы и не появился в списке.
     const parsed = parseAgentFile(`${params.stem}.md`, text);
     if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
