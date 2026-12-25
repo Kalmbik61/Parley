@@ -1,5 +1,5 @@
 /** Метки, подзадачи, связи и документы (доска, Х6–Х9) на двух соединениях с одной временной базой. */
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
@@ -8,9 +8,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WORK_DB_FILE, closeWorkDb, workDb } from './db.js';
 import { resetProjectContextCache } from './project-context.js';
+import { taskFilesDir } from './task-attachments.js';
 import { createTask, removeTask, transferTask, type TaskCommand } from './task-commands.js';
-import { addTaskItem, addTaskLink, removeTaskLink, createLabel, moveTaskItem, removeLabel, removeTaskItem, setTaskLabels, updateLabel, updateTaskItem } from './task-extras.js';
-import { readItems, readLabels, readLinks, readTaskExtras } from './task-extras-store.js';
+import { addTaskDocument, addTaskItem, addTaskLink, moveTaskDocument, removeTaskDocument, removeTaskLink, createLabel, moveTaskItem, removeLabel, removeTaskItem, setTaskLabels, updateLabel, updateTaskItem } from './task-extras.js';
+import { readDocuments, readItems, readLabels, readLinks, readTaskExtras } from './task-extras-store.js';
 import type { Task } from './task-model.js';
 import { openTaskProject, readTask, readTaskProject, type TaskProject } from './task-store.js';
 
@@ -164,5 +165,44 @@ describe('связи', () => {
     expect(fresh(two).version).toBe(before + 1);
     const removed = a.prepare("SELECT data_json FROM task_events WHERE project_id = ? AND kind = 'removed'").get(project.id)!;
     expect(JSON.parse(String(removed['data_json'])).before.links).toEqual([{ number: two.number, kind: 'blocks' }]);
+  });
+});
+
+describe('документы', () => {
+  const file = (name: string, dir = project.path): string => {
+    const full = path.join(dir, name);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, 'x');
+    return full;
+  };
+
+  it('путь хранится внутри проекта; наружу не пускает ни путь, ни ссылка; порядок и снятие', async () => {
+    let task = await create('A');
+    const add = async (source: string) => (await addTaskDocument(a, command(), see(task), { kind: 'project', source })).task;
+    task = await add(file('docs/spec.md'));
+    task = await add(file('notes.md'));
+    expect((await add(path.join(project.path, 'notes.md'))).version).toBe(task.version);
+    const outside = file('secret.md', other.path);
+    symlinkSync(outside, path.join(project.path, 'leak.md'));
+    for (const source of [outside, path.join(project.path, 'leak.md'), path.join(project.path, '..', 'two', 'secret.md'), project.path, path.join(project.path, 'gone.md'), 'notes.md']) {
+      await expect(add(source), source).rejects.toMatchObject(code('task-invalid'));
+    }
+    const [spec, notes] = readDocuments(a, task.id);
+    expect([spec!.path, notes!.path]).toEqual(['docs/spec.md', 'notes.md']);
+    task = (await moveTaskDocument(a, command(), see(task), notes!.id, null)).task;
+    task = (await removeTaskDocument(a, command(), see(task), spec!.id)).task;
+    expect(readDocuments(a, task.id).map((item) => item.path)).toEqual(['notes.md']);
+  });
+
+  it('вложение берётся только из папки задачи и едет в другой проект; файл проекта снимается с записью', async () => {
+    let task = await create('A');
+    await expect(addTaskDocument(a, command(), see(task), { kind: 'attachment', source: file('a.md') })).rejects.toMatchObject(code('task-invalid'));
+    const copy = file('a.md', taskFilesDir(task.id));
+    task = (await addTaskDocument(a, command(), see(task), { kind: 'attachment', source: copy, label: ' Report ' })).task;
+    task = (await addTaskDocument(a, command(), see(task), { kind: 'project', source: file('p.md') })).task;
+    const moved = (await transferTask(a, command(), see(task), { projectId: other.id, generation: 1 })).task;
+    expect(readDocuments(a, moved.id)).toMatchObject([{ kind: 'attachment', label: 'Report' }]);
+    const removed = a.prepare("SELECT data_json FROM task_events WHERE project_id = ? AND kind = 'removed'").get(project.id)!;
+    expect(JSON.parse(String(removed['data_json'])).before.documents).toEqual(['p.md']);
   });
 });

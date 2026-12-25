@@ -61,6 +61,7 @@ export const taskCard = z.strictObject({
   blockedBy: z.array(number),
 });
 const linkKind = z.enum(['blocks', 'blocked-by', 'related']);
+const documentKind = z.enum(['project', 'attachment']);
 const itemText = z.string().min(1).max(4096).refine(value => value.trim() !== '' && !/[\r\n\0]/.test(value));
 /** Открытая карточка сверх полей списка. */
 export const taskDetailsResult = z.strictObject({
@@ -68,6 +69,8 @@ export const taskDetailsResult = z.strictObject({
   items: z.array(z.strictObject({ id, text: z.string().max(4096), done: z.boolean() })),
   /** Глазами этой карточки: `blocks` — она держит ту. */
   links: z.array(z.strictObject({ taskId: id, number, title: text, column: backlogState, kind: linkKind })),
+  /** `path` у `project` — внутри проекта, у `attachment` — полный. `missing` — файла на месте нет. */
+  documents: z.array(z.strictObject({ id, kind: documentKind, path: text, label: z.string().max(256).nullable(), missing: z.boolean() })),
 });
 const labelName = z.string().min(1).max(64).refine(value => value.trim() !== '' && !/[\r\n\0]/.test(value));
 const labelColor = z.enum(['clay', 'olive', 'slate', 'plum', 'ochre', 'teal']);
@@ -131,6 +134,10 @@ export const taskMethodSchemas = {
   'tasks.item.remove': z.strictObject({ ...change, itemId: id }),
   'tasks.link.add': z.strictObject({ ...change, otherTaskId: id, kind: linkKind }).refine(value => value.otherTaskId !== value.taskId),
   'tasks.link.remove': z.strictObject({ ...change, otherTaskId: id, kind: linkKind }).refine(value => value.otherTaskId !== value.taskId),
+  /** `path` — полный путь выбранного файла. `project` обязан лежать внутри проекта, `attachment` копируется к задаче. */
+  'tasks.document.add': z.strictObject({ ...change, kind: documentKind, path: projectPath.refine(value => !value.includes('\0')), label: z.string().max(256).optional() }),
+  'tasks.document.move': z.strictObject({ ...change, documentId: id, afterDocumentId: id.nullable() }).refine(value => value.documentId !== value.afterDocumentId),
+  'tasks.document.remove': z.strictObject({ ...change, documentId: id }),
   'tasks.labels': z.strictObject({ projectId: id }),
   'tasks.label.create': z.strictObject({ ...command, name: labelName, color: labelColor }),
   'tasks.label.update': z.strictObject({ ...command, labelId: id, version, name: labelName.optional(), color: labelColor.optional() })
@@ -178,6 +185,9 @@ export interface TaskMethodResults {
   'tasks.item.remove': z.infer<typeof taskGetResult>;
   'tasks.link.add': z.infer<typeof taskGetResult>;
   'tasks.link.remove': z.infer<typeof taskGetResult>;
+  'tasks.document.add': z.infer<typeof taskGetResult>;
+  'tasks.document.move': z.infer<typeof taskGetResult>;
+  'tasks.document.remove': z.infer<typeof taskGetResult>;
   'tasks.labels': z.infer<typeof taskLabelsResult>;
   'tasks.label.create': z.infer<typeof taskLabelsResult>;
   'tasks.label.update': z.infer<typeof taskLabelsResult>;

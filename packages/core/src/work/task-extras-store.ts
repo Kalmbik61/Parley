@@ -16,7 +16,10 @@ export interface TaskLink { taskId: string; number: string; title: string; colum
 /** Что о карточке надо знать доске помимо неё самой. `blockedBy` — номера ещё не закрытых блокирующих. */
 export interface TaskCardExtras { labelIds: string[]; items: { done: number; total: number }; blockedBy: string[] }
 /** Что показывает открытая карточка сверх того. */
-export interface TaskDetails { items: TaskItem[]; links: TaskLink[] }
+/** `project` — файл проекта, путь внутри него; `attachment` — копия в доме Parley, путь полный. */
+export type TaskDocumentKind = 'project' | 'attachment';
+export interface TaskDocument { id: string; kind: TaskDocumentKind; path: string; label: string | null }
+export interface TaskDetails { items: TaskItem[]; links: TaskLink[]; documents: TaskDocument[] }
 
 export const labelKey = (name: string): string => name.trim().normalize('NFC').toLowerCase();
 
@@ -62,7 +65,13 @@ export const readItems = (db: DatabaseSync, taskId: string): TaskItem[] =>
   sql(db, 'SELECT id, text, done FROM task_items WHERE task_id = ? ORDER BY position, id').all(taskId)
     .map((row) => ({ id: String(row['id']), text: String(row['text']), done: row['done'] === 1 }));
 
-export const readTaskDetails = (db: DatabaseSync, taskId: string): TaskDetails => ({ items: readItems(db, taskId), links: readLinks(db, taskId) });
+/** Документы карточки в порядке человека. Есть ли ещё сам файл, проверяет хост. */
+export const readDocuments = (db: DatabaseSync, taskId: string): TaskDocument[] =>
+  sql(db, 'SELECT id, kind, path, label FROM document_links WHERE task_id = ? ORDER BY position, id').all(taskId)
+    .map((row) => ({ id: String(row['id']), kind: row['kind'] as TaskDocumentKind, path: String(row['path']), label: row['label'] === null ? null : String(row['label']) }));
+
+export const readTaskDetails = (db: DatabaseSync, taskId: string): TaskDetails =>
+  ({ items: readItems(db, taskId), links: readLinks(db, taskId), documents: readDocuments(db, taskId) });
 
 export function addLabel(db: DatabaseSync, projectId: string, name: string, color: string, at: string): TaskLabel {
   const label = { id: randomUUID(), name, color, version: 1 };
@@ -73,9 +82,9 @@ export function addLabel(db: DatabaseSync, projectId: string, name: string, colo
 
 /**
  * Карточка переезжает в другой проект под новым ID: вызывается, пока прежняя ещё на месте. Метки идут по имени и
- * создаются там, где их нет, пункты едут. Связи остаются внутри проекта и снимаются: возвращает, что снято.
+ * создаются там, где их нет, пункты и вложения едут. Связи и файлы прежнего проекта снимаются: возвращает, что снято.
  */
-export function moveTaskExtras(db: DatabaseSync, tx: TaskCommandTx, source: Task, target: Task): { links: TaskLink[] } {
+export function moveTaskExtras(db: DatabaseSync, tx: TaskCommandTx, source: Task, target: Task): { links: TaskLink[]; documents: string[] } {
   const labels = sql(db, `SELECT l.name, l.name_key, l.color FROM task_labels t JOIN labels l ON l.id = t.label_id WHERE t.task_id = ?`)
     .all(source.id);
   for (const label of labels) {
@@ -86,5 +95,7 @@ export function moveTaskExtras(db: DatabaseSync, tx: TaskCommandTx, source: Task
   sql(db, 'UPDATE task_items SET project_id = ?, task_id = ? WHERE task_id = ?').run(target.projectId, target.id, source.id);
   const links = readLinks(db, source.id);
   for (const taskId of new Set(links.map((link) => link.taskId))) touchTask(db, tx, taskId, { removed: { linkTo: source.number } });
-  return { links };
+  const documents = readDocuments(db, source.id).filter((document) => document.kind === 'project').map((document) => document.path);
+  sql(db, "UPDATE document_links SET project_id = ?, task_id = ? WHERE task_id = ? AND kind = 'attachment'").run(target.projectId, target.id, source.id);
+  return { links, documents };
 }

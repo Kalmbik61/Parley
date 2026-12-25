@@ -1,9 +1,12 @@
 /** Команды меток, подзадач, связей и документов (доска, Х6–Х9): все — человека, с ключом, версией и событием. */
 import { randomUUID } from 'node:crypto';
+import { realpathSync, statSync } from 'node:fs';
+import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { taskFilesDir } from './task-attachments.js';
 import { AGENT_COLORS } from '../parley-agents/file.js';
 import { sql } from './sql-statements.js';
-import { addLabel, labelKey, readItems, readLabels, readLinks, touchTask, type TaskItem, type TaskLabel, type TaskLinkKind } from './task-extras-store.js';
+import { addLabel, labelKey, readDocuments, readItems, readLabels, readLinks, touchTask, type TaskDocumentKind, type TaskItem, type TaskLabel, type TaskLinkKind } from './task-extras-store.js';
 import { requireHuman, requireTask, runTaskCommand, type TaskChange, type TaskCommand, type TaskCommandTx, type TaskResult } from './task-commands.js';
 import type { Task } from './task-model.js';
 import { TaskStoreError, readTask, saveTask } from './task-store.js';
@@ -210,3 +213,65 @@ export const addTaskLink = (db: DatabaseSync, command: TaskCommand, change: Task
   editLink(db, command, change, otherTaskId, kind, true);
 export const removeTaskLink = (db: DatabaseSync, command: TaskCommand, change: TaskChange, otherTaskId: string, kind: TaskLinkKind): Promise<TaskResult> =>
   editLink(db, command, change, otherTaskId, kind, false);
+
+const DOCUMENTS_MAX = 100;
+
+/** Настоящий путь существующего файла внутри `root` относительно него; ссылка наружу не проходит. */
+function fileInside(root: string, file: string): string {
+  let relative: string;
+  try {
+    const real = realpathSync(file);
+    if (!statSync(real).isFile()) throw invalid();
+    relative = path.relative(realpathSync(root), real);
+  } catch {
+    throw invalid();
+  }
+  if (relative === '' || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw invalid();
+  return relative;
+}
+
+/**
+ * `source` — полный путь. У `project` хранится путь внутри проекта, файл вне него отклоняется. У `attachment` это уже
+ * готовая копия в папке задачи: её кладёт хост.
+ */
+export async function addTaskDocument(db: DatabaseSync, command: TaskCommand, change: TaskChange,
+  { kind, source, label }: { kind: TaskDocumentKind; source: string; label?: string | undefined }): Promise<TaskResult> {
+  const name = label?.trim() || null;
+  if (!path.isAbsolute(source) || (name !== null && (name.length > 256 || /[\r\n\0]/.test(name)))) throw invalid();
+  return editTask(db, command, change, { op: 'document-add', kind, source, label: name }, (tx, task) => {
+    const relative = fileInside(kind === 'project' ? tx.project.path : taskFilesDir(task.id), source);
+    const stored = kind === 'project' ? relative.split(path.sep).join('/') : path.join(taskFilesDir(task.id), relative);
+    const documents = readDocuments(db, task.id);
+    if (documents.some((document) => document.kind === kind && document.path === stored)) return null;
+    if (documents.length >= DOCUMENTS_MAX) throw invalid();
+    const id = randomUUID();
+    sql(db, `INSERT INTO document_links (id, project_id, task_id, position, label, kind, path, created_at)
+      SELECT ?, ?, ?, COALESCE(MAX(position), 0) + 1, ?, ?, ?, ? FROM document_links WHERE task_id = ?`)
+      .run(id, tx.project.id, task.id, name, kind, stored, tx.at, task.id);
+    return { after: { document: { id, kind, path: stored, label: name } } };
+  });
+}
+
+/** Ставит документ сразу после `afterDocumentId`; null — в начало. */
+export async function moveTaskDocument(db: DatabaseSync, command: TaskCommand, change: TaskChange, documentId: string, afterDocumentId: string | null): Promise<TaskResult> {
+  if (documentId === afterDocumentId) throw invalid();
+  return editTask(db, command, change, { op: 'document-move', documentId, afterDocumentId }, (_tx, task) => {
+    const before = readDocuments(db, task.id).map((document) => document.id);
+    if (![documentId, ...(afterDocumentId === null ? [] : [afterDocumentId])].every((id) => before.includes(id))) throw new TaskStoreError('task-not-found');
+    const after = before.filter((id) => id !== documentId);
+    after.splice(afterDocumentId === null ? 0 : after.indexOf(afterDocumentId) + 1, 0, documentId);
+    if (before.join() === after.join()) return null;
+    for (const [index, id] of after.entries()) sql(db, 'UPDATE document_links SET position = ? WHERE id = ?').run(index + 1, id);
+    return { before: { documentIds: before }, after: { documentIds: after } };
+  });
+}
+
+/** Снимает ссылку; сам файл остаётся. */
+export async function removeTaskDocument(db: DatabaseSync, command: TaskCommand, change: TaskChange, documentId: string): Promise<TaskResult> {
+  return editTask(db, command, change, { op: 'document-remove', documentId }, (_tx, task) => {
+    const document = readDocuments(db, task.id).find((item) => item.id === documentId);
+    if (!document) throw new TaskStoreError('task-not-found');
+    sql(db, 'DELETE FROM document_links WHERE id = ?').run(documentId);
+    return { removed: { document } };
+  });
+}

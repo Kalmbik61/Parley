@@ -2,7 +2,7 @@
  * Карточки проекта из базы в виде прежних файлов (этап 5, задача 5.3ж). Основа — файлы, с которых проект перевели:
  * меняются только строки изменённых карточек, остальные байты остаются. Ничего не пишет.
  */
-import { readLinks, readTaskExtras } from './task-extras-store.js';
+import { readDocuments, readLinks, readTaskExtras } from './task-extras-store.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { appendSource, backlogForeignText, insertBlock, localState, parseBacklog, parseItems, patchBlock } from './backlog.js';
 import type { BacklogLocalState, BacklogPatch, BacklogSuggestion, ParsedItem, SuggestionKind } from './backlog.js';
@@ -129,6 +129,7 @@ export function renderTaskFiles(db: DatabaseSync, projectId: string, base: TaskT
       ...(extras.get(task.id)?.labelIds.length ? ['labels'] : []),
       ...(extras.get(task.id)?.items.total ? ['items'] : []),
       ...(readLinks(db, task.id).length ? ['links'] : []),
+      ...(readDocuments(db, task.id).length ? ['documents'] : []),
     ];
     if (lost.length > 0) losses.push({ number: task.number, fields: lost });
   }

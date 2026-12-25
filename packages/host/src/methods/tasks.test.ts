@@ -257,6 +257,8 @@ it('ни один записывающий метод задач не прохо
     'tasks.item.add': { ...change, text: 'Late' }, 'tasks.item.update': { ...change, itemId: 'x', done: true },
     'tasks.item.move': { ...change, itemId: 'x', afterItemId: null }, 'tasks.item.remove': { ...change, itemId: 'x' },
     'tasks.link.add': { ...change, otherTaskId: 'x', kind: 'blocks' }, 'tasks.link.remove': { ...change, otherTaskId: 'x', kind: 'blocks' },
+    'tasks.document.add': { ...change, kind: 'project', path: '/x' }, 'tasks.document.move': { ...change, documentId: 'x', afterDocumentId: null },
+    'tasks.document.remove': { ...change, documentId: 'x' },
     'tasks.label.create': { projectId: id, name: 'Late', color: 'teal' }, 'tasks.label.update': { projectId: id, labelId: 'x', version: 1, name: 'Late' },
     'tasks.label.remove': { projectId: id, labelId: 'x', version: 1 }, 'tasks.labels.set': { ...change, labelIds: [] },
     'tasks.transition.check': { projectPath: project, to: 'files' }, 'tasks.transition.run': { projectId: id, checkId: 'x' },
@@ -406,4 +408,22 @@ describe('прежние методы для проекта в базе', () => 
     // Выбор файла остаётся закрыт.
     expect((await send('backlog.file.set', { projectPath: project, file: 'todos' })).error).toMatchObject({ data: { code: 'backlog-moved' } });
   });
+});
+
+it('документ: вложение копируется один раз на ключ, пропавший файл остаётся в списке с пометкой', async () => {
+  const id = await stored();
+  const { call } = await window();
+  let { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+  const source = path.join(root, 'report.txt');
+  await writeFile(source, 'r');
+  await writeFile(path.join(project, 'spec.md'), 's');
+  const add = { projectId: id, commandId: 'doc-1', taskId: task.id, version: task.version, kind: 'attachment' as const, path: source };
+  task = (await call('tasks.document.add', add)).task;
+  expect((await call('tasks.document.add', add)).task.version).toBe(task.version);
+  task = (await call('tasks.document.add', { ...command(id), taskId: task.id, version: task.version, kind: 'project', path: path.join(project, 'spec.md') })).task;
+  const list = async () => (await call('tasks.details', { projectId: id, taskId: task.id })).documents;
+  expect((await list()).map((item) => [item.kind, item.missing])).toEqual([['attachment', false], ['project', false]]);
+  await rm(path.join(project, 'spec.md'));
+  expect((await list()).map((item) => item.missing)).toEqual([false, true]);
+  expect(await readdir(path.dirname((await list())[0]!.path))).toHaveLength(1);
 });
