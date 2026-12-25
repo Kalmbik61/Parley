@@ -24,6 +24,7 @@ import { refKey } from '@parley/protocol';
 import type { SessionRef } from '@parley/protocol';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
+import { refuseFlowSession } from '../flow/launch.js';
 import { gitFailure } from './worktrees-service.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import type { WorksService } from '../works/works-service.js';
@@ -168,6 +169,8 @@ export function createWorktreeSweeper(host: HostContext, deps: WorktreeSweeperDe
       let repo: boolean | null = null;
       for (const session of entry.map.sessions) {
         if (stopped) return;
+        // Копию этапа флоу убирает движок: сначала снимок.
+        if (session.flowAttempt !== undefined) continue;
         const info = session.worktree;
         if (info == null || info.createdAt === null || info.removedAt != null) continue;
         if (!sessionWorktreeFinished(entry.map, session.id)) continue;
@@ -309,6 +312,7 @@ export function createWorktreeSweeper(host: HostContext, deps: WorktreeSweeperDe
       if (entry === undefined || session === undefined || session.worktree == null) {
         throw new HostError('bad_request', 'The session has no worktree copy.');
       }
+      refuseFlowSession(session);
       if (!sessionWorktreeFinished(entry.map, session.id)) {
         throw new HostError('bad_request', 'The session is not finished yet.');
       }

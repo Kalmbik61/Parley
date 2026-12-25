@@ -153,6 +153,8 @@ export interface QwenSettingsOptions {
   hookUrl?: string;
   /** The session has an agent channel: browser tools and `close_session` run without a question (D7). */
   allowBrowser?: boolean;
+  /** A flow session that asks: Parley's own tools never ask, and these rules always do, whatever the human's settings allow. */
+  ask?: readonly string[];
 }
 
 export interface QwenSettings {
@@ -235,6 +237,12 @@ export function qwenSettings(base: Json | null, options: QwenSettingsOptions): Q
     const current = isObject(permissions) ? permissions : {};
     const allow = (current['allow'] as unknown[] | undefined) ?? [];
     settings['permissions'] = { ...current, allow: [...allow, ...rules.filter((rule) => !allow.includes(rule))] };
+  }
+
+  if (options.ask !== undefined) {
+    const current = isObject(settings['permissions']) ? settings['permissions'] : {};
+    const list = (key: string): unknown[] => (Array.isArray(current[key]) ? current[key] : []);
+    settings['permissions'] = { ...current, allow: [...new Set([...list('allow'), `mcp__${MCP_SERVER_NAME}`])], ask: [...new Set([...list('ask'), ...options.ask])] };
   }
 
   // Step 4: defaults only where the base is silent.

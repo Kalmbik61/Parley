@@ -17,7 +17,8 @@ import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, r
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { STATE_DIRS, checkoutGitDir, type WorktreeInfo } from '@parley/core';
+import { BRANCH_PREFIX, STATE_DIRS, checkoutGitDir, type WorktreeInfo } from '@parley/core';
+import { MAX_FILE_BYTES } from '../backlog/task-attachments.js';
 
 export type FlowGitErrorCode = 'bad-input' | 'copy-replaced' | 'ref-taken';
 export class FlowGitError extends Error {
@@ -79,6 +80,18 @@ export async function readCommit(projectPath: string, name: string): Promise<str
     if ((error as { code?: unknown }).code === 1) return null;
     throw error;
   }
+}
+/** Ветки сессий Parley в проекте. */
+export const sessionBranches = async (projectPath: string): Promise<Set<string>> =>
+  new Set((await text(git(projectPath, ['for-each-ref', '--format=%(refname:short)', `refs/heads/${BRANCH_PREFIX}`]))).split('\n'));
+/** От чего пойдёт работа команды: HEAD и число файлов, которых в копии не будет. Строкой — почему нельзя. */
+export async function readProjectHead(projectPath: string): Promise<{ head: string; uncommitted: number } | 'no-git' | 'subfolder' | 'no-commit'> {
+  const top = await text(git(projectPath, ['rev-parse', '--show-toplevel'])).catch(() => null);
+  if (top === null || top === '') return 'no-git';
+  if (await realpath(top) !== await realpath(projectPath)) return 'subfolder';
+  const head = await readCommit(projectPath, 'HEAD');
+  if (head === null) return 'no-commit';
+  return { head, uncommitted: fields(await git(projectPath, ['status', '--porcelain', '-z', '--no-renames', '--', '.', ...STATE_EXCLUDES])).length };
 }
 const treeOf = (projectPath: string, commit: string): Promise<string> => text(git(projectPath, ['rev-parse', '--verify', '--end-of-options', `${commit}^{tree}`]));
 
@@ -464,13 +477,37 @@ export async function issueBranch(projectPath: string, taskNumber: string, sha: 
   }
 }
 
+// --- Проверочная копия ---
+
+/**
+ * Отслеживаемые файлы копии, которые не совпадают с её базой: проверка шла бы по коду, которого нет в коммите. Новые файлы
+ * сборки не в счёт. Индекс берём свой: в индексе проверяющего правку можно спрятать.
+ */
+export async function trackedChanges(projectPath: string, copy: WorktreeInfo): Promise<string[]> {
+  const at = await openCopy(projectPath, copy);
+  const temp = await mkdtemp(path.join(tmpdir(), 'parley-flow-'));
+  try {
+    const run = indexGit(at, path.join(temp, 'index'));
+    await run(['read-tree', copy.base]);
+    // Код 1 — есть отличия: какие, скажет `diff-files`. В папке подмодуля git не запускаем: его настройки мог написать агент.
+    await holds(run(['update-index', '-q', '--ignore-submodules', '--refresh']));
+    const changed = fields(await run(['diff-files', '--name-only', '-z', '--ignore-submodules=dirty', '--', '.', ...STATE_EXCLUDES]));
+    if (changed.length === 0) return [];
+    // Файлов вне частичного чекаута на диске и не было.
+    const sparse = new Set(fields(await git(at.dir, [...at.pin, 'ls-files', '-t', '-z'])).filter((line) => line.startsWith('S ')).map((line) => line.slice(2)));
+    const present = await Promise.all(changed.map(async (name) => !sparse.has(name) || await lstat(path.join(at.dir, name)).then(() => true, () => false)));
+    return changed.filter((_name, i) => present[i]);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
 // --- Артефакты ---
 
-export interface ArtifactInput { path: string; sha256: string }
 export interface ArtifactsResult {
   /** `file` — имя в папке артефактов. */
-  stored: (ArtifactInput & { file: string })[];
-  failed: (ArtifactInput & { reason: 'outside' | 'missing' | 'changed' })[];
+  stored: { path: string; sha256: string; file: string }[];
+  failed: { path: string; reason: 'outside' | 'missing' | 'large' }[];
 }
 
 const hashFile = async (file: string): Promise<string> => {
@@ -480,39 +517,34 @@ const hashFile = async (file: string): Promise<string> => {
 };
 
 /**
- * Копирует артефакты сдачи из копии в `directory`. Имя файла — его хэш, поэтому повтор докопирует только недостающие. Корень
- * копии сверяется перед чтением: на его месте могла оказаться ссылка наружу.
+ * Копирует артефакты сдачи из копии в `directory`. Хэш считается по скопированному, он же имя файла. Корень копии сверяется
+ * перед чтением: на его месте могла оказаться ссылка наружу.
  */
-export async function saveArtifacts(projectPath: string, copy: WorktreeInfo, directory: string, artifacts: readonly ArtifactInput[]): Promise<ArtifactsResult> {
+export async function saveArtifacts(projectPath: string, copy: WorktreeInfo, directory: string, names: readonly string[]): Promise<ArtifactsResult> {
   const result: ArtifactsResult = { stored: [], failed: [] };
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  for (const artifact of artifacts) {
-    const { path: name, sha256 } = artifact;
-    const fail = (reason: ArtifactsResult['failed'][number]['reason']): void => { result.failed.push({ ...artifact, reason }); };
-    if (!/^[0-9a-f]{64}$/.test(sha256)) throw new FlowGitError('bad-input', `Invalid artifact hash: ${JSON.stringify(sha256)}`);
-    const target = path.join(directory, sha256);
-    if (await hashFile(target).then((hash) => hash === sha256, () => false)) {
-      result.stored.push({ ...artifact, file: sha256 });
-      continue;
-    }
+  for (const name of names) {
+    const fail = (reason: ArtifactsResult['failed'][number]['reason']): void => { result.failed.push({ path: name, reason }); };
     let source: string;
     try {
       const root = await realpath((await openCopy(projectPath, copy)).dir);
       source = await realpath(path.resolve(root, name));
       const inside = path.relative(root, source);
       if (inside === '' || inside.split(path.sep)[0] === '..' || path.isAbsolute(inside) || inside.split(path.sep).includes('.git')) { fail('outside'); continue; }
-      if (!(await stat(source)).isFile()) { fail('missing'); continue; }
+      const info = await stat(source);
+      if (!info.isFile()) { fail('missing'); continue; }
+      if (info.size > MAX_FILE_BYTES) { fail('large'); continue; }
     } catch (error) {
       if (!isMissing(error)) throw error;
       fail('missing');
       continue;
     }
-    const partial = `${target}.${randomUUID()}`;
+    const partial = path.join(directory, `${randomUUID()}.part`);
     try {
       await copyFile(source, partial);
-      if (await hashFile(partial) !== sha256) { fail('changed'); continue; }
-      await rename(partial, target);
-      result.stored.push({ ...artifact, file: sha256 });
+      const sha256 = await hashFile(partial);
+      await rename(partial, path.join(directory, sha256));
+      result.stored.push({ path: name, sha256, file: sha256 });
     } finally {
       await rm(partial, { force: true });
     }

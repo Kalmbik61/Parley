@@ -83,6 +83,11 @@ it.each([false, true])('drives current Kimi activity and handles an unattended r
 
     await appendFile(file, step(Date.now()));
     await expect.poll(() => activity.mock.lastCall, poll).toEqual([ref, 'working']);
+
+    const failedAt = Date.now();
+    await appendFile(file, row('turn.ended', failedAt, { reason: 'failed', turnId: 'turn-1', error: { code: 'provider.api_error', message: 'model not found' } }));
+    await expect.poll(() => activity.mock.lastCall, poll).toEqual([ref, 'ended', undefined,
+      { error: 'provider.api_error', text: 'model not found', at: new Date(failedAt).toISOString(), turnId: 'turn-1' }]);
   } finally {
     native.abort(ref);
     await rm(home, { recursive: true, force: true });

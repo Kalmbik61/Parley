@@ -79,6 +79,8 @@ export interface EventRecord {
    * `Stop` и `SubagentStop` там весь последний ответ, а журнал держит события в памяти всю сессию.
    */
   lastAssistantMessage: string | null;
+  /** Ход, который оборвала ошибка, — у `StopFailure`, где вендор его называет. */
+  turnId?: string;
   /** `message` у `Notification`: текст запроса («Claude needs your permission to use Bash»); нет поля — `null`. */
   message: string | null;
   /** `tool_name` событий инструментов (`PermissionRequest`…); нет поля — `null`. */

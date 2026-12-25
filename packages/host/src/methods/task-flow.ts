@@ -1,0 +1,195 @@
+/** Методы `tasks.flow.*` (спецификация движка 2026-12-25, §3, §5.3, §6; задача 7.3е): команда агентов на карточке. */
+import path from 'node:path';
+import {
+  FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, isTaskCommandDone,
+  loadProviders, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readLastRun,
+  readTask, readTransaction, reportsHelpers, requestFlow, returnFlow, startFlow, stopFlow, workDb,
+} from '@parley/core';
+import type { FlowAttempt, FlowAttemptState, Task, TaskCommand, TaskProject } from '@parley/core';
+import type { TaskFlowAgentView, TaskFlowAttemptView, TaskFlowErrorCode, TaskFlowMethodName, TaskFlowMethodParams, TaskFlowMethodResults, TaskFlowView } from '@parley/protocol';
+import type { BoardDispatcher } from '../board/dispatcher.js';
+import { requestLocale } from '../context.js';
+import type { RequestInfo } from '../context.js';
+import { HostError } from '../errors.js';
+import type { FlowCandidate, FlowEngine } from '../flow/actions.js';
+import { inspectCopy } from '../flow/git.js';
+import { hostText, type HostText } from '../host-text.js';
+import { guardTaskHandlers, storedProject, taskHostError } from './tasks.js';
+
+export type TaskFlowHandlers = {
+  [M in TaskFlowMethodName]: (params: TaskFlowMethodParams<M>, request?: RequestInfo) => Promise<TaskFlowMethodResults[M]>
+};
+type Action = Extract<TaskFlowMethodName, `tasks.flow.${'request' | 'edit' | 'dismiss' | 'start' | 'answer' | 'continue' | 'criteria' | 'stopProcess' | 'stop' | 'accept' | 'return'}`>;
+
+const conflict = (): TaskStoreError => new TaskStoreError('task-conflict');
+const refusal = (code: TaskFlowErrorCode, text: HostText | string, data: Record<string, unknown> = {}): HostError => new HostError('conflict', text, { code, ...data });
+
+/** Панель показывает текст отказа человеку, поэтому конфликт говорит, что делать. */
+function explained(error: unknown): unknown {
+  if (error instanceof TaskStoreError && error.code === 'task-conflict') return new HostError('conflict', hostText('flowChanged'), taskHostError(error).data);
+  if (!(error instanceof FlowCommandError)) return error;
+  return error.code === 'flow-invalid' ? new HostError('bad_request', error.message, { code: error.code, problems: error.problems }) : refusal(error.code, hostText('flowChanged'));
+}
+
+/** Процесс есть или мог остаться: его и просят остановить. */
+const STOPPABLE: readonly FlowAttemptState[] = ['running', 'submitted', 'unknown'];
+
+const attemptView = ({ id, stage, state, agent, model, copyPath, workId, sessionId }: FlowAttempt): TaskFlowAttemptView =>
+  ({ id, stage, state, agent, model, copyPath, workId, sessionId });
+
+async function agentViews(candidates: readonly FlowCandidate[], attempts: readonly FlowAttempt[]): Promise<TaskFlowAgentView[]> {
+  const registry = await loadProviders();
+  // Агента могли удалить, а его работа осталась.
+  const gone = new Map(attempts.filter(({ agent }) => !candidates.some(({ id }) => id === agent)).map((attempt) => [attempt.agent, attempt]));
+  const past = [...gone.values()].map(({ agent, provider, model, permissionMode }): FlowCandidate => ({ id: agent, name: agent, provider, model, permissionMode }));
+  return [...candidates, ...past].map(({ id, name, provider, model, permissionMode }) => {
+    const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
+    return { id, name, vendor: entry?.label ?? provider, model, permission: permissionMode, reportsHelpers: entry !== undefined && reportsHelpers(entry) };
+  });
+}
+
+export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEngine | undefined; dispatcher?: Pick<BoardDispatcher, 'cardChanged'> | undefined }): TaskFlowHandlers {
+  const db = workDb;
+  const ready = (): FlowEngine => {
+    if (engine === undefined) throw refusal('flow-unavailable', hostText('flowUnavailable'));
+    return engine;
+  };
+  const cardOf = (projectId: string, taskId: string): { project: TaskProject; task: Task } => {
+    const project = storedProject(projectId);
+    const task = readTask(db(), projectId, taskId);
+    if (!task) throw new TaskStoreError('task-not-found');
+    return { project, task };
+  };
+  const attemptOf = (projectId: string, taskId: string, attemptId: string): FlowAttempt => {
+    const attempt = readFlowAttempt(db(), attemptId);
+    if (attempt?.projectId !== projectId || attempt.taskId !== taskId) throw conflict();
+    return attempt;
+  };
+  /** Что человек просил: из последнего разбора. */
+  const askedOf = (taskId: string) => readFlowAttempts(db(), taskId).findLast(({ stage }) => stage === 'parse')?.input;
+
+  async function view(projectId: string, taskId: string): Promise<TaskFlowView> {
+    const { path: projectPath, attempts, ...found } = readTransaction(db(), () => {
+      const { project, task } = cardOf(projectId, taskId);
+      const last = readLastRun(db(), taskId);
+      const run = last && readFlowRun(db(), last.id);
+      const proposal = readFlowProposal(db(), taskId);
+      const all = readFlowAttempts(db(), taskId);
+      const round = all.filter((attempt) => run !== null && attempt.runId === run.id && attempt.round === run.round);
+      const parse = all.find(({ id }) => id === proposal?.attemptId);
+      const developed = round.findLast(({ stage, state }) => stage === 'develop' && state === 'finished');
+      return {
+        path: project.path, attempts: [...(parse ? [parse] : []), ...round], projectId, seq: project.seq, criteriaVersion: task.criteriaVersion,
+        proposal: proposal && {
+          version: proposal.version, state: proposal.state, reason: proposal.reason, action: proposal.action, content: proposal.content,
+          attempt: parse ? attemptView(parse) : null,
+        },
+        run: run && {
+          id: run.id, round: run.round, state: run.state, waitReason: run.waitReason, waits: run.waits, stages: run.stages, headSha: run.headSha,
+          branch: run.branch, branchSha: run.branchSha, releasedAt: run.releasedAt,
+        },
+        round: round.map(attemptView),
+        criteria: readFlowCriteria(db(), taskId).map(({ id, text, author, removedAt }) => ({ id, text, author, removedAt })),
+        checks: readFlowChecks(db(), taskId).filter(({ attemptId }) => round.some(({ id }) => id === attemptId))
+          .map(({ criterionId, verdict, codeSha, criteriaVersion, expected, actual }) => ({ criterionId, verdict, codeSha, criteriaVersion, expected, actual })),
+        questions: readFlowQuestions(db(), taskId).filter(({ runId, attemptId }) => (runId === null ? attemptId === parse?.id : runId === run?.id))
+          .map(({ id, attemptId, text, options, state, answer }) => ({ id, attemptId, text, options, state, answer })),
+        result: developed ? readFlowResult(db(), developed.id)?.text ?? null : null,
+      };
+    });
+    const { round, ...rest } = found;
+    return { ...rest, attempts: round, agents: await agentViews(await engine?.candidates(projectPath) ?? [], attempts) };
+  }
+
+  /** Действие человека: автора и поколение ставит хост, затем движок узнаёт о записи, а доска — о карточке. */
+  const act = <M extends Action>(body: (params: TaskFlowMethodParams<M>, at: { flow: FlowEngine; by(commandId: string): TaskCommand; path: string; task: Task }) => Promise<unknown>) =>
+    async (params: TaskFlowMethodParams<M>): Promise<TaskFlowView> => {
+      const flow = ready();
+      const { projectId, taskId } = params;
+      const { project, task } = cardOf(projectId, taskId);
+      try {
+        await body(params, { flow, by: (commandId) => ({ projectId, commandId, actor: TASK_HUMAN, generation: project.generation }), path: project.path, task });
+      } catch (error) {
+        throw explained(error);
+      }
+      flow.wake(project.path);
+      dispatcher?.cardChanged(project.path, task.number);
+      return view(projectId, taskId);
+    };
+
+  /** Чужие коммиты в выданной ветке не проверены: молча их не принимаем и от них не продолжаем. */
+  async function requireBranch(flow: FlowEngine, projectPath: string, seen: { taskId: string; runId: string; codeSha: string; branchSha?: string | null | undefined }): Promise<void> {
+    const run = readFlowRun(db(), seen.runId);
+    if (run?.taskId !== seen.taskId || run.branch === null) throw conflict();
+    const branchSha = await flow.branchHead(projectPath, run.branch);
+    if (branchSha !== (seen.branchSha === undefined ? seen.codeSha : seen.branchSha)) {
+      throw refusal('flow-branch-moved', hostText('flowBranchMoved', { branch: run.branch }), { branch: run.branch, branchSha });
+    }
+  }
+
+  const handlers: TaskFlowHandlers = {
+    'tasks.flow.get': ({ projectId, taskId }) => view(projectId, taskId),
+    'tasks.flow.check': async ({ projectId, taskId }, request) => {
+      const flow = ready();
+      const project = taskId === undefined ? storedProject(projectId) : cardOf(projectId, taskId).project;
+      const stages = taskId === undefined ? [] : readFlowProposal(db(), taskId)?.content?.stages ?? [];
+      const { uncommitted, problems } = await flow.startCheck(project.path, stages);
+      const locale = request && requestLocale(request);
+      return { uncommitted, problems: problems.map(({ stage, text }) => ({ stage, text: typeof text === 'string' ? text : text.in(locale) })) };
+    },
+    'tasks.flow.copy': async ({ projectId, taskId, attemptId }) => {
+      const { project } = cardOf(projectId, taskId);
+      const { copyPath, branch, baseSha } = attemptOf(projectId, taskId, attemptId);
+      if (copyPath === null || branch === null || baseSha === null) throw conflict();
+      const { state } = await inspectCopy(project.path, { path: copyPath, branch, base: baseSha, createdAt: null });
+      const at = path.resolve(project.path, copyPath);
+      if (state !== 'present') throw new HostError('not_found', hostText(state === 'missing' ? 'flowCopyMissing' : 'flowCopyReplaced', { path: at }));
+      return { path: at };
+    },
+    'tasks.flow.request': act<'tasks.flow.request'>(async ({ commandId, taskId, version, intake }, { flow, by, path: projectPath }) => {
+      const command = by(commandId);
+      // Задание и попытка у каждого вызова новые, поэтому повтор ключа не доходит до сверки ввода.
+      if (isTaskCommandDone(db(), command)) return;
+      const { criteria = [], wishes = '', created = false } = intake ?? askedOf(taskId) ?? {};
+      const { launch, baseSha } = await flow.planParse(projectPath, taskId, null, { criteria, wishes });
+      await requestFlow(db(), command, { taskId, version }, { ...launch, input: { ...launch.input, criteria, wishes, created } }, baseSha);
+    }),
+    'tasks.flow.edit': act<'tasks.flow.edit'>(({ commandId, taskId, version, content }, { by }) => editFlowProposal(db(), by(commandId), { taskId, version }, content)),
+    'tasks.flow.dismiss': act<'tasks.flow.dismiss'>(({ commandId, taskId, version }, { by }) => dismissFlowProposal(db(), by(commandId), { taskId, version })),
+    'tasks.flow.start': act<'tasks.flow.start'>(async ({ commandId, taskId, version, proposalVersion }, { flow, by, path: projectPath }) => {
+      const command = by(commandId);
+      // HEAD проекта к повтору мог уйти вперёд.
+      if (isTaskCommandDone(db(), command)) return;
+      const proposal = readFlowProposal(db(), taskId);
+      if (proposal?.version !== proposalVersion || proposal.content === null) throw conflict();
+      const { headSha, problems } = await flow.startCheck(projectPath, proposal.content.stages);
+      if (problems[0]) throw refusal('flow-not-ready', problems[0].text, { problems: problems.map(({ stage }) => ({ stage })) });
+      await startFlow(db(), command, { taskId, version }, { proposalVersion, headSha, rename: askedOf(taskId)?.created });
+    }),
+    'tasks.flow.answer': act<'tasks.flow.answer'>(({ commandId, taskId, questionId, answer }, { by }) => answerFlow(db(), by(commandId), taskId, questionId, answer)),
+    'tasks.flow.continue': act<'tasks.flow.continue'>(({ commandId, taskId, kind, reason, attemptId, note }, { by }) =>
+      continueFlow(db(), by(commandId), { taskId, kind, reason, attemptId, note })),
+    'tasks.flow.criteria': act<'tasks.flow.criteria'>(({ commandId, taskId, version, criteria }, { by }) => changeFlowCriteria(db(), by(commandId), { taskId, version }, criteria)),
+    'tasks.flow.stopProcess': act<'tasks.flow.stopProcess'>(async ({ projectId, taskId, attemptId }, { flow, path: projectPath }) => {
+      if (!STOPPABLE.includes(attemptOf(projectId, taskId, attemptId).state)) throw conflict();
+      await flow.stopProcess(projectPath, attemptId);
+    }),
+    'tasks.flow.stop': act<'tasks.flow.stop'>(async ({ commandId, taskId, runId, to }, { by }) => {
+      if (readFlowRun(db(), runId)?.taskId !== taskId) throw conflict();
+      await stopFlow(db(), by(commandId), runId, to);
+    }),
+    'tasks.flow.accept': act<'tasks.flow.accept'>(async ({ commandId, taskId, runId, codeSha, criteriaVersion, branchSha }, { flow, by, path: projectPath }) => {
+      const command = by(commandId);
+      const seen = { taskId, runId, codeSha, criteriaVersion };
+      if (!isTaskCommandDone(db(), command)) await requireBranch(flow, projectPath, { ...seen, branchSha });
+      await acceptFlow(db(), command, seen);
+    }),
+    'tasks.flow.return': act<'tasks.flow.return'>(async ({ commandId, taskId, runId, codeSha, criteriaVersion, version, column, remark, branchSha, from }, { flow, by, path: projectPath }) => {
+      const command = by(commandId);
+      const seen = { taskId, runId, codeSha, criteriaVersion };
+      if (!isTaskCommandDone(db(), command)) await requireBranch(flow, projectPath, { ...seen, branchSha });
+      await returnFlow(db(), command, { ...seen, version, column }, remark, from === 'branch' ? branchSha! : undefined);
+    }),
+  };
+  return guardTaskHandlers(handlers);
+}

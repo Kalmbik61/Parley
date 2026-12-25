@@ -10,7 +10,7 @@ import { isGuestSession } from './guest-session.js';
 import type { Message, WorkSession } from './types.js';
 
 export interface AutoSleepInput {
-  session: Pick<WorkSession, 'id' | 'lifecycle' | 'keepAwake' | 'autoSleepPending' | 'guest' | 'guestLaunch' | 'shared'>;
+  session: Pick<WorkSession, 'id' | 'lifecycle' | 'keepAwake' | 'autoSleepPending' | 'guest' | 'guestLaunch' | 'shared' | 'flowAttempt'>;
   /** Провайдер сессии на Claude Code (`isClaudeCode(session.provider)`); Codex не засыпает. */
   claudeCode: boolean;
   /** Свёртка журнала хуков (`activityOf`); `null` — ничего не известно. */
@@ -62,6 +62,7 @@ export type AutoSleepBlock =
   | 'not-active'
   | 'keep-awake'
   | 'guest'
+  | 'flow'
   | 'pending'
   | 'no-hooks'
   | 'need'
@@ -102,6 +103,8 @@ export function autoSleepVerdict(input: AutoSleepInput): AutoSleepVerdict {
   if (session.keepAwake === true) return no('keep-awake');
   // A guest session, sandboxed or trusted, and a session with a live link keep their agent running for the guest.
   if (isGuestSession(session) || session.shared === true) return no('guest');
+  // Этап флоу письмом не будят: усни он, продолжить его мог бы только человек.
+  if (session.flowAttempt !== undefined) return no('flow');
   if (session.autoSleepPending != null) return no('pending');
   if (!input.hooked) return no('no-hooks');
   if (activity?.need != null) return no('need');

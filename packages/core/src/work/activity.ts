@@ -44,7 +44,9 @@ import {
   classifyClaudeFailure,
   clampDetail,
   parseResetText,
+  FAILURE_TEXT_MAX,
   type NeedKind,
+  type SessionFailure,
   type SessionNeed,
 } from './stuck.js';
 import type { Activity } from './session-state.js';
@@ -145,6 +147,8 @@ export interface SessionActivity {
    * `activity` от этого не меняются. Lifecycle свёртка не видит — `null` у спящей и закрытой ставит хост.
    */
   need: SessionNeed | null;
+  /** Последний ход оборвала ошибка вендора; новый ход или работа в логе её снимают. Только для хоста: `presentedActivity` её убирает. */
+  failure?: SessionFailure;
 }
 
 /** Виды `need`, при которых ход стоит (`blocked`), по возрастанию конкретности: «конкретнее — сильнее» (3.2). */
@@ -339,6 +343,8 @@ export function activityOf({
   let quietTurn = false;
   // Чего ждёт сессия: эпизод от появления потребности до её снятия. Как и `phase`, меняется замыканиями.
   let need = null as SessionNeed | null;
+  // Ошибка вендора, оборвавшая последний ход и не ставшая `need`.
+  let failure = null as SessionFailure | null;
   // Время последней записи человека в логе: ею закрывается ожидание человека (`answered`).
   const userAt = msOf(log?.lastUserRecordAt ?? null);
   // Эпизод ожидания человека закрывает запись человека в логе, появившаяся после его начала: разрешение выдано или
@@ -354,6 +360,7 @@ export function activityOf({
     source = 'hooks';
     // Ход начался (промпт, кадр спиннера, ответ на форму, продолжение после лимита): ждать человека больше нечего.
     need = null;
+    failure = null;
   };
   const end = (at: string): void => {
     phase = 'ended';
@@ -385,22 +392,24 @@ export function activityOf({
   };
   // Ход оборван ошибкой API (`StopFailure`, а при запасном пути — запись лога): ход окончен, а лимит и слетевший
   // вход ждут человека. Время сброса берётся из полного текста: строка `detail` обрезана до `NEED_DETAIL_MAX` знаков
-  // и могла потерять хвост с ним. Ошибка не из этих двух (`server_error`…) `need` не даёт и снимает прежний.
-  const failed = (at: string, error: string | null, text: string | null): void => {
+  // и могла потерять хвост с ним. Ошибка не из этих двух (`server_error`…) `need` не даёт и снимает прежний: она — `failure`.
+  const failed = (at: string, error: string | null, text: string | null, turnId: string | null = null): void => {
     end(at);
-    const failure = classifyClaudeFailure(error);
-    if (failure === null) {
+    const known = classifyClaudeFailure(error);
+    if (known === null) {
       need = null;
+      failure = { since: at, error, text: (text ?? '').trim().slice(0, FAILURE_TEXT_MAX), turnId };
       return;
     }
-    const reset = failure.kind === 'limit' ? parseResetText(text ?? '', new Date(at)) : null;
+    failure = null;
+    const reset = known.kind === 'limit' ? parseResetText(text ?? '', new Date(at)) : null;
     need = {
-      kind: failure.kind,
+      kind: known.kind,
       since: at,
       detail: clampDetail(text),
       resetsAt: reset?.resetsAt ?? null,
       window: reset?.window ?? null,
-      account: failure.account,
+      account: known.account,
     };
   };
 
@@ -452,6 +461,7 @@ export function activityOf({
           turnBoundaryAt = event.at;
           // Запущен новый процесс: то, чего ждал прежний (вопрос, лимит, вход), позади.
           need = null;
+          failure = null;
           if (phase === 'working' || phase === 'blocked') end(event.at);
           endedInProcess = false;
         }
@@ -503,7 +513,7 @@ export function activityOf({
         turnBoundaryAt = event.at;
         // Claude Code шлёт его вместо `Stop`, когда ход оборвала ошибка API; у Codex такое событие хост выводит
         // из `task_complete` с ошибкой. Текст ошибки — то, что видит человек; без него — подробности.
-        failed(event.at, event.error, event.lastAssistantMessage ?? event.errorDetails);
+        failed(event.at, event.error, event.lastAssistantMessage ?? event.errorDetails, event.turnId ?? null);
         break;
       case 'SubagentStart':
         // Без id старт не сопоставить с остановкой — события пропускаются.
@@ -607,6 +617,9 @@ export function activityOf({
   ) {
     need = null;
   }
+  // У хука Claude своего времени нет, а журнал после перезапуска хоста читается заново: время ошибки — из её записи в логе.
+  if (failure !== null && errorEndsTurn && isNewer(msOf(failure.since), apiErrorAt)) failure = { ...failure, since: apiError.at };
+  if (failure !== null && !errorEndsTurn && isNewer(recordAt, msOf(failure.since))) failure = null;
 
   // Esc: ни `Stop`, ни `idle_prompt` не приходит, но в логе есть запись прерывания. Ход прерван, если она новее
   // начала работы и после неё нет записей; такой ход не открыт — тишина считается его концом без `quietTurn`.
@@ -623,6 +636,7 @@ export function activityOf({
       // Запись новее событий — сессия снова работает, и то, чего она ждала, позади (запись человека — прямо
       // названное снятие, 3.3); иначе по тишине ход окончился бы с прежним лимитом.
       need = null;
+      failure = null;
     }
     // Тишину считаем от последнего события любой оси, а не только лога: свежий
     // хук значит, что агент жив, пока длинный инструмент или субагент ничего не
@@ -693,17 +707,20 @@ export function activityOf({
     hooksMissing: events === null,
     need: publishedNeed,
     ...(quiet ? { quietTurn: true as const } : {}),
+    ...(failure !== null && phase === 'ended' ? { failure } : {}),
   };
 }
 
 /**
  * Активность для показа клиентам: тишина открытого хода (`quietTurn`) выглядит как `working`, а не как конец хода.
- * Сырое значение остаётся для писем, сна и сжатия. Без `quietTurn` возвращает тот же объект.
+ * Сырое значение остаётся для писем, сна и сжатия. `failure` — дело хоста. Нет ни того ни другого — возвращает тот же объект.
  */
 export function presentedActivity(activity: SessionActivity): SessionActivity {
-  if (activity.quietTurn !== true) return activity;
+  if (activity.quietTurn !== true && activity.failure === undefined) return activity;
   const rest: SessionActivity = { ...activity };
   delete rest.quietTurn;
+  delete rest.failure;
+  if (activity.quietTurn !== true) return rest;
   // Вопрос человеку (`blocked`) важнее тишины: статус не трогаем, только убираем служебное поле.
   if (activity.activity === 'blocked') return rest;
   return { ...rest, activity: 'working', turnEndedAt: null };

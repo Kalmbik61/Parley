@@ -143,6 +143,15 @@ describe('служба уборки копий', () => {
     expect(sweeper.leftovers()).toEqual([]);
   });
 
+  it('копию этапа флоу не убирает ни проход, ни кнопка: сначала движок снимает результат', async () => {
+    const ref = await seed('closed');
+    await updateMap(project, workId, (map) => { Object.assign(map.sessions[0]!, { origin: 'flow', flowAttempt: 'attempt-1' }); });
+    const sweeper = boot();
+    await sweeper.pass();
+    await expect(sweeper.removeCopy(ref)).rejects.toMatchObject({ code: 'conflict' });
+    expect(removed).toEqual([]);
+  });
+
   it('без окна ничего не удаляется', async () => {
     await seed('closed');
     windowPresent = false;

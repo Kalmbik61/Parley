@@ -141,7 +141,7 @@ describe('dispatchLine', () => {
   it('каждая причина ядра есть в каталогах en и ru', () => {
     const reasons: DispatchReason[] = ['limit-hour', 'limit-alive', 'limit-work', 'spacing', 'start-failed', 'provider-unavailable', 'role-missing', 'recipe-gone',
       'taken-elsewhere', 'card-gone', 'work-unavailable', 'session-closed', 'room-archived', 'reported-failed', 'cannot-wake', 'silent', 'room-no-lead',
-      'plan-cancelled', 'done-without-card', 'overdue', 'waited-too-long', 'attempts-used', 'retries-used', 'return-failed', 'previous-run-open',
+      'plan-cancelled', 'vendor-error', 'done-without-card', 'overdue', 'waited-too-long', 'attempts-used', 'retries-used', 'return-failed', 'previous-run-open',
       'asked-approval', 'asked-question', 'sign-in', 'limit', 'time-limit', 'capture-failed', 'branch-exists', 'interrupted'];
     for (const locale of ['en', 'ru'] as const) {
       const block = collaborationStrings[locale].board.dispatch.reason as Record<string, string>;

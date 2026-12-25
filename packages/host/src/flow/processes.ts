@@ -1,0 +1,64 @@
+/** Процессы попыток, которые пережили хост или его ручку (спецификация движка 2026-12-25, §6, граница 8). */
+import { execFile } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { isAlive, processStartedAt, START_TOLERANCE_MS, type FlowProcess } from '@parley/core';
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+/** `null` — чей это процесс, сказать нельзя: время запуска не записали или не прочли. */
+async function same({ pid, startedAtProcess }: FlowProcess): Promise<boolean | null> {
+  const now = await processStartedAt(pid);
+  if (now === null || startedAtProcess === null) return null;
+  return Math.abs(Date.parse(now) - Date.parse(startedAtProcess)) <= START_TOLERANCE_MS;
+}
+function signal(target: number, name: NodeJS.Signals | 0): boolean {
+  try {
+    process.kill(target, name);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+/** Ждёт, пока группа не опустеет; `false` — за срок не опустела. */
+async function empty(pid: number, ms: number): Promise<boolean> {
+  for (const until = Date.now() + ms; ; await pause(50)) {
+    if (!signal(-pid, 0)) return true;
+    if (Date.now() >= until) return false;
+  }
+}
+
+/**
+ * В копии не работает ни один процесс: запуск начали, а PID записать не успели. Рабочую папку процессов знает `lsof`; нет его
+ * или он не видит даже нас — не доказано.
+ */
+export async function copyIsIdle(copy: string): Promise<boolean> {
+  const dir = await realpath(copy).catch(() => path.resolve(copy));
+  // Код 1 `lsof` возвращает и из-за чужих процессов, в которые ему не заглянуть.
+  const output = await new Promise<string>((resolve) => { execFile('lsof', ['-w', '-a', '-d', 'cwd', '-Fpn'], { encoding: 'latin1', maxBuffer: 1 << 26, timeout: 10_000 }, (_error, stdout) => resolve(stdout)); });
+  const lines = output.split('\n');
+  if (!lines.includes(`p${process.pid}`)) return false;
+  // Не-ASCII байты имени `lsof` печатает как `\\xHH`.
+  const names = lines.filter((line) => line.startsWith('n'))
+    .map((line) => Buffer.from(line.slice(1).replace(/\\x([0-9a-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))), 'latin1').toString('utf8'));
+  return !names.some((name) => name === dir || name.startsWith(`${dir}${path.sep}`));
+}
+
+/**
+ * Вышел ли процесс попытки со всей группой. Ведущего уже нет — остаток группы добиваем: пока она жива, её номер никому не
+ * достанется. `stop` — остановить и живой процесс, но только доказанно наш.
+ */
+export async function closeFlowProcess(recorded: FlowProcess, stop: boolean): Promise<boolean> {
+  const { pid } = recorded;
+  if (isAlive(pid)) {
+    const ours = await same(recorded);
+    if (ours === false) return true;
+    if (isAlive(pid)) {
+      if (ours === null || !stop || process.platform === 'win32') return false;
+      signal(-pid, 'SIGTERM');
+      if (await empty(pid, 3000)) return true;
+    }
+  }
+  if (process.platform === 'win32') return true;
+  signal(-pid, 'SIGKILL');
+  return empty(pid, 2000);
+}

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { TOOLS } from './tools.js';
 import { CREATE_SESSION_TOOL } from './session-tools.js';
 import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL } from './swarm-tools.js';
+import { FLOW_TOOLS } from './flow-tools.js';
 import { START_RECIPE_TOOL } from './recipe-tools.js';
 
 /**
@@ -94,5 +95,14 @@ describe('размер описаний инструмента start_recipe', ()
 
   it(`JSON start_recipe целиком — не больше ${RECIPE_SCHEMAS_MAX_BYTES} байт`, () => {
     expect(Buffer.byteLength(JSON.stringify(START_RECIPE_TOOL))).toBeLessThanOrEqual(RECIPE_SCHEMAS_MAX_BYTES);
+  });
+});
+
+/** Инструменты этапа флоу видит только его сессия, поэтому общие потолки ради них не подняты. */
+describe('размер описаний инструментов этапа флоу', () => {
+  it('описания — не больше 480 байт, JSON схем — не больше 2050', () => {
+    expect(descriptionBytes(FLOW_TOOLS)).toBeLessThanOrEqual(480);
+    expect(Buffer.byteLength(JSON.stringify(FLOW_TOOLS))).toBeLessThanOrEqual(2050);
+    expect(TOOLS.filter(({ name }) => name.startsWith('task_'))).toEqual([]);
   });
 });

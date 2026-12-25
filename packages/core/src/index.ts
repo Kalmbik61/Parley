@@ -152,6 +152,7 @@ export {
   loadProviders,
   isClaudeCode,
   providerFamily,
+  reportsHelpers,
   byFamily,
   isManagedEntry,
   managedRecord,
@@ -461,6 +462,7 @@ export type {
 } from './work/worktree.js';
 export {
   createWork,
+  flowWorkId,
   deleteSessionFiles,
   deleteWorkFiles,
   isDatabaseBusy,
@@ -643,6 +645,7 @@ export {
   backLine,
   classifyClaudeFailure,
   clampDetail,
+  codexErrorName,
   codexFailureError,
   limitLetter,
   localClock,
@@ -857,6 +860,7 @@ export type { ChannelProbe } from './work/channel.js';
 export { BROWSER_TOOL_HINTS, BROWSER_TOOL_LIMITS, BROWSER_TOOL_OPS, BROWSER_TOOLS, PAGE_DATA_NOTE } from './mcp/browser-tools.js';
 export { contextFromEnv } from './mcp/context.js';
 export type { McpContext } from './mcp/context.js';
+export type { FlowToolRequest } from './mcp/flow-tools.js';
 export type { ProviderRow } from './mcp/provider-rows.js';
 export {
   AGENT_TOOLS_PATH,
@@ -1240,23 +1244,26 @@ export type {
 } from './work/flow-store.js';
 export {
   FLOW_FAIL_LIMIT, FLOW_REWORK_LIMIT, FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition,
-  flowRunTransition, flowStuck, nextFlowLaunch, nextFlowStep,
+  flowRunTransition, flowStuck, nextFlowStep,
 } from './work/flow-rules.js';
 export type {
-  FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowQueueItem, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,
+  FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,
   FlowStep, FlowStepInput, FlowStuck,
 } from './work/flow-rules.js';
 export {
-  FlowCommandError, acceptFlow, answerFlow, askFlow, beginFlowStage, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal,
-  finishFlowStage, finishFlowStop, publishFlow, readFlowStep, recordFlowAttempt, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
+  FlowCommandError, acceptFlow, answerFlow, askFlow, beginFlowCapture, beginFlowProcess, beginFlowStage, flowReminded, keepFlowCopy, lastFlowCapture, openFlowRuns,
+  projectFlowAttempts, readFlowProcess, readFlowSteps, remindFlow, settleFlowStep, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, flowAttemptListens,
+  finishFlowStage, finishFlowStop, interruptedFlowStarts, ownFlowAttempt, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
 } from './work/flow-commands.js';
 export type {
-  FlowAttemptFacts, FlowAttemptResult, FlowContinue, FlowEngineWait, FlowLaunch, FlowProposalResult, FlowReturnSeen, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,
+  FlowAttemptFacts, FlowAttemptResult, FlowCapture, FlowContinue, FlowPendingStep, FlowEngineWait, FlowLaunch, FlowProcess, FlowProcessEffect, FlowProcessStep, FlowProposalResult, FlowReturnSeen, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,
   FlowSubmitResult, FlowTaskResult,
 } from './work/flow-commands.js';
 export { FLOW_TARGET } from './work/flow-effects.js';
+export { flowLaunchProblem, grokBlanketAllows } from './work/flow-policy.js';
+export type { FlowRunnerProblem } from './work/flow-policy.js';
 export type { FlowEffect } from './work/flow-effects.js';
-export { FLOW_ROLE_DRAFTS, FLOW_TITLE_MAX, buildFlowBrief, parseFlowSubmission } from './work/flow-brief.js';
+export { FLOW_ROLE_DRAFTS, FLOW_TITLE_MAX, buildFlowBrief, flowFollowUp, parseFlowSubmission } from './work/flow-brief.js';
 export type { FlowBriefInput, FlowCheckInput, FlowSubmission, FlowSubmissionInput } from './work/flow-brief.js';
 export {
   TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, isTaskCommandDone, moveTask, moveTasks, orderTask, previewTaskMove, readTaskMoveStates,

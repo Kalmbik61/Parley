@@ -49,6 +49,7 @@ import {
   PARLEY,
   providerFamily,
   providerLabel,
+  listParleyAgents,
   readParleyAgent,
   recogniseCodexStartupPrompt,
   updateMap,
@@ -112,7 +113,11 @@ import type { EventData, HostNotice, Result, SessionRef } from '@parley/protocol
 import { projectPhoneJob } from '@parley/protocol/remote';
 import { createHostHandlers } from './methods/index.js';
 import { createCachedCatalog } from './methods/role-catalog-cache.js';
-import { createWorksService } from './works/works-service.js';
+import { createWorksService, shownWorks, type WorksService, type WorksView } from './works/works-service.js';
+import { createFlowEndpoint } from './flow/endpoint.js';
+import { createFlowEngine, type FlowEngine } from './flow/engine.js';
+import { createFlowLaunches } from './flow/launch.js';
+import { createFlowReady } from './flow/ready.js';
 import { createActivityService } from './activity/activity-service.js';
 import { createCapacityFeed } from './capacity/capacity-feed.js';
 import { createCapacityService } from './capacity/capacity-service.js';
@@ -880,6 +885,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       attempts: (ref, request) => attemptsEndpoint.perform(ref, request, () => browserEndpoint.isRegistered(ref)),
       // Собирается ниже, вместе с обработчиками методов.
       manage: (ref, request) => manageAgents(ref, request),
+      flow: createFlowEndpoint(workDb, log),
       turnBoundary: turnBoundarySource(worksService, activityService),
       // Лента ёмкости заведена ниже по файлу; вызов поздний, как у `sessionsService`. Сбой снимка не должен ронять
       // инструмент: `null` — в ответе `machine: null`.
@@ -1267,6 +1273,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   const guestRuntime = routeGuestRuntime(sandboxedGuestRuntime, trustedGuestRuntime, isTrustedGuest);
   handle.context.onShutdown(async () => ownLogins.stop());
+  const flowLaunches = createFlowLaunches(workDb);
+  let flowEngine: FlowEngine | undefined;
+  // Раньше `sessionsService.stopAll`: остановленное хостом движок не должен принять за конец этапа.
+  handle.context.onShutdown(async () => flowEngine?.stop());
   sessionsService = createSessionsService(
     handle.context,
     worksService,
@@ -1278,6 +1288,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       capacity: { ...capacityService, admit: async (request) => taskGate.run([request.ref.projectPath], () => capacityService.admit(request)) },
       consents: consentsService,
       projectMcp,
+      flow: flowLaunches,
       scheduledBoardStart: {
         allowed: (ref, profile) => boardDispatcher.scheduledStartAllowed(ref, profile),
         cancel: (ref, problem) => boardDispatcher.cancelScheduledStart(ref, problem),
@@ -1384,6 +1395,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     {
       compacting: (ref) => compactionService?.holds(ref) === true,
       windowCounters,
+      flowMayType: flowLaunches.mayType,
       kimiReady: kimiNative.ready,
       // With an ACP runtime (Windows) it decides; a native TUI is judged by its journal and screen.
       grokReady: (ref, draft, purpose) => {
@@ -1557,10 +1569,17 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Автономный запуск агента (план агентов, 3.4): обычная готовность, затем `agentRunBlock`. Одна функция — и допуск запуска, и флаг `agentRuns`.
   const agentRunReady = createAgentRunReady({ ready: sessionReady });
   const assistantCards = createCardStore(sideDb);
+  // Помощник и Telegram пересказывают работы человеку: скрытые Workspace команд им не нужны.
+  const shownView = (view: WorksView): WorksView => ({ ...view, entries: shownWorks(view.entries) });
+  const shownWorksService: WorksService = {
+    ...worksService,
+    snapshot: () => shownView(worksService.snapshot()),
+    onChange: (listener) => worksService.onChange((snapshot, previous) => listener(shownView(snapshot), shownView(previous))),
+  };
   const reminders = createReminderStore({ home: parleyHome(), log: (line) => log.info(line) });
   assistantService = createAssistantService({
     broadcast: (event, data) => handle.context.broadcast(event, data),
-    works: worksService,
+    works: shownWorksService,
     activity: activityService,
     feed: feedService,
     send,
@@ -1919,7 +1938,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const telegram = createTelegramService({
     home: parleyHome(),
     host: handle.context,
-    works: worksService,
+    works: shownWorksService,
     activity: activityService,
     feed: feedService,
     providers: () => loadProviders(),
@@ -2375,6 +2394,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // пустая таблица иначе сошла бы за «работ нет» и окно не показало бы причину (`works-unreadable`).
   const worksFailure = migration.unreadable ?? startFailure;
   if (worksFailure === null) {
+    await flowLaunches.recover().catch((error: unknown) => log.error('прерванные запуски этапов не записались', { error: String(error) }));
     if (options.guestPreparedFixture === undefined) {
       let recovered = true;
       try { await recoverPreparedGuestSessions(worksService.snapshot().entries); }
@@ -2469,6 +2489,19 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Состояние входа аккаунтов (К5): в фоне, `providers.changed` придёт, когда ответы CLI будут разобраны.
   void authService.refreshAll();
   await activityService.start();
+  if (worksFailure === null) {
+    flowEngine = createFlowEngine({
+      database: workDb, launches: flowLaunches, sessions: sessionsService, pty: ptyManager, activity: activityService, send,
+      ready: createFlowReady({ ready: sessionReady, limits: (provider) => limitsService.get(provider) }),
+      readAgent: (stem) => readParleyAgent(stem, agentRunsHome), listAgents: () => listParleyAgents(agentRunsHome),
+      async lastReply(ref) {
+        const last = (await feedService.snapshot(ref).catch(() => null))?.items.findLast((item) => item.kind === 'text' && item.text.trim() !== '');
+        return last?.kind === 'text' ? last.text : null;
+      },
+      log: (line, data) => log.warn(line, data),
+    });
+    flowEngine.start();
+  }
   planEffects.start();
   autonomousEngine.start();
   swarmsService.start();

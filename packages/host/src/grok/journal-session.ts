@@ -4,6 +4,7 @@
  * of the conversation, publishes activity and tells when the TUI is ready for input.
  */
 
+import type { NativeFailure } from '../activity/activity-service.js';
 import type { FeedCard, FeedDecision } from '@parley/core';
 import { refKey, type Result, type SessionRef } from '@parley/protocol';
 import type { Log } from '../log.js';
@@ -59,7 +60,7 @@ interface Options {
   /** The dialog of a card is gone; `decision` — the journal says how a permission was resolved. */
   cardDone(ref: SessionRef, reading: object, cardId: string, decision?: FeedDecision): void;
   confirmMs?: number;
-  activity(ref: SessionRef, state: Activity): void;
+  activity(ref: SessionRef, state: Activity, detail?: string, failure?: NativeFailure): void;
   /** `ready` turned true, for typing or for the inbox. */
   readyChanged(ref: SessionRef): void;
 }
@@ -277,7 +278,14 @@ export function createGrokJournalSessions(options: Options) {
       const dialog = running(live) ? grokDialog(live.conversation, now) : undefined;
       const refused = dialog !== undefined &&
         options.refuseScheduledPrompt?.(live.ref, dialog.kind === 'question' ? 'question' : 'approval') === true;
-      if (!refused && running(live)) publish(live, reset && live.activity !== undefined ? [] : steps, dialog);
+      if (!refused && running(live)) {
+        publish(live, reset && live.activity !== undefined ? [] : steps, dialog);
+        const { failure, turnOpen } = live.conversation;
+        if (failure !== undefined && !turnOpen) {
+          delete live.conversation.failure;
+          options.activity(live.ref, 'ended', undefined, failure);
+        }
+      }
       if (!kept) return restart(live);
       if (!refused && running(live)) await present(live, journal, dialog);
     }).catch((error: unknown) => {
