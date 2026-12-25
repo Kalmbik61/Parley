@@ -17,6 +17,8 @@ export type TakeCardInput = {
   index?: number | undefined;
   version?: string | undefined;
   target: TakeTarget;
+  /** Кто берёт карточку — для журнала задач. */
+  actor?: string | undefined;
 };
 
 export async function knownMap(projectPath: string, workId: string) {
@@ -58,7 +60,8 @@ export async function takeCard(input: TakeCardInput): Promise<SharedDiagnostic[]
   if (item.checked || (item.taken !== undefined && item.taken !== taken)) throw new SharedStateError('backlog-conflict');
   // A lost successful response may be retried for the same existing target without recreating a room.
   if (item.taken === taken) return [];
-  return (await boardTake(input.projectPath, input.id ?? input.index!, taken, input.version === undefined ? {} : { expectedVersion: input.version })).diagnostics;
+  return (await boardTake(input.projectPath, input.id ?? input.index!, taken, {
+    ...(input.actor === undefined ? {} : { actor: input.actor }), ...(input.version === undefined ? {} : { expectedVersion: input.version }) })).diagnostics;
 }
 
 /**
@@ -71,6 +74,6 @@ export async function returnTakenCard(input: { projectPath: string; id: string; 
   const document = await readBacklog(input.projectPath);
   const item = document.items.find(row => row.id === input.id);
   if (!item || item.checked || item.taken !== input.taken) return true;
-  await boardMove(input.projectPath, input.id, 'backlog', { expectedVersion: document.version });
+  await boardMove(input.projectPath, input.id, 'backlog', { actor: 'system', expectedVersion: document.version });
   return true;
 }

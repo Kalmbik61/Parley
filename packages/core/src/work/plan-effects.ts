@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { BacklogDocument, BacklogWriteResult } from "./backlog.js";
-import type { SharedWriteOptions, UpdateMapOptions } from "./store.js";
+import type { BacklogDocument, BacklogWriteOptions, BacklogWriteResult } from "./backlog.js";
+import type { UpdateMapOptions } from "./store.js";
 import type { LetterTx } from "./letter-store.js";
 import { isMember, isRoomClosed, liveLead, RoomRuleError } from "./rooms.js";
 import {
@@ -624,7 +624,7 @@ export interface PlanEffectsIO {
     projectPath: string,
     id: string,
     done: string,
-    options?: SharedWriteOptions,
+    options?: BacklogWriteOptions,
   ): Promise<BacklogWriteResult>;
 }
 export interface PlanBacklogFlushResult {
@@ -762,7 +762,9 @@ export async function flushPlanBacklog(
         throw new RoomRuleError("backlog item changed");
       }
       if (!item.checked)
+        // Завершение плана подтверждает человек.
         await io.completeBacklogItem(projectPath, value.backlogId, done, {
+          actor: "human",
           expectedVersion: value.expectedVersion!,
         });
       await updateIntent(io, projectPath, workId, value, (current) => {

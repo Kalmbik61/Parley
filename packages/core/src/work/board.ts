@@ -2,11 +2,12 @@ import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parleyHome } from '../home.js';
 import { addBacklogItem, completeBacklogItem, readBacklog, removeBacklogItem, takeBacklogItem, updateBacklogItem } from './backlog.js';
-import type { BacklogDocument, BacklogItem, BacklogWriteResult } from './backlog.js';
+import type { BacklogDocument, BacklogItem, BacklogWriteOptions, BacklogWriteResult } from './backlog.js';
 import { boardCardMessage } from './board-card.js';
 import { boardItems, readBoardMeta, updateBoardMeta } from './board-meta.js';
 import type { BacklogState, BoardItem, BoardMeta } from './board-meta.js';
 import { SharedStateError, sharedProjectPaths, withSharedProjectLock } from './store.js';
+import { recordFileTaskEvent } from './task-events.js';
 import type { SharedProjectPaths, SharedWriteOptions } from './store.js';
 import type { WorkMap } from './types.js';
 
@@ -38,7 +39,7 @@ const clearSent = (meta: BoardMeta, id: string): void => {
   delete row.review;
 };
 
-export async function boardTake(projectPath: string, locator: string | number, taken: string, options: SharedWriteOptions = {}): Promise<BacklogWriteResult> {
+export async function boardTake(projectPath: string, locator: string | number, taken: string, options: BacklogWriteOptions = {}): Promise<BacklogWriteResult> {
   const document = await readBacklog(projectPath, options);
   const item = findItem(document, locator);
   if (!item) throw new SharedStateError('backlog-invalid');
@@ -48,11 +49,18 @@ export async function boardTake(projectPath: string, locator: string | number, t
   const result = await takeBacklogItem(projectPath, locator, taken, { ...options, expectedVersion: options.expectedVersion ?? document.version });
   const paths = await sharedProjectPaths(projectPath, options);
   const now = new Date().toISOString();
-  await withSharedProjectLock(paths, () => updateBoardMeta(paths, meta => {
-    const row = meta.items[result.id] ?? {};
-    delete row.review;
-    meta.items[result.id] = { ...row, sent: now };
-  }), options);
+  await withSharedProjectLock(paths, async () => {
+    let reviewed = false;
+    await updateBoardMeta(paths, meta => {
+      const row = meta.items[result.id] ?? {};
+      reviewed = row.review !== undefined;
+      delete row.review;
+      meta.items[result.id] = { ...row, sent: now };
+    });
+    // Повторное взятие своей карточки из Review меняет только board.json: у строки бэклога события не было.
+    if (reviewed && item.taken === taken) recordFileTaskEvent(paths.context.projectPath, result.id,
+      { actor: options.actor ?? 'unknown', kind: 'column', fromColumn: 'review', toColumn: 'in-progress' });
+  }, options);
   return result;
 }
 
@@ -65,7 +73,7 @@ async function look(projectPath: string, paths: SharedProjectPaths, id: string, 
   return { document, state: row.state };
 }
 
-export async function boardMove(projectPath: string, id: string, to: BacklogState, options: SharedWriteOptions = {}): Promise<BacklogWriteResult & { from: BacklogState }> {
+export async function boardMove(projectPath: string, id: string, to: BacklogState, options: BacklogWriteOptions = {}): Promise<BacklogWriteResult & { from: BacklogState }> {
   const paths = await sharedProjectPaths(projectPath, options);
   const peek = await look(projectPath, paths, id, options);
   const from = peek.state;
@@ -90,6 +98,7 @@ export async function boardMove(projectPath: string, id: string, to: BacklogStat
         if (to === 'review') meta.items[id] = { ...row, review: at };
         else { delete row.review; meta.items[id] = row; }
       });
+      recordFileTaskEvent(paths.context.projectPath, id, { actor: options.actor ?? 'unknown', kind: 'column', fromColumn: from, toColumn: to });
       return current(now.document);
     }, options);
   }
@@ -133,12 +142,16 @@ export async function markBoardReview(projectPath: string, ids: readonly string[
     if (review.length === 0) return { review, skipped };
     const reviewAt = new Date().toISOString();
     await updateBoardMeta(paths, next => { for (const id of review) next.items[id] = { ...next.items[id], review: reviewAt }; });
+    // Сдаёт владелец карточки: он же записан в `taken`.
+    for (const id of review) recordFileTaskEvent(paths.context.projectPath, id,
+      { actor: document.items.find(row => row.id === id)!.taken!, kind: 'submitted', fromColumn: 'in-progress', toColumn: 'review' });
     return { review, skipped, reviewAt };
   });
 }
 
 export async function boardTransfer(fromProjectPath: string, id: string, toProjectPath: string,
-  options: { version?: string; planIds?: ReadonlySet<string> } = {}): Promise<{ id: string }> {
+  options: { version?: string; planIds?: ReadonlySet<string>; actor?: string } = {}): Promise<{ id: string }> {
+  const actor = options.actor === undefined ? {} : { actor: options.actor };
   const fromPaths = await sharedProjectPaths(fromProjectPath);
   const document = await readBacklog(fromProjectPath);
   const item = document.items.find(row => row.id === id);
@@ -148,7 +161,7 @@ export async function boardTransfer(fromProjectPath: string, id: string, toProje
   const { meta } = await readBoardMeta(fromPaths);
   const created = meta.items[id]?.created;
 
-  const added = await addBacklogItem(toProjectPath, { title: item.title, details: item.details, ...(item.by === undefined ? {} : { by: item.by }) });
+  const added = await addBacklogItem(toProjectPath, { title: item.title, details: item.details, ...(item.by === undefined ? {} : { by: item.by }) }, actor);
   if (created !== undefined) {
     // Копия в цели уже добавлена, а created не критично: сбой записи не должен прерывать перенос, иначе повтор создаст вторую копию.
     try {
@@ -157,7 +170,7 @@ export async function boardTransfer(fromProjectPath: string, id: string, toProje
     } catch { /* created не записан */ }
   }
   // Если удалить не вышло, ошибка уходит наверх, а копия в цели остаётся: ничего не теряется.
-  await removeBacklogItem(fromProjectPath, id, { expectedVersion: options.version ?? document.version });
+  await removeBacklogItem(fromProjectPath, id, { ...actor, expectedVersion: options.version ?? document.version });
   return { id: added.id };
 }
 

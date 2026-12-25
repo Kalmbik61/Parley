@@ -94,7 +94,7 @@ export async function readBacklogSnapshot(projectPath: string, diagnostics: Shar
   throw new SharedStateError('backlog-conflict');
 }
 
-const take = (params: BacklogMethodParams<'backlog.take'>): Promise<SharedDiagnostic[]> => takeCard(params);
+const take = (params: BacklogMethodParams<'backlog.take'>): Promise<SharedDiagnostic[]> => takeCard({ ...params, actor: 'human' });
 
 /** Card ids that belong to plans of works sharing this project's state directory; such cards are not transferred. */
 async function planIdsOf(sharedDir: string): Promise<Set<string>> {
@@ -157,16 +157,16 @@ export function createBacklogHandlers(service?: BacklogService, dispatcher?: Pic
     'backlog.add': params => run('backlog.add', params, async input => (await addBacklogItem(input.projectPath,
       { title: input.title, ...(input.details === undefined ? {} : { details: input.details }),
         ...(input.section === undefined ? {} : { section: input.section }) },
-      input.version === undefined ? {} : { expectedVersion: input.version })).diagnostics),
+      { actor: 'human', ...(input.version === undefined ? {} : { expectedVersion: input.version }) })).diagnostics),
     'backlog.update': params => run('backlog.update', params, async input => (await updateBacklogItem(input.projectPath, input.id ?? input.index!,
       { ...(input.patch.title === undefined ? {} : { title: input.patch.title }),
         ...(input.patch.details === undefined ? {} : { details: input.patch.details }),
         ...(input.patch.checked === undefined ? {} : { checked: input.patch.checked, done: input.patch.checked ? new Date().toISOString().slice(0, 10) : null }) },
-      { expectedVersion: input.version })).diagnostics),
+      { actor: 'human', expectedVersion: input.version })).diagnostics),
     'backlog.remove': params => run('backlog.remove', params, async input =>
-      (await removeBacklogItem(input.projectPath, input.id ?? input.index!, { expectedVersion: input.version })).diagnostics),
+      (await removeBacklogItem(input.projectPath, input.id ?? input.index!, { actor: 'human', expectedVersion: input.version })).diagnostics),
     'backlog.move': params => run('backlog.move', params, async input => {
-      const move = await boardMove(input.projectPath, input.id, input.to, { expectedVersion: input.version });
+      const move = await boardMove(input.projectPath, input.id, input.to, { actor: 'human', expectedVersion: input.version });
       // The move is written: a refused rule is logged and noticed by the dispatcher, never the answer of the method.
       if (dispatcher?.ruleAfterMove && input.to === 'review' && (move.from === 'in-progress' || move.from === 'review')) {
         await dispatcher.ruleAfterMove(input.id, input.projectPath, move.from);
@@ -179,7 +179,7 @@ export function createBacklogHandlers(service?: BacklogService, dispatcher?: Pic
         absolute(input.toProjectPath);
         const [from, to] = await Promise.all([sharedProjectPaths(input.projectPath), sharedProjectPaths(input.toProjectPath)]);
         if (from.dir === to.dir) throw new HostError('bad_request', 'The target project is the same.');
-        const moved = await boardTransfer(input.projectPath, input.id, input.toProjectPath, { version: input.version, planIds: await planIdsOf(from.dir) });
+        const moved = await boardTransfer(input.projectPath, input.id, input.toProjectPath, { actor: 'human', version: input.version, planIds: await planIdsOf(from.dir) });
         return { id: moved.id, snapshot: await readBacklogSnapshot(input.toProjectPath) };
       } catch (error) { throw safeError(error); }
     },
@@ -193,7 +193,7 @@ export function createBacklogHandlers(service?: BacklogService, dispatcher?: Pic
     'backlog.take': params => run('backlog.take', params, take),
     'backlog.suggestions.accept': params => run('backlog.suggestions.accept', params, async input =>
       (await acceptBacklogSuggestion(input.projectPath, input.id, {
-        ...(input.title === undefined ? {} : { title: input.title }), ...(input.details === undefined ? {} : { details: input.details }) })).diagnostics),
+        ...(input.title === undefined ? {} : { title: input.title }), ...(input.details === undefined ? {} : { details: input.details }) }, { actor: 'human' })).diagnostics),
     'backlog.suggestions.dismiss': params => run('backlog.suggestions.dismiss', params, async input => { await dismissBacklogSuggestion(input.projectPath, input.id); }),
     'backlog.preferences.set': params => run('backlog.preferences.set', params, async input => { await setBacklogRule(input.projectPath, input.rule); }),
     'backlog.file.set': params => run('backlog.file.set', params, async input => setBacklogFile(input.projectPath, input.file)),

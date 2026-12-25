@@ -2,9 +2,11 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { addBacklogItem, readBacklog, takeBacklogItem } from './backlog.js';
+import { addBacklogItem, readBacklog, removeBacklogItem, takeBacklogItem, updateBacklogItem } from './backlog.js';
 import { boardCardMessage, boardInboxPath, boardMove, boardTake, boardTransfer, ensureBoardInbox, markBoardReview, planBacklogIds, readBoardItems } from './board.js';
 import { readBoardMeta } from './board-meta.js';
+import { closeWorkDb, workDb } from './db.js';
+import { taskJournalGaps } from './task-events.js';
 import { sharedProjectPaths } from './store.js';
 import type { WorkMap } from './types.js';
 
@@ -240,5 +242,83 @@ describe('boardCardMessage', () => {
   it('без деталей', () => {
     expect(boardCardMessage({ id: 'b-007', title: 'Fix it', details: ' ', project: 'demo' })).toBe(
       'Board card b-007 (demo): Fix it\n\nWhen it is done, call report with status done and backlog ["b-007"].');
+  });
+});
+
+describe('журнал задач режима файлов', () => {
+  let home = '';
+  beforeEach(async () => {
+    home = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-board-home-')));
+    vi.stubEnv('PARLEY_HOME', home);
+  });
+  afterEach(async () => {
+    closeWorkDb();
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  });
+  const journal = (target = project) => workDb().prepare(`SELECT n.number, e.kind, e.from_column, e.to_column, e.actor
+    FROM task_events e JOIN task_projects p ON p.id = e.project_id JOIN task_numbers n ON n.task_id = e.task_id
+    WHERE p.path = ? ORDER BY e.seq`).all(target)
+    .map(row => [row['number'], row['kind'], row['from_column'], row['to_column'], row['actor']]);
+
+  it('по одному событию на создание, назначение, перемещение, сдачу, закрытие и удаление', async () => {
+    await addBacklogItem(project, { title: 'One' }, { actor: 'human' });
+    await boardTake(project, 'b-001', WHO, { actor: 'human' });
+    await boardTake(project, 'b-001', WHO);
+    await markBoardReview(project, ['b-001'], [WHO]);
+    await markBoardReview(project, ['b-001'], [WHO]);
+    await boardTake(project, 'b-001', WHO);
+    await boardMove(project, 'b-001', 'review', { actor: 'human' });
+    await boardMove(project, 'b-001', 'done', { actor: 'human' });
+    await updateBacklogItem(project, 'b-001', { title: 'Renamed' });
+    await boardMove(project, 'b-001', 'backlog', { actor: 'human' });
+    await removeBacklogItem(project, 'b-001', { actor: 'human' });
+    expect(journal()).toEqual([
+      ['b-001', 'created', null, 'backlog', 'human'],
+      ['b-001', 'assigned', 'backlog', 'in-progress', 'human'],
+      ['b-001', 'submitted', 'in-progress', 'review', WHO],
+      ['b-001', 'column', 'review', 'in-progress', 'unknown'],
+      ['b-001', 'column', 'in-progress', 'review', 'human'],
+      ['b-001', 'closed', 'review', 'done', 'human'],
+      ['b-001', 'column', 'done', 'backlog', 'human'],
+      ['b-001', 'removed', 'backlog', null, 'human'],
+    ]);
+  });
+
+  it('отказ и перенос в ту же колонку события не дают', async () => {
+    await addBacklogItem(project, { title: 'One' });
+    await boardMove(project, 'b-001', 'backlog');
+    await conflictOf(() => boardMove(project, 'b-001', 'review'));
+    await conflictOf(() => boardMove(project, 'b-001', 'done', { expectedVersion: 'stale' }));
+    expect(journal()).toHaveLength(1);
+  });
+
+  it('перенос в другой проект: создание в цели и удаление в источнике', async () => {
+    await addBacklogItem(project, { title: 'One' });
+    await boardTransfer(project, 'b-001', other, { actor: 'human' });
+    expect(journal().map(row => row[1])).toEqual(['created', 'removed']);
+    expect(journal(other)).toEqual([['b-001', 'created', null, 'backlog', 'human']]);
+  });
+
+  it('сбой журнала не ломает запись карточки', async () => {
+    const blocked = path.join(home, 'not-a-folder');
+    await writeFile(blocked, '');
+    vi.stubEnv('PARLEY_HOME', blocked);
+    await addBacklogItem(project, { title: 'One' });
+    await boardTake(project, 'b-001', WHO);
+    expect((await markBoardReview(project, ['b-001'], [WHO])).review).toEqual(['b-001']);
+    await boardMove(project, 'b-001', 'done');
+    expect(await stateOf(project, 'b-001')).toBe('done');
+  });
+
+  it('сверка показывает пропуск без выдуманной даты', async () => {
+    await addBacklogItem(project, { title: 'One' });
+    await boardTake(project, 'b-001', WHO);
+    // Правка мимо Parley: события нет.
+    const file = path.join(project, '.parley', 'backlog.md');
+    await writeFile(file, (await readFile(file, 'utf8')).replace('- [ ]', '- [x]'));
+    const cards = (await readBoardItems(project)).items.map(row => ({ number: row.id!, column: row.state }));
+    expect(taskJournalGaps(workDb(), project, cards)).toEqual([{ number: 'b-001', journalColumn: 'in-progress', column: 'done', at: null }]);
+    expect(taskJournalGaps(workDb(), other, cards)).toEqual([]);
   });
 });

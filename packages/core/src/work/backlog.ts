@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { MISSING_SHARED_VERSION, SharedStateError, prepareSharedIgnore, readSharedFile, sharedProjectPaths,
   withBacklogChoice, withSharedProjectLock, writeSharedFile } from './store.js';
-import { updateBoardMeta } from './board-meta.js';
+import { readBoardMeta, updateBoardMeta } from './board-meta.js';
+import { backlogState } from './board-card.js';
+import { recordFileTaskEvent } from './task-events.js';
 import type { SharedDiagnostic, SharedFileSnapshot, SharedProjectPaths, SharedWriteOptions } from './store.js';
 
 export interface BacklogItem {
@@ -36,6 +38,8 @@ export interface BacklogLocalState {
   version: 1; backlogSeq: number; suggestionSeq: number;
   suggestions: BacklogSuggestion[]; operations: AppendOperation[];
 }
+/** Запись бэклога; `actor` — кто это сделал, для журнала задач. */
+export type BacklogWriteOptions = SharedWriteOptions & { actor?: string };
 export interface BacklogTransaction {
   paths: SharedProjectPaths; state: BacklogLocalState; local: SharedFileSnapshot;
 }
@@ -282,13 +286,30 @@ function sectionHeadings(source: string): { title: string; start: number }[] {
 }
 
 /** Время создания карточки живёт в board.json; уже записанное `created` не перезаписывается. Замок держит транзакция. */
-async function recordCreated(tx: BacklogTransaction, id: string): Promise<void> {
+async function recordCreated(tx: BacklogTransaction, id: string, actor = 'unknown'): Promise<void> {
   const now = new Date().toISOString();
   // Строка бэклога к этому моменту уже записана, а created не критично: сбой board.json не должен ронять добавление.
   try { await updateBoardMeta(tx.paths, meta => { meta.items[id] = { created: now, ...meta.items[id] }; }); } catch { /* created не записан */ }
+  recordFileTaskEvent(tx.paths.context.projectPath, id, { actor, kind: 'created', toColumn: 'backlog' });
 }
 
-async function applyAppend(tx: BacklogTransaction, operation: AppendOperation, options: SharedWriteOptions, recovering = false, preparedSource?: string): Promise<BacklogWriteResult> {
+/** Журнал после записи строки: назначение, смена колонки или удаление; правка без них события не даёт. */
+async function recordChange(tx: BacklogTransaction, id: string, before: BacklogItem, after: BacklogItem | null, actor = 'unknown'): Promise<void> {
+  try {
+    const meta = (await readBoardMeta(tx.paths)).meta.items[id];
+    const fromColumn = backlogState(before, meta);
+    const base = { actor, fromColumn };
+    if (!after) return recordFileTaskEvent(tx.paths.context.projectPath, id, { ...base, kind: 'removed' });
+    // Пометка Review действует только у уже взятой карточки: у свежевзятой `boardTake` снимает старую следом.
+    const toColumn = backlogState(after, before.taken === undefined ? undefined : meta);
+    const assigned = after.taken !== undefined && after.taken !== before.taken;
+    if (!assigned && toColumn === fromColumn) return;
+    recordFileTaskEvent(tx.paths.context.projectPath, id, { ...base, toColumn,
+      kind: assigned ? 'assigned' : toColumn === 'done' ? 'closed' : 'column', ...(assigned ? { data: { taken: after.taken } } : {}) });
+  } catch { /* board.json не прочитан: пропуск в журнале */ }
+}
+
+async function applyAppend(tx: BacklogTransaction, operation: AppendOperation, options: BacklogWriteOptions, recovering = false, preparedSource?: string): Promise<BacklogWriteResult> {
   let diagnostics: SharedDiagnostic[] = [];
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = await readSharedFile(tx.paths.backlog);
@@ -299,7 +320,7 @@ async function applyAppend(tx: BacklogTransaction, operation: AppendOperation, o
     if (existing) {
       if (existing.title !== operation.input.title.trim() || existing.details !== (operation.input.details ?? '') || existing.by !== operation.input.by)
         throw new SharedStateError('backlog-conflict');
-      operation.status = 'applied'; await saveBacklogLocal(tx); await recordCreated(tx, operation.backlogId);
+      operation.status = 'applied'; await saveBacklogLocal(tx); await recordCreated(tx, operation.backlogId, options.actor);
       return { id: operation.backlogId, document: { source: before.text, version: before.version, items }, diagnostics };
     }
     if (recovering && before.version !== operation.beforeVersion) throw new SharedStateError('backlog-conflict');
@@ -316,7 +337,7 @@ async function applyAppend(tx: BacklogTransaction, operation: AppendOperation, o
       if (error instanceof SharedStateError && error.code === 'backlog-conflict' && options.expectedVersion === undefined && !recovering) continue;
       throw error;
     }
-    operation.status = 'applied'; await saveBacklogLocal(tx); await recordCreated(tx, operation.backlogId);
+    operation.status = 'applied'; await saveBacklogLocal(tx); await recordCreated(tx, operation.backlogId, options.actor);
     const after = await readSharedFile(tx.paths.backlog);
     return {
       id: operation.backlogId, diagnostics,
@@ -328,7 +349,7 @@ async function applyAppend(tx: BacklogTransaction, operation: AppendOperation, o
 }
 
 /** Internal transaction API also used by suggestion acceptance/recovery; caller holds backlog.lock. */
-export async function appendBacklogInTransaction(tx: BacklogTransaction, input: BacklogInput, options: SharedWriteOptions = {}, operationId: string = randomUUID()): Promise<BacklogWriteResult> {
+export async function appendBacklogInTransaction(tx: BacklogTransaction, input: BacklogInput, options: BacklogWriteOptions = {}, operationId: string = randomUUID()): Promise<BacklogWriteResult> {
   validateBacklogInput(input);
   input = { ...input, title: input.title.trim(), ...(input.details !== undefined ? { details: input.details.replace(/\r\n|\r/g, '\n') } : {}) };
   let operation = tx.state.operations.find(row => row.id === operationId);
@@ -345,7 +366,7 @@ export async function appendBacklogInTransaction(tx: BacklogTransaction, input: 
   tx.state.operations.push(operation);
   return applyAppend(tx, operation, options, false, prepared);
 }
-export async function addBacklogItem(projectPath: string, input: BacklogInput, options: SharedWriteOptions = {}): Promise<BacklogWriteResult> {
+export async function addBacklogItem(projectPath: string, input: BacklogInput, options: BacklogWriteOptions = {}): Promise<BacklogWriteResult> {
   return withBacklogTransaction(projectPath, options, tx => appendBacklogInTransaction(tx, input, options));
 }
 
@@ -366,7 +387,7 @@ export async function ensureBacklogIdsInTransaction(tx: BacklogTransaction, opti
   throw new SharedStateError('backlog-conflict');
 }
 
-async function changeBacklog(projectPath: string, locator: string | number, patch: BacklogPatch | null, options: SharedWriteOptions): Promise<BacklogWriteResult> {
+async function changeBacklog(projectPath: string, locator: string | number, patch: BacklogPatch | null, options: BacklogWriteOptions): Promise<BacklogWriteResult> {
   // A positional handwritten locator is meaningful only in the exact human-observed Markdown snapshot.
   if (typeof locator === 'string' ? !validId(locator) :
       !Number.isSafeInteger(locator) || locator < 0 || locator >= 10_000 ||
@@ -412,13 +433,14 @@ async function changeBacklog(projectPath: string, locator: string | number, patc
         if (error instanceof SharedStateError && error.code === 'backlog-conflict' && options.expectedVersion === undefined) continue;
         throw error;
       }
+      await recordChange(tx, id, original[index]!, patch === null ? null : parseItems(source)[index]!, options.actor);
       const after = await readSharedFile(tx.paths.backlog);
       return { id, document: { source: after.text, version: after.version, items: parseBacklog(after.text) }, diagnostics };
     }
     throw new SharedStateError('backlog-conflict');
   });
 }
-export const updateBacklogItem = (projectPath: string, id: string | number, patch: BacklogPatch, options: SharedWriteOptions = {}): Promise<BacklogWriteResult> => changeBacklog(projectPath, id, patch, options);
-export const removeBacklogItem = (projectPath: string, id: string | number, options: SharedWriteOptions = {}): Promise<BacklogWriteResult> => changeBacklog(projectPath, id, null, options);
-export const takeBacklogItem = (projectPath: string, id: string | number, taken: string, options: SharedWriteOptions = {}): Promise<BacklogWriteResult> => changeBacklog(projectPath, id, { taken }, options);
-export const completeBacklogItem = (projectPath: string, id: string, done: string, options: SharedWriteOptions = {}): Promise<BacklogWriteResult> => changeBacklog(projectPath, id, { checked: true, done }, options);
+export const updateBacklogItem = (projectPath: string, id: string | number, patch: BacklogPatch, options: BacklogWriteOptions = {}): Promise<BacklogWriteResult> => changeBacklog(projectPath, id, patch, options);
+export const removeBacklogItem = (projectPath: string, id: string | number, options: BacklogWriteOptions = {}): Promise<BacklogWriteResult> => changeBacklog(projectPath, id, null, options);
+export const takeBacklogItem = (projectPath: string, id: string | number, taken: string, options: BacklogWriteOptions = {}): Promise<BacklogWriteResult> => changeBacklog(projectPath, id, { taken }, options);
+export const completeBacklogItem = (projectPath: string, id: string, done: string, options: BacklogWriteOptions = {}): Promise<BacklogWriteResult> => changeBacklog(projectPath, id, { checked: true, done }, options);

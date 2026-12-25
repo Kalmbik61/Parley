@@ -1,5 +1,5 @@
 import { appendBacklogInTransaction, ensureBacklogIdsInTransaction, parseBacklog, readBacklogLocal, saveBacklogLocal, validateBacklogInput, withBacklogTransaction } from './backlog.js';
-import type { BacklogSuggestion, BacklogTransaction, SuggestionKind } from './backlog.js';
+import type { BacklogSuggestion, BacklogTransaction, SuggestionKind, BacklogWriteOptions } from './backlog.js';
 import { readPreferencesAt } from './project-preferences.js';
 import { SharedStateError, readSharedFile, sharedProjectPaths } from './store.js';
 import type { SharedDiagnostic, SharedWriteOptions } from './store.js';
@@ -7,7 +7,7 @@ import type { SharedDiagnostic, SharedWriteOptions } from './store.js';
 export interface BacklogSuggestionInput {
   kind: SuggestionKind; title: string; details?: string; why: string; workId: string; sessionId: string;
 }
-export interface SuggestionOptions extends SharedWriteOptions { now?: () => Date }
+export interface SuggestionOptions extends BacklogWriteOptions { now?: () => Date }
 export interface BacklogSuggestionResult { status: 'added' | 'pending' | 'duplicate'; id: string; diagnostics: SharedDiagnostic[] }
 const normalizedTitle = (title: string): string => title.trim().toLowerCase();
 const operationId = (id: string): string => `suggestion:${id}`;
@@ -61,7 +61,7 @@ export async function suggestBacklog(projectPath: string, input: BacklogSuggesti
   });
 }
 export async function acceptBacklogSuggestion(projectPath: string, id: string,
-  edit: { title?: string; details?: string } = {}, options: SharedWriteOptions = {}): Promise<BacklogSuggestionResult> {
+  edit: { title?: string; details?: string } = {}, options: BacklogWriteOptions = {}): Promise<BacklogSuggestionResult> {
   return withBacklogTransaction(projectPath, options, async tx => {
     await settleAccepted(tx);
     const row = tx.state.suggestions.find(item => item.id === id);

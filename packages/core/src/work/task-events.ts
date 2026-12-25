@@ -5,12 +5,13 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BacklogState } from './board-card.js';
+import { workDb } from './db.js';
 import { sharedProjectPaths } from './store.js';
 import type { ProjectContextOptions } from './project-context.js';
 
 export type TaskEventKind =
   | 'created' | 'column' | 'assigned' | 'submitted' | 'closed'
-  | 'cycle-entered' | 'cycle-left' | 'attempt-started' | 'attempt-ended';
+  | 'cycle-entered' | 'cycle-left' | 'attempt-started' | 'attempt-ended' | 'removed';
 
 export interface TaskEventInput {
   projectId: string;
@@ -81,4 +82,47 @@ export function appendTaskEvent(db: DatabaseSync, event: TaskEventInput): number
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     event.projectId, seq, event.commandId, event.commandIndex, event.at ?? new Date().toISOString(), ...content);
   return seq;
+}
+
+export type FileTaskEvent = Omit<TaskEventInput, 'projectId' | 'commandId' | 'commandIndex' | 'taskId' | 'at'>;
+
+/**
+ * Событие об уже записанном изменении файла бэклога или board.json (режим файлов). Сбой журнала не отменяет запись
+ * карточки и не уходит наверх: в истории остаётся пропуск, который покажет сверка (`taskJournalGaps`).
+ */
+export function recordFileTaskEvent(sharedPath: string, number: string, event: FileTaskEvent): void {
+  try {
+    const db = workDb();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const projectId = ensureTaskProject(db, sharedPath);
+      appendTaskEvent(db, { ...event, projectId, commandId: randomUUID(), commandIndex: 0, taskId: bindTaskNumber(db, projectId, number) });
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  } catch { /* пропуск в журнале */ }
+}
+
+export interface TaskJournalGap {
+  number: string;
+  journalColumn: BacklogState;
+  column: BacklogState;
+  /** Когда карточка сменила колонку, неизвестно. */
+  at: null;
+}
+
+/** Карточки, чья колонка расходится с последней записанной в журнале. Карточки без событий здесь не видны. */
+export function taskJournalGaps(db: DatabaseSync, sharedPath: string, cards: Iterable<{ number: string; column: BacklogState }>): TaskJournalGap[] {
+  const last = db.prepare(`SELECT e.to_column FROM task_events e
+    JOIN task_numbers n ON n.project_id = e.project_id AND n.task_id = e.task_id
+    JOIN task_projects p ON p.id = e.project_id
+    WHERE p.path = ? AND n.number = ? AND e.to_column IS NOT NULL ORDER BY e.seq DESC LIMIT 1`);
+  const gaps: TaskJournalGap[] = [];
+  for (const { number, column } of cards) {
+    const journalColumn = last.get(sharedPath, number)?.['to_column'] as BacklogState | undefined;
+    if (journalColumn !== undefined && journalColumn !== column) gaps.push({ number, journalColumn, column, at: null });
+  }
+  return gaps;
 }

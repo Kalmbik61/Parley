@@ -22,7 +22,7 @@ const cursor = z.string().min(1).max(512);
 export const taskPriority = z.enum(['urgent', 'high', 'medium', 'low', 'none']);
 export const taskCloseKind = z.enum(['accepted', 'unaccepted', 'manual', 'analysis']);
 export const taskEventKind = z.enum([
-  'created', 'column', 'assigned', 'submitted', 'closed', 'cycle-entered', 'cycle-left', 'attempt-started', 'attempt-ended',
+  'created', 'column', 'assigned', 'submitted', 'closed', 'cycle-entered', 'cycle-left', 'attempt-started', 'attempt-ended', 'removed',
 ]);
 export const taskErrorCode = z.enum(['task-conflict', 'task-not-found', 'task-invalid', 'task-cursor-stale']);
 export type TaskErrorCode = z.infer<typeof taskErrorCode>;
