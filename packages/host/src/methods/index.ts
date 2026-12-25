@@ -7,6 +7,10 @@ import type { AssistantService } from '../assistant/assistant-service.js';
 import type { Jobs } from '../assistant/jobs.js';
 import type { Requests } from '../assistant/requests.js';
 import type { BacklogService } from '../backlog/backlog-service.js';
+import type { TasksService } from '../backlog/tasks-service.js';
+import { gatedMethods, type TaskGate } from '../backlog/task-migration.js';
+import type { TaskTransitions } from '../backlog/task-transition.js';
+import { createTaskTransitionHandlers } from './task-transition.js';
 import type { CapacityFeed } from '../capacity/capacity-feed.js';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { Client } from '../client.js';
@@ -54,6 +58,7 @@ import type { VoiceTelemetry } from '../voice/telemetry.js';
 import { createVoiceHandlers, type VoiceDeps } from './voice.js';
 import { createAuthHandlers } from './auth.js';
 import { createBacklogHandlers } from './backlog.js';
+import { createTaskHandlers } from './tasks.js';
 import { createBoardDispatchHandlers } from './board-dispatch.js';
 import type { BoardDispatchMethodDeps } from './board-dispatch.js';
 import { createCapacityHandlers } from './capacity.js';
@@ -145,8 +150,13 @@ export interface MethodDeps {
   roleCatalog?: ReturnType<typeof createCachedCatalog>;
   /** Live project backlog subscriptions; manual methods also work without this service. */
   backlog?: BacklogService;
+  /** Подписки `tasks.changed` проектов, чьи карточки в базе. */
+  tasks?: TasksService;
+  /** Барьер перевода бэклога: методы, которые меняют карточки, считаются операциями своего проекта. */
+  taskGate?: TaskGate;
+  taskTransitions?: TaskTransitions;
   /** Диспетчер доски (`board.dispatch.*`, окно); без него методов нет, а методы бэклога карточку не сообщают. */
-  boardDispatch?: BoardDispatchMethodDeps & { dispatcher: Pick<import('../board/dispatcher.js').BoardDispatcher, 'cardChanged'> };
+  boardDispatch?: BoardDispatchMethodDeps & { dispatcher: Pick<import('../board/dispatcher.js').BoardDispatcher, 'cardChanged' | 'createTask' | 'moveTask' | 'undoMove'> };
   /** One host authority for durable plan delivery and export retries. */
   planEffects?: PlanEffectsService;
   autonomousEngine?: Pick<import('../rooms/autonomous-engine.js').AutonomousEngine, 'cancel'>;
@@ -335,6 +345,8 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
 
   const methods: Partial<Record<MethodName, AnyHandler>> = {
     ...createBacklogHandlers(deps.backlog, deps.boardDispatch?.dispatcher),
+    ...createTaskHandlers(deps.tasks, deps.boardDispatch?.dispatcher),
+    ...(deps.taskTransitions === undefined ? {} : createTaskTransitionHandlers(deps.taskTransitions)),
     ...(deps.boardDispatch === undefined ? {} : createBoardDispatchHandlers(deps.boardDispatch)),
     ...createJournalHandlers(deps.works),
     ...createMemoryHandlers(),
@@ -576,7 +588,10 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
   }
 
   return {
-    methods,
+    methods: deps.taskGate === undefined ? methods : gatedMethods(methods, deps.taskGate, {
+      dispatch: (rowId) => deps.boardDispatch?.get(rowId) ?? null,
+      schedule: (id) => deps.agentRuns?.schedules?.store.get(id) ?? null,
+    }),
     notifications,
     counters: { ptyAttached: pty.attachedCount },
     dropClient: (client) => {

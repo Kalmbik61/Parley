@@ -5,15 +5,17 @@ import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   RULE_PROMPT_MAX, ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
-  SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
-  isOwnSession, agentFileUpdate, listAgentProposals, listParleyAgents, agentModel, modelIdError, parseAgentFile, readBoardItems, readParleyAgent, returnAgentProposal, takeAgentProposal,
+  SharedStateError, TASK_HUMAN, TASK_SYSTEM, TaskStoreError, addBacklogItem, createTask, dbTaskProject, isGitRepo, removeBacklogItem, removeTask,
+  sharedProjectPaths, workDb,
+  isOwnSession, agentFileUpdate, listAgentProposals, listParleyAgents, agentModel, modelIdError, parseAgentFile, readParleyAgent, returnAgentProposal, takeAgentProposal,
 } from '@parley/core';
-import type { AgentMode, DispatchRow, DispatchState, ParleyAgent, ProviderEntry, SessionActivity } from '@parley/core';
+import type { AgentMode, BoardItem, DispatchRow, DispatchState, ParleyAgent, ProviderEntry, SessionActivity } from '@parley/core';
 import { sessionAttention } from '@parley/core/attention';
 import type { AppLocale } from '@parley/core/i18n';
 import type { AgentActivityItem, AgentActivityState, AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView, SessionRef } from '@parley/protocol';
 import { requestLocale, type AnyHandler, type Handler, type RequestInfo } from '../context.js';
-import { knownMap } from '../backlog/take-card.js';
+import { knownMap, readProjectCards } from '../backlog/take-card.js';
+import { storedProject } from '../backlog/task-access.js';
 import { projectKey } from '../board/dispatcher.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import type { DispatchStore } from '../board/dispatch-store.js';
@@ -29,6 +31,7 @@ import type { AgentSchedule, PauseReason } from '../parley-agents/schedule-rules
 import { hasUsableNumbers } from '../parley-agents/schedules.js';
 import type { ScheduleStore } from '../parley-agents/schedules.js';
 import type { Scheduler } from '../parley-agents/scheduler.js';
+import { safeError } from './backlog.js';
 import { dispatchViewOf } from './board-dispatch.js';
 import { sendHumanLetter } from '../rooms/rooms-service.js';
 
@@ -45,6 +48,26 @@ const summary = (agent: ParleyAgent): AgentSummary => ({
   mode: agent.mode, color: agent.color, ...(agent.provider !== undefined ? { provider: agent.provider } : {}),
   ...(agent.model !== undefined ? { model: agent.model } : {}), hash: agent.hash,
 });
+
+/** Карточка запуска там, где проект хранит задачи. `remove` убирает её, если запуск не состоялся; тронутую человеком оставляет. */
+async function addRunCard(projectPath: string, sharedPath: string, task: string, actor: string): Promise<{ id: string; remove(): Promise<void> }> {
+  const title = task.split(/[\r\n]/, 1)[0]!.slice(0, 120);
+  const project = dbTaskProject(workDb(), sharedPath);
+  if (project) {
+    const command = () => ({ projectId: project.id, commandId: randomUUID(), actor, generation: project.generation });
+    const { task: card } = await createTask(workDb(), command(), { title, description: task });
+    return { id: card.number, remove: async () => {
+      try { await removeTask(workDb(), command(), { taskId: card.id, version: card.version }); }
+      catch (error) { if (!(error instanceof TaskStoreError && (error.code === 'task-conflict' || error.code === 'task-not-found'))) throw error; }
+    } };
+  }
+  const card = await addBacklogItem(projectPath, { title, details: task });
+  return { id: card.id, remove: async () => {
+    if (card.appendedVersion === undefined) return;
+    try { await removeBacklogItem(projectPath, card.id, { expectedVersion: card.appendedVersion }); }
+    catch (error) { if (!(error instanceof SharedStateError && error.code === 'backlog-conflict')) throw error; }
+  } };
+}
 
 export function dispatchAgentCard(
   dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'checkWaiting' | 'delegate'>,
@@ -66,7 +89,7 @@ export function dispatchAgentCard(
     // Агент `own` работает в отдельной копии, которую назначит диспетчер, а не в worktree (задача 11.2 плана agents v2).
     const worktree = params.mode !== 'own' && !kimiTimer && await isGitRepo(projectPath);
     if (source.trigger === 'schedule') source.beforeInsert();
-    const card = await addBacklogItem(projectPath, { title: task.split(/[\r\n]/, 1)[0]!.slice(0, 120), details: task });
+    const card = await addRunCard(projectPath, cardProjectPath, task, source.trigger === 'run' ? TASK_HUMAN : TASK_SYSTEM);
     try {
       const row = await dispatcher.delegate({
         cardProjectPath, workProjectPath: projectPath, workId, cardId: card.id, ...source,
@@ -74,12 +97,7 @@ export function dispatchAgentCard(
       });
       return { kind: 'card' as const, cardId: card.id, dispatchId: row.id };
     } catch (error) {
-      if (card.appendedVersion !== undefined) {
-        try { await removeBacklogItem(projectPath, card.id, { expectedVersion: card.appendedVersion }); }
-        catch (rollbackError) {
-          if (!(rollbackError instanceof SharedStateError && rollbackError.code === 'backlog-conflict')) throw rollbackError;
-        }
-      }
+      await card.remove();
       throw error;
     }
   });
@@ -292,7 +310,7 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
       ACTIVITY_PRIORITY[a.item.state] - ACTIVITY_PRIORITY[b.item.state] || b.item.startedAt.localeCompare(a.item.startedAt),
     ).slice(0, limit);
     // Доски и карты исторических запусков читаем только для карточек из выдачи.
-    const cards = new Map<string, Promise<Awaited<ReturnType<typeof readBoardItems>> | null>>();
+    const cards = new Map<string, Promise<BoardItem[] | null>>();
     const items = await Promise.all(selected.map(async ({ item, scheduleId, row }) => {
       if (item.source.kind === 'schedule' && scheduleId != null) {
         const name = dispatch.scheduleName(scheduleId);
@@ -302,14 +320,14 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
 
       let board = cards.get(row.cardProjectPath);
       if (board === undefined) {
-        board = readBoardItems(row.cardProjectPath).catch(() => null);
+        board = readProjectCards(row.cardProjectPath).catch(() => null);
         cards.set(row.cardProjectPath, board);
       }
       const saved = liveSessions.get(row.id);
-      const [boardSnapshot, current] = await Promise.all([
+      const [boardCards, current] = await Promise.all([
         board, saved === undefined && !item.notStarted ? currentSession(row) : (saved ?? null),
       ]);
-      const card = boardSnapshot?.items.find(card => card.id === row.cardId);
+      const card = boardCards?.find(card => card.id === row.cardId);
       const creation = current?.session.history[0];
       const closedAt = current?.session.closedAt;
       if (row.state === 'cancelled' && (
@@ -636,7 +654,14 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return { kind: 'run', runId: run.id };
   }
 
-  const runNow: Handler<'agents.runNow'> = async (params) => {
+  /** Запуск создаёт карточку: в проекте с карточками в базе это может только окно, которое умеет с ними работать. */
+  const allowCard = async (projectPath: string, request: RequestInfo): Promise<void> => {
+    try { await storedProject(projectPath, request); } catch (error) {
+      // Папка проекта не читается — об этом скажет сам запуск.
+      if (error instanceof SharedStateError && error.code === 'backlog-moved') throw safeError(error);
+    }
+  };
+  const runNow: Handler<'agents.runNow'> = async (params, request) => {
     if (params.draft !== undefined) {
       const draftText = agentFileText({ ...params.draft, description: 'Draft run', mode: 'reads' });
       const { task, model } = await checkRunTarget({ ...params, draftText });
@@ -644,6 +669,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     }
     const { agent, task, model } = await checkRunTarget(params, params.accept ?? []);
     if (agent.mode !== 'reads') {
+      await allowCard(params.projectPath, request);
       return dispatchAgentCard(methodDeps.session!.dispatcher, { ...params, agentId: agent.id, task, mode: agent.mode }, { trigger: 'run', start: 'now' });
     }
     return submitManual(params.stem, { ...params, model }, task);
@@ -666,7 +692,12 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   const iso = (ms: number): string => new Date(ms).toISOString();
   const runSavedSchedule = scheduleDeps.runNow;
   if (runSavedSchedule !== undefined) {
-    const runScheduleNow: Handler<'agents.runScheduleNow'> = ({ id }) => runSavedSchedule(id);
+    const runScheduleNow: Handler<'agents.runScheduleNow'> = async ({ id }, request) => {
+      const schedule = store.get(id);
+      const parsed = schedule === null ? null : await readParleyAgent(schedule.agent, home);
+      if (schedule !== null && !(parsed?.status === 'valid' && parsed.agent.mode === 'reads')) await allowCard(schedule.projectPath, request);
+      return runSavedSchedule(id);
+    };
     withRuns['agents.runScheduleNow'] = runScheduleNow as AnyHandler;
   }
 

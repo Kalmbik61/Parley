@@ -30,6 +30,7 @@ import {
   ownSandboxRunService,
   appendAgentBinding,
   applyAgentSwitch,
+  attachedFiles,
   BRANCH_PREFIX,
   currentSegmentUsage,
   attemptKindFor,
@@ -139,6 +140,7 @@ import {
   SpawnBudgetError,
   readMap,
   recentCreations,
+  releaseEndedRuns,
   reserveAttempt,
   roomOfSession,
   ResourceDeniedError,
@@ -146,7 +148,7 @@ import {
   sessionTag,
   settleAttempt,
   setResult,
-  startSession,
+  startSession, startTaskSegments, endTaskSegments,
   OPENCODE_PASSWORD_ENV,
   OPENCODE_SERVER_URL_SLOT,
   swarmOfSession,
@@ -156,6 +158,7 @@ import {
   transitionSession,
   trustKey,
   updateMap,
+  workDb,
   workPaths,
   writeBrief,
   writeLettersAsync,
@@ -254,6 +257,8 @@ export interface CreateSessionInput {
   agent?: string;
   /** Своя рабочая копия git — план пишется сразу, каталог заводит `launch()` (спека 8.1). */
   worktree?: boolean;
+  /** Точный коммит, от которого отвести worktree, вместо текущей ветки проекта. Только для движка и доски. */
+  worktreeBase?: string;
   workspace?: WorkSession['workspace'];
   /**
    * Модель и усилие из диалога запуска (дизайн комнат, 3.2; спека нормалайзера, 5.3). Пару проверяет
@@ -1213,6 +1218,7 @@ export function createSessionsService(
             { logFileOf: () => activity.logFile(ref), logIndexOf: activity.ownLogIndex },
           );
         } finally {
+          await endTaskSegments(ref);
           await keepOwnFeed(ref, key);
           if (issuedGitGrant === true) await checkGit(ref);
           else if (issuedGitGrant === undefined) {
@@ -1354,6 +1360,7 @@ export function createSessionsService(
         startedAtProcess: await processStartedAt(handle.pid),
         launchedBy: 'host',
       });
+      await startTaskSegments(ref);
     })();
     // Как у запуска: выход процесса посреди починки пишет `sleeping` только после неё — иначе `active` с мёртвым pid.
     starting.set(key, repaired.catch(() => {}));
@@ -2195,7 +2202,9 @@ export function createSessionsService(
             ...(token === undefined ? {} : { token }),
             ...(feed.ownLogins === undefined ? {} : { logins: feed.ownLogins }),
             // Файл настроек и конфиг MCP сессии, код Parley для сервера MCP: CLI читает их изнутри песочницы.
-            extraRead: [path.join(workDir, 'settings', `${ref.sessionId}.json`), path.join(workDir, 'mcp', `${ref.sessionId}.json`), ...parleyCodeRoots()],
+            extraRead: [path.join(workDir, 'settings', `${ref.sessionId}.json`), path.join(workDir, 'mcp', `${ref.sessionId}.json`), ...parleyCodeRoots(),
+              // Файлы, приложенные к задаче: они лежат в доме Parley, закрытом для песочницы.
+              ...attachedFiles(session.task)],
           }));
         } catch (error) {
           if (hookUrl !== undefined) hooks?.unregister(ref);
@@ -2439,6 +2448,7 @@ export function createSessionsService(
           // Процесс уже идёт: слот потрачен, даже если запись старта в карту не удалась.
           if (attemptId !== null) await settleLaunch(ref, attemptId, 'spent');
         }
+        await startTaskSegments(ref);
       })();
       // Выходу нужен только момент, а не результат: ошибку старта получит вызывающий.
       starting.set(key, started.catch(() => {}));
@@ -2590,8 +2600,8 @@ export function createSessionsService(
    * брифа свою ветку и базу (fix-guide, п. 3). Быстрой сессии `new` бриф не
    * пишется вовсе — ей и заводить его незачем.
    */
-  async function attachWorktreePlan(ref: SessionRef, brief: boolean): Promise<void> {
-    const base = await baseBranchOf(ref.projectPath);
+  async function attachWorktreePlan(ref: SessionRef, brief: boolean, exactBase?: string): Promise<void> {
+    const base = exactBase ?? await baseBranchOf(ref.projectPath);
     const { config } = await loadConfig();
     const updated = await updateMap(ref.projectPath, ref.workId, (map) => {
       const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
@@ -2669,6 +2679,7 @@ export function createSessionsService(
     const board = input.launchBy !== undefined;
     // Копию назначает движок или доска (агенту `own`, проверка ниже, когда известны роль и провайдер); worktree с ней — никогда.
     if (input.workspace !== undefined && ((input.requestedBy !== ENGINE && !board) || worktree === true || !input.workspace || !['clone', 'artifacts'].includes(input.workspace.kind) || !path.isAbsolute(input.workspace.path) || input.workspace.kind === 'clone' && (!input.workspace.branch || !input.workspace.sha))) throw new HostError('bad_request', hostText('engineAssignWorkspace'));
+    if (input.worktreeBase !== undefined && ((input.requestedBy !== ENGINE && !board) || worktree !== true || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(input.worktreeBase))) throw new HostError('bad_request', hostText('engineAssignWorkspace'));
     if (board && (input.launchBy !== 'board' || input.requestedBy !== undefined || input.swarm !== undefined)) throw new HostError('bad_request', hostText('boardLaunchNoRequester'));
     if (input.deferLaunch && input.requestedBy !== ENGINE && !board) throw new HostError('bad_request', hostText('engineDeferLaunch'));
     if ((input.requestedBy !== undefined || board) && (workId === null || !task.trim())) throw new HostError('bad_request', hostText('agentSessionNeedsTask'));
@@ -2832,7 +2843,7 @@ export function createSessionsService(
       }, trialProtocol));
       logged.sessionId = sessionId;
       const ref = { projectPath, workId, sessionId };
-      if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, true));
+      if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, true, input.worktreeBase));
       if (input.deferLaunch) return ref;
       const created = await timer.step('launch', () => createInteractive(ref, 'launch', choice));
       // Согласие пропало между проверкой и запуском (отозвано) или запуск встал в очередь машины: резерв, взятый при
@@ -2982,6 +2993,7 @@ export function createSessionsService(
             startedAtProcess: await processStartedAt(terminal.pid),
             launchedBy: 'host',
           }, undefined, { ...binding, replayRequired: true });
+          await startTaskSegments(ref);
         })();
         starting.set(key, recorded.catch(() => {}));
         try { await recorded; }
@@ -3761,6 +3773,11 @@ export function createSessionsService(
     }
   }
 
+  /** Закрытая сессия больше не держит задачи. Сбой не отменяет закрытие: то же повторит тик диспетчера. */
+  const freeTasks = (): Promise<void> => releaseEndedRuns(workDb()).catch((error: unknown) => {
+    host.log.warn('releasing the tasks of closed sessions failed', { error: String(error) });
+  });
+
   async function close(ref: SessionRef, by?: 'human'): Promise<void> {
     const current = (await readMap(ref.projectPath, ref.workId)).sessions.find(s => s.id === ref.sessionId);
     const guest = findGuestSession(ref);
@@ -3785,6 +3802,7 @@ export function createSessionsService(
         if (session.lifecycle !== 'closed') transitionSession(map, ref.sessionId, 'closed');
       });
       kimiClaims.delete(key);
+      await freeTasks();
     } finally {
       closing.delete(key);
       if (guestCloseToken) guestStore!.releaseOperation(guestCloseToken);
@@ -3825,6 +3843,7 @@ export function createSessionsService(
       throw error;
     });
     kimiClaims.delete(refKey(ref));
+    await freeTasks();
     if (check) await checkGit(ref);
     gitWriteGrants.delete(refKey(ref));
   }

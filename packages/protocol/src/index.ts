@@ -159,6 +159,10 @@ export type {
 export { BACKLOG_SNAPSHOT_MAX_BYTES, backlogAuthor, backlogChanged, backlogDiagnostic, backlogErrorCode, backlogFileChoice, backlogItem, backlogMethodSchemas, backlogPrepareTakeResult, backlogInboxResult, backlogRule, backlogSnapshot, backlogState, backlogSuggestion, backlogTransferResult } from './backlog.js';
 export { BOARD_DISPATCH_FEATURE, boardDispatchMethodSchemas, dispatchReason, dispatchState, dispatchTarget, dispatchTrigger, dispatchView } from './board-dispatch.js';
 export type { BoardDispatchEvents, BoardDispatchMethodName, BoardDispatchMethodParams, BoardDispatchMethodResults, DispatchView } from './board-dispatch.js';
+export { FLOW_TASKS_FEATURE, taskCard, taskCloseKind, taskErrorCode, taskEvent, taskEventKind, taskGetResult, taskHistoryResult, taskListResult, taskMethodSchemas, taskOrderVersions, taskPriority, taskRemoveResult, tasksChanged } from './tasks.js';
+export { taskExternalChange, taskStoreMode, taskTransitionBlockerCode, taskTransitionCheck, taskTransitionMethodSchemas, taskTransitionNoticeCode, taskTransitionProblemCode, taskTransitionReceipt, taskTransitionRunResult, taskTransitionState } from './task-transition.js';
+export type { TaskExternalChange, TaskTransitionCheck, TaskTransitionMethodName, TaskTransitionMethodParams, TaskTransitionMethodResults, TaskTransitionState } from './task-transition.js';
+export type { TaskErrorCode, TaskEvents, TaskEventView, TaskMethodName, TaskMethodParams, TaskMethodResults } from './tasks.js';
 export type { BacklogAuthor, BacklogChanged, BacklogDiagnostic, BacklogErrorCode, BacklogFileChoice, BacklogMethodName, BacklogMethodParams, BacklogMethodResults, BacklogRule, BacklogSnapshot, BacklogState } from './backlog.js';
 
 export { capabilityPluginActions } from './capability-snapshot.js';

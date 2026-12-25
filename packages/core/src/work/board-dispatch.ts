@@ -80,7 +80,8 @@ export interface DispatchRow {
   startAt: string;
   attempts: number; // начатых попыток этого Delegate
   retries: number; // повторов внутри текущей попытки
-  returnTo: { state: 'waiting' | 'cancelled' | 'failed'; reason: DispatchReason | null } | null; // только у returning
+  // Только у returning. `attempts` — номер попытки после отката: до его конца по прежнему номеру ищется созданное.
+  returnTo: { state: 'waiting' | 'cancelled' | 'failed'; reason: DispatchReason | null; attempts?: number } | null;
   returnTries: number; // попыток вернуть карточку
   seenResult: string | null;
   seenSummaryHash: string | null; // последнее увиденное в строке сессии
@@ -99,6 +100,11 @@ export interface DispatchRow {
   /** Итог `own`: ветка проекта (или `refs/parley/…` при `branch-exists`) и число изменённых файлов. */
   branch: string | null;
   filesChanged: number | null;
+  /**
+   * Резерв задачи (`task_runs`), если проект хранит карточки в базе; `null` — проект на файлах. У `rule:review` — чужой:
+   * назначение, чью работу проверяют. ID однозначно задаёт поколение назначения.
+   */
+  taskRunId?: string | null;
 }
 
 export type CardText = Parameters<typeof boardCardMessage>[0];

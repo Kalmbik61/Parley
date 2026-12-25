@@ -1,25 +1,29 @@
 import { hostText } from '../host-text.js';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import {
-  SharedStateError, boardMove, boardTransfer, ensureBoardInbox, planBacklogIds, readBoardItems, inspectSharedIgnore, acceptBacklogSuggestion, addBacklogItem, dismissBacklogSuggestion, listBacklogSuggestions,
-  readMap, readProjectPreferences, readSharedFile, readWorksIndex, setBacklogFile, setBacklogRule, sharedProjectPaths,
-  updateBacklogItem, removeBacklogItem,
+  SharedStateError, TASK_HUMAN, TaskStoreError, acceptTaskSuggestion, dismissTaskSuggestion, readTaskByNumber, boardMove, boardTransfer, ensureBoardInbox, planBacklogIds, readBoardItems, inspectSharedIgnore, acceptBacklogSuggestion, addBacklogItem, dismissBacklogSuggestion, listBacklogSuggestions,
+  readMap, readProjectPreferences, readSharedFile, readWorksIndex, setBacklogFile, setBacklogRule, setStoredBacklogRule, sharedProjectPaths,
+  updateBacklogItem, removeBacklogItem, dbTaskProject, readTaskBacklog, workDb,
 } from '@parley/core';
-import type { SharedDiagnostic } from '@parley/core';
+import type { SharedDiagnostic, TaskProject } from '@parley/core';
 import { BACKLOG_SNAPSHOT_MAX_BYTES, backlogMethodSchemas, backlogSnapshot } from '@parley/protocol';
 import type { BacklogAuthor, BacklogMethodName, BacklogMethodParams, BacklogMethodResults, BacklogSnapshot } from '@parley/protocol';
 import type { RequestInfo } from '../context.js';
 import type { BacklogService } from '../backlog/backlog-service.js';
 import { HostError } from '../errors.js';
+import { storedProject } from '../backlog/task-access.js';
 import { knownMap, takeCard } from '../backlog/take-card.js';
+import { taskHostError } from './tasks.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 
 export type BacklogHandlers = { [M in BacklogMethodName]: (params: BacklogMethodParams<M>, request?: RequestInfo) => Promise<BacklogMethodResults[M]> };
 
-function safeError(error: unknown): HostError {
+export function safeError(error: unknown): HostError {
   if (error instanceof HostError) return error;
+  if (error instanceof TaskStoreError) return taskHostError(error);
   const code = error instanceof SharedStateError ? error.code : 'backlog-operation-failed';
-  const category = ['backlog-conflict', 'backlog-merge-conflict', 'backlog-lock-timeout'].includes(code) ? 'conflict' :
+  const category = ['backlog-conflict', 'backlog-merge-conflict', 'backlog-lock-timeout', 'backlog-moved'].includes(code) ? 'conflict' :
     ['project-unavailable', 'git-context-unverified', 'main-project-unavailable'].includes(code) ? 'not_found' : 'internal';
   // Do not include the supplied path, Markdown, parser exception, or filesystem error in messages/logs.
   return new HostError(category, hostText('backlogFailed'), { code });
@@ -65,36 +69,58 @@ async function authors(sharedProjectPath: string, suggestions: Awaited<ReturnTyp
   return result;
 }
 
+/** Общий конец снимка из файлов и из базы: авторы предложений, диагностика, лимиты. Ничего не обрезается. */
+async function assemble(projectPath: string, paths: Awaited<ReturnType<typeof sharedProjectPaths>>,
+  data: { exists: boolean; version: string; boardVersion: string; items: Awaited<ReturnType<typeof readBoardItems>>['items'];
+    suggestions: Awaited<ReturnType<typeof listBacklogSuggestions>>; rule: BacklogSnapshot['rule'] },
+  diagnostics: SharedDiagnostic[]): Promise<BacklogSnapshot> {
+  const authorById = await authors(paths.context.projectPath, data.suggestions);
+  const assembled = { projectPath, sharedProjectPath: paths.context.projectPath,
+    file: { relativePath: paths.backlogChoice === 'todos' ? path.basename(paths.backlog) : path.basename(paths.dir) === '.harnas' ? '.harnas/backlog.md' : '.parley/backlog.md',
+      exists: data.exists, choice: paths.backlogChoice, todos: paths.todosFile },
+    version: data.version, items: data.items, boardVersion: data.boardVersion,
+    suggestions: data.suggestions.map(row => ({ id: row.id, kind: row.kind, title: row.title, details: row.details,
+      why: row.why, workId: row.workId, sessionId: row.sessionId, createdAt: row.createdAt, status: 'pending' as const,
+      ...(authorById.has(row.id) ? { author: authorById.get(row.id)! } : {}) })),
+    rule: data.rule, diagnostics: [...new Map([...diagnostics, ...await inspectSharedIgnore(paths)].map(row => [row.code, { code: row.code }])).values()] };
+  if (assembled.items.length > 10_000 || assembled.suggestions.length > 10_000 ||
+      Buffer.byteLength(JSON.stringify(assembled), 'utf8') > BACKLOG_SNAPSHOT_MAX_BYTES)
+    throw new HostError('internal', hostText('backlogSnapshotTooLarge'), { code: 'backlog-snapshot-too-large' });
+  const projected = backlogSnapshot.safeParse(assembled);
+  if (!projected.success) throw new SharedStateError('backlog-invalid');
+  return projected.data;
+}
+
 /** Reads are side-effect free. Retry a bounded set of file versions instead of creating a lock/state directory on GET. */
 export async function readBacklogSnapshot(projectPath: string, diagnostics: SharedDiagnostic[] = []): Promise<BacklogSnapshot> {
   absolute(projectPath);
   const paths = await sharedProjectPaths(projectPath);
+  const inDb = dbTaskProject(workDb(), paths.context.projectPath);
+  if (inDb) {
+    const tasks = readTaskBacklog(workDb(), inDb.id);
+    return assemble(projectPath, paths, { exists: true, version: tasks.version, boardVersion: tasks.version, items: tasks.items,
+      suggestions: tasks.suggestions, rule: (await readProjectPreferences(projectPath)).backlogRule }, diagnostics);
+  }
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = await Promise.all([readSharedFile(paths.backlog), readSharedFile(paths.suggestions), readSharedFile(paths.preferences)]);
     const board = await readBoardItems(projectPath);
     const suggestions = await listBacklogSuggestions(projectPath);
     const preferences = await readProjectPreferences(projectPath);
-    const authorById = await authors(paths.context.projectPath, suggestions);
     const after = await Promise.all([readSharedFile(paths.backlog), readSharedFile(paths.suggestions), readSharedFile(paths.preferences)]);
     if (before.some((file, index) => file.version !== after[index]!.version) || board.version !== before[0]!.version) continue;
-    const assembled = { projectPath, sharedProjectPath: paths.context.projectPath,
-      file: { relativePath: paths.backlogChoice === 'todos' ? path.basename(paths.backlog) : path.basename(paths.dir) === '.harnas' ? '.harnas/backlog.md' : '.parley/backlog.md',
-        exists: before[0]!.version !== 'missing', choice: paths.backlogChoice, todos: paths.todosFile },
-      version: before[0]!.version, items: board.items, boardVersion: board.boardVersion,
-      suggestions: suggestions.map(row => ({ id: row.id, kind: row.kind, title: row.title, details: row.details,
-        why: row.why, workId: row.workId, sessionId: row.sessionId, createdAt: row.createdAt, status: 'pending' as const,
-        ...(authorById.has(row.id) ? { author: authorById.get(row.id)! } : {}) })),
-      rule: preferences.backlogRule, diagnostics: [...new Map([...diagnostics, ...await inspectSharedIgnore(paths)].map(row => [row.code, { code: row.code }])).values()] };
-    if (Buffer.byteLength(JSON.stringify(assembled), 'utf8') > BACKLOG_SNAPSHOT_MAX_BYTES)
-      throw new HostError('internal', hostText('backlogSnapshotTooLarge'), { code: 'backlog-snapshot-too-large' });
-    const projected = backlogSnapshot.safeParse(assembled);
-    if (!projected.success) throw new SharedStateError('backlog-invalid');
-    return projected.data;
+    return assemble(projectPath, paths, { exists: before[0]!.version !== 'missing', version: before[0]!.version,
+      boardVersion: board.boardVersion, items: board.items, suggestions, rule: preferences.backlogRule }, diagnostics);
   }
   throw new SharedStateError('backlog-conflict');
 }
 
-const take = (params: BacklogMethodParams<'backlog.take'>): Promise<SharedDiagnostic[]> => takeCard(params);
+const commandOf = (project: TaskProject) => ({ projectId: project.id, commandId: randomUUID(), actor: TASK_HUMAN, generation: project.generation });
+
+async function take({ version, ...params }: BacklogMethodParams<'backlog.take'>, request: RequestInfo | undefined): Promise<SharedDiagnostic[]> {
+  // В базе занятость решает резерв, а повтор — ключ: версия снимка изменилась бы уже от самого взятия.
+  const stored = await storedProject(params.projectPath, request);
+  return takeCard({ ...params, ...(stored ? {} : { version }), actor: 'human' });
+}
 
 /** Card ids that belong to plans of works sharing this project's state directory; such cards are not transferred. */
 async function planIdsOf(sharedDir: string): Promise<Set<string>> {
@@ -146,9 +172,15 @@ export function createBacklogHandlers(service?: BacklogService, dispatcher?: Pic
         service.unsubscribe(input.projectPath, request.client.id); return { ok: true };
       } catch (error) { throw safeError(error); }
     },
-    'backlog.prepareTake': async params => {
+    'backlog.prepareTake': async (params, request) => {
       try {
         const input = validate('backlog.prepareTake', params);
+        const stored = await storedProject(input.projectPath, request);
+        if (stored) {
+          // Номер в базе есть у каждой карточки; место в списке прежнего файла ничего не значит.
+          if (input.id === undefined || !readTaskByNumber(workDb(), stored.id, input.id)) throw new SharedStateError('backlog-conflict');
+          return { id: input.id, snapshot: await readBacklogSnapshot(input.projectPath) };
+        }
         const prepared = await updateBacklogItem(input.projectPath, input.id ?? input.index!, {}, { expectedVersion: input.version });
         return { id: prepared.id, snapshot: await readBacklogSnapshot(input.projectPath, prepared.diagnostics) };
       } catch (error) { throw safeError(error); }
@@ -157,16 +189,16 @@ export function createBacklogHandlers(service?: BacklogService, dispatcher?: Pic
     'backlog.add': params => run('backlog.add', params, async input => (await addBacklogItem(input.projectPath,
       { title: input.title, ...(input.details === undefined ? {} : { details: input.details }),
         ...(input.section === undefined ? {} : { section: input.section }) },
-      input.version === undefined ? {} : { expectedVersion: input.version })).diagnostics),
+      { actor: 'human', ...(input.version === undefined ? {} : { expectedVersion: input.version }) })).diagnostics),
     'backlog.update': params => run('backlog.update', params, async input => (await updateBacklogItem(input.projectPath, input.id ?? input.index!,
       { ...(input.patch.title === undefined ? {} : { title: input.patch.title }),
         ...(input.patch.details === undefined ? {} : { details: input.patch.details }),
         ...(input.patch.checked === undefined ? {} : { checked: input.patch.checked, done: input.patch.checked ? new Date().toISOString().slice(0, 10) : null }) },
-      { expectedVersion: input.version })).diagnostics),
+      { actor: 'human', expectedVersion: input.version })).diagnostics),
     'backlog.remove': params => run('backlog.remove', params, async input =>
-      (await removeBacklogItem(input.projectPath, input.id ?? input.index!, { expectedVersion: input.version })).diagnostics),
+      (await removeBacklogItem(input.projectPath, input.id ?? input.index!, { actor: 'human', expectedVersion: input.version })).diagnostics),
     'backlog.move': params => run('backlog.move', params, async input => {
-      const move = await boardMove(input.projectPath, input.id, input.to, { expectedVersion: input.version });
+      const move = await boardMove(input.projectPath, input.id, input.to, { actor: 'human', expectedVersion: input.version });
       // The move is written: a refused rule is logged and noticed by the dispatcher, never the answer of the method.
       if (dispatcher?.ruleAfterMove && input.to === 'review' && (move.from === 'in-progress' || move.from === 'review')) {
         await dispatcher.ruleAfterMove(input.id, input.projectPath, move.from);
@@ -179,7 +211,7 @@ export function createBacklogHandlers(service?: BacklogService, dispatcher?: Pic
         absolute(input.toProjectPath);
         const [from, to] = await Promise.all([sharedProjectPaths(input.projectPath), sharedProjectPaths(input.toProjectPath)]);
         if (from.dir === to.dir) throw new HostError('bad_request', 'The target project is the same.');
-        const moved = await boardTransfer(input.projectPath, input.id, input.toProjectPath, { version: input.version, planIds: await planIdsOf(from.dir) });
+        const moved = await boardTransfer(input.projectPath, input.id, input.toProjectPath, { actor: 'human', version: input.version, planIds: await planIdsOf(from.dir) });
         return { id: moved.id, snapshot: await readBacklogSnapshot(input.toProjectPath) };
       } catch (error) { throw safeError(error); }
     },
@@ -190,12 +222,23 @@ export function createBacklogHandlers(service?: BacklogService, dispatcher?: Pic
         return { projectPath: await ensureBoardInbox() };
       } catch (error) { throw safeError(error); }
     },
-    'backlog.take': params => run('backlog.take', params, take),
-    'backlog.suggestions.accept': params => run('backlog.suggestions.accept', params, async input =>
-      (await acceptBacklogSuggestion(input.projectPath, input.id, {
-        ...(input.title === undefined ? {} : { title: input.title }), ...(input.details === undefined ? {} : { details: input.details }) })).diagnostics),
-    'backlog.suggestions.dismiss': params => run('backlog.suggestions.dismiss', params, async input => { await dismissBacklogSuggestion(input.projectPath, input.id); }),
-    'backlog.preferences.set': params => run('backlog.preferences.set', params, async input => { await setBacklogRule(input.projectPath, input.rule); }),
+    'backlog.take': (params, request) => run('backlog.take', params, input => take(input, request)),
+    'backlog.suggestions.accept': (params, request) => run('backlog.suggestions.accept', params, async input => {
+      const stored = await storedProject(input.projectPath, request);
+      if (stored) { await acceptTaskSuggestion(workDb(), commandOf(stored), input.id, { title: input.title, details: input.details }); return; }
+      return (await acceptBacklogSuggestion(input.projectPath, input.id, {
+        ...(input.title === undefined ? {} : { title: input.title }), ...(input.details === undefined ? {} : { details: input.details }) }, { actor: 'human' })).diagnostics;
+    }),
+    'backlog.suggestions.dismiss': (params, request) => run('backlog.suggestions.dismiss', params, async input => {
+      const stored = await storedProject(input.projectPath, request);
+      if (stored) await dismissTaskSuggestion(workDb(), commandOf(stored), input.id);
+      else await dismissBacklogSuggestion(input.projectPath, input.id);
+    }),
+    'backlog.preferences.set': (params, request) => run('backlog.preferences.set', params, async input => {
+      const stored = await storedProject(input.projectPath, request);
+      if (stored) await setStoredBacklogRule(input.projectPath, input.rule, stored.generation);
+      else await setBacklogRule(input.projectPath, input.rule);
+    }),
     'backlog.file.set': params => run('backlog.file.set', params, async input => setBacklogFile(input.projectPath, input.file)),
   };
   if (dispatcher === undefined) return handlers;

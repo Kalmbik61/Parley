@@ -1,20 +1,64 @@
 import {
+  TaskStoreError,
+  dbTaskProject,
   previewLetterTx,
   readMap,
   reservePlanEffects,
+  reservePlanTasks,
   summarizePlanEffects,
   updateMap,
+  flushPlanBacklog,
   flushPlanEffects,
+  isSettledIntent,
   flushDecisionJournal,
+  taskProjectPath,
+  workDb,
 } from "@parley/core";
 import type { PlanEffectsSummary, WorkMap } from "@parley/core";
+import { HostError } from "../errors.js";
+import { hostText } from "../host-text.js";
 import type { WorksService } from "../works/works-service.js";
+
+/**
+ * Резерв карточек принимаемого плана. Папка проекта разбирается до транзакции, а сам резерв зовут внутри неё: занятая
+ * карточка отменяет приём целиком. Карточки в файлах плану не отдают, как и раньше.
+ */
+export async function planCards(
+  projectPath: string,
+  workId: string,
+): Promise<(map: WorkMap, planId: string) => void> {
+  const shared = await taskProjectPath(projectPath).catch(
+    (error: unknown) => ({ error }),
+  );
+  return (map, planId) => {
+    const plan = map.plans?.find((row) => row.id === planId);
+    if (!plan?.backlog.length) return;
+    if (typeof shared !== "string") throw shared.error;
+    const project = dbTaskProject(workDb(), shared);
+    if (!project) return;
+    try {
+      reservePlanTasks(workDb(), project, { projectPath, workId, plan });
+    } catch (error) {
+      if (!(error instanceof TaskStoreError) || error.number === undefined)
+        throw error;
+      const { number: card, owner } = error;
+      throw new HostError(
+        "conflict",
+        owner
+          ? hostText("planCardTaken", { card, owner })
+          : hostText("planCardNotFree", { card }),
+        { code: error.code },
+      );
+    }
+  };
+}
 
 export interface PlanEffectsServiceIO {
   readMap: typeof readMap;
   updateMap: typeof updateMap;
   flush: typeof flushPlanEffects;
   flushJournal?: typeof flushDecisionJournal;
+  settleBacklog?: typeof flushPlanBacklog;
   /** Чтение писем для пробного расчёта (`previewLetterTx`, спека хранилища 6.2); тесты подставляют письма карты в памяти. */
   previewLetters?: typeof previewLetterTx;
 }
@@ -115,6 +159,7 @@ export function createPlanEffectsService(
 ): PlanEffectsService {
   const io = options.io ?? { readMap, updateMap, flush: flushPlanEffects };
   const flushJournal = io.flushJournal ?? flushDecisionJournal;
+  const settleBacklog = io.settleBacklog ?? flushPlanBacklog;
   const now = options.now ?? Date.now;
   const states = new Map<string, State>();
   const noticed = new Set<string>();
@@ -213,6 +258,15 @@ export function createPlanEffectsService(
           if (row.status === "conflict") state.backlogConflicts.add(row.key);
       }
       state.retryConflicts = false;
+      // Записанный конфликт сам не повторяется, но карточку, отозванную человеком, плану ждать нечего: такое намерение
+      // закрывается и здесь, иначе оно навсегда держало бы проект.
+      if (current.planBacklogIntents?.some((row) => row.status === "conflict")) {
+        await settleBacklog(state.projectPath, state.workId, {
+          excludedKeys: new Set(current.planBacklogIntents.map((row) => row.key)),
+          writesTasks: true,
+        });
+        current = await io.readMap(state.projectPath, state.workId);
+      }
       const pendingJournal = current.decisionExports?.some(
         row => row.status === "pending" && !state.journalConflicts.has(row.file),
       );
@@ -223,7 +277,7 @@ export function createPlanEffectsService(
         ) ||
         current.planBacklogIntents?.some(
           (row) =>
-            row.status !== "written" && !state.backlogConflicts.has(row.key),
+            !isSettledIntent(row) && !state.backlogConflicts.has(row.key),
         );
       if (
         state.retryAttempt < 4 &&
@@ -233,6 +287,7 @@ export function createPlanEffectsService(
         const flushed = await io.flush(state.projectPath, state.workId, {
           excludedSnapshotFiles: new Set(state.snapshotConflicts.keys()),
           excludedBacklogKeys: state.backlogConflicts,
+          writesTasks: true,
         });
         result = flushed.effects;
         for (const intent of current.planExports ?? [])

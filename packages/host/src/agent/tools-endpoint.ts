@@ -12,6 +12,7 @@ import {
   type ToolRunner,
 } from '@parley/core';
 import { refKey, type SessionRef } from '@parley/protocol';
+import type { TaskGate } from '../backlog/task-migration.js';
 import type { ConsentsService } from '../consents/consents-service.js';
 import type { Log } from '../log.js';
 import { createSessionMcpBroker } from '../mcp-broker/session-tools.js';
@@ -146,6 +147,8 @@ export function createToolsEndpoint(options: {
   contextFor(ref: SessionRef, launch: ToolLaunch): Promise<McpContext>;
   /** Журнал хоста: сюда идут отказы маршрута с причиной. */
   log: Log;
+  /** Барьер перевода бэклога: вызов считается операцией своего проекта до последней записи. Ждущие вызовы не считаются. */
+  gate?: Pick<TaskGate, 'run'>;
   /** Обновления worktree для живых подключений к серверам MCP. */
   onWorksChange?: WorksService['onChange'];
   now?: () => number;
@@ -208,6 +211,7 @@ export function createToolsEndpoint(options: {
 
   /** Вызов по `callId`: виденный отдаёт тот же результат, новый запускается. */
   function callOf(
+    ref: SessionRef,
     tools: SessionTools,
     runner: ToolRunner,
     request: Extract<RemoteToolRequest, { op: 'call' }>,
@@ -227,9 +231,10 @@ export function createToolsEndpoint(options: {
       if (tools.calls.size < CALL_REPLAY_LIMIT) break;
       tools.calls.delete(callId);
     }
+    const run = (): Promise<CallResult> => runner.call(request.name, request.args, request.meta, controller.signal, request.callId);
     const record: CallRecord = {
       settledAt: null,
-      result: runner.call(request.name, request.args, request.meta, controller.signal).then(
+      result: (options.gate === undefined || CANCELLABLE_TOOLS.has(request.name) ? run() : options.gate.run([ref.projectPath], run)).then(
         (result) => {
           record.settledAt = now();
           return result;
@@ -345,7 +350,7 @@ export function createToolsEndpoint(options: {
               }
               return;
             }
-            reply({ ok: true, result: await callOf(tools, runner, request, controller).result });
+            reply({ ok: true, result: await callOf(ref, tools, runner, request, controller).result });
             return;
           } catch (error) {
             const code = error instanceof BadRequest ? 'bad_request' : 'internal';

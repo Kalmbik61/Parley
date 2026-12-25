@@ -1,0 +1,157 @@
+/**
+ * Локальные методы задач в базе (спецификация 2026-12-25, §8). Отдельно от `backlog.*`: прежние строгие схемы не
+ * расширяются. Автора, поколение, `taken` и колонку новой задачи клиент не задаёт — их решает хост.
+ * В `METHODS` каждый попадает вместе с обработчиком: `hello` объявляет все имена оттуда.
+ */
+import { z } from 'zod';
+import type { Task, TaskCloseKind, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode } from '@parley/core';
+import { backlogState } from './backlog.js';
+
+/**
+ * В ответе хоста на `hello` — методы `tasks.*` есть. В `hello` окна — оно ведёт карточки ими: для проекта в базе такому
+ * окну доступны взятие и предложения `backlog.*`, остальным окнам — только чтение.
+ */
+export const FLOW_TASKS_FEATURE = 'flowTasksV1';
+
+const projectPath = z.string().min(1).max(32768);
+const id = z.string().min(1).max(128);
+const number = z.string().regex(/^b-\d{3,}$/).max(512);
+const workId = z.string().regex(/^w-\d+$/).max(128);
+const iso = z.string().max(128);
+const version = z.int().min(1);
+const seq = z.int().min(0);
+const text = z.string().max(1024 * 1024);
+const title = z.string().min(1).max(4096).refine(value => value.trim() !== '' && !/[\r\n]/.test(value) && !value.includes('\0'));
+const description = z.string().max(65536).refine(value => !value.includes('\0'));
+const cursor = z.string().min(1).max(512);
+
+export const taskPriority = z.enum(['urgent', 'high', 'medium', 'low', 'none']);
+export const taskCloseKind = z.enum(['accepted', 'unaccepted', 'manual', 'analysis']);
+export const taskEventKind = z.enum([
+  'created', 'column', 'assigned', 'submitted', 'closed', 'cycle-entered', 'cycle-left', 'attempt-started', 'attempt-ended',
+  'updated', 'removed',
+]);
+export const taskErrorCode = z.enum([
+  'task-conflict', 'task-not-found', 'task-invalid', 'task-forbidden', 'task-project-files', 'task-project-unavailable',
+  'task-cursor-stale',
+]);
+export type TaskErrorCode = z.infer<typeof taskErrorCode>;
+
+/** Чтение сохраняет более длинный и необычный рукописный текст; границы нового ввода — в командах. */
+export const taskCard = z.strictObject({
+  id, projectId: id, number, title: text, description: text, section: text.nullable(), author: text.nullable(),
+  workId: workId.nullable(), dueDate: z.string().max(32).nullable(), priority: taskPriority, column: backlogState,
+  position: z.int(), goalId: id.nullable(), cycleId: id.nullable(), cycleEnteredAt: iso.nullable(),
+  criteriaVersion: version, lastWorkAt: iso.nullable(),
+  closed: z.strictObject({ at: iso, kind: taskCloseKind }).nullable(),
+  archivedAt: iso.nullable(), version, createdAt: iso.nullable(), updatedAt: iso,
+  /** Последняя сдача в Review, из журнала (`readSubmittedAt`); null — не сдана или время неизвестно. */
+  submittedAt: iso.nullable(),
+  /** Из чего окно считает последствия переноса, как и хост (`readTaskMoveStates`). */
+  execution: z.strictObject({
+    /** `ref: null` — запуск ещё в очереди. `exclusive` — запуск выделен под карточку. */
+    owner: z.strictObject({ runId: id, ref: text.nullable(), exclusive: z.boolean() }).nullable(),
+    submitted: z.boolean(), unaccepted: z.boolean(), analysis: z.literal(false),
+  }),
+});
+/** Версия порядка каждой колонки. */
+export const taskOrderVersions = z.strictObject({ backlog: seq, 'in-progress': seq, review: seq, done: seq });
+export const taskEvent = z.strictObject({
+  seq: z.int().min(1), at: iso, actor: id, kind: taskEventKind, taskId: id.nullable(),
+  fromColumn: backlogState.nullable(), toColumn: backlogState.nullable(), cycleId: id.nullable(),
+  runId: id.nullable(), round: z.int().nullable(), attemptId: id.nullable(),
+  data: z.record(z.string(), z.unknown()).nullable(),
+});
+export type TaskEventView = z.infer<typeof taskEvent>;
+
+/** Страницы списка читаются на одной позиции журнала `seq`; журнал ушёл вперёд — `task-cursor-stale`, читать сначала. */
+export const taskListResult = z.strictObject({
+  projectId: id, seq, tasks: z.array(taskCard).max(200), orderVersions: taskOrderVersions, nextCursor: cursor.nullable(),
+});
+export const taskGetResult = z.strictObject({ projectId: id, seq, task: taskCard });
+export const taskHistoryResult = z.strictObject({ projectId: id, events: z.array(taskEvent).max(200), nextAfter: seq.nullable() });
+export const taskRemoveResult = z.strictObject({ projectId: id, seq });
+export const tasksChanged = z.strictObject({ projectId: id, seq });
+
+const dueDate = z.iso.date();
+const editable = {
+  description: description.optional(), section: title.nullable().optional(), priority: taskPriority.optional(),
+  dueDate: dueDate.nullable().optional(), workId: workId.nullable().optional(),
+};
+const command = { projectId: id, commandId: id };
+const change = { ...command, taskId: id, version };
+
+export const taskMoveRequirement = z.enum(['confirm', 'stop-run', 'withdraw', 'accept', 'return-note', 'start-proposal', 'start-rule']);
+export const taskMethodSchemas = {
+  'tasks.list': z.strictObject({ projectPath, cursor: cursor.optional() }),
+  'tasks.get': z.strictObject({ projectId: id, taskId: id }),
+  'tasks.history': z.strictObject({ projectId: id, taskId: id.optional(), after: seq.optional() }),
+  'tasks.subscribe': z.strictObject({ projectId: id }),
+  'tasks.unsubscribe': z.strictObject({ projectId: id }),
+  /**
+   * `attachments` — абсолютные пути: хост копирует файлы в папку задачи и дописывает к описанию упоминания `@"путь копии"`.
+   * `agent` — задача сразу достаётся агенту, старт без отсчёта. Отказ в любом из них — задачи нет.
+   */
+  'tasks.create': z.strictObject({
+    ...command, title, ...editable, attachments: z.array(projectPath.refine(value => !value.includes('\0'))).min(1).max(16).optional(),
+    agent: z.strictObject({
+      role: z.string().min(1).max(256), provider: z.string().min(1).max(128), model: z.string().min(1).max(512).nullable(),
+      workId, workProjectPath: projectPath, worktree: z.boolean(),
+    }).optional(),
+  }),
+  'tasks.update': z.strictObject({
+    ...change, patch: z.strictObject({ title: title.optional(), ...editable }).refine(value => Object.keys(value).length !== 0),
+  }),
+  'tasks.remove': z.strictObject(change),
+  'tasks.transfer': z.strictObject({ ...change, toProjectId: id }).refine(value => value.toProjectId !== value.projectId),
+  /**
+   * Соседи задают место в колонке `toColumn`: `previousTaskId` — выше, `nextTaskId` — ниже;
+   * у пустой колонки их нет. `requires` — все последствия, которые окно показало человеку: хост считает их заново, и при
+   * расхождении перенос не выполняется. `note` — замечание исполнителю, только вместе с `return-note`. `run` — назначение с
+   * показанной карточки (`execution.owner`: `runId` и `ref`), null или пропуск — исполнителя не было. Сменилось, появилось или
+   * исчезло — `task-conflict` без остановок и писем.
+   */
+  'tasks.move': z.strictObject({
+    ...change, toColumn: backlogState, previousTaskId: id.optional(), nextTaskId: id.optional(), orderVersion: seq,
+    requires: z.array(taskMoveRequirement).refine(value => new Set(value).size === value.length).optional(), note: description.optional(),
+    run: z.strictObject({ id, owner: text.nullable() }).nullable().optional(),
+  }).refine(value => value.previousTaskId !== value.taskId && value.nextTaskId !== value.taskId
+    && (value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId)
+    && (value.note !== undefined) === (value.requires?.includes('return-note') ?? false)),
+  /**
+   * Отмена переноса или перестановки: `moveCommandId` — ключ того `tasks.move`, `commandId` — новый ключ самой отмены.
+   * Возвращает колонку, прежних соседей и закрытие, правило колонки не запускает. `task-conflict` — карточку с тех пор меняли
+   * или взяли в работу, а также после `stop-run`, `withdraw`, `accept` и `return-note`: у такого переноса отмены нет.
+   */
+  'tasks.undoMove': z.strictObject({ ...command, moveCommandId: id }).refine(value => value.moveCommandId !== value.commandId),
+};
+export type TaskMethodName = keyof typeof taskMethodSchemas;
+export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
+export interface TaskMethodResults {
+  'tasks.list': z.infer<typeof taskListResult>;
+  'tasks.get': z.infer<typeof taskGetResult>;
+  'tasks.history': z.infer<typeof taskHistoryResult>;
+  'tasks.subscribe': { ok: true };
+  'tasks.unsubscribe': { ok: true };
+  'tasks.create': z.infer<typeof taskGetResult>;
+  'tasks.update': z.infer<typeof taskGetResult>;
+  'tasks.remove': z.infer<typeof taskRemoveResult>;
+  'tasks.move': z.infer<typeof taskGetResult>;
+  'tasks.undoMove': z.infer<typeof taskGetResult>;
+  /** Задача в целевом проекте. */
+  'tasks.transfer': z.infer<typeof taskGetResult>;
+}
+export interface TaskEvents { 'tasks.changed': z.infer<typeof tasksChanged> }
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+/** Compile-time pins: the wire enums and the card stay equal to the core types. */
+export const taskTypesMatchCore: [
+  Equal<z.infer<typeof taskPriority>, TaskPriority>,
+  Equal<z.infer<typeof taskCloseKind>, TaskCloseKind>,
+  Equal<z.infer<typeof taskEventKind>, TaskEventKind>,
+  Equal<Exclude<keyof z.infer<typeof taskCard>, 'submittedAt' | 'execution'>, keyof Task>,
+  Equal<Exclude<TaskErrorCode, 'task-cursor-stale'>, TaskStoreErrorCode>,
+  Equal<z.infer<typeof taskMoveRequirement>, TaskMoveRequirement>,
+  Equal<z.infer<typeof taskCard>['execution'], TaskMoveSummary>,
+] = [true, true, true, true, true, true, true];
+export const taskCardMatchesCore = (card: z.infer<typeof taskCard>): Task => card;

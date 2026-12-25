@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest';
+import { METHODS } from './methods.js';
+import { REMOTE_STAGES, isRemoteForbidden } from './remote/allowlist.js';
+import { taskCard, taskMethodSchemas, tasksChanged } from './tasks.js';
+
+const card = {
+  id: 't-1', projectId: 'p-1', number: 'b-001', title: 'Title', description: '', section: null, author: null, workId: null,
+  dueDate: null, priority: 'none', column: 'backlog', position: 1024, goalId: null, cycleId: null, cycleEnteredAt: null,
+  criteriaVersion: 1, lastWorkAt: null, closed: null, archivedAt: null, version: 1, createdAt: null, updatedAt: 'now', submittedAt: null, execution: { owner: null, submitted: false, unaccepted: false, analysis: false },
+};
+const change = { projectId: 'p-1', taskId: 't-1', commandId: 'c-1', version: 1 };
+
+describe('tasks wire boundary', () => {
+  it('reads a card with unknown dates and rejects extra fields', () => {
+    expect(taskCard.parse(card)).toEqual(card);
+    expect(taskCard.safeParse({ ...card, taken: 'w-01/s-01' }).success).toBe(false);
+    expect(tasksChanged.safeParse({ projectId: 'p-1', seq: 1, path: '/secret' }).success).toBe(false);
+  });
+
+  it('does not let a client choose the author, generation, owner or column of a new task', () => {
+    const create = { projectId: 'p-1', commandId: 'c-1', title: 'Title' };
+    expect(taskMethodSchemas['tasks.create'].parse(create)).toEqual(create);
+    for (const extra of [{ author: 'x' }, { generation: 2 }, { taken: 'w-01/s-01' }, { column: 'done' }, { number: 'b-009' }]) {
+      expect(taskMethodSchemas['tasks.create'].safeParse({ ...create, ...extra }).success).toBe(false);
+      expect(taskMethodSchemas['tasks.update'].safeParse({ ...change, patch: extra }).success).toBe(false);
+    }
+    expect(taskMethodSchemas['tasks.create'].safeParse({ ...create, dueDate: '31.12.2026' }).success).toBe(false);
+  });
+
+  it('creates a task with files and an agent in one request', () => {
+    const agent = { role: 'parley:developer', provider: 'claude', model: null, workId: 'w-0001', workProjectPath: '/p', worktree: true };
+    const create = { projectId: 'p-1', commandId: 'c-1', title: 'Title', attachments: ['/a.png'], agent };
+    const ok = (extra: object) => taskMethodSchemas['tasks.create'].safeParse({ ...create, ...extra }).success;
+    expect(taskMethodSchemas['tasks.create'].parse(create)).toEqual(create);
+    for (const bad of [{ attachments: [] }, { attachments: Array(17).fill('/a') }, { attachments: ['/a\0'] }, { agent: { ...agent, model: undefined } }, { agent: { ...agent, target: {} } }]) expect(ok(bad)).toBe(false);
+  });
+
+  it('requires a command id and versions for changes', () => {
+    const move = { ...change, toColumn: 'review', orderVersion: 0 };
+    expect(taskMethodSchemas['tasks.move'].parse(move)).toEqual(move);
+    for (const key of ['commandId', 'version', 'orderVersion'] as const) {
+      const rest = Object.fromEntries(Object.entries(move).filter(([name]) => name !== key));
+      expect(taskMethodSchemas['tasks.move'].safeParse(rest).success).toBe(false);
+    }
+    expect(taskMethodSchemas['tasks.update'].safeParse({ ...change, patch: {} }).success).toBe(false);
+  });
+
+  it('carries the assignment the window has shown', () => {
+    const move = { ...change, toColumn: 'done', orderVersion: 0 };
+    for (const run of [null, { id: 'run-1', owner: null }, { id: 'run-1', owner: 'w-01/s-01' }]) expect(taskMethodSchemas['tasks.move'].parse({ ...move, run })).toEqual({ ...move, run });
+    for (const run of [{ id: 'run-1' }, { owner: 'w-01/s-01' }, { id: 'run-1', owner: null, generation: 2 }, 'run-1']) expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, run }).success).toBe(false);
+  });
+
+  it('undoes a move by the key of its command', () => {
+    const undo = { projectId: 'p-1', commandId: 'c-2', moveCommandId: 'c-1' };
+    expect(taskMethodSchemas['tasks.undoMove'].parse(undo)).toEqual(undo);
+    for (const bad of [{ ...undo, moveCommandId: 'c-2' }, { ...undo, moveCommandId: undefined }, { ...undo, version: 1 }]) expect(taskMethodSchemas['tasks.undoMove'].safeParse(bad).success).toBe(false);
+  });
+
+  it('takes a return note only together with its consequence', () => {
+    const move = { ...change, toColumn: 'in-progress', orderVersion: 0 };
+    const ok = (extra: object) => taskMethodSchemas['tasks.move'].safeParse({ ...move, ...extra }).success;
+    expect(ok({ requires: ['stop-run', 'return-note'], note: 'Fix the test' })).toBe(true);
+    for (const extra of [{ note: 'Alone' }, { requires: ['return-note'] }, { requires: ['confirm'], note: 'Extra' }, { requires: ['confirm', 'confirm'] }, { requires: ['other'] }]) expect(ok(extra)).toBe(false);
+  });
+
+  it('announces only the methods that have a handler and keeps every one of them away from the phone', () => {
+    expect(Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !name.startsWith('tasks.transition.')).sort()).toEqual(Object.keys(taskMethodSchemas).sort());
+    for (const name of [...Object.keys(taskMethodSchemas), 'tasks.changed']) expect(isRemoteForbidden(name)).toBe(true);
+  });
+
+  it('rejects a self neighbour, a duplicated neighbour and a transfer into the same project', () => {
+    const move = { ...change, toColumn: 'review', orderVersion: 0 };
+    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, previousTaskId: 't-2', nextTaskId: 't-3' }).success).toBe(true);
+    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, previousTaskId: 't-1' }).success).toBe(false);
+    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, nextTaskId: 't-1' }).success).toBe(false);
+    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, previousTaskId: 't-2', nextTaskId: 't-2' }).success).toBe(false);
+    expect(taskMethodSchemas['tasks.transfer'].safeParse({ ...change, toProjectId: 'p-1' }).success).toBe(false);
+  });
+
+  it('no remote stage opens the methods', () => {
+    for (const name of Object.keys(taskMethodSchemas)) {
+      for (const stage of Object.values(REMOTE_STAGES)) expect(stage.methods).not.toContain(name);
+    }
+  });
+});

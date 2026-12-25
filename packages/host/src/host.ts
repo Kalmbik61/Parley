@@ -51,6 +51,7 @@ import {
   readParleyAgent,
   recogniseCodexStartupPrompt,
   updateMap,
+  flushPlanEffects,
   defaultQwenRoot,
   userClaudeConfigDir,
   migrateMapsToDb,
@@ -64,7 +65,6 @@ import {
   recipeToolHidden,
   parseTaskNotification,
   readHostLock,
-  readBoardItems,
   readMap,
   readSecret,
   rewriteArtifactRefs,
@@ -159,6 +159,9 @@ import { createGuestSender, createSender } from './pty/send.js';
 import { createFeedService } from './feed/feed-service.js';
 import { ensureCodexHookLauncher } from './feed/codex-hook-launcher.js';
 import { createBacklogService } from './backlog/backlog-service.js';
+import { createTasksService } from './backlog/tasks-service.js';
+import { createTaskTransitions, type TaskTransitionStep } from './backlog/task-transition.js';
+import { aliveDispatches, createTaskGate, gatedDispatchStore, gatedPty } from './backlog/task-migration.js';
 import { createPlanEffectsService } from './rooms/plan-effects.js';
 import { autonomousEngineIO, createAutonomousEngine } from './rooms/autonomous-engine.js';
 import { swarmMemberOf } from './swarms/spawn.js';
@@ -181,7 +184,7 @@ import { AGENT_RUN_TASK_MAX, agentRunTaskHasNul, dispatchAgentCard, scheduleNoti
 import { createBoardDispatcher, type BoardDispatcher } from './board/dispatcher.js';
 import { createDispatchStore } from './board/dispatch-store.js';
 import { lastLetterFrom, wireSigns } from './board/signs.js';
-import { returnTakenCard, takeCard } from './backlog/take-card.js';
+import { readProjectCards, returnTakenCard, takeCard } from './backlog/take-card.js';
 import { createScheduler } from './parley-agents/scheduler.js';
 import type { Scheduler } from './parley-agents/scheduler.js';
 import { createScheduleStore } from './parley-agents/schedules.js';
@@ -249,6 +252,8 @@ export interface HostOptions {
   /** Срок всей остановки, мс (по умолчанию 15 с). */
   shutdownTotalMs?: number;
   version?: string;
+  /** Точки остановки перевода бэклога; ставит только испытание с обрывом. */
+  onTaskTransition?: (step: TaskTransitionStep) => void | Promise<void>;
   /**
    * Проба версии CLI провайдеров на старте (`<команда> --version`, одна на команду). Без неё
    * ничего не запускается и `providers.list` отдаёт `version: null`: подключает её только
@@ -496,10 +501,22 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     logFileOf: (ref) => activityService.logFile(ref),
     logIndexOf: (session) => activityService.ownLogIndex(session),
   });
+  // Барьер перевода бэклога (этап 5, 5.3е.1). PTY и записи диспетчера заводятся ниже: до них спрашивать некому.
+  const taskGate = createTaskGate({
+    holdsHostLock: () => holdsPidLock(paths.pid),
+    liveSessions: () => ptyManager.list().map((live) => live.ref),
+    starting: (ref) => sessionsService.starting(ref),
+    dispatches: () => aliveDispatches(dispatchStore),
+  });
+  // Перевод, оборванный вместе с прежним хостом, заканчивается или отменяется до первого запуска, подписки и записи.
+  // База не читается — хост всё равно поднимается: проекты в базе в этом случае не читаются и не пишутся сами по себе.
+  const taskTransitions = createTaskTransitions({ gate: taskGate, log: (line) => log.warn(line), ...(options.onTaskTransition ? { onStep: options.onTaskTransition } : {}) });
+  await taskTransitions.recover().catch((error: unknown) => { log.error('незаконченные переводы бэклога не прочитаны', { error: String(error) }); });
   // Сервис зовёт onFailure по разу на каждый код сбоя (конфликт снимка, журнал решения), а у человека одна карточка
   // с одним текстом: повтор для той же работы только вытеснял бы из строки статуса прежние уведомления.
   const planEffectNoticed = new Set<string>();
   const planEffects = createPlanEffectsService(worksService, {
+    io: { readMap, updateMap, flush: (projectPath, workId, options) => taskGate.run([projectPath], () => flushPlanEffects(projectPath, workId, options)) },
     onFailure: ({ projectPath, workId }) => {
       const key = `${projectPath}\0${workId}`;
       if (planEffectNoticed.has(key)) return;
@@ -676,7 +693,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
 
   // Живые PTY сессий (1.6). На остановке хоста добиваются вместе с ним —
   // иначе процесс агента остаётся сиротой без хоста, который бы его закрыл.
-  const ptyManager = createPtyManager(handle.context, windowCounters);
+  const ptyManager = gatedPty(createPtyManager(handle.context, windowCounters), taskGate);
   // Сторож тихих концовок (работы, активность и PTY уже есть). Его `stop` — раньше `sessionsService.stopAll` (хуки идут по
   // порядку регистрации): выключение хоста гасит процессы, и ни одно письмо о «тихом конце» не должно за ним последовать.
   const silentEndings = createSilentEndings(handle.context, { works: worksService, activity: activityService, pty: ptyManager });
@@ -884,6 +901,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     authenticate: (req) => browserEndpoint.authenticate(req),
     contextFor: toolContextFor,
     log,
+    gate: taskGate,
     onWorksChange: (listener) => worksService.onChange(listener),
     // OAuth-сервис создаётся ниже: провайдер берётся лениво, на первом подключении сервера.
     authProvider: (record) => mcpOAuth.authProvider(record),
@@ -1252,7 +1270,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     activityService,
     {
       endings: silentEndings,
-      capacity: capacityService,
+      // Раньше `gatedPty`: отказ до worktree и скиллов, пока ничего не создано.
+      capacity: { ...capacityService, admit: async (request) => taskGate.run([request.ref.projectPath], () => capacityService.admit(request)) },
       consents: consentsService,
       projectMcp,
       scheduledBoardStart: {
@@ -1700,7 +1719,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Расписания агентов (план агентов, 4.4): планировщик строится после очереди, но стартует только после чтения работ (ниже, рядом с напоминаниями).
   const agentSchedules = createScheduleStore(sideDb);
   // Диспетчер доски (план доски, 1.8b): строится рядом с планировщиком агентов, стартует после чтения работ (ниже).
-  const dispatchStore = createDispatchStore(sideDb);
+  const dispatchStore = gatedDispatchStore(createDispatchStore(sideDb), taskGate);
   const runModel = async (agent: { provider?: string; model?: string }, provider: string, choice: string | null): Promise<string | null> => {
     const registry = await loadProviders();
     return Object.hasOwn(registry, provider) ? agentModel(registry[provider] as ProviderEntry, agent, choice) : choice;
@@ -1714,11 +1733,11 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       changed: () => handle.context.broadcast('agents.changed', { what: 'schedules' }),
     },
     sessions: sessionsService,
-    take: takeCard,
-    readCards: async (projectPath) => (await readBoardItems(projectPath)).items,
-    returnCard: (projectPath, id, runRef) => returnTakenCard({ projectPath, id, taken: runRef }),
+    take: (input) => taskGate.run([input.projectPath, input.target.projectPath], () => takeCard(input)),
+    readCards: readProjectCards,
+    returnCard: (projectPath, id, runRef) => taskGate.run([projectPath], () => returnTakenCard({ projectPath, id, taken: runRef })),
     readMap: (projectPath, workId) => readMap(projectPath, workId),
-    markReview: (projectPath, ids, takenBy) => markBoardReview(projectPath, ids, takenBy),
+    markReview: (projectPath, ids, takenBy) => taskGate.run([projectPath], () => markBoardReview(projectPath, ids, takenBy)),
     limits: async () => limitsFromConfig((await loadConfig()).config),
     leanAgents: async () => (await loadConfig()).config.leanAgents,
     roleTitle: async (projectPath, role) =>
@@ -1772,9 +1791,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     cards: {
       alive: id => dispatchStore.listByState([...ALIVE_STATES]).some(row => row.scheduleId === id),
       last: id => dispatchStore.listSchedule(id, 1)[0],
-      start: (schedule, agentId, beforeInsert, start) => dispatchAgentCard(boardDispatcher, { ...schedule, agentId }, {
+      start: (schedule, agentId, beforeInsert, start) => taskGate.run([schedule.projectPath], () => dispatchAgentCard(boardDispatcher, { ...schedule, agentId }, {
         trigger: 'schedule', start, scheduleId: schedule.id, beforeInsert,
-      }),
+      })),
     },
     ready: async (schedule, mode) => {
       if (!worksService.snapshot().entries.some(entry => entry.projectPath === schedule.projectPath)) {
@@ -2017,6 +2036,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
 
   const backlogService = createBacklogService();
   handle.context.onShutdown(async () => backlogService.close());
+  const tasksService = createTasksService();
+  handle.context.onShutdown(async () => tasksService.close());
 
   // Профиль CPU по запросу: файлы в `~/.parley/host/diagnostics`; идущая запись на остановке хоста дописывается.
   const profiler = createProfiler({ dir: path.join(paths.dir, 'diagnostics'), log: handle.context.log });
@@ -2049,6 +2070,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   };
   handle.context.onShutdown(closeActiveVoice);
   const handlers = createHostHandlers({
+    taskGate,
+    taskTransitions,
     mcpOAuth,
     agentRuns: {
       runs: agentRuns,
@@ -2074,6 +2097,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
     roleCatalog,
     backlog: backlogService,
+    tasks: tasksService,
     boardDispatch: {
       dispatcher: boardDispatcher, get: (rowId) => dispatchStore.get(rowId), lookupAgent: agentCatalog.lookup,
       log: (line) => log.info(line),
@@ -2291,6 +2315,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       browserEndpoint.dropClient(client);
       handlers.dropClient(client);
       backlogService.removeClient(client.id);
+      tasksService.removeClient(client.id);
     },
   });
 
@@ -2678,10 +2703,14 @@ async function acquirePidLock(lockPath: string, log: Log): Promise<boolean> {
   }
 }
 
+async function holdsPidLock(lockPath: string): Promise<boolean> {
+  const held = await readHostLock(lockPath).catch(() => null);
+  return held !== null && parseHostLock(held.text).pid === process.pid;
+}
+
 /** Снимает замок, только если он наш: чужой (новый хост уже взял) не трогается. */
 async function releasePidLock(lockPath: string): Promise<void> {
-  const held = await readHostLock(lockPath).catch(() => null);
-  if (held !== null && parseHostLock(held.text).pid === process.pid) await rm(lockPath, { force: true });
+  if (await holdsPidLock(lockPath)) await rm(lockPath, { force: true });
 }
 
 /** Имена дома в окружении — новое и прежнее. */

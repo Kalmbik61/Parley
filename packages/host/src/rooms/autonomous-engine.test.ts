@@ -4,10 +4,11 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { addRoom, addSession, archiveRoom, createWork, mapLetterTx, cancelRoomPlan, ENGINE, HUMAN, parseMap, readStoredMap, replaceStoredMap, summarizePlanEffects, proposeCompletion, resolveProposal, halt, reserve, resume, setProposal, startAttempt, type AttemptChannelRequest, type CheckResult, type RoomPlan, type SessionNeed, type WindowWorkMap, type WorkMap } from '@parley/core';
+import { addRoom, addSession, archiveRoom, createTask, createWork, openTaskProject, readOpenRun, readTaskByNumber, releaseTask, reservePlanEffects, takeTask, updateMap, workDb, mapLetterTx, cancelRoomPlan, ENGINE, HUMAN, parseMap, readStoredMap, replaceStoredMap, summarizePlanEffects, proposeCompletion, resolveProposal, halt, reserve, resume, setProposal, startAttempt, type AttemptChannelRequest, type CheckResult, type RoomPlan, type SessionNeed, type WindowWorkMap, type WorkMap } from '@parley/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAutonomousEngine, ENGINE_SAFETY_TICK_MS, resolveAutonomousProposal, type EngineIO } from './autonomous-engine.js';
 import { attemptsEngineGitPath, type AttemptsProposal } from '../agent/attempts-endpoint.js';
+import { createPlanEffectsService } from './plan-effects.js';
 import { resolveRoomProposal, resumeAutonomousPlan } from './rooms-service.js';
 import type { RequestInfo } from '../context.js';
 import { createPlanHandlers } from '../methods/rooms.js';
@@ -1550,6 +1551,75 @@ it('tells the human to cancel the autonomous plan before lowering room mode', as
   await expect(handlers['rooms.setMode']({ projectPath: f.projectPath, workId, roomId: 'r-01', mode: 'free', reason: 'Human request', confirmCancel: true }, {} as RequestInfo))
     .rejects.toMatchObject({ code: 'bad_request', message: 'Cancel the autonomous plan first.' });
   expect(snapshot()).toBe(before);
+});
+
+describe('карточки автономного плана в базе', () => {
+  /** Проект с карточками в базе и ждущее человека решение с планом Autonomous. */
+  async function proposed(titles: string[]) {
+    const f = await fixture();
+    const db = workDb();
+    const { id: projectId } = await openTaskProject(db, f.projectPath);
+    db.prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(projectId);
+    let key = 0;
+    const command = () => ({ projectId, commandId: `c-${++key}`, actor: HUMAN, generation: 1 });
+    const cards: string[] = [];
+    for (const title of titles) cards.push((await createTask(db, command(), { title })).task.number);
+    const plan: RoomPlan = { ...f.read(), status: 'proposed', rev: 0, acceptedAt: null, backlog: cards };
+    f.map().plans = [];
+    f.map().rooms[0]!.proposal = { id: 'p-01', from: 's-01', text: 'Plan', rev: 0, at: now.toISOString(), kind: 'decision', plan };
+    const { workId, snapshot } = await saveFixture(f);
+    const input = { projectPath: f.projectPath, workId, roomId: 'r-01', proposalId: 'p-01', rev: 0, planId: 'pl-01', planRev: 0, action: 'accept' as const };
+    const task = (number: string) => readTaskByNumber(db, projectId, number)!;
+    return { f, db, plan, cards, workId, snapshot, input, task, command, run: (number: string) => readOpenRun(db, task(number).id) };
+  }
+
+  it('одна занятая карточка отклоняет весь набор: план не принят, агентов нет', async () => {
+    const { f, db, cards: [free, busy], workId, snapshot, input, task, command, run } = await proposed(['Free', 'Busy']);
+    await takeTask(db, command(), task(busy!).id, { projectPath: f.projectPath, workId, sessionId: 's-01' });
+    const before = snapshot();
+    await expect(resolveRoomProposal(input)).rejects.toMatchObject({
+      code: 'conflict', data: { code: 'task-conflict' }, message: expect.stringContaining(`card ${busy} already belongs to ${workId}/s-01`),
+    });
+    expect(snapshot()).toBe(before);
+    expect([run(free!), task(free!).column]).toEqual([null, 'backlog']);
+
+    await releaseTask(db, command(), run(busy!)!);
+    await resolveRoomProposal(input);
+    expect(readStoredMap(f.projectPath, workId).plans![0]).toMatchObject({ status: 'active', backlog: [free, busy] });
+    for (const number of [free!, busy!]) expect(run(number)).toMatchObject({ kind: 'plan', initiator: 'pl-01', owner: `${workId}/r-01` });
+  });
+
+  it('возврат решения и устаревшая поправка карточек не берут', async () => {
+    const { f, db, plan, cards: [card], workId, input, run, task } = await proposed(['Card']);
+    await resolveRoomProposal({ ...input, action: 'return' });
+    expect([run(card!), task(card!).column]).toEqual([null, 'backlog']);
+
+    // Поправка к прежней ревизии возвращается на доработку, а забранная у плана карточка остаётся свободной.
+    await updateMap(f.projectPath, workId, map => {
+      map.plans = [{ ...plan, rev: 5, status: 'active', acceptedAt: now.toISOString() }];
+      map.rooms[0]!.proposal = { id: 'p-02', from: 's-01', text: 'Amend', rev: 0, at: now.toISOString(), kind: 'decision', plan: { ...map.plans[0]!, status: 'proposed', rev: 4, acceptedAt: null },
+        autonomousAmendment: { planId: 'pl-01', rev: 3, draft: {}, checks: [] } } as never;
+    });
+    await resolveRoomProposal({ ...input, proposalId: 'p-02', planRev: 4 });
+    expect(readStoredMap(f.projectPath, workId).rooms[0]!.proposal).toBeNull();
+    expect([run(card!), db.prepare('SELECT COUNT(*) AS n FROM task_runs WHERE task_id = ?').get(task(card!).id)!['n']]).toEqual([null, 0]);
+  });
+
+  it('служба эффектов закрывает карточку после принятого завершения', async () => {
+    const { f, cards: [card], workId, input, run, task } = await proposed(['Card']);
+    await resolveRoomProposal(input);
+    const entry = { projectPath: f.projectPath, map: readStoredMap(f.projectPath, workId) };
+    const service = createPlanEffectsService({ snapshot: () => ({ entries: [entry], damaged: [] }), entry: () => entry, onChange: () => () => {} } as never);
+    await updateMap(f.projectPath, workId, (map, letters) => {
+      // Уборка движка здесь ни при чём: завершение подставлено сразу, с решением человека.
+      Object.assign(map.plans![0]!, { status: 'completed', completedAt: new Date().toISOString(), completionSummary: 'Done' });
+      reservePlanEffects(map, letters);
+    });
+    expect((await service.flush(f.projectPath, workId)).pendingBacklog).toBe(0);
+    service.stop();
+    expect(task(card!)).toMatchObject({ column: 'done', closed: { kind: 'accepted' } });
+    expect(run(card!)).toBeNull();
+  });
 });
 
 describe('human return of autonomous completion', () => {

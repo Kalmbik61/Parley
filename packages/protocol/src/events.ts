@@ -4,6 +4,7 @@ import type { ParleyAgentsEvents } from './parley-agents.js';
 import type { ConsentCard } from './consents.js';
 import type { BacklogChanged } from './backlog.js';
 import type { BoardDispatchEvents } from './board-dispatch.js';
+import type { TaskEvents } from './tasks.js';
 import type { BrowserAgentOpCancel, BrowserAgentOpEvent } from './browser-agent.js';
 import type { CapabilitySnapshot } from './capability-snapshot.js';
 import type { FeedItem, SessionActivity } from '@parley/core';
@@ -33,6 +34,7 @@ export type TerminalStatus =
 export interface Events {
   'backlog.changed': BacklogChanged;
   'board.dispatch.changed': BoardDispatchEvents['board.dispatch.changed'];
+  'tasks.changed': TaskEvents['tasks.changed'];
   'capabilities.changed': { projectPath: string; snapshot: CapabilitySnapshot };
   'works.changed': WorksSnapshot;
   /**

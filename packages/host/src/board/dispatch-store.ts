@@ -8,17 +8,50 @@
  * (как `parley-agents/schedules.ts`).
  */
 
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { ALIVE_STATES, BOARD_FINISHED_PER_CARD, ensureBoardDispatchSchema } from '@parley/core';
-import type { DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchText, DispatchTrigger } from '@parley/core';
+import {
+  ALIVE_STATES, BOARD_FINISHED_PER_CARD, TASK_HUMAN, TASK_SYSTEM, TaskStoreError, dbTaskProject, dropQueuedRun, ensureBoardDispatchSchema,
+  readLastRun, readRun, readTaskByNumber, releaseTask, reserveTaskRun, runTaskCommand, submitTask,
+} from '@parley/core';
+import type {
+  DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchText, DispatchTrigger, TaskCommand, TaskCommandTx, TaskProject,
+} from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 
 /** Поля копии агента `own` (задача 11.4): новая запись их не знает, пишет их старт и захват. */
 type CopyFields = 'copyPath' | 'copyBase' | 'captureAt' | 'branch' | 'filesChanged';
 
+export type NewDispatch = Omit<DispatchRow, 'id' | 'createdAt' | 'updatedAt' | CopyFields> & Partial<Pick<DispatchRow, CopyFields>>;
+
 export interface DispatchStore {
-  insert(row: Omit<DispatchRow, 'id' | 'createdAt' | 'updatedAt' | CopyFields> & Partial<Pick<DispatchRow, CopyFields>>): DispatchRow;
-  /** `null` — строки нет или её состояние уже другое (при `expect`): тогда ничего не записано. */
+  /** База записей: в ней же лежат задачи. */
+  readonly db: DatabaseSync;
+  insert(row: NewDispatch): DispatchRow;
+  /**
+   * Новая запись очереди. Проект в базе — резерв задачи и запись одной транзакцией: занятая карточка отвечает
+   * `task-conflict`; у `rule:review` второго владельца нет, запись помнит проверяемое назначение. `check` выполняется прямо
+   * перед вставкой. `onMove` — старт вызвало перемещение карточки: повтор того же перемещения возвращает прежнюю запись.
+   */
+  /** То же внутри чужой команды: задача, её резерв и запись появляются вместе. */
+  attach(tx: TaskCommandTx, row: NewDispatch): DispatchRow;
+  enqueue(row: NewDispatch, options?: { check?: () => void; onMove?: boolean }): Promise<DispatchRow>;
+  /** Завершённая запись снова ждёт старта; в базе — с новым резервом. `null` — состояние уже другое. */
+  requeue(row: DispatchRow, patch: Partial<DispatchRow>): Promise<DispatchRow | null>;
+  /** Возвращает в Backlog задачу, взятую этой записью: резерв живой записи остаётся в очереди, у завершённой снимается. */
+  returnTask(row: DispatchRow): Promise<void>;
+  /** Сдаёт в Review задачу, которую держит эта запись; назначение остаётся за исполнителем. */
+  submitTask(row: DispatchRow): Promise<void>;
+  /** Запись, ведущая этот выделенный запуск (проверка в Review — не она). */
+  forRun(taskRunId: string): DispatchRow | null;
+  /** Назначение записи всё ещё последнее у задачи; у своего запуска оно ещё и не снято. Проект на файлах — `true`. */
+  isCurrent(row: DispatchRow): boolean;
+  /** Карточка сейчас у исполнителя записи, а не просто за ней в очереди. Проверка в Review и проект на файлах — `true`. */
+  holds(row: DispatchRow): boolean;
+  /**
+   * `null` — строки нет или её состояние уже другое (при `expect`): тогда ничего не записано. Итоговое состояние той же
+   * транзакцией снимает резерв, если карточку так и не взяли.
+   */
   update(id: string, patch: Partial<DispatchRow>, expect?: { state: DispatchState }): DispatchRow | null;
   get(id: string): DispatchRow | null;
   scheduledForSession(ref: SessionRef): DispatchRow | null;
@@ -80,6 +113,7 @@ interface Raw {
   branch: string | null;
   files_changed: number | null;
   detail_text: string | null;
+  task_run_id: string | null;
 }
 
 const STATES: readonly string[] = [...ALIVE_STATES, 'done', 'failed', 'cancelled', 'expired'];
@@ -121,6 +155,7 @@ const COLUMNS = {
   branch: 'branch',
   filesChanged: 'files_changed',
   detailText: 'detail_text',
+  taskRunId: 'task_run_id',
 } as const satisfies Record<Exclude<keyof DispatchRow, 'id'>, string>;
 
 type Param = string | number | null;
@@ -180,6 +215,7 @@ function fromRaw(row: Raw): DispatchRow {
     branch: row.branch ?? null,
     filesChanged: row.files_changed ?? null,
     detailText: parse<DispatchText>(row.detail_text ?? null) ?? null,
+    taskRunId: row.task_run_id ?? null,
   };
 }
 
@@ -198,12 +234,37 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
   const many = (sql: string, ...params: Param[]): DispatchRow[] =>
     (db.prepare(sql).all(...params) as unknown as Raw[]).map(fromRaw);
 
+  const commandOf = (project: TaskProject, actor: string, commandId: string = randomUUID()): TaskCommand =>
+    ({ projectId: project.id, commandId, actor, generation: project.generation });
+  const initiatorOf = ({ trigger }: Pick<DispatchRow, 'trigger'>): string => (trigger === 'delegate' || trigger === 'run' ? TASK_HUMAN : TASK_SYSTEM);
+  /** Ключ перемещения — событие, которым карточка в последний раз вошла в колонку правила: у одного входа один запуск. */
+  const moveKey = (project: TaskProject, row: NewDispatch): string => {
+    const entered = db.prepare(`SELECT MAX(e.seq) AS seq FROM task_events e JOIN task_numbers n ON n.project_id = e.project_id AND n.task_id = e.task_id
+      WHERE e.project_id = ? AND n.number = ? AND e.to_column = ? AND e.from_column IS NOT e.to_column`)
+      .get(project.id, row.cardId, row.trigger === 'rule:review' ? 'review' : 'in-progress');
+    return `${row.trigger}:${row.scheduleId ?? ''}:${row.cardId}:${String(entered?.['seq'] ?? 'import')}`;
+  };
+  /** Назначение для записи: свой запуск резервирует карточку, проверка запоминает последнее. */
+  const bindRun = (tx: TaskCommandTx, row: NewDispatch): string | null => {
+    const task = readTaskByNumber(db, tx.project.id, row.cardId);
+    if (!task) throw new TaskStoreError('task-not-found');
+    if (row.trigger === 'rule:review') {
+      if (task.column !== 'review') throw new TaskStoreError('task-conflict');
+      // Пока карточку ведёт флоу, проверки идут внутри него.
+      const last = readLastRun(db, task.id);
+      if (last?.kind === 'flow' && last.releasedAt === null) throw new TaskStoreError('task-conflict');
+      return last?.id ?? null;
+    }
+    return reserveTaskRun(db, tx, task, initiatorOf(row), { workProjectPath: row.workProjectPath }).id;
+  };
+
   return {
+    db,
     insert(row) {
       const at = iso();
       const full: Record<string, unknown> = {
         copyPath: null, copyBase: null, captureAt: null, branch: null, filesChanged: null,
-        ...row, scheduleId: row.scheduleId ?? null, createdAt: at, updatedAt: at,
+        ...row, scheduleId: row.scheduleId ?? null, taskRunId: row.taskRunId ?? null, createdAt: at, updatedAt: at,
       };
       const fields = Object.keys(COLUMNS) as (keyof typeof COLUMNS)[];
       const sql = `INSERT INTO board_dispatch (id, ${fields.map((f) => COLUMNS[f]).join(', ')})
@@ -211,6 +272,61 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
         RETURNING id`;
       const out = db.prepare(sql).get(...fields.map((f) => toParam(f, full[f]))) as unknown as { id: string };
       return get(out.id)!;
+    },
+    attach(tx, row) {
+      return this.insert({ ...row, taskRunId: bindRun(tx, row) });
+    },
+    async enqueue(row, { check, onMove = false } = {}) {
+      const project = dbTaskProject(db, row.cardProjectPath);
+      if (project === null) {
+        check?.();
+        return this.insert(row);
+      }
+      const { cardId, trigger, scheduleId } = row;
+      const command = commandOf(project, initiatorOf(row), onMove ? moveKey(project, row) : undefined);
+      const id = await runTaskCommand(db, command, { op: 'dispatch', cardId, trigger, scheduleId: scheduleId ?? null }, (tx) => {
+        check?.();
+        return this.attach(tx, row).id;
+      });
+      const saved = get(id);
+      // Прежнюю запись этого перемещения уже вычистили из истории.
+      if (saved === null) throw new TaskStoreError('task-conflict');
+      return saved;
+    },
+    async requeue(row, patch) {
+      const project = dbTaskProject(db, row.cardProjectPath);
+      if (project === null) return this.update(row.id, patch, { state: row.state });
+      const id = await runTaskCommand(db, commandOf(project, TASK_HUMAN), { op: 'dispatch-again', id: row.id }, (tx) => {
+        const again = this.update(row.id, { ...patch, taskRunId: bindRun(tx, row) }, { state: row.state });
+        if (again === null) throw new TaskStoreError('task-conflict');
+        return again.id;
+      });
+      return get(id);
+    },
+    async returnTask(row) {
+      const project = dbTaskProject(db, row.cardProjectPath);
+      const run = row.taskRunId == null ? null : readRun(db, row.taskRunId);
+      if (project === null || run === null || run.releasedAt !== null || run.owner === null || run.owner !== row.runRef) return;
+      await releaseTask(db, commandOf(project, TASK_SYSTEM), run, () => ALIVE_STATES.has(get(row.id)?.state ?? 'cancelled'));
+    },
+    async submitTask(row) {
+      const project = dbTaskProject(db, row.cardProjectPath);
+      const run = row.taskRunId == null ? null : readRun(db, row.taskRunId);
+      if (project === null || run === null) throw new TaskStoreError('task-conflict');
+      await submitTask(db, commandOf(project, TASK_SYSTEM, `submit:${row.id}:${row.attempts}`), run);
+    },
+    forRun(taskRunId) {
+      return many("SELECT * FROM board_dispatch WHERE task_run_id = ? AND trigger <> 'rule:review' ORDER BY rowid DESC LIMIT 1", taskRunId)[0] ?? null;
+    },
+    isCurrent(row) {
+      if (row.taskRunId == null) return true;
+      const run = readRun(db, row.taskRunId);
+      return run !== null && readLastRun(db, run.taskId)?.id === run.id && (row.trigger === 'rule:review' || run.releasedAt === null);
+    },
+    holds(row) {
+      if (row.taskRunId == null || row.trigger === 'rule:review') return true;
+      const run = readRun(db, row.taskRunId);
+      return run !== null && run.releasedAt === null && run.owner !== null && run.owner === row.runRef;
     },
     update(id, given, expect) {
       // Новый `detail` без своего ключа: прежний ключ относился к прежней причине.
@@ -227,8 +343,22 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
       values.push(patch.updatedAt ?? iso());
       const where = expect === undefined ? 'id = ?' : 'id = ? AND state = ?';
       const args = expect === undefined ? [id] : [id, expect.state];
-      const result = db.prepare(`UPDATE board_dispatch SET ${sets.join(', ')} WHERE ${where}`).run(...values, ...args);
-      return result.changes === 0 ? null : get(id);
+      const write = (): DispatchRow | null => {
+        const result = db.prepare(`UPDATE board_dispatch SET ${sets.join(', ')} WHERE ${where}`).run(...values, ...args);
+        const row = result.changes === 0 ? null : get(id);
+        if (row?.taskRunId != null && row.trigger !== 'rule:review' && !ALIVE_STATES.has(row.state)) dropQueuedRun(db, row.taskRunId);
+        return row;
+      };
+      if (db.isTransaction || patch.state === undefined || ALIVE_STATES.has(patch.state)) return write();
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const row = write();
+        db.exec('COMMIT');
+        return row;
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK');
+        throw error;
+      }
     },
     get,
     scheduledForSession({ projectPath, workId, sessionId }) {
@@ -317,7 +447,9 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
         const key = `${r.cardProjectPath}\u0000${r.cardId}`;
         const n = (seen.get(key) ?? 0) + 1;
         seen.set(key, n);
-        if (n > keep && r.id !== top?.id) del.run(r.id);
+        // По записи человек останавливает выделенный запуск: пока он держит карточку, она нужна.
+        const holds = r.taskRunId != null && r.trigger !== 'rule:review' && readRun(db, r.taskRunId)?.releasedAt === null;
+        if (n > keep && r.id !== top?.id && !holds) del.run(r.id);
       }
       db.prepare('DELETE FROM board_dispatch_starts WHERE at < ?').run(new Date(now() - DAY_MS).toISOString());
     },

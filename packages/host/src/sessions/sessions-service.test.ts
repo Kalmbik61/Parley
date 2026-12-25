@@ -17,7 +17,7 @@ import {
   buildRoleCatalog,
   codexModelsFile,
   createPendingSession,
-  createWork,
+  createWork, addBacklogItem, boardTake, workDb, createTask, openTaskProject, readOpenRun, readTask, takeTask,
   createGuestStore,
   registerPreparedGuestSession,
   createWorktree,
@@ -40,6 +40,7 @@ import {
   transitionSession,
   unresolvedIntents,
   updateMap,
+  taskFilesDir,
   workPaths,
 } from '@parley/core';
 import type { OwnCliAdapter, RoleCatalog, RoomPlan, WorktreeInfo } from '@parley/core';
@@ -50,6 +51,7 @@ import type { ActivityService, SessionLive } from '../activity/activity-service.
 import { createFeedService } from '../feed/feed-service.js';
 import type { HostContext } from '../context.js';
 import type { ProviderVersions } from '../providers/versions.js';
+import { claimCopy, inspectCopy } from '../flow/git.js';
 import { createGrokSessions } from '../grok/sessions.js';
 import { createPtyManager } from '../pty/pty-manager.js';
 import type { PtyManager } from '../pty/pty-manager.js';
@@ -246,6 +248,24 @@ it('closes a finished guest card with its preserved result and history', async (
   expect(session.guest).toEqual({ state: 'closed' });
   expect(findGuestSession(ref)).not.toBeNull();
   expect(createGuestStore(ref).state().result).toMatchObject({ state: 'published', branch: 'guest/synthetic-result' });
+});
+
+it('закрытие и удаление сессии освобождают её задачи; колонка прежняя', async () => {
+  const { id: projectId } = await openTaskProject(workDb(), project);
+  workDb().prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(projectId);
+  const map = await createWork(project, { title: 'Tasks' });
+  const sessions = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+  for (const end of ['close', 'delete'] as const) {
+    let sessionId = '';
+    await updateMap(project, map.work.id, current => { sessionId = addSession(current, { provider: 'claude', label: 'Author', task: '' }).id; });
+    const ref = { projectPath: project, workId: map.work.id, sessionId };
+    const command = (name: string) => ({ projectId, commandId: `${end}-${name}`, actor: 'human', generation: 1 });
+    const { task } = await createTask(workDb(), command('create'), { title: 'Card' });
+    await takeTask(workDb(), command('take'), task.id, ref);
+    await sessions[end](ref);
+    expect(readOpenRun(workDb(), task.id)).toBeNull();
+    expect(readTask(workDb(), projectId, task.id)?.column).toBe('in-progress');
+  }
 });
 
 async function tempArgsFile(): Promise<string> {
@@ -579,6 +599,23 @@ describe('Git connectivity after worktree sessions', () => {
 });
 
 describe('create() + launch(): argv и окружение процесса', () => {
+  it('журнал задач: взятая карточка получает отрезок на запуске, остановка его закрывает', async () => {
+    setEnv('PARLEY_HOME', path.join(project, 'home'));
+    const work = await createWork(project, { title: 'Работа', goal: '' });
+    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+    let sessionId = '';
+    await updateMap(project, work.work.id, map => { sessionId = addSession(map, { provider: 'claude', label: 'one', task: 'x', parent: null }).id; });
+    await addBacklogItem(project, { title: 'One' });
+    await boardTake(project, 'b-001', `${work.work.id}/${sessionId}`);
+    const ref = { projectPath: project, workId: work.work.id, sessionId };
+
+    await service.launch(ref, 'launch');
+    await service.stop(ref);
+
+    expect(workDb().prepare("SELECT kind FROM task_events WHERE kind LIKE 'attempt-%' ORDER BY seq").all())
+      .toEqual([{ kind: 'attempt-started' }, { kind: 'attempt-ended' }]);
+  });
+
   it('сессия с задачей: settings/mcp-config/append-system-prompt есть, бриф — последним аргументом, канала нет', async () => {
     const work = await createWork(project, { title: 'Работа', goal: '' });
     const argsFile = await tempArgsFile();
@@ -1987,6 +2024,33 @@ describe('worktree (план, кусок 4.2)', () => {
     const brief = await readFile(path.join(workPaths(project, work.work.id).briefs, `${ref.sessionId}.md`), 'utf8');
     expect(brief).toContain(`Worktree: branch \`${worktree?.branch}\` off base \`${worktree?.base}\``);
 
+    await service.stop(ref);
+  });
+
+  it('1в: точный коммит базы попадает в план копии и в копию; человеку и агенту он недоступен', async () => {
+    await initGitProject(project);
+    const head = async () => (await runGit('git', ['-C', project, 'rev-parse', 'HEAD'])).stdout.trim();
+    const base = await head();
+    await runGit('git', ['-C', project, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'later']);
+    expect(await head()).not.toBe(base);
+    const { work } = await createWork(project, { title: 'Работа', goal: '' });
+    setEnv('STUB_ARGS_FILE', await tempArgsFile());
+    setEnv('PARLEY_WORKTREE_ROOT', await tempWorktreeRoot());
+    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+    const input = { projectPath: project, workId: work.id, provider: 'claude', label: 'этап', task: 'сделай штуку', parent: null, worktree: true, worktreeBase: base };
+    const board = { ...input, launchBy: 'board', deferLaunch: true } as const;
+    for (const refused of [input, { ...board, worktree: false }, { ...board, worktreeBase: 'main' }]) {
+      await expect(service.create(refused)).rejects.toMatchObject({ code: 'bad_request' });
+    }
+    expect((await readMap(project, work.id)).sessions).toEqual([]);
+
+    const ref = await service.create(board);
+    const copy = (await readMap(project, work.id)).sessions[0]!.worktree!;
+    expect(copy).toMatchObject({ base, branch: `parley/${work.id}/${ref.sessionId}`, createdAt: null });
+    expect(await service.launch(ref, 'launch', { by: 'board' })).toBe('started');
+    // Метку ставит движок; без неё копия для него чужая.
+    await claimCopy(project, copy);
+    expect(await inspectCopy(project, copy)).toEqual({ state: 'present', head: base, ownBranch: true, fromBase: true });
     await service.stop(ref);
   });
 
@@ -4501,7 +4565,8 @@ describe('сессия доски для агента own (задача 11.2 п�
       const ready = { reaperReady: async () => true, probesBlock: async () => null };
       const { clone, spawn, service, input } = await setup('2.1.345', { ...channel(register), ownSandbox: { adapters: { claude: STUB_ADAPTER }, gate: ready, prepare } });
       try {
-        const ref = await service.create(input);
+        const attached = path.join(taskFilesDir('t-1'), 'shot.png');
+        const ref = await service.create({ ...input, task: `${input.task}\n\n@"${attached}" @"/etc/hosts"` });
         await service.launch(ref, 'launch', { by: 'board' });
         const options = spawn.mock.calls.at(-1)![1];
         expect(options).toMatchObject({ command: '/bin/sh', args: ['-c', 'exit 0'], killGroup: true, ownSandboxRunService: 'dev.parley.own.bd-001-1' });
@@ -4511,6 +4576,8 @@ describe('сессия доски для агента own (задача 11.2 п�
         expect(call.args[0]).toBe('--no-own-sandbox');
         const workDir = workPaths(project, ref.workId).dir;
         expect(call.extraRead).toEqual(expect.arrayContaining([path.join(workDir, 'settings', `${ref.sessionId}.json`), path.join(workDir, 'mcp', `${ref.sessionId}.json`)]));
+        expect(call.extraRead).toContain(attached);
+        expect(call.extraRead).not.toContain('/etc/hosts');
         const at = (flag: string) => call.args[call.args.indexOf(flag) + 1]!;
         const settings = JSON.parse(await readFile(at('--settings'), 'utf8'));
         expect(JSON.stringify(settings)).not.toContain('"command"');

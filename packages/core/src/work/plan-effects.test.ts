@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { addMessage, addSession, parseMap, transitionSession } from "./map.js";
 import { addRoom, archiveRoom } from "./rooms.js";
 import {
@@ -1022,7 +1022,7 @@ describe("cancelled effects come back to life and old rows are pruned", () => {
       completedAt: plan.completedAt!,
       status,
     });
-    map.planBacklogIntents = [intent("b-001", "written"), intent("b-002", "pending"), intent("b-003", "conflict")];
+    map.planBacklogIntents = [intent("b-001", "written"), intent("b-002", "pending"), intent("b-003", "conflict"), intent("b-004", "withdrawn")];
     const file = (event: "accepted" | "completed") => `w-0001-r-01-${plan.id}-rev-0-${event}.md`;
     map.planExports = [
       { file: file("accepted"), planId: plan.id, rev: plan.rev, event: "accepted", status: "written" },
@@ -1035,11 +1035,11 @@ describe("cancelled effects come back to life and old rows are pruned", () => {
     [KEEP, true],
     [KEEP + 1, false],
     [30 * DAY, false],
-  ])("written rows of a plan that ended %d ms ago: kept = %s, pending and conflict rows always kept", (age, kept) => {
+  ])("settled rows of a plan that ended %d ms ago: kept = %s, pending and conflict rows always kept", (age, kept) => {
     const map = endedPlan(age);
     reservePlanEffects(map, lt(map), 20, AT);
     expect(map.planBacklogIntents!.map((row) => row.status)).toEqual(
-      kept ? ["written", "pending", "conflict"] : ["pending", "conflict"],
+      kept ? ["written", "pending", "conflict", "withdrawn"] : ["pending", "conflict"],
     );
     expect(map.planExports!.map((row) => row.status)).toEqual(kept ? ["written", "pending"] : ["pending"]);
   });
@@ -1048,7 +1048,7 @@ describe("cancelled effects come back to life and old rows are pruned", () => {
     map.plans![0]!.completedAt = null;
     map.plans![0]!.status = "active";
     reservePlanEffects(map, lt(map), 20, AT);
-    expect(map.planBacklogIntents!.map((row) => row.status)).toEqual(["written", "pending", "conflict"]);
+    expect(map.planBacklogIntents!.map((row) => row.status)).toEqual(["written", "pending", "conflict", "withdrawn"]);
     expect(map.planExports!.map((row) => row.status)).toEqual(["written", "pending"]);
   });
   it("at the limit cancelled rows of any age go before the error", () => {
@@ -1066,5 +1066,248 @@ describe("cancelled effects come back to life and old rows are pruned", () => {
     for (let i = 0; i < 30_001; i++) map.planEffects!.push({ ...source, key: `${source.key}/n-${i}` });
     expect(() => reservePlanEffects(map, lt(map), 20, AT)).toThrow(/complete or cancel plans/);
     expect(map.planEffects).toHaveLength(30_002);
+  });
+});
+
+describe("карточки плана в базе", () => {
+  const cleanup: (() => Promise<void>)[] = [];
+  afterEach(async () => {
+    for (const step of cleanup.splice(0)) await step();
+    vi.unstubAllEnvs();
+  });
+
+  /** Проект с карточками в базе, работа с комнатой и сессией s-04 вне её. */
+  async function stored(mode: "checklist" | "verified", titles: string[]) {
+    const { mkdtemp, mkdir, realpath, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const path = await import("node:path");
+    const { workDb, closeWorkDb } = await import("./db.js");
+    const { resetProjectContextCache } = await import("./project-context.js");
+    const { createWork, updateMap, readMap } = await import("./store.js");
+    const store = await import("./task-store.js");
+    const commands = await import("./task-commands.js");
+    const { flushPlanEffects } = await import("./plan-effects.js");
+
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "parley-plan-tasks-")));
+    vi.stubEnv("PARLEY_HOME", path.join(root, "home"));
+    resetProjectContextCache();
+    cleanup.push(async () => {
+      closeWorkDb();
+      await rm(root, { recursive: true, force: true });
+    });
+    const folder = path.join(root, "project");
+    await mkdir(folder);
+    const db = workDb();
+    const { id: projectId } = await store.openTaskProject(db, folder);
+    db.prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(projectId);
+    const project = store.readTaskProject(db, projectId);
+    const workId = (await createWork(folder, { title: "Plan" })).work.id;
+    await updateMap(folder, workId, (map) => {
+      for (const label of ["Lead", "Owner", "Reviewer", "Other"])
+        addSession(map, { provider: "codex", label, task: "Fixture" }, AT);
+      addRoom(map, { title: "Plan", creator: HUMAN, members: ["s-01", "s-02", "s-03"], lead: "s-01", mode }, AT);
+    });
+    let key = 0;
+    const command = (actor = HUMAN) => ({ projectId, commandId: `t-${++key}`, actor, generation: 1 });
+    const cards: string[] = [];
+    for (const title of titles) cards.push((await commands.createTask(db, command(), { title })).task.number);
+
+    const task = (number: string) => store.readTaskByNumber(db, projectId, number)!;
+    const run = (number: string) => store.readOpenRun(db, task(number).id);
+    const draft = (backlog: string[]): PlanDraft => ({
+      mode,
+      goal: "Done",
+      backlog,
+      items: [{ id: 1, title: "Item", owner: "s-02", scope: "src", ...(mode === "verified" ? { criteria: ["Checked"], verifier: "s-03" } : {}) }],
+    });
+    /** Человек принимает план: как в `resolveRoomProposal`, карточки резервируются в той же транзакции. */
+    const accept = (backlog: string[], current?: { id: string; rev: number }) =>
+      updateMap(folder, workId, (map, letters) => {
+        const p = setProposal(map, "r-01", "s-01", "Decision", AT, { plan: { ...draft(backlog), ...current } });
+        const { id, rev } = map.rooms[0]!.proposal!.plan!;
+        resolveProposal(map, letters, "r-01", p.proposalId, "accept", { rev: p.rev, planId: id, planRev: rev }, AT);
+        commands.reservePlanTasks(db, project, { projectPath: folder, workId, plan: map.plans!.find((row) => row.id === id)! });
+      });
+    /** Пункт сдан и проверен; план с проверкой завершает человек. */
+    const complete = (rev = 0) =>
+      updateMap(folder, workId, (map, letters) => {
+        submitPlanItem(map, letters, "pl-01", rev, 1, "s-02", { text: "Measured", artifacts: [] }, AT);
+        if (mode === "verified") {
+          verifyPlanItem(map, letters, "pl-01", rev, 1, "s-03", "verified", "Checked", AT);
+          const p = proposeCompletion(map, "r-01", "s-01", "pl-01", rev, "Summary", AT);
+          resolveProposal(map, letters, "r-01", p.proposalId, "accept", { rev: p.rev, planId: "pl-01", planRev: rev }, AT);
+        }
+        reservePlanEffects(map, letters, 20, AT);
+      });
+    const take = (number: string) =>
+      commands.takeTask(db, command(), task(number).id, { projectPath: folder, workId, sessionId: "s-04" });
+    /** Перенос человеком наверх колонки. */
+    const move = (number: string, toColumn: "backlog" | "in-progress" | "done", extra: object = {}) => {
+      const { tasks, orderVersions } = store.readTaskList(db, projectId);
+      const { id, version } = task(number);
+      const nextTaskId = tasks.find((row) => row.column === toColumn)?.id;
+      return commands.moveTask(db, command(), { taskId: id, version }, { toColumn, orderVersion: orderVersions[toColumn], nextTaskId, run: run(number), ...extra }, { rule: false });
+    };
+    const events = (number: string) =>
+      db.prepare("SELECT actor, kind, to_column, data_json FROM task_events WHERE task_id = ? ORDER BY seq").all(task(number).id)
+        .map(({ data_json, ...row }) => ({ ...row, data: JSON.parse(String(data_json ?? "null")) as Record<string, unknown> | null }));
+    return {
+      db, folder, workId, cards, task, run, events, accept, complete, take, move, commands,
+      update: (mutate: Parameters<typeof updateMap>[2]) => updateMap(folder, workId, mutate),
+      map: () => readMap(folder, workId),
+      intents: async () => (await readMap(folder, workId)).planBacklogIntents!.map((row) => [row.backlogId, row.status]),
+      flush: (writesTasks = true) => flushPlanEffects(folder, workId, writesTasks ? { writesTasks } : {}),
+      dump: () => JSON.stringify(["tasks", "task_runs", "task_events", "task_commands", "task_columns"].map((table) => db.prepare(`SELECT * FROM ${table}`).all())),
+    };
+  }
+
+  it("приём отдаёт весь набор комнате; одна занятая карточка отклоняет и набор, и приём", async () => {
+    const f = await stored("verified", ["Free", "Busy"]);
+    const [free, busy] = f.cards as [string, string];
+    await f.take(busy);
+    const before = [f.dump(), JSON.stringify((await f.map()).plans)];
+    await expect(f.accept([free, busy])).rejects.toMatchObject({ code: "task-conflict", number: busy, owner: `${f.workId}/s-04` });
+    expect([f.dump(), JSON.stringify((await f.map()).plans)]).toEqual(before);
+    expect(f.run(free)).toBeNull();
+
+    await f.move(busy, "backlog", { requires: ["confirm", "withdraw"] });
+    await f.accept([free, busy]);
+    for (const number of [free, busy]) {
+      expect(f.task(number).column).toBe("in-progress");
+      expect(f.run(number)).toMatchObject({ kind: "plan", initiator: "pl-01", owner: `${f.workId}/r-01`, workProjectPath: f.folder });
+    }
+    await expect(f.take(free)).rejects.toMatchObject({ code: "task-conflict", owner: `${f.workId}/r-01` });
+  });
+
+  it("закрытая, сданная и неизвестная карточки плану не достаются", async () => {
+    const f = await stored("verified", ["Closed", "Submitted"]);
+    const [closed, submitted] = f.cards as [string, string];
+    await f.move(closed, "done");
+    const { run } = await f.take(submitted);
+    await f.commands.submitTask(f.db, { projectId: f.task(submitted).projectId, commandId: "s", actor: run.owner!, generation: 1 }, run);
+    await f.update((map) => { transitionSession(map, "s-04", "closed"); });
+    for (const number of [closed, submitted, "b-999"])
+      await expect(f.accept([number])).rejects.toMatchObject({ code: "task-conflict", number });
+  });
+
+  it("завершение, принятое человеком, закрывает карточки один раз; другой процесс их не трогает", async () => {
+    const f = await stored("verified", ["Card"]);
+    const [card] = f.cards as [string];
+    await f.accept([card]);
+    await f.complete();
+    const before = f.dump();
+    expect((await f.flush(false)).backlogFailures).toEqual([]);
+    expect(f.dump()).toBe(before);
+    expect(await f.intents()).toEqual([[card, "pending"]]);
+
+    await f.flush();
+    expect(await f.intents()).toEqual([[card, "written"]]);
+    expect(f.task(card)).toMatchObject({ column: "done", closed: { kind: "accepted" } });
+    expect(f.run(card)).toBeNull();
+    expect(f.events(card).slice(-2)).toMatchObject([
+      { actor: "system", kind: "submitted", to_column: "review" },
+      { actor: "human", kind: "closed", to_column: "done", data: { decision: "accept", submission: { owner: `${f.workId}/r-01` } } },
+    ]);
+    const closed = f.dump();
+    await f.flush();
+    expect(f.dump()).toBe(closed);
+  });
+
+  it("план без решения человека о завершении сдаёт карточку, а возвращённую ведёт дальше его комната", async () => {
+    const f = await stored("checklist", ["Card"]);
+    const [card] = f.cards as [string];
+    await f.accept([card]);
+    await f.complete();
+    await f.flush();
+    expect(f.task(card)).toMatchObject({ column: "review", closed: null });
+    expect(f.run(card)).toMatchObject({ kind: "room", owner: `${f.workId}/r-01`, round: 1 });
+    await f.move(card, "in-progress", { requires: ["return-note"], note: "Once more" });
+    const after = f.dump();
+    await f.flush();
+    expect(f.dump()).toBe(after);
+    expect(f.run(card)).toMatchObject({ kind: "room", round: 2 });
+  });
+
+  it.each(["pending", "conflict"] as const)("повтор эффекта (%s) не закрывает новый круг", async (status) => {
+    const f = await stored("verified", ["Card"]);
+    const [card] = f.cards as [string];
+    await f.accept([card]);
+    await f.complete();
+    await f.flush();
+    await f.move(card, "backlog");
+    await f.take(card);
+    await f.update((map) => { map.planBacklogIntents![0]!.status = status; });
+    const before = f.dump();
+    expect((await f.flush()).backlogFailures).toMatchObject([{ planId: "pl-01", rev: 0, backlogId: card, code: "backlog-conflict" }]);
+    expect(f.dump()).toBe(before);
+    expect(f.run(card)).toMatchObject({ kind: "session", owner: `${f.workId}/s-04` });
+  });
+
+  it("карточка, забранная у плана, не закрывается, остальные закрываются", async () => {
+    const f = await stored("verified", ["Kept", "Withdrawn"]);
+    const [kept, withdrawn] = f.cards as [string, string];
+    await f.accept([kept, withdrawn]);
+    await f.move(withdrawn, "backlog", { requires: ["confirm", "withdraw"] });
+    await f.complete();
+    await f.flush();
+    expect(await f.intents()).toEqual([[kept, "written"], [withdrawn, "withdrawn"]]);
+    expect([kept, withdrawn].map((number) => f.task(number).column)).toEqual(["done", "backlog"]);
+    const after = [f.dump(), JSON.stringify(await f.map())];
+    expect(await f.flush()).toMatchObject({ backlogFailures: [], effects: { pendingBacklog: 0, conflictCount: 0 } });
+    expect([f.dump(), JSON.stringify(await f.map())]).toEqual(after);
+  });
+
+  it("застрявший конфликт отозванной карточки заканчивается и у исключённого намерения, даже если её уже взяли; карточку, которую план держит, он сам не закрывает", async () => {
+    const f = await stored("verified", ["Withdrawn", "Taken", "Held"]);
+    const [withdrawn, taken, held] = f.cards as [string, string, string];
+    await f.accept(f.cards);
+    for (const number of [withdrawn, taken]) await f.move(number, "backlog", { requires: ["confirm", "withdraw"] });
+    await f.complete();
+    await f.take(taken);
+    // Так намерения оставляла прежняя сборка.
+    await f.update((map) => { for (const row of map.planBacklogIntents!) Object.assign(row, { status: "conflict", code: "backlog-conflict" }); });
+    const before = f.dump();
+    const { flushPlanBacklog } = await import("./plan-effects.js");
+    const settle = async (writesTasks: boolean) => flushPlanBacklog(f.folder, f.workId, { writesTasks, excludedKeys: new Set((await f.map()).planBacklogIntents!.map((row) => row.key)) });
+    await settle(false);
+    expect((await f.intents()).map(([, status]) => status)).toEqual(Array(3).fill("conflict"));
+    expect(await settle(true)).toEqual({ written: [], failed: [] });
+    expect(await f.intents()).toEqual([[withdrawn, "withdrawn"], [taken, "withdrawn"], [held, "conflict"]]);
+    expect(f.dump()).toBe(before);
+    expect([f.run(taken), f.run(held)]).toMatchObject([{ kind: "session" }, { kind: "plan" }]);
+  });
+
+  it("отозванная карточка, которую поправка вернула плану, закрывается вместе с ним", async () => {
+    const f = await stored("verified", ["Card"]);
+    const [card] = f.cards as [string];
+    await f.accept([card]);
+    await f.move(card, "backlog", { requires: ["confirm", "withdraw"] });
+    await f.accept([card], { id: "pl-01", rev: 0 });
+    await f.complete(1);
+    await f.flush();
+    expect(await f.intents()).toEqual([[card, "written"]]);
+    expect(f.task(card).column).toBe("done");
+  });
+
+  it("поправка сохраняет свои карточки, берёт новые и отпускает выбывшие; отмена отпускает все", async () => {
+    const f = await stored("verified", ["Same", "Dropped", "Added"]);
+    const [same, dropped, added] = f.cards as [string, string, string];
+    await f.accept([same, dropped]);
+    const first = f.run(same);
+    await f.accept([same, added], { id: "pl-01", rev: 0 });
+    await f.commands.releaseEndedRuns(f.db);
+    expect(f.run(same)).toEqual(first);
+    expect(f.run(added)).toMatchObject({ kind: "plan" });
+    expect(f.run(dropped)).toBeNull();
+    expect(f.task(dropped).column).toBe("in-progress");
+    expect(f.events(dropped).at(-1)).toMatchObject({ data: { reason: "plan-ended" } });
+
+    // Закрытие комнаты карточек живого плана не освобождает, отмена плана — освобождает.
+    await f.update((map) => { for (const id of ["s-01", "s-02", "s-03"]) transitionSession(map, id, "closed"); });
+    await f.commands.releaseEndedRuns(f.db);
+    expect(f.run(same)).toEqual(first);
+    await f.update((map, letters) => { archiveRoom(map, letters, "r-01"); });
+    await f.commands.releaseEndedRuns(f.db);
+    expect([same, added].map(f.run)).toEqual([null, null]);
   });
 });
