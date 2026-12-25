@@ -50,8 +50,11 @@ describe('документы цели', () => {
     const outside = path.join(root, '..', 'outside.md');
     writeFileSync(outside, 'x');
     symlinkSync(outside, path.join(root, 'link.md'));
+    file('plain.txt');
+    symlinkSync(path.join(root, 'plain.txt'), path.join(root, 'inner.md'));
     const goal = (await createGoal(db, command(), fields)).goals[0]!;
     const change = (version: number) => ({ goalId: goal.id, version });
+    await expect(addGoalDocument(db, command(), change(1), { source: path.join(root, 'inner.md') })).rejects.toThrow(expect.objectContaining({ code: 'task-invalid' }));
     for (const source of [outside, path.join(root, 'link.md'), file('notes.txt'), path.join(root, 'absent.md')]) {
       await expect(addGoalDocument(db, command(), change(1), { source })).rejects.toThrow(expect.objectContaining({ code: 'task-invalid' }));
     }
@@ -60,6 +63,7 @@ describe('документы цели', () => {
     const [first, second] = two.goals[0]!.documents;
     const moved = await moveGoalDocument(db, command(), change(3), second!.id, null);
     expect(moved.goals[0]!.documents.map((document) => document.path)).toEqual(['b.md', 'a.md']);
+    await expect(relinkGoalDocument(db, command(), change(4), first!.id, path.join(root, 'inner.md'))).rejects.toThrow(expect.objectContaining({ code: 'task-invalid' }));
     const relinked = await relinkGoalDocument(db, command(), change(4), first!.id, file('c.md'));
     expect(relinked.goals[0]!.documents.map((document) => document.path)).toEqual(['b.md', 'c.md']);
     const left = await removeGoalDocument(db, command(), change(5), second!.id);

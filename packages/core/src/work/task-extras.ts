@@ -238,17 +238,21 @@ export const documentName = (label: string | undefined): string | null => {
   return name;
 };
 
-/** Проверка пути одна на всех: настоящий файл внутри `root`. У `project` хранится путь внутри него, у копии — полный. */
-function storedDocument(root: string, kind: TaskDocumentKind, source: string): string {
+/**
+ * Проверка пути одна на всех: настоящий файл внутри `root`. У `project` хранится путь внутри него, у копии — полный.
+ * `extension` сверяется с настоящим путём после ссылок: ссылка `.md` на другой файл не проходит.
+ */
+function storedDocument(root: string, kind: TaskDocumentKind, source: string, extension = ''): string {
   if (!path.isAbsolute(source)) throw invalid();
   const relative = fileInside(root, source);
+  if (!relative.toLowerCase().endsWith(extension)) throw invalid();
   return kind === 'project' ? relative.split(path.sep).join('/') : path.join(root, relative);
 }
 
 /** Добавляет в конец списка; уже привязанный файл — `null`. */
 export function insertDocument(db: DatabaseSync, list: DocumentList, root: string,
-  { kind, source, label }: { kind: TaskDocumentKind; source: string; label: string | null }, at: string): Record<string, unknown> | null {
-  const stored = storedDocument(root, kind, source);
+  { kind, source, label, extension }: { kind: TaskDocumentKind; source: string; label: string | null; extension?: string }, at: string): Record<string, unknown> | null {
+  const stored = storedDocument(root, kind, source, extension);
   const documents = readDocuments(db, list.id, list.column);
   if (documents.some((document) => document.kind === kind && document.path === stored)) return null;
   if (documents.length >= DOCUMENTS_MAX) throw invalid();
@@ -260,10 +264,10 @@ export function insertDocument(db: DatabaseSync, list: DocumentList, root: strin
 }
 
 /** «Указать файл»: путь меняется, место в списке и подпись остаются. */
-export function relinkDocument(db: DatabaseSync, list: DocumentList, root: string, documentId: string, source: string): Record<string, unknown> | null {
+export function relinkDocument(db: DatabaseSync, list: DocumentList, root: string, documentId: string, source: string, extension?: string): Record<string, unknown> | null {
   const document = readDocuments(db, list.id, list.column).find((item) => item.id === documentId);
   if (!document) throw new TaskStoreError('task-not-found');
-  const stored = storedDocument(root, document.kind, source);
+  const stored = storedDocument(root, document.kind, source, extension);
   if (stored === document.path) return null;
   if (readDocuments(db, list.id, list.column).some((item) => item.kind === document.kind && item.path === stored)) throw new TaskStoreError('task-conflict');
   sql(db, 'UPDATE document_links SET path = ? WHERE id = ?').run(stored, documentId);

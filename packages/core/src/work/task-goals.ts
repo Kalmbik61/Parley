@@ -117,10 +117,7 @@ export async function removeGoal(db: DatabaseSync, command: TaskCommand, { goalI
 
 // Документы цели (8.2б): только Markdown-файлы проекта, без вложений.
 
-const markdown = (source: string): string => {
-  if (!source.toLowerCase().endsWith('.md')) throw invalid();
-  return source;
-};
+const MARKDOWN = '.md';
 
 /** Правка списка документов поднимает версию цели; ничего не изменилось — версия прежняя. */
 async function documentCommand(db: DatabaseSync, command: TaskCommand, { goalId, version }: { goalId: string; version: number }, input: object,
@@ -135,15 +132,13 @@ async function documentCommand(db: DatabaseSync, command: TaskCommand, { goalId,
 export async function addGoalDocument(db: DatabaseSync, command: TaskCommand, change: { goalId: string; version: number },
   { source, label }: { source: string; label?: string | undefined }): Promise<GoalResult> {
   const name = documentName(label);
-  markdown(source);
   return documentCommand(db, command, change, { op: 'goal-document-add', source, label: name }, (list, tx) =>
-    insertDocument(db, list, tx.project.path, { kind: 'project', source, label: name }, tx.at));
+    insertDocument(db, list, tx.project.path, { kind: 'project', source, label: name, extension: MARKDOWN }, tx.at));
 }
 
 export async function relinkGoalDocument(db: DatabaseSync, command: TaskCommand, change: { goalId: string; version: number }, documentId: string, source: string): Promise<GoalResult> {
-  markdown(source);
   return documentCommand(db, command, change, { op: 'goal-document-relink', documentId, source }, (list, tx) =>
-    relinkDocument(db, list, tx.project.path, documentId, source));
+    relinkDocument(db, list, tx.project.path, documentId, source, MARKDOWN));
 }
 
 export async function moveGoalDocument(db: DatabaseSync, command: TaskCommand, change: { goalId: string; version: number }, documentId: string, afterDocumentId: string | null): Promise<GoalResult> {
