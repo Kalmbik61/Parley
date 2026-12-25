@@ -16,7 +16,10 @@ import { useDispatchStore } from '../board/dispatch-store.js';
 import { useBoardStore } from '../board/board-store.js';
 import { columnRule } from '../board/column-rule.js';
 import { SuggestedStrip } from '../board/SuggestedStrip.js';
+import { Settings } from 'lucide-react';
 import { useHostSupports } from '../lib/capabilities.js';
+import { Button } from '../ui/button.js';
+import { FlowSettings } from './FlowSettings.js';
 import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { ScheduleForm } from '../parley-agents/ScheduleForm.js';
 import { useHostStore } from '../store/host.js';
@@ -63,6 +66,8 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
   useEffect(() => () => store.close(), [store]);
   useEffect(() => { if (connections !== connected) void store.reconnect(); }, [connections, connected, store]);
 
+  const settingsSupported = useHostSupports('tasks.settings');
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const rulesSupported = useHostSupports('board.dispatch.startRule');
   const editRules = useHostSupports('agents.saveSchedule');
   const schedules = useParleyAgentsStore(s => s.schedules);
@@ -207,7 +212,14 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
   return (
     <LabelsContext.Provider value={labels}>
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex min-w-0 items-center gap-2 px-(--space-3) pt-(--space-3)">{header}</div>
+      <div className="flex min-w-0 items-center gap-2 px-(--space-3) pt-(--space-3)">
+        {header}
+        {settingsSupported && state.projectId !== null && (
+          <Button type="button" size="icon-xs" variant="ghost" className="ml-auto shrink-0" data-flow-settings="" aria-label={S.flow.settings.title} title={S.flow.settings.title}
+            onClick={() => setSettingsOpen(true)}><Settings aria-hidden="true" /></Button>
+        )}
+      </div>
+      {settingsOpen && state.projectId !== null && <FlowSettings bridge={bridge} projectId={state.projectId} onClose={() => setSettingsOpen(false)} />}
       <div className="min-h-0 flex-1">
         <FlowBoard keys={visible} bridge={bridge} projectPath={projectPath} tasks={state.tasks} status={state.status} offline={state.offline}
           today={localDay()} onRefresh={() => { void store.refresh(); }} actions={cardActions} ruleFor={ruleFor}
