@@ -1,11 +1,17 @@
 /**
  * Локальные методы задач в базе (спецификация 2026-12-25, §8). Отдельно от `backlog.*`: прежние строгие схемы не
  * расширяются. Автора, поколение, `taken` и колонку новой задачи клиент не задаёт — их решает хост.
- * В `METHODS` их добавят вместе с обработчиками: `hello` объявляет каждое имя оттуда.
+ * В `METHODS` каждый попадает вместе с обработчиком: `hello` объявляет все имена оттуда.
  */
 import { z } from 'zod';
-import type { Task, TaskCloseKind, TaskEventKind, TaskPriority, TaskStoreErrorCode } from '@parley/core';
+import type { Task, TaskCloseKind, TaskEventKind, TaskMoveRequirement, TaskPriority, TaskStoreErrorCode } from '@parley/core';
 import { backlogState } from './backlog.js';
+
+/**
+ * В ответе хоста на `hello` — методы `tasks.*` есть. В `hello` окна — оно ведёт карточки ими: для проекта в базе такому
+ * окну доступны взятие и предложения `backlog.*`, остальным окнам — только чтение.
+ */
+export const FLOW_TASKS_FEATURE = 'flowTasksV1';
 
 const projectPath = z.string().min(1).max(32768);
 const id = z.string().min(1).max(128);
@@ -69,7 +75,8 @@ const editable = {
 const command = { projectId: id, commandId: id };
 const change = { ...command, taskId: id, version };
 
-export const taskMethodSchemas = {
+/** Методы, у которых есть обработчик: они же входят в `METHODS`. */
+export const readyTaskMethodSchemas = {
   'tasks.list': z.strictObject({ projectPath, cursor: cursor.optional() }),
   'tasks.get': z.strictObject({ projectId: id, taskId: id }),
   'tasks.history': z.strictObject({ projectId: id, taskId: id.optional(), after: seq.optional() }),
@@ -80,12 +87,22 @@ export const taskMethodSchemas = {
     ...change, patch: z.strictObject({ title: title.optional(), ...editable }).refine(value => Object.keys(value).length !== 0),
   }),
   'tasks.remove': z.strictObject(change),
-  /** Соседи задают место в колонке `toColumn`: `previousTaskId` — выше, `nextTaskId` — ниже; у пустой колонки их нет. */
+  'tasks.transfer': z.strictObject({ ...change, toProjectId: id }).refine(value => value.toProjectId !== value.projectId),
+};
+export const taskMoveRequirement = z.enum(['confirm', 'stop-run', 'withdraw', 'accept', 'return-note', 'start-proposal', 'start-rule']);
+export const taskMethodSchemas = {
+  ...readyTaskMethodSchemas,
+  /**
+   * Ждёт команду перехода (5.3г.4). Соседи задают место в колонке `toColumn`: `previousTaskId` — выше, `nextTaskId` — ниже;
+   * у пустой колонки их нет. `requires` — все последствия, которые окно показало человеку: хост считает их заново, и при
+   * расхождении перенос не выполняется. `note` — замечание исполнителю, только вместе с `return-note`.
+   */
   'tasks.move': z.strictObject({
     ...change, toColumn: backlogState, previousTaskId: id.optional(), nextTaskId: id.optional(), orderVersion: seq,
+    requires: z.array(taskMoveRequirement).refine(value => new Set(value).size === value.length).optional(), note: description.optional(),
   }).refine(value => value.previousTaskId !== value.taskId && value.nextTaskId !== value.taskId
-    && (value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId)),
-  'tasks.transfer': z.strictObject({ ...change, toProjectId: id }).refine(value => value.toProjectId !== value.projectId),
+    && (value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId)
+    && (value.note !== undefined) === (value.requires?.includes('return-note') ?? false)),
 };
 export type TaskMethodName = keyof typeof taskMethodSchemas;
 export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
@@ -112,5 +129,6 @@ export const taskTypesMatchCore: [
   Equal<z.infer<typeof taskEventKind>, TaskEventKind>,
   Equal<Exclude<keyof z.infer<typeof taskCard>, 'submittedAt'>, keyof Task>,
   Equal<Exclude<TaskErrorCode, 'task-cursor-stale'>, TaskStoreErrorCode>,
-] = [true, true, true, true, true];
+  Equal<z.infer<typeof taskMoveRequirement>, TaskMoveRequirement>,
+] = [true, true, true, true, true, true];
 export const taskCardMatchesCore = (card: z.infer<typeof taskCard>): Task => card;

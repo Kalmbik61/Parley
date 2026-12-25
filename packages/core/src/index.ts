@@ -930,7 +930,7 @@ export type { KimiPermissionMode, SessionRole } from './work/types.js';
 // Shared project domain. Runtime workPaths continue to use their original local project path.
 export { resolveMainCheckout, resolveSharedProjectContext } from './work/project-context.js';
 export type { SharedProjectContext, ProjectContextOptions } from './work/project-context.js';
-export { sharedProjectPaths, SharedStateError, inspectSharedIgnore, prepareSharedIgnore, withSharedProjectLock, readSharedFile, writeSharedFile, MAP_SNAPSHOT_LIMIT } from './work/store.js';
+export { sharedProjectPaths, SharedStateError, inspectSharedIgnore, prepareSharedIgnore, withSharedProjectLock, readSharedFile, readTransaction, writeSharedFile, MAP_SNAPSHOT_LIMIT } from './work/store.js';
 export type { BacklogFileChoice, SharedProjectPaths, SharedDiagnostic, SharedWriteOptions, SharedStateErrorCode, SharedFileSnapshot } from './work/store.js';
 export { parseBacklog, readBacklog, addBacklogItem, updateBacklogItem, removeBacklogItem, takeBacklogItem, completeBacklogItem } from './work/backlog.js';
 export type { BacklogItem, BacklogDocument, BacklogInput, BacklogPatch, BacklogWriteResult, BacklogSuggestion, SuggestionKind } from './work/backlog.js';
@@ -1211,9 +1211,9 @@ export {
 } from './work/session-link-store.js';
 export type { ShareLink, LinkTarget, LinkPerson, LinkRights, LinkMessage, LinkMessageState, LinkErrorCode } from './work/session-link-store.js';
 export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissionProof, GuestAuthor, GuestMessageInput, GuestMessage, GuestQueueState, GuestAttachment, GuestResult } from './work/guest-store.js';
-export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, readSubmittedAt, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
-export type { TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
-export { dbTaskProject, readTaskBacklog } from './work/task-backlog-view.js';
+export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, readSubmittedAt, readTaskEvents, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
+export type { TaskEvent, TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
+export { dbTaskProject, dismissTaskSuggestion, readTaskBacklog, taskBacklogSignal } from './work/task-backlog-view.js';
 export type { TaskBacklog } from './work/task-backlog-view.js';
 export { TaskStoreError, knownTaskProject, openTaskProject, readLastRun, readOpenRun, readRun, readTask, readTaskByNumber, readTaskList, readTaskProject } from './work/task-store.js';
 export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/task-store.js';

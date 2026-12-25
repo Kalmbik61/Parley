@@ -80,7 +80,8 @@ export const backlogMethodSchemas = {
   'backlog.update': z.strictObject({ projectPath: project, ...locator, version, patch }).refine(exactlyOneLocator),
   'backlog.remove': z.strictObject({ projectPath: project, ...locator, version }).refine(exactlyOneLocator),
   'backlog.prepareTake': z.strictObject({ projectPath: project, ...locator, version }).refine(exactlyOneLocator),
-  'backlog.take': z.strictObject({ projectPath: project, ...locator, version, target }).refine(exactlyOneLocator),
+  /** `commandId` нужен проекту в базе: ключ намерения, один на все повторы. */
+  'backlog.take': z.strictObject({ projectPath: project, ...locator, version, target, commandId: z.string().min(1).max(128).optional() }).refine(exactlyOneLocator),
   'backlog.move': z.strictObject({ projectPath: project, id: itemId, version, to: backlogState }),
   'backlog.transfer': z.strictObject({ projectPath: project, id: itemId, version, toProjectPath: project }),
   'backlog.inbox': z.strictObject({}),
