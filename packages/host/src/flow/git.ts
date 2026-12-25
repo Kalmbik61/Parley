@@ -13,7 +13,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, utimes } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -103,14 +103,37 @@ function flowRef(runId: string, ...rest: string[]): string {
 
 interface CopyAt { dir: string; gitDir: string; pin: string[] }
 
+/**
+ * Метка своей копии в её git-каталоге: путь и ветка могут повториться у копии человека, а метка уходит вместе с нашей
+ * регистрацией. Внутри — ветка, она у каждой сессии своя.
+ */
+const COPY_MARK = 'parley-flow';
+
 /** Копия с проверенным и закреплённым git-каталогом: файл `.git` внутри неё после этого не читается. */
-async function openCopy(projectPath: string, copy: WorktreeInfo): Promise<CopyAt> {
+async function openCopy(projectPath: string, copy: WorktreeInfo, claimed = true): Promise<CopyAt> {
   const dir = path.resolve(projectPath, copy.path);
   const common = await realpath(path.resolve(projectPath, await text(git(projectPath, ['rev-parse', '--git-common-dir']))));
   // Ссылка на месте корня увела бы и чтение, и сверку в чужую папку.
   const gitDir = (await lstat(dir)).isDirectory() ? await checkoutGitDir(common, dir) : null;
   if (gitDir === null || gitDir === common) throw new FlowGitError('copy-replaced', `${dir} is not a linked worktree of ${projectPath}`);
+  if (claimed && await readFile(path.join(gitDir, COPY_MARK), 'utf8').catch(() => null) !== copy.branch) {
+    throw new FlowGitError('copy-replaced', `${dir} is not the copy Parley created`);
+  }
   return { dir, gitDir, pin: ['--git-dir', gitDir, '--work-tree', dir] };
+}
+
+/**
+ * Помечает только что созданную копию своей: она стоит на своей ветке и ровно на базе. Без метки её не снимают, не читают и
+ * не убирают. Повтор до первого старта ничего не меняет.
+ */
+export async function claimCopy(projectPath: string, copy: WorktreeInfo): Promise<void> {
+  assertObjectId(copy.base, 'copy base');
+  const at = await openCopy(projectPath, copy, false);
+  const head = await readFile(path.join(at.gitDir, 'HEAD'), 'utf8');
+  if (head.trim() !== `ref: refs/heads/${copy.branch}` || await readCommit(projectPath, `refs/heads/${copy.branch}`) !== copy.base) {
+    throw new FlowGitError('copy-replaced', `${at.dir} is not a fresh copy on ${copy.branch}`);
+  }
+  await writeFile(path.join(at.gitDir, COPY_MARK), copy.branch);
 }
 
 export type FlowCopyState =
@@ -500,10 +523,12 @@ export async function saveArtifacts(projectPath: string, copy: WorktreeInfo, dir
 // --- Уборка ---
 
 export type RemoveFlowCopyResult =
-  /** `branchDeleted: false` — ветка копии сдвинута или открыта в другой рабочей копии, поэтому осталась. */
+  /** `branchDeleted: false` — папки уже нет, а ветка сдвинута или открыта в другой рабочей копии, поэтому осталась. */
   | { removed: true; branchDeleted: boolean }
-  /** На месте копии не она: другой git-каталог или другая ветка. */
+  /** На месте копии не она: другая регистрация или другая ветка. */
   | { removed: false; reason: 'replaced' }
+  /** Ветка копии открыта ещё в одной рабочей копии: чья какая, решает человек. */
+  | { removed: false; reason: 'branch-in-use' }
   /** Папки нет, а git её помнит: диск мог быть отключён. */
   | { removed: false; reason: 'missing' }
   | { removed: false; reason: 'changed'; changed: ('head' | 'index' | 'files')[] }
@@ -536,7 +561,9 @@ export async function removeFlowCopy(
   const tip = ref === null ? copy.base : saved?.head;
   const state = await inspectCopy(projectPath, copy);
   if (state.state === 'replaced' || (state.state === 'present' && !state.ownBranch)) return { removed: false, reason: 'replaced' };
+  const branchRef = `refs/heads/${copy.branch}`;
   if (state.state === 'present') {
+    if ((await listCopies(projectPath)).filter((one) => one.branchRef === branchRef).length > 1) return { removed: false, reason: 'branch-in-use' };
     // Снимка ещё нет: в копии единственный экземпляр работы.
     if (ref !== null && saved === null) return { removed: false, reason: 'changed', changed: ['files'] };
     const changed: ('head' | 'index' | 'files')[] = state.head === tip ? [] : ['head'];
@@ -555,7 +582,6 @@ export async function removeFlowCopy(
   // Git хранит путь без ссылок, а самой папки уже нет: разбираем её родителя.
   const real = path.join(await realpath(path.dirname(dir)).catch(() => path.dirname(dir)), path.basename(dir));
   if (copies.some((one) => one.path === dir || one.path === real)) return { removed: false, reason: 'missing' };
-  const branchRef = `refs/heads/${copy.branch}`;
   const current = await readCommit(projectPath, branchRef);
   if (current === null) return { removed: true, branchDeleted: true };
   if (current !== tip || copies.some((one) => one.branchRef === branchRef)) return { removed: true, branchDeleted: false };

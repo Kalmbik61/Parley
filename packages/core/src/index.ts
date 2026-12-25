@@ -1243,7 +1243,7 @@ export {
   finishFlowStage, finishFlowStop, publishFlow, readFlowStep, recordFlowAttempt, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
 } from './work/flow-commands.js';
 export type {
-  FlowAttemptFacts, FlowAttemptResult, FlowContinue, FlowEngineWait, FlowLaunch, FlowProposalResult, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,
+  FlowAttemptFacts, FlowAttemptResult, FlowContinue, FlowEngineWait, FlowLaunch, FlowProposalResult, FlowReturnSeen, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,
   FlowSubmitResult, FlowTaskResult,
 } from './work/flow-commands.js';
 export { FLOW_TARGET } from './work/flow-effects.js';

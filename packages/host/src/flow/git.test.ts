@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createWorktree, plannedWorktree, type WorktreeInfo } from '@parley/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, saveArtifacts, takeSnapshot, type SnapshotInput } from './git.js';
+import { claimCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, saveArtifacts, takeSnapshot, type SnapshotInput } from './git.js';
 
 // Каждый тест запускает десятки процессов git.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -28,6 +28,7 @@ const show = (sha: string, name: string): string => execFileSync('git', ['-C', p
 async function newCopy(session = 's-01', base = git(project, 'rev-parse', 'HEAD')): Promise<WorktreeInfo> {
   const info = plannedWorktree(project, 'w-01', session, base, path.join(root, 'copies'));
   await createWorktree(project, info);
+  await claimCopy(project, info);
   return info;
 }
 const input = (over: Partial<SnapshotInput> = {}): SnapshotInput => ({
@@ -455,9 +456,10 @@ describe('уборка', () => {
     const human = path.join(root, 'human');
     // Ту же ветку открыли второй раз.
     git(project, 'worktree', 'add', '-q', '--force', human, copy.branch);
-    expect(await removeFlowCopy(project, copy, null)).toEqual({ removed: true, branchDeleted: false });
-    expect(git(human, 'rev-parse', 'HEAD')).toBe(copy.base);
-    // Повтор уборки: копии уже нет, а ветка занята.
+    expect(await removeFlowCopy(project, copy, null)).toEqual({ removed: false, reason: 'branch-in-use' });
+    expect(existsSync(copy.path)).toBe(true);
+    // Копию уже убрали, а ветка занята.
+    git(project, 'worktree', 'remove', '--force', copy.path);
     expect(await removeFlowCopy(project, copy, null)).toEqual({ removed: true, branchDeleted: false });
     expect(git(human, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(copy.branch);
 
@@ -466,6 +468,38 @@ describe('уборка', () => {
     write(copy.path, 'human.txt', 'h\n');
     expect(await removeFlowCopy(project, copy, null)).toEqual({ removed: false, reason: 'replaced' });
     expect(existsSync(path.join(copy.path, 'human.txt'))).toBe(true);
+  });
+
+  it('копия с той же веткой и вершиной, но не наша: файлы человека целы', async () => {
+    const foreign = async (): Promise<void> => {
+      write(copy.path, 'human.txt', 'h\n');
+      expect(await inspectCopy(project, copy)).toEqual({ state: 'replaced' });
+      expect(await removeFlowCopy(project, copy, null)).toEqual({ removed: false, reason: 'replaced' });
+      expect(existsSync(path.join(copy.path, 'human.txt'))).toBe(true);
+    };
+    // Нашу копию перенесли, а на её месте открыли ту же ветку.
+    const moved = path.join(root, 'moved');
+    git(project, 'worktree', 'move', copy.path, moved);
+    git(project, 'worktree', 'add', '-q', '--force', copy.path, copy.branch);
+    await foreign();
+    // Нашу убрали совсем: новая регистрация получила тот же git-каталог.
+    git(project, 'worktree', 'remove', '--force', copy.path);
+    git(project, 'worktree', 'remove', '--force', moved);
+    git(project, 'worktree', 'add', '-q', copy.path, copy.branch);
+    await foreign();
+  });
+
+  it('своей копию признают только на её ветке и базе', async () => {
+    const info = plannedWorktree(project, 'w-01', 's-09', copy.base, path.join(root, 'copies'));
+    await createWorktree(project, info);
+    expect(await inspectCopy(project, info)).toEqual({ state: 'replaced' });
+    write(info.path, 'a.txt', 'x\n');
+    git(info.path, 'commit', '-qam', 'someone');
+    await expect(claimCopy(project, info)).rejects.toMatchObject({ code: 'copy-replaced' });
+    git(info.path, 'reset', '-q', '--hard', copy.base);
+    await claimCopy(project, info);
+    await claimCopy(project, info);
+    expect(await inspectCopy(project, info)).toMatchObject({ state: 'present', head: copy.base });
   });
 
   it('проверочная копия с новым коммитом остаётся', async () => {

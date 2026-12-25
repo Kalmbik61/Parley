@@ -12,7 +12,7 @@ import type { FlowEffect } from './flow-effects.js';
 import {
   acceptFlow, answerFlow, askFlow, beginFlowStage, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, finishFlowStage, finishFlowStop,
   publishFlow, readFlowStep, recordFlowAttempt, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
-  type FlowContinue, type FlowLaunch, type FlowSeen, type FlowSubmit,
+  type FlowContinue, type FlowLaunch, type FlowReturnSeen, type FlowSubmit,
 } from './flow-commands.js';
 import {
   readFlowAttempt, readFlowAttempts, readFlowCriteria, readFlowDecisions, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
@@ -113,13 +113,13 @@ async function review(runId: string, verdict: 'approved' | 'changes' = 'approved
   return id;
 }
 /** Проверенная карточка в Review. */
-async function published(): Promise<{ taskId: string; runId: string; seen: FlowSeen }> {
+async function published(): Promise<{ taskId: string; runId: string; seen: FlowReturnSeen }> {
   const { taskId, runId } = await started();
   await develop(runId, 'sha-1');
   await test(runId);
   await review(runId);
   await publishFlow(db, system(), runId, { branch: 'flow/b-001', sha: 'sha-1' });
-  return { taskId, runId, seen: { taskId, runId, codeSha: 'sha-1', criteriaVersion: now(taskId).criteriaVersion } };
+  return { taskId, runId, seen: { taskId, runId, codeSha: 'sha-1', criteriaVersion: now(taskId).criteriaVersion, version: now(taskId).version, column: 'review' } };
 }
 const go = (taskId: string, kind: FlowContinue['kind'], reason: FlowContinue['reason'], attemptId: string | null = null, note?: string) =>
   continueFlow(db, command(), { taskId, kind, reason, attemptId, note });
@@ -506,13 +506,49 @@ describe('Return и Stop', () => {
   it('Return после Done — новый запуск того же круга правок, прежний остаётся закрытым', async () => {
     const { taskId, runId, seen } = await published();
     await acceptFlow(db, command(), seen);
-    const { task, run: next } = await returnFlow(db, command(), seen, 'Dates too');
+    const { task, run: next } = await returnFlow(db, command(), { ...seen, version: now(taskId).version, column: 'done' }, 'Dates too');
     expect(task).toMatchObject({ column: 'in-progress', closed: null });
     expect(next).toMatchObject({ previousRunId: runId, round: 2, generation: 2, headSha: 'sha-1', state: 'working' });
     expect(next.stages.map((one) => one.stage)).toEqual(['develop', 'test', 'review']);
     expect(readFlowStep(db, next.id)).toEqual({ kind: 'stage', stage: 'develop' });
     expect(run(runId).releasedAt).not.toBeNull();
     expect(readOpenRun(db, taskId)?.id).toBe(next.id);
+  });
+
+  it('Accept и Return одной сдачи с двух соединений: проходит один, Return из старого вида круг не открывает', async () => {
+    const { seen } = await published();
+    const results = await Promise.allSettled([acceptFlow(db, command(), seen), returnFlow(other, command(), seen, 'Dates too')]);
+    expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+
+    const second = await published();
+    await stopFlow(db, command(), second.runId, 'done');
+    await finishFlowStop(db, system(), second.runId);
+    const before = dump();
+    await expect(returnFlow(db, command(), second.seen, 'Dates too')).rejects.toMatchObject(conflict);
+    await expect(returnFlow(db, command(), { ...second.seen, column: 'done' }, 'Dates too')).rejects.toMatchObject(conflict);
+    expect(dump()).toEqual(before);
+  });
+
+  it('после Stop и отказа от команды новый запуск процесса отклонён, поздний факт о начатом учтён', async () => {
+    const { runId } = await started();
+    const at = { runId, stage: 'develop' as const, headSha: 'sha-0' };
+    const { attempt } = await beginFlowStage(db, system(), at, launch());
+    await stopFlow(db, command(), runId, 'backlog');
+    await expect(recordFlowAttempt(db, system(), attempt.id, 'start', { workId: 'w-90', sessionId: 's' })).rejects.toMatchObject(conflict);
+    await finishFlowStop(db, system(), runId);
+
+    const again = await started();
+    const begun = (await beginFlowStage(db, system(), { ...at, runId: again.runId }, launch())).attempt.id;
+    await recordFlowAttempt(db, system(), begun, 'start');
+    await stopFlow(db, command(), again.runId, 'backlog');
+    await recordFlowAttempt(db, system(), begun, 'started');
+    expect(readFlowAttempt(db, begun)?.state).toBe('running');
+
+    const { task } = await createTask(db, command(), { title: 'Request' });
+    const parse = launch('lead');
+    await requestFlow(db, command(), change(task.id), parse, 'sha-0');
+    await dismissFlowProposal(db, command(), { taskId: task.id, version: 1 });
+    await expect(recordFlowAttempt(db, system(), parse.attemptId, 'start')).rejects.toMatchObject(conflict);
   });
 
   it('Stop: поздняя сдача отклонена, `releaseTask` и чужое взятие ждут выхода процесса', async () => {

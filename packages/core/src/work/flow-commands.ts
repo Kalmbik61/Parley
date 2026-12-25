@@ -443,6 +443,12 @@ export async function beginFlowStage(db: DatabaseSync, command: TaskCommand, at:
   });
 }
 
+function mayStart(db: DatabaseSync, attempt: FlowAttempt): boolean {
+  if (attempt.runId !== null) return readFlowRun(db, attempt.runId)?.state === 'working';
+  const proposal = readFlowProposal(db, attempt.taskId);
+  return proposal?.attemptId === attempt.id && proposal.state === 'parsing';
+}
+
 /** Что делать человеку с разбором, который не дошёл до конца. */
 const PARSE_ACTIONS: Partial<Record<FlowAttemptEvent, string>> = { die: 'continue', 'give-up': 'ask-again', refuse: 'start-over' };
 
@@ -457,6 +463,8 @@ export async function recordFlowAttempt(db: DatabaseSync, command: TaskCommand, 
   return flowCommand(db, command, { op: 'flow-attempt', attemptId, event: happened, facts }, (tx) => {
     const before = requireAttempt(db, tx, attemptId);
     if (before.endedAt !== null) throw conflict();
+    // Новое намерение запуска после Stop и отказа от команды отклоняем; об уже начатом процессе узнать обязаны.
+    if (happened === 'start' && !mayStart(db, before)) throw conflict();
     const proven = happened === 'started' || happened === 'die';
     const event = before.state === 'unknown' && proven && readFlowResult(db, attemptId) ? 'submit' : happened;
     const attempt = event === 'cancel' ? cancelAttempt(db, tx, before, facts.reason ?? 'cancelled') : moveAttempt(db, tx, before, event, facts);
@@ -743,6 +751,9 @@ export async function publishFlow(db: DatabaseSync, command: TaskCommand, runId:
 /** Результат, который видел человек. */
 export interface FlowSeen { taskId: string; runId: string; codeSha: string; criteriaVersion: number }
 
+/** Откуда человек возвращает: Return, нажатый в Review до чужой приёмки, не открывает новый круг после неё. */
+export interface FlowReturnSeen extends FlowSeen { version: number; column: 'review' | 'done' }
+
 /** Запуск в Review и карточка, если человек видел именно их. */
 function requireSeen(db: DatabaseSync, tx: TaskCommandTx, run: FlowRun | null, seen: FlowSeen): Task {
   const task = readTask(db, tx.project.id, seen.taskId);
@@ -771,15 +782,15 @@ export async function acceptFlow(db: DatabaseSync, command: TaskCommand, seen: F
  * Return с замечанием: оно становится критерием человека, а круг растёт. После Done открывает новый запуск с теми же
  * этапами. `headSha` — продолжить не от проверенного кода, а от ветки, которую изменил человек.
  */
-export async function returnFlow(db: DatabaseSync, command: TaskCommand, seen: FlowSeen, remark: string, headSha?: string): Promise<FlowTaskResult> {
+export async function returnFlow(db: DatabaseSync, command: TaskCommand, seen: FlowReturnSeen, remark: string, headSha?: string): Promise<FlowTaskResult> {
   requireHuman(command);
   if (!goodText(remark)) throw new TaskStoreError('task-invalid');
-  const { taskId, runId, codeSha, criteriaVersion } = seen;
-  return flowCommand(db, command, { op: 'flow-return', taskId, runId, codeSha, criteriaVersion, remark, headSha }, (tx) => {
+  const { taskId, runId, codeSha, criteriaVersion, version, column } = seen;
+  return flowCommand(db, command, { op: 'flow-return', taskId, runId, codeSha, criteriaVersion, version, column, remark, headSha }, (tx) => {
     const last = readLastRun(db, taskId);
     const run = last && readFlowRun(db, last.id);
     const task = requireSeen(db, tx, run, seen);
-    if (!run || (task.column === 'done') !== (run.releasedAt !== null)) throw conflict();
+    if (!run || task.version !== version || task.column !== column || (column === 'done') !== (run.releasedAt !== null)) throw conflict();
     const text = remark.trim();
     decide(db, tx, run, taskId, 'return', { codeSha, criteriaVersion, note: text });
     const returned = setCriteria(db, tx, { ...task, closed: null, archivedAt: null }, [...activeCriteria(db, taskId), { text, author: 'human' }]);
