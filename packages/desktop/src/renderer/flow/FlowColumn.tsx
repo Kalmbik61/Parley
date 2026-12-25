@@ -2,13 +2,15 @@
  * Колонка доски Flow: рисуются только видимые карточки, их высота меряется. Карточка с фокусом остаётся в разметке,
  * даже если обновление данных унесло её за край.
  */
-import { useState, type ReactNode } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
+import { useDroppable } from '@dnd-kit/core';
 import { Plus } from 'lucide-react';
 import { S } from '../../shared/strings.js';
 import { ColumnRuleMenu, ColumnRuleStrips, type RuleControl } from '../board/BoardColumn.js';
 import type { FlowTask } from './task-model.js';
 import { useKeptFocus } from './use-kept-focus.js';
+import type { FlowColumnDrop } from './FlowDrag.js';
 
 interface FlowColumnProps {
   title: string;
@@ -18,6 +20,9 @@ interface FlowColumnProps {
   rules?: readonly RuleControl[] | undefined;
   top?: ReactNode;
   onAdd?: (() => void) | undefined;
+  /** Колонка принимает брошенную карточку. */
+  drop?: FlowColumnDrop | undefined;
+  dragged?: string | null | undefined;
 }
 
 const ESTIMATE_PX = 104;
@@ -25,9 +30,13 @@ const GAP_PX = 8;
 /** До первого замера списка: сколько карточек нарисовать сразу. */
 const INITIAL_RECT = { width: 264, height: 640 };
 
-export function FlowColumn({ title, empty, tasks, renderCard, rules = [], top, onAdd }: FlowColumnProps): JSX.Element {
+export function FlowColumn({ title, empty, tasks, renderCard, rules = [], top, onAdd, drop, dragged = null }: FlowColumnProps): JSX.Element {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
-  const focus = useKeptFocus(tasks, scroller);
+  const focus = useKeptFocus(tasks, scroller, dragged);
+  const dropId = `flow-column\u0001${drop?.column ?? title}`;
+  const { setNodeRef } = useDroppable({ id: dropId, data: drop as unknown as Record<string, unknown>, disabled: drop === undefined });
+  // Цель броска — сам прокручиваемый список: у края он прокручивается.
+  const setList = useCallback((node: HTMLDivElement | null) => { setScroller(node); setNodeRef(node); }, [setNodeRef]);
   const virtualizer = useVirtualizer({
     count: tasks.length,
     getScrollElement: () => scroller,
@@ -60,7 +69,7 @@ export function FlowColumn({ title, empty, tasks, renderCard, rules = [], top, o
       <ColumnRuleStrips rules={rules} />
       {top}
       {tasks.length === 0 && <p className="px-1 text-xs text-muted-foreground">{empty}</p>}
-      <div ref={setScroller} data-flow-scroll="" className="scrollbar-sleek min-h-0 flex-1 overflow-y-auto"
+      <div ref={setList} data-flow-scroll="" data-flow-drop={dropId} className="scrollbar-sleek min-h-0 flex-1 overflow-y-auto"
         onFocus={focus.onFocus} onBlur={focus.onBlur}>
         <ul className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map(row => {

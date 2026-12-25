@@ -12,11 +12,12 @@ import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
 import { FlowColumn } from './FlowColumn.js';
+import { DraggableTask, FlowDrag, type FlowColumnDrop, type FlowDragControl } from './FlowDrag.js';
 import { FlowLanes } from './FlowLanes.js';
 import { FlowTable } from './FlowTable.js';
 import { DisplayMenu } from './DisplayMenu.js';
 import { FilterMenu, type WhoOption } from './FilterMenu.js';
-import { DEFAULT_DISPLAY, NO_FILTERS, filterTasks, hasFilters, sortColumn, type TaskWho } from './filters.js';
+import { DEFAULT_DISPLAY, NO_FILTERS, filterTasks, hasFilters, sortColumn, type FlowSort, type TaskWho } from './filters.js';
 import { TaskCard, type TaskCardActions } from './TaskCard.js';
 import { FLOW_COLUMNS, tasksByColumn, type FlowTask } from './task-model.js';
 import type { FlowStatus } from './task-store.js';
@@ -40,9 +41,12 @@ export interface FlowBoardProps {
   onAdd?: ((column: TaskColumn) => void) | undefined;
   /** Панель открытой задачи справа; на узком окне — поверх доски. */
   panel?: ReactNode;
+  /** Перетаскивание; нужен `DndContext` окна. Постоянный объект, как `actions`. */
+  drag?: FlowDragControl | undefined;
+  onSortChange?: ((sort: FlowSort) => void) | undefined;
 }
 
-export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel }: FlowBoardProps): JSX.Element {
+export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel, drag, onSortChange }: FlowBoardProps): JSX.Element {
   const [filters, setFilters] = useState(NO_FILTERS);
   const [display, setDisplay] = useState(DEFAULT_DISPLAY);
   const rows = useDispatchStore(state => (state.supported ? state.rows.get(projectPath) : undefined));
@@ -74,9 +78,14 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     for (const column of FLOW_COLUMNS) full[column] = sortColumn(full[column], display.sort) as FlowTask[];
     return full;
   }, [filtered, display.sort]);
-  const renderCard = useCallback((task: FlowTask) => (
-    <TaskCard bridge={bridge} projectPath={projectPath} task={task} today={today} actions={actions} rule={ruleFor?.(task)} fields={display.fields} />
-  ), [bridge, projectPath, today, actions, ruleFor, display.fields]);
+  const [dragged, setDragged] = useState<string | null>(null);
+  const dropPath = drag?.projectPath;
+  const renderCard = useCallback((task: FlowTask) => {
+    const card = <TaskCard bridge={bridge} projectPath={projectPath} task={task} today={today} actions={actions} rule={ruleFor?.(task)} fields={display.fields} />;
+    return dropPath === undefined ? card : <DraggableTask task={task} projectPath={dropPath}>{card}</DraggableTask>;
+  }, [bridge, projectPath, today, actions, ruleFor, display.fields, dropPath]);
+  const orderOf = (to: FlowColumnDrop): string[] =>
+    columns[to.column].filter(task => to.priority === undefined || display.rows !== 'priority' || task.priority === to.priority).map(task => task.id);
   const problem = status === 'stale' ? S.flow.stale : status === 'error' ? S.flow.failed : offline ? S.flow.offline : null;
   // Пока первого списка нет, пустые колонки утверждали бы, что задач нет.
   const unread = tasks.length === 0 && status !== 'ready';
@@ -92,7 +101,7 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
       {!unread && (
         <div className="flex flex-wrap items-center gap-1.5">
           <FilterMenu filters={filters} onChange={setFilters} options={options} shown={filtered.length} total={live.length} />
-          <DisplayMenu display={display} onChange={setDisplay} />
+          <DisplayMenu display={display} onChange={next => { setDisplay(next); if (next.sort !== display.sort) onSortChange?.(next.sort); }} />
         </div>
       )}
       {unread
@@ -102,19 +111,21 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
             empty={hasFilters(filters) ? S.flow.view.noMatch : S.flow.emptyColumn.backlog} actions={actions} ruleFor={ruleFor} />
         ) : display.rows === 'priority' ? (
           <FlowLanes columns={columns} renderCard={renderCard} rules={rules} top={suggestions} onAdd={onAdd}
-            empty={hasFilters(filters) ? S.flow.view.noMatch : S.flow.emptyColumn.backlog} />
+            empty={hasFilters(filters) ? S.flow.view.noMatch : S.flow.emptyColumn.backlog} dropPath={dropPath} dragged={dragged} />
         ) : (
           <div className="scrollbar-sleek flex min-h-0 flex-1 gap-3 overflow-x-auto" data-flow-board="">
             {FLOW_COLUMNS.map(column => (
               <FlowColumn key={column} title={S.board.columns[column === 'in-progress' ? 'inProgress' : column]}
                 empty={hasFilters(filters) ? S.flow.view.noMatch : S.flow.emptyColumn[column]}
                 tasks={columns[column]} renderCard={renderCard} rules={rules?.[column]} top={column === 'backlog' ? suggestions : undefined}
-                onAdd={onAdd === undefined || column !== 'backlog' ? undefined : () => onAdd(column)} />
+                onAdd={onAdd === undefined || column !== 'backlog' ? undefined : () => onAdd(column)} dragged={dragged}
+                drop={dropPath === undefined ? undefined : { kind: 'flow-column', projectPath: dropPath, column }} />
             ))}
           </div>
         )}
     </div>
     {panel}
+    {drag !== undefined && <FlowDrag control={drag} tasks={tasks} orderOf={orderOf} onDragged={setDragged} />}
     </div>
   );
 }

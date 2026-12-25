@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
+import { useDroppable } from '@dnd-kit/core';
 import { Plus } from 'lucide-react';
 import type { TaskColumn, TaskPriority } from '@parley/core';
 import { S } from '../../shared/strings.js';
@@ -12,6 +13,7 @@ import { ColumnRuleMenu, ColumnRuleStrips, type RuleControl } from '../board/Boa
 import { PRIORITIES } from './filters.js';
 import { FLOW_COLUMNS, type FlowTask, type TasksByColumn } from './task-model.js';
 import { useKeptFocus } from './use-kept-focus.js';
+import type { FlowColumnDrop } from './FlowDrag.js';
 
 const ESTIMATE_PX = 104;
 const GAP_PX = 8;
@@ -23,12 +25,16 @@ const FALLBACK_HEIGHT = 640;
 const row = 'flex gap-3';
 const cellSize = 'min-w-0 flex-[1_0_264px] @max-[560px]:flex-[0_0_85%]';
 
-function LaneCell({ scroller, offset, tasks, label, renderCard }: {
+function LaneCell({ scroller, offset, tasks, label, renderCard, drop, dragged }: {
   scroller: HTMLDivElement | null; offset: number; tasks: readonly FlowTask[]; label: string; renderCard(task: FlowTask): ReactNode;
+  drop: FlowColumnDrop | undefined; dragged: string | null;
 }): JSX.Element {
   const [list, setList] = useState<HTMLUListElement | null>(null);
   const [margin, setMargin] = useState(0);
-  const focus = useKeptFocus(tasks, list);
+  const focus = useKeptFocus(tasks, list, dragged);
+  const dropId = `flow-column\u0001${drop?.column ?? label}\u0001${drop?.priority ?? label}`;
+  const { setNodeRef } = useDroppable({ id: dropId, data: drop as unknown as Record<string, unknown>, disabled: drop === undefined });
+  const setNode = useCallback((node: HTMLUListElement | null) => { setList(node); setNodeRef(node); }, [setNodeRef]);
   // Место ячейки меняется, когда меряются карточки выше: сверяем после каждой перерисовки.
   useLayoutEffect(() => {
     if (list === null || scroller === null) return;
@@ -56,7 +62,7 @@ function LaneCell({ scroller, offset, tasks, label, renderCard }: {
   const items = virtualizer.getVirtualItems()
     .filter(item => item.index === kept || (item.end >= offset - SLACK_PX && item.start <= offset + height + SLACK_PX));
   return (
-    <ul ref={setList} aria-label={label} className={`relative self-start ${cellSize}`} style={{ height: virtualizer.getTotalSize() }}
+    <ul ref={setNode} data-flow-drop={dropId} aria-label={label} className={`relative min-h-10 ${cellSize}`} style={{ height: virtualizer.getTotalSize() }}
       onFocus={focus.onFocus} onBlur={focus.onBlur}>
       {items.map(item => {
         const task = tasks[item.index]!;
@@ -72,7 +78,7 @@ function LaneCell({ scroller, offset, tasks, label, renderCard }: {
   );
 }
 
-export function FlowLanes({ columns, renderCard, rules, top, onAdd, empty }: {
+export function FlowLanes({ columns, renderCard, rules, top, onAdd, empty, dropPath, dragged = null }: {
   columns: TasksByColumn;
   renderCard(task: FlowTask): ReactNode;
   rules?: Partial<Record<TaskColumn, readonly RuleControl[]>> | undefined;
@@ -81,6 +87,9 @@ export function FlowLanes({ columns, renderCard, rules, top, onAdd, empty }: {
   onAdd?: ((column: TaskColumn) => void) | undefined;
   /** Что написать, когда задач нет совсем. */
   empty: string;
+  /** Путь проекта для бросков; без него карточки не принимаются. */
+  dropPath?: string | undefined;
+  dragged?: string | null | undefined;
 }): JSX.Element {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [content, setContent] = useState<HTMLDivElement | null>(null);
@@ -138,7 +147,8 @@ export function FlowLanes({ columns, renderCard, rules, top, onAdd, empty }: {
             <div className={row}>
               {FLOW_COLUMNS.map(column => (
                 <LaneCell key={column} scroller={scroller} offset={offset} tasks={lane.cells[column]}
-                  label={`${title(column)}, ${lane.name}`} renderCard={renderCard} />
+                  label={`${title(column)}, ${lane.name}`} renderCard={renderCard} dragged={dragged}
+                  drop={dropPath === undefined ? undefined : { kind: 'flow-column', projectPath: dropPath, column, priority: lane.priority }} />
               ))}
             </div>
           </section>

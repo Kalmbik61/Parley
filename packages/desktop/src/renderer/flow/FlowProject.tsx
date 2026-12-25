@@ -21,9 +21,11 @@ import { FlowBoard } from './FlowBoard.js';
 import { MoveDialog } from './MoveDialog.js';
 import { createTaskActions, type MoveQuestion } from './task-actions.js';
 import { taskCard } from './task-activity.js';
-import type { FlowTask } from './task-model.js';
+import { tasksByColumn, type FlowTask } from './task-model.js';
 import { applyingBridge, createTaskStore } from './task-store.js';
 import type { TaskCardActions } from './TaskCard.js';
+import type { FlowDragControl } from './FlowDrag.js';
+import { moveOption } from './move-text.js';
 import { TaskPanel } from './TaskPanel.js';
 
 type RuleColumn = 'in-progress' | 'review';
@@ -71,6 +73,31 @@ export function FlowProject({ bridge, project, header, fallback }: {
     },
     onPriority: (task, priority) => { void actions.setPriority(task, priority); },
   }), [actions, bridge, project, projectPath]);
+  // Порядок колонки выбирает человек только при ручной сортировке.
+  const [sorted, setSorted] = useState(false);
+  const drag = useMemo((): FlowDragControl => ({
+    projectPath,
+    plan(task, to) {
+      const facts = actions.moveState(task);
+      const priority = to.priority !== undefined && to.priority !== task.priority ? S.flow.priorityLabel(to.priority === 'none' ? S.flow.panel.none : S.flow.priority[to.priority]) : null;
+      if (to.column === task.column && sorted) return { allowed: priority !== null, placed: false, text: priority ?? S.flow.sortedOrder };
+      const option = moveOption(facts, to.column, actions.names(task));
+      return { allowed: option.allowed, placed: !sorted, text: priority === null ? option.text : `${option.text}. ${priority}` };
+    },
+    drop(task, to, before) {
+      void (async () => {
+        const column = tasksByColumn(store.getState().tasks)[to.column].map(row => row.id);
+        const place = sorted ? null : before;
+        // Бросок на своё же место ничего не пишет.
+        const stays = to.column === task.column && (sorted || (column[column.indexOf(task.id) + 1] ?? null) === place);
+        if (!stays && !await actions.move(task, to.column, { before: place })) return;
+        if (to.priority !== undefined && to.priority !== task.priority) {
+          const fresh = store.getState().tasks.find(row => row.id === task.id);
+          if (fresh !== undefined) await actions.setPriority(fresh, to.priority);
+        }
+      })();
+    },
+  }), [actions, store, projectPath, sorted]);
   const inProgressAgent = active(inProgress);
   const reviewAgent = active(review);
   const ruleFor = useCallback((task: FlowTask) => (task.column === 'backlog' ? inProgressAgent : task.column === 'review' ? reviewAgent : undefined),
@@ -105,7 +132,7 @@ export function FlowProject({ bridge, project, header, fallback }: {
         <FlowBoard bridge={bridge} projectPath={projectPath} tasks={state.tasks} status={state.status} offline={state.offline}
           today={new Date().toISOString().slice(0, 10)} onRefresh={() => { void store.refresh(); }} actions={cardActions} ruleFor={ruleFor}
           rules={{ 'in-progress': control('in-progress', inProgress), review: control('review', review) }}
-          onAdd={() => setDraft(current => current ?? '')}
+          onAdd={() => setDraft(current => current ?? '')} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}
           suggestions={(
             <>
               {draft !== null && (

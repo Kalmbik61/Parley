@@ -41,6 +41,23 @@ describe('createTaskActions', () => {
     expect(sent).toHaveBeenCalledWith(expect.objectContaining({ requires: ['accept'] }));
   });
 
+  it('переносы подряд: второй уходит после первого и уже с новой версией порядка', async () => {
+    const [a, b] = [makeTask(1), makeTask(2)];
+    const fixture = createFlowFixtureBridge([a, b]);
+    let version = 0;
+    const sent: number[] = [];
+    const bridge = { on: fixture.on.bind(fixture), call: ((method: never, params: { orderVersion?: number }) => {
+      if (method === 'tasks.move') { sent.push(params.orderVersion!); version += 1; return Promise.resolve({}); }
+      return fixture.call(method, params as never).then(result => (method === 'tasks.list'
+        ? { ...result, orderVersions: { backlog: 0, 'in-progress': 0, review: 0, done: version } } : result));
+    }) as unknown as FlowBridge['call'] };
+    const store = createTaskStore(bridge, FLOW_PROJECT);
+    await settle();
+    const actions = createTaskActions(bridge, store, { ask: async () => null, ruleAgent: () => undefined });
+    expect(await Promise.all([actions.move(a, 'done'), actions.move(b, 'done')])).toEqual([true, true]);
+    expect(sent).toEqual([0, 1]);
+  });
+
   it('конфликт версий: причина показана, список перечитан, повтора нет; второе нажатие не уходит', async () => {
     const task = makeTask(1);
     const { actions, sent, store } = await setup(task, async () => { throw { code: 'conflict', message: 'x', data: { code: 'task-conflict' } }; });

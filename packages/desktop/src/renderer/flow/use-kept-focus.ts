@@ -5,7 +5,8 @@
 import { useEffect, useRef, type FocusEvent } from 'react';
 import type { FlowTask } from './task-model.js';
 
-export function useKeptFocus(tasks: readonly FlowTask[], list: HTMLElement | null): {
+/** `dragged` — тащимая карточка: она тоже остаётся в разметке, иначе её данные пропадут к броску. */
+export function useKeptFocus(tasks: readonly FlowTask[], list: HTMLElement | null, dragged: string | null = null): {
   keptIndex(): number;
   onFocus(event: FocusEvent): void;
   onBlur(event: FocusEvent): void;
@@ -28,7 +29,7 @@ export function useKeptFocus(tasks: readonly FlowTask[], list: HTMLElement | nul
   });
   return {
     keptIndex: () => {
-      const id = wanted.current ?? focused.current?.id;
+      const id = dragged ?? wanted.current ?? focused.current?.id;
       return id === undefined ? -1 : tasks.findIndex(task => task.id === id);
     },
     onFocus: event => {

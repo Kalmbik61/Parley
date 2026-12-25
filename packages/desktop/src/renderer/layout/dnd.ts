@@ -20,6 +20,7 @@ import type {
   DroppableContainer,
   Modifier,
 } from '@dnd-kit/core';
+import type { TaskColumn } from '@parley/core';
 import type { FileRoot } from '../../shared/files-types.js';
 import type { TabSpec, WorkLayout } from '../../shared/layout-types.js';
 import { tabId as tabIdOf } from './ids.js';
@@ -41,7 +42,8 @@ export type DragItem =
   // Файл дерева «Файлов» (7.2): path относительный, от корня root.
   | { kind: 'file'; root: FileRoot; path: string }
   // Карточка Backlog доски: проект и номер (без номера — место и заголовок) — сама карточка ищется в сторе в момент броска.
-  | { kind: 'card'; projectPath: string; id: string | null; index: number; title: string };
+  // `flow` — карточка доски задач: её берут колонки своего проекта, а сессии и комнаты — только из Backlog.
+  | { kind: 'card'; projectPath: string; id: string | null; index: number; title: string; flow?: { taskId: string; column: TaskColumn } };
 export type DropZone =
   | { kind: 'strip'; groupId: string; index: number }
   | { kind: 'center'; groupId: string }
@@ -86,6 +88,10 @@ export interface BoardRuleDropData {
   kind: 'board-rule';
   projectPaths: readonly string[];
 }
+
+/** Колонка доски задач (`flow/FlowDrag`). */
+const isFlowColumn = (data: unknown): data is { kind: 'flow-column'; projectPath: string } =>
+  typeof data === 'object' && data !== null && (data as { kind?: unknown }).kind === 'flow-column';
 
 function isBoardRuleTarget(data: unknown): data is BoardRuleDropData {
   return typeof data === 'object' && data !== null && 'kind' in data && data.kind === 'board-rule'
@@ -253,6 +259,15 @@ export function layoutCollision(
     for (const container of droppableContainers) {
       if (container.disabled) continue;
       const data: unknown = container.data.current;
+      if (isFlowColumn(data)) {
+        const rect = droppableRects.get(container.id);
+        if (item?.kind === 'card' && item.flow !== undefined && data.projectPath === item.projectPath && rect !== undefined && contains(rect, point)) {
+          hits.push({ container, data: data as unknown as BoardRuleDropData, area: rect.width * rect.height });
+        }
+        continue;
+      }
+      // Карточка задачи вне Backlog уже кем-то занята или сделана: ей некуда, кроме колонок доски.
+      if (item?.kind === 'card' && item.flow !== undefined && item.flow.column !== 'backlog') continue;
       if (isBoardRuleTarget(data)) {
         const rect = droppableRects.get(container.id);
         if (isCard && data.projectPaths.includes(item.projectPath) && rect !== undefined && contains(rect, point)) {

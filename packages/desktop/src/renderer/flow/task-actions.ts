@@ -51,6 +51,8 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
 }): TaskActions {
   /** Задачи, чья запись ещё идёт: второе нажатие ничего не отправляет. */
   const busy = new Set<string>();
+  /** Своя запись, меняющая порядок колонок, ещё не перечитана: версия порядка в сторе старая. */
+  let reorder: Promise<void> | null = null;
   const state = (task: FlowTask): TaskMoveState => moveState(task, options.ruleAgent() !== undefined);
   const names = (task: FlowTask): MoveNames => ({ room: task.taken?.includes('/r-') === true, agent: options.ruleAgent() });
   const fail = (error: unknown): false => {
@@ -58,10 +60,12 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
     void store.refresh();
     return false;
   };
-  const write = async (key: string, run: (commandId: string, projectId: string) => Promise<unknown>): Promise<boolean> => {
+  const write = async (key: string, run: (commandId: string, projectId: string) => Promise<unknown>, reorders = false): Promise<boolean> => {
     const { projectId } = store.getState();
     if (projectId === null || busy.has(key)) return false;
     busy.add(key);
+    let done = (): void => {};
+    if (reorders) reorder = new Promise(resolve => { done = () => { reorder = null; resolve(); }; });
     try {
       await run(crypto.randomUUID(), projectId);
       return true;
@@ -69,6 +73,7 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       return fail(error);
     } finally {
       busy.delete(key);
+      if (reorders) void store.refresh().finally(done);
     }
   };
   return {
@@ -78,6 +83,9 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       const facts = state(task);
       const decision = decideTaskMove(facts, to);
       if (!decision.allowed) { toast(moveOption(facts, to).text); return false; }
+      if (busy.has(task.id)) return false;
+      // Переносы подряд: следующий берёт версию порядка после того, как прежний перечитан.
+      while (reorder !== null) await reorder;
       // Порядок, который видел человек: его версия уйдёт с командой.
       const orderVersion = store.getState().orderVersions[to];
       const column = tasksByColumn(store.getState().tasks)[to];
@@ -103,10 +111,10 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
           ...(decision.requires.length === 0 ? {} : { requires: decision.requires }),
           ...(decision.requires.includes('return-note') ? { note: note ?? '' } : {}),
         });
-      });
+      }, true);
     },
     setPriority: (task, priority) => write(task.id, (commandId, projectId) =>
       bridge.call('tasks.update', { projectId, commandId, taskId: task.id, version: task.version, patch: { priority } })),
-    create: title => write('create', (commandId, projectId) => bridge.call('tasks.create', { projectId, commandId, title })),
+    create: title => write('create', (commandId, projectId) => bridge.call('tasks.create', { projectId, commandId, title }), true),
   };
 }
