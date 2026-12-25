@@ -1070,6 +1070,7 @@ describe('switchAgent: смена роли с подтверждением (сп
   it('T3: карточка agent-switch несёт смену роли; allow без подтверждения отказан, с подтверждением — роль null в карте', async () => {
     const r = rig({ roleCatalog: async () => buildRoleCatalog() });
     const ref = await codexArchitect(r);
+    let switched: Promise<unknown> | undefined;
     const consents = createConsentsService({
       home,
       host: { broadcast: () => {}, log: { info() {}, warn() {}, error() {} } },
@@ -1077,7 +1078,11 @@ describe('switchAgent: смена роли с подтверждением (сп
       continueLaunch: async () => {},
       refuseLaunch: async () => {},
       isLive: async () => false,
-      switchAgent: (target, switchRequest) => r.sessions.switchAgent(target, switchRequest),
+      switchAgent: (target, switchRequest) => {
+        const started = r.sessions.switchAgent(target, switchRequest);
+        switched = started;
+        return started;
+      },
       tellRequester: async () => {},
       noticeFailure: () => {},
     });
@@ -1095,6 +1100,8 @@ describe('switchAgent: смена роли с подтверждением (сп
     await consents.decide(card.id, 'allow', 'window', undefined, undefined, { from: 'builtin:architect', to: null });
     await vi.waitFor(async () => expect(await sessionOf(ref)).toMatchObject({ provider: 'qwen', role: null }));
     expect(roleNotices()).toHaveLength(1);
+    // Запуск после смены ещё пишет в проект: уборка папки его ждёт.
+    await switched;
     consents.stop();
   });
 
