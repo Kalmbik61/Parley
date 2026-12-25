@@ -1,0 +1,55 @@
+import { describe, expect, it } from 'vitest';
+import { METHODS } from './methods.js';
+import { REMOTE_STAGES } from './remote/allowlist.js';
+import { taskCard, taskMethodSchemas, tasksChanged } from './tasks.js';
+
+const card = {
+  id: 't-1', projectId: 'p-1', number: 'b-001', title: 'Title', description: '', section: null, author: null, workId: null,
+  dueDate: null, priority: 'none', column: 'backlog', position: 1024, goalId: null, cycleId: null, cycleEnteredAt: null,
+  criteriaVersion: 1, lastWorkAt: null, closed: null, archivedAt: null, version: 1, createdAt: null, updatedAt: 'now',
+};
+const change = { projectId: 'p-1', taskId: 't-1', commandId: 'c-1', version: 1 };
+
+describe('tasks wire boundary', () => {
+  it('reads a card with unknown dates and rejects extra fields', () => {
+    expect(taskCard.parse(card)).toEqual(card);
+    expect(taskCard.safeParse({ ...card, taken: 'w-01/s-01' }).success).toBe(false);
+    expect(tasksChanged.safeParse({ projectId: 'p-1', seq: 1, path: '/secret' }).success).toBe(false);
+  });
+
+  it('does not let a client choose the author, generation, owner or column of a new task', () => {
+    const create = { projectId: 'p-1', commandId: 'c-1', title: 'Title' };
+    expect(taskMethodSchemas['tasks.create'].parse(create)).toEqual(create);
+    for (const extra of [{ author: 'x' }, { generation: 2 }, { taken: 'w-01/s-01' }, { column: 'done' }, { number: 'b-009' }]) {
+      expect(taskMethodSchemas['tasks.create'].safeParse({ ...create, ...extra }).success).toBe(false);
+      expect(taskMethodSchemas['tasks.update'].safeParse({ ...change, patch: extra }).success).toBe(false);
+    }
+    expect(taskMethodSchemas['tasks.create'].safeParse({ ...create, dueDate: '31.12.2026' }).success).toBe(false);
+  });
+
+  it('requires a command id and versions for changes', () => {
+    const move = { ...change, toColumn: 'review', orderVersion: 0 };
+    expect(taskMethodSchemas['tasks.move'].parse(move)).toEqual(move);
+    for (const key of ['commandId', 'version', 'orderVersion'] as const) {
+      const rest = Object.fromEntries(Object.entries(move).filter(([name]) => name !== key));
+      expect(taskMethodSchemas['tasks.move'].safeParse(rest).success).toBe(false);
+    }
+    expect(taskMethodSchemas['tasks.update'].safeParse({ ...change, patch: {} }).success).toBe(false);
+  });
+
+  it('rejects a self neighbour, a duplicated neighbour and a transfer into the same project', () => {
+    const move = { ...change, toColumn: 'review', orderVersion: 0 };
+    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, beforeTaskId: 't-2', afterTaskId: 't-3' }).success).toBe(true);
+    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, beforeTaskId: 't-1' }).success).toBe(false);
+    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, afterTaskId: 't-1' }).success).toBe(false);
+    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, beforeTaskId: 't-2', afterTaskId: 't-2' }).success).toBe(false);
+    expect(taskMethodSchemas['tasks.transfer'].safeParse({ ...change, toProjectId: 'p-1' }).success).toBe(false);
+  });
+
+  it('is not published yet: neither the host list nor the remote lists know the methods', () => {
+    for (const name of Object.keys(taskMethodSchemas)) {
+      expect(METHODS).not.toHaveProperty([name]);
+      for (const stage of Object.values(REMOTE_STAGES)) expect(stage.methods).not.toContain(name);
+    }
+  });
+});

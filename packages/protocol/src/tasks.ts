@@ -1,0 +1,109 @@
+/**
+ * Локальные методы задач в базе (спецификация 2026-12-25, §8). Отдельно от `backlog.*`: прежние строгие схемы не
+ * расширяются. Автора, поколение, `taken` и колонку новой задачи клиент не задаёт — их решает хост.
+ * В `METHODS` их добавят вместе с обработчиками: `hello` объявляет каждое имя оттуда.
+ */
+import { z } from 'zod';
+import type { Task, TaskCloseKind, TaskEventKind, TaskPriority } from '@parley/core';
+import { backlogState } from './backlog.js';
+
+const projectPath = z.string().min(1).max(32768);
+const id = z.string().min(1).max(128);
+const number = z.string().regex(/^b-\d{3,}$/).max(512);
+const workId = z.string().regex(/^w-\d+$/).max(128);
+const iso = z.string().max(128);
+const version = z.int().min(1);
+const seq = z.int().min(0);
+const text = z.string().max(1024 * 1024);
+const title = z.string().min(1).max(4096).refine(value => value.trim() !== '' && !/[\r\n]/.test(value) && !value.includes('\0'));
+const description = z.string().max(65536).refine(value => !value.includes('\0'));
+const cursor = z.string().min(1).max(512);
+
+export const taskPriority = z.enum(['urgent', 'high', 'medium', 'low', 'none']);
+export const taskCloseKind = z.enum(['accepted', 'unaccepted', 'manual', 'analysis']);
+export const taskEventKind = z.enum([
+  'created', 'column', 'assigned', 'submitted', 'closed', 'cycle-entered', 'cycle-left', 'attempt-started', 'attempt-ended',
+]);
+export const taskErrorCode = z.enum(['task-conflict', 'task-not-found', 'task-invalid', 'task-cursor-stale']);
+export type TaskErrorCode = z.infer<typeof taskErrorCode>;
+
+/** Чтение сохраняет более длинный и необычный рукописный текст; границы нового ввода — в командах. */
+export const taskCard = z.strictObject({
+  id, projectId: id, number, title: text, description: text, section: text.nullable(), author: text.nullable(),
+  workId: workId.nullable(), dueDate: z.string().max(32).nullable(), priority: taskPriority, column: backlogState,
+  position: z.int(), goalId: id.nullable(), cycleId: id.nullable(), cycleEnteredAt: iso.nullable(),
+  criteriaVersion: version, lastWorkAt: iso.nullable(),
+  closed: z.strictObject({ at: iso, kind: taskCloseKind }).nullable(),
+  archivedAt: iso.nullable(), version, createdAt: iso.nullable(), updatedAt: iso,
+});
+/** Версия порядка каждой колонки. */
+export const taskOrderVersions = z.strictObject({ backlog: seq, 'in-progress': seq, review: seq, done: seq });
+export const taskEvent = z.strictObject({
+  seq: z.int().min(1), at: iso, actor: id, kind: taskEventKind, taskId: id.nullable(),
+  fromColumn: backlogState.nullable(), toColumn: backlogState.nullable(), cycleId: id.nullable(),
+  runId: id.nullable(), round: z.int().nullable(), attemptId: id.nullable(),
+  data: z.record(z.string(), z.unknown()).nullable(),
+});
+export type TaskEventView = z.infer<typeof taskEvent>;
+
+/** Страницы списка читаются на одной позиции журнала `seq`; журнал ушёл вперёд — `task-cursor-stale`, читать сначала. */
+export const taskListResult = z.strictObject({
+  projectId: id, seq, tasks: z.array(taskCard).max(200), orderVersions: taskOrderVersions, nextCursor: cursor.nullable(),
+});
+export const taskGetResult = z.strictObject({ projectId: id, seq, task: taskCard });
+export const taskHistoryResult = z.strictObject({ projectId: id, events: z.array(taskEvent).max(200), nextAfter: seq.nullable() });
+export const taskRemoveResult = z.strictObject({ projectId: id, seq });
+export const tasksChanged = z.strictObject({ projectId: id, seq });
+
+const dueDate = z.iso.date();
+const editable = {
+  description: description.optional(), section: title.nullable().optional(), priority: taskPriority.optional(),
+  dueDate: dueDate.nullable().optional(), workId: workId.nullable().optional(),
+};
+const command = { projectId: id, commandId: id };
+const change = { ...command, taskId: id, version };
+
+export const taskMethodSchemas = {
+  'tasks.list': z.strictObject({ projectPath, cursor: cursor.optional() }),
+  'tasks.get': z.strictObject({ projectId: id, taskId: id }),
+  'tasks.history': z.strictObject({ projectId: id, taskId: id.optional(), after: seq.optional() }),
+  'tasks.subscribe': z.strictObject({ projectId: id }),
+  'tasks.unsubscribe': z.strictObject({ projectId: id }),
+  'tasks.create': z.strictObject({ ...command, title, ...editable }),
+  'tasks.update': z.strictObject({
+    ...change, patch: z.strictObject({ title: title.optional(), ...editable }).refine(value => Object.keys(value).length !== 0),
+  }),
+  'tasks.remove': z.strictObject(change),
+  /** Соседи задают место в колонке `toColumn`; для пустой колонки их нет. */
+  'tasks.move': z.strictObject({
+    ...change, toColumn: backlogState, beforeTaskId: id.optional(), afterTaskId: id.optional(), orderVersion: seq,
+  }).refine(value => value.beforeTaskId !== value.taskId && value.afterTaskId !== value.taskId
+    && (value.beforeTaskId === undefined || value.beforeTaskId !== value.afterTaskId)),
+  'tasks.transfer': z.strictObject({ ...change, toProjectId: id }).refine(value => value.toProjectId !== value.projectId),
+};
+export type TaskMethodName = keyof typeof taskMethodSchemas;
+export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
+export interface TaskMethodResults {
+  'tasks.list': z.infer<typeof taskListResult>;
+  'tasks.get': z.infer<typeof taskGetResult>;
+  'tasks.history': z.infer<typeof taskHistoryResult>;
+  'tasks.subscribe': { ok: true };
+  'tasks.unsubscribe': { ok: true };
+  'tasks.create': z.infer<typeof taskGetResult>;
+  'tasks.update': z.infer<typeof taskGetResult>;
+  'tasks.remove': z.infer<typeof taskRemoveResult>;
+  'tasks.move': z.infer<typeof taskGetResult>;
+  /** Задача в целевом проекте. */
+  'tasks.transfer': z.infer<typeof taskGetResult>;
+}
+export interface TaskEvents { 'tasks.changed': z.infer<typeof tasksChanged> }
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+/** Compile-time pins: the wire enums and the card stay equal to the core types. */
+export const taskTypesMatchCore: [
+  Equal<z.infer<typeof taskPriority>, TaskPriority>,
+  Equal<z.infer<typeof taskCloseKind>, TaskCloseKind>,
+  Equal<z.infer<typeof taskEventKind>, TaskEventKind>,
+  Equal<keyof z.infer<typeof taskCard>, keyof Task>,
+] = [true, true, true, true];
+export const taskCardMatchesCore = (card: z.infer<typeof taskCard>): Task => card;
