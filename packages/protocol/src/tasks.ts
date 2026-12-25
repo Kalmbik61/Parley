@@ -126,6 +126,14 @@ export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.arr
 export const tasksChanged = z.strictObject({ projectId: id, seq });
 export const goalAssessment = z.enum(['reached', 'not-reached']);
 export const taskGoal = z.strictObject({ id, name: z.string().max(256), result: z.string().max(4096), startDate: iso, dueDate: iso, assessment: goalAssessment.nullable(), version });
+export const taskAttentionKind = z.enum(['question', 'proposal', 'stop', 'result', 'findings', 'due']);
+/** Причина внимания. `cause` называет её в отсрочке; `owner` — `taken` исполнителя, имя по нему находит окно. */
+export const taskAttentionItem = z.strictObject({
+  cause: z.string().max(512), kind: taskAttentionKind, taskId: id, number, title: text, version, owner: text.nullable(), at: iso.nullable(),
+  reason: text.nullable(), text: text.nullable(), options: z.array(text).max(8), dueDate: iso.nullable(), snoozedUntil: iso.nullable(),
+});
+/** По одной неотложенной причине на задачу, в порядке строк, и все отложенные. */
+export const taskNeedsResult = z.strictObject({ projectId: id, seq, items: z.array(taskAttentionItem).max(2000) });
 /** Все цели проекта: так отвечают и чтение, и каждая правка. */
 export const taskGoalsResult = z.strictObject({ projectId: id, seq, goals: z.array(taskGoal).max(500) });
 
@@ -273,6 +281,9 @@ export const taskMethodSchemas = {
   'tasks.view.remove': z.strictObject({ ...command, viewId: id, version }),
   /** `previous` — лимит, который показан человеку: его успели сменить — `task-conflict`. */
   'tasks.column.limit': z.strictObject({ ...command, column: backlogState, limit: taskColumnLimit, previous: taskColumnLimit }),
+  'tasks.needs': z.strictObject({ projectId: id }),
+  /** `snooze: false` возвращает причину сейчас; отложенная вернётся завтра в 09:00 по поясу проекта. */
+  'tasks.needs.snooze': z.strictObject({ ...command, taskId: id, cause: z.string().min(1).max(512), snooze: z.boolean() }),
   'tasks.goals': z.strictObject({ projectId: id }),
   /** `dueDate` — позже сегодняшнего дня проекта. */
   'tasks.goal.create': z.strictObject({ ...command, name: title, result: z.string().max(4096), dueDate: z.iso.date() }),
@@ -341,6 +352,8 @@ export interface TaskMethodResults {
   'tasks.view.update': z.infer<typeof taskViewsResult>;
   'tasks.view.remove': z.infer<typeof taskViewsResult>;
   'tasks.column.limit': z.infer<typeof taskViewsResult>;
+  'tasks.needs': z.infer<typeof taskNeedsResult>;
+  'tasks.needs.snooze': z.infer<typeof taskNeedsResult>;
   'tasks.goals': z.infer<typeof taskGoalsResult>;
   'tasks.goal.create': z.infer<typeof taskGoalsResult>;
   'tasks.goal.update': z.infer<typeof taskGoalsResult>;

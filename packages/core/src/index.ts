@@ -1274,6 +1274,8 @@ export { noExtras, readLabels, readTaskDetails, readTaskExtras } from './work/ta
 export type { TaskCardExtras, TaskDetails, TaskDocument, TaskDocumentKind, TaskItem, TaskLabel, TaskLink, TaskLinkKind } from './work/task-extras-store.js';
 export { addTaskDocument, addTaskItem, addTaskLink, moveTaskDocument, removeTaskDocument, createLabel, moveTaskItem, removeLabel, removeTaskItem, removeTaskLink, setTaskLabels, updateLabel, updateTaskItem } from './work/task-extras.js';
 export type { TaskLabelResult } from './work/task-extras.js';
+export { readAttention, snoozeAttention } from './work/task-attention.js';
+export type { AttentionItem, AttentionKind, AttentionResult } from './work/task-attention.js';
 export { createGoal, projectZone, readGoals, removeGoal, updateGoal } from './work/task-goals.js';
 export type { Goal, GoalAssessment, GoalPatch, GoalResult } from './work/task-goals.js';
 export { createCycle, removeCycle, updateCycle } from './work/task-cycle-commands.js';

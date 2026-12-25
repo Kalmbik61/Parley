@@ -4,7 +4,7 @@ import path from 'node:path';
 import {
   SharedStateError, TASK_HUMAN, TaskStoreError,
   addTaskDocument, addTaskItem, addTaskLink, createCycle, createGoal, createLabel, createTask, createTaskView, finishCycle, isTaskCommandDone, moveTaskDocument,
-  moveTaskItem, noExtras, previewCycleFinish, readCycleReport, readCycles, readGoals, removeCycle, removeGoal, startCycle, updateCycle, updateGoal,
+  moveTaskItem, noExtras, previewCycleFinish, readAttention, snoozeAttention, readCycleReport, readCycles, readGoals, removeCycle, removeGoal, startCycle, updateCycle, updateGoal,
   openTaskProject, readLabels, readSubmittedAt, readTask, readTaskDetails, readTaskEvents, readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject,
   readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setTaskLabels,
   transferTask, updateLabel, updateTask, updateTaskItem, updateTaskView, updateTasks, withAttachments, workDb,
@@ -226,6 +226,11 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     'tasks.view.remove': async ({ projectId, commandId, viewId, version }) => removeTaskView(workDb(), command({ projectId, commandId }), { viewId, version }),
     'tasks.column.limit': async ({ projectId, commandId, column, limit, previous }) =>
       setColumnLimit(workDb(), command({ projectId, commandId }), column, { limit, previous }),
+    'tasks.needs': async ({ projectId }) => readTransaction(workDb(), () => {
+      storedProject(projectId);
+      return readAttention(workDb(), projectId);
+    }),
+    'tasks.needs.snooze': async ({ projectId, commandId, ...what }) => snoozeAttention(workDb(), command({ projectId, commandId }), what),
     'tasks.goals': async ({ projectId }) => readTransaction(workDb(), () => {
       const { seq } = storedProject(projectId);
       return { projectId, seq, goals: readGoals(workDb(), projectId) };
