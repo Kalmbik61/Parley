@@ -4,7 +4,6 @@
  * вызывающий (`onCreate`): без него кнопки нет.
  */
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
-import { Paperclip } from 'lucide-react';
 import { toast } from 'sonner';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
@@ -15,10 +14,10 @@ import { isImagePath } from '../../shared/image-path.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
 import { AgentChoiceList } from '../board/AgentChoiceList.js';
-import { AttachmentChip } from '../chat/AttachmentChip.js';
+import { AttachButton, AttachmentRow, filePaths, pasteFiles } from '../chat/prompt-files.js';
 import { pasteClipboardImage } from '../chat/paste-image.js';
 import { useProvidersStore } from '../store/providers.js';
-import { dragHasFiles, pasteHasOnlyImage } from '../terminal/drop.js';
+import { dragHasFiles } from '../terminal/drop.js';
 import { Button } from '../ui/button.js';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog.js';
 import { useDictationStore } from '../voice/dictation-store.js';
@@ -224,24 +223,39 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
     }
   };
 
+  // Картинка с диска идёт копией в drops/, как в чате Codex: исходная папка агенту может быть недоступна.
+  const attachCopied = async (paths: readonly string[]): Promise<void> => {
+    await attach(await Promise.all(paths.map(path => (isImagePath(path) ? bridge.app.importDropImage(path) : path))));
+  };
+  const addCopied = (paths: readonly string[]): void => {
+    void attachCopied(paths).catch(error => { console.warn('[parley] importDropImage', decodeIpcError(error).message); toast.error(S.terminal.imageImportFailed); });
+  };
+  const [dropping, setDropping] = useState(false);
   const pickFiles = async (): Promise<void> => {
     try {
-      const chosenFiles = await bridge.app.chooseFiles();
-      await attach(await Promise.all(chosenFiles.map(path => (isImagePath(path) ? bridge.app.importDropImage(path) : path))));
+      await attachCopied(await bridge.app.chooseFiles());
     } catch (error) {
       console.warn('[parley] chooseFiles', decodeIpcError(error).message);
     }
   };
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
-    if (!pasteHasOnlyImage(event.clipboardData)) return;
+    pasteFiles(event, bridge, addCopied, () => pasteClipboardImage(bridge));
+  };
+  // Файл можно бросить на всю форму, как на весь вид чата.
+  const onDragOver = (event: DragEvent): void => {
+    if (!dragHasFiles(event.dataTransfer)) return;
     event.preventDefault();
-    void pasteClipboardImage(bridge).then(saved => { if (saved !== null) void attach([saved]); });
+    setDropping(true);
+  };
+  const onDragLeave = (event: DragEvent): void => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false);
   };
   const onDrop = (event: DragEvent): void => {
+    setDropping(false);
     if (!dragHasFiles(event.dataTransfer)) return;
     event.preventDefault();
     if (sending()) return;
-    void attach(Array.from(event.dataTransfer.files).map(file => bridge.app.pathForFile(file)).filter(path => path !== ''));
+    addCopied(filePaths(event.dataTransfer, bridge));
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -267,32 +281,21 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
 
   return (
     <Dialog open={open} onOpenChange={next => { if (!next) onClose(); }}>
-      <DialogContent className="max-w-[560px]" onCloseAutoFocus={event => { event.preventDefault(); opener.current?.focus(); }}>
+      <DialogContent className={`max-w-[560px]${dropping ? ' ring-2 ring-inset ring-ring' : ''}`} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} onCloseAutoFocus={event => { event.preventDefault(); opener.current?.focus(); }}>
         <DialogHeader>
           <DialogTitle>{N.title}</DialogTitle>
           <DialogDescription className="sr-only">{N.placeholder}</DialogDescription>
         </DialogHeader>
         <div className="flex min-w-0 flex-col gap-3">
-          <div className="flex min-w-0 shrink-0 flex-col gap-2 rounded-2xl border border-input p-3 focus-within:border-ring" data-new-task-box
-            onDragOver={event => { if (dragHasFiles(event.dataTransfer)) event.preventDefault(); }} onDrop={onDrop}>
-            {draft.attachments.length > 0 && (
-              <div className="flex max-h-[124px] flex-wrap items-center gap-2 overflow-y-auto">
-                {draft.attachments.map(({ path }) => (
-                  <span key={path} data-file-error={refused === path ? '' : undefined} className="rounded-xl data-[file-error]:ring-2 data-[file-error]:ring-destructive">
-                    <AttachmentChip path={path} bridge={bridge} size="composer"
-                      onRemove={() => !sending() && patch({ attachments: draft.attachments.filter(item => item.path !== path) })} />
-                  </span>
-                ))}
-              </div>
-            )}
+          <div className="flex min-w-0 shrink-0 flex-col gap-2 rounded-2xl border border-input p-3 focus-within:border-ring" data-new-task-box>
+            <AttachmentRow paths={draft.attachments.map(file => file.path)} bridge={bridge}
+              onRemove={path => !sending() && patch({ attachments: current().attachments.filter(item => item.path !== path) })}
+              mark={(path, chip) => <span key={path} data-file-error={refused === path ? '' : undefined} className="rounded-xl data-[file-error]:ring-2 data-[file-error]:ring-destructive">{chip}</span>} />
             <textarea ref={field} autoFocus rows={4} disabled={busy} aria-label={N.what} placeholder={N.placeholder} value={draft.text}
               onChange={event => patch({ text: event.target.value })} onKeyDown={onKeyDown} onPaste={onPaste}
               className="max-h-[240px] w-full min-w-0 resize-none bg-transparent text-sm outline-none [field-sizing:content] [overflow-wrap:anywhere] placeholder:text-muted-foreground" />
             <div className="flex min-w-0 items-center gap-2">
-              <Button type="button" variant="outline" disabled={busy} title={S.chat.composer.attach} aria-label={S.chat.composer.attach}
-                onClick={() => { void pickFiles(); }} className="size-[38px] shrink-0 rounded-full px-0">
-                <Paperclip className="size-4" aria-hidden />
-              </Button>
+              <AttachButton disabled={busy} onClick={() => { void pickFiles(); }} />
               <MicButton targetId={dictationId} />
               <span className="min-w-0 text-xs text-muted-foreground">{N.hint}</span>
             </div>

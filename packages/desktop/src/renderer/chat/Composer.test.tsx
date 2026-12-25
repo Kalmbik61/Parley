@@ -212,3 +212,20 @@ describe('Composer чата — цель броска карточки доск�
     expect((ended.mock.calls.at(-1)?.[0] as DragEndEvent).over).toBeNull();
   });
 });
+
+describe('Composer чата — вставка файлов из буфера (7.5)', () => {
+  it('скопированный файл становится вложением, а не текстом с его именем', async () => {
+    const bridge = createFakeBridge();
+    bridge.app.pathForFile = () => '/tmp/report.pdf';
+    const onAttachmentsChange = vi.fn();
+    render(
+      <Composer busy={false} visible={false} text="" onTextChange={vi.fn()} attachments={[]} onAttachmentsChange={onAttachmentsChange}
+        bridge={bridge} onSubmit={vi.fn()} source={{ capabilities: null, listDir: () => Promise.resolve([]) }}
+        onPickFiles={() => Promise.resolve([])} onPasteImage={() => Promise.resolve(null)} dictationId="chat:test" />,
+    );
+    const pasted = fireEvent.paste(screen.getByRole('textbox'), { clipboardData: { files: [new File([], 'report.pdf')], items: [{ type: 'text/plain', kind: 'string' }] } });
+    expect(pasted).toBe(false);
+    await act(async () => {});
+    expect(onAttachmentsChange).toHaveBeenCalledWith(['/tmp/report.pdf']);
+  });
+});

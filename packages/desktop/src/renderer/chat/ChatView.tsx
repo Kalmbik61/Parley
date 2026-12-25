@@ -105,6 +105,7 @@ import { ContextChip } from '../components/context/ContextChip.js';
 import { WaitingForTrust } from '../components/WaitingForTrust.js';
 import { fitDefaultInstructions } from '../lib/context-format.js';
 import { addAttachments, composePrompt } from './attachments.js';
+import { filePaths } from './prompt-files.js';
 import { isImagePath } from '../../shared/image-path.js';
 import { useAssistantSent, viaAssistantIds } from './assistant-sent.js';
 import { ChatEnvContext, type ChatEnv } from './chat-env.js';
@@ -576,10 +577,7 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
     setDropping(false);
     if (!dragHasFiles(event.dataTransfer)) return;
     event.preventDefault();
-    // Пустой путь — у `File` нет места на диске (синтетический): пропускаем.
-    const paths = Array.from(event.dataTransfer.files)
-      .map((file) => bridge.app.pathForFile(file))
-      .filter((path) => path !== '');
+    const paths = filePaths(event.dataTransfer, bridge);
     const attach = (saved: string[]): void => {
       const state = useChatUiStore.getState();
       state.setAttachments(sessionKey, addAttachments(state.attachments[sessionKey] ?? [], saved));
@@ -814,6 +812,7 @@ function SessionChatView({ workKey, tab, sessionRef, visible, live, bridge, send
           grok={grok}
           onPickFiles={pickFiles}
           onPasteImage={pasteImage}
+          onImportFiles={importImages}
           dictationId={`chat:${sessionKey}`}
           dropSession={sessionRef}
           bridge={bridge}
