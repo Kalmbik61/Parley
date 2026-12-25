@@ -103,13 +103,6 @@ async function claudeStubEnvironment(home: string): Promise<Record<string, strin
 
 const exists = (file: string): Promise<boolean> => access(file).then(() => true, () => false);
 
-/** Открыть меню карточки агента и выбрать пункт. */
-async function openAgentMenu(window: Page, stem: string, itemName: string): Promise<void> {
-  const card = window.locator(`[data-agent="${stem}"]`);
-  await card.locator('[data-agent-menu]').click();
-  await window.getByRole('menuitem', { name: itemName }).click();
-}
-
 test.describe('вкладка Agents в окне 800×500 (сквозная приёмка)', () => {
   let home: string;
   let app: ElectronApplication | null = null;
