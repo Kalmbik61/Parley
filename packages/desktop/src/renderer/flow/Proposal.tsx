@@ -2,6 +2,7 @@
  * «Как команда поняла задачу» (этап 7.6а): предложение до Start. Компонент управляемый — правку отдаёт вызывающему
  * (`onChange`), а тот хранит её с версией. Без колбэка правки или кнопки нет.
  */
+import { Chevron, SUMMARY } from './disclosure.js';
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type { FlowPermissionMode, FlowProposalContent, FlowStage, FlowStagePlan } from '@parley/core';
@@ -140,8 +141,8 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
       </div>
 
       {why.length > 0 && (
-        <details>
-          <summary className="cursor-pointer text-sm">{P.why}</summary>
+        <details className="group">
+          <summary className={SUMMARY}><Chevron />{P.why}</summary>
           {why.map((line, index) => <p key={index} className="m-0 mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">{line}</p>)}
         </details>
       )}

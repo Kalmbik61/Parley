@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { taskFilesDir } from './task-attachments.js';
 import { AGENT_COLORS } from '../parley-agents/file.js';
 import { sql } from './sql-statements.js';
-import { addLabel, labelKey, readDocuments, readItems, readLabels, readLinks, touchTask, type TaskDocumentKind, type TaskItem, type TaskLabel, type TaskLinkKind } from './task-extras-store.js';
+import { addLabel, labelKey, readDocuments, readItems, readLabels, readLinks, readTaskLabelIds, touchTask, writeTaskLabelIds, type TaskDocumentKind, type TaskItem, type TaskLabel, type TaskLinkKind } from './task-extras-store.js';
 import { requireHuman, requireTask, runTaskCommand, type TaskChange, type TaskCommand, type TaskCommandTx, type TaskResult } from './task-commands.js';
 import type { Task } from './task-model.js';
 import { TaskStoreError, readTask, saveTask } from './task-store.js';
@@ -110,10 +110,9 @@ export async function setTaskLabels(db: DatabaseSync, command: TaskCommand, chan
   return editTask(db, command, change, { op: 'labels-set', labelIds: wanted }, (tx, task) => {
     const known = new Set(readLabels(db, tx.project.id).map((label) => label.id));
     if (wanted.some((id) => !known.has(id))) throw new TaskStoreError('task-not-found');
-    const before = sql(db, 'SELECT label_id FROM task_labels WHERE task_id = ? ORDER BY label_id').all(task.id).map((row) => String(row['label_id']));
+    const before = readTaskLabelIds(db, task.id);
     if (before.join() === wanted.join()) return null;
-    sql(db, 'DELETE FROM task_labels WHERE task_id = ?').run(task.id);
-    for (const id of wanted) sql(db, 'INSERT INTO task_labels (project_id, task_id, label_id) VALUES (?, ?, ?)').run(tx.project.id, task.id, id);
+    writeTaskLabelIds(db, tx.project.id, task.id, wanted);
     return { before: { labelIds: before }, after: { labelIds: wanted } };
   });
 }

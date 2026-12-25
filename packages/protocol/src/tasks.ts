@@ -132,6 +132,7 @@ const sortable = {
   /** Цель и цикл своего проекта; завершённый цикл новых задач не принимает. */
   goalId: id.nullable().optional(), cycleId: id.nullable().optional(),
 };
+const bulkLabels = z.array(id).min(1).max(50).optional();
 const editable = { description: description.optional(), ...sortable };
 const command = { projectId: id, commandId: id };
 const change = { ...command, taskId: id, version };
@@ -211,12 +212,14 @@ export const taskMethodSchemas = {
     ...command,
     tasks: z.array(z.strictObject({ taskId: id, version, run, requires: z.tuple([z.literal('start-rule')]).optional() })).min(1).max(200)
       .refine(value => new Set(value.map(task => task.taskId)).size === value.length),
-    patch: z.strictObject(sortable).refine(value => Object.keys(value).length !== 0).optional(),
+    // Метки добавляются к тем, что есть, и снимаются; целиком набор не задаётся — у карточек он разный.
+    patch: z.strictObject({ ...sortable, addLabelIds: bulkLabels, removeLabelIds: bulkLabels }).refine(value => Object.keys(value).length !== 0
+      && !value.addLabelIds?.some(label => value.removeLabelIds?.includes(label))).optional(),
     move: z.strictObject({ toColumn: backlogState, previousTaskId: id.optional(), nextTaskId: id.optional(), orderVersion: seq })
       .refine(value => value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId).optional(),
   }).refine(value => (value.patch === undefined) !== (value.move === undefined)
     && (value.move !== undefined || value.tasks.every(task => task.run === undefined && task.requires === undefined))),
-  /** Отмена переноса `tasks.bulk` по его ключу: возвращаются все карточки или никто. Условия — как у `tasks.undoMove`. */
+  /** Отмена переноса или правки меток `tasks.bulk` по её ключу: возвращаются все карточки или никто. У переноса условия — как у `tasks.undoMove`. */
   'tasks.undoBulk': z.strictObject({ ...command, moveCommandId: id }).refine(value => value.moveCommandId !== value.commandId),
   /** Сохранённые виды и лимиты колонок. О чужой правке говорит `tasks.changed`, как и о карточках. */
   'tasks.views': z.strictObject({ projectId: id }),

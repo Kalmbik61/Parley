@@ -3,6 +3,7 @@
  * изменение, события журнала, квитанция и задания доставки фиксируются вместе. Процессы и письма вызывающий запускает
  * после возврата.
  */
+import { readLabels, readTaskLabelIds, writeTaskLabelIds } from './task-extras-store.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
@@ -232,19 +233,34 @@ export async function updateTask(db: DatabaseSync, command: TaskCommand, change:
   return humanCommand(db, command, { op: 'update', taskId, version, patch: input }, (tx) => applyPatch(db, tx, change, input));
 }
 
-function applyPatch(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, input: Defined<TaskPatch>): TaskResult {
+/** Метки набора: каких добавить и каких снять; остальные метки карточки остаются. */
+export interface TaskBulkPatch extends TaskPatch { addLabelIds?: readonly string[] | undefined; removeLabelIds?: readonly string[] | undefined }
+interface LabelChange { add: readonly string[]; remove: readonly string[] }
+
+/** Метки должны быть этого проекта и существовать: иначе не меняется ни одна карточка. */
+function requireLabels(db: DatabaseSync, projectId: string, labelIds: readonly string[]): void {
+  const known = new Set(readLabels(db, projectId).map((label) => label.id));
+  if (labelIds.some((id) => !known.has(id))) throw new TaskStoreError('task-not-found');
+}
+
+function applyPatch(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, input: Defined<TaskPatch>, labels?: LabelChange): TaskResult {
   const projectId = tx.project.id;
   const task = requireTask(db, projectId, change);
   const names = (Object.keys(input) as (keyof TaskPatch)[]).filter((name) => input[name] !== task[name]);
-  if (names.length === 0) return { projectId, seq: tx.project.seq, task };
+  const held = labels === undefined ? [] : readTaskLabelIds(db, task.id);
+  const wanted = labels === undefined ? [] : [...new Set([...held, ...labels.add])].filter((id) => !labels.remove.includes(id)).sort();
+  const relabel = wanted.join() !== held.join();
+  if (names.length === 0 && !relabel) return { projectId, seq: tx.project.seq, task };
   const { cycleId = task.cycleId, ...fields } = input;
   requirePlanning(db, projectId, { goalId: names.includes('goalId') ? fields.goalId : null, cycleId: names.includes('cycleId') ? cycleId : null });
   const next = changeCycle(tx, { ...task, ...fields, version: task.version + 1, updatedAt: tx.at }, cycleId, 'edit');
   saveTask(db, next);
+  if (relabel) writeTaskLabelIds(db, projectId, task.id, wanted);
   // У цикла свои события.
   const rest = names.filter((name) => name !== 'cycleId');
-  const values = (from: Task): Record<string, unknown> => Object.fromEntries(rest.map((name) => [name, from[name]]));
-  if (rest.length > 0) tx.event({ kind: 'updated', taskId: task.id, data: { before: values(task), after: values(next) } });
+  const values = (from: Task, labelIds: string[]): Record<string, unknown> =>
+    ({ ...Object.fromEntries(rest.map((name) => [name, from[name]])), ...(relabel ? { labelIds } : {}) });
+  if (rest.length > 0 || relabel) tx.event({ kind: 'updated', taskId: task.id, data: { before: values(task, held), after: values(next, wanted) } });
   return { projectId, seq: readTaskProject(db, projectId).seq, task: next };
 }
 
@@ -269,10 +285,17 @@ function eachTask<T extends TaskChange>(db: DatabaseSync, tx: TaskCommandTx, cha
 }
 
 /** Одна правка полей для набора: целиком или никак. */
-export async function updateTasks(db: DatabaseSync, command: TaskCommand, changes: readonly TaskChange[], patch: TaskPatch): Promise<TaskBulkResult> {
-  const input = checkedFields(patch);
-  if (Object.keys(input).length === 0) throw invalid();
-  return humanCommand(db, command, { op: 'bulk-update', changes, patch: input }, (tx) => eachTask(db, tx, changes, (change) => applyPatch(db, tx, change, input)));
+export async function updateTasks(db: DatabaseSync, command: TaskCommand, changes: readonly TaskChange[], patch: TaskBulkPatch): Promise<TaskBulkResult> {
+  const { addLabelIds = [], removeLabelIds = [], ...fields } = patch;
+  const input = checkedFields(fields);
+  const labels: LabelChange | undefined = addLabelIds.length + removeLabelIds.length === 0 ? undefined
+    : { add: [...new Set(addLabelIds)].sort(), remove: [...new Set(removeLabelIds)].sort() };
+  if (Object.keys(input).length === 0 && labels === undefined) throw invalid();
+  if (labels?.add.some((id) => labels.remove.includes(id))) throw invalid();
+  return humanCommand(db, command, { op: 'bulk-update', changes, patch: input, ...(labels === undefined ? {} : { labels }) }, (tx) => {
+    if (labels !== undefined) requireLabels(db, tx.project.id, [...labels.add, ...labels.remove]);
+    return eachTask(db, tx, changes, (change) => applyPatch(db, tx, change, input, labels));
+  });
 }
 
 /** Место в колонке: `previousTaskId` — выше, `nextTaskId` — ниже, `orderVersion` — порядок, который видел автор. */
@@ -888,14 +911,39 @@ export async function undoTaskMove(db: DatabaseSync, command: TaskCommand, moveC
   });
 }
 
-/** Та же отмена для `moveTasks`: возвращаются все перенесённые или никто. */
+/** Отмена правки меток `updateTasks`: прежние поля и метки каждой карточки, которую правка тронула. */
+function undoEdit(db: DatabaseSync, tx: TaskCommandTx, editId: string, change: TaskChange, task: Task): TaskResult {
+  const projectId = tx.project.id;
+  const event = sql(db, 'SELECT seq, data_json FROM task_events WHERE project_id = ? AND command_id = ? AND task_id = ?').get(projectId, editId, task.id)!;
+  const { before, after } = JSON.parse(String(event['data_json'])) as { before: Defined<TaskPatch> & { labelIds?: string[] }; after: { labelIds?: string[] } };
+  const { labelIds, ...fields } = before;
+  // Метку с тех пор удалили: вернуть карточке прежнее уже нельзя.
+  if (labelIds !== undefined && labelIds.some((id) => !readLabels(db, projectId).some((label) => label.id === id))) throw conflict();
+  const next: Task = { ...task, ...fields, version: task.version + 1, updatedAt: tx.at };
+  saveTask(db, next);
+  if (labelIds !== undefined) writeTaskLabelIds(db, projectId, task.id, labelIds);
+  const data = { undo: Number(event['seq']), before: after, after: before };
+  return { projectId, seq: tx.event({ kind: 'updated', taskId: change.taskId, data }), task: next };
+}
+
+/** Та же отмена для `moveTasks` и `updateTasks`: возвращаются все тронутые или никто. */
 export async function undoTaskMoves(db: DatabaseSync, command: TaskCommand, moveCommandId: string,
   queued: (run: TaskRun, kept: boolean) => boolean): Promise<TaskBulkResult> {
   return humanCommand(db, command, { op: 'undo-bulk', moveCommandId }, (tx) => {
     const { id, result } = doneCommand<TaskBulkResult>(db, tx, moveCommandId);
+    // Событие переноса несёт прежнее место, событие правки полей — нет.
+    const events = sql(db, `SELECT task_id, from_column IS NOT NULL AS moved, json_type(data_json, '$.before.position') IS NULL AS edit,
+      json_type(data_json, '$.before.labelIds') IS NOT NULL AS relabelled FROM task_events WHERE project_id = ? AND command_id = ?`).all(tx.project.id, id);
+    const edited = new Set(events.filter((row) => row['edit'] === 1).map((row) => row['task_id']));
     // Кто уже стоял в той колонке, того перенос не касался: события о нём нет.
-    const touched = new Set(sql(db, "SELECT task_id FROM task_events WHERE project_id = ? AND command_id = ? AND from_column IS NOT NULL").all(tx.project.id, id).map((row) => row['task_id']));
-    const moved = (result.tasks ?? []).filter((task) => touched.has(task.id));
+    const touched = new Set(events.filter((row) => row['moved'] === 1).map((row) => row['task_id']));
+    const rows = result.tasks ?? [];
+    // Отменяется только правка, что трогала метки: прочие поля человек возвращает той же общей правкой.
+    if (events.some((row) => row['relabelled'] === 1)) {
+      const changed = rows.filter((task) => edited.has(task.id));
+      return eachTask(db, tx, changed.map((task) => ({ taskId: task.id, version: task.version })), (change, task) => undoEdit(db, tx, id, change, task));
+    }
+    const moved = rows.filter((task) => touched.has(task.id));
     if (moved.length === 0) throw conflict();
     // С конца: каждая находит соседей такими, какими они были до её переноса.
     return eachTask(db, tx, moved.reverse().map((task) => ({ taskId: task.id, version: task.version })), (change) => undoOne(db, tx, id, change, queued));

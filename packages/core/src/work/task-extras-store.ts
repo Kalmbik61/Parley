@@ -42,6 +42,14 @@ export function readTaskExtras(db: DatabaseSync, projectId: string): Map<string,
   return extras;
 }
 
+export const readTaskLabelIds = (db: DatabaseSync, taskId: string): string[] =>
+  sql(db, 'SELECT label_id FROM task_labels WHERE task_id = ? ORDER BY label_id').all(taskId).map((row) => String(row['label_id']));
+
+export function writeTaskLabelIds(db: DatabaseSync, projectId: string, taskId: string, labelIds: readonly string[]): void {
+  sql(db, 'DELETE FROM task_labels WHERE task_id = ?').run(taskId);
+  for (const id of labelIds) sql(db, 'INSERT INTO task_labels (project_id, task_id, label_id) VALUES (?, ?, ?)').run(projectId, taskId, id);
+}
+
 export const noExtras = (): TaskCardExtras => ({ labelIds: [], items: { done: 0, total: 0 }, blockedBy: [] });
 
 export function readLinks(db: DatabaseSync, taskId: string): TaskLink[] {
