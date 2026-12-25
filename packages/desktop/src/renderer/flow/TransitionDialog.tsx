@@ -59,6 +59,15 @@ function noticeTitle(notice: TaskTransitionCheck['notices'][number]): string {
   return fields[notice.field ?? ''] ?? notice.field ?? T.field['other'];
 }
 
+/** Своя фраза и действие на каждый код отказа; незнакомый код виден вместе с текстом хоста. */
+function failureLine(error: unknown): string {
+  const T = S.board.transition;
+  const { message, data } = decodeIpcError(error);
+  const code = typeof data?.['code'] === 'string' ? data['code'] : undefined;
+  const texts: Record<string, string | undefined> = T.failure;
+  return (code === undefined ? undefined : texts[code]) ?? `${T.failed} ${[code, message].filter(Boolean).join(': ')}`;
+}
+
 /** Копия без ключа: пустое решение в сверку не уходит. */
 function omit<T extends object, K extends keyof T>(value: T, key: K): Omit<T, K> {
   const copy = { ...value };
@@ -76,11 +85,12 @@ const Section = ({ title, children }: { title: string; children: ReactNode }): J
 const note = 'm-0 text-xs text-muted-foreground [overflow-wrap:anywhere]';
 const line = 'm-0 text-sm [overflow-wrap:anywhere]';
 
-function Choice({ label, hint, checked, disabled, onChange }: { label: string; hint: string; checked: boolean; disabled: boolean; onChange(checked: boolean): void }): JSX.Element {
+// Не `disabled` на время сверки: выключенная галочка теряет фокус, и с клавиатуры решения подряд не принять.
+function Choice({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange(checked: boolean): void }): JSX.Element {
   return (
     <div className="flex min-w-0 flex-col">
       <label className="flex min-w-0 items-start gap-2 text-sm [overflow-wrap:anywhere]">
-        <input type="checkbox" className="mt-1 shrink-0" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} />
+        <input type="checkbox" className="mt-1 shrink-0" checked={checked} onChange={event => onChange(event.target.checked)} />
         <span className="min-w-0">{label}</span>
       </label>
       <p className={`${note} pl-6`}>{hint}</p>
@@ -111,6 +121,8 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
   /** Номер последнего запроса: ответ прежнего не подменяет новый. */
   const request = useRef(0);
   const moving = useRef(false);
+  /** Кто открыл диалог: ему возвращается фокус. */
+  const opener = useRef<HTMLElement | null>(null);
 
   const load = useCallback(async (chosen: Decisions): Promise<void> => {
     const current = ++request.current;
@@ -127,7 +139,7 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
       setExternal(state.external);
     } catch (error) {
       if (current !== request.current) return;
-      setFailed(decodeIpcError(error).message);
+      setFailed(failureLine(error));
     }
     setBusy(null);
   }, [bridge, projectPath, to]);
@@ -146,6 +158,7 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
   }, [open, load]);
 
   const decide = (next: Decisions): void => {
+    if (moving.current) return;
     setDecisions(next);
     void load(next);
   };
@@ -169,7 +182,7 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
         setRefused(confirmed.state !== 'interrupted' ? 'changed' : shown.current?.state === 'ready' ? 'cancelled' : 'still');
       }
     } catch (error) {
-      setFailed(decodeIpcError(error).message);
+      setFailed(failureLine(error));
       setBusy(null);
     } finally {
       moving.current = false;
@@ -200,7 +213,9 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
 
   return (
     <Dialog open={open} onOpenChange={next => { if (!next && busy !== 'moving') onClose(); }}>
-      <DialogContent className="max-w-[560px]">
+      <DialogContent className="max-w-[560px]"
+        onOpenAutoFocus={() => { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
+        onCloseAutoFocus={event => { event.preventDefault(); opener.current?.focus(); }}>
         <DialogHeader>
           <DialogTitle>{T.title[target]}</DialogTitle>
           <DialogDescription className="[overflow-wrap:anywhere]">{projectPath}</DialogDescription>
@@ -209,7 +224,8 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
           {moved !== null ? <p role="status" className={line}>{T.done(moved, T.place[target])}</p> : (
             <>
               {check === null && failed === null && <p className={note}>{T.checking}</p>}
-              {failed !== null && <p role="alert" className="m-0 text-sm text-destructive [overflow-wrap:anywhere]">{T.failed} {failed}</p>}
+              {busy === 'moving' && <p role="status" className={line}>{interrupted ? T.finishing[target] : T.moving}</p>}
+              {failed !== null && <p role="alert" className="m-0 text-sm text-destructive [overflow-wrap:anywhere]">{failed}</p>}
               {refused === 'cancelled' ? <p role="status" className={line}>{T.cancelled}</p>
                 : refused !== null && <p role="alert" className="m-0 text-sm text-destructive">{refused === 'still' ? T.stillBroken : T.refused}</p>}
               {changed.length > 0 && (
@@ -249,7 +265,7 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
                   {hasDecisions && (
                     <Section title={T.decisionsTitle}>
                       {removed.map(number => (
-                        <Choice key={number} label={T.remove(number)} hint={T.removeHint} disabled={!idle} checked={decisions.removed?.includes(number) === true}
+                        <Choice key={number} label={T.remove(number)} hint={T.removeHint} checked={decisions.removed?.includes(number) === true}
                           onChange={on => {
                             const rest = (decisions.removed ?? []).filter(item => item !== number);
                             const next = on ? [...rest, number] : rest;
@@ -259,12 +275,12 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
                       {(ownerless.length > 0 || decisions.ownerless !== undefined) && (
                         <>
                           {ownerless.map(problem => <p key={problem.number} className={note}>{problemLine(problem)}</p>)}
-                          <Choice label={T.ownerless} hint={T.ownerlessHint} disabled={!idle} checked={decisions.ownerless === 'backlog'}
+                          <Choice label={T.ownerless} hint={T.ownerlessHint} checked={decisions.ownerless === 'backlog'}
                             onChange={on => decide(on ? { ...decisions, ownerless: 'backlog' } : omit(decisions, 'ownerless'))} />
                         </>
                       )}
                       {Object.entries(replaced).map(([path, digest]) => (
-                        <Choice key={path} label={T.replace(path)} hint={T.replaceHint} disabled={!idle} checked={decisions.replace?.[path] !== undefined}
+                        <Choice key={path} label={T.replace(path)} hint={T.replaceHint} checked={decisions.replace?.[path] !== undefined}
                           onChange={on => {
                             const rest = omit(decisions.replace ?? {}, path);
                             const next = on ? { ...rest, [path]: digest } : rest;
@@ -272,6 +288,15 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
                           }} />
                       ))}
                     </Section>
+                  )}
+                  {check.copies !== undefined && (
+                    <div className="flex min-w-0 flex-col gap-1">
+                      {check.copies.map(copy => (
+                        <p key={copy.path} data-copy className={decisions.replace?.[copy.path] === undefined ? note : line}>
+                          {(decisions.replace?.[copy.path] === undefined ? T.copy : T.copyReplaced)(copy.path)} <code>{copy.saved}</code>
+                        </p>
+                      ))}
+                    </div>
                   )}
                   {lost.length > 0 && <Section title={T.lostTitle}><p className={note}>{T.lostNote}</p>{noticeList(lost)}</Section>}
                   {other.length > 0 && <Section title={T.noticesTitle}>{noticeList(other)}</Section>}
@@ -291,7 +316,7 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
           )}
         </div>
         <DialogFooter data-dialog-footer>
-          <Button type="button" variant="outline" disabled={busy === 'moving'} onClick={onClose}>{moved === null ? S.common.cancel : S.common.close}</Button>
+          <Button type="button" variant="outline" disabled={busy === 'moving'} onClick={onClose}>{moved === null && !interrupted ? S.common.cancel : S.common.close}</Button>
           {moved === null && !interrupted && <Button type="button" variant="outline" disabled={!idle} data-check onClick={() => { setRefused(null); void load(decisions); }}>{T.checkAgain}</Button>}
           {moved === null && check?.checkId != null && (check.state === 'ready' || interrupted) && (
             <Button type="button" disabled={!idle} data-confirm onClick={() => { void run(); }}>{interrupted ? T.finish[target] : T.confirm[target]}</Button>

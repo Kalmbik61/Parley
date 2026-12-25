@@ -34,7 +34,8 @@ export interface TaskExportOptions {
 
 export type TaskExportPlan =
   | { state: 'blocked'; problems: TaskTransferProblem[] }
-  | { state: 'prepared'; exportId: string; changed: string[]; losses: RenderedFiles['losses'] }
+  /** `copies` — куда выгрузка положит прежний текст файлов, которые изменит. До неё этих копий ещё нет. */
+  | { state: 'prepared'; exportId: string; changed: string[]; copies: { path: string; saved: string }[]; losses: RenderedFiles['losses'] }
   /** Прежняя выгрузка оборвалась на замене файлов: сначала её доводят до конца или отменяют. */
   | { state: 'running'; exportId: string }
   /** Проект и так в файлах. */
@@ -134,7 +135,9 @@ async function plan(db: DatabaseSync, projectId: string, locked: SharedProjectPa
       digest: fingerprint(db, projectId), data: { importId: base.id, losses: rendered.losses, cards: readTaskList(db, projectId).tasks.length } }, next);
     return { rendered, next };
   });
-  return { state: 'prepared', exportId, losses: rendered.losses, changed: next.filter((file) => file.before !== file.after).map((file) => file.path) };
+  const changed = next.filter((file) => file.before !== file.after);
+  return { state: 'prepared', exportId, losses: rendered.losses, changed: changed.map((file) => file.path),
+    copies: changed.filter((file) => file.before !== null).map((file) => ({ path: file.path, saved: copyPath(exportId, COPIES[file.role as FileRole]) })) };
 }
 
 function requireExport(db: DatabaseSync, exportId: string): TaskTransfer & { path: string } {

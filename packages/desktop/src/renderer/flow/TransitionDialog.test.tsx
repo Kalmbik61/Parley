@@ -14,16 +14,16 @@ const ready: TaskTransitionCheck = {
 const blocked: TaskTransitionCheck = { ...ready, state: 'blocked', checkId: null, blockers: [{ code: 'session-live', projectPath: '/p', sessionId: 's-01' }] };
 const state: TaskTransitionState = { projectId: 'p1', projectPath: '/p', mode: 'files', interrupted: null, external: [], inbox: null };
 
-function show(checks: TaskTransitionCheck[], extra: { run?: () => unknown; external?: TaskTransitionState['external'] } = {}) {
+function show(checks: TaskTransitionCheck[], extra: { run?: () => unknown; check?: () => never; external?: TaskTransitionState['external'] } = {}) {
   const bridge = createFakeBridge();
-  const check = vi.fn<(params: unknown) => Promise<TaskTransitionCheck>>(async () => (checks.length > 1 ? checks.shift()! : checks[0]!));
+  const check = vi.fn<(params: unknown) => Promise<TaskTransitionCheck>>(async () => extra.check?.() ?? (checks.length > 1 ? checks.shift()! : checks[0]!));
   const run = vi.fn(async () => extra.run?.() as never);
   bridge.setHandler('tasks.transition.check', check);
   bridge.setHandler('tasks.transition.run', run);
   bridge.setHandler('tasks.transition.get', () => ({ ...state, external: extra.external ?? [] }));
   const onClose = vi.fn();
-  render(<TransitionDialog open onClose={onClose} bridge={bridge} projectPath="/p" to={checks[0]!.to} />);
-  return { check, run, onClose };
+  const { unmount } = render(<TransitionDialog open onClose={onClose} bridge={bridge} projectPath="/p" to={checks[0]?.to ?? 'db'} />);
+  return { check, run, onClose, unmount };
 }
 const confirm = (): HTMLButtonElement | null => document.querySelector('[data-confirm]');
 const again = (): void => { fireEvent.click(screen.getByRole('button', { name: T.checkAgain })); };
@@ -126,5 +126,24 @@ describe('переход задач', () => {
     render(<TransitionDialog open onClose={vi.fn()} bridge={bridge} projectPath="/p" to="db" />);
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('host is gone'));
     expect(confirm()).toBeNull();
+  });
+
+  it('отказ хоста: своя фраза по коду, незнакомый код виден вместе с текстом', async () => {
+    const refusal = (code: string) => () => { throw Object.assign(new Error('host text'), { code: 'conflict', data: { code } }); };
+    const known = show([], { check: refusal('task-forbidden') });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(T.failure['task-forbidden']));
+    known.unmount();
+    show([], { check: refusal('something-new') });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(`${T.failed} something-new: host text`));
+  });
+
+  it('возврат в файлы: до подтверждения видно, что правки заменятся и где будет прежний файл', async () => {
+    const edited: TaskTransitionCheck = { ...ready, to: 'files', state: 'blocked', checkId: null, problems: [{ code: 'source-changed', path: '/p/b.md', detail: 'c'.repeat(64) }] };
+    show([edited, { ...ready, to: 'files', copies: [{ path: '/p/b.md', saved: '/home/task-transfers/c2.backlog.md' }] }]);
+    const box = await screen.findByRole('checkbox');
+    expect(document.querySelector('[data-copy]')).toBeNull();
+    fireEvent.click(box);
+    await waitFor(() => expect(document.querySelector('[data-copy]')?.textContent).toBe(`${T.copyReplaced('/p/b.md')} /home/task-transfers/c2.backlog.md`));
+    expect(confirm()).not.toBeNull();
   });
 });
