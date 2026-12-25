@@ -106,3 +106,45 @@ test('таблица 800 px, 500 задач: только видимые стр�
   expect(errors).toEqual([]);
   await page.close();
 });
+
+for (const width of [1440, 400]) {
+  test(`полосы по приоритету ${width} px, 500 задач: общая прокрутка, заголовки закреплены`, async () => {
+    const { page, errors } = await open(width, 'count=500');
+    await page.getByRole('button', { name: 'Display' }).click();
+    await page.getByRole('menuitemradio', { name: 'By priority' }).click();
+    await page.keyboard.press('Escape');
+    const lanes = page.locator('[data-flow-lanes]');
+    await expect(page.locator('[data-lane-priority]').first()).toBeVisible();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    expect(await page.locator('article[data-task]').count()).toBeLessThan(100);
+    if (shots !== undefined) {
+      await page.waitForTimeout(200);
+      await page.screenshot({ path: path.join(shots, `flow-lanes-${width}.png`) });
+    }
+    const head = page.getByRole('heading', { name: /^Backlog/ });
+    const before = (await head.boundingBox())!.y;
+    // Прокрутка по всей высоте шагами: в окне всегда есть карточки, а всего их меньше 100.
+    let most = 0;
+    for (let step = 1; step <= 10; step += 1) {
+      await lanes.evaluate((node, part) => { node.scrollTop = (node.scrollHeight - node.clientHeight) * part; }, step / 10);
+      await expect.poll(() => lanes.evaluate(node => {
+        const view = node.getBoundingClientRect();
+        return [...node.querySelectorAll('article[data-task]')].some(card => {
+          const rect = card.getBoundingClientRect();
+          return rect.bottom > view.top + 100 && rect.top < view.bottom;
+        });
+      })).toBe(true);
+      most = Math.max(most, await page.locator('article[data-task]').count());
+    }
+    if (shots !== undefined) {
+      await lanes.evaluate(node => { node.scrollTop = node.scrollHeight * 0.4; });
+      await page.waitForTimeout(200);
+      await page.screenshot({ path: path.join(shots, `flow-lanes-scrolled-${width}.png`) });
+    }
+    console.log(`lanes ${width}px: at most ${most} cards in DOM`);
+    expect(most).toBeLessThan(100);
+    expect((await head.boundingBox())!.y).toBe(before);
+    expect(errors).toEqual([]);
+    await page.close();
+  });
+}

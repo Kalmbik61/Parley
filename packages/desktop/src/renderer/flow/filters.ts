@@ -18,9 +18,12 @@ export interface CardFields { priority: boolean; due: boolean; agent: boolean; r
 
 export type FlowLayout = 'board' | 'table';
 
-export interface FlowDisplay { layout: FlowLayout; sort: FlowSort; fields: CardFields }
+/** Полосы доски поперёк колонок. */
+export type FlowRows = 'none' | 'priority';
 
-export const DEFAULT_DISPLAY: FlowDisplay = { layout: 'board', sort: 'manual', fields: { priority: true, due: true, agent: true, result: true } };
+export interface FlowDisplay { layout: FlowLayout; rows: FlowRows; sort: FlowSort; fields: CardFields }
+
+export const DEFAULT_DISPLAY: FlowDisplay = { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true, due: true, agent: true, result: true } };
 
 export const PRIORITIES: readonly TaskPriority[] = ['urgent', 'high', 'medium', 'low', 'none'];
 

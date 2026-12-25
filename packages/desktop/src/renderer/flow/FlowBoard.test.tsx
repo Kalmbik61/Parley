@@ -113,6 +113,20 @@ describe('FlowBoard', () => {
     expect(screen.getByText(S.flow.emptyColumn.review)).toBeTruthy();
   });
 
+  it('строки по приоритету: полосы через все колонки со счётчиком, карточек в разметке меньше 100', () => {
+    render(board());
+    fireEvent.keyDown(screen.getByText(S.flow.view.display), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitemradio', { name: S.flow.view.rowKinds.priority }));
+    const lanes = [...document.querySelectorAll<HTMLElement>('[data-lane-priority]')];
+    const order = ['urgent', 'high', 'medium', 'low', 'none'].filter(value => fixture.tasks.some(task => task.priority === value));
+    expect(lanes.map(lane => lane.dataset['lanePriority'])).toEqual(order);
+    expect(lanes.map(lane => Number(lane.querySelector('[data-lane-count]')!.textContent)).reduce((a, b) => a + b, 0)).toBe(500);
+    expect(lanes[0]!.querySelectorAll('ul')).toHaveLength(4);
+    expect(cards().length).toBeGreaterThan(0);
+    expect(cards().length).toBeLessThan(100);
+    expect(document.querySelectorAll('[data-flow-column]')).toHaveLength(0);
+  });
+
   it('устаревший список оставляет данные и предлагает Refresh', () => {
     const onRefresh = vi.fn();
     render(board({ status: 'stale', onRefresh }));

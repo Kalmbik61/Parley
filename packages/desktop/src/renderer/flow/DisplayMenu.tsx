@@ -5,7 +5,7 @@ import {
   DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from '../ui/dropdown-menu.js';
-import type { CardFields, FlowDisplay, FlowLayout, FlowSort } from './filters.js';
+import type { CardFields, FlowDisplay, FlowLayout, FlowRows, FlowSort } from './filters.js';
 
 export function DisplayMenu({ display, onChange }: { display: FlowDisplay; onChange(next: FlowDisplay): void }): JSX.Element {
   const words = S.flow.view;
@@ -18,6 +18,15 @@ export function DisplayMenu({ display, onChange }: { display: FlowDisplay; onCha
           {(['board', 'table'] as const).map(layout => <DropdownMenuRadioItem key={layout} value={layout}>{words.layouts[layout]}</DropdownMenuRadioItem>)}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
+        {display.layout === 'board' && (
+          <>
+            <DropdownMenuLabel>{words.rows}</DropdownMenuLabel>
+            <DropdownMenuRadioGroup value={display.rows} onValueChange={rows => onChange({ ...display, rows: rows as FlowRows })}>
+              {(['none', 'priority'] as const).map(value => <DropdownMenuRadioItem key={value} value={value}>{words.rowKinds[value]}</DropdownMenuRadioItem>)}
+            </DropdownMenuRadioGroup>
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuLabel>{words.order}</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={display.sort} onValueChange={sort => onChange({ ...display, sort: sort as FlowSort })}>
           {(['manual', 'priority', 'due'] as const).map(sort => <DropdownMenuRadioItem key={sort} value={sort}>{words.sort[sort]}</DropdownMenuRadioItem>)}
