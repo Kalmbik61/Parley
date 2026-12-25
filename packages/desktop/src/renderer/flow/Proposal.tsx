@@ -2,7 +2,7 @@
  * «Как команда поняла задачу» (этап 7.6а): предложение до Start. Компонент управляемый — правку отдаёт вызывающему
  * (`onChange`), а тот хранит её с версией. Без колбэка правки или кнопки нет.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type { FlowPermissionMode, FlowProposalContent, FlowStage, FlowStagePlan } from '@parley/core';
 import type { AgentSummary } from '@parley/protocol';
@@ -32,6 +32,18 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
   const P = S.flow.proposal;
   const [added, setAdded] = useState('');
   const editable = onChange !== undefined;
+  // Снятый этап помнит прежнего агента: возврат галочки не подменяет его первым из списка.
+  const removed = useRef<Partial<Record<FlowStage, FlowStagePlan>>>({});
+  // Крестик убранного критерия уносит с собой фокус: переводим на соседний или на поле добавления.
+  const root = useRef<HTMLElement>(null);
+  const focusAt = useRef<number | null>(null);
+  useEffect(() => {
+    const index = focusAt.current;
+    if (index === null) return;
+    focusAt.current = null;
+    const buttons = root.current?.querySelectorAll<HTMLElement>('[data-remove-criterion]');
+    (buttons?.[Math.min(index, buttons.length - 1)] ?? root.current?.querySelector<HTMLElement>('[data-add-criterion]'))?.focus();
+  }, [proposal.criteria]);
   const change = (next: Partial<FlowProposalContent>): void => onChange?.({ ...proposal, ...next });
   const stageOf = (kind: FlowStage) => proposal.stages.find(item => item.stage === kind);
   const setStage = (kind: FlowStage, next: FlowStagePlan | null): void => change({
@@ -50,7 +62,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
       : null;
 
   return (
-    <section aria-label={P.title} className="flex min-w-0 flex-col gap-3 rounded-2xl border border-primary bg-card p-3" data-proposal>
+    <section ref={root} aria-label={P.title} className="flex min-w-0 flex-col gap-3 rounded-2xl border border-primary bg-card p-3" data-proposal>
       <h3 className="m-0 flex flex-wrap items-baseline gap-2 text-sm font-semibold">{P.title}<span className="text-xs font-normal text-muted-foreground">{P.idle}</span></h3>
       {conflict && <p role="alert" className="m-0 text-xs text-destructive">{P.conflict}</p>}
 
@@ -71,15 +83,15 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{criterion.text}</span>
               <span className="shrink-0 text-xs text-muted-foreground">{P.from[criterion.author]}</span>
               {editable && (
-                <button type="button" aria-label={P.remove(criterion.text)} className="shrink-0 rounded-full p-0.5 text-muted-foreground hover:bg-accent"
-                  onClick={() => change({ criteria: proposal.criteria.filter((_, i) => i !== index) })}><X className="size-3.5" aria-hidden /></button>
+                <button type="button" aria-label={P.remove(criterion.text)} data-remove-criterion className="shrink-0 rounded-full p-0.5 text-muted-foreground hover:bg-accent"
+                  onClick={() => { focusAt.current = index; change({ criteria: proposal.criteria.filter((_, i) => i !== index) }); }}><X className="size-3.5" aria-hidden /></button>
               )}
             </li>
           ))}
         </ul>
         {editable && (
           <form className="flex min-w-0 gap-1.5" onSubmit={event => { event.preventDefault(); addCriterion(); }}>
-            <input value={added} aria-label={P.addPlaceholder} placeholder={P.addPlaceholder} onChange={event => setAdded(event.target.value)}
+            <input value={added} data-add-criterion aria-label={P.addPlaceholder} placeholder={P.addPlaceholder} onChange={event => setAdded(event.target.value)}
               className="h-8 min-w-0 flex-1 rounded-full border border-input bg-transparent px-3 text-sm" />
             <Button type="submit" size="sm" variant="outline" disabled={added.trim() === ''}>{P.add}</Button>
           </form>
@@ -97,7 +109,12 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
                 <span className="flex w-24 shrink-0 items-center gap-1.5">
                   {editable && kind !== 'develop' && (
                     <input type="checkbox" aria-label={P.include(P.stage[kind])} checked={stage !== undefined}
-                      onChange={event => setStage(kind, event.target.checked && agents[0] ? { stage: kind, agent: agents[0].id, spares: [], why: '', namedByHuman: false } : null)} />
+                      onChange={event => {
+                        if (!event.target.checked) { if (stage !== undefined) removed.current[kind] = stage; setStage(kind, null); return; }
+                        const before = removed.current[kind];
+                        if (before !== undefined && agents.some(item => item.id === before.agent)) setStage(kind, before);
+                        else if (agents[0]) setStage(kind, { stage: kind, agent: agents[0].id, spares: [], why: '', namedByHuman: false });
+                      }} />
                   )}
                   {P.stage[kind]}
                 </span>
@@ -106,7 +123,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
                     {editable ? (
                       <select aria-label={P.agentOf(P.stage[kind])} value={agent === undefined ? '' : stage.agent}
                         onChange={event => setStage(kind, { ...stage, agent: event.target.value, why: '', namedByHuman: true })}
-                        className="h-7 min-w-0 max-w-full rounded-md border bg-background px-1 text-sm">
+                        className="h-7 min-w-0 max-w-full rounded-md border border-input bg-background px-1 text-sm">
                         {agent === undefined && <option value="" disabled>{P.pickAgent}</option>}
                         {agents.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                       </select>

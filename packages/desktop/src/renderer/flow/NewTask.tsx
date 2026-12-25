@@ -3,8 +3,9 @@
  * файлы и диктовка. Черновик у каждого проекта свой и переживает закрытие формы и перезапуск окна. Задачу создаёт
  * вызывающий (`onCreate`): без него кнопки нет.
  */
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { Paperclip } from 'lucide-react';
+import { toast } from 'sonner';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { TaskPriority } from '@parley/core';
@@ -17,6 +18,7 @@ import { AgentChoiceList } from '../board/AgentChoiceList.js';
 import { AttachmentChip } from '../chat/AttachmentChip.js';
 import { addAttachments } from '../chat/attachments.js';
 import { pasteClipboardImage } from '../chat/paste-image.js';
+import { useProvidersStore } from '../store/providers.js';
 import { dragHasFiles, pasteHasOnlyImage } from '../terminal/drop.js';
 import { Button } from '../ui/button.js';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog.js';
@@ -35,8 +37,9 @@ export interface NewTaskRequest {
   who: TaskWhoChoice;
   /** ID агента при `who: 'agent'`. */
   agent?: string;
-  /** Пожелания команде при `who: 'team'`. */
+  /** «It is done when» — кроме `who: 'none'`. */
   criteria?: string[];
+  /** Пожелания команде при `who: 'team'`. */
   wishes?: string;
   priority: TaskPriority;
   dueDate: string | null;
@@ -60,6 +63,9 @@ interface DraftState {
   drafts: Record<string, Draft>;
   /** Последний выбор «кто делает» — общий для проектов. */
   who: TaskWhoChoice;
+  /** Проекты, чья задача сейчас записывается: переживает закрытие формы, но не перезапуск. */
+  sending: Record<string, boolean>;
+  setSending(project: string, sending: boolean): void;
   patch(project: string, next: Partial<Draft>): void;
   clear(project: string): void;
   setWho(who: TaskWhoChoice): void;
@@ -68,6 +74,8 @@ interface DraftState {
 export const useNewTaskDrafts = create<DraftState>()(persist(set => ({
   drafts: {},
   who: 'none',
+  sending: {},
+  setSending: (project, sending) => set(state => ({ sending: { ...state.sending, [project]: sending } })),
   patch: (project, next) => set(state => ({ drafts: { ...state.drafts, [project]: { ...EMPTY_DRAFT, ...state.drafts[project], ...next } } })),
   clear: project => set(state => {
     const drafts = { ...state.drafts };
@@ -75,19 +83,37 @@ export const useNewTaskDrafts = create<DraftState>()(persist(set => ({
     return { drafts };
   }),
   setWho: who => set({ who }),
-}), { name: 'parley.new-task', version: 1 }));
+}), { name: 'parley.new-task', version: 1, partialize: ({ drafts, who }) => ({ drafts, who }) }));
 
-/** Название — первая фраза; полный текст остаётся описанием. */
+export const TASK_TITLE_MAX = 120;
+
+/** Название — первая непустая строка, обрезанная по слову; полный текст остаётся описанием. */
 export function taskTitle(text: string): string {
-  const line = text.trim().split('\n')[0] ?? '';
-  return (/^.*?[.!?…](?=\s|$)/.exec(line)?.[0] ?? line).replace(/\.$/, '').trim();
+  const line = text.split('\n').map(item => item.trim()).find(Boolean) ?? '';
+  if (line.length <= TASK_TITLE_MAX) return line;
+  const space = line.lastIndexOf(' ', TASK_TITLE_MAX);
+  // Без пробела режем по знаку, не разрывая суррогатную пару.
+  return line.slice(0, space > 0 ? space : TASK_TITLE_MAX).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
 }
 
 const lines = (text: string): string[] => text.split('\n').map(line => line.trim()).filter(Boolean);
 
+/** Свёрнутый блок: открытость держит сам, чтобы стёртый текст не схлопывал его под руками. */
+function Fold({ title, hint, filled, children }: { title: string; hint: string; filled: boolean; children: ReactNode }): JSX.Element {
+  const [open, setOpen] = useState(filled);
+  return (
+    <details open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-sm">{title} <span className="text-xs text-muted-foreground">{hint}</span></summary>
+      {children}
+    </details>
+  );
+}
+
 export interface NewTaskProps {
   open: boolean;
   onClose(): void;
+  /** Открыть форму снова: запись не удалась уже после её закрытия. */
+  onReopen(): void;
   bridge: ParleyBridge;
   projectPath: string;
   /** Workspace спрашиваем, только если их несколько. */
@@ -97,7 +123,7 @@ export interface NewTaskProps {
   onCreate?: ((task: NewTaskRequest) => Promise<void>) | undefined;
 }
 
-export function NewTask({ open, onClose, bridge, projectPath, workspaces, teamUnavailable, onCreate }: NewTaskProps): JSX.Element {
+export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspaces, teamUnavailable, onCreate }: NewTaskProps): JSX.Element {
   const N = S.flow.newTask;
   const draft = useNewTaskDrafts(state => state.drafts[projectPath]) ?? EMPTY_DRAFT;
   const chosen = useNewTaskDrafts(state => state.who);
@@ -105,7 +131,8 @@ export function NewTask({ open, onClose, bridge, projectPath, workspaces, teamUn
   const patch = (next: Partial<Draft>): void => useNewTaskDrafts.getState().patch(projectPath, next);
   const current = (): Draft => useNewTaskDrafts.getState().drafts[projectPath] ?? EMPTY_DRAFT;
   const attach = (paths: readonly string[]): void => {
-    if (paths.length > 0) patch({ attachments: addAttachments(current().attachments, paths) });
+    // Пока задача записывается, новые файлы в неё уже не попадут и пропали бы вместе с черновиком.
+    if (paths.length > 0 && useNewTaskDrafts.getState().sending[projectPath] !== true) patch({ attachments: addAttachments(current().attachments, paths) });
   };
 
   const [agents, setAgents] = useState<AgentSummary[]>([]);
@@ -122,36 +149,47 @@ export function NewTask({ open, onClose, bridge, projectPath, workspaces, teamUn
   const dictationId = `new-task:${projectPath}`;
   useTextareaDictation(dictationId, field, text => patch({ text }));
 
-  // Двойное нажатие успевает прийти раньше перерисовки, поэтому сторож — ссылка, а не состояние.
-  const sending = useRef(false);
-  const [busy, setBusy] = useState(false);
+  // Двойное нажатие успевает прийти раньше перерисовки: сторож читает стор напрямую, а не отрисованное значение.
+  const busy = useNewTaskDrafts(state => state.sending[projectPath] === true);
+  const sending = (): boolean => useNewTaskDrafts.getState().sending[projectPath] === true;
   const [failed, setFailed] = useState(false);
+  // Открыта ли форма сейчас — для ответа, который пришёл позже.
+  const shown = useRef(open);
+  shown.current = open;
+  useEffect(() => () => { shown.current = false; }, []);
+  useEffect(() => { if (!open) setFailed(false); }, [open]);
+  // Кто открыл форму: запоминаем при отрисовке, пока поле не забрало фокус себе.
+  const opener = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
+  if (open && !wasOpen.current) opener.current = document.activeElement as HTMLElement | null;
+  wasOpen.current = open;
+  const providers = useProvidersStore(state => state.providers);
   const agent = agents.find(item => item.id === draft.agent);
   const workId = workspaces.find(item => item.id === draft.workId)?.id ?? workspaces[0]?.id ?? null;
   const missing = draft.text.trim() === '' ? N.needsText : who === 'agent' && agent === undefined ? N.needsAgent : null;
 
   const submit = async (): Promise<void> => {
     if (onCreate === undefined || useDictationStore.getState().finishBeforeSend(dictationId)) return;
-    if (missing !== null || sending.current) return;
-    sending.current = true;
-    setBusy(true);
+    if (missing !== null || sending()) return;
+    useNewTaskDrafts.getState().setSending(projectPath, true);
     setFailed(false);
     const sent = current();
     try {
       await onCreate({
         title: taskTitle(sent.text), description: sent.text.trim(), attachments: [...sent.attachments], who,
         ...(who === 'agent' && agent !== undefined ? { agent: agent.id } : {}),
-        ...(who === 'team' ? { criteria: lines(sent.criteria), wishes: sent.wishes.trim() } : {}),
+        ...(who === 'none' ? {} : { criteria: lines(sent.criteria) }),
+        ...(who === 'team' ? { wishes: sent.wishes.trim() } : {}),
         priority: sent.priority, dueDate: sent.dueDate === '' ? null : sent.dueDate, workId,
       });
       useNewTaskDrafts.getState().clear(projectPath);
       onClose();
     } catch (error) {
       console.warn('[parley] new task', decodeIpcError(error).message);
-      setFailed(true);
+      if (shown.current) setFailed(true);
+      else toast.error(N.failed, { action: { label: N.reopen, onClick: onReopen } });
     } finally {
-      sending.current = false;
-      setBusy(false);
+      useNewTaskDrafts.getState().setSending(projectPath, false);
     }
   };
 
@@ -171,6 +209,7 @@ export function NewTask({ open, onClose, bridge, projectPath, workspaces, teamUn
   const onDrop = (event: DragEvent): void => {
     if (!dragHasFiles(event.dataTransfer)) return;
     event.preventDefault();
+    if (sending()) return;
     attach(Array.from(event.dataTransfer.files).map(file => bridge.app.pathForFile(file)).filter(path => path !== ''));
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -179,13 +218,25 @@ export function NewTask({ open, onClose, bridge, projectPath, workspaces, teamUn
     void submit();
   };
 
-  const control = 'h-8 min-w-0 rounded-md border bg-background px-2 text-sm text-foreground';
+  const choose = (value: TaskWhoChoice): void => useNewTaskDrafts.getState().setWho(value);
+  const onWhoKey = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    const allowed = TASK_WHO.filter(value => value !== 'team' || teamUnavailable === undefined);
+    const next = allowed[(allowed.indexOf(who) + step + allowed.length) % allowed.length]!;
+    choose(next);
+    event.currentTarget.querySelector<HTMLElement>(`[data-who="${next}"]`)?.focus();
+  };
+  const vendor = (item: AgentSummary): string | undefined => providers.find(provider => provider.id === item.provider)?.label;
+
+  const control = 'h-8 min-w-0 rounded-md border border-input bg-background px-2 text-sm text-foreground';
   const area = 'min-w-0 resize-y rounded-xl border border-input bg-transparent px-3 py-2 text-sm [overflow-wrap:anywhere] placeholder:text-muted-foreground';
   const caption = 'flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground';
 
   return (
     <Dialog open={open} onOpenChange={next => { if (!next) onClose(); }}>
-      <DialogContent className="max-w-[560px]">
+      <DialogContent className="max-w-[560px]" onCloseAutoFocus={event => { event.preventDefault(); opener.current?.focus(); }}>
         <DialogHeader>
           <DialogTitle>{N.title}</DialogTitle>
           <DialogDescription className="sr-only">{N.placeholder}</DialogDescription>
@@ -197,7 +248,7 @@ export function NewTask({ open, onClose, bridge, projectPath, workspaces, teamUn
               <div className="flex max-h-[124px] flex-wrap items-center gap-2 overflow-y-auto">
                 {draft.attachments.map(path => (
                   <AttachmentChip key={path} path={path} bridge={bridge} size="composer"
-                    onRemove={() => patch({ attachments: draft.attachments.filter(item => item !== path) })} />
+                    onRemove={() => !sending() && patch({ attachments: draft.attachments.filter(item => item !== path) })} />
                 ))}
               </div>
             )}
@@ -214,13 +265,13 @@ export function NewTask({ open, onClose, bridge, projectPath, workspaces, teamUn
             </div>
           </div>
 
-          <div role="radiogroup" aria-label={N.who} className="flex flex-col gap-1.5">
+          <div role="radiogroup" aria-label={N.who} className="flex flex-col gap-1.5" onKeyDown={onWhoKey}>
             <span className="text-xs font-medium text-muted-foreground">{N.who}</span>
             <div className="grid grid-cols-1 gap-2 min-[520px]:grid-cols-3">
               {TASK_WHO.map(value => (
                 <button key={value} type="button" role="radio" aria-checked={who === value} data-who={value}
                   disabled={busy || (value === 'team' && teamUnavailable !== undefined)}
-                  onClick={() => useNewTaskDrafts.getState().setWho(value)}
+                  tabIndex={who === value ? 0 : -1} onClick={() => choose(value)}
                   className={`flex min-w-0 flex-col items-start rounded-2xl border px-3 py-2 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${who === value ? 'border-primary bg-accent' : 'border-border'}`}>
                   <span className="text-sm font-medium">{N.whoName[value]}</span>
                   <span className="text-xs text-muted-foreground">{N.whoHint[value]}</span>
@@ -231,22 +282,20 @@ export function NewTask({ open, onClose, bridge, projectPath, workspaces, teamUn
           </div>
 
           {who === 'agent' && (agents.length > 0
-            ? <AgentChoiceList agents={agents} selected={draft.agent} disabled={busy} onSelect={item => patch({ agent: item.id })} />
+            ? <AgentChoiceList agents={agents} selected={draft.agent} disabled={busy} detail={vendor} onSelect={item => patch({ agent: item.id })} />
             : <p className="m-0 text-xs text-muted-foreground">{N.noAgents}</p>)}
 
+          {who !== 'none' && (
+            <Fold title={N.criteria} hint={who === 'team' ? N.criteriaHint : N.optional} filled={draft.criteria !== ''}>
+              <textarea rows={3} disabled={busy} aria-label={N.criteria} placeholder={N.criteriaPlaceholder} value={draft.criteria}
+                onChange={event => patch({ criteria: event.target.value })} className={`${area} mt-1.5 w-full`} />
+            </Fold>
+          )}
           {who === 'team' && (
-            <>
-              <details open={draft.criteria !== ''}>
-                <summary className="cursor-pointer text-sm">{N.criteria} <span className="text-xs text-muted-foreground">{N.criteriaHint}</span></summary>
-                <textarea rows={3} disabled={busy} aria-label={N.criteria} placeholder={N.criteriaPlaceholder} value={draft.criteria}
-                  onChange={event => patch({ criteria: event.target.value })} className={`${area} mt-1.5 w-full`} />
-              </details>
-              <details open={draft.wishes !== ''}>
-                <summary className="cursor-pointer text-sm">{N.wishes} <span className="text-xs text-muted-foreground">{N.wishesHint}</span></summary>
-                <textarea rows={2} disabled={busy} aria-label={N.wishes} placeholder={N.wishesPlaceholder} value={draft.wishes}
-                  onChange={event => patch({ wishes: event.target.value })} className={`${area} mt-1.5 w-full`} />
-              </details>
-            </>
+            <Fold title={N.wishes} hint={N.wishesHint} filled={draft.wishes !== ''}>
+              <textarea rows={2} disabled={busy} aria-label={N.wishes} placeholder={N.wishesPlaceholder} value={draft.wishes}
+                onChange={event => patch({ wishes: event.target.value })} className={`${area} mt-1.5 w-full`} />
+            </Fold>
           )}
 
           <details>
@@ -275,7 +324,7 @@ export function NewTask({ open, onClose, bridge, projectPath, workspaces, teamUn
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <span className="min-w-0 flex-1 text-xs text-muted-foreground">{missing ?? N.note[who]}</span>
             {onCreate !== undefined && (
-              <Button type="button" size="sm" disabled={busy || missing !== null} data-new-task-create onClick={() => { void submit(); }}>{N.create}</Button>
+              <Button type="button" size="sm" disabled={busy || missing !== null} data-new-task-create onClick={() => { void submit(); }}>{who === 'agent' ? N.createAndStart : N.create}</Button>
             )}
           </div>
         </div>

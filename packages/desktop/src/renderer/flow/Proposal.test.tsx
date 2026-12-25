@@ -49,6 +49,16 @@ describe('предложение', () => {
     expect(screen.queryByRole('checkbox', { name: P.include(P.stage.develop) })).toBeNull();
   });
 
+  it('вернувшийся этап помнит агента; после удаления критерия фокус на поле добавления', () => {
+    render(<Controlled />);
+    const review = screen.getByRole('checkbox', { name: P.include(P.stage.review) });
+    fireEvent.click(review);
+    fireEvent.click(review);
+    expect(seen.mock.lastCall![0].stages[1]).toEqual(proposal.stages[1]);
+    fireEvent.click(screen.getByRole('button', { name: P.remove('Filters stay') }));
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: P.addPlaceholder }));
+  });
+
   it('виден режим разрешений; неизвестный агент и конфликт двух окон не дают начать', () => {
     render(<Controlled proposal={{ ...proposal, stages: [{ stage: 'develop', agent: 'gone', spares: [], why: '', namedByHuman: false }] }} />);
     expect(screen.getByText(P.needsAgent)).toBeTruthy();

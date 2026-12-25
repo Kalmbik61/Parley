@@ -1,11 +1,14 @@
 /** Форма новой задачи (6.2д, 7.6а). */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { TooltipProvider } from '../ui/tooltip.js';
-import { NewTask, taskTitle, useNewTaskDrafts, type NewTaskProps } from './NewTask.js';
+import { NewTask, TASK_TITLE_MAX, taskTitle, useNewTaskDrafts, type NewTaskProps } from './NewTask.js';
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
 const N = S.flow.newTask;
 const agent: AgentSummary = { stem: 'developer', id: 'parley:developer', name: 'Developer', description: '', tools: [], hash: 'h', mode: 'session', color: 'clay' };
@@ -16,7 +19,7 @@ const bridge = () => {
   return fake;
 };
 const show = (patch: Partial<NewTaskProps> = {}) => {
-  const props: NewTaskProps = { open: true, onClose: vi.fn(), bridge: bridge(), projectPath: '/p', workspaces: [{ id: 'w-1', title: 'One' }], onCreate: vi.fn(async () => {}), ...patch };
+  const props: NewTaskProps = { open: true, onClose: vi.fn(), onReopen: vi.fn(), bridge: bridge(), projectPath: '/p', workspaces: [{ id: 'w-1', title: 'One' }], onCreate: vi.fn(async () => {}), ...patch };
   const view = render(<NewTask {...props} />, { wrapper: TooltipProvider });
   return { ...view, props };
 };
@@ -25,13 +28,14 @@ const type = (value: string): void => { fireEvent.change(field(), { target: { va
 const createButton = (): HTMLButtonElement => screen.getByRole('button', { name: N.create }) as HTMLButtonElement;
 const who = (value: string): HTMLButtonElement => document.querySelector(`[data-who="${value}"]`)!;
 
-beforeEach(() => { useNewTaskDrafts.setState({ drafts: {}, who: 'none' }); localStorage.clear(); });
+beforeEach(() => { useNewTaskDrafts.setState({ drafts: {}, who: 'none', sending: {} }); localStorage.clear(); });
 afterEach(cleanup);
 
-it('название — первая фраза или строка', () => {
-  expect(taskTitle('Keep the filters. And the dates too.')).toBe('Keep the filters');
-  expect(taskTitle('Why are v1.2 filters lost?\nDetails')).toBe('Why are v1.2 filters lost?');
-  expect(taskTitle('  one line  ')).toBe('one line');
+it('название — первая непустая строка, по словам не длиннее 120 знаков; по точкам не режем', () => {
+  expect(taskTitle('\n  Обновить п. 5 договора и т. д.  \nDetails')).toBe('Обновить п. 5 договора и т. д.');
+  expect(taskTitle(`${'word '.repeat(30)}end`)).toBe('word '.repeat(24).trim());
+  expect(taskTitle('x'.repeat(5000))).toHaveLength(TASK_TITLE_MAX);
+  expect(taskTitle(`${'x'.repeat(119)}😀`)).toBe('x'.repeat(119));
 });
 
 describe('форма', () => {
@@ -45,7 +49,7 @@ describe('форма', () => {
     fireEvent.keyDown(field(), { key: 'Enter' });
     await waitFor(() => expect(props.onClose).toHaveBeenCalled());
     expect(props.onCreate).toHaveBeenCalledWith({
-      title: 'Keep the filters', description: 'Keep the filters. Dates too.', attachments: [], who: 'none', priority: 'none', dueDate: null, workId: 'w-1',
+      title: 'Keep the filters. Dates too.', description: 'Keep the filters. Dates too.', attachments: [], who: 'none', priority: 'none', dueDate: null, workId: 'w-1',
     });
     expect(useNewTaskDrafts.getState().drafts['/p']).toBeUndefined();
   });
@@ -90,13 +94,54 @@ describe('форма', () => {
     expect(who('none').getAttribute('aria-checked')).toBe('true');
   });
 
+  it('пока задача записывается, файлы не принимаются, и после переоткрытия вторую не создать', async () => {
+    let release = (): void => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const onCreate = vi.fn(async () => { await gate; throw new Error('no'); });
+    const fake = bridge();
+    fake.app.pathForFile = () => '/tmp/late.txt';
+    const first = show({ onCreate, bridge: fake });
+    type('Slow');
+    fireEvent.click(createButton());
+    fireEvent.drop(document.querySelector('[data-new-task-box]')!, { dataTransfer: { types: ['Files'], files: [new File([], 'late.txt')] } });
+    expect(useNewTaskDrafts.getState().drafts['/p']?.attachments).toEqual([]);
+    first.unmount();
+    const again = show({ onCreate });
+    expect(createButton().disabled).toBe(true);
+    again.unmount();
+    await act(async () => { release(); });
+    expect(onCreate).toHaveBeenCalledTimes(1);
+    expect(first.props.onReopen).not.toHaveBeenCalled();
+    const [message, options] = vi.mocked(toast.error).mock.lastCall as [string, { action: { onClick(): void } }];
+    expect(message).toBe(N.failed);
+    options.action.onClick();
+    expect(first.props.onReopen).toHaveBeenCalledTimes(1);
+  });
+
+  it('стрелки меняют выбор; стёртые критерии не схлопывают блок; фокус возвращается открывшему', () => {
+    useNewTaskDrafts.setState({ who: 'team', drafts: { '/p': { text: '', attachments: [], agent: '', criteria: 'a', wishes: '', priority: 'none', dueDate: '', workId: '' } } });
+    const opener = document.body.appendChild(document.createElement('button'));
+    opener.focus();
+    const view = show();
+    const criteria = screen.getByRole('textbox', { name: N.criteria });
+    fireEvent.change(criteria, { target: { value: '' } });
+    expect(criteria.closest('details')?.open).toBe(true);
+    fireEvent.keyDown(who('team'), { key: 'ArrowRight' });
+    expect(who('none').getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(who('none'));
+    expect(who('team').tabIndex).toBe(-1);
+    view.rerender(<NewTask {...view.props} open={false} />);
+    return waitFor(() => expect(document.activeElement).toBe(opener)).finally(() => opener.remove());
+  });
+
   it('одному агенту нужен агент', async () => {
     const { props } = show();
     type('Do it');
     fireEvent.click(who('agent'));
-    expect(createButton().disabled).toBe(true);
+    expect((screen.getByRole('button', { name: N.createAndStart }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(await screen.findByRole('button', { name: /Developer/ }));
-    fireEvent.click(createButton());
+    expect(screen.getByRole('textbox', { name: N.criteria })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: N.createAndStart }));
     await waitFor(() => expect(props.onCreate).toHaveBeenCalledWith(expect.objectContaining({ who: 'agent', agent: 'parley:developer' })));
   });
 
