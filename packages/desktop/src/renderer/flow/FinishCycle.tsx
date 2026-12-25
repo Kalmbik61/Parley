@@ -91,7 +91,7 @@ export function FinishCycle({ cycle, next, today, working, onFinish, onClose }: 
             <>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-muted-foreground">{F.all}</span>
-                <Button type="button" size="sm" variant="outline" onClick={() => choose(open, 'next')}>{target}</Button>
+                <Button type="button" size="sm" variant="outline" className="font-sans" onClick={() => choose(open, 'next')}>{target}</Button>
                 <Button type="button" size="sm" variant="outline" onClick={() => choose(open, 'none')}>{F.noCycle}</Button>
               </div>
               <ul className="m-0 list-none p-0">
@@ -137,7 +137,7 @@ export function FinishCycle({ cycle, next, today, working, onFinish, onClose }: 
         <DialogFooter className="items-center gap-2">
           <span className="flex-1 text-xs text-muted-foreground">{F.note}</span>
           <Button type="button" variant="outline" onClick={onClose}>{S.board.cancel}</Button>
-          <Button type="button" disabled={busy || left > 0} data-finish onClick={() => { void finish(); }}>{left > 0 ? F.left(left) : F.confirm}</Button>
+          <Button type="button" disabled={busy || left > 0} className={left > 0 ? 'font-sans' : undefined} data-finish onClick={() => { void finish(); }}>{left > 0 ? F.left(left) : F.confirm}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
