@@ -71,6 +71,21 @@ describe('tasks wire boundary', () => {
     expect(taskMethodSchemas['tasks.undoBulk'].safeParse({ ...undo, moveCommandId: 'c-2' }).success).toBe(false);
   });
 
+  it('saves a view whole and takes a column limit only with the one the human saw', () => {
+    const settings = { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true }, filters: { priorities: ['high'], labelIds: [], who: null, query: '' } };
+    const create = { projectId: 'p-1', commandId: 'c-1', name: 'Urgent', settings };
+    expect(taskMethodSchemas['tasks.view.create'].parse(create)).toEqual(create);
+    for (const bad of [{ name: ' ' }, { name: 'a\nb' }, { settings: { ...settings, layout: 'wall' } }, { settings: { ...settings, extra: 1 } }, { settings: { ...settings, fields: { priority: 'yes' } } }]) {
+      expect(taskMethodSchemas['tasks.view.create'].safeParse({ ...create, ...bad }).success, JSON.stringify(bad)).toBe(false);
+    }
+    const update = { projectId: 'p-1', commandId: 'c-1', viewId: 'v-1', version: 1 };
+    expect(taskMethodSchemas['tasks.view.update'].safeParse(update).success).toBe(false);
+    expect(taskMethodSchemas['tasks.view.update'].safeParse({ ...update, name: 'New' }).success).toBe(true);
+    const limit = { projectId: 'p-1', commandId: 'c-1', column: 'review', limit: 3, previous: null };
+    const ok = (extra: object) => taskMethodSchemas['tasks.column.limit'].safeParse({ ...limit, ...extra }).success;
+    expect([ok({}), ok({ limit: null, previous: 3 }), ok({ limit: 0 }), ok({ limit: 1.5 }), ok({ previous: undefined }), ok({ column: 'inbox' })]).toEqual([true, true, false, false, false, false]);
+  });
+
   it('takes a return note only together with its consequence', () => {
     const move = { ...change, toColumn: 'in-progress', orderVersion: 0 };
     const ok = (extra: object) => taskMethodSchemas['tasks.move'].safeParse({ ...move, ...extra }).success;

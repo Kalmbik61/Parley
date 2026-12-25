@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from
 import type { Server } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FLOW_TASKS_FEATURE, METHODS, taskBulkResult, taskGetResult, taskHistoryResult, taskListResult } from '@parley/protocol';
+import { FLOW_TASKS_FEATURE, METHODS, taskBulkResult, taskGetResult, taskHistoryResult, taskListResult, taskViewsResult } from '@parley/protocol';
 import type { TaskMethodResults } from '@parley/protocol';
 import { addBacklogItem, addSession, attachedFiles, closeWorkDb, createWork, moveTask, moveTasks, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, undoTaskMove, undoTaskMoves, updateMap, withSharedProjectLock, workDb } from '@parley/core';
 import { connectRaw, hello, waitConnected } from '../../test/helpers.js';
@@ -235,6 +235,23 @@ describe('методы', () => {
     expect(await columns()).toEqual([['Two', 'backlog', 'high'], ['One', 'backlog', 'high']]);
   });
 
+  it('вид и лимит одного окна видны другому вместе с событием; чужая правка вида — конфликт', async () => {
+    const [one, two] = [await window(), await window()];
+    const id = await stored();
+    const settings = { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true }, filters: { priorities: ['high'], labelIds: [], who: null, query: '' } } as const;
+    await two.call('tasks.subscribe', { projectId: id });
+    const made = taskViewsResult.parse(await one.call('tasks.view.create', { ...command(id), name: 'Urgent', settings }));
+    const limited = await one.call('tasks.column.limit', { ...command(id), column: 'review', limit: 3, previous: null });
+    await vi.waitFor(() => expect(two.events).toContainEqual({ event: 'tasks.changed', data: { projectId: id, seq: limited.seq } }));
+    const seen = await two.call('tasks.views', { projectId: id });
+    expect(taskViewsResult.parse(seen)).toEqual(limited);
+    expect(seen).toMatchObject({ views: [{ name: 'Urgent', version: 1, settings }], limits: { backlog: null, 'in-progress': null, review: 3, done: null } });
+    const change = { viewId: made.views[0]!.id, version: 1 };
+    await two.call('tasks.view.update', { ...command(id), ...change, name: 'Mine' });
+    expect((await one.send('tasks.view.remove', { ...command(id), ...change })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict' } });
+    expect((await two.call('tasks.view.remove', { ...command(id), ...change, version: 2 })).views).toEqual([]);
+  });
+
   it('страницы списка читаются на одной позиции журнала; изменение между ними требует нового чтения', async () => {
     const { call, send } = await window();
     const id = await stored();
@@ -279,9 +296,12 @@ it('ни один записывающий метод задач не прохо
     'tasks.transfer': { ...change, toProjectId: otherId }, 'tasks.move': { ...change, toColumn: 'done', orderVersion: 0 },
     'tasks.undoMove': { projectId: id, moveCommandId: 'move-1' }, 'tasks.undoBulk': { projectId: id, moveCommandId: 'move-1' },
     'tasks.bulk': { projectId: id, tasks: [{ taskId: task.id, version: 1 }], patch: { priority: 'high' } },
+    'tasks.view.create': { projectId: id, name: 'Late', settings: { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true }, filters: { priorities: ['high'], labelIds: [], who: null, query: '' } } },
+    'tasks.view.update': { projectId: id, viewId: 'x', version: 1, name: 'Late' }, 'tasks.view.remove': { projectId: id, viewId: 'x', version: 1 },
+    'tasks.column.limit': { projectId: id, column: 'done', limit: 1, previous: null },
     'tasks.transition.check': { projectPath: project, to: 'files' }, 'tasks.transition.run': { projectId: id, checkId: 'x' },
   };
-  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get'];
+  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.views'];
   const writers = Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !reads.includes(name));
   // Появился новый пишущий метод — здесь нужен его ввод.
   expect(writers.sort()).toEqual(Object.keys(params).sort());

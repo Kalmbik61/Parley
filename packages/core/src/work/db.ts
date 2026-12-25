@@ -576,6 +576,15 @@ CREATE TABLE IF NOT EXISTS task_outbox (
   PRIMARY KEY (project_id, effect_key));
 `;
 
+/** Сохранённые виды доски (доска, Х10); лимит колонки лежит рядом с версией её порядка. */
+const TASK_VIEW_COLUMNS = [['task_columns', 'soft_limit', 'INTEGER']] as const;
+const SCHEMA_TASK_VIEWS = `
+CREATE TABLE IF NOT EXISTS task_views (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id), name TEXT NOT NULL, position INTEGER NOT NULL,
+  settings_json TEXT NOT NULL, version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS task_views_project ON task_views (project_id, position);
+`;
+
 /**
  * Назначения задач (спецификация 2026-12-25, §4). Строка без `released_at` — единственный владелец карточки, в том числе
  * в очереди: второго не пускает частичный уникальный индекс. `generation` растёт с каждым назначением задачи и отличает
@@ -890,6 +899,11 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   { version: 36, up: (db) => {
     addColumns(db, FLOW_COLUMNS);
     db.exec(SCHEMA_FLOW);
+  } },
+  // 39: сохранённые виды доски и мягкий лимит колонки (доска, Х10).
+  { version: 39, up: (db) => {
+    addColumns(db, TASK_VIEW_COLUMNS);
+    db.exec(SCHEMA_TASK_VIEWS);
   } },
 ];
 

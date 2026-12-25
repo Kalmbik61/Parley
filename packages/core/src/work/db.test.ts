@@ -74,7 +74,7 @@ describe('workDb', () => {
 
   it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(36);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(39);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -1129,6 +1129,21 @@ it('шаги 33–35 с версии 31 и 32: таблицы задач сов�
       } finally { db.close(); }
     }
   } finally { fresh.close(); }
+});
+
+it('шаг 39 с версии 36: версии порядка целы, лимитов и видов нет; повтор шага безопасен', () => {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  try {
+    runMigrations(db, MIGRATIONS.filter((step) => step.version <= 36));
+    db.exec(`INSERT INTO task_projects(id,path,created_at,journal_seq) VALUES('p-1','/synthetic','',4);
+      INSERT INTO task_columns(project_id,board_column,order_version) VALUES('p-1','done',7);`);
+    runMigrations(db);
+    db.exec('PRAGMA user_version = 38');
+    runMigrations(db);
+    expect(db.prepare('SELECT * FROM task_columns').all()).toEqual([{ project_id: 'p-1', board_column: 'done', order_version: 7, soft_limit: null }]);
+    expect(db.prepare('SELECT * FROM task_views').all()).toEqual([]);
+  } finally { db.close(); }
 });
 
 describe('флоу (шаг 36)', () => {

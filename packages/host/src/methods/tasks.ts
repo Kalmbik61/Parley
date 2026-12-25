@@ -1,8 +1,8 @@
 /** Методы задач в базе (спецификация 2026-12-25, §8). Автора, поколение и право записи решает хост, а не запрос. */
 import path from 'node:path';
 import {
-  SharedStateError, TASK_HUMAN, TaskStoreError, createTask, isTaskCommandDone, openTaskProject, readSubmittedAt, readTask, readTaskEvents, readTaskList, readTaskMoveStates, readTaskProject,
-  readTransaction, removeTask, transferTask, updateTask, updateTasks, withAttachments, workDb,
+  SharedStateError, TASK_HUMAN, TaskStoreError, createTask, createTaskView, isTaskCommandDone, openTaskProject, readSubmittedAt, readTask, readTaskEvents, readTaskList, readTaskMoveStates, readTaskProject, readTaskViews,
+  readTransaction, removeTask, removeTaskView, setColumnLimit, transferTask, updateTask, updateTaskView, updateTasks, withAttachments, workDb,
 } from '@parley/core';
 import type { NewTaskParts, TaskBulkResult, TaskCommand, TaskMoveSummary, TaskResult } from '@parley/core';
 import type { ErrorCode, TaskErrorCode, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
@@ -159,6 +159,16 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
       if (!dispatcher) throw new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
       return bulk(await dispatcher.undoMoves(command({ projectId, commandId }), moveCommandId));
     },
+    'tasks.views': async ({ projectId }) => readTransaction(workDb(), () => {
+      const { seq } = storedProject(projectId);
+      return { projectId, seq, ...readTaskViews(workDb(), projectId) };
+    }),
+    'tasks.view.create': async ({ projectId, commandId, name, settings }) => createTaskView(workDb(), command({ projectId, commandId }), { name, settings }),
+    'tasks.view.update': async ({ projectId, commandId, viewId, version, name, settings }) =>
+      updateTaskView(workDb(), command({ projectId, commandId }), { viewId, version }, { name, settings }),
+    'tasks.view.remove': async ({ projectId, commandId, viewId, version }) => removeTaskView(workDb(), command({ projectId, commandId }), { viewId, version }),
+    'tasks.column.limit': async ({ projectId, commandId, column, limit, previous }) =>
+      setColumnLimit(workDb(), command({ projectId, commandId }), column, { limit, previous }),
     'tasks.transfer': async ({ projectId, commandId, taskId, version, toProjectId }) => card(await transferTask(workDb(), command({ projectId, commandId }),
       { taskId, version }, { projectId: toProjectId, generation: readTaskProject(workDb(), toProjectId).generation })),
   };

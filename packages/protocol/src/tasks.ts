@@ -4,7 +4,7 @@
  * В `METHODS` каждый попадает вместе с обработчиком: `hello` объявляет все имена оттуда.
  */
 import { z } from 'zod';
-import type { Task, TaskCloseKind, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode } from '@parley/core';
+import type { Task, TaskCloseKind, TaskColumnLimits, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode, TaskView } from '@parley/core';
 import { backlogState } from './backlog.js';
 
 /**
@@ -83,6 +83,24 @@ export const taskHistoryResult = z.strictObject({ projectId: id, events: z.array
 /** Карточек целиком здесь нет: окно узнаёт о них из `tasks.changed`, как о любой чужой правке. */
 export const taskBulkResult = z.strictObject({ projectId: id, seq, tasks: z.array(z.strictObject({ id, version })).max(200) });
 export const taskRemoveResult = z.strictObject({ projectId: id, seq });
+const viewName = z.string().min(1).max(64).refine(value => value.trim() !== '' && !/[\r\n\0]/.test(value));
+/**
+ * Что помнит сохранённый вид. `fields` — состав карточки, поле → показывать ли: новое поле схему не меняет, неизвестное окно
+ * пропускает. `labelIds` может назвать удалённую метку: такой фильтр окно показывает недоступным.
+ */
+export const taskViewSettings = z.strictObject({
+  layout: z.enum(['board', 'table']), rows: z.enum(['none', 'priority']), sort: z.enum(['manual', 'priority', 'due']),
+  fields: z.record(z.string().min(1).max(64), z.boolean()).refine(value => Object.keys(value).length <= 64),
+  filters: z.strictObject({
+    priorities: z.array(taskPriority).max(5), labelIds: z.array(id).max(64), who: z.string().min(1).max(512).nullable(), query: z.string().max(1024),
+  }),
+});
+export const taskView = z.strictObject({ id, name: z.string().max(256), version, settings: taskViewSettings });
+/** Мягкий лимит: переносу не мешает, окно только предупреждает. null — лимита нет. */
+export const taskColumnLimit = z.int().min(1).max(9999).nullable();
+export const taskColumnLimits = z.strictObject({ backlog: taskColumnLimit, 'in-progress': taskColumnLimit, review: taskColumnLimit, done: taskColumnLimit });
+/** Виды в порядке создания и лимиты всех колонок: так отвечают и чтение, и каждая правка. */
+export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.array(taskView).max(100), limits: taskColumnLimits });
 export const tasksChanged = z.strictObject({ projectId: id, seq });
 
 const dueDate = z.iso.date();
@@ -156,6 +174,14 @@ export const taskMethodSchemas = {
     && (value.move !== undefined || value.tasks.every(task => task.run === undefined && task.requires === undefined))),
   /** Отмена переноса `tasks.bulk` по его ключу: возвращаются все карточки или никто. Условия — как у `tasks.undoMove`. */
   'tasks.undoBulk': z.strictObject({ ...command, moveCommandId: id }).refine(value => value.moveCommandId !== value.commandId),
+  /** Сохранённые виды и лимиты колонок. О чужой правке говорит `tasks.changed`, как и о карточках. */
+  'tasks.views': z.strictObject({ projectId: id }),
+  'tasks.view.create': z.strictObject({ ...command, name: viewName, settings: taskViewSettings }),
+  'tasks.view.update': z.strictObject({ ...command, viewId: id, version, name: viewName.optional(), settings: taskViewSettings.optional() })
+    .refine(value => value.name !== undefined || value.settings !== undefined),
+  'tasks.view.remove': z.strictObject({ ...command, viewId: id, version }),
+  /** `previous` — лимит, который показан человеку: его успели сменить — `task-conflict`. */
+  'tasks.column.limit': z.strictObject({ ...command, column: backlogState, limit: taskColumnLimit, previous: taskColumnLimit }),
 };
 export type TaskMethodName = keyof typeof taskMethodSchemas;
 export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
@@ -172,6 +198,11 @@ export interface TaskMethodResults {
   'tasks.undoMove': z.infer<typeof taskGetResult>;
   'tasks.bulk': z.infer<typeof taskBulkResult>;
   'tasks.undoBulk': z.infer<typeof taskBulkResult>;
+  'tasks.views': z.infer<typeof taskViewsResult>;
+  'tasks.view.create': z.infer<typeof taskViewsResult>;
+  'tasks.view.update': z.infer<typeof taskViewsResult>;
+  'tasks.view.remove': z.infer<typeof taskViewsResult>;
+  'tasks.column.limit': z.infer<typeof taskViewsResult>;
   /** Задача в целевом проекте. */
   'tasks.transfer': z.infer<typeof taskGetResult>;
 }
@@ -187,5 +218,7 @@ export const taskTypesMatchCore: [
   Equal<Exclude<TaskErrorCode, 'task-cursor-stale'>, TaskStoreErrorCode>,
   Equal<z.infer<typeof taskMoveRequirement>, TaskMoveRequirement>,
   Equal<z.infer<typeof taskCard>['execution'], TaskMoveSummary>,
-] = [true, true, true, true, true, true, true];
+  Equal<z.infer<typeof taskView>, TaskView>,
+  Equal<z.infer<typeof taskColumnLimits>, TaskColumnLimits>,
+] = [true, true, true, true, true, true, true, true, true];
 export const taskCardMatchesCore = (card: z.infer<typeof taskCard>): Task => card;
