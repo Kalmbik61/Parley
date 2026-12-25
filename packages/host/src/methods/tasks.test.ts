@@ -1,11 +1,11 @@
 /** Методы задач через настоящий сокет: два окна, прежнее окно без признака и телефон. Проект и база — во временной папке. */
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FLOW_TASKS_FEATURE, METHODS, taskGetResult, taskHistoryResult, taskListResult } from '@parley/protocol';
 import type { TaskMethodResults } from '@parley/protocol';
-import { addBacklogItem, addSession, closeWorkDb, createWork, moveTask, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, undoTaskMove, updateMap, withSharedProjectLock, workDb } from '@parley/core';
+import { addBacklogItem, addSession, attachedFiles, closeWorkDb, createWork, moveTask, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, undoTaskMove, updateMap, withSharedProjectLock, workDb } from '@parley/core';
 import { connectRaw, hello, waitConnected } from '../../test/helpers.js';
 import type { RawMessage, TestClient } from '../../test/helpers.js';
 import { createBacklogService } from '../backlog/backlog-service.js';
@@ -32,6 +32,7 @@ const cardChanged = vi.fn();
 const dispatcher: NonNullable<Parameters<typeof createTaskHandlers>[1]> = { cardChanged,
   moveTask: ({ projectId, commandId, generation, taskId, version, ...move }) =>
     moveTask(workDb(), { projectId, commandId, generation, actor: 'human' }, { taskId, version }, move, { rule: false }),
+  createTask: async () => { throw new Error('created with an agent'); },
   undoMove: ({ moveCommandId, ...command }) => undoTaskMove(workDb(), { ...command, actor: 'human' }, moveCommandId, () => false) };
 const clients: TestClient[] = [];
 
@@ -166,6 +167,33 @@ describe('методы', () => {
     expect(taskGetResult.parse(moved).task).toMatchObject({ column: 'backlog', execution: { owner: null } });
     expect(await call('tasks.move', confirmed)).toEqual(moved);
     expect(readTaskByNumber(workDb(), id, 'b-001')!.version).toBe(moved.task.version);
+  });
+
+  it('файлы копируются до записи, агент проверяется раньше файлов; отказ не оставляет ни задачи, ни копий', async () => {
+    const { call, send } = await window();
+    const id = await stored();
+    const file = path.join(root, 'note.txt');
+    await writeFile(file, 'text');
+    const create = { ...command(id), title: 'Card', description: 'Look', attachments: [file] };
+    const created = await call('tasks.create', create);
+    const [copy] = attachedFiles(created.task.description);
+    expect(copy).toBe(path.join(root, 'home', 'task-files', created.task.id, 'note.txt'));
+    await rm(file);
+    expect(await call('tasks.create', create)).toEqual(created);
+
+    const agent = { role: 'parley:reviewer', provider: 'claude', model: null, workId: 'w-9999', workProjectPath: project, worktree: false };
+    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [file] })).error).toMatchObject({ code: 'bad_request', message: expect.stringContaining('note.txt') });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: ['note.txt'] })).error).toMatchObject({ data: { code: 'task-invalid' } });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [copy], agent })).error).toMatchObject({ code: 'not_found' });
+    // Предел описания — вместе с дописанными путями; отказ диспетчера приходит уже после копирования.
+    expect((await send('tasks.create', { ...command(id), title: 'Late', description: 'x'.repeat(65_536), attachments: [copy] })).error).toMatchObject({ data: { code: 'task-invalid' } });
+    const { work } = await createWork(project, { title: 'Work' });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [copy], agent: { ...agent, workId: work.id } })).error).toMatchObject({ code: 'internal' });
+    const other = path.join(root, 'other');
+    await mkdir(other);
+    expect((await send('tasks.create', { ...command(id), title: 'Late', agent: { ...agent, workProjectPath: other } })).error).toMatchObject({ code: 'bad_request' });
+    expect((await call('tasks.list', { projectPath: project })).tasks).toHaveLength(1);
+    expect(await readdir(path.join(root, 'home', 'task-files'))).toEqual([created.task.id]);
   });
 
   it('отмена переноса по ключу его команды возвращает карточку целиком; повтор — прежний ответ, чужой ключ — конфликт', async () => {

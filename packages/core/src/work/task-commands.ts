@@ -133,6 +133,10 @@ export function applyTaskCommand<T>(db: DatabaseSync, command: TaskCommand, inpu
   return result;
 }
 
+/** Команда уже выполнена: повтор вернёт прежний ответ и ничего не изменит. */
+export const isTaskCommandDone = (db: DatabaseSync, { projectId, actor, commandId }: TaskCommand): boolean =>
+  sql(db, 'SELECT 1 FROM task_commands WHERE project_id = ? AND caller = ? AND command_id = ?').get(projectId, actor, commandId) !== undefined;
+
 /** Карточками напрямую управляет только человек; у агентов свои команды: предложить, взять, сдать. */
 function requireHuman(command: TaskCommand): void {
   if (command.actor !== TASK_HUMAN) throw new TaskStoreError('task-forbidden');
@@ -181,9 +185,9 @@ function topPosition(db: DatabaseSync, projectId: string, column: TaskColumn, ta
   return placeTask(slots, taskId, undefined, slots[0]?.id)!.position;
 }
 
-export function addTask(db: DatabaseSync, tx: TaskCommandTx, fields: Defined<TaskFields> & { author?: string }, data?: Record<string, unknown>): TaskResult {
+export function addTask(db: DatabaseSync, tx: TaskCommandTx, fields: Defined<TaskFields> & { author?: string }, data?: Record<string, unknown>, newId?: string): TaskResult {
   const projectId = tx.project.id;
-  const { id, number } = allocateTaskNumber(db, projectId);
+  const { id, number } = allocateTaskNumber(db, projectId, newId);
   const task = newTask({ ...fields, id, number, projectId, position: topPosition(db, projectId, 'backlog', id), now: tx.at });
   saveTask(db, task);
   bumpColumnOrder(db, projectId, task.column);
@@ -191,12 +195,18 @@ export function addTask(db: DatabaseSync, tx: TaskCommandTx, fields: Defined<Tas
   return { projectId, seq, task };
 }
 
+/** Что создаётся вместе с задачей: `input` входит в отпечаток команды, `also` выполняется в её транзакции. */
+export interface NewTaskParts { id?: string; input?: object; also?(tx: TaskCommandTx, task: Task): void }
 /** Создаёт человек или хост: карточку запуска по расписанию никто не нажимал. */
-export async function createTask(db: DatabaseSync, command: TaskCommand, fields: TaskFields): Promise<TaskResult> {
+export async function createTask(db: DatabaseSync, command: TaskCommand, fields: TaskFields, { id, input: parts, also }: NewTaskParts = {}): Promise<TaskResult> {
   requireHost(command);
   const input = checkedFields(fields);
   if (input.title === undefined) throw invalid();
-  return runTaskCommand(db, command, { op: 'create', ...input }, (tx) => addTask(db, tx, input));
+  return runTaskCommand(db, command, { op: 'create', ...input, ...parts }, (tx) => {
+    const result = addTask(db, tx, input, undefined, id);
+    also?.(tx, result.task);
+    return result;
+  });
 }
 
 export async function updateTask(db: DatabaseSync, command: TaskCommand, change: TaskChange, patch: TaskPatch): Promise<TaskResult> {
@@ -690,8 +700,7 @@ export function previewTaskMove(db: DatabaseSync, command: TaskCommand, change: 
   { stop: TaskRun | null } | null {
   requireHuman(command);
   return readTransaction(db, () => {
-    const done = sql(db, 'SELECT 1 FROM task_commands WHERE project_id = ? AND caller = ? AND command_id = ?').get(command.projectId, command.actor, command.commandId);
-    if (done) return null;
+    if (isTaskCommandDone(db, command)) return null;
     const project = readTaskProject(db, command.projectId);
     requireWritable(project, command.generation);
     const { task, run, decision } = planMove(db, project, change, move, context);

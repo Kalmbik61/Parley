@@ -88,7 +88,17 @@ export const taskMethodSchemas = {
   'tasks.history': z.strictObject({ projectId: id, taskId: id.optional(), after: seq.optional() }),
   'tasks.subscribe': z.strictObject({ projectId: id }),
   'tasks.unsubscribe': z.strictObject({ projectId: id }),
-  'tasks.create': z.strictObject({ ...command, title, ...editable }),
+  /**
+   * `attachments` — абсолютные пути: хост копирует файлы в папку задачи и дописывает к описанию упоминания `@"путь копии"`.
+   * `agent` — задача сразу достаётся агенту, старт без отсчёта. Отказ в любом из них — задачи нет.
+   */
+  'tasks.create': z.strictObject({
+    ...command, title, ...editable, attachments: z.array(projectPath.refine(value => !value.includes('\0'))).min(1).max(16).optional(),
+    agent: z.strictObject({
+      role: z.string().min(1).max(256), provider: z.string().min(1).max(128), model: z.string().min(1).max(512).nullable(),
+      workId, workProjectPath: projectPath, worktree: z.boolean(),
+    }).optional(),
+  }),
   'tasks.update': z.strictObject({
     ...change, patch: z.strictObject({ title: title.optional(), ...editable }).refine(value => Object.keys(value).length !== 0),
   }),

@@ -27,6 +27,14 @@ describe('tasks wire boundary', () => {
     expect(taskMethodSchemas['tasks.create'].safeParse({ ...create, dueDate: '31.12.2026' }).success).toBe(false);
   });
 
+  it('creates a task with files and an agent in one request', () => {
+    const agent = { role: 'parley:developer', provider: 'claude', model: null, workId: 'w-0001', workProjectPath: '/p', worktree: true };
+    const create = { projectId: 'p-1', commandId: 'c-1', title: 'Title', attachments: ['/a.png'], agent };
+    const ok = (extra: object) => taskMethodSchemas['tasks.create'].safeParse({ ...create, ...extra }).success;
+    expect(taskMethodSchemas['tasks.create'].parse(create)).toEqual(create);
+    for (const bad of [{ attachments: [] }, { attachments: Array(17).fill('/a') }, { attachments: ['/a\0'] }, { agent: { ...agent, model: undefined } }, { agent: { ...agent, target: {} } }]) expect(ok(bad)).toBe(false);
+  });
+
   it('requires a command id and versions for changes', () => {
     const move = { ...change, toColumn: 'review', orderVersion: 0 };
     expect(taskMethodSchemas['tasks.move'].parse(move)).toEqual(move);

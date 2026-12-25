@@ -12,9 +12,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, DEFAULT_RESOURCE_LIMITS, WorkNotFoundError, addRoom, addSession, appendTaskEvent, archiveRoom, closeWorkDb, createTask,
-  createWork, isRoomArchived, moveTask, openTaskProject, readLastRun, readLetters, readMap, readOpenRun, readTaskList, readTaskMoveStates, releaseTask, setResult, takeTask,
-  transitionSession, updateMap, workDb, workPaths,
+  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, DEFAULT_RESOURCE_LIMITS, WorkNotFoundError, addRoom, addSession, appendTaskEvent, archiveRoom, attachedFiles, closeWorkDb, createTask,
+  createWork, isRoomArchived, moveTask, openTaskProject, readLastRun, readLetters, readMap, readOpenRun, readTaskList, readTaskMoveStates, releaseTask, setResult, takeTask, taskFilesDir,
+  transitionSession, updateMap, withAttachments, workDb, workPaths,
 } from '@parley/core';
 import type { DispatchRow, ParsedAgent, Task, TaskColumn, TaskCommand, TaskMove, WorkMap } from '@parley/core';
 import { readProjectCards, returnTakenCard, takeCard } from '../backlog/take-card.js';
@@ -358,6 +358,70 @@ describe('правило Review', () => {
     expect(w.store.get(row!.id)).toMatchObject({ state: 'cancelled', reason: 'card-gone' });
     expect(host.sessions.create).not.toHaveBeenCalled();
     expect(w.run()).toMatchObject({ generation: 2, state: 'working' });
+  });
+});
+
+describe('новая задача сразу с агентом', () => {
+  const agentOf = (w: World) => ({ role: ROLE, provider: 'claude', model: 'model-1', workId: w.workId, workProjectPath: w.projectPath, worktree: false });
+
+  it('задача, резерв и запись появляются вместе и стартуют без отсчёта; повтор команды второго запуска не даёт', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const seen: string[] = [];
+    host.dispatcher.onChanged((_path, row) => { seen.push(row.state); });
+    const command = w.command();
+    const create = () => host.dispatcher.createTask(command, { title: 'New', description: 'Do it' }, agentOf(w));
+    const [first, second] = await Promise.all([create(), create()]);
+    expect(second).toEqual(first);
+    const rows = w.store.listProject(w.projectPath);
+    expect(rows).toMatchObject([{ cardId: first.task.number, trigger: 'delegate', state: 'waiting', startAt: new Date(w.now()).toISOString(), model: 'model-1' }]);
+    expect(readOpenRun(w.db, first.task.id)).toMatchObject({ id: rows[0]!.taskRunId, state: 'queued', initiator: 'human' });
+    expect(seen).toEqual(['waiting']);
+    await host.dispatcher.tick();
+    expect(host.sessions.create).toHaveBeenCalledTimes(1);
+    expect(w.store.get(rows[0]!.id)).toMatchObject({ state: 'running' });
+    expect(readTaskList(w.db, w.projectId).tasks.find((task) => task.id === first.task.id)).toMatchObject({ column: 'in-progress' });
+    expect(await create()).toEqual(first);
+    expect(w.store.listProject(w.projectPath)).toHaveLength(1);
+    // Тот же ключ, другой агент.
+    await expect(host.dispatcher.createTask(command, { title: 'New', description: 'Do it' }, { ...agentOf(w), model: null })).rejects.toMatchObject({ code: 'task-conflict' });
+  });
+
+  it('после перезапуска хоста первый тик, который ничего не стартует сам, эту задачу не держит', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    await host.dispatcher.recover();
+    await host.dispatcher.createTask(w.command(), { title: 'New' }, agentOf(w));
+    await host.dispatcher.tick();
+    expect(host.sessions.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('очередь полна, роль неизвестна или запись не вставилась — задачи нет', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const before = readTaskList(w.db, w.projectId);
+    const create = (extra = {}) => host.dispatcher.createTask(w.command(), { title: 'New' }, { ...agentOf(w), ...extra });
+    await expect(create({ role: 'nobody' })).rejects.toMatchObject({ code: 'bad_request' });
+    const waiting = vi.spyOn(w.store, 'waiting').mockReturnValue(1000);
+    await expect(create()).rejects.toMatchObject({ code: 'conflict' });
+    waiting.mockRestore();
+    const insert = vi.spyOn(w.store, 'insert').mockImplementation(() => { throw new Error('disk full'); });
+    await expect(create()).rejects.toThrow('disk full');
+    insert.mockRestore();
+    expect(readTaskList(w.db, w.projectId)).toEqual(before);
+    expect(w.db.prepare('SELECT COUNT(*) AS n FROM task_runs').get()).toEqual({ n: 0 });
+    expect(w.store.listProject(w.projectPath)).toEqual([]);
+  });
+
+  it('приложенные файлы стоят в задании агента первыми и не теряются за длинным описанием', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const file = path.join(taskFilesDir('t-1'), 'shot.png');
+    await host.dispatcher.createTask(w.command(), { title: 'New', description: withAttachments('x'.repeat(20_000), [file]) }, agentOf(w));
+    await host.dispatcher.tick();
+    const { task } = host.sessions.create.mock.calls[0]![0];
+    expect(attachedFiles(task!)).toEqual([file]);
+    expect(task!.indexOf(file)).toBeLessThan(task!.indexOf('xxx'));
   });
 });
 

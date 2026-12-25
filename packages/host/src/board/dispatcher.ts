@@ -31,11 +31,11 @@ import {
   ResourceDeniedError, RoleChoiceError, SharedStateError, TaskStoreError, WorkNotFoundError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, roleId, sessionLabel, sessionRole, startDecision,
   boardCardMessage, isGitRepo, reviewTask, sharedProjectPaths, startText,
   OWN_COPY_MAX_MINUTES, OwnProjectFileError, ownBranch, ownCaptureDetail, ownNeedReason, workPaths,
-  TASK_HUMAN, dbTaskProject, deliverTaskLetters, moveTask, previewTaskMove, readTask, readTaskProject, releaseEndedRuns, undoTaskMove,
+  TASK_HUMAN, attachedFiles, createTask, dbTaskProject, deliverTaskLetters, moveTask, previewTaskMove, readTask, readTaskProject, releaseEndedRuns, undoTaskMove,
 } from '@parley/core';
 import type {
   ParsedAgent, BoardItem, CloneWorkspace, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, NeedKind,
-  ResourceLimits, RunObservation, RunVerdict, TaskChange, TaskCommand, TaskMove, TaskMoveResult, TaskResult, TaskRun, WorkMap, WorkSession,
+  ResourceLimits, RunObservation, RunVerdict, NewTaskParts, TaskChange, TaskCommand, TaskFields, TaskMove, TaskMoveResult, TaskResult, TaskRun, WorkMap, WorkSession,
 } from '@parley/core';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import {
@@ -57,6 +57,8 @@ import type { SessionLive } from '../activity/activity-service.js';
 
 type MovedFrom = 'backlog' | 'in-progress' | 'review';
 /** Параметры `tasks.move`; `generation` — поколение хранения, которое прочёл хост. */
+/** Кому сразу отдать новую задачу: роль, работа и её проект, как у `delegate`. */
+export type TaskAgent = { role: string } & Pick<DispatchRow, 'provider' | 'model' | 'workId' | 'workProjectPath' | 'worktree'>;
 export type TaskMoveParams = Pick<TaskCommand, 'projectId' | 'commandId' | 'generation'> & TaskChange & TaskMove;
 
 export interface BoardDispatcher {
@@ -82,6 +84,8 @@ export interface BoardDispatcher {
     /** Старт вызвало перемещение карточки: повтор того же перемещения второй записи не создаёт (проект в базе). */
     onMove?: boolean;
   }): Promise<DispatchRow>;
+  /** Новая задача в базе сразу с агентом: задача, резерв и запись — одной транзакцией, старт без отсчёта. Повтор команды второго запуска не даёт. */
+  createTask(command: TaskCommand, fields: TaskFields, agent: TaskAgent, parts?: Pick<NewTaskParts, 'id' | 'input'>): Promise<TaskResult>;
   /** waiting, starting и старт на паузе → cancelled. */
   cancel(rowId: string): DispatchRow | null;
   /** waiting: startAt = now. */
@@ -351,8 +355,17 @@ const startSuffix = (row: DispatchRow): string => {
     : ` (attempt ${row.attempts} of ${BOARD_ATTEMPTS_MAX}, ${tag}).`;
 };
 
-const cardText = (row: Pick<DispatchRow, 'cardId' | 'cardProjectPath'>, card: BoardItem) =>
-  ({ id: row.cardId, title: card.title, details: card.details, project: path.basename(row.cardProjectPath) });
+/** Приложенные файлы идут первыми: длинное описание в тексте запуска обрезается с конца. */
+const cardText = (row: Pick<DispatchRow, 'cardId' | 'cardProjectPath'>, card: BoardItem) => {
+  const files = attachedFiles(card.details).map((file) => `@"${file}"`);
+  const rest = files.reduce((text, file) => text.replaceAll(file, ''), card.details).trim();
+  return { id: row.cardId, title: card.title, details: files.length === 0 ? card.details : `Attached files: ${files.join(' ')}\n\n${rest}`, project: path.basename(row.cardProjectPath) };
+};
+/** Поля записи, которая ещё не начинала старт. */
+const unstarted = {
+  state: 'waiting', reason: null, detail: '', attempts: 0, retries: 0, returnTo: null, returnTries: 0, seenResult: null, seenSummaryHash: null,
+  label: null, runRef: null, lastSeenAt: null, ackAt: null, doneAt: null,
+} as const;
 
 export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatcher {
   const { store, sessions } = deps;
@@ -2335,6 +2348,14 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
   }
 
+  function requireRole(role: string): void {
+    try {
+      roleFromId(role);
+    } catch {
+      throw new HostError('bad_request', hostText('boardUnknownRole', { role }));
+    }
+  }
+
   function checkWaiting(workId: string): void {
     if (store.waiting(workId) >= BOARD_WAITING_MAX) {
       throw new HostError('conflict', hostText('boardTooManyWaiting', { max: BOARD_WAITING_MAX }));
@@ -2429,13 +2450,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     async delegate(input) {
       const trigger = input.trigger ?? 'delegate';
       const target = input.target;
-      if (target.kind === 'role') {
-        try {
-          roleFromId(target.role);
-        } catch {
-          throw new HostError('bad_request', hostText('boardUnknownRole', { role: target.role }));
-        }
-      }
+      if (target.kind === 'role') requireRole(target.role);
       if (isInbox(input.cardProjectPath)) throw new HostError('bad_request', hostText('boardInboxCard'));
       if (target.kind === 'recipe') {
         // Рецепт проверяется по каталогу хоста (`recipes.list`) до записи.
@@ -2465,16 +2480,31 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         }
       };
       const row = await store.enqueue({
-        cardProjectPath: input.cardProjectPath, workProjectPath: input.workProjectPath, cardId: input.cardId, workId: input.workId,
+        ...unstarted, cardProjectPath: input.cardProjectPath, workProjectPath: input.workProjectPath, cardId: input.cardId, workId: input.workId,
         // Решение 14: у рецепта рабочие копии решают его строки — «Own worktree» записи не действует.
         trigger, scheduleId: input.scheduleId ?? null, target, provider: input.provider, model: input.model, worktree: target.kind === 'recipe' ? false : input.worktree, prompt,
-        state: 'waiting', reason: null, detail: '', startAt: iso(now() + (input.start === 'now' ? 0 : BOARD_START_DELAY_MS)), attempts: 0, retries: 0,
-        returnTo: null, returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: null,
-        lastSeenAt: null, ackAt: null, doneAt: null,
+        startAt: iso(now() + (input.start === 'now' ? 0 : BOARD_START_DELAY_MS)),
       }, { check, onMove: input.onMove ?? false }).catch((error: unknown) => { throw asCardBusy(error); });
       changed(row);
       if (input.start === 'now') startSoon(row.id);
       return row;
+    },
+    async createTask(command, fields, { role, ...place }, parts = {}) {
+      requireRole(role);
+      const cardProjectPath = readTaskProject(store.db, command.projectId).path;
+      if (isInbox(cardProjectPath)) throw new HostError('bad_request', hostText('boardInboxCard'));
+      let row: DispatchRow | null = null;
+      const result = await createTask(store.db, command, fields, { ...parts, input: { ...parts.input, agent: { role, ...place } }, also: (tx, task) => {
+        checkWaiting(place.workId);
+        row = store.attach(tx, {
+          ...unstarted, ...place, cardProjectPath, cardId: task.number, trigger: 'delegate', target: { kind: 'role', role }, prompt: '', startAt: iso(),
+        });
+      } });
+      if (row !== null) {
+        changed(row);
+        startSoon((row as DispatchRow).id);
+      }
+      return result;
     },
     cancel(rowId) {
       const row = store.get(rowId);

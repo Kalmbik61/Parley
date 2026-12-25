@@ -30,6 +30,7 @@ import {
   ownSandboxRunService,
   appendAgentBinding,
   applyAgentSwitch,
+  attachedFiles,
   BRANCH_PREFIX,
   currentSegmentUsage,
   attemptKindFor,
@@ -2199,7 +2200,9 @@ export function createSessionsService(
             ...(token === undefined ? {} : { token }),
             ...(feed.ownLogins === undefined ? {} : { logins: feed.ownLogins }),
             // Файл настроек и конфиг MCP сессии, код Parley для сервера MCP: CLI читает их изнутри песочницы.
-            extraRead: [path.join(workDir, 'settings', `${ref.sessionId}.json`), path.join(workDir, 'mcp', `${ref.sessionId}.json`), ...parleyCodeRoots()],
+            extraRead: [path.join(workDir, 'settings', `${ref.sessionId}.json`), path.join(workDir, 'mcp', `${ref.sessionId}.json`), ...parleyCodeRoots(),
+              // Файлы, приложенные к задаче: они лежат в доме Parley, закрытом для песочницы.
+              ...attachedFiles(session.task)],
           }));
         } catch (error) {
           if (hookUrl !== undefined) hooks?.unregister(ref);
