@@ -18,7 +18,10 @@ export interface MoveOption {
 
 export const columnTitle = (column: TaskColumn): string => S.board.columns[column === 'in-progress' ? 'inProgress' : column];
 
-export function moveOption(state: TaskMoveState, to: TaskColumn): MoveOption {
+/** Имена, которых нет в состоянии: назначена комната, а не сессия, и чей агент стоит в правиле колонки. */
+export interface MoveNames { room?: boolean; agent?: string | undefined }
+
+export function moveOption(state: TaskMoveState, to: TaskColumn, names: MoveNames = {}): MoveOption {
   const decision = decideTaskMove(state, to);
   const words = S.flow.move;
   if (!decision.allowed) {
@@ -26,6 +29,10 @@ export function moveOption(state: TaskMoveState, to: TaskColumn): MoveOption {
   }
   if (state.from === to) return { allowed: true, text: words.reorder, question: null, requires: [] };
   const { requires, closeAs } = decision;
+  const who = names.room === true ? 'room' : 'session';
+  const column = columnTitle(to);
+  // Незакрытый анализ не принимают и не принимают обратно: о непринятом результате речь только у обычной задачи.
+  const unaccepted = state.from === 'review' && to === 'backlog' && state.submitted && !state.analysis;
   const parts: string[] = [];
   if (requires.includes('accept')) parts.push(words.accept);
   else if (closeAs === 'unaccepted') parts.push(words.closeUnaccepted);
@@ -33,19 +40,29 @@ export function moveOption(state: TaskMoveState, to: TaskColumn): MoveOption {
   else if (closeAs === 'manual') parts.push(words.closeManual);
   if (requires.includes('return-note')) parts.push(words.returnNote);
   if (requires.includes('stop-run')) parts.push(words.stopRun);
-  if (requires.includes('withdraw')) parts.push(words.withdraw);
+  if (requires.includes('withdraw')) parts.push(words.withdraw[who]);
   if (requires.includes('start-proposal')) parts.push(words.startProposal);
-  if (requires.includes('start-rule')) parts.push(words.startRule);
-  // Возврат из Review в Backlog с результатом: кроме остановки, человеку важно, что результат не принят.
-  if (state.from === 'review' && to === 'backlog' && state.submitted) parts.push(words.leaveReview);
-  const text = parts.length === 0 ? words.to(columnTitle(to)) : parts.join('. ');
-  const asks = requires.includes('confirm') || requires.includes('accept') || requires.includes('return-note');
-  return {
-    allowed: true, text, requires,
-    question: asks ? { text: words.confirm(text), note: requires.includes('return-note') } : null,
-  };
+  if (requires.includes('start-rule')) parts.push(words.startRule(names.agent));
+  if (unaccepted) parts.push(words.leaveReview);
+  if (state.from === 'done' && to === 'backlog') parts.push(words.reopen);
+  const text = parts.length === 0 ? words.to(column) : parts.join('. ');
+
+  // Вопрос — отдельные полные фразы, а не описание со знаком вопроса.
+  const done = to === 'done';
+  let ask: string | null = null;
+  if (requires.includes('accept')) ask = words.ask.accept;
+  else if (requires.includes('return-note')) ask = words.ask.returnNote;
+  else if (requires.includes('confirm')) {
+    const closing = closeAs === 'unaccepted' ? words.ask.unaccepted : null;
+    const main = requires.includes('stop-run') ? (done ? words.ask.stopAndClose : words.ask.stopAndMove(column))
+      : requires.includes('withdraw') ? (done ? words.ask.withdrawAndClose[who] : words.ask.withdrawAndMove[who](column))
+        : words.ask.leaveReview(column);
+    const rest = done ? closing : unaccepted && (requires.includes('stop-run') || requires.includes('withdraw')) ? words.ask.stays : null;
+    ask = rest === null ? main : `${main} ${rest}`;
+  }
+  return { allowed: true, text, requires, question: ask === null ? null : { text: ask, note: requires.includes('return-note') } };
 }
 
 /** Все колонки сразу: для меню Status. */
-export const moveOptions = (state: TaskMoveState): Record<TaskColumn, MoveOption> =>
-  Object.fromEntries(FLOW_COLUMNS.map(to => [to, moveOption(state, to)])) as Record<TaskColumn, MoveOption>;
+export const moveOptions = (state: TaskMoveState, names?: MoveNames): Record<TaskColumn, MoveOption> =>
+  Object.fromEntries(FLOW_COLUMNS.map(to => [to, moveOption(state, to, names)])) as Record<TaskColumn, MoveOption>;

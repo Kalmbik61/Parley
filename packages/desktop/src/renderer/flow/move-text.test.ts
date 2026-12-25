@@ -21,7 +21,7 @@ const KINDS: Record<string, Facts> = {
 const code = (from: TaskColumn, to: TaskColumn, facts: Facts): string => {
   const option = moveOption({ ...facts, from }, to);
   if (!option.allowed) return '-';
-  if (option.question === null) return option.text === S.flow.move.to(columnTitle(to)) ? 'to' : option.text;
+  if (option.question === null) return option.text === S.flow.move.to(columnTitle(to)) || option.text === S.flow.move.reopen ? 'to' : option.text;
   return option.question.note ? '!' : '?';
 };
 const DIRECTIONS = FLOW_COLUMNS.flatMap(from => FLOW_COLUMNS.filter(to => to !== from).map(to => [from, to] as const));
@@ -47,15 +47,31 @@ describe('moveOption', () => {
   it('слова: остановка, отзыв без остановки сессии, приёмка, возврат, запуск по правилу, запреты', () => {
     const text = (from: TaskColumn, to: TaskColumn, facts: Facts): string => moveOption({ ...facts, from }, to).text;
     expect(text('in-progress', 'backlog', KINDS['run']!)).toBe(M.stopRun);
-    expect(text('in-progress', 'backlog', KINDS['session']!)).toBe(M.withdraw);
+    expect(text('in-progress', 'backlog', KINDS['session']!)).toBe(M.withdraw.session);
     expect(text('review', 'done', KINDS['submitted']!)).toBe(M.accept);
     expect(text('review', 'in-progress', KINDS['submitted']!)).toBe(M.returnNote);
     expect(text('review', 'backlog', KINDS['closed']!)).toBe(M.leaveReview);
-    expect(text('backlog', 'in-progress', { ...free, rule: true })).toBe(M.startRule);
+    expect(text('backlog', 'in-progress', { ...free, rule: true })).toBe(M.startRule());
     expect(text('backlog', 'in-progress', { ...free, proposal: 'ready' })).toBe(M.startProposal);
     expect(text('backlog', 'done', { ...free, proposal: 'parsing' })).toBe(M.parsing);
     expect(text('in-progress', 'review', KINDS['session']!)).toBe(M.submitRequired);
     expect(text('backlog', 'backlog', free)).toBe(M.reorder);
+  });
+
+  it('вопросы — отдельные фразы; комната, агент правила, возврат из Done и анализ названы своими словами', () => {
+    const ask = (from: TaskColumn, to: TaskColumn, facts: Facts, names = {}): string | undefined => moveOption({ ...facts, from }, to, names).question?.text;
+    expect(ask('in-progress', 'backlog', KINDS['session']!)).toBe(M.ask.withdrawAndMove.session(columnTitle('backlog')));
+    expect(ask('in-progress', 'backlog', KINDS['session']!, { room: true })).toBe(M.ask.withdrawAndMove.room(columnTitle('backlog')));
+    expect(ask('in-progress', 'done', KINDS['run']!)).toBe(`${M.ask.stopAndClose} ${M.ask.unaccepted}`);
+    expect(ask('review', 'done', KINDS['submitted']!)).toBe(M.ask.accept);
+    expect(ask('review', 'backlog', KINDS['closed']!)).toBe(M.ask.leaveReview(columnTitle('backlog')));
+    expect(moveOption({ ...free, rule: true, from: 'backlog' }, 'in-progress', { agent: 'Developer' }).text).toBe(M.startRule('Developer'));
+    expect(moveOption({ ...free, from: 'done' }, 'backlog').text).toBe(M.reopen);
+    expect(moveOption({ ...KINDS['analysis']!, from: 'review' }, 'backlog').text).not.toContain(M.leaveReview);
+    for (const from of FLOW_COLUMNS) for (const to of FLOW_COLUMNS) for (const facts of Object.values(KINDS)) {
+      const question = ask(from, to, facts);
+      if (question !== undefined) expect(question).not.toMatch(/[;]|\?\?/);
+    }
   });
 
   it('меню получает тот же ответ, что и перетаскивание', () => {
