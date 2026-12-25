@@ -503,6 +503,18 @@ describe('Return и Stop', () => {
     await expect(acceptFlow(db, command(), seen)).rejects.toMatchObject(conflict);
   });
 
+  it.each([['active', 'cy'], ['closed', null]] as const)('возврат принятой карточки: цикл %s — остаётся %s', async (state, cycleId) => {
+    const { taskId, seen } = await published();
+    db.prepare(`INSERT INTO cycles (id, project_id, name, purpose, start_date, end_date, state, version, created_at, updated_at)
+      VALUES ('cy', ?, 'C', '', '2026-12-21', '2026-12-27', ?, 1, '', '')`).run(projectId, state);
+    db.prepare("UPDATE tasks SET cycle_id = 'cy', cycle_entered_at = 'e' WHERE id = ?").run(taskId);
+    await acceptFlow(db, command(), seen);
+    expect(now(taskId).cycleId).toBe('cy');
+    const { task } = await returnFlow(db, command(), { ...seen, version: now(taskId).version, column: 'done' }, 'Dates too');
+    expect(task).toMatchObject({ column: 'in-progress', cycleId, cycleEnteredAt: cycleId && 'e' });
+    expect(now(taskId)).toEqual(task);
+  });
+
   it('Return после Done — новый запуск того же круга правок, прежний остаётся закрытым', async () => {
     const { taskId, runId, seen } = await published();
     await acceptFlow(db, command(), seen);

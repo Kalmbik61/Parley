@@ -43,13 +43,13 @@ export interface Task {
 }
 
 export type NewTaskInput = Pick<Task, 'id' | 'projectId' | 'number' | 'title' | 'position'> &
-  Partial<Pick<Task, 'description' | 'section' | 'author' | 'workId' | 'dueDate' | 'priority'>> & { now: string };
+  Partial<Pick<Task, 'description' | 'section' | 'author' | 'workId' | 'dueDate' | 'priority' | 'goalId'>> & { now: string };
 
-/** Новая ручная задача: Backlog, приоритет none, без цели и цикла. */
+/** Новая ручная задача: Backlog, приоритет none, без цикла. */
 export function newTask({ now, ...input }: NewTaskInput): Task {
   return {
-    description: '', section: null, author: null, workId: null, dueDate: null, priority: 'none', ...input,
-    column: 'backlog', goalId: null, cycleId: null, cycleEnteredAt: null, criteriaVersion: 1, lastWorkAt: null,
+    description: '', section: null, author: null, workId: null, dueDate: null, priority: 'none', goalId: null, ...input,
+    column: 'backlog', cycleId: null, cycleEnteredAt: null, criteriaVersion: 1, lastWorkAt: null,
     closed: null, archivedAt: null, version: 1, createdAt: now, updatedAt: now,
   };
 }

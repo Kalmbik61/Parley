@@ -496,3 +496,60 @@ it('повторный перевод сохраняет правки обоих
   expect((await listBacklogSuggestions(project)).map((row) => row.id)).toEqual(['sg-01', 'sg-02']);
   expect((await cards()).get('b-012')).toMatchObject({ title: 'From files', state: 'backlog' });
 });
+
+describe('цели и циклы', () => {
+  const plan = (state: string): void => {
+    workDb().prepare(`INSERT INTO goals (id, project_id, name, result, start_date, due_date, version, created_at, updated_at)
+      VALUES ('g', ?, 'G', 'R', '2026-12-01', '2026-12-31', 1, '', '')`).run(db().id);
+    workDb().prepare(`INSERT INTO cycles (id, project_id, name, purpose, start_date, end_date, state, version, created_at, updated_at)
+      VALUES ('cy', ?, 'C', '', '2026-12-21', '2026-12-27', ?, 1, '', '')`).run(db().id, state);
+  };
+  const cycleEvents = () => workDb().prepare("SELECT kind, task_id, cycle_id, json_extract(data_json, '$.gap') AS gap FROM task_events WHERE kind IN ('cycle-left', 'removed') ORDER BY seq").all();
+  const reopen = async (numbers: string[]) => writeFile(file('backlog.md'), numbers.reduce((text, number) =>
+    text.replace(new RegExp(`- \\[x\\]( .*<!-- ${number}).*? -->`), '- [ ]$1 -->'), (await read('backlog.md'))!));
+
+  it('выгрузка и обратная загрузка сохраняют цель и цикл', async () => {
+    await convert();
+    plan('active');
+    await updateTask(workDb(), command(), see('b-001'), { goalId: 'g', cycleId: 'cy' });
+    const before = task('b-001');
+    await exported();
+    await convert();
+    expect(task('b-001')).toEqual(before);
+  });
+
+  it.each([['active', 'cy'], ['closed', null]] as const)('карточку открыли в файле: цикл %s — остаётся %s', async (state, cycleId) => {
+    await convert();
+    plan(state);
+    workDb().prepare("UPDATE tasks SET cycle_id = 'cy', cycle_entered_at = 'e' WHERE number IN ('b-004', 'b-006')").run();
+    const { id } = task('b-004');
+    await exported();
+    await reopen(['b-004']);
+    await convert();
+    expect(task('b-004')).toMatchObject({ column: 'backlog', cycleId });
+    expect(task('b-006').cycleId).toBe('cy');
+    expect(cycleEvents()).toEqual(cycleId === null ? [{ kind: 'cycle-left', task_id: id, cycle_id: 'cy', gap: 'time-unknown' }] : []);
+  });
+
+  it('карточка пропала из файла: в цикле её больше нет, журнал помечает неизвестное время', async () => {
+    await convert();
+    plan('active');
+    await updateTask(workDb(), command(), see('b-006'), { cycleId: 'cy' });
+    const { id } = task('b-006');
+    await exported();
+    await writeFile(file('backlog.md'), (await read('backlog.md'))!.replace(/- \[ \] Newer.*\r?\n/, ''));
+    await convert(['b-006']);
+    expect(workDb().prepare("SELECT number FROM tasks WHERE cycle_id = 'cy'").all()).toEqual([]);
+    expect(cycleEvents()).toEqual([{ kind: 'removed', task_id: id, cycle_id: null, gap: 'time-unknown' }]);
+  });
+
+  it('у карточки в работе без известного времени отсчёт простоя идёт от загрузки', async () => {
+    await writeFile(file('board.json'), JSON.stringify({ version: 1, items: { 'b-010': { sent: T(2), review: T(3) } } }));
+    const from = new Date().toISOString();
+    await convert();
+    expect(task('b-002')).toMatchObject({ column: 'in-progress' });
+    expect(task('b-002').lastWorkAt! >= from).toBe(true);
+    expect(task('b-010')).toMatchObject({ column: 'review', lastWorkAt: T(3) });
+    expect(task('b-001').lastWorkAt).toBeNull();
+  });
+});

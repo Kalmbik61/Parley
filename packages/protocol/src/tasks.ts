@@ -129,6 +129,8 @@ const dueDate = z.iso.date();
 const sortable = {
   section: title.nullable().optional(), priority: taskPriority.optional(),
   dueDate: dueDate.nullable().optional(), workId: workId.nullable().optional(),
+  /** Цель и цикл своего проекта; завершённый цикл новых задач не принимает. */
+  goalId: id.nullable().optional(), cycleId: id.nullable().optional(),
 };
 const editable = { description: description.optional(), ...sortable };
 const command = { projectId: id, commandId: id };

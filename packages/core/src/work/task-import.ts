@@ -22,12 +22,13 @@ import { MISSING_SHARED_VERSION, SharedStateError, readSharedFile, sharedProject
 import type { SharedFileSnapshot, SharedProjectPaths } from './store.js';
 import { TASK_SYSTEM } from './task-commands.js';
 import { appendTaskEvent, readSubmittedAt, taskProjectPath } from './task-events.js';
+import { leaveClosedCycle } from './task-cycles.js';
 import { newTask, type Task, type TaskColumn } from './task-model.js';
 import { TASK_POSITION_GAP } from './task-move.js';
 import { renderTaskFiles } from './task-files.js';
 import { Blocked, checkPreferences, lastTransfer, parseBoardStrict, readLastRun, readSource, readTransfer, saveTransfer, strict } from './task-transfers.js';
 import type { TaskTransferProblem, TransferFile, TransferRole } from './task-transfers.js';
-import { bumpColumnOrder, deleteTask, knownTaskProject, openTaskProject, readOpenRun, readTaskList, readTaskProject, saveTask } from './task-store.js';
+import { bumpColumnOrder, deleteTask, knownTaskProject, openTaskProject, readOpenRun, readTask, readTaskList, readTaskProject, saveTask } from './task-store.js';
 
 export type TaskImportResult =
   | { state: 'blocked'; problems: TaskTransferProblem[] }
@@ -344,6 +345,8 @@ async function stage(db: DatabaseSync, project: { id: string; path: string; gene
 
 /** Карточка из строки файла. Прежняя, из прошлого пребывания в базе, сохраняет поля, которых в файле нет. */
 function taskOf(item: BoardItem, { id, projectId, at, previous }: { id: string; projectId: string; at: string; previous: Task | undefined }): Task {
+  // Сдача и отправка — единственные времена работы в файле.
+  const worked = item.taken === undefined ? null : item.review ?? item.sent ?? null;
   const task: Task = {
     ...(previous ?? newTask({ id, projectId, number: item.id!, title: item.title, position: 0, now: at })),
     title: item.title, description: item.details, section: item.section, author: item.by ?? null, column: item.state,
@@ -353,10 +356,12 @@ function taskOf(item: BoardItem, { id, projectId, at, previous }: { id: string; 
       : previous?.closed?.at.slice(0, 10) === item.done ? previous.closed : { at: item.done, kind: 'manual' },
   };
   if (previous) {
+    // Время работы из прежней колонки о новой ничего не говорит.
+    if (item.state !== previous.column && (item.state === 'in-progress' || item.state === 'review')) task.lastWorkAt = worked;
     const same = (Object.keys(task) as (keyof Task)[]).every((name) => JSON.stringify(task[name]) === JSON.stringify(previous[name]));
     return same ? previous : { ...task, version: previous.version + 1, updatedAt: at };
   }
-  return { ...task, lastWorkAt: item.taken === undefined ? null : item.review ?? item.sent ?? null,
+  return { ...task, lastWorkAt: worked,
     updatedAt: (item.state === 'review' ? item.review : item.sent) ?? item.created ?? at };
 }
 
@@ -416,7 +421,11 @@ export function applyTaskImport(db: DatabaseSync, importId: string): string[] {
   for (const { task, owner, submittedAt } of prepared.cards) {
     if (bind(task.number, task.id) !== task.id) throw new Error(`The number ${task.number} was bound after the import was staged`);
     sql(db, 'UPDATE task_numbers SET moved_to = NULL WHERE task_id = ?').run(task.id);
-    saveTask(db, task);
+    const before = readTask(db, projectId, task.id);
+    // Когда карточку взяли в работу, файл не сказал: отсчёт простоя идёт от загрузки.
+    const active = task.column === 'in-progress' || task.column === 'review';
+    const stored: Task = { ...task, lastWorkAt: task.lastWorkAt ?? (active ? at : null) };
+    saveTask(db, before ? leaveClosedCycle(db, { event, at }, before, stored, { import: importId, gap: 'time-unknown' }) : stored);
     const run = applyOwner(db, task, owner, at);
     const from = columnOf(db, task);
     const gap = from !== task.column;

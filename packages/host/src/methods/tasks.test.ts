@@ -144,6 +144,23 @@ describe('методы', () => {
     expect((await call('tasks.history', { projectId: id, after: 1 })).events[0]).toMatchObject({ seq: 2 });
   });
 
+  it('цель и цикл проходят через создание, правку и набор; завершённый цикл — конфликт', async () => {
+    const { call, send } = await window();
+    const id = await stored();
+    workDb().prepare(`INSERT INTO goals (id, project_id, name, result, start_date, due_date, version, created_at, updated_at)
+      VALUES ('g', ?, 'G', 'R', '2026-12-01', '2026-12-31', 1, '', '')`).run(id);
+    for (const state of ['active', 'closed']) workDb().prepare(`INSERT INTO cycles (id, project_id, name, purpose, start_date, end_date, state, version, created_at, updated_at)
+      VALUES (?, ?, 'C', '', '2026-12-21', '2026-12-27', ?, 1, '', '')`).run(state, id, state);
+    const { task } = await call('tasks.create', { ...command(id), title: 'Card', goalId: 'g', cycleId: 'active' });
+    expect(task).toMatchObject({ goalId: 'g', cycleId: 'active' });
+    const out = await call('tasks.update', { ...command(id), taskId: task.id, version: task.version, patch: { goalId: null, cycleId: null } });
+    expect(out.task).toMatchObject({ goalId: null, cycleId: null, cycleEnteredAt: null });
+    const tasks = [{ taskId: task.id, version: out.task.version }];
+    expect((await send('tasks.bulk', { ...command(id), tasks, patch: { cycleId: 'closed' } })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict' } });
+    await call('tasks.bulk', { ...command(id), tasks, patch: { cycleId: 'active' } });
+    expect((await call('tasks.get', { projectId: id, taskId: task.id })).task.cycleId).toBe('active');
+  });
+
   it('перенос: карточка отдаёт, из чего считаются последствия; неподтверждённые и устаревшие отклонены, повтор ключа — прежний ответ', async () => {
     const { call, send } = await window();
     const id = await stored();

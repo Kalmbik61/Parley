@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BacklogState } from './board-card.js';
-import { workDb } from './db.js';
+import { computerZone, workDb } from './db.js';
 import { sql } from './sql-statements.js';
 import { readMap, sharedProjectPaths } from './store.js';
 import type { ProjectContextOptions } from './project-context.js';
@@ -42,8 +42,8 @@ export async function taskProjectPath(projectPath: string, options: ProjectConte
 /** ID проекта по общей папке (`taskProjectPath`); создаёт запись при первом обращении. */
 export function ensureTaskProject(db: DatabaseSync, sharedPath: string): string {
   // Сначала запись: из двух одновременных создателей второй ждёт замок и получает строку первого.
-  db.prepare('INSERT INTO task_projects (id, path, created_at) VALUES (?, ?, ?) ON CONFLICT (path) DO NOTHING')
-    .run(randomUUID(), sharedPath, new Date().toISOString());
+  db.prepare('INSERT INTO task_projects (id, path, created_at, time_zone) VALUES (?, ?, ?, ?) ON CONFLICT (path) DO NOTHING')
+    .run(randomUUID(), sharedPath, new Date().toISOString(), computerZone());
   return String(db.prepare('SELECT id FROM task_projects WHERE path = ?').get(sharedPath)!['id']);
 }
 

@@ -13,6 +13,7 @@ import { sql } from './sql-statements.js';
 import { isRoomArchived, isRoomClosed } from './rooms.js';
 import { SharedStateError, WorkNotFoundError, readTransaction, viewMap, writeLocked } from './store.js';
 import { appendTaskEvent, readSubmittedAt, taskProjectPath, type TaskEventInput } from './task-events.js';
+import { changeCycle, leaveClosedCycle, requireGoal, requireOpenCycle } from './task-cycles.js';
 import { TASK_COLUMNS, TASK_PRIORITIES, newTask, type Task, type TaskColumn } from './task-model.js';
 import { decideTaskMove, placeTask, type TaskMoveDecision, type TaskMoveRequirement, type TaskPlacement } from './task-move.js';
 import {
@@ -41,6 +42,7 @@ export interface TaskChange { taskId: string; version: number }
 export interface TaskFields {
   title: string; description?: string | undefined; section?: string | null | undefined; priority?: Task['priority'] | undefined;
   dueDate?: string | null | undefined; workId?: string | null | undefined;
+  goalId?: string | null | undefined; cycleId?: string | null | undefined;
 }
 export type TaskPatch = Partial<TaskFields>;
 export interface TaskResult { projectId: string; seq: number; task: Task }
@@ -167,18 +169,25 @@ const realDate = (value: string): boolean =>
 type Defined<T> = { [K in keyof T]: Exclude<T[K], undefined> };
 /** Проверяет и приводит поля к виду, в котором они хранятся; отсутствующие остаются отсутствующими. */
 export function checkedFields<T extends TaskPatch>(fields: T): Defined<T> {
-  const { title, description, section, priority, dueDate, workId, ...unknown } = fields;
+  const { title, description, section, priority, dueDate, workId, goalId, cycleId, ...unknown } = fields;
   try {
     validateBacklogInput({ title: title ?? 'x', ...(description === undefined ? {} : { details: description }), ...(section == null ? {} : { section }) });
   } catch {
     throw invalid();
   }
   if (Object.keys(unknown).length !== 0 || (priority !== undefined && !TASK_PRIORITIES.includes(priority)) ||
-      (dueDate != null && !realDate(dueDate)) || (workId != null && !/^w-\d+$/.test(workId))) throw invalid();
+      (dueDate != null && !realDate(dueDate)) || (workId != null && !/^w-\d+$/.test(workId)) || goalId === '' || cycleId === '') throw invalid();
   const stored = {
     title: title?.trim(), description: description?.replace(/\r\n|\r/g, '\n'), section: section?.trim() ?? section, priority, dueDate, workId,
+    goalId, cycleId,
   };
   return Object.fromEntries(Object.entries(stored).filter(([, value]) => value !== undefined)) as Defined<T>;
+}
+
+/** Цель и цикл, которые карточка получает заново. Чужие и завершённый цикл отклоняются. */
+function requirePlanning(db: DatabaseSync, projectId: string, { goalId, cycleId }: Pick<TaskPatch, 'goalId' | 'cycleId'>): void {
+  if (goalId != null) requireGoal(db, projectId, goalId);
+  if (cycleId != null) requireOpenCycle(db, projectId, cycleId);
 }
 
 /** Место наверху колонки: новые карточки видны первыми, как на прежней доске. */
@@ -187,14 +196,19 @@ function topPosition(db: DatabaseSync, projectId: string, column: TaskColumn, ta
   return placeTask(slots, taskId, undefined, slots[0]?.id)!.position;
 }
 
-export function addTask(db: DatabaseSync, tx: TaskCommandTx, fields: Defined<TaskFields> & { author?: string }, data?: Record<string, unknown>, newId?: string): TaskResult {
+export function addTask(db: DatabaseSync, tx: TaskCommandTx, { cycleId = null, ...fields }: Defined<TaskFields> & { author?: string }, data?: Record<string, unknown>, newId?: string): TaskResult {
   const projectId = tx.project.id;
+  requirePlanning(db, projectId, { goalId: fields.goalId, cycleId });
   const { id, number } = allocateTaskNumber(db, projectId, newId);
   const task = newTask({ ...fields, id, number, projectId, position: topPosition(db, projectId, 'backlog', id), now: tx.at });
   saveTask(db, task);
   bumpColumnOrder(db, projectId, task.column);
   const seq = tx.event({ kind: 'created', taskId: id, toColumn: task.column, ...(data === undefined ? {} : { data }) });
-  return { projectId, seq, task };
+  if (cycleId === null) return { projectId, seq, task };
+  // Вход в цикл — после создания: журнал читают по порядку.
+  const member = changeCycle(tx, task, cycleId, 'edit');
+  saveTask(db, member);
+  return { projectId, seq: readTaskProject(db, projectId).seq, task: member };
 }
 
 /** Что создаётся вместе с задачей: `input` входит в отпечаток команды, `also` выполняется в её транзакции. */
@@ -223,10 +237,15 @@ function applyPatch(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, inp
   const task = requireTask(db, projectId, change);
   const names = (Object.keys(input) as (keyof TaskPatch)[]).filter((name) => input[name] !== task[name]);
   if (names.length === 0) return { projectId, seq: tx.project.seq, task };
-  const next: Task = { ...task, ...input, version: task.version + 1, updatedAt: tx.at };
+  const { cycleId = task.cycleId, ...fields } = input;
+  requirePlanning(db, projectId, { goalId: names.includes('goalId') ? fields.goalId : null, cycleId: names.includes('cycleId') ? cycleId : null });
+  const next = changeCycle(tx, { ...task, ...fields, version: task.version + 1, updatedAt: tx.at }, cycleId, 'edit');
   saveTask(db, next);
-  const values = (from: Task): Record<string, unknown> => Object.fromEntries(names.map((name) => [name, from[name]]));
-  return { projectId, seq: tx.event({ kind: 'updated', taskId: task.id, data: { before: values(task), after: values(next) } }), task: next };
+  // У цикла свои события.
+  const rest = names.filter((name) => name !== 'cycleId');
+  const values = (from: Task): Record<string, unknown> => Object.fromEntries(rest.map((name) => [name, from[name]]));
+  if (rest.length > 0) tx.event({ kind: 'updated', taskId: task.id, data: { before: values(task), after: values(next) } });
+  return { projectId, seq: readTaskProject(db, projectId).seq, task: next };
 }
 
 /** `from` — колонка до команды. Самих карточек здесь нет: 200 описаний раздули бы и ответ, и квитанцию. */
@@ -461,10 +480,10 @@ function isLive(owner: TaskOwner): boolean {
 /** Карточка в другой колонке встаёт наверх; назначение и его снятие — рабочие события. */
 export function reassigned(db: DatabaseSync, tx: TaskCommandTx, task: Task, column: TaskColumn): Task {
   const moved = task.column !== column;
-  const next: Task = {
+  const next = leaveClosedCycle(db, tx, task, {
     ...task, column, position: moved ? topPosition(db, task.projectId, column, task.id) : task.position,
     lastWorkAt: tx.at, version: task.version + 1, updatedAt: tx.at,
-  };
+  });
   saveTask(db, next);
   if (moved) for (const changed of [task.column, column]) bumpColumnOrder(db, task.projectId, changed);
   return next;
@@ -786,12 +805,16 @@ function applyMove(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, move
 
   const { closed, archivedAt, lastWorkAt } = task;
   const submittedAt = work.submitted ? readSubmittedAt(db, projectId, taskId).get(taskId) : undefined;
-  const before: MovedFromState = { ...slotBefore(db, task), closed, archivedAt, lastWorkAt, ...(submittedAt === undefined ? {} : { submittedAt }) };
+  const slot = slotBefore(db, task);
   const placement = requirePlacement(db, projectId, toColumn, taskId, move);
   renumber(db, placement);
-  const next: Task = {
+  const next = leaveClosedCycle(db, tx, task, {
     ...task, column: toColumn, position: placement.position, closed: closeAs && { at: tx.at, kind: closeAs }, archivedAt: null,
     lastWorkAt: tx.at, version: task.version + 1, updatedAt: tx.at,
+  });
+  const before: MovedFromState = {
+    ...slot, closed, archivedAt, lastWorkAt, ...(submittedAt === undefined ? {} : { submittedAt }),
+    ...(next.cycleId === task.cycleId ? {} : { cycleId: task.cycleId, cycleEnteredAt: task.cycleEnteredAt }),
   };
   saveTask(db, next);
   for (const changed of [from, toColumn]) bumpColumnOrder(db, projectId, changed);
@@ -846,7 +869,9 @@ export async function moveTasks(db: DatabaseSync, command: TaskCommand, moves: r
   });
 }
 
-type MovedFromState = ReturnType<typeof slotBefore> & Pick<Task, 'closed' | 'archivedAt' | 'lastWorkAt'> & { submittedAt?: string };
+type MovedFromState = ReturnType<typeof slotBefore> & Pick<Task, 'closed' | 'archivedAt' | 'lastWorkAt'> &
+  /** Цикл записан, только если перенос его снял. */
+  Partial<Pick<Task, 'cycleId' | 'cycleEnteredAt'>> & { submittedAt?: string };
 
 /**
  * Отменяет перенос или перестановку по ключу их команды: возвращает колонку, место рядом с прежними соседями и закрытие.
@@ -908,10 +933,13 @@ function undoOne(db: DatabaseSync, tx: TaskCommandTx, moveId: string, change: Ta
   const at = above !== -1 ? above + 1 : below !== -1 ? below : later !== -1 ? later : others.length;
   const placement = placeTask(others, task.id, others[at - 1]?.id, others[at]?.id)!;
   renumber(db, placement);
-  const next: Task = {
+  const back = leaveClosedCycle(db, tx, task, {
     ...task, position: placement.position, version: task.version + 1, updatedAt: tx.at,
     ...(column === task.column ? {} : { column, closed: before.closed, archivedAt: before.archivedAt, lastWorkAt: before.lastWorkAt }),
-  };
+  });
+  // Возвращается и связь с завершённым циклом: его отчёт её помнит, новым составом она не становится.
+  const next: Task = before.cycleId == null ? back
+    : { ...changeCycle(tx, back, before.cycleId, 'undo'), cycleEnteredAt: before.cycleEnteredAt ?? null };
   saveTask(db, next);
   for (const changed of new Set([task.column, column])) bumpColumnOrder(db, projectId, changed);
   // Сдача, которую перенос снял с приёмки, снова ждёт решения с прежним временем.

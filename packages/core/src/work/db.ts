@@ -586,6 +586,48 @@ CREATE INDEX IF NOT EXISTS task_views_project ON task_views (project_id, positio
 `;
 
 /**
+ * Цели и циклы (этап 8, задача 8.0а). У `tasks.goal_id` и `tasks.cycle_id` внешних ключей нет: составной ключ SQLite не
+ * добавит без пересборки таблицы, поэтому цель и цикл проверяют команды. Снимки не ссылаются и на задачи: отчёт переживает
+ * их удаление и перенос.
+ */
+const TASK_PLANNING_COLUMNS = [
+  ['task_projects', 'time_zone', 'TEXT'],
+  ['task_projects', 'stall_hours', 'INTEGER NOT NULL DEFAULT 72 CHECK (stall_hours BETWEEN 1 AND 720)'],
+  ['document_links', 'goal_id', 'TEXT REFERENCES goals(id) ON DELETE CASCADE'],
+] as const;
+const SCHEMA_TASK_PLANNING = `
+CREATE TABLE IF NOT EXISTS goals (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id), name TEXT NOT NULL, result TEXT NOT NULL,
+  start_date TEXT NOT NULL, due_date TEXT NOT NULL, assessment TEXT, assessed_by TEXT, assessed_at TEXT,
+  version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE (project_id, id), CHECK (due_date > start_date));
+CREATE TABLE IF NOT EXISTS cycles (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id), name TEXT NOT NULL, purpose TEXT NOT NULL,
+  goal_id TEXT, start_date TEXT NOT NULL, end_date TEXT NOT NULL, state TEXT NOT NULL,
+  started_at TEXT, finished_at TEXT, started_seq INTEGER, finished_seq INTEGER,
+  version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE (project_id, id), CHECK (end_date >= start_date),
+  FOREIGN KEY (project_id, goal_id) REFERENCES goals(project_id, id));
+CREATE UNIQUE INDEX IF NOT EXISTS cycles_active ON cycles (project_id) WHERE state = 'active';
+CREATE TABLE IF NOT EXISTS cycle_snapshots (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, cycle_id TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL, seq INTEGER NOT NULL,
+  start_date TEXT NOT NULL, end_date TEXT NOT NULL, time_zone TEXT NOT NULL, calc_version INTEGER NOT NULL,
+  totals_json TEXT NOT NULL, days_json TEXT NOT NULL,
+  UNIQUE (cycle_id, kind), FOREIGN KEY (project_id, cycle_id) REFERENCES cycles(project_id, id));
+CREATE TABLE IF NOT EXISTS cycle_snapshot_tasks (
+  snapshot_id TEXT NOT NULL REFERENCES cycle_snapshots(id), project_id TEXT NOT NULL REFERENCES task_projects(id), task_id TEXT NOT NULL,
+  number TEXT NOT NULL, title TEXT NOT NULL, board_column TEXT NOT NULL, closed_kind TEXT, entered_at TEXT, added INTEGER NOT NULL,
+  outcome TEXT NOT NULL, target_cycle_id TEXT, left_at TEXT,
+  PRIMARY KEY (snapshot_id, task_id));
+CREATE INDEX IF NOT EXISTS tasks_goal ON tasks (goal_id) WHERE goal_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_cycle ON tasks (cycle_id) WHERE cycle_id IS NOT NULL;
+`;
+const TASK_GOAL_DOCUMENTS = 'CREATE UNIQUE INDEX IF NOT EXISTS document_links_goal ON document_links (goal_id, kind, path) WHERE goal_id IS NOT NULL;';
+
+/** Пояс компьютера: сроки проекта считаются в нём и не сдвигаются, когда человек уезжает. */
+export const computerZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/**
  * Назначения задач (спецификация 2026-12-25, §4). Строка без `released_at` — единственный владелец карточки, в том числе
  * в очереди: второго не пускает частичный уникальный индекс. `generation` растёт с каждым назначением задачи и отличает
  * ответ прежнего исполнителя. `owner` — `w-NN/s-NN` или `w-NN/r-NN` в работе проекта `work_project_path`; пусто, пока
@@ -951,6 +993,13 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   { version: 39, up: (db) => {
     addColumns(db, TASK_VIEW_COLUMNS);
     db.exec(SCHEMA_TASK_VIEWS);
+  } },
+  // 40: цели, циклы и снимки их отчётов, пояс и порог застоя проекта (этап 8, задача 8.0а).
+  { version: 40, up: (db) => {
+    db.exec(SCHEMA_TASK_PLANNING);
+    addColumns(db, TASK_PLANNING_COLUMNS);
+    db.exec(TASK_GOAL_DOCUMENTS);
+    db.prepare('UPDATE task_projects SET time_zone = ? WHERE time_zone IS NULL').run(computerZone());
   } },
 ];
 
