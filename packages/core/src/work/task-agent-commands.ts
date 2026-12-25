@@ -45,12 +45,11 @@ export async function suggestTask(db: DatabaseSync, command: TaskCommand, input:
 export interface TasksSubmitted { review: string[]; skipped: { id: string; reason: BoardSkipReason }[]; reviewAt?: string }
 
 /**
- * Сдача карточек по номерам, правила — как у `markBoardReview`: чужие, закрытые, уже сданные и карточки планов (`excluded`)
+ * Сдача карточек по номерам, правила — как у `markBoardReview`: чужие, закрытые, уже сданные и те, что держит план,
  * пропускаются с причиной, остальные уходят в Review одной записью. `owners` — сессия и её комнаты.
  */
-export function submitTasks(db: DatabaseSync, command: TaskCommand, numbers: readonly string[], owners: readonly string[],
-  excluded: ReadonlySet<string>): Promise<TasksSubmitted> {
-  // Комнаты и планы в отпечаток не входят: повтор вызова после их изменения возвращает прежний ответ.
+export function submitTasks(db: DatabaseSync, command: TaskCommand, numbers: readonly string[], owners: readonly string[]): Promise<TasksSubmitted> {
+  // Комнаты в отпечаток не входят: повтор вызова после их изменения возвращает прежний ответ.
   return runTaskCommand(db, command, { op: 'submit-tasks', numbers }, (tx): TasksSubmitted => {
     const review: string[] = [];
     const skipped: TasksSubmitted['skipped'] = [];
@@ -59,7 +58,7 @@ export function submitTasks(db: DatabaseSync, command: TaskCommand, numbers: rea
       const run = task && readOpenRun(db, task.id);
       if (!task) skipped.push({ id: number, reason: 'missing' });
       else if (task.column === 'done') skipped.push({ id: number, reason: 'done' });
-      else if (excluded.has(number)) skipped.push({ id: number, reason: 'plan' });
+      else if (run?.kind === 'plan') skipped.push({ id: number, reason: 'plan' });
       else if (!run || run.owner === null || !owners.includes(run.owner) || task.column === 'backlog') skipped.push({ id: number, reason: 'not-yours' });
       else if (task.column === 'review') skipped.push({ id: number, reason: 'already' });
       else { submitTaskRun(db, tx, run, owners); review.push(number); }

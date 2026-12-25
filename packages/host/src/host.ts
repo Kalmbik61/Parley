@@ -501,6 +501,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   // Барьер перевода бэклога (этап 5, 5.3е.1). PTY и записи диспетчера заводятся ниже: до них спрашивать некому.
   const taskGate = createTaskGate({
+    holdsHostLock: () => holdsPidLock(paths.pid),
     liveSessions: () => ptyManager.list().map((live) => live.ref),
     starting: (ref) => sessionsService.starting(ref),
     dispatches: () => aliveDispatches(dispatchStore),
@@ -2692,10 +2693,14 @@ async function acquirePidLock(lockPath: string, log: Log): Promise<boolean> {
   }
 }
 
+async function holdsPidLock(lockPath: string): Promise<boolean> {
+  const held = await readHostLock(lockPath).catch(() => null);
+  return held !== null && parseHostLock(held.text).pid === process.pid;
+}
+
 /** Снимает замок, только если он наш: чужой (новый хост уже взял) не трогается. */
 async function releasePidLock(lockPath: string): Promise<void> {
-  const held = await readHostLock(lockPath).catch(() => null);
-  if (held !== null && parseHostLock(held.text).pid === process.pid) await rm(lockPath, { force: true });
+  if (await holdsPidLock(lockPath)) await rm(lockPath, { force: true });
 }
 
 /** Имена дома в окружении — новое и прежнее. */

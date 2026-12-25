@@ -51,6 +51,8 @@ export const taskTransitionBlockerCode = z.enum([
   'launch-queued',
   /** Живая запись диспетчера: очередь, запуск, захват. */
   'dispatch-active',
+  /** Принятый план держит карточку: его надо закончить или отменить. */
+  'plan-active',
   /** Завершённый план ещё не отметил карточку. */
   'plan-intent',
   'map-unreadable',

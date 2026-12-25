@@ -16,7 +16,7 @@ import { CARD_READS } from './task-access.js';
 export type TaskBlockerCode =
   /** Начатые операции не закончились за отведённое время. */
   | 'operations-active'
-  | 'session-live' | 'launch-queued' | 'dispatch-active' | 'plan-intent'
+  | 'session-live' | 'launch-queued' | 'dispatch-active' | 'plan-active' | 'plan-intent'
   /** Карту работы не прочитать или папку работы не сопоставить с проектом: что в ней, неизвестно. */
   | 'map-unreadable'
   /** Не закончен прежний перевод либо проект уже за другим барьером. */
@@ -47,6 +47,11 @@ export interface TaskGate {
 }
 
 export interface TaskGateDeps {
+  /**
+   * Держит ли этот процесс замок хоста своего дома. Барьер и учёт операций живут в памяти одного процесса и не видят
+   * запусков другого: вторая копия хоста на том же доме невозможна только благодаря замку, поэтому без него перевода нет.
+   */
+  holdsHostLock(): Promise<boolean>;
   /** Сессии с живым процессом у этого хоста; остальных показывает карта. */
   liveSessions(): SessionRef[];
   /** Запуск сессии идёт, процесса ещё нет. */
@@ -131,6 +136,10 @@ export function createTaskGate(deps: TaskGateDeps): TaskGate {
         if (session.lifecycle === 'active' || deps.starting({ projectPath: at, workId, sessionId: session.id })) found.push({ code: 'session-live', ...where });
         else if (session.queued != null && session.lifecycle !== 'closed') found.push({ code: 'launch-queued', ...where });
       }
+      // Карточки идущего плана резервирует его приём: у плана, принятого при другом хранилище, резерва здесь не будет.
+      for (const plan of map.plans ?? []) {
+        if (plan.status === 'active' || plan.status === 'completing') found.push(...plan.backlog.map((number): TaskBlocker => ({ code: 'plan-active', projectPath, workId, number, planId: plan.id })));
+      }
       // Намерение плана помнит версию файла: в базе она не совпадёт никогда.
       for (const intent of map.planBacklogIntents ?? []) {
         if (intent.status !== 'written') found.push({ code: 'plan-intent', projectPath, workId, number: intent.backlogId, planId: intent.planId });
@@ -172,6 +181,7 @@ export function createTaskGate(deps: TaskGateDeps): TaskGate {
   }
 
   async function closed<T>(projectPaths: readonly string[], body: () => Promise<T>): Promise<TaskAdmission<T>> {
+    if (!await deps.holdsHostLock()) throw new HostError('conflict', hostText('taskMoveWithoutLock'), { code: 'host-lock-lost' });
     const targets = new Set(await Promise.all(projectPaths.map(async (projectPath) => (await sharedProjectPaths(projectPath)).context.projectPath)));
     // Барьер незаконченного перевода переходит к тому, кто пришёл её закончить.
     const kept = [...barriers].find((row) => row.held && [...targets].every((target) => row.targets.has(target)));

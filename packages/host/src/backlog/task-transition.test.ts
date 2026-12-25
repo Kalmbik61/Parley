@@ -67,7 +67,7 @@ const effects = () => ['board_dispatch', 'board_dispatch_starts', 'task_outbox']
 
 describe('служба', () => {
   const service = (onStep?: (step: TaskTransitionStep) => void) => createTaskTransitions({ log: () => {}, ...(onStep ? { onStep } : {}),
-    gate: createTaskGate({ liveSessions: () => [], starting: () => false, dispatches: () => aliveDispatches(createDispatchStore(workDb())) }) });
+    gate: createTaskGate({ holdsHostLock: async () => true, liveSessions: () => [], starting: () => false, dispatches: () => aliveDispatches(createDispatchStore(workDb())) }) });
 
   it('сверка называет всё до перехода и ничего не меняет; переход выполняет её один раз, возврат отдаёт те же карточки', async () => {
     const before = await contents();

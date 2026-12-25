@@ -76,9 +76,10 @@ it('сдача: своя и комнатная карточки уходят в 
   const [mine, room, foreign, free, plan, closed] = [await card({ sessionId: 's-01' }), await card({ roomId: 'r-01' }), await card({ sessionId: 's-02' }),
     await card(), await card({ sessionId: 's-01' }), await card()];
   db.prepare("UPDATE tasks SET board_column = 'done' WHERE id = ?").run(closed.id);
+  db.prepare("UPDATE task_runs SET kind = 'plan' WHERE task_id = ?").run(plan.id);
   const numbers = [...[mine, room, foreign, free, plan, closed].map((task) => task.number), 'b-099'];
   const actor = `${workId}/s-01`;
-  const submit = (commandId: string, by = actor) => submitTasks(db, { projectId, commandId, actor: by, generation }, numbers, [actor, `${workId}/r-01`], new Set([plan.number]));
+  const submit = (commandId: string, by = actor) => submitTasks(db, { projectId, commandId, actor: by, generation }, numbers, [actor, `${workId}/r-01`]);
   const first = await submit('report');
   expect(first).toEqual({ review: [mine.number, room.number], reviewAt: expect.any(String), skipped: [
     { id: foreign.number, reason: 'not-yours' }, { id: free.number, reason: 'not-yours' }, { id: plan.number, reason: 'plan' }, { id: closed.number, reason: 'done' },
