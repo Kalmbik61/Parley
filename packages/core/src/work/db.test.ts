@@ -1188,6 +1188,18 @@ it('шаг 40 записывает пояс компьютера проекта�
   } finally { db.close(); }
 });
 
+it('непонятный `TZ` не мешает открыть базу: пояс проекта — UTC', () => {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  vi.stubEnv('TZ', 'nowhere');
+  try {
+    runMigrations(db, MIGRATIONS.filter((step) => step.version <= 39));
+    db.exec("INSERT INTO task_projects(id,path,created_at) VALUES('p-1','/synthetic','')");
+    runMigrations(db);
+    expect(db.prepare('SELECT time_zone FROM task_projects').get()).toEqual({ time_zone: 'UTC' });
+  } finally { vi.unstubAllEnvs(); db.close(); }
+});
+
 describe('флоу (шаг 36)', () => {
   type Db = import('node:sqlite').DatabaseSync;
   const memory = (): Db => {
