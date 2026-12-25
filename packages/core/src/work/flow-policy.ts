@@ -95,7 +95,7 @@ export async function blanketAllows(files: readonly string[]): Promise<string[]>
   return [...found].sort();
 }
 
-/** То же для Grok: он читает и свои файлы, и файлы Claude проекта, а их `bypassPermissions` для него — правило «разрешить всё». */
+/** То же для Grok: он читает и свои файлы, и файлы Claude проекта, а их режим без запросов для него — правило «разрешить всё». */
 export async function grokBlanketAllows(profile: string, cwd: string): Promise<string[]> {
   const claude = ['settings.json', 'settings.local.json'].map((name) => path.join(cwd, '.claude', name));
   const found = await blanketAllows([path.join(profile, 'config.toml'), path.join(cwd, '.grok', 'config.toml'), ...claude]);

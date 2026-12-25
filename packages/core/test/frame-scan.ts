@@ -99,6 +99,13 @@ export const FRAME_EXCEPTIONS: readonly FrameException[] = [
       'список флагов Codex, которые ОТВЕРГАЕТ проверка доставки роли (assertRoleDelivery): пользовательский шаблон запуска с ними конфликтует с режимом доступа роли; сами флаги Parley не подставляет',
   },
   {
+    file: 'packages/core/src/work/flow-policy.ts',
+    rule: 'YOLO-флаги',
+    line: "return modes.includes('bypassPermissions') || ANY.every((rule) => found.includes(rule)) ? [...new Set([...found, ...ANY, 'MCPTool'])].sort() : found;",
+    reason:
+      'движок Flow (2026-12-25), §5.2: режим только распознаётся в настройках человека, чтобы Grok на этапе всё равно спрашивал; сам Parley его не подставляет',
+  },
+  {
     file: 'packages/host/src/capabilities/claude.ts',
     rule: 'запись в каталоги агентов',
     line: "const userFile = config.userConfigFile ?? (config.configDir ? path.join(configDir, '.claude.json') : path.join(context.homeDir, '.claude.json'));",
@@ -397,6 +404,9 @@ export const PINNED_USES: readonly PinnedUses[] = [
     reads: [
       "const dispose = () => rm(temporaryHome, { recursive: true, force: true });",
       "await writeFile(join(temporaryHome, '.claude.json'), JSON.stringify({",
+      // Правила «спрашивать» этапа Flow (§5.2): тоже только в свежем приватном HOME.
+      "await mkdir(join(temporaryHome, '.claude'), { mode: 0o700 });",
+      "await writeFile(join(temporaryHome, '.claude', 'settings.json'), JSON.stringify({ permissions: { ask: await grokBlanketAllows(profile, cwd) } }), { mode: 0o600, flag: 'wx' });",
       "const env = { ...grokSubscriptionEnv(options.env), HOME: temporaryHome, GROK_HOME: profile };",
       "const socket = join(temporaryHome, 'leader.sock');",
       "verify: () => verifyMcp(command, cwd, env, mcp, join(temporaryHome, '.claude.json')),",
