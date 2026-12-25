@@ -712,6 +712,15 @@ const en = {
       stageState: { done: 'done', now: 'working', queued: 'in queue', problem: 'needs attention', todo: 'not started' },
       verdict: { pass: 'passed', fail: 'failed', 'not-checked': 'not checked' }, answered: 'Your answers',
       stop: 'Stop the team', stopNote: 'The agents stop. Everything done so far stays with the task.', stopConfirm: 'Stop',
+      failed: 'It did not work.', stoppingNote: 'Waiting for the agents’ processes to exit. The task stays held until that is confirmed.',
+      resumes: 'The work continues by itself after that.', changeCriterion: 'Change the criterion', criterionText: 'The criterion', saveCriterion: 'Save the criterion',
+      stageName: { parse: 'Reading the request', develop: 'Build', test: 'Tests', review: 'Review' }, stage: (name: string): string => `Stage: ${name}`,
+      setupFix: 'Sign the agent in or fix it first, then press Continue.', copy: 'The work copy is at', openCopy: 'Open the copy', thenContinue: 'Fix this in the copy, then press Continue.',
+      fix: {
+        branch: 'Switch the copy back to its branch', history: 'Put back the commits that were there', changed: 'Let the writing finish and stop whatever writes there',
+        index: 'Repair the git index of the copy', 'index-only': 'Write the content into the files or unstage it', submodule: 'Commit or undo the change in the submodule',
+        repository: 'Remove the nested repository or move it out',
+      },
     },
     newTask: {
       title: 'New task', what: 'What needs to be done', placeholder: 'What needs to be done? Write it as you would to a colleague.',
@@ -1762,6 +1771,15 @@ const ru = {
       stageState: { done: 'готово', now: 'идёт', queued: 'в очереди', problem: 'нужно внимание', todo: 'не начат' },
       verdict: { pass: 'пройден', fail: 'не пройден', 'not-checked': 'не проверен' }, answered: 'Ваши ответы',
       stop: 'Остановить команду', stopNote: 'Агенты остановятся. Всё сделанное останется в задаче.', stopConfirm: 'Остановить',
+      failed: 'Не получилось.', stoppingNote: 'Ждём, пока процессы агентов завершатся. Задача занята, пока это не подтверждено.',
+      resumes: 'После этого работа продолжится сама.', changeCriterion: 'Изменить критерий', criterionText: 'Критерий', saveCriterion: 'Сохранить критерий',
+      stageName: { parse: 'Разбор запроса', develop: 'Разработка', test: 'Тесты', review: 'Ревью' }, stage: (name: string): string => `Этап: ${name}`,
+      setupFix: 'Сначала войдите в агента или почините его, затем нажмите «Продолжить».', copy: 'Рабочая копия лежит здесь:', openCopy: 'Открыть копию', thenContinue: 'Исправьте это в копии и нажмите «Продолжить».',
+      fix: {
+        branch: 'Верните копию на её ветку', history: 'Верните прежние коммиты', changed: 'Дождитесь конца записи и остановите то, что туда пишет',
+        index: 'Почините индекс git в копии', 'index-only': 'Запишите содержимое в файлы или уберите из индекса', submodule: 'Зафиксируйте или отмените изменение в подмодуле',
+        repository: 'Удалите вложенный репозиторий или вынесите его',
+      },
     },
     newTask: {
       title: 'Новая задача', what: 'Что нужно сделать', placeholder: 'Что нужно сделать? Напишите так, как написали бы коллеге.',

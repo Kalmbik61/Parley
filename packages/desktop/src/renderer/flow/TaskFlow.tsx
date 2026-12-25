@@ -1,12 +1,15 @@
 /**
  * Узкая панель карточки, которую ведёт команда (этап 7.7а): этапы, критерии, причины ожидания с действиями (спецификация
  * движка, §6), результат и приёмка. Компонент управляемый: данные даёт вызывающий, действия — колбэки, без колбэка
- * кнопки нет. Из core берутся только типы: значения тянут за собой чтение базы.
+ * кнопки нет. Действие возвращает промис: пока он не завершён, панель другого не запускает, отказ показывает у кнопки и не
+ * стирает набранное. Из core берутся только типы: значения тянут за собой чтение базы.
  */
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import type {
   FlowAttempt, FlowCheck, FlowCriterion, FlowQuestion, FlowRun, FlowStage, FlowWait, FlowWaitReason,
 } from '@parley/core';
+import { decodeIpcError } from '../../shared/ipc-error.js';
+import { displayLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 
@@ -19,27 +22,32 @@ export interface TaskFlowAgent {
   reportsHelpers: boolean;
 }
 
+/** Отказ записи — отклонённый промис: панель покажет его текст. */
+type Outcome = void | Promise<unknown>;
 export interface TaskFlowActions {
-  onAnswer?: ((questionId: string, answer: string) => void) | undefined;
-  onContinue?: (() => void) | undefined;
-  onAskAgain?: (() => void) | undefined;
-  onStartOver?: (() => void) | undefined;
+  onAnswer?: ((questionId: string, answer: string) => Outcome) | undefined;
+  onContinue?: (() => Outcome) | undefined;
+  onAskAgain?: (() => Outcome) | undefined;
+  onStartOver?: (() => Outcome) | undefined;
   /** `criterionId: null` — подсказка по замечаниям ревью. */
-  onHint?: ((criterionId: string | null, text: string) => void) | undefined;
-  onAllowRework?: (() => void) | undefined;
-  onOpenSession?: (() => void) | undefined;
-  onStopProcess?: (() => void) | undefined;
+  onHint?: ((criterionId: string | null, text: string) => Outcome) | undefined;
+  onChangeCriterion?: ((criterionId: string, text: string) => Outcome) | undefined;
+  onAllowRework?: (() => Outcome) | undefined;
+  onOpenSession?: (() => Outcome) | undefined;
+  onStopProcess?: (() => Outcome) | undefined;
+  /** Открыть рабочую копию этапа. */
+  onOpenCopy?: ((path: string) => Outcome) | undefined;
   /** Принимают ровно то, что показано: другие значения хост считает конфликтом. */
-  onAccept?: ((shown: { sha: string; criteriaVersion: number }) => void) | undefined;
-  onReturn?: ((remark: string) => void) | undefined;
-  onStop?: (() => void) | undefined;
+  onAccept?: ((shown: { sha: string; criteriaVersion: number }) => Outcome) | undefined;
+  onReturn?: ((remark: string) => Outcome) | undefined;
+  onStop?: (() => Outcome) | undefined;
 }
 
 export interface TaskFlowProps {
   run: Pick<FlowRun, 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha'>;
   criteriaVersion: number;
   /** Попытки текущего круга по времени. */
-  attempts: readonly Pick<FlowAttempt, 'stage' | 'state' | 'agent' | 'model'>[];
+  attempts: readonly Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'>[];
   criteria: readonly Pick<FlowCriterion, 'id' | 'text' | 'removedAt'>[];
   /** По времени. */
   checks: readonly Pick<FlowCheck, 'criterionId' | 'verdict' | 'codeSha' | 'criteriaVersion' | 'expected' | 'actual'>[];
@@ -65,20 +73,34 @@ const REASON_ACTIONS: Record<FlowWaitReason, readonly Action[]> = {
   interrupted: ['continue', 'start-over', 'open-session'],
 };
 
-/** Поле с отправкой: ответ, подсказка, замечание. */
-function Send({ label, button, options = [], onSend }: { label: string; button: string; options?: readonly string[]; onSend(text: string): void }): JSX.Element {
-  const [text, setText] = useState('');
+// Не `disabled` на время записи: выключенная кнопка теряет фокус.
+const FlowButton = ({ pending, className = '', ...props }: ComponentProps<typeof Button> & { pending: boolean }): JSX.Element =>
+  <Button type="button" size="sm" variant="outline" aria-disabled={pending || undefined} className={`aria-disabled:opacity-50 ${className}`} {...props} />;
+
+/** Поле с отправкой: ответ, подсказка, замечание, критерий. Набранное стирается только после удачной записи. */
+function Send({ label, button, options = [], initial = '', pending, onSend, onCancel }: {
+  label: string; button: string; options?: readonly string[]; initial?: string; pending: boolean;
+  onSend(text: string): Promise<boolean>; onCancel?: (() => void) | undefined;
+}): JSX.Element {
+  const [text, setText] = useState(initial);
+  const send = async (value: string, typed: boolean): Promise<void> => {
+    if (await onSend(value) && typed) setText('');
+  };
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       {options.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
-          {options.map(option => <Button key={option} type="button" size="sm" variant="outline" className="h-auto whitespace-normal" onClick={() => onSend(option)}>{option}</Button>)}
+          {options.map(option => <FlowButton key={option} pending={pending} className="h-auto whitespace-normal" onClick={() => { void send(option, false); }}>{option}</FlowButton>)}
         </div>
       )}
-      <form className="flex min-w-0 flex-col gap-1.5" onSubmit={event => { event.preventDefault(); if (text.trim() !== '') { onSend(text.trim()); setText(''); } }}>
-        <textarea rows={2} value={text} aria-label={label} placeholder={label} onChange={event => setText(event.target.value)}
+      <form className="flex min-w-0 flex-col gap-1.5" onSubmit={event => { event.preventDefault(); if (text.trim() !== '') void send(text.trim(), true); }}
+        onKeyDown={event => { if (event.key === 'Escape' && onCancel !== undefined) { event.preventDefault(); event.stopPropagation(); onCancel(); } }}>
+        <textarea rows={2} value={text} readOnly={pending} autoFocus={onCancel !== undefined} aria-label={label} placeholder={label} onChange={event => setText(event.target.value)}
           className="min-w-0 resize-y rounded-xl border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground" />
-        <Button type="submit" size="sm" variant="outline" className="self-start" disabled={text.trim() === ''}>{button}</Button>
+        <div className="flex flex-wrap gap-1.5">
+          <FlowButton type="submit" pending={pending} disabled={text.trim() === ''}>{button}</FlowButton>
+          {onCancel !== undefined && <FlowButton pending={false} variant="ghost" onClick={onCancel}>{S.common.cancel}</FlowButton>}
+        </div>
       </form>
     </div>
   );
@@ -89,8 +111,33 @@ const Heading = ({ children }: { children: ReactNode }): JSX.Element => <h4 clas
 export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, agents, actions = {} }: TaskFlowProps): JSX.Element {
   const F = S.flow.team;
   const reasonText: Record<FlowWaitReason, string> = F.reason;
-  const [returning, setReturning] = useState(false);
-  const [stopping, setStopping] = useState(false);
+  // `back` — форму закрыли отменой: фокус возвращается на кнопку, которая её открыла.
+  const [returning, setReturning] = useState<boolean | 'back'>(false);
+  const [stopping, setStopping] = useState<boolean | 'back'>(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState<{ at: string; text: string } | null>(null);
+  const busy = useRef(false);
+
+  /** Одна запись за раз; true — удалась. `at` — где показать отказ. */
+  const act = async (at: string, call: () => Outcome): Promise<boolean> => {
+    if (busy.current) return false;
+    busy.current = true;
+    setPending(true);
+    setFailed(null);
+    try {
+      await call();
+      return true;
+    } catch (error) {
+      setFailed({ at, text: decodeIpcError(error).message });
+      return false;
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  };
+  const failure = (at: string): ReactNode => failed?.at === at
+    && <p role="alert" className="m-0 text-xs text-destructive [overflow-wrap:anywhere]">{F.failed} {failed.text}</p>;
 
   const agentLine = (id: string, model?: string | null): JSX.Element => {
     const agent = agents.find(item => item.id === id);
@@ -129,38 +176,60 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
     ...run.waits.map(wait => ({ reason: wait.reason, wait })),
   ];
 
-  const plain = (run_: (() => void) | undefined, label: string, key: string): JSX.Element | null =>
-    run_ === undefined ? null : <Button key={key} type="button" size="sm" variant="outline" data-flow-action={key} onClick={run_}>{label}</Button>;
+  const plain = (run_: (() => Outcome) | undefined, label: string, key: string, at: string): JSX.Element | null =>
+    run_ === undefined ? null : <FlowButton key={key} pending={pending} data-flow-action={key} onClick={() => { void act(at, run_); }}>{label}</FlowButton>;
 
-  const control = (action: Action, wait: FlowWait | undefined): ReactNode => {
+  const control = (action: Action, wait: FlowWait | undefined, at: string): ReactNode => {
     switch (action) {
       case 'answer': {
-        if (wait?.reason !== 'question' || actions.onAnswer === undefined) return null;
+        const { onAnswer } = actions;
+        if (wait?.reason !== 'question' || onAnswer === undefined) return null;
         const question = questions.find(item => item.id === wait.questionId);
         return question?.state === 'open'
-          ? <div key={action} className="w-full" data-flow-action={action}><Send label={F.answer} button={F.send} options={question.options} onSend={text => actions.onAnswer?.(question.id, text)} /></div>
+          ? <div key={action} className="w-full" data-flow-action={action}>
+              <Send label={F.answer} button={F.send} options={question.options} pending={pending} onSend={text => act(at, () => onAnswer(question.id, text))} />
+            </div>
           : null;
       }
-      case 'hint':
-        return wait?.reason !== 'criterion' || actions.onHint === undefined ? null
-          : <div key={action} className="w-full" data-flow-action={action}><Send label={F.hint} button={F.send} onSend={text => actions.onHint?.(wait.criterionId, text)} /></div>;
-      case 'continue': return plain(actions.onContinue, F.continue, action);
-      case 'ask-again': return plain(actions.onAskAgain, F.askAgain, action);
-      case 'start-over': return plain(actions.onStartOver, F.startOver, action);
-      case 'allow-rework': return plain(actions.onAllowRework, F.allowRework, action);
-      case 'open-session': return plain(actions.onOpenSession, F.openSession, action);
-      case 'stop-process': return plain(actions.onStopProcess, F.stopProcess, action);
+      case 'hint': {
+        const { onHint, onChangeCriterion } = actions;
+        if (wait?.reason !== 'criterion') return null;
+        const id = wait.criterionId;
+        const current_ = criteria.find(item => item.id === id)?.text;
+        return (
+          <div key={action} className="flex w-full min-w-0 flex-col gap-2" data-flow-action={action}>
+            {onHint !== undefined && <Send label={F.hint} button={F.send} pending={pending} onSend={text => act(at, () => onHint(id, text))} />}
+            {onChangeCriterion !== undefined && id !== null && current_ !== undefined && (editing === id
+              ? <Send label={F.criterionText} button={F.saveCriterion} initial={current_} pending={pending} onCancel={() => setEditing(null)}
+                  onSend={async text => {
+                    const saved = await act(at, () => onChangeCriterion(id, text));
+                    if (saved) setEditing(null);
+                    return saved;
+                  }} />
+              : <FlowButton pending={pending} className="self-start" data-flow-action="change-criterion" onClick={() => setEditing(id)}>{F.changeCriterion}</FlowButton>)}
+          </div>
+        );
+      }
+      case 'continue': return plain(actions.onContinue, F.continue, action, at);
+      case 'ask-again': return plain(actions.onAskAgain, F.askAgain, action, at);
+      case 'start-over': return plain(actions.onStartOver, F.startOver, action, at);
+      case 'allow-rework': return plain(actions.onAllowRework, F.allowRework, action, at);
+      case 'open-session': return plain(actions.onOpenSession, F.openSession, action, at);
+      case 'stop-process': return plain(actions.onStopProcess, F.stopProcess, action, at);
     }
   };
 
   const note = 'm-0 text-xs text-muted-foreground [overflow-wrap:anywhere]';
-  const detail = (wait: FlowWait | undefined): ReactNode => {
+  const stageName = (stage: keyof typeof F.stageName): string => F.stageName[stage];
+  const detail = (wait: FlowWait | undefined, at: string): ReactNode => {
     switch (wait?.reason) {
       case 'question': {
         const question = questions.find(item => item.id === wait.questionId);
         return question && <p className="m-0 text-sm [overflow-wrap:anywhere]">{question.text}</p>;
       }
-      case 'limit': return wait.resetAt !== null && <p className={note}>{F.resets(new Date(wait.resetAt).toLocaleString())}</p>;
+      case 'limit': return wait.resetAt !== null && (
+        <p className={note}>{F.resets(new Date(wait.resetAt).toLocaleString(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' }))} {F.resumes}</p>
+      );
       case 'not-submitted': return wait.lastReply !== null && <p className={note}>{F.savedReply} {wait.lastReply}</p>;
       case 'criterion': return (
         <>
@@ -169,8 +238,30 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         </>
       );
       case 'rework': return <p className={note}>{F.reworks(wait.reworks)}</p>;
-      case 'setup': return <p className={note}>{agentLine(wait.agent)}: {wait.detail}</p>;
-      case 'capture': return <ul className="m-0 flex list-none flex-col p-0">{wait.items.map((item, index) => <li key={index} className={note}>{F.contested[item.kind]}{item.path === null ? '' : `: ${item.path}`}</li>)}</ul>;
+      case 'setup': return (
+        <>
+          <p className="m-0 text-sm [overflow-wrap:anywhere]">{F.stage(stageName(wait.stage))} · {agentLine(wait.agent)}</p>
+          <p className={note}>{F.setupFix}</p>
+          <p className={note}>{wait.detail}</p>
+        </>
+      );
+      case 'capture': {
+        const attempt = attempts.find(item => item.id === wait.attemptId);
+        const path = attempt?.copyPath ?? null;
+        return (
+          <>
+            {attempt !== undefined && <p className="m-0 text-sm">{F.stage(stageName(attempt.stage))}</p>}
+            <ul className="m-0 flex list-none flex-col p-0">
+              {wait.items.map((item, index) => <li key={index} className={note}>{F.contested[item.kind]}{item.path === null ? '' : `: ${item.path}`}. {F.fix[item.kind]}</li>)}
+            </ul>
+            {path !== null && <p className={note}>{F.copy} <code>{path}</code></p>}
+            <p className={note}>{F.thenContinue}</p>
+            {path !== null && actions.onOpenCopy !== undefined && (
+              <FlowButton pending={pending} className="self-start" data-flow-action="open-copy" onClick={() => { void act(at, () => actions.onOpenCopy?.(path)); }}>{F.openCopy}</FlowButton>
+            )}
+          </>
+        );
+      }
       default: return null;
     }
   };
@@ -189,14 +280,26 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         </p>
       )}
 
-      {reasons.map(({ reason, wait }, index) => (
-        <div key={`${reason}:${index}`} data-reason={reason} className={`flex min-w-0 flex-col gap-2 rounded-2xl border p-3 ${index === 0 ? 'border-primary bg-card' : 'border-border'}`}>
-          <p className="m-0 text-sm font-medium [overflow-wrap:anywhere]">{reasonText[reason]}</p>
-          {detail(wait)}
-          {/* Пока исход паузы не разобран, продолжать по прочим причинам нечего. */}
-          {(run.state === 'waiting' || index === 0) && <div className="flex min-w-0 flex-wrap gap-1.5">{REASON_ACTIONS[reason].map(action => control(action, wait))}</div>}
+      {reasons.map(({ reason, wait }, index) => {
+        const at = `${reason}:${index}`;
+        return (
+          <div key={at} data-reason={reason} className={`flex min-w-0 flex-col gap-2 rounded-2xl border p-3 ${index === 0 ? 'border-primary bg-card' : 'border-border'}`}>
+            <p className="m-0 text-sm font-medium [overflow-wrap:anywhere]">{reasonText[reason]}</p>
+            {detail(wait, at)}
+            {/* Пока исход паузы не разобран, продолжать по прочим причинам нечего. */}
+            {(run.state === 'waiting' || index === 0) && <div className="flex min-w-0 flex-wrap gap-1.5">{REASON_ACTIONS[reason].map(action => control(action, wait, at))}</div>}
+            {failure(at)}
+          </div>
+        );
+      })}
+
+      {run.state === 'stopping' && (
+        <div className="flex min-w-0 flex-col gap-2 rounded-2xl border border-primary bg-card p-3" data-flow-stopping>
+          <p className="m-0 text-sm [overflow-wrap:anywhere]">{F.stoppingNote}</p>
+          <div className="flex flex-wrap gap-1.5">{plain(actions.onOpenSession, F.openSession, 'open-session', 'stopping')}</div>
+          {failure('stopping')}
         </div>
-      ))}
+      )}
 
       {run.state === 'review' && (
         <div className="flex min-w-0 flex-col gap-2 rounded-2xl border border-primary bg-card p-3" data-flow-result>
@@ -204,13 +307,22 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
           <p className={note}>{F.publishes}</p>
           <div className="flex flex-wrap gap-1.5">
             {actions.onAccept !== undefined && run.headSha !== null && (
-              <Button type="button" size="sm" data-flow-action="accept" onClick={() => actions.onAccept?.({ sha: run.headSha!, criteriaVersion })}>{F.accept}</Button>
+              <FlowButton pending={pending} variant="default" data-flow-action="accept"
+                onClick={() => { void act('result', () => actions.onAccept?.({ sha: run.headSha!, criteriaVersion })); }}>{F.accept}</FlowButton>
             )}
-            {actions.onReturn !== undefined && !returning && <Button type="button" size="sm" variant="outline" data-flow-action="return" onClick={() => setReturning(true)}>{F.return}</Button>}
+            {actions.onReturn !== undefined && returning !== true && (
+              <FlowButton pending={pending} autoFocus={returning === 'back'} data-flow-action="return" onClick={() => setReturning(true)}>{F.return}</FlowButton>
+            )}
           </div>
-          {actions.onReturn !== undefined && returning && (
-            <Send label={F.remark} button={F.sendBack} onSend={text => { setReturning(false); actions.onReturn?.(text); }} />
+          {actions.onReturn !== undefined && returning === true && (
+            <Send label={F.remark} button={F.sendBack} pending={pending} onCancel={() => setReturning('back')}
+              onSend={async text => {
+                const sent = await act('result', () => actions.onReturn?.(text));
+                if (sent) setReturning(false);
+                return sent;
+              }} />
           )}
+          {failure('result')}
         </div>
       )}
 
@@ -264,15 +376,19 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
       )}
 
       {actions.onStop !== undefined && ['working', 'waiting', 'paused', 'review'].includes(run.state) && (
-        stopping ? (
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <p className={note}>{F.stopNote}</p>
-            <div className="flex flex-wrap gap-1.5">
-              <Button type="button" size="sm" variant="destructive" data-flow-action="stop-confirm" onClick={() => { setStopping(false); actions.onStop?.(); }}>{F.stopConfirm}</Button>
-              <Button type="button" size="sm" variant="ghost" onClick={() => setStopping(false)}>{S.common.cancel}</Button>
-            </div>
-          </div>
-        ) : <Button type="button" size="sm" variant="outline" className="self-start" data-flow-action="stop" onClick={() => setStopping(true)}>{F.stop}</Button>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          {stopping === true ? (
+            <>
+              <p className={note}>{F.stopNote}</p>
+              <div className="flex flex-wrap gap-1.5">
+                <FlowButton pending={pending} variant="destructive" data-flow-action="stop-confirm"
+                  onClick={() => { void act('stop', () => actions.onStop?.()).then(done => { if (done) setStopping(false); }); }}>{F.stopConfirm}</FlowButton>
+                <FlowButton pending={false} variant="ghost" autoFocus onClick={() => setStopping('back')}>{S.common.cancel}</FlowButton>
+              </div>
+            </>
+          ) : <FlowButton pending={pending} className="self-start" autoFocus={stopping === 'back'} data-flow-action="stop" onClick={() => setStopping(true)}>{F.stop}</FlowButton>}
+          {failure('stop')}
+        </div>
       )}
     </section>
   );
