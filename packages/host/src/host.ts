@@ -110,6 +110,7 @@ import { projectPhoneJob } from '@parley/protocol/remote';
 import { createHostHandlers } from './methods/index.js';
 import { createCachedCatalog } from './methods/role-catalog-cache.js';
 import { createWorksService, shownWorks, type WorksService, type WorksView } from './works/works-service.js';
+import { createFlowEndpoint } from './flow/endpoint.js';
 import { createFlowLaunches } from './flow/launch.js';
 import { createActivityService } from './activity/activity-service.js';
 import { createCapacityFeed } from './capacity/capacity-feed.js';
@@ -874,6 +875,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       onWorksChange: mapChangeSignal(worksService),
       roleCatalog: (cwd) => roleCatalog(cwd, { codex: true }),
       attempts: (ref, request) => attemptsEndpoint.perform(ref, request, () => browserEndpoint.isRegistered(ref)),
+      flow: createFlowEndpoint(workDb, log),
       turnBoundary: turnBoundarySource(worksService, activityService),
       // Лента ёмкости заведена ниже по файлу; вызов поздний, как у `sessionsService`. Сбой снимка не должен ронять
       // инструмент: `null` — в ответе `machine: null`.

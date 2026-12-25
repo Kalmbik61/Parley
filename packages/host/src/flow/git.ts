@@ -466,11 +466,10 @@ export async function issueBranch(projectPath: string, taskNumber: string, sha: 
 
 // --- Артефакты ---
 
-export interface ArtifactInput { path: string; sha256: string }
 export interface ArtifactsResult {
   /** `file` — имя в папке артефактов. */
-  stored: (ArtifactInput & { file: string })[];
-  failed: (ArtifactInput & { reason: 'outside' | 'missing' | 'changed' })[];
+  stored: { path: string; sha256: string; file: string }[];
+  failed: { path: string; reason: 'outside' | 'missing' }[];
 }
 
 const hashFile = async (file: string): Promise<string> => {
@@ -480,21 +479,14 @@ const hashFile = async (file: string): Promise<string> => {
 };
 
 /**
- * Копирует артефакты сдачи из копии в `directory`. Имя файла — его хэш, поэтому повтор докопирует только недостающие. Корень
- * копии сверяется перед чтением: на его месте могла оказаться ссылка наружу.
+ * Копирует артефакты сдачи из копии в `directory`. Хэш считается по скопированному, он же имя файла. Корень копии сверяется
+ * перед чтением: на его месте могла оказаться ссылка наружу.
  */
-export async function saveArtifacts(projectPath: string, copy: WorktreeInfo, directory: string, artifacts: readonly ArtifactInput[]): Promise<ArtifactsResult> {
+export async function saveArtifacts(projectPath: string, copy: WorktreeInfo, directory: string, names: readonly string[]): Promise<ArtifactsResult> {
   const result: ArtifactsResult = { stored: [], failed: [] };
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  for (const artifact of artifacts) {
-    const { path: name, sha256 } = artifact;
-    const fail = (reason: ArtifactsResult['failed'][number]['reason']): void => { result.failed.push({ ...artifact, reason }); };
-    if (!/^[0-9a-f]{64}$/.test(sha256)) throw new FlowGitError('bad-input', `Invalid artifact hash: ${JSON.stringify(sha256)}`);
-    const target = path.join(directory, sha256);
-    if (await hashFile(target).then((hash) => hash === sha256, () => false)) {
-      result.stored.push({ ...artifact, file: sha256 });
-      continue;
-    }
+  for (const name of names) {
+    const fail = (reason: ArtifactsResult['failed'][number]['reason']): void => { result.failed.push({ path: name, reason }); };
     let source: string;
     try {
       const root = await realpath((await openCopy(projectPath, copy)).dir);
@@ -507,12 +499,12 @@ export async function saveArtifacts(projectPath: string, copy: WorktreeInfo, dir
       fail('missing');
       continue;
     }
-    const partial = `${target}.${randomUUID()}`;
+    const partial = path.join(directory, `${randomUUID()}.part`);
     try {
       await copyFile(source, partial);
-      if (await hashFile(partial) !== sha256) { fail('changed'); continue; }
-      await rename(partial, target);
-      result.stored.push({ ...artifact, file: sha256 });
+      const sha256 = await hashFile(partial);
+      await rename(partial, path.join(directory, sha256));
+      result.stored.push({ path: name, sha256, file: sha256 });
     } finally {
       await rm(partial, { force: true });
     }

@@ -593,9 +593,9 @@ export async function waitFlow(db: DatabaseSync, command: TaskCommand, subject: 
 // Сдача и вопрос: пишет сессия попытки.
 
 /** Попытка, от имени которой говорит сессия. Чужая неотличима от несуществующей. */
-function ownAttempt(db: DatabaseSync, tx: TaskCommandTx, { taskId, attemptId }: { taskId: string; attemptId: string }): { attempt: FlowAttempt; run: FlowRun | null } {
+export function ownFlowAttempt(db: DatabaseSync, { projectId, actor }: Pick<TaskCommand, 'projectId' | 'actor'>, { taskId, attemptId }: { taskId: string; attemptId: string }): { attempt: FlowAttempt; run: FlowRun | null } {
   const attempt = readFlowAttempt(db, attemptId);
-  if (attempt?.projectId !== tx.project.id || attempt.taskId !== taskId || attempt.sessionId === null || tx.actor !== `${attempt.workId}/${attempt.sessionId}`) {
+  if (attempt?.projectId !== projectId || attempt.taskId !== taskId || attempt.sessionId === null || actor !== `${attempt.workId}/${attempt.sessionId}`) {
     throw new TaskStoreError('task-forbidden');
   }
   const run = attempt.runId === null ? null : readFlowRun(db, attempt.runId);
@@ -618,13 +618,14 @@ export interface FlowSubmitResult extends FlowSeq { resultId: string }
 /** Сдача этапа: одна на попытку. Квитанция ещё не конец — следующий этап откроет `finishFlowStage`. */
 export async function submitFlow(db: DatabaseSync, command: TaskCommand, submit: FlowSubmit): Promise<FlowSubmitResult> {
   const { taskId, attemptId, criteriaVersion, summary, artifacts, output, checks } = submit;
-  return flowCommand(db, command, { op: 'flow-submit', taskId, attemptId, criteriaVersion, summary, artifacts, output, checks }, (tx) => {
-    const { attempt, run } = ownAttempt(db, tx, submit);
+  // Повтор узнаём по именам файлов: самих файлов и копии к этому времени может не быть.
+  return flowCommand(db, command, { op: 'flow-submit', taskId, attemptId, criteriaVersion, summary, artifacts: artifacts.map(({ path }) => path), output, checks }, (tx) => {
+    const { attempt, run } = ownFlowAttempt(db, command, submit);
     if (readFlowResult(db, attemptId) || criteriaVersion !== attempt.criteriaVersion) throw conflict();
     const { stage } = attempt;
     const checker = stage === 'test' || stage === 'review';
-    // Условия изменились: проверка по прежним уже никому не нужна.
-    if (checker && readTask(db, tx.project.id, taskId)!.criteriaVersion !== criteriaVersion) throw stale();
+    // Условия или код изменились: проверка прежних уже никому не нужна.
+    if (checker && (readTask(db, tx.project.id, taskId)!.criteriaVersion !== criteriaVersion || run!.headSha !== attempt.baseSha)) throw stale();
     const parsed = parseFlowSubmission({
       stage, output, checks, criteria: activeCriteria(db, taskId).map(({ id }) => id), judgesCriteria: !run?.stages.some((one) => one.stage === 'test'),
     });
@@ -689,7 +690,7 @@ export async function askFlow(db: DatabaseSync, command: TaskCommand, ask: { tas
   Promise<FlowSeq & { questionId: string; state: 'open' }> {
   const { taskId, attemptId, text, options = [] } = ask;
   return flowCommand(db, command, { op: 'flow-ask', taskId, attemptId, text, options }, (tx) => {
-    const { attempt, run } = ownAttempt(db, tx, ask);
+    const { attempt, run } = ownFlowAttempt(db, command, ask);
     if (![text, ...options].every(goodText)) throw new FlowCommandError('flow-invalid', ['text and every option must be a non-empty string.']);
     // Вопрос доказывает, что процесс жив.
     if (attempt.state !== 'running') moveAttempt(db, tx, attempt, 'started');
