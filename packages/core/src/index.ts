@@ -1261,6 +1261,10 @@ export {
   releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, undoTaskMove, undoTaskMoves, updateTask, updateTasks,
 } from './work/task-commands.js';
 export { deliverTaskLetters } from './work/task-letters.js';
+export { finishCycle, previewCycleFinish, readCycle, readCycleReport, readCycles, startCycle } from './work/task-cycle-commands.js';
+export type {
+  CycleChange, CycleFields, CycleFinish, CycleFinishResult, CycleOutcome, CyclePreview, CycleReport, CycleReportResult, CycleReportTask, CycleResult, CycleTotals, TaskCycle,
+} from './work/task-cycle-commands.js';
 export { createTaskView, readTaskViews, removeTaskView, setColumnLimit, updateTaskView } from './work/task-views.js';
 export type { TaskColumnLimits, TaskView, TaskViewSettings, TaskViews, TaskViewsResult } from './work/task-views.js';
 export { attachedFiles, isTaskFilesLinked, taskFilesDir, taskFilesRoot, withAttachments } from './work/task-attachments.js';

@@ -3,7 +3,8 @@ import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
   SharedStateError, TASK_HUMAN, TaskStoreError,
-  addTaskDocument, addTaskItem, addTaskLink, createLabel, createTask, createTaskView, isTaskCommandDone, moveTaskDocument, moveTaskItem, noExtras,
+  addTaskDocument, addTaskItem, addTaskLink, createLabel, createTask, createTaskView, finishCycle, isTaskCommandDone, moveTaskDocument, moveTaskItem, noExtras,
+  previewCycleFinish, readCycleReport, startCycle,
   openTaskProject, readLabels, readSubmittedAt, readTask, readTaskDetails, readTaskEvents, readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject,
   readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setTaskLabels,
   transferTask, updateLabel, updateTask, updateTaskItem, updateTaskView, updateTasks, withAttachments, workDb,
@@ -225,6 +226,17 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     'tasks.view.remove': async ({ projectId, commandId, viewId, version }) => removeTaskView(workDb(), command({ projectId, commandId }), { viewId, version }),
     'tasks.column.limit': async ({ projectId, commandId, column, limit, previous }) =>
       setColumnLimit(workDb(), command({ projectId, commandId }), column, { limit, previous }),
+    // Ни диспетчера, ни правил колонок: задачи остаются на своих местах, исполнители работают дальше.
+    'tasks.cycle.start': async ({ projectId, commandId, cycleId, version }) => startCycle(workDb(), command({ projectId, commandId }), { cycleId, version }),
+    'tasks.cycle.preview': async ({ projectId, cycleId }) => readTransaction(workDb(), () => {
+      storedProject(projectId);
+      return previewCycleFinish(workDb(), projectId, cycleId);
+    }),
+    'tasks.cycle.finish': async ({ projectId, commandId, ...finish }) => finishCycle(workDb(), command({ projectId, commandId }), finish),
+    'tasks.cycle.report': async ({ projectId, cycleId }) => readTransaction(workDb(), () => {
+      storedProject(projectId);
+      return readCycleReport(workDb(), projectId, cycleId);
+    }),
     'tasks.transfer': async ({ projectId, commandId, taskId, version, toProjectId }) => card(await transferTask(workDb(), command({ projectId, commandId }),
       { taskId, version }, { projectId: toProjectId, generation: readTaskProject(workDb(), toProjectId).generation })),
   };

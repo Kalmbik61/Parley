@@ -9,8 +9,8 @@ import type { Task } from './task-model.js';
 import { TaskStoreError } from './task-store.js';
 
 export type CycleState = 'planned' | 'active' | 'closed';
-/** Почему сменился цикл: правка человека; задачу закрытого цикла открыли снова; отмена вернула прежнюю связь. */
-export type CycleChangeReason = 'edit' | 'reopened' | 'undo';
+/** Почему сменился цикл: правка человека; цикл завершили; задачу закрытого цикла открыли снова; отмена вернула прежнюю связь. */
+export type CycleChangeReason = 'edit' | 'finished' | 'reopened' | 'undo';
 type CycleTx = Pick<TaskCommandTx, 'event' | 'at'>;
 
 const stateOf = (db: DatabaseSync, projectId: string, cycleId: string): CycleState | undefined =>
