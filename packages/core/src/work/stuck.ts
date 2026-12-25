@@ -28,6 +28,22 @@ export interface SessionNeed {
   account: 'auth' | 'account' | null;
 }
 
+/**
+ * Ход оборвала ошибка вендора, и это не лимит и не вход: они в `SessionNeed`. Повтор, который CLI делает сам, и прерывание
+ * человеком сюда не попадают.
+ */
+export interface SessionFailure {
+  /** Время события у вендора (ISO); где он его не сообщает — время записи в журнал. */
+  since: string;
+  /** Код ошибки у вендора, как есть; null — не назван. */
+  error: string | null;
+  /** Текст вендора до `FAILURE_TEXT_MAX` знаков; пусто — его нет. */
+  text: string;
+  /** Ход у вендора; null — он его не называет. */
+  turnId: string | null;
+}
+export const FAILURE_TEXT_MAX = 1000;
+
 /** Длина `detail`, знаков вместе с `…` (3.1). */
 export const NEED_DETAIL_MAX = 200;
 /** Сколько `approval` и `question` должны длиться, прежде чем о них узнают карта, лента и ведущий (3.5). */
@@ -95,6 +111,10 @@ export function codexFailureError(info: unknown): 'rate_limit' | 'authentication
       return null;
   }
 }
+
+/** Имя ошибки Codex: слово Claude у лимита и входа, у прочих — своё. */
+export const codexErrorName = (info: unknown): string | null =>
+  codexFailureError(info) ?? (typeof info === 'string' && info !== '' ? info : onlyKey(info));
 
 /** Единственный ключ объекта; `null` — не объект, массив или ключей не один. */
 function onlyKey(value: unknown): string | null {

@@ -1,6 +1,6 @@
 /** Файлы новой задачи: копии, отказ, повтор и обрыв между копированием и записью. База и файлы настоящие, во временном доме. */
-import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFile, link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,19 +8,32 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { attachedFiles, closeWorkDb, createTask, openTaskProject, readTaskList, withAttachments, workDb } from '@parley/core';
 import type { TaskCommand } from '@parley/core';
-import { withTaskFiles } from './task-attachments.js';
+import type { TaskAttachment } from '@parley/protocol';
+import { dropUnfinishedCopies, withTaskFiles } from './task-attachments.js';
+
+/** Что делают с исходным файлом, пока его копируют. */
+const copying = vi.hoisted(() => ({ meanwhile: null as (() => Promise<void>) | null }));
+vi.mock('node:stream/promises', async (load) => {
+  const real = await load<typeof import('node:stream/promises')>();
+  return { ...real, pipeline: async (...args: [never, never]) => { await real.pipeline(...args); await copying.meanwhile?.(); } };
+});
 
 let root = '';
 let project = '';
 let projectId = '';
 const command = (commandId = 'c-1'): TaskCommand => ({ projectId, commandId, actor: 'human', generation: 1 });
-const source = async (name: string, text = name): Promise<string> => {
+/** Как файл видит окно в момент выбора. */
+const chosen = async (file: string): Promise<TaskAttachment> => {
+  const { size, mtimeMs } = await stat(file);
+  return { path: await realpath(file), size, mtimeMs };
+};
+const source = async (name: string, text = name): Promise<TaskAttachment> => {
   const file = path.join(root, 'in', name);
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, text);
-  return file;
+  return chosen(file);
 };
-const create = (by: TaskCommand, sources: readonly string[]) => withTaskFiles(workDb(), by, sources, async (id, files) =>
+const create = (by: TaskCommand, sources: readonly TaskAttachment[]) => withTaskFiles(workDb(), by, sources, async (id, files) =>
   (await createTask(workDb(), by, { title: 'Card', description: withAttachments('Look', files) }, { id, input: { attachments: sources } })).task);
 const folders = () => readdir(path.join(root, 'home', 'task-files')).catch(() => []);
 const tasks = () => readTaskList(workDb(), projectId).tasks;
@@ -53,14 +66,15 @@ describe('файлы новой задачи', () => {
     expect(task.description.startsWith('Look\n\n@"')).toBe(true);
   });
 
-  it('папка, пропавший, слишком большой файл и отказ базы — ни задачи, ни копий', async () => {
+  it('папка, канал, пропавший, слишком большой файл и отказ базы — ни задачи, ни копий', async () => {
     const good = await source('good.txt');
-    const big = await source('big.bin');
-    await truncate(big, 100 * 1024 * 1024 + 1);
-    await mkdir(path.join(root, 'in', 'folder'));
-    await symlink('/dev/zero', path.join(root, 'in', 'endless'));
-    for (const bad of [big, ...['folder', 'missing', 'endless'].map((name) => path.join(root, 'in', name))]) {
-      await expect(create(command(), [good, bad]), bad).rejects.toMatchObject({ code: 'bad_request' });
+    const at = (name: string) => path.join(root, 'in', name);
+    await truncate((await source('big.bin')).path, 100 * 1024 * 1024 + 1);
+    await mkdir(at('folder'));
+    execFileSync('mkfifo', [at('pipe')]);
+    for (const [bad, code] of [[await chosen(at('big.bin')), 'task-file-too-large'], [await chosen(at('folder')), 'task-file-changed'],
+      [await chosen(at('pipe')), 'task-file-changed'], [{ ...good, path: at('missing') }, 'task-file-unreadable']] as const) {
+      await expect(create(command(), [good, bad]), bad.path).rejects.toMatchObject({ code: 'bad_request', data: { code, file: bad.path } });
     }
     await expect(withTaskFiles(workDb(), command(), [good], async () => { throw new Error('the database is full'); })).rejects.toThrow('the database is full');
     expect(await folders()).toEqual([]);
@@ -70,11 +84,40 @@ describe('файлы новой задачи', () => {
     expect(tasks()).toHaveLength(1);
   });
 
+  it('файл подменили между выбором и созданием — задачи нет, чужое содержимое не скопировано', async () => {
+    const secret = await source('outside/secret.txt', 'secret');
+    const good = await source('good.txt');
+    const spoil: Record<string, (file: string) => Promise<void>> = {
+      'другой размер': (file) => appendFile(file, '!'),
+      'тот же размер, другое время': (file) => writeFile(file, 'SECRET'),
+      'ссылка наружу': async (file) => { await rm(file); await symlink(secret.path, file); },
+      'папка стала ссылкой': async (file) => { await rename(path.dirname(file), `${path.dirname(file)}-moved`); await symlink(`${path.dirname(file)}-moved`, path.dirname(file)); },
+    };
+    for (const [index, [name, change]] of Object.entries(spoil).entries()) {
+      const file = await source(`pick-${index}/note.txt`, 'chosen');
+      await utimes(file.path, 1_700_000_000, 1_700_000_000);
+      const picked = await chosen(file.path);
+      await change(file.path);
+      await expect(create(command(), [good, picked]), name).rejects.toMatchObject({
+        code: 'bad_request', message: 'The file note.txt has changed. Attach it again.', data: { code: 'task-file-changed', file: file.path },
+      });
+    }
+    copying.meanwhile = async () => { await appendFile(good.path, '!'); };
+    await expect(create(command(), [good])).rejects.toMatchObject({ data: { code: 'task-file-changed', file: good.path } });
+    copying.meanwhile = null;
+    expect(await folders()).toEqual([]);
+    expect(tasks()).toEqual([]);
+    // Жёсткая ссылка на тот же файл — тот же файл.
+    await link(good.path, path.join(root, 'in', 'same.txt'));
+    await create(command(), [await chosen(path.join(root, 'in', 'same.txt'))]);
+    expect(tasks()).toHaveLength(1);
+  });
+
   it('повтор и двойное нажатие дают одну задачу и одну копию; другой набор файлов с тем же ключом — конфликт, копии целы', async () => {
     const file = await source('note.txt', 'first');
     const [one, two] = await Promise.all([create(command(), [file]), create(command(), [file])]);
     expect(two).toEqual(one);
-    await rm(file);
+    await rm(file.path);
     expect(await create(command(), [file])).toEqual(one);
     await expect(create(command(), [await source('other.txt')])).rejects.toMatchObject({ code: 'task-conflict' });
     expect(tasks()).toHaveLength(1);
@@ -91,7 +134,7 @@ describe('файлы новой задачи', () => {
     expect(await folders()).toEqual([tasks()[0]!.id]);
   });
 
-  it('SIGKILL между копированием и записью: повтор команды начинает с чистой папки', async () => {
+  it.each(['повтор команды', 'старт хоста'] as const)('SIGKILL между копированием и записью: %s убирает брошенные копии', async (then) => {
     const file = await source('note.txt', 'text');
     const url = (name: string): string => JSON.stringify(new URL(name, import.meta.url).href);
     const child = spawn(process.execPath, ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href, '--input-type=module', '-e', `
@@ -108,13 +151,44 @@ describe('файлы новой задачи', () => {
     let output = '';
     child.stderr.on('data', (chunk) => { output += String(chunk); });
     expect(await new Promise((resolve) => { child.once('close', (_code, signal) => resolve(signal)); }), output).toBe('SIGKILL');
-    const [left] = await folders();
+    const [left, mark] = await folders();
+    expect(mark).toBe(`${left}.unfinished`);
     expect(await readdir(path.join(root, 'home', 'task-files', left!))).toHaveLength(2);
     expect(tasks()).toEqual([]);
+    if (then === 'старт хоста') {
+      await dropUnfinishedCopies(workDb());
+      expect(await folders()).toEqual([]);
+      return;
+    }
     const task = await create(command(), [file]);
     expect(await folders()).toEqual([task.id]);
     expect(await readdir(path.join(root, 'home', 'task-files', task.id))).toEqual(['note.txt']);
   }, 30_000);
+});
+
+it('уборка при старте трогает только отмеченное и ничьё', async () => {
+  await dropUnfinishedCopies(workDb());
+  const home = path.join(root, 'home', 'task-files');
+  const task = await create(command(), [await source('note.txt')]);
+  const [quoted, foreign, lost] = ['1', '2', '3'].map((digit) => `${digit.repeat(8)}-1111-8111-a111-${digit.repeat(12)}`) as [string, string, string];
+  for (const id of [quoted, foreign, lost]) { await mkdir(path.join(home, id)); await writeFile(path.join(home, id, 'a.txt'), id); }
+  await mkdir(path.join(home, 'other'));
+  // Хост погиб сразу после записи задачи; на папку другой операции ссылается чужое описание; папку `foreign` никто не отмечал.
+  for (const id of [task.id, quoted, lost, 'other']) await writeFile(path.join(home, `${id}.unfinished`), '');
+  await createTask(workDb(), command('c-2'), { title: 'Quote', description: withAttachments('', [path.join(home, quoted, 'a.txt')]) });
+  await dropUnfinishedCopies(workDb());
+  expect(new Set(await folders())).toEqual(new Set([task.id, quoted, foreign, 'other', 'other.unfinished']));
+  expect(await readFile(attachedFiles(task.description)[0]!, 'utf8')).toBe('note.txt');
+  // Идущее сейчас создание уборка ждёт, а не разрушает.
+  const slow = withTaskFiles(workDb(), command('c-3'), [await source('slow.txt')], async (id, files) => {
+    const cleaning = dropUnfinishedCopies(workDb());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const made = await createTask(workDb(), command('c-3'), { title: 'Slow', description: withAttachments('', files) }, { id });
+    return { cleaning, made };
+  });
+  const { cleaning, made } = await slow;
+  await cleaning;
+  expect(await readFile(attachedFiles(made.task.description)[0]!, 'utf8')).toBe('slow.txt');
 });
 
 it('вложением считается только файл в папке задач', () => {

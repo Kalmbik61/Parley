@@ -4,7 +4,7 @@
  * В `METHODS` каждый попадает вместе с обработчиком: `hello` объявляет все имена оттуда.
  */
 import { z } from 'zod';
-import type { Task, TaskCloseKind, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode } from '@parley/core';
+import type { Task, TaskCloseKind, TaskColumnLimits, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode, TaskView } from '@parley/core';
 import { backlogState } from './backlog.js';
 
 /**
@@ -36,6 +36,16 @@ export const taskErrorCode = z.enum([
   'task-cursor-stale',
 ]);
 export type TaskErrorCode = z.infer<typeof taskErrorCode>;
+
+/**
+ * Файл, выбранный для новой задачи. `path` — настоящий путь (`fs.realpath`), `size` и `mtimeMs` — из `fs.stat` в момент выбора:
+ * хост копирует только тот файл, который видел человек.
+ */
+export const taskAttachment = z.strictObject({ path: projectPath.refine(value => !value.includes('\0')), size: z.int().min(0), mtimeMs: z.number() });
+export type TaskAttachment = z.infer<typeof taskAttachment>;
+/** Почему файл не приложен: `data.code` ошибки, рядом `data.file` — его `path` из запроса. */
+export const taskFileErrorCode = z.enum(['task-file-changed', 'task-file-unreadable', 'task-file-too-large']);
+export type TaskFileErrorCode = z.infer<typeof taskFileErrorCode>;
 
 /** Чтение сохраняет более длинный и необычный рукописный текст; границы нового ввода — в командах. */
 export const taskCard = z.strictObject({
@@ -70,16 +80,39 @@ export const taskListResult = z.strictObject({
 });
 export const taskGetResult = z.strictObject({ projectId: id, seq, task: taskCard });
 export const taskHistoryResult = z.strictObject({ projectId: id, events: z.array(taskEvent).max(200), nextAfter: seq.nullable() });
+/** Карточек целиком здесь нет: окно узнаёт о них из `tasks.changed`, как о любой чужой правке. */
+export const taskBulkResult = z.strictObject({ projectId: id, seq, tasks: z.array(z.strictObject({ id, version })).max(200) });
 export const taskRemoveResult = z.strictObject({ projectId: id, seq });
+const viewName = z.string().min(1).max(64).refine(value => value.trim() !== '' && !/[\r\n\0]/.test(value));
+/**
+ * Что помнит сохранённый вид. `fields` — состав карточки, поле → показывать ли: новое поле схему не меняет, неизвестное окно
+ * пропускает. `labelIds` может назвать удалённую метку: такой фильтр окно показывает недоступным.
+ */
+export const taskViewSettings = z.strictObject({
+  layout: z.enum(['board', 'table']), rows: z.enum(['none', 'priority']), sort: z.enum(['manual', 'priority', 'due']),
+  fields: z.record(z.string().min(1).max(64), z.boolean()).refine(value => Object.keys(value).length <= 64),
+  filters: z.strictObject({
+    priorities: z.array(taskPriority).max(5), labelIds: z.array(id).max(64), who: z.string().min(1).max(512).nullable(), query: z.string().max(1024),
+  }),
+});
+export const taskView = z.strictObject({ id, name: z.string().max(256), version, settings: taskViewSettings });
+/** Мягкий лимит: переносу не мешает, окно только предупреждает. null — лимита нет. */
+export const taskColumnLimit = z.int().min(1).max(9999).nullable();
+export const taskColumnLimits = z.strictObject({ backlog: taskColumnLimit, 'in-progress': taskColumnLimit, review: taskColumnLimit, done: taskColumnLimit });
+/** Виды в порядке создания и лимиты всех колонок: так отвечают и чтение, и каждая правка. */
+export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.array(taskView).max(100), limits: taskColumnLimits });
 export const tasksChanged = z.strictObject({ projectId: id, seq });
 
 const dueDate = z.iso.date();
-const editable = {
-  description: description.optional(), section: title.nullable().optional(), priority: taskPriority.optional(),
+const sortable = {
+  section: title.nullable().optional(), priority: taskPriority.optional(),
   dueDate: dueDate.nullable().optional(), workId: workId.nullable().optional(),
 };
+const editable = { description: description.optional(), ...sortable };
 const command = { projectId: id, commandId: id };
 const change = { ...command, taskId: id, version };
+
+const run = z.strictObject({ id, owner: text.nullable() }).nullable().optional();
 
 export const taskMoveRequirement = z.enum(['confirm', 'stop-run', 'withdraw', 'accept', 'return-note', 'start-proposal', 'start-rule']);
 export const taskMethodSchemas = {
@@ -89,11 +122,11 @@ export const taskMethodSchemas = {
   'tasks.subscribe': z.strictObject({ projectId: id }),
   'tasks.unsubscribe': z.strictObject({ projectId: id }),
   /**
-   * `attachments` — абсолютные пути: хост копирует файлы в папку задачи и дописывает к описанию упоминания `@"путь копии"`.
+   * `attachments` — хост копирует эти файлы в папку задачи и дописывает к описанию упоминания `@"путь копии"`.
    * `agent` — задача сразу достаётся агенту, старт без отсчёта. Отказ в любом из них — задачи нет.
    */
   'tasks.create': z.strictObject({
-    ...command, title, ...editable, attachments: z.array(projectPath.refine(value => !value.includes('\0'))).min(1).max(16).optional(),
+    ...command, title, ...editable, attachments: z.array(taskAttachment).min(1).max(16).optional(),
     agent: z.strictObject({
       role: z.string().min(1).max(256), provider: z.string().min(1).max(128), model: z.string().min(1).max(512).nullable(),
       workId, workProjectPath: projectPath, worktree: z.boolean(),
@@ -114,7 +147,7 @@ export const taskMethodSchemas = {
   'tasks.move': z.strictObject({
     ...change, toColumn: backlogState, previousTaskId: id.optional(), nextTaskId: id.optional(), orderVersion: seq,
     requires: z.array(taskMoveRequirement).refine(value => new Set(value).size === value.length).optional(), note: description.optional(),
-    run: z.strictObject({ id, owner: text.nullable() }).nullable().optional(),
+    run,
   }).refine(value => value.previousTaskId !== value.taskId && value.nextTaskId !== value.taskId
     && (value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId)
     && (value.note !== undefined) === (value.requires?.includes('return-note') ?? false)),
@@ -124,6 +157,31 @@ export const taskMethodSchemas = {
    * или взяли в работу, а также после `stop-run`, `withdraw`, `accept` и `return-note`: у такого переноса отмены нет.
    */
   'tasks.undoMove': z.strictObject({ ...command, moveCommandId: id }).refine(value => value.moveCommandId !== value.commandId),
+  /**
+   * Одна правка полей (`patch`) или один перенос (`move`) для набора: целиком или никак, отказ называет карточку в `number`.
+   * Перенос ставит набор подряд в указанное место, взаимный порядок — как на доске; кто уже в этой колонке, не двигается.
+   * `run` и `requires` — как у `tasks.move`. Любое последствие, кроме `start-rule`, здесь не подтвердить: такой набор
+   * отклоняется, его карточки переносят по одной. Запусков правила больше, чем вмещает очередь работы, — тоже отказ.
+   */
+  'tasks.bulk': z.strictObject({
+    ...command,
+    tasks: z.array(z.strictObject({ taskId: id, version, run, requires: z.tuple([z.literal('start-rule')]).optional() })).min(1).max(200)
+      .refine(value => new Set(value.map(task => task.taskId)).size === value.length),
+    patch: z.strictObject(sortable).refine(value => Object.keys(value).length !== 0).optional(),
+    move: z.strictObject({ toColumn: backlogState, previousTaskId: id.optional(), nextTaskId: id.optional(), orderVersion: seq })
+      .refine(value => value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId).optional(),
+  }).refine(value => (value.patch === undefined) !== (value.move === undefined)
+    && (value.move !== undefined || value.tasks.every(task => task.run === undefined && task.requires === undefined))),
+  /** Отмена переноса `tasks.bulk` по его ключу: возвращаются все карточки или никто. Условия — как у `tasks.undoMove`. */
+  'tasks.undoBulk': z.strictObject({ ...command, moveCommandId: id }).refine(value => value.moveCommandId !== value.commandId),
+  /** Сохранённые виды и лимиты колонок. О чужой правке говорит `tasks.changed`, как и о карточках. */
+  'tasks.views': z.strictObject({ projectId: id }),
+  'tasks.view.create': z.strictObject({ ...command, name: viewName, settings: taskViewSettings }),
+  'tasks.view.update': z.strictObject({ ...command, viewId: id, version, name: viewName.optional(), settings: taskViewSettings.optional() })
+    .refine(value => value.name !== undefined || value.settings !== undefined),
+  'tasks.view.remove': z.strictObject({ ...command, viewId: id, version }),
+  /** `previous` — лимит, который показан человеку: его успели сменить — `task-conflict`. */
+  'tasks.column.limit': z.strictObject({ ...command, column: backlogState, limit: taskColumnLimit, previous: taskColumnLimit }),
 };
 export type TaskMethodName = keyof typeof taskMethodSchemas;
 export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
@@ -138,6 +196,13 @@ export interface TaskMethodResults {
   'tasks.remove': z.infer<typeof taskRemoveResult>;
   'tasks.move': z.infer<typeof taskGetResult>;
   'tasks.undoMove': z.infer<typeof taskGetResult>;
+  'tasks.bulk': z.infer<typeof taskBulkResult>;
+  'tasks.undoBulk': z.infer<typeof taskBulkResult>;
+  'tasks.views': z.infer<typeof taskViewsResult>;
+  'tasks.view.create': z.infer<typeof taskViewsResult>;
+  'tasks.view.update': z.infer<typeof taskViewsResult>;
+  'tasks.view.remove': z.infer<typeof taskViewsResult>;
+  'tasks.column.limit': z.infer<typeof taskViewsResult>;
   /** Задача в целевом проекте. */
   'tasks.transfer': z.infer<typeof taskGetResult>;
 }
@@ -153,5 +218,7 @@ export const taskTypesMatchCore: [
   Equal<Exclude<TaskErrorCode, 'task-cursor-stale'>, TaskStoreErrorCode>,
   Equal<z.infer<typeof taskMoveRequirement>, TaskMoveRequirement>,
   Equal<z.infer<typeof taskCard>['execution'], TaskMoveSummary>,
-] = [true, true, true, true, true, true, true];
+  Equal<z.infer<typeof taskView>, TaskView>,
+  Equal<z.infer<typeof taskColumnLimits>, TaskColumnLimits>,
+] = [true, true, true, true, true, true, true, true, true];
 export const taskCardMatchesCore = (card: z.infer<typeof taskCard>): Task => card;

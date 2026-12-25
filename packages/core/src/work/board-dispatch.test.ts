@@ -170,6 +170,20 @@ describe('runVerdict', () => {
     expect(runVerdict(row({ ackAt: iso(NOW - 1000) }), obs({}, s), NOW)).toEqual({ kind: 'keep', seenAt: null });
     expect(runVerdict(row({ ackAt: iso(NOW - 9000) }), obs({}, s), NOW)).toMatchObject({ kind: 'needs-you' });
   });
+  it('5: отказ вендора — needs-you с его текстом; новый текст обновляет запись, тот же — нет', () => {
+    const refused = { failure: { since: iso(NOW - 5000), text: 'API Error: 404' } };
+    const waiting = row({ state: 'needs-you', reason: 'vendor-error', detail: 'API Error: 404' });
+    expect(runVerdict(row(), obs({}, refused), NOW)).toEqual({ kind: 'needs-you', reason: 'vendor-error', detail: 'API Error: 404' });
+    expect(runVerdict(waiting, obs({}, refused), NOW)).toEqual({ kind: 'keep', seenAt: null });
+    expect(runVerdict(waiting, obs({}, { failure: { since: iso(NOW - 100), text: 'API Error: 500' } }), NOW)).toMatchObject({ detail: 'API Error: 500' });
+    expect(runVerdict(row({ ackAt: iso(NOW - 1000) }), obs({}, refused), NOW)).toEqual({ kind: 'keep', seenAt: null });
+  });
+  it('5: отказ вендора снимает только новый ход: сама пропажа ошибки — ещё не работа', () => {
+    const waiting = row({ state: 'needs-you', reason: 'vendor-error', detail: 'x', lastSeenAt: iso(NOW - 3 * BOARD_LEASE_IDLE_MS) });
+    expect(runVerdict(waiting, obs({}, { failure: null, recovered: false }), NOW)).toEqual({ kind: 'keep', seenAt: null });
+    expect(runVerdict(waiting, obs({}, { failure: null, recovered: true }), NOW)).toEqual({ kind: 'resumed' });
+    expect(runVerdict(row({ state: 'needs-you', reason: 'silent' }), obs({}, { recovered: true }), NOW)).toEqual({ kind: 'keep', seenAt: null });
+  });
   it('8: запись уже в needs-you с той же причиной — keep без смены', () => {
     const s = { result: 'failed' as const, resultAt: iso(NOW - 5000) };
     expect(runVerdict(row({ state: 'needs-you', reason: 'reported-failed' }), obs({}, s), NOW)).toEqual({ kind: 'keep', seenAt: null });

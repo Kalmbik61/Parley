@@ -431,6 +431,27 @@ it('publishes a silent native Kimi turn as working until the actual end, and pre
   expect(changes(ref).at(-1)).toBe('idle');
 });
 
+it.each(['kimi', 'grok'] as const)('%s: ошибка вендора в конце хода — failure, следующий ход её снимает', async (provider) => {
+  const { ref } = await codexSession({ provider });
+  const w = await works();
+  let now = Date.now();
+  const a = activity(w, { now: () => now });
+  await a.start();
+  a.processStarted(ref);
+  const say = provider === 'kimi' ? a.kimiActivity.bind(a) : a.grokActivity.bind(a);
+  say(ref, 'working');
+  now += 1_000;
+  // Хук без текста приходит раньше строки журнала с ошибкой.
+  say(ref, 'ended');
+  const at = new Date(now).toISOString();
+  now += 500;
+  say(ref, 'ended', undefined, { error: 'provider.api_error', text: 'model not found', at, turnId: 't1' });
+  expect(a.get(ref)?.activity).toMatchObject({ activity: 'unseen', need: null, failure: { since: at, error: 'provider.api_error', text: 'model not found', turnId: 't1' } });
+  now += 1_000;
+  say(ref, 'working');
+  expect(a.get(ref)?.activity.failure).toBeUndefined();
+});
+
 const notices = (kind: string): Array<Record<string, unknown>> =>
   broadcasts
     .filter((entry) => entry.event === 'host.notice')
@@ -1139,17 +1160,21 @@ describe('need у codex: лимит и вход из rollout (спека «За�
     });
   }, 20_000);
 
-  it('ошибка, которую Codex повторяет сам (rate_limit_exceeded), need не даёт', async () => {
+  it('прочая ошибка, кончившая ход (rate_limit_exceeded), — failure с текстом и ходом Codex, а не need; новый ход её снимает', async () => {
     const { a, ref } = await started({}, { providerSessionId: 'rollout-retry' });
     a.terminalSignal(ref, WORKING);
     await settle(40);
-    await failedRollout('rollout-retry', new Date().toISOString(), {
-      message: 'Rate limit reached, retrying',
+    const at = new Date().toISOString();
+    await failedRollout('rollout-retry', at, {
+      message: 'Rate limit reached',
       codex_error_info: 'rate_limit_exceeded',
     });
-    // Конец хода по rollout виден как `Stop`: сессия не работает, а need нет.
     await waitFor(() => a.get(ref)?.activity.activity === 'unseen');
     expect(a.get(ref)?.activity.need).toBeNull();
+    expect(a.get(ref)?.activity.failure).toEqual({ since: at, error: 'rate_limit_exceeded', text: 'Rate limit reached', turnId: 't1' });
+    await settle(30);
+    a.terminalSignal(ref, WORKING);
+    expect(a.get(ref)?.activity.failure).toBeUndefined();
   }, 20_000);
 
   it('новый процесс (resume) ошибку прошлого не наследует', async () => {

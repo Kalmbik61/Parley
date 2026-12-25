@@ -51,6 +51,7 @@ function harness(startedAt = Date.parse('2020-01-01T00:00:00.000Z'), refuseSched
     setHostDraft: (_ref: SessionRef, value: boolean) => { terminal.hostDraft = value; },
   } as unknown as PtyManager;
   const activity: string[] = [];
+  const failures: unknown[] = [];
   const readyChanged = vi.fn();
   const abandoned = vi.fn();
   const card = vi.fn();
@@ -58,13 +59,13 @@ function harness(startedAt = Date.parse('2020-01-01T00:00:00.000Z'), refuseSched
   const sessions = createGrokJournalSessions({
     pty, log: { warn: vi.fn() }, feed: (_ref, { batch }) => { consumed.events += batch.events.length; return true; }, ended: vi.fn(),
     card, cardDone: vi.fn(), abandoned, refuseScheduledPrompt,
-    activity: (_ref, state) => { activity.push(state); }, readyChanged,
+    activity: (_ref, state, _detail, failure) => { if (failure === undefined) activity.push(state); else failures.push(failure); }, readyChanged,
   });
   const dir = path.join(home, 'sessions', encodeURIComponent(cwd), ID);
   const exit = () => { if (!terminal.alive) return; terminal.alive = false; emit('exit'); };
   exits.push(exit);
   return {
-    pty, sessions, terminal, activity, readyChanged, abandoned, exit, emit, consumed, card,
+    pty, sessions, terminal, activity, failures, readyChanged, abandoned, exit, emit, consumed, card,
     start() { sessions.prepare(ref, { home, cwd, sessionId: ID }); terminal.alive = true; emit('start'); },
     /** The files of a conversation as Grok 1.0.97 starts it: `events.jsonl` only, `updates.jsonl` comes with the first turn. */
     async writeEvents(events: string[]) {
@@ -89,6 +90,24 @@ const call = (kind: string, name: string, ts?: string) =>
   update('tool_call', { toolCallId: `call-${name}`, title: name, _meta: { 'x.ai/tool': { kind, name } } }, ts);
 
 describe('activity of a native Grok conversation', () => {
+  it('reports the provider error of a turn once, and neither a retry nor a cancelled turn', async () => {
+    const h = harness();
+    const at = '2030-01-01T19:30:05.000Z';
+    h.start();
+    await h.write([update('retry_state', { type: 'retrying', attempt: 1, reason: 'overloaded' })], [event('turn_started')]);
+    await vi.waitFor(() => expect(h.activity).toEqual(['working']));
+    await h.write([update('turn_completed', { stop_reason: 'error', prompt_id: 'p-1',
+      error: { code: -32603, message: 'Internal error', data: { message: 'model not found', http_status: 404 } } }, at)], [event('turn_ended', { outcome: 'error' }, at)]);
+    await vi.waitFor(() => expect(h.failures).toEqual([{ at, error: '404', text: 'model not found', turnId: 'p-1' }]));
+    await pause();
+    expect(h.failures).toHaveLength(1);
+    expect(h.activity).toEqual(['working', 'ended']);
+    await h.write([update('turn_completed', { stop_reason: 'cancelled' }, '2030-01-01T19:30:09.000Z')],
+      [event('turn_started', {}, '2030-01-01T19:30:08.000Z'), event('turn_ended', { outcome: 'cancelled' }, '2030-01-01T19:30:09.000Z')]);
+    await vi.waitFor(() => expect(h.activity).toEqual(['working', 'ended', 'working', 'ended']));
+    expect(h.failures).toHaveLength(1);
+  });
+
   it('follows the interactions: working, blocked on the question, the plan and the real permission, free after turns', async () => {
     const h = harness(Date.parse(T.started));
     const journal = grokJournal('interactions', ID);
