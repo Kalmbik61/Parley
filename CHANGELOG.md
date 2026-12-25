@@ -4,6 +4,12 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Changed
+
+- **The CLI version no longer decides whether a session starts.** GLM, Qwen Code, OpenCode, Grok Build, providers with their own address and extra Claude accounts start on any version of their CLI, including one Parley cannot read. A CLI that rejects a flag or does not start shows its own answer. Features that only show more, such as Chat, still need their versions.
+
 ## 0.48.0
 
 ### Added

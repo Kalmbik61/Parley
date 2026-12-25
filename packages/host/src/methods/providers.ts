@@ -201,7 +201,7 @@ export function createProvidersList(
           } : {}),
           // Hints only, from `qwenAuthHints`: presence and two non-secret strings (spec 2026-11-11, 3.6).
           ...(entry.family === 'qwen' && entry.custom === undefined ? { qwenAuth: await qwenAuthHints() } : {}),
-          // A count from `opencode auth list` (spec 2026-11-12, 4.12), asked for an installed 2.x only; the answer never waits for the probe.
+          // A count from `opencode auth list` (spec 2026-11-12, 4.12), asked for a ready OpenCode only; the answer never waits for the probe.
           ...(entry.family === 'opencode' && entry.custom === undefined && opencodeAuth !== undefined
             ? { opencodeAuth: readiness.needs === null && readiness.error === null ? await openAuth(opencodeAuth) : null }
             : {}),

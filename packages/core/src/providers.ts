@@ -5,7 +5,7 @@ import path from 'node:path';
 import { CLAUDE_MODELS, CODEX_MODELS, GLM_MODELS, LEGACY_EFFORTS, effortLabel, type EffortOption, type ModelOption } from './provider-models.js';
 import { accountProviderEntry, customProviderEntry, customProvidersFile, isAccountRecord, isCustomProviderId, isManagedProviderId, readCustomProviders, type CustomAccountRecord, type CustomEndpointRecord, type CustomProviderRecord } from './custom-providers.js';
 import { readSecret, type SecretId } from './secrets.js';
-import { GROK_MIN_VERSION, isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
+import { GROK_MIN_VERSION, parseOpenCodeVersion } from './cli-tools.js';
 import { probeGrokCli, probeGrokVersion } from './grok-cli.js';
 import { parseVersion } from './work/channel.js';
 import type { Provider } from './session-index.js';
@@ -43,7 +43,7 @@ export interface RunnerConfig {
   settingsModel?: string;
   /** Host retrieves this secret only immediately before launch. */
   secret?: SecretId;
-  /** Minimum verified CLI version; host checks it before launch side effects. */
+  /** Lowest CLI version verified for a view feature or a guest run. It never refuses an ordinary launch (m-14808). */
   minVersion?: string;
   /**
    * Имя бинаря в PATH. Запускается только то, что уже стоит у пользователя,
@@ -1212,19 +1212,11 @@ export async function providerReadiness(entry: ProviderEntry, options: ProviderR
     return { version: cli.version, error: null, needs: cli.status !== 'supported' ? 'cli' : options.signedIn === false ? 'sign-in' : null };
   }
   if (!(await commandInPath(entry.runner.command, env))) return { needs: 'cli', error: null, version: null };
-  let version: string | null = null;
-  if (entry.runner.minVersion !== undefined) {
-    version = options.version !== undefined
-      ? options.version
+  // Версия CLI на запуск не влияет (m-14808): её узнают только ради вида (лента, строка провайдера).
+  const version = entry.runner.minVersion === undefined ? null
+    : options.version !== undefined ? options.version
       : await (options.probeVersion ?? ((command) => probeCliVersion(command, 3000, env)))(entry.runner.command);
-    const have = version === null ? null : parseVersion(version);
-    const need = parseVersion(entry.runner.minVersion);
-    const supported = have !== null && need !== null && (
-      have[0] > need[0] || (have[0] === need[0] && (have[1] > need[1] || (have[1] === need[1] && have[2] >= need[2])))
-    );
-    if (!supported) return { needs: 'cli', error: null, version };
-  }
-  // Вход — после CLI и версии: без подходящего `claude` проверять его не у кого (спека подписок 5.5).
+  // Вход — после CLI: без `claude` проверять его не у кого (спека подписок 5.5).
   if ((entry.account !== undefined && options.signedIn !== true) || (entry.id === 'kimi' && options.signedIn === false)) return { needs: 'sign-in', error: null, version };
   if (entry.runner.secret !== undefined && entry.runner.keyOptional !== true && !(options.keyPresent ?? ((await readSecret(entry.runner.secret)) !== null))) {
     return { needs: 'key', error: null, version };
@@ -1237,10 +1229,8 @@ export function providerReadinessError(entry: ProviderEntry, readiness: Provider
   if (readiness.error !== null) return readiness.error;
   // Провайдер окна называется своим именем (`entry.label`: у аккаунта с пустой меткой стандартное уже посчитано).
   const name = isManagedEntry(entry) || entry.family === 'qwen' ? entry.label : 'GLM';
-  // The CLI the version belongs to: Qwen Code has its own; every other versioned entry runs Claude Code.
-  const cli = entry.family === 'qwen' ? entry.runner.command : 'Claude Code';
   if (entry.family === 'grok') {
-    if (readiness.needs === 'cli') return `Install or update the official Grok Build CLI (${GROK_MIN_VERSION} or newer with ACP v1 support)`;
+    if (readiness.needs === 'cli') return 'Install or update the official Grok Build CLI with ACP v1 support';
     if (readiness.needs === 'sign-in') return 'Grok Build sign-in is required or has not been verified. Open Settings → Providers';
   }
   if (readiness.needs === 'sign-in' && entry.id === 'kimi') return 'Kimi Code is not signed in. Run kimi login and try again.';
@@ -1248,16 +1238,7 @@ export function providerReadinessError(entry: ProviderEntry, readiness: Provider
   if (readiness.needs === 'cli') {
     const override = binaryOverride(entry.runner.command, env);
     const hint = override === undefined ? '' : overrideMessage(override.name, override.value);
-    // DO1: a 1.x OpenCode is found but never run; the card says what to do instead of a generic "newer required".
-    if (entry.family === 'opencode' && readiness.version !== null && isOpenCodeLegacy(readiness.version)) {
-      const message = `OpenCode 1.x found (${readiness.version}); Parley supports 2.x: install OpenCode 2 and check again`;
-      return hint ? `${message}. ${hint}` : message;
-    }
-    if (entry.runner.minVersion === undefined) {
-      return hint || `command ${entry.runner.command} is not in PATH — provider ${entry.id} is unavailable`;
-    }
-    const requirement = `${name} requires ${cli} ${entry.runner.minVersion} or newer`;
-    return hint ? `${requirement}. ${hint}` : `${requirement}; install or update the CLI and check again`;
+    return hint || `command ${entry.runner.command} is not in PATH — provider ${isManagedEntry(entry) ? entry.label : entry.id} is unavailable`;
   }
   if (readiness.needs !== 'key') return null;
   return entry.custom === undefined

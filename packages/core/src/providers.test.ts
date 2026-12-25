@@ -1485,9 +1485,9 @@ describe('providerReadinessError: бинарь не найден', () => {
       .toBe('command claude is not in PATH — provider claude is unavailable');
   });
 
-  it('при неизвестной версии сохраняет требование к версии рядом с оверрайдом', () => {
+  it('у записи с минимальной версией причина та же: CLI не найден, версия ни при чём', () => {
     const message = providerReadinessError(PROVIDERS.glm, readiness, { PARLEY_CLAUDE_BIN: '/dev/null' });
-    expect(message).toContain('Claude Code 2.1.287 or newer');
+    expect(message).not.toContain('2.1.287');
     expect(message).toContain('PARLEY_CLAUDE_BIN="/dev/null"');
   });
 });

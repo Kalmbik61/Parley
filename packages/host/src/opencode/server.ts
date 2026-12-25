@@ -19,6 +19,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { SessionRef } from '@parley/protocol';
@@ -36,6 +37,7 @@ export const OPENCODE_KILL_GRACE_MS = 2_000;
 export const OPENCODE_START_ATTEMPTS = 3;
 /** Stderr kept per start attempt, only to recognise "address in use"; never logged. */
 const STDERR_TAIL_BYTES = 4096;
+const STDERR_SHOWN_CHARS = 800;
 
 /** A run record: the lifeline only. No password, no port (spec §4.2). */
 export interface OpencodeRunRecord {
@@ -297,13 +299,15 @@ export function createOpencodeSupervisor(options: OpencodeSupervisorOptions): Op
 
     const server: OpencodeServer = { url: '', password, pid };
     const entry: Live = { ref, child, server, planned: false, exited, status: () => seen.status };
-    const fail = async (message: string, retry: boolean): Promise<never> => {
+    const fail = async (reason: string, retry: boolean): Promise<never> => {
       entry.planned = true;
       try { child.stdin?.end(); } catch { /* closed */ }
       await killGroup(pid, graceMs);
       await exited;
       await removeRecord(pid);
-      throw new StartError(message, retry);
+      // The CLI's own words (an unknown flag, a broken config): without them the session only says that it failed.
+      const said = stripVTControlCharacters(stderrTail).split(password).join('***').trim().slice(-STDERR_SHOWN_CHARS);
+      throw new StartError(said === '' ? reason : `${reason}: ${said}`, retry);
     };
 
     const deadline = Date.now() + readyTimeoutMs;
