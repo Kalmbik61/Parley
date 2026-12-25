@@ -5,6 +5,7 @@ import {
   SharedStateError, TASK_HUMAN, TaskStoreError,
   addTaskDocument, addTaskItem, addTaskLink, createLabel, createTask, createTaskView, finishCycle, isTaskCommandDone, moveTaskDocument, moveTaskItem, noExtras,
   previewCycleFinish, readCycleReport, startCycle,
+  createGoal, readGoals, removeGoal, updateGoal,
   openTaskProject, readLabels, readSubmittedAt, readTask, readTaskDetails, readTaskEvents, readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject,
   readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setTaskLabels,
   taskFilesRoot, transferTask, updateLabel, updateTask, updateTaskItem, updateTaskView, updateTasks, withAttachments, workDb,
@@ -243,6 +244,13 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
       storedProject(projectId);
       return readCycleReport(workDb(), projectId, cycleId);
     }),
+    'tasks.goals': async ({ projectId }) => readTransaction(workDb(), () => {
+      const { seq } = storedProject(projectId);
+      return { projectId, seq, goals: readGoals(workDb(), projectId) };
+    }),
+    'tasks.goal.create': async ({ projectId, commandId, ...fields }) => createGoal(workDb(), command({ projectId, commandId }), fields),
+    'tasks.goal.update': async ({ projectId, commandId, goalId, version, ...patch }) => updateGoal(workDb(), command({ projectId, commandId }), { goalId, version }, patch),
+    'tasks.goal.remove': async ({ projectId, commandId, goalId, version }) => removeGoal(workDb(), command({ projectId, commandId }), { goalId, version }),
     'tasks.transfer': async ({ projectId, commandId, taskId, version, toProjectId }) => card(await transferTask(workDb(), command({ projectId, commandId }),
       { taskId, version }, { projectId: toProjectId, generation: readTaskProject(workDb(), toProjectId).generation })),
   };
