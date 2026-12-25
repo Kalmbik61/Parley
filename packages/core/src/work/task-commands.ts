@@ -10,6 +10,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { validateBacklogInput } from './backlog.js';
 import { ALIVE_STATES } from './board-dispatch.js';
 import { revokeFlowProposal } from './flow-effects.js';
+import { readFlowAttempts, readFlowRun, type FLOW_RUN_STATES, type FlowStage, type FlowWaitReason } from './flow-store.js';
 import { sql } from './sql-statements.js';
 import { isRoomArchived, isRoomClosed } from './rooms.js';
 import { SharedStateError, WorkNotFoundError, readTransaction, viewMap, writeLocked } from './store.js';
@@ -575,6 +576,41 @@ export interface TaskMoveSummary extends TaskWork {
   owner: { runId: string; ref: string | null; exclusive: boolean } | null;
   /** Вида «анализ» в карточке пока нет. */
   analysis: false;
+  /** Команда агентов на карточке: открытый запуск, а у карточки в Done — ещё и принятый (Return требует его). */
+  flow?: TaskFlowSummary | undefined;
+  /** Команда до Start: Оркестратор читает запрос или предложение готово. */
+  proposal?: { state: 'parsing' | 'ready'; version: number } | undefined;
+}
+
+export interface TaskFlowSummary {
+  runId: string;
+  state: (typeof FLOW_RUN_STATES)[number] | 'released';
+  round: number;
+  /** Этап последней попытки запуска, пока их нет — первый из плана. */
+  stage: FlowStage | null;
+  waitReason: FlowWaitReason | null;
+  /** Место в очереди проекта с единицы: запуск работает, а его этап ещё не начат. */
+  queue: number | null;
+  /** Выданный на проверку коммит: его называют Accept и Return. */
+  branchSha: string | null;
+}
+
+function flowSummaries(db: DatabaseSync, projectId: string): Map<string, TaskFlowSummary> {
+  const found = new Map<string, TaskFlowSummary>();
+  const waiting: { taskId: string; queueSeq: number }[] = [];
+  const rows = sql(db, `SELECT id FROM task_runs r WHERE project_id = ? AND kind = 'flow'
+    AND generation = (SELECT MAX(generation) FROM task_runs WHERE task_id = r.task_id)
+    AND (released_at IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.id = r.task_id AND t.board_column = 'done' AND t.closed_kind = 'accepted'))`).all(projectId);
+  for (const row of rows) {
+    const run = readFlowRun(db, String(row['id']))!;
+    const attempt = readFlowAttempts(db, run.taskId).findLast((item) => item.runId === run.id);
+    const stage = attempt === undefined || attempt.stage === 'parse' ? run.stages[0]?.stage ?? null : attempt.stage;
+    const state = run.releasedAt === null ? run.state as TaskFlowSummary['state'] : 'released';
+    found.set(run.taskId, { runId: run.id, state, round: run.round, stage, waitReason: run.waitReason, queue: null, branchSha: run.branchSha });
+    if (state === 'working' && (attempt === undefined || attempt.state === 'reserved')) waiting.push({ taskId: run.taskId, queueSeq: run.queueSeq ?? 0 });
+  }
+  waiting.sort((a, b) => a.queueSeq - b.queueSeq).forEach((item, index) => { found.get(item.taskId)!.queue = index + 1; });
+  return found;
 }
 /** Сводки по ID карточек проекта. Нет в ответе — агенты карточку не трогали. */
 export function readTaskMoveStates(db: DatabaseSync, projectId: string): Map<string, TaskMoveSummary> {
@@ -586,6 +622,15 @@ export function readTaskMoveStates(db: DatabaseSync, projectId: string): Map<str
       if (hasEnded(db, project, run)) continue;
       const { submitted = false, unaccepted = false } = states.get(run.taskId) ?? {};
       states.set(run.taskId, { owner: { runId: run.id, ref: run.owner, exclusive: isExclusive(run) }, submitted, unaccepted, analysis: false });
+    }
+    const summary = (taskId: string): TaskMoveSummary => {
+      const known = states.get(taskId) ?? { owner: null, submitted: false, unaccepted: false, analysis: false };
+      states.set(taskId, known);
+      return known;
+    };
+    for (const [taskId, flow] of flowSummaries(db, projectId)) summary(taskId).flow = flow;
+    for (const row of sql(db, "SELECT task_id, state, version FROM flow_proposals WHERE project_id = ? AND state IN ('parsing', 'ready')").all(projectId)) {
+      summary(String(row['task_id'])).proposal = { state: row['state'] as 'parsing' | 'ready', version: Number(row['version']) };
     }
     return states;
   });
