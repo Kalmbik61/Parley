@@ -172,7 +172,7 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
         </div>
       )}
       {bulk !== undefined && selection.ids.length > 0 && (
-        <BulkBar ids={selection.ids} control={bulk} onClear={() => setSelection(NO_SELECTION)}
+        <BulkBar ids={selection.ids} tasks={live} control={bulk} onClear={() => setSelection(NO_SELECTION)}
           onDeselect={ids => setSelection(current => keepVisible(current, order.current.filter(id => !ids.includes(id))))} />
       )}
       {unread

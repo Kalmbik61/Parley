@@ -2,27 +2,35 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TaskEventView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
+import { resolveTaken, type BoardProject } from '../board/board-model.js';
+import { sessionRowLabel } from '../lib/participant.js';
+import { useWorksStore } from '../store/works.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
 import { providerName } from '../board/dispatch-text.js';
 import { Button } from '../ui/button.js';
 import { columnTitle } from './move-text.js';
 import type { FlowBridge } from './task-store.js';
 
-export function eventText(event: TaskEventView): string {
+/** `who` называет сессию или комнату по адресу `w-…/s-…`; нет такой — остаётся адрес. */
+export function eventText(event: TaskEventView, who: (ref: string) => string = ref => ref): string {
   const words = S.flow.history;
   const data = event.data ?? {};
   switch (event.kind) {
     case 'created': return words.created;
-    case 'column': return event.toColumn === null ? words.changed('') : words.moved(columnTitle(event.toColumn));
-    case 'assigned': return words.taken(typeof data['taken'] === 'string' ? data['taken'] : '');
+    case 'column': {
+      if (event.toColumn === null) return words.changed('');
+      const column = columnTitle(event.toColumn);
+      return data['decision'] === 'return' && typeof data['note'] === 'string' ? words.returned(column, data['note']) : words.moved(column);
+    }
+    case 'assigned': return words.taken(typeof data['taken'] === 'string' ? who(data['taken']) : '');
     case 'submitted': return words.submitted;
     case 'closed': return words.closed;
     case 'cycle-entered': return words.cycleEntered;
     case 'cycle-left': return words.cycleLeft;
     case 'attempt-started': {
       const agent = data['agent'] as { provider?: unknown; role?: unknown } | undefined;
-      const who = typeof agent?.role === 'string' ? agent.role : typeof agent?.provider === 'string' ? providerName(agent.provider) : '';
-      return words.started(who);
+      const name = typeof agent?.role === 'string' ? agent.role.slice(agent.role.indexOf(':') + 1) : typeof agent?.provider === 'string' ? agent.provider : '';
+      return words.started(providerName(name));
     }
     case 'attempt-ended': return words.ended;
     case 'removed': return data['to'] === undefined ? words.removed : words.transferred;
@@ -34,7 +42,13 @@ export function eventText(event: TaskEventView): string {
   }
 }
 
-export function TaskHistory({ bridge, projectId, taskId, version }: { bridge: FlowBridge; projectId: string; taskId: string; version: number }): JSX.Element {
+export function TaskHistory({ bridge, projectId, projectPath, taskId, version }: { bridge: FlowBridge; projectId: string; projectPath: string; taskId: string; version: number }): JSX.Element {
+  const entries = useWorksStore(s => s.entries);
+  const who = (ref: string): string => {
+    const target = resolveTaken(ref, { paths: [projectPath], inbox: false } as unknown as BoardProject, entries);
+    if (target === null) return ref;
+    return target.kind === 'session' ? sessionRowLabel(target.session.id, target.session.label) : target.room.title;
+  };
   const [events, setEvents] = useState<TaskEventView[]>([]);
   const [next, setNext] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -61,7 +75,7 @@ export function TaskHistory({ bridge, projectId, taskId, version }: { bridge: Fl
       <ul className="flex flex-col gap-0.5 text-sm">
         {events.map(event => (
           <li key={event.seq} className="[overflow-wrap:anywhere]">
-            {eventText(event)} <span className="text-xs text-muted-foreground">{relativeTimeAgo(event.at, now)}</span>
+            {eventText(event, who)} <span className="text-xs text-muted-foreground">{relativeTimeAgo(event.at, now)}</span>
           </li>
         ))}
       </ul>
