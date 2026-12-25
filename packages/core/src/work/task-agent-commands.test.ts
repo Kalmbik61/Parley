@@ -5,10 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SuggestionKind } from './backlog.js';
 import { closeWorkDb, workDb } from './db.js';
 import type { BacklogRule } from './project-preferences.js';
-import { suggestTask } from './task-agent-commands.js';
+import { submitTasks, suggestTask } from './task-agent-commands.js';
 import { readTaskBacklog } from './task-backlog-view.js';
-import { TASK_HUMAN, acceptTaskSuggestion, createTask } from './task-commands.js';
-import { openTaskProject } from './task-store.js';
+import { TASK_HUMAN, acceptTaskSuggestion, createTask, releaseTask, takeTask } from './task-commands.js';
+import { openTaskProject, readOpenRun } from './task-store.js';
+import { addSession } from './map.js';
+import { addRoom } from './rooms.js';
+import { createWork, updateMap } from './store.js';
 
 let root = '';
 let projectId = '';
@@ -55,4 +58,38 @@ it('повтор ключа возвращает прежний ответ и п
   generation = 0;
   await expect(suggest('bug', 'Old generation')).rejects.toMatchObject({ code: 'task-conflict' });
   expect(readTaskBacklog(workDb(), projectId)).toMatchObject({ items: [], suggestions: [{ id: 'sg-01' }] });
+});
+
+it('сдача: своя и комнатная карточки уходят в Review, остальные пропущены с причиной; повтор ничего не меняет', async () => {
+  const db = workDb();
+  const project = path.join(root, 'project');
+  const { id: workId } = (await createWork(project, { title: 'Work' })).work;
+  await updateMap(project, workId, (map) => {
+    for (const label of ['One', 'Two']) addSession(map, { provider: 'claude', label, task: '' });
+    addRoom(map, { creator: 'human', title: 'Room', lead: 's-01', members: ['s-01', 's-02'] });
+  });
+  const card = async (owner?: { sessionId: string } | { roomId: string }) => {
+    const { task } = await createTask(db, human(), { title: `Card ${++key}` });
+    if (owner) await takeTask(db, human(), task.id, { projectPath: project, workId, ...owner });
+    return task;
+  };
+  const [mine, room, foreign, free, plan, closed] = [await card({ sessionId: 's-01' }), await card({ roomId: 'r-01' }), await card({ sessionId: 's-02' }),
+    await card(), await card({ sessionId: 's-01' }), await card()];
+  db.prepare("UPDATE tasks SET board_column = 'done' WHERE id = ?").run(closed.id);
+  const numbers = [...[mine, room, foreign, free, plan, closed].map((task) => task.number), 'b-099'];
+  const actor = `${workId}/s-01`;
+  const submit = (commandId: string, by = actor) => submitTasks(db, { projectId, commandId, actor: by, generation }, numbers, [actor, `${workId}/r-01`], new Set([plan.number]));
+  const first = await submit('report');
+  expect(first).toEqual({ review: [mine.number, room.number], reviewAt: expect.any(String), skipped: [
+    { id: foreign.number, reason: 'not-yours' }, { id: free.number, reason: 'not-yours' }, { id: plan.number, reason: 'plan' }, { id: closed.number, reason: 'done' },
+    { id: 'b-099', reason: 'missing' },
+  ] });
+  const events = () => db.prepare("SELECT actor, at FROM task_events WHERE kind = 'submitted'").all();
+  expect(events()).toEqual([{ actor, at: first.reviewAt }, { actor, at: first.reviewAt }]);
+  // Доска и отчёт сессии сходятся по этому времени.
+  expect(readTaskBacklog(db, projectId).items.find((item) => item.id === mine.number)).toMatchObject({ state: 'review', review: first.reviewAt, taken: actor });
+  expect((await submit('again')).skipped.slice(0, 2)).toEqual([{ id: mine.number, reason: 'already' }, { id: room.number, reason: 'already' }]);
+  await releaseTask(db, human(), readOpenRun(db, mine.id)!);
+  expect(await submit('report')).toEqual(first);
+  expect(events()).toHaveLength(2);
 });

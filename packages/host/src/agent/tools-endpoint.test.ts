@@ -1366,6 +1366,34 @@ describe('задачи проекта в базе', () => {
     expect(await files()).toEqual(before);
   });
 
+  it('report(done) сдаёт карточку в Review и хранит её отчёт; повтор вызова второй сдачи и второго снимка не пишет', async () => {
+    const { backlog, before } = await stored();
+    const { post, endpoint, ref } = await boot();
+    await post(call('backlog_take', { id: 'b-001' }));
+    expect(json(await post(call('report', { status: 'done', summary: 'No cards' })))['backlogHint']).toContain('b-001');
+    const done = call('report', { status: 'done', summary: 'Fixed', backlog: ['b-001', 'b-099'] });
+    const answer = json(await post(done));
+    expect(answer['backlog']).toEqual({ review: ['b-001'], skipped: [{ id: 'b-099', reason: 'missing' }] });
+    endpoint.forget(ref);
+    expect(json(await post(done))['backlog']).toEqual(answer['backlog']);
+    const [item] = backlog().items;
+    expect(item).toMatchObject({ state: 'review', taken: `${workId}/s-01` });
+    expect(readStoredMap(project, workId).sessions[0]!.boardReports).toEqual([{ cardIds: ['b-001'], reviewAt: item!.review, summary: 'Fixed', artifacts: [] }]);
+    expect(json(await post(call('report', { status: 'done', summary: 'Later' })))).not.toHaveProperty('backlogHint');
+    expect(await files()).toEqual(before);
+  });
+
+  it('report без хоста сохраняет итог, а карточку пропускает с причиной', async () => {
+    const { backlog, before } = await stored();
+    const local = createToolRunner({ projectPath: project, workId, workDir: workPaths(project, workId).dir, sessionId: 's-01', channel: false });
+    const { version } = backlog();
+    const answer = await local.call('report', { status: 'done', summary: 'Result', backlog: ['b-001'] }, undefined);
+    expect(JSON.stringify(answer)).toContain('host-required');
+    expect(readStoredMap(project, workId).sessions[0]).toMatchObject({ summary: 'Result', result: 'done' });
+    expect(backlog().version).toBe(version);
+    expect(await files()).toEqual(before);
+  });
+
   it('процесс прежнего агента и закрытая сессия не пишут', async () => {
     const { backlog } = await stored();
     const { post } = await boot();
