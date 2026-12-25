@@ -146,13 +146,13 @@ describe('методы', () => {
     await takeTask(workDb(), { ...command(id), actor: 'human', generation: 1 }, task.id, { projectPath: project, workId: work.id, sessionId: 's-01' });
     const list = taskListResult.parse(await call('tasks.list', { projectPath: project }));
     const card = list.tasks[0]!;
-    expect(card).toMatchObject({ column: 'in-progress', execution: { owner: { ref: `${work.id}/s-01`, exclusive: false }, submitted: false, unaccepted: true, analysis: false } });
+    expect(card).toMatchObject({ column: 'in-progress', execution: { owner: { runId: expect.any(String), ref: `${work.id}/s-01`, exclusive: false }, submitted: false, unaccepted: true, analysis: false } });
     expect((await call('tasks.get', { projectId: id, taskId: task.id })).task).toEqual(card);
-    const move = { projectId: id, taskId: task.id, version: card.version, toColumn: 'backlog', orderVersion: list.orderVersions.backlog };
+    const move = { projectId: id, taskId: task.id, version: card.version, toColumn: 'backlog', orderVersion: list.orderVersions.backlog, run: { id: card.execution.owner!.runId, owner: card.execution.owner!.ref } };
     const refused = { code: 'conflict', data: { code: 'task-conflict' } };
     // Снять исполнителя без подтверждения нельзя; лишнее подтверждение — тоже расхождение.
     const requires = ['confirm', 'withdraw'];
-    for (const extra of [{}, { requires: ['confirm'] }, { requires: ['confirm', 'stop-run'] }, { requires, version: 1 }, { requires, orderVersion: move.orderVersion + 1 }]) {
+    for (const extra of [{}, { requires: ['confirm'] }, { requires: ['confirm', 'stop-run'] }, { requires, version: 1 }, { requires, run: null }, { requires, run: { ...move.run, owner: null } }, { requires, orderVersion: move.orderVersion + 1 }]) {
       expect((await send('tasks.move', { ...move, ...command(id), ...extra })).error, JSON.stringify(extra)).toMatchObject(refused);
     }
     expect((await call('tasks.get', { projectId: id, taskId: task.id })).task).toEqual(card);

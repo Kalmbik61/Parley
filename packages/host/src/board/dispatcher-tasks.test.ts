@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, DEFAULT_RESOURCE_LIMITS, addRoom, addSession, appendTaskEvent, archiveRoom, closeWorkDb, createTask,
-  createWork, isRoomArchived, moveTask, openTaskProject, readLastRun, readLetters, readMap, readOpenRun, readTaskList, releaseTask, setResult, takeTask,
+  createWork, isRoomArchived, moveTask, openTaskProject, readLastRun, readLetters, readMap, readOpenRun, readTaskList, readTaskMoveStates, releaseTask, setResult, takeTask,
   transitionSession, updateMap, workDb, workPaths,
 } from '@parley/core';
 import type { DispatchRow, ParsedAgent, Task, TaskColumn, TaskCommand, TaskMove, WorkMap } from '@parley/core';
@@ -172,10 +172,16 @@ function hostOf(w: World, options: { mode?: 'session' | 'own'; ownCopy?: Partial
     const { tasks, orderVersions } = readTaskList(w.db, w.projectId);
     return dispatcher.moveTask({
       projectId: w.projectId, commandId, generation: 1, taskId: w.task.id, version: w.current().version, toColumn, orderVersion: orderVersions[toColumn],
-      nextTaskId: tasks.find((one) => one.column === toColumn && one.id !== w.task.id)?.id, ...extra,
+      nextTaskId: tasks.find((one) => one.column === toColumn && one.id !== w.task.id)?.id, run: seenRun(w), ...extra,
     });
   };
   return { dispatcher, sessions, hooks, delegate, tick, logs, notices, move };
+}
+
+/** Назначение, которое окно показало человеку. */
+function seenRun(w: World): TaskMove['run'] {
+  const owner = readTaskMoveStates(w.db, w.projectId).get(w.task.id)?.owner;
+  return owner ? { id: owner.runId, owner: owner.ref } : null;
 }
 
 /** Карточка у живой сессии, затем в Review: повторный вход в колонку пишет сам тест. */
@@ -562,7 +568,7 @@ describe('перенос человеком', () => {
     expect(w.store.get(row.id)?.state).toBe('running');
 
     host.sessions.close.mockRejectedValueOnce(new Error('the process is stuck'));
-    const move = { requires: ['confirm', 'stop-run'] } as const;
+    const move = { run: seenRun(w), requires: ['confirm', 'stop-run'] } as const;
     await expect(host.move('backlog', move)).rejects.toMatchObject({ code: 'conflict' });
     expect(w.run()).toEqual(run);
     expect(w.current().column).toBe('in-progress');
@@ -580,6 +586,21 @@ describe('перенос человеком', () => {
     const orderVersion = readTaskList(w.db, w.projectId).orderVersions.backlog - 1;
     expect(await host.move('backlog', { ...move, orderVersion, version }, commandId)).toEqual(first);
     expect(host.sessions.close).toHaveBeenCalledTimes(closes);
+  });
+
+  it('подтверждение прежнего запуска не снимает другой, поставленный вместо него', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const first = await host.delegate();
+    const run = seenRun(w);
+    const { version } = w.current();
+    host.dispatcher.cancel(first.id);
+    const second = await host.delegate({ model: 'other' });
+    expect(w.current().version).toBe(version);
+    await expect(host.move('done', { run, requires: ['confirm', 'stop-run'] })).rejects.toMatchObject({ code: 'task-conflict' });
+    expect(w.store.get(second.id)).toMatchObject({ state: 'waiting' });
+    expect(w.run()).toMatchObject({ id: second.taskRunId, generation: 2 });
+    expect(w.current().column).toBe('backlog');
   });
 
   it('ждущий запуск снимается без сессии; посреди старта — отказ', async () => {
@@ -665,7 +686,7 @@ describe('перенос человеком', () => {
     const host = hostOf(w);
     const { owner } = await submitted(w);
     await moveTask(w.db, w.command(), { taskId: w.task.id, version: w.current().version },
-      { toColumn: 'done', orderVersion: 0, requires: ['confirm', 'withdraw'] }, { rule: false });
+      { toColumn: 'done', orderVersion: 0, run: seenRun(w), requires: ['confirm', 'withdraw'] }, { rule: false });
     await host.move('in-progress');
     await takeCard({ projectPath: w.projectPath, id: w.task.number, target: { projectPath: w.projectPath, workId: w.workId, sessionId: owner.split('/')[1]! }, commandId: 'take' });
     await host.sessions.close({ projectPath: w.projectPath, workId: w.workId, sessionId: owner.split('/')[1]! });
