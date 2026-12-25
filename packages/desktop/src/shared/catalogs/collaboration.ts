@@ -698,6 +698,9 @@ const en = {
     stale: 'The list changed while it was being read. Refresh to read it again.',
     failed: 'Tasks could not be read. Refresh to try again.',
     loading: 'Loading tasks…',
+    idleRun: 'The run is on, the session is idle',
+    cardMenu: (number: string): string => `Actions of ${number}`,
+    priorityLabel: (priority: string): string => `Priority: ${priority}`,
     offline: 'Live updates are off. Refresh to read the latest changes.',
     move: {
       reorder: 'Change the place in this column',
@@ -822,7 +825,9 @@ const en = {
       agentDone: 'Done',
       agentCancelled: 'Cancelled',
       agentElapsed: (seconds: number): string => seconds < 60 ? `${seconds} sec`
-        : seconds < 3600 ? `${Math.floor(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.floor(seconds / 60) % 60} min`,
+        : seconds < 3600 ? `${Math.floor(seconds / 60)} min`
+        : seconds < 86400 ? `${Math.floor(seconds / 3600)} h ${Math.floor(seconds / 60) % 60} min`
+        : `${Math.floor(seconds / 86400)} d ${Math.floor(seconds / 3600) % 24} h`,
       agentStep: { read: 'reading files', edit: 'editing files', execute: 'running a command', search: 'searching', delegate: 'delegating', other: '' },
       startsIn: (time: string, role: string, provider: string): string => `Starts in ${time} · ${role} · ${provider}`,
       nextTry: (time: string, role: string, provider: string): string => `Next try in ${time} · ${role} · ${provider}`,
@@ -1570,6 +1575,9 @@ const ru = {
     stale: 'Список менялся, пока его читали. Нажмите «Обновить».',
     failed: 'Не удалось прочитать задачи. Нажмите «Обновить».',
     loading: 'Загрузка задач…',
+    idleRun: 'Запуск идёт, сессия простаивает',
+    cardMenu: (number: string): string => `Действия с ${number}`,
+    priorityLabel: (priority: string): string => `Приоритет: ${priority}`,
     offline: 'Изменения сейчас не приходят сами. Нажмите «Обновить».',
     move: {
       reorder: 'Изменить место в колонке',
@@ -1694,7 +1702,9 @@ const ru = {
       agentDone: 'Готово',
       agentCancelled: 'Отменено',
       agentElapsed: (seconds: number): string => seconds < 60 ? `${seconds} с`
-        : seconds < 3600 ? `${Math.floor(seconds / 60)} мин` : `${Math.floor(seconds / 3600)} ч ${Math.floor(seconds / 60) % 60} мин`,
+        : seconds < 3600 ? `${Math.floor(seconds / 60)} мин`
+        : seconds < 86400 ? `${Math.floor(seconds / 3600)} ч ${Math.floor(seconds / 60) % 60} мин`
+        : `${Math.floor(seconds / 86400)} д ${Math.floor(seconds / 3600) % 24} ч`,
       agentStep: { read: 'читает файлы', edit: 'правит файлы', execute: 'выполняет команду', search: 'ищет', delegate: 'делегирует', other: '' },
       startsIn: (time: string, role: string, provider: string): string => `Старт через ${time} · ${role} · ${provider}`,
       nextTry: (time: string, role: string, provider: string): string => `Следующая попытка через ${time} · ${role} · ${provider}`,

@@ -90,6 +90,7 @@ export function FlowColumn({ title, empty, tasks, renderCard, rules = [], top, o
             const task = tasks[row.index]!;
             return (
               <li key={row.key} ref={virtualizer.measureElement} data-index={row.index} data-flow-item={task.id}
+                aria-setsize={tasks.length} aria-posinset={row.index + 1}
                 className="absolute left-0 top-0 w-full" style={{ transform: `translateY(${row.start}px)` }}>
                 {renderCard(task)}
               </li>

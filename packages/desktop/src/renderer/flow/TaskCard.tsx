@@ -3,7 +3,7 @@
  * возврат и повтор; остальное в меню. Действие, которого вызывающий не дал, не рисуется.
  */
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { MoreHorizontal } from 'lucide-react';
+import { MoreHorizontal, SignalHigh, SignalLow, SignalMedium, TriangleAlert } from 'lucide-react';
 import type { DispatchView } from '@parley/protocol';
 import { displayCalendarDay } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
@@ -18,9 +18,8 @@ import { dispatchAction } from '../board/dispatch-store.js';
 import { ATTEMPTS_MAX, countdownProgress, dispatchLine, providerName, waitLine } from '../board/dispatch-text.js';
 import { targetInfo } from '../board/target-info.js';
 import { useCardRun } from '../board/use-card-run.js';
-import { useActivityStore } from '../store/activity.js';
+import { activityFor, useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
-import { Badge } from '../ui/badge.js';
 import { Button } from '../ui/button.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { Textarea } from '../ui/textarea.js';
@@ -50,6 +49,21 @@ export interface TaskCardProps {
   rule?: string | undefined;
 }
 
+const PRIORITY_ICONS = { urgent: TriangleAlert, high: SignalHigh, medium: SignalMedium, low: SignalLow } as const;
+
+/** Уровень значком и словом; экранному диктору — «Priority: High». */
+function Priority({ value }: { value: keyof typeof PRIORITY_ICONS }): JSX.Element {
+  const Icon = PRIORITY_ICONS[value];
+  return (
+    <span data-task-priority={value} className={`inline-flex shrink-0 items-center gap-1 ${value === 'urgent' ? 'text-destructive' : ''}`}
+      title={S.flow.priorityLabel(S.flow.priority[value])}>
+      <Icon className="size-3.5" aria-hidden="true" />
+      <span aria-hidden="true">{S.flow.priority[value]}</span>
+      <span className="sr-only">{S.flow.priorityLabel(S.flow.priority[value])}</span>
+    </span>
+  );
+}
+
 /** Черновики замечаний переживают карточку: она уходит из разметки, когда её прокрутили. */
 const returnDrafts = new Map<string, { key: string; note: string }>();
 
@@ -64,7 +78,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const byRef = useActivityStore(s => state === 'in-progress' && task.taken !== undefined ? s.byRef : NO_ACTIVITY);
   const inWork = state === 'in-progress' || state === 'review';
   const {
-    alive, last, reviewRun, reviewFailure, agentOutcome, dispatch, agent, node, now, line, branch, ownLive, capturing, ownCard,
+    alive, last, reviewRun, reviewFailure, agentOutcome, dispatch, agent, node, now, line, run, activity, branch, ownLive, capturing, ownCard,
     ownSessionEnded, retryRow, returnFailed, review, target,
   } = useCardRun(bridge, card, state === 'in-progress' ? targetInfo(resolveTaken(task.taken, card.project, entries), byRef, new Date()) : null);
   const gone = target === null || target.gone;
@@ -121,18 +135,25 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   if (state !== 'backlog') move('backlog', S.board.backToBacklog, actions.onBackToBacklog);
 
   const overdue = isOverdue(task, today);
-  const showTarget = inWork && (target !== null || task.taken !== undefined) && !(gone && ownSessionEnded);
+  // Агент и есть исполнитель задачи: о том, кто работает, — одна строка, без отдельной цели.
+  const agentIsOwner = agent != null && dispatch !== null && (dispatch.runRef === task.taken || task.taken === undefined);
+  const openTarget = agentIsOwner && !gone && !ownLive ? target : null;
+  // Запуск идёт, а сессия простаивает: это одна фраза, а не два спорящих состояния.
+  // Только по пришедшей активности: без неё о простое ничего не известно.
+  const idleRun = agentIsOwner && dispatch?.state === 'running' && run !== null && activityFor(activity, run.ref)?.activity.activity === 'idle';
+  const status = idleRun ? S.flow.idleRun : line;
+  const showTarget = inWork && !agentIsOwner && (target !== null || task.taken !== undefined) && !(gone && ownSessionEnded);
   return (
     <article ref={node as unknown as React.RefObject<HTMLElement>} tabIndex={-1} data-task={task.number} aria-label={`${task.number} ${task.title}`}
       className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm data-[attention]:border-primary/30 data-[attention]:bg-primary/10"
-      data-attention={alive?.state === 'needs-you' || targetLost || returnFailed !== null || state === 'review' ? '' : undefined}>
+      data-attention={alive?.state === 'needs-you' || targetLost || returnFailed !== null || (state === 'review' && !capturing) ? '' : undefined}>
       <div className="flex min-h-6 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">{task.number}</span>
-        {task.priority !== 'none' && <Badge data-task-priority={task.priority}>{S.flow.priority[task.priority]}</Badge>}
+        {task.priority !== 'none' && <Priority value={task.priority} />}
         {items.length > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button type="button" aria-label={S.board.cardMenu} title={S.board.cardMenu}
+              <button type="button" aria-label={S.flow.cardMenu(task.number)} title={S.board.cardMenu}
                 className="inline-flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-foreground/10">
                 <MoreHorizontal className="size-3.5" aria-hidden="true" />
               </button>
@@ -188,14 +209,17 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
         <div className="flex min-w-0 items-center gap-1.5">
           <AgentAvatar agent={agent} size="xs" />
           <div className="min-w-0 truncate text-xs">
-            <span className="font-medium" title={agent.name}>{agent.name}</span>
+            {openTarget === null
+              ? <span className="font-medium" title={agent.name}>{agent.name}</span>
+              : <button type="button" className="font-medium underline-offset-2 hover:underline" title={openTarget.label}
+                onClick={() => applyFocusTarget(openTarget.focus, buildFocusTargetDeps())}>{agent.name}</button>}
             <span className="text-muted-foreground"> · {providerName(dispatch.provider)}</span>
           </div>
         </div>
       )}
       {dispatch !== null && dispatch !== reviewFailure && line !== '' && (agent != null || state === 'backlog' || state === 'in-progress') && (
         <div className={`flex flex-col gap-0.5 ${muted}`} data-task-run={dispatch.state}>
-          <span className="line-clamp-3" title={line}>{line}</span>
+          <span className="line-clamp-3" title={status}>{status}</span>
           {agent != null && dispatch.state === 'waiting' && (
             <progress className="h-1 w-full overflow-hidden rounded-full accent-primary" aria-label={line} value={countdownProgress(dispatch, now)} max={100} />
           )}

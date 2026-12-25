@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DispatchView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
+import { activityMap, makeActivity } from '../test-utils/work-fixtures.js';
 import { useWorksStore } from '../store/works.js';
 import { useActivityStore } from '../store/activity.js';
 import { useDispatchStore } from '../board/dispatch-store.js';
@@ -24,7 +25,7 @@ function show(task: FlowTask, rows: DispatchView[] = [], extra: { rule?: string;
 const text = (): string => document.querySelector('article')!.textContent ?? '';
 const button = (id: string): HTMLElement | null => document.querySelector(`[data-card-action="${id}"]`);
 const menu = (): string[] => {
-  const trigger = screen.queryByLabelText(S.board.cardMenu);
+  const trigger = document.querySelector<HTMLElement>(`[title="${S.board.cardMenu}"]`);
   if (trigger === null) return [];
   fireEvent.keyDown(trigger, { key: 'Enter' });
   return [...document.querySelectorAll('[role="menuitem"]')].map(item => item.getAttribute('data-card-action') ?? '');
@@ -89,6 +90,20 @@ describe('TaskCard', () => {
     show(task, [run(task, { agent: { stem: 'developer', name: 'Developer', color: 'slate', mode: 'session' } })]);
     expect(text()).toContain('Developer · Claude');
     expect(document.querySelector('[data-task-run="running"]')).not.toBeNull();
+  });
+
+  it('запуск идёт, а сессия простаивает — одна строка; долгий запуск — в днях и часах', () => {
+    const task = makeTask(1, { column: 'in-progress', taken: 'w-01/s-01' });
+    const agent = { stem: 'developer', name: 'Developer', color: 'slate', mode: 'session' } as const;
+    useActivityStore.setState({ byRef: activityMap([makeActivity({ projectPath: FLOW_PROJECT, workId: 'w-01', sessionId: 's-01' }, 'idle')]) });
+    show(task, [run(task, { agent })]);
+    expect(text()).toContain(S.flow.idleRun);
+    expect(text()).not.toContain('S01 Executor');
+    cleanup();
+    useActivityStore.setState({ byRef: {} });
+    show(task, [run(task, { agent, startAt: new Date(Date.now() - (5 * 86_400 + 10 * 3600 + 60) * 1000).toISOString() })]);
+    expect(text()).toContain(S.board.dispatch.agentElapsed(5 * 86_400 + 10 * 3600));
+    expect(text(), text()).toContain('5 d 10 h');
   });
 
   it('Review: отчёт, Accept и Return с замечанием; черновик переживает уход из разметки', async () => {
@@ -173,6 +188,6 @@ describe('TaskCard', () => {
     show(makeTask(1, { column: 'review', taken: 'w-01/s-01' }), [], { actions: {} });
     expect(button('accept')).toBeNull();
     expect(button('return')).toBeNull();
-    expect(screen.queryByLabelText(S.board.cardMenu)).toBeNull();
+    expect(document.querySelector(`[title="${S.board.cardMenu}"]`)).toBeNull();
   });
 });

@@ -66,6 +66,6 @@ export function useCardRun(bridge: BoardBridge, card: BoardCard, otherTarget: Ta
   const target = review === null ? otherTarget : targetInfo(review.target, activity, new Date());
   return {
     dispatchSupported, dispatchRows, alive, last, reviewRun, reviewFailure, agentOutcome, dispatch, agent,
-    node, now, line, branch, ownLive, capturing, ownCard, ownSessionEnded, retryRow, returnFailed, review, returnProjectPath, target,
+    node, now, line, run, activity, branch, ownLive, capturing, ownCard, ownSessionEnded, retryRow, returnFailed, review, returnProjectPath, target,
   };
 }
