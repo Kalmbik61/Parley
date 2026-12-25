@@ -13,7 +13,7 @@ import { TaskCard, type TaskCardActions } from './TaskCard.js';
 
 const bridge = { call: vi.fn(async (): Promise<unknown> => []), on: vi.fn(() => () => {}) };
 const TODAY = '2026-12-25';
-const actions = { onAccept: vi.fn(), onReturn: vi.fn(), onBackToBacklog: vi.fn(), onToReview: vi.fn(), onMarkDone: vi.fn(), onStartRule: vi.fn() } satisfies TaskCardActions;
+const actions = { onAccept: vi.fn(), onReturn: vi.fn(), onMove: vi.fn(), onStartRule: vi.fn() } satisfies TaskCardActions;
 const run = (task: FlowTask, patch: Partial<DispatchView> = {}): DispatchView => makeDispatch(task, patch);
 const own = { stem: 'developer', name: 'Developer', color: 'slate', mode: 'own' } as const;
 
@@ -57,7 +57,7 @@ describe('TaskCard', () => {
     const task = makeTask(1);
     show(task, [run(task, { state: 'waiting', startAt: '2099-01-01T00:00:00.000Z', attempts: 0, runRef: null })]);
     expect(document.querySelector('[data-task-run="waiting"]')).not.toBeNull();
-    expect(menu()).toEqual(['dispatch-start-now', 'dispatch-cancel', 'done']);
+    expect(menu()).toEqual(['status', 'dispatch-start-now', 'dispatch-cancel']);
   });
 
   it('ошибка с повтором; «Start again» зовёт хост, попытки кончились — кнопки нет', () => {
@@ -73,10 +73,15 @@ describe('TaskCard', () => {
     expect(text()).toContain(S.board.dispatch.attemptsUsed(3));
   });
 
-  it('сессия закрыта — так и сказано, в меню «Back to Backlog»', () => {
-    show(makeTask(1, { column: 'in-progress', taken: 'w-01/s-02' }));
+  it('сессия закрыта — так и сказано, в меню колонки с причинами', () => {
+    show(makeTask(1, { column: 'in-progress', taken: 'w-01/s-02', execution: { owner: { runId: 'r', ref: 'w-01/s-02', exclusive: true }, submitted: false, unaccepted: false, analysis: false } }));
     expect(text()).toContain(S.board.targetGone);
-    expect(menu()).toEqual(['review', 'backlog']);
+    expect(menu()).toEqual(['status']);
+    fireEvent.keyDown(document.querySelector('[data-card-action="status"]')!, { key: 'ArrowRight' });
+    const review = document.querySelector('[data-status="review"]')!;
+    expect(review.getAttribute('data-disabled')).not.toBeNull();
+    expect(review.textContent).toContain(S.flow.move.submitRequired);
+    expect(document.querySelector('[data-status="in-progress"]')!.getAttribute('aria-current')).toBe('true');
   });
 
   it('возврат не доставлен', () => {
@@ -181,7 +186,19 @@ describe('TaskCard', () => {
     expect(text()).toContain(S.board.doneOn('2026-12-22'));
     cleanup();
     show(makeTask(1), [], { rule: 'Developer' });
-    expect(menu()).toEqual(['start-rule', 'done']);
+    expect(menu()).toEqual(['status', 'start-rule']);
+  });
+
+  it('правая кнопка открывает то же меню; срок, отправка, назначение и удаление — в нём', () => {
+    const onDue = vi.fn();
+    const onDelete = vi.fn();
+    show(makeTask(1), [], { actions: { onDue, onDelete, onSend: vi.fn(), onAssign: vi.fn() } });
+    fireEvent.contextMenu(document.querySelector('[data-task]')!);
+    const ids = [...document.querySelectorAll('[role="menuitem"]')].map(item => item.getAttribute('data-card-action'));
+    expect(ids).toEqual(['due', 'send', 'assign', 'delete']);
+    fireEvent.keyDown(document.querySelector('[data-card-action="due"]')!, { key: 'ArrowRight' });
+    fireEvent.click(document.querySelector('[data-due="today"]')!);
+    expect(onDue).toHaveBeenCalledWith(expect.objectContaining({ number: 'b-001' }), new Date().toISOString().slice(0, 10));
   });
 
   it('без действий вызывающего нет ни кнопок, ни меню', () => {

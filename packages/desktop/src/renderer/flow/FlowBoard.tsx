@@ -1,5 +1,5 @@
 /** Доска Flow: четыре колонки по задачам из стора. Данные и записи даёт вызывающий. */
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { TaskColumn } from '@parley/core';
 import { S } from '../../shared/strings.js';
 import type { RuleControl } from '../board/BoardColumn.js';
@@ -15,6 +15,7 @@ import { FlowColumn } from './FlowColumn.js';
 import { DraggableTask, FlowDrag, type FlowColumnDrop, type FlowDragControl } from './FlowDrag.js';
 import { FlowLanes } from './FlowLanes.js';
 import { FlowTable } from './FlowTable.js';
+import { columnTitle } from './move-text.js';
 import { DisplayMenu } from './DisplayMenu.js';
 import { FilterMenu, type WhoOption } from './FilterMenu.js';
 import { DEFAULT_DISPLAY, NO_FILTERS, filterTasks, hasFilters, sortColumn, type FlowSort, type TaskWho } from './filters.js';
@@ -89,8 +90,48 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
   const problem = status === 'stale' ? S.flow.stale : status === 'error' ? S.flow.failed : offline ? S.flow.offline : null;
   // Пока первого списка нет, пустые колонки утверждали бы, что задач нет.
   const unread = tasks.length === 0 && status !== 'ready';
+  // Клавиши переноса (6.3г): Alt+↑/↓ меняет место, Alt+←/→ — колонку. Путь записи тот же, что у перетаскивания.
+  const [announced, setAnnounced] = useState('');
+  const [refocus, setRefocus] = useState<{ id: string; number: string } | null>(null);
+  const latest = useRef(columns);
+  latest.current = columns;
+  useEffect(() => {
+    if (refocus === null) return;
+    const card = document.querySelector<HTMLElement>(`[data-task="${refocus.number}"]`);
+    (card?.querySelector<HTMLElement>('button') ?? card)?.focus();
+    const column = FLOW_COLUMNS.find(name => latest.current[name].some(task => task.id === refocus.id));
+    if (column !== undefined) {
+      const rows = latest.current[column];
+      setAnnounced(S.flow.announce(refocus.number, columnTitle(column), rows.findIndex(task => task.id === refocus.id) + 1, rows.length));
+    }
+    setRefocus(null);
+    setDragged(null);
+  }, [refocus]);
+  const onMoveKey = (event: KeyboardEvent): void => {
+    if (drag === undefined || !event.altKey || !event.key.startsWith('Arrow')) return;
+    const target = event.target as HTMLElement;
+    const number = target.closest<HTMLElement>('[data-task]')?.dataset['task'];
+    const task = tasks.find(row => row.number === number);
+    if (task === undefined || target.matches('input, textarea, select')) return;
+    event.preventDefault();
+    const sideways = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+    const step = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1;
+    const column = sideways ? FLOW_COLUMNS[FLOW_COLUMNS.indexOf(task.column) + step] : task.column;
+    if (column === undefined) return;
+    const to: FlowColumnDrop = { kind: 'flow-column', projectPath: drag.projectPath, column, priority: display.rows === 'priority' && display.layout === 'board' ? task.priority : undefined };
+    const order = orderOf(to);
+    const at = order.indexOf(task.id);
+    // В другую колонку карточка встаёт первой: так её видно.
+    const before = sideways ? order[0] ?? null : order[at + (step < 0 ? -1 : 2)] ?? null;
+    if (!sideways && (step < 0 ? at <= 0 : at >= order.length - 1)) return;
+    const plan = drag.plan(task, to);
+    if (!plan.allowed || (!sideways && !plan.placed)) { setAnnounced(plan.text); return; }
+    // Карточка остаётся в разметке, пока не получит фокус на новом месте.
+    setDragged(task.id);
+    void Promise.resolve(drag.drop(task, to, before)).then(() => setRefocus({ id: task.id, number: task.number }));
+  };
   return (
-    <div className="@container relative flex h-full min-h-0">
+    <div className="@container relative flex h-full min-h-0" onKeyDown={onMoveKey}>
     <div className="@container flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-(--space-3)">
       {problem !== null && (
         <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -125,6 +166,7 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
         )}
     </div>
     {panel}
+    <div aria-live="polite" className="sr-only" data-flow-announce="">{announced}</div>
     {drag !== undefined && <FlowDrag control={drag} tasks={tasks} orderOf={orderOf} onDragged={setDragged} />}
     </div>
   );

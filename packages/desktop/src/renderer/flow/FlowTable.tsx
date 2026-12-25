@@ -50,7 +50,7 @@ const Row = memo(function Row({ bridge, projectPath, task, today, actions, rule,
   const started = since(task);
   const cell = 'px-2 py-1.5 align-middle';
   return (
-    <tr ref={measure} data-index={index} aria-rowindex={index + 2} data-task-row={task.number} className="border-b border-border">
+    <tr ref={measure} data-index={index} aria-rowindex={index + 2} data-task-row={task.number} className="group border-b border-border">
       <td className={`${cell} whitespace-nowrap text-muted-foreground`}>{task.number}</td>
       <th scope="row" className={`${cell} w-full min-w-48 max-w-0 text-left font-medium`}>
         {actions.onOpen === undefined
@@ -64,7 +64,7 @@ const Row = memo(function Row({ bridge, projectPath, task, today, actions, rule,
       </td>
       <td className={`${cell} max-w-48 truncate`} title={who}>{who}</td>
       <td className={`${cell} whitespace-nowrap text-muted-foreground`}>{started === null ? '' : relativeTimeAgo(started, new Date())}</td>
-      <td className={cell}><TaskMenu bridge={bridge} projectPath={projectPath} task={task} run={run} actions={actions} rule={rule} /></td>
+      <td className={cell}><TaskMenu bridge={bridge} projectPath={projectPath} task={task} card={card} run={run} actions={actions} rule={rule} /></td>
     </tr>
   );
 });

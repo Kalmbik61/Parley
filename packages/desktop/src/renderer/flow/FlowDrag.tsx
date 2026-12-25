@@ -23,7 +23,7 @@ export interface FlowDragControl {
   /** Путь проекта, под которым карточки ищет остальное окно. */
   projectPath: string;
   plan(task: FlowTask, to: FlowColumnDrop): FlowDragPlan;
-  drop(task: FlowTask, to: FlowColumnDrop, before: string | null): void;
+  drop(task: FlowTask, to: FlowColumnDrop, before: string | null): void | Promise<void>;
 }
 
 /** Обёртка карточки: сама карточка при перетаскивании не перерисовывается. */

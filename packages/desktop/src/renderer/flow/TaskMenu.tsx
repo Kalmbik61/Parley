@@ -1,20 +1,49 @@
-/** Меню задачи, одно на карточку и строку таблицы. Действие, которого вызывающий не дал, не рисуется. */
+/**
+ * Меню задачи, одно на «⋯», правую кнопку и строку таблицы: колонка, приоритет, срок, запуски, отправка, назначение и
+ * удаление. Действие, которого вызывающий не дал, не рисуется.
+ */
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { MoreHorizontal } from 'lucide-react';
 import type { DispatchView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
+import { liveTargets, type SendTarget } from '../board/board-send.js';
+import type { BoardCard } from '../board/board-model.js';
 import type { BoardBridge } from '../board/board-store.js';
 import { dispatchAction } from '../board/dispatch-store.js';
 import type { useCardRun } from '../board/use-card-run.js';
+import { useWorksStore } from '../store/works.js';
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub,
-  DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
+  DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from '../ui/dropdown-menu.js';
 import { PRIORITIES } from './filters.js';
-import type { FlowTask } from './task-model.js';
+import { columnTitle, moveOptions } from './move-text.js';
+import { moveState } from './task-actions.js';
+import { FLOW_COLUMNS, type FlowTask } from './task-model.js';
 import type { TaskCardActions } from './TaskCard.js';
 
-export function TaskMenu({ bridge, projectPath, task, run, actions, rule }: {
-  bridge: BoardBridge; projectPath: string; task: FlowTask; run: ReturnType<typeof useCardRun>;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const dayFromNow = (days: number): string => new Date(Date.now() + days * DAY_MS).toISOString().slice(0, 10);
+
+/** Живые сессии и комнаты проекта; читаются, только пока подменю открыто. */
+function SendItems({ card, onSend }: { card: BoardCard; onSend(target: SendTarget): void }): JSX.Element {
+  const entries = useWorksStore(s => s.entries);
+  const targets = useMemo(() => liveTargets(card.project, entries), [card.project, entries]);
+  if (targets.length === 0) return <DropdownMenuItem disabled>{S.board.noTargets}</DropdownMenuItem>;
+  return (
+    <>
+      {targets.map(target => (
+        <DropdownMenuItem key={`${target.kind}:${target.entry.map.work.id}:${target.id}`}
+          data-send-target={`${target.entry.map.work.id}/${target.id}`} onSelect={() => onSend(target)}>
+          <span className="truncate">{target.label}</span>
+        </DropdownMenuItem>
+      ))}
+    </>
+  );
+}
+
+export function TaskMenu({ bridge, projectPath, task, card, run, actions, rule }: {
+  bridge: BoardBridge; projectPath: string; task: FlowTask; card: BoardCard; run: ReturnType<typeof useCardRun>;
   actions: TaskCardActions; rule?: string | undefined;
 }): JSX.Element | null {
   const { alive, reviewRun, retryRow } = run;
@@ -29,26 +58,56 @@ export function TaskMenu({ bridge, projectPath, task, run, actions, rule }: {
     items.push({ id: 'dispatch-clear', label: S.board.dispatch.clear, run: () => act('board.dispatch.clear', retryRow) });
   }
   if (alive?.state === 'needs-you') items.push({ id: 'dispatch-keep-waiting', label: S.board.dispatch.keepWaiting, run: () => act('board.dispatch.keepWaiting', alive) });
-  const move = (id: string, label: string, apply: ((task: FlowTask) => void) | undefined): void => {
-    if (apply !== undefined) items.push({ id, label, run: () => apply(task) });
-  };
-  if (rule !== undefined && alive === null && (state === 'backlog' || (state === 'review' && reviewRun === undefined))) {
-    move('start-rule', S.board.ruleStart(rule), actions.onStartRule);
+  const { onPriority, onMove, onDue, onSend, onAssign, onDelete } = actions;
+  if (rule !== undefined && alive === null && (state === 'backlog' || (state === 'review' && reviewRun === undefined)) && actions.onStartRule !== undefined) {
+    items.push({ id: 'start-rule', label: S.board.ruleStart(rule), run: () => actions.onStartRule?.(task) });
   }
-  if (state === 'backlog') move('done', S.board.markDone, actions.onMarkDone);
-  if (state === 'in-progress') move('review', S.board.moveToReview, actions.onToReview);
-  if (state !== 'backlog') move('backlog', S.board.backToBacklog, actions.onBackToBacklog);
-  const { onPriority } = actions;
-  if (items.length === 0 && onPriority === undefined) return null;
+  const free = state === 'backlog' && alive === null;
+  if (free && onAssign !== undefined) items.push({ id: 'assign', label: S.flow.assign, run: () => onAssign(task) });
+
+  // Правая кнопка и клавиша меню на карточке или строке открывают то же меню.
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const owner = trigger.current?.closest<HTMLElement>('[data-task], [data-task-row]');
+    if (!owner) return;
+    const show = (event: MouseEvent): void => {
+      // В поле замечания остаётся системное меню правки текста.
+      if ((event.target as HTMLElement).closest('input, textarea')) return;
+      event.preventDefault();
+      setOpen(true);
+    };
+    owner.addEventListener('contextmenu', show);
+    return () => owner.removeEventListener('contextmenu', show);
+  });
+
+  if (items.length === 0 && onPriority === undefined && onMove === undefined && onDue === undefined && onDelete === undefined) return null;
+  const moves = onMove === undefined ? null : moveOptions(moveState(task, rule !== undefined), { agent: rule, room: task.taken?.includes('/r-') === true });
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
-        <button type="button" aria-label={S.flow.cardMenu(task.number)} title={S.board.cardMenu}
-          className="inline-flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-foreground/10">
+        <button ref={trigger} type="button" aria-label={S.flow.cardMenu(task.number)} title={S.board.cardMenu}
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-full opacity-0 hover:bg-foreground/10 focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100">
           <MoreHorizontal className="size-3.5" aria-hidden="true" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
+        {moves !== null && onMove !== undefined && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger data-card-action="status">{S.flow.status}</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="max-w-[320px]">
+              {FLOW_COLUMNS.map(to => (
+                <DropdownMenuItem key={to} data-status={to} disabled={to === state || !moves[to].allowed} aria-current={to === state ? 'true' : undefined}
+                  className="flex-col items-start gap-0" onSelect={() => onMove(task, to)}>
+                  <span>{to === state ? `✓ ${columnTitle(to)}` : columnTitle(to)}</span>
+                  {to !== state && (!moves[to].allowed || moves[to].question !== null) && (
+                    <span className="text-xs whitespace-normal text-muted-foreground">{moves[to].text}</span>
+                  )}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
         {onPriority !== undefined && (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger data-card-action="priority">{S.flow.panel.priority}</DropdownMenuSubTrigger>
@@ -61,7 +120,32 @@ export function TaskMenu({ bridge, projectPath, task, run, actions, rule }: {
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )}
+        {onDue !== undefined && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger data-card-action="due">{S.flow.dueMenu.title}</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              {([['today', 0], ['tomorrow', 1], ['week', 7]] as const).map(([name, days]) => (
+                <DropdownMenuItem key={name} data-due={name} onSelect={() => onDue(task, dayFromNow(days))}>{S.flow.dueMenu[name]}</DropdownMenuItem>
+              ))}
+              <DropdownMenuItem data-due="none" disabled={task.dueDate === null} onSelect={() => onDue(task, null)}>{S.flow.dueMenu.none}</DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
+        {free && onSend !== undefined && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger data-card-action="send">{S.board.sendTo}</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <SendItems card={card} onSend={target => onSend(task, target)} />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
         {items.map(item => <DropdownMenuItem key={item.id} data-card-action={item.id} onSelect={item.run}>{item.label}</DropdownMenuItem>)}
+        {alive === null && onDelete !== undefined && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem data-card-action="delete" onSelect={() => onDelete(task)}>{S.board.delete}</DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

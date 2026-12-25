@@ -82,8 +82,8 @@ for (const locale of ['en', 'ru'] as const) {
   test(`${locale}: проект в базе — создать, изменить, перенести; второй клиент видит это, а окно — его запись`, async () => {
     test.setTimeout(180_000);
     const words = locale === 'en'
-      ? { field: 'Task', done: 'Mark done', menu: 'Actions of b-001', close: 'Close' }
-      : { field: 'Задача', done: 'Отметить выполненной', menu: 'Действия с b-001', close: 'Закрыть' };
+      ? { field: 'Task', menu: 'Actions of b-001', close: 'Close' }
+      : { field: 'Задача', menu: 'Действия с b-001', close: 'Закрыть' };
     await writeFile(path.join(home, 'desktop', 'ui.json'), JSON.stringify({ version: 1, locale, appearance: locale === 'ru' ? 'dark' : 'light' }));
     await storeInDb();
     app = await electron.launch({ args: [path.resolve(dirname, '../out/main/index.js')],
@@ -131,7 +131,8 @@ for (const locale of ['en', 'ru'] as const) {
 
     // Перенести меню карточки.
     await card.getByRole('button', { name: words.menu }).click();
-    await window.getByRole('menuitem', { name: words.done }).click();
+    await window.locator('[data-card-action="status"]').press('ArrowRight');
+    await window.locator('[data-status="done"]').click();
     await expect.poll(async () => (await list()).tasks[0]?.column).toBe('done');
     await expect(window.locator('[data-flow-column]').nth(3).locator('article[data-task="b-001"]')).toBeVisible();
 

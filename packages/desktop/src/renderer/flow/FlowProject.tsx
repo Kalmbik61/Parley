@@ -8,7 +8,9 @@ import { S } from '../../shared/strings.js';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import type { RuleControl } from '../board/BoardColumn.js';
 import { startColumnRule } from '../board/board-actions.js';
-import type { BoardProject } from '../board/board-model.js';
+import { boardProjects, findBacklogCard, type BoardProject } from '../board/board-model.js';
+import { scheduleSend } from '../board/board-send.js';
+import { DelegateDialog } from '../board/DelegateDialog.js';
 import { useBoardStore } from '../board/board-store.js';
 import { columnRule } from '../board/column-rule.js';
 import { SuggestedStrip } from '../board/SuggestedStrip.js';
@@ -58,6 +60,11 @@ export function FlowProject({ bridge, project, header, fallback }: {
   const [question, setQuestion] = useState<(MoveQuestion & { answer(value: { note: string } | null): void }) | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [assigning, setAssigning] = useState<string | null>(null);
+  // Диалог назначения берёт карточку из снимка доски: номер один и тот же.
+  const slots = useBoardStore(s => s.slots);
+  const inboxPath = useBoardStore(s => s.inboxPath);
+  const assigned = assigning === null ? null : findBacklogCard(boardProjects(slots, inboxPath), projectPath, assigning, 0, '');
   const entries = useWorksStore(s => s.entries);
   const activeKey = useLayoutStore(s => s.activeWorkKey);
   // Работы проекта; активная — первой, она и будет по умолчанию.
@@ -97,9 +104,11 @@ export function FlowProject({ bridge, project, header, fallback }: {
     onOpen: task => setOpenId(task.id),
     onAccept: task => actions.move(task, 'done', { confirmed: true }),
     onReturn: (task, note) => actions.move(task, 'in-progress', { note }),
-    onBackToBacklog: task => actions.move(task, 'backlog'),
-    onToReview: task => actions.move(task, 'review'),
-    onMarkDone: task => actions.move(task, 'done'),
+    onMove: (task, to) => actions.move(task, to),
+    onDue: (task, date) => actions.setDue(task, date),
+    onDelete: task => actions.remove(task),
+    onSend: (task, target) => scheduleSend(bridge, taskCard(task, projectPath), target),
+    onAssign: task => setAssigning(task.number),
     onStartRule: task => {
       const rule = columnRule(useParleyAgentsStore.getState().schedules, latest.current, task.column === 'review' ? 'review' : 'in-progress');
       if (rule !== undefined) void startColumnRule(bridge, taskCard(task, projectPath), rule.projectPath);
@@ -118,7 +127,7 @@ export function FlowProject({ bridge, project, header, fallback }: {
       return { allowed: option.allowed, placed: !sorted, text: priority === null ? option.text : `${option.text}. ${priority}` };
     },
     drop(task, to, before) {
-      void (async () => {
+      return (async () => {
         const column = tasksByColumn(store.getState().tasks)[to.column].map(row => row.id);
         const place = sorted ? null : before;
         // Бросок на своё же место ничего не пишет.
@@ -168,6 +177,7 @@ export function FlowProject({ bridge, project, header, fallback }: {
       </div>
       <NewTask open={adding} onClose={() => setAdding(false)} onReopen={() => setAdding(true)} bridge={bridge} projectPath={projectPath}
         workspaces={works} teamUnavailable={S.flow.newTask.engineNotReady} onCreate={create} />
+      {assigned !== null && <DelegateDialog bridge={bridge} card={assigned} open onClose={() => setAssigning(null)} />}
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}
       {ruleForm !== null && <ScheduleForm bridge={bridge} id={ruleForm.id} columnRule={ruleForm} onClose={() => setRuleForm(null)} />}
     </div>

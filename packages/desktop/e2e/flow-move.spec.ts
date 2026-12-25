@@ -183,3 +183,29 @@ test('задача из базы, брошенная на сессию, уход
   await expect.poll(() => columnOf('b-002'), { timeout: 30_000 }).toBe('in-progress');
   expect(errors).toEqual([]);
 });
+
+test('без мыши: путь по всем колонкам клавишами, фокус остаётся на карточке, новое место объявлено', async () => {
+  await seed(3);
+  const { window, errors } = await open();
+  await card(window, 'b-002').locator('button').filter({ hasText: 'Synthetic task 2' }).focus();
+  const said = window.locator('[data-flow-announce]');
+
+  await window.keyboard.press('Alt+ArrowUp');
+  await expect.poll(() => order('backlog')).toEqual(['b-002', 'b-003', 'b-001']);
+  await expect(said).toHaveText('b-002: Backlog, 1 of 3');
+
+  // По всем колонкам вправо: задачу никто не взял, поэтому каждый шаг разрешён. Фокус идёт за карточкой.
+  for (const [key, column, name] of [['Alt+ArrowRight', 'in-progress', 'In progress'], ['Alt+ArrowRight', 'review', 'Review']] as const) {
+    await window.keyboard.press(key);
+    await expect.poll(() => columnOf('b-002')).toBe(column);
+    await expect(said).toContainText(`b-002: ${name}, 1 of 1`);
+  }
+  // Колонка выбирается и из меню «⋯»: кнопка видна при фокусе.
+  await card(window, 'b-002').getByRole('button', { name: 'Actions of b-002' }).press('Enter');
+  await window.locator('[data-card-action="status"]').press('ArrowRight');
+  await window.locator('[data-status="done"]').press('Enter');
+  await expect.poll(() => columnOf('b-002')).toBe('done');
+  await card(window, 'b-001').click({ button: 'right' });
+  await expect(window.locator('[data-card-action="status"]')).toBeVisible();
+  expect(errors).toEqual([]);
+});

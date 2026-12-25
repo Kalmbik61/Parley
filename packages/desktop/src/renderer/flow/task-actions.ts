@@ -29,6 +29,9 @@ export interface MoveRequest {
 export interface TaskActions {
   move(task: FlowTask, to: TaskColumn, request?: MoveRequest): Promise<boolean>;
   setPriority(task: FlowTask, priority: FlowTask['priority']): Promise<boolean>;
+  setDue(task: FlowTask, dueDate: string | null): Promise<boolean>;
+  /** Удаление только после вопроса. */
+  remove(task: FlowTask): Promise<boolean>;
   /** Задача из формы New task. Отказ пробрасывается: форма сама показывает причину и бережёт черновик. */
   create(params: Omit<TaskMethodParams<'tasks.create'>, 'projectId'>): Promise<void>;
   /** Факты о задаче для меню и перетаскивания. */
@@ -131,6 +134,14 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
     },
     setPriority: (task, priority) => write(task.id, (commandId, projectId) =>
       bridge.call('tasks.update', { projectId, commandId, taskId: task.id, version: task.version, patch: { priority } })),
+    setDue: (task, dueDate) => write(task.id, (commandId, projectId) =>
+      bridge.call('tasks.update', { projectId, commandId, taskId: task.id, version: task.version, patch: { dueDate } })),
+    async remove(task) {
+      if (await options.ask({ title: `${task.number} ${task.title}`, text: S.board.deleteConfirm, note: false }) === null) return false;
+      // Ответ без задачи: список перечитывается сам.
+      return write(task.id, (commandId, projectId) =>
+        bridge.call('tasks.remove', { projectId, commandId, taskId: task.id, version: task.version }), true);
+    },
     async create(params) {
       const { projectId } = store.getState();
       if (projectId === null) throw new Error('task list is not read yet');

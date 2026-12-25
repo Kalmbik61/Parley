@@ -15,6 +15,7 @@ import { BranchLine } from '../board/BranchLine.js';
 import { missingReviewReport, resolveTaken } from '../board/board-model.js';
 import type { BoardBridge } from '../board/board-store.js';
 import { dispatchAction } from '../board/dispatch-store.js';
+import type { SendTarget } from '../board/board-send.js';
 import { ATTEMPTS_MAX, countdownProgress, dispatchLine, providerName, waitLine } from '../board/dispatch-text.js';
 import { targetInfo } from '../board/target-info.js';
 import { useCardRun } from '../board/use-card-run.js';
@@ -33,9 +34,11 @@ export interface TaskCardActions {
   onAccept?(task: FlowTask): void;
   /** `false` — возврат не записан: замечание остаётся. */
   onReturn?(task: FlowTask, note: string): boolean | void | Promise<boolean | void>;
-  onBackToBacklog?(task: FlowTask): void;
-  onToReview?(task: FlowTask): void;
-  onMarkDone?(task: FlowTask): void;
+  onMove?(task: FlowTask, to: FlowTask['column']): void;
+  onDue?(task: FlowTask, date: string | null): void;
+  onSend?(task: FlowTask, target: SendTarget): void;
+  onAssign?(task: FlowTask): void;
+  onDelete?(task: FlowTask): void;
   onStartRule?(task: FlowTask): void;
   onPriority?(task: FlowTask, priority: FlowTask['priority']): void;
 }
@@ -134,12 +137,12 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const showTarget = inWork && !agentIsOwner && (target !== null || task.taken !== undefined) && !(gone && ownSessionEnded);
   return (
     <article ref={node as unknown as React.RefObject<HTMLElement>} tabIndex={-1} data-task={task.number} aria-label={`${task.number} ${task.title}`}
-      className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm data-[attention]:border-primary/30 data-[attention]:bg-primary/10"
+      className="group flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm data-[attention]:border-primary/30 data-[attention]:bg-primary/10"
       data-attention={alive?.state === 'needs-you' || targetLost || returnFailed !== null || (state === 'review' && !capturing) ? '' : undefined}>
       <div className="flex min-h-6 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">{task.number}</span>
         {fields.priority && task.priority !== 'none' && <Priority value={task.priority} />}
-        <TaskMenu bridge={bridge} projectPath={projectPath} task={task} run={cardRun} actions={actions} rule={rule} />
+        <TaskMenu bridge={bridge} projectPath={projectPath} task={task} card={card} run={cardRun} actions={actions} rule={rule} />
       </div>
       {actions.onOpen === undefined
         ? <p className="line-clamp-3 min-w-0 font-medium [overflow-wrap:anywhere]">{task.title}</p>
