@@ -31,6 +31,7 @@ import type { AgentSchedule, PauseReason } from '../parley-agents/schedule-rules
 import { hasUsableNumbers } from '../parley-agents/schedules.js';
 import type { ScheduleStore } from '../parley-agents/schedules.js';
 import type { Scheduler } from '../parley-agents/scheduler.js';
+import { agentSeen, requireSeen, scheduleSeen } from '../agent/record-seen.js';
 import { safeError } from './backlog.js';
 import { dispatchViewOf } from './board-dispatch.js';
 import { sendHumanLetter } from '../rooms/rooms-service.js';
@@ -468,11 +469,14 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return { status: 'saved' as const, id: parsed.agent.id };
   }
 
+  const fileSeen = async (stem: string): Promise<string | null> => agentSeen(await readFile(path.join(dir, `${stem}.md`), 'utf8').catch(() => null));
+
   const save: Handler<'agents.save'> = (params, request) =>
     serialized(async () => {
+      if (params.seen !== undefined) requireSeen(params.seen, await fileSeen(params.stem));
       const result = await writeAgent(params);
       if (result.status === 'saved') request.host.broadcast('agents.changed', { what: 'agents' });
-      return result;
+      return result.status === 'saved' && params.seen !== undefined ? { ...result, seen: await fileSeen(params.stem) } : result;
     });
 
   const proposals: Handler<'agents.proposals'> = async () => ({
@@ -553,8 +557,9 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       return { ok: true as const };
     });
 
-  const remove: Handler<'agents.delete'> = ({ stem }, request) =>
+  const remove: Handler<'agents.delete'> = ({ stem, seen }, request) =>
     serialized(async () => {
+      if (seen !== undefined) requireSeen(seen, await fileSeen(stem));
       const file = path.join(dir, `${stem}.md`);
       try {
         // Не обычный файл (папка, ссылка) не трогаем.
@@ -794,6 +799,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     // Дальше — без `await`: число расписаний и запись не расходятся с другим запросом.
     const existing = params.id === null ? null : store.get(params.id);
     if (params.id !== null && existing === null) throw new HostError('not_found', hostText('scheduleNotFound'));
+    requireSeen(params.seen, scheduleSeen(existing));
     if (kind === 'column' && store.list().some(row => row.kind === kind && row.columnKey === params.columnKey && row.id !== params.id
       && (row.projectPath === params.projectPath || ruleKeys.get(row.projectPath) === ruleKey))) {
       throw new HostError('conflict', hostText('scheduleColumnTaken'));
@@ -820,12 +826,14 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       store.update(existing.id, { ...schedule, sessionAccess: schedule.sessionAccess ?? null }); // `id` хранилище при правке не меняет
     }
     changed(request);
-    return { id: schedule.id };
+    return { id: schedule.id, ...(params.seen === undefined ? {} : { seen: scheduleSeen(store.get(schedule.id)) }) };
   };
 
-  const setSchedule: Handler<'agents.setSchedule'> = async ({ id, state }, request) => {
+  const setSchedule: Handler<'agents.setSchedule'> = async ({ id, state, seen }, request) => {
     const existing = store.get(id);
     if (existing === null) throw new HostError('not_found', hostText('scheduleNotFound'));
+    requireSeen(seen, scheduleSeen(existing));
+    const done = () => ({ ok: true as const, ...(seen === undefined ? {} : { seen: scheduleSeen(store.get(id)) }) });
     if (state === 'paused') {
       // Уже на паузе: причина и строка остаются как были (след тревоги `tool-escape` не стирается словом «human»); ждущие запуски всё равно отменяются.
       let touched = false;
@@ -835,7 +843,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       }
       if (cancelQueued(id) > 0) touched = true;
       if (touched) changed(request);
-      return { ok: true as const };
+      return done();
     }
     // Возобновление проходит те же проверки, что сохранение, по собственным полям расписания и в том же порядке: агент, проект, провайдер,
     // модель, готовность, задание. Отказ оставляет расписание на паузе как было.
@@ -858,10 +866,11 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       ...(agent.mode !== 'session' && fresh.sessionAccess === 'full' && { sessionAccess: null }),
     });
     changed(request);
-    return { ok: true as const };
+    return done();
   };
 
-  const deleteSchedule: Handler<'agents.deleteSchedule'> = async ({ id }, request) => {
+  const deleteSchedule: Handler<'agents.deleteSchedule'> = async ({ id, seen }, request) => {
+    requireSeen(seen, scheduleSeen(store.get(id)));
     if (store.get(id) === null) return { ok: true as const };
     // Строки запусков остаются: суточный расход считается по ним. Идущий запуск идёт до конца.
     cancelQueued(id);

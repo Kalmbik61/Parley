@@ -374,6 +374,12 @@ export { agentsDir, listParleyAgents, readParleyAgent } from './parley-agents/ca
 export { AGENT_MODES_READY } from './parley-agents/modes.js';
 export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, returnAgentProposal, takeAgentProposal } from './parley-agents/proposals.js';
 export type { AgentProposal, ProposeResult } from './parley-agents/proposals.js';
+export {
+  AGENT_CHANGE_PROPOSALS_MAX, AGENT_CHANGE_REQUEST_MAX, dropAgentChange, finishAgentChange, listAgentChanges, loseAgentChange,
+  proposeAgentChange, startAgentChange,
+} from './parley-agents/changes.js';
+export type { AgentChange, AgentChangeAction, AgentChangeObject, AgentChangeReason, AgentChangeState, NewAgentChange } from './parley-agents/changes.js';
+export type { ManageAgentsRequest, ManageAgentsResult } from './mcp/context.js';
 export { agentStemExhausted, agentStemFromName } from './parley-agents/stem.js';
 export type { AgentStemExhaustedError } from './parley-agents/stem.js';
 export { AGENT_RUN_MCP_NAME, AGENT_RUN_TOOLS, AGENT_RUN_TOOL_NAMES, runToolNames } from './parley-agents/run-tools.js';

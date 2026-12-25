@@ -7,6 +7,7 @@ import { AGENT_RECIPES_PATH, createRecipeEndpoint } from './agent/recipe-endpoin
 import { createRecipeStarter } from './recipes/start-recipe.js';
 import { AGENT_SWARMS_PATH, createSwarmEndpoint } from './agent/swarm-endpoint.js';
 import { AGENT_ATTEMPTS_PATH, createAttemptsEndpoint } from './agent/attempts-endpoint.js';
+import { createManageAgents } from './agent/manage-agents.js';
 import { createHumanRequests } from './agent/human-request.js';
 import { hostToolContext, mapChangeSignal, turnBoundarySource } from './agent/tool-context.js';
 import { isRestrictedSessionRef, refuseOwnSessions } from './agent/own-guard.js';
@@ -876,6 +877,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       roleCatalog: (cwd) => roleCatalog(cwd, { codex: true }),
       lettersDelivered: (ref) => humanRequests.foreign(ref),
       attempts: (ref, request) => attemptsEndpoint.perform(ref, request, () => browserEndpoint.isRegistered(ref)),
+      // Собирается ниже, вместе с обработчиками методов.
+      manage: (ref, request) => manageAgents(ref, request),
       turnBoundary: turnBoundarySource(worksService, activityService),
       // Лента ёмкости заведена ниже по файлу; вызов поздний, как у `sessionsService`. Сбой снимка не должен ронять
       // инструмент: `null` — в ответе `machine: null`.
@@ -2162,6 +2165,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   const runSteps: Handler<'agents.runSteps'> = async ({ runId, afterSeq }) => ({ steps: runJournal.listSteps(runId, afterSeq) });
   handlers.methods['agents.runSteps'] = runSteps;
+  const manageAgents = createManageAgents({
+    handlers: () => handlers.methods, host: () => handle.context, humanRequests, schedules: agentSchedules, db: sideDb,
+    session: (ref) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find((session) => session.id === ref.sessionId),
+  });
   // `providers.list` не читает ни параметры, ни запрос: заглушки только для типа обработчика.
   const providersListHandler = handlers.methods['providers.list'];
   if (providersListHandler !== undefined) {

@@ -74,7 +74,7 @@ describe('workDb', () => {
 
   it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(36);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(38);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -745,7 +745,7 @@ describe('реестр миграций', () => {
       runMigrations(db);
       expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
       const names = db.prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'agent_%' ORDER BY name`).all().map((row) => row['name']);
-      expect(names).toEqual(['agent_run_steps', 'agent_runs', 'agent_runs_schedule', 'agent_schedules']);
+      expect(names).toEqual(['agent_changes', 'agent_changes_state', 'agent_run_steps', 'agent_runs', 'agent_runs_schedule', 'agent_schedules']);
       expect(db.prepare('PRAGMA table_info(agent_runs)').all().map((column) => column['name'])).toContain('draft_text');
     } finally {
       db.close();

@@ -18,6 +18,8 @@ const mode = z.enum(AGENT_MODES).optional();
 const color = z.enum(AGENT_COLORS).optional();
 const provider = z.string().min(1).max(AGENT_PROVIDER_MAX).optional();
 const model = z.string().min(1).max(AGENT_MODEL_MAX).optional();
+/** Отпечаток записи, который видел вызывающий; `null` — записи ещё не было. С ним ответ несёт новый отпечаток. Окно его не шлёт. */
+const seen = z.string().max(64).nullable().optional();
 const activityState = z.enum(['queued', 'running', 'waits', 'done', 'nothing', 'failed', 'cancelled']);
 
 export const scheduleWhenSchema = z.union([
@@ -53,8 +55,9 @@ export const parleyAgentsMethodSchemas = {
     provider,
     model,
     replace: z.boolean(),
+    seen,
   }),
-  'agents.delete': z.object({ stem }),
+  'agents.delete': z.object({ stem, seen }),
   'agents.proposals': z.object({}),
   // Пределы полей правки — те же, что у `agents.save`.
   'agents.acceptProposal': z.object({
@@ -120,11 +123,12 @@ export const parleyAgentsMethodSchemas = {
     expiresDays: z.union([z.literal(7), z.literal(30)]).optional(),
     startWithoutMe: z.boolean().optional(),
     sessionAccess: z.literal('full').optional(),
+    seen,
   }).refine((params) => params.kind === 'column'
     ? params.columnKey != null && params.when == null && params.sessionAccess === undefined
     : params.columnKey == null && (params.when != null || params.everyMinutes !== undefined)),
-  'agents.setSchedule': z.object({ id: z.string().min(1), state: z.enum(['active', 'paused']) }),
-  'agents.deleteSchedule': z.object({ id: z.string().min(1) }),
+  'agents.setSchedule': z.object({ id: z.string().min(1), state: z.enum(['active', 'paused']), seen }),
+  'agents.deleteSchedule': z.object({ id: z.string().min(1), seen }),
 } as const;
 
 export type AgentMode = (typeof AGENT_MODES)[number];
@@ -276,7 +280,7 @@ export interface ParleyAgentsMethodResults {
   'agents.list': { dir: string; agents: AgentSummary[]; invalid: Array<{ file: string; code: string }>; modesReady: AgentMode[] };
   'agents.get': { agent: AgentDetail | null };
   'agents.create': { stem: string };
-  'agents.save': { status: 'saved'; id: string } | { status: 'exists' };
+  'agents.save': { status: 'saved'; id: string; seen?: string | null } | { status: 'exists' };
   'agents.delete': { ok: true };
   'agents.proposals': { proposals: AgentProposalView[] };
   'agents.acceptProposal': { status: 'saved'; id: string } | { status: 'exists' };
@@ -310,8 +314,8 @@ export interface ParleyAgentsMethodResults {
    * (ждущие запуски целиком, идущие по остатку своего предела). Планировщик сверяет с `limitMinutes` их сумму.
    */
   'agents.schedules': { schedules: ScheduleView[]; budget: { spentMinutes: number; reservedMinutes: number; limitMinutes: number } };
-  'agents.saveSchedule': { id: string };
-  'agents.setSchedule': { ok: true };
+  'agents.saveSchedule': { id: string; seen?: string | null };
+  'agents.setSchedule': { ok: true; seen?: string | null };
   'agents.deleteSchedule': { ok: true };
 }
 
