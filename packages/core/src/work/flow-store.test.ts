@@ -27,7 +27,7 @@ const flow = (): Db => {
   insert(db, 'task_projects', { id: 'p', path: '/p', created_at: AT, mode: 'db' });
   insert(db, 'task_numbers', { ...ids, number: 'b-001' });
   insert(db, 'task_runs', { ...ids, id: 'f', kind: 'flow', initiator: 'human', round: 1, generation: 1, state: 'waiting',
-    wait_reason: 'limit', wait_json: '{"attemptId":"review","resetAt":null}', queue_seq: 1, head_sha: 'abc', stages_json: JSON.stringify(STAGES), created_at: AT });
+    wait_reason: 'limit', wait_json: '[{"reason":"limit","attemptId":"review","resetAt":null},{"reason":"question","questionId":"q"}]', queue_seq: 1, head_sha: 'abc', stages_json: JSON.stringify(STAGES), created_at: AT });
   insert(db, 'task_runs', { ...ids, id: 's', kind: 'session', initiator: 'human', round: 1, generation: 2, state: 'working', created_at: AT, released_at: AT });
   const attempt = { ...ids, round: 1, number: 1, brief: 'Do it', criteria_version: 1, agent: 'developer', provider: 'any',
     permission_mode: 'ask', created_at: AT, updated_at: AT };
@@ -48,7 +48,7 @@ const flow = (): Db => {
 describe('чтение флоу', () => {
   it('разбирает все таблицы; разбор без запуска, чужое назначение — не флоу', () => {
     const db = flow();
-    expect(readFlowRun(db, 'f')).toMatchObject({ kind: 'flow', state: 'waiting', waitReason: 'limit', wait: { attemptId: 'review', resetAt: null }, queueSeq: 1, headSha: 'abc', stages: STAGES, owner: null });
+    expect(readFlowRun(db, 'f')).toMatchObject({ kind: 'flow', state: 'waiting', waitReason: 'limit', waits: [{ reason: 'limit', attemptId: 'review', resetAt: null }, { reason: 'question', questionId: 'q' }], queueSeq: 1, headSha: 'abc', stages: STAGES, owner: null });
     expect(readFlowRun(db, 's')).toBeNull();
     expect(readFlowRun(db, 'none')).toBeNull();
     expect(readFlowProposal(db, 't')).toMatchObject({ version: 2, state: 'ready', content: CONTENT });
@@ -65,8 +65,13 @@ describe('чтение флоу', () => {
 
   it('формы по видам ожидания, вход попытки и доказательства читаются', () => {
     const db = flow();
-    db.exec(`UPDATE task_runs SET wait_reason = 'capture', wait_json = '{"attemptId":"review","number":1,"items":[{"kind":"submodule","path":null}]}' WHERE id = 'f'`);
-    expect(readFlowRun(db, 'f')?.wait).toEqual({ attemptId: 'review', number: 1, items: [{ kind: 'submodule', path: null }] });
+    db.exec(`UPDATE task_runs SET wait_reason = 'capture', wait_json = '[{"reason":"capture","attemptId":"review","number":1,"items":[{"kind":"submodule","path":null}]}]' WHERE id = 'f'`);
+    expect(readFlowRun(db, 'f')?.waits).toEqual([{ reason: 'capture', attemptId: 'review', number: 1, items: [{ kind: 'submodule', path: null }] }]);
+    // Пауза открытых причин не закрывает.
+    db.exec("UPDATE task_runs SET state = 'paused', wait_reason = 'unknown' WHERE id = 'f'");
+    expect(readFlowRun(db, 'f')).toMatchObject({ waitReason: 'unknown', waits: [{ reason: 'capture' }] });
+    db.exec("UPDATE task_runs SET wait_json = NULL WHERE id = 'f'");
+    expect(readFlowRun(db, 'f')?.waits).toEqual([]);
     db.exec(`UPDATE task_attempts SET input_json = '{"remarks":["dates"]}' WHERE id = 'review'`);
     expect(readFlowAttempt(db, 'review')?.input).toEqual({ remarks: ['dates'] });
     db.exec(`UPDATE task_checks SET evidence_json = '[{"text":"seen"},{"artifact":"h"}]'`);
@@ -80,7 +85,7 @@ describe('чтение флоу', () => {
     ["UPDATE task_runs SET stages_json = '{' WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'stages_json: value is not JSON'],
     ["UPDATE task_runs SET stages_json = '[{}]' WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'value[0].stage'],
     ["UPDATE task_runs SET queue_seq = 'first' WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'queue_seq: value is not an integer'],
-    ["UPDATE task_runs SET wait_json = '[]' WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'wait_json: value is not an object'],
+    ["UPDATE task_runs SET wait_json = '{}' WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'wait_json: value is not a list'],
     ["UPDATE flow_proposals SET content_json = NULL", (db: Db) => readFlowProposal(db, 't'), 'a ready proposal has no content'],
     ["UPDATE flow_proposals SET content_json = json_set(content_json, '$.extra', 1)", (db: Db) => readFlowProposal(db, 't'), 'unknown field extra'],
     ["UPDATE task_attempts SET stage = 'ship' WHERE id = 'review'", (db: Db) => readFlowAttempt(db, 'review'), 'task_attempts review, stage'],
@@ -91,8 +96,12 @@ describe('чтение флоу', () => {
     ["UPDATE task_criteria SET since_version = 1.5", (db: Db) => readFlowCriteria(db, 't'), 'since_version'],
     ["UPDATE task_questions SET options_json = '[1]'", (db: Db) => readFlowQuestions(db, 't'), 'value[0]'],
     ["UPDATE task_checks SET evidence_json = '[{\"text\":\"a\",\"artifact\":\"b\"}]'", (db: Db) => readFlowChecks(db, 't'), 'unknown field text'],
-    ["UPDATE task_runs SET wait_reason = 'question' WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'unknown field attemptId'],
-    ["UPDATE task_runs SET wait_reason = NULL WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'there is no wait reason'],
+    ["UPDATE task_runs SET wait_reason = 'question' WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'do not match state waiting and reason question'],
+    ["UPDATE task_runs SET wait_reason = NULL WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'task_runs f, wait_reason'],
+    ["UPDATE task_runs SET wait_json = NULL WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'do not match state waiting'],
+    ["UPDATE task_runs SET state = 'paused' WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'task_runs f, wait_reason'],
+    ["UPDATE task_runs SET state = 'working' WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'state working has no reason'],
+    ["UPDATE task_runs SET state = 'working', wait_reason = NULL WHERE id = 'f'", (db: Db) => readFlowRun(db, 'f'), 'do not match state working'],
     ["UPDATE task_attempts SET permission_mode = 'yolo' WHERE id = 'review'", (db: Db) => readFlowAttempt(db, 'review'), 'permission_mode'],
     ["UPDATE task_decisions SET kind = 'bogus'", (db: Db) => readFlowDecisions(db, 't'), 'task_decisions d, kind'],
   ] as const)('битое поле называет себя: %s', (damage, read, message) => {

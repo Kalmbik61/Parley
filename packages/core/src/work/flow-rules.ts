@@ -15,18 +15,23 @@ export class FlowRuleError extends Error {
   }
 }
 
+/** Чего ждёт запуск. */
+export type FlowOpenReason = (typeof FLOW_WAIT_REASONS)[number];
+
 export type FlowRunStatus =
   | { state: 'working' | 'review' | 'stopping' | 'released'; reason: null }
-  | { state: 'waiting'; reason: (typeof FLOW_WAIT_REASONS)[number] }
+  | { state: 'waiting'; reason: FlowOpenReason }
   | { state: 'paused'; reason: (typeof FLOW_PAUSE_REASONS)[number] };
 
 export type FlowRunEvent =
-  /** Нужен человек или время. */
-  | { type: 'wait'; reason: (typeof FLOW_WAIT_REASONS)[number] }
+  /** Нужен человек или время. Причин может быть открыто несколько: на карточке остаётся старшая. */
+  | { type: 'wait'; reason: FlowOpenReason }
   /** Исход не доказан или процесс доказанно погиб. */
   | { type: 'lose'; reason: (typeof FLOW_PAUSE_REASONS)[number] }
-  /** Ответ, «Continue», «Ask again», «Start this stage over», подсказка человека. */
-  | { type: 'resume' }
+  /** Ответ, «Continue», «Ask again», «Start this stage over», подсказка человека. `open` — старшая из ещё открытых причин. */
+  | { type: 'resume'; open: FlowOpenReason | null }
+  /** Исход доказан: процесс жив или пришла его сдача. */
+  | { type: 'recovered'; open: FlowOpenReason | null }
   /** Все обязательные проверки одного SHA пройдены, ветка выдана. */
   | { type: 'checks-passed' }
   /** Версия условий выросла: проверки повторяются. */
@@ -34,7 +39,7 @@ export type FlowRunEvent =
   | { type: 'accept' }
   | { type: 'return' }
   | { type: 'stop' }
-  /** Выход группы процессов подтверждён, работа сохранена. */
+  /** Выход группы процессов подтверждён, работа в снимке либо копия оставлена с причиной. */
   | { type: 'stopped' };
 
 const WORKING: FlowRunStatus = { state: 'working', reason: null };
@@ -46,6 +51,8 @@ type RunRow = { [K in FlowRunEvent['type']]?: (current: FlowRunStatus, event: Ex
 
 const lost = (_: FlowRunStatus, event: { reason: (typeof FLOW_PAUSE_REASONS)[number] }): FlowRunStatus => ({ state: 'paused', reason: event.reason });
 const unchanged = (current: FlowRunStatus): FlowRunStatus => current;
+/** Дальше идём, только когда не осталось ни одной открытой причины. */
+const goOn = (_: FlowRunStatus, event: { open: FlowOpenReason | null }): FlowRunStatus => (event.open === null ? WORKING : { state: 'waiting', reason: event.open });
 
 /** Таблица «состояние × событие»: чего в ней нет — отказ. */
 const RUN_TABLE: Record<FlowRunStatus['state'], RunRow> = {
@@ -56,10 +63,11 @@ const RUN_TABLE: Record<FlowRunStatus['state'], RunRow> = {
     'criteria-changed': unchanged,
     stop: () => STOPPING,
   },
-  waiting: { lose: lost, resume: () => WORKING, 'criteria-changed': unchanged, stop: () => STOPPING },
+  waiting: { wait: unchanged, lose: lost, resume: goOn, 'criteria-changed': unchanged, stop: () => STOPPING },
   paused: {
-    // Пока исход не доказан, продолжать нечего: сначала `lose: interrupted`.
-    resume: (current) => (current.reason === 'unknown' ? null : WORKING),
+    // Пока исход не доказан, продолжать нечего: сначала `recovered` или `lose: interrupted`.
+    resume: (current, event) => (current.reason === 'unknown' ? null : goOn(current, event)),
+    recovered: (current, event) => (current.reason === 'unknown' ? goOn(current, event) : null),
     lose: lost,
     'criteria-changed': unchanged,
     stop: () => STOPPING,
@@ -156,12 +164,14 @@ export interface FlowOutcome {
   verdicts: { criterionId: string; verdict: FlowVerdict }[];
   /** Решение ревьюера. */
   review?: 'approved' | 'changes';
+  /** Человек ответил на `not-checked`: итог больше не считается, этап проверяется ещё раз. */
+  answered?: boolean;
 }
 
 /** История для счёта неудач, по времени. */
 export type FlowFailEvent =
-  | { type: 'check'; criterionId: string; verdict: FlowVerdict; criteriaVersion: number }
-  | { type: 'review'; verdict: 'approved' | 'changes' }
+  | { type: 'check'; criterionId: string; verdict: FlowVerdict; criteriaVersion: number; codeSha: string }
+  | { type: 'review'; verdict: 'approved' | 'changes'; codeSha: string }
   /** Ответ человека на остановку: `criterionId` или замечания ревью (`review`). */
   | { type: 'answer'; criterionId: string | 'review' }
   | { type: 'return' };
@@ -176,23 +186,25 @@ export interface FlowStuck {
   review: boolean;
 }
 
-/** Критерии и замечания ревью, не пройденные `FLOW_FAIL_LIMIT` раз подряд. */
+/** Критерии и замечания ревью, не пройденные `FLOW_FAIL_LIMIT` раз подряд. Повторная проверка того же кода счёт не увеличивает. */
 export function flowStuck(criteria: readonly FlowRuleCriterion[], events: readonly FlowFailEvent[]): FlowStuck {
   const since = new Map(criteria.map((criterion) => [criterion.id, criterion.sinceVersion]));
-  const fails = new Map<string, number>();
+  /** SHA, на которых не прошло. */
+  const fails = new Map<string, Set<string>>();
+  const failed = (key: string, sha: string): void => void fails.set(key, (fails.get(key) ?? new Set()).add(sha));
   for (const event of events) {
     if (event.type === 'return') fails.clear();
     else if (event.type === 'answer') fails.delete(event.criterionId);
     else if (event.type === 'review') {
       if (event.verdict === 'approved') fails.delete('review');
-      else fails.set('review', (fails.get('review') ?? 0) + 1);
+      else failed('review', event.codeSha);
     } else if (event.criteriaVersion >= (since.get(event.criterionId) ?? Infinity)) {
       // Вердикт по прежнему тексту критерия и по убранному критерию в счёт не идёт; `not-checked` счёт не меняет.
       if (event.verdict === 'pass') fails.delete(event.criterionId);
-      else if (event.verdict === 'fail') fails.set(event.criterionId, (fails.get(event.criterionId) ?? 0) + 1);
+      else if (event.verdict === 'fail') failed(event.criterionId, event.codeSha);
     }
   }
-  const over = (key: string): boolean => (fails.get(key) ?? 0) >= FLOW_FAIL_LIMIT;
+  const over = (key: string): boolean => (fails.get(key)?.size ?? 0) >= FLOW_FAIL_LIMIT;
   return { criterionIds: criteria.map((criterion) => criterion.id).filter(over), review: over('review') };
 }
 
@@ -203,7 +215,9 @@ export type FlowStep =
   /** `waiting / question`: проверяющий не смог проверить. */
   | { kind: 'not-checked'; criterionIds: string[] }
   /** `waiting / criterion`. */
-  | ({ kind: 'stuck'; reworks: number } & FlowStuck);
+  | ({ kind: 'stuck' } & FlowStuck)
+  /** `waiting / rework`. */
+  | { kind: 'rework-limit'; reworks: number };
 
 export interface FlowStepInput {
   /** Этапы запуска. */
@@ -216,7 +230,7 @@ export interface FlowStepInput {
   outcomes: readonly FlowOutcome[];
   /** История неудач всей задачи. */
   history: readonly FlowFailEvent[];
-  /** Человек уже разрешил идти дальше после предела возвратов столько раз. */
+  /** Сколько раз в этом круге человек разрешил ещё `FLOW_REWORK_LIMIT` возвратов. */
   reworkAllowances?: number;
 }
 
@@ -229,12 +243,16 @@ export function nextFlowStep(input: FlowStepInput): FlowStep {
   const last = input.outcomes.findLastIndex((outcome) => outcome.stage === 'develop');
   if (last < 0) return develop;
   const current = input.outcomes.slice(last + 1)
-    .filter((outcome) => outcome.codeSha === input.headSha && outcome.criteriaVersion === input.criteriaVersion);
+    .filter((outcome) => outcome.answered !== true && outcome.codeSha === input.headSha && outcome.criteriaVersion === input.criteriaVersion);
   const tests = input.stages.includes('test');
   const checks = (['test', 'review'] as const).filter((stage) => input.stages.includes(stage));
   for (const stage of checks) {
     const outcome = current.findLast((entry) => entry.stage === stage);
     if (!outcome) return { kind: 'stage', stage };
+    // Такую сдачу отклоняет `parseFlowSubmission`; повторять из-за неё этап без конца нельзя.
+    if (stage === 'review' && (outcome.review === undefined || (tests && outcome.verdicts.length > 0))) {
+      throw new Error('A review must hand in a decision, and verdicts only when there is no test stage.');
+    }
     // Критерии проверяют тесты, а без них ревьюер.
     const judged = stage === 'test' || !tests ? input.criteria : [];
     const verdictOf = (id: string): FlowVerdict => outcome.verdicts.find((entry) => entry.criterionId === id)?.verdict ?? 'not-checked';
@@ -242,11 +260,11 @@ export function nextFlowStep(input: FlowStepInput): FlowStep {
       const stuck = flowStuck(input.criteria, input.history);
       const reworks = input.outcomes.filter((entry) => entry.stage === 'develop').length - 1;
       const limit = FLOW_REWORK_LIMIT * (1 + (input.reworkAllowances ?? 0));
-      return stuck.review || stuck.criterionIds.length > 0 || reworks >= limit ? { kind: 'stuck', reworks, ...stuck } : develop;
+      if (stuck.review || stuck.criterionIds.length > 0) return { kind: 'stuck', ...stuck };
+      return reworks >= limit ? { kind: 'rework-limit', reworks } : develop;
     }
     const unchecked = judged.filter(({ id }) => verdictOf(id) !== 'pass').map(({ id }) => id);
     if (unchecked.length > 0) return { kind: 'not-checked', criterionIds: unchecked };
-    if (stage === 'review' && outcome.review !== 'approved') return { kind: 'stage', stage };
   }
   return { kind: 'publish', checked: checks.length > 0 };
 }

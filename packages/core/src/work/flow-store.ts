@@ -14,7 +14,7 @@ export const FLOW_ATTEMPT_STAGES = ['parse', ...FLOW_STAGES] as const;
 export type FlowAttemptStage = (typeof FLOW_ATTEMPT_STAGES)[number];
 
 export const FLOW_RUN_STATES = ['working', 'waiting', 'paused', 'stopping', 'review'] as const;
-export const FLOW_WAIT_REASONS = ['question', 'permission', 'limit', 'not-submitted', 'criterion', 'setup', 'capture'] as const;
+export const FLOW_WAIT_REASONS = ['question', 'permission', 'limit', 'not-submitted', 'criterion', 'rework', 'setup', 'capture'] as const;
 export const FLOW_PAUSE_REASONS = ['unknown', 'interrupted'] as const;
 export type FlowWaitReason = (typeof FLOW_WAIT_REASONS)[number] | (typeof FLOW_PAUSE_REASONS)[number];
 
@@ -33,8 +33,11 @@ export type FlowPermissionMode = (typeof FLOW_PERMISSION_MODES)[number];
 export const FLOW_AUTHORS = ['human', 'team'] as const;
 export const FLOW_ROUTES = ['change', 'analysis', 'analysis-change'] as const;
 export type FlowRoute = (typeof FLOW_ROUTES)[number];
-/** `hint` — ответ человека на остановку по критерию; `undo` отменяет решение `undoesId`. */
-export const FLOW_DECISION_KINDS = ['start', 'accept', 'return', 'stop', 'continue', 'ask-again', 'start-over', 'hint', 'undo'] as const;
+/**
+ * `hint` — ответ человека на остановку по критерию, `allow-rework` — на предел возвратов в круге; `undo` отменяет решение
+ * `undoesId`.
+ */
+export const FLOW_DECISION_KINDS = ['start', 'accept', 'return', 'stop', 'continue', 'ask-again', 'start-over', 'hint', 'allow-rework', 'undo'] as const;
 export type FlowDecisionKind = (typeof FLOW_DECISION_KINDS)[number];
 /** Что в копии помешало снимку (§5.3). */
 export const FLOW_CONTESTED_KINDS = ['branch', 'history', 'changed', 'index', 'index-only', 'submodule', 'repository'] as const;
@@ -75,16 +78,19 @@ export interface FlowContested {
   after?: string | null;
 }
 
-/** Что ждёт запуск: вид определяет `waitReason`. */
+/** Открытая причина ожидания. */
 export type FlowWait =
-  | { questionId: string }
-  | { attemptId: string }
-  | { attemptId: string; resetAt: string | null }
-  | { attemptId: string; lastReply: string | null }
+  /** Сам вопрос лежит в `task_questions`. */
+  | { reason: 'question'; questionId: string }
+  | { reason: 'permission'; attemptId: string }
+  | { reason: 'limit'; attemptId: string; resetAt: string | null }
+  | { reason: 'not-submitted'; attemptId: string; lastReply: string | null }
   /** `criterionId: null` — замечания ревью. */
-  | { criterionId: string | null; failures: { attemptId: string; expected: string | null; actual: string | null }[] }
-  | { stage: FlowAttemptStage; agent: string; reason: string }
-  | { attemptId: string; number: number; items: FlowContested[] };
+  | { reason: 'criterion'; criterionId: string | null; failures: { attemptId: string; expected: string | null; actual: string | null }[] }
+  /** Предел возвратов в разработку за круг. */
+  | { reason: 'rework'; reworks: number }
+  | { reason: 'setup'; stage: FlowAttemptStage; agent: string; detail: string }
+  | { reason: 'capture'; attemptId: string; number: number; items: FlowContested[] };
 
 /** Чем запущена попытка, кроме текста задания. */
 export interface FlowAttemptInput {
@@ -100,9 +106,10 @@ export type FlowJson = Record<string, unknown>;
 
 export interface FlowRun extends TaskRun {
   route: FlowRoute | null;
+  /** Почему стоит: у `waiting` — старшая из `waits`, у `paused` — своя причина. */
   waitReason: FlowWaitReason | null;
-  /** У паузы формы нет — любой объект. */
-  wait: FlowWait | FlowJson | null;
+  /** Открытые причины ожидания, старшая первой. Пауза их не закрывает. */
+  waits: FlowWait[];
   queueSeq: number | null;
   headSha: string | null;
   branch: string | null;
@@ -286,18 +293,19 @@ const failure = object<{ attemptId: string; expected: string | null; actual: str
 const contested = object<FlowContested>({
   kind: oneOf(FLOW_CONTESTED_KINDS), path: nullOr(string), before: optional(nullOr(string)), after: optional(nullOr(string)),
 });
-const WAITS: Record<FlowWaitReason, Read<FlowWait | FlowJson>> = {
-  question: object<{ questionId: string }>({ questionId: text }),
-  permission: object<{ attemptId: string }>({ attemptId: text }),
-  limit: object<{ attemptId: string; resetAt: string | null }>({ attemptId: text, resetAt: nullOr(string) }),
-  'not-submitted': object<{ attemptId: string; lastReply: string | null }>({ attemptId: text, lastReply: nullOr(string) }),
-  criterion: object<{ criterionId: string | null; failures: { attemptId: string; expected: string | null; actual: string | null }[] }>(
-    { criterionId: nullOr(text), failures: list(failure) }),
-  setup: object<{ stage: FlowAttemptStage; agent: string; reason: string }>({ stage: oneOf(FLOW_ATTEMPT_STAGES), agent: text, reason: string }),
-  capture: object<{ attemptId: string; number: number; items: FlowContested[] }>({ attemptId: text, number: integer, items: list(contested) }),
-  unknown: json,
-  interrupted: json,
+type WaitOf<R extends FlowWait['reason']> = Extract<FlowWait, { reason: R }>;
+const WAITS: { [R in FlowWait['reason']]: Read<WaitOf<R>> } = {
+  question: object<WaitOf<'question'>>({ reason: oneOf(['question']), questionId: text }),
+  permission: object<WaitOf<'permission'>>({ reason: oneOf(['permission']), attemptId: text }),
+  limit: object<WaitOf<'limit'>>({ reason: oneOf(['limit']), attemptId: text, resetAt: nullOr(string) }),
+  'not-submitted': object<WaitOf<'not-submitted'>>({ reason: oneOf(['not-submitted']), attemptId: text, lastReply: nullOr(string) }),
+  criterion: object<WaitOf<'criterion'>>({ reason: oneOf(['criterion']), criterionId: nullOr(text), failures: list(failure) }),
+  rework: object<WaitOf<'rework'>>({ reason: oneOf(['rework']), reworks: integer }),
+  setup: object<WaitOf<'setup'>>({ reason: oneOf(['setup']), stage: oneOf(FLOW_ATTEMPT_STAGES), agent: text, detail: string }),
+  capture: object<WaitOf<'capture'>>({ reason: oneOf(['capture']), attemptId: text, number: integer, items: list(contested) }),
 };
+const waitEntry: Read<FlowWait> = (value, at, fail) =>
+  (WAITS[oneOf(FLOW_WAIT_REASONS)(json(value, at, fail)['reason'], `${at}.reason`, fail)] as Read<FlowWait>)(value, at, fail);
 
 /** Читает столбцы одной строки; `key` называет строку в ошибке. */
 function columns(table: string, source: Record<string, unknown>, key: string) {
@@ -335,14 +343,20 @@ export function readFlowRun(db: DatabaseSync, runId: string): FlowRun | null {
   const run = readRun(db, runId);
   if (run?.kind !== 'flow') return null;
   const c = columns('task_runs', sql(db, 'SELECT * FROM task_runs WHERE id = ?').get(runId) as Row, 'id');
-  const waitReason = c.oneOfOrNull('wait_reason', [...FLOW_WAIT_REASONS, ...FLOW_PAUSE_REASONS]);
-  const wait = waitReason === null ? c.jsonOrNull('wait_json', (_, __, fail) => fail('there is no wait reason')) : c.jsonOrNull('wait_json', WAITS[waitReason]);
+  const state = c.oneOf('state', FLOW_RUN_STATES);
+  const reasons = state === 'waiting' ? FLOW_WAIT_REASONS : state === 'paused' ? FLOW_PAUSE_REASONS : null;
+  const waitReason = reasons === null ? null : c.oneOf<FlowWaitReason>('wait_reason', reasons);
+  if (reasons === null && c.textOrNull('wait_reason') !== null) c.fail('wait_reason')(`state ${state} has no reason`);
+  const waits = c.jsonOrNull('wait_json', list(waitEntry)) ?? [];
+  if (reasons === null ? waits.length > 0 : state === 'waiting' && waits[0]?.reason !== waitReason) {
+    c.fail('wait_json')(`the open reasons do not match state ${state} and reason ${String(waitReason)}`);
+  }
   return {
     ...run,
-    state: c.oneOf('state', FLOW_RUN_STATES),
+    state,
     route: c.oneOfOrNull('route', FLOW_ROUTES),
     waitReason,
-    wait,
+    waits,
     queueSeq: c.intOrNull('queue_seq'),
     headSha: c.textOrNull('head_sha'),
     branch: c.textOrNull('branch'),

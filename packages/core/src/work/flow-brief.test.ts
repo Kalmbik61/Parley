@@ -90,6 +90,10 @@ describe('разбор сдачи', () => {
     expect(parse({ stage: 'review', output: { verdict: 'approved', notes: [] } }).ok).toBe(true);
     expect(errorsOf({ stage: 'review', output: { verdict: 'changes', notes: [] } })).toEqual(['output.notes must not be empty when the verdict is "changes".']);
     expect(errorsOf({ stage: 'review', judgesCriteria: true, output: { verdict: 'approved', notes: [] } })).toHaveLength(2);
+    // Тесты прошли, а ревьюер прислал fail: сдача отклонена, а не опубликована молча.
+    expect(errorsOf({ stage: 'review', output: { verdict: 'approved', notes: [] }, checks: [{ criterionId: 'c1', verdict: 'fail', expected: 'a', actual: 'b' }] }))
+      .toEqual([expect.stringContaining('the review takes no checks')]);
+    expect(errorsOf({ stage: 'review' })).toEqual(['output must be an object.']);
     expect(errorsOf({ stage: 'develop', output: {}, checks: [] })).toEqual(['Stage "develop" takes no output.', 'Stage "develop" takes no checks.']);
     expect(parse({ stage: 'develop' })).toEqual({ ok: true, output: null, checks: [] });
   });
