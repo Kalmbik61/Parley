@@ -26,26 +26,26 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it('пункт Board показывает число Review и открывает доску', () => {
+it('пункт Flow показывает число Review и открывает доску', () => {
   setBoard(['review', 'backlog', 'review']);
   const onOpen = vi.fn();
   render(<BoardNavItem onOpen={onOpen} className="row" />);
   const badge = screen.getByLabelText(S.board.reviewWaiting(2));
   expect(badge.textContent).toBe('2');
-  fireEvent.click(screen.getByRole('button', { name: new RegExp(S.board.title) }));
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(S.flow.title) }));
   expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
 it('нет карточек в Review — нет бейджа', () => {
   setBoard(['backlog']);
   render(<BoardNavItem onOpen={() => {}} className="row" />);
-  expect(screen.getByText(S.board.title)).toBeTruthy();
+  expect(screen.getByText(S.flow.title)).toBeTruthy();
   expect(screen.queryByLabelText(S.board.reviewWaiting(1))).toBeNull();
 });
 
 it('хост без доски — пункт есть, бейджа нет', () => {
   setBoard(['review'], false);
   render(<BoardNavItem onOpen={() => {}} className="row" />);
-  expect(screen.getByText(S.board.title)).toBeTruthy();
+  expect(screen.getByText(S.flow.title)).toBeTruthy();
   expect(screen.queryByLabelText(S.board.reviewWaiting(1))).toBeNull();
 });

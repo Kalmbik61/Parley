@@ -1,0 +1,162 @@
+/**
+ * Перенос на настоящем хосте (этап 6, 6.3б и 6.3г): мышь, отмена, вопрос и пять переносов на 500 задачах. Проект в базе
+ * синтетический, дом временный. `FLOW_SHOTS` — снимки.
+ */
+import { rm } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { closeWorkDb, createTask, openTaskProject, readTaskByNumber, readTaskList, workDb } from '@parley/core';
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { stopApp } from './stop-app.js';
+import { stopHost } from './stop-host.js';
+import { makeTempHome, makeTempProject } from './tmp.js';
+
+const dirname = path.dirname(fileURLToPath(import.meta.url));
+const shots = process.env.FLOW_SHOTS;
+let home: string;
+let project: string;
+let projectId: string;
+let app: ElectronApplication | null = null;
+
+async function inHome<T>(action: () => Promise<T>): Promise<T> {
+  const before = process.env['PARLEY_HOME'];
+  process.env['PARLEY_HOME'] = home;
+  try { return await action(); } finally {
+    closeWorkDb();
+    if (before === undefined) delete process.env['PARLEY_HOME']; else process.env['PARLEY_HOME'] = before;
+  }
+}
+
+/** Проект в базе с `count` задачами в Backlog: переключения человеком ещё нет (5.3з). */
+async function seed(count: number): Promise<void> {
+  await inHome(async () => {
+    const { id } = await openTaskProject(workDb(), project);
+    projectId = id;
+    workDb().prepare("UPDATE task_projects SET mode = 'db', generation = generation + 1 WHERE id = ?").run(id);
+    const { generation } = workDb().prepare('SELECT generation FROM task_projects WHERE id = ?').get(id) as { generation: number };
+    for (let i = 1; i <= count; i += 1) {
+      await createTask(workDb(), { projectId: id, commandId: `seed-${i}`, actor: 'human', generation }, { title: `Synthetic task ${i}` });
+    }
+  });
+}
+const columnOf = (number: string): Promise<string | undefined> => inHome(async () => readTaskByNumber(workDb(), projectId, number)?.column);
+const order = (column: string): Promise<string[]> => inHome(async () => readTaskList(workDb(), projectId).tasks
+  .filter(task => task.column === column).sort((a, b) => a.position - b.position).map(task => task.number));
+
+test.beforeEach(async () => {
+  home = await makeTempHome('flow-move');
+  project = await makeTempProject('flow-move');
+});
+test.afterEach(async () => {
+  await stopApp(app);
+  app = null;
+  await stopHost(home);
+  await rm(home, { recursive: true, force: true });
+  await rm(project, { recursive: true, force: true });
+});
+
+async function open(): Promise<{ window: Page; errors: string[] }> {
+  app = await electron.launch({ args: [path.resolve(dirname, '../out/main/index.js')],
+    env: { ...process.env, PARLEY_HOME: home, PARLEY_TERMINAL_RENDERER: 'dom', PARLEY_SKIP_VERSION_PROBE: '' } as Record<string, string> });
+  const window = await app.firstWindow();
+  const errors: string[] = [];
+  window.on('pageerror', error => errors.push(error.message));
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1600, height: 900 }));
+  // Все четыре колонки целиком на экране: иначе указатель у края прокручивает доску и цель уезжает из-под него.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.setZoomFactor(0.6));
+  await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+  await window.evaluate(projectPath => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } })
+    .parley.call('works.create', { projectPath, title: 'e2e-move', goal: '' }), project);
+  await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ timeout: 20_000 });
+  await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  await expect(window.locator('article[data-task]').first()).toBeVisible({ timeout: 20_000 });
+  return { window, errors };
+}
+
+const card = (window: Page, number: string): Locator => window.locator(`article[data-task="${number}"]`);
+const column = (window: Page, index: number): Locator => window.locator('[data-flow-column]').nth(index).locator('[data-flow-scroll]');
+
+/** Перетаскивание мышью в точку колонки; `drop: false` — остановиться перед отпусканием. */
+async function drag(window: Page, from: Locator, x: number, y: number, drop = true): Promise<void> {
+  const box = (await from.boundingBox())!;
+  await window.mouse.move(box.x + 30, box.y + 12);
+  await window.mouse.down();
+  await window.mouse.move(box.x + 40, box.y + 22, { steps: 2 });
+  await window.mouse.move(x, y, { steps: 12 });
+  if (drop) await window.mouse.up();
+}
+
+test('мышью: место в колонке, другая колонка, Esc отменяет до записи, в отсортированной колонке порядок не меняют', async () => {
+  await seed(6);
+  const { window, errors } = await open();
+  const second = (await card(window, 'b-002').boundingBox())!;
+
+  // Новые сверху: 6, 5, 4, 3, 2, 1. Внутри колонки 5-я задача встаёт перед 2-й.
+  await drag(window, card(window, 'b-005'), second.x + 60, second.y + 10, false);
+  await expect(window.locator('[data-flow-line]')).toBeVisible();
+  await expect(window.locator('[data-flow-consequence="allowed"]')).toBeVisible();
+  if (shots !== undefined) await window.screenshot({ path: path.join(shots, 'flow-drag.png') });
+  await window.mouse.up();
+  await expect.poll(() => order('backlog')).toEqual(['b-006', 'b-004', 'b-003', 'b-005', 'b-002', 'b-001']);
+
+  // В другую колонку.
+  const doneBox = async () => (await column(window, 3).boundingBox())!;
+  let done = await doneBox();
+  await drag(window, card(window, 'b-001'), done.x + done.width / 2, done.y + 60);
+  await expect.poll(() => columnOf('b-001')).toBe('done');
+
+  // Отмена переноса возвращает карточку к прежним соседям.
+  await window.locator('[data-sonner-toast]').getByRole('button', { name: 'Undo' }).first().click();
+  await expect.poll(() => order('backlog')).toEqual(['b-006', 'b-004', 'b-003', 'b-005', 'b-002', 'b-001']);
+  await drag(window, card(window, 'b-001'), done.x + done.width / 2, done.y + 60);
+  await expect.poll(() => columnOf('b-001')).toBe('done');
+
+  done = await doneBox();
+  // Из работы в Review человек не переносит: полоса объясняет причину, а Esc ничего не пишет.
+  await drag(window, card(window, 'b-003'), done.x + done.width / 2, done.y + 200, false);
+  await window.keyboard.press('Escape');
+  await window.mouse.up();
+  await expect(window.locator('[data-flow-consequence]')).toHaveCount(0);
+  expect(await columnOf('b-003')).toBe('backlog');
+
+  // Отсортировано по приоритету: место не выбирают, перенос между колонками работает.
+  await window.getByRole('button', { name: 'Display' }).click();
+  await window.getByRole('menuitemradio', { name: 'Priority', exact: true }).click();
+  await window.keyboard.press('Escape');
+  const top = (await card(window, 'b-005').boundingBox())!;
+  await drag(window, card(window, 'b-006'), top.x + 60, top.y + 10, false);
+  await expect(window.locator('[data-flow-consequence="refused"]')).toBeVisible();
+  await window.mouse.up();
+  done = await doneBox();
+  await drag(window, card(window, 'b-006'), done.x + done.width / 2, done.y + 300);
+  await expect.poll(() => columnOf('b-006')).toBe('done');
+  expect(errors).toEqual([]);
+});
+
+test('500 задач: пять переносов подряд', async () => {
+  test.setTimeout(180_000);
+  await seed(500);
+  const { window, errors } = await open();
+  await window.evaluate(() => {
+    const frames: number[] = [];
+    (globalThis as unknown as { frames_: number[] }).frames_ = frames;
+    let previous = performance.now();
+    const tick = (at: number): void => { frames.push(at - previous); previous = at; requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  });
+  const started = Date.now();
+  for (let i = 1; i <= 5; i += 1) {
+    // Верхние карточки колонки: новые сверху.
+    const number = `b-${501 - i}`;
+    // У края доска прокручивается, поэтому колонку меряем перед каждым переносом.
+    const done = (await column(window, 3).boundingBox())!;
+    await drag(window, card(window, number), done.x + done.width / 2, done.y + 40);
+    await expect(column(window, 3).locator(`article[data-task="${number}"]`)).toBeVisible();
+  }
+  const frames = await window.evaluate(() => (globalThis as unknown as { frames_: number[] }).frames_.slice(1));
+  const worst = Math.max(...frames);
+  const long = frames.filter(ms => ms > 33).length;
+  console.log(`5 moves on 500 tasks: ${Date.now() - started} ms, ${frames.length} frames, worst ${worst.toFixed(1)} ms, over 33 ms: ${long}; cards in DOM ${await window.locator('article[data-task]').count()}`);
+  await expect.poll(async () => (await order('done')).length).toBe(5);
+  expect(errors).toEqual([]);
+});

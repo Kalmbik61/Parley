@@ -855,3 +855,25 @@ describe('поле ввода — цель броска карточки (зад
     expect(dropFromDragEnd(endEvent({ kind: 'file', root: { workKey: 'A', spec: { kind: 'project' } }, path: 'a.ts' }, overOf({ workKey: 'A', kind: 'composer', roomId: 'r-1' }), { x: 1, y: 1 }))).toBeNull();
   });
 });
+
+describe('колонка доски задач — цель броска карточки (этап 6, 6.3б)', () => {
+  const column = (projectPath: string) =>
+    container('flow', { kind: 'flow-column', projectPath, column: 'done' } as unknown as DropTargetData);
+  const row = container(dndId.sessionRow('A', 's-1'), { workKey: 'A', kind: 'session-row', sessionId: 's-1' });
+  const card = (from: 'backlog' | 'review'): DragItem =>
+    ({ kind: 'card', projectPath: '/p', id: 'b-001', index: 0, title: 'Task', flow: { taskId: 't-1', column: from } });
+  const hits = (item: DragItem, target: DroppableContainer): number =>
+    collide('A', item, [target], { [target.id]: RECT }, { x: 500, y: 200 }).length;
+
+  it('берёт карточку задачи своего проекта и ничего другого', () => {
+    expect(hits(card('review'), column('/p'))).toBe(1);
+    expect(hits(card('review'), column('/other'))).toBe(0);
+    expect(hits({ kind: 'card', projectPath: '/p', id: 'b-001', index: 0, title: 'Task' }, column('/p'))).toBe(0);
+    expect(hits({ kind: 'session', sessionId: 's-1' }, column('/p'))).toBe(0);
+  });
+
+  it('сессии и комнаты берут карточку задачи только из Backlog', () => {
+    expect(hits(card('backlog'), row)).toBe(1);
+    expect(hits(card('review'), row)).toBe(0);
+  });
+});

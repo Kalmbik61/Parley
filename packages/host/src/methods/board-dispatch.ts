@@ -40,6 +40,7 @@ function detailFor(row: DispatchRow, locale: AppLocale | undefined): string {
 function viewInput(row: DispatchRow, locale: AppLocale | undefined, lookupAgent?: LookupAgent): unknown {
   const role = row.target.kind === 'role' ? row.target.role : '';
   const prefix = 'parley:';
+  const held = row.state === 'returning' ? storedHostText(row.returnTo?.stuck) : null;
   return {
     id: row.id, cardProjectPath: row.cardProjectPath, workProjectPath: row.workProjectPath, cardId: row.cardId, workId: row.workId,
     trigger: row.trigger, target: row.target, provider: row.provider, model: row.model, worktree: row.worktree,
@@ -47,6 +48,7 @@ function viewInput(row: DispatchRow, locale: AppLocale | undefined, lookupAgent?
     state: row.state, reason: row.reason, detail: detailFor(row, locale), startAt: row.startAt, attempts: row.attempts, label: row.label,
     ...(role.startsWith(prefix) ? { agent: lookupAgent?.(role.slice(prefix.length)) ?? null } : {}),
     runRef: row.runRef, lastSeenAt: row.lastSeenAt, doneAt: row.doneAt, createdAt: row.createdAt, updatedAt: row.updatedAt,
+    ...(held === null ? {} : { held: held.in(locale) }),
     // Итог агента `own` (задача 11.4): ветка и число файлов; путь копии, `base` и начало захвата — внутренние.
     branch: row.branch, filesChanged: row.filesChanged,
   };

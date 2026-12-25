@@ -13,7 +13,7 @@ import { sql } from './sql-statements.js';
 import { isRoomArchived, isRoomClosed } from './rooms.js';
 import { SharedStateError, WorkNotFoundError, readTransaction, viewMap, writeLocked } from './store.js';
 import { appendTaskEvent, readSubmittedAt, taskProjectPath, type TaskEventInput } from './task-events.js';
-import { TASK_PRIORITIES, newTask, type Task, type TaskColumn } from './task-model.js';
+import { TASK_COLUMNS, TASK_PRIORITIES, newTask, type Task, type TaskColumn } from './task-model.js';
 import { decideTaskMove, placeTask, type TaskMoveDecision, type TaskMoveRequirement, type TaskPlacement } from './task-move.js';
 import {
   TaskStoreError, allocateTaskNumber, bumpColumnOrder, columnOrderVersion, columnSlots, deleteTask, knownTaskProject, readLastRun, readOpenRun, readOpenRuns,
@@ -215,16 +215,45 @@ export async function updateTask(db: DatabaseSync, command: TaskCommand, change:
   const input = checkedFields(patch);
   if (Object.keys(input).length === 0) throw invalid();
   const { taskId, version } = change;
-  return humanCommand(db, command, { op: 'update', taskId, version, patch: input }, (tx) => {
-    const projectId = tx.project.id;
-    const task = requireTask(db, projectId, change);
-    const names = (Object.keys(input) as (keyof TaskPatch)[]).filter((name) => input[name] !== task[name]);
-    if (names.length === 0) return { projectId, seq: tx.project.seq, task };
-    const next: Task = { ...task, ...input, version: task.version + 1, updatedAt: tx.at };
-    saveTask(db, next);
-    const values = (from: Task): Record<string, unknown> => Object.fromEntries(names.map((name) => [name, from[name]]));
-    return { projectId, seq: tx.event({ kind: 'updated', taskId, data: { before: values(task), after: values(next) } }), task: next };
+  return humanCommand(db, command, { op: 'update', taskId, version, patch: input }, (tx) => applyPatch(db, tx, change, input));
+}
+
+function applyPatch(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, input: Defined<TaskPatch>): TaskResult {
+  const projectId = tx.project.id;
+  const task = requireTask(db, projectId, change);
+  const names = (Object.keys(input) as (keyof TaskPatch)[]).filter((name) => input[name] !== task[name]);
+  if (names.length === 0) return { projectId, seq: tx.project.seq, task };
+  const next: Task = { ...task, ...input, version: task.version + 1, updatedAt: tx.at };
+  saveTask(db, next);
+  const values = (from: Task): Record<string, unknown> => Object.fromEntries(names.map((name) => [name, from[name]]));
+  return { projectId, seq: tx.event({ kind: 'updated', taskId: task.id, data: { before: values(task), after: values(next) } }), task: next };
+}
+
+/** `from` — колонка до команды. Самих карточек здесь нет: 200 описаний раздули бы и ответ, и квитанцию. */
+export interface TaskBulkResult { projectId: string; seq: number; tasks: { id: string; number: string; version: number; from: TaskColumn }[] }
+
+/** Команда над набором: первая же неподходящая карточка отменяет всё, и отказ называет её. */
+function eachTask<T extends TaskChange>(db: DatabaseSync, tx: TaskCommandTx, changes: readonly T[], step: (change: T, task: Task) => TaskResult): TaskBulkResult {
+  let seq = tx.project.seq;
+  const tasks = changes.map((change) => {
+    try {
+      const before = requireTask(db, tx.project.id, change);
+      const { task, seq: at } = step(change, before);
+      seq = Math.max(seq, at);
+      return { id: task.id, number: task.number, version: task.version, from: before.column };
+    } catch (error) {
+      if (!(error instanceof TaskStoreError)) throw error;
+      throw new TaskStoreError(error.code, error.projectPath, error.owner, readTask(db, tx.project.id, change.taskId)?.number);
+    }
   });
+  return { projectId: tx.project.id, seq, tasks };
+}
+
+/** Одна правка полей для набора: целиком или никак. */
+export async function updateTasks(db: DatabaseSync, command: TaskCommand, changes: readonly TaskChange[], patch: TaskPatch): Promise<TaskBulkResult> {
+  const input = checkedFields(patch);
+  if (Object.keys(input).length === 0) throw invalid();
+  return humanCommand(db, command, { op: 'bulk-update', changes, patch: input }, (tx) => eachTask(db, tx, changes, (change) => applyPatch(db, tx, change, input)));
 }
 
 /** Место в колонке: `previousTaskId` — выше, `nextTaskId` — ниже, `orderVersion` — порядок, который видел автор. */
@@ -789,6 +818,34 @@ function applyMove(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, move
   return { projectId, seq, task: next, from };
 }
 
+export type TaskBulkMove = TaskChange & Pick<TaskMove, 'run' | 'requires'>;
+
+/**
+ * Переносит набор подряд в одно место колонки: целиком или никак. Взаимный порядок прежний — как на доске, а не как в
+ * запросе; кто уже в этой колонке, остаётся на своём месте. Карточка, о которой надо спросить (остановка, отзыв, приёмка,
+ * замечание), отменяет весь перенос. `check` получает готовый набор внутри транзакции.
+ */
+export async function moveTasks(db: DatabaseSync, command: TaskCommand, moves: readonly TaskBulkMove[], place: TaskPlace & Pick<TaskMove, 'toColumn'>,
+  { rule, check }: { rule: boolean; check?: (moved: TaskBulkResult['tasks']) => void }): Promise<TaskBulkResult> {
+  if (moves.some(({ requires = [] }) => requires.some((name) => name !== 'start-rule'))) throw invalid();
+  const { toColumn, orderVersion, previousTaskId, nextTaskId } = place;
+  return humanCommand(db, command, { op: 'bulk-move', moves, toColumn, orderVersion, previousTaskId, nextTaskId }, (tx) => {
+    const projectId = tx.project.id;
+    if (columnOrderVersion(db, projectId, toColumn) !== orderVersion) throw conflict();
+    const at = new Map(TASK_COLUMNS.flatMap((column) => columnSlots(db, projectId, column)).map((slot, index) => [slot.id, index]));
+    const ordered = [...moves].sort((a, b) => (at.get(a.taskId) ?? -1) - (at.get(b.taskId) ?? -1));
+    let above = previousTaskId;
+    const result = eachTask(db, tx, ordered, (move, task) => {
+      if (task.column === toColumn) return { projectId, seq: tx.project.seq, task };
+      const done = applyMove(db, tx, move, { toColumn, orderVersion: columnOrderVersion(db, projectId, toColumn), previousTaskId: above, nextTaskId, run: move.run, requires: move.requires }, { rule });
+      above = task.id;
+      return done;
+    });
+    check?.(result.tasks);
+    return result;
+  });
+}
+
 type MovedFromState = ReturnType<typeof slotBefore> & Pick<Task, 'closed' | 'archivedAt' | 'lastWorkAt'> & { submittedAt?: string };
 
 /**
@@ -800,43 +857,67 @@ type MovedFromState = ReturnType<typeof slotBefore> & Pick<Task, 'closed' | 'arc
 export async function undoTaskMove(db: DatabaseSync, command: TaskCommand, moveCommandId: string,
   queued: (run: TaskRun, kept: boolean) => boolean): Promise<TaskResult> {
   return humanCommand(db, command, { op: 'undo-move', moveCommandId }, (tx) => {
-    const projectId = tx.project.id;
-    const done = sql(db, 'SELECT id, result_json FROM task_commands WHERE project_id = ? AND caller = ? AND command_id = ?').get(projectId, tx.actor, moveCommandId);
-    const moved = done && (JSON.parse(String(done['result_json'])) as Partial<TaskResult> | null)?.task;
-    const task = moved && readTask(db, projectId, moved.id);
-    if (!done || !task || task.version !== moved.version) throw conflict();
-    const event = sql(db, `SELECT seq, from_column, run_id, data_json FROM task_events
-      WHERE project_id = ? AND command_id = ? AND json_type(data_json, '$.before.position') IS NOT NULL`).get(projectId, String(done['id']));
-    if (!event) throw conflict();
-    const { before, decision, released } = JSON.parse(String(event['data_json'])) as { before: MovedFromState; decision?: string; released?: string | null };
-    if (decision !== undefined || released !== undefined) throw conflict();
-    // Перестановка колонку не меняла и исполнителя не касалась.
-    const column = (event['from_column'] ?? task.column) as TaskColumn;
-    if (column !== task.column) {
-      const run = readOpenRun(db, task.id);
-      if (run && !queued(run, run.id === event['run_id'])) throw conflict();
-      // После переноса карточку отдали команде: разбор и готовое предложение отмена не снимает.
-      if (sql(db, "SELECT 1 FROM flow_proposals WHERE task_id = ? AND state <> 'dismissed'").get(task.id)) throw conflict();
-    }
-
-    const others = columnSlots(db, projectId, column).filter((slot) => slot.id !== task.id);
-    const [above, below] = [before.previousTaskId, before.nextTaskId].map((id) => others.findIndex((slot) => slot.id === id)) as [number, number];
-    // Соседи разъехались — рядом с оставшимся; ушли оба — по прежнему номеру места.
-    const later = others.findIndex((slot) => slot.position > before.position);
-    const at = above !== -1 ? above + 1 : below !== -1 ? below : later !== -1 ? later : others.length;
-    const placement = placeTask(others, task.id, others[at - 1]?.id, others[at]?.id)!;
-    renumber(db, placement);
-    const next: Task = {
-      ...task, position: placement.position, version: task.version + 1, updatedAt: tx.at,
-      ...(column === task.column ? {} : { column, closed: before.closed, archivedAt: before.archivedAt, lastWorkAt: before.lastWorkAt }),
-    };
-    saveTask(db, next);
-    for (const changed of new Set([task.column, column])) bumpColumnOrder(db, projectId, changed);
-    // Сдача, которую перенос снял с приёмки, снова ждёт решения с прежним временем.
-    const data = { undo: Number(event['seq']), after: { position: next.position }, ...(before.submittedAt === undefined ? {} : { submittedAt: before.submittedAt }) };
-    const seq = tx.event({ taskId: task.id, data, ...(column === task.column ? { kind: 'updated' } : { kind: 'column', fromColumn: task.column, toColumn: column }) });
-    return { projectId, seq, task: next };
+    const { id, result } = doneCommand<TaskResult>(db, tx, moveCommandId);
+    if (!result.task) throw conflict();
+    return undoOne(db, tx, id, { taskId: result.task.id, version: result.task.version }, queued);
   });
+}
+
+/** Та же отмена для `moveTasks`: возвращаются все перенесённые или никто. */
+export async function undoTaskMoves(db: DatabaseSync, command: TaskCommand, moveCommandId: string,
+  queued: (run: TaskRun, kept: boolean) => boolean): Promise<TaskBulkResult> {
+  return humanCommand(db, command, { op: 'undo-bulk', moveCommandId }, (tx) => {
+    const { id, result } = doneCommand<TaskBulkResult>(db, tx, moveCommandId);
+    // Кто уже стоял в той колонке, того перенос не касался: события о нём нет.
+    const touched = new Set(sql(db, "SELECT task_id FROM task_events WHERE project_id = ? AND command_id = ? AND from_column IS NOT NULL").all(tx.project.id, id).map((row) => row['task_id']));
+    const moved = (result.tasks ?? []).filter((task) => touched.has(task.id));
+    if (moved.length === 0) throw conflict();
+    // С конца: каждая находит соседей такими, какими они были до её переноса.
+    return eachTask(db, tx, moved.reverse().map((task) => ({ taskId: task.id, version: task.version })), (change) => undoOne(db, tx, id, change, queued));
+  });
+}
+
+function doneCommand<T>(db: DatabaseSync, tx: TaskCommandTx, commandId: string): { id: string; result: Partial<T> } {
+  const done = sql(db, 'SELECT id, result_json FROM task_commands WHERE project_id = ? AND caller = ? AND command_id = ?').get(tx.project.id, tx.actor, commandId);
+  if (!done) throw conflict();
+  return { id: String(done['id']), result: (JSON.parse(String(done['result_json'])) as Partial<T> | null) ?? {} };
+}
+
+function undoOne(db: DatabaseSync, tx: TaskCommandTx, moveId: string, change: TaskChange, queued: (run: TaskRun, kept: boolean) => boolean): TaskResult {
+  const projectId = tx.project.id;
+  const task = readTask(db, projectId, change.taskId);
+  if (!task || task.version !== change.version) throw conflict();
+  const event = sql(db, `SELECT seq, from_column, run_id, data_json FROM task_events
+    WHERE project_id = ? AND command_id = ? AND task_id = ? AND json_type(data_json, '$.before.position') IS NOT NULL`).get(projectId, moveId, task.id);
+  if (!event) throw conflict();
+  const { before, decision, released } = JSON.parse(String(event['data_json'])) as { before: MovedFromState; decision?: string; released?: string | null };
+  if (decision !== undefined || released !== undefined) throw conflict();
+  // Перестановка колонку не меняла и исполнителя не касалась.
+  const column = (event['from_column'] ?? task.column) as TaskColumn;
+  if (column !== task.column) {
+    const run = readOpenRun(db, task.id);
+    if (run && !queued(run, run.id === event['run_id'])) throw conflict();
+    // После переноса карточку отдали команде: разбор и готовое предложение отмена не снимает.
+    if (sql(db, "SELECT 1 FROM flow_proposals WHERE task_id = ? AND state <> 'dismissed'").get(task.id)) throw conflict();
+  }
+
+  const others = columnSlots(db, projectId, column).filter((slot) => slot.id !== task.id);
+  const [above, below] = [before.previousTaskId, before.nextTaskId].map((id) => others.findIndex((slot) => slot.id === id)) as [number, number];
+  // Соседи разъехались — рядом с оставшимся; ушли оба — по прежнему номеру места.
+  const later = others.findIndex((slot) => slot.position > before.position);
+  const at = above !== -1 ? above + 1 : below !== -1 ? below : later !== -1 ? later : others.length;
+  const placement = placeTask(others, task.id, others[at - 1]?.id, others[at]?.id)!;
+  renumber(db, placement);
+  const next: Task = {
+    ...task, position: placement.position, version: task.version + 1, updatedAt: tx.at,
+    ...(column === task.column ? {} : { column, closed: before.closed, archivedAt: before.archivedAt, lastWorkAt: before.lastWorkAt }),
+  };
+  saveTask(db, next);
+  for (const changed of new Set([task.column, column])) bumpColumnOrder(db, projectId, changed);
+  // Сдача, которую перенос снял с приёмки, снова ждёт решения с прежним временем.
+  const data = { undo: Number(event['seq']), after: { position: next.position }, ...(before.submittedAt === undefined ? {} : { submittedAt: before.submittedAt }) };
+  const seq = tx.event({ taskId: task.id, data, ...(column === task.column ? { kind: 'updated' } : { kind: 'column', fromColumn: task.column, toColumn: column }) });
+  return { projectId, seq, task: next };
 }
 
 /** Принятый план и работа, где он живёт. Карточками плана владеет его комната. */

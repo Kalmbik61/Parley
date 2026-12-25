@@ -695,12 +695,12 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
   // становится активной (id `mail` общий на раскладку), затем вкладка
   // открывается в её раскладке.
   const handleOpenMail = (key: string): void => openTabInWork(key, { kind: 'mail', id: tabId.mail() });
-  // Доска одна на работу, как почта. С путём проекта (меню секции) сначала ставится фильтр доски; без активной работы — ничего.
+  // Вкладка Flow с доской одна на работу, как почта. С путём проекта (меню секции) сначала ставится фильтр доски; без активной работы — ничего.
   const handleOpenBoard = (projectPath?: string): void => {
     const key = useLayoutStore.getState().activeWorkKey;
     if (key === null) return;
     if (projectPath !== undefined) useBoardStore.getState().setFilter({ kind: 'project', path: projectPath });
-    openTabInWork(key, { kind: 'board', id: tabId.board() });
+    openTabInWork(key, { kind: 'flow', id: tabId.flow() });
   };
   const handleOpenAgents = (): void => {
     const key = useLayoutStore.getState().activeWorkKey;

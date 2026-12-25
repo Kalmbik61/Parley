@@ -16,7 +16,8 @@ export type BoardFilter = { kind: 'all' } | { kind: 'inbox' } | { kind: 'project
 export interface BoardProject {
   key: string; projectPath: string; paths: readonly string[]; title: string; inbox: boolean; snapshot: BacklogSnapshot; live: boolean;
 }
-export interface BoardCard { project: BoardProject; item: BacklogRow; state: BacklogState; index: number }
+/** `stored` — задача из базы (доска Flow), а не строка файла бэклога. */
+export interface BoardCard { project: BoardProject; item: BacklogRow; state: BacklogState; index: number; stored?: boolean }
 export interface BoardColumns { backlog: BoardCard[]; inProgress: BoardCard[]; review: BoardCard[]; done: BoardCard[]; olderDone: BoardCard[] }
 export type TakenTarget =
   | { kind: 'session'; entry: WindowWorkEntry; session: WorkSession }

@@ -14,7 +14,7 @@ export { ownerKey, ownerOfKey, panelPageId } from '../../shared/browser-panels.j
 export const tabId: {
   terminal(sessionId: string): string;
   mail(): 'mail';
-  board(): 'board';
+  flow(): 'flow';
   agents(): 'agents';
   room(roomId: string): string;
   diff(sessionId: string, commit: string | null): string;
@@ -23,7 +23,7 @@ export const tabId: {
 } = {
   terminal: (sessionId) => `terminal:${sessionId}`,
   mail: () => 'mail',
-  board: () => 'board',
+  flow: () => 'flow',
   agents: () => 'agents',
   room: (roomId) => `room:${roomId}`,
   diff: (sessionId, commit) => (commit === null ? `diff:${sessionId}` : `diff:${sessionId}:${commit}`),

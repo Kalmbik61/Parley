@@ -1251,16 +1251,18 @@ export type { FlowEffect } from './work/flow-effects.js';
 export { FLOW_ROLE_DRAFTS, FLOW_TITLE_MAX, buildFlowBrief, parseFlowSubmission } from './work/flow-brief.js';
 export type { FlowBriefInput, FlowCheckInput, FlowSubmission, FlowSubmissionInput } from './work/flow-brief.js';
 export {
-  TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, isTaskCommandDone, moveTask, orderTask, previewTaskMove, readTaskMoveStates,
-  releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, undoTaskMove, updateTask,
+  TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, isTaskCommandDone, moveTask, moveTasks, orderTask, previewTaskMove, readTaskMoveStates,
+  releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, undoTaskMove, undoTaskMoves, updateTask, updateTasks,
 } from './work/task-commands.js';
 export { deliverTaskLetters } from './work/task-letters.js';
-export { attachedFiles, taskFilesDir, withAttachments } from './work/task-attachments.js';
+export { createTaskView, readTaskViews, removeTaskView, setColumnLimit, updateTaskView } from './work/task-views.js';
+export type { TaskColumnLimits, TaskView, TaskViewSettings, TaskViews, TaskViewsResult } from './work/task-views.js';
+export { attachedFiles, isTaskFilesLinked, taskFilesDir, taskFilesRoot, withAttachments } from './work/task-attachments.js';
 export { noExtras, readLabels, readTaskDetails, readTaskExtras } from './work/task-extras-store.js';
 export type { TaskCardExtras, TaskDetails, TaskDocument, TaskDocumentKind, TaskItem, TaskLabel, TaskLink, TaskLinkKind } from './work/task-extras-store.js';
 export { addTaskDocument, addTaskItem, addTaskLink, moveTaskDocument, removeTaskDocument, createLabel, moveTaskItem, removeLabel, removeTaskItem, removeTaskLink, setTaskLabels, updateLabel, updateTaskItem } from './work/task-extras.js';
 export type { TaskLabelResult } from './work/task-extras.js';
-export type { NewTaskParts, TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
+export type { NewTaskParts, TaskBulkMove, TaskBulkResult, TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
 export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';
 export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';
 export { cancelTaskExport, prepareTaskExport, runTaskExport, taskStoreMarker } from './work/task-export.js';

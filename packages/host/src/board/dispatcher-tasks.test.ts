@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, DEFAULT_RESOURCE_LIMITS, WorkNotFoundError, addRoom, addSession, appendTaskEvent, archiveRoom, attachedFiles, closeWorkDb, createTask,
+  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, BOARD_WAITING_MAX, DEFAULT_RESOURCE_LIMITS, WorkNotFoundError, addRoom, addSession, appendTaskEvent, archiveRoom, attachedFiles, closeWorkDb, createTask,
   createWork, isRoomArchived, moveTask, openTaskProject, readLastRun, readLetters, readMap, readOpenRun, readTaskList, readTaskMoveStates, releaseTask, setResult, takeTask, taskFilesDir,
   transitionSession, updateMap, withAttachments, workDb, workPaths,
 } from '@parley/core';
@@ -24,6 +24,7 @@ import { createScheduleStore } from '../parley-agents/schedules.js';
 import { dispatchAgentCard } from '../methods/parley-agents.js';
 import type { CreateSessionInput, CreatedSession } from '../sessions/sessions-service.js';
 import { createDispatchStore } from './dispatch-store.js';
+import { dispatchViewOf } from '../methods/board-dispatch.js';
 import { createBoardDispatcher, type BoardDispatcherDeps, type OwnCopyIo } from './dispatcher.js';
 
 const exec = promisify(execFile);
@@ -160,6 +161,7 @@ function hostOf(w: World, options: { mode?: 'session' | 'own'; ownCopy?: Partial
     ...(options.ownCopy === undefined ? {} : { ownCopy: options.ownCopy }),
     ...(options.runModel === undefined ? {} : { runModel: options.runModel }),
     now: w.now,
+    stopWaitMs: 50,
     log: (line) => logs.push(line),
   });
   const delegate = (extra: Partial<Parameters<typeof dispatcher.delegate>[0]> = {}): Promise<DispatchRow> => dispatcher.delegate({
@@ -540,6 +542,70 @@ describe('откат запуска держит карточку до конц�
     expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled' });
     expect((await w.map()).sessions.filter((one) => one.recipeStart !== undefined).map((one) => one.lifecycle)).toEqual(['closed', 'closed']);
     await take();
+  });
+
+  it('процесс не выходит вовсе: тик не встаёт, через минуту человек один раз узнаёт сессию, перезапуск не повторяет', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate();
+    await host.tick();
+    const [workId, sessionId] = w.store.get(row.id)!.runRef!.split('/') as [string, string];
+    await updateMap(w.projectPath, workId, (map) => { map.sessions.find((one) => one.id === sessionId)!.label = 'Stubborn'; });
+    host.dispatcher.cancel(row.id);
+    w.store.update(row.id, { state: 'returning', returnTo: { state: 'cancelled', reason: null } });
+    // Так ведёт себя настоящее закрытие, когда процесс не умирает и после SIGKILL.
+    host.sessions.close.mockImplementation(() => new Promise(() => {}));
+    await host.dispatcher.tick();
+    expect(host.notices).toEqual([]);
+    expect(dispatchViewOf(w.store.get(row.id)!, 'en')).not.toHaveProperty('held');
+    w.advance(60_000);
+    await host.dispatcher.tick();
+    const text = `Card ${w.task.number} is still held: Parley cannot stop "Stubborn" (${sessionId}). It keeps trying and frees the card when the process ends.`;
+    expect(host.notices).toEqual([text]);
+    expect(dispatchViewOf(w.store.get(row.id)!, 'en')).toMatchObject({ state: 'returning', held: text });
+    expect(dispatchViewOf(w.store.get(row.id)!, 'ru').held).toContain('Stubborn');
+    await host.tick();
+    const next = hostOf(w);
+    next.sessions.close.mockRejectedValueOnce(new Error('still alive'));
+    await next.dispatcher.recover();
+    await next.tick();
+    expect([host.notices, next.notices]).toEqual([[text], []]);
+    await next.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled', returnTo: null });
+    expect(dispatchViewOf(w.store.get(row.id)!, 'en')).not.toHaveProperty('held');
+    expect(w.run()).toBeNull();
+  });
+
+  it('названы только живые сессии рецепта', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate({ target: { kind: 'recipe', recipeId: 'team' } });
+    await host.tick();
+    w.store.update(row.id, { state: 'returning', returnTo: { state: 'cancelled', reason: null } });
+    const close = host.sessions.close.getMockImplementation()!;
+    host.sessions.close.mockImplementation(async (ref) => {
+      if (ref.sessionId === (await w.map()).sessions.find((one) => one.label === 'Member 1')!.id) throw new Error('alive');
+      await close(ref);
+    });
+    await host.tick();
+    await host.tick();
+    expect(host.notices).toEqual([expect.stringMatching(/cannot stop "Member 1" \(s-\d+\)\./)]);
+  });
+
+  it('работа не читается — человек узнаёт и об этом; остановка вышла, а возврат карточки нет — слова о процессе уходят', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate({ target: { kind: 'recipe', recipeId: 'team' } });
+    await host.tick();
+    w.store.update(row.id, { state: 'returning', returnTo: { state: 'cancelled', reason: null } });
+    host.hooks.readMap = () => { throw new Error('database is locked'); };
+    await host.tick();
+    expect(host.notices).toEqual([expect.stringContaining('cannot confirm that everything its run started has stopped')]);
+    host.hooks.readMap = () => undefined;
+    vi.spyOn(w.store, 'returnTask').mockRejectedValueOnce(new Error('database is locked'));
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'returning', returnTries: 1, returnTo: { state: 'cancelled', reason: null } });
+    expect(w.store.get(row.id)!.returnTo).not.toHaveProperty('stuck');
   });
 
   it('удалённую работу ждать не нужно: запись завершается', async () => {
@@ -1079,6 +1145,50 @@ describe('перенос человеком', () => {
     await host.tick();
     expect(w.store.listProject(w.projectPath)).toHaveLength(count);
     expect(host.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it('набор: правило стартует на каждой карточке один раз, отмена снимает всю очередь', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    w.schedule({ kind: 'column', columnKey: 'in-progress' });
+    const second = (await createTask(w.db, w.command(), { title: 'Second' })).task;
+    const place = { toColumn: 'in-progress', orderVersion: readTaskList(w.db, w.projectId).orderVersions['in-progress'] } as const;
+    const moves = [w.current(), second].map(({ id, version }) => ({ taskId: id, version, requires: ['start-rule'] as const }));
+    const command = w.command();
+    await expect(host.dispatcher.moveTasks(w.command(), [moves[0]!, { ...moves[1]!, requires: [] }], place)).rejects.toMatchObject({ code: 'task-conflict', number: second.number });
+    expect(w.store.listProject(w.projectPath)).toEqual([]);
+    const result = await host.dispatcher.moveTasks(command, moves, place);
+    expect(await host.dispatcher.moveTasks(command, moves, place)).toEqual(result);
+    const rows = () => w.store.listProject(w.projectPath).map((row) => [row.cardId, row.trigger, row.state]).sort();
+    expect(rows()).toEqual([[w.task.number, 'rule:in-progress', 'waiting'], [second.number, 'rule:in-progress', 'waiting']]);
+    const seen: [number | null, string][] = [];
+    host.dispatcher.onChanged((_path, row) => { seen.push([row.cardId, row.state]); });
+    await host.dispatcher.undoMoves(w.command(), command.commandId);
+    expect(seen.sort()).toEqual([[w.task.number, 'cancelled'], [second.number, 'cancelled']]);
+    expect(rows()).toEqual([[w.task.number, 'rule:in-progress', 'cancelled'], [second.number, 'rule:in-progress', 'cancelled']]);
+    expect(readTaskList(w.db, w.projectId).tasks.map((task) => task.column)).toEqual(['backlog', 'backlog']);
+    await host.tick();
+    expect(host.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['in-progress', 'review'] as const)('набор: правило %s не помещается в очередь работы — не переносится никто', async (column) => {
+    const w = await world();
+    const host = hostOf(w);
+    w.schedule({ kind: 'column', columnKey: column });
+    if (column === 'review') await host.move('in-progress');
+    const second = (await createTask(w.db, w.command(), { title: 'Second' })).task;
+    if (column === 'review') await moveTask(w.db, w.command(), { taskId: second.id, version: 1 }, { toColumn: 'in-progress', orderVersion: 1, nextTaskId: w.task.id }, { rule: false });
+    const { tasks, orderVersions } = readTaskList(w.db, w.projectId);
+    const move = () => host.dispatcher.moveTasks(w.command(), tasks.map(({ id, version }) => ({ taskId: id, version, ...(column === 'review' ? {} : { requires: ['start-rule'] as const }) })), { toColumn: column, orderVersion: orderVersions[column] });
+    // Место есть только для одной.
+    const waiting = vi.spyOn(w.store, 'waiting').mockReturnValue(BOARD_WAITING_MAX - 1);
+    await expect(move()).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('Too many cards') });
+    expect(readTaskList(w.db, w.projectId).tasks).toEqual(tasks);
+    expect(w.store.listProject(w.projectPath)).toEqual([]);
+    waiting.mockReturnValue(BOARD_WAITING_MAX - 2);
+    await move();
+    expect(w.store.listProject(w.projectPath).map((row) => row.trigger)).toEqual([`rule:${column}`, `rule:${column}`]);
+    expect(host.notices).toEqual([]);
   });
 
   it('правило уже начало старт или человек поставил другого агента — отмены переноса нет', async () => {

@@ -61,7 +61,7 @@ const MORE_PREFIX = 'more:';
 
 const ICONS: Record<Exclude<PaletteIcon, 'terminal'>, typeof Folder> = {
   mail: Mail,
-  board: Kanban,
+  flow: Kanban,
   agents: Bot,
   room: Hash,
   diff: GitCompare,

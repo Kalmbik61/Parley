@@ -11,8 +11,9 @@ import { folderName } from '../sidebar/sort.js';
 import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
 import { boardColumns, boardProjects, cardKey, filterProjects, findBacklogCard, resolveTaken } from './board-model.js';
-import type { BoardCard, BoardFilter, BoardProject } from './board-model.js';
+import type { BoardCard, BoardFilter } from './board-model.js';
 import { useBoardProjects, useBoardStore } from './board-store.js';
+import { columnRule } from './column-rule.js';
 import { startColumnRule } from './board-actions.js';
 import { BoardCardView } from './BoardCardView.js';
 import { BoardColumn } from './BoardColumn.js';
@@ -26,13 +27,6 @@ import { targetInfo } from './target-info.js';
 
 type RuleColumn = 'in-progress' | 'review';
 
-function columnRule(schedules: readonly ScheduleView[], project: BoardProject, column: RuleColumn): ScheduleView | undefined {
-  if (project.inbox) return undefined;
-  const rules = schedules.filter(row => row.kind === 'column' && row.columnKey === column);
-  return rules.find(row => row.projectPath === project.projectPath)
-    ?? rules.find(row => row.projectPath === project.key || project.paths.includes(row.projectPath));
-}
-
 const filterValue = (filter: BoardFilter, keys: ReadonlyMap<string, string>): string => {
   if (filter.kind === 'inbox') return 'inbox';
   // Проекта фильтра среди проектов доски нет: селект показывает его отдельным пунктом, а не «All projects».
@@ -40,7 +34,10 @@ const filterValue = (filter: BoardFilter, keys: ReadonlyMap<string, string>): st
   return 'all';
 };
 
-export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
+export function BoardView({ bridge, onMoveToParley }: {
+  bridge: ParleyBridge;
+  onMoveToParley?: ((projectPath: string) => void) | undefined;
+}): JSX.Element {
   const supported = useBoardStore(state => state.supported);
   const cardToOpen = useBoardStore(state => state.cardToOpen);
   const filter = useBoardStore(state => state.filter);
@@ -173,7 +170,7 @@ export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
         <button type="button" className="shrink-0 rounded-md px-2 py-1 text-sm hover:bg-accent" onClick={dictateIntoForm}>{S.board.dictate}</button>
         {single !== null && (
           <div className="ml-auto">
-            <ProjectMenu bridge={bridge} project={single} onOpenFile={path => { void bridge.app.openBacklog(path); }} />
+            <ProjectMenu bridge={bridge} project={single} onOpenFile={path => { void bridge.app.openBacklog(path); }} onMoveToParley={onMoveToParley} />
           </div>
         )}
       </div>
