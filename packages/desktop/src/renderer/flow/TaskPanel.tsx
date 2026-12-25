@@ -19,7 +19,6 @@ import { targetInfo } from '../board/target-info.js';
 import { useCardRun } from '../board/use-card-run.js';
 import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
-import { Badge } from '../ui/badge.js';
 import { Button } from '../ui/button.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { columnTitle } from './move-text.js';
@@ -104,8 +103,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
         close();
       }}>
       <header className="flex items-center gap-2">
-        <Badge>{task.number}</Badge>
-        <Badge>{columnTitle(task.column)}</Badge>
+        <span className="text-[12.5px] text-muted-foreground">{task.number}</span>
         <span className="flex-1" />
         {(!busy || canTransfer) && (
           <DropdownMenu>
@@ -138,7 +136,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
             onClick={() => { setConfirm(null); void command(id => bridge.call('tasks.remove', change(id))).then(done => { if (done) close(); }); }}>{S.board.delete}</Button>
         </div>
       )}
-      <TaskProps key={task.id} projectPath={projectPath} task={task} save={save} />
+      <TaskProps key={task.id} projectPath={projectPath} task={task} status={columnTitle(task.column)} save={save} />
       {(dispatch !== null || focus !== null) && (
         <section className="flex flex-col gap-2 rounded-lg border border-border p-3" aria-label={S.flow.panel.executor}>
           <h3 className="text-xs font-medium uppercase text-muted-foreground">{S.flow.panel.executor}</h3>

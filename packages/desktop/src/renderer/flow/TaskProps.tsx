@@ -6,18 +6,18 @@ import { useId, useRef, useState } from 'react';
 import { S } from '../../shared/strings.js';
 import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
-import { Input } from '../ui/input.js';
-import { Textarea } from '../ui/textarea.js';
 import type { FlowTask } from './task-model.js';
 import type { TaskPatch } from './TaskPanel.js';
 
 /** `false` — правка не записана: текст остаётся в поле. */
 type Save = (patch: TaskPatch) => Promise<boolean>;
 
-function TextField({ label, value, multiline, required, save }: {
-  label: string; value: string; multiline?: boolean; required?: boolean; save(next: string): Promise<boolean>;
+/** Поле выглядит текстом задачи: рамка и фон появляются при наведении и фокусе. */
+const plain = 'w-full rounded-[10px] border border-transparent bg-transparent px-1.5 hover:bg-foreground/5 focus-visible:border-ring focus-visible:bg-card focus-visible:outline-offset-0';
+
+function TextField({ label, value, multiline, required, placeholder, className, save }: {
+  label: string; value: string; multiline?: boolean; required?: boolean; placeholder?: string; className: string; save(next: string): Promise<boolean>;
 }): JSX.Element {
-  const id = useId();
   /** `base` — что было в задаче, когда начали править. */
   const [edit, setEdit] = useState<{ base: string; draft: string } | null>(null);
   const cancelled = useRef(false);
@@ -27,7 +27,9 @@ function TextField({ label, value, multiline, required, save }: {
     if (await save(draft)) setEdit(null);
   };
   const props = {
-    id, value: edit === null ? value : edit.draft,
+    'aria-label': label, placeholder, value: edit === null ? value : edit.draft,
+    rows: multiline === true ? 2 : 1,
+    className: `${plain} resize-none [field-sizing:content] ${className}`,
     onFocus: () => setEdit(current => current ?? { base: value, draft: value }),
     onChange: (event: { target: { value: string } }) => setEdit(current => ({ base: current?.base ?? value, draft: event.target.value })),
     onBlur: () => {
@@ -37,6 +39,8 @@ function TextField({ label, value, multiline, required, save }: {
       if (value === edit.base) void commit(edit.draft);
     },
     onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+      // Название — одна строка по смыслу: Enter сохраняет, перенос не вставляет.
+      if (event.key === 'Enter' && multiline !== true) { event.preventDefault(); (event.target as HTMLElement).blur(); return; }
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
@@ -50,8 +54,7 @@ function TextField({ label, value, multiline, required, save }: {
   };
   return (
     <div className="flex flex-col gap-1">
-      <label htmlFor={id} className="text-xs font-medium text-muted-foreground">{label}</label>
-      {multiline === true ? <Textarea rows={4} {...props} /> : <Input {...props} />}
+      <textarea {...props} />
       {conflict && (
         <div role="alert" className="flex flex-col gap-1 rounded-md border border-destructive/40 p-2 text-xs">
           <span>{S.flow.panel.changedElsewhere}</span>
@@ -66,37 +69,42 @@ function TextField({ label, value, multiline, required, save }: {
   );
 }
 
-const select = 'h-8 rounded-md border bg-background px-2 text-sm text-foreground';
+const control = `${plain} h-[30px] text-[13px] text-foreground`;
 
-export function TaskProps({ projectPath, task, save }: { projectPath: string; task: FlowTask; save: Save }): JSX.Element {
+/** Свойства — компактные строки «название — значение». */
+export function TaskProps({ projectPath, task, status, save }: { projectPath: string; task: FlowTask; status: string; save: Save }): JSX.Element {
   const entries = useWorksStore(s => s.entries);
   const works = entries.filter(entry => entry.projectPath === projectPath);
-  const field = 'flex flex-col gap-1 text-xs font-medium text-muted-foreground';
+  const id = useId();
+  const name = 'text-[12.5px] text-muted-foreground';
   return (
     <div className="flex flex-col gap-3">
-      <TextField label={S.board.taskField} value={task.title} required save={title => save({ title: title.trim() })} />
-      <TextField label={S.board.detailsField} value={task.description} multiline save={description => save({ description })} />
-      <div className="grid grid-cols-2 gap-2">
-        <label className={field}>{S.flow.panel.priority}
-          <select className={select} value={task.priority} data-task-field="priority"
-            onChange={event => { void save({ priority: event.target.value as FlowTask['priority'] }); }}>
-            {(['urgent', 'high', 'medium', 'low', 'none'] as const).map(value => (
-              <option key={value} value={value}>{value === 'none' ? S.flow.panel.none : S.flow.priority[value]}</option>
-            ))}
-          </select>
-        </label>
-        <label className={field}>{S.flow.panel.due}
-          <Input type="date" value={task.dueDate ?? ''} data-task-field="due"
-            onChange={event => { void save({ dueDate: event.target.value === '' ? null : event.target.value }); }} />
-        </label>
-        <label className={`${field} col-span-2`}>{S.flow.panel.workspace}
-          <select className={select} value={task.workId ?? ''} data-task-field="workspace"
-            onChange={event => { void save({ workId: event.target.value === '' ? null : event.target.value }); }}>
-            <option value="">{S.flow.panel.none}</option>
-            {task.workId !== null && !works.some(entry => entry.map.work.id === task.workId) && <option value={task.workId}>{task.workId}</option>}
-            {works.map(entry => <option key={entry.map.work.id} value={entry.map.work.id}>{entry.map.work.title}</option>)}
-          </select>
-        </label>
+      <div className="flex flex-col gap-1">
+        <TextField label={S.board.taskField} value={task.title} required className="-mx-1.5 text-[19px] font-semibold leading-tight"
+          save={title => save({ title: title.trim() })} />
+        <TextField label={S.board.detailsField} value={task.description} multiline placeholder={S.flow.panel.addDescription}
+          className="-mx-1.5 text-sm" save={description => save({ description })} />
+      </div>
+      <div className="grid grid-cols-[82px_minmax(0,1fr)] items-center gap-x-2 gap-y-0.5 text-[13px]">
+        <span className={name}>{S.flow.table.status}</span>
+        <span className="px-1.5 py-1">{status}</span>
+        <label className={name} htmlFor={`${id}-priority`}>{S.flow.panel.priority}</label>
+        <select id={`${id}-priority`} className={control} value={task.priority} data-task-field="priority"
+          onChange={event => { void save({ priority: event.target.value as FlowTask['priority'] }); }}>
+          {(['urgent', 'high', 'medium', 'low', 'none'] as const).map(value => (
+            <option key={value} value={value}>{value === 'none' ? S.flow.panel.none : S.flow.priority[value]}</option>
+          ))}
+        </select>
+        <label className={name} htmlFor={`${id}-due`}>{S.flow.panel.due}</label>
+        <input id={`${id}-due`} type="date" className={control} value={task.dueDate ?? ''} data-task-field="due"
+          onChange={event => { void save({ dueDate: event.target.value === '' ? null : event.target.value }); }} />
+        <label className={name} htmlFor={`${id}-workspace`}>{S.flow.panel.workspace}</label>
+        <select id={`${id}-workspace`} className={control} value={task.workId ?? ''} data-task-field="workspace"
+          onChange={event => { void save({ workId: event.target.value === '' ? null : event.target.value }); }}>
+          <option value="">{S.flow.panel.none}</option>
+          {task.workId !== null && !works.some(entry => entry.map.work.id === task.workId) && <option value={task.workId}>{task.workId}</option>}
+          {works.map(entry => <option key={entry.map.work.id} value={entry.map.work.id}>{entry.map.work.title}</option>)}
+        </select>
       </div>
     </div>
   );

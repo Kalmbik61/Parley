@@ -41,8 +41,8 @@ for (const [width, theme, locale] of [[1440, 'light', 'en'], [1440, 'dark', 'ru'
     const board = (await page.locator('[data-flow-board]').boundingBox())!;
     if (width === 1440) expect(board.x + board.width).toBeLessThanOrEqual(box.x + 1);
     else expect(board.x + board.width).toBeGreaterThan(box.x);
-    await panel.locator('input').first().fill('Renamed in the panel');
-    await panel.locator('textarea').first().click();
+    await panel.locator('textarea').first().fill('Renamed in the panel');
+    await panel.locator('textarea').nth(1).click();
     await expect(card).toContainText('Renamed in the panel');
     if (shots !== undefined) await page.screenshot({ path: path.join(shots, `flow-panel-${width}-${theme}-${locale}.png`) });
     await page.keyboard.press('Escape');

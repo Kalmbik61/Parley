@@ -710,7 +710,7 @@ const en = {
     },
     panel: {
       history: 'History', historyFailed: 'The history could not be read.', more: 'Show more', priority: 'Priority', none: 'None',
-      due: 'Due date', workspace: 'Workspace', executor: 'Who works on it',
+      due: 'Due date', addDescription: 'Add a description', workspace: 'Workspace', executor: 'Who works on it',
       changedElsewhere: 'Changed elsewhere while you were typing:', keepMine: 'Keep mine', takeTheirs: 'Take theirs',
       conflict: 'The task changed meanwhile. Check it and try again.', failed: 'The task could not be changed. Try again.',
       transferTo: (project: string): string => `Move to ${project}`,
@@ -1630,7 +1630,7 @@ const ru = {
     },
     panel: {
       history: 'История', historyFailed: 'Не удалось прочитать историю.', more: 'Показать ещё', priority: 'Приоритет', none: 'Нет',
-      due: 'Срок', workspace: 'Работа', executor: 'Кто делает',
+      due: 'Срок', addDescription: 'Добавьте описание', workspace: 'Работа', executor: 'Кто делает',
       changedElsewhere: 'Пока вы печатали, задачу изменили в другом месте:', keepMine: 'Оставить моё', takeTheirs: 'Взять новое',
       conflict: 'Задача тем временем изменилась. Проверьте и повторите.', failed: 'Не удалось изменить задачу. Повторите.',
       transferTo: (project: string): string => `Перенести в ${project}`,
