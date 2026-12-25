@@ -333,6 +333,8 @@ it('ни один записывающий метод задач не прохо
     'tasks.column.limit': { projectId: id, column: 'done', limit: 1, previous: null },
     'tasks.goal.create': { projectId: id, name: 'Late', result: 'Late', dueDate: '2099-01-01' },
     'tasks.goal.update': { projectId: id, goalId: 'x', version: 1, assessment: null }, 'tasks.goal.remove': { projectId: id, goalId: 'x', version: 1 },
+    'tasks.cycle.create': { projectId: id, name: 'Late', purpose: '', goalId: null, startDate: '2099-01-01', endDate: '2099-01-07' },
+    'tasks.cycle.update': { projectId: id, cycleId: 'x', version: 1, name: 'Late' }, 'tasks.cycle.remove': { projectId: id, cycleId: 'x', version: 1 },
     'tasks.item.add': { ...change, text: 'Late' }, 'tasks.item.update': { ...change, itemId: 'x', done: true },
     'tasks.item.move': { ...change, itemId: 'x', afterItemId: null }, 'tasks.item.remove': { ...change, itemId: 'x' },
     'tasks.link.add': { ...change, otherTaskId: 'x', kind: 'blocks' }, 'tasks.link.remove': { ...change, otherTaskId: 'x', kind: 'blocks' },
@@ -342,7 +344,7 @@ it('ни один записывающий метод задач не прохо
     'tasks.label.remove': { projectId: id, labelId: 'x', version: 1 }, 'tasks.labels.set': { ...change, labelIds: [] },
     'tasks.transition.check': { projectPath: project, to: 'files' }, 'tasks.transition.run': { projectId: id, checkId: 'x' },
   };
-  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.views', 'tasks.labels', 'tasks.details', 'tasks.goals'];
+  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.views', 'tasks.labels', 'tasks.details', 'tasks.goals', 'tasks.cycles'];
   const writers = Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !reads.includes(name));
   // Появился новый пишущий метод — здесь нужен его ввод.
   expect(writers.sort()).toEqual(Object.keys(params).sort());

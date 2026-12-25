@@ -4,7 +4,7 @@ import path from 'node:path';
 import {
   SharedStateError, TASK_HUMAN, TaskStoreError,
   addTaskDocument, addTaskItem, addTaskLink, createLabel, createTask, createTaskView, isTaskCommandDone, moveTaskDocument, moveTaskItem, noExtras,
-  createGoal, readGoals, removeGoal, updateGoal,
+  createCycle, createGoal, readCycles, removeCycle, updateCycle, readGoals, removeGoal, updateGoal,
   openTaskProject, readLabels, readSubmittedAt, readTask, readTaskDetails, readTaskEvents, readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject,
   readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setTaskLabels,
   transferTask, updateLabel, updateTask, updateTaskItem, updateTaskView, updateTasks, withAttachments, workDb,
@@ -233,6 +233,13 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     'tasks.goal.create': async ({ projectId, commandId, ...fields }) => createGoal(workDb(), command({ projectId, commandId }), fields),
     'tasks.goal.update': async ({ projectId, commandId, goalId, version, ...patch }) => updateGoal(workDb(), command({ projectId, commandId }), { goalId, version }, patch),
     'tasks.goal.remove': async ({ projectId, commandId, goalId, version }) => removeGoal(workDb(), command({ projectId, commandId }), { goalId, version }),
+    'tasks.cycles': async ({ projectId }) => readTransaction(workDb(), () => {
+      const { seq } = storedProject(projectId);
+      return { projectId, seq, cycles: readCycles(workDb(), projectId) };
+    }),
+    'tasks.cycle.create': async ({ projectId, commandId, ...fields }) => createCycle(workDb(), command({ projectId, commandId }), fields),
+    'tasks.cycle.update': async ({ projectId, commandId, cycleId, version, ...patch }) => updateCycle(workDb(), command({ projectId, commandId }), { cycleId, version }, patch),
+    'tasks.cycle.remove': async ({ projectId, commandId, cycleId, version }) => removeCycle(workDb(), command({ projectId, commandId }), { cycleId, version }),
     'tasks.transfer': async ({ projectId, commandId, taskId, version, toProjectId }) => card(await transferTask(workDb(), command({ projectId, commandId }),
       { taskId, version }, { projectId: toProjectId, generation: readTaskProject(workDb(), toProjectId).generation })),
   };

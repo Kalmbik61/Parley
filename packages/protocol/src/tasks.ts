@@ -126,6 +126,12 @@ export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.arr
 export const tasksChanged = z.strictObject({ projectId: id, seq });
 export const goalAssessment = z.enum(['reached', 'not-reached']);
 export const taskGoal = z.strictObject({ id, name: z.string().max(256), result: z.string().max(4096), startDate: iso, dueDate: iso, assessment: goalAssessment.nullable(), version });
+export const taskCycle = z.strictObject({
+  id, name: z.string().max(256), purpose: z.string().max(256), goalId: id.nullable(), startDate: iso, endDate: iso,
+  state: z.enum(['planned', 'active', 'closed']), startedAt: iso.nullable(), finishedAt: iso.nullable(), version,
+});
+export const taskCyclesResult = z.strictObject({ projectId: id, seq, cycles: z.array(taskCycle).max(500) });
+const cycleFields = { name: title, purpose: z.string().max(256), goalId: id.nullable(), startDate: z.iso.date(), endDate: z.iso.date() };
 /** Все цели проекта: так отвечают и чтение, и каждая правка. */
 export const taskGoalsResult = z.strictObject({ projectId: id, seq, goals: z.array(taskGoal).max(500) });
 
@@ -241,6 +247,14 @@ export const taskMethodSchemas = {
     assessment: goalAssessment.nullable().optional(),
   }).refine(value => [value.name, value.result, value.dueDate, value.assessment].some(field => field !== undefined)),
   'tasks.goal.remove': z.strictObject({ ...command, goalId: id, version }),
+  'tasks.cycles': z.strictObject({ projectId: id }),
+  'tasks.cycle.create': z.strictObject({ ...command, ...cycleFields }),
+  /** У идущего принимаются только `name` и `purpose`, у завершённого — ничего. */
+  'tasks.cycle.update': z.strictObject({
+    ...command, cycleId: id, version, name: cycleFields.name.optional(), purpose: cycleFields.purpose.optional(), goalId: cycleFields.goalId.optional(),
+    startDate: cycleFields.startDate.optional(), endDate: cycleFields.endDate.optional(),
+  }).refine(value => [value.name, value.purpose, value.goalId, value.startDate, value.endDate].some(field => field !== undefined)),
+  'tasks.cycle.remove': z.strictObject({ ...command, cycleId: id, version }),
 };
 export type TaskMethodName = keyof typeof taskMethodSchemas;
 export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
@@ -281,6 +295,10 @@ export interface TaskMethodResults {
   'tasks.goal.create': z.infer<typeof taskGoalsResult>;
   'tasks.goal.update': z.infer<typeof taskGoalsResult>;
   'tasks.goal.remove': z.infer<typeof taskGoalsResult>;
+  'tasks.cycles': z.infer<typeof taskCyclesResult>;
+  'tasks.cycle.create': z.infer<typeof taskCyclesResult>;
+  'tasks.cycle.update': z.infer<typeof taskCyclesResult>;
+  'tasks.cycle.remove': z.infer<typeof taskCyclesResult>;
   /** Задача в целевом проекте. */
   'tasks.transfer': z.infer<typeof taskGetResult>;
 }

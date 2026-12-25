@@ -1270,6 +1270,8 @@ export { addTaskDocument, addTaskItem, addTaskLink, moveTaskDocument, removeTask
 export type { TaskLabelResult } from './work/task-extras.js';
 export { createGoal, projectZone, readGoals, removeGoal, updateGoal } from './work/task-goals.js';
 export type { Goal, GoalAssessment, GoalPatch, GoalResult } from './work/task-goals.js';
+export { createCycle, readCycles, removeCycle, updateCycle } from './work/task-cycles.js';
+export type { Cycle, CycleFields, CyclePatch, CycleResult, CycleState } from './work/task-cycles.js';
 export type { NewTaskParts, TaskBulkMove, TaskBulkResult, TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
 export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';
 export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';
