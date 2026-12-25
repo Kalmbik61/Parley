@@ -35,7 +35,7 @@ const MATRIX: Record<string, Row> = {
 };
 const REASONS = {
   prompt: ['flowRunnerPrompt', { slot: '{prompt}' }], mcp: ['flowRunnerMcp', { slot: '{mcpConfig}' }], model: ['flowRunnerModel', {}],
-  mode: ['flowRunnerMode', {}], settings: ['flowRunnerSettings', {}],
+  'model-name': ['flowRunnerModelName', {}], mode: ['flowRunnerMode', {}], settings: ['flowRunnerSettings', {}],
 } as const;
 
 const own = (badge: string, args: string[], extra: object = { mcpConfig: 'json-file' }): object => ({ badge, command: 'made-up', args, resumeArgs: args, ...extra });
@@ -106,6 +106,18 @@ it('каждая запись реестра на каждом этапе в о�
     }
   }
 }, 60_000);
+
+it('имя модели, с которым запуск падает, названо до старта', async () => {
+  const ready = createFlowReady({ ready: async () => null, limits: () => null, trust: async () => null });
+  for (const [id, entry] of Object.entries(await loadProviders())) {
+    for (const model of ['opus', 'two words']) {
+      const problem = await ready(project, { provider: id, model, permissionMode: 'ask' });
+      const refused = model === 'two words' || id === 'opencode';
+      const text = hostText('flowRunnerModelName', { provider: entry.label, model }).english;
+      if (MATRIX[id]![2] === 'starts') expect(problem, `${id} ${model}`).toEqual(refused ? { reason: 'setup', text: expect.objectContaining({ english: text }) as unknown } : null);
+    }
+  }
+});
 
 describe('Flow не знает имён вендоров', () => {
   /** Адаптер режима разрешений (7.3б): он и есть то место в Flow, где вендоры различаются. */

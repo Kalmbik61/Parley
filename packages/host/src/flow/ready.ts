@@ -17,10 +17,11 @@ export interface FlowReadyDeps {
   trust?: (entry: ProviderEntry, projectPath: string) => Promise<HostText | null>;
 }
 
-const RUNNER_TEXT: Record<FlowRunnerProblem, (provider: string) => HostText> = {
+const RUNNER_TEXT: Record<FlowRunnerProblem, (provider: string, model: string) => HostText> = {
   prompt: (provider) => hostText('flowRunnerPrompt', { provider, slot: '{prompt}' }),
   mcp: (provider) => hostText('flowRunnerMcp', { provider, slot: '{mcpConfig}' }),
   model: (provider) => hostText('flowRunnerModel', { provider }),
+  'model-name': (provider, model) => hostText('flowRunnerModelName', { provider, model }),
   mode: (provider) => hostText('flowRunnerMode', { provider }),
   settings: (provider) => hostText('flowRunnerSettings', { provider }),
 };
@@ -32,7 +33,7 @@ export function createFlowReady({ ready, limits, trust = scheduledSessionProblem
     const entry = Object.hasOwn(registry, choice.provider) ? registry[choice.provider] : undefined;
     if (entry === undefined) return setup(hostText('agentRunProviderUnknown', { provider: choice.provider }));
     const problem = await flowLaunchProblem(entry, choice, [projectPath]);
-    if (problem !== null) return setup(RUNNER_TEXT[problem](entry.label));
+    if (problem !== null) return setup(RUNNER_TEXT[problem](entry.label, choice.model ?? ''));
     const notReady = await ready(entry);
     if (notReady !== null) return setup(notReady);
     if (await trust(entry, projectPath) !== null) return setup(hostText('flowSessionTrust', { provider: entry.label }));

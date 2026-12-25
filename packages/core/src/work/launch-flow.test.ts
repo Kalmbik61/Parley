@@ -168,7 +168,7 @@ describe('режим разрешений этапа', () => {
   it('каждая запись реестра либо запускается в обоих режимах, либо получает причину', () => {
     const problem = (entry: ProviderEntry, permissionMode: FlowPermissionMode = 'ask', model: string | null = null) => flowRunnerProblem(entry, { permissionMode, model }, 'darwin');
     const change = (runner: Partial<ProviderEntry['runner']>, base: ProviderEntry = PROVIDERS.claude): ProviderEntry => ({ ...base, runner: { ...base.runner, ...runner } });
-    for (const entry of Object.values(PROVIDERS)) for (const mode of ['ask', 'auto'] as const) expect(problem(entry, mode, 'm-1'), `${entry.id} ${mode}`).toBeNull();
+    for (const entry of Object.values(PROVIDERS)) for (const mode of ['ask', 'auto'] as const) expect(problem(entry, mode, 'vendor/m-1'), `${entry.id} ${mode}`).toBeNull();
     expect(flowRunnerProblem(PROVIDERS.grok, { permissionMode: 'ask', model: null }, 'win32')).toBe('mode');
 
     const { args = [], resumeArgs = [] } = PROVIDERS.claude.runner;

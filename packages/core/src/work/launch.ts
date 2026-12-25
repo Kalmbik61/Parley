@@ -248,6 +248,7 @@ const FLOW_REFUSALS: Record<FlowRunnerProblem, string> = {
   prompt: 'This runner cannot deliver the task: its template has no {prompt}.',
   mcp: 'This runner cannot hand in the result: it does not connect the Parley MCP server.',
   model: 'This runner does not accept a model.',
+  'model-name': 'This runner cannot start with this model name.',
   mode: 'Parley cannot confirm that this runner asks before it acts.',
   settings: 'The settings of this runner allow everything without asking.',
 };
