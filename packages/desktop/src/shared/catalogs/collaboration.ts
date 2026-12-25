@@ -689,6 +689,14 @@ const en = {
     priority: { urgent: 'Urgent', high: 'High', medium: 'Medium', low: 'Low' },
     due: (date: string): string => `Due ${date}`,
     overdue: (date: string): string => `Overdue: was due ${date}`,
+    emptyColumn: {
+      backlog: 'Ideas and tasks that nobody has started.', 'in-progress': 'Tasks that someone is working on.',
+      review: 'Results waiting for you to accept or return.', done: 'Accepted and finished tasks.',
+    },
+    add: (column: string): string => `New task in ${column}`,
+    stale: 'The list changed while it was being read. Refresh to read it again.',
+    failed: 'Tasks could not be read. Refresh to try again.',
+    loading: 'Loading tasks…',
   },
   board: {
     title: 'Board',
@@ -1538,6 +1546,14 @@ const ru = {
     priority: { urgent: 'Срочно', high: 'Высокий', medium: 'Средний', low: 'Низкий' },
     due: (date: string): string => `Срок ${date}`,
     overdue: (date: string): string => `Просрочено: срок был ${date}`,
+    emptyColumn: {
+      backlog: 'Идеи и задачи, за которые никто не взялся.', 'in-progress': 'Задачи, над которыми сейчас работают.',
+      review: 'Результаты, которые ждут приёмки или возврата.', done: 'Принятые и законченные задачи.',
+    },
+    add: (column: string): string => `Новая задача в «${column}»`,
+    stale: 'Список менялся, пока его читали. Нажмите «Обновить».',
+    failed: 'Не удалось прочитать задачи. Нажмите «Обновить».',
+    loading: 'Загрузка задач…',
   },
   board: {
     title: "Доска",

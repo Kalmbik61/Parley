@@ -1,0 +1,91 @@
+/** Колонки доски Flow (этап 6, 6.2г): видимая часть, перерисовка, фокус, пустые колонки, правило, «+». */
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { S } from '../../shared/strings.js';
+import { useWorksStore } from '../store/works.js';
+import { useDispatchStore } from '../board/dispatch-store.js';
+import { FLOW_PROJECT, makeFlowFixture, makeTask } from '../../../test/fixtures/flow-tasks.js';
+import { FlowBoard, type FlowBoardProps } from './FlowBoard.js';
+import { mergeTasks, type FlowTask } from './task-model.js';
+
+const renders = vi.hoisted(() => [] as string[]);
+vi.mock('./task-activity.js', async importOriginal => {
+  const real = await importOriginal<typeof import('./task-activity.js')>();
+  return { taskCard: (task: FlowTask, path: string) => { renders.push(task.id); return real.taskCard(task, path); } };
+});
+
+const bridge = { call: vi.fn(async (): Promise<unknown> => []), on: vi.fn(() => () => {}) };
+const fixture = makeFlowFixture(500);
+
+// jsdom не считает размеры: список колонки высотой 600, строка — 100.
+beforeAll(() => {
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true,
+    get(this: HTMLElement) { return this.dataset['flowScroll'] === undefined ? 100 : 600; } });
+  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 264 });
+});
+beforeEach(() => {
+  useWorksStore.setState({ entries: fixture.entries });
+  useDispatchStore.setState({ supported: true, rows: new Map([[FLOW_PROJECT, fixture.rows]]) });
+  renders.length = 0;
+});
+afterEach(cleanup);
+
+const board = (patch: Partial<FlowBoardProps> = {}): JSX.Element => (
+  <FlowBoard bridge={bridge as never} projectPath={FLOW_PROJECT} tasks={fixture.tasks} status="ready" today="2026-12-25"
+    onRefresh={() => {}} {...patch} />
+);
+const cards = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('article[data-task]')];
+
+describe('FlowBoard', () => {
+  it('на 500 задачах в разметке меньше 100 карточек, счётчики колонок — полные', () => {
+    render(board());
+    expect(cards().length).toBeGreaterThan(8);
+    expect(cards().length).toBeLessThan(100);
+    const counts = [...document.querySelectorAll('[data-flow-count]')].map(node => Number(node.textContent));
+    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(500);
+  });
+
+  it('обновление одной задачи перерисовывает одну карточку', () => {
+    const view = render(board());
+    renders.length = 0;
+    const changed = fixture.tasks.map((task, i) => (i === 0 ? { ...task, title: 'Renamed', version: 2 } : { ...task }));
+    view.rerender(board({ tasks: mergeTasks(fixture.tasks, changed) }));
+    expect(screen.getByText('Renamed')).toBeTruthy();
+    expect([...new Set(renders)]).toEqual([fixture.tasks[0]!.id]);
+  });
+
+  it('карточка с фокусом переживает обновление, унёсшее её за край', () => {
+    const tasks = Array.from({ length: 40 }, (_, i) => makeTask(i + 1));
+    const actions = { onOpen: vi.fn() };
+    const view = render(board({ tasks, actions }));
+    const title = screen.getByText('Fixture task 1');
+    act(() => { title.focus(); });
+    view.rerender(board({ tasks: tasks.map((task, i) => (i === 0 ? { ...task, position: 1_000_000 } : task)), actions }));
+    expect(document.activeElement?.textContent).toBe('Fixture task 1');
+  });
+
+  it('пустая колонка объясняет себя; правило, предложения и «+» — только когда их дали', () => {
+    const open = vi.fn();
+    const onAdd = vi.fn();
+    render(board({ tasks: [] }));
+    expect(screen.getByText(S.flow.emptyColumn.review)).toBeTruthy();
+    expect(screen.queryByLabelText(S.flow.add(S.board.columns.backlog))).toBeNull();
+    cleanup();
+    render(board({ onAdd, suggestions: <div>Suggested strip</div>,
+      rules: { review: [{ key: 'p', project: 'shop', agent: 'Reviewer', open }] } }));
+    fireEvent.click(screen.getByLabelText(S.flow.add(S.board.columns.review)));
+    expect(onAdd).toHaveBeenCalledWith('review');
+    fireEvent.click(screen.getByText(S.board.ruleStartsHere('Reviewer')));
+    expect(open).toHaveBeenCalled();
+    expect(screen.getByLabelText(S.board.columnActions(S.board.columns.review))).toBeTruthy();
+    expect(screen.getByText('Suggested strip')).toBeTruthy();
+  });
+
+  it('устаревший список оставляет данные и предлагает Refresh', () => {
+    const onRefresh = vi.fn();
+    render(board({ status: 'stale', onRefresh }));
+    expect(cards().length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByText(S.board.refresh));
+    expect(onRefresh).toHaveBeenCalled();
+  });
+});

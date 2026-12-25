@@ -103,7 +103,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const showTarget = inWork && (target !== null || task.taken !== undefined) && !(gone && ownSessionEnded);
   return (
     <article ref={node as unknown as React.RefObject<HTMLElement>} data-task={task.number} aria-label={`${task.number} ${task.title}`}
-      className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm"
+      className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm data-[attention]:border-primary/30 data-[attention]:bg-primary/10"
       data-attention={alive?.state === 'needs-you' || targetLost || returnFailed !== null || state === 'review' ? '' : undefined}>
       <div className="flex min-h-6 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">{task.number}</span>

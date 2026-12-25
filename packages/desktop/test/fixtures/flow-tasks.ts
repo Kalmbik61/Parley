@@ -28,12 +28,12 @@ export const makeDispatch = (task: FlowTask, patch: Partial<DispatchView> = {}):
   attempts: 1, label: 'Executor', runRef: 'w-01/s-01', lastSeenAt: null, doneAt: null, createdAt: AT, updatedAt: AT, ...patch,
 });
 
-const WORKING = { name: 'Developer', color: 'blue', mode: 'shared' } as const;
+const WORKING = { stem: 'developer', name: 'Developer', color: 'slate', mode: 'session' } as const;
 /** Состояния по кругу: по одному на карточку, пока не повторятся. */
 const STATES: readonly ((task: FlowTask) => { task: FlowTask; rows: DispatchView[] })[] = [
   task => ({ task, rows: [] }),
   task => ({ task: { ...task, priority: 'high', dueDate: '2026-12-01' }, rows: [] }),
-  task => ({ task, rows: [makeDispatch(task, { state: 'waiting', startAt: '2099-01-01T00:00:00.000Z', attempts: 0, runRef: null })] }),
+  task => ({ task, rows: [makeDispatch(task, { state: 'waiting', startAt: new Date(Date.now() + 90_000).toISOString(), attempts: 0, runRef: null })] }),
   task => ({ task, rows: [makeDispatch(task, { state: 'failed', reason: 'start-failed', detail: 'Model not found', runRef: null })] }),
   task => ({ task: { ...task, priority: 'medium' }, rows: [makeDispatch(task, { state: 'failed', reason: 'attempts-used', attempts: 3 })] }),
   task => ({ task: { ...task, column: 'in-progress', taken: 'w-01/s-01' }, rows: [makeDispatch(task, { agent: WORKING })] }),

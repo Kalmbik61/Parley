@@ -14,7 +14,7 @@ const bridge = { call: vi.fn(async (): Promise<unknown> => []), on: vi.fn(() => 
 const TODAY = '2026-12-25';
 const actions = { onAccept: vi.fn(), onReturn: vi.fn(), onBackToBacklog: vi.fn(), onToReview: vi.fn(), onMarkDone: vi.fn(), onStartRule: vi.fn() } satisfies TaskCardActions;
 const run = (task: FlowTask, patch: Partial<DispatchView> = {}): DispatchView => makeDispatch(task, patch);
-const own = { name: 'Developer', color: 'blue', mode: 'own' } as const;
+const own = { stem: 'developer', name: 'Developer', color: 'slate', mode: 'own' } as const;
 
 function show(task: FlowTask, rows: DispatchView[] = [], extra: { rule?: string; actions?: TaskCardActions } = {}) {
   useDispatchStore.setState({ supported: true, rows: new Map([[FLOW_PROJECT, rows]]) });
@@ -86,7 +86,7 @@ describe('TaskCard', () => {
 
   it('агент работает: имя, поставщик и строка состояния', () => {
     const task = makeTask(1, { column: 'in-progress', taken: 'w-01/s-01' });
-    show(task, [run(task, { agent: { name: 'Developer', color: 'blue', mode: 'shared' } })]);
+    show(task, [run(task, { agent: { stem: 'developer', name: 'Developer', color: 'slate', mode: 'session' } })]);
     expect(text()).toContain('Developer · Claude');
     expect(document.querySelector('[data-task-run="running"]')).not.toBeNull();
   });
