@@ -1,0 +1,338 @@
+/** Методы задач через настоящий сокет: два окна, прежнее окно без признака и телефон. Проект и база — во временной папке. */
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import type { Server } from 'node:net';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FLOW_TASKS_FEATURE, METHODS, taskGetResult, taskHistoryResult, taskListResult } from '@parley/protocol';
+import type { TaskMethodResults } from '@parley/protocol';
+import { addBacklogItem, addSession, closeWorkDb, createWork, moveTask, openTaskProject, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, updateMap, workDb } from '@parley/core';
+import { connectRaw, hello, waitConnected } from '../../test/helpers.js';
+import type { RawMessage, TestClient } from '../../test/helpers.js';
+import { createBacklogService } from '../backlog/backlog-service.js';
+import type { BacklogService } from '../backlog/backlog-service.js';
+import { createTasksService } from '../backlog/tasks-service.js';
+import type { TasksService } from '../backlog/tasks-service.js';
+import { createHostContext } from '../context.js';
+import type { AnyHandler } from '../context.js';
+import { hostPaths } from '../paths.js';
+import { createHostServer } from '../server.js';
+import { createBacklogHandlers } from './backlog.js';
+import { createTaskHandlers } from './tasks.js';
+
+let root: string;
+let project: string;
+let server: Server;
+let services: { tasks: TasksService; backlog: BacklogService };
+const cardChanged = vi.fn();
+/** Диспетчер без запусков: сам переход настоящий, остановка и правила колонок проверены в его тестах. */
+const dispatcher: NonNullable<Parameters<typeof createTaskHandlers>[1]> = { cardChanged,
+  moveTask: ({ projectId, commandId, generation, taskId, version, ...move }) =>
+    moveTask(workDb(), { projectId, commandId, generation, actor: 'human' }, { taskId, version }, move, { rule: false }) };
+const clients: TestClient[] = [];
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp('/private/tmp/pt-'));
+  vi.stubEnv('PARLEY_HOME', path.join(root, 'home'));
+  project = path.join(root, 'project');
+  await mkdir(project);
+  expect((await sharedProjectPaths(project)).context.projectPath).toBe(project);
+  services = { tasks: createTasksService({ pollMs: 10 }), backlog: createBacklogService({ debounceMs: 0, minIntervalMs: 0, pollMs: 10 }) };
+  const handle = createHostContext({ version: 'fixture', paths: hostPaths(root), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never,
+    onIdleChange: vi.fn(), registerShutdownHook: vi.fn(), requestShutdown: async () => {} });
+  server = createHostServer({ context: handle.context, token: 'token', helloTimeoutMs: 1000, notificationHandlers: {},
+    methodHandlers: { ...createBacklogHandlers(services.backlog), ...createTaskHandlers(services.tasks, dispatcher) } as Record<string, AnyHandler>,
+    registerClient: handle.addClient, unregisterClient: (client) => { handle.removeClient(client); services.tasks.removeClient(client.id); services.backlog.removeClient(client.id); } });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(`${root}/s`, resolve); });
+});
+afterEach(async () => {
+  clients.splice(0).forEach((client) => client.socket.destroy());
+  services.tasks.close(); services.backlog.close();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  closeWorkDb();
+  vi.unstubAllEnvs(); cardChanged.mockReset();
+  await rm(root, { recursive: true, force: true });
+});
+
+/** Окно: ответы по id, события — отдельно. */
+async function window(features: string[] = [FLOW_TASKS_FEATURE], client = 'desktop') {
+  const raw = connectRaw(`${root}/s`); clients.push(raw);
+  await waitConnected(raw.socket);
+  const greeting = (await hello(raw, 'token', { client, features })).result as { features: string[]; methods: string[] };
+  const events: RawMessage[] = [];
+  const waiting = new Map<number, (message: RawMessage) => void>();
+  void (async () => {
+    for (;;) {
+      const message = await raw.next();
+      if (message.event !== undefined) events.push(message); else waiting.get(message.id!)?.(message);
+    }
+  })();
+  let id = 100;
+  const send = (method: string, params: object): Promise<RawMessage> => new Promise((resolve) => {
+    id += 1; waiting.set(id, resolve); raw.send({ id, method, params });
+  });
+  const call = async <M extends keyof TaskMethodResults>(method: M, params: object): Promise<TaskMethodResults[M]> => {
+    const answer = await send(method, params);
+    if (answer.error) throw new Error(JSON.stringify(answer.error));
+    return answer.result as TaskMethodResults[M];
+  };
+  return { greeting, events, send, call };
+}
+async function stored(at = project): Promise<string> {
+  const { id } = await openTaskProject(workDb(), at);
+  workDb().prepare("UPDATE task_projects SET mode = 'db', generation = generation + 1 WHERE id = ?").run(id);
+  return id;
+}
+let key = 0;
+const command = (projectId: string) => ({ projectId, commandId: `c-${++key}` });
+
+describe('методы', () => {
+  it('признак и методы видит окно, но не телефон', async () => {
+    expect((await window()).greeting).toMatchObject({ features: expect.arrayContaining([FLOW_TASKS_FEATURE]), methods: expect.arrayContaining(['tasks.list']) });
+    const phone = await window([], 'remote');
+    expect(phone.greeting.features).not.toContain(FLOW_TASKS_FEATURE);
+    expect(phone.greeting.methods.filter((name) => name.startsWith('tasks.'))).toEqual([]);
+    expect((await phone.send('tasks.list', { projectPath: project })).error).toMatchObject({ code: 'unknown_method' });
+  });
+
+  it('проект в файлах отвечает кодом task-project-files, список не читается из устаревших таблиц', async () => {
+    const { send, call } = await window();
+    expect((await send('tasks.list', { projectPath: project })).error).toMatchObject({ code: 'conflict', data: { code: 'task-project-files' } });
+    const id = await stored();
+    const { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+    workDb().prepare("UPDATE task_projects SET mode = 'files' WHERE id = ?").run(id);
+    for (const [method, params] of [['tasks.get', { projectId: id, taskId: task.id }], ['tasks.create', { ...command(id), title: 'Late' }],
+      ['tasks.update', { ...command(id), taskId: task.id, version: 1, patch: { title: 'Late' } }]] as const) {
+      expect((await send(method, params)).error, method).toMatchObject({ data: { code: 'task-project-files' } });
+    }
+    // Ни пути, ни текста в ошибке нет.
+    expect(JSON.stringify((await send('tasks.list', { projectPath: project })).error)).not.toContain(root);
+  });
+
+  it('создание, правка, перенос, удаление и история; повтор ключа не создаёт второй карточки', async () => {
+    const { call, send } = await window();
+    const id = await stored();
+    const create = { ...command(id), title: 'Card', priority: 'high' };
+    const created = await call('tasks.create', create);
+    expect(taskGetResult.parse(created).task).toMatchObject({ number: 'b-001', author: null, priority: 'high', column: 'backlog', submittedAt: null });
+    expect(await call('tasks.create', create)).toEqual(created);
+    const { task } = await call('tasks.update', { ...command(id), taskId: created.task.id, version: 1, patch: { description: 'Text' } });
+    expect(cardChanged.mock.calls).toEqual([[project, 'b-001']]);
+    expect((await send('tasks.update', { ...command(id), taskId: task.id, version: 1, patch: { title: 'Stale' } })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict' } });
+    expect(await call('tasks.get', { projectId: id, taskId: task.id })).toMatchObject({ task });
+
+    const other = path.join(root, 'other');
+    await mkdir(other);
+    const { id: otherId } = await openTaskProject(workDb(), other);
+    const transfer = { ...command(id), taskId: task.id, version: 2, toProjectId: otherId };
+    expect((await send('tasks.transfer', transfer)).error).toMatchObject({ data: { code: 'task-project-files' } });
+    expect((await call('tasks.get', { projectId: id, taskId: task.id })).task).toEqual(task);
+    await stored(other);
+    const moved = await call('tasks.transfer', transfer);
+    expect(moved).toMatchObject({ projectId: otherId, task: { title: 'Card', description: 'Text' } });
+    await call('tasks.remove', { ...command(otherId), taskId: moved.task.id, version: moved.task.version });
+    expect((await send('tasks.get', { projectId: otherId, taskId: moved.task.id })).error).toMatchObject({ code: 'not_found', data: { code: 'task-not-found' } });
+    const history = await call('tasks.history', { projectId: id, taskId: task.id });
+    expect(taskHistoryResult.parse(history).events.map((row) => row.kind)).toEqual(['created', 'updated', 'removed']);
+    expect((await call('tasks.history', { projectId: id, after: 1 })).events[0]).toMatchObject({ seq: 2 });
+  });
+
+  it('перенос: карточка отдаёт, из чего считаются последствия; неподтверждённые и устаревшие отклонены, повтор ключа — прежний ответ', async () => {
+    const { call, send } = await window();
+    const id = await stored();
+    const { work } = await createWork(project, { title: 'Work' });
+    await updateMap(project, work.id, (map) => { addSession(map, { provider: 'claude', label: 'Agent', task: '' }); });
+    const { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+    expect(task.execution).toEqual({ owner: null, submitted: false, unaccepted: false, analysis: false });
+    await takeTask(workDb(), { ...command(id), actor: 'human', generation: 1 }, task.id, { projectPath: project, workId: work.id, sessionId: 's-01' });
+    const list = taskListResult.parse(await call('tasks.list', { projectPath: project }));
+    const card = list.tasks[0]!;
+    expect(card).toMatchObject({ column: 'in-progress', execution: { owner: { ref: `${work.id}/s-01`, exclusive: false }, submitted: false, unaccepted: true, analysis: false } });
+    expect((await call('tasks.get', { projectId: id, taskId: task.id })).task).toEqual(card);
+    const move = { projectId: id, taskId: task.id, version: card.version, toColumn: 'backlog', orderVersion: list.orderVersions.backlog };
+    const refused = { code: 'conflict', data: { code: 'task-conflict' } };
+    // Снять исполнителя без подтверждения нельзя; лишнее подтверждение — тоже расхождение.
+    const requires = ['confirm', 'withdraw'];
+    for (const extra of [{}, { requires: ['confirm'] }, { requires: ['confirm', 'stop-run'] }, { requires, version: 1 }, { requires, orderVersion: move.orderVersion + 1 }]) {
+      expect((await send('tasks.move', { ...move, ...command(id), ...extra })).error, JSON.stringify(extra)).toMatchObject(refused);
+    }
+    expect((await call('tasks.get', { projectId: id, taskId: task.id })).task).toEqual(card);
+    const confirmed = { ...move, ...command(id), requires };
+    const moved = await call('tasks.move', confirmed);
+    expect(taskGetResult.parse(moved).task).toMatchObject({ column: 'backlog', execution: { owner: null } });
+    expect(await call('tasks.move', confirmed)).toEqual(moved);
+    expect(readTaskByNumber(workDb(), id, 'b-001')!.version).toBe(moved.task.version);
+  });
+
+  it('страницы списка читаются на одной позиции журнала; изменение между ними требует нового чтения', async () => {
+    const { call, send } = await window();
+    const id = await stored();
+    // Страница ограничена и размером: 40 описаний по 64 КиБ не влезают в одну.
+    for (let index = 0; index < 40; index++) await call('tasks.create', { ...command(id), title: `T${index}`, description: 'x'.repeat(65_536) });
+    const read = async () => {
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      let pages = 0;
+      do {
+        const answer: TaskMethodResults['tasks.list'] = await call('tasks.list', { projectPath: project, ...(cursor === null ? {} : { cursor }) });
+        taskListResult.parse(answer);
+        seen.push(...answer.tasks.map((task) => task.number)); cursor = answer.nextCursor; pages += 1;
+      } while (cursor !== null);
+      return { seen, pages };
+    };
+    const full = await read();
+    expect(new Set(full.seen).size).toBe(40);
+    expect(full.pages).toBe(2);
+    const { nextCursor: cursor } = await call('tasks.list', { projectPath: project });
+    await call('tasks.create', { ...command(id), title: 'Between pages' });
+    expect((await send('tasks.list', { projectPath: project, cursor })).error).toMatchObject({ code: 'conflict', data: { code: 'task-cursor-stale' } });
+    expect((await send('tasks.list', { projectPath: project, cursor: 'garbage' })).error).toMatchObject({ code: 'bad_request', data: { code: 'task-invalid' } });
+    const events = [];
+    let after: number | null = 0;
+    do { const answer: TaskMethodResults['tasks.history'] = await call('tasks.history', { projectId: id, after }); events.push(...answer.events); after = answer.nextAfter; } while (after !== null);
+    expect(events.map((row) => row.seq)).toEqual(Array.from({ length: 41 }, (_, index) => index + 1));
+  }, 20_000);
+});
+
+it('ни один записывающий метод задач не проходит без признака или без запроса; новый метод закрыт сразу', async () => {
+  const id = await stored();
+  const { call } = await window();
+  const { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const otherId = await stored(other);
+  const before = await call('tasks.list', { projectPath: project });
+  const change = { projectId: id, taskId: task.id, version: 1 };
+  const params: Record<string, object> = {
+    'tasks.create': { projectId: id, title: 'Late' }, 'tasks.update': { ...change, patch: { title: 'Late' } }, 'tasks.remove': change,
+    'tasks.transfer': { ...change, toProjectId: otherId }, 'tasks.move': { ...change, toColumn: 'done', orderVersion: 0 },
+  };
+  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe'];
+  const writers = Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !reads.includes(name));
+  // Появился новый пишущий метод — здесь нужен его ввод.
+  expect(writers.sort()).toEqual(Object.keys(params).sort());
+  const old = await window([]);
+  const handlers = createTaskHandlers(services.tasks, dispatcher) as unknown as Record<string, (params: object, request?: unknown) => Promise<unknown>>;
+  const denied = { code: 'bad_request', data: { code: 'task-forbidden' } };
+  for (const name of writers) {
+    const input = { ...params[name], commandId: `denied-${name}` };
+    expect((await old.send(name, input)).error, name).toMatchObject(denied);
+    await expect(handlers[name]!(input), name).rejects.toMatchObject(denied);
+    await expect(handlers[name]!(input, { client: { features: new Set() } }), name).rejects.toMatchObject(denied);
+  }
+  expect(await call('tasks.list', { projectPath: project })).toEqual(before);
+  expect((await call('tasks.list', { projectPath: other })).tasks).toEqual([]);
+  expect((await old.call('tasks.list', { projectPath: project })).tasks).toHaveLength(1);
+});
+
+describe('подписки', () => {
+  it('два окна видят одно изменение, запись другого соединения тоже; отписка и уход окна снимают подписку', async () => {
+    const [one, two] = [await window(), await window()];
+    const id = await stored();
+    for (const client of [one, two]) await client.call('tasks.subscribe', { projectId: id });
+    // Позиция на момент подписки: изменение между чтением списка и подпиской не потеряется.
+    expect(one.events).toEqual([{ event: 'tasks.changed', data: { projectId: id, seq: 0 } }]);
+    const { seq } = await one.call('tasks.create', { ...command(id), title: 'Card' });
+    for (const client of [one, two]) await vi.waitFor(() => expect(client.events.at(-1)).toEqual({ event: 'tasks.changed', data: { projectId: id, seq } }));
+
+    await two.call('tasks.unsubscribe', { projectId: id });
+    const count = two.events.length;
+    // Мимо методов: так пишут диспетчер и другие процессы. Возврат в файлы события журнала не даёт, но поколение растёт.
+    workDb().prepare("UPDATE task_projects SET mode = 'files', generation = generation + 1 WHERE id = ?").run(id);
+    await vi.waitFor(() => expect(one.events).toHaveLength(3));
+    expect(two.events).toHaveLength(count);
+    expect((await one.send('tasks.subscribe', { projectId: 'unknown' })).error).toMatchObject({ data: { code: 'task-not-found' } });
+  });
+
+  it('прежняя подписка backlog.changed узнаёт об изменениях базы, в том числе о предложениях', async () => {
+    const old = await window([]);
+    const id = await stored();
+    expect((await old.send('backlog.subscribe', { projectPath: project })).error).toBeUndefined();
+    const { call } = await window();
+    await call('tasks.create', { ...command(id), title: 'Card' });
+    await vi.waitFor(() => expect(old.events).toHaveLength(1));
+    workDb().prepare(`INSERT INTO task_suggestions (project_id, id, kind, title, details, why, work_id, session_id, created_at, status)
+      VALUES (?, 'sg-01', 'idea', 'Idea', '', 'Why', 'w-1', 's-1', '2026-12-25T10:00:00.000Z', 'pending')`).run(id);
+    await vi.waitFor(() => expect(old.events).toHaveLength(2));
+    expect(old.events[1]).toEqual({ event: 'backlog.changed', data: { projectPath: project } });
+  });
+});
+
+describe('прежние методы для проекта в базе', () => {
+  async function converted() {
+    const { work } = await createWork(project, { title: 'Work' });
+    await updateMap(project, work.id, (map) => { addSession(map, { provider: 'claude', label: 'Agent', task: '' }); });
+    await addBacklogItem(project, { title: 'In the file' });
+    await suggestBacklog(project, { kind: 'idea', title: 'Waiting', why: 'Why', workId: work.id, sessionId: 's-01' });
+    const id = await stored();
+    workDb().prepare('UPDATE task_projects SET task_seq = 1, suggestion_seq = 2 WHERE id = ?').run(id);
+    for (const suggestion of ['sg-01', 'sg-02']) workDb().prepare(`INSERT INTO task_suggestions (project_id, id, kind, title, details, why, work_id, session_id, created_at, status)
+      VALUES (?, ?, 'idea', ?, '', 'Why', ?, 's-01', '2026-12-25T10:00:00.000Z', 'pending')`).run(id, suggestion, `Idea ${suggestion}`, work.id);
+    const files = () => Promise.all(['backlog.md', 'board.json', 'backlog-suggestions.json', 'preferences.json'].map((name) => readFile(path.join(project, '.parley', name), 'utf8').catch(() => null)));
+    return { id, files, target: { projectPath: project, workId: work.id, sessionId: 's-01' } };
+  }
+
+  it('прежнее окно читает, но ни одно его изменение не доходит ни до файлов, ни до базы', async () => {
+    const { id, files, target } = await converted();
+    const { call } = await window();
+    const { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+    const { send } = await window([]);
+    const snapshot = (await send('backlog.get', { projectPath: project })).result as { version: string; items: { id: string }[] };
+    expect(snapshot.items.map((item) => item.id)).toEqual([task.number]);
+    const before = [await files(), await call('tasks.list', { projectPath: project })];
+    const at = { projectPath: project, id: task.number, version: snapshot.version };
+    const other = path.join(root, 'other');
+    await mkdir(other);
+    for (const [method, params] of [
+      ['backlog.add', { projectPath: project, title: 'Late' }], ['backlog.update', { ...at, patch: { checked: true } }], ['backlog.remove', at],
+      ['backlog.move', { ...at, to: 'review' }], ['backlog.prepareTake', at], ['backlog.take', { ...at, target, commandId: 'c-take' }],
+      ['backlog.transfer', { ...at, toProjectPath: other }], ['backlog.suggestions.accept', { projectPath: project, id: 'sg-01' }],
+      ['backlog.suggestions.dismiss', { projectPath: project, id: 'sg-01' }], ['backlog.preferences.set', { projectPath: project, rule: 'everything' }],
+      ['backlog.file.set', { projectPath: project, file: 'todos' }],
+    ] as const) {
+      expect((await send(method, params)).error, method).toMatchObject({ code: 'conflict', data: { code: 'backlog-moved' } });
+    }
+    expect([await files(), await call('tasks.list', { projectPath: project })]).toEqual(before);
+    // И в обратную сторону: карточка проекта в файлах не уходит в файлы переведённого.
+    await addBacklogItem(other, { title: 'Stays' });
+    const from = (await send('backlog.get', { projectPath: other })).result as { version: string };
+    expect((await send('backlog.transfer', { projectPath: other, id: 'b-001', version: from.version, toProjectPath: project })).error).toMatchObject({ data: { code: 'backlog-moved' } });
+    expect(await files()).toEqual(before[0]);
+    expect(((await send('backlog.get', { projectPath: other })).result as { items: unknown[] }).items).toHaveLength(1);
+  });
+
+  it('новое окно берёт карточку и решает предложения через базу, повтор с тем же ключом тих', async () => {
+    const { id, files, target } = await converted();
+    const { call, send } = await window();
+    const { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+    const before = await files();
+    const { result } = await send('backlog.prepareTake', { projectPath: project, id: task.number, version: 'any' });
+    expect(result).toMatchObject({ id: task.number });
+    const take = { projectPath: project, id: task.number, version: (result as { snapshot: { version: string } }).snapshot.version, target, commandId: 'c-take' };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await send('backlog.take', take)).result).toMatchObject({ items: [{ id: task.number, state: 'in-progress', taken: `${target.workId}/s-01` }] });
+    }
+    await updateMap(project, target.workId, (map) => { addSession(map, { provider: 'claude', label: 'Second', task: '' }); });
+    expect((await send('backlog.take', { ...take, target: { ...target, sessionId: 's-02' }, commandId: 'c-other' })).error)
+      .toMatchObject({ code: 'conflict', data: { code: 'backlog-conflict', owner: `${target.workId}/s-01` } });
+
+    expect((await send('backlog.suggestions.accept', { projectPath: project, id: 'sg-01', title: 'Accepted' })).result).toMatchObject({ suggestions: [{ id: 'sg-02' }] });
+    for (let attempt = 0; attempt < 2; attempt++) expect((await send('backlog.suggestions.dismiss', { projectPath: project, id: 'sg-02' })).result).toMatchObject({ suggestions: [] });
+    expect((await send('backlog.suggestions.dismiss', { projectPath: project, id: 'sg-01' })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict' } });
+    expect((await call('tasks.list', { projectPath: project })).tasks.map((row) => row.title).sort()).toEqual(['Accepted', 'Card']);
+    expect(await files()).toEqual(before);
+  });
+
+  it('правило предложений меняется и у проекта в базе: прочие настройки и файлы карточек прежние, подписка узнаёт', async () => {
+    const { files } = await converted();
+    await writeFile(path.join(project, '.parley', 'preferences.json'), '{"version":1,"backlogFile":"state","note":"kept"}');
+    const [backlog, board, suggestions] = await files();
+    const { send, events } = await window();
+    await send('backlog.subscribe', { projectPath: project });
+    expect((await send('backlog.preferences.set', { projectPath: project, rule: 'everything' })).result).toMatchObject({ rule: 'everything' });
+    expect(JSON.parse((await files())[3]!)).toEqual({ version: 1, backlogFile: 'state', note: 'kept', backlogRule: 'everything' });
+    expect((await files()).slice(0, 3)).toEqual([backlog, board, suggestions]);
+    await vi.waitFor(() => expect(events.map((row) => row.event)).toContain('backlog.changed'));
+    // Выбор файла остаётся закрыт.
+    expect((await send('backlog.file.set', { projectPath: project, file: 'todos' })).error).toMatchObject({ data: { code: 'backlog-moved' } });
+  });
+});

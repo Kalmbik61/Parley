@@ -113,16 +113,20 @@ describe('карточки', () => {
     const last = await add(id, 'Last');
     await writeLocked(workDb(), () => deleteTask(workDb(), last));
 
-    expect((await add(id, 'Next')).number).toBe('b-003');
+    expect((await add(id, 'Next', 2048)).number).toBe('b-003');
     expect(workDb().prepare('SELECT number FROM task_numbers ORDER BY number').all().map((row) => row['number'])).toEqual(['b-001', 'b-002', 'b-003']);
     expect(readTaskList(workDb(), id)).toMatchObject({ tasks: [{ number: 'b-001' }, { number: 'b-003' }], orderVersions: { backlog: 3, done: 0 } });
   });
 
-  it('карточку нельзя записать под номером или ID другого проекта', async () => {
+  it('карточку нельзя записать под номером или ID другого проекта и под чужим номером своего', async () => {
     const one = await openTaskProject(workDb(), folder('one'));
     const two = await openTaskProject(workDb(), folder('two'));
     const task = await add(one.id, 'Mine');
     await expect(writeLocked(workDb(), () => saveTask(workDb(), { ...task, projectId: two.id }))).rejects.toThrow('FOREIGN KEY');
+    // Номер удалённой карточки того же проекта занят её ID.
+    const removed = await add(one.id, 'Removed');
+    await writeLocked(workDb(), () => deleteTask(workDb(), removed));
+    await expect(writeLocked(workDb(), () => saveTask(workDb(), { ...task, number: removed.number }))).rejects.toThrow('FOREIGN KEY');
     expect(readTask(workDb(), one.id, task.id)).toEqual(task);
   });
 });

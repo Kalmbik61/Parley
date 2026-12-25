@@ -1,10 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { addBacklogItem, addSession, boardMove, createWork, readBacklog, readBoardItems, transitionSession, updateMap } from '@parley/core';
+import {
+  addBacklogItem, addSession, boardMove, createTask, createWork, openTaskProject, readBacklog, readBoardItems, readOpenRun, readTaskList, releaseTask, transitionSession, updateMap, workDb,
+} from '@parley/core';
 import { returnTakenCard, takeCard } from './take-card.js';
 
 const run = promisify(execFile);
@@ -91,5 +94,77 @@ describe('returnTakenCard', () => {
     expect((await readBacklog(root)).items[0]!.checked).toBe(true);
 
     await expect(returnTakenCard({ projectPath: root, id: 'b-999', taken: `${workId}/s-02` })).resolves.toBe(true);
+  });
+});
+
+describe('карточка проекта, переведённого в базу', () => {
+  async function stored(project = root): Promise<{ id: string; taskId: string }> {
+    const { id: projectId } = await openTaskProject(workDb(), project);
+    workDb().prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(projectId);
+    const { task } = await createTask(workDb(), { projectId, commandId: `create-${projectId}`, actor: 'human', generation: 1 }, { title: 'Card' });
+    return { id: task.number, taskId: task.id };
+  }
+  const column = async (project = root) => readTaskList(workDb(), (await openTaskProject(workDb(), project)).id).tasks[0]!.column;
+
+  it('два взятия: одно назначение, повтор своего тих, файл бэклога не появляется', async () => {
+    const workId = await workWithSession(root, 'active');
+    await updateMap(root, workId, map => { addSession(map, { provider: 'claude', label: 'Other', task: '' }); });
+    const { id, taskId } = await stored();
+    const take = (sessionId: string) => takeCard({ projectPath: root, id, target: { projectPath: root, workId, sessionId }, commandId: randomUUID() });
+    const results = await Promise.allSettled([take('s-01'), take('s-02')]);
+    expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const run = readOpenRun(workDb(), taskId)!;
+    expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'conflict', data: { code: 'backlog-conflict', owner: run.owner } } });
+    await expect(take(run.owner!.split('/')[1]!)).resolves.toEqual([]);
+    expect(readOpenRun(workDb(), taskId)).toEqual(run);
+    expect(run.initiator).toBe('system');
+    expect(await column()).toBe('in-progress');
+    expect((await readBacklog(root)).items).toEqual([]);
+  });
+
+  it('повтор того же взятия после возврата карточку не занимает, новое намерение — занимает; закрытая сессия и взятие без ключа — отказ', async () => {
+    const workId = await workWithSession(root, 'active');
+    const { id, taskId } = await stored();
+    const input = { projectPath: root, id, target: { projectPath: root, workId, sessionId: 's-01' } };
+    await expect(takeCard(input)).rejects.toMatchObject({ code: 'bad_request' });
+    await takeCard({ ...input, commandId: 'first' });
+    const run = readOpenRun(workDb(), taskId)!;
+    const command = { projectId: (await openTaskProject(workDb(), root)).id, commandId: 'return', actor: 'human', generation: 1 };
+    await releaseTask(workDb(), command, run);
+    await takeCard({ ...input, commandId: 'first' });
+    expect(readOpenRun(workDb(), taskId)).toBeNull();
+    expect(await column()).toBe('backlog');
+
+    await takeCard({ ...input, commandId: 'second' });
+    expect(readOpenRun(workDb(), taskId)).toMatchObject({ owner: run.owner, generation: 2 });
+    await updateMap(root, workId, map => { map.sessions[0]!.lifecycle = 'closed'; });
+    await expect(takeCard({ ...input, commandId: 'third' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('возврат по одному владельцу — отказ: назначение на месте', async () => {
+    const workId = await workWithSession(root, 'active');
+    const { id, taskId } = await stored();
+    await takeCard({ projectPath: root, id, target: { projectPath: root, workId, sessionId: 's-01' }, commandId: 'take' });
+    const run = readOpenRun(workDb(), taskId);
+    await expect(returnTakenCard({ projectPath: root, id, taken: `${workId}/s-01` })).rejects.toMatchObject({ code: 'backlog-conflict' });
+    expect(readOpenRun(workDb(), taskId)).toEqual(run);
+  });
+
+  it('работа другого проекта и место из снимка файла — отказ; связанная копия берёт и запоминается как место работы', async () => {
+    const main = path.join(root, 'main'), tree = path.join(root, 'tree'), other = path.join(root, 'other'); await mkdir(main); await mkdir(other);
+    await run('git', ['init', '-b', 'main', main]);
+    await run('git', ['-C', main, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'fixture']);
+    await run('git', ['-C', main, 'worktree', 'add', '-b', 'tree', tree]);
+    const { id, taskId } = await stored(main);
+    const foreign = await workWithSession(other, 'active');
+    await expect(takeCard({ projectPath: main, id, target: { projectPath: other, workId: foreign, sessionId: 's-01' } })).rejects.toMatchObject({ code: 'bad_request' });
+    const workId = await workWithSession(tree, 'active');
+    const target = { projectPath: tree, workId, sessionId: 's-01' };
+    await expect(takeCard({ projectPath: main, index: 0, version: 'v', target })).rejects.toMatchObject({ code: 'backlog-conflict' });
+    await expect(takeCard({ projectPath: main, id, version: 'v', target })).rejects.toMatchObject({ code: 'backlog-conflict' });
+    await expect(takeCard({ projectPath: main, id: 'b-999', target, commandId: 'take' })).rejects.toMatchObject({ code: 'not_found' });
+    expect(readOpenRun(workDb(), taskId)).toBeNull();
+    await takeCard({ projectPath: main, id, target, actor: 'human', commandId: 'take' });
+    expect(readOpenRun(workDb(), taskId)).toMatchObject({ owner: `${workId}/s-01`, workProjectPath: tree, initiator: 'human' });
   });
 });

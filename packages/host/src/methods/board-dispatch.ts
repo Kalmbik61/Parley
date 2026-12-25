@@ -1,12 +1,14 @@
 import path from 'node:path';
-import { BOARD_ATTEMPTS_MAX, sharedProjectPaths } from '@parley/core';
+import { BOARD_ATTEMPTS_MAX, SharedStateError, dbTaskProject, sharedProjectPaths, workDb } from '@parley/core';
 import type { DispatchReason, DispatchRow } from '@parley/core';
 import type { AppLocale } from '@parley/core/i18n';
 import { dispatchView } from '@parley/protocol';
 import type { BoardDispatchMethodName, DispatchView } from '@parley/protocol';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import { requestLocale, type AnyHandler, type Handler, type RequestInfo } from '../context.js';
+import { CARD_READS, storedCardNumber, storedProject, writesTasks } from '../backlog/task-access.js';
 import { knownMap } from '../backlog/take-card.js';
+import { safeError } from './backlog.js';
 import { HostError } from '../errors.js';
 import { hostText, storedHostText } from '../host-text.js';
 import { readBoardResultDiff } from './board-result-diff.js';
@@ -67,6 +69,19 @@ async function canonical(projectPath: string): Promise<string> {
   }
 }
 
+/** Отказ прежнему окну до обработчика, то есть до резерва: проект — из запроса или из записи, на которую он ссылается. */
+async function requireAccess(params: { projectPath?: string; rowId?: string; cardId?: string }, request: RequestInfo, deps: BoardDispatchMethodDeps): Promise<void> {
+  if (writesTasks(request)) return;
+  if (params.projectPath !== undefined) {
+    absolute(params.projectPath);
+    try { await storedProject(params.projectPath, request); } catch (error) { throw safeError(error); }
+    return;
+  }
+  // У записи путь уже общий: папка могла исчезнуть, а отменить запуск проекта в файлах прежнее окно вправе и тогда.
+  const row = params.rowId === undefined ? null : deps.get(params.rowId);
+  if (row ? dbTaskProject(workDb(), row.cardProjectPath) !== null : params.cardId !== undefined && storedCardNumber(params.cardId)) throw safeError(new SharedStateError('backlog-moved'));
+}
+
 export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Record<BoardDispatchMethodName, AnyHandler> {
   const { dispatcher } = deps;
   const answer = (row: DispatchRow | null, request: RequestInfo): DispatchView => {
@@ -115,7 +130,7 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
     return answer(row, request);
   };
 
-  return {
+  const handlers: Record<BoardDispatchMethodName, AnyHandler> = {
     'board.dispatch.list': list as AnyHandler,
     'board.dispatch.delegate': delegate as AnyHandler,
     'board.dispatch.cancel': (async ({ rowId }, request) => answer(dispatcher.cancel(rowId), request)) as Handler<'board.dispatch.cancel'> as AnyHandler,
@@ -126,4 +141,9 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
     'board.dispatch.clear': (async ({ rowId }, request) => answer(dispatcher.clear(rowId), request)) as Handler<'board.dispatch.clear'> as AnyHandler,
     'board.dispatch.resultDiff': (async ({ rowId }) => readBoardResultDiff(deps.get(rowId))) as Handler<'board.dispatch.resultDiff'> as AnyHandler,
   };
+  return Object.fromEntries(Object.entries(handlers).map(([method, handler]): [string, AnyHandler] => [method, CARD_READS.has(method) ? handler
+    : async (params: never, request) => {
+      await requireAccess(params, request, deps);
+      return handler(params, request);
+    }])) as Record<BoardDispatchMethodName, AnyHandler>;
 }
