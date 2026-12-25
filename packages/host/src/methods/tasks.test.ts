@@ -1,5 +1,5 @@
 /** Методы задач через настоящий сокет: два окна, прежнее окно без признака и телефон. Проект и база — во временной папке. */
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -289,5 +289,19 @@ describe('прежние методы для проекта в базе', () => 
     expect((await send('backlog.suggestions.dismiss', { projectPath: project, id: 'sg-01' })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict' } });
     expect((await call('tasks.list', { projectPath: project })).tasks.map((row) => row.title).sort()).toEqual(['Accepted', 'Card']);
     expect(await files()).toEqual(before);
+  });
+
+  it('правило предложений меняется и у проекта в базе: прочие настройки и файлы карточек прежние, подписка узнаёт', async () => {
+    const { files } = await converted();
+    await writeFile(path.join(project, '.parley', 'preferences.json'), '{"version":1,"backlogFile":"state","note":"kept"}');
+    const [backlog, board, suggestions] = await files();
+    const { send, events } = await window();
+    await send('backlog.subscribe', { projectPath: project });
+    expect((await send('backlog.preferences.set', { projectPath: project, rule: 'everything' })).result).toMatchObject({ rule: 'everything' });
+    expect(JSON.parse((await files())[3]!)).toEqual({ version: 1, backlogFile: 'state', note: 'kept', backlogRule: 'everything' });
+    expect((await files()).slice(0, 3)).toEqual([backlog, board, suggestions]);
+    await vi.waitFor(() => expect(events.map((row) => row.event)).toContain('backlog.changed'));
+    // Выбор файла остаётся закрыт.
+    expect((await send('backlog.file.set', { projectPath: project, file: 'todos' })).error).toMatchObject({ data: { code: 'backlog-moved' } });
   });
 });

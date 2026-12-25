@@ -24,3 +24,12 @@ export function withBacklogFilesLock<T>(paths: SharedProjectPaths, generation: n
     return body();
   }, options);
 }
+
+/** Тот же замок для настроек проекта, чьи карточки в базе; поколение сменилось или проект в файлах — отказ. */
+export function withStoredProjectLock<T>(paths: SharedProjectPaths, generation: number, body: () => Promise<T>, options: SharedWriteOptions = {}): Promise<T> {
+  return withSharedProjectLock(paths, async () => {
+    const row = workDb().prepare('SELECT mode, generation FROM task_projects WHERE path = ?').get(paths.context.projectPath);
+    if (row?.['mode'] !== 'db' || Number(row['generation']) !== generation) throw new SharedStateError('backlog-moved');
+    return body();
+  }, options);
+}

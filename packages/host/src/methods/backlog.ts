@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   SharedStateError, TASK_HUMAN, TaskStoreError, acceptTaskSuggestion, dismissTaskSuggestion, readTaskByNumber, boardMove, boardTransfer, ensureBoardInbox, planBacklogIds, readBoardItems, inspectSharedIgnore, acceptBacklogSuggestion, addBacklogItem, dismissBacklogSuggestion, listBacklogSuggestions,
-  readMap, readProjectPreferences, readSharedFile, readWorksIndex, setBacklogFile, setBacklogRule, sharedProjectPaths,
+  readMap, readProjectPreferences, readSharedFile, readWorksIndex, setBacklogFile, setBacklogRule, setStoredBacklogRule, sharedProjectPaths,
   updateBacklogItem, removeBacklogItem, dbTaskProject, readTaskBacklog, workDb,
 } from '@parley/core';
 import type { SharedDiagnostic, TaskProject } from '@parley/core';
@@ -234,7 +234,11 @@ export function createBacklogHandlers(service?: BacklogService, dispatcher?: Pic
       if (stored) await dismissTaskSuggestion(workDb(), commandOf(stored), input.id);
       else await dismissBacklogSuggestion(input.projectPath, input.id);
     }),
-    'backlog.preferences.set': params => run('backlog.preferences.set', params, async input => { await setBacklogRule(input.projectPath, input.rule); }),
+    'backlog.preferences.set': (params, request) => run('backlog.preferences.set', params, async input => {
+      const stored = await storedProject(input.projectPath, request);
+      if (stored) await setStoredBacklogRule(input.projectPath, input.rule, stored.generation);
+      else await setBacklogRule(input.projectPath, input.rule);
+    }),
     'backlog.file.set': params => run('backlog.file.set', params, async input => setBacklogFile(input.projectPath, input.file)),
   };
   if (dispatcher === undefined) return handlers;

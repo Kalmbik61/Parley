@@ -155,7 +155,7 @@ const realDate = (value: string): boolean =>
 
 type Defined<T> = { [K in keyof T]: Exclude<T[K], undefined> };
 /** Проверяет и приводит поля к виду, в котором они хранятся; отсутствующие остаются отсутствующими. */
-function checkedFields<T extends TaskPatch>(fields: T): Defined<T> {
+export function checkedFields<T extends TaskPatch>(fields: T): Defined<T> {
   const { title, description, section, priority, dueDate, workId, ...unknown } = fields;
   try {
     validateBacklogInput({ title: title ?? 'x', ...(description === undefined ? {} : { details: description }), ...(section == null ? {} : { section }) });
@@ -176,7 +176,7 @@ function topPosition(db: DatabaseSync, projectId: string, column: TaskColumn, ta
   return placeTask(slots, taskId, undefined, slots[0]?.id)!.position;
 }
 
-function addTask(db: DatabaseSync, tx: TaskCommandTx, fields: Defined<TaskFields> & { author?: string }, data?: Record<string, unknown>): TaskResult {
+export function addTask(db: DatabaseSync, tx: TaskCommandTx, fields: Defined<TaskFields> & { author?: string }, data?: Record<string, unknown>): TaskResult {
   const projectId = tx.project.id;
   const { id, number } = allocateTaskNumber(db, projectId);
   const task = newTask({ ...fields, id, number, projectId, position: topPosition(db, projectId, 'backlog', id), now: tx.at });
@@ -327,7 +327,7 @@ export async function transferTask(db: DatabaseSync, command: TaskCommand, chang
   });
 }
 
-const normalizedTitle = (title: string): string => title.trim().toLowerCase();
+export const normalizedTitle = (title: string): string => title.trim().toLowerCase();
 
 /**
  * Принимает предложение агента по прежним правилам (`acceptBacklogSuggestion`): уже принятое возвращает свой номер, открытая
