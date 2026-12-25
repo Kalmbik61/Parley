@@ -1,4 +1,4 @@
-/** Какой провайдер получает агент выбранного режима: правило формы агента и принятия предложения после Describe it. */
+/** Какой провайдер получает агент выбранного режима: правило формы агента и карточки в списке. */
 import type { AgentMode } from '@parley/protocol';
 import { defaultProvider } from '../lib/default-provider.js';
 import type { ProviderInfo } from '../store/providers.js';

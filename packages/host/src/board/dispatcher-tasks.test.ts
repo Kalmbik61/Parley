@@ -321,6 +321,10 @@ describe('резерв и запись диспетчера', () => {
     const refusing = { ...host.dispatcher, checkAgentRun: () => undefined };
     await expect(dispatchAgentCard(refusing, params, { trigger: 'run', start: 'now' })).rejects.toMatchObject({ code: 'conflict' });
     expect(readTaskList(w.db, w.projectId).tasks).toHaveLength(before);
+    // Агента сменили, пока запуск проверялся: до карточки дело не доходит.
+    const changed = async () => { throw new Error('changed'); };
+    await expect(dispatchAgentCard({ ...refusing, delegate: vi.fn() }, params, { trigger: 'run', start: 'now' }, changed)).rejects.toThrow('changed');
+    expect(readTaskList(w.db, w.projectId).tasks).toHaveLength(before);
     await expect(fs.stat(path.join(w.projectPath, '.parley', 'backlog.md'))).rejects.toThrow('ENOENT');
   });
 });

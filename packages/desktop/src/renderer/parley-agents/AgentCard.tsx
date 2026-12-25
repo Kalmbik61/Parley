@@ -15,8 +15,8 @@ import { scheduleRunBlocked, scheduleWhenText } from './schedule-text.js';
 export interface AgentCardProps {
   agent: AgentSummary;
   providerId: string | undefined;
-  /** Текст расписания для подтверждённого списка. */
-  scheduleText: string | null;
+  /** Строки расписаний подтверждённого списка; `null` — списка ещё нет. */
+  scheduleLines: string[] | null;
   activityState: AgentActivityItem['state'] | undefined;
   canRun: boolean;
   timers: readonly ScheduleView[] | null;
@@ -37,7 +37,7 @@ function failureText(err: unknown, fallback: string): string {
   return message === '' ? fallback : message;
 }
 
-export function AgentCard({ agent, providerId, scheduleText, activityState, timers, now, runSchedule, onViewSchedules, canRun, canSchedule, onRun, onSchedule, onEdit, onDuplicate, onDelete }: AgentCardProps): JSX.Element {
+export function AgentCard({ agent, providerId, scheduleLines, activityState, timers, now, runSchedule, onViewSchedules, canRun, canSchedule, onRun, onSchedule, onEdit, onDuplicate, onDelete }: AgentCardProps): JSX.Element {
   const A = S.parleyAgents;
   const L = A.schedules;
   const modeLabel = A.modes[agent.mode] ?? agent.mode;
@@ -119,12 +119,12 @@ export function AgentCard({ agent, providerId, scheduleText, activityState, time
         </div>
       </div>
       <p className="line-clamp-2 text-sm text-muted-foreground" title={agent.description}>{agent.description}</p>
-      {scheduleText !== null && (
-        <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+      {scheduleLines?.map((line, index) => (
+        <div key={index} className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
           <Calendar aria-hidden size={12} />
-          <span className="truncate">{scheduleText}</span>
+          <span className="truncate" title={line}>{line}</span>
         </div>
-      )}
+      ))}
       {activityText != null && <p className="text-xs text-muted-foreground">{activityText}</p>}
       {runUnavailable !== null && <p className="break-words text-xs text-muted-foreground">{runUnavailable}</p>}
       {error !== null && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}

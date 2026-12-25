@@ -60,6 +60,7 @@ export {
   finishTool,
   newText,
   newTool,
+  parseTaskNotification,
   settleCards,
 } from './reduce.js';
 export { textPairToHunks } from './patch.js';

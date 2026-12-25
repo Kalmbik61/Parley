@@ -150,8 +150,8 @@ it('строка расписания на карточке — как в раз
   ] });
   const L = S.parleyAgents.schedules;
   const card = (stem: string) => within(screen.getByRole('heading', { name: `Name ${stem}` }).closest('article')!);
-  expect(card('a').getByText(L.entersColumn(S.board.columns.review))).toBeTruthy();
-  expect(card('b').getByText(L.atTime(L.form.presets.weekdays, '09:00'))).toBeTruthy();
+  expect(card('a').getByText(L.entersColumn(S.board.columns.review), { exact: false })).toBeTruthy();
+  expect(card('b').getByText(L.atTime(L.form.presets.weekdays, '09:00'), { exact: false })).toBeTruthy();
 });
 
 it('Open as session передаёт роль и провайдера только с карточки session-агента', () => {

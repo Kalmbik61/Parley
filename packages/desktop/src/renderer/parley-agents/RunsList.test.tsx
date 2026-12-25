@@ -112,7 +112,7 @@ it('показывает счётчики хоста, группирует по 
   render(<ActivityRuns bridge={bridge} stepsAvailable />);
   const A = R.activity;
   await screen.findByRole('button', { name: /Finished today/ });
-  expect(screen.getAllByRole('heading').map(heading => heading.textContent)).toEqual([
+  expect(within(screen.getByRole('region', { name: R.title })).getAllByRole('heading').map(heading => heading.textContent)).toEqual([
     A.groups.waits, A.groups.inProgress, A.groups.today, A.groups.yesterday, dayAgo(4).toLocaleDateString(displayLocale(), { dateStyle: 'medium' }),
   ]);
   expect(screen.getByText(A.counterPeriod)).toBeTruthy();
@@ -195,7 +195,8 @@ it('запись карточки открывает карточку, исто�
     expect((await details.findByText(new RegExp(C.ended))).querySelector('time')?.dateTime).toBe(endedAt);
     expect(bridge.calls.some(call => call.method === 'agents.run' || call.method === 'agents.runSteps')).toBe(false);
     fireEvent.click(details.getByRole('button', { name: R.details.back }));
-    expect(screen.queryByRole('article')).toBeNull();
+    // Без выбора в узком окне подробности скрыты, в широком остаются у первой строки.
+    expect(screen.getByRole('region', { name: R.details.title }).classList.contains('hidden')).toBe(true);
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /Review the change/ }));
   } finally {
     cleanup();

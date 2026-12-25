@@ -1,6 +1,6 @@
 /**
  * Пункт Agents в навигации сайдбара: открывает вкладку своих агентов; без метода `agents.list` у хоста строки нет.
- * Справа — идущие записи и ожидания (включая паузы сторожа); ноль — бейджа нет.
+ * Справа — идущие записи и ожидания (включая паузы сторожа); ноль — бейджа нет. Отдельный бейдж — число предложений, ждущих решения.
  */
 
 import { Bot } from 'lucide-react';
@@ -16,6 +16,7 @@ export function AgentsNavItem({ onOpen, className }: { onOpen(): void; className
   const activitySupported = useHostSupports('agents.activity');
   const schedules = useParleyAgentsStore(s => s.schedules);
   const counters = useParleyAgentsStore(s => s.activity?.counters);
+  const proposals = useParleyAgentsStore(s => s.proposals.length);
   const { running, waits } = agentNavCounts(schedulesSupported ? schedules : [], activitySupported ? counters : undefined);
   const A = S.parleyAgents;
   if (!supported) return null;
@@ -27,6 +28,11 @@ export function AgentsNavItem({ onOpen, className }: { onOpen(): void; className
       {running > 0 && (
         <span className={badgeVariants({ variant: 'accent-2' })} data-agents-running={running} aria-label={A.activityCounts.running(running)}>
           {running}
+        </span>
+      )}
+      {proposals > 0 && (
+        <span className={badgeVariants({ variant: 'accent' })} data-agents-proposals={proposals} aria-label={A.proposals.waiting(proposals)}>
+          {proposals}
         </span>
       )}
       {waits > 0 && (

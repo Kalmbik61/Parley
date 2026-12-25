@@ -1,0 +1,124 @@
+/**
+ * «Кто попросил»: идёт ли ход агента по сообщению, которое человек отправил из местного окна (план 2026-12-24, часть 1, раздел 5).
+ *
+ * CLI записывают указатели хоста как ввод человека, поэтому своим словам вендора верить нельзя. Хост помнит отправленное из окна и
+ * сверяет с этим каждый промпт открытого хода из ленты. Любой промпт, которого окно не отправляло (указатель, расписание, гость,
+ * телефон, терминал), оставляет ход неподтверждённым: новому пути печати ничего объявлять не нужно.
+ */
+import { cleanMultiline } from '@parley/core';
+import { refKey } from '@parley/protocol';
+import type { SessionRef } from '@parley/protocol';
+import type { ActivityService } from '../activity/activity-service.js';
+import type { FeedService } from '../feed/feed-service.js';
+
+/** Сколько ждать промпта после отправки: одинаковый текст, пришедший позже, — уже другой ход (например, таймер самого CLI). */
+const PROMPT_WAIT_MS = 30_000;
+/** Журналы вендоров округляют время начала. */
+const CLOCK_SLACK_MS = 1_000;
+const SENT_MAX = 50;
+/** Сколько ждать исхода отправки: вставка и пауза перед Enter занимают доли секунды. */
+const OUTCOME_WAIT_MS = 2_000;
+
+interface Sent {
+  text: string;
+  at: number;
+  /** Агент был свободен: сообщение начинает ход, а не дополняет идущий. */
+  idle: boolean;
+  /** Ещё не известно, ушло ли сообщение: такое ничего не подтверждает. */
+  pending: Promise<void> | null;
+}
+
+export interface HumanRequest { text: string; at: string }
+
+export interface HumanRequests {
+  /** Окно отправляет сообщение: зовётся до печати. Вернувшейся функцией сообщают исход; до него сообщение ничего не подтверждает. */
+  sending(ref: SessionRef, text: string): (submitted: boolean) => void;
+  /** В ход попало чужое: прежние отправки его больше не подтверждают. */
+  foreign(ref: SessionRef): void;
+  /** Последнее сообщение человека в открытом ходе; `null` — ход начал не человек или это не доказано. */
+  current(ref: SessionRef): Promise<HumanRequest | null>;
+}
+
+/** Отправитель чистит текст человека, Claude Code оборачивает вставку, Qwen получает пробелы вместо табуляции. */
+const plain = (text: string): string => {
+  const pasted = /^\s*<pasted_content id="([^"]*)">\n([\s\S]*)\n<\/pasted_content id="\1">\s*$/.exec(text);
+  return cleanMultiline(pasted?.[2] ?? text).replace(/\t/g, '  ').trim();
+};
+/** `- ` перед `/`, `!` и `$` ставит сам хост (`codexPaste`). */
+const same = (sent: string, prompt: string): boolean => prompt === sent || (/^[/!$]/.test(sent) && prompt === `- ${sent}`);
+
+export function createHumanRequests(deps: {
+  activity: Pick<ActivityService, 'get'>;
+  feed: Pick<FeedService, 'openTurn'>;
+  now?: () => number;
+}): HumanRequests {
+  const now = deps.now ?? Date.now;
+  const sent = new Map<string, Sent[]>();
+
+  /** Агент мог позвать хост раньше, чем отправка вернула исход. */
+  async function outcomes(key: string): Promise<void> {
+    const pending = (sent.get(key) ?? []).flatMap((entry) => entry.pending ?? []);
+    if (pending.length === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.all(pending), new Promise((resolve) => { timer = setTimeout(resolve, OUTCOME_WAIT_MS); })]);
+    clearTimeout(timer);
+  }
+
+  return {
+    sending(ref, text) {
+      const key = refKey(ref);
+      const live = deps.activity.get(ref)?.activity;
+      const idle = live !== undefined && live.activity !== 'blocked' && (live.activity !== 'working' || live.heldByBackground);
+      let settled = (): void => undefined;
+      const entry: Sent = { text: plain(text), at: now(), idle, pending: new Promise((resolve) => { settled = resolve; }) };
+      sent.set(key, [...(sent.get(key) ?? []), entry].slice(-SENT_MAX));
+      return (submitted) => {
+        entry.pending = null;
+        settled();
+        if (submitted) return;
+        const rest = (sent.get(key) ?? []).filter((item) => item !== entry);
+        if (rest.length === 0) sent.delete(key);
+        else sent.set(key, rest);
+      };
+    },
+
+    foreign(ref) {
+      sent.delete(refKey(ref));
+    },
+
+    async current(ref) {
+      await outcomes(refKey(ref));
+      if (!sent.has(refKey(ref))) return null;
+      const turn = await deps.feed.openTurn(ref).catch(() => null);
+      // Читаем после ожидания: чужое письмо могло прийти, пока перечитывался журнал.
+      const left = [...(sent.get(refKey(ref)) ?? [])];
+      if (turn === null) return null;
+      const { items } = turn;
+      let latest: HumanRequest | null = null;
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        const item = items[i]!;
+        if (item.kind === 'turn') return null;
+        if (item.kind !== 'prompt') continue;
+        const at = Date.parse(item.at);
+        const text = plain(item.text);
+        const match = left.findLastIndex((entry) => same(entry.text, text) && at >= entry.at - CLOCK_SLACK_MS
+          && (!entry.idle || at <= entry.at + PROMPT_WAIT_MS));
+        if (match < 0) return null;
+        const entry = left.splice(match, 1)[0]!;
+        if (entry.pending !== null) return null;
+        latest ??= { text: entry.text, at: new Date(entry.at).toISOString() };
+        const before = items.slice(0, i).findLast((row) => row.kind === 'turn' || row.kind === 'prompt');
+        if (entry.idle) {
+          // Отправка уже начала прежний ход: тот же текст ещё раз прислал не человек.
+          const used = items.slice(0, i).some((row) => row.kind === 'prompt' && same(entry.text, plain(row.text))
+            && Date.parse(row.at) >= entry.at - CLOCK_SLACK_MS);
+          // Агент только казался свободным: в этом же ходе уже был чужой промпт.
+          return used || (before?.kind === 'prompt' && before.at >= turn.startedAt) ? null : latest;
+        }
+        // Qwen и OpenCode закрывают ход самим промптом, посланным вдогонку: черта с его временем — не конец хода.
+        if (before?.kind === 'turn' && before.at === item.at) i = items.indexOf(before);
+      }
+      return null;
+    },
+  };
+}

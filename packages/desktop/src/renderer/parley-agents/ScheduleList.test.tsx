@@ -14,7 +14,6 @@ import { findTab } from '../layout/tree.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { TooltipProvider } from '../ui/tooltip.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
-import { BLOCK_BODY } from './block-style.js';
 import { makeRun, makeSchedule, SCHEDULE_NOW } from './fixtures.js';
 import { runStateText } from './run-text.js';
 import { ScheduleList, type ScheduleCapabilities } from './ScheduleList.js';
@@ -73,7 +72,7 @@ it.each([
 ])('строка Reads показывает сохранённый провайдер %s, его модель и подсказку по фокусу', async (provider, label) => {
   useProvidersStore.setState({ providers: [{ id: provider, label, available: true, version: null, limits: null }] });
   const { bridge } = setup([makeSchedule('s1', { provider, model: 'selected-model', lastRun: makeRun('r1', { provider: 'claude' }) })]);
-  const row = within(screen.getByRole('rowheader', { name: /Night Watch/ }));
+  const row = within(document.querySelector('[data-schedule]') as HTMLElement);
   const icon = row.getByRole('img', { name: label });
   expect(icon.querySelector('img[data-agent-icon]')).toBeTruthy();
   expect(row.getByText('selected-model')).toBeTruthy();
@@ -113,7 +112,9 @@ it('таблица: агент, проект, интервал, состояни
   expect(within(row).getByText('Night Watch')).toBeTruthy();
   expect(row.querySelector('[data-schedule-every]')?.textContent).toBe(everyText(30));
   expect(row.querySelector('[data-schedule-status]')?.textContent).toBe(scheduleStateText(schedule, SCHEDULE_NOW));
-  expect(within(row).getByText('proj').getAttribute('title')).toBe('Line one\nLine two');
+  expect(row.querySelector('[data-schedule-task]')?.getAttribute('title')).toBe('Line one\nLine two');
+  // Ближайший запуск и «никогда не спрашивают» стоят рядом со списком.
+  expect(within(screen.getByRole('complementary', { name: L.nextRunsTitle })).getByText('Night Watch')).toBeTruthy();
   expect(row.querySelector('[data-schedule-last]')?.textContent).toBe(L.lastRun(runStateText(last), S.time.minutes(5)));
 });
 
@@ -407,15 +408,13 @@ it('блок «On schedule»: заголовок без линии слева, �
   const section = document.querySelector('[data-schedules]')!;
   const heading = within(section as HTMLElement).getByRole('heading', { name: L.title });
   expect(heading.closest('[class*="border-l"]')).toBeNull();
-  const body = section.querySelector('[data-schedule-budget]')!.parentElement!;
-  expect(BLOCK_BODY.split(' ').every(c => body.classList.contains(c))).toBe(true);
-  expect(body.querySelector('[data-schedule]')).not.toBeNull();
+  // Группа по работе: без названия в сторе — имя проекта, «Add» нет.
+  expect(within(screen.getByRole('region', { name: L.inWorkspace('proj') })).queryByRole('button', { name: `${L.add}: proj` })).toBeNull();
 });
 
 it('таблица имеет заголовки, выключатель и меню действий по возможностям хоста', () => {
   setup([makeSchedule('s1')], { can: { ...CAN, remove: false, run: false } });
-  const table = screen.getByRole('table');
-  expect(within(table).getAllByRole('columnheader').slice(0, 4).map(cell => cell.textContent)).toEqual(L.headings);
+  expect(screen.getByRole('complementary', { name: L.nextRunsTitle })).toBeTruthy();
   expect(pauseToggle().getAttribute('aria-checked')).toBe('true');
   expect(openMenu().getAllByRole('menuitem').map(item => item.textContent)).toEqual([L.edit, L.history]);
 });
@@ -455,7 +454,7 @@ const dispatch: DispatchView = {
 
 it('правило колонки показывает следующий триггер и последний итог диспетчера, без Run now', () => {
   const { bridge } = setup([makeSchedule('s1', { name: 'Review rule', kind: 'column', when: null, columnKey: 'review', lastDispatch: dispatch })]);
-  expect(screen.getByText('Night Watch · proj')).toBeTruthy();
+  expect(document.querySelector('[data-schedule-task]')?.textContent).toContain('Night Watch · ');
   expect(screen.getByText(L.entersColumn(S.board.columns.review))).toBeTruthy();
   expect(screen.getByText(L.nextCard)).toBeTruthy();
   expect(screen.getByText(L.lastRun(L.dispatchStates.done, S.time.minutes(5)))).toBeTruthy();

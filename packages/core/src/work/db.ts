@@ -651,6 +651,17 @@ CREATE TABLE IF NOT EXISTS task_transfer_files (
   PRIMARY KEY (transfer_id, role));
 `;
 
+/** Что агент сделал или предложил в Agents (`parley-agents/changes.ts`). `before_json` — запись до действия, без ключей. */
+const SCHEMA_AGENT_CHANGES = `
+CREATE TABLE IF NOT EXISTS agent_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  state TEXT NOT NULL CHECK (state IN ('running', 'unknown', 'proposed', 'applied', 'undone', 'dismissed')),
+  action TEXT NOT NULL, object TEXT NOT NULL, object_id TEXT, method TEXT NOT NULL, params_json TEXT NOT NULL,
+  before_json TEXT, after_seen TEXT, result_json TEXT, reason TEXT, why TEXT NOT NULL, request TEXT,
+  project_path TEXT NOT NULL, work_id TEXT NOT NULL, session_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS agent_changes_state ON agent_changes (state);
+`;
+
 /**
  * Флоу: задача, которую ведёт команда (спецификация движка 2026-12-25, §2; задача 7.2а). Открытая строка `task_runs` с
  * `kind = 'flow'` держит карточку и без `owner`. `head_sha` — внутренняя голова, от неё создают копии этапов; `branch` и
@@ -934,6 +945,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   } },
   // 37: метки, подзадачи, связи и документы задач (доска, Х6–Х9).
   { version: 37, up: (db) => db.exec(SCHEMA_TASK_EXTRAS) },
+  // 38: изменения и предложения агентов в Agents (этап 4, задача 4.2в).
+  { version: 38, up: (db) => db.exec(SCHEMA_AGENT_CHANGES) },
   // 39: сохранённые виды доски и мягкий лимит колонки (доска, Х10).
   { version: 39, up: (db) => {
     addColumns(db, TASK_VIEW_COLUMNS);

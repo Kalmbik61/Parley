@@ -117,6 +117,13 @@ describe('applyFocusTarget (тест 4 куска 4.3)', () => {
     expect(h.calls).toEqual([`setActiveWork ${key}`, `openTab ${key} terminal:s-02`]);
   });
 
+  it('сессия запуска по расписанию, скрытая из общего списка, открывается по уведомлению', () => {
+    const h = deps(true);
+    const hidden = { ...work, map: { ...work.map, sessions: [{ ...session('s-02'), scheduledAgent: true as const }] } };
+    expect(applyFocusTarget(target, { ...h.deps, works: [hidden] })).toBe(true);
+    expect(h.calls.length).toBeGreaterThan(0);
+  });
+
   it('удалённая сессия и удалённая работа → false, ничего не открыто', () => {
     const h = deps(true);
     expect(applyFocusTarget({ kind: 'session', ref: { ...target.ref, sessionId: 's-99' } }, h.deps)).toBe(false);

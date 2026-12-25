@@ -7,7 +7,7 @@ import {
   RULE_PROMPT_MAX, ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
   SharedStateError, TASK_HUMAN, TASK_SYSTEM, TaskStoreError, addBacklogItem, createTask, dbTaskProject, isGitRepo, removeBacklogItem, removeTask,
   sharedProjectPaths, workDb,
-  isOwnSession, agentFileUpdate, listAgentProposals, listParleyAgents, agentModel, modelIdError, parseAgentFile, readParleyAgent, takeAgentProposal,
+  isOwnSession, agentFileUpdate, listAgentProposals, listParleyAgents, agentModel, modelIdError, parseAgentFile, readParleyAgent, returnAgentProposal, takeAgentProposal,
 } from '@parley/core';
 import type { AgentMode, BoardItem, DispatchRow, DispatchState, ParleyAgent, ProviderEntry, SessionActivity } from '@parley/core';
 import { sessionAttention } from '@parley/core/attention';
@@ -31,8 +31,10 @@ import type { AgentSchedule, PauseReason } from '../parley-agents/schedule-rules
 import { hasUsableNumbers } from '../parley-agents/schedules.js';
 import type { ScheduleStore } from '../parley-agents/schedules.js';
 import type { Scheduler } from '../parley-agents/scheduler.js';
+import { agentSeen, requireSeen, scheduleSeen } from '../agent/record-seen.js';
 import { safeError } from './backlog.js';
 import { dispatchViewOf } from './board-dispatch.js';
+import { sendHumanLetter } from '../rooms/rooms-service.js';
 
 /** Запись и удаление идут по одному: два `save` подряд не теряют друг друга, `exists` не гонится с записью. */
 let queue: Promise<unknown> = Promise.resolve();
@@ -72,6 +74,8 @@ export function dispatchAgentCard(
   dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'checkWaiting' | 'delegate'>,
   params: { workId?: string | null | undefined; projectPath: string; task: string; agentId: string; provider: string; model?: string | null | undefined; mode?: AgentMode },
   source: { trigger: 'run'; start: 'now' } | { trigger: 'schedule'; start: 'now' | 'countdown'; scheduleId: string; beforeInsert(): void },
+  /** Последняя сверка в очереди правок агентов: дальше файл агента окно не сменит, пока запуск не записан. */
+  check?: () => Promise<void>,
 ) {
   const { workId, projectPath, task } = params;
   if (!workId) throw new HostError('bad_request', hostText('activeTargetWorkspace'));
@@ -88,6 +92,7 @@ export function dispatchAgentCard(
     // Агент `own` работает в отдельной копии, которую назначит диспетчер, а не в worktree (задача 11.2 плана agents v2).
     const worktree = params.mode !== 'own' && !kimiTimer && await isGitRepo(projectPath);
     if (source.trigger === 'schedule') source.beforeInsert();
+    await check?.();
     const card = await addRunCard(projectPath, cardProjectPath, task, source.trigger === 'run' ? TASK_HUMAN : TASK_SYSTEM);
     try {
       const row = await dispatcher.delegate({
@@ -467,25 +472,39 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return { status: 'saved' as const, id: parsed.agent.id };
   }
 
+  const fileSeen = async (stem: string): Promise<string | null> => agentSeen(await readFile(path.join(dir, `${stem}.md`), 'utf8').catch(() => null));
+
   const save: Handler<'agents.save'> = (params, request) =>
     serialized(async () => {
+      if (params.seen !== undefined) requireSeen(params.seen, await fileSeen(params.stem));
       const result = await writeAgent(params);
       if (result.status === 'saved') request.host.broadcast('agents.changed', { what: 'agents' });
-      return result;
+      return result.status === 'saved' && params.seen !== undefined ? { ...result, seen: await fileSeen(params.stem) } : result;
     });
 
   const proposals: Handler<'agents.proposals'> = async () => ({
     proposals: (await listAgentProposals(home)).map((row): AgentProposalView => ({
       id: row.id, stem: row.stem, name: row.name, description: row.description, tools: [...row.tools], instructions: row.instructions,
       why: row.why, by: row.by === null ? null : { workId: row.by.workId, sessionId: row.by.sessionId }, createdAt: row.createdAt,
+      ...(row.provider === undefined ? {} : { provider: row.provider }), ...(row.model === undefined ? {} : { model: row.model }),
+      ...(row.mode === undefined ? {} : { mode: row.mode }), ...(row.version === undefined ? {} : { version: row.version }),
+      ...(row.returned === undefined ? {} : { returned: { ...row.returned } }),
+      ...(row.schedule === undefined ? {} : { schedule: { ...row.schedule, firstRunAt: nextDue(row.schedule.when, Date.now()) } }),
     })),
   });
 
-  const acceptProposal: Handler<'agents.acceptProposal'> = ({ id, edit }, request) =>
+  /** Заполняется вместе с методами расписаний; без них предложение с расписанием не принять. */
+  const proposed: { saveSchedule?: (params: Params<'agents.saveSchedule'>, request: RequestInfo) => Promise<unknown> } = {};
+
+  const acceptProposal: Handler<'agents.acceptProposal'> = ({ id, edit, schedule: scheduleShown, fullAccess }, request) =>
     serialized(async () => {
       const proposal = (await listAgentProposals(home)).find((row) => row.id === id);
       if (proposal === undefined) throw new HostError('not_found', hostText('agentProposalNotFound', { id }));
+      const planned = proposal.schedule;
+      if (planned !== undefined && (scheduleShown !== true || proposed.saveSchedule === undefined)) throw new HostError('bad_request', hostText('agentUpdateToRun'));
       const name = edit?.name ?? proposal.name;
+      const provider = edit?.provider ?? proposal.provider;
+      const model = edit === undefined ? proposal.model : edit.model;
       const taken = await takenStems();
       let stem = edit?.stem ?? proposal.stem;
       if (taken.has(stem)) stem = nextFreeStem(name, taken);
@@ -493,9 +512,22 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
         const result = await writeAgent({
           stem, name, description: edit?.description ?? proposal.description,
           tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions,
-          mode: edit?.mode, color: edit?.color, provider: edit?.provider, model: edit?.model, replace: false,
+          mode: edit?.mode ?? proposal.mode, color: edit?.color, provider, model, replace: false,
         });
         if (result.status === 'saved') {
+          if (planned !== undefined) {
+            // Агент и расписание — вместе или никак: расписание проходит те же проверки, что у формы, отказ убирает файл.
+            try {
+              await proposed.saveSchedule!({
+                id: null, agent: stem, projectPath: planned.projectPath, workId: planned.workId, task: planned.task,
+                provider: provider ?? '', model: model ?? null, when: planned.when,
+                ...(fullAccess === true ? { sessionAccess: 'full' as const } : {}),
+              }, request);
+            } catch (error) {
+              await rm(path.join(dir, `${stem}.md`), { force: true });
+              throw error;
+            }
+          }
           await takeAgentProposal(id, home);
           // Событие после снятия: окно, что перечитывает по нему, уже не увидит принятое предложение.
           request.host.broadcast('agents.changed', { what: 'agents' });
@@ -507,14 +539,30 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       throw new HostError('conflict', hostText('agentCreateConflict'));
     });
 
+  const returnProposal: Handler<'agents.returnProposal'> = ({ id, projectPath, note }, request) =>
+    serialized(async () => {
+      const proposal = (await listAgentProposals(home)).find((row) => row.id === id);
+      if (proposal === undefined || proposal.by === null) throw new HostError('not_found', hostText('agentProposalNotFound', { id }));
+      const { workId, sessionId } = proposal.by;
+      // Письмо — сначала: закрытой сессии оно откажет, и предложение останется как было.
+      await sendHumanLetter({
+        projectPath, workId, roomId: null, to: [sessionId], kind: 'note',
+        text: `I returned your agent proposal ${id} ("${proposal.name}"): ${note}\nCall propose_agent again with the stem "${proposal.stem}" to replace it.`,
+      });
+      await returnAgentProposal(id, note, home);
+      request.host.broadcast('agents.changed', { what: 'agents' });
+      return { ok: true as const };
+    });
+
   const dismissProposal: Handler<'agents.dismissProposal'> = ({ id }) =>
     serialized(async () => {
       if ((await takeAgentProposal(id, home)) === null) throw new HostError('not_found', hostText('agentProposalNotFound', { id }));
       return { ok: true as const };
     });
 
-  const remove: Handler<'agents.delete'> = ({ stem }, request) =>
+  const remove: Handler<'agents.delete'> = ({ stem, seen }, request) =>
     serialized(async () => {
+      if (seen !== undefined) requireSeen(seen, await fileSeen(stem));
       const file = path.join(dir, `${stem}.md`);
       try {
         // Не обычный файл (папка, ссылка) не трогаем.
@@ -533,6 +581,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   const handlers: Record<string, AnyHandler> = {
     'agents.list': list as AnyHandler, 'agents.get': get as AnyHandler, 'agents.create': create as AnyHandler, 'agents.save': save as AnyHandler, 'agents.delete': remove as AnyHandler,
     'agents.proposals': proposals as AnyHandler, 'agents.acceptProposal': acceptProposal as AnyHandler, 'agents.dismissProposal': dismissProposal as AnyHandler,
+    'agents.returnProposal': returnProposal as AnyHandler,
   };
   if (runMethods === undefined) return handlers;
   const methodDeps: AgentRunMethodDeps = runMethods;
@@ -627,11 +676,14 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       return submitManual(DRAFT_AGENT, { ...params, model }, task, draftText);
     }
     const { agent, task, model } = await checkRunTarget(params, params.accept ?? []);
+    const { seen } = params;
+    const check = seen === undefined ? undefined : async () => requireSeen(seen, await fileSeen(params.stem));
     if (agent.mode !== 'reads') {
       await allowCard(params.projectPath, request);
-      return dispatchAgentCard(methodDeps.session!.dispatcher, { ...params, agentId: agent.id, task, mode: agent.mode }, { trigger: 'run', start: 'now' });
+      return dispatchAgentCard(methodDeps.session!.dispatcher, { ...params, agentId: agent.id, task, mode: agent.mode }, { trigger: 'run', start: 'now' }, check);
     }
-    return submitManual(params.stem, { ...params, model }, task);
+    const submit = () => submitManual(params.stem, { ...params, model }, task);
+    return check === undefined ? submit() : serialized(async () => { await check(); return submit(); });
   };
   const listRuns: Handler<'agents.runs'> = async (params, request) => ({
     runs: runs.list({ ...(params.scheduleId === undefined ? {} : { scheduleId: params.scheduleId }), ...(params.limit === undefined ? {} : { limit: params.limit }) })
@@ -651,11 +703,11 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   const iso = (ms: number): string => new Date(ms).toISOString();
   const runSavedSchedule = scheduleDeps.runNow;
   if (runSavedSchedule !== undefined) {
-    const runScheduleNow: Handler<'agents.runScheduleNow'> = async ({ id }, request) => {
+    const runScheduleNow: Handler<'agents.runScheduleNow'> = async ({ id, seen }, request) => {
       const schedule = store.get(id);
       const parsed = schedule === null ? null : await readParleyAgent(schedule.agent, home);
       if (schedule !== null && !(parsed?.status === 'valid' && parsed.agent.mode === 'reads')) await allowCard(schedule.projectPath, request);
-      return runSavedSchedule(id);
+      return runSavedSchedule(id, seen);
     };
     withRuns['agents.runScheduleNow'] = runScheduleNow as AnyHandler;
   }
@@ -753,6 +805,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     // Дальше — без `await`: число расписаний и запись не расходятся с другим запросом.
     const existing = params.id === null ? null : store.get(params.id);
     if (params.id !== null && existing === null) throw new HostError('not_found', hostText('scheduleNotFound'));
+    requireSeen(params.seen, scheduleSeen(existing));
     if (kind === 'column' && store.list().some(row => row.kind === kind && row.columnKey === params.columnKey && row.id !== params.id
       && (row.projectPath === params.projectPath || ruleKeys.get(row.projectPath) === ruleKey))) {
       throw new HostError('conflict', hostText('scheduleColumnTaken'));
@@ -779,12 +832,14 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       store.update(existing.id, { ...schedule, sessionAccess: schedule.sessionAccess ?? null }); // `id` хранилище при правке не меняет
     }
     changed(request);
-    return { id: schedule.id };
+    return { id: schedule.id, ...(params.seen === undefined ? {} : { seen: scheduleSeen(store.get(schedule.id)) }) };
   };
 
-  const setSchedule: Handler<'agents.setSchedule'> = async ({ id, state }, request) => {
+  const setSchedule: Handler<'agents.setSchedule'> = async ({ id, state, seen }, request) => {
     const existing = store.get(id);
     if (existing === null) throw new HostError('not_found', hostText('scheduleNotFound'));
+    requireSeen(seen, scheduleSeen(existing));
+    const done = () => ({ ok: true as const, ...(seen === undefined ? {} : { seen: scheduleSeen(store.get(id)) }) });
     if (state === 'paused') {
       // Уже на паузе: причина и строка остаются как были (след тревоги `tool-escape` не стирается словом «human»); ждущие запуски всё равно отменяются.
       let touched = false;
@@ -794,7 +849,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       }
       if (cancelQueued(id) > 0) touched = true;
       if (touched) changed(request);
-      return { ok: true as const };
+      return done();
     }
     // Возобновление проходит те же проверки, что сохранение, по собственным полям расписания и в том же порядке: агент, проект, провайдер,
     // модель, готовность, задание. Отказ оставляет расписание на паузе как было.
@@ -817,10 +872,11 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       ...(agent.mode !== 'session' && fresh.sessionAccess === 'full' && { sessionAccess: null }),
     });
     changed(request);
-    return { ok: true as const };
+    return done();
   };
 
-  const deleteSchedule: Handler<'agents.deleteSchedule'> = async ({ id }, request) => {
+  const deleteSchedule: Handler<'agents.deleteSchedule'> = async ({ id, seen }, request) => {
+    requireSeen(seen, scheduleSeen(store.get(id)));
     if (store.get(id) === null) return { ok: true as const };
     // Строки запусков остаются: суточный расход считается по ним. Идущий запуск идёт до конца.
     cancelQueued(id);
@@ -829,6 +885,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return { ok: true as const };
   };
 
+  proposed.saveSchedule = saveSchedule as NonNullable<typeof proposed.saveSchedule>;
   return {
     ...withRuns,
     'agents.schedules': schedulesList as AnyHandler, 'agents.saveSchedule': saveSchedule as AnyHandler,

@@ -70,12 +70,17 @@ A run can also end as \`failed\` (the time limit, the turn limit, no result, a p
 
 ## Propose it
 
-The proposal describes the work the agent should do. Leave the mode, color and provider to the human in the form. Call \`propose_agent\` with:
+The proposal describes the work the agent should do. The human sees every field before accepting and can change it. Call \`propose_agent\` with:
 - \`stem\`, \`name\`, \`description\`, \`tools\`, \`instructions\`: the job and its tool groups, without form-owned keys;
-- \`why\`: one or two sentences for the human on why this agent is useful (up to 1000 characters).
+- \`why\`: one or two sentences for the human on why this agent is useful (up to 1000 characters);
+- optional \`provider\`, \`model\` and \`mode\` (\`reads\`, \`session\` or \`own\`): only when the work calls for them, otherwise leave them out;
+- optional \`schedule\`, only when the human wants repeated runs: \`{task, every}\` in minutes, or \`{task, at, days}\` with "HH:MM" and weekdays 1-7. It runs in this Workspace and does not grant full access: the human decides that.
+
+The human may return a proposal with a remark. Then call \`propose_agent\` again with the same \`stem\`: the new version replaces the card.
 
 The answers:
 - "proposed: ap-NN; it waits for the human in the Agents tab": done, now it is the human's turn;
+- "replaced: ap-NN": the new version of a returned proposal is waiting;
 - "already proposed: ap-NN": a proposal with this \`stem\` is already waiting, whoever made it; if yours is a different agent, pick another \`stem\`;
 - the file name is taken: an agent with this \`stem\` exists; pick another stem;
 - the list of proposals is full: the human has to review it first;

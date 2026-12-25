@@ -148,7 +148,7 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
     const copies = path.join(workDir, 'agent-copies');
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
 
     // ── 1. Форма агента: выбран режим own ──────────────────────────────────────────────────────────────────────
