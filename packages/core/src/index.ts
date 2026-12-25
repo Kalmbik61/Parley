@@ -1215,6 +1215,8 @@ export { appendTaskEvent, bindTaskNumber, ensureTaskProject, taskJournalGaps, ta
 export type { TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
 export { TaskStoreError, knownTaskProject, openTaskProject, readTask, readTaskList, readTaskProject } from './work/task-store.js';
 export type { TaskList, TaskProject, TaskStoreErrorCode } from './work/task-store.js';
+export { TASK_HUMAN, acceptTaskSuggestion, createTask, orderTask, removeTask, runTaskCommand, transferTask, updateTask } from './work/task-commands.js';
+export type { TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskPatch, TaskResult, TaskSuggestionResult } from './work/task-commands.js';
 export { TASK_PRIORITIES, newTask } from './work/task-model.js';
 export type { NewTaskInput, Task, TaskCloseKind, TaskColumn, TaskPriority } from './work/task-model.js';
 export { TASK_POSITION_GAP, decideTaskMove, placeTask } from './work/task-move.js';

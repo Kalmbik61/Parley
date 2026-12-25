@@ -11,7 +11,7 @@ import type { ProjectContextOptions } from './project-context.js';
 
 export type TaskEventKind =
   | 'created' | 'column' | 'assigned' | 'submitted' | 'closed'
-  | 'cycle-entered' | 'cycle-left' | 'attempt-started' | 'attempt-ended' | 'removed';
+  | 'cycle-entered' | 'cycle-left' | 'attempt-started' | 'attempt-ended' | 'updated' | 'removed';
 
 export interface TaskEventInput {
   projectId: string;
