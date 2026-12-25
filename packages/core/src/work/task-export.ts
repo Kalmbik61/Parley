@@ -203,6 +203,7 @@ export function runTaskExport(exportId: string, options: { onStep?: (step: TaskE
     });
     if (!committed) return cancel(db, exportId, files);
     await step('committed');
+    await pruneCopies(db, projectId);
     return { state: 'done', exportId };
   });
 }
@@ -216,7 +217,15 @@ export function cancelTaskExport(exportId: string): Promise<TaskExportResult> {
 async function cancel(db: DatabaseSync, exportId: string, files: Record<TransferRole, TransferFile>): Promise<TaskExportResult> {
   await replaceAll(files, 'before');
   await writeLocked(db, () => setState(db, exportId, 'cancelled'));
+  await pruneCopies(db, readTransfer(db, exportId)!.projectId);
   return { state: 'cancelled', exportId };
+}
+
+/** Оставляет копию последней успешной выгрузки проекта и всех неоконченных. Выгрузка уже закончена: сбой уборки её не отменяет. */
+async function pruneCopies(db: DatabaseSync, projectId: string): Promise<void> {
+  const ended = sql(db, "SELECT id, state FROM task_transfers WHERE project_id = ? AND kind = 'export' AND state IN ('done', 'cancelled') ORDER BY rowid DESC").all(projectId);
+  const kept = ended.find((row) => row['state'] === 'done');
+  for (const row of ended) if (row !== kept) await rm(copyPath(String(row['id'])), { force: true }).catch(() => undefined);
 }
 
 /** Согласованная копия всей базы вместе с WAL: в ней остаётся то, чему в файлах нет места. */

@@ -1,5 +1,5 @@
 /** Возврат проекта из базы к файлам (этап 5, 5.3ж): синтетические проекты во временной папке, каждый со своей базой. */
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -309,6 +309,31 @@ it('копия базы согласована с WAL, закрыта от др�
     expect(saved.prepare("SELECT priority FROM tasks WHERE number = 'b-001'").get()).toEqual({ priority: 'urgent' });
     expect(saved.prepare('SELECT mode FROM task_projects WHERE path = ?').get(project)).toEqual({ mode: 'db' });
   } finally { saved.close(); }
+});
+
+it('копий остаётся по одной успешной на проект и все неоконченные; чужие целы', async () => {
+  const copies = async () => (await readdir(path.join(root, 'home', 'task-transfers'))).sort();
+  await convert();
+  const first = await exported();
+  await convert();
+  const cancelled = await prepareTaskExport(project) as { exportId: string };
+  const crash = (id: string) => expect(runTaskExport(id, { onStep: (name) => { if (name === 'backlog') throw new Error('crash'); } })).rejects.toThrow('crash');
+  await crash(cancelled.exportId);
+  expect(await copies()).toEqual([`${first.exportId}.db`, `${cancelled.exportId}.db`].sort());
+  await cancelTaskExport(cancelled.exportId);
+  expect(await copies()).toEqual([`${first.exportId}.db`]);
+
+  const unfinished = await prepareTaskExport(project) as { exportId: string };
+  await crash(unfinished.exportId);
+  project = path.join(root, 'second');
+  await mkdir(project);
+  await seed();
+  await convert();
+  const other = await exported();
+  expect(await copies()).toEqual([first, unfinished, other].map((row) => `${row.exportId}.db`).sort());
+  project = path.join(root, 'project');
+  await runTaskExport(unfinished.exportId);
+  expect(await copies()).toEqual([unfinished, other].map((row) => `${row.exportId}.db`).sort());
 });
 
 it('соседний проект не затронут', async () => {
