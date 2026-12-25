@@ -281,6 +281,9 @@ describe('методы', () => {
     const settings = { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true }, filters: { priorities: ['high'], labelIds: [], who: null, query: '' } } as const;
     await two.call('tasks.subscribe', { projectId: id });
     const made = taskViewsResult.parse(await one.call('tasks.view.create', { ...command(id), name: 'Urgent', settings }));
+    // Порог застоя виден другому окну тем же чтением, что и лимит.
+    await one.call('tasks.settings', { ...command(id), stallHours: 48, previous: 72 });
+    expect((await two.call('tasks.views', { projectId: id })).stallHours).toBe(48);
     const limited = await one.call('tasks.column.limit', { ...command(id), column: 'review', limit: 3, previous: null });
     await vi.waitFor(() => expect(two.events).toContainEqual({ event: 'tasks.changed', data: { projectId: id, seq: limited.seq } }));
     const seen = await two.call('tasks.views', { projectId: id });
@@ -367,6 +370,7 @@ it('ни один записывающий метод задач не прохо
     'tasks.view.create': { projectId: id, name: 'Late', settings: { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true }, filters: { priorities: ['high'], labelIds: [], who: null, query: '' } } },
     'tasks.view.update': { projectId: id, viewId: 'x', version: 1, name: 'Late' }, 'tasks.view.remove': { projectId: id, viewId: 'x', version: 1 },
     'tasks.column.limit': { projectId: id, column: 'done', limit: 1, previous: null },
+    'tasks.settings': { projectId: id, stallHours: 24, previous: 72 },
     'tasks.needs.snooze': { projectId: id, taskId: 'x', cause: 'due:2099-01-01', snooze: true },
     'tasks.updates.read': { projectId: id, taskId: 'x', seq: 1 },
     'tasks.goal.create': { projectId: id, name: 'Late', result: 'Late', dueDate: '2099-01-01' },

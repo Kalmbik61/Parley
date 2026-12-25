@@ -122,7 +122,7 @@ export const taskView = z.strictObject({ id, name: z.string().max(256), version,
 export const taskColumnLimit = z.int().min(1).max(9999).nullable();
 export const taskColumnLimits = z.strictObject({ backlog: taskColumnLimit, 'in-progress': taskColumnLimit, review: taskColumnLimit, done: taskColumnLimit });
 /** Виды в порядке создания и лимиты всех колонок: так отвечают и чтение, и каждая правка. */
-export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.array(taskView).max(100), limits: taskColumnLimits });
+export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.array(taskView).max(100), limits: taskColumnLimits, stallHours: z.int().min(1).max(720) });
 export const tasksChanged = z.strictObject({ projectId: id, seq });
 export const goalAssessment = z.enum(['reached', 'not-reached']);
 export const taskGoal = z.strictObject({
@@ -287,6 +287,8 @@ export const taskMethodSchemas = {
   'tasks.view.remove': z.strictObject({ ...command, viewId: id, version }),
   /** `previous` — лимит, который показан человеку: его успели сменить — `task-conflict`. */
   'tasks.column.limit': z.strictObject({ ...command, column: backlogState, limit: taskColumnLimit, previous: taskColumnLimit }),
+  /** Настройки Flow проекта: порог застоя в часах; читает его `tasks.views`. */
+  'tasks.settings': z.strictObject({ ...command, stallHours: z.int().min(1).max(720), previous: z.int().min(1).max(720) }),
   'tasks.needs': z.strictObject({ projectId: id }),
   /** `snooze: false` возвращает причину сейчас; отложенная вернётся завтра в 09:00 по поясу проекта. */
   'tasks.needs.snooze': z.strictObject({ ...command, taskId: id, cause: z.string().min(1).max(512), snooze: z.boolean() }),
@@ -366,6 +368,7 @@ export interface TaskMethodResults {
   'tasks.view.update': z.infer<typeof taskViewsResult>;
   'tasks.view.remove': z.infer<typeof taskViewsResult>;
   'tasks.column.limit': z.infer<typeof taskViewsResult>;
+  'tasks.settings': z.infer<typeof taskViewsResult>;
   'tasks.needs': z.infer<typeof taskNeedsResult>;
   'tasks.needs.snooze': z.infer<typeof taskNeedsResult>;
   'tasks.updates': z.infer<typeof taskUpdatesResult>;

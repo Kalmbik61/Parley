@@ -1,4 +1,4 @@
-/** Сохранённые виды доски и мягкие лимиты колонок (доска, Х10). Меняет их только человек: ключ команды, версия, событие. */
+/** Сохранённые виды доски, мягкие лимиты колонок (доска, Х10) и порог застоя (8.4г). Меняет их только человек: ключ команды, версия, событие. */
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { sql } from './sql-statements.js';
@@ -18,16 +18,18 @@ export interface TaskViewSettings {
 export interface TaskView { id: string; name: string; version: number; settings: TaskViewSettings }
 /** Лимит ничего не запрещает, окно только предупреждает; null — лимита нет. */
 export type TaskColumnLimits = Record<TaskColumn, number | null>;
-export interface TaskViews { views: TaskView[]; limits: TaskColumnLimits }
+export interface TaskViews { views: TaskView[]; limits: TaskColumnLimits; stallHours: number }
 export interface TaskViewsResult extends TaskViews { projectId: string; seq: number }
 
 /** Видов в проекте не больше этого: список читается целиком. */
 const VIEWS_MAX = 100;
 const LIMIT_MAX = 9999;
+/** Тридцать дней; тот же предел держит схема. */
+const STALL_MAX = 720;
 
 const invalid = (): TaskStoreError => new TaskStoreError('task-invalid');
 
-/** Виды в порядке создания и лимиты всех колонок. */
+/** Виды в порядке создания, лимиты всех колонок и порог застоя. */
 export function readTaskViews(db: DatabaseSync, projectId: string): TaskViews {
   const limits: TaskColumnLimits = { backlog: null, 'in-progress': null, review: null, done: null };
   for (const row of sql(db, 'SELECT board_column, soft_limit FROM task_columns WHERE project_id = ? AND soft_limit IS NOT NULL').all(projectId)) {
@@ -35,7 +37,8 @@ export function readTaskViews(db: DatabaseSync, projectId: string): TaskViews {
   }
   const views = sql(db, 'SELECT id, name, version, settings_json FROM task_views WHERE project_id = ? ORDER BY position, id').all(projectId)
     .map((row) => ({ id: String(row['id']), name: String(row['name']), version: Number(row['version']), settings: JSON.parse(String(row['settings_json'])) as TaskViewSettings }));
-  return { views, limits };
+  const stallHours = Number(sql(db, 'SELECT stall_hours FROM task_projects WHERE id = ?').get(projectId)!['stall_hours']);
+  return { views, limits, stallHours };
 }
 
 /** `change` возвращает данные события или null, если менять нечего. */
@@ -108,5 +111,16 @@ export async function setColumnLimit(db: DatabaseSync, command: TaskCommand, col
     sql(db, `INSERT INTO task_columns (project_id, board_column, order_version, soft_limit) VALUES (?, ?, 0, ?)
       ON CONFLICT (project_id, board_column) DO UPDATE SET soft_limit = excluded.soft_limit`).run(tx.project.id, column, limit);
     return { before: { column, limit: previous }, after: { column, limit } };
+  });
+}
+
+/** Порог застоя проекта в часах. `previous` — значение, которое видел человек, как у лимита колонки. */
+export async function setStallHours(db: DatabaseSync, command: TaskCommand, { stallHours, previous }: { stallHours: number; previous: number }): Promise<TaskViewsResult> {
+  if (!Number.isInteger(stallHours) || stallHours < 1 || stallHours > STALL_MAX) throw invalid();
+  return edit(db, command, { op: 'stall-hours', stallHours, previous }, (tx) => {
+    if (readTaskViews(db, tx.project.id).stallHours !== previous) throw new TaskStoreError('task-conflict');
+    if (stallHours === previous) return null;
+    sql(db, 'UPDATE task_projects SET stall_hours = ? WHERE id = ?').run(stallHours, tx.project.id);
+    return { before: { stallHours: previous }, after: { stallHours } };
   });
 }
