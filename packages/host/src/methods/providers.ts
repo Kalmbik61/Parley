@@ -16,6 +16,7 @@ import {
   secretHint,
   selectableModels,
   supportsEffort,
+  supportsModel,
   writeClaudeToken,
   writeSecret,
 } from '@parley/core';
@@ -186,6 +187,7 @@ export function createProvidersList(
           ...(entry.runner.secret === undefined ? {} : { keyHint: key === null ? null : secretHint(key) }),
           family: entry.family ?? null,
           models: selectableModels(entry),
+          takesModel: supportsModel(entry),
           effort: supportsEffort(entry),
           argsOverridden: entry.argsOverridden === true,
           ...(check === undefined ? {} : { check }),

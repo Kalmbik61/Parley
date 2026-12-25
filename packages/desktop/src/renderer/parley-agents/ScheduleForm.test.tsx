@@ -202,7 +202,7 @@ it.each([
   await ready();
   expect(screen.getByText(L.permissions.reads)).toBeTruthy();
   await chooseOption(screen.getByRole('combobox', { name: R.provider }), label);
-  await chooseOption(screen.getByRole('combobox', { name: R.model }), 'Selected model');
+  fireEvent.change(screen.getByRole('combobox', { name: R.model }), { target: { value: 'selected-model' } });
   task('Look');
   const warning = screen.getByText(L.permissions.sandboxedReads);
   expect(warning.parentElement).toBe(save().closest('[data-dialog-footer]'));
@@ -220,7 +220,7 @@ it('сохранение нового: saveSchedule с id null, агентом, 
   const { bridge, onClose } = setup();
   await ready();
   await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Day Watch');
-  await chooseOption(screen.getByRole('combobox', { name: R.model }), 'Sonnet');
+  fireEvent.change(screen.getByRole('combobox', { name: R.model }), { target: { value: 'sonnet' } });
   task('Look');
   every('2');
   await chooseOption(screen.getByRole('combobox', { name: L.unit }), L.units.hours);
@@ -376,7 +376,7 @@ it.each([
     fireEvent.click(preset(interval));
   }
   expect(screen.queryByRole('checkbox', { name: 'Start without me' })).toBeNull();
-  await chooseOption(screen.getByRole('combobox', { name: R.model }), 'GPT');
+  fireEvent.change(screen.getByRole('combobox', { name: R.model }), { target: { value: 'gpt' } });
   fireEvent.click(save());
   await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
     agent: stem, provider: 'codex', model: 'gpt', workId: 'w-1', startWithoutMe: true, when: { every: minutes },
@@ -396,7 +396,7 @@ it('пересохранение старого таймера Session подт�
   const provider = screen.getByRole('combobox', { name: R.provider });
   const model = screen.getByRole('combobox', { name: R.model });
   expect(provider.textContent).toBe('Codex');
-  expect(model.textContent).toBe('GPT');
+  expect((model as HTMLInputElement).value).toBe('gpt');
   const blocked = 'Session is unavailable for this CLI.';
   const list = (allowed: boolean) => PROVIDERS.map(entry => entry.id === 'codex'
     ? { ...entry, agentModes: { ...entry.agentModes!, session: allowed ? { ok: true as const } : { ok: false as const, reason: blocked } } }
@@ -405,7 +405,7 @@ it('пересохранение старого таймера Session подт�
   act(() => bridge.emit('providers.changed', { provider: 'codex' }));
   await screen.findByText(blocked);
   expect(provider.textContent).toContain('Codex');
-  expect(model.textContent).toBe('GPT');
+  expect((model as HTMLInputElement).value).toBe('gpt');
   expect(save().disabled).toBe(true);
   expect(screen.getByText(L.permissions.session)).toBeTruthy();
   expect(saveCalls(bridge)).toHaveLength(0);
@@ -480,7 +480,7 @@ it.each(['claude', 'claude-team', 'codex', 'qwen', 'kimi', 'opencode', 'grok'])(
     })]);
     await ready();
     await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Reviewer');
-    await chooseOption(screen.getByRole('combobox', { name: R.model }), 'Selected model');
+    fireEvent.change(screen.getByRole('combobox', { name: R.model }), { target: { value: 'selected-model' } });
     task('Review');
     fireEvent.click(save());
     await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
@@ -510,7 +510,7 @@ it('явный выбор нового провайдера сбрасывает
   const { bridge } = setup('s1', [PROVIDERS[0]!, codex]);
   await ready();
   await chooseOption(screen.getByRole('combobox', { name: R.provider }), 'Codex');
-  expect(screen.getByRole('combobox', { name: R.model }).textContent).toBe(R.modelDefault);
+  expect((screen.getByRole('combobox', { name: R.model }) as HTMLInputElement).value).toBe('');
   fireEvent.click(save());
   await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({ provider: 'codex', model: null }));
 });
