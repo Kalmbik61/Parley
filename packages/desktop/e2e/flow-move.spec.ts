@@ -267,3 +267,29 @@ test('вид и лимит колонки переживают перезапу�
   await expect(window.locator('[data-views]')).toHaveText('Renamed elsewhere', { timeout: 20_000 });
   expect([...first.errors, ...second.errors]).toEqual([]);
 });
+
+test('два нажатия подряд двигают одну задачу; после Done из меню и отказа в вопросе фокус остаётся на доске', async () => {
+  await seed(3);
+  const { window, errors } = await open();
+  const focused = (): Promise<string | null> => window.evaluate(() => document.activeElement?.closest('[data-task]')?.getAttribute('data-task') ?? null);
+  await card(window, 'b-002').locator('button').filter({ hasText: 'Synthetic task 2' }).focus();
+  await window.keyboard.press('Alt+ArrowRight');
+  await window.keyboard.press('Alt+ArrowRight');
+  await expect.poll(() => columnOf('b-002')).not.toBe('backlog');
+  await window.waitForTimeout(800);
+  expect([await columnOf('b-001'), await columnOf('b-003')]).toEqual(['backlog', 'backlog']);
+  await expect.poll(focused).toBe('b-002');
+
+  const menu = card(window, 'b-003').getByRole('button', { name: 'Actions of b-003' });
+  await menu.press('Enter');
+  await window.locator('[data-card-action="status"]').press('ArrowRight');
+  await window.locator('[data-status="done"]').press('Enter');
+  await expect.poll(() => columnOf('b-003')).toBe('done');
+  await expect.poll(focused).not.toBeNull();
+
+  await card(window, 'b-001').getByRole('button', { name: 'Actions of b-001' }).press('Enter');
+  await window.locator('[data-card-action="delete"]').press('Enter');
+  await window.locator('[data-move="cancel"]').press('Enter');
+  await expect.poll(focused).toBe('b-001');
+  expect(errors).toEqual([]);
+});

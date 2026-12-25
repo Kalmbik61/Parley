@@ -59,6 +59,8 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
   ask: AskMove;
   /** Агент правила колонки In progress; `undefined` — правила нет. */
   ruleAgent(): string | undefined;
+  /** Отсчёт до запуска агента по задаче: `cancel` его снимает и говорит, снят ли. */
+  scheduled?(task: FlowTask): { cancel(): Promise<boolean> } | undefined;
 }): TaskActions {
   /** Задачи, чья запись ещё идёт: второе нажатие ничего не отправляет. */
   const busy = new Set<string>();
@@ -128,7 +130,7 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       if (projectId === null || tasks.length === 0) return [];
       // Всё, о чём надо спрашивать по задаче, кроме запуска агента, набором не делается.
       const rows = tasks.map(task => ({ task, decision: decideTaskMove(state(task), to) }));
-      const single = rows.filter(({ decision }) => !decision.allowed || decision.requires.some(item => item !== 'start-rule'));
+      const single = rows.filter(({ task, decision }) => !decision.allowed || decision.requires.some(item => item !== 'start-rule') || options.scheduled?.(task) !== undefined);
       if (single.length > 0) {
         const text = S.flow.bulk.single(single.map(row => row.task.number).join(', '));
         const answer = await options.ask({ title: columnTitle(to), text, note: false, confirm: S.flow.bulk.deselectThese });
@@ -174,7 +176,17 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       const needsNote = decision.requires.includes('return-note') && request.note === undefined;
       let note = request.note;
       const { question } = moveOption(facts, to, names(task));
-      if (question !== null && (needsNote || (request.confirmed !== true && request.note === undefined))) {
+      // Уход из колонки с отсчётом до запуска: без согласия отсчёт не остаётся и не идёт дальше сам.
+      const scheduled = to === task.column ? undefined : options.scheduled?.(task);
+      if (scheduled !== undefined) {
+        const answer = await options.ask({
+          title: `${task.number} ${task.title}`, note: needsNote,
+          text: question === null ? S.flow.cancelStart : `${S.flow.cancelStart} ${question.text}`,
+        });
+        if (answer === null) return false;
+        if (decision.requires.includes('return-note')) note ??= answer.note;
+        if (!await scheduled.cancel()) return false;
+      } else if (question !== null && (needsNote || (request.confirmed !== true && request.note === undefined))) {
         // Возврат без исполнителя разрешён, но человек должен знать, что замечание никто не получит.
         const lost = decision.requires.includes('return-note') && task.execution.owner === null;
         const answer = await options.ask({ title: `${task.number} ${task.title}`, ...question, ...(lost ? { text: `${question.text} ${S.flow.noRecipient}` } : {}) });

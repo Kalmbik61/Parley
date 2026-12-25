@@ -19,13 +19,14 @@ import type { SendTarget } from '../board/board-send.js';
 import { ATTEMPTS_MAX, countdownProgress, dispatchLine, providerName, waitLine } from '../board/dispatch-text.js';
 import { targetInfo } from '../board/target-info.js';
 import { useCardRun } from '../board/use-card-run.js';
-import { activityFor, useActivityStore } from '../store/activity.js';
+import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
 import { Textarea } from '../ui/textarea.js';
 import { DEFAULT_DISPLAY, type CardFields } from './filters.js';
 import { taskCard } from './task-activity.js';
 import { LabelsContext } from './task-extras.js';
+import { agentIsOwner, movedByHand, taskState } from './task-state.js';
 import { LabelChip } from './TaskLabels.js';
 import { isOverdue, type FlowTask } from './task-model.js';
 import { TaskMenu } from './TaskMenu.js';
@@ -113,7 +114,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const inWork = state === 'in-progress' || state === 'review';
   const cardRun = useCardRun(bridge, card, state === 'in-progress' ? targetInfo(resolveTaken(task.taken, card.project, entries), byRef, new Date()) : null);
   const {
-    alive, last, reviewFailure, agentOutcome, dispatch, agent, node, now, line, run, activity, branch, ownLive, capturing, ownCard,
+    alive, last, reviewFailure, agentOutcome, dispatch, agent, node, now, line, branch, ownLive, capturing, ownCard,
     ownSessionEnded, retryRow, returnFailed, review, target,
   } = cardRun;
   const gone = target === null || target.gone;
@@ -155,13 +156,11 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
 
   const overdue = isOverdue(task, today);
   // Агент и есть исполнитель задачи: о том, кто работает, — одна строка, без отдельной цели.
-  const agentIsOwner = agent != null && dispatch !== null && (dispatch.runRef === task.taken || task.taken === undefined);
-  const openTarget = agentIsOwner && !gone && !ownLive ? target : null;
-  // Запуск идёт, а сессия простаивает: это одна фраза, а не два спорящих состояния.
-  // Только по пришедшей активности: без неё о простое ничего не известно.
-  const idleRun = agentIsOwner && dispatch?.state === 'running' && run !== null && activityFor(activity, run.ref)?.activity.activity === 'idle';
-  const status = idleRun ? S.flow.idleRun : line;
-  const showTarget = inWork && !agentIsOwner && (target !== null || task.taken !== undefined) && !(gone && ownSessionEnded);
+  const ownedByAgent = agentIsOwner(task, cardRun);
+  const byHand = movedByHand(task);
+  const openTarget = ownedByAgent && !gone && !ownLive ? target : null;
+  const { text: status } = taskState(task, cardRun);
+  const showTarget = inWork && !byHand && !ownedByAgent && (target !== null || task.taken !== undefined) && !(gone && ownSessionEnded);
   return (
     <article ref={node as unknown as React.RefObject<HTMLElement>} tabIndex={-1} data-task={task.number} aria-label={`${task.number} ${task.title}`}
       className="group flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm data-[attention]:border-primary/30 data-[attention]:bg-primary/10 data-[selected]:ring-2 data-[selected]:ring-ring"
@@ -170,20 +169,17 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
       data-attention={alive?.state === 'needs-you' || targetLost || returnFailed !== null || (state === 'review' && !capturing) ? '' : undefined}>
       <div className="flex min-h-6 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">{task.number}</span>
-        {fields.priority && task.priority !== 'none' && <Priority value={task.priority} />}
         <TaskMenu bridge={bridge} projectPath={projectPath} task={task} card={card} run={cardRun} actions={actions} rule={rule} selected={selected} />
+        {fields.priority && task.priority !== 'none' && <Priority value={task.priority} />}
       </div>
       {actions.onOpen === undefined
         ? <p className="line-clamp-3 min-w-0 font-medium [overflow-wrap:anywhere]">{task.title}</p>
         : <button type="button" className="line-clamp-3 min-w-0 text-left font-medium [overflow-wrap:anywhere]" onClick={() => actions.onOpen?.(task)}>{task.title}</button>}
-      {((fields.due && task.dueDate !== null) || task.section !== null) && (
+      {fields.due && task.dueDate !== null && (
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-          {fields.due && task.dueDate !== null && (
-            <span className={overdue ? 'text-destructive' : undefined} data-task-due={overdue ? 'overdue' : ''}>
-              {(overdue ? S.flow.overdue : S.flow.due)(displayCalendarDay(task.dueDate))}
-            </span>
-          )}
-          {task.section !== null && <span className="min-w-0 truncate">{task.section}</span>}
+          <span className={overdue ? 'text-destructive' : undefined} data-task-due={overdue ? 'overdue' : ''}>
+            {(overdue ? S.flow.overdue : S.flow.due)(displayCalendarDay(task.dueDate))}
+          </span>
         </div>
       )}
       {(labels.length > 0 || task.items.total > 0) && (
@@ -233,7 +229,8 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           </div>
         </div>
       )}
-      {dispatch !== null && dispatch !== reviewFailure && line !== '' && (agent != null || state === 'backlog' || state === 'in-progress') && (
+      {byHand && <div className={muted} data-task-by-hand>{status}</div>}
+      {!byHand && dispatch !== null && dispatch !== reviewFailure && status !== '' && (agent != null || state === 'backlog' || state === 'in-progress') && (
         <div className={`flex flex-col gap-0.5 ${muted}`} data-task-run={dispatch.state}>
           <span className="line-clamp-3" title={status}>{status}</span>
           {agent != null && dispatch.state === 'waiting' && (
@@ -255,18 +252,22 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           ? retry.reason !== 'attempts-used' && <span className={muted}>{S.board.dispatch.attemptsUsed(ATTEMPTS_MAX)}</span>
           : <div><Button type="button" size="sm" data-card-action="dispatch-start-again" onClick={() => act('board.dispatch.retry', retry)}>{S.board.dispatch.startAgain}</Button></div>
       )}
-      {fields.result && review !== null && card.item.review !== undefined && (
+      {fields.result && !byHand && review !== null && card.item.review !== undefined && (
         <p className={`line-clamp-3 whitespace-pre-line ${muted}`}>
           {review.author === null ? missingReviewReport(review.target)
             : `${review.author.label}: ${review.author.summary?.trim() || S.board.reviewResult.artifacts}`}
         </p>
       )}
-      {state === 'review' && !capturing && draft === null && (actions.onAccept !== undefined || returnKey !== null) && (
+      {state === 'review' && !capturing && draft === null && (actions.onAccept !== undefined || returnKey !== null || byHand) && (
         <div className="flex flex-wrap gap-1.5">
           {actions.onAccept !== undefined && (
             <Button type="button" size="sm" data-card-action="accept" onClick={() => actions.onAccept?.(task)}>{S.board.accept}</Button>
           )}
-          {returnKey !== null && (
+          {byHand && actions.onMove !== undefined && (
+            // Возвращать некому и нечего: задача просто уходит обратно в Backlog.
+            <Button type="button" size="sm" variant="outline" data-card-action="return" onClick={() => actions.onMove?.(task, 'backlog')}>{S.board.return}</Button>
+          )}
+          {!byHand && returnKey !== null && (
             <Button ref={returnButton} type="button" size="sm" variant="outline" data-card-action="return" onClick={() => setDraft({ key: returnKey, note: '' })}>{S.board.return}</Button>
           )}
         </div>

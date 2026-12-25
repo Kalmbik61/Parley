@@ -105,7 +105,7 @@ for (const locale of ['en', 'ru'] as const) {
     await second.call('tasks.subscribe', { projectId });
 
     // Создать в окне.
-    await window.locator('[data-flow-column]').first().getByRole('button').first().click();
+    await window.locator('[data-new-task]').click();
     await window.locator('[data-new-task-box] textarea').fill('Synthetic first task');
     if (shots !== undefined) await window.screenshot({ path: path.join(shots, `flow-new-task-${locale}.png`) });
     await window.locator('[data-new-task-box] textarea').press('Enter');
@@ -160,7 +160,7 @@ test('New task с файлом: хост копирует приложенное
     .parley.call('works.create', { projectPath, title: 'e2e-flow', goal: '' }), project);
   await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ timeout: 20_000 });
   await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
-  await window.locator('[data-flow-column]').first().getByRole('button').first().click({ timeout: 20_000 });
+  await window.locator('[data-new-task]').click({ timeout: 20_000 });
   const form = window.getByRole('dialog');
   const attach = (): Promise<void> => form.getByRole('button', { name: 'Attach' }).first().click();
   await window.locator('[data-new-task-box] textarea').fill('Task with a file');

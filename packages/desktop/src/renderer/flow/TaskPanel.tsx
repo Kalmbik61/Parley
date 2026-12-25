@@ -31,6 +31,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { columnTitle } from './move-text.js';
 import { taskCard } from './task-activity.js';
 import type { FlowTask } from './task-model.js';
+import { movedByHand, taskState } from './task-state.js';
 import type { FlowBridge } from './task-store.js';
 import type { TaskCardActions } from './TaskCard.js';
 import { TaskHistory } from './TaskHistory.js';
@@ -64,7 +65,9 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
   const entries = useWorksStore(s => s.entries);
   const activity = useActivityStore(s => s.byRef);
   const run = useCardRun(board, card, task.column === 'review' ? null : targetInfo(resolveTaken(task.taken, card.project, entries), activity, new Date()));
-  const { alive, dispatch, agent, map, line, ownLive, target, dispatchRows } = run;
+  const { alive, dispatch, agent, map, ownLive, target, dispatchRows } = run;
+  const state = taskState(task, run);
+  const byHand = movedByHand(task);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<'delete' | 'stop' | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -110,8 +113,8 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
     ? { projectPath: dispatch.workProjectPath, workId: dispatch.workId, sessionId: session.id } : null;
   // Живая запись `own` сессию не открывает (Р10); ждущую запись отменяют, идущую — закрытием её сессии после вопроса.
   const focus = !ownLive && target !== null && !target.gone ? target.focus : null;
-  const cancelRun = alive?.state === 'waiting' || alive?.state === 'starting' ? alive : null;
-  const closeRef = canCloseSession && session?.lifecycle !== 'closed' && (alive?.state === 'running' || alive?.state === 'needs-you') ? sessionRef : null;
+  const cancelRun = state.running && (alive?.state === 'waiting' || alive?.state === 'starting') ? alive : null;
+  const closeRef = state.running && canCloseSession && session?.lifecycle !== 'closed' && (alive?.state === 'running' || alive?.state === 'needs-you') ? sessionRef : null;
   const busy = alive !== null;
   const targets = transferTargets.filter(row => row.projectId !== projectId);
   const canTransfer = task.column !== 'done' && !busy && targets.length > 0;
@@ -173,7 +176,8 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
         </div>
       )}
       <TaskProps key={task.id} projectPath={projectPath} task={task} status={columnTitle(task.column)} save={save} />
-      {(dispatch !== null || focus !== null) && (
+      {byHand && <p className="text-sm text-muted-foreground">{state.text}</p>}
+      {!byHand && (dispatch !== null || focus !== null) && (
         <section className="flex flex-col gap-2 rounded-lg border border-border p-3" aria-label={S.flow.panel.executor}>
           <h3 className="text-xs font-medium uppercase text-muted-foreground">{S.flow.panel.executor}</h3>
           {dispatch !== null && (agent != null
@@ -185,7 +189,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
             )
             : <p className="text-xs font-medium">{roleName(dispatch)} · {providerName(dispatch.provider)}</p>)}
           {dispatch === null && target !== null && <p className="text-sm">{target.label}</p>}
-          {line !== '' && <p className="text-xs [overflow-wrap:anywhere]">{line}</p>}
+          {state.text !== '' && <p className="text-xs [overflow-wrap:anywhere]" data-panel-state>{state.text}</p>}
           <div className="flex flex-wrap gap-1.5">
             {focus !== null && <Button type="button" size="sm" onClick={() => applyFocusTarget(focus, buildFocusTargetDeps())}>{S.board.openSession}</Button>}
             {cancelRun !== null && (
@@ -209,7 +213,8 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
           {note === null ? (
             <div className="flex flex-wrap gap-1.5">
               {actions.onAccept !== undefined && !run.capturing && <Button type="button" size="sm" onClick={() => actions.onAccept?.(task)}>{S.board.accept}</Button>}
-              {canReturn && <Button type="button" size="sm" variant="secondary" onClick={() => setNote('')}>{S.board.return}</Button>}
+              {byHand && actions.onMove !== undefined && <Button type="button" size="sm" variant="secondary" onClick={() => actions.onMove?.(task, 'backlog')}>{S.board.return}</Button>}
+              {!byHand && canReturn && <Button type="button" size="sm" variant="secondary" onClick={() => setNote('')}>{S.board.return}</Button>}
             </div>
           ) : (
             <div className="flex flex-col gap-1.5">

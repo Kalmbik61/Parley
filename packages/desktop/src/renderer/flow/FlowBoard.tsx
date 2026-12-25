@@ -29,6 +29,9 @@ import { TaskCard, type TaskCardActions } from './TaskCard.js';
 import { FLOW_COLUMNS, tasksByColumn, type FlowTask } from './task-model.js';
 import type { FlowStatus } from './task-store.js';
 
+/** Меню и диалог возвращают фокус сами и не сразу: проверяем после них. */
+const FOCUS_BACK_MS = 120;
+
 export interface FlowBoardProps {
   bridge: BoardBridge;
   projectPath: string;
@@ -109,9 +112,35 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
   useEffect(() => { setSelection(current => keepVisible(current, visible)); }, [visible]);
   const chosen = useMemo(() => new Set(selection.ids), [selection.ids]);
   const selectable = bulk !== undefined;
-  const taskActions = useMemo((): TaskCardActions | undefined => (selectable
-    ? { ...actions, onSelect: (task, range) => setSelection(current => selectTask(current, order.current, task.id, range)) }
-    : actions), [actions, selectable]);
+  const shown = useRef<typeof columns | null>(null);
+  shown.current = columns;
+  const taskActions = useMemo((): TaskCardActions | undefined => {
+    if (actions === undefined) return undefined;
+    // После переноса, удаления или отказа в вопросе фокус не остаётся нигде: он идёт на карточку, а нет её — на соседнюю.
+    const keep = (task: FlowTask, result: unknown): void => {
+      const column = shown.current?.[task.column] ?? [];
+      const at = column.findIndex(row => row.id === task.id);
+      const near = [task, column[at + 1], column[at - 1]].flatMap(row => (row === undefined ? [] : [row.number]));
+      void Promise.resolve(result).finally(() => setTimeout(() => {
+        if (document.activeElement !== null && document.activeElement !== document.body) return;
+        for (const number of near) {
+          const card = document.querySelector<HTMLElement>(`[data-task="${number}"], [data-task-row="${number}"]`);
+          if (card === null) continue;
+          (card.querySelector<HTMLElement>('button:not([aria-label])') ?? card).focus();
+          return;
+        }
+      }, FOCUS_BACK_MS));
+    };
+    const { onMove, onAccept, onReturn, onDelete } = actions;
+    const kept: TaskCardActions = {
+      ...actions,
+      ...(onMove === undefined ? {} : { onMove: (task, to) => keep(task, onMove(task, to)) }),
+      ...(onAccept === undefined ? {} : { onAccept: task => keep(task, onAccept(task)) }),
+      ...(onDelete === undefined ? {} : { onDelete: task => keep(task, onDelete(task)) }),
+      ...(onReturn === undefined ? {} : { onReturn: (task, note) => { const result = onReturn(task, note); keep(task, result); return result; } }),
+    };
+    return selectable ? { ...kept, onSelect: (task, range) => setSelection(current => selectTask(current, order.current, task.id, range)) } : kept;
+  }, [actions, selectable]);
   const dropPath = drag?.projectPath;
   const renderCard = useCallback((task: FlowTask) => {
     const card = <TaskCard bridge={bridge} projectPath={projectPath} task={task} today={today} actions={taskActions} rule={ruleFor?.(task)}
@@ -132,6 +161,8 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
   const [refocus, setRefocus] = useState<{ id: string; number: string } | null>(null);
   const latest = useRef(columns);
   latest.current = columns;
+  /** Перенос клавишами ещё идёт: фокус в это время может стоять на соседней карточке, и второе нажатие двинуло бы её. */
+  const moving = useRef(false);
   useEffect(() => {
     if (refocus === null) return;
     const card = document.querySelector<HTMLElement>(`[data-task="${refocus.number}"]`);
@@ -143,6 +174,7 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     }
     setRefocus(null);
     setDragged(null);
+    moving.current = false;
   }, [refocus]);
   const onMoveKey = (event: KeyboardEvent): void => {
     if (drag === undefined || !event.altKey || !event.key.startsWith('Arrow')) return;
@@ -151,6 +183,7 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     const task = tasks.find(row => row.number === number);
     if (task === undefined || target.matches('input, textarea, select')) return;
     event.preventDefault();
+    if (moving.current) return;
     const sideways = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
     const step = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1;
     const column = sideways ? FLOW_COLUMNS[FLOW_COLUMNS.indexOf(task.column) + step] : task.column;
@@ -165,7 +198,8 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     if (!plan.allowed || (!sideways && !plan.placed)) { setAnnounced(plan.text); return; }
     // Карточка остаётся в разметке, пока не получит фокус на новом месте.
     setDragged(task.id);
-    void Promise.resolve(drag.drop(task, to, before)).then(() => setRefocus({ id: task.id, number: task.number }));
+    moving.current = true;
+    void Promise.resolve(drag.drop(task, to, before)).finally(() => setRefocus({ id: task.id, number: task.number }));
   };
   return (
     <div className="@container relative flex h-full min-h-0" onKeyDown={event => {
@@ -184,6 +218,9 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
         <div className="flex flex-wrap items-center gap-1.5">
           <FilterMenu filters={filters} onChange={setFilters} options={options} labels={labels} shown={filtered.length} total={live.length} />
           <DisplayMenu display={display} onChange={next => { setDisplay(next); if (next.sort !== display.sort) onSortChange?.(next.sort); }} />
+          {onAdd !== undefined && (
+            <Button type="button" size="sm" className="ml-auto" data-new-task="" onClick={() => onAdd('backlog')}>{S.flow.newTask.title}</Button>
+          )}
           {views !== undefined && (
             <ViewsMenu control={views} current={viewSettings(display, filters)} selected={viewId} onSelect={view => {
               setViewId(view.id);

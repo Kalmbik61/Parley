@@ -1,4 +1,5 @@
 /** Колонки доски Flow (этап 6, 6.2г): видимая часть, перерисовка, фокус, пустые колонки, правило, «+». */
+import { DndContext } from '@dnd-kit/core';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { S } from '../../shared/strings.js';
@@ -37,6 +38,24 @@ const board = (patch: Partial<FlowBoardProps> = {}): JSX.Element => (
 const cards = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('article[data-task]')];
 
 describe('FlowBoard', () => {
+  it.each(['backlog', 'in-progress', 'review', 'done'] as const)('два нажатия Alt+стрелки подряд в колонке %s: двигается только карточка в фокусе, один раз', async column => {
+    let finish = (): void => {};
+    const drop = vi.fn<(task: FlowTask) => Promise<void>>(() => new Promise(resolve => { finish = resolve; }));
+    const drag = { projectPath: FLOW_PROJECT, plan: () => ({ allowed: true, placed: true, text: 'ok' }), drop };
+    const tasks = [makeTask(1, { column, position: 1 }), makeTask(2, { column, position: 2 }), makeTask(3, { column, position: 3 })];
+    render(<DndContext>{board({ tasks, drag, actions: { onOpen: vi.fn() } })}</DndContext>);
+    const key = column === 'done' ? 'ArrowLeft' : 'ArrowRight';
+    fireEvent.keyDown(screen.getByRole('button', { name: tasks[1]!.title }), { key, altKey: true });
+    // Фокус ушёл на соседнюю, пока первая переезжает.
+    fireEvent.keyDown(screen.getByRole('button', { name: tasks[2]!.title }), { key, altKey: true });
+    expect(drop).toHaveBeenCalledTimes(1);
+    expect(drop.mock.calls[0]![0].id).toBe(tasks[1]!.id);
+    await act(async () => { finish(); });
+    fireEvent.keyDown(screen.getByRole('button', { name: tasks[1]!.title }), { key, altKey: true });
+    expect(drop).toHaveBeenCalledTimes(2);
+    expect(drop.mock.calls[1]![0].id).toBe(tasks[1]!.id);
+  });
+
   it('метка из вида, которой больше нет, задач не прячет: фильтр показан недоступным', () => {
     const views = {
       views: [{ id: 'v-1', name: 'Gone', version: 1, settings: { layout: 'board' as const, rows: 'none' as const, sort: 'manual' as const, fields: {},

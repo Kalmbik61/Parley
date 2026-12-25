@@ -1,4 +1,5 @@
 /** Вид доски: шапка с фильтром и Refresh, четыре колонки, пустая доска и открытая карточка. */
+import { localDay } from '../../shared/local-day.js';
 import { useEffect, useMemo, useState } from 'react';
 import type { ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
@@ -56,7 +57,7 @@ export function BoardView({ bridge, onMoveToParley }: {
   const [form, setForm] = useState<{ dictate: number } | null>(null);
 
   const now = new Date();
-  const today = now.toISOString().slice(0, 10);
+  const today = localDay(now);
   const columns = useMemo(() => boardColumns(projects, filter, today), [projects, filter, today]);
 
   const all = [...columns.backlog, ...columns.inProgress, ...columns.review, ...columns.done, ...columns.olderDone];

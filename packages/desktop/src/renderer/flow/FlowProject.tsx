@@ -11,6 +11,8 @@ import { startColumnRule } from '../board/board-actions.js';
 import { boardProjects, findBacklogCard, type BoardProject } from '../board/board-model.js';
 import { scheduleSend } from '../board/board-send.js';
 import { DelegateDialog } from '../board/DelegateDialog.js';
+import { cardDispatch } from '../board/dispatch-text.js';
+import { dispatchAction, useDispatchStore } from '../board/dispatch-store.js';
 import { useBoardStore } from '../board/board-store.js';
 import { columnRule } from '../board/column-rule.js';
 import { SuggestedStrip } from '../board/SuggestedStrip.js';
@@ -21,6 +23,7 @@ import { useHostStore } from '../store/host.js';
 import { useWorksStore } from '../store/works.js';
 import { useLayoutStore } from '../layout/store.js';
 import { workKey } from '../../shared/work-keys.js';
+import { localDay } from '../../shared/local-day.js';
 import { LabelsContext, useLabels } from './task-extras.js';
 import { useViews } from './views.js';
 import { NewTask, type NewTaskRequest } from './NewTask.js';
@@ -82,7 +85,10 @@ export function FlowProject({ bridge, project, header, fallback }: {
     const work = works.find(item => item.id === request.workId)?.entry;
     const criteria = request.criteria ?? [];
     // Отдельного поля для критериев у задачи одного агента нет: он читает их в описании.
-    const description = criteria.length === 0 ? request.description : `${request.description}\n\n${S.flow.newTask.doneWhen}\n${criteria.map(line => `- ${line}`).join('\n')}`;
+    // Первая строка уже стала названием: в описании она не повторяется.
+    const [first = '', ...rest] = request.description.split('\n');
+    const body = first.trim() === request.title ? rest.join('\n').trim() : request.description;
+    const description = criteria.length === 0 ? body : [body, `${S.flow.newTask.doneWhen}\n${criteria.map(line => `- ${line}`).join('\n')}`].filter(part => part !== '').join('\n\n');
     let agent;
     if (request.who === 'agent') {
       const [agents, providers] = await Promise.all([bridge.call('agents.list', {}), bridge.call('providers.list', {})]);
@@ -106,6 +112,14 @@ export function FlowProject({ bridge, project, header, fallback }: {
   const actions = useMemo(() => createTaskActions(writer, store, {
     ask: asked => new Promise(resolve => setQuestion({ ...asked, answer: value => { setQuestion(null); resolve(value); } })),
     ruleAgent: () => active(columnRule(useParleyAgentsStore.getState().schedules, latest.current, 'in-progress')),
+    scheduled: task => {
+      const { alive } = cardDispatch(useDispatchStore.getState().rows.get(projectPath) ?? [], task.number);
+      if (alive?.state !== 'waiting') return undefined;
+      return { cancel: async () => {
+        await dispatchAction(bridge, 'board.dispatch.cancel', alive, projectPath);
+        return cardDispatch(useDispatchStore.getState().rows.get(projectPath) ?? [], task.number).alive?.state !== 'waiting';
+      } };
+    },
   }), [writer, store]);
   const cardActions = useMemo((): TaskCardActions => ({
     onOpen: task => setOpenId(task.id),
@@ -179,7 +193,7 @@ export function FlowProject({ bridge, project, header, fallback }: {
       <div className="flex min-w-0 items-center gap-2 px-(--space-3) pt-(--space-3)">{header}</div>
       <div className="min-h-0 flex-1">
         <FlowBoard bridge={bridge} projectPath={projectPath} tasks={state.tasks} status={state.status} offline={state.offline}
-          today={new Date().toISOString().slice(0, 10)} onRefresh={() => { void store.refresh(); }} actions={cardActions} ruleFor={ruleFor}
+          today={localDay()} onRefresh={() => { void store.refresh(); }} actions={cardActions} ruleFor={ruleFor}
           rules={{ 'in-progress': control('in-progress', inProgress), review: control('review', review) }}
           onAdd={() => setAdding(true)} views={views} bulk={bulk} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}
           suggestions={<SuggestedStrip bridge={bridge} projects={[project]} />}

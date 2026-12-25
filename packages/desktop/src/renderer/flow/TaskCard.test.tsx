@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DispatchView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
+import { localDay } from '../../shared/local-day.js';
 import { activityMap, makeActivity } from '../test-utils/work-fixtures.js';
 import { useWorksStore } from '../store/works.js';
 import { useActivityStore } from '../store/activity.js';
@@ -199,7 +200,31 @@ describe('TaskCard', () => {
     expect(ids).toEqual(['due', 'send', 'assign', 'delete']);
     fireEvent.keyDown(document.querySelector('[data-card-action="due"]')!, { key: 'ArrowRight' });
     fireEvent.click(document.querySelector('[data-due="today"]')!);
-    expect(onDue).toHaveBeenCalledWith(expect.objectContaining({ number: 'b-001' }), new Date().toISOString().slice(0, 10));
+    expect(onDue).toHaveBeenCalledWith(expect.objectContaining({ number: 'b-001' }), localDay());
+  });
+
+  it('в Review без исполнителя так и сказано; Return возвращает в Backlog, отчёта «от сейчас» нет', () => {
+    show(makeTask(1, { column: 'review' }));
+    expect(text()).toContain(S.flow.movedByHand);
+    expect(text()).not.toContain(S.board.reviewResult.noTarget);
+    fireEvent.click(button('return')!);
+    expect(actions.onMove).toHaveBeenCalledWith(expect.objectContaining({ number: 'b-001' }), 'backlog');
+    expect(button('accept')).not.toBeNull();
+  });
+
+  it('сданная задача ждёт человека, даже пока запуск ещё числится идущим; в Done слова о работе нет', () => {
+    const task = makeTask(1, { column: 'review', taken: 'w-01/s-01', submittedAt: '2026-12-26T09:00:00.000Z' });
+    show(task, [run(task, { agent: { stem: 'developer', name: 'Developer', color: 'slate', mode: 'session' } })]);
+    expect(document.querySelector('[data-task-run]')!.textContent).toBe(S.flow.handedIn);
+    cleanup();
+    const done = makeTask(1, { column: 'done', closed: { at: '2026-12-26T09:00:00.000Z', kind: 'manual' } });
+    show(done, [run(done, { agent: { stem: 'developer', name: 'Developer', color: 'slate', mode: 'session' } })]);
+    expect(document.querySelector('[data-task-run]')).toBeNull();
+  });
+
+  it('раздел Markdown на карточке не показан', () => {
+    show(makeTask(1, { section: 'Backlog' }));
+    expect(text()).not.toContain('Backlog');
   });
 
   it('без действий вызывающего нет ни кнопок, ни меню', () => {

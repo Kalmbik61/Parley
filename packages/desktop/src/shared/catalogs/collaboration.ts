@@ -763,6 +763,8 @@ const en = {
     loading: 'Loading tasks…',
     confirmMove: 'Confirm',
     status: 'Status',
+    handedIn: 'Handed in, waiting for you', movedByHand: 'Moved here by you, nobody handed it in',
+    cancelStart: 'An agent start is scheduled for this task. Cancel it and move the task?',
     views: {
       title: 'Views', save: 'Save as a view…', update: 'Save changes to the view', rename: 'Rename the view…', remove: 'Delete the view…',
       name: 'View name', nameText: 'The view keeps the filter, the order, the layout and what cards show.',
@@ -1856,6 +1858,8 @@ const ru = {
     loading: 'Загрузка задач…',
     confirmMove: 'Подтвердить',
     status: 'Статус',
+    handedIn: 'Сдано, ждёт вас', movedByHand: 'Перенесена сюда вами, работу никто не сдавал',
+    cancelStart: 'По задаче назначен запуск агента. Отменить его и перенести задачу?',
     views: {
       title: 'Виды', save: 'Сохранить как вид…', update: 'Сохранить изменения в виде', rename: 'Переименовать вид…', remove: 'Удалить вид…',
       name: 'Название вида', nameText: 'Вид помнит фильтр, порядок, раскладку и состав карточки.',
