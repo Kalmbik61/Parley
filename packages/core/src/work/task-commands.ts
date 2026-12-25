@@ -19,6 +19,7 @@ import {
   TaskStoreError, allocateTaskNumber, bumpColumnOrder, columnOrderVersion, columnSlots, deleteTask, knownTaskProject, readLastRun, readOpenRun, readOpenRuns,
   readTask, readTaskByNumber, readTaskProject, saveTask, type TaskProject, type TaskRun,
 } from './task-store.js';
+import { moveTaskExtras } from './task-extras-store.js';
 import type { RoomPlan } from './types.js';
 
 /** Автор команд человека. Остальные авторы — агенты и правила. */
@@ -350,6 +351,7 @@ export async function transferTask(db: DatabaseSync, command: TaskCommand, chang
     };
     saveTask(db, task);
     bumpColumnOrder(db, to.id, column);
+    moveTaskExtras(db, source, task, tx.at);
     const seq = tx.event({
       projectId: to.id, kind: 'created', taskId: id, toColumn: column,
       data: { from: { projectId: source.projectId, taskId, number: source.number } },

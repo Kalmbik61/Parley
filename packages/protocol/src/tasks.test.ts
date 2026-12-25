@@ -7,6 +7,7 @@ const card = {
   id: 't-1', projectId: 'p-1', number: 'b-001', title: 'Title', description: '', section: null, author: null, workId: null,
   dueDate: null, priority: 'none', column: 'backlog', position: 1024, goalId: null, cycleId: null, cycleEnteredAt: null,
   criteriaVersion: 1, lastWorkAt: null, closed: null, archivedAt: null, version: 1, createdAt: null, updatedAt: 'now', submittedAt: null, execution: { owner: null, submitted: false, unaccepted: false, analysis: false },
+  labelIds: [],
 };
 const change = { projectId: 'p-1', taskId: 't-1', commandId: 'c-1', version: 1 };
 

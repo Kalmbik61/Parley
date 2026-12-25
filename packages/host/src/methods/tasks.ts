@@ -1,8 +1,9 @@
 /** Методы задач в базе (спецификация 2026-12-25, §8). Автора, поколение и право записи решает хост, а не запрос. */
 import path from 'node:path';
 import {
-  SharedStateError, TASK_HUMAN, TaskStoreError, createTask, isTaskCommandDone, openTaskProject, readSubmittedAt, readTask, readTaskEvents, readTaskList, readTaskMoveStates, readTaskProject,
-  readTransaction, removeTask, transferTask, updateTask, withAttachments, workDb,
+  SharedStateError, TASK_HUMAN, TaskStoreError, createLabel, createTask, isTaskCommandDone, noExtras, openTaskProject, readLabels, readSubmittedAt, readTask, readTaskEvents,
+  readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject, readTransaction, removeLabel, removeTask, setTaskLabels, transferTask, updateLabel, updateTask,
+  withAttachments, workDb,
 } from '@parley/core';
 import type { NewTaskParts, TaskCommand, TaskMoveSummary, TaskResult } from '@parley/core';
 import type { ErrorCode, TaskErrorCode, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
@@ -62,6 +63,7 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
   const card = ({ projectId, seq, task }: TaskResult): TaskMethodResults['tasks.get'] =>
     ({ projectId, seq, task: {
       ...task, submittedAt: readSubmittedAt(workDb(), projectId, task.id).get(task.id) ?? null, execution: readTaskMoveStates(workDb(), projectId).get(task.id) ?? UNTOUCHED,
+      ...(readTaskExtras(workDb(), projectId).get(task.id) ?? noExtras()),
     } });
   const watch = (request: RequestInfo | undefined): { service: TasksService; request: RequestInfo } => {
     if (!service || !request) throw new HostError('internal', hostText('backlogWatchUnavailable'), { code: 'backlog-watch-unavailable' });
@@ -81,8 +83,9 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
         const { tasks, orderVersions } = readTaskList(workDb(), id);
         const submitted = readSubmittedAt(workDb(), id);
         const states = readTaskMoveStates(workDb(), id);
+        const extras = readTaskExtras(workDb(), id);
         const rows = page(tasks.slice(offset, offset + PAGE_ROWS)
-          .map((task) => ({ ...task, submittedAt: submitted.get(task.id) ?? null, execution: states.get(task.id) ?? UNTOUCHED })));
+          .map((task) => ({ ...task, submittedAt: submitted.get(task.id) ?? null, execution: states.get(task.id) ?? UNTOUCHED, ...(extras.get(task.id) ?? noExtras()) })));
         const end = offset + rows.length;
         return { projectId: id, seq, tasks: rows, orderVersions, nextCursor: end < tasks.length ? `${position}${end}` : null };
       });
@@ -133,6 +136,16 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
       const result = await removeTask(workDb(), command({ projectId, commandId }), { taskId, version });
       return { projectId, seq: result.seq };
     },
+    'tasks.labels': async ({ projectId }) => readTransaction(workDb(), () => {
+      const { seq } = storedProject(projectId);
+      return { projectId, seq, labels: readLabels(workDb(), projectId) };
+    }),
+    'tasks.label.create': async ({ projectId, commandId, name, color }) => createLabel(workDb(), command({ projectId, commandId }), { name, color }),
+    'tasks.label.update': async ({ projectId, commandId, labelId, version, name, color }) =>
+      updateLabel(workDb(), command({ projectId, commandId }), { labelId, version }, { name, color }),
+    'tasks.label.remove': async ({ projectId, commandId, labelId, version }) => removeLabel(workDb(), command({ projectId, commandId }), { labelId, version }),
+    'tasks.labels.set': async ({ projectId, commandId, taskId, version, labelIds }) =>
+      card(await setTaskLabels(workDb(), command({ projectId, commandId }), { taskId, version }, labelIds)),
     'tasks.move': async ({ projectId, commandId, ...move }) => {
       // Переносом занят диспетчер: он останавливает запуск, рассылает письма и ставит правило колонки.
       if (!dispatcher) throw new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });

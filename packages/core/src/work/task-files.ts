@@ -2,6 +2,7 @@
  * Карточки проекта из базы в виде прежних файлов (этап 5, задача 5.3ж). Основа — файлы, с которых проект перевели:
  * меняются только строки изменённых карточек, остальные байты остаются. Ничего не пишет.
  */
+import { readTaskExtras } from './task-extras-store.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { appendSource, backlogForeignText, insertBlock, localState, parseBacklog, parseItems, patchBlock } from './backlog.js';
 import type { BacklogLocalState, BacklogPatch, BacklogSuggestion, ParsedItem, SuggestionKind } from './backlog.js';
@@ -107,6 +108,7 @@ export function renderTaskFiles(db: DatabaseSync, projectId: string, base: TaskT
   const before = new Map(boardItems({ source, version: '', items: parseBacklog(source) }, board).map((item) => [item.id!, item]));
   const meta: BoardMeta = { ...board, items: { ...board.items } };
   const targets = new Map<string, { task: Task; owner: string | null }>();
+  const extras = readTaskExtras(db, projectId);
   for (const stored of readTaskList(db, projectId).tasks.sort((a, b) => Number(a.number.slice(2)) - Number(b.number.slice(2)))) {
     const run = readLastRun(db, stored.id);
     // Место в очереди: исполнитель ещё не известен.
@@ -124,6 +126,7 @@ export function renderTaskFiles(db: DatabaseSync, projectId: string, base: TaskT
       ...(ownerless ? ['column'] : []), ...(task.priority === 'none' ? [] : ['priority']),
       ...(['dueDate', 'workId', 'goalId', 'cycleId', 'archivedAt'] as const).filter((name) => task[name] !== null),
       ...(task.closed && task.closed.kind !== 'manual' ? ['closed'] : []),
+      ...(extras.has(task.id) ? ['labels'] : []),
     ];
     if (lost.length > 0) losses.push({ number: task.number, fields: lost });
   }
