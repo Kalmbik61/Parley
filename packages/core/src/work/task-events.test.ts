@@ -103,6 +103,30 @@ describe('журнал', () => {
     expect(events()).toEqual([]);
   });
 
+  it('тот же ключ с другим содержимым — конфликт, точный повтор — прежний номер', () => {
+    write(() => {
+      const db = workDb();
+      const projectId = ensureTaskProject(db, '/synthetic');
+      const first = event(projectId, 'c-1', { taskId: bindTaskNumber(db, projectId, 'b-001'), data: { a: 1 } });
+      expect(appendTaskEvent(db, first)).toBe(1);
+      expect(appendTaskEvent(db, { ...first, at: '2026-12-25T11:00:00.000Z' })).toBe(1);
+      for (const other of [
+        { taskId: bindTaskNumber(db, projectId, 'b-002') }, { actor: 'system' }, { kind: 'closed' as const }, { data: { a: 2 } },
+      ]) expect(() => appendTaskEvent(db, { ...first, ...other })).toThrow('conflict');
+    });
+    expect(events()).toHaveLength(1);
+  });
+
+  it('событие не принимает задачу другого проекта', () => {
+    const [second, foreign] = write(() => {
+      const db = workDb();
+      const first = ensureTaskProject(db, '/one');
+      return [ensureTaskProject(db, '/two'), bindTaskNumber(db, first, 'b-001')] as const;
+    });
+    expect(() => write(() => appendTaskEvent(workDb(), event(second, 'c-1', { taskId: foreign })))).toThrow(/FOREIGN KEY/);
+    expect(events()).toEqual([]);
+  });
+
   it('в независимых проектах один номер b-001 даёт разные задачи и свои номера событий', () => {
     write(() => {
       const db = workDb();

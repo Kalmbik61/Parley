@@ -52,12 +52,26 @@ export function bindTaskNumber(db: DatabaseSync, projectId: string, number: stri
   return String(db.prepare('SELECT task_id FROM task_numbers WHERE project_id = ? AND number = ?').get(projectId, number)!['task_id']);
 }
 
-/** Добавляет событие в открытой транзакции вызывающего и возвращает его номер в проекте; повтор возвращает прежний. */
+/**
+ * Добавляет событие в открытой транзакции вызывающего и возвращает его номер в проекте. Точный повтор (всё, кроме
+ * времени) возвращает прежний номер; тот же ключ с другим содержимым — ошибка.
+ */
 export function appendTaskEvent(db: DatabaseSync, event: TaskEventInput): number {
   if (!db.isTransaction) throw new Error('appendTaskEvent needs an open transaction');
-  const previous = db.prepare('SELECT seq FROM task_events WHERE project_id = ? AND command_id = ? AND command_index = ?')
+  const content = [
+    event.actor, event.kind, event.taskId ?? null, event.fromColumn ?? null, event.toColumn ?? null, event.cycleId ?? null,
+    event.runId ?? null, event.round ?? null, event.attemptId ?? null, event.data === undefined ? null : JSON.stringify(event.data),
+  ];
+  const previous = db.prepare(`SELECT seq, actor, kind, task_id, from_column, to_column, cycle_id, run_id, round, attempt_id, data_json
+    FROM task_events WHERE project_id = ? AND command_id = ? AND command_index = ?`)
     .get(event.projectId, event.commandId, event.commandIndex);
-  if (previous) return Number(previous['seq']);
+  if (previous) {
+    const { seq, ...stored } = previous;
+    if (Object.values(stored).some((value, index) => value !== content[index])) {
+      throw new Error(`Task event conflict: ${event.commandId}/${event.commandIndex}`);
+    }
+    return Number(seq);
+  }
   const row = db.prepare('UPDATE task_projects SET journal_seq = journal_seq + 1 WHERE id = ? RETURNING journal_seq')
     .get(event.projectId);
   if (!row) throw new Error(`Unknown task project: ${event.projectId}`);
@@ -65,8 +79,6 @@ export function appendTaskEvent(db: DatabaseSync, event: TaskEventInput): number
   db.prepare(`INSERT INTO task_events (project_id, seq, command_id, command_index, at, actor, kind, task_id,
       from_column, to_column, cycle_id, run_id, round, attempt_id, data_json)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    event.projectId, seq, event.commandId, event.commandIndex, event.at ?? new Date().toISOString(), event.actor, event.kind,
-    event.taskId ?? null, event.fromColumn ?? null, event.toColumn ?? null, event.cycleId ?? null, event.runId ?? null,
-    event.round ?? null, event.attemptId ?? null, event.data === undefined ? null : JSON.stringify(event.data));
+    event.projectId, seq, event.commandId, event.commandIndex, event.at ?? new Date().toISOString(), ...content);
   return seq;
 }

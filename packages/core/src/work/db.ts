@@ -508,7 +508,7 @@ CREATE TABLE IF NOT EXISTS task_projects (
   id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, journal_seq INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS task_numbers (
   project_id TEXT NOT NULL REFERENCES task_projects(id), number TEXT NOT NULL, task_id TEXT NOT NULL UNIQUE,
-  PRIMARY KEY (project_id, number));
+  PRIMARY KEY (project_id, number), UNIQUE (project_id, task_id));
 CREATE TABLE IF NOT EXISTS task_events (
   project_id TEXT NOT NULL REFERENCES task_projects(id), seq INTEGER NOT NULL,
   command_id TEXT NOT NULL, command_index INTEGER NOT NULL,
@@ -516,7 +516,8 @@ CREATE TABLE IF NOT EXISTS task_events (
   task_id TEXT, from_column TEXT, to_column TEXT, cycle_id TEXT, run_id TEXT, round INTEGER, attempt_id TEXT,
   data_json TEXT,
   PRIMARY KEY (project_id, seq),
-  UNIQUE (project_id, command_id, command_index));
+  UNIQUE (project_id, command_id, command_index),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id));
 `;
 
 export const MIGRATIONS: readonly MigrationStep[] = [

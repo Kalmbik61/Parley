@@ -39,6 +39,12 @@ describe('decideTaskMove', () => {
     }
   });
 
+  it('после работы агентов ручного Review нет и без владельца', () => {
+    const refused = { allowed: false, reason: 'submit-required' };
+    expect(decideTaskMove(state('done', { submitted: true }), 'review')).toEqual(refused);
+    expect(decideTaskMove(state('in-progress', { unaccepted: true }), 'review')).toEqual(refused);
+  });
+
   it('уход из работы с назначением — после подтверждения: свой запуск останавливают, у общей сессии забирают', () => {
     const working = state('in-progress', { owner: solo, unaccepted: true });
     expect(decideTaskMove(working, 'backlog')).toEqual(moved(['confirm', 'stop-run']));
