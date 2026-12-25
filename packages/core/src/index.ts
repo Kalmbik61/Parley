@@ -1238,7 +1238,7 @@ export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/
 export {
   FLOW_ATTEMPT_STAGES, FLOW_ATTEMPT_STATES, FLOW_AUTHORS, FLOW_CONTESTED_KINDS, FLOW_DECISION_KINDS, FLOW_PAUSE_REASONS, FLOW_PERMISSION_MODES, FLOW_ROUTES, FLOW_PROPOSAL_STATES, FLOW_RUN_STATES, FLOW_STAGES, FLOW_VERDICTS,
   FLOW_WAIT_REASONS, FlowDataError, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions,
-  readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
+  flowAnswers, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
 } from './work/flow-store.js';
 export type {
   FlowAttempt, FlowAttemptInput, FlowAttemptStage, FlowAttemptState, FlowCheck, FlowContested, FlowDecisionKind, FlowEvidence, FlowPermissionMode, FlowRoute, FlowWait, FlowCriterion, FlowDecision, FlowProposal, FlowProposalContent,
