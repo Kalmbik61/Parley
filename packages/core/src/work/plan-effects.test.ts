@@ -1022,7 +1022,7 @@ describe("cancelled effects come back to life and old rows are pruned", () => {
       completedAt: plan.completedAt!,
       status,
     });
-    map.planBacklogIntents = [intent("b-001", "written"), intent("b-002", "pending"), intent("b-003", "conflict")];
+    map.planBacklogIntents = [intent("b-001", "written"), intent("b-002", "pending"), intent("b-003", "conflict"), intent("b-004", "withdrawn")];
     const file = (event: "accepted" | "completed") => `w-0001-r-01-${plan.id}-rev-0-${event}.md`;
     map.planExports = [
       { file: file("accepted"), planId: plan.id, rev: plan.rev, event: "accepted", status: "written" },
@@ -1035,11 +1035,11 @@ describe("cancelled effects come back to life and old rows are pruned", () => {
     [KEEP, true],
     [KEEP + 1, false],
     [30 * DAY, false],
-  ])("written rows of a plan that ended %d ms ago: kept = %s, pending and conflict rows always kept", (age, kept) => {
+  ])("settled rows of a plan that ended %d ms ago: kept = %s, pending and conflict rows always kept", (age, kept) => {
     const map = endedPlan(age);
     reservePlanEffects(map, lt(map), 20, AT);
     expect(map.planBacklogIntents!.map((row) => row.status)).toEqual(
-      kept ? ["written", "pending", "conflict"] : ["pending", "conflict"],
+      kept ? ["written", "pending", "conflict", "withdrawn"] : ["pending", "conflict"],
     );
     expect(map.planExports!.map((row) => row.status)).toEqual(kept ? ["written", "pending"] : ["pending"]);
   });
@@ -1048,7 +1048,7 @@ describe("cancelled effects come back to life and old rows are pruned", () => {
     map.plans![0]!.completedAt = null;
     map.plans![0]!.status = "active";
     reservePlanEffects(map, lt(map), 20, AT);
-    expect(map.planBacklogIntents!.map((row) => row.status)).toEqual(["written", "pending", "conflict"]);
+    expect(map.planBacklogIntents!.map((row) => row.status)).toEqual(["written", "pending", "conflict", "withdrawn"]);
     expect(map.planExports!.map((row) => row.status)).toEqual(["written", "pending"]);
   });
   it("at the limit cancelled rows of any age go before the error", () => {
@@ -1250,8 +1250,43 @@ describe("карточки плана в базе", () => {
     await f.move(withdrawn, "backlog", { requires: ["confirm", "withdraw"] });
     await f.complete();
     await f.flush();
-    expect(await f.intents()).toEqual([[kept, "written"], [withdrawn, "conflict"]]);
+    expect(await f.intents()).toEqual([[kept, "written"], [withdrawn, "withdrawn"]]);
     expect([kept, withdrawn].map((number) => f.task(number).column)).toEqual(["done", "backlog"]);
+    const after = [f.dump(), JSON.stringify(await f.map())];
+    expect(await f.flush()).toMatchObject({ backlogFailures: [], effects: { pendingBacklog: 0, conflictCount: 0 } });
+    expect([f.dump(), JSON.stringify(await f.map())]).toEqual(after);
+  });
+
+  it("застрявший конфликт отозванной карточки заканчивается и у исключённого намерения, даже если её уже взяли; карточку, которую план держит, он сам не закрывает", async () => {
+    const f = await stored("verified", ["Withdrawn", "Taken", "Held"]);
+    const [withdrawn, taken, held] = f.cards as [string, string, string];
+    await f.accept(f.cards);
+    for (const number of [withdrawn, taken]) await f.move(number, "backlog", { requires: ["confirm", "withdraw"] });
+    await f.complete();
+    await f.take(taken);
+    // Так намерения оставляла прежняя сборка.
+    await f.update((map) => { for (const row of map.planBacklogIntents!) Object.assign(row, { status: "conflict", code: "backlog-conflict" }); });
+    const before = f.dump();
+    const { flushPlanBacklog } = await import("./plan-effects.js");
+    const settle = async (writesTasks: boolean) => flushPlanBacklog(f.folder, f.workId, { writesTasks, excludedKeys: new Set((await f.map()).planBacklogIntents!.map((row) => row.key)) });
+    await settle(false);
+    expect((await f.intents()).map(([, status]) => status)).toEqual(Array(3).fill("conflict"));
+    expect(await settle(true)).toEqual({ written: [], failed: [] });
+    expect(await f.intents()).toEqual([[withdrawn, "withdrawn"], [taken, "withdrawn"], [held, "conflict"]]);
+    expect(f.dump()).toBe(before);
+    expect([f.run(taken), f.run(held)]).toMatchObject([{ kind: "session" }, { kind: "plan" }]);
+  });
+
+  it("отозванная карточка, которую поправка вернула плану, закрывается вместе с ним", async () => {
+    const f = await stored("verified", ["Card"]);
+    const [card] = f.cards as [string];
+    await f.accept([card]);
+    await f.move(card, "backlog", { requires: ["confirm", "withdraw"] });
+    await f.accept([card], { id: "pl-01", rev: 0 });
+    await f.complete(1);
+    await f.flush();
+    expect(await f.intents()).toEqual([[card, "written"]]);
+    expect(f.task(card).column).toBe("done");
   });
 
   it("поправка сохраняет свои карточки, берёт новые и отпускает выбывшие; отмена отпускает все", async () => {

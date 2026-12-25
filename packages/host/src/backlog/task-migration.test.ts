@@ -158,7 +158,7 @@ describe('помехи', () => {
     return result.blockers;
   };
   /** Завершённый план с карточкой b-004: намерение появляется так же, как у настоящей комнаты. */
-  const plan = (at: string, workId: string, status: 'pending' | 'written' | 'conflict' | null) => updateMap(at, workId, (map, letters) => {
+  const plan = (at: string, workId: string, status: 'pending' | 'written' | 'conflict' | 'withdrawn' | null) => updateMap(at, workId, (map, letters) => {
     const now = new Date().toISOString();
     addSession(map, { provider: 'claude', label: 'Second', task: '' });
     addRoom(map, { title: 'Plan', creator: 'human', members: ['s-01', 's-02'], lead: 's-01', mode: 'checklist' }, now);
@@ -171,9 +171,9 @@ describe('помехи', () => {
     map.planBacklogIntents![0]!.status = status;
   });
 
-  it('спящая и закрытая сессии, записанное намерение и завершённый запуск не мешают', async () => {
+  it.each(['written', 'withdrawn'] as const)('спящая и закрытая сессии, конченое намерение (%s) и завершённый запуск не мешают', async (settled) => {
     const workId = await work(project, (map) => { transitionSession(map, 's-01', 'active'); transitionSession(map, 's-01', 'sleeping'); });
-    await plan(project, workId, 'written');
+    await plan(project, workId, settled);
     await updateMap(project, workId, (map) => { map.sessions[1]!.lifecycle = 'closed'; });
     createDispatchStore(workDb()).insert(row({ state: 'done' }));
     expect(await blocked()).toEqual([]);

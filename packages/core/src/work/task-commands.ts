@@ -785,6 +785,15 @@ export function reservePlanTasks(db: DatabaseSync, project: TaskProject, held: T
   });
 }
 
+/** Последнее назначение карточки этому плану человек отозвал. С тех пор её мог взять кто угодно. */
+export function isPlanTaskWithdrawn(db: DatabaseSync, project: TaskProject, held: TaskPlan, number: string): boolean {
+  const run = sql(db, `SELECT r.id FROM task_runs r JOIN task_numbers n ON n.project_id = r.project_id AND n.task_id = r.task_id
+    WHERE n.project_id = ? AND n.number = ? AND r.kind = 'plan' AND r.initiator = ? AND r.owner = ? AND r.work_project_path = ?
+    ORDER BY r.generation DESC LIMIT 1`).get(project.id, number, held.plan.id, planOwner(held), held.projectPath);
+  return run !== undefined && sql(db, `SELECT 1 FROM task_events WHERE project_id = ? AND run_id = ? AND json_extract(data_json, '$.reason') = 'withdrawn'`)
+    .get(project.id, String(run['id'])) !== undefined;
+}
+
 /**
  * Итог завершённого плана для одной его карточки, внутри чужой транзакции. Карточка сдаётся в Review; если завершение
  * подтвердил человек (`accepted`), той же транзакцией она принята. Без решения человека её дальше ведёт комната плана, и

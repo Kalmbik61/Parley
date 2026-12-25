@@ -3,7 +3,7 @@
  * пробуждений, дожидается начатых и проверяет, что проекту ничего не мешает. Само переключение — задача 5.3з.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { ALIVE_STATES, SharedStateError, readMap, readTaskProject, readWorksIndex, runningTransfers, sharedProjectPaths, withSharedProjectLock, workDb } from '@parley/core';
+import { ALIVE_STATES, SharedStateError, isSettledIntent, readMap, readTaskProject, readWorksIndex, runningTransfers, sharedProjectPaths, withSharedProjectLock, workDb } from '@parley/core';
 import type { DispatchRow, SharedProjectPaths, TaskTransfer, WorkMap } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import type { DispatchStore } from '../board/dispatch-store.js';
@@ -142,7 +142,7 @@ export function createTaskGate(deps: TaskGateDeps): TaskGate {
       }
       // Намерение плана помнит версию файла: в базе она не совпадёт никогда.
       for (const intent of map.planBacklogIntents ?? []) {
-        if (intent.status !== 'written') found.push({ code: 'plan-intent', projectPath, workId, number: intent.backlogId, planId: intent.planId });
+        if (!isSettledIntent(intent)) found.push({ code: 'plan-intent', projectPath, workId, number: intent.backlogId, planId: intent.planId });
       }
     }
     for (const ref of deps.liveSessions()) {

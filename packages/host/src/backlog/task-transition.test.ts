@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  TASK_HUMAN, addSession, closeWorkDb, createTask, createWork, knownTaskProject, moveTask, readBoardItems, readTaskBacklog, readTaskByNumber, readTaskList, sharedProjectPaths, transitionSession, updateMap, workDb,
+  TASK_HUMAN, addRoom, addSession, closeWorkDb, createTask, createWork, flushDecisionJournal, flushPlanEffects, knownTaskProject, moveTask, readBoardItems, readMap, readOpenRun, readTaskBacklog, readTaskByNumber, readTaskList, readTaskProject,
+  reservePlanEffects, reservePlanTasks, resolveProposal, setProposal, sharedProjectPaths, submitPlanItem, transitionSession, updateMap, workDb,
 } from '@parley/core';
 import { FLOW_TASKS_FEATURE, taskTransitionCheck, taskTransitionRunResult, taskTransitionState } from '@parley/protocol';
 import type { TaskTransitionMethodResults } from '@parley/protocol';
@@ -230,6 +231,47 @@ describe('настоящий хост и SIGKILL', () => {
     expect(JSON.parse((await read('backlog-suggestions.json'))!)).toMatchObject({ version: 2 });
     expect(readTaskBacklog(workDb(), check.projectId).items.map((row) => row.id).sort()).toEqual(['b-001', 'b-002', 'b-003', 'b-004', 'b-005']);
     expect(effects()).toEqual([0, 0, 0]);
+  }, 60_000);
+
+  it.each(['pending', 'conflict'] as const)('карточку отозвали у плана, пункт завершили (намерение %s): два запуска хоста — и проект возвращается в файлы', async (left) => {
+    const ready = await createTaskTransitions({ log: () => {}, gate: createTaskGate({ holdsHostLock: async () => true, liveSessions: () => [], starting: () => false, dispatches: () => [] }) });
+    const { projectId, checkId } = await ready.check({ projectPath: project, to: 'db' });
+    expect(await ready.run(projectId, checkId!)).toMatchObject({ state: 'done' });
+    const db = workDb();
+    const now = new Date().toISOString();
+    const card = () => readTaskByNumber(workDb(), projectId, 'b-001')!;
+    await updateMap(project, workId, (map, letters) => {
+      addSession(map, { provider: 'claude', label: 'Owner', task: '' });
+      addRoom(map, { title: 'Plan', creator: 'human', members: ['s-01', 's-03'], lead: 's-01', mode: 'checklist' }, now);
+      const draft = { mode: 'checklist' as const, goal: 'Done', backlog: ['b-001'], items: [{ id: 1, title: 'Item', owner: 's-03', scope: 'src' }] };
+      const made = setProposal(map, 'r-01', 's-01', 'Decision', now, { plan: draft });
+      resolveProposal(map, letters, 'r-01', made.proposalId, 'accept', { rev: made.rev, planId: 'pl-01', planRev: 0 }, now);
+      reservePlanTasks(db, readTaskProject(db, projectId), { projectPath: project, workId, plan: map.plans![0]! });
+    });
+    const { orderVersions, tasks } = readTaskList(db, projectId);
+    await moveTask(db, { projectId, commandId: 'back', actor: TASK_HUMAN, generation: readTaskProject(db, projectId).generation }, { taskId: card().id, version: card().version },
+      { toColumn: 'backlog', orderVersion: orderVersions.backlog, nextTaskId: tasks.find((row) => row.column === 'backlog')?.id, requires: ['confirm', 'withdraw'], run: readOpenRun(db, card().id) }, { rule: false });
+    await updateMap(project, workId, (map, letters) => {
+      submitPlanItem(map, letters, 'pl-01', 0, 1, 's-03', { text: 'Measured', artifacts: [] }, now);
+      reservePlanEffects(map, letters, 20, now);
+    });
+    if (left === 'conflict') {
+      // Так работу оставляла прежняя сборка: всё прочее записано, ждать нечего.
+      await flushPlanEffects(project, workId);
+      await flushDecisionJournal(project, workId);
+      await updateMap(project, workId, (map) => {
+        expect([...map.planExports!, ...map.decisionExports!].map((row) => row.status)).not.toContain('pending');
+        Object.assign(map.planBacklogIntents![0]!, { status: 'conflict', code: 'backlog-conflict' });
+      });
+    }
+    const files = { projectPath: project, to: 'files', decisions: { ownerless: 'backlog' } };
+    for (let start = 0; start < 2; start += 1) {
+      const host = await boot();
+      await vi.waitFor(async () => expect(await host.call('tasks.transition.check', files)).toMatchObject({ state: 'ready', blockers: [] }), { timeout: 15_000, interval: 200 });
+      await host.stop();
+    }
+    expect((await readMap(project, workId)).planBacklogIntents).toMatchObject([{ backlogId: 'b-001', status: 'withdrawn' }]);
+    expect(card()).toMatchObject({ column: 'backlog', closed: null });
   }, 60_000);
 
   it('чужая запись поверх метки держит проект закрытым, пока человек её не уберёт', async () => {
