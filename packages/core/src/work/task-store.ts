@@ -125,7 +125,8 @@ export function readTaskByNumber(db: DatabaseSync, projectId: string, number: st
 export interface TaskRun {
   id: string;
   taskId: string;
-  kind: 'session' | 'room';
+  /** `agent` — запуск, выделенный под карточку диспетчером: его останавливают вместе с ней. Прочие только отдают карточку. */
+  kind: 'session' | 'room' | 'agent';
   /** Кто назначил. */
   initiator: string;
   /** Папка работы исполнителя: у связанной копии она отличается от папки проекта карточки. */
@@ -160,6 +161,13 @@ export function readLastRun(db: DatabaseSync, taskId: string): TaskRun | null {
 export function readRun(db: DatabaseSync, runId: string): TaskRun | null {
   const row = sql(db, 'SELECT * FROM task_runs WHERE id = ?').get(runId);
   return row ? runOf(row) : null;
+}
+
+/** Открытые назначения проекта или всех проектов сразу. */
+export function readOpenRuns(db: DatabaseSync, projectId?: string): (TaskRun & { projectId: string })[] {
+  const rows = projectId === undefined ? sql(db, 'SELECT * FROM task_runs WHERE released_at IS NULL').all()
+    : sql(db, 'SELECT * FROM task_runs WHERE released_at IS NULL AND project_id = ?').all(projectId);
+  return rows.map((row) => ({ projectId: String(row['project_id']), ...runOf(row) }));
 }
 
 export interface TaskList {

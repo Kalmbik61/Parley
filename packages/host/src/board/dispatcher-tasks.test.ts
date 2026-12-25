@@ -1,6 +1,6 @@
 /**
- * Диспетчер и проект с карточками в базе (этап 5, задача 5.3г.2): резерв вместе с записью, проверка в Review, старт с
- * неизвестным исходом, изменения без сдачи. База, карта, взятие карточки, git и копия — настоящие во временном доме;
+ * Диспетчер и проект с карточками в базе (этап 5, задачи 5.3г.2 и 5.3г.4): резерв вместе с записью, проверка в Review, старт с
+ * неизвестным исходом, изменения без сдачи, сдача и перенос человеком. База, карта, взятие карточки, git и копия — настоящие во временном доме;
  * заменён только запускатель сессий.
  */
 import { execFile } from 'node:child_process';
@@ -10,10 +10,11 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, DEFAULT_RESOURCE_LIMITS, addSession, appendTaskEvent, closeWorkDb, createTask, createWork,
-  openTaskProject, readLastRun, readMap, readOpenRun, readTaskList, releaseTask, takeTask, transitionSession, updateMap, workDb, workPaths,
+  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, DEFAULT_RESOURCE_LIMITS, addRoom, addSession, appendTaskEvent, archiveRoom, closeWorkDb, createTask,
+  createWork, isRoomArchived, moveTask, openTaskProject, readLastRun, readLetters, readMap, readOpenRun, readTaskList, releaseTask, setResult, takeTask,
+  transitionSession, updateMap, workDb, workPaths,
 } from '@parley/core';
-import type { DispatchRow, ParsedAgent, Task, TaskCommand, WorkMap } from '@parley/core';
+import type { DispatchRow, ParsedAgent, Task, TaskColumn, TaskCommand, TaskMove, WorkMap } from '@parley/core';
 import { readProjectCards, returnTakenCard, takeCard } from '../backlog/take-card.js';
 import { captureCopy } from '../agents-copy/own-copy.js';
 import type { AgentSchedule } from '../parley-agents/schedule-rules.js';
@@ -77,6 +78,8 @@ async function world() {
     advance: (ms: number) => { clock += ms; },
     current: (): Task => readTaskList(db, projectId).tasks.find((one) => one.id === task.id)!,
     run: () => readOpenRun(db, task.id),
+    events: () => db.prepare('SELECT kind, run_id, data_json FROM task_events WHERE task_id = ? ORDER BY seq').all(task.id)
+      .map(({ kind, run_id, data_json }) => ({ kind, run_id, data: data_json === null ? null : JSON.parse(String(data_json)) as unknown })),
     starts: () => Number(db.prepare('SELECT COUNT(*) AS n FROM board_dispatch_starts').get()!['n']),
     map: () => readMap(projectPath, workId),
     copies: path.join(workPaths(projectPath, workId).dir, 'agent-copies'),
@@ -121,6 +124,7 @@ function hostOf(w: World, options: { mode?: 'session' | 'own'; ownCopy?: Partial
     stem: 'reviewer', id: ROLE, name: 'Reviewer', description: 'Reviews', tools: [], instructions: 'Review.', mode, color: 'slate', hash: 'hash',
   };
   const logs: string[] = [];
+  const notices: string[] = [];
   const dispatcher = createBoardDispatcher({
     store: w.store,
     rules: { schedules: w.schedules, readAgent: async () => ({ status: 'valid', agent }) as unknown as ParsedAgent, changed: () => undefined },
@@ -134,12 +138,22 @@ function hostOf(w: World, options: { mode?: 'session' | 'own'; ownCopy?: Partial
     },
     limits: async () => DEFAULT_RESOURCE_LIMITS,
     roleTitle: async () => 'Reviewer',
-    startRecipe: async () => { throw new Error('no recipes'); },
-    recipeName: async () => null,
-    archiveRoom: async () => undefined,
+    startRecipe: async ({ projectPath, workId, key, recipeId }) => {
+      let ids: string[] = [];
+      let roomId = '';
+      await updateMap(projectPath, workId, (map) => {
+        ids = [0, 1].map((row) => addSession(map, { provider: 'claude', label: `Member ${row}`, task: '', recipeStart: { key, row, at: new Date().toISOString() } }).id);
+        const room = addRoom(map, { title: 'Team', creator: 'human', members: ids, lead: ids[0]! });
+        room.start = { by: 'board', key };
+        roomId = room.id;
+      });
+      return { workId, roomId, leadSessionId: ids[0]!, sessionIds: ids, recipeId, mode: 'free', existing: false };
+    },
+    recipeName: async () => 'Team',
+    archiveRoom: async (projectPath, workId, roomId) => { await updateMap(projectPath, workId, (map, tx) => { archiveRoom(map, tx, roomId); }); },
     leanAgents: async () => false,
-    markReview: async () => { throw new Error('the submission comes with 5.3г.4'); },
-    notify: () => undefined,
+    markReview: async () => { throw new Error('a stored card is submitted by its assignment'); },
+    notify: ({ text }) => notices.push(text.english),
     ownAgent: async () => mode === 'own',
     ...(options.ownCopy === undefined ? {} : { ownCopy: options.ownCopy }),
     now: w.now,
@@ -153,10 +167,18 @@ function hostOf(w: World, options: { mode?: 'session' | 'own'; ownCopy?: Partial
     w.advance(BOARD_START_DELAY_MS);
     await dispatcher.tick();
   };
-  return { dispatcher, sessions, hooks, delegate, tick, logs };
+  /** Перенос наверх колонки, как его пришлёт окно. */
+  const move = (toColumn: TaskColumn, extra: Partial<TaskMove & { version: number }> = {}, commandId = w.command().commandId) => {
+    const { tasks, orderVersions } = readTaskList(w.db, w.projectId);
+    return dispatcher.moveTask({
+      projectId: w.projectId, commandId, generation: 1, taskId: w.task.id, version: w.current().version, toColumn, orderVersion: orderVersions[toColumn],
+      nextTaskId: tasks.find((one) => one.column === toColumn && one.id !== w.task.id)?.id, ...extra,
+    });
+  };
+  return { dispatcher, sessions, hooks, delegate, tick, logs, notices, move };
 }
 
-/** Карточка у живой сессии, затем в Review: переход колонки запишет 5.3г.4, здесь его пишет тест. */
+/** Карточка у живой сессии, затем в Review: повторный вход в колонку пишет сам тест. */
 async function submitted(w: World): Promise<{ owner: string; runId: string }> {
   let sessionId = '';
   await updateMap(w.projectPath, w.workId, (map) => { sessionId = addSession(map, { provider: 'claude', label: 'Author', task: '' }).id; });
@@ -414,8 +436,8 @@ describe('старт с неизвестным исходом', () => {
   });
 });
 
-describe('агент own вышел без сдачи', () => {
-  const branch = (task: Task) => `agent/${task.number}-1`;
+describe('агент own', () => {
+  const branch = (task: Task, attempt = 1) => `agent/${task.number}-${attempt}`;
   async function working(w: World, host: ReturnType<typeof hostOf>) {
     const row = await host.delegate({ trigger: 'run' });
     await host.tick();
@@ -456,5 +478,204 @@ describe('агент own вышел без сдачи', () => {
     expect(capture).toHaveBeenCalledTimes(1);
     expect(w.store.get(row.id)).toMatchObject({ state: 'failed', branch: branch(w.task), filesChanged: 1 });
     await expect(fs.stat(path.join(w.copies, row.id))).rejects.toThrow('ENOENT');
+  });
+
+  it('сдал — карточку в Review переводит его назначение, оно остаётся за ним; повторный тик ничего не добавляет', async () => {
+    const w = await world();
+    const host = hostOf(w, { mode: 'own' });
+    const { row, ref } = await working(w, host);
+    await updateMap(w.projectPath, w.workId, (map) => { setResult(map, ref.sessionId, 'done'); });
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'done', branch: branch(w.task) });
+    expect(w.current().column).toBe('review');
+    expect(w.events().filter((one) => one.kind === 'submitted')).toEqual([{ kind: 'submitted', run_id: row.taskRunId, data: null }]);
+    await host.tick();
+    expect(w.events().filter((one) => one.kind === 'submitted')).toHaveLength(1);
+  });
+
+  it('перенос в Backlog останавливает агента, изменения сначала уходят в ветку', async () => {
+    const w = await world();
+    const host = hostOf(w, { mode: 'own' });
+    const { row } = await working(w, host);
+    await host.move('backlog', { requires: ['confirm', 'stop-run'] });
+    expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled', branch: branch(w.task), filesChanged: 1 });
+    expect(await w.git('show', `${branch(w.task)}:fix.txt`)).toBe('half done');
+    expect(w.run()).toBeNull();
+    expect(w.current().column).toBe('backlog');
+  });
+
+  it('копию прошлой попытки, которую не собрали, следующая попытка не удаляет: она названа человеку и собирается после перезапуска', async () => {
+    const w = await world();
+    let broken = true;
+    const capture = vi.fn<OwnCopyIo['capture']>(async (input) => {
+      if (broken) throw new Error('disk is full');
+      return captureCopy(input);
+    });
+    const host = hostOf(w, { mode: 'own', ownCopy: { capture } });
+    const { row, ref } = await working(w, host);
+    await host.sessions.close(ref);
+    await host.tick();
+    expect(host.notices).toContainEqual(expect.stringContaining(row.copyPath!));
+
+    broken = false;
+    await host.dispatcher.retry(row.id);
+    await host.tick();
+    const second = w.store.get(row.id)!;
+    expect(second).toMatchObject({ state: 'running', attempts: 2 });
+    await fs.writeFile(path.join(second.copyPath!, 'fix.txt'), 'complete\n');
+    await updateMap(w.projectPath, w.workId, (map) => { setResult(map, second.runRef!.split('/')[1]!, 'done'); });
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'done', branch: branch(w.task, 2) });
+    expect(await fs.readFile(path.join(row.copyPath!, 'fix.txt'), 'utf8')).toBe('half done\n');
+    await expect(fs.stat(second.copyPath!)).rejects.toThrow('ENOENT');
+
+    // Собрать снова не вышло, а сама запись уже вычищена из истории: копия на месте, человеку напоминают.
+    broken = true;
+    w.db.prepare('DELETE FROM board_dispatch WHERE id = ?').run(row.id);
+    await w.store.enqueue({ ...second, taskRunId: null, trigger: 'delegate', state: 'done', cardProjectPath: '/elsewhere' });
+    w.db.prepare("UPDATE board_dispatch SET id = 'bd99'").run();
+    const failing = hostOf(w, { mode: 'own', ownCopy: { capture } });
+    await failing.dispatcher.recover();
+    expect(failing.notices).toEqual([expect.stringContaining(row.copyPath!)]);
+    expect(await fs.readFile(path.join(row.copyPath!, 'fix.txt'), 'utf8')).toBe('half done\n');
+
+    broken = false;
+    const next = hostOf(w, { mode: 'own', ownCopy: { capture } });
+    await next.dispatcher.recover();
+    expect(next.notices).toEqual([expect.stringContaining(branch(w.task))]);
+    expect(await w.git('show', `${branch(w.task)}:fix.txt`)).toBe('half done');
+    expect(await w.git('show', `${branch(w.task, 2)}:fix.txt`)).toBe('complete');
+    await expect(fs.stat(path.join(w.copies, row.id))).rejects.toThrow('ENOENT');
+  });
+});
+
+describe('перенос человеком', () => {
+  const sessionsOf = async (w: World) => (await w.map()).sessions.map((one) => one.lifecycle);
+
+  it('работающий запуск сначала останавливается; не остановился — карточка и назначение прежние, повтор доводит', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate();
+    await host.tick();
+    const run = w.run()!;
+    await expect(host.move('backlog')).rejects.toMatchObject({ code: 'task-conflict' });
+    expect(w.store.get(row.id)?.state).toBe('running');
+
+    host.sessions.close.mockRejectedValueOnce(new Error('the process is stuck'));
+    const move = { requires: ['confirm', 'stop-run'] } as const;
+    await expect(host.move('backlog', move)).rejects.toMatchObject({ code: 'conflict' });
+    expect(w.run()).toEqual(run);
+    expect(w.current().column).toBe('in-progress');
+    await host.tick();
+    expect(w.run()).toEqual(run);
+
+    const commandId = 'move-1';
+    const first = await host.move('backlog', move, commandId);
+    expect(first).toMatchObject({ from: 'in-progress', task: { column: 'backlog' } });
+    expect(await sessionsOf(w)).toEqual(['closed']);
+    expect(w.store.get(row.id)?.state).toBe('cancelled');
+    expect(w.run()).toBeNull();
+    const closes = host.sessions.close.mock.calls.length;
+    const version = w.current().version - 1;
+    const orderVersion = readTaskList(w.db, w.projectId).orderVersions.backlog - 1;
+    expect(await host.move('backlog', { ...move, orderVersion, version }, commandId)).toEqual(first);
+    expect(host.sessions.close).toHaveBeenCalledTimes(closes);
+  });
+
+  it('ждущий запуск снимается без сессии; посреди старта — отказ', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const requires = ['confirm', 'stop-run'] as const;
+    const waiting = await host.delegate();
+    await host.move('done', { requires });
+    expect(w.store.get(waiting.id)).toMatchObject({ state: 'cancelled' });
+    expect(w.current()).toMatchObject({ column: 'done', closed: { kind: 'manual' } });
+    await host.move('backlog');
+
+    const row = await host.delegate();
+    let refused: unknown;
+    host.sessions.launch.mockImplementationOnce(async (ref) => {
+      refused = await host.move('backlog', { requires }).catch((error: unknown) => error);
+      await updateMap(ref.projectPath, ref.workId, (map) => { transitionSession(map, ref.sessionId, 'active'); });
+      return 'started' as const;
+    });
+    await host.tick();
+    expect(refused).toMatchObject({ code: 'conflict' });
+    expect(w.store.get(row.id)?.state).toBe('running');
+    expect(w.run()).toMatchObject({ id: row.taskRunId, state: 'working' });
+  });
+
+  it('команда рецепта останавливается целиком, её комната уходит в архив', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate({ target: { kind: 'recipe', recipeId: 'team' } });
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'running', runRef: `${w.workId}/r-01` });
+    await host.move('done', { requires: ['confirm', 'stop-run'] });
+    expect(await sessionsOf(w)).toEqual(['closed', 'closed']);
+    expect((await w.map()).rooms.every((room) => isRoomArchived(room))).toBe(true);
+    expect(w.current()).toMatchObject({ column: 'done', closed: { kind: 'unaccepted' } });
+    expect(w.run()).toBeNull();
+  });
+
+  it('карточка общей сессии: возврат доставляет замечание сразу, сессия живёт', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const { owner } = await submitted(w);
+    w.db.prepare("UPDATE task_events SET kind = 'submitted' WHERE to_column = 'review'").run();
+    await host.move('in-progress', { requires: ['return-note'], note: 'Add the tests' });
+    const letters = readLetters(w.projectPath, w.workId, { limit: 10 });
+    expect(letters).toMatchObject([{ from: 'human', to: [owner.split('/')[1]], text: expect.stringContaining('Add the tests') }]);
+    expect(w.run()).toMatchObject({ owner, round: 2 });
+    expect(host.sessions.close).not.toHaveBeenCalled();
+    await host.tick();
+    expect(readLetters(w.projectPath, w.workId, { limit: 10 })).toHaveLength(1);
+  });
+
+  it('правило In progress стартует после подтверждённого переноса один раз, карточка остаётся в колонке', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    w.schedule({ kind: 'column', columnKey: 'in-progress' });
+    await expect(host.move('in-progress')).rejects.toMatchObject({ code: 'task-conflict' });
+    const before = w.current().version;
+    const orderVersion = readTaskList(w.db, w.projectId).orderVersions['in-progress'];
+    const again = () => host.dispatcher.moveTask({
+      projectId: w.projectId, commandId: 'move-1', generation: 1, taskId: w.task.id, version: before, toColumn: 'in-progress', orderVersion, requires: ['start-rule'],
+    });
+    await Promise.all([again(), again()]);
+    await again();
+    const rows = w.store.listProject(w.projectPath);
+    expect(rows).toMatchObject([{ trigger: 'rule:in-progress', state: 'waiting' }]);
+    expect(w.current().column).toBe('in-progress');
+    await host.tick();
+    await again();
+    expect(w.store.listProject(w.projectPath)).toMatchObject([{ id: rows[0]!.id, state: 'running' }]);
+    expect(host.sessions.create).toHaveBeenCalledTimes(1);
+    expect(w.run()).toMatchObject({ id: rows[0]!.taskRunId, state: 'working' });
+
+    await host.move('backlog', { requires: ['confirm', 'stop-run'] });
+    await again();
+    expect(w.store.listProject(w.projectPath)).toHaveLength(1);
+    await host.move('in-progress', { requires: ['start-rule'] });
+    expect(w.store.listProject(w.projectPath)).toMatchObject([{ state: 'waiting' }, { id: rows[0]!.id, state: 'cancelled' }]);
+  });
+
+  it('карточку закрытой сессии освобождает тик, и её можно запустить прямо из In progress', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const { owner } = await submitted(w);
+    await moveTask(w.db, w.command(), { taskId: w.task.id, version: w.current().version },
+      { toColumn: 'done', orderVersion: 0, requires: ['confirm', 'withdraw'] }, { rule: false });
+    await host.move('in-progress');
+    await takeCard({ projectPath: w.projectPath, id: w.task.number, target: { projectPath: w.projectPath, workId: w.workId, sessionId: owner.split('/')[1]! }, commandId: 'take' });
+    await host.sessions.close({ projectPath: w.projectPath, workId: w.workId, sessionId: owner.split('/')[1]! });
+    expect(w.run()).not.toBeNull();
+    await host.tick();
+    expect(w.run()).toBeNull();
+    expect(w.current().column).toBe('in-progress');
+    const row = await host.delegate();
+    await host.tick();
+    expect(w.store.get(row.id)?.state).toBe('running');
+    expect(w.current().column).toBe('in-progress');
   });
 });
