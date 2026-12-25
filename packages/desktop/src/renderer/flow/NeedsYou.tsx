@@ -93,8 +93,9 @@ function Row({ item, actions, now }: { item: NeedsYouItem; actions: NeedsYouActi
       setBusy(false);
     }
   };
-  const action = (label: string, run: () => void, primary = false): ReactNode => (
-    <Button type="button" size="sm" variant={primary ? 'default' : 'outline'} disabled={busy} data-needs-action={label} onClick={run}>{label}</Button>
+  /** `data` — текст из задачи, а не подпись кнопки: ему обычный шрифт. */
+  const action = (label: string, run: () => void, primary = false, data = false): ReactNode => (
+    <Button type="button" size="sm" variant={primary ? 'default' : 'outline'} disabled={busy} className={data ? 'font-sans' : undefined} data-needs-action={label} onClick={run}>{label}</Button>
   );
   const ago = item.at === undefined ? '' : relativeTimeAgo(item.at, now);
   return (
@@ -117,7 +118,7 @@ function Row({ item, actions, now }: { item: NeedsYouItem; actions: NeedsYouActi
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {item.kind === 'question' && (
             <>
-              {item.options?.map(option => <span key={option} className="inline-flex">{action(option, () => { void send(() => actions.answer(item, option)); })}</span>)}
+              {item.options?.map(option => <span key={option} className="inline-flex">{action(option, () => { void send(() => actions.answer(item, option)); }, false, true)}</span>)}
               <form className="flex min-w-0 flex-[1_1_230px] gap-1.5" onSubmit={event => {
                 event.preventDefault();
                 if (draft.trim() !== '') void send(() => actions.answer(item, draft.trim()), () => setDraft(''));
