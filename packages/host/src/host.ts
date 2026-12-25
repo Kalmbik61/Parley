@@ -156,6 +156,7 @@ import { createGuestSender, createSender } from './pty/send.js';
 import { createFeedService } from './feed/feed-service.js';
 import { ensureCodexHookLauncher } from './feed/codex-hook-launcher.js';
 import { createBacklogService } from './backlog/backlog-service.js';
+import { createTasksService } from './backlog/tasks-service.js';
 import { createPlanEffectsService } from './rooms/plan-effects.js';
 import { autonomousEngineIO, createAutonomousEngine } from './rooms/autonomous-engine.js';
 import { swarmMemberOf } from './swarms/spawn.js';
@@ -2007,6 +2008,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
 
   const backlogService = createBacklogService();
   handle.context.onShutdown(async () => backlogService.close());
+  const tasksService = createTasksService();
+  handle.context.onShutdown(async () => tasksService.close());
 
   // Профиль CPU по запросу: файлы в `~/.parley/host/diagnostics`; идущая запись на остановке хоста дописывается.
   const profiler = createProfiler({ dir: path.join(paths.dir, 'diagnostics'), log: handle.context.log });
@@ -2064,6 +2067,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
     roleCatalog,
     backlog: backlogService,
+    tasks: tasksService,
     boardDispatch: {
       dispatcher: boardDispatcher, get: (rowId) => dispatchStore.get(rowId), lookupAgent: agentCatalog.lookup,
       log: (line) => log.info(line),
@@ -2280,6 +2284,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       browserEndpoint.dropClient(client);
       handlers.dropClient(client);
       backlogService.removeClient(client.id);
+      tasksService.removeClient(client.id);
     },
   });
 

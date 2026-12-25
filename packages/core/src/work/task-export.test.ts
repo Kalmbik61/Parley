@@ -1,4 +1,5 @@
 /** Возврат проекта из базы к файлам (этап 5, 5.3ж): синтетические проекты во временной папке, каждый со своей базой. */
+import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -7,10 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listBacklogSuggestions, suggestBacklog } from './backlog-suggestions.js';
 import { addBacklogItem, readBacklogLocal, updateBacklogItem } from './backlog.js';
 import { boardMove, boardTake, readBoardItems } from './board.js';
-import { closeWorkDb, workDb } from './db.js';
+import { WORK_DB_FILE, closeWorkDb, workDb } from './db.js';
 import { addSession, transitionSession } from './map.js';
 import { createWork, sharedProjectPaths, updateMap, writeLocked } from './store.js';
 import { acceptTaskSuggestion, createTask, orderTask, releaseTask, removeTask, takeTask, updateTask, type TaskCommand } from './task-commands.js';
+import { readTaskBacklog } from './task-backlog-view.js';
 import { appendTaskEvent } from './task-events.js';
 import { cancelTaskExport, prepareTaskExport, runTaskExport, taskStoreMarker, type TaskExportOptions, type TaskExportStep } from './task-export.js';
 import { applyTaskImport, prepareTaskImport } from './task-import.js';
@@ -134,12 +136,13 @@ describe('выгрузка', () => {
     expect(plan.losses).toEqual([{ number: 'b-006', fields: ['priority'] }, { number: 'b-010', fields: ['closed'] }]);
     const s1 = `${workId}/s-01`;
     expect(await read('backlog.md')).toBe([
-      '\uFEFF# Backlog', 'Intro *text*.  ', '',
+      // Принятое предложение раздела не имеет: его место выше первого заголовка.
+      '\uFEFF- [ ] Idea <!-- b-013 · by: s-01 -->', '  Text', '# Backlog', 'Intro *text*.  ', '',
       '- [ ] First again <!-- b-001 · by: s-07 · note: keep -->', '  Rewritten', '', '```', '- [ ] Not a card <!-- b-001 -->', '```',
       `- [ ] Taken <!-- b-002 · taken: ${s1} -->`, '## Later',
       `- [x] Reviewed <!-- b-010 · taken: ${workId}/s-02 · done: 2026-12-01 -->`, '  ', '  after a blank line',
       '| a | table |', `- [ ] Newer <!-- b-006 · taken: ${workId}/s-03 -->`, 'Tail without newline',
-      '- [ ] Created <!-- b-011 -->', '  Two', '  lines', '', '## Brand new', '- [ ] Elsewhere <!-- b-012 -->', '- [ ] Idea <!-- b-013 · by: s-01 -->', '  Text', '',
+      '- [ ] Created <!-- b-011 -->', '  Two', '  lines', '', '## Brand new', '- [ ] Elsewhere <!-- b-012 -->', '',
     ].join('\r\n'));
     // Каждая карточка базы и только они.
     const read1 = await cards();
@@ -195,7 +198,99 @@ describe('выгрузка', () => {
   });
 });
 
+describe('исполнитель после снятия', () => {
+  const release = (number: string) => releaseTask(workDb(), command(), readOpenRun(workDb(), task(number).id)!);
+  it('позднее событие прежнего назначения не возвращает снятого исполнителя', async () => {
+    await convert();
+    const run = readOpenRun(workDb(), task('b-002').id)!;
+    await release('b-002');
+    moveByHand('b-002', 'in-progress');
+    await writeLocked(workDb(), () => appendTaskEvent(workDb(), { projectId: db().id, commandId: 'late', commandIndex: 0, actor: 'system',
+      kind: 'attempt-ended', taskId: task('b-002').id, runId: run.id, attemptId: 'a-1', data: { session: run.owner!, workPath: project } }));
+    expect(await prepareTaskExport(project)).toMatchObject({ state: 'blocked', problems: [{ code: 'column-without-owner', number: 'b-002' }] });
+    expect(readTaskBacklog(workDb(), db().id).items.find((item) => item.id === 'b-002')).not.toHaveProperty('taken');
+  });
+  it('закрытая в файле карточка, открытая и закрытая заново, прежней ссылки не получает; нетронутая хранит', async () => {
+    await convert();
+    moveByHand('b-004', 'backlog');
+    moveByHand('b-004', 'done');
+    await exported();
+    expect((await cards()).get('b-004')).not.toHaveProperty('taken');
+    await convert();
+    await exported();
+    expect((await cards()).get('b-010')).toMatchObject({ state: 'review', taken: `${workId}/s-02` });
+  });
+  it('ссылка закрытой в файле карточки остаётся, пока её не открывали', async () => {
+    await convert();
+    await updateTask(workDb(), command(), see('b-004'), { title: 'Closed, renamed' });
+    await exported();
+    expect((await cards()).get('b-004')).toMatchObject({ title: 'Closed, renamed', taken: 'w-9999/s-1' });
+  });
+});
+
+it('карточка без раздела остаётся без раздела после выгрузки и обратного переноса', async () => {
+  await convert();
+  await createTask(workDb(), command(), { title: 'No section', description: 'Text' });
+  await updateTask(workDb(), command(), see('b-006'), { section: null });
+  await updateTask(workDb(), command(), see('b-001'), { section: 'Later' });
+  const sections = () => Object.fromEntries(readTaskList(workDb(), db().id).tasks.map((row) => [row.number, row.section]));
+  const before = sections();
+  expect(before).toMatchObject({ 'b-011': null, 'b-006': null, 'b-001': 'Later' });
+  expect((await exported()).losses).toEqual([]);
+  expect(await read('backlog.md')).toMatch(/^\uFEFF- \[ \] Newer/);
+  await convert();
+  expect(sections()).toEqual(before);
+});
+
+it('правка из другого процесса, принятая между отрисовкой и замком записи, не теряется', async () => {
+  await convert();
+  // Второй процесс держит замок записи с незафиксированной правкой, пока выгрузка готовится.
+  const child = spawn(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);
+    db.exec('BEGIN IMMEDIATE');
+    db.prepare("UPDATE tasks SET title = 'From another process', version = version + 1 WHERE number = 'b-006'").run();
+    process.stdout.write('ready\\n');
+    setTimeout(()=>{db.exec('COMMIT');db.close();},300);`, path.join(root, 'home', WORK_DB_FILE)], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  await new Promise<void>((resolve, reject) => { child.once('error', reject); child.stdout.once('data', () => resolve()); });
+  await exported();
+  await exited;
+  expect((await cards()).get('b-006')).toMatchObject({ title: 'From another process' });
+});
+
 describe('правка файла мимо Parley', () => {
+  // Точки, где файлы уже заменены, а запись ещё не разрешена.
+  it.each(['backlog', 'verified', 'beforeCommit'] as TaskExportStep[])('редактор сохранил старый текст после «%s»: проект остаётся в базе, прежняя версия названа', async (step) => {
+    await convert();
+    await createTask(workDb(), command(), { title: 'Created' });
+    const old = (await read('backlog.md'))!;
+    const plan = await prepareTaskExport(project) as { exportId: string };
+    const edited = `${old}\r\nMy line`;
+    const result = await runTaskExport(plan.exportId, { onStep: async (name) => { if (name === step) await writeFile(file('backlog.md'), edited); } });
+    expect(result).toMatchObject({ state: 'blocked', problems: [{ code: 'source-changed', path: file('backlog.md') }] });
+    expect(db().mode).toBe('db');
+    expect(await read('backlog.md')).toBe(edited);
+    const { saved } = (result as { problems: { saved: string }[] }).problems[0]!;
+    expect(await readFile(saved, 'utf8')).toBe(old);
+    expect((await stat(saved)).mode & 0o777).toBe(0o600);
+    // Текст до замены Parley знает: повтор доводит выгрузку до конца.
+    await writeFile(file('backlog.md'), old);
+    expect(await runTaskExport(plan.exportId)).toMatchObject({ state: 'done' });
+    expect((await cards()).get('b-011')).toMatchObject({ title: 'Created' });
+  });
+  it.each(['copied', 'backlog', 'beforeCommit'] as TaskExportStep[])('выбор другого файла бэклога после «%s» не даёт разрешить запись', async (step) => {
+    await convert();
+    const before = await contents();
+    const { exportId } = await prepareTaskExport(project) as { exportId: string };
+    const result = await runTaskExport(exportId, { onStep: async (name) => {
+      if (name === step) await writeFile(file('preferences.json'), '{"version":1,"backlogFile":"todos"}');
+    } });
+    expect(result).toEqual({ state: 'blocked', problems: [{ code: 'source-changed', path: file('preferences.json') }] });
+    expect(db().mode).toBe('db');
+    expect(await runTaskExport(exportId)).toEqual(result);
+    await writeFile(file('preferences.json'), before[3]!);
+    expect(await runTaskExport(exportId)).toEqual({ state: 'done', exportId });
+    expect((await cards()).size).toBe(5);
+  });
   it.each(['backlog.md', 'board.json', 'backlog-suggestions.json'])('%s: показана и не затёрта, пока человек не разрешит', async (name) => {
     await convert();
     const edited = `${await read(name)}\n`;
@@ -252,7 +347,7 @@ describe('обрыв', () => {
     expect(db()).toMatchObject({ mode: 'files', generation: 2 });
     const after = await contents();
     expect([...(await cards()).values()].map((item) => [item.id, item.title])).toEqual([
-      ['b-001', 'First'], ['b-002', 'Taken again'], ['b-010', 'Reviewed'], ['b-004', 'Closed'], ['b-006', 'Newer'], ['b-011', 'Created'], ['b-012', 'Idea']]);
+      ['b-011', 'Created'], ['b-012', 'Idea'], ['b-001', 'First'], ['b-002', 'Taken again'], ['b-010', 'Reviewed'], ['b-004', 'Closed'], ['b-006', 'Newer']]);
     // Законченная выгрузка не выполняется второй раз.
     await addBacklogItem(project, { title: 'After' });
     expect(await runTaskExport(id)).toEqual({ state: 'done', exportId: id });
@@ -312,7 +407,7 @@ it('копия базы согласована с WAL, закрыта от др�
 });
 
 it('копий остаётся по одной успешной на проект и все неоконченные; чужие целы', async () => {
-  const copies = async () => (await readdir(path.join(root, 'home', 'task-transfers'))).sort();
+  const copies = async () => (await readdir(path.join(root, 'home', 'task-transfers'))).filter((name) => name.endsWith('.db')).sort();
   await convert();
   const first = await exported();
   await convert();
@@ -334,6 +429,8 @@ it('копий остаётся по одной успешной на проек
   project = path.join(root, 'project');
   await runTaskExport(unfinished.exportId);
   expect(await copies()).toEqual([unfinished, other].map((row) => `${row.exportId}.db`).sort());
+  // Прежние файлы уходят вместе с копией базы.
+  expect((await readdir(path.join(root, 'home', 'task-transfers'))).filter((name) => name.startsWith(first.exportId) || name.startsWith(cancelled.exportId))).toEqual([]);
 });
 
 it('соседний проект не затронут', async () => {

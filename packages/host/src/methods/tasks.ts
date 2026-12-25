@@ -1,0 +1,125 @@
+/** Методы задач в базе (спецификация 2026-12-25, §8). Автора, поколение и право записи решает хост, а не запрос. */
+import {
+  SharedStateError, TASK_HUMAN, TaskStoreError, createTask, openTaskProject, readSubmittedAt, readTask, readTaskEvents, readTaskList, readTaskProject,
+  readTransaction, removeTask, transferTask, updateTask, workDb,
+} from '@parley/core';
+import type { TaskCommand, TaskResult } from '@parley/core';
+import type { ErrorCode, TaskErrorCode, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
+import { writesTasks } from '../backlog/task-access.js';
+import type { TasksService } from '../backlog/tasks-service.js';
+import type { BoardDispatcher } from '../board/dispatcher.js';
+import type { RequestInfo } from '../context.js';
+import { HostError } from '../errors.js';
+import { hostText } from '../host-text.js';
+
+const PAGE_ROWS = 200;
+/** Описание — до 64 КиБ, событие правки несёт два: страница ограничена и размером. */
+const PAGE_BYTES = 2 * 1024 * 1024;
+
+/** Что доступно окну без `flowTasksV1`; остальные методы пишут. */
+const READS: ReadonlySet<string> = new Set<TaskMethodName>(['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe']);
+
+type ReadyMethod = Exclude<TaskMethodName, 'tasks.move'>;
+export type TaskHandlers = { [M in ReadyMethod]: (params: TaskMethodParams<M>, request?: RequestInfo) => Promise<TaskMethodResults[M]> };
+
+const CATEGORIES: Record<TaskErrorCode, ErrorCode> = {
+  'task-conflict': 'conflict', 'task-cursor-stale': 'conflict', 'task-project-files': 'conflict', 'task-not-found': 'not_found',
+  'task-project-unavailable': 'not_found', 'task-invalid': 'bad_request', 'task-forbidden': 'bad_request',
+};
+/** Код ошибки задач — в `data.code`; путь, текст карточки и сообщение базы наружу не идут. `owner` — кто держит карточку, null — очередь. */
+export function taskHostError(error: TaskStoreError): HostError {
+  return refusal(error.code, error.owner === undefined ? {} : { owner: error.owner });
+}
+const refusal = (code: TaskErrorCode, data: Record<string, unknown> = {}): HostError =>
+  new HostError(CATEGORIES[code], hostText('backlogFailed'), { code, ...data });
+
+function safe(error: unknown): HostError {
+  if (error instanceof HostError) return error;
+  if (error instanceof TaskStoreError) return taskHostError(error);
+  if (error instanceof SharedStateError) return refusal('task-project-unavailable');
+  return new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
+}
+
+/** Начало списка, которое влезает в страницу; хотя бы одна строка. */
+function page<T>(rows: readonly T[]): T[] {
+  let bytes = 0;
+  const end = rows.slice(0, PAGE_ROWS).findIndex((row, index) => (bytes += Buffer.byteLength(JSON.stringify(row), 'utf8')) > PAGE_BYTES && index > 0);
+  return rows.slice(0, end === -1 ? PAGE_ROWS : end);
+}
+
+/** Проект, чьи карточки в базе; в файлах прежние строки таблиц устарели, и показывать их нельзя. */
+function storedProject(projectId: string) {
+  const project = readTaskProject(workDb(), projectId);
+  if (project.mode !== 'db') throw new TaskStoreError('task-project-files');
+  return project;
+}
+
+export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<BoardDispatcher, 'cardChanged'>): TaskHandlers {
+  const command = ({ projectId, commandId }: { projectId: string; commandId: string }): TaskCommand =>
+    ({ projectId, commandId, actor: TASK_HUMAN, generation: readTaskProject(workDb(), projectId).generation });
+  const card = ({ projectId, seq, task }: TaskResult): TaskMethodResults['tasks.get'] =>
+    ({ projectId, seq, task: { ...task, submittedAt: readSubmittedAt(workDb(), projectId, task.id).get(task.id) ?? null } });
+  const watch = (request: RequestInfo | undefined): { service: TasksService; request: RequestInfo } => {
+    if (!service || !request) throw new HostError('internal', hostText('backlogWatchUnavailable'), { code: 'backlog-watch-unavailable' });
+    return { service, request };
+  };
+
+  const handlers: TaskHandlers = {
+    'tasks.list': async ({ projectPath, cursor }) => {
+      const { id } = await openTaskProject(workDb(), projectPath);
+      return readTransaction(workDb(), () => {
+        const { generation, seq } = storedProject(id);
+        // Курсор — место в списке на одной позиции журнала: после любого изменения место уже не то.
+        const position = `${id}:${generation}:${seq}:`;
+        const offset = cursor === undefined ? 0 : Number(/:(\d{1,9})$/.exec(cursor)?.[1] ?? NaN);
+        if (Number.isNaN(offset)) throw new TaskStoreError('task-invalid');
+        if (cursor !== undefined && cursor !== `${position}${offset}`) throw refusal('task-cursor-stale');
+        const { tasks, orderVersions } = readTaskList(workDb(), id);
+        const submitted = readSubmittedAt(workDb(), id);
+        const rows = page(tasks.slice(offset, offset + PAGE_ROWS).map((task) => ({ ...task, submittedAt: submitted.get(task.id) ?? null })));
+        const end = offset + rows.length;
+        return { projectId: id, seq, tasks: rows, orderVersions, nextCursor: end < tasks.length ? `${position}${end}` : null };
+      });
+    },
+    'tasks.get': async ({ projectId, taskId }) => readTransaction(workDb(), () => {
+      const { seq } = storedProject(projectId);
+      const task = readTask(workDb(), projectId, taskId);
+      if (!task) throw new TaskStoreError('task-not-found');
+      return card({ projectId, seq, task });
+    }),
+    'tasks.history': async ({ projectId, taskId, after }) => readTransaction(workDb(), () => {
+      readTaskProject(workDb(), projectId);
+      const rows = readTaskEvents(workDb(), projectId, { taskId, after, limit: PAGE_ROWS + 1 });
+      const events = page(rows);
+      return { projectId, events, nextAfter: events.length < rows.length ? events.at(-1)!.seq : null };
+    }),
+    'tasks.subscribe': async ({ projectId }, request) => {
+      const ready = watch(request);
+      ready.service.subscribe(projectId, ready.request.client);
+      return { ok: true };
+    },
+    'tasks.unsubscribe': async ({ projectId }, request) => {
+      const ready = watch(request);
+      ready.service.unsubscribe(projectId, ready.request.client.id);
+      return { ok: true };
+    },
+    'tasks.create': async ({ projectId, commandId, ...fields }) => card(await createTask(workDb(), command({ projectId, commandId }), fields)),
+    'tasks.update': async ({ projectId, commandId, taskId, version, patch: { title, ...fields } }) => {
+      const result = card(await updateTask(workDb(), command({ projectId, commandId }), { taskId, version }, { ...fields, ...(title === undefined ? {} : { title }) }));
+      // Карточка могла ждать запуска: диспетчер сверяет её, как и после прежней правки.
+      dispatcher?.cardChanged(readTaskProject(workDb(), projectId).path, result.task.number);
+      return result;
+    },
+    'tasks.remove': async ({ projectId, commandId, taskId, version }) => {
+      const result = await removeTask(workDb(), command({ projectId, commandId }), { taskId, version });
+      return { projectId, seq: result.seq };
+    },
+    'tasks.transfer': async ({ projectId, commandId, taskId, version, toProjectId }) => card(await transferTask(workDb(), command({ projectId, commandId }),
+      { taskId, version }, { projectId: toProjectId, generation: readTaskProject(workDb(), toProjectId).generation })),
+  };
+  return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, async (params: never, request?: RequestInfo) => {
+    // До обработчика: он подписывает запись именем человека. Новый метод вне списка чтения закрыт сразу.
+    if (!READS.has(method) && !writesTasks(request)) throw refusal('task-forbidden');
+    try { return await (handler as (params: never, request?: RequestInfo) => Promise<unknown>)(params, request); } catch (error) { throw safe(error); }
+  }])) as TaskHandlers;
+}

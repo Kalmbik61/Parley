@@ -229,7 +229,7 @@ export function createToolsEndpoint(options: {
     }
     const record: CallRecord = {
       settledAt: null,
-      result: runner.call(request.name, request.args, request.meta, controller.signal).then(
+      result: runner.call(request.name, request.args, request.meta, controller.signal, request.callId).then(
         (result) => {
           record.settledAt = now();
           return result;

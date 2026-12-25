@@ -6,6 +6,7 @@ import type { AssistantService } from '../assistant/assistant-service.js';
 import type { Jobs } from '../assistant/jobs.js';
 import type { Requests } from '../assistant/requests.js';
 import type { BacklogService } from '../backlog/backlog-service.js';
+import type { TasksService } from '../backlog/tasks-service.js';
 import type { CapacityFeed } from '../capacity/capacity-feed.js';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { Client } from '../client.js';
@@ -53,6 +54,7 @@ import type { VoiceTelemetry } from '../voice/telemetry.js';
 import { createVoiceHandlers, type VoiceDeps } from './voice.js';
 import { createAuthHandlers } from './auth.js';
 import { createBacklogHandlers } from './backlog.js';
+import { createTaskHandlers } from './tasks.js';
 import { createBoardDispatchHandlers } from './board-dispatch.js';
 import type { BoardDispatchMethodDeps } from './board-dispatch.js';
 import { createCapacityHandlers } from './capacity.js';
@@ -144,6 +146,8 @@ export interface MethodDeps {
   roleCatalog?: ReturnType<typeof createCachedCatalog>;
   /** Live project backlog subscriptions; manual methods also work without this service. */
   backlog?: BacklogService;
+  /** Подписки `tasks.changed` проектов, чьи карточки в базе. */
+  tasks?: TasksService;
   /** Диспетчер доски (`board.dispatch.*`, окно); без него методов нет, а методы бэклога карточку не сообщают. */
   boardDispatch?: BoardDispatchMethodDeps & { dispatcher: Pick<import('../board/dispatcher.js').BoardDispatcher, 'cardChanged'> };
   /** One host authority for durable plan delivery and export retries. */
@@ -333,6 +337,7 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
 
   const methods: Partial<Record<MethodName, AnyHandler>> = {
     ...createBacklogHandlers(deps.backlog, deps.boardDispatch?.dispatcher),
+    ...createTaskHandlers(deps.tasks, deps.boardDispatch?.dispatcher),
     ...(deps.boardDispatch === undefined ? {} : createBoardDispatchHandlers(deps.boardDispatch)),
     ...createJournalHandlers(deps.works),
     ...createMemoryHandlers(),

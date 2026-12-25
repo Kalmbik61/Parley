@@ -112,6 +112,25 @@ export function readSubmittedAt(db: DatabaseSync, projectId: string, taskId?: st
   return found;
 }
 
+export interface TaskEvent {
+  seq: number; at: string; actor: string; kind: TaskEventKind; taskId: string | null;
+  fromColumn: BacklogState | null; toColumn: BacklogState | null; cycleId: string | null;
+  runId: string | null; round: number | null; attemptId: string | null; data: Record<string, unknown> | null;
+}
+
+/** События проекта или одной задачи после `after`, по возрастанию номера. */
+export function readTaskEvents(db: DatabaseSync, projectId: string, { taskId, after = 0, limit }: { taskId?: string | undefined; after?: number | undefined; limit: number }): TaskEvent[] {
+  const rows = taskId === undefined
+    ? sql(db, 'SELECT * FROM task_events WHERE project_id = ? AND seq > ? ORDER BY seq LIMIT ?').all(projectId, after, limit)
+    : sql(db, 'SELECT * FROM task_events WHERE project_id = ? AND task_id = ? AND seq > ? ORDER BY seq LIMIT ?').all(projectId, taskId, after, limit);
+  return rows.map((row) => ({
+    seq: Number(row['seq']), at: String(row['at']), actor: String(row['actor']), kind: row['kind'] as TaskEventKind, taskId: row['task_id'] as string | null,
+    fromColumn: row['from_column'] as BacklogState | null, toColumn: row['to_column'] as BacklogState | null, cycleId: row['cycle_id'] as string | null,
+    runId: row['run_id'] as string | null, round: row['round'] as number | null, attemptId: row['attempt_id'] as string | null,
+    data: row['data_json'] === null ? null : JSON.parse(String(row['data_json'])) as Record<string, unknown>,
+  }));
+}
+
 export type FileTaskEvent = Omit<TaskEventInput, 'projectId' | 'commandId' | 'commandIndex' | 'taskId' | 'at'>;
 
 /**

@@ -5,7 +5,8 @@
  * вызывающего (5.3е.1); если база всё же изменилась, набор возвращается к прежним файлам.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, rm } from 'node:fs/promises';
+import { readFileSync, readdirSync } from 'node:fs';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -53,7 +54,8 @@ const ORDER: readonly FileRole[] = ['backlog', 'board', 'suggestions'];
 export type TaskExportStep = 'copied' | FileRole | 'verified' | 'beforeCommit' | 'committed';
 
 const hash = (text: string | null): string => createHash('sha256').update(text ?? '\0missing').digest('hex');
-const copyPath = (exportId: string): string => path.join(parleyHome(), 'task-transfers', `${exportId}.db`);
+const copyPath = (exportId: string, name = 'db'): string => path.join(parleyHome(), 'task-transfers', `${exportId}.${name}`);
+const COPIES = { backlog: 'backlog.md', board: 'board.json', suggestions: 'backlog-suggestions.json' } satisfies Record<FileRole, string>;
 
 /** `backlog-suggestions.json` переведённого проекта: `version: 2` не читает ни одна прежняя сборка. Ставит его переключение (5.3з). */
 export function taskStoreMarker(before: string | null): string {
@@ -88,6 +90,13 @@ export async function prepareTaskExport(projectPath: string, options: TaskExport
   }
 }
 
+/** Настройки выгрузка не трогает, но по ним прежний код найдёт файл бэклога: он обязан остаться тем же. */
+async function sameBacklogFile(locked: SharedProjectPaths, backlog: string): Promise<boolean> {
+  const preferences = await readSource(locked.preferences);
+  strict(locked.preferences, () => checkPreferences(preferences.text, preferences.version === MISSING_SHARED_VERSION));
+  return (await withBacklogChoice(locked)).backlog === backlog;
+}
+
 async function plan(db: DatabaseSync, projectId: string, locked: SharedProjectPaths, options: TaskExportOptions): Promise<TaskExportPlan> {
   const running = lastTransfer(db, projectId, 'export', 'running');
   if (running) return { state: 'running', exportId: running.id };
@@ -96,10 +105,7 @@ async function plan(db: DatabaseSync, projectId: string, locked: SharedProjectPa
   const files = transferFiles(db, base.id);
   const problems: TaskTransferProblem[] = [];
 
-  // Настройки выгрузка не трогает, но по ним прежний код найдёт файл бэклога: он обязан остаться тем же.
-  const preferences = await readSource(files.preferences.path);
-  strict(files.preferences.path, () => checkPreferences(preferences.text, preferences.version === MISSING_SHARED_VERSION));
-  if ((await withBacklogChoice(locked)).backlog !== files.backlog.path) problems.push({ code: 'source-changed', path: files.preferences.path });
+  if (!await sameBacklogFile(locked, files.backlog.path)) problems.push({ code: 'source-changed', path: locked.preferences });
 
   const now = {} as Record<FileRole, string | null>;
   for (const role of ORDER) {
@@ -112,16 +118,15 @@ async function plan(db: DatabaseSync, projectId: string, locked: SharedProjectPa
   for (const row of sql(db, `SELECT DISTINCT card_id FROM board_dispatch WHERE card_project_path = ? AND state IN (${[...ALIVE_STATES].map(() => '?').join(', ')})`)
     .all(sharedPath, ...ALIVE_STATES)) problems.push({ code: 'card-busy', number: String(row['card_id']) });
 
-  const rendered = renderTaskFiles(db, projectId, base, options);
-  problems.push(...rendered.problems);
-  if (problems.length > 0) throw new Blocked(problems);
-
+  // Содержимое и отпечаток — под одним замком записи: правка между ними ушла бы в отпечаток, но не в файлы.
   const exportId = randomUUID();
-  const next = ORDER.map((role): TransferFile => ({ role, path: files[role].path, before: now[role], after: rendered.files[role] }));
-  await writeLocked(db, () => {
-    const mark = fingerprint(db, projectId);
+  const { rendered, next } = await writeLocked(db, () => {
+    const rendered = renderTaskFiles(db, projectId, base, options);
+    if (problems.length + rendered.problems.length > 0) throw new Blocked([...problems, ...rendered.problems]);
+    const next = ORDER.map((role): TransferFile => ({ role, path: files[role].path, before: now[role], after: rendered.files[role] }));
     saveTransfer(db, { id: exportId, projectId, kind: 'export', state: 'prepared', generation: readTaskProject(db, projectId).generation,
-      digest: mark, data: { importId: base.id, losses: rendered.losses } }, next);
+      digest: fingerprint(db, projectId), data: { importId: base.id, losses: rendered.losses } }, next);
+    return { rendered, next };
   });
   return { state: 'prepared', exportId, losses: rendered.losses, changed: next.filter((file) => file.before !== file.after).map((file) => file.path) };
 }
@@ -141,11 +146,11 @@ const setState = (db: DatabaseSync, exportId: string, state: string): void => {
  * Приводит набор к одной стороне журнала. Файл, который не совпал ни с одной, чужой: замена останавливается до первой записи.
  * Исчезнувший файл затереть нельзя, и он не мешает: свою правку человек убирает в сторону и повторяет.
  */
-async function replaceAll(files: Record<TransferRole, TransferFile>, side: 'before' | 'after', step?: (role: FileRole) => Promise<void>): Promise<void> {
+async function replaceAll(exportId: string, files: Record<TransferRole, TransferFile>, side: 'before' | 'after', step?: (role: FileRole) => Promise<void>): Promise<void> {
   const foreign: TaskTransferProblem[] = [];
   for (const role of ORDER) {
     const text = await current(files[role].path);
-    if (text !== null && text !== files[role].before && text !== files[role].after) foreign.push({ code: 'source-changed', path: files[role].path, detail: hash(text) });
+    if (text !== null && text !== files[role].before && text !== files[role].after) foreign.push(foreignEdit(exportId, files[role], text));
   }
   if (foreign.length > 0) throw new Blocked(foreign);
   // Обратно — в обратном порядке: прежние сборки теряют право записи раньше, чем меняются карточки.
@@ -154,24 +159,48 @@ async function replaceAll(files: Record<TransferRole, TransferFile>, side: 'befo
     const snapshot = await readSource(file.path);
     const text = snapshot.version === MISSING_SHARED_VERSION ? null : snapshot.text;
     if (text !== file[side]) {
-      if (text !== null && text !== file.before && text !== file.after) throw new Blocked([{ code: 'source-changed', path: file.path, detail: hash(text) }]);
+      if (text !== null && text !== file.before && text !== file.after) throw new Blocked([foreignEdit(exportId, file, text)]);
       if (file[side] === null) await rm(file.path);
       else await writeSharedFile(file.path, file[side], snapshot, role === 'backlog' ? await backlogMode(file.path) : 0o600);
     }
     await step?.(role);
   }
-  for (const role of ORDER) {
-    const text = await current(files[role].path);
-    if (text !== files[role][side]) throw new Blocked([{ code: 'source-changed', path: files[role].path, detail: hash(text) }]);
-  }
+  await requireSide(exportId, files, side);
 }
 
-async function underLock(exportId: string, body: (db: DatabaseSync, transfer: TaskTransfer) => Promise<TaskExportResult>): Promise<TaskExportResult> {
+/** Весь набор на диске — эта сторона журнала. */
+async function requireSide(exportId: string, files: Record<TransferRole, TransferFile>, side: 'before' | 'after'): Promise<void> {
+  const problems: TaskTransferProblem[] = [];
+  for (const role of ORDER) {
+    const text = await current(files[role].path);
+    if (text !== files[role][side]) problems.push(foreignEdit(exportId, files[role], text));
+  }
+  if (problems.length > 0) throw new Blocked(problems);
+}
+
+/** Чужая правка заменяемого файла; человеку видно, где лежит версия до замены. */
+const foreignEdit = (exportId: string, file: TransferFile, text: string | null): TaskTransferProblem => ({
+  code: 'source-changed', path: file.path, detail: hash(text),
+  ...(file.before === null ? {} : { saved: copyPath(exportId, COPIES[file.role as FileRole]) }),
+});
+
+/** Файлы, по которым прежний код прочтёт бэклог, одним синхронным взглядом: его можно повторить внутри транзакции. */
+function look(locked: SharedProjectPaths, files: Record<TransferRole, TransferFile>): string {
+  const read = (file: string): string | null => {
+    try { return readFileSync(file, 'base64'); } catch { return null; }
+  };
+  return JSON.stringify([
+    ...[locked.preferences, ...ORDER.map((role) => files[role].path)].map(read),
+    readdirSync(locked.context.projectPath).filter((name) => /^todos?\.md$/i.test(name)).sort(),
+  ]);
+}
+
+async function underLock(exportId: string, body: (db: DatabaseSync, transfer: TaskTransfer, locked: SharedProjectPaths) => Promise<TaskExportResult>): Promise<TaskExportResult> {
   const db = workDb();
   const paths = await sharedProjectPaths(requireExport(db, exportId).path);
   try {
     // Состояние читается под замком: параллельный повтор увидит уже законченную выгрузку.
-    return await withSharedProjectLock(paths, () => body(db, requireExport(db, exportId)));
+    return await withSharedProjectLock(paths, () => body(db, requireExport(db, exportId), paths));
   } catch (error) {
     if (error instanceof Blocked) return { state: 'blocked', problems: error.problems };
     throw error;
@@ -181,20 +210,29 @@ async function underLock(exportId: string, body: (db: DatabaseSync, transfer: Ta
 /** Заменяет файлы и возвращает проекту режим файлов. Повтор продолжает с места обрыва, законченную выгрузку не выполняет снова. */
 export function runTaskExport(exportId: string, options: { onStep?: (step: TaskExportStep) => void | Promise<void> } = {}): Promise<TaskExportResult> {
   const step = async (name: TaskExportStep): Promise<void> => { await options.onStep?.(name); };
-  return underLock(exportId, async (db, transfer) => {
+  return underLock(exportId, async (db, transfer, locked) => {
     const { projectId, state } = transfer;
     if (state === 'done' || state === 'cancelled') return { state, exportId };
     const files = transferFiles(db, exportId);
     if (fingerprint(db, projectId) !== transfer.digest) return cancel(db, exportId, files);
+    const requireSameFile = async (): Promise<void> => {
+      if (!await sameBacklogFile(locked, files.backlog.path)) throw new Blocked([{ code: 'source-changed', path: locked.preferences }]);
+    };
+    await requireSameFile();
     if (state === 'prepared') {
-      await copyDatabase(db, exportId);
+      await saveCopies(db, exportId, files);
       await step('copied');
       await writeLocked(db, () => setState(db, exportId, 'running'));
     }
-    await replaceAll(files, 'after', step);
+    await replaceAll(exportId, files, 'after', step);
     await step('verified');
     await options.onStep?.('beforeCommit');
+    // Замок проекта держит только код Parley: редактор мог сохранить файл или настройки уже после замены.
+    const seen = look(locked, files);
+    await requireSameFile();
+    await requireSide(exportId, files, 'after');
     const committed = await writeLocked(db, () => {
+      if (look(locked, files) !== seen) throw new Blocked([{ code: 'source-changed', path: locked.context.projectPath }]);
       if (fingerprint(db, projectId) !== transfer.digest) return false;
       sql(db, "UPDATE task_projects SET mode = 'files', generation = generation + 1 WHERE id = ?").run(projectId);
       setState(db, exportId, 'done');
@@ -215,7 +253,7 @@ export function cancelTaskExport(exportId: string): Promise<TaskExportResult> {
 }
 
 async function cancel(db: DatabaseSync, exportId: string, files: Record<TransferRole, TransferFile>): Promise<TaskExportResult> {
-  await replaceAll(files, 'before');
+  await replaceAll(exportId, files, 'before');
   await writeLocked(db, () => setState(db, exportId, 'cancelled'));
   await pruneCopies(db, readTransfer(db, exportId)!.projectId);
   return { state: 'cancelled', exportId };
@@ -225,13 +263,18 @@ async function cancel(db: DatabaseSync, exportId: string, files: Record<Transfer
 async function pruneCopies(db: DatabaseSync, projectId: string): Promise<void> {
   const ended = sql(db, "SELECT id, state FROM task_transfers WHERE project_id = ? AND kind = 'export' AND state IN ('done', 'cancelled') ORDER BY rowid DESC").all(projectId);
   const kept = ended.find((row) => row['state'] === 'done');
-  for (const row of ended) if (row !== kept) await rm(copyPath(String(row['id'])), { force: true }).catch(() => undefined);
+  for (const row of ended) if (row !== kept) {
+    for (const name of ['db', ...Object.values(COPIES)]) await rm(copyPath(String(row['id']), name), { force: true }).catch(() => undefined);
+  }
 }
 
-/** Согласованная копия всей базы вместе с WAL: в ней остаётся то, чему в файлах нет места. */
-async function copyDatabase(db: DatabaseSync, exportId: string): Promise<void> {
+/** Прежние файлы и согласованная копия всей базы вместе с WAL: в ней остаётся то, чему в файлах нет места. */
+async function saveCopies(db: DatabaseSync, exportId: string, files: Record<TransferRole, TransferFile>): Promise<void> {
   const file = copyPath(exportId);
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  for (const role of ORDER) {
+    if (files[role].before !== null) await writeFile(copyPath(exportId, COPIES[role]), files[role].before, { mode: 0o600 });
+  }
   // Обрыв посреди копии оставляет непригодный файл: повтор начинает её заново.
   await rm(file, { force: true });
   await backup(db, file);
