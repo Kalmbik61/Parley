@@ -104,7 +104,8 @@ export function AgentStart({ builderBridge, active = true, onBack, onSelect }: A
           <button
             type="button"
             className="shrink-0 rounded-full border border-border px-3 py-1 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() => onSelect(BLANK_DRAFT)}
+            // Новый агент по умолчанию — обычная сессия любого вендора.
+            onClick={() => onSelect(modesReady.includes('session') ? { ...BLANK_DRAFT, mode: 'session' } : BLANK_DRAFT)}
             data-blank-agent
           >
             {A.agentStart.blankAgent}

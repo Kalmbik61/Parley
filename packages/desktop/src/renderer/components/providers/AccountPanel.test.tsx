@@ -187,7 +187,7 @@ describe('AccountPanel: сохранённый аккаунт', () => {
   it('CLI старше минимума (needs: cli): форма называет требование, а не «Checking…»; Sign in и Sign out нет', () => {
     useProvidersStore.setState({ providers: [account('custom-claude-2', { signedIn: null }, { needs: 'cli', version: '2.1.302' })] });
     render(<Bound id="custom-claude-2" />);
-    expect(state().textContent).toBe('Claude Code 2 requires Claude Code 2.1.304 or newer');
+    expect(state().textContent).toBe(S.accounts.needsCli('Claude Code 2'));
     expect(state().getAttribute('data-account-state')).toBe('needs-cli');
     expect(document.body.textContent).not.toContain('Checking…');
     expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();

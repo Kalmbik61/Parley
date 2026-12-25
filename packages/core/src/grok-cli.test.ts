@@ -62,14 +62,16 @@ describe('Grok Build registry and CLI detection', () => {
     expect(await findRunnerBinary('grok', env)).toBe(onPath);
   });
 
-  it('rejects an executable with a lookalike or prebaseline version', async () => {
-    await stub('path/grok', 'some-other-tool 1.0.92', 1);
-    expect(await readiness()).toMatchObject({ needs: 'cli', version: null });
-    await stub('path/grok', 'grok 1.0.91 (b06756fd6256)', 1);
-    expect(await readiness()).toMatchObject({ needs: 'cli', version: '1.0.91' });
+  it('starts a CLI with an older, the floor or an unreadable version', async () => {
+    for (const [output, version] of [
+      ['grok 1.0.91 (b06756fd6256)', '1.0.91'], ['grok 1.0.97 (945b2101f8a1)', '1.0.97'], ['some-other-tool 1.0.92', null],
+    ] as const) {
+      await stub('path/grok', output, 1);
+      expect(await readiness()).toMatchObject({ needs: null, version });
+    }
   });
 
-  it('rejects a version match without the supported ACP protocol', async () => {
+  it('rejects a CLI without the supported ACP protocol', async () => {
     await stub('path/grok', 'grok 1.0.97 (945b2101f8a1)', 2);
     expect(await readiness()).toMatchObject({ needs: 'cli', version: '1.0.97' });
   });

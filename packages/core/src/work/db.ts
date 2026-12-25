@@ -610,6 +610,105 @@ CREATE TABLE IF NOT EXISTS task_transfer_files (
   PRIMARY KEY (transfer_id, role));
 `;
 
+/**
+ * Флоу: задача, которую ведёт команда (спецификация движка 2026-12-25, §2; задача 7.2а). Открытая строка `task_runs` с
+ * `kind = 'flow'` держит карточку и без `owner`. `head_sha` — внутренняя голова, от неё создают копии этапов; `branch` и
+ * `branch_sha` — ветка, выданная человеку. `queue_seq` — место среди флоу проекта. Прочим назначениям столбцы не нужны.
+ * `receipt_json` в `task_outbox` — чем подтверждён шаг движка (PID, SHA, ref).
+ */
+const FLOW_COLUMNS = [
+  ['task_runs', 'route', 'TEXT'],
+  ['task_runs', 'wait_reason', 'TEXT'],
+  ['task_runs', 'wait_json', 'TEXT'],
+  ['task_runs', 'queue_seq', 'INTEGER'],
+  ['task_runs', 'head_sha', 'TEXT'],
+  ['task_runs', 'branch', 'TEXT'],
+  ['task_runs', 'branch_sha', 'TEXT'],
+  ['task_runs', 'stages_json', 'TEXT'],
+  ['task_runs', 'previous_run_id', 'TEXT REFERENCES task_runs(id)'],
+  ['task_outbox', 'receipt_json', 'TEXT'],
+] as const;
+
+/**
+ * `task_attempts.ended_at` — попытка отдала место следующей. `unknown` его не отдаёт: пока исход не доказан, второго
+ * старта быть не должно. `not-submitted` и `interrupted` держат место, пока их не продолжат или не начнут этап заново.
+ * У разбора (`parse`) нет запуска: до Start карточка свободна. Действует разбор, чей ID стоит в `flow_proposals`.
+ *
+ * `code_sha` в `task_results` — проверенный код у проверяющих, снимок у разработки. `since_version` критерия — версия
+ * условий задачи, с которой действует его текст: вердикты по прежнему тексту в счёт неудач не идут. Вердикт засчитан,
+ * только если его `code_sha` и `criteria_version` совпали с текущими; повтор сдачи второго вердикта не создаёт.
+ */
+const SCHEMA_FLOW = `
+CREATE UNIQUE INDEX IF NOT EXISTS task_runs_identity ON task_runs (project_id, task_id, id);
+CREATE TABLE IF NOT EXISTS task_attempts (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT,
+  round INTEGER NOT NULL, stage TEXT NOT NULL, part TEXT NOT NULL DEFAULT '', number INTEGER NOT NULL, parent_id TEXT,
+  start_key TEXT NOT NULL UNIQUE, brief TEXT NOT NULL, input_json TEXT, criteria_version INTEGER NOT NULL,
+  agent TEXT NOT NULL, agent_hash TEXT, provider TEXT NOT NULL, model TEXT, permission_mode TEXT NOT NULL,
+  work_id TEXT, session_id TEXT, base_sha TEXT, copy_path TEXT, branch TEXT, conversation_id TEXT, turn_id TEXT,
+  state TEXT NOT NULL, reason TEXT,
+  created_at TEXT NOT NULL, queued_at TEXT, started_at TEXT, ended_at TEXT, updated_at TEXT NOT NULL,
+  UNIQUE (project_id, task_id, id),
+  CHECK ((stage = 'parse') = (run_id IS NULL)),
+  CHECK (CASE WHEN state IN ('reserved', 'starting', 'running', 'submitted', 'unknown') THEN ended_at IS NULL
+    WHEN state IN ('finished', 'cancelled', 'refused') THEN ended_at IS NOT NULL
+    ELSE state IN ('not-submitted', 'interrupted') END),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id),
+  FOREIGN KEY (project_id, task_id, run_id) REFERENCES task_runs(project_id, task_id, id),
+  FOREIGN KEY (project_id, task_id, parent_id) REFERENCES task_attempts(project_id, task_id, id));
+CREATE UNIQUE INDEX IF NOT EXISTS task_attempts_active ON task_attempts (run_id) WHERE ended_at IS NULL AND run_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS task_attempts_parsing ON task_attempts (task_id) WHERE ended_at IS NULL AND run_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS task_attempts_key ON task_attempts (run_id, round, stage, part, number) WHERE run_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS task_attempts_parse_key ON task_attempts (task_id, number) WHERE run_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS task_attempts_session ON task_attempts (project_id, work_id, session_id) WHERE session_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS flow_proposals (
+  task_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, version INTEGER NOT NULL, attempt_id TEXT,
+  state TEXT NOT NULL CHECK (state IN ('parsing', 'ready', 'failed', 'dismissed')), reason TEXT, action TEXT,
+  content_json TEXT, work_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  CHECK (state <> 'parsing' OR attempt_id IS NOT NULL),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id),
+  FOREIGN KEY (project_id, task_id, attempt_id) REFERENCES task_attempts(project_id, task_id, id));
+CREATE TABLE IF NOT EXISTS task_results (
+  attempt_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+  text TEXT, artifacts_json TEXT NOT NULL, output_json TEXT, code_sha TEXT, source TEXT NOT NULL, submitted_at TEXT NOT NULL,
+  UNIQUE (project_id, task_id, attempt_id),
+  FOREIGN KEY (project_id, task_id, attempt_id) REFERENCES task_attempts(project_id, task_id, id));
+CREATE TABLE IF NOT EXISTS task_criteria (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, position INTEGER NOT NULL,
+  text TEXT NOT NULL, author TEXT NOT NULL, since_version INTEGER NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, removed_at TEXT,
+  UNIQUE (project_id, task_id, id),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id));
+CREATE TABLE IF NOT EXISTS task_checks (
+  attempt_id TEXT NOT NULL, criterion_id TEXT NOT NULL, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+  stage TEXT NOT NULL, code_sha TEXT NOT NULL, criteria_version INTEGER NOT NULL,
+  verdict TEXT NOT NULL CHECK (verdict IN ('pass', 'fail', 'not-checked')),
+  expected TEXT, actual TEXT, reason TEXT, evidence_json TEXT, at TEXT NOT NULL,
+  PRIMARY KEY (attempt_id, criterion_id),
+  FOREIGN KEY (project_id, task_id, attempt_id) REFERENCES task_results(project_id, task_id, attempt_id),
+  FOREIGN KEY (project_id, task_id, criterion_id) REFERENCES task_criteria(project_id, task_id, id));
+CREATE INDEX IF NOT EXISTS task_checks_result ON task_checks (project_id, task_id, code_sha, criteria_version, stage, criterion_id);
+CREATE TABLE IF NOT EXISTS task_questions (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT, round INTEGER, attempt_id TEXT,
+  recipient TEXT NOT NULL, question_key TEXT NOT NULL, text TEXT NOT NULL, options_json TEXT,
+  state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'withdrawn')),
+  answer TEXT, answered_by TEXT, answered_at TEXT, withdrawn_reason TEXT, created_at TEXT NOT NULL,
+  UNIQUE (project_id, recipient, question_key),
+  CHECK ((state = 'answered') = (answered_at IS NOT NULL)),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id),
+  FOREIGN KEY (project_id, task_id, run_id) REFERENCES task_runs(project_id, task_id, id),
+  FOREIGN KEY (project_id, task_id, attempt_id) REFERENCES task_attempts(project_id, task_id, id));
+CREATE INDEX IF NOT EXISTS task_questions_task ON task_questions (project_id, task_id, state);
+CREATE TABLE IF NOT EXISTS task_decisions (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT, round INTEGER, attempt_id TEXT,
+  kind TEXT NOT NULL, code_sha TEXT, criteria_version INTEGER, note TEXT,
+  undoes_id TEXT REFERENCES task_decisions(id), undo_until TEXT, actor TEXT NOT NULL, at TEXT NOT NULL,
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id),
+  FOREIGN KEY (project_id, task_id, run_id) REFERENCES task_runs(project_id, task_id, id),
+  FOREIGN KEY (project_id, task_id, attempt_id) REFERENCES task_attempts(project_id, task_id, id));
+CREATE INDEX IF NOT EXISTS task_decisions_task ON task_decisions (project_id, task_id, at);
+`;
+
 export const MIGRATIONS: readonly MigrationStep[] = [
   // 1: основа (`works`, `entries`).
   { version: 1, up: (db) => db.exec(SCHEMA_BASE) },
@@ -780,16 +879,18 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   { version: 32, up: (db) => db.exec(SCHEMA_TASK_EVENTS) },
   // 33: хранилище задач (этап 5, задача 5.3б): карточки, режим проекта, предложения, квитанции команд и доставка.
   { version: 33, up: (db) => {
-    for (const [table, name, type] of TASK_STORE_COLUMNS) {
-      const has = db.prepare(`PRAGMA table_info(${table})`).all().some((column) => column['name'] === name);
-      if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
-    }
+    addColumns(db, TASK_STORE_COLUMNS);
     db.exec(SCHEMA_TASK_STORE);
   } },
   // 34: назначения задач с единственным открытым резервом на карточку (этап 5, задача 5.3г.1).
   { version: 34, up: (db) => db.exec(SCHEMA_TASK_RUNS) },
   // 35: снимки и журналы перевода проекта в базу и обратно (этап 5, задача 5.3е.2).
   { version: 35, up: (db) => db.exec(SCHEMA_TASK_TRANSFERS) },
+  // 36: флоу — предложения, попытки, сдачи, критерии и проверки, вопросы и решения (этап 7, задача 7.2а).
+  { version: 36, up: (db) => {
+    addColumns(db, FLOW_COLUMNS);
+    db.exec(SCHEMA_FLOW);
+  } },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
@@ -819,6 +920,14 @@ export function runMigrations(db: DatabaseSync, steps: readonly MigrationStep[] 
       }
       throw error;
     }
+  }
+}
+
+/** Добавляет столбцы, которых ещё нет: шаг повторяют и на базе с опущенной версией. */
+function addColumns(db: DatabaseSync, columns: readonly (readonly [table: string, name: string, type: string])[]): void {
+  for (const [table, name, type] of columns) {
+    const has = db.prepare(`PRAGMA table_info(${table})`).all().some((column) => column['name'] === name);
+    if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   }
 }
 

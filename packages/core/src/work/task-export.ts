@@ -117,6 +117,12 @@ async function plan(db: DatabaseSync, projectId: string, locked: SharedProjectPa
   const sharedPath = locked.context.projectPath;
   for (const row of sql(db, `SELECT DISTINCT card_id FROM board_dispatch WHERE card_project_path = ? AND state IN (${[...ALIVE_STATES].map(() => '?').join(', ')})`)
     .all(sharedPath, ...ALIVE_STATES)) problems.push({ code: 'card-busy', number: String(row['card_id']) });
+  // Флоу в файлах не живёт: сначала его принимают или останавливают.
+  for (const row of sql(db, `SELECT number FROM tasks t WHERE project_id = ? AND (
+    EXISTS (SELECT 1 FROM task_runs WHERE task_id = t.id AND kind = 'flow' AND released_at IS NULL)
+    OR EXISTS (SELECT 1 FROM task_attempts WHERE task_id = t.id AND ended_at IS NULL)) ORDER BY number`).all(projectId)) {
+    problems.push({ code: 'card-busy', number: String(row['number']) });
+  }
 
   // Содержимое и отпечаток — под одним замком записи: правка между ними ушла бы в отпечаток, но не в файлы.
   const exportId = randomUUID();

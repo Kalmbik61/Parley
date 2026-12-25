@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CLI_TOOLS, LATEST_SOURCE_URLS, isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
+import { CLI_TOOLS, LATEST_SOURCE_URLS, parseOpenCodeVersion } from './cli-tools.js';
 import { fetchLatestVersion, installMethod } from './cli-updates.js';
 
 const HOME = '/Users/ivan';
@@ -143,12 +143,5 @@ describe('opencode: способ установки, версия, план об
     expect(parseOpenCodeVersion('opencode v2.2.7\n')).toBe('2.2.7');
     expect(parseOpenCodeVersion('1.19.5\n')).toBe('1.19.5');
     for (const text of ['', 'opencode 2.2.7', 'opencode v2.2', 'v2.2.7 beta', 'Error: x 2.2.7', 'opencode v2.2.7-rc1']) expect(parseOpenCodeVersion(text)).toBeNull();
-  });
-
-  it('isOpenCodeLegacy: major below 2', () => {
-    expect(isOpenCodeLegacy('1.19.5')).toBe(true);
-    expect(isOpenCodeLegacy('0.9.0')).toBe(true);
-    expect(isOpenCodeLegacy('2.0.0')).toBe(false);
-    expect(isOpenCodeLegacy('2.2.7')).toBe(false);
   });
 });

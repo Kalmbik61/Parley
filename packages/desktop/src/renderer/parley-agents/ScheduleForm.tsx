@@ -105,7 +105,7 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
   const problem = intervalProblem ?? (when !== null && preview.length === 0 ? F.problems.afterExpiry : null)
     ?? (trimmed.length > SCHEDULE_TASK_MAX ? F.problems.taskTooLong(SCHEDULE_TASK_MAX) : null);
   const canSave = !busy && !gone && selectedAgent !== undefined && target.project !== null && target.providerReady
-    && !target.modelUnavailable && (!card || workspace !== null) && trimmed !== '' && problem === null
+    && (!card || workspace !== null) && trimmed !== '' && problem === null
     && (kind === 'column' || when !== null);
 
   const save = async (): Promise<void> => {
@@ -219,7 +219,7 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
               </Select>
             </div>
           )}
-          <RunTargetFields target={target} busy={busy} workspace={workspaceField} />
+          <RunTargetFields target={target} busy={busy} workspace={workspaceField} agent={selectedAgent} />
           {kind === 'timer' && <fieldset className="flex flex-wrap gap-2">
             <legend className="mb-1 text-xs text-muted-foreground">{F.stopsAfter}</legend>
             {([7, 30] as const).map(value => pill(F.daysCount(value), expiresDays === value, () => setExpiresDays(value)))}

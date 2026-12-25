@@ -250,7 +250,10 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
     if (!task) throw new TaskStoreError('task-not-found');
     if (row.trigger === 'rule:review') {
       if (task.column !== 'review') throw new TaskStoreError('task-conflict');
-      return readLastRun(db, task.id)?.id ?? null;
+      // Пока карточку ведёт флоу, проверки идут внутри него.
+      const last = readLastRun(db, task.id);
+      if (last?.kind === 'flow' && last.releasedAt === null) throw new TaskStoreError('task-conflict');
+      return last?.id ?? null;
     }
     return reserveTaskRun(db, tx, task, initiatorOf(row), { workProjectPath: row.workProjectPath }).id;
   };

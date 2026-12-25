@@ -726,6 +726,17 @@ it('выбор примера открывает форму с его полям
   expect(bridge.calls.length).toBe(0);
 });
 
+it.each([
+  [['reads', 'session', 'own'] as AgentMode[], 'session'],
+  [['reads', 'own'] as AgentMode[], 'reads'],
+])('New agent → Blank agent при готовых %j открывается в режиме %s', (modesReady, mode) => {
+  ready({ modesReady });
+  render(<AgentsView bridge={createFakeBridge()} />);
+  fireEvent.click(screen.getAllByRole('button', { name: S.parleyAgents.newAgent })[0]);
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.agentStart.blankAgent }));
+  expect(document.querySelector(`[data-agent-mode="${mode}"]`)?.getAttribute('aria-pressed')).toBe('true');
+});
+
 it('при открытой форме фокус окна ничего не перечитывает', async () => {
   ready({});
   const bridge = createFakeBridge();

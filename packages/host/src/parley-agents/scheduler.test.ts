@@ -119,6 +119,7 @@ function setup() {
     if (fail.family) throw new Error('no provider registry');
     return families.get(provider) ?? null;
   });
+  const runModel = vi.fn<SchedulerDeps['runModel']>(async (_agent, _provider, choice) => choice);
   const limitsNow: { value: ProviderLimits | null } = { value: null };
   const limits = { get: vi.fn<(provider: string) => ProviderLimits | null>(() => limitsNow.value) };
   const pressure: { level: MemoryPressure } = { level: 'normal' };
@@ -140,6 +141,7 @@ function setup() {
     store: guardedStore,
     runs,
     readAgent,
+    runModel,
     family,
     limits,
     pressure: { current: () => ({ level: pressure.level }) },
@@ -151,7 +153,7 @@ function setup() {
   });
 
   return {
-    db, clock, rnd, store, runs, real, scheduler, cards, ready, fakes, execute, log, fail, hold, submitted, dueAtSubmit, agents, readAgent, families, family, limitsNow, limits, pressure, notify, changed,
+    runModel, db, clock, rnd, store, runs, real, scheduler, cards, ready, fakes, execute, log, fail, hold, submitted, dueAtSubmit, agents, readAgent, families, family, limitsNow, limits, pressure, notify, changed,
     add: (patch: Partial<AgentSchedule> = {}): AgentSchedule => {
       const schedule = baseSchedule(patch);
       store.insert(schedule);
@@ -1464,5 +1466,19 @@ describe('планировщик агентов: таймер', () => {
     t.scheduler.start();
     expect(unref).toHaveBeenCalled();
     t.scheduler.stop();
+  });
+});
+
+describe('модель агента у расписания', () => {
+  it('расписание без своей модели ставит в очередь модель агента, своя модель сильнее', async () => {
+    const t = setup();
+    t.runModel.mockImplementation(async (_agent, _provider, choice) => choice ?? 'agent-model');
+    t.add();
+    t.add({ id: 'sch-2', agent: 'second', model: 'own-model' });
+    t.agents.set('second', agentFile('second', 'hash-1'));
+    await t.scheduler.runNow('sch-1');
+    await t.scheduler.runNow('sch-2');
+    expect(t.runs.list({ scheduleId: 'sch-1' })[0]?.model).toBe('agent-model');
+    expect(t.runs.list({ scheduleId: 'sch-2' })[0]?.model).toBe('own-model');
   });
 });

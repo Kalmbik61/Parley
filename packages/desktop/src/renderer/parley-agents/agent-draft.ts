@@ -14,6 +14,7 @@ export interface AgentInitialDraft extends Omit<AgentDraft, 'stem'> {
   mode?: AgentMode | undefined;
   color?: AgentColor | undefined;
   provider?: string | undefined;
+  model?: string | undefined;
 }
 
 export const AGENT_NAME_MAX = 80;

@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { grantTrust, PROVIDERS } from '@parley/core';
@@ -67,10 +68,30 @@ describe('scheduled provider trust', () => {
     const hash = createHash('sha256').update(project).digest('hex').slice(0, 12);
     await writeFile(path.join(dir, `wd_project_${hash}`), JSON.stringify({ root: project, trustedAt: 1 }));
     expect(await scheduledSessionProblem(provider, project)).toBeNull();
-    expect((await scheduledLaunchTrust(provider, project, worktree)).problem?.english).toContain('Trust the project folder');
+    expect(await readdir(dir)).toEqual([`wd_project_${hash}`]);
     await expect(rm(path.join(profile, 'config.toml'))).rejects.toMatchObject({ code: 'ENOENT' });
     await writeFile(path.join(profile, 'config.toml'), '[workspace]\nrequire_trust = false\n');
     expect(await scheduledSessionProblem(provider, worktree)).toBeNull();
+  });
+
+  it('reads Kimi trust from the main checkout, as Kimi does, for a worktree and a subfolder', async () => {
+    const provider = PROVIDERS.kimi;
+    const dir = path.join(process.env.KIMI_CODE_HOME!, 'workspace-trust');
+    const receipt = (folder: string) => path.join(dir,
+      `wd_${path.basename(folder)}_${createHash('sha256').update(folder).digest('hex').slice(0, 12)}`);
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-C', project, ...args]);
+    const copy = path.join(home, 'copy');
+    const nested = path.join(project, 'nested');
+    git('init', '-q');
+    git('commit', '-q', '--allow-empty', '-m', 'base');
+    git('worktree', 'add', '-q', '-b', 'copy', copy);
+    await Promise.all([mkdir(nested), mkdir(dir, { recursive: true })]);
+    await writeFile(receipt(copy), JSON.stringify({ root: copy, trustedAt: 1 }));
+    expect((await scheduledLaunchTrust(provider, project, copy)).problem?.english).toContain('Trust the project folder');
+    await writeFile(receipt(project), JSON.stringify({ root: project, trustedAt: 1 }));
+    expect(await scheduledLaunchTrust(provider, project, copy)).toEqual({ problem: null });
+    expect(await scheduledSessionProblem(provider, nested)).toBeNull();
+    expect(await scheduledLaunchTrust(provider, nested, copy)).toEqual({ problem: null });
   });
 
   it('checks Claude trust in the selected custom profile', async () => {

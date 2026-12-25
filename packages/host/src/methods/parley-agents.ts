@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, link, lstat, mkdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
@@ -7,7 +7,7 @@ import {
   RULE_PROMPT_MAX, ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
   SharedStateError, TASK_HUMAN, TASK_SYSTEM, TaskStoreError, addBacklogItem, createTask, dbTaskProject, isGitRepo, removeBacklogItem, removeTask,
   sharedProjectPaths, workDb,
-  isOwnSession, listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readParleyAgent, takeAgentProposal,
+  isOwnSession, agentFileUpdate, listAgentProposals, listParleyAgents, agentModel, modelIdError, parseAgentFile, readParleyAgent, takeAgentProposal,
 } from '@parley/core';
 import type { AgentMode, BoardItem, DispatchRow, DispatchState, ParleyAgent, ProviderEntry, SessionActivity } from '@parley/core';
 import { sessionAttention } from '@parley/core/attention';
@@ -44,7 +44,8 @@ function serialized<T>(task: () => Promise<T>): Promise<T> {
 
 const summary = (agent: ParleyAgent): AgentSummary => ({
   stem: agent.stem, id: agent.id, name: agent.name, description: agent.description, tools: [...agent.tools],
-  mode: agent.mode, color: agent.color, ...(agent.provider !== undefined ? { provider: agent.provider } : {}), hash: agent.hash,
+  mode: agent.mode, color: agent.color, ...(agent.provider !== undefined ? { provider: agent.provider } : {}),
+  ...(agent.model !== undefined ? { model: agent.model } : {}), hash: agent.hash,
 });
 
 /** Карточка запуска там, где проект хранит задачи. `remove` убирает её, если запуск не состоялся; тронутую человеком оставляет. */
@@ -416,7 +417,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
         const stem = nextFreeStem(params.name, taken);
         const result = await writeAgent({
           stem, name: params.name, description: params.description, tools: params.tools, instructions: params.instructions,
-          mode: params.mode, color: params.color, provider: params.provider, replace: false,
+          mode: params.mode, color: params.color, provider: params.provider, model: params.model, replace: false,
         });
         if (result.status === 'saved') {
           request.host.broadcast('agents.changed', { what: 'agents' });
@@ -431,10 +432,13 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   async function writeAgent(params: Params<'agents.save'>): Promise<Result<'agents.save'>> {
     const file = path.join(dir, `${params.stem}.md`);
     const description = params.description?.trim() ? params.description : descriptionFromInstructions(params.instructions);
-    const text = agentFileText({
+    const input = {
       stem: params.stem, name: params.name, description, tools: params.tools, instructions: params.instructions,
-      mode: params.mode, color: params.color, provider: params.provider,
-    });
+      mode: params.mode, color: params.color, provider: params.provider, model: params.model,
+    };
+    // Смена одной модели правит только её строку: расписания не встают на паузу.
+    const before = params.replace ? await readFile(file, 'utf8').catch(() => null) : null;
+    const text = (before === null ? null : agentFileUpdate(`${params.stem}.md`, before, input)) ?? agentFileText(input);
     // Файл должен пройти ту же проверку, что и при чтении каталога: иначе агент записался бы и не появился в списке.
     const parsed = parseAgentFile(`${params.stem}.md`, text);
     if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
@@ -489,7 +493,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
         const result = await writeAgent({
           stem, name, description: edit?.description ?? proposal.description,
           tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions,
-          mode: edit?.mode, color: edit?.color, provider: edit?.provider, replace: false,
+          mode: edit?.mode, color: edit?.color, provider: edit?.provider, model: edit?.model, replace: false,
         });
         if (result.status === 'saved') {
           await takeAgentProposal(id, home);
@@ -546,7 +550,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     acceptedReplies?: readonly string[],
     scheduleKind?: AgentSchedule['kind'],
     columnKey?: AgentSchedule['columnKey'] | undefined,
-  ): Promise<{ agent: ParleyAgent; task: string }> {
+  ): Promise<{ agent: ParleyAgent; task: string; model: string | null }> {
     const stem = 'stem' in params ? params.stem : DRAFT_AGENT;
     const parsed = 'draftText' in params
       ? parseAgentFile(DRAFT_AGENT_FILE, params.draftText)
@@ -569,8 +573,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       throw new HostError('bad_request', hostText('scheduleResaveRequired'));
     }
     const entry = await providerEntry(params.provider);
-    // Модель, которой у провайдера нет, отказывает здесь, а не падает позже внутри исполнителя; без модели — по умолчанию провайдера.
-    const modelError = params.model === undefined || params.model === null ? null : modelChoiceError(entry, params.model);
+    // Список вендора — подсказка: проверяется только форма id, отказ вендора виден в запуске. Без модели — модель агента или провайдера.
+    const modelError = params.model === undefined || params.model === null ? null : modelIdError(params.model);
     if (modelError !== null) throw new HostError('bad_request', modelError);
     if (sessionRun) {
       if (!methodDeps.session) throw new HostError('bad_request', hostText('agentModeNotReady'));
@@ -588,7 +592,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     const max = scheduleKind === 'column' ? RULE_PROMPT_MAX : AGENT_RUN_TASK_MAX;
     if (task.length < 1 || task.length > max) throw new HostError('bad_request', hostText('agentRunTaskLength', { max }));
     if (agentRunTaskHasNul(task)) throw new HostError('bad_request', hostText('agentRunTaskNul'));
-    return { agent: parsed.agent, task };
+    return { agent: parsed.agent, task, model: agentModel(entry, parsed.agent, params.model ?? null) };
   }
   /** Запись провайдера по собственному свойству реестра: `__proto__` и `constructor` провайдерами не бывают. */
   async function providerEntry(provider: string): Promise<ProviderEntry> {
@@ -598,12 +602,12 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return entry;
   }
 
-  function submitManual(agent: string, params: { projectPath: string; provider: string; model?: string | undefined }, task: string, draftText?: string): { kind: 'run'; runId: string } {
+  function submitManual(agent: string, params: { projectPath: string; provider: string; model: string | null }, task: string, draftText?: string): { kind: 'run'; runId: string } {
     // Проверка и запись в очередь идут без `await` между ними: два запроса подряд не пройдут оба.
     if (runs.aliveManual(agent)) throw new HostError('conflict', hostText('agentRunAlreadyActive'));
     const run = runs.submit({
       scheduleId: null, agent, expectedHash: null, projectPath: params.projectPath, task,
-      provider: params.provider, model: params.model ?? null, trigger: 'manual', maxMinutes: RUN_MINUTES_DEFAULT,
+      provider: params.provider, model: params.model, trigger: 'manual', maxMinutes: RUN_MINUTES_DEFAULT,
       ...(draftText === undefined ? {} : { draftText }),
     });
     return { kind: 'run', runId: run.id };
@@ -619,15 +623,15 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   const runNow: Handler<'agents.runNow'> = async (params, request) => {
     if (params.draft !== undefined) {
       const draftText = agentFileText({ ...params.draft, description: 'Draft run', mode: 'reads' });
-      const { task } = await checkRunTarget({ ...params, draftText });
-      return submitManual(DRAFT_AGENT, params, task, draftText);
+      const { task, model } = await checkRunTarget({ ...params, draftText });
+      return submitManual(DRAFT_AGENT, { ...params, model }, task, draftText);
     }
-    const { agent, task } = await checkRunTarget(params, params.accept ?? []);
+    const { agent, task, model } = await checkRunTarget(params, params.accept ?? []);
     if (agent.mode !== 'reads') {
       await allowCard(params.projectPath, request);
       return dispatchAgentCard(methodDeps.session!.dispatcher, { ...params, agentId: agent.id, task, mode: agent.mode }, { trigger: 'run', start: 'now' });
     }
-    return submitManual(params.stem, params, task);
+    return submitManual(params.stem, { ...params, model }, task);
   };
   const listRuns: Handler<'agents.runs'> = async (params, request) => ({
     runs: runs.list({ ...(params.scheduleId === undefined ? {} : { scheduleId: params.scheduleId }), ...(params.limit === undefined ? {} : { limit: params.limit }) })
