@@ -172,13 +172,7 @@ test('задача из базы, брошенная на сессию, уход
   const row = window.locator('[data-testid="app-shell"]').getByText('Synthetic session').first();
   await expect(row).toBeVisible({ timeout: 30_000 });
   const target = (await row.boundingBox())!;
-  console.log('ROW', JSON.stringify(target), await window.getByText('Synthetic session').count());
-  await drag(window, card(window, 'b-002'), target.x + 10, target.y + target.height / 2, false);
-  await window.screenshot({ path: '/private/tmp/claude-501/s/276447833490/scratchpad/drop-session.png' });
-  await window.mouse.up();
-  await window.waitForTimeout(1500);
-  for (const wait of [6000, 8000]) { await window.waitForTimeout(wait); console.log('TOAST', (await window.locator('[data-sonner-toast]').allTextContents()).join('|'), await columnOf('b-002'), JSON.stringify(await call('backlog.get', { projectPath: project }).then(r => (r as { items: unknown[] }).items.length))); }
-  console.log('TOAST', (await window.locator('[data-sonner-toast]').allTextContents()).join('|'), await columnOf('b-002'));
+  await drag(window, card(window, 'b-002'), target.x + 10, target.y + target.height / 2);
   // Отправка идёт с отменой: задача уходит в работу, когда время отмены вышло.
   await expect.poll(() => columnOf('b-002'), { timeout: 30_000 }).toBe('in-progress');
   expect(errors).toEqual([]);
@@ -207,5 +201,32 @@ test('без мыши: путь по всем колонкам клавишам�
   await expect.poll(() => columnOf('b-002')).toBe('done');
   await card(window, 'b-001').click({ button: 'right' });
   await expect(window.locator('[data-card-action="status"]')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('выбор нескольких: Shift берёт диапазон, общий приоритет и перенос с одним Undo, Esc снимает', async () => {
+  await seed(5);
+  const { window, errors } = await open();
+  const title = (id: string): Locator => card(window, id).locator('button').filter({ hasText: `Synthetic task ${Number(id.slice(2))}` });
+  const count = window.locator('[data-bulk-count]');
+  // Новые сверху: 5, 4, 3, 2, 1.
+  await title('b-004').click({ modifiers: ['ControlOrMeta'] });
+  await title('b-002').click({ modifiers: ['Shift'] });
+  await expect(count).toHaveText('Selected: 3');
+
+  await window.locator('[data-bulk="priority"]').click();
+  await window.locator('[data-bulk-value="high"]').click();
+  await expect.poll(() => inHome(async () => readTaskList(workDb(), projectId).tasks.filter(task => task.priority === 'high').length)).toBe(3);
+
+  await window.locator('[data-bulk="status"]').click();
+  await window.locator('[data-bulk-value="done"]').click();
+  await expect.poll(() => order('done')).toEqual(['b-004', 'b-003', 'b-002']);
+  if (shots !== undefined) await window.screenshot({ path: path.join(shots, 'flow-bulk.png') });
+  await window.locator('[data-sonner-toast]').getByRole('button', { name: 'Undo' }).first().click();
+  await expect.poll(() => order('backlog')).toEqual(['b-005', 'b-004', 'b-003', 'b-002', 'b-001']);
+
+  await title('b-005').focus();
+  await window.keyboard.press('Escape');
+  await expect(window.locator('[data-bulk-bar]')).toHaveCount(0);
   expect(errors).toEqual([]);
 });

@@ -21,7 +21,7 @@ export function MoveDialog({ question, onAnswer }: { question: MoveQuestion; onA
         <DialogFooter>
           <Button type="button" variant="secondary" data-move="cancel" onClick={() => onAnswer(null)}>{S.board.cancel}</Button>
           <Button type="button" data-move="confirm" disabled={question.note && note.trim() === ''} onClick={() => onAnswer({ note: note.trim() })}>
-            {S.flow.confirmMove}
+            {question.confirm ?? S.flow.confirmMove}
           </Button>
         </DialogFooter>
       </DialogContent>

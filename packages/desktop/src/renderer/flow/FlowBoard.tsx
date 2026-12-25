@@ -11,14 +11,16 @@ import { targetInfo } from '../board/target-info.js';
 import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
+import { BulkBar, type BulkControl } from './BulkBar.js';
 import { FlowColumn } from './FlowColumn.js';
+import { NO_SELECTION, keepVisible, selectTask } from './selection.js';
 import { DraggableTask, FlowDrag, type FlowColumnDrop, type FlowDragControl } from './FlowDrag.js';
 import { FlowLanes } from './FlowLanes.js';
 import { FlowTable } from './FlowTable.js';
 import { columnTitle } from './move-text.js';
 import { DisplayMenu } from './DisplayMenu.js';
 import { FilterMenu, type WhoOption } from './FilterMenu.js';
-import { DEFAULT_DISPLAY, NO_FILTERS, filterTasks, hasFilters, sortColumn, type FlowSort, type TaskWho } from './filters.js';
+import { DEFAULT_DISPLAY, NO_FILTERS, PRIORITIES, filterTasks, hasFilters, sortColumn, type FlowSort, type TaskWho } from './filters.js';
 import { TaskCard, type TaskCardActions } from './TaskCard.js';
 import { FLOW_COLUMNS, tasksByColumn, type FlowTask } from './task-model.js';
 import type { FlowStatus } from './task-store.js';
@@ -45,9 +47,11 @@ export interface FlowBoardProps {
   /** Перетаскивание; нужен `DndContext` окна. Постоянный объект, как `actions`. */
   drag?: FlowDragControl | undefined;
   onSortChange?: ((sort: FlowSort) => void) | undefined;
+  /** Общие действия с выбранными задачами; без них задачи не выбираются. */
+  bulk?: BulkControl | undefined;
 }
 
-export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel, drag, onSortChange }: FlowBoardProps): JSX.Element {
+export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel, drag, onSortChange, bulk }: FlowBoardProps): JSX.Element {
   const [filters, setFilters] = useState(NO_FILTERS);
   const [display, setDisplay] = useState(DEFAULT_DISPLAY);
   const rows = useDispatchStore(state => (state.supported ? state.rows.get(projectPath) : undefined));
@@ -80,11 +84,29 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     return full;
   }, [filtered, display.sort]);
   const [dragged, setDragged] = useState<string | null>(null);
+  const [selection, setSelection] = useState(NO_SELECTION);
+  // Видимый порядок, по нему идёт диапазон: колонки по очереди, а в полосах — полоса за полосой.
+  const visible = useMemo(() => {
+    const flat = FLOW_COLUMNS.flatMap(column => columns[column]);
+    const ordered = display.layout === 'board' && display.rows === 'priority'
+      ? PRIORITIES.flatMap(priority => flat.filter(task => task.priority === priority)) : flat;
+    return ordered.map(task => task.id);
+  }, [columns, display.layout, display.rows]);
+  const order = useRef(visible);
+  order.current = visible;
+  // Смена фильтра снимает выбор со скрытых; до первого списка снимать нечего.
+  useEffect(() => { setSelection(current => keepVisible(current, visible)); }, [visible]);
+  const chosen = useMemo(() => new Set(selection.ids), [selection.ids]);
+  const selectable = bulk !== undefined;
+  const taskActions = useMemo((): TaskCardActions | undefined => (selectable
+    ? { ...actions, onSelect: (task, range) => setSelection(current => selectTask(current, order.current, task.id, range)) }
+    : actions), [actions, selectable]);
   const dropPath = drag?.projectPath;
   const renderCard = useCallback((task: FlowTask) => {
-    const card = <TaskCard bridge={bridge} projectPath={projectPath} task={task} today={today} actions={actions} rule={ruleFor?.(task)} fields={display.fields} />;
+    const card = <TaskCard bridge={bridge} projectPath={projectPath} task={task} today={today} actions={taskActions} rule={ruleFor?.(task)}
+      fields={display.fields} selected={chosen.has(task.id)} />;
     return dropPath === undefined ? card : <DraggableTask task={task} projectPath={dropPath}>{card}</DraggableTask>;
-  }, [bridge, projectPath, today, actions, ruleFor, display.fields, dropPath]);
+  }, [bridge, projectPath, today, taskActions, ruleFor, display.fields, dropPath, chosen]);
   const orderOf = (to: FlowColumnDrop): string[] =>
     columns[to.column].filter(task => to.priority === undefined || display.rows !== 'priority' || task.priority === to.priority).map(task => task.id);
   const problem = status === 'stale' ? S.flow.stale : status === 'error' ? S.flow.failed : offline ? S.flow.offline : null;
@@ -131,7 +153,11 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     void Promise.resolve(drag.drop(task, to, before)).then(() => setRefocus({ id: task.id, number: task.number }));
   };
   return (
-    <div className="@container relative flex h-full min-h-0" onKeyDown={onMoveKey}>
+    <div className="@container relative flex h-full min-h-0" onKeyDown={event => {
+      // Esc, который уже забрали меню или перетаскивание, выбор не снимает.
+      if (event.key === 'Escape' && !event.defaultPrevented && selection.ids.length > 0) { event.preventDefault(); setSelection(NO_SELECTION); }
+      else onMoveKey(event);
+    }}>
     <div className="@container flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-(--space-3)">
       {problem !== null && (
         <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -145,11 +171,15 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
           <DisplayMenu display={display} onChange={next => { setDisplay(next); if (next.sort !== display.sort) onSortChange?.(next.sort); }} />
         </div>
       )}
+      {bulk !== undefined && selection.ids.length > 0 && (
+        <BulkBar ids={selection.ids} control={bulk} onClear={() => setSelection(NO_SELECTION)}
+          onDeselect={ids => setSelection(current => keepVisible(current, order.current.filter(id => !ids.includes(id))))} />
+      )}
       {unread
         ? status === 'loading' && <p className="text-sm text-muted-foreground">{S.flow.loading}</p>
         : display.layout === 'table' ? (
           <FlowTable bridge={bridge} projectPath={projectPath} tasks={FLOW_COLUMNS.flatMap(column => columns[column])} today={today}
-            empty={hasFilters(filters) ? S.flow.view.noMatch : S.flow.emptyColumn.backlog} actions={actions} ruleFor={ruleFor} />
+            empty={hasFilters(filters) ? S.flow.view.noMatch : S.flow.emptyColumn.backlog} actions={taskActions} ruleFor={ruleFor} selected={chosen} />
         ) : display.rows === 'priority' ? (
           <FlowLanes columns={columns} renderCard={renderCard} rules={rules} top={suggestions} onAdd={onAdd}
             empty={hasFilters(filters) ? S.flow.view.noMatch : S.flow.emptyColumn.backlog} dropPath={dropPath} dragged={dragged} />

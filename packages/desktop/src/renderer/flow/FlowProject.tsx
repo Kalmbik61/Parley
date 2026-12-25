@@ -23,6 +23,7 @@ import { useLayoutStore } from '../layout/store.js';
 import { workKey } from '../../shared/work-keys.js';
 import { NewTask, type NewTaskRequest } from './NewTask.js';
 import { FlowBoard } from './FlowBoard.js';
+import type { BulkControl } from './BulkBar.js';
 import { MoveDialog } from './MoveDialog.js';
 import { createTaskActions, type MoveQuestion } from './task-actions.js';
 import { taskCard } from './task-activity.js';
@@ -115,6 +116,7 @@ export function FlowProject({ bridge, project, header, fallback }: {
     },
     onPriority: (task, priority) => actions.setPriority(task, priority),
   }), [actions, bridge, projectPath]);
+  const bulk = useMemo((): BulkControl => ({ patch: (ids, patch) => actions.bulkPatch(ids, patch), move: (ids, to) => actions.bulkMove(ids, to) }), [actions]);
   // Порядок колонки выбирает человек только при ручной сортировке.
   const [sorted, setSorted] = useState(false);
   const drag = useMemo((): FlowDragControl => ({
@@ -168,7 +170,7 @@ export function FlowProject({ bridge, project, header, fallback }: {
         <FlowBoard bridge={bridge} projectPath={projectPath} tasks={state.tasks} status={state.status} offline={state.offline}
           today={new Date().toISOString().slice(0, 10)} onRefresh={() => { void store.refresh(); }} actions={cardActions} ruleFor={ruleFor}
           rules={{ 'in-progress': control('in-progress', inProgress), review: control('review', review) }}
-          onAdd={() => setAdding(true)} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}
+          onAdd={() => setAdding(true)} bulk={bulk} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}
           suggestions={<SuggestedStrip bridge={bridge} projects={[project]} />}
           panel={opened !== undefined && state.projectId !== null && (
             <TaskPanel bridge={writer} board={bridge} projectId={state.projectId} projectPath={projectPath} task={opened}

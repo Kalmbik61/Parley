@@ -39,11 +39,34 @@ export interface TaskCardActions {
   onSend?(task: FlowTask, target: SendTarget): void;
   onAssign?(task: FlowTask): void;
   onDelete?(task: FlowTask): void;
+  /** Отметить задачу для общих действий; `range` — щелчок с Shift. Даёт доска. */
+  onSelect?(task: FlowTask, range: boolean): void;
   onStartRule?(task: FlowTask): void;
   onPriority?(task: FlowTask, priority: FlowTask['priority']): void;
 }
 
+/**
+ * Щелчок с Shift или Cmd/Ctrl выбирает задачу и не открывает её. Меню задачи рисуется порталом вне разметки карточки,
+ * поэтому его щелчки сюда не попадают; поле замечания оставляет себе Shift для выделения текста.
+ */
+export function selectionProps(task: FlowTask, onSelect: TaskCardActions['onSelect']): Pick<React.HTMLAttributes<HTMLElement>, 'onClickCapture' | 'onMouseDownCapture'> {
+  if (onSelect === undefined) return {};
+  const taken = (event: React.MouseEvent): boolean => (event.shiftKey || event.metaKey || event.ctrlKey)
+    && event.currentTarget.contains(event.target as Node) && (event.target as HTMLElement).closest('input, textarea') === null;
+  return {
+    // Иначе Shift растягивает выделение текста по доске.
+    onMouseDownCapture: event => { if (event.shiftKey && taken(event)) event.preventDefault(); },
+    onClickCapture: event => {
+      if (!taken(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onSelect(task, event.shiftKey);
+    },
+  };
+}
+
 export interface TaskCardProps {
+  selected?: boolean | undefined;
   bridge: BoardBridge;
   projectPath: string;
   task: FlowTask;
@@ -78,7 +101,7 @@ const NO_ACTIVITY = {};
 const NO_ACTIONS: TaskCardActions = {};
 const muted = 'min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]';
 
-export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, today, actions = NO_ACTIONS, rule, fields = DEFAULT_DISPLAY.fields }: TaskCardProps): JSX.Element {
+export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, today, actions = NO_ACTIONS, rule, fields = DEFAULT_DISPLAY.fields, selected }: TaskCardProps): JSX.Element {
   const card = taskCard(task, projectPath);
   const { state } = card;
   const entries = useWorksStore(s => s.entries);
@@ -137,12 +160,13 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const showTarget = inWork && !agentIsOwner && (target !== null || task.taken !== undefined) && !(gone && ownSessionEnded);
   return (
     <article ref={node as unknown as React.RefObject<HTMLElement>} tabIndex={-1} data-task={task.number} aria-label={`${task.number} ${task.title}`}
-      className="group flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm data-[attention]:border-primary/30 data-[attention]:bg-primary/10"
+      className="group flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm data-[attention]:border-primary/30 data-[attention]:bg-primary/10 data-[selected]:ring-2 data-[selected]:ring-ring"
+      {...selectionProps(task, actions.onSelect)} data-selected={selected === true ? '' : undefined}
       data-attention={alive?.state === 'needs-you' || targetLost || returnFailed !== null || (state === 'review' && !capturing) ? '' : undefined}>
       <div className="flex min-h-6 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">{task.number}</span>
         {fields.priority && task.priority !== 'none' && <Priority value={task.priority} />}
-        <TaskMenu bridge={bridge} projectPath={projectPath} task={task} card={card} run={cardRun} actions={actions} rule={rule} />
+        <TaskMenu bridge={bridge} projectPath={projectPath} task={task} card={card} run={cardRun} actions={actions} rule={rule} selected={selected} />
       </div>
       {actions.onOpen === undefined
         ? <p className="line-clamp-3 min-w-0 font-medium [overflow-wrap:anywhere]">{task.title}</p>

@@ -16,14 +16,12 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
   DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from '../ui/dropdown-menu.js';
+import { DUE_PRESETS, dayFromNow } from './due.js';
 import { PRIORITIES } from './filters.js';
 import { columnTitle, moveOptions } from './move-text.js';
 import { moveState } from './task-actions.js';
 import { FLOW_COLUMNS, type FlowTask } from './task-model.js';
 import type { TaskCardActions } from './TaskCard.js';
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-const dayFromNow = (days: number): string => new Date(Date.now() + days * DAY_MS).toISOString().slice(0, 10);
 
 /** Живые сессии и комнаты проекта; читаются, только пока подменю открыто. */
 function SendItems({ card, onSend }: { card: BoardCard; onSend(target: SendTarget): void }): JSX.Element {
@@ -42,9 +40,9 @@ function SendItems({ card, onSend }: { card: BoardCard; onSend(target: SendTarge
   );
 }
 
-export function TaskMenu({ bridge, projectPath, task, card, run, actions, rule }: {
+export function TaskMenu({ bridge, projectPath, task, card, run, actions, rule, selected = false }: {
   bridge: BoardBridge; projectPath: string; task: FlowTask; card: BoardCard; run: ReturnType<typeof useCardRun>;
-  actions: TaskCardActions; rule?: string | undefined;
+  actions: TaskCardActions; rule?: string | undefined; selected?: boolean | undefined;
 }): JSX.Element | null {
   const { alive, reviewRun, retryRow } = run;
   const state = task.column;
@@ -64,6 +62,8 @@ export function TaskMenu({ bridge, projectPath, task, card, run, actions, rule }
   }
   const free = state === 'backlog' && alive === null;
   if (free && onAssign !== undefined) items.push({ id: 'assign', label: S.flow.assign, run: () => onAssign(task) });
+  const { onSelect } = actions;
+  if (onSelect !== undefined) items.push({ id: 'select', label: selected ? S.flow.bulk.deselect : S.flow.bulk.select, run: () => onSelect(task, false) });
 
   // Правая кнопка и клавиша меню на карточке или строке открывают то же меню.
   const [open, setOpen] = useState(false);
@@ -124,7 +124,7 @@ export function TaskMenu({ bridge, projectPath, task, card, run, actions, rule }
           <DropdownMenuSub>
             <DropdownMenuSubTrigger data-card-action="due">{S.flow.dueMenu.title}</DropdownMenuSubTrigger>
             <DropdownMenuSubContent>
-              {([['today', 0], ['tomorrow', 1], ['week', 7]] as const).map(([name, days]) => (
+              {DUE_PRESETS.map(([name, days]) => (
                 <DropdownMenuItem key={name} data-due={name} onSelect={() => onDue(task, dayFromNow(days))}>{S.flow.dueMenu[name]}</DropdownMenuItem>
               ))}
               <DropdownMenuItem data-due="none" disabled={task.dueDate === null} onSelect={() => onDue(task, null)}>{S.flow.dueMenu.none}</DropdownMenuItem>

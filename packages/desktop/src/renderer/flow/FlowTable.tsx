@@ -17,7 +17,7 @@ import { useWorksStore } from '../store/works.js';
 import { columnTitle } from './move-text.js';
 import { taskCard } from './task-activity.js';
 import { isOverdue, type FlowTask } from './task-model.js';
-import type { TaskCardActions } from './TaskCard.js';
+import { selectionProps, type TaskCardActions } from './TaskCard.js';
 import { TaskMenu } from './TaskMenu.js';
 
 export interface FlowTableProps {
@@ -28,6 +28,8 @@ export interface FlowTableProps {
   empty: string;
   actions?: TaskCardActions | undefined;
   ruleFor?: ((task: FlowTask) => string | undefined) | undefined;
+  /** Отмеченные задачи. */
+  selected?: ReadonlySet<string> | undefined;
 }
 
 const ROW_PX = 40;
@@ -37,9 +39,9 @@ const NO_ACTIONS: TaskCardActions = {};
 const since = (task: FlowTask): string | null =>
   task.column === 'review' ? task.submittedAt ?? null : task.column === 'done' ? task.closed?.at ?? null : null;
 
-const Row = memo(function Row({ bridge, projectPath, task, today, actions, rule, index, measure }: {
+const Row = memo(function Row({ bridge, projectPath, task, today, actions, rule, index, measure, selected }: {
   bridge: BoardBridge; projectPath: string; task: FlowTask; today: string; actions: TaskCardActions; rule: string | undefined;
-  index: number; measure(node: Element | null): void;
+  index: number; measure(node: Element | null): void; selected: boolean;
 }): JSX.Element {
   const card = taskCard(task, projectPath);
   const entries = useWorksStore(s => s.entries);
@@ -50,7 +52,8 @@ const Row = memo(function Row({ bridge, projectPath, task, today, actions, rule,
   const started = since(task);
   const cell = 'px-2 py-1.5 align-middle';
   return (
-    <tr ref={measure} data-index={index} aria-rowindex={index + 2} data-task-row={task.number} className="group border-b border-border">
+    <tr ref={measure} data-index={index} aria-rowindex={index + 2} data-task-row={task.number} className="group border-b border-border data-[selected]:bg-primary/10"
+      {...selectionProps(task, actions.onSelect)} data-selected={selected ? '' : undefined}>
       <td className={`${cell} whitespace-nowrap text-muted-foreground`}>{task.number}</td>
       <th scope="row" className={`${cell} w-full min-w-48 max-w-0 text-left font-medium`}>
         {actions.onOpen === undefined
@@ -64,12 +67,12 @@ const Row = memo(function Row({ bridge, projectPath, task, today, actions, rule,
       </td>
       <td className={`${cell} max-w-48 truncate`} title={who}>{who}</td>
       <td className={`${cell} whitespace-nowrap text-muted-foreground`}>{started === null ? '' : relativeTimeAgo(started, new Date())}</td>
-      <td className={cell}><TaskMenu bridge={bridge} projectPath={projectPath} task={task} card={card} run={run} actions={actions} rule={rule} /></td>
+      <td className={cell}><TaskMenu bridge={bridge} projectPath={projectPath} task={task} card={card} run={run} actions={actions} rule={rule} selected={selected} /></td>
     </tr>
   );
 });
 
-export function FlowTable({ bridge, projectPath, tasks, today, empty, actions = NO_ACTIONS, ruleFor }: FlowTableProps): JSX.Element {
+export function FlowTable({ bridge, projectPath, tasks, today, empty, actions = NO_ACTIONS, ruleFor, selected }: FlowTableProps): JSX.Element {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const virtualizer = useVirtualizer({
     count: tasks.length,
@@ -101,7 +104,7 @@ export function FlowTable({ bridge, projectPath, tasks, today, empty, actions = 
           {rows.map(row => {
             const task = tasks[row.index]!;
             return (
-              <Row key={row.key} bridge={bridge} projectPath={projectPath} task={task} today={today} actions={actions}
+              <Row key={row.key} bridge={bridge} projectPath={projectPath} task={task} today={today} actions={actions} selected={selected?.has(task.id) === true}
                 rule={ruleFor?.(task)} index={row.index} measure={virtualizer.measureElement} />
             );
           })}

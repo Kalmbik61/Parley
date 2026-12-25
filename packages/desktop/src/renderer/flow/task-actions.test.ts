@@ -1,6 +1,7 @@
 /** Записи доски Flow: вопрос перед переносом, отказ и конфликт версий, двойное нажатие. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
+import type { TaskMethodParams } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { FLOW_PROJECT, createFlowFixtureBridge, makeTask } from '../../../test/fixtures/flow-tasks.js';
 import { createTaskActions, type AskMove } from './task-actions.js';
@@ -92,5 +93,61 @@ describe('createTaskActions', () => {
     expect(toast).toHaveBeenCalledWith(S.flow.panel.conflict);
     await settle();
     expect(store.getState().tasks[0]!.column).toBe('backlog');
+  });
+});
+
+describe('действия с набором', () => {
+  const submitted2 = makeTask(2, { column: 'review', execution: { owner: null, submitted: true, unaccepted: true, analysis: false } });
+  const many = Array.from({ length: 200 }, (_, index) => makeTask(index + 1));
+
+  async function bulkSetup(tasks: FlowTask[], answer: (params: TaskMethodParams<'tasks.bulk'>) => Promise<unknown>, ask: AskMove = async () => ({ note: '' })) {
+    const fixture = createFlowFixtureBridge(tasks);
+    const sent = vi.fn(answer);
+    const bridge = { on: fixture.on.bind(fixture), call: ((method: never, params: never) =>
+      (method === 'tasks.bulk' ? sent(params) : fixture.call(method, params))) as FlowBridge['call'] };
+    const store = createTaskStore(bridge, FLOW_PROJECT);
+    await vi.waitFor(() => expect(store.getState().tasks).toHaveLength(tasks.length));
+    const asked = vi.fn(ask);
+    return { sent, asked, actions: createTaskActions(bridge, store, { ask: asked, ruleAgent: () => undefined }) };
+  }
+
+  it('200 задач уходят одной командой; конфликт у одной называет её, и ничего не повторяется само', async () => {
+    const { actions, sent } = await bulkSetup(many, async () => { throw { code: 'conflict', message: 'x', data: { code: 'task-conflict', number: 'b-137' } }; });
+    expect(await actions.bulkPatch(many.map(task => task.id), { priority: 'high' })).toBe(false);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0]![0].tasks).toHaveLength(200);
+    expect(toast).toHaveBeenCalledWith(S.flow.bulk.refused('b-137'));
+  });
+
+  it('потерянный ответ: повтор по кнопке уходит с тем же ключом', async () => {
+    let calls = 0;
+    const { actions, sent } = await bulkSetup(many.slice(0, 2), async () => { if (++calls === 1) throw new Error('socket closed'); return {}; });
+    await actions.bulkPatch(many.slice(0, 2).map(task => task.id), { dueDate: null });
+    const [message, options] = vi.mocked(toast).mock.lastCall as unknown as [string, { action: { onClick(): void } }];
+    expect(message).toBe(S.flow.bulk.lost);
+    options.action.onClick();
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
+    expect(sent.mock.calls[1]![0]).toBe(sent.mock.calls[0]![0]);
+  });
+
+  it('задача, о которой надо спросить, отменяет перенос набора и предлагает снять с неё выбор', async () => {
+    const { actions, sent, asked } = await bulkSetup([many[0]!, submitted2], async () => ({}));
+    expect(await actions.bulkMove([many[0]!.id, submitted2.id], 'done')).toEqual([submitted2.id]);
+    expect(asked.mock.calls[0]![0].text).toBe(S.flow.bulk.single(submitted2.number));
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it('перенос с правилом называет число запусков; отказ ничего не шлёт', async () => {
+    const fixture = createFlowFixtureBridge(many.slice(0, 3));
+    const sent = vi.fn();
+    const bridge = { on: fixture.on.bind(fixture), call: ((method: never, params: never) =>
+      (method === 'tasks.bulk' ? sent(params) : fixture.call(method, params))) as FlowBridge['call'] };
+    const store = createTaskStore(bridge, FLOW_PROJECT);
+    await settle();
+    const asked = vi.fn<AskMove>(async () => null);
+    const actions = createTaskActions(bridge, store, { ask: asked, ruleAgent: () => 'Developer' });
+    await actions.bulkMove(many.slice(0, 3).map(task => task.id), 'in-progress');
+    expect(asked.mock.calls[0]![0].text).toBe(S.flow.bulk.runs(3));
+    expect(sent).not.toHaveBeenCalled();
   });
 });

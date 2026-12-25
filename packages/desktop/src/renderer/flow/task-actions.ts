@@ -13,7 +13,7 @@ import { moveNeighbours } from './filters.js';
 import { tasksByColumn, type FlowTask } from './task-model.js';
 import type { FlowBridge, TaskStore } from './task-store.js';
 
-export interface MoveQuestion { title: string; text: string; note: boolean }
+export interface MoveQuestion { title: string; text: string; note: boolean; confirm?: string }
 /** `null` — человек отказался. */
 export type AskMove = (question: MoveQuestion) => Promise<{ note: string } | null>;
 
@@ -34,6 +34,10 @@ export interface TaskActions {
   remove(task: FlowTask): Promise<boolean>;
   /** Задача из формы New task. Отказ пробрасывается: форма сама показывает причину и бережёт черновик. */
   create(params: Omit<TaskMethodParams<'tasks.create'>, 'projectId'>): Promise<void>;
+  /** Приоритет и срок выбранных задач: меняются все или ни одна. */
+  bulkPatch(ids: readonly string[], patch: Pick<TaskMethodParams<'tasks.update'>['patch'], 'priority' | 'dueDate'>): Promise<boolean>;
+  /** Выбранные задачи в колонку. Возвращает тех, с кого человек согласился снять выбор: их переносят по одной. */
+  bulkMove(ids: readonly string[], to: TaskColumn): Promise<string[]>;
   /** Факты о задаче для меню и перетаскивания. */
   moveState(task: FlowTask): TaskMoveState;
   names(task: FlowTask): MoveNames;
@@ -83,7 +87,77 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       if (reorders) void store.refresh().finally(done);
     }
   };
+  /** Команда над набором. Ответ потерян — тот же ключ уходит снова по кнопке: хост не выполнит её дважды. */
+  const sendBulk = async (params: TaskMethodParams<'tasks.bulk'> | TaskMethodParams<'tasks.undoBulk'>, sent: () => void): Promise<void> => {
+    if (busy.has('bulk')) return;
+    busy.add('bulk');
+    let done = (): void => {};
+    reorder = new Promise(resolve => { done = () => { reorder = null; resolve(); }; });
+    try {
+      if ('moveCommandId' in params) await bridge.call('tasks.undoBulk', params);
+      else await bridge.call('tasks.bulk', params);
+      sent();
+    } catch (error) {
+      const { code, data, message } = decodeIpcError(error);
+      // `failed` — ошибка не от хоста: дошла ли команда, неизвестно.
+      if (code === 'failed') toast(S.flow.bulk.lost, { action: { label: S.flow.bulk.retry, onClick: () => { void sendBulk(params, sent); } } });
+      else toast(typeof data?.['number'] === 'string' ? S.flow.bulk.refused(data['number']) : data?.['code'] === undefined ? message : S.flow.panel.failed);
+    } finally {
+      busy.delete('bulk');
+      void store.refresh().finally(done);
+    }
+  };
+  const picked = (ids: readonly string[]): FlowTask[] => {
+    const byId = new Map(store.getState().tasks.map(task => [task.id, task]));
+    return ids.flatMap(id => byId.get(id) ?? []);
+  };
   return {
+    async bulkPatch(ids, patch) {
+      while (reorder !== null) await reorder;
+      const { projectId } = store.getState();
+      const tasks = picked(ids);
+      if (projectId === null || tasks.length === 0) return false;
+      let ok = false;
+      await sendBulk({ projectId, commandId: crypto.randomUUID(), tasks: tasks.map(({ id, version }) => ({ taskId: id, version })), patch }, () => { ok = true; });
+      return ok;
+    },
+    async bulkMove(ids, to) {
+      while (reorder !== null) await reorder;
+      const { projectId } = store.getState();
+      const tasks = picked(ids).filter(task => task.column !== to);
+      if (projectId === null || tasks.length === 0) return [];
+      // Всё, о чём надо спрашивать по задаче, кроме запуска агента, набором не делается.
+      const rows = tasks.map(task => ({ task, decision: decideTaskMove(state(task), to) }));
+      const single = rows.filter(({ decision }) => !decision.allowed || decision.requires.some(item => item !== 'start-rule'));
+      if (single.length > 0) {
+        const text = S.flow.bulk.single(single.map(row => row.task.number).join(', '));
+        const answer = await options.ask({ title: columnTitle(to), text, note: false, confirm: S.flow.bulk.deselectThese });
+        return answer === null ? [] : single.map(row => row.task.id);
+      }
+      const starts = ({ decision }: typeof rows[number]): boolean => decision.allowed && decision.requires.includes('start-rule');
+      const runs = rows.filter(starts).length;
+      if (runs > 0 && await options.ask({ title: columnTitle(to), text: S.flow.bulk.runs(runs), note: false }) === null) return [];
+      const orderVersion = store.getState().orderVersions[to];
+      const previous = tasksByColumn(store.getState().tasks)[to].at(-1)?.id;
+      const commandId = crypto.randomUUID();
+      await sendBulk({
+        projectId, commandId,
+        tasks: rows.map(row => {
+          const { task } = row;
+          const { owner } = task.execution;
+          return {
+            taskId: task.id, version: task.version, run: owner === null ? null : { id: owner.runId, owner: owner.ref },
+            ...(starts(row) ? { requires: ['start-rule'] as ['start-rule'] } : {}),
+          };
+        }),
+        move: { toColumn: to, orderVersion, ...(previous === undefined ? {} : { previousTaskId: previous }) },
+      }, () => {
+        toast(S.flow.bulk.moved(rows.length, columnTitle(to)), { action: { label: S.flow.undo, onClick: () => {
+          void sendBulk({ projectId, commandId: crypto.randomUUID(), moveCommandId: commandId }, () => {});
+        } } });
+      });
+      return [];
+    },
     moveState: state,
     names,
     async move(task, to, request = {}) {
