@@ -109,7 +109,7 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
               <FlowColumn key={column} title={S.board.columns[column === 'in-progress' ? 'inProgress' : column]}
                 empty={hasFilters(filters) ? S.flow.view.noMatch : S.flow.emptyColumn[column]}
                 tasks={columns[column]} renderCard={renderCard} rules={rules?.[column]} top={column === 'backlog' ? suggestions : undefined}
-                onAdd={onAdd === undefined ? undefined : () => onAdd(column)} />
+                onAdd={onAdd === undefined || column !== 'backlog' ? undefined : () => onAdd(column)} />
             ))}
           </div>
         )}

@@ -698,6 +698,9 @@ const en = {
     stale: 'The list changed while it was being read. Refresh to read it again.',
     failed: 'Tasks could not be read. Refresh to try again.',
     loading: 'Loading tasks…',
+    confirmMove: 'Confirm',
+    noRecipient: 'Nobody works on the task now, so the note reaches no one.',
+    newTitle: 'Task title, then Enter',
     table: { label: 'Tasks', number: 'Number', title: 'Title', status: 'Status', agent: 'Who works on it', since: 'In status since' },
     view: {
       search: 'Search by number or title', filter: 'Filter', display: 'Display', who: 'Who works on it', anyone: 'Anyone', nobody: 'Nobody',
@@ -1618,6 +1621,9 @@ const ru = {
     stale: 'Список менялся, пока его читали. Нажмите «Обновить».',
     failed: 'Не удалось прочитать задачи. Нажмите «Обновить».',
     loading: 'Загрузка задач…',
+    confirmMove: 'Подтвердить',
+    noRecipient: 'Исполнителя сейчас нет, замечание никому не уйдёт.',
+    newTitle: 'Название задачи, затем Enter',
     table: { label: 'Задачи', number: 'Номер', title: 'Название', status: 'Статус', agent: 'Кто делает', since: 'В статусе с' },
     view: {
       search: 'Поиск по номеру и названию', filter: 'Фильтр', display: 'Вид', who: 'Кто делает', anyone: 'Все', nobody: 'Никто',

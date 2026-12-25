@@ -3,13 +3,8 @@ import type { TaskColumn } from '@parley/core';
 import type { TaskMethodResults } from '@parley/protocol';
 
 export type TaskView = TaskMethodResults['tasks.get']['task'];
-/**
- * `taken` (`w-01/s-02` или `w-01/r-01`) — владелец задачи из сводки исполнения. Методы 5.3 её ещё не отдают (Х1
- * разбивки этапа 6), поэтому поле необязательное: без него карточка про цель молчит.
- * `submittedAt` — когда задача перешла в Review; хост отдаёт его отдельным полем, `updatedAt` его не заменяет: правка
- * названия сдвинула бы время сдачи, и отчёт перестал бы находиться.
- */
-export type FlowTask = TaskView & { taken?: string | undefined; submittedAt?: string | null | undefined };
+/** `taken` (`w-01/s-02` или `w-01/r-01`) — владелец задачи, стор берёт его из `execution.owner`. */
+export type FlowTask = TaskView & { taken?: string | undefined };
 
 export const FLOW_COLUMNS: readonly TaskColumn[] = ['backlog', 'in-progress', 'review', 'done'];
 

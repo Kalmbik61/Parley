@@ -6,9 +6,9 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { TaskColumn } from '@parley/core';
 import type { TaskEvents, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
 import { decodeIpcError } from '../../shared/ipc-error.js';
-import { mergeTasks, type FlowTask } from './task-model.js';
+import { mergeTasks, type FlowTask, type TaskView } from './task-model.js';
 
-/** Мост в объёме задач: `tasks.*` появятся в общем мосту окна вместе с обработчиками хоста (5.3д.3). */
+/** Мост в объёме задач. */
 export interface FlowBridge {
   call<M extends TaskMethodName>(method: M, params: TaskMethodParams<M>): Promise<TaskMethodResults[M]>;
   on(event: 'tasks.changed', handler: (payload: TaskEvents['tasks.changed']) => void): () => void;
@@ -28,8 +28,25 @@ export interface FlowState {
   offline: boolean;
 }
 
+/** Мост, чьи удачные записи сразу видны в сторе. */
+export function applyingBridge(bridge: FlowBridge, store: TaskStore): FlowBridge {
+  return {
+    on: (event, handler) => bridge.on(event, handler),
+    call: async (method, params) => {
+      const result = await bridge.call(method, params);
+      // Перенесённая в другой проект задача в этот список не попадает: `apply` сверяет проект.
+      if (typeof result === 'object' && result !== null && 'task' in result) store.apply(result.task);
+      return result;
+    },
+  };
+}
+
 export interface TaskStore extends Pick<StoreApi<FlowState>, 'getState' | 'subscribe'> {
   refresh(): Promise<void>;
+  /** Задача сразу встаёт на новое место; правду вернёт следующее чтение. */
+  preview(taskId: string, patch: Pick<FlowTask, 'column' | 'position'>): void;
+  /** Задача из ответа на свою команду: следующая команда уходит уже с новой версией, не дожидаясь события. */
+  apply(task: TaskView): void;
   /** Связь с хостом восстановлена: прежняя подписка и идущее чтение ушли вместе с ней. */
   reconnect(): Promise<void>;
   close(): void;
@@ -39,6 +56,8 @@ export interface TaskStore extends Pick<StoreApi<FlowState>, 'getState' | 'subsc
 export const STALE_READS_MAX = 3;
 /** События, пришедшие подряд, дают одно чтение. */
 export const CHANGE_DELAY_MS = 50;
+
+const withOwner = (task: TaskView): FlowTask => (task.execution.owner?.ref ? { ...task, taken: task.execution.owner.ref } : task);
 
 const errorCode = (error: unknown): unknown => decodeIpcError(error).data?.['code'];
 
@@ -62,7 +81,7 @@ export function createTaskStore(bridge: FlowBridge, projectPath: string): TaskSt
         let cursor: string | undefined;
         for (;;) {
           const page = await bridge.call('tasks.list', { projectPath, ...(cursor === undefined ? {} : { cursor }) });
-          tasks.push(...page.tasks);
+          tasks.push(...page.tasks.map(withOwner));
           if (page.nextCursor === null) {
             return { status: 'ready', projectId: page.projectId, seq: page.seq, orderVersions: page.orderVersions, tasks };
           }
@@ -136,6 +155,17 @@ export function createTaskStore(bridge: FlowBridge, projectPath: string): TaskSt
   void refresh();
 
   return {
+    apply: task => {
+      if (closed) return;
+      store.setState(state => {
+        if (task.projectId !== state.projectId) return state;
+        const next = withOwner(task);
+        const known = state.tasks.find(row => row.id === task.id);
+        if (known === undefined) return { tasks: [...state.tasks, next] };
+        return known.version > next.version ? state : { tasks: state.tasks.map(row => (row === known ? next : row)) };
+      });
+    },
+    preview: (taskId, patch) => store.setState(state => ({ tasks: state.tasks.map(task => (task.id === taskId ? { ...task, ...patch } : task)) })),
     getState: store.getState,
     subscribe: store.subscribe,
     refresh,

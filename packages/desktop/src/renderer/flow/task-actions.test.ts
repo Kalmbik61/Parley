@@ -1,0 +1,54 @@
+/** Записи доски Flow: вопрос перед переносом, отказ и конфликт версий, двойное нажатие. */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
+import { S } from '../../shared/strings.js';
+import { FLOW_PROJECT, createFlowFixtureBridge, makeTask } from '../../../test/fixtures/flow-tasks.js';
+import { createTaskActions, type AskMove } from './task-actions.js';
+import { createTaskStore, type FlowBridge } from './task-store.js';
+import type { FlowTask } from './task-model.js';
+
+vi.mock('sonner', () => ({ toast: vi.fn() }));
+beforeEach(() => vi.mocked(toast).mockClear());
+
+const settle = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
+const submitted = makeTask(1, { column: 'review', execution: { owner: null, submitted: true, unaccepted: true, analysis: false } });
+
+async function setup(task: FlowTask, move: () => Promise<unknown> = async () => ({}), ask: AskMove = async () => ({ note: 'redo' })) {
+  const fixture = createFlowFixtureBridge([task]);
+  const sent = vi.fn(move);
+  const bridge = { on: fixture.on.bind(fixture), call: ((method: never, params: never) =>
+    (method === 'tasks.move' ? sent(...[params] as unknown as []) : fixture.call(method, params))) as FlowBridge['call'] };
+  const store = createTaskStore(bridge, FLOW_PROJECT);
+  await settle();
+  const asked = vi.fn(ask);
+  return { store, sent, asked, actions: createTaskActions(bridge, store, { ask: asked, ruleAgent: () => undefined }) };
+}
+
+describe('createTaskActions', () => {
+  it('возврат без исполнителя говорит, что замечание никому не уйдёт, и шлёт его вместе с requires', async () => {
+    const { actions, sent, asked } = await setup(submitted);
+    expect(await actions.move(submitted, 'in-progress')).toBe(true);
+    expect(asked.mock.calls[0]![0].text).toContain(S.flow.noRecipient);
+    expect(sent).toHaveBeenCalledWith(expect.objectContaining({ toColumn: 'in-progress', requires: ['return-note'], note: 'redo' }));
+  });
+
+  it('отказ в вопросе ничего не пишет; Accept на карточке не переспрашивает', async () => {
+    const { actions, sent, asked } = await setup(submitted, undefined, async () => null);
+    expect(await actions.move(submitted, 'done')).toBe(false);
+    expect(sent).not.toHaveBeenCalled();
+    expect(await actions.move(submitted, 'done', { confirmed: true })).toBe(true);
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledWith(expect.objectContaining({ requires: ['accept'] }));
+  });
+
+  it('конфликт версий: причина показана, список перечитан, повтора нет; второе нажатие не уходит', async () => {
+    const task = makeTask(1);
+    const { actions, sent, store } = await setup(task, async () => { throw { code: 'conflict', message: 'x', data: { code: 'task-conflict' } }; });
+    const [first, second] = await Promise.all([actions.move(task, 'done'), actions.move(task, 'done')]);
+    expect([first, second]).toEqual([false, false]);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith(S.flow.panel.conflict);
+    await settle();
+    expect(store.getState().tasks[0]!.column).toBe('backlog');
+  });
+});

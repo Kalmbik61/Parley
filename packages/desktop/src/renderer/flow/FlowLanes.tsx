@@ -113,7 +113,7 @@ export function FlowLanes({ columns, renderCard, rules, top, onAdd, empty }: {
                 <span className="text-xs text-muted-foreground" data-flow-count="">{columns[column].length}</span>
               </h3>
               <ColumnRuleMenu title={title(column)} rules={rules?.[column] ?? []} />
-              {onAdd !== undefined && (
+              {onAdd !== undefined && column === 'backlog' && (
                 <button type="button" aria-label={S.flow.add(title(column))} title={S.flow.add(title(column))} onClick={() => onAdd(column)}
                   className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10">
                   <Plus className="size-3.5" aria-hidden="true" />

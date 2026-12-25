@@ -73,8 +73,9 @@ describe('FlowBoard', () => {
     cleanup();
     render(board({ onAdd, suggestions: <div>Suggested strip</div>,
       rules: { review: [{ key: 'p', project: 'shop', agent: 'Reviewer', open }] } }));
-    fireEvent.click(screen.getByLabelText(S.flow.add(S.board.columns.review)));
-    expect(onAdd).toHaveBeenCalledWith('review');
+    fireEvent.click(screen.getByLabelText(S.flow.add(S.board.columns.backlog)));
+    expect(onAdd).toHaveBeenCalledWith('backlog');
+    expect(screen.queryByLabelText(S.flow.add(S.board.columns.review))).toBeNull();
     fireEvent.click(screen.getByText(S.board.ruleStartsHere('Reviewer')));
     expect(open).toHaveBeenCalled();
     expect(screen.getByLabelText(S.board.columnActions(S.board.columns.review))).toBeTruthy();

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskMethodResults } from '@parley/protocol';
 import { FLOW_PROJECT, createFlowFixtureBridge, makeTask } from '../../../test/fixtures/flow-tasks.js';
-import { CHANGE_DELAY_MS, createTaskStore, type FlowBridge } from './task-store.js';
+import { CHANGE_DELAY_MS, applyingBridge, createTaskStore, type FlowBridge } from './task-store.js';
 import { tasksByColumn } from './task-model.js';
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -116,6 +116,21 @@ describe('task store', () => {
     await store.refresh();
     await settle();
     expect(store.getState()).toMatchObject({ live: true, offline: false });
+    store.close();
+  });
+
+  it('ответ на свою запись виден сразу; старый ответ не затирает новый, чужой проект не попадает', async () => {
+    const bridge = createFlowFixtureBridge(many(1));
+    const store = createTaskStore(bridge, FLOW_PROJECT);
+    await settle();
+    const task = store.getState().tasks[0]!;
+    const writer = applyingBridge(bridge, store);
+    await writer.call('tasks.update', { projectId: task.projectId, commandId: 'c-1', taskId: task.id, version: task.version, patch: { title: 'Mine' } });
+    expect(store.getState().tasks[0]).toMatchObject({ title: 'Mine', version: task.version + 1 });
+    store.apply(task);
+    expect(store.getState().tasks[0]!.title).toBe('Mine');
+    store.apply({ ...task, id: 'foreign', projectId: 'p-other' });
+    expect(store.getState().tasks).toHaveLength(1);
     store.close();
   });
 

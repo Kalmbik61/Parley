@@ -17,7 +17,8 @@ export function makeTask(index: number, patch: Partial<FlowTask> = {}): FlowTask
     id: `task-${String(index).padStart(5, '0')}`, projectId: FLOW_PROJECT_ID, number, title: `Fixture task ${index}`,
     description: '', section: null, author: null, workId: 'w-01', dueDate: null, priority: 'none', column: 'backlog',
     position: index * 1024, goalId: null, cycleId: null, cycleEnteredAt: null, criteriaVersion: 1, lastWorkAt: null,
-    closed: null, archivedAt: null, version: 1, createdAt: AT, updatedAt: AT, ...patch,
+    closed: null, archivedAt: null, version: 1, createdAt: AT, updatedAt: AT,
+    submittedAt: null, execution: { owner: null, submitted: false, unaccepted: false, analysis: false }, ...patch,
   };
 }
 
