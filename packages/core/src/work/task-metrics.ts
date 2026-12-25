@@ -16,6 +16,18 @@ export function dayInZone(at: number | string, timeZone: string): string {
   return new Date(wallClock(clock, typeof at === 'number' ? at : Date.parse(at))).toISOString().slice(0, 10);
 }
 
+/** Первый момент дня в поясе проекта: поиск, а не смещение, — полуночи в день перевода часов может не быть. */
+export function dayStart(day: string, timeZone: string): number {
+  let before = Date.parse(day) - DAY_MS;
+  let at = Date.parse(day) + DAY_MS;
+  while (at - before > 1) {
+    const middle = Math.floor((before + at) / 2);
+    if (dayInZone(middle, timeZone) < day) before = middle;
+    else at = middle;
+  }
+  return at;
+}
+
 /** Полных дней от `from` до `to`; назад — отрицательное число. */
 export const daysBetween = (from: string, to: string): number => Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS);
 

@@ -1223,6 +1223,8 @@ export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissio
 export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, readSubmittedAt, readTaskEvents, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
 export type { TaskEvent, TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
 export { suggestTask } from './work/task-agent-commands.js';
+export { measureTaskUsage, readTaskUsage } from './work/task-usage.js';
+export type { TaskUsage } from './work/task-usage.js';
 export { dbTaskProject, dismissTaskSuggestion, readTaskBacklog, taskBacklogSignal } from './work/task-backlog-view.js';
 export type { TaskBacklog } from './work/task-backlog-view.js';
 export { TaskStoreError, knownTaskProject, openTaskProject, readLastRun, readOpenRun, readRun, readTask, readTaskByNumber, readTaskList, readTaskProject } from './work/task-store.js';
