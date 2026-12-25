@@ -12,6 +12,7 @@ import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
 import { FlowColumn } from './FlowColumn.js';
+import { FlowTable } from './FlowTable.js';
 import { DisplayMenu } from './DisplayMenu.js';
 import { FilterMenu, type WhoOption } from './FilterMenu.js';
 import { DEFAULT_DISPLAY, NO_FILTERS, filterTasks, hasFilters, sortColumn, type TaskWho } from './filters.js';
@@ -95,7 +96,10 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
       )}
       {unread
         ? status === 'loading' && <p className="text-sm text-muted-foreground">{S.flow.loading}</p>
-        : (
+        : display.layout === 'table' ? (
+          <FlowTable bridge={bridge} projectPath={projectPath} tasks={FLOW_COLUMNS.flatMap(column => columns[column])} today={today}
+            empty={hasFilters(filters) ? S.flow.view.noMatch : S.flow.emptyColumn.backlog} actions={actions} ruleFor={ruleFor} />
+        ) : (
           <div className="scrollbar-sleek flex min-h-0 flex-1 gap-3 overflow-x-auto" data-flow-board="">
             {FLOW_COLUMNS.map(column => (
               <FlowColumn key={column} title={S.board.columns[column === 'in-progress' ? 'inProgress' : column]}

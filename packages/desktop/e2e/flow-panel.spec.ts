@@ -32,7 +32,7 @@ for (const [width, theme, locale] of [[1440, 'light', 'en'], [1440, 'dark', 'ru'
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await page.goto(`${base}?count=14&theme=${theme}&locale=${locale}`);
     const card = page.locator('article[data-task="b-001"]');
-    await card.locator('button').first().click();
+    await card.getByRole('button', { name: 'Fixture task 1', exact: true }).click();
     const panel = page.locator('[data-task-panel]');
     await expect(panel).toBeVisible();
     const box = (await panel.boundingBox())!;

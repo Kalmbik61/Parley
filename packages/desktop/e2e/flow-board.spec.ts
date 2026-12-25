@@ -86,3 +86,23 @@ test('500 задач: в разметке меньше 100 карточек, п�
   expect(errors).toEqual([]);
   await page.close();
 });
+
+test('таблица 800 px, 500 задач: только видимые строки, прокрутка вбок', async () => {
+  const { page, errors } = await open(800, 'count=500');
+  await page.getByRole('button', { name: 'Display' }).click();
+  await page.getByRole('menuitemradio', { name: 'Table' }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('table')).toHaveAttribute('aria-rowcount', '501');
+  expect(await page.locator('[data-task-row]').count()).toBeLessThan(100);
+  const scroller = page.locator('[data-flow-table]');
+  const size = await scroller.evaluate(node => ({ scroll: node.scrollWidth, client: node.clientWidth }));
+  expect(size.scroll).toBeGreaterThanOrEqual(size.client);
+  await scroller.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await expect(page.locator('[data-task-row]').last()).toBeVisible();
+  if (shots !== undefined) {
+    await scroller.evaluate(node => { node.scrollTop = 0; });
+    await page.screenshot({ path: path.join(shots, 'flow-table-800.png') });
+  }
+  expect(errors).toEqual([]);
+  await page.close();
+});

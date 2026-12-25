@@ -16,9 +16,11 @@ export type FlowSort = 'manual' | 'priority' | 'due';
 /** Что показывает карточка сверх номера и названия. */
 export interface CardFields { priority: boolean; due: boolean; agent: boolean; result: boolean }
 
-export interface FlowDisplay { sort: FlowSort; fields: CardFields }
+export type FlowLayout = 'board' | 'table';
 
-export const DEFAULT_DISPLAY: FlowDisplay = { sort: 'manual', fields: { priority: true, due: true, agent: true, result: true } };
+export interface FlowDisplay { layout: FlowLayout; sort: FlowSort; fields: CardFields }
+
+export const DEFAULT_DISPLAY: FlowDisplay = { layout: 'board', sort: 'manual', fields: { priority: true, due: true, agent: true, result: true } };
 
 export const PRIORITIES: readonly TaskPriority[] = ['urgent', 'high', 'medium', 'low', 'none'];
 

@@ -36,6 +36,7 @@ const actions: TaskCardActions = {
   onAccept: task => move(task, 'done'),
   onReturn: task => move(task, 'in-progress'),
   onBackToBacklog: task => move(task, 'backlog'),
+  onPriority: (task, priority) => bridge.change(tasks => tasks.map(row => (row.id === task.id ? { ...row, priority, version: row.version + 1 } : row))),
 };
 const suggestion = { id: 'sg-1', kind: 'idea', title: 'Fixture suggestion', details: '', why: 'Seen in the fixture', workId: 'w-01', sessionId: 's-01', createdAt: '2026-12-20T09:00:00.000Z', status: 'pending' };
 const project = {

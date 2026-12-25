@@ -3,7 +3,7 @@
  * возврат и повтор; остальное в меню. Действие, которого вызывающий не дал, не рисуется.
  */
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { MoreHorizontal, SignalHigh, SignalLow, SignalMedium, TriangleAlert } from 'lucide-react';
+import { SignalHigh, SignalLow, SignalMedium, TriangleAlert } from 'lucide-react';
 import type { DispatchView } from '@parley/protocol';
 import { displayCalendarDay } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
@@ -21,11 +21,11 @@ import { useCardRun } from '../board/use-card-run.js';
 import { activityFor, useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { Textarea } from '../ui/textarea.js';
 import { DEFAULT_DISPLAY, type CardFields } from './filters.js';
 import { taskCard } from './task-activity.js';
 import { isOverdue, type FlowTask } from './task-model.js';
+import { TaskMenu } from './TaskMenu.js';
 
 /** Записи задач, которые ведёт вызывающий: пока метода нет, нет и действия. */
 export interface TaskCardActions {
@@ -37,6 +37,7 @@ export interface TaskCardActions {
   onToReview?(task: FlowTask): void;
   onMarkDone?(task: FlowTask): void;
   onStartRule?(task: FlowTask): void;
+  onPriority?(task: FlowTask, priority: FlowTask['priority']): void;
 }
 
 export interface TaskCardProps {
@@ -80,10 +81,11 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const entries = useWorksStore(s => s.entries);
   const byRef = useActivityStore(s => state === 'in-progress' && task.taken !== undefined ? s.byRef : NO_ACTIVITY);
   const inWork = state === 'in-progress' || state === 'review';
+  const cardRun = useCardRun(bridge, card, state === 'in-progress' ? targetInfo(resolveTaken(task.taken, card.project, entries), byRef, new Date()) : null);
   const {
-    alive, last, reviewRun, reviewFailure, agentOutcome, dispatch, agent, node, now, line, run, activity, branch, ownLive, capturing, ownCard,
+    alive, last, reviewFailure, agentOutcome, dispatch, agent, node, now, line, run, activity, branch, ownLive, capturing, ownCard,
     ownSessionEnded, retryRow, returnFailed, review, target,
-  } = useCardRun(bridge, card, state === 'in-progress' ? targetInfo(resolveTaken(task.taken, card.project, entries), byRef, new Date()) : null);
+  } = cardRun;
   const gone = target === null || target.gone;
   const targetLost = state === 'in-progress' && (target !== null || task.taken !== undefined) && gone;
   const act = (method: Parameters<typeof dispatchAction>[1], row: DispatchView): void => { void dispatchAction(bridge, method, row, projectPath); };
@@ -120,22 +122,6 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
 
   const retry = state === 'backlog' && alive === null ? retryRow : null;
   const attemptsUsed = retry !== null && retry.attempts >= ATTEMPTS_MAX;
-  const items: { id: string; label: string; run(): void }[] = [];
-  if (state === 'backlog' && alive?.state === 'waiting') {
-    items.push({ id: 'dispatch-start-now', label: S.board.dispatch.startNow, run: () => act('board.dispatch.startNow', alive) });
-    items.push({ id: 'dispatch-cancel', label: S.board.dispatch.cancel, run: () => act('board.dispatch.cancel', alive) });
-  }
-  if (retry !== null) items.push({ id: 'dispatch-clear', label: S.board.dispatch.clear, run: () => act('board.dispatch.clear', retry) });
-  if (alive?.state === 'needs-you') items.push({ id: 'dispatch-keep-waiting', label: S.board.dispatch.keepWaiting, run: () => act('board.dispatch.keepWaiting', alive) });
-  const move = (id: string, label: string, run: ((task: FlowTask) => void) | undefined): void => {
-    if (run !== undefined) items.push({ id, label, run: () => run(task) });
-  };
-  if (rule !== undefined && alive === null && (state === 'backlog' || (state === 'review' && reviewRun === undefined))) {
-    move('start-rule', S.board.ruleStart(rule), actions.onStartRule);
-  }
-  if (state === 'backlog') move('done', S.board.markDone, actions.onMarkDone);
-  if (state === 'in-progress') move('review', S.board.moveToReview, actions.onToReview);
-  if (state !== 'backlog') move('backlog', S.board.backToBacklog, actions.onBackToBacklog);
 
   const overdue = isOverdue(task, today);
   // Агент и есть исполнитель задачи: о том, кто работает, — одна строка, без отдельной цели.
@@ -153,19 +139,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
       <div className="flex min-h-6 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">{task.number}</span>
         {fields.priority && task.priority !== 'none' && <Priority value={task.priority} />}
-        {items.length > 0 && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button type="button" aria-label={S.flow.cardMenu(task.number)} title={S.board.cardMenu}
-                className="inline-flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-foreground/10">
-                <MoreHorizontal className="size-3.5" aria-hidden="true" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {items.map(item => <DropdownMenuItem key={item.id} data-card-action={item.id} onSelect={item.run}>{item.label}</DropdownMenuItem>)}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+        <TaskMenu bridge={bridge} projectPath={projectPath} task={task} run={cardRun} actions={actions} rule={rule} />
       </div>
       {actions.onOpen === undefined
         ? <p className="line-clamp-3 min-w-0 font-medium [overflow-wrap:anywhere]">{task.title}</p>

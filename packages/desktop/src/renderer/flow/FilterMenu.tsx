@@ -24,7 +24,7 @@ export function FilterMenu({ filters, onChange, options, shown, total }: {
   ];
   return (
     <>
-      <Input type="search" className="h-8 w-48" value={filters.query} placeholder={words.search} aria-label={words.search}
+      <Input type="search" className="h-8 w-60" value={filters.query} placeholder={words.search} aria-label={words.search}
         onChange={event => onChange({ ...filters, query: event.target.value })} />
       <DropdownMenu>
         <DropdownMenuTrigger asChild><Button type="button" size="sm" variant="secondary">{words.filter}</Button></DropdownMenuTrigger>
