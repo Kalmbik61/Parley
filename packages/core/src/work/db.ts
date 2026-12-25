@@ -498,6 +498,27 @@ CREATE TRIGGER IF NOT EXISTS guest_map_state AFTER UPDATE OF state ON guest_sess
 END;
 `;
 
+/**
+ * Общий проект задач, номера и журнал (спецификация 2026-12-25, §2). `path` — общая папка проекта (`sharedProjectPaths`),
+ * `journal_seq` — последний выданный номер события в проекте. `task_numbers` связывает номер `b-NNN` с постоянным ID
+ * задачи. `task_events` только пополняется: порядок задаёт `seq`, ключ повтора — команда и номер события внутри неё.
+ */
+const SCHEMA_TASK_EVENTS = `
+CREATE TABLE IF NOT EXISTS task_projects (
+  id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, journal_seq INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS task_numbers (
+  project_id TEXT NOT NULL REFERENCES task_projects(id), number TEXT NOT NULL, task_id TEXT NOT NULL UNIQUE,
+  PRIMARY KEY (project_id, number));
+CREATE TABLE IF NOT EXISTS task_events (
+  project_id TEXT NOT NULL REFERENCES task_projects(id), seq INTEGER NOT NULL,
+  command_id TEXT NOT NULL, command_index INTEGER NOT NULL,
+  at TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL,
+  task_id TEXT, from_column TEXT, to_column TEXT, cycle_id TEXT, run_id TEXT, round INTEGER, attempt_id TEXT,
+  data_json TEXT,
+  PRIMARY KEY (project_id, seq),
+  UNIQUE (project_id, command_id, command_index));
+`;
+
 export const MIGRATIONS: readonly MigrationStep[] = [
   // 1: основа (`works`, `entries`).
   { version: 1, up: (db) => db.exec(SCHEMA_BASE) },
@@ -664,6 +685,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   } },
   // 31: признак общего браузера по ссылке на сессию.
   { version: 31, up: (db) => db.exec(SCHEMA_SESSION_LINK_BROWSER) },
+  // 32: идентичность проекта задач, номера и журнал событий (этап 5, задача 5.2а): таблицы пока пусты.
+  { version: 32, up: (db) => db.exec(SCHEMA_TASK_EVENTS) },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

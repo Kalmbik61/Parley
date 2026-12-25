@@ -1211,3 +1211,5 @@ export {
 } from './work/session-link-store.js';
 export type { ShareLink, LinkTarget, LinkPerson, LinkRights, LinkMessage, LinkMessageState, LinkErrorCode } from './work/session-link-store.js';
 export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissionProof, GuestAuthor, GuestMessageInput, GuestMessage, GuestQueueState, GuestAttachment, GuestResult } from './work/guest-store.js';
+export { appendTaskEvent, bindTaskNumber, ensureTaskProject, taskProjectPath } from './work/task-events.js';
+export type { TaskEventInput, TaskEventKind } from './work/task-events.js';

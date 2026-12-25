@@ -74,7 +74,7 @@ describe('workDb', () => {
 
   it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(31);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(32);
     expect(existsSync(home)).toBe(false);
 
     workDb();
