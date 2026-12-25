@@ -16,7 +16,7 @@ import { BLOCK, BLOCK_HEADING } from './block-style.js';
 import { AgentAvatar } from './AgentAvatar.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { hostSentence } from './run-text.js';
-import { everyText, localScheduleDate, localScheduleTime, SCHEDULE_DAYS } from './schedule-text.js';
+import { everyText, localScheduleDate, SCHEDULE_DAYS } from './schedule-text.js';
 
 /** Расписание сессионного агента идёт без вопросов: его полный доступ включает только человек этой галочкой. */
 export const needsFullAccess = (proposal: AgentProposalView, mode: string | undefined): boolean =>
@@ -34,7 +34,7 @@ export function ProposalSchedule({ proposal }: { proposal: AgentProposalView }):
     : S.parleyAgents.schedules.atTime(SCHEDULE_DAYS.filter(day => when.days.includes(day)).map(day => weekdays[day - 1]).join(', '), when.at);
   return (
     <span className="min-w-0 break-words" data-proposal-schedule title={planned.task}>
-      {[work ?? planned.workId, rhythm, P.firstRun(`${localScheduleDate(first)} ${localScheduleTime(first)}`)].join(' · ')}
+      {[work ?? planned.workId, rhythm, P.firstRun(localScheduleDate(first))].join(' · ')}
     </span>
   );
 }

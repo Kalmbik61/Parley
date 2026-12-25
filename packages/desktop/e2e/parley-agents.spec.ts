@@ -159,7 +159,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'Agent drafts', goal: '' });
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
     await window.locator('[data-new-agent]').click();
     await expect(window.locator('[data-agent-form="new"]')).toBeVisible();
@@ -213,7 +213,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await call(window, 'sessions.create', { projectPath: project, workId, provider: 'claude', label: 'host', task: '', parent: null });
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
 
     // ── 1. Клик по «Agents» слева открывает вкладку ───────────────────────────────────────────────────────────
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
@@ -387,7 +387,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'Release preparation', goal: '' });
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
     const agent = window.locator('[data-agent="release-helper"]');
     await agent.getByRole('button', { name: 'Schedule: Release helper', exact: true }).click({ timeout: 20_000 });
@@ -446,7 +446,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await call(window, 'backlog.add', { projectPath: project, title: backlogTask });
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
 
     const agent = window.locator('[data-agent="release-helper"]');
@@ -514,7 +514,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await call(window, 'sessions.create', { projectPath: project, workId, provider: 'claude', label: 'host', task: '', parent: null });
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: /^Agents/ }).click();
     await expect(window.locator('[role="tab"][data-tab-id="agents"]')).toHaveAttribute('data-active', 'true');
 

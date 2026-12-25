@@ -91,7 +91,7 @@ test.describe('Читающий агент на Codex (сквозная приё
     );
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
 
     await window.locator('[data-new-agent]').click();

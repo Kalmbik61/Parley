@@ -91,10 +91,12 @@ function Row({ schedule, onOpen }: { schedule: ScheduleView; onOpen: () => void 
       className="flex w-full min-w-0 items-center gap-1.5 rounded-md py-0.5 pl-[26px] pr-1 text-left text-[11px] leading-4 hover:bg-foreground/6">
       <AgentAvatar agent={{ name, color }} size="xs" />
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate">{name}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="min-w-0 flex-1 truncate">{name}</span>
+          <span className={cn('max-w-[55%] shrink-0 truncate', needsYou ? 'font-semibold text-primary' : 'text-muted-foreground')}>{state}</span>
+        </span>
         <span className="truncate text-muted-foreground">{scheduleWhenText(schedule)}{next}</span>
       </span>
-      <span className={cn('max-w-[45%] shrink-0 truncate', needsYou ? 'font-semibold text-primary' : 'text-muted-foreground')}>{state}</span>
     </button>
   );
 }
