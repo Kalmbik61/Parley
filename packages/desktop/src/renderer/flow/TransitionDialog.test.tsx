@@ -136,4 +136,14 @@ describe('переход задач', () => {
     show([], { check: refusal('something-new') });
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(`${T.failed} something-new: host text`));
   });
+
+  it('возврат в файлы: до подтверждения видно, что правки заменятся и где будет прежний файл', async () => {
+    const edited: TaskTransitionCheck = { ...ready, to: 'files', state: 'blocked', checkId: null, problems: [{ code: 'source-changed', path: '/p/b.md', detail: 'c'.repeat(64) }] };
+    show([edited, { ...ready, to: 'files', copies: [{ path: '/p/b.md', saved: '/home/task-transfers/c2.backlog.md' }] }]);
+    const box = await screen.findByRole('checkbox');
+    expect(document.querySelector('[data-copy]')).toBeNull();
+    fireEvent.click(box);
+    await waitFor(() => expect(document.querySelector('[data-copy]')?.textContent).toBe(`${T.copyReplaced('/p/b.md')} /home/task-transfers/c2.backlog.md`));
+    expect(confirm()).not.toBeNull();
+  });
 });

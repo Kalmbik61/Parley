@@ -289,6 +289,15 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
                       ))}
                     </Section>
                   )}
+                  {check.copies !== undefined && (
+                    <div className="flex min-w-0 flex-col gap-1">
+                      {check.copies.map(copy => (
+                        <p key={copy.path} data-copy className={decisions.replace?.[copy.path] === undefined ? note : line}>
+                          {(decisions.replace?.[copy.path] === undefined ? T.copy : T.copyReplaced)(copy.path)} <code>{copy.saved}</code>
+                        </p>
+                      ))}
+                    </div>
+                  )}
                   {lost.length > 0 && <Section title={T.lostTitle}><p className={note}>{T.lostNote}</p>{noticeList(lost)}</Section>}
                   {other.length > 0 && <Section title={T.noticesTitle}>{noticeList(other)}</Section>}
                   {check.inbox !== null && check.inbox.mode !== target && <p className={note} data-inbox>{T.inbox}</p>}
