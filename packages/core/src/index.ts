@@ -1211,7 +1211,7 @@ export {
 } from './work/session-link-store.js';
 export type { ShareLink, LinkTarget, LinkPerson, LinkRights, LinkMessage, LinkMessageState, LinkErrorCode } from './work/session-link-store.js';
 export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissionProof, GuestAuthor, GuestMessageInput, GuestMessage, GuestQueueState, GuestAttachment, GuestResult } from './work/guest-store.js';
-export { appendTaskEvent, bindTaskNumber, ensureTaskProject, taskJournalGaps, taskProjectPath } from './work/task-events.js';
+export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
 export type { TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
 export { TASK_PRIORITIES, newTask } from './work/task-model.js';
 export type { NewTaskInput, Task, TaskCloseKind, TaskColumn, TaskPriority } from './work/task-model.js';

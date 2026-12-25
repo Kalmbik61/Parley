@@ -17,7 +17,7 @@ import {
   buildRoleCatalog,
   codexModelsFile,
   createPendingSession,
-  createWork,
+  createWork, addBacklogItem, boardTake, workDb,
   createGuestStore,
   registerPreparedGuestSession,
   createWorktree,
@@ -579,6 +579,23 @@ describe('Git connectivity after worktree sessions', () => {
 });
 
 describe('create() + launch(): argv и окружение процесса', () => {
+  it('журнал задач: взятая карточка получает отрезок на запуске, остановка его закрывает', async () => {
+    setEnv('PARLEY_HOME', path.join(project, 'home'));
+    const work = await createWork(project, { title: 'Работа', goal: '' });
+    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+    let sessionId = '';
+    await updateMap(project, work.work.id, map => { sessionId = addSession(map, { provider: 'claude', label: 'one', task: 'x', parent: null }).id; });
+    await addBacklogItem(project, { title: 'One' });
+    await boardTake(project, 'b-001', `${work.work.id}/${sessionId}`);
+    const ref = { projectPath: project, workId: work.work.id, sessionId };
+
+    await service.launch(ref, 'launch');
+    await service.stop(ref);
+
+    expect(workDb().prepare("SELECT kind FROM task_events WHERE kind LIKE 'attempt-%' ORDER BY seq").all())
+      .toEqual([{ kind: 'attempt-started' }, { kind: 'attempt-ended' }]);
+  });
+
   it('сессия с задачей: settings/mcp-config/append-system-prompt есть, бриф — последним аргументом, канала нет', async () => {
     const work = await createWork(project, { title: 'Работа', goal: '' });
     const argsFile = await tempArgsFile();

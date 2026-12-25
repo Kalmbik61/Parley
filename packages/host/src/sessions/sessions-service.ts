@@ -146,7 +146,7 @@ import {
   sessionTag,
   settleAttempt,
   setResult,
-  startSession,
+  startSession, startTaskSegments, endTaskSegments,
   OPENCODE_PASSWORD_ENV,
   OPENCODE_SERVER_URL_SLOT,
   swarmOfSession,
@@ -1213,6 +1213,7 @@ export function createSessionsService(
             { logFileOf: () => activity.logFile(ref), logIndexOf: activity.ownLogIndex },
           );
         } finally {
+          await endTaskSegments(ref);
           await keepOwnFeed(ref, key);
           if (issuedGitGrant === true) await checkGit(ref);
           else if (issuedGitGrant === undefined) {
@@ -1354,6 +1355,7 @@ export function createSessionsService(
         startedAtProcess: await processStartedAt(handle.pid),
         launchedBy: 'host',
       });
+      await startTaskSegments(ref);
     })();
     // Как у запуска: выход процесса посреди починки пишет `sleeping` только после неё — иначе `active` с мёртвым pid.
     starting.set(key, repaired.catch(() => {}));
@@ -2439,6 +2441,7 @@ export function createSessionsService(
           // Процесс уже идёт: слот потрачен, даже если запись старта в карту не удалась.
           if (attemptId !== null) await settleLaunch(ref, attemptId, 'spent');
         }
+        await startTaskSegments(ref);
       })();
       // Выходу нужен только момент, а не результат: ошибку старта получит вызывающий.
       starting.set(key, started.catch(() => {}));
@@ -2981,6 +2984,7 @@ export function createSessionsService(
             startedAtProcess: await processStartedAt(terminal.pid),
             launchedBy: 'host',
           }, undefined, { ...binding, replayRequired: true });
+          await startTaskSegments(ref);
         })();
         starting.set(key, recorded.catch(() => {}));
         try { await recorded; }

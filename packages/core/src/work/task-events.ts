@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BacklogState } from './board-card.js';
 import { workDb } from './db.js';
-import { sharedProjectPaths } from './store.js';
+import { readMap, sharedProjectPaths } from './store.js';
 import type { ProjectContextOptions } from './project-context.js';
 
 export type TaskEventKind =
@@ -96,7 +96,20 @@ export function recordFileTaskEvent(sharedPath: string, number: string, event: F
     db.exec('BEGIN IMMEDIATE');
     try {
       const projectId = ensureTaskProject(db, sharedPath);
-      appendTaskEvent(db, { ...event, projectId, commandId: randomUUID(), commandIndex: 0, taskId: bindTaskNumber(db, projectId, number) });
+      const taskId = bindTaskNumber(db, projectId, number);
+      const commandId = randomUUID();
+      // Комнату по сессиям не раскладываем: пропуск привязки виден в самом назначении.
+      const data = typeof event.data?.['taken'] === 'string' && event.data['taken'].includes('/r-')
+        ? { ...event.data, gap: 'room-sessions-unknown' } : event.data;
+      appendTaskEvent(db, { ...event, ...(data ? { data } : {}), projectId, commandId, commandIndex: 0, taskId });
+      // Карточка ушла из работы — её отрезки кончаются здесь, даже если процесс живёт дальше.
+      if (event.kind === 'removed' || event.toColumn === 'backlog' || event.toColumn === 'done') {
+        const open = foldTasks(db, projectId).get(taskId)?.open ?? new Map<string, SegmentData>();
+        [...open].forEach(([attemptId, segment], index) => appendTaskEvent(db, {
+          projectId, commandId, commandIndex: index + 1, actor: event.actor, kind: 'attempt-ended', taskId, attemptId,
+          data: { session: segment.session, workPath: segment.workPath },
+        }));
+      }
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
@@ -125,4 +138,152 @@ export function taskJournalGaps(db: DatabaseSync, sharedPath: string, cards: Ite
     if (journalColumn !== undefined && journalColumn !== column) gaps.push({ number, journalColumn, column, at: null });
   }
   return gaps;
+}
+
+/** Кто и каким процессом работает над задачей. `session` — `w-NNNN/s-NN`, `workPath` — проект работы. */
+type SegmentData = {
+  session: string;
+  workPath: string;
+  agent?: { provider: string; model: string | null; role: string | null };
+  process?: { pid: number; startedAt: string | null };
+  /** Чего о привязке не известно: начало, конец или чья из нескольких карточек плана. */
+  gap?: 'start-unknown' | 'end-unknown' | 'card-shared';
+};
+interface FoldedTask {
+  number: string;
+  column: BacklogState | null;
+  removed: boolean;
+  /** `taken` последнего назначения. */
+  holder: string | undefined;
+  /** Сессии, у которых уже был отрезок по этой задаче: после пробуждения он открывается снова. */
+  touched: Set<string>;
+  open: Map<string, SegmentData>;
+}
+const sessionKey = (data: { session: string; workPath: string }): string => `${data.workPath}\0${data.session}`;
+
+// shortcut: весь журнал проекта на каждый старт и выход процесса; индекс или таблица отрезков — когда журнал вырастет до десятков тысяч событий.
+function foldTasks(db: DatabaseSync, projectId: string): Map<string, FoldedTask> {
+  const tasks = new Map<string, FoldedTask>();
+  const rows = db.prepare(`SELECT e.task_id, n.number, e.kind, e.to_column, e.attempt_id, e.data_json FROM task_events e
+    JOIN task_numbers n ON n.project_id = e.project_id AND n.task_id = e.task_id WHERE e.project_id = ? ORDER BY e.seq`).all(projectId);
+  for (const row of rows) {
+    const taskId = String(row['task_id']);
+    let task = tasks.get(taskId);
+    if (!task) tasks.set(taskId, task = { number: String(row['number']), column: null, removed: false, holder: undefined, touched: new Set(), open: new Map() });
+    const data = row['data_json'] === null ? {} : JSON.parse(String(row['data_json'])) as Record<string, unknown>;
+    if (row['kind'] === 'attempt-started') {
+      const segment = data as SegmentData;
+      task.open.set(String(row['attempt_id']), segment);
+      task.touched.add(sessionKey(segment));
+      continue;
+    }
+    if (row['kind'] === 'attempt-ended') {
+      task.open.delete(String(row['attempt_id']));
+      // Конец вместе с уходом карточки из работы не оставляет права открыть отрезок заново.
+      if (task.column !== 'backlog' && task.column !== 'done') task.touched.add(sessionKey(data as SegmentData));
+      continue;
+    }
+    if (row['to_column'] !== null) task.column = row['to_column'] as BacklogState;
+    if (row['kind'] === 'assigned') task.holder = String(data['taken']);
+    if (row['kind'] === 'removed') task.removed = true;
+    if (row['kind'] === 'removed' || task.column === 'backlog' || task.column === 'done') {
+      task.holder = undefined;
+      task.touched.clear();
+    }
+  }
+  return tasks;
+}
+
+interface SegmentRef { projectPath: string; workId: string; sessionId: string }
+
+/** Карточки, которыми сессия занята не через `taken`: запуск диспетчера (в том числе проверка) и попытки плана. */
+async function boundCards(db: DatabaseSync, ref: SegmentRef): Promise<{ number: string; shared: boolean }[]> {
+  const dispatched = db.prepare(`SELECT card_id FROM board_dispatch WHERE work_project_path = ? AND run_ref = ?
+    AND state IN ('starting', 'running', 'needs-you')`).all(ref.projectPath, `${ref.workId}/${ref.sessionId}`)
+    .map(row => ({ number: String(row['card_id']), shared: false }));
+  const map = await readMap(ref.projectPath, ref.workId);
+  const planned = (map.plans ?? [])
+    .filter(plan => plan.status === 'active' && plan.autonomous?.attempts.some(row => row.worker === ref.sessionId || row.verifier === ref.sessionId))
+    .flatMap(plan => plan.backlog.map(number => ({ number, shared: plan.backlog.length > 1 })));
+  return [...dispatched, ...planned];
+}
+
+async function segmentChange(ref: SegmentRef, change: (db: DatabaseSync, projectId: string, key: { session: string; workPath: string }) => void,
+  prepare?: (db: DatabaseSync) => Promise<void>): Promise<void> {
+  try {
+    const db = workDb();
+    // Пока ни одна карточка не менялась, писать нечего: путь проекта (git) не ищем.
+    if (!db.prepare('SELECT 1 FROM task_events LIMIT 1').get()) return;
+    const sharedPath = await taskProjectPath(ref.projectPath);
+    await prepare?.(db);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const projectId = db.prepare('SELECT id FROM task_projects WHERE path = ?').get(sharedPath)?.['id'];
+      if (projectId !== undefined) change(db, String(projectId), { session: `${ref.workId}/${ref.sessionId}`, workPath: ref.projectPath });
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  } catch { /* пропуск в журнале: запуск и выход сессии он не срывает */ }
+}
+
+/**
+ * Процесс сессии пошёл: открывает отрезок по каждой её задаче. Отрезок прежнего процесса, чей выход не записан
+ * (хост перезапустился), закрывается с пометкой `end-unknown`.
+ */
+export async function startTaskSegments(ref: SegmentRef): Promise<void> {
+  let bound: Awaited<ReturnType<typeof boundCards>> = [];
+  let worker: Pick<SegmentData, 'agent' | 'process'> = {};
+  await segmentChange(ref, (db, projectId, key) => {
+    const me = sessionKey(key);
+    // Карточка плана или запуска может быть ещё без событий: заводим ей номер.
+    for (const card of bound) bindTaskNumber(db, projectId, card.number);
+    const tasks = foldTasks(db, projectId);
+    for (const card of bound) {
+      const taskId = bindTaskNumber(db, projectId, card.number);
+      if (!tasks.has(taskId)) tasks.set(taskId, { number: card.number, column: null, removed: false, holder: undefined, touched: new Set(), open: new Map() });
+    }
+    const commandId = randomUUID();
+    let index = 0;
+    for (const [taskId, task] of tasks) {
+      const card = bound.find(row => row.number === task.number);
+      if (task.removed || !(task.holder === key.session || task.touched.has(me) || (card && task.column !== 'done'))) continue;
+      let running = false;
+      for (const [attemptId, segment] of task.open) {
+        if (sessionKey(segment) !== me) continue;
+        if (segment.process?.pid === worker.process?.pid && segment.process?.startedAt === worker.process?.startedAt) { running = true; continue; }
+        appendTaskEvent(db, { projectId, commandId, commandIndex: index++, actor: 'system', kind: 'attempt-ended', taskId, attemptId, data: { ...key, gap: 'end-unknown' } });
+      }
+      if (running) continue;
+      appendTaskEvent(db, { projectId, commandId, commandIndex: index++, actor: 'system', kind: 'attempt-started', taskId,
+        attemptId: randomUUID(), data: { ...key, ...worker, ...(card?.shared ? { gap: 'card-shared' } : {}) } });
+    }
+  }, async db => {
+    bound = await boundCards(db, ref);
+    const session = (await readMap(ref.projectPath, ref.workId)).sessions.find(row => row.id === ref.sessionId);
+    if (!session) return;
+    worker = {
+      agent: { provider: session.provider, model: session.model ?? null, role: session.role?.name ?? null },
+      ...(session.pid === null ? {} : { process: { pid: session.pid, startedAt: session.startedAtProcess ?? null } }),
+    };
+  });
+}
+
+/** Процесс сессии вышел (сон, смена агента, закрытие). Повтор ничего не добавляет. */
+export async function endTaskSegments(ref: SegmentRef): Promise<void> {
+  await segmentChange(ref, (db, projectId, key) => {
+    const me = sessionKey(key);
+    const commandId = randomUUID();
+    let index = 0;
+    const end = (taskId: string, attemptId: string, gap?: SegmentData['gap']): void => {
+      appendTaskEvent(db, { projectId, commandId, commandIndex: index++, actor: 'system', kind: 'attempt-ended', taskId, attemptId,
+        data: { ...key, ...(gap ? { gap } : {}) } });
+    };
+    for (const [taskId, task] of foldTasks(db, projectId)) {
+      for (const [attemptId, segment] of task.open) if (sessionKey(segment) === me) end(taskId, attemptId);
+      // Карточку взяла уже идущая сессия: начала отрезка никто не видел.
+      if (task.holder === key.session && !task.touched.has(me)) end(taskId, randomUUID(), 'start-unknown');
+    }
+  });
 }
