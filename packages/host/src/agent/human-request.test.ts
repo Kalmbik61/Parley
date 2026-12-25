@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applyCodexRecords, applyHookEvent, applyOpencodeMessages, applyQwenRecords, closeFeedTurn, emptyCodexCursor, emptyFeedState,
   emptyOpencodeCursor, emptyQwenCursor, type FeedState,
@@ -64,7 +64,7 @@ describe.each(Object.entries(VENDORS))('кто начал ход: %s', (_name, v
   /** Промпт доходит через 200 мс после отправки. */
   const arrives = (text: string): void => { time += 200; state = vendor.prompt(state, text, time); live = { activity: 'working', heldByBackground: false }; };
   const ends = (): void => { time += 200; state = vendor.end(state, time); live = { activity: 'idle', heldByBackground: false }; };
-  const human = (text: string): void => { time += 5000; requests.sending(REF, text); arrives(text); };
+  const human = (text: string): void => { time += 5000; requests.sending(REF, text)(true); arrives(text); };
   const host = (text: string): void => { time += 5000; arrives(text); };
   const current = async (): Promise<string | null> => (await requests.current(REF))?.text ?? null;
 
@@ -92,11 +92,43 @@ describe.each(Object.entries(VENDORS))('кто начал ход: %s', (_name, v
   });
 
   it('до начала хода и после отмены отправки подтверждения нет', async () => {
-    const cancel = requests.sending(REF, 'Create an agent');
+    const settle = requests.sending(REF, 'Create an agent');
+    settle(false);
     expect(await current()).toBeNull();
-    cancel();
     arrives('Create an agent');
     expect(await current()).toBeNull();
+  });
+
+  it('до исхода отправки подтверждения нет: проверка ждёт его', async () => {
+    for (const submitted of [true, false]) {
+      time += 5000;
+      const settle = requests.sending(REF, 'Create an agent');
+      arrives('Create an agent');
+      const checking = current();
+      settle(submitted);
+      expect(await checking).toBe(submitted ? 'Create an agent' : null);
+      // Отказ окончательный.
+      expect(await current()).toBe(submitted ? 'Create an agent' : null);
+      ends();
+    }
+  });
+
+  it('исход не пришёл вовремя — подтверждения нет; чужое письмо не вернёт и поздний успех', async () => {
+    vi.useFakeTimers();
+    try {
+      time += 5000;
+      const settle = requests.sending(REF, 'Create an agent');
+      arrives('Create an agent');
+      const late = current();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await late).toBeNull();
+      const checking = current();
+      requests.foreign(REF);
+      settle(true);
+      expect(await checking).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('вставка из нескольких строк подтверждается, другой текст — нет', async () => {
@@ -104,7 +136,7 @@ describe.each(Object.entries(VENDORS))('кто начал ход: %s', (_name, v
     expect(await current()).not.toBeNull();
     ends();
     time += 5000;
-    requests.sending(REF, 'Delete agent a');
+    requests.sending(REF, 'Delete agent a')(true);
     arrives('Delete agent b');
     expect(await current()).toBeNull();
   });
@@ -127,7 +159,7 @@ describe.each(Object.entries(VENDORS))('кто начал ход: %s', (_name, v
     human('And pause the schedule');
     expect(await current()).toBe('And pause the schedule');
     time += 100;
-    requests.sending(REF, 'One more thing');
+    requests.sending(REF, 'One more thing')(true);
     ends();
     arrives('One more thing');
     expect(await current()).toBeNull();
@@ -158,7 +190,7 @@ describe.each(Object.entries(VENDORS))('кто начал ход: %s', (_name, v
     expect(await current()).toBeNull();
     ends();
     time += 5000;
-    requests.sending(REF, 'Check the logs');
+    requests.sending(REF, 'Check the logs')(true);
     time += 31_000;
     arrives('Check the logs');
     expect(await current()).toBeNull();
@@ -185,7 +217,7 @@ describe('кто начал ход: сбои', () => {
 
   it('журнал не прочитан — подтверждения нет', async () => {
     const requests = createHumanRequests({ activity: idle, feed: { openTurn: async () => { throw new Error('unreadable'); } } });
-    requests.sending(REF, 'Create an agent');
+    requests.sending(REF, 'Create an agent')(true);
     expect(await requests.current(REF)).toBeNull();
   });
 
@@ -194,7 +226,7 @@ describe('кто начал ход: сбои', () => {
     let state = claude.prompt(emptyFeedState(), 'Create an agent', at);
     const requests = createHumanRequests({ activity: idle, now: () => at,
       feed: { openTurn: async () => ({ startedAt: state.turnStartedAt!, items: state.items }) } });
-    requests.sending(REF, 'Create an agent');
+    requests.sending(REF, 'Create an agent')(true);
     expect(await requests.current(REF)).not.toBeNull();
     state = claude.prompt(claude.end(state, at + 10), '<task-notification><task-id>t1</task-id><status>completed</status></task-notification>', at + 20);
     expect(await requests.current(REF)).toBeNull();

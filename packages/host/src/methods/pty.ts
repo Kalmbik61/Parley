@@ -195,12 +195,12 @@ export function createPtyHandlers(deps: PtyMethodDeps): PtyHandlers {
         }
         return deps.guestSend(params, request);
       }
-      const unsent = params.submit && request.client.role === undefined ? deps.humanRequests?.sending(params.ref, params.text) : undefined;
+      const settle = params.submit && request.client.role === undefined ? deps.humanRequests?.sending(params.ref, params.text) : undefined;
       let result: SendResult | undefined;
       try {
         result = await send(params, request.host.log);
       } finally {
-        if (result?.submitted !== true) unsent?.();
+        settle?.(result?.submitted === true);
       }
       // Метка для журнала задержек `feed.firstDelta`: ставится, только когда Enter дошёл; отказ и вставка без Enter агента не будят.
       if (result.submitted) deps.feed?.markSent(params.ref);

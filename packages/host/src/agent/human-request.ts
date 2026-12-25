@@ -16,14 +16,23 @@ const PROMPT_WAIT_MS = 30_000;
 /** Журналы вендоров округляют время начала. */
 const CLOCK_SLACK_MS = 1_000;
 const SENT_MAX = 50;
+/** Сколько ждать исхода отправки: вставка и пауза перед Enter занимают доли секунды. */
+const OUTCOME_WAIT_MS = 2_000;
 
-interface Sent { text: string; at: number; /** Агент был свободен: сообщение начинает ход, а не дополняет идущий. */ idle: boolean }
+interface Sent {
+  text: string;
+  at: number;
+  /** Агент был свободен: сообщение начинает ход, а не дополняет идущий. */
+  idle: boolean;
+  /** Ещё не известно, ушло ли сообщение: такое ничего не подтверждает. */
+  pending: Promise<void> | null;
+}
 
 export interface HumanRequest { text: string; at: string }
 
 export interface HumanRequests {
-  /** Окно отправляет сообщение: зовётся до печати. Возвращает отмену для сообщения, которое не ушло. */
-  sending(ref: SessionRef, text: string): () => void;
+  /** Окно отправляет сообщение: зовётся до печати. Вернувшейся функцией сообщают исход; до него сообщение ничего не подтверждает. */
+  sending(ref: SessionRef, text: string): (submitted: boolean) => void;
   /** В ход попало чужое: прежние отправки его больше не подтверждают. */
   foreign(ref: SessionRef): void;
   /** Последнее сообщение человека в открытом ходе; `null` — ход начал не человек или это не доказано. */
@@ -46,14 +55,27 @@ export function createHumanRequests(deps: {
   const now = deps.now ?? Date.now;
   const sent = new Map<string, Sent[]>();
 
+  /** Агент мог позвать хост раньше, чем отправка вернула исход. */
+  async function outcomes(key: string): Promise<void> {
+    const pending = (sent.get(key) ?? []).flatMap((entry) => entry.pending ?? []);
+    if (pending.length === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.all(pending), new Promise((resolve) => { timer = setTimeout(resolve, OUTCOME_WAIT_MS); })]);
+    clearTimeout(timer);
+  }
+
   return {
     sending(ref, text) {
       const key = refKey(ref);
       const live = deps.activity.get(ref)?.activity;
       const idle = live !== undefined && live.activity !== 'blocked' && (live.activity !== 'working' || live.heldByBackground);
-      const entry: Sent = { text: plain(text), at: now(), idle };
+      let settled = (): void => undefined;
+      const entry: Sent = { text: plain(text), at: now(), idle, pending: new Promise((resolve) => { settled = resolve; }) };
       sent.set(key, [...(sent.get(key) ?? []), entry].slice(-SENT_MAX));
-      return () => {
+      return (submitted) => {
+        entry.pending = null;
+        settled();
+        if (submitted) return;
         const rest = (sent.get(key) ?? []).filter((item) => item !== entry);
         if (rest.length === 0) sent.delete(key);
         else sent.set(key, rest);
@@ -65,6 +87,7 @@ export function createHumanRequests(deps: {
     },
 
     async current(ref) {
+      await outcomes(refKey(ref));
       if (!sent.has(refKey(ref))) return null;
       const turn = await deps.feed.openTurn(ref).catch(() => null);
       // Читаем после ожидания: чужое письмо могло прийти, пока перечитывался журнал.
@@ -82,6 +105,7 @@ export function createHumanRequests(deps: {
           && (!entry.idle || at <= entry.at + PROMPT_WAIT_MS));
         if (match < 0) return null;
         const entry = left.splice(match, 1)[0]!;
+        if (entry.pending !== null) return null;
         latest ??= { text: entry.text, at: new Date(entry.at).toISOString() };
         const before = items.slice(0, i).findLast((row) => row.kind === 'turn' || row.kind === 'prompt');
         if (entry.idle) {
