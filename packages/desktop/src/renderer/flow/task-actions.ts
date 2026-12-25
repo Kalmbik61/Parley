@@ -35,7 +35,7 @@ export interface TaskActions {
   /** Задача из формы New task. Отказ пробрасывается: форма сама показывает причину и бережёт черновик. */
   create(params: Omit<TaskMethodParams<'tasks.create'>, 'projectId'>): Promise<void>;
   /** Приоритет и срок выбранных задач: меняются все или ни одна. */
-  bulkPatch(ids: readonly string[], patch: Pick<TaskMethodParams<'tasks.update'>['patch'], 'priority' | 'dueDate'>): Promise<boolean>;
+  bulkPatch(ids: readonly string[], patch: Pick<NonNullable<TaskMethodParams<'tasks.bulk'>['patch']>, 'priority' | 'dueDate' | 'addLabelIds' | 'removeLabelIds'>): Promise<boolean>;
   /** Выбранные задачи в колонку. Возвращает тех, с кого человек согласился снять выбор: их переносят по одной. */
   bulkMove(ids: readonly string[], to: TaskColumn): Promise<string[]>;
   /** Факты о задаче для меню и перетаскивания. */
@@ -120,7 +120,16 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       const tasks = picked(ids);
       if (projectId === null || tasks.length === 0) return false;
       let ok = false;
-      await sendBulk({ projectId, commandId: crypto.randomUUID(), tasks: tasks.map(({ id, version }) => ({ taskId: id, version })), patch }, () => { ok = true; });
+      const commandId = crypto.randomUUID();
+      await sendBulk({ projectId, commandId, tasks: tasks.map(({ id, version }) => ({ taskId: id, version })), patch }, () => {
+        ok = true;
+        // Метки у карточек разные: вернуть их руками долго, поэтому правку меток можно отменить.
+        if (patch.addLabelIds !== undefined || patch.removeLabelIds !== undefined) {
+          toast(S.flow.bulk.relabelled, { action: { label: S.flow.undo, onClick: () => {
+            void sendBulk({ projectId, commandId: crypto.randomUUID(), moveCommandId: commandId }, () => {});
+          } } });
+        }
+      });
       return ok;
     },
     async bulkMove(ids, to) {

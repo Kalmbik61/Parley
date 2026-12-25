@@ -104,7 +104,7 @@ describe('действия с набором', () => {
     const fixture = createFlowFixtureBridge(tasks);
     const sent = vi.fn(answer);
     const bridge = { on: fixture.on.bind(fixture), call: ((method: never, params: never) =>
-      (method === 'tasks.bulk' ? sent(params) : fixture.call(method, params))) as FlowBridge['call'] };
+      (method === 'tasks.bulk' || method === 'tasks.undoBulk' ? sent(params) : fixture.call(method, params))) as FlowBridge['call'] };
     const store = createTaskStore(bridge, FLOW_PROJECT);
     await vi.waitFor(() => expect(store.getState().tasks).toHaveLength(tasks.length));
     const asked = vi.fn(ask);
@@ -130,6 +130,20 @@ describe('действия с набором', () => {
     expect(sent.mock.calls[1]![0]).toBe(sent.mock.calls[0]![0]);
   });
 
+  it('правка меток предлагает отмену тем же ключом команды, правка приоритета — нет', async () => {
+    const { actions, sent } = await bulkSetup(many.slice(0, 2), async () => ({}));
+    const ids = many.slice(0, 2).map(task => task.id);
+    vi.mocked(toast).mockClear();
+    await actions.bulkPatch(ids, { priority: 'high' });
+    expect(toast).not.toHaveBeenCalled();
+    await actions.bulkPatch(ids, { addLabelIds: ['l1'] });
+    const [message, options] = vi.mocked(toast).mock.lastCall as unknown as [string, { action: { onClick(): void } }];
+    expect(message).toBe(S.flow.bulk.relabelled);
+    options.action.onClick();
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(3));
+    expect(sent.mock.calls[2]![0]).toMatchObject({ moveCommandId: (sent.mock.calls[1]![0] as { commandId: string }).commandId });
+  });
+
   it('задача, о которой надо спросить, отменяет перенос набора и предлагает снять с неё выбор', async () => {
     const { actions, sent, asked } = await bulkSetup([many[0]!, submitted2], async () => ({}));
     expect(await actions.bulkMove([many[0]!.id, submitted2.id], 'done')).toEqual([submitted2.id]);
@@ -141,7 +155,7 @@ describe('действия с набором', () => {
     const fixture = createFlowFixtureBridge(many.slice(0, 3));
     const sent = vi.fn();
     const bridge = { on: fixture.on.bind(fixture), call: ((method: never, params: never) =>
-      (method === 'tasks.bulk' ? sent(params) : fixture.call(method, params))) as FlowBridge['call'] };
+      (method === 'tasks.bulk' || method === 'tasks.undoBulk' ? sent(params) : fixture.call(method, params))) as FlowBridge['call'] };
     const store = createTaskStore(bridge, FLOW_PROJECT);
     await settle();
     const asked = vi.fn<AskMove>(async () => null);

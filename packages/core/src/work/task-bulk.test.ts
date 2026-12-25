@@ -14,6 +14,7 @@ import {
   createTask, moveTask, moveTasks, readTaskMoveStates, submitTask, takeTask, undoTaskMove, undoTaskMoves, updateTask, updateTasks,
   type TaskBulkMove, type TaskCommand,
 } from './task-commands.js';
+import { createLabel, removeLabel, setTaskLabels } from './task-extras.js';
 import type { Task, TaskColumn } from './task-model.js';
 import { openTaskProject, readTask, readTaskList } from './task-store.js';
 
@@ -194,4 +195,79 @@ describe('отмена набора', () => {
     await expect(undoTaskMove(db, command(), by.commandId, () => false)).rejects.toMatchObject(conflict);
     expect(dump()).toEqual(before);
   });
+});
+
+describe('метки в общих действиях', () => {
+  const label = async (name: string): Promise<string> => (await createLabel(db, command(), { name, color: 'teal' })).labels.find((item) => item.name === name)!.id;
+  const labelsOf = (task: Task): string[] => (db.prepare('SELECT label_id FROM task_labels WHERE task_id = ? ORDER BY label_id').all(task.id) as { label_id: string }[]).map((row) => row.label_id);
+  const edit = (tasks: readonly Task[], patch: Parameters<typeof updateTasks>[3], by = command()) => updateTasks(db, by, tasks.map(change), patch);
+
+  it('добавляет и снимает вместе с полями одной правкой, а отмена возвращает каждой её прежние метки', async () => {
+    const [first, second] = await fill('backlog', 'A', 'B') as [Task, Task];
+    const [bug, ui, old] = [await label('Bug'), await label('UI'), await label('Old')];
+    await setTaskLabels(db, command(), change(first), [old, ui]);
+    const by = command();
+    const before = now(second).version;
+    await edit([first, second], { priority: 'high', addLabelIds: [bug], removeLabelIds: [old] }, by);
+    expect([labelsOf(first), labelsOf(second)]).toEqual([[bug, ui].sort(), [bug]]);
+    expect([now(second).priority, now(second).version]).toEqual(['high', before + 1]);
+    await undo(by.commandId);
+    expect([labelsOf(first), labelsOf(second)]).toEqual([[old, ui].sort(), []]);
+    expect([now(first).priority, now(second).priority]).toEqual(['none', 'none']);
+  });
+
+  it('карточку, где менять нечего, не трогает ни правка, ни отмена', async () => {
+    const [first, second] = await fill('backlog', 'A', 'B') as [Task, Task];
+    const bug = await label('Bug');
+    await setTaskLabels(db, command(), change(first), [bug]);
+    const version = now(first).version;
+    const by = command();
+    await edit([first, second], { addLabelIds: [bug] }, by);
+    await undo(by.commandId);
+    expect([now(first).version, labelsOf(first), labelsOf(second)]).toEqual([version, [bug], []]);
+  });
+
+  it('чужая и удалённая метка, конфликт версии у одной — не меняется ничего', async () => {
+    const [first, second] = await fill('backlog', 'A', 'B') as [Task, Task];
+    const [bug, gone] = [await label('Bug'), await label('Gone')];
+    const other = path.join(root, 'other');
+    mkdirSync(other);
+    const otherId = (await openTaskProject(db, other)).id;
+    db.prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(otherId);
+    const foreign = (await createLabel(db, command({ projectId: otherId }), { name: 'Theirs', color: 'clay' })).labels[0]!.id;
+    await removeLabel(db, command(), { labelId: gone, version: 1 });
+    const stale = { taskId: second.id, version: now(second).version - 1 };
+    const before = dump();
+    await expect(edit([first, second], { addLabelIds: [foreign] })).rejects.toMatchObject({ code: 'task-not-found' });
+    await expect(edit([first, second], { addLabelIds: [bug, gone] })).rejects.toMatchObject({ code: 'task-not-found' });
+    await expect(updateTasks(db, command(), [change(first), stale], { addLabelIds: [bug] })).rejects.toMatchObject({ code: 'task-conflict', number: second.number });
+    expect(dump()).toEqual(before);
+    expect(labelsOf(first)).toEqual([]);
+  });
+
+  it('отмена отказывает целиком, если карточку с тех пор меняли или прежнюю метку удалили', async () => {
+    const [first, second] = await fill('backlog', 'A', 'B') as [Task, Task];
+    const [bug, old] = [await label('Bug'), await label('Old')];
+    await setTaskLabels(db, command(), change(first), [old]);
+    const by = command();
+    await edit([first, second], { addLabelIds: [bug], removeLabelIds: [old] }, by);
+    await updateTask(db, command(), change(second), { title: 'Changed' });
+    await expect(undo(by.commandId)).rejects.toMatchObject(conflict);
+    const again = command();
+    await edit([first, second], { removeLabelIds: [bug] }, again);
+    await removeLabel(db, command(), { labelId: bug, version: 1 });
+    await expect(undo(again.commandId)).rejects.toMatchObject(conflict);
+    expect([labelsOf(first), labelsOf(second)]).toEqual([[], []]);
+  });
+
+  it('200 карточек одной командой и отменой', async () => {
+    const many: Task[] = [];
+    for (let index = 0; index < 200; index += 1) many.push((await createTask(db, command(), { title: `T${index}` })).task);
+    const bug = await label('Bug');
+    const by = command();
+    await edit(many, { addLabelIds: [bug] }, by);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM task_labels').get()).toEqual({ n: 200 });
+    await undo(by.commandId);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM task_labels').get()).toEqual({ n: 0 });
+  }, 30_000);
 });
