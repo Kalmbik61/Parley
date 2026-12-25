@@ -600,7 +600,8 @@ export interface TaskMoveSummary extends TaskWork {
   /** Команда агентов на карточке: открытый запуск, а у карточки в Done — ещё и принятый (Return требует его). */
   flow?: TaskFlowSummary | undefined;
   /** Команда до Start: Оркестратор читает запрос или предложение готово. */
-  proposal?: { state: 'parsing' | 'ready'; version: number } | undefined;
+  /** `asks` — разбор задал человеку вопрос и ждёт ответа. */
+  proposal?: { state: 'parsing' | 'ready'; version: number; asks?: true | undefined } | undefined;
 }
 
 export interface TaskFlowSummary {
@@ -650,8 +651,8 @@ export function readTaskMoveStates(db: DatabaseSync, projectId: string): Map<str
       return known;
     };
     for (const [taskId, flow] of flowSummaries(db, projectId)) summary(taskId).flow = flow;
-    for (const row of sql(db, "SELECT task_id, state, version FROM flow_proposals WHERE project_id = ? AND state IN ('parsing', 'ready')").all(projectId)) {
-      summary(String(row['task_id'])).proposal = { state: row['state'] as 'parsing' | 'ready', version: Number(row['version']) };
+    for (const row of sql(db, "SELECT task_id, state, version, reason FROM flow_proposals WHERE project_id = ? AND state IN ('parsing', 'ready')").all(projectId)) {
+      summary(String(row['task_id'])).proposal = { state: row['state'] as 'parsing' | 'ready', version: Number(row['version']), ...(row['reason'] === 'question' ? { asks: true as const } : {}) };
     }
     return states;
   });

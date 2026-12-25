@@ -50,6 +50,16 @@ describe('TaskTeam', () => {
     await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.stopProcess', { projectId: task.projectId, taskId: task.id, attemptId: 'attempt-9' }));
   });
 
+  it('вопрос на разборе: текст и варианты видны, ответ уходит по номеру вопроса', async () => {
+    const call = show(view({
+      proposal: { ...proposal, state: 'parsing', content: null, reason: 'question', action: 'answer', attempt: { id: 'attempt-9' } as never },
+      questions: [{ id: 'q-1', attemptId: 'attempt-9', text: 'Which file?', options: ['a.md'], state: 'open', answer: null }],
+    }));
+    expect(await screen.findByText('Which file?')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'a.md' }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.answer', expect.objectContaining({ questionId: 'q-1', answer: 'a.md' })));
+  });
+
   it('сдвинутая ветка: приёмка спрашивает и повторяется только с согласия и с новым коммитом', async () => {
     const accepts: Record<string, unknown>[] = [];
     show(view({ run }), async (method, params) => {

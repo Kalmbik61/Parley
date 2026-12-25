@@ -731,6 +731,7 @@ const en = {
       },
       needsText: 'Write what needs to be done.', needsAgent: 'Pick an agent.', tooManyFiles: (max: number): string => `No more than ${max} files.`, create: 'Create', createAndStart: 'Create and start', reopen: 'Open the form', notFile: 'Only files can be attached.', engineNotReady: 'A team is not available yet: the team engine is not ready.', doneWhen: 'It is done when:',
       failed: 'The task could not be created. Your text is kept; try again.',
+      teamRefused: (number: string, reason: string): string => `${number} is on the board, but the team did not take it: ${reason}`, askTeamAgain: 'Ask the team again',
     },
     proposal: {
       title: 'How the team understood it', idle: 'nothing runs yet', conflict: 'This proposal was changed in another window. Check it before you start.',
@@ -1907,6 +1908,7 @@ const ru = {
       notFile: 'Приложить можно только файлы.', engineNotReady: 'Команда пока недоступна: движок команды не готов.', doneWhen: 'Готово, когда:',
       needsText: 'Напишите, что нужно сделать.', needsAgent: 'Выберите агента.', tooManyFiles: (max: number): string => `Не больше ${max} файлов.`, create: 'Создать', createAndStart: 'Создать и начать', reopen: 'Открыть форму',
       failed: 'Не удалось создать задачу. Текст сохранён, попробуйте ещё раз.',
+      teamRefused: (number: string, reason: string): string => `${number} уже на доске, но команда её не взяла: ${reason}`, askTeamAgain: 'Ещё раз отдать команде',
     },
     proposal: {
       title: 'Как команда поняла задачу', idle: 'пока ничего не запущено', conflict: 'Это предложение изменили в другом окне. Проверьте его перед запуском.',
