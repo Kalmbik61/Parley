@@ -102,7 +102,7 @@ export function createTaskTransitions({ gate, log, onStep }: {
     for (const { number, fields: lost } of plan.losses) for (const field of lost) fields.set(field, [...fields.get(field) ?? [], number]);
     const pending = workDb().prepare("SELECT COUNT(*) AS n FROM task_suggestions WHERE project_id = ? AND status = 'pending'").get(project.id)!;
     return { ...prepared(plan.exportId, blockers, readTaskList(workDb(), project.id).tasks, [...fields].map(([field, numbers]) => [{ code: 'field-lost', field }, numbers])),
-      suggestions: Number(pending['n']), files: plan.changed };
+      suggestions: Number(pending['n']), files: plan.changed, ...(blockers.length > 0 ? {} : { copies: plan.copies }) };
   }
 
   /** Заканчивает или отменяет оборванный перевод; причина остановки остаётся для окна. */
