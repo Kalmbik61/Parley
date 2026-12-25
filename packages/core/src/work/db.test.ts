@@ -75,7 +75,7 @@ describe('workDb', () => {
 
   it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(42);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(43);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -1241,7 +1241,7 @@ describe('флоу (шаг 36)', () => {
     const before = { runs: rows('task_runs'), outbox: rows('task_outbox'), tasks: rows('tasks') };
     runMigrations(db);
 
-    const empty = { route: null, wait_reason: null, wait_json: null, queue_seq: null, head_sha: null, branch: null, branch_sha: null, stages_json: null, previous_run_id: null };
+    const empty = { route: null, wait_reason: null, wait_json: null, queue_seq: null, head_sha: null, branch: null, branch_sha: null, stages_json: null, previous_run_id: null, waiting_since: null };
     expect(rows('task_runs')).toEqual(before.runs.map((row) => ({ ...row, ...empty })));
     expect(rows('task_outbox')).toEqual(before.outbox.map((row) => ({ ...row, receipt_json: null })));
     expect(rows('tasks')).toEqual(before.tasks);

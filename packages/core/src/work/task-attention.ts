@@ -5,6 +5,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import type { DispatchText } from './board-dispatch.js';
+import { readFlowProposal, readFlowRun, type FlowWait } from './flow-store.js';
 import { sql } from './sql-statements.js';
 import { readTransaction } from './store.js';
 import { readTaskMoveStates, requireHuman, runTaskCommand, type TaskCommand } from './task-commands.js';
@@ -42,11 +43,57 @@ export interface AttentionResult { projectId: string; seq: number; items: Attent
 
 type Cause = Pick<AttentionItem, 'cause' | 'kind'> & Partial<Pick<AttentionItem, 'at' | 'reason' | 'text' | 'textKey' | 'options' | 'owner'>>;
 
+/** Что сказать об ожидании своими словами движка; остальное окно называет по коду причины. */
+function waitText(wait: FlowWait | undefined): string | null {
+  switch (wait?.reason) {
+    case 'setup': return wait.detail || null;
+    case 'not-submitted': return wait.lastReply;
+    case 'criterion': return wait.failures.at(-1)?.actual ?? null;
+    default: return null;
+  }
+}
+
 /**
- * Источники команды: вопросы, ожидания и предложения (`task_questions`, `flow_proposals`). Пока движок не подключён (8.1в),
- * причин от него нет.
+ * Источники команды: открытые вопросы, ожидания и паузы запуска, предложение и застрявший разбор. Ключи начинаются с `team:`
+ * или `question:`: их причины хост не переводит как записи диспетчера.
  */
-const teamCauses = (): Map<string, Cause[]> => new Map();
+function teamCauses(db: DatabaseSync, projectId: string): Map<string, Cause[]> {
+  const found = new Map<string, Cause[]>();
+  const add = (taskId: unknown, cause: Cause): void => {
+    const list = found.get(String(taskId));
+    if (list) list.push(cause);
+    else found.set(String(taskId), [cause]);
+  };
+  for (const row of sql(db, "SELECT id, task_id, text, options_json, created_at FROM task_questions WHERE project_id = ? AND state = 'open' ORDER BY created_at, rowid").all(projectId)) {
+    add(row['task_id'], {
+      cause: `question:${String(row['id'])}`, kind: 'question', at: String(row['created_at']), text: String(row['text']),
+      options: row['options_json'] === null ? [] : JSON.parse(String(row['options_json'])) as string[],
+    });
+  }
+  // Ждущий и вставший запуск. Вопрос — отдельная строка выше, поэтому остановкой становится первая причина не вопрос.
+  const runs = sql(db, `SELECT id FROM task_runs WHERE project_id = ? AND kind = 'flow' AND released_at IS NULL AND state IN ('waiting', 'paused')`).all(projectId);
+  for (const { id } of runs) {
+    const run = readFlowRun(db, String(id))!;
+    const wait = run.waits.find((one) => one.reason !== 'question');
+    const reason = run.state === 'paused' ? run.waitReason : wait?.reason;
+    if (!reason) continue;
+    const since = sql(db, 'SELECT waiting_since FROM task_runs WHERE id = ?').get(run.id)?.['waiting_since'] as string | null;
+    add(run.taskId, { cause: `team:${run.id}:${reason}:${since ?? ''}`, kind: 'stop', at: since, reason, text: waitText(wait) });
+  }
+  // Предложение и разбор — только пока карточка не начата.
+  const proposals = sql(db, `SELECT p.task_id FROM flow_proposals p JOIN tasks t ON t.id = p.task_id AND t.project_id = p.project_id
+    WHERE p.project_id = ? AND p.state <> 'dismissed' AND t.board_column = 'backlog'
+      AND NOT EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id = p.task_id AND r.released_at IS NULL)`).all(projectId);
+  for (const { task_id: taskId } of proposals) {
+    const proposal = readFlowProposal(db, String(taskId))!;
+    if (proposal.state === 'ready') {
+      add(taskId, { cause: `team:proposal:${proposal.version}`, kind: 'proposal', at: proposal.updatedAt, text: proposal.content!.title });
+    } else if (proposal.state === 'failed' || (proposal.reason !== null && proposal.reason !== 'question')) {
+      add(taskId, { cause: `team:parse:${proposal.attemptId}:${proposal.reason}:${proposal.updatedAt}`, kind: 'stop', at: proposal.updatedAt, reason: proposal.reason });
+    }
+  }
+  return found;
+}
 
 function dispatchText(json: string | null): DispatchText | null {
   if (json === null) return null;
@@ -82,7 +129,7 @@ function causesOf(db: DatabaseSync, projectId: string, now: string): { task: Tas
   const states = readTaskMoveStates(db, projectId);
   const submitted = readSubmittedAt(db, projectId);
   const stops = stopCauses(db, projectId);
-  const team = teamCauses();
+  const team = teamCauses(db, projectId);
   return readTaskList(db, projectId).tasks.filter((task) => task.archivedAt === null && task.column !== 'done').map((task) => {
     const state = states.get(task.id);
     const at = submitted.get(task.id) ?? null;

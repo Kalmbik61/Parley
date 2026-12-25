@@ -1032,6 +1032,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   { version: 41, up: (db) => db.exec(SCHEMA_TASK_ATTENTION) },
   // 42: расход по агентам (этап 8, задача 8.4б).
   { version: 42, up: (db) => db.exec(SCHEMA_TASK_USAGE) },
+  // 43: с какого момента запуск команды ждёт человека (этап 8, задача 8.1в): новая остановка не прячется за старой отсрочкой.
+  { version: 43, up: (db) => addColumns(db, [['task_runs', 'waiting_since', 'TEXT']]) },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

@@ -112,7 +112,7 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
   };
   /** Причину остановки переводит хост; ключ каталога наружу не уходит. */
   const needs = ({ projectId, seq, items }: AttentionResult, request: RequestInfo | undefined): TaskMethodResults['tasks.needs'] => ({ projectId, seq,
-    items: items.map(({ textKey, ...item }) => (item.kind !== 'stop' ? item : { ...item,
+    items: items.map(({ textKey, ...item }) => (!item.cause.startsWith('stop:') ? item : { ...item,
       text: detailFor({ detail: item.text ?? '', detailText: textKey, reason: item.reason as DispatchReason | null }, request && requestLocale(request)) || null })) });
   const watch = (request: RequestInfo | undefined): { service: TasksService; request: RequestInfo } => {
     if (!service || !request) throw new HostError('internal', hostText('backlogWatchUnavailable'), { code: 'backlog-watch-unavailable' });
