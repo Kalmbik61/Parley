@@ -125,16 +125,18 @@ export function readTaskByNumber(db: DatabaseSync, projectId: string, number: st
 export interface TaskRun {
   id: string;
   taskId: string;
-  kind: 'session' | 'room';
+  /** `flow` — карточку ведёт команда: владельца-сессии у неё нет, а отдать карточку может только сам флоу. */
+  kind: 'session' | 'room' | 'flow';
   /** Кто назначил. */
   initiator: string;
   /** Папка работы исполнителя: у связанной копии она отличается от папки проекта карточки. */
   workProjectPath: string | null;
-  /** `w-NN/s-NN` или `w-NN/r-NN`; null — в очереди, сессии ещё нет. */
+  /** `w-NN/s-NN` или `w-NN/r-NN`; null — в очереди, сессии ещё нет, или карточку ведёт флоу. */
   owner: string | null;
   round: number;
   generation: number;
-  state: 'queued' | 'working';
+  /** `waiting`, `paused`, `stopping` и `review` бывают только у флоу. */
+  state: 'queued' | 'working' | 'waiting' | 'paused' | 'stopping' | 'review';
   createdAt: string;
   releasedAt: string | null;
 }
