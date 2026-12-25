@@ -1215,3 +1215,5 @@ export { appendTaskEvent, bindTaskNumber, ensureTaskProject, taskProjectPath } f
 export type { TaskEventInput, TaskEventKind } from './work/task-events.js';
 export { TASK_PRIORITIES, newTask } from './work/task-model.js';
 export type { NewTaskInput, Task, TaskCloseKind, TaskColumn, TaskPriority } from './work/task-model.js';
+export { TASK_POSITION_GAP, decideTaskMove, placeTask } from './work/task-move.js';
+export type { TaskMoveDecision, TaskMoveOffer, TaskMoveRequirement, TaskMoveState, TaskPlacement, TaskSlot } from './work/task-move.js';

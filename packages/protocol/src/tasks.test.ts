@@ -39,10 +39,10 @@ describe('tasks wire boundary', () => {
 
   it('rejects a self neighbour, a duplicated neighbour and a transfer into the same project', () => {
     const move = { ...change, toColumn: 'review', orderVersion: 0 };
-    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, beforeTaskId: 't-2', afterTaskId: 't-3' }).success).toBe(true);
-    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, beforeTaskId: 't-1' }).success).toBe(false);
-    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, afterTaskId: 't-1' }).success).toBe(false);
-    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, beforeTaskId: 't-2', afterTaskId: 't-2' }).success).toBe(false);
+    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, previousTaskId: 't-2', nextTaskId: 't-3' }).success).toBe(true);
+    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, previousTaskId: 't-1' }).success).toBe(false);
+    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, nextTaskId: 't-1' }).success).toBe(false);
+    expect(taskMethodSchemas['tasks.move'].safeParse({ ...move, previousTaskId: 't-2', nextTaskId: 't-2' }).success).toBe(false);
     expect(taskMethodSchemas['tasks.transfer'].safeParse({ ...change, toProjectId: 'p-1' }).success).toBe(false);
   });
 

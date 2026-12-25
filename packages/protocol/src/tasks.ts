@@ -74,11 +74,11 @@ export const taskMethodSchemas = {
     ...change, patch: z.strictObject({ title: title.optional(), ...editable }).refine(value => Object.keys(value).length !== 0),
   }),
   'tasks.remove': z.strictObject(change),
-  /** Соседи задают место в колонке `toColumn`; для пустой колонки их нет. */
+  /** Соседи задают место в колонке `toColumn`: `previousTaskId` — выше, `nextTaskId` — ниже; у пустой колонки их нет. */
   'tasks.move': z.strictObject({
-    ...change, toColumn: backlogState, beforeTaskId: id.optional(), afterTaskId: id.optional(), orderVersion: seq,
-  }).refine(value => value.beforeTaskId !== value.taskId && value.afterTaskId !== value.taskId
-    && (value.beforeTaskId === undefined || value.beforeTaskId !== value.afterTaskId)),
+    ...change, toColumn: backlogState, previousTaskId: id.optional(), nextTaskId: id.optional(), orderVersion: seq,
+  }).refine(value => value.previousTaskId !== value.taskId && value.nextTaskId !== value.taskId
+    && (value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId)),
   'tasks.transfer': z.strictObject({ ...change, toProjectId: id }).refine(value => value.toProjectId !== value.projectId),
 };
 export type TaskMethodName = keyof typeof taskMethodSchemas;
