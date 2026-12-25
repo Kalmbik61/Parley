@@ -215,7 +215,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
       )}
       {task.column === 'review' && (
         <>
-          {task.submittedAt && <CardReviewResult bridge={board} card={card} entries={entries} rows={dispatchRows ?? []} onClose={close} />}
+          {!byHand && task.submittedAt && <CardReviewResult bridge={board} card={card} entries={entries} rows={dispatchRows ?? []} onClose={close} />}
           {note === null ? (
             <div className="flex flex-wrap gap-1.5">
               {actions.onAccept !== undefined && !run.capturing && <Button type="button" size="sm" onClick={() => actions.onAccept?.(task)}>{S.board.accept}</Button>}

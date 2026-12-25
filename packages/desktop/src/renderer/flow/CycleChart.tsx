@@ -67,12 +67,12 @@ export function CycleChart({ startDate, endDate, total, points, lastLabel }: {
         {[0, top / 2, top].map(value => (
           <g key={value}><path d={`M${LEFT} ${y(value)}H${W}`} className="stroke-border" fill="none" /><text x={LEFT - 8} y={y(value) + 4} textAnchor="end" className="fill-muted-foreground text-[11px]">{value}</text></g>
         ))}
-        <path d={pace} className="stroke-foreground" strokeWidth="1.5" strokeDasharray="6 4" fill="none" />
-        <path d={line(item => item.scope)} className="stroke-muted-foreground" strokeWidth="2" strokeLinejoin="round" fill="none" />
-        <path d={line(item => item.done)} className="stroke-primary" strokeWidth="2" strokeLinejoin="round" fill="none" />
+        <path d={pace} className="stroke-foreground [stroke-width:1.5]" strokeDasharray="6 4" fill="none" />
+        <path d={line(item => item.scope)} className="stroke-muted-foreground [stroke-width:2]" strokeLinejoin="round" fill="none" />
+        <path d={line(item => item.done)} className="stroke-primary [stroke-width:2]" strokeLinejoin="round" fill="none" />
         {hover !== null && <path d={`M${x(index[hover]!)} 10V${H - BOTTOM}`} className="stroke-muted-foreground" strokeDasharray="2 3" fill="none" />}
-        <circle cx={x(index[read]!)} cy={y(point.scope)} r="4" className="fill-muted-foreground stroke-card" strokeWidth="2" />
-        <circle cx={x(index[read]!)} cy={y(point.done)} r="4" className="fill-primary stroke-card" strokeWidth="2" />
+        <circle cx={x(index[read]!)} cy={y(point.scope)} r="4" className="fill-muted-foreground stroke-card [stroke-width:2]" />
+        <circle cx={x(index[read]!)} cy={y(point.done)} r="4" className="fill-primary stroke-card [stroke-width:2]" />
         {Array.from({ length: slots + 1 }, (_, i) => i).filter(i => i === slots || (i % every === 0 && slots - i >= every)).map(i => (
           <text key={i} x={x(i)} y={H - 6} textAnchor="middle" className="fill-muted-foreground text-[11px]">{i === slots ? C.end : shortDay(addDays(startDate, i))}</text>
         ))}

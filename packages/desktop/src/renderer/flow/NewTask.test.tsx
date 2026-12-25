@@ -107,7 +107,7 @@ describe('форма', () => {
     useNewTaskDrafts.setState({ who: 'team' });
     show({ teamUnavailable: 'the folder is not a git repository' });
     expect(who('team').disabled).toBe(true);
-    expect(document.querySelector('[data-team-reason]')?.textContent).toBe(N.teamUnavailable('the folder is not a git repository'));
+    expect(document.querySelector('[data-team-reason]')?.textContent).toBe('the folder is not a git repository');
     expect(who('none').getAttribute('aria-checked')).toBe('true');
   });
 

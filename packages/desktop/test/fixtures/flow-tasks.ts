@@ -46,9 +46,9 @@ const STATES: readonly ((task: FlowTask) => { task: FlowTask; rows: DispatchView
   task => ({ task: { ...task, column: 'in-progress', taken: 'w-01/s-02' }, rows: [] }),
   task => ({ task: { ...task, column: 'in-progress', taken: 'w-01/r-01' }, rows: [makeDispatch(task, { state: 'needs-you', reason: 'silent', runRef: 'w-01/r-01' })] }),
   task => ({ task: { ...task, column: 'in-progress' }, rows: [makeDispatch(task, { state: 'failed', reason: 'return-failed' })] }),
-  task => ({ task: { ...task, column: 'review', taken: 'w-01/s-01', submittedAt: AT }, rows: [] }),
-  task => ({ task: { ...task, column: 'review', taken: 'w-01/s-01', submittedAt: AT }, rows: [makeDispatch(task, { state: 'capturing', agent: { ...WORKING, mode: 'own' } })] }),
-  task => ({ task: { ...task, column: 'review', taken: 'w-01/s-01', submittedAt: AT }, rows: [makeDispatch(task, { trigger: 'rule:review', state: 'failed', reason: 'start-failed', detail: 'Reviewer did not start' })] }),
+  task => ({ task: { ...task, column: 'review', taken: 'w-01/s-01', submittedAt: AT, execution: { ...task.execution, submitted: true } }, rows: [] }),
+  task => ({ task: { ...task, column: 'review', taken: 'w-01/s-01', submittedAt: AT, execution: { ...task.execution, submitted: true } }, rows: [makeDispatch(task, { state: 'capturing', agent: { ...WORKING, mode: 'own' } })] }),
+  task => ({ task: { ...task, column: 'review', taken: 'w-01/s-01', submittedAt: AT, execution: { ...task.execution, submitted: true } }, rows: [makeDispatch(task, { trigger: 'rule:review', state: 'failed', reason: 'start-failed', detail: 'Reviewer did not start' })] }),
   task => ({ task: { ...task, column: 'done', closed: { at: '2026-12-22T10:00:00.000Z', kind: 'accepted' } }, rows: [] }),
   task => ({ task: { ...task, column: 'done', closed: { at: '2026-12-22T10:00:00.000Z', kind: 'manual' } }, rows: [makeDispatch(task, { state: 'done', agent: { ...WORKING, mode: 'own' }, branch: 'agent/fixture-1', filesChanged: 3 })] }),
 ];

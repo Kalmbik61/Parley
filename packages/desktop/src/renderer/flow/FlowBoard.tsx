@@ -126,11 +126,13 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
       const at = column.findIndex(row => row.id === task.id);
       const near = [task, column[at + 1], column[at - 1]].flatMap(row => (row === undefined ? [] : [row.number]));
       void Promise.resolve(result).finally(() => setTimeout(() => {
-        if (document.activeElement !== null && document.activeElement !== document.body) return;
+        const active = document.activeElement as HTMLElement | null;
+        // Соседнюю карточку мог сфокусировать сам список, когда перенесённая из него ушла: это не выбор человека.
+        if (active !== null && active !== document.body && !(active.tagName === 'ARTICLE' && near.includes(active.dataset['task'] ?? ''))) return;
         for (const number of near) {
           const card = document.querySelector<HTMLElement>(`[data-task="${number}"], [data-task-row="${number}"]`);
           if (card === null) continue;
-          (card.querySelector<HTMLElement>('button:not([aria-label])') ?? card).focus();
+          (card.tagName === 'ARTICLE' ? card : card.querySelector<HTMLElement>('button:not([aria-label])') ?? card).focus();
           return;
         }
       }, FOCUS_BACK_MS));
@@ -177,7 +179,7 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
   useEffect(() => {
     if (refocus === null) return;
     const card = document.querySelector<HTMLElement>(`[data-task="${refocus.number}"]`);
-    (card?.querySelector<HTMLElement>('button') ?? card)?.focus();
+    card?.focus();
     const column = FLOW_COLUMNS.find(name => latest.current[name].some(task => task.id === refocus.id));
     if (column !== undefined) {
       const rows = latest.current[column];

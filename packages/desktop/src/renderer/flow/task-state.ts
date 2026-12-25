@@ -12,7 +12,7 @@ export const agentIsOwner = (task: FlowTask, { agent, dispatch }: Run): boolean 
 
 /** Задачу в Review никто не сдавал и никто не держит: её туда поставил человек. */
 export const movedByHand = (task: FlowTask): boolean =>
-  task.column === 'review' && !task.submittedAt && !task.execution.submitted && task.execution.owner === null && task.taken === undefined;
+  task.column === 'review' && !task.execution.submitted && task.execution.owner === null;
 
 /**
  * `text` — строка о ходе работы (пустая — нечего сказать), `running` — есть что останавливать. Сданная задача ждёт
@@ -23,7 +23,7 @@ export function taskState(task: FlowTask, run: Run): { text: string; running: bo
     const live = run.alive !== null;
     return { text: live ? '' : run.line, running: false };
   }
-  if (task.column === 'review' && run.alive?.trigger !== 'rule:review' && (task.submittedAt || task.execution.submitted)) {
+  if (task.column === 'review' && run.alive?.trigger !== 'rule:review' && task.execution.submitted) {
     return { text: S.flow.handedIn, running: false };
   }
   if (movedByHand(task)) return { text: S.flow.movedByHand, running: run.alive !== null };

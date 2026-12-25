@@ -131,7 +131,7 @@ describe('TaskCard', () => {
   });
 
   it('сбор изменений у own — без кнопок приёмки; после него только Accept', () => {
-    const task = makeTask(1, { column: 'review', taken: 'w-01/s-01' });
+    const task = makeTask(1, { column: 'review', taken: 'w-01/s-01', execution: { ...makeTask(1).execution, submitted: true } });
     show(task, [run(task, { state: 'capturing', agent: own })]);
     expect(button('accept')).toBeNull();
     expect(button('return')).toBeNull();
@@ -213,7 +213,7 @@ describe('TaskCard', () => {
   });
 
   it('сданная задача ждёт человека, даже пока запуск ещё числится идущим; в Done слова о работе нет', () => {
-    const task = makeTask(1, { column: 'review', taken: 'w-01/s-01', submittedAt: '2026-12-26T09:00:00.000Z' });
+    const task = makeTask(1, { column: 'review', taken: 'w-01/s-01', submittedAt: '2026-12-26T09:00:00.000Z', execution: { ...makeTask(1).execution, submitted: true } });
     show(task, [run(task, { agent: { stem: 'developer', name: 'Developer', color: 'slate', mode: 'session' } })]);
     expect(document.querySelector('[data-task-run]')!.textContent).toBe(S.flow.handedIn);
     cleanup();
@@ -232,7 +232,9 @@ describe('TaskCard', () => {
     const refused = run(task, { state: 'needs-you', reason: 'vendor-error', detail: 'API Error 529\nOverloaded' });
     show(task, [refused]);
     expect(text()).toContain(S.flow.vendorError);
-    expect(document.querySelector('[data-task-run="vendor-error"] details p')!.textContent).toBe('API Error 529\nOverloaded');
+    // Первая строка — в заголовке раскрытия, ниже только остальное: дважды она не показывается.
+    expect(document.querySelector('[data-task-run="vendor-error"] details summary')!.textContent).toBe('API Error 529');
+    expect(document.querySelector('[data-task-run="vendor-error"] details p')!.textContent).toBe('Overloaded');
     fireEvent.click(button('dispatch-try-again')!);
     expect(bridge.call).toHaveBeenCalledWith('board.dispatch.retry', { rowId: refused.id });
   });

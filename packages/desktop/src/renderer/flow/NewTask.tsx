@@ -315,7 +315,7 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
                 </button>
               ))}
             </div>
-            {teamUnavailable !== undefined && <p className="m-0 text-xs text-muted-foreground" data-team-reason>{N.teamUnavailable(teamUnavailable)}</p>}
+            {teamUnavailable !== undefined && <p className="m-0 text-xs text-muted-foreground" data-team-reason>{teamUnavailable}</p>}
           </div>
 
           {who === 'agent' && (agents.length > 0

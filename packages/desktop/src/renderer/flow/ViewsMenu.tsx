@@ -7,7 +7,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '../ui/dropdown-menu.js';
 import { Input } from '../ui/input.js';
-import type { SavedView, ViewSettings, ViewsControl } from './views.js';
+import { fromSettings, viewSettings, type SavedView, type ViewSettings, type ViewsControl } from './views.js';
 
 export function ViewsMenu({ control, current, selected, onSelect }: {
   control: ViewsControl; current: ViewSettings; selected: string | null; onSelect(view: SavedView | { id: string }): void;
@@ -16,6 +16,9 @@ export function ViewsMenu({ control, current, selected, onSelect }: {
   const [asking, setAsking] = useState<'new' | 'rename' | 'delete' | null>(null);
   const [name, setName] = useState('');
   const view = control.views.find(row => row.id === selected);
+  // Фильтр или раскладку поменяли после выбора вида: имя без пометки выдавало бы доску за этот вид.
+  const applied = view === undefined ? undefined : fromSettings(view.settings);
+  const changed = applied !== undefined && JSON.stringify(viewSettings(applied.display, applied.filters)) !== JSON.stringify(current);
   const ask = (kind: 'new' | 'rename' | 'delete'): void => { setName(kind === 'rename' ? view?.name ?? '' : ''); setAsking(kind); };
   const confirm = async (): Promise<void> => {
     const kind = asking;
@@ -31,7 +34,7 @@ export function ViewsMenu({ control, current, selected, onSelect }: {
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" size="sm" variant="secondary" data-views="" className="max-w-56"><span className="truncate">{view?.name ?? words.title}</span></Button>
+          <Button type="button" size="sm" variant="secondary" data-views="" className="max-w-56"><span className="truncate">{view === undefined ? words.title : changed ? words.changed(view.name) : view.name}</span></Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="max-h-80 max-w-72 overflow-y-auto">
           {control.views.length > 0 && (
