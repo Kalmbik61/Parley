@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FLOW_TASKS_FEATURE, METHODS, taskGetResult, taskHistoryResult, taskListResult } from '@parley/protocol';
 import type { TaskMethodResults } from '@parley/protocol';
-import { addBacklogItem, addSession, closeWorkDb, createWork, openTaskProject, sharedProjectPaths, suggestBacklog, updateMap, workDb } from '@parley/core';
+import { addBacklogItem, addSession, closeWorkDb, createWork, moveTask, openTaskProject, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, updateMap, workDb } from '@parley/core';
 import { connectRaw, hello, waitConnected } from '../../test/helpers.js';
 import type { RawMessage, TestClient } from '../../test/helpers.js';
 import { createBacklogService } from '../backlog/backlog-service.js';
@@ -24,6 +24,10 @@ let project: string;
 let server: Server;
 let services: { tasks: TasksService; backlog: BacklogService };
 const cardChanged = vi.fn();
+/** Диспетчер без запусков: сам переход настоящий, остановка и правила колонок проверены в его тестах. */
+const dispatcher: NonNullable<Parameters<typeof createTaskHandlers>[1]> = { cardChanged,
+  moveTask: ({ projectId, commandId, generation, taskId, version, ...move }) =>
+    moveTask(workDb(), { projectId, commandId, generation, actor: 'human' }, { taskId, version }, move, { rule: false }) };
 const clients: TestClient[] = [];
 
 beforeEach(async () => {
@@ -36,7 +40,7 @@ beforeEach(async () => {
   const handle = createHostContext({ version: 'fixture', paths: hostPaths(root), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never,
     onIdleChange: vi.fn(), registerShutdownHook: vi.fn(), requestShutdown: async () => {} });
   server = createHostServer({ context: handle.context, token: 'token', helloTimeoutMs: 1000, notificationHandlers: {},
-    methodHandlers: { ...createBacklogHandlers(services.backlog), ...createTaskHandlers(services.tasks, { cardChanged }) } as Record<string, AnyHandler>,
+    methodHandlers: { ...createBacklogHandlers(services.backlog), ...createTaskHandlers(services.tasks, dispatcher) } as Record<string, AnyHandler>,
     registerClient: handle.addClient, unregisterClient: (client) => { handle.removeClient(client); services.tasks.removeClient(client.id); services.backlog.removeClient(client.id); } });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(`${root}/s`, resolve); });
 });
@@ -132,6 +136,33 @@ describe('методы', () => {
     expect((await call('tasks.history', { projectId: id, after: 1 })).events[0]).toMatchObject({ seq: 2 });
   });
 
+  it('перенос: карточка отдаёт, из чего считаются последствия; неподтверждённые и устаревшие отклонены, повтор ключа — прежний ответ', async () => {
+    const { call, send } = await window();
+    const id = await stored();
+    const { work } = await createWork(project, { title: 'Work' });
+    await updateMap(project, work.id, (map) => { addSession(map, { provider: 'claude', label: 'Agent', task: '' }); });
+    const { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+    expect(task.execution).toEqual({ owner: null, submitted: false, unaccepted: false, analysis: false });
+    await takeTask(workDb(), { ...command(id), actor: 'human', generation: 1 }, task.id, { projectPath: project, workId: work.id, sessionId: 's-01' });
+    const list = taskListResult.parse(await call('tasks.list', { projectPath: project }));
+    const card = list.tasks[0]!;
+    expect(card).toMatchObject({ column: 'in-progress', execution: { owner: { ref: `${work.id}/s-01`, exclusive: false }, submitted: false, unaccepted: true, analysis: false } });
+    expect((await call('tasks.get', { projectId: id, taskId: task.id })).task).toEqual(card);
+    const move = { projectId: id, taskId: task.id, version: card.version, toColumn: 'backlog', orderVersion: list.orderVersions.backlog };
+    const refused = { code: 'conflict', data: { code: 'task-conflict' } };
+    // Снять исполнителя без подтверждения нельзя; лишнее подтверждение — тоже расхождение.
+    const requires = ['confirm', 'withdraw'];
+    for (const extra of [{}, { requires: ['confirm'] }, { requires: ['confirm', 'stop-run'] }, { requires, version: 1 }, { requires, orderVersion: move.orderVersion + 1 }]) {
+      expect((await send('tasks.move', { ...move, ...command(id), ...extra })).error, JSON.stringify(extra)).toMatchObject(refused);
+    }
+    expect((await call('tasks.get', { projectId: id, taskId: task.id })).task).toEqual(card);
+    const confirmed = { ...move, ...command(id), requires };
+    const moved = await call('tasks.move', confirmed);
+    expect(taskGetResult.parse(moved).task).toMatchObject({ column: 'backlog', execution: { owner: null } });
+    expect(await call('tasks.move', confirmed)).toEqual(moved);
+    expect(readTaskByNumber(workDb(), id, 'b-001')!.version).toBe(moved.task.version);
+  });
+
   it('страницы списка читаются на одной позиции журнала; изменение между ними требует нового чтения', async () => {
     const { call, send } = await window();
     const id = await stored();
@@ -173,14 +204,14 @@ it('ни один записывающий метод задач не прохо
   const change = { projectId: id, taskId: task.id, version: 1 };
   const params: Record<string, object> = {
     'tasks.create': { projectId: id, title: 'Late' }, 'tasks.update': { ...change, patch: { title: 'Late' } }, 'tasks.remove': change,
-    'tasks.transfer': { ...change, toProjectId: otherId },
+    'tasks.transfer': { ...change, toProjectId: otherId }, 'tasks.move': { ...change, toColumn: 'done', orderVersion: 0 },
   };
   const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe'];
   const writers = Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !reads.includes(name));
   // Появился новый пишущий метод — здесь нужен его ввод.
   expect(writers.sort()).toEqual(Object.keys(params).sort());
   const old = await window([]);
-  const handlers = createTaskHandlers(services.tasks) as unknown as Record<string, (params: object, request?: unknown) => Promise<unknown>>;
+  const handlers = createTaskHandlers(services.tasks, dispatcher) as unknown as Record<string, (params: object, request?: unknown) => Promise<unknown>>;
   const denied = { code: 'bad_request', data: { code: 'task-forbidden' } };
   for (const name of writers) {
     const input = { ...params[name], commandId: `denied-${name}` };

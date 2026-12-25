@@ -5,7 +5,15 @@
 import { SharedStateError, dbTaskProject, sharedProjectPaths, workDb } from '@parley/core';
 import type { TaskProject } from '@parley/core';
 import { FLOW_TASKS_FEATURE } from '@parley/protocol';
+import type { MethodName } from '@parley/protocol';
 import type { RequestInfo } from '../context.js';
+
+/** Методы карточек, которые ничего не меняют. Новый метод, пока его здесь нет, считается пишущим. */
+export const CARD_READS: ReadonlySet<string> = new Set<MethodName>([
+  'tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe',
+  'board.dispatch.list', 'board.dispatch.resultDiff',
+  'backlog.get', 'backlog.subscribe', 'backlog.unsubscribe', 'backlog.inbox',
+]);
 
 export const writesTasks = (request: RequestInfo | undefined): boolean => request?.client?.features?.has(FLOW_TASKS_FEATURE) === true;
 

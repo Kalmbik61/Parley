@@ -50,6 +50,7 @@ import {
   readParleyAgent,
   recogniseCodexStartupPrompt,
   updateMap,
+  flushPlanEffects,
   defaultQwenRoot,
   userClaudeConfigDir,
   migrateMapsToDb,
@@ -157,6 +158,7 @@ import { createFeedService } from './feed/feed-service.js';
 import { ensureCodexHookLauncher } from './feed/codex-hook-launcher.js';
 import { createBacklogService } from './backlog/backlog-service.js';
 import { createTasksService } from './backlog/tasks-service.js';
+import { aliveDispatches, createTaskGate, gatedDispatchStore, gatedPty } from './backlog/task-migration.js';
 import { createPlanEffectsService } from './rooms/plan-effects.js';
 import { autonomousEngineIO, createAutonomousEngine } from './rooms/autonomous-engine.js';
 import { swarmMemberOf } from './swarms/spawn.js';
@@ -494,10 +496,20 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     logFileOf: (ref) => activityService.logFile(ref),
     logIndexOf: (session) => activityService.ownLogIndex(session),
   });
+  // Барьер перевода бэклога (этап 5, 5.3е.1). PTY и записи диспетчера заводятся ниже: до них спрашивать некому.
+  const taskGate = createTaskGate({
+    liveSessions: () => ptyManager.list().map((live) => live.ref),
+    starting: (ref) => sessionsService.starting(ref),
+    dispatches: () => aliveDispatches(dispatchStore),
+  });
+  // Выгрузка, оборванная прежним хостом: проект за барьером до первого запуска и первой записи.
+  // База не читается — хост всё равно поднимается: проекты в базе в этом случае не читаются и не пишутся сами по себе.
+  await taskGate.holdRunningExports().catch((error: unknown) => { log.error('незаконченные выгрузки бэклога не прочитаны', { error: String(error) }); });
   // Сервис зовёт onFailure по разу на каждый код сбоя (конфликт снимка, журнал решения), а у человека одна карточка
   // с одним текстом: повтор для той же работы только вытеснял бы из строки статуса прежние уведомления.
   const planEffectNoticed = new Set<string>();
   const planEffects = createPlanEffectsService(worksService, {
+    io: { readMap, updateMap, flush: (projectPath, workId, options) => taskGate.run([projectPath], () => flushPlanEffects(projectPath, workId, options)) },
     onFailure: ({ projectPath, workId }) => {
       const key = `${projectPath}\0${workId}`;
       if (planEffectNoticed.has(key)) return;
@@ -674,7 +686,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
 
   // Живые PTY сессий (1.6). На остановке хоста добиваются вместе с ним —
   // иначе процесс агента остаётся сиротой без хоста, который бы его закрыл.
-  const ptyManager = createPtyManager(handle.context, windowCounters);
+  const ptyManager = gatedPty(createPtyManager(handle.context, windowCounters), taskGate);
   // Сторож тихих концовок (работы, активность и PTY уже есть). Его `stop` — раньше `sessionsService.stopAll` (хуки идут по
   // порядку регистрации): выключение хоста гасит процессы, и ни одно письмо о «тихом конце» не должно за ним последовать.
   const silentEndings = createSilentEndings(handle.context, { works: worksService, activity: activityService, pty: ptyManager });
@@ -880,6 +892,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     authenticate: (req) => browserEndpoint.authenticate(req),
     contextFor: toolContextFor,
     log,
+    gate: taskGate,
     onWorksChange: (listener) => worksService.onChange(listener),
     // OAuth-сервис создаётся ниже: провайдер берётся лениво, на первом подключении сервера.
     authProvider: (record) => mcpOAuth.authProvider(record),
@@ -1244,7 +1257,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     activityService,
     {
       endings: silentEndings,
-      capacity: capacityService,
+      // Раньше `gatedPty`: отказ до worktree и скиллов, пока ничего не создано.
+      capacity: { ...capacityService, admit: async (request) => taskGate.run([request.ref.projectPath], () => capacityService.admit(request)) },
       consents: consentsService,
       projectMcp,
       scheduledBoardStart: {
@@ -1700,7 +1714,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Расписания агентов (план агентов, 4.4): планировщик строится после очереди, но стартует только после чтения работ (ниже, рядом с напоминаниями).
   const agentSchedules = createScheduleStore(sideDb);
   // Диспетчер доски (план доски, 1.8b): строится рядом с планировщиком агентов, стартует после чтения работ (ниже).
-  const dispatchStore = createDispatchStore(sideDb);
+  const dispatchStore = gatedDispatchStore(createDispatchStore(sideDb), taskGate);
   const boardDispatcher = createBoardDispatcher({
     store: dispatchStore,
     ...(options.ownSandbox?.boardTickMs === undefined ? {} : { tickMs: options.ownSandbox.boardTickMs }),
@@ -1710,11 +1724,11 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       changed: () => handle.context.broadcast('agents.changed', { what: 'schedules' }),
     },
     sessions: sessionsService,
-    take: takeCard,
+    take: (input) => taskGate.run([input.projectPath, input.target.projectPath], () => takeCard(input)),
     readCards: readProjectCards,
-    returnCard: (projectPath, id, runRef) => returnTakenCard({ projectPath, id, taken: runRef }),
+    returnCard: (projectPath, id, runRef) => taskGate.run([projectPath], () => returnTakenCard({ projectPath, id, taken: runRef })),
     readMap: (projectPath, workId) => readMap(projectPath, workId),
-    markReview: (projectPath, ids, takenBy) => markBoardReview(projectPath, ids, takenBy),
+    markReview: (projectPath, ids, takenBy) => taskGate.run([projectPath], () => markBoardReview(projectPath, ids, takenBy)),
     limits: async () => limitsFromConfig((await loadConfig()).config),
     leanAgents: async () => (await loadConfig()).config.leanAgents,
     roleTitle: async (projectPath, role) =>
@@ -1764,9 +1778,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     cards: {
       alive: id => dispatchStore.listByState([...ALIVE_STATES]).some(row => row.scheduleId === id),
       last: id => dispatchStore.listSchedule(id, 1)[0],
-      start: (schedule, agentId, beforeInsert, start) => dispatchAgentCard(boardDispatcher, { ...schedule, agentId }, {
+      start: (schedule, agentId, beforeInsert, start) => taskGate.run([schedule.projectPath], () => dispatchAgentCard(boardDispatcher, { ...schedule, agentId }, {
         trigger: 'schedule', start, scheduleId: schedule.id, beforeInsert,
-      }),
+      })),
     },
     ready: async (schedule, mode) => {
       if (!worksService.snapshot().entries.some(entry => entry.projectPath === schedule.projectPath)) {
@@ -2042,6 +2056,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   };
   handle.context.onShutdown(closeActiveVoice);
   const handlers = createHostHandlers({
+    taskGate,
     mcpOAuth,
     agentRuns: {
       runs: agentRuns,
