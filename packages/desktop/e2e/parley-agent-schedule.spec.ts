@@ -306,7 +306,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(form.getByRole('combobox', { name: 'Provider', exact: true })).toContainText('Claude');
     await expect(form.getByLabel('Start without me')).toHaveCount(0);
     await form.getByLabel('Task', { exact: true }).fill(task);
-    await select('Model', 'Haiku');
+    await form.getByRole('combobox', { name: 'Model', exact: true }).fill('haiku');
     await form.getByRole('button', { name: 'Every 30 min', exact: true }).click();
     await expect(form.locator('[data-schedule-per-day]')).toHaveText('about 48 runs a day');
     await form.locator('[data-schedule-per-day]').scrollIntoViewIfNeeded();
@@ -332,7 +332,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await snapBoth(electronApp, window, 'schedule-resave-required', auditShots);
     await timerRow.getByRole('button', { name: `Review: ${timerName}`, exact: true }).click();
     await expect(form.getByLabel('Task', { exact: true })).toHaveValue(task);
-    await expect(form.getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Haiku');
+    await expect(form.getByRole('combobox', { name: 'Model', exact: true })).toHaveValue('haiku');
     await expect(form.locator('[data-schedule-permissions]')).toBeInViewport({ ratio: 0.99 });
     await form.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(form).toHaveCount(0);
@@ -341,13 +341,13 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(timerRow.getByRole('button', { name: 'Run now', exact: true })).toBeEnabled();
 
     await menu(timerName, 'Edit');
-    await expect(form.getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Haiku');
+    await expect(form.getByRole('combobox', { name: 'Model', exact: true })).toHaveValue('haiku');
     await form.getByRole('button', { name: 'Weekdays', exact: true }).click();
     await form.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(form).toHaveCount(0);
     await expect(row(timerName).locator('[data-schedule-every]')).toHaveText('Weekdays at 09:00');
     await menu(timerName, 'Edit');
-    await expect(form.getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Haiku');
+    await expect(form.getByRole('combobox', { name: 'Model', exact: true })).toHaveValue('haiku');
     await form.getByRole('button', { name: 'Every 30 min', exact: true }).click();
     await form.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(form).toHaveCount(0);

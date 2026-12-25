@@ -406,6 +406,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
               bridge={bridge}
               draft={{ name: fields.name, instructions: fields.instructions, tools: fields.tools }}
               provider={fields.provider}
+              model={fields.model}
               locked={locked}
               valid={draftProblem({ ...fields, description: '' }) === null}
               onOpenRun={onOpenTryRun}

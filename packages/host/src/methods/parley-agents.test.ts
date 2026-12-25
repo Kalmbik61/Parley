@@ -227,6 +227,15 @@ describe('agents.* хоста', () => {
     expect((await call('agents.proposals', {})).proposals[0]).not.toHaveProperty('returned');
   });
 
+  it('смена одной модели через save у файла, написанного вручную, не меняет хеш расписаний', async () => {
+    await mkdir(dir(), { recursive: true });
+    await writeFile(path.join(dir(), 'hand.md'), '---\nname: Hand\ndescription: Reads\ntools: []\n---\nRead.\n', 'utf8');
+    const hashOf = async () => { const parsed = await readParleyAgent('hand', home); return parsed?.status === 'valid' ? parsed.agent.hash : null; };
+    const before = await hashOf();
+    await call('agents.save', save({ stem: 'hand', name: 'Hand', description: 'Reads', tools: [], instructions: 'Read.\n', provider: 'claude', model: 'opus', replace: true }));
+    expect(await hashOf()).toBe(before);
+  });
+
   it('пустое описание из формы принимают create, save и acceptProposal: берётся первая строка инструкций', async () => {
     const description = async (stem: string) => (await call('agents.get', { stem })).agent?.description;
     await call('agents.create', create({ description: '', instructions: 'Watch the log.\n' }));
@@ -616,7 +625,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     const dispatch = createDispatchStore(db, () => clock.at);
     const scheduler = createScheduler({
       store, runs, readAgent: stem => readParleyAgent(stem, home),
-      ready: async () => null, family: async () => 'claude',
+      ready: async () => null, family: async () => 'claude', runModel: async (_agent, _provider, choice) => choice,
       cards: { alive: () => false, last: () => undefined, start: vi.fn() },
       limits: { get: () => null }, pressure: { current: () => ({ level: 'normal' }) },
       notify: vi.fn(), changed: vi.fn(), now: () => clock.at,

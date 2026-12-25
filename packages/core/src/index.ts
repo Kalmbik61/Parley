@@ -366,6 +366,7 @@ export {
   AGENTS_MAX,
   agentColor,
   agentFileText,
+  agentFileUpdate,
   parseAgentFile,
 } from './parley-agents/file.js';
 export type { AgentColor, AgentFileCode, AgentFileInput, AgentMode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';

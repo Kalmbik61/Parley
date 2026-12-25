@@ -2,6 +2,7 @@ import { access, readFile, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { AGENT_MODEL_MAX, isModelId } from './parley-agents/file.js';
 import { CLAUDE_MODELS, CODEX_MODELS, GLM_MODELS, LEGACY_EFFORTS, effortLabel, type EffortOption, type ModelOption } from './provider-models.js';
 import { accountProviderEntry, customProviderEntry, customProvidersFile, isAccountRecord, isCustomProviderId, isManagedProviderId, readCustomProviders, type CustomAccountRecord, type CustomEndpointRecord, type CustomProviderRecord } from './custom-providers.js';
 import { readSecret, type SecretId } from './secrets.js';
@@ -1347,11 +1348,6 @@ const isNonEmptyString = (value: unknown): value is string =>
  * Слабее нельзя: список с таким значением загрузился бы, окно его показало бы, а `sessions.create`
  * с ним всегда падал бы на схеме.
  */
-const MODEL_ID = /^[^\s-]\S*$/;
-const MODEL_ID_MAX_LENGTH = 200;
-const isModelId = (value: unknown): value is string =>
-  typeof value === 'string' && value.length <= MODEL_ID_MAX_LENGTH && MODEL_ID.test(value);
-
 /**
  * Только форма значения `--model`, без списка вендора: у агентов, расписаний и карточек список — подсказка,
  * человек может ввести свой id, а отказ вендора виден в запуске.
@@ -1359,15 +1355,16 @@ const isModelId = (value: unknown): value is string =>
 export function modelIdError(model: string): string | null {
   return isModelId(model)
     ? null
-    : `model ${JSON.stringify(model)}: must be one word, must not start with a hyphen and must not be longer than ${MODEL_ID_MAX_LENGTH} characters`;
+    : `model ${JSON.stringify(model)}: must be one word, must not start with a hyphen and must not be longer than ${AGENT_MODEL_MAX} characters`;
 }
 
 /**
- * Модель запуска: своя (расписания, карточки, «Run now»), иначе модель агента, но только на его провайдере;
- * провайдер без выбора модели (нет `{model}` в шаблоне) её не берёт. `null` — по умолчанию провайдера.
+ * Модель запуска: своя (расписания, карточки, «Run now»), иначе модель агента, но только на его провайдере. Провайдер без выбора
+ * модели (нет `{model}` в шаблоне) не берёт ни ту, ни другую: записать в запуск нечего. `null` — по умолчанию провайдера.
  */
 export function agentModel(entry: ProviderEntry, agent: { provider?: string; model?: string }, choice: string | null): string | null {
-  return choice ?? (agent.provider === entry.id && supportsModel(entry) ? agent.model ?? null : null);
+  if (!supportsModel(entry)) return null;
+  return choice ?? (agent.provider === entry.id ? agent.model ?? null : null);
 }
 
 /**

@@ -1702,9 +1702,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const agentSchedules = createScheduleStore(sideDb);
   // Диспетчер доски (план доски, 1.8b): строится рядом с планировщиком агентов, стартует после чтения работ (ниже).
   const dispatchStore = createDispatchStore(sideDb);
-  const inheritedModel = async (agent: { provider?: string; model?: string }, provider: string): Promise<string | null> => {
+  const runModel = async (agent: { provider?: string; model?: string }, provider: string, choice: string | null): Promise<string | null> => {
     const registry = await loadProviders();
-    return Object.hasOwn(registry, provider) ? agentModel(registry[provider] as ProviderEntry, agent, null) : null;
+    return Object.hasOwn(registry, provider) ? agentModel(registry[provider] as ProviderEntry, agent, choice) : choice;
   };
   const boardDispatcher = createBoardDispatcher({
     store: dispatchStore,
@@ -1732,9 +1732,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
     archiveRoom: (projectPath, workId, roomId) => archiveHumanRoom({ projectPath, workId, roomId, stopSessions: false }, sessionsService),
     agentName: (stem) => agentCatalog.lookup(stem)?.name ?? null,
-    inheritedModel: async (role, provider) => {
+    runModel: async (role, provider, choice) => {
       const parsed = await readParleyAgent(role.slice('parley:'.length), agentRunsHome);
-      return parsed?.status === 'valid' ? inheritedModel(parsed.agent, provider) : null;
+      return parsed?.status === 'valid' ? runModel(parsed.agent, provider, choice) : choice;
     },
     activityOf: (ref) => activityService.get(ref),
     // Агент `own` (задача 11.4): старт через отдельную копию. Тот же файл агента, что читает проверка `sessions.create`.
@@ -1803,7 +1803,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       return status.ok ? null : { reason: 'dispatch-failed', text: status.reason };
     },
     readAgent: (stem) => readParleyAgent(stem, agentRunsHome),
-    inheritedModel,
+    runModel,
     // Семейство CLI провайдера из реестра: аккаунты и свои endpoint делят один бинарь, тревога `tool-escape` касается их всех.
     family: async (provider) => {
       const registry = await loadProviders();

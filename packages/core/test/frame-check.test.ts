@@ -643,8 +643,8 @@ describe('рамочный тест репозитория (тест 6)', () => 
       [
         'packages/core/src/codex/discover.ts:10',
         'packages/core/src/codex/discover.ts:9',
-        'packages/core/src/providers.ts:20',
-        'packages/core/src/providers.ts:374',
+        'packages/core/src/providers.ts:21',
+        'packages/core/src/providers.ts:375',
         'packages/core/src/work/mcp-config.ts:245',
         // Комментарии обнаружения MCP (план реестра MCP 2026-12-04): описания источников `.claude.json`
         // и `.codex/config.toml`; сами пути читателей — в FRAME_EXCEPTIONS.
