@@ -97,7 +97,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
     return (
       <span className="min-w-0">
         <span className="font-medium">{agent?.name ?? id}</span>
-        {agent !== undefined && <span className="text-xs text-muted-foreground"> · {agent.vendor} · {model ?? agent.model}{agent.reportsHelpers ? '' : ` · ${F.noHelpers}`}</span>}
+        {agent !== undefined && <span className="text-xs text-muted-foreground"> · {agent.vendor} · {model ?? agent.model}</span>}
       </span>
     );
   };
@@ -115,6 +115,12 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
       default: return 'todo';
     }
   };
+  // Об отсутствии помощников говорим один раз, а не у каждой строки.
+  const silent = [...new Set(run.stages.flatMap(({ stage, agent }) => {
+    const found = agents.find(item => item.id === (attemptOf(stage)?.agent ?? agent));
+    return found !== undefined && !found.reportsHelpers ? [found.vendor] : [];
+  }))];
+
   const current = work.findLast(item => ['reserved', 'starting', 'running', 'submitted'].includes(item.state));
 
   // Пауза не закрывает прочие причины: сверху её причина, под ней открытые ожидания.
@@ -226,6 +232,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
             );
           })}
         </ol>
+        {silent.length > 0 && <p className={note} data-flow-no-helpers>{F.noHelpers(silent.join(', '))}</p>}
       </div>
 
       {live.length > 0 && (

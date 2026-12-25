@@ -688,7 +688,7 @@ const en = {
   flow: {
     title: 'Flow',
     team: {
-      title: 'The team', noHelpers: 'this provider does not report helpers', now: 'Working now', queued: 'In queue', preparing: 'Preparing the next stage.',
+      title: 'The team', noHelpers: (vendors: string): string => `${vendors} does not report helpers.`, now: 'Working now', queued: 'In queue', preparing: 'Preparing the next stage.',
       state: { queued: 'in queue', working: 'working', waiting: 'waiting', paused: 'paused', stopping: 'stopping', review: 'result to accept' },
       reason: {
         question: 'The team asks you a question.', permission: 'An agent is asking for permission in its session.',
@@ -1661,7 +1661,7 @@ const ru = {
   flow: {
     title: 'Flow',
     team: {
-      title: 'Команда', noHelpers: 'этот провайдер не показывает помощников', now: 'Сейчас работает', queued: 'В очереди', preparing: 'Готовится следующий этап.',
+      title: 'Команда', noHelpers: (vendors: string): string => `${vendors}: помощники не показываются.`, now: 'Сейчас работает', queued: 'В очереди', preparing: 'Готовится следующий этап.',
       state: { queued: 'в очереди', working: 'работает', waiting: 'ждёт', paused: 'на паузе', stopping: 'останавливается', review: 'результат на приёмке' },
       reason: {
         question: 'У команды есть к вам вопрос.', permission: 'Агент просит разрешение в своей сессии.',

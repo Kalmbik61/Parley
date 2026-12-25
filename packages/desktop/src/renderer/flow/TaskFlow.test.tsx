@@ -43,7 +43,8 @@ describe('панель команды', () => {
   it('этапы, кто работает, подпись агента; вердикт по прежнему коду не считается', () => {
     show();
     expect([...document.querySelectorAll('[data-stage-state]')].map(item => item.getAttribute('data-stage-state'))).toEqual(['done', 'now', 'todo']);
-    expect(document.querySelector('[data-flow-now]')?.textContent).toBe(`${F.now}: Developer · Vendor A · m0 · ${F.noHelpers}`);
+    expect(document.querySelector('[data-flow-now]')?.textContent).toBe(`${F.now}: Developer · Vendor A · m0`);
+    expect(document.querySelector('[data-flow-no-helpers]')?.textContent).toBe(F.noHelpers('Vendor A'));
     expect(document.querySelectorAll('[data-verdict]')).toHaveLength(1);
     expect(document.querySelector('[data-verdict]')?.getAttribute('data-verdict')).toBe('not-checked');
   });
