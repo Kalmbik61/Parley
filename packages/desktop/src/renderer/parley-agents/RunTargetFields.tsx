@@ -16,16 +16,14 @@ import { ModelField } from './ModelField.js';
 import { OneTurnNote } from './OneTurnNote.js';
 
 type ProviderRow = Result<'providers.list'>['providers'][number];
-type TargetKind = AgentMode | 'legacy-reads' | 'builder';
+type TargetKind = AgentMode | 'legacy-reads';
 
 function providerReady(row: ProviderRow, kind: TargetKind): boolean {
-  if (kind === 'builder') return row.available;
   if (kind === 'legacy-reads') return row.agentModes?.reads.ok ?? row.agentRuns === true;
   return row.agentModes?.[kind]?.ok === true;
 }
 
 function providerReason(row: ProviderRow, kind: TargetKind): string | undefined {
-  if (kind === 'builder') return S.parleyAgents.agentStart.providerUnavailable;
   if (kind === 'legacy-reads' && row.agentModes === undefined) return row.agentRunsReason;
   const mode = kind === 'legacy-reads' ? 'reads' : kind;
   const status = row.agentModes?.[mode];
@@ -51,7 +49,6 @@ export interface RunTarget {
   providers: ProviderRow[] | null;
   providersFailed: boolean;
   providerReady: boolean;
-  showModel: boolean;
   kind: TargetKind;
   setProject(value: string): void;
   setProvider(value: string): void;
@@ -62,7 +59,7 @@ export interface RunTarget {
  * Состояние выбора цели. Первый выбор — подсказка, не решение: единственный проект и первый доступный провайдер подставляются,
  * пока человек не выбрал. Проект правимого расписания остаётся в списке, даже если окну он больше не известен.
  */
-export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, options?: { preferredProvider?: string | undefined; kind?: AgentMode | 'builder'; scheduleTimer?: boolean }): RunTarget {
+export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, options?: { preferredProvider?: string | undefined; kind?: AgentMode; scheduleTimer?: boolean }): RunTarget {
   const kind = options === undefined ? 'legacy-reads' : (options.kind ?? 'session');
   const entries = useWorksStore(s => s.entries);
   const hidden = useUiStore(s => s.ui.hiddenProjects);
@@ -98,13 +95,11 @@ export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, o
   const usable = (providers ?? []).filter(row => providerReady(row, kind));
   const defaultProvider = usable.find(row => row.id === options?.preferredProvider) ?? usable[0];
   const effectiveProvider = provider ?? defaultProvider?.id ?? null;
-  const showModel = kind !== 'builder';
   return {
     project: project ?? projects[0] ?? null,
     provider: effectiveProvider,
     model,
     providerReady: (options?.scheduleTimer !== true || !providersFailed) && usable.some(row => row.id === effectiveProvider),
-    showModel,
     projects, providers, providersFailed, kind,
     setProject,
     setProvider: (value) => {
@@ -137,7 +132,7 @@ export function RunTargetFields({ target, busy, workspace, agent }: RunTargetFie
   const unknownProvider = providers !== null && target.provider !== null && selectedProvider === undefined;
   const selectedReason = selectedProvider === undefined || providerReady(selectedProvider, kind)
     ? null : providerReason(selectedProvider, kind) ?? F.providerUnavailable;
-  const noProvider = kind === 'builder' ? S.parleyAgents.agentStart.noProvider : F.noProviderCanRun;
+  const noProvider = F.noProviderCanRun;
   return (
     <>
       <div className="flex min-w-0 flex-col gap-1">
@@ -183,7 +178,7 @@ export function RunTargetFields({ target, busy, workspace, agent }: RunTargetFie
         {providers !== null && !providersFailed && !hasProvider && selectedReason === null && !unknownProvider &&
           <p className="text-xs text-muted-foreground">{noProvider}</p>}
       </div>
-      {target.showModel && <ModelField value={target.model} provider={selectedProvider} agent={agent} disabled={busy} onChange={target.setModel} />}
+      <ModelField value={target.model} provider={selectedProvider} agent={agent} disabled={busy} onChange={target.setModel} />
     </>
   );
 }

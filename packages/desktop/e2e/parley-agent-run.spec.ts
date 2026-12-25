@@ -179,7 +179,7 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
     const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'e2e-agent-run', goal: '' });
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
     await expect(window.locator('[role="tab"][data-tab-id="agents"]')).toHaveAttribute('data-active', 'true');
     for (const stem of options.stems ?? ['reviewer', 'helper']) await expect(window.locator(`[data-agent="${stem}"]`)).toBeVisible({ timeout: 20_000 });

@@ -5,6 +5,7 @@
  * Режим, цвет и провайдер выбираются в форме; инструкции считаются в байтах.
  */
 import { useEffect, useId, useRef, useState } from 'react';
+import { PARLEY_AGENT_TEMPLATES } from '@parley/core/parley-agent-templates';
 import type { AgentColor, AgentMode, AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
@@ -23,6 +24,7 @@ import { ModelField } from './ModelField.js';
 import { OneTurnNote } from './OneTurnNote.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { okProviders, providerForMode } from './provider-for-mode.js';
+import { FullAccessConsent, needsFullAccess, ProposalSchedule } from './ProposalStrip.js';
 
 export interface AgentFormProps {
   bridge: ParleyBridge;
@@ -80,6 +82,9 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
     return { ...base, mode, color, provider };
   };
 
+  /** Пустой новый агент — обычная сессия любого вендора; у дубликата и агента из файла без mode — Reads. */
+  const blank = (): AgentInitialDraft => (modesReady.includes('session') ? { ...EMPTY, mode: 'session' } : EMPTY);
+
   const [draft, setDraft] = useState<AgentInitialDraft>(() => normalize(EMPTY));
   const [loaded, setLoaded] = useState(!editing);
   const [gone, setGone] = useState(false);
@@ -88,6 +93,9 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
   /** Имя, под которым хост отдал агента при загрузке: подтверждение удаления называет сохранённый файл, а не черновик поля. */
   const [savedName, setSavedName] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [fullAccess, setFullAccess] = useState(false);
+  /** Выбранный пример «Start from»; `''` — чистый агент. */
+  const [template, setTemplate] = useState('');
   /** Номер текущей формы: ответ, пришедший после закрытия или смены агента, ничего не трогает. */
   const generation = useRef(0);
   const uid = useId();
@@ -96,14 +104,15 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
   useEffect(() => {
     const current = ++generation.current;
     if (proposal !== undefined) {
-      setDraft(normalize({ ...EMPTY, name: proposal.name, description: proposal.description, tools: proposal.tools, instructions: proposal.instructions, stem: proposal.stem }));
+      setDraft(normalize({ ...EMPTY, name: proposal.name, description: proposal.description, tools: proposal.tools, instructions: proposal.instructions, stem: proposal.stem,
+        mode: proposal.mode, provider: proposal.provider, model: proposal.model }));
     } else if (stem === null && initial !== undefined) {
       setDraft(normalize({ ...EMPTY, ...initial, stem: initial.stem ?? undefined }));
     } else {
-      setDraft(normalize({ ...EMPTY }));
+      setDraft(normalize(stem === null ? blank() : EMPTY));
     }
     setLoaded(stem === null); setGone(false);
-    setBusy(false); setError(null); setConfirmDelete(false); setSavedName('');
+    setBusy(false); setError(null); setConfirmDelete(false); setSavedName(''); setFullAccess(false); setTemplate('');
     if (stem !== null) {
       void bridge.call('agents.get', { stem }).then((result) => {
         if (current !== generation.current) return;
@@ -136,7 +145,17 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
     patch({ mode, provider: providerForMode(providers, mode, wantedProvider.current ?? draft.provider, lastProvider) });
   };
 
+  const startFrom = stem === null && proposal === undefined && initial === undefined;
+  const templates = PARLEY_AGENT_TEMPLATES.filter((item) => modesReady.includes(item.mode));
+  const pickTemplate = (id: string): void => {
+    const found = templates.find((item) => item.id === id);
+    setTemplate(id);
+    setDraft(normalize(found === undefined ? blank()
+      : { name: found.name, description: found.description, mode: found.mode, color: found.color, tools: [...found.tools], instructions: found.instructions }));
+  };
+
   const problem = draftProblem(draft);
+  const consent = proposal !== undefined && needsFullAccess(proposal, draft.mode);
   const saveStem = stem ?? proposal?.stem ?? undefined;
 
   const fields = {
@@ -161,6 +180,8 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
         const answer = await bridge.call('agents.acceptProposal', {
           id: proposal.id,
           edit: saveStem !== undefined ? { stem: saveStem, ...fields } : fields,
+          ...(proposal.schedule === undefined ? {} : { schedule: true }),
+          ...(consent && fullAccess ? { fullAccess: true } : {}),
         });
         if (current !== generation.current) return;
         if (answer.status === 'exists') { setError(errorText('failed', S.errors.actions.saveAgent)); return; }
@@ -239,6 +260,19 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
       {heading}
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1 text-sm @min-[640px]:flex-row @min-[640px]:items-start">
         <div className="flex min-w-0 flex-1 flex-col gap-3">
+          {startFrom && (
+            <div className="flex min-w-0 flex-col gap-1">
+              <span className="text-xs text-muted-foreground">{F.startFrom}</span>
+              <div className="flex min-w-0 flex-wrap gap-1.5" role="group" aria-label={F.startFrom}>
+                {[{ id: '', name: F.blank }, ...templates].map((item) => (
+                  <Button key={item.id} type="button" size="xs" variant={template === item.id ? 'default' : 'outline'} aria-pressed={template === item.id}
+                    data-template={item.id} disabled={locked} onClick={() => pickTemplate(item.id)}>
+                    {item.name}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="flex min-w-0 flex-col gap-3 min-[520px]:flex-row min-[520px]:items-start">
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <label htmlFor={fid('name')} className="text-xs text-muted-foreground">{F.name}</label>
@@ -386,6 +420,8 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
       <div className="flex min-w-0 shrink-0 flex-col gap-2">
         <div className="flex min-w-0 flex-col gap-0.5 text-xs">
           {error !== null ? <p role="alert" className="break-words text-destructive">{error}</p> : null}
+          {proposal?.schedule !== undefined && <p className="break-words text-muted-foreground"><ProposalSchedule proposal={proposal} /></p>}
+          {consent && <FullAccessConsent checked={fullAccess} disabled={busy} onChange={setFullAccess} />}
           {problem !== null && (draft.name !== '' || draft.description !== '' || draft.instructions !== '')
             ? <p className="break-words text-muted-foreground">{problemText(problem)}</p> : null}
         </div>
@@ -399,7 +435,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" disabled={busy || problem !== null} onClick={() => void save()}>{busy ? F.saving : F.save}</Button>
+            <Button type="button" size="sm" disabled={busy || problem !== null || (consent && !fullAccess)} onClick={() => void save()}>{busy ? F.saving : proposal?.schedule !== undefined ? S.parleyAgents.proposals.acceptSchedule : F.save}</Button>
             <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>{F.back}</Button>
             {editing ? <Button type="button" size="sm" variant="outline" className="ms-auto" disabled={busy} onClick={() => setConfirmDelete(true)}>{F.deleteAgent}</Button> : null}
           </div>

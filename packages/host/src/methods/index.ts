@@ -2,6 +2,7 @@ import { parleyHome } from '@parley/core';
 import { BROWSER_AGENT_ERROR_CODES } from '@parley/protocol';
 import type { BrowserAgentErrorCode, BrowserAgentResult, MethodName, NotificationName, Params, SendResult, SessionRef } from '@parley/protocol';
 import type { BrowserEndpoint } from '../agent/browser-endpoint.js';
+import type { HumanRequests } from '../agent/human-request.js';
 import type { AssistantService } from '../assistant/assistant-service.js';
 import type { Jobs } from '../assistant/jobs.js';
 import type { Requests } from '../assistant/requests.js';
@@ -211,6 +212,7 @@ export interface MethodDeps {
   isGuest?: (ref: SessionRef) => boolean;
   guestSend?: Handler<'pty.send'>;
   kimiAllowRaw?: (ref: SessionRef, data: string) => boolean;
+  humanRequests?: Pick<HumanRequests, 'sending'>;
   /** Помощник на острове (спека 2026-10-14); без него методов `assistant.*` у хоста нет. */
   assistant?: AssistantService;
   /** Jobs помощника: `jobs.ackInline`; без них метод отвечает `not_found`. */

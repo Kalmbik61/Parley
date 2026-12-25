@@ -123,6 +123,10 @@ export function readTaskByNumber(db: DatabaseSync, projectId: string, number: st
   return row ? taskOf(row) : null;
 }
 
+/** Состав цикла в порядке доски: страница, предпросмотр и завершение читают его одним запросом. */
+export const readCycleTasks = (db: DatabaseSync, projectId: string, cycleId: string): Task[] =>
+  sql(db, 'SELECT * FROM tasks WHERE project_id = ? AND cycle_id = ? ORDER BY board_column, position, id').all(projectId, cycleId).map(taskOf);
+
 /** Назначение карточки: пока `releasedAt` пуст, другого исполнителя у неё быть не может. */
 export interface TaskRun {
   id: string;

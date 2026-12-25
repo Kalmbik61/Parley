@@ -74,7 +74,7 @@ describe('workDb', () => {
 
   it('создаёт parley.db в PARLEY_HOME с WAL и актуальным user_version', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(39);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(40);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -745,7 +745,7 @@ describe('реестр миграций', () => {
       runMigrations(db);
       expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
       const names = db.prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'agent_%' ORDER BY name`).all().map((row) => row['name']);
-      expect(names).toEqual(['agent_run_steps', 'agent_runs', 'agent_runs_schedule', 'agent_schedules']);
+      expect(names).toEqual(['agent_changes', 'agent_changes_state', 'agent_run_steps', 'agent_runs', 'agent_runs_schedule', 'agent_schedules']);
       expect(db.prepare('PRAGMA table_info(agent_runs)').all().map((column) => column['name'])).toContain('draft_text');
     } finally {
       db.close();
@@ -1143,6 +1143,48 @@ it('шаг 39 с версии 36: версии порядка целы, лими
     runMigrations(db);
     expect(db.prepare('SELECT * FROM task_columns').all()).toEqual([{ project_id: 'p-1', board_column: 'done', order_version: 7, soft_limit: null }]);
     expect(db.prepare('SELECT * FROM task_views').all()).toEqual([]);
+  } finally { db.close(); }
+});
+
+it('шаг 40 с версии 39 и повтор: пояс компьютера и порог у прежних проектов, документы целы, один идущий цикл', () => {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const schema = (db: InstanceType<typeof DatabaseSync>) => db.prepare(`SELECT name, sql FROM sqlite_master
+    WHERE name LIKE 'task%' OR name LIKE 'goal%' OR name LIKE 'cycle%' OR name LIKE 'document%' ORDER BY name`).all();
+  const [db, fresh] = [new DatabaseSync(':memory:'), new DatabaseSync(':memory:')];
+  try {
+    runMigrations(fresh);
+    runMigrations(db, MIGRATIONS.filter((step) => step.version <= 39));
+    db.exec(`INSERT INTO task_projects(id,path,created_at) VALUES('p-1','/synthetic','');
+      INSERT INTO task_numbers(project_id,number,task_id) VALUES('p-1','b-001','t-1');
+      INSERT INTO tasks(id,project_id,number,title,description,priority,board_column,position,criteria_version,version,updated_at)
+        VALUES('t-1','p-1','b-001','T','','none','backlog',1,1,1,'');
+      INSERT INTO document_links(id,project_id,task_id,position,kind,path,created_at) VALUES('d-1','p-1','t-1',1,'project','a.md','');`);
+    runMigrations(db);
+    db.exec("UPDATE task_projects SET time_zone = 'Asia/Tokyo', stall_hours = 24; PRAGMA user_version = 39");
+    runMigrations(db);
+    expect(schema(db)).toEqual(schema(fresh));
+    expect(db.prepare('SELECT time_zone, stall_hours FROM task_projects').all()).toEqual([{ time_zone: 'Asia/Tokyo', stall_hours: 24 }]);
+    expect(db.prepare('SELECT id, task_id, goal_id FROM document_links').all()).toEqual([{ id: 'd-1', task_id: 't-1', goal_id: null }]);
+    expect(() => db.exec('UPDATE task_projects SET stall_hours = 721')).toThrow('CHECK');
+
+    const cycle = (id: string, state: string, end = '2026-12-27') => db.prepare(`INSERT INTO cycles(id,project_id,name,purpose,start_date,end_date,state,version,created_at,updated_at)
+      VALUES(?,'p-1','C','','2026-12-21',?,?,1,'','')`).run(id, end, state);
+    cycle('c-1', 'active');
+    cycle('c-2', 'planned');
+    expect(() => cycle('c-3', 'active')).toThrow('UNIQUE');
+    expect(() => cycle('c-4', 'planned', '2026-12-20')).toThrow('CHECK');
+  } finally { db.close(); fresh.close(); }
+});
+
+it('шаг 40 записывает пояс компьютера проектам, у которых его нет', () => {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  try {
+    runMigrations(db, MIGRATIONS.filter((step) => step.version <= 39));
+    db.exec("INSERT INTO task_projects(id,path,created_at) VALUES('p-1','/synthetic','')");
+    runMigrations(db);
+    expect(db.prepare('SELECT time_zone, stall_hours FROM task_projects').all())
+      .toEqual([{ time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone, stall_hours: 72 }]);
   } finally { db.close(); }
 });
 

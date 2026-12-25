@@ -39,6 +39,16 @@ afterEach(async () => {
 const kinds = (items: readonly FeedItem[], kind: FeedItem['kind']): FeedItem[] => items.filter((item) => item.kind === kind);
 
 describe('feed of a Qwen Code session', () => {
+  it('openTurn reads the transcript while no Chat is open, and gives nothing once the turn is over', async () => {
+    const row = (uuid: string, text: string) => JSON.stringify({ uuid, sessionId: ID, timestamp: new Date().toISOString(), type: 'user',
+      provenance: 'real_user', message: { role: 'user', parts: [{ text }] } }) + '\n';
+    await service.openTurn(REF);
+    await appendFile(file, row('new-1', 'Create the agent'));
+    expect((await service.openTurn(REF))?.items.at(-1)).toMatchObject({ kind: 'prompt', text: 'Create the agent' });
+    service.onHook(hookRequest({ hook_event_name: 'Stop', timestamp: new Date(Date.now() + 1000).toISOString() }));
+    expect(await service.openTurn(REF)).toBeNull();
+  });
+
   it('recovers the first complete dialog on redraw before the next recovery poll', async () => {
     vi.useFakeTimers();
     try {

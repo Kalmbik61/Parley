@@ -1,9 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { access, appendFile, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { proposeAgent } from '@parley/core';
-import type { WorksSnapshot } from '@parley/protocol';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
@@ -160,10 +159,10 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'Agent drafts', goal: '' });
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
     await window.locator('[data-new-agent]').click();
-    await expect(window.locator('[data-agent-start]')).toBeVisible();
+    await expect(window.locator('[data-agent-form="new"]')).toBeVisible();
     return { electronApp, window, workId };
   }
 
@@ -176,10 +175,11 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     execFileSync('git', ['add', '--', 'README.md'], git);
 
     const { electronApp, window } = await openDraftStart(stubRun);
-    await window.locator('[data-blank-agent]').click();
     const form = window.locator('[data-agent-form="new"]');
     await form.getByLabel('Name', { exact: true }).fill('README reviewer');
     await form.getByLabel('Instructions', { exact: true }).fill('Read the README and explain what the project does.');
+    // Пустой агент открывается обычной сессией; пробный запуск — у «Reads and reports».
+    await form.locator('[data-agent-mode="reads"]').click();
     await form.getByRole('checkbox', { name: 'Files' }).check();
 
     const panel = form.getByRole('complementary', { name: 'Try it' });
@@ -194,94 +194,6 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await status.scrollIntoViewIfNeeded();
     await expect(summary).toBeInViewport({ ratio: 1 });
     await snapAudit(electronApp, window, 'try-result');
-  });
-
-  test('Describe it: терминал под кнопкой, агент создаётся сам, сессия закрывается', async () => {
-    test.setTimeout(240_000);
-    const { electronApp, window, workId } = await openDraftStart(stubAgent, true);
-    const description = 'Write an agent that finds outdated instructions in the README.';
-    const field = window.getByLabel('What should the agent do?');
-    const write = window.getByRole('button', { name: 'Write the agent', exact: true });
-    await field.fill(description);
-    await expect(write).toBeEnabled({ timeout: 20_000 });
-    await snapAudit(electronApp, window, 'builder-form');
-    await write.scrollIntoViewIfNeeded();
-    await snapAudit(electronApp, window, 'builder-form-bottom');
-    await write.click();
-
-    const panel = window.locator('[data-builder]');
-    const terminal = panel.locator('[data-builder-terminal]');
-    await expect(panel.getByRole('status').filter({ hasText: 'Writing the agent…' })).toBeVisible({ timeout: 30_000 });
-    await expect(terminal.locator('.xterm-rows')).toContainText('stub-echo', { timeout: 30_000 });
-    await expect(terminal).toBeInViewport({ ratio: 1 });
-    await expect(panel.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport({ ratio: 1 });
-    await snapAudit(electronApp, window, 'builder-working');
-
-    const sessionsNow = async () => (await call<WorksSnapshot>(window, 'works.list', {})).entries
-      .find(entry => entry.projectPath === project && entry.map.work.id === workId)?.map.sessions ?? [];
-    const builder = (await sessionsNow()).find(session => session.label === 'Agent builder' && session.task.includes(description));
-    if (builder === undefined) throw new Error('The window did not create an Agent builder session for this description.');
-    // Отдельной сессии человек не видит: ни строки в сайдбаре, ни вкладки.
-    const row = window.locator(`[data-session-id="${builder.id}"]`);
-    const tab = window.locator(`[role="tab"][data-tab-id="terminal:${builder.id}"]`);
-    await expect(row).toHaveCount(0);
-    await expect(tab).toHaveCount(0);
-
-    const events = path.join(project, '.parley', 'works', workId, 'events', `${builder.id}.jsonl`);
-    await appendFile(events, `${JSON.stringify({ hook_event_name: 'Notification', notification_type: 'permission_prompt' })}\n`);
-    await expect(panel.getByRole('status').filter({ hasText: 'Needs your answer' })).toBeVisible({ timeout: 20_000 });
-    await snapAudit(electronApp, window, 'builder-needs-answer');
-
-    // Back ничего не отменяет: в списке карточка, клик возвращает к терминалу.
-    await window.locator('[data-agent-start-back]').click();
-    const card = window.locator('[data-builder-card]');
-    await expect(card).toContainText('Writing an agent…');
-    await expect(window.getByText('No agents yet')).toHaveCount(0);
-    await snapAudit(electronApp, window, 'builder-card');
-    await card.click();
-    await expect(terminal).toBeVisible();
-    await expect(write).toHaveCount(0);
-
-    // Заглушка предлагает агента и отчитывается настоящими инструментами своей сессии; команды набраны в этом терминале.
-    const draft = {
-      stem: 'readme-checker',
-      name: 'README checker',
-      description: 'Finds outdated instructions in the README.',
-      tools: ['files'],
-      instructions: 'Read the README and list instructions that no longer match the project.',
-      why: 'The README needs a recurring check for outdated instructions.',
-    };
-    await terminal.click();
-    await window.keyboard.type(`STUB_MCP propose_agent ${JSON.stringify(draft)}`);
-    await window.keyboard.press('Enter');
-    await expect(terminal.locator('.xterm-rows')).toContainText('mcp: propose_agent ->', { timeout: 30_000 });
-    await window.keyboard.type('STUB_MCP report {"status":"done","summary":"Proposed the agent."}');
-    await window.keyboard.press('Enter');
-
-    await expect(window.locator(`[data-agent="${draft.stem}"]`)).toBeVisible({ timeout: 30_000 });
-    await expect(window.locator('[data-builder-card]')).toHaveCount(0);
-    await expect(window.locator(`[data-proposal]`)).toHaveCount(0);
-    const saved = await readFile(path.join(home, 'agents', `${draft.stem}.md`), 'utf8');
-    expect(saved).toContain('name: "README checker"');
-    // `reads` — режим по умолчанию: строки `mode` в файле нет; провайдера выбрало окно.
-    expect(saved).not.toContain('mode:');
-    expect(saved).toContain('provider: "claude"');
-    await expect.poll(async () => (await sessionsNow()).find(session => session.id === builder.id)?.lifecycle).toBe('closed');
-    await expect(tab).toHaveCount(0);
-
-    // Неудача: процесс вышел без предложения.
-    await window.locator('[data-new-agent]').click();
-    await field.fill('Write an agent that never arrives.');
-    await write.click();
-    await expect(terminal.locator('.xterm-rows')).toContainText('stub-echo', { timeout: 30_000 });
-    await terminal.click();
-    await window.keyboard.type('STUB_EXIT');
-    await window.keyboard.press('Enter');
-    await expect(panel.getByRole('alert').filter({ hasText: 'The session did not write an agent' })).toBeVisible({ timeout: 30_000 });
-    await expect(terminal.locator('.xterm-rows')).toContainText('STUB_EXIT');
-    await snapAudit(electronApp, window, 'builder-failed');
-    await panel.getByRole('button', { name: 'Try again', exact: true }).click();
-    await expect(field).toHaveValue('Write an agent that never arrives.');
   });
 
   test('список с неверным файлом, создание, правка и удаление агента через форму', async () => {
@@ -303,7 +215,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await call(window, 'sessions.create', { projectPath: project, workId, provider: 'claude', label: 'host', task: '', parent: null });
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
 
     // ── 1. Клик по «Agents» слева открывает вкладку ───────────────────────────────────────────────────────────
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
@@ -318,21 +230,17 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(window.locator('[data-invalid="missing-frontmatter"]')).toHaveText('broken.md — the header between --- lines is missing');
     await snapBoth(electronApp, window, 'list');
 
-    // ── 3. Новый агент открывает AgentStart; готовы все три режима (own — с этапа 11), шаблон режима own (Bug fixer) есть ──
+    // ── 3. «New agent» сразу открывает форму; готовы все три режима, примеры — чипами «Start from» ────────────
     await window.locator('[data-new-agent]').click();
-    await expect(window.locator('[data-agent-start]')).toBeVisible();
-    await expect(window.locator('[data-template]')).toHaveCount(6);
-    await expect(window.locator('[data-template="code-reviewer"]')).toBeVisible();
-    await expect(window.locator('[data-template="bug-fixer"]')).toBeVisible();
+    const form = window.locator('[data-agent-form="new"]');
+    // Шесть примеров и «Blank».
+    await expect(form.locator('[data-template]')).toHaveCount(7);
+    await expect(form.locator('[data-template="code-reviewer"]')).toBeVisible();
+    await expect(form.locator('[data-template="bug-fixer"]')).toBeVisible();
     await snapAudit(electronApp, window, 'start');
-    // Над примерами блок «Describe it», и при 800×500 «Blank agent» — под прокруткой: до кнопки можно докрутить, она видна целиком.
-    await window.locator('[data-blank-agent]').scrollIntoViewIfNeeded();
-    // Не ratio: 1 — в конце прокрутки дробный пиксель даёт 0.997.
-    await expect(window.locator('[data-blank-agent]')).toBeInViewport({ ratio: 0.99 });
 
     // ── 3а. Создание по шаблону Commit watcher: файл появляется в доме ────────────────────────────────────────
-    await window.locator('[data-template="commit-watcher"]').click();
-    const form = window.locator('[data-agent-form="new"]');
+    await form.locator('[data-template="commit-watcher"]').click();
     await expect(form).toBeVisible();
     await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Commit watcher');
     await expect(form.getByLabel('File name', { exact: true })).toHaveCount(0);
@@ -355,8 +263,6 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
 
     // ── 3б. Пустой агент: имя «Ревьюер кода» порождает revyuer-koda.md ────────────────────────────────────────
     await window.locator('[data-new-agent]').click();
-    await expect(window.locator('[data-agent-start]')).toBeVisible();
-    await window.locator('[data-blank-agent]').click();
     const blankForm = window.locator('[data-agent-form="new"]');
     await expect(blankForm).toBeVisible();
     await expect(blankForm.getByLabel('File name', { exact: true })).toHaveCount(0);
@@ -483,7 +389,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'Release preparation', goal: '' });
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
     const agent = window.locator('[data-agent="release-helper"]');
     await agent.getByRole('button', { name: 'Schedule: Release helper', exact: true }).click({ timeout: 20_000 });
@@ -542,7 +448,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await call(window, 'backlog.add', { projectPath: project, title: backlogTask });
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
 
     const agent = window.locator('[data-agent="release-helper"]');
@@ -584,7 +490,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await snapAudit(electronApp, window, 'session-agent-card-panel');
   });
 
-  test('предложения агентов: Dismiss и Review через форму', async () => {
+  test('предложения агентов: Decline и Edit через форму', async () => {
     test.setTimeout(180_000);
     const agentsDir = path.join(home, 'agents');
     // Предложения кладутся в дом через `proposeAgent` до старта окна (`by: null` — не из сессии).
@@ -610,12 +516,12 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await call(window, 'sessions.create', { projectPath: project, workId, provider: 'claude', label: 'host', task: '', parent: null });
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
-    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
+    await workCard.locator('[data-work-title]').first().click();
+    await window.locator('[data-sidebar-nav]').getByRole('button', { name: /^Agents/ }).click();
     await expect(window.locator('[role="tab"][data-tab-id="agents"]')).toHaveAttribute('data-active', 'true');
 
     // ── 1. Блок и две строки ──────────────────────────────────────────────────────────────────────────────────
-    const block = window.getByRole('region', { name: 'Proposed by agents' });
+    const block = window.getByRole('region', { name: 'Waiting for your decision' });
     await expect(block).toBeVisible({ timeout: 20_000 });
     const rowOne = block.locator('[data-proposal]').filter({ hasText: 'Release notes' });
     const rowTwo = block.locator('[data-proposal]').filter({ hasText: 'Dependency checker' });
@@ -626,15 +532,15 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(rowTwo).toContainText('Looks for outdated dependencies.');
     await snapBoth(electronApp, window, 'proposal');
 
-    // ── 2. «Dismiss» на первой строке ──────────────────────────────────────────────────────────────────────────
-    await rowOne.getByRole('button', { name: 'Dismiss: Release notes', exact: true }).click();
+    // ── 2. «Decline» на первой карточке (предложение не из сессии: возвращать некому) ──────────────────────────────────────────────────────────────────────────
+    await rowOne.getByRole('button', { name: 'Decline', exact: true }).click();
     await expect(block.locator('[data-proposal]').filter({ hasText: 'Release notes' })).toHaveCount(0, { timeout: 20_000 });
     await expect(block.locator('[data-proposal]')).toHaveCount(1);
     const afterDismiss = await call<{ proposals: { stem: string }[] }>(window, 'agents.proposals', {});
     expect(afterDismiss.proposals.map(row => row.stem)).toEqual(['dep-checker']);
 
-    // ── 3. «Review» на второй: форма с полями предложения, правка описания, сохранение добавляет агента ────────
-    await rowTwo.getByRole('button', { name: 'Review: Dependency checker', exact: true }).click();
+    // ── 3. «Edit» на второй: форма с полями предложения, правка описания, сохранение добавляет агента ────────
+    await rowTwo.getByRole('button', { name: 'Edit', exact: true }).click();
     const form = window.locator('[data-agent-form]');
     await expect(form).toBeVisible();
     await expect(window.getByRole('heading', { name: 'Proposed agent', exact: true })).toBeVisible();
@@ -650,7 +556,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(window.locator('[data-agent="dep-checker"]')).toContainText('Lists outdated packages from the lock file.');
     await expect.poll(() => exists(path.join(agentsDir, 'dep-checker.md')), { timeout: 20_000 }).toBe(true);
     expect(await exists(path.join(agentsDir, 'deps.md'))).toBe(false);
-    await expect(window.getByRole('region', { name: 'Proposed by agents' })).toHaveCount(0);
+    await expect(window.getByRole('region', { name: 'Waiting for your decision' })).toHaveCount(0);
     const afterReview = await call<{ proposals: unknown[] }>(window, 'agents.proposals', {});
     expect(afterReview.proposals).toEqual([]);
   });
