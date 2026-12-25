@@ -725,7 +725,7 @@ const en = {
         none: 'The task waits in Backlog.', agent: 'The agent starts right away. You accept the result.',
         team: 'The team first shows how it understood the task. Work starts after you press Start.',
       },
-      needsText: 'Write what needs to be done.', needsAgent: 'Pick an agent.', create: 'Create', createAndStart: 'Create and start', reopen: 'Open the form',
+      needsText: 'Write what needs to be done.', needsAgent: 'Pick an agent.', tooManyFiles: (max: number): string => `No more than ${max} files.`, create: 'Create', createAndStart: 'Create and start', reopen: 'Open the form',
       failed: 'The task could not be created. Your text is kept; try again.',
     },
     proposal: {
@@ -1698,7 +1698,7 @@ const ru = {
         none: 'Задача будет ждать в Backlog.', agent: 'Агент начнёт сразу. Результат принимаете вы.',
         team: 'Сначала команда покажет, как поняла задачу. Работа начнётся после кнопки «Начать».',
       },
-      needsText: 'Напишите, что нужно сделать.', needsAgent: 'Выберите агента.', create: 'Создать', createAndStart: 'Создать и начать', reopen: 'Открыть форму',
+      needsText: 'Напишите, что нужно сделать.', needsAgent: 'Выберите агента.', tooManyFiles: (max: number): string => `Не больше ${max} файлов.`, create: 'Создать', createAndStart: 'Создать и начать', reopen: 'Открыть форму',
       failed: 'Не удалось создать задачу. Текст сохранён, попробуйте ещё раз.',
     },
     proposal: {

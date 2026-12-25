@@ -49,9 +49,26 @@ describe('форма', () => {
     fireEvent.keyDown(field(), { key: 'Enter' });
     await waitFor(() => expect(props.onClose).toHaveBeenCalled());
     expect(props.onCreate).toHaveBeenCalledWith({
-      title: 'Keep the filters. Dates too.', description: 'Keep the filters. Dates too.', attachments: [], who: 'none', priority: 'none', dueDate: null, workId: 'w-1',
+      commandId: expect.any(String), title: 'Keep the filters. Dates too.', description: 'Keep the filters. Dates too.', attachments: [], who: 'none', priority: 'none', dueDate: null, workId: 'w-1',
     });
     expect(useNewTaskDrafts.getState().drafts['/p']).toBeUndefined();
+  });
+
+  it('повтор того же содержимого идёт с тем же ключом, изменённого — с новым; лишние файлы не уходят', async () => {
+    const onCreate = vi.fn(async (request: { commandId: string }) => { throw new Error(`lost reply ${request.commandId}`); });
+    show({ onCreate });
+    type('Same');
+    for (const text of ['Same', 'Same', 'Changed']) {
+      type(text);
+      fireEvent.click(createButton());
+      await waitFor(() => expect(createButton().disabled).toBe(false));
+    }
+    const ids = onCreate.mock.calls.map(([request]) => request.commandId);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+    act(() => useNewTaskDrafts.getState().patch('/p', { attachments: Array.from({ length: 17 }, (_, i) => `/tmp/${i}.txt`) }));
+    expect(createButton().disabled).toBe(true);
+    expect(screen.getByText(N.tooManyFiles(16))).toBeTruthy();
   });
 
   it('двойное нажатие создаёт одну задачу', async () => {

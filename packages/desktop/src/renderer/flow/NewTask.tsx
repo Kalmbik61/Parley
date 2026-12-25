@@ -30,7 +30,12 @@ import { useTextareaDictation } from '../voice/targets.js';
 export const TASK_WHO = ['none', 'agent', 'team'] as const;
 export type TaskWhoChoice = (typeof TASK_WHO)[number];
 
+/** Столько файлов принимает `tasks.create`. */
+export const TASK_ATTACHMENTS_MAX = 16;
+
 export interface NewTaskRequest {
+  /** Ключ команды: тот же при повторе того же содержимого, поэтому потерянный ответ не даёт второй задачи. */
+  commandId: string;
   title: string;
   description: string;
   attachments: string[];
@@ -55,6 +60,8 @@ interface Draft {
   priority: TaskPriority;
   dueDate: string;
   workId: string;
+  /** Что уже отправляли и под каким ключом. */
+  sent?: { body: string; id: string };
 }
 
 const EMPTY_DRAFT: Draft = { text: '', attachments: [], agent: '', criteria: '', wishes: '', priority: 'none', dueDate: '', workId: '' };
@@ -166,7 +173,7 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
   const providers = useProvidersStore(state => state.providers);
   const agent = agents.find(item => item.id === draft.agent);
   const workId = workspaces.find(item => item.id === draft.workId)?.id ?? workspaces[0]?.id ?? null;
-  const missing = draft.text.trim() === '' ? N.needsText : who === 'agent' && agent === undefined ? N.needsAgent : null;
+  const missing = draft.text.trim() === '' ? N.needsText : draft.attachments.length > TASK_ATTACHMENTS_MAX ? N.tooManyFiles(TASK_ATTACHMENTS_MAX) : who === 'agent' && agent === undefined ? N.needsAgent : null;
 
   const submit = async (): Promise<void> => {
     if (onCreate === undefined || useDictationStore.getState().finishBeforeSend(dictationId)) return;
@@ -175,13 +182,17 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
     setFailed(false);
     const sent = current();
     try {
-      await onCreate({
+      const request = {
         title: taskTitle(sent.text), description: sent.text.trim(), attachments: [...sent.attachments], who,
         ...(who === 'agent' && agent !== undefined ? { agent: agent.id } : {}),
         ...(who === 'none' ? {} : { criteria: lines(sent.criteria) }),
         ...(who === 'team' ? { wishes: sent.wishes.trim() } : {}),
         priority: sent.priority, dueDate: sent.dueDate === '' ? null : sent.dueDate, workId,
-      });
+      };
+      const body = JSON.stringify(request);
+      const commandId = sent.sent?.body === body ? sent.sent.id : crypto.randomUUID();
+      patch({ sent: { body, id: commandId } });
+      await onCreate({ commandId, ...request });
       useNewTaskDrafts.getState().clear(projectPath);
       onClose();
     } catch (error) {
