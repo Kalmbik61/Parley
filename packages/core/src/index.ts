@@ -1235,6 +1235,8 @@ export type {
   FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowQueueItem, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,
   FlowStep, FlowStepInput, FlowStuck,
 } from './work/flow-rules.js';
+export { FLOW_ROLE_DRAFTS, FLOW_TITLE_MAX, buildFlowBrief, parseFlowSubmission } from './work/flow-brief.js';
+export type { FlowBriefInput, FlowCheckInput, FlowSubmission, FlowSubmissionInput } from './work/flow-brief.js';
 export {
   TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, moveTask, orderTask, previewTaskMove, readTaskMoveStates,
   releaseEndedRuns, releaseTask, removeTask, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, updateTask,
