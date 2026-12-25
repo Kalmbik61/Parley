@@ -693,6 +693,19 @@ CREATE TABLE IF NOT EXISTS task_transfer_files (
   PRIMARY KEY (transfer_id, role));
 `;
 
+/**
+ * Расход по агентам (этап 8, задача 8.4б): сессия с одним агентом за сутки проекта. Задачи в ключе нет — иначе сессия с двумя
+ * задачами посчиталась бы дважды; `coverage` в него не входит, потому что у той же строки меняется. `input` — весь вход вместе
+ * с кэшем, `null` — неизвестно.
+ */
+const SCHEMA_TASK_USAGE = `
+CREATE TABLE IF NOT EXISTS task_usage (
+  project_id TEXT NOT NULL REFERENCES task_projects(id), work_path TEXT NOT NULL, session TEXT NOT NULL, agent_key TEXT NOT NULL, day TEXT NOT NULL,
+  task_id TEXT, attempt_id TEXT, from_at TEXT NOT NULL, to_at TEXT NOT NULL, input INTEGER, output INTEGER, coverage TEXT,
+  completeness TEXT NOT NULL, stale INTEGER NOT NULL, observed_at TEXT, updated_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, day, work_path, session, agent_key));
+`;
+
 /** Что агент сделал или предложил в Agents (`parley-agents/changes.ts`). `before_json` — запись до действия, без ключей. */
 const SCHEMA_AGENT_CHANGES = `
 CREATE TABLE IF NOT EXISTS agent_changes (
@@ -1001,6 +1014,10 @@ export const MIGRATIONS: readonly MigrationStep[] = [
     db.exec(TASK_GOAL_DOCUMENTS);
     db.prepare('UPDATE task_projects SET time_zone = ? WHERE time_zone IS NULL').run(computerZone());
   } },
+  // 41: место для «Ждёт вас» (задача 8.1а). При сведении её шаг встаёт сюда: база, поднятая с пустым, его уже не получит.
+  { version: 41, up: () => {} },
+  // 42: расход по агентам (этап 8, задача 8.4б).
+  { version: 42, up: (db) => db.exec(SCHEMA_TASK_USAGE) },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
