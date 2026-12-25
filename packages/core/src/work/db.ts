@@ -501,7 +501,8 @@ END;
 /**
  * Общий проект задач, номера и журнал (спецификация 2026-12-25, §2). `path` — общая папка проекта (`sharedProjectPaths`),
  * `journal_seq` — последний выданный номер события в проекте. `task_numbers` связывает номер `b-NNN` с постоянным ID
- * задачи. `task_events` только пополняется: порядок задаёт `seq`, ключ повтора — команда и номер события внутри неё.
+ * задачи. `task_events` только пополняется: порядок задаёт `seq`, ключ повтора — команда и номер события внутри неё. `session` —
+ * сессия отрезка или назначения: по ней старт и выход процесса находят свои задачи, не читая весь журнал.
  */
 const SCHEMA_TASK_EVENTS = `
 CREATE TABLE IF NOT EXISTS task_projects (
@@ -515,7 +516,6 @@ CREATE TABLE IF NOT EXISTS task_events (
   at TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL,
   task_id TEXT, from_column TEXT, to_column TEXT, cycle_id TEXT, run_id TEXT, round INTEGER, attempt_id TEXT,
   data_json TEXT,
-  -- Сессия отрезка или назначения: по ней старт и выход процесса находят свои задачи, не читая весь журнал.
   session TEXT GENERATED ALWAYS AS (coalesce(json_extract(data_json, '$.session'), json_extract(data_json, '$.taken'))) VIRTUAL,
   PRIMARY KEY (project_id, seq),
   UNIQUE (project_id, command_id, command_index),
