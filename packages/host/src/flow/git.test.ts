@@ -9,6 +9,9 @@ import { createWorktree, plannedWorktree, type WorktreeInfo } from '@parley/core
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, saveArtifacts, takeSnapshot, type SnapshotInput } from './git.js';
 
+// Каждый тест запускает десятки процессов git.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
 let root = '';
 let project = '';
 let copy: WorktreeInfo;
@@ -99,11 +102,13 @@ describe('снимок', () => {
 
   it('повтор берёт ту же ссылку и копию не читает; без изменений снимок — сама база', async () => {
     write(copy.path, 'a.txt', 'one\n');
+    const { head } = input();
     const sha = await taken();
     write(copy.path, 'a.txt', 'two\n');
     expect(await taken()).toBe(sha);
     rmSync(copy.path, { recursive: true });
-    expect(await taken({ head: sha })).toBe(sha);
+    expect(await taken({ head })).toBe(sha);
+    await expect(taken({ head: sha })).rejects.toMatchObject({ code: 'ref-taken' });
 
     copy = await newCopy('s-02');
     expect(await takeSnapshot(input({ attemptId: 'dev-2' }))).toEqual({ status: 'taken', sha: copy.base, changed: false, excluded: [] });
@@ -118,6 +123,13 @@ describe('снимок', () => {
     expect(await taken()).toBe(sha);
 
     git(project, 'update-ref', '-d', 'refs/parley/flow/run-1/dev-1/1');
+    // Правка только на диске: подготовленное дерево уже сохранено, чужой текст за работу агента не выдаём.
+    const files = git(project, 'rev-parse', 'refs/parley/flow/run-1/dev-1/1-tree');
+    write(copy.path, 'a.txt', 'human\n');
+    expect(await takeSnapshot(recorded)).toMatchObject({ status: 'contested', items: [{ kind: 'changed', before: files }] });
+    expect(show(files, 'a.txt')).toBe('one\n');
+    expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: false, reason: 'changed', changed: ['files'] });
+
     const index = git(project, 'rev-parse', 'refs/parley/flow/run-1/dev-1/1-index');
     write(copy.path, 'a.txt', 'late\n');
     git(copy.path, 'add', 'a.txt');
@@ -129,6 +141,19 @@ describe('снимок', () => {
     expect(await readCommit(project, 'refs/parley/flow/run-1/dev-1/1')).toBeNull();
     // Новый номер — новый снимок.
     expect(show(await taken({ number: 2 }), 'a.txt')).toBe('late\n');
+  });
+
+  it('чужой коммит под ссылкой снимка не засчитывается, даже если он от той же базы', async () => {
+    write(copy.path, 'a.txt', 'agent\n');
+    const foreign = git(project, 'commit-tree', `${copy.base}^{tree}`, '-p', copy.base, '-m', 'foreign');
+    git(project, 'update-ref', 'refs/parley/flow/run-1/dev-1/1', foreign);
+    await expect(takeSnapshot(input())).rejects.toMatchObject({ code: 'ref-taken' });
+    await expect(removeFlowCopy(project, copy, snapshot)).rejects.toMatchObject({ code: 'ref-taken' });
+    git(project, 'update-ref', '-d', 'refs/parley/flow/run-1/dev-1/1');
+    await taken();
+    git(project, 'update-ref', 'refs/parley/flow/run-1/dev-1/1', foreign);
+    await expect(takeSnapshot(input())).rejects.toMatchObject({ code: 'ref-taken' });
+    expect(readFileSync(path.join(copy.path, 'a.txt'), 'utf8')).toBe('agent\n');
   });
 
   it('содержимое только в индексе — вопрос; обычные правка, создание, удаление и переименование — нет', async () => {
@@ -211,6 +236,31 @@ describe('снимок', () => {
     write(git(sub, 'rev-parse', '--absolute-git-dir'), 'info/attributes', '* filter=evil\n');
     expect(git(project, 'rev-parse', `${await taken({ number: 2 })}:sub`)).toBe(link);
 
+    // После снимка: своё есть только в индексе подмодуля, в его коммите или stash, либо индекс не читается.
+    const second = { ...snapshot, number: 2 };
+    const kept = { removed: false, reason: 'changed', changed: ['files'] };
+    const subIndex = path.join(git(sub, 'rev-parse', '--absolute-git-dir'), 'index');
+    const clean = readFileSync(subIndex);
+    git(sub, 'config', '--unset', 'filter.evil.clean');
+    write(sub, 'lib.txt', 'staged only\n');
+    git(sub, 'add', 'lib.txt');
+    write(sub, 'lib.txt', 'v1\n');
+    expect(git(sub, 'status', '--porcelain')).toBe('MM lib.txt');
+    expect(await removeFlowCopy(project, copy, second)).toEqual(kept);
+    expect(await takeSnapshot(input({ number: 9 }))).toMatchObject({ status: 'contested', items: [{ kind: 'submodule', path: 'sub' }] });
+    writeFileSync(subIndex, 'broken');
+    expect(await removeFlowCopy(project, copy, second)).toEqual(kept);
+    writeFileSync(subIndex, clean);
+    git(sub, 'branch', 'mine', git(sub, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'mine'));
+    expect(await removeFlowCopy(project, copy, second)).toEqual(kept);
+    git(sub, 'branch', '-D', 'mine');
+    write(sub, 'lib.txt', 'stashed\n');
+    git(sub, 'stash', '-q');
+    expect(await removeFlowCopy(project, copy, second)).toEqual(kept);
+    git(sub, 'stash', 'drop', '-q');
+    git(sub, 'config', 'filter.evil.clean', `touch '${root}/evil'; cat`);
+    expect(git(project, 'rev-parse', `${await taken({ number: 7 })}:sub`)).toBe(link);
+
     write(sub, 'lib.txt', 'v2\n');
     write(copy.path, 'nested/inner/file.txt', 'n\n');
     git(path.join(copy.path, 'nested/inner'), 'init', '-q');
@@ -256,7 +306,7 @@ describe('снимок', () => {
     expect(await takeSnapshot(input({ number: 2 }))).toEqual(result);
     const sha = result.status === 'taken' ? result.sha : '';
     expect(git(project, 'diff', '--name-only', copy.base, sha)).toBe('a.txt');
-    expect(show('refs/parley/flow/run-1/dev-1/2-state', 'sub/.harnas/rules.md')).toBe('edited\n');
+    expect(show('refs/parley/flow/run-1/dev-1/2-tree', 'sub/.harnas/rules.md')).toBe('edited\n');
 
     const second = { ...snapshot, number: 2 };
     expect(await removeFlowCopy(project, copy, second)).toEqual({ removed: false, reason: 'excluded', files: excluded });
@@ -371,7 +421,7 @@ describe('уборка', () => {
   it('обрыв между удалением папки и ветки доубирается; ветка с новым коммитом остаётся', async () => {
     write(copy.path, 'a.txt', 'x\n');
     await taken();
-    rmSync(copy.path, { recursive: true });
+    git(project, 'worktree', 'remove', '--force', copy.path);
     expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });
     expect(branches()).toBe('');
 
@@ -379,8 +429,49 @@ describe('уборка', () => {
     await taken({ number: 2 });
     write(copy.path, 'a.txt', 'z\n');
     git(copy.path, 'commit', '-qam', 'late');
-    rmSync(copy.path, { recursive: true });
+    git(project, 'worktree', 'remove', '--force', copy.path);
     expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2 })).toEqual({ removed: true, branchDeleted: false });
+    expect(branches()).toBe(copy.branch);
+  });
+
+  it('пропавшая папка остаётся за человеком, а регистрации других копий целы', async () => {
+    const other = await newCopy('s-02');
+    write(other.path, 'only-staged.txt', 'unique\n');
+    git(other.path, 'add', '-A');
+    const blob = git(other.path, 'rev-parse', ':only-staged.txt');
+    write(copy.path, 'a.txt', 'x\n');
+    await taken();
+    // Обе папки временно недоступны, как на отключённом диске.
+    for (const one of [copy, other]) renameSync(one.path, `${one.path}.away`);
+    expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: false, reason: 'missing' });
+    expect(await removeFlowCopy(project, copy, null)).toEqual({ removed: false, reason: 'missing' });
+    for (const one of [copy, other]) renameSync(`${one.path}.away`, one.path);
+    expect(git(other.path, 'rev-parse', ':only-staged.txt')).toBe(blob);
+    expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });
+    expect(git(other.path, 'status', '--porcelain')).toBe('A  only-staged.txt');
+  });
+
+  it('чужая копия на том же месте не удаляется, ветка в другой рабочей копии остаётся открытой', async () => {
+    const human = path.join(root, 'human');
+    // Ту же ветку открыли второй раз.
+    git(project, 'worktree', 'add', '-q', '--force', human, copy.branch);
+    expect(await removeFlowCopy(project, copy, null)).toEqual({ removed: true, branchDeleted: false });
+    expect(git(human, 'rev-parse', 'HEAD')).toBe(copy.base);
+    // Повтор уборки: копии уже нет, а ветка занята.
+    expect(await removeFlowCopy(project, copy, null)).toEqual({ removed: true, branchDeleted: false });
+    expect(git(human, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(copy.branch);
+
+    // На прежнем пути — копия другой ветки.
+    git(project, 'worktree', 'add', '-q', '-b', 'mine', copy.path, 'main');
+    write(copy.path, 'human.txt', 'h\n');
+    expect(await removeFlowCopy(project, copy, null)).toEqual({ removed: false, reason: 'replaced' });
+    expect(existsSync(path.join(copy.path, 'human.txt'))).toBe(true);
+  });
+
+  it('проверочная копия с новым коммитом остаётся', async () => {
+    write(copy.path, 'a.txt', 'x\n');
+    git(copy.path, 'commit', '-qam', 'someone');
+    expect(await removeFlowCopy(project, copy, null)).toEqual({ removed: false, reason: 'changed', changed: ['head'] });
     expect(branches()).toBe(copy.branch);
   });
 
@@ -407,14 +498,27 @@ describe('артефакты', () => {
       { path: '../../../secret.txt', sha256: sha256('secret') }, { path: 'link.txt', sha256: sha256('secret') }, { path: '.git', sha256: sha256('x') },
       { path: 'none.txt', sha256: sha256('y') }, { path: 'b.txt', sha256: sha256('other') },
     ];
-    const result = await saveArtifacts(copy.path, dir, [...good, ...bad]);
+    const result = await saveArtifacts(project, copy, dir, [...good, ...bad]);
     expect(result.stored.map((item) => item.path)).toEqual(good.map((item) => item.path));
     expect(result.failed.map((item) => item.reason)).toEqual(['outside', 'outside', 'outside', 'missing', 'changed']);
     expect((await readdir(dir)).sort()).toEqual(good.map((item) => item.sha256).sort());
 
     rmSync(path.join(dir, good[0]!.sha256));
     rmSync(path.join(copy.path, 'b.txt'));
-    expect((await saveArtifacts(copy.path, dir, good)).failed).toEqual([]);
+    expect((await saveArtifacts(project, copy, dir, good)).failed).toEqual([]);
     expect(readFileSync(path.join(dir, good[0]!.sha256), 'utf8')).toBe('report');
+  });
+
+  it('на месте корня копии ссылка наружу или чужая папка — ничего не читаем', async () => {
+    const outside = path.join(root, 'outside');
+    write(outside, 'secret.txt', 'secret');
+    const wanted = [{ path: 'secret.txt', sha256: sha256('secret') }];
+    const dir = path.join(root, 'artifacts');
+    renameSync(copy.path, `${copy.path}.away`);
+    symlinkSync(outside, copy.path);
+    await expect(saveArtifacts(project, copy, dir, wanted)).rejects.toMatchObject({ code: 'copy-replaced' });
+    writeFileSync(path.join(outside, '.git'), readFileSync(path.join(`${copy.path}.away`, '.git')));
+    await expect(saveArtifacts(project, copy, dir, wanted)).rejects.toMatchObject({ code: 'copy-replaced' });
+    expect(await readdir(dir)).toEqual([]);
   });
 });
