@@ -495,8 +495,8 @@ const readTaskWork = (db: DatabaseSync, { projectId, id }: Task): TaskWork => wo
 
 /** Сводка исполнения для окна: из неё оно считает те же последствия, что и `moveTask`. */
 export interface TaskMoveSummary extends TaskWork {
-  /** `ref: null` — запуск ещё в очереди. `exclusive` — запуск выделен под карточку. */
-  owner: { ref: string | null; exclusive: boolean } | null;
+  /** `ref: null` — запуск ещё в очереди. `exclusive` — запуск выделен под карточку. `runId` с `ref` окно вернёт в `TaskMove.run`. */
+  owner: { runId: string; ref: string | null; exclusive: boolean } | null;
   /** Вида «анализ» в карточке пока нет. */
   analysis: false;
 }
@@ -509,7 +509,7 @@ export function readTaskMoveStates(db: DatabaseSync, projectId: string): Map<str
     for (const run of readOpenRuns(db, projectId)) {
       if (hasEnded(db, project, run)) continue;
       const { submitted = false, unaccepted = false } = states.get(run.taskId) ?? {};
-      states.set(run.taskId, { owner: { ref: run.owner, exclusive: isExclusive(run) }, submitted, unaccepted, analysis: false });
+      states.set(run.taskId, { owner: { runId: run.id, ref: run.owner, exclusive: isExclusive(run) }, submitted, unaccepted, analysis: false });
     }
     return states;
   });
@@ -643,9 +643,13 @@ export async function releaseTask(db: DatabaseSync, command: TaskCommand, run: S
   });
 }
 
-/** Перенос человеком. `requires` — последствия, которые он видел и подтвердил, `note` — замечание к возврату. */
+/**
+ * Перенос человеком. `requires` — последствия, которые он видел и подтвердил, `note` — замечание к возврату. `run` — чьё
+ * назначение он видел; нет — исполнителя не было. Версия карточки его не заменяет: очередь и закрытие сессии её не меняют.
+ */
 export interface TaskMove extends TaskPlace {
   toColumn: TaskColumn;
+  run?: Pick<TaskRun, 'id' | 'owner'> | null | undefined;
   requires?: readonly TaskMoveRequirement[] | undefined;
   note?: string | undefined;
 }
@@ -668,6 +672,8 @@ function planMove(db: DatabaseSync, project: TaskProject, change: TaskChange, mo
   const run = last && (last.id === stopped || (last.releasedAt === null && !hasEnded(db, project, last))) ? last : null;
   // Карточку флоу двигают его команды: Stop, Accept и Return сверяют SHA и сами ведут резерв.
   if (run?.kind === 'flow' && move.toColumn !== task.column) throw busy(run);
+  // У ID назначения одно поколение, поэтому пары достаточно. Перестановка в своей колонке исполнителя не касается.
+  if (task.column !== move.toColumn && ((move.run?.id ?? null) !== (run?.id ?? null) || (move.run?.owner ?? null) !== (run?.owner ?? null))) throw conflict();
   const work = readTaskWork(db, task);
   const stored = sql(db, "SELECT state FROM flow_proposals WHERE task_id = ? AND state IN ('parsing', 'ready')").get(task.id)?.['state'];
   const proposal = (stored ?? null) as 'parsing' | 'ready' | null;
@@ -708,7 +714,7 @@ export async function moveTask(db: DatabaseSync, command: TaskCommand, change: T
   const { toColumn, orderVersion, previousTaskId, nextTaskId, requires = [] } = move;
   const note = move.note?.trim();
   if (note !== undefined && (note === '' || note.length > 65536 || note.includes('\0'))) throw invalid();
-  const input = { op: 'move', taskId, version, toColumn, orderVersion, previousTaskId, nextTaskId, requires: [...requires].sort(), note };
+  const input = { op: 'move', taskId, version, toColumn, orderVersion, previousTaskId, nextTaskId, requires: [...requires].sort(), note, run: move.run ?? undefined };
   return humanCommand(db, command, input, (tx) => applyMove(db, tx, change, { ...move, note }, context));
 }
 
@@ -803,15 +809,15 @@ export function finishPlanTask(db: DatabaseSync, project: TaskProject, held: Tas
   const { id: planId, rev } = held.plan;
   const command = (actor: string): TaskCommand => ({ projectId: project.id, commandId: randomUUID(), actor, generation: project.generation });
   const input = { planId, rev, number };
-  const submitted = applyTaskCommand(db, command(TASK_SYSTEM), { op: 'submit-plan', ...input }, (tx) => {
+  const { task: submitted, run } = applyTaskCommand(db, command(TASK_SYSTEM), { op: 'submit-plan', ...input }, (tx) => {
     const task = readTaskByNumber(db, project.id, number);
     const run = task && readOpenRun(db, task.id);
     if (!run || !heldBy(run, held)) throw new TaskStoreError('task-conflict', undefined, run?.owner, number);
     if (!accepted) sql(db, "UPDATE task_runs SET kind = 'room' WHERE id = ?").run(run.id);
-    return submitTaskRun(db, tx, run).task;
+    return { task: submitTaskRun(db, tx, run).task, run };
   });
   if (!accepted) return;
   applyTaskCommand(db, command(TASK_HUMAN), { op: 'accept-plan', ...input }, (tx) => applyMove(db, tx, { taskId: submitted.id, version: submitted.version }, {
-    toColumn: 'done', orderVersion: columnOrderVersion(db, project.id, 'done'), nextTaskId: columnSlots(db, project.id, 'done')[0]?.id, requires: ['accept'],
+    toColumn: 'done', orderVersion: columnOrderVersion(db, project.id, 'done'), nextTaskId: columnSlots(db, project.id, 'done')[0]?.id, requires: ['accept'], run,
   }, { rule: false }));
 }

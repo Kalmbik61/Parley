@@ -50,7 +50,7 @@ export const taskCard = z.strictObject({
   /** Из чего окно считает последствия переноса, как и хост (`readTaskMoveStates`). */
   execution: z.strictObject({
     /** `ref: null` — запуск ещё в очереди. `exclusive` — запуск выделен под карточку. */
-    owner: z.strictObject({ ref: text.nullable(), exclusive: z.boolean() }).nullable(),
+    owner: z.strictObject({ runId: id, ref: text.nullable(), exclusive: z.boolean() }).nullable(),
     submitted: z.boolean(), unaccepted: z.boolean(), analysis: z.literal(false),
   }),
 });
@@ -97,11 +97,14 @@ export const taskMethodSchemas = {
   /**
    * Соседи задают место в колонке `toColumn`: `previousTaskId` — выше, `nextTaskId` — ниже;
    * у пустой колонки их нет. `requires` — все последствия, которые окно показало человеку: хост считает их заново, и при
-   * расхождении перенос не выполняется. `note` — замечание исполнителю, только вместе с `return-note`.
+   * расхождении перенос не выполняется. `note` — замечание исполнителю, только вместе с `return-note`. `run` — назначение с
+   * показанной карточки (`execution.owner`: `runId` и `ref`), null или пропуск — исполнителя не было. Сменилось, появилось или
+   * исчезло — `task-conflict` без остановок и писем.
    */
   'tasks.move': z.strictObject({
     ...change, toColumn: backlogState, previousTaskId: id.optional(), nextTaskId: id.optional(), orderVersion: seq,
     requires: z.array(taskMoveRequirement).refine(value => new Set(value).size === value.length).optional(), note: description.optional(),
+    run: z.strictObject({ id, owner: text.nullable() }).nullable().optional(),
   }).refine(value => value.previousTaskId !== value.taskId && value.nextTaskId !== value.taskId
     && (value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId)
     && (value.note !== undefined) === (value.requires?.includes('return-note') ?? false)),

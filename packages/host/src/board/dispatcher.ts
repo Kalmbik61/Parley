@@ -8,6 +8,8 @@
  * Главное правило возврата (Р12): после взятия любой сбой СНАЧАЛА возвращает карточку (только если её `taken` — этот
  * запуск), потом закрывает сессию и лишь потом пишет итог. Не вышло вернуть — запись `returning` с `returnTo`; её
  * доводит тик (задача 1.7). Отказ запуска по расписанию резервирует `returning` до уборки.
+ * У задачи в базе порядок обратный (`unwind`): `returning` пишется первым, резерв держится, пока сессия не закрыта, и лишь
+ * потом карточка свободна. Обрыв на любом шаге доводит тик следующего хоста, а не новый старт.
  *
  * Пределы (Д10): каждый повтор ссылается на константу из `board-dispatch.ts` —
  * повторы внутри попытки `BOARD_RETRIES_MAX`, попытки `BOARD_ATTEMPTS_MAX` (через `startDecision`), созданий за час
@@ -21,12 +23,12 @@ import type { AgentSchedule } from '../parley-agents/schedule-rules.js';
 import type { ScheduleStore } from '../parley-agents/schedules.js';
 import { scheduleFingerprint } from '../parley-agents/schedule-fingerprint.js';
 import path from 'node:path';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import {
   ALIVE_STATES, BOARD_ATTEMPTS_MAX, BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_START_DELAY_MS,
   BOARD_START_SPACING_MS, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS, catchUp, isRoomArchived, liveLead,
   recipeBrief, recipeKey, recordTag, runVerdict,
-  ResourceDeniedError, RoleChoiceError, SharedStateError, TaskStoreError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, roleId, sessionLabel, sessionRole, startDecision,
+  ResourceDeniedError, RoleChoiceError, SharedStateError, TaskStoreError, WorkNotFoundError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, roleId, sessionLabel, sessionRole, startDecision,
   boardCardMessage, isGitRepo, reviewTask, sharedProjectPaths, startText,
   OWN_COPY_MAX_MINUTES, OwnProjectFileError, ownBranch, ownCaptureDetail, ownNeedReason, workPaths,
   TASK_HUMAN, dbTaskProject, deliverTaskLetters, moveTask, previewTaskMove, readTask, readTaskProject, releaseEndedRuns,
@@ -233,6 +235,8 @@ const isScheduledRefusal = (row: DispatchRow | null): boolean => isScheduledProc
 const TERMINAL: ReadonlySet<DispatchState> = new Set<DispatchState>(['done', 'failed', 'cancelled', 'expired']);
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** Работу удалили: её процессы остановило само удаление. */
+const isWorkGone = (error: unknown): boolean => error instanceof WorkNotFoundError;
 const firstLine = (text: string): string => (text.split('\n').find((line) => line.trim() !== '') ?? '').trim().slice(0, DETAIL_MAX);
 
 /** Отказ `launch` бюджетом работы (задача 1.5): `HostError('conflict')` с `data.code = 'resource-budget'`. */
@@ -480,7 +484,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     } catch (error) {
       // Сессию удалили из работы: удаление само останавливает процесс (`sessions.delete` → `stop`), ждать нечего.
       const gone = await deps.readMap(ref.projectPath, ref.workId)
-        .then((map) => !map.sessions.some((session) => session.id === ref.sessionId), () => false);
+        .then((map) => !map.sessions.some((session) => session.id === ref.sessionId && session.lifecycle !== 'closed'), isWorkGone);
       if (gone) return true;
       log(`board dispatcher: could not stop ${ref.workId}/${ref.sessionId} of ${row.id}: ${message(error)}`);
       return false;
@@ -598,6 +602,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
    */
   async function finishOwn(row: DispatchRow, state: 'failed' | 'cancelled', reason: DispatchReason | null, back: boolean, notice?: HostText, detail: string | HostText = ''): Promise<void> {
     if (ownBusy.has(row.id)) return;
+    if (back && isStored(row)) {
+      await unwind(row, { state, reason, detail, ...(notice === undefined ? {} : { notice }) }, row.state);
+      return;
+    }
     ownBusy.add(row.id);
     try {
       const stopped = await stopDispatchSession(row);
@@ -707,6 +715,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const retries = hopeless ? Math.max(BOARD_RETRIES_MAX, row.retries + 1) : row.retries + 1;
     if (retries < BOARD_RETRIES_MAX) {
       write(row.id, { retries }, { state: 'capturing' });
+      return;
+    }
+    if (isStored(row)) {
+      await unwind(row, { state: 'failed', reason: 'capture-failed', detail: text, patch: { retries }, notice: stopText(row.cardId, captureFailed(text)) }, 'capturing');
       return;
     }
     const returned = await returnCard(row);
@@ -852,7 +864,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       const row = found?.workId === workId ? found : null;
       try {
         const collected = await collectKept(root, name, row?.attempts ?? null);
-        if (row !== null && (OWN_LIVE.has(row.state) || (row.state === 'returning' && isScheduledProcessRefusal(row)))) continue;
+        if (row !== null && (OWN_LIVE.has(row.state) || (row.state === 'returning' && (isStored(row) || isScheduledProcessRefusal(row))))) continue;
         if (row !== null) {
           await releaseOwn(row);
         } else if (collected) {
@@ -872,6 +884,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   async function settle(row: DispatchRow, release: Release, taken: boolean, input: Outcome, scheduledRefusal = false): Promise<void> {
     // A refusal can arrive before sessions.launch returns. Its path owns cleanup and the final reason.
     if (row.trigger === 'schedule' && isScheduledRefusal(store.get(row.id))) return;
+    // Ничего не создано и не взято — откатывать нечего.
+    if (isStored(row) && (release !== null || taken)) {
+      const current = scheduledRefusal ? store.get(row.id) : null;
+      await unwind(row, input, canLaunchScheduled(current) && current.runRef === row.runRef ? current.state : 'starting');
+      return;
+    }
     const returned = taken ? await returnCard(row) : true;
     if (row.trigger === 'schedule' && isScheduledRefusal(store.get(row.id))) return;
     let out = input;
@@ -921,6 +939,39 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     // S2: итог проиграл действию человека (Cancel), а убрать не вышло — отметка всё равно нужна.
     if (wrote === null && !clean) markLeftovers(row.id);
     if (wrote !== null && out.notice !== undefined) deps.notify({ cardId: row.cardId, text: out.notice });
+  }
+
+  /**
+   * Откат запуска задачи из базы. Намерение и итог записываются до первого действия: с этого момента запись не стартует, а
+   * резерв не отдаётся никому. Дальше `finishReturning` закрывает созданное, возвращает карточку и пишет итог; не вышло или
+   * хост упал — повторит тик. Отмена, записавшая `returning` раньше, оставляет свой итог.
+   */
+  async function unwind(row: DispatchRow, out: Outcome, from: DispatchState): Promise<void> {
+    const { attempts, ...patch } = out.patch ?? {};
+    const wrote = write(row.id, {
+      ...patch, state: 'returning', reason: out.reason, ...detailFields(out.detail ?? ''), returnTries: 0,
+      returnTo: { state: out.state, reason: out.reason, ...(attempts === undefined ? {} : { attempts }) },
+    }, { state: from });
+    // Об отказе старта по расписанию скажет `finishReturning`.
+    if (wrote !== null && out.notice !== undefined && !isScheduledStartRefusal(wrote)) deps.notify({ cardId: row.cardId, text: out.notice });
+    await finishReturning(row.id);
+  }
+
+  /** Закрыто ли всё, что создала попытка записи из базы. Повтор той же попытки рецепта (номер не возвращён) продолжит его комнату сам. */
+  async function stopStored(row: DispatchRow): Promise<boolean> {
+    if (row.target.kind === 'recipe') return (row.returnTo?.state === 'waiting' && row.returnTo.attempts === undefined) || cleanupKey(row);
+    if (row.runRef !== null) return stopDispatchSession(row);
+    try {
+      // Сессия могла появиться, а ссылка на неё — не записаться.
+      for (const session of startedSessions(row, await deps.readMap(row.workProjectPath, row.workId))) {
+        await sessions.close({ projectPath: row.workProjectPath, workId: row.workId, sessionId: session.id });
+      }
+      return true;
+    } catch (error) {
+      if (isWorkGone(error)) return true;
+      log(`board dispatcher: could not stop what ${row.id} has started: ${message(error)}`);
+      return false;
+    }
   }
 
   /**
@@ -1205,6 +1256,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     return { row: withCopy, workspace: { kind: 'clone', path: copy.clonePath, branch: ownBranch(row.cardId, attempt), sha: copy.base } };
   }
 
+  /** Прежний хост остановился посреди отката: карточка уже возвращена, начинать надо новой сессией. */
+  const notHeld: Outcome = { state: 'waiting', reason: null };
+
   /**
    * Шаги 4–7 спеки («Старт») для созданной сессии с записанным `runRef`. `taken` — карточку уже взяла эта сессия
    * (`recover()` нашёл её такой): шаг 4 пропускается.
@@ -1293,6 +1347,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       await settle(withRef, session, true, { state: 'cancelled', reason: null });
       return;
     }
+    // Ответ взятия мог прийти по прежней квитанции: поднимаем только то, у чего карточка есть сейчас.
+    if (!store.holds(withRef)) {
+      await settle(withRef, session, true, notHeld);
+      return;
+    }
 
     // 6. Подъём: started, queued и held — дальше.
     try {
@@ -1304,6 +1363,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
 
     // 7. running — условно; проиграна — отмена во время подъёма.
+    if (!store.holds(withRef)) {
+      await settle(withRef, session, true, notHeld);
+      return;
+    }
     const running = write(withRef.id, { state: 'running', reason: null, detail: '', lastSeenAt: iso() }, { state: 'starting' });
     if (running === null) await settle(withRef, session, true, { state: 'cancelled', reason: null });
   }
@@ -1455,6 +1518,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         const out = recipeRetry(withRef, 'start-failed');
         await settle(withRef, finalRelease(withRef, out), mayBeTaken, out);
       }
+      return;
+    }
+    if (!store.holds(withRef)) {
+      await settle(withRef, drop, true, takenElsewhere);
       return;
     }
     // `retries: 0` — у живого запуска нечего дочищать: возврат карточки человеком оставляет комнату (решение 16).
@@ -1652,10 +1719,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (target.kind === 'recipe') {
       // Строку часового предела пишет `runRecipe` — только за вызов, создавший сессии (решение 4).
       await runRecipe(begun, card, target.recipeId);
-      return;
+    } else {
+      store.noteStart(row.id, row.workId, attempt, iso(at));
+      await runStart(begun, card, target.role);
     }
-    store.noteStart(row.id, row.workId, attempt, iso(at));
-    await runStart(begun, card, target.role);
+    // Отменили до того, как стало что убирать: откат доводится сейчас, а не следующим тиком.
+    if (isStored(begun)) await finishReturning(row.id);
   }
 
   /** Созревшие `waiting` по `startAt`, по одной; список конечен — не больше BOARD_WAITING_MAX на работу. `only` — разбор
@@ -1874,16 +1943,21 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (row?.state !== 'returning' || refusing.has(id)) return;
     const processRefusal = isScheduledProcessRefusal(row);
     const startRefusal = !processRefusal && isScheduledStartRefusal(row);
-    if (processRefusal || startRefusal) refusing.add(id);
+    const guarded = isStored(row) || processRefusal || startRefusal;
+    if (guarded) refusing.add(id);
     try {
-      if (processRefusal && row.returnTries === 0) {
+      if (isStored(row)) {
+        // Не закрылось — карточка остаётся за запуском, следующий тик попробует снова. Счёт попыток — только у возврата.
+        if (!(await stopStored(row))) return;
+        if (isOwnRow(row) && existsSync(row.copyPath!)) await discardCopy(row);
+      } else if (processRefusal && row.returnTries === 0) {
         // После перезапуска возвращаем карточку только после остановки её процесса.
         if (!(await stopDispatchSession(row))) return;
         if (isOwnRow(row)) await discardCopy(row);
       }
       const returned = await returnCard(row);
       const closeRefusedStart = startRefusal && row.returnTries === 0;
-      if (closeRefusedStart) {
+      if (closeRefusedStart && !isStored(row)) {
         // При отказе старта процесса нет: сначала возврат карточки, потом закрытие сессии.
         const ref = runRefOf(row);
         if (ref !== null) await closeQuiet(ref);
@@ -1893,7 +1967,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       const gaveUp = !returned && tries >= BOARD_RETURN_TRIES_MAX;
       let wrote: DispatchRow | null;
       if (returned) {
-        wrote = write(id, { state: to.state, reason: to.reason, returnTo: null }, { state: 'returning' });
+        wrote = write(id, { state: to.state, reason: to.reason, returnTo: null, ...(to.attempts === undefined ? {} : { attempts: to.attempts }) }, { state: 'returning' });
       } else if (gaveUp) {
         wrote = write(id, {
           state: 'failed', reason: 'return-failed', ...(processRefusal || startRefusal ? {} : { detail: to.reason ?? '' }), returnTo: null, returnTries: tries,
@@ -1908,7 +1982,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         deps.notify({ cardId: row.cardId, text: hostText('boardReturnFailed', { card: row.cardId }) });
       }
     } finally {
-      if (processRefusal || startRefusal) refusing.delete(id);
+      if (guarded) refusing.delete(id);
     }
   }
 
@@ -2030,6 +2104,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       const takenByIt = card?.taken === runRef;
       own.add(row.id);
       await afterCreate(withRef, session, takenByIt);
+    } else if (!store.holds(withRef)) {
+      await settle(withRef, session, true, notHeld);
     } else {
       // Поднята (или стоит в очереди машины): запуск идёт.
       write(row.id, { state: 'running', reason: null, detail: '', lastSeenAt: iso() }, { state: 'starting' });
@@ -2235,9 +2311,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     for (const row of rows) {
       if (row.state === 'waiting' || isPausedStart(row)) {
         // C5: ход самого человека — не `card-gone`; ту причину пишет только тик, заметив перемену сам.
-        if (!canStartOn(row.trigger, card, isStored(row)) || !store.isCurrent(row)) {
-          write(row.id, { state: 'cancelled', reason: null }, { state: row.state });
-        }
+        if (!canStartOn(row.trigger, card, isStored(row)) || !store.isCurrent(row)) dispatcher.cancel(row.id);
       } else if (row.trigger !== 'rule:review' && card?.taken !== row.runRef) {
         // Человек вернул или переотправил карточку: запись снимается, карточка не двигается.
         const wrote = write(row.id, { state: 'cancelled', reason: null }, { state: row.state });
@@ -2395,9 +2469,17 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     cancel(rowId) {
       const row = store.get(rowId);
       if (row === null || (row.state !== 'waiting' && row.state !== 'starting' && !isPausedStart(row))) return null;
-      // Для `starting` — только смена состояния: уборку делает шаг старта на следующей проигранной условной записи. У паузы
-      // шага старта уже нет: копию `own` уберёт тик.
-      if (isPausedStart(row) && isOwnRow(row)) ownLeftovers.add(rowId);
+      // Для `starting` — только смена состояния: уборку делает шаг старта на следующей проигранной условной записи.
+      if (isStored(row) && row.state !== 'waiting') {
+        // Сессия, возможно, уже есть: сначала записывается намерение остановки, карточку освободит её подтверждённый конец.
+        const paused = isPausedStart(row);
+        const stopping = write(rowId, {
+          state: 'returning', reason: null, detail: '', returnTo: { state: 'cancelled', reason: null }, returnTries: 0,
+        }, { state: row.state });
+        // Идущий старт уберёт за собой сам, у паузы шага старта нет.
+        if (stopping !== null && paused) void finishReturning(rowId).catch((error: unknown) => log(`board dispatcher: could not cancel ${rowId}: ${message(error)}`));
+        return stopping;
+      }
       return write(rowId, { state: 'cancelled', reason: null }, { state: row.state });
     },
     startNow(rowId) {

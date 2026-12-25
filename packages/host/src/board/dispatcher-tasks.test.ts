@@ -3,15 +3,17 @@
  * неизвестным исходом, изменения без сдачи, сдача и перенос человеком. База, карта, взятие карточки, git и копия — настоящие во временном доме;
  * заменён только запускатель сессий.
  */
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import * as fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, DEFAULT_RESOURCE_LIMITS, addRoom, addSession, appendTaskEvent, archiveRoom, closeWorkDb, createTask,
-  createWork, isRoomArchived, moveTask, openTaskProject, readLastRun, readLetters, readMap, readOpenRun, readTaskList, releaseTask, setResult, takeTask,
+  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, DEFAULT_RESOURCE_LIMITS, WorkNotFoundError, addRoom, addSession, appendTaskEvent, archiveRoom, closeWorkDb, createTask,
+  createWork, isRoomArchived, moveTask, openTaskProject, readLastRun, readLetters, readMap, readOpenRun, readTaskList, readTaskMoveStates, releaseTask, setResult, takeTask,
   transitionSession, updateMap, workDb, workPaths,
 } from '@parley/core';
 import type { DispatchRow, ParsedAgent, Task, TaskColumn, TaskCommand, TaskMove, WorkMap } from '@parley/core';
@@ -172,10 +174,16 @@ function hostOf(w: World, options: { mode?: 'session' | 'own'; ownCopy?: Partial
     const { tasks, orderVersions } = readTaskList(w.db, w.projectId);
     return dispatcher.moveTask({
       projectId: w.projectId, commandId, generation: 1, taskId: w.task.id, version: w.current().version, toColumn, orderVersion: orderVersions[toColumn],
-      nextTaskId: tasks.find((one) => one.column === toColumn && one.id !== w.task.id)?.id, ...extra,
+      nextTaskId: tasks.find((one) => one.column === toColumn && one.id !== w.task.id)?.id, run: seenRun(w), ...extra,
     });
   };
   return { dispatcher, sessions, hooks, delegate, tick, logs, notices, move };
+}
+
+/** Назначение, которое окно показало человеку. */
+function seenRun(w: World): TaskMove['run'] {
+  const owner = readTaskMoveStates(w.db, w.projectId).get(w.task.id)?.owner;
+  return owner ? { id: owner.runId, owner: owner.ref } : null;
 }
 
 /** Карточка у живой сессии, затем в Review: повторный вход в колонку пишет сам тест. */
@@ -364,6 +372,262 @@ describe('правило Review', () => {
   });
 });
 
+describe('откат запуска держит карточку до конца сессии', () => {
+  /** Другая живая сессия работы пробует взять карточку. */
+  async function rival(w: World): Promise<() => Promise<unknown>> {
+    let sessionId = '';
+    await updateMap(w.projectPath, w.workId, (map) => { sessionId = addSession(map, { provider: 'claude', label: 'Rival', task: '' }).id; });
+    return () => takeTask(w.db, w.command(), w.task.id, { projectPath: w.projectPath, workId: w.workId, sessionId });
+  }
+  const started = async (w: World) => (await w.map()).sessions.filter((one) => one.origin === 'board').map((one) => one.lifecycle);
+
+  it.each(['отмена', 'ошибка запуска'] as const)('%s: пока сессия не закрылась, карточку не берёт никто, в том числе после перезапуска', async (cause) => {
+    const w = await world();
+    const take = await rival(w);
+    const host = hostOf(w);
+    const row = await host.delegate();
+    host.sessions.launch.mockImplementationOnce(async (ref) => {
+      await updateMap(ref.projectPath, ref.workId, (map) => { transitionSession(map, ref.sessionId, 'active'); });
+      if (cause === 'отмена') host.dispatcher.cancel(row.id); else throw new Error('the provider failed');
+      return 'started';
+    });
+    const refuse = async (): Promise<void> => {
+      await expect(take()).rejects.toMatchObject({ code: 'task-conflict' });
+      throw new Error('the process does not stop');
+    };
+    host.sessions.close.mockImplementation(refuse);
+    await host.tick();
+    const next = hostOf(w);
+    next.sessions.close.mockImplementation(refuse);
+    await next.dispatcher.recover();
+    for (let i = 0; i < 3; i += 1) await next.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'returning' });
+    expect(w.run()).toMatchObject({ state: 'working', owner: w.store.get(row.id)!.runRef });
+    expect(await started(w)).toEqual(['active']);
+    expect(next.sessions.close.mock.calls.length).toBeGreaterThanOrEqual(3);
+
+    const last = hostOf(w);
+    await last.dispatcher.recover();
+    await last.dispatcher.tick();
+    expect(await started(w)).toEqual(['closed']);
+    expect(w.store.get(row.id)).toMatchObject({ state: cause === 'отмена' ? 'cancelled' : 'waiting' });
+    expect(w.current().column).toBe('backlog');
+    if (cause === 'отмена') await take(); else await expect(take()).rejects.toMatchObject({ code: 'task-conflict' });
+  });
+
+  it.each(['вопрос агента', 'неудачный захват'] as const)('агент own (%s): карточка свободна только после остановки', async (cause) => {
+    const w = await world();
+    const take = await rival(w);
+    const host = hostOf(w, { mode: 'own', ownCopy: { capture: async () => { throw new Error('git failed'); } } });
+    const row = await host.delegate({ trigger: 'run' });
+    await host.tick();
+    const sessionId = w.store.get(row.id)!.runRef!.split('/')[1]!;
+    const close = host.sessions.close.getMockImplementation()!;
+    host.sessions.close.mockRejectedValue(new Error('the process does not stop'));
+    if (cause === 'вопрос агента') await host.dispatcher.need({ projectPath: w.projectPath, workId: w.workId, sessionId }, 'question');
+    else {
+      await updateMap(w.projectPath, w.workId, (map) => { setResult(map, sessionId, 'done'); });
+      for (let i = 0; i < 10 && w.store.get(row.id)?.state !== 'returning'; i += 1) await host.tick();
+    }
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'returning' });
+    expect(w.run()).toMatchObject({ state: 'working', owner: `${w.workId}/${sessionId}` });
+    await expect(take()).rejects.toMatchObject({ code: 'task-conflict' });
+    // Уборка копий при запуске хоста живую копию не трогает.
+    const next = hostOf(w, { mode: 'own' });
+    await next.dispatcher.recover();
+    await fs.access(w.store.get(row.id)!.copyPath!);
+    host.sessions.close.mockImplementation(close);
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'failed', reason: cause === 'вопрос агента' ? 'asked-question' : 'capture-failed' });
+    expect(w.current().column).toBe('backlog');
+    await take();
+  });
+
+  it('отмена рецепта: карточку держит его комната, пока не закрыты все участники', async () => {
+    const w = await world();
+    const take = await rival(w);
+    const host = hostOf(w);
+    const row = await host.delegate({ target: { kind: 'recipe', recipeId: 'team' } });
+    let locked = true;
+    host.hooks.readMap = () => { if (w.store.get(row.id)?.runRef != null && locked) throw new Error('database is locked'); };
+    const update = w.store.update.bind(w.store);
+    w.store.update = (id, patch, expect) => {
+      const done = update(id, patch, expect);
+      if (patch.runRef != null) host.dispatcher.cancel(id);
+      return done;
+    };
+    await host.tick();
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'returning' });
+    await expect(take()).rejects.toMatchObject({ code: 'task-conflict' });
+    locked = false;
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled' });
+    expect((await w.map()).sessions.filter((one) => one.recipeStart !== undefined).map((one) => one.lifecycle)).toEqual(['closed', 'closed']);
+    await take();
+  });
+
+  it('удалённую работу ждать не нужно: запись завершается', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate();
+    host.hooks.launch = () => {
+      host.dispatcher.cancel(row.id);
+      host.hooks.readMap = () => { throw new WorkNotFoundError('gone'); };
+    };
+    host.sessions.close.mockRejectedValue(new Error('gone'));
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled' });
+  });
+
+  /** Хост в отдельном процессе: старт обрывает настоящий SIGKILL в названной точке. */
+  async function killedHost(w: World, rowId: string, at: string): Promise<void> {
+    const url = (file: string): string => JSON.stringify(new URL(file, import.meta.url).href);
+    const { projectPath, workId } = w;
+    const child = spawn(process.execPath, ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href, '--input-type=module', '-e', `
+      import { DEFAULT_RESOURCE_LIMITS, addSession, readMap, transitionSession, updateMap, workDb } from '@parley/core';
+      import { createBoardDispatcher } from ${url('./dispatcher.ts')};
+      import { createDispatchStore } from ${url('./dispatch-store.ts')};
+      import { readProjectCards, takeCard } from ${url('../backlog/take-card.ts')};
+      const at = ${JSON.stringify(at)};
+      const die = (point) => { if (at === point) { process.kill(process.pid, 'SIGKILL'); return new Promise(() => {}); } };
+      const now = () => ${w.now() + BOARD_START_DELAY_MS};
+      const store = createDispatchStore(workDb(), now);
+      const move = (ref, to) => updateMap(ref.projectPath, ref.workId, (map) => { transitionSession(map, ref.sessionId, to); });
+      const dispatcher = createBoardDispatcher({
+        store, now, readMap, take: takeCard, readCards: readProjectCards,
+        returnCard: async () => { throw new Error('files'); }, markReview: async () => { throw new Error('files'); },
+        limits: async () => DEFAULT_RESOURCE_LIMITS, roleTitle: async () => 'Reviewer', recipeName: async () => null,
+        startRecipe: async () => { throw new Error('no recipes'); }, archiveRoom: async () => {}, leanAgents: async () => false,
+        ownAgent: async () => false, notify: () => {},
+        sessions: {
+          create: async (input) => {
+            let sessionId = '';
+            await updateMap(input.projectPath, input.workId, (map) => {
+              sessionId = addSession(map, { provider: input.provider, label: input.label, task: input.task, origin: 'board', role: input.role }).id;
+            });
+            return { projectPath: input.projectPath, workId: input.workId, sessionId };
+          },
+          launch: async (ref) => {
+            if (!at.endsWith('pending')) await move(ref, 'active');
+            if (at.startsWith('cancel')) { dispatcher.cancel(${JSON.stringify(rowId)}); await die('cancel'); return 'started'; }
+            throw new Error('the provider failed');
+          },
+          close: async (ref) => {
+            await die(at);
+            await move(ref, 'closed');
+          },
+        },
+      });
+      await dispatcher.tick();
+      console.log(JSON.stringify(store.get(${JSON.stringify(rowId)})));
+    `], { cwd: path.dirname(fileURLToPath(import.meta.url)), env: { ...process.env, PARLEY_HOME: path.join(root, 'home') }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += String(chunk); });
+    const signal = await new Promise((resolve) => { child.once('close', (_code, by) => resolve(by)); });
+    expect(signal, output).toBe('SIGKILL');
+    expect((await readMap(projectPath, workId)).sessions.filter((one) => one.origin === 'board')).toHaveLength(1);
+  }
+
+  it.each(['cancel', 'cancel-close', 'fail-close', 'fail-close-pending'])('SIGKILL (%s): следующий хост доводит остановку, карточка и сессия не расходятся', async (at) => {
+    const w = await world();
+    const take = await rival(w);
+    const row = await hostOf(w).delegate();
+    await killedHost(w, row.id, at);
+    const lifecycle = at.endsWith('pending') ? 'pending' : 'active';
+    expect(await started(w)).toEqual([lifecycle]);
+    expect(w.store.get(row.id)).toMatchObject({ state: 'returning' });
+    expect(w.run()).toMatchObject({ state: 'working', owner: w.store.get(row.id)!.runRef });
+    await expect(take()).rejects.toMatchObject({ code: 'task-conflict' });
+
+    const next = hostOf(w);
+    await next.dispatcher.recover();
+    expect(next.sessions.launch).not.toHaveBeenCalled();
+    await next.dispatcher.tick();
+    expect(await started(w)).toEqual(['closed']);
+    expect(w.current().column).toBe('backlog');
+    if (at.startsWith('cancel')) {
+      expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled' });
+      await take();
+      return;
+    }
+    // Ошибка запуска: та же запись начинает заново и берёт карточку новой сессией.
+    expect(w.run()).toMatchObject({ state: 'queued', owner: null });
+    await next.tick();
+    await next.tick();
+    expect(await started(w)).toEqual(['closed', 'active']);
+    expect(w.run()).toMatchObject({ state: 'working', owner: w.store.get(row.id)!.runRef });
+    expect(w.store.get(row.id)).toMatchObject({ state: 'running' });
+  }, 30_000);
+
+  it.each(['pending', 'active'] as const)('запись прежней версии, оборванная после возврата карточки (%s): сессия без карточки не работает', async (lifecycle) => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate();
+    host.hooks.launch = () => { throw new Error('the provider failed'); };
+    host.sessions.close.mockRejectedValue(new Error('still there'));
+    await host.tick();
+    // Так оставлял базу хост до этой правки: карточка уже возвращена, а запись всё ещё «starting».
+    w.store.update(row.id, { state: 'starting', returnTo: null, reason: null, detail: '' });
+    await w.store.returnTask(w.store.get(row.id)!);
+    if (lifecycle === 'active') await updateMap(w.projectPath, w.workId, (map) => { transitionSession(map, w.store.get(row.id)!.runRef!.split('/')[1]!, 'active'); });
+    expect(w.run()).toMatchObject({ state: 'queued', owner: null });
+
+    const next = hostOf(w);
+    await next.dispatcher.recover();
+    await next.dispatcher.tick();
+    expect(next.sessions.launch).not.toHaveBeenCalled();
+    expect(await started(w)).toEqual(['closed']);
+    // Карточка ждёт ту же запись, и новая попытка берёт её новой сессией.
+    await next.tick();
+    await next.tick();
+    expect(await started(w)).toEqual(['closed', 'active']);
+    expect(w.store.get(row.id)).toMatchObject({ state: 'running' });
+    expect(w.run()).toMatchObject({ state: 'working', owner: w.store.get(row.id)!.runRef });
+  });
+
+  it('отмена, пока сессия создаётся: ссылки в записи ещё нет, а сессия всё равно закрыта', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate();
+    host.hooks.created = () => { host.dispatcher.cancel(row.id); };
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled', runRef: null });
+    expect(await started(w)).toEqual(['closed']);
+    expect(w.run()).toBeNull();
+    expect(host.sessions.launch).not.toHaveBeenCalled();
+  });
+
+  it('возвращённая попытка меняет номер только вместе с итогом: по прежнему номеру ищется созданное', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate({ target: { kind: 'recipe', recipeId: 'team' } });
+    // Хост остановился, когда комната уже создана, а карточка ещё не взята.
+    const update = w.store.update.bind(w.store);
+    w.store.update = (id, patch, expect) => {
+      const done = update(id, patch, expect);
+      if (patch.runRef != null) throw new Error('the host stopped');
+      return done;
+    };
+    await host.tick();
+    w.store.update = update;
+    const members = async () => (await w.map()).sessions.filter((one) => one.recipeStart !== undefined).map((one) => one.lifecycle);
+    expect(await members()).toEqual(['pending', 'pending']);
+
+    const next = hostOf(w);
+    next.hooks.readMap = () => { throw new Error('database is locked'); };
+    await next.dispatcher.recover();
+    for (let i = 0; i <= BOARD_READ_FAILURES_MAX; i += 1) await next.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'returning', attempts: 1 });
+    next.hooks.readMap = () => undefined;
+    await next.dispatcher.tick();
+    expect(await members()).toEqual(['closed', 'closed']);
+    expect(w.store.get(row.id)!.attempts).toBeLessThanOrEqual(1);
+    expect(['waiting', 'starting', 'running']).toContain(w.store.get(row.id)!.state);
+  });
+});
+
 describe('старт с неизвестным исходом', () => {
   const lost = (): never => { throw new Error('the answer was lost'); };
 
@@ -442,7 +706,34 @@ describe('старт с неизвестным исходом', () => {
     expect(host.dispatcher.keepWaiting(row.id)).toMatchObject({ state: 'starting' });
     for (let i = 0; i <= BOARD_READ_FAILURES_MAX; i += 1) await host.tick();
     expect(w.store.get(row.id)?.state).toBe('needs-you');
-    expect(host.dispatcher.cancel(row.id)).toMatchObject({ state: 'cancelled' });
+    // Что успел создать старт, неизвестно: карточку освобождает закрытие, а не сама отмена.
+    expect(host.dispatcher.cancel(row.id)).toMatchObject({ state: 'returning' });
+    await host.tick();
+    expect(w.run()).toMatchObject({ state: 'queued' });
+    host.hooks.readMap = () => undefined;
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled' });
+    expect(w.run()).toBeNull();
+    expect((await w.map()).sessions).toMatchObject([{ lifecycle: 'closed' }]);
+    expect(host.sessions.launch).not.toHaveBeenCalled();
+  });
+});
+
+describe('отмена паузы', () => {
+  it('убирает созданное сразу, не дожидаясь тика', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    host.hooks.created = () => {
+      host.hooks.readMap = () => { throw new Error('database is locked'); };
+      throw new Error('the answer was lost');
+    };
+    const row = await host.delegate();
+    for (let i = 0; i <= BOARD_READ_FAILURES_MAX; i += 1) await host.tick();
+    expect(w.store.get(row.id)?.state).toBe('needs-you');
+    host.hooks.readMap = () => undefined;
+    host.dispatcher.cancel(row.id);
+    await vi.waitFor(() => { expect(w.store.get(row.id)?.state).toBe('cancelled'); });
+    expect((await w.map()).sessions).toMatchObject([{ lifecycle: 'closed' }]);
     expect(w.run()).toBeNull();
   });
 });
@@ -573,7 +864,7 @@ describe('перенос человеком', () => {
     expect(w.store.get(row.id)?.state).toBe('running');
 
     host.sessions.close.mockRejectedValueOnce(new Error('the process is stuck'));
-    const move = { requires: ['confirm', 'stop-run'] } as const;
+    const move = { run: seenRun(w), requires: ['confirm', 'stop-run'] } as const;
     await expect(host.move('backlog', move)).rejects.toMatchObject({ code: 'conflict' });
     expect(w.run()).toEqual(run);
     expect(w.current().column).toBe('in-progress');
@@ -591,6 +882,21 @@ describe('перенос человеком', () => {
     const orderVersion = readTaskList(w.db, w.projectId).orderVersions.backlog - 1;
     expect(await host.move('backlog', { ...move, orderVersion, version }, commandId)).toEqual(first);
     expect(host.sessions.close).toHaveBeenCalledTimes(closes);
+  });
+
+  it('подтверждение прежнего запуска не снимает другой, поставленный вместо него', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const first = await host.delegate();
+    const run = seenRun(w);
+    const { version } = w.current();
+    host.dispatcher.cancel(first.id);
+    const second = await host.delegate({ model: 'other' });
+    expect(w.current().version).toBe(version);
+    await expect(host.move('done', { run, requires: ['confirm', 'stop-run'] })).rejects.toMatchObject({ code: 'task-conflict' });
+    expect(w.store.get(second.id)).toMatchObject({ state: 'waiting' });
+    expect(w.run()).toMatchObject({ id: second.taskRunId, generation: 2 });
+    expect(w.current().column).toBe('backlog');
   });
 
   it('ждущий запуск снимается без сессии; посреди старта — отказ', async () => {
@@ -676,7 +982,7 @@ describe('перенос человеком', () => {
     const host = hostOf(w);
     const { owner } = await submitted(w);
     await moveTask(w.db, w.command(), { taskId: w.task.id, version: w.current().version },
-      { toColumn: 'done', orderVersion: 0, requires: ['confirm', 'withdraw'] }, { rule: false });
+      { toColumn: 'done', orderVersion: 0, run: seenRun(w), requires: ['confirm', 'withdraw'] }, { rule: false });
     await host.move('in-progress');
     await takeCard({ projectPath: w.projectPath, id: w.task.number, target: { projectPath: w.projectPath, workId: w.workId, sessionId: owner.split('/')[1]! }, commandId: 'take' });
     await host.sessions.close({ projectPath: w.projectPath, workId: w.workId, sessionId: owner.split('/')[1]! });
