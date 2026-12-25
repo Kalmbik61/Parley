@@ -1,13 +1,17 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { addBacklogItem } from '../work/backlog.js';
+import { boardTake } from '../work/board.js';
+import { workDb } from '../work/db.js';
 import type { AgentChannel } from '../work/mcp-config.js';
 import { addSession } from '../work/map.js';
-import { createWork, deleteWorkFiles, updateMap, workPaths } from '../work/store.js';
+import { createWork, deleteWorkFiles, sharedProjectPaths, updateMap, withSharedProjectLock, workPaths } from '../work/store.js';
+import { openTaskProject } from '../work/task-store.js';
 import {
   AGENT_TOOLS_REQUEST_BYTES,
   ARGUMENTS_TOO_LARGE,
@@ -471,6 +475,38 @@ describe('запасной исполнитель при хосте без ма�
       { name: 'get_map', args: { field: 'x' }, meta: { threadId: 'T' }, signal: controller.signal },
       { name: 'check_inbox', args: {}, meta: undefined, signal: undefined },
     ]);
+  });
+
+  it.each([
+    ['backlog_suggest', { kind: 'bug', title: 'Late', why: 'Found it' }],
+    ['backlog_take', { id: 'b-001' }],
+    ['report', { status: 'done', summary: 'Done', backlog: ['b-002'] }],
+  ])('404: местный %s ждёт замок, пока проект переводят в базу, и файлы не трогает (5.3д.1)', async (name, args) => {
+    project = await realpath(project);
+    const { work: { id: workId } } = await createWork(project, { title: 'Moved' });
+    await updateMap(project, workId, (map) => { addSession(map, { provider: 'claude', label: 'Worker', task: '' }); });
+    await addBacklogItem(project, { title: 'Free' });
+    await addBacklogItem(project, { title: 'Mine' });
+    await boardTake(project, 'b-002', `${workId}/s-01`);
+    const { agent } = await hostWithoutRoute();
+    const local = createToolRunner({ projectPath: project, workId, workDir: workPaths(project, workId).dir, sessionId: 's-01' });
+    const runner = createRemoteToolRunner(agent, {}, { fallback: local });
+    const paths = await sharedProjectPaths(project);
+    expect(paths.context.projectPath).toBe(project);
+    const files = [paths.backlog, paths.suggestions, path.join(paths.dir, 'board.json')];
+    const bytes = () => Promise.all(files.map((file) => readFile(file, 'utf8')));
+    const before = await bytes();
+    let pending: ReturnType<ToolRunner['call']> | undefined;
+    await withSharedProjectLock(paths, async () => {
+      pending = runner.call(name, args, undefined);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const { id } = await openTaskProject(workDb(), project);
+      workDb().prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(id);
+    });
+    const result = await pending!;
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('backlog-moved');
+    expect(await bytes()).toEqual(before);
   });
 
   it('404 на list: список отдаёт запасной исполнитель, и следующие list и call — тоже он', async () => {

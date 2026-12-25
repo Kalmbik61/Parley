@@ -301,14 +301,20 @@ describe('журнал задач режима файлов', () => {
   });
 
   it('сбой журнала не ломает запись карточки', async () => {
-    const blocked = path.join(home, 'not-a-folder');
-    await writeFile(blocked, '');
-    vi.stubEnv('PARLEY_HOME', blocked);
+    workDb().exec('DROP TABLE task_events');
     await addBacklogItem(project, { title: 'One' });
     await boardTake(project, 'b-001', WHO);
     expect((await markBoardReview(project, ['b-001'], [WHO])).review).toEqual(['b-001']);
     await boardMove(project, 'b-001', 'done');
     expect(await stateOf(project, 'b-001')).toBe('done');
+  });
+
+  it('без базы режим проекта неизвестен: запись отклонена, файла нет', async () => {
+    const blocked = path.join(home, 'not-a-folder');
+    await writeFile(blocked, '');
+    vi.stubEnv('PARLEY_HOME', blocked);
+    await expect(addBacklogItem(project, { title: 'One' })).rejects.toThrow();
+    await expect(readFile(path.join(project, '.parley', 'backlog.md'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('сверка показывает пропуск без выдуманной даты', async () => {

@@ -1427,7 +1427,7 @@ export async function setWorkCloseFinished(
 
 export type SharedStateErrorCode = 'project-unavailable' | 'git-context-unverified' | 'main-project-unavailable' |
   'shared-state-unsafe' | 'shared-file-too-large' | 'shared-file-unreadable' | 'backlog-lock-timeout' |
-  'backlog-conflict' | 'backlog-merge-conflict' | 'backlog-invalid' | 'preferences-invalid' | 'suggestions-invalid' |
+  'backlog-conflict' | 'backlog-merge-conflict' | 'backlog-invalid' | 'backlog-moved' | 'preferences-invalid' | 'suggestions-invalid' |
   'memory-invalid' | 'memory-merge-conflict' | 'memory-conflict' | 'memory-suggestions-invalid';
 export class SharedStateError extends Error {
   constructor(readonly code: SharedStateErrorCode) { super(code); this.name = 'SharedStateError'; }

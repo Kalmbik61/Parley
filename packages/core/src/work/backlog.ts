@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { MISSING_SHARED_VERSION, SharedStateError, prepareSharedIgnore, readSharedFile, sharedProjectPaths,
-  withBacklogChoice, withSharedProjectLock, writeSharedFile } from './store.js';
+  withBacklogChoice, writeSharedFile } from './store.js';
+import { fileBacklogGeneration, withBacklogFilesLock } from './backlog-lock.js';
 import { readBoardMeta, updateBoardMeta } from './board-meta.js';
 import { backlogState } from './board-card.js';
 import { recordFileTaskEvent } from './task-events.js';
@@ -38,8 +39,11 @@ export interface BacklogLocalState {
   version: 1; backlogSeq: number; suggestionSeq: number;
   suggestions: BacklogSuggestion[]; operations: AppendOperation[];
 }
-/** Запись бэклога; `actor` — кто это сделал, для журнала задач. */
-export type BacklogWriteOptions = SharedWriteOptions & { actor?: string };
+/**
+ * Запись бэклога; `actor` — кто это сделал, для журнала задач. `generation` — поколение, с которым началась операция из
+ * нескольких записей: после перехода проекта её оставшиеся шаги получают отказ.
+ */
+export type BacklogWriteOptions = SharedWriteOptions & { actor?: string; generation?: number };
 export interface BacklogTransaction {
   paths: SharedProjectPaths; state: BacklogLocalState; local: SharedFileSnapshot;
 }
@@ -153,10 +157,10 @@ export async function saveBacklogLocal(tx: BacklogTransaction): Promise<void> {
   await writeSharedFile(tx.paths.suggestions, `${JSON.stringify(tx.state, null, 2)}\n`, tx.local);
   tx.local = await readSharedFile(tx.paths.suggestions);
 }
-export async function withBacklogTransaction<T>(projectPath: string, options: SharedWriteOptions,
+export async function withBacklogTransaction<T>(projectPath: string, options: BacklogWriteOptions,
   body: (tx: BacklogTransaction) => Promise<T>): Promise<T> {
   const locked = await sharedProjectPaths(projectPath, options);
-  return withSharedProjectLock(locked, async () => {
+  return withBacklogFilesLock(locked, options.generation ?? fileBacklogGeneration(locked), async () => {
     // Пока ждали замок, человек мог сменить файл бэклога: выбор — заново, под замком. Контекст проекта тот же, замок у обоих файлов один.
     const paths = await withBacklogChoice(locked);
     const tx = { paths, ...await readBacklogLocal(paths) };
