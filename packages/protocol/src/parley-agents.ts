@@ -70,7 +70,12 @@ export const parleyAgentsMethodSchemas = {
       provider,
       model,
     }).optional(),
+    // Окно показало расписание предложения: без этого принять предложение с расписанием нельзя.
+    schedule: z.literal(true).optional(),
+    // Согласие человека на полный доступ расписания сессионного агента; предложение его не несёт.
+    fullAccess: z.boolean().optional(),
   }),
+  'agents.returnProposal': z.object({ id: z.string().min(1), projectPath: z.string().min(1), note: z.string().trim().min(1).max(2000) }),
   'agents.dismissProposal': z.object({ id: z.string().min(1) }),
   // Длину задания (1–2000 после обрезки пробелов) проверяет обработчик своей ошибкой: схема её не дублирует.
   'agents.runNow': z.union([
@@ -155,6 +160,20 @@ export interface AgentProposalView {
   why: string;
   by: { workId: string; sessionId: string } | null;
   createdAt: string;
+  /** Поля ниже хост старше не шлёт. */
+  provider?: string;
+  model?: string;
+  mode?: AgentMode;
+  schedule?: {
+    when: { every: number } | { at: string; days: number[] };
+    task: string;
+    projectPath: string;
+    workId: string;
+    /** Первый запуск, если принять сейчас; ISO. */
+    firstRunAt: string;
+  };
+  version?: number;
+  returned?: { note: string; at: string };
 }
 
 export type AgentRunState = 'queued' | 'running' | 'done' | 'nothing' | 'needs_human' | 'failed' | 'interrupted' | 'skipped';
@@ -261,6 +280,7 @@ export interface ParleyAgentsMethodResults {
   'agents.delete': { ok: true };
   'agents.proposals': { proposals: AgentProposalView[] };
   'agents.acceptProposal': { status: 'saved'; id: string } | { status: 'exists' };
+  'agents.returnProposal': { ok: true };
   'agents.dismissProposal': { ok: true };
   'agents.runNow': { kind: 'run'; runId: string } | { kind: 'card'; cardId: string; dispatchId: string };
   'agents.runScheduleNow': ParleyAgentsMethodResults['agents.runNow'];

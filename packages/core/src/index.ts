@@ -371,7 +371,7 @@ export {
 export type { AgentColor, AgentFileCode, AgentFileInput, AgentMode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
 export { agentsDir, listParleyAgents, readParleyAgent } from './parley-agents/catalog.js';
 export { AGENT_MODES_READY } from './parley-agents/modes.js';
-export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, takeAgentProposal } from './parley-agents/proposals.js';
+export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, returnAgentProposal, takeAgentProposal } from './parley-agents/proposals.js';
 export type { AgentProposal, ProposeResult } from './parley-agents/proposals.js';
 export { agentStemExhausted, agentStemFromName } from './parley-agents/stem.js';
 export type { AgentStemExhaustedError } from './parley-agents/stem.js';

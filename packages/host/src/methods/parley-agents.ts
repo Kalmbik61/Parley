@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   RULE_PROMPT_MAX, ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
   SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
-  isOwnSession, listAgentProposals, listParleyAgents, agentModel, modelIdError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
+  isOwnSession, listAgentProposals, listParleyAgents, agentModel, modelIdError, parseAgentFile, readBoardItems, readParleyAgent, returnAgentProposal, takeAgentProposal,
 } from '@parley/core';
 import type { AgentMode, DispatchRow, DispatchState, ParleyAgent, ProviderEntry, SessionActivity } from '@parley/core';
 import { sessionAttention } from '@parley/core/attention';
@@ -30,6 +30,7 @@ import { hasUsableNumbers } from '../parley-agents/schedules.js';
 import type { ScheduleStore } from '../parley-agents/schedules.js';
 import type { Scheduler } from '../parley-agents/scheduler.js';
 import { dispatchViewOf } from './board-dispatch.js';
+import { sendHumanLetter } from '../rooms/rooms-service.js';
 
 /** Запись и удаление идут по одному: два `save` подряд не теряют друг друга, `exists` не гонится с записью. */
 let queue: Promise<unknown> = Promise.resolve();
@@ -457,14 +458,25 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     proposals: (await listAgentProposals(home)).map((row): AgentProposalView => ({
       id: row.id, stem: row.stem, name: row.name, description: row.description, tools: [...row.tools], instructions: row.instructions,
       why: row.why, by: row.by === null ? null : { workId: row.by.workId, sessionId: row.by.sessionId }, createdAt: row.createdAt,
+      ...(row.provider === undefined ? {} : { provider: row.provider }), ...(row.model === undefined ? {} : { model: row.model }),
+      ...(row.mode === undefined ? {} : { mode: row.mode }), ...(row.version === undefined ? {} : { version: row.version }),
+      ...(row.returned === undefined ? {} : { returned: { ...row.returned } }),
+      ...(row.schedule === undefined ? {} : { schedule: { ...row.schedule, firstRunAt: nextDue(row.schedule.when, Date.now()) } }),
     })),
   });
 
-  const acceptProposal: Handler<'agents.acceptProposal'> = ({ id, edit }, request) =>
+  /** Заполняется вместе с методами расписаний; без них предложение с расписанием не принять. */
+  const proposed: { saveSchedule?: (params: Params<'agents.saveSchedule'>, request: RequestInfo) => Promise<unknown> } = {};
+
+  const acceptProposal: Handler<'agents.acceptProposal'> = ({ id, edit, schedule: scheduleShown, fullAccess }, request) =>
     serialized(async () => {
       const proposal = (await listAgentProposals(home)).find((row) => row.id === id);
       if (proposal === undefined) throw new HostError('not_found', hostText('agentProposalNotFound', { id }));
+      const planned = proposal.schedule;
+      if (planned !== undefined && (scheduleShown !== true || proposed.saveSchedule === undefined)) throw new HostError('bad_request', hostText('agentUpdateToRun'));
       const name = edit?.name ?? proposal.name;
+      const provider = edit?.provider ?? proposal.provider;
+      const model = edit === undefined ? proposal.model : edit.model;
       const taken = await takenStems();
       let stem = edit?.stem ?? proposal.stem;
       if (taken.has(stem)) stem = nextFreeStem(name, taken);
@@ -472,9 +484,22 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
         const result = await writeAgent({
           stem, name, description: edit?.description ?? proposal.description,
           tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions,
-          mode: edit?.mode, color: edit?.color, provider: edit?.provider, model: edit?.model, replace: false,
+          mode: edit?.mode ?? proposal.mode, color: edit?.color, provider, model, replace: false,
         });
         if (result.status === 'saved') {
+          if (planned !== undefined) {
+            // Агент и расписание — вместе или никак: расписание проходит те же проверки, что у формы, отказ убирает файл.
+            try {
+              await proposed.saveSchedule!({
+                id: null, agent: stem, projectPath: planned.projectPath, workId: planned.workId, task: planned.task,
+                provider: provider ?? '', model: model ?? null, when: planned.when,
+                ...(fullAccess === true ? { sessionAccess: 'full' as const } : {}),
+              }, request);
+            } catch (error) {
+              await rm(path.join(dir, `${stem}.md`), { force: true });
+              throw error;
+            }
+          }
           await takeAgentProposal(id, home);
           // Событие после снятия: окно, что перечитывает по нему, уже не увидит принятое предложение.
           request.host.broadcast('agents.changed', { what: 'agents' });
@@ -484,6 +509,21 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
         stem = nextFreeStem(name, taken);
       }
       throw new HostError('conflict', hostText('agentCreateConflict'));
+    });
+
+  const returnProposal: Handler<'agents.returnProposal'> = ({ id, projectPath, note }, request) =>
+    serialized(async () => {
+      const proposal = (await listAgentProposals(home)).find((row) => row.id === id);
+      if (proposal === undefined || proposal.by === null) throw new HostError('not_found', hostText('agentProposalNotFound', { id }));
+      const { workId, sessionId } = proposal.by;
+      // Письмо — сначала: закрытой сессии оно откажет, и предложение останется как было.
+      await sendHumanLetter({
+        projectPath, workId, roomId: null, to: [sessionId], kind: 'note',
+        text: `I returned your agent proposal ${id} ("${proposal.name}"): ${note}\nCall propose_agent again with the stem "${proposal.stem}" to replace it.`,
+      });
+      await returnAgentProposal(id, note, home);
+      request.host.broadcast('agents.changed', { what: 'agents' });
+      return { ok: true as const };
     });
 
   const dismissProposal: Handler<'agents.dismissProposal'> = ({ id }) =>
@@ -512,6 +552,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   const handlers: Record<string, AnyHandler> = {
     'agents.list': list as AnyHandler, 'agents.get': get as AnyHandler, 'agents.create': create as AnyHandler, 'agents.save': save as AnyHandler, 'agents.delete': remove as AnyHandler,
     'agents.proposals': proposals as AnyHandler, 'agents.acceptProposal': acceptProposal as AnyHandler, 'agents.dismissProposal': dismissProposal as AnyHandler,
+    'agents.returnProposal': returnProposal as AnyHandler,
   };
   if (runMethods === undefined) return handlers;
   const methodDeps: AgentRunMethodDeps = runMethods;
@@ -795,6 +836,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return { ok: true as const };
   };
 
+  proposed.saveSchedule = saveSchedule as NonNullable<typeof proposed.saveSchedule>;
   return {
     ...withRuns,
     'agents.schedules': schedulesList as AnyHandler, 'agents.saveSchedule': saveSchedule as AnyHandler,

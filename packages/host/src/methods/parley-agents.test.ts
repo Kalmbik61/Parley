@@ -33,7 +33,7 @@ beforeEach(async () => {
 afterEach(async () => { await removeHome(home); });
 
 const request = (): RequestInfo => ({ client: {} as RequestInfo['client'], host: { broadcast } as unknown as RequestInfo['host'] });
-async function call<M extends 'agents.list' | 'agents.get' | 'agents.create' | 'agents.save' | 'agents.delete' | 'agents.proposals' | 'agents.acceptProposal' | 'agents.dismissProposal'>(method: M, params: Params<M>): Promise<Result<M>> {
+async function call<M extends 'agents.list' | 'agents.get' | 'agents.create' | 'agents.save' | 'agents.delete' | 'agents.proposals' | 'agents.acceptProposal' | 'agents.dismissProposal' | 'agents.returnProposal'>(method: M, params: Params<M>): Promise<Result<M>> {
   // Параметры проходят ту же схему, что и на проводе: ошибка параметров бросается до обработчика.
   const parsed = METHODS[method].parse(params) as Params<M>;
   return (handlers[method] as unknown as (p: Params<M>, r: RequestInfo) => Promise<Result<M>>)(parsed, request());
@@ -213,6 +213,20 @@ describe('agents.* хоста', () => {
     expect(got.agent?.description).toBe('First meaningful line.');
   });
 
+  it('returnProposal: письмо автору и пометка; новая версия заменяет карточку; закрытой сессии — отказ без пометки', async () => {
+    const { work } = await createWork(home, { title: 'Work' });
+    await updateMap(home, work.id, (map) => { addSession(map, { provider: 'claude', label: 'Author', task: 'Draft' }); });
+    const draft = { stem: 'helper', name: 'Helper', description: 'Helps', tools: ['files' as const], instructions: 'Help.\n', why: 'Seen often', by: { workId: work.id, sessionId: 's-01' } };
+    const { id } = await proposeAgent(draft, home) as { status: 'proposed'; id: string };
+    await call('agents.returnProposal', { id, projectPath: home, note: '  Narrow it down  ' });
+    expect((await call('agents.proposals', {})).proposals).toMatchObject([{ id, returned: { note: 'Narrow it down' } }]);
+    expect(await proposeAgent({ ...draft, instructions: 'Help with one thing.\n' }, home)).toEqual({ status: 'replaced', id });
+    expect((await call('agents.proposals', {})).proposals).toMatchObject([{ id, version: 2, instructions: 'Help with one thing.\n' }]);
+    await updateMap(home, work.id, (map) => { map.sessions[0]!.lifecycle = 'closed'; });
+    await expect(call('agents.returnProposal', { id, projectPath: home, note: 'again' })).rejects.toMatchObject({ code: 'bad_request' });
+    expect((await call('agents.proposals', {})).proposals[0]).not.toHaveProperty('returned');
+  });
+
   it('пустое описание из формы принимают create, save и acceptProposal: берётся первая строка инструкций', async () => {
     const description = async (stem: string) => (await call('agents.get', { stem })).agent?.description;
     await call('agents.create', create({ description: '', instructions: 'Watch the log.\n' }));
@@ -272,7 +286,7 @@ describe('agents.* хоста', () => {
     for (const value of ['a', 'A_b-1', 'x'.repeat(64), 'x'.repeat(65), '', '-a', '_a', 'a.b', 'a/b', 'а']) {
       expect(accepts(value), value).toBe(AGENT_FILE_STEM.test(value));
     }
-    for (const name of ['agents.list', 'agents.get', 'agents.create', 'agents.save', 'agents.delete', 'agents.runNow', 'agents.runs', 'agents.activity', 'agents.run', 'agents.cancelRun', 'agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.proposals', 'agents.acceptProposal', 'agents.dismissProposal']) expect(isRemoteForbidden(name), name).toBe(true);
+    for (const name of ['agents.list', 'agents.get', 'agents.create', 'agents.save', 'agents.delete', 'agents.runNow', 'agents.runs', 'agents.activity', 'agents.run', 'agents.cancelRun', 'agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.proposals', 'agents.acceptProposal', 'agents.dismissProposal', 'agents.returnProposal']) expect(isRemoteForbidden(name), name).toBe(true);
   });
 });
 
@@ -659,6 +673,37 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(set.safeParse({ id: 'a', state: 'running' }).success).toBe(false);
     expect(set.safeParse({ id: '', state: 'paused' }).success).toBe(false);
     expect(parleyAgentsMethodSchemas['agents.deleteSchedule'].safeParse({ id: '' }).success).toBe(false);
+  });
+
+  const offer = (over: Record<string, unknown> = {}) => proposeAgent({
+    stem: 'digest', name: 'Digest', description: 'Sums up the day', tools: ['git'], instructions: 'Read the log.\n', why: 'Asked twice',
+    by: { workId: 'w-1', sessionId: 's-1' }, provider: 'claude', schedule: { when: { every: 60 }, task: 'Sum up', projectPath: PROJECT, workId: 'w-1' }, ...over,
+  }, home) as Promise<{ status: 'proposed'; id: string }>;
+  const accept = (t: ReturnType<typeof setup>, params: Params<'agents.acceptProposal'>) =>
+    (t.methods['agents.acceptProposal'] as unknown as (p: Params<'agents.acceptProposal'>, r: RequestInfo) => Promise<unknown>)(params, request());
+
+  it('предложение с расписанием: агент и расписание создаются вместе; окну, что расписания не показало, — отказ', async () => {
+    const t = setup();
+    t.addWork('w-1');
+    const { id } = await offer();
+    await expect(accept(t, { id })).rejects.toMatchObject({ code: 'bad_request' });
+    expect(await readParleyAgent('digest', home)).toBeNull();
+    await accept(t, { id, schedule: true });
+    expect(await readParleyAgent('digest', home)).toMatchObject({ status: 'valid' });
+    expect(t.store.list()).toMatchObject([{ agent: 'digest', workId: 'w-1', task: 'Sum up', state: 'active' }]);
+    expect(await listAgentProposals(home)).toEqual([]);
+  });
+
+  it('отказ расписания не оставляет ни агента, ни расписания; полный доступ сессионному агенту даёт только человек', async () => {
+    const t = setup();
+    t.addWork('w-1');
+    const { id } = await offer({ mode: 'session' });
+    await expect(accept(t, { id, schedule: true })).rejects.toMatchObject({ code: 'bad_request' });
+    expect(await readParleyAgent('digest', home)).toBeNull();
+    expect(t.store.list()).toEqual([]);
+    expect(await listAgentProposals(home)).toHaveLength(1);
+    await accept(t, { id, schedule: true, fullAccess: true });
+    expect(t.store.list()).toMatchObject([{ agent: 'digest', sessionAccess: 'full' }]);
   });
 
   it('требует работу для session, own и колонок, сохраняет только работу того же проекта', async () => {

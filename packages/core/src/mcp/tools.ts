@@ -114,8 +114,8 @@ import type { McpBrokerRequest, McpContext } from './context.js';
 import { inboxPage, type InboxCharLimit, type InboxExtras } from './inbox-page.js';
 import { watchInbox, type Ring } from './inbox-watch.js';
 import { waitForMap } from './watch-map.js';
-import { AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_NAME_MAX, AGENT_TOOL_GROUPS, agentFileText, parseAgentFile, type AgentToolGroup } from '../parley-agents/file.js';
-import { proposeAgent } from '../parley-agents/proposals.js';
+import { AGENT_MODES, AGENT_TOOL_GROUPS, agentFileText, parseAgentFile, type AgentMode, type AgentToolGroup } from '../parley-agents/file.js';
+import { proposeAgent, type ProposedSchedule } from '../parley-agents/proposals.js';
 
 /** Таймаут `wait_for` по умолчанию — десять минут (спецификация, раздел 4). */
 export const DEFAULT_TIMEOUT_SEC = 600;
@@ -516,12 +516,14 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'propose_agent', annotations: WRITES,
-    description: 'Propose a reusable Parley agent file. The human reviews it in the Agents tab; the parley-agent-builder skill says how to write one.',
+    description: 'Propose a Parley agent; the human accepts it in the Agents tab (skill parley-agent-builder).',
+    // Пределы и образец имени проверяет обработчик: в схеме они только расходовали бы лимит описаний.
     inputSchema: { type: 'object', properties: {
-      stem: { type: 'string', pattern: AGENT_FILE_STEM.source }, name: { type: 'string', minLength: 1, maxLength: AGENT_NAME_MAX },
-      description: { type: 'string', minLength: 1, maxLength: AGENT_DESCRIPTION_MAX },
-      tools: { type: 'array', items: { type: 'string', enum: [...AGENT_TOOL_GROUPS] } },
-      instructions: { type: 'string', minLength: 1 }, why: { type: 'string', minLength: 1, maxLength: 1000 },
+      stem: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' },
+      tools: { type: 'array', items: { enum: [...AGENT_TOOL_GROUPS] } },
+      instructions: { type: 'string' }, why: { type: 'string' },
+      provider: { type: 'string' }, model: { type: 'string' }, mode: { enum: [...AGENT_MODES] },
+      schedule: { type: 'object', description: '{task, every: minutes} or {task, at: "HH:MM", days: [1-7]}' },
     }, required: ['stem', 'name', 'description', 'instructions', 'why'], additionalProperties: false },
   },
   {
@@ -2024,11 +2026,26 @@ async function memoryTool(context: McpContext, name: string, args: Record<string
   }
 }
 
-const PROPOSE_AGENT_KEYS = ['stem', 'name', 'description', 'tools', 'instructions', 'why'];
+const PROPOSE_AGENT_KEYS = ['stem', 'name', 'description', 'tools', 'instructions', 'why', 'provider', 'model', 'mode', 'schedule'];
 const PROPOSE_AGENT_LINES = {
   exists: 'An agent with this file name already exists: choose another file name.',
   full: 'The list of agent proposals is full: the human has to review it first.',
 } as const;
+
+/** Расписание из аргументов `propose_agent`: пределы интервала проверит хост при принятии, здесь — только форма. */
+function proposedSchedule(value: unknown, context: McpContext): ProposedSchedule {
+  const fail = (): never => { throw new Error('The agent proposal is invalid: schedule needs a task and either every (minutes) or at "HH:MM" with days 1-7.'); };
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return fail();
+  const { every, at, days, task, ...rest } = value as Record<string, unknown>;
+  if (Object.keys(rest).length > 0 || typeof task !== 'string' || !task.trim() || task.length > 2000 || task.includes('\0')) return fail();
+  const place = { task, projectPath: context.projectPath, workId: context.workId };
+  if (every !== undefined && at === undefined && days === undefined) {
+    return Number.isInteger(every) && (every as number) > 0 ? { ...place, when: { every: every as number } } : fail();
+  }
+  if (every !== undefined || typeof at !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(at) || !Array.isArray(days) || days.length === 0
+    || !days.every(day => Number.isInteger(day) && day >= 1 && day <= 7)) return fail();
+  return { ...place, when: { at, days: [...new Set(days as number[])] } };
+}
 
 /** `propose_agent`: автор — запущенная сессия контекста, как у `remember`; проверка — та же, что у файла агента. */
 async function proposeAgentTool(context: McpContext, args: Record<string, unknown>): Promise<unknown> {
@@ -2038,16 +2055,25 @@ async function proposeAgentTool(context: McpContext, args: Record<string, unknow
   const caller = map.sessions.find(row => row.id === sessionId);
   if (!caller || map.work.id !== context.workId) throw new Error('propose_agent requires a known launched session.');
   if (caller.lifecycle === 'closed' || map.work.status !== 'active') throw new Error('A live launched session is required to propose an agent.');
-  const { stem, name, description, tools = [], instructions, why } = args;
+  const { stem, name, description, tools = [], instructions, why, provider, model, mode, schedule } = args;
   if (Object.keys(args).some(key => !PROPOSE_AGENT_KEYS.includes(key)) || typeof stem !== 'string' || typeof name !== 'string'
     || typeof description !== 'string' || typeof instructions !== 'string' || typeof why !== 'string' || !why.trim() || why.length > 1000
-    || !Array.isArray(tools) || tools.some(tool => typeof tool !== 'string'))
+    || !Array.isArray(tools) || tools.some(tool => typeof tool !== 'string')
+    || (provider !== undefined && typeof provider !== 'string') || (model !== undefined && typeof model !== 'string')
+    || (mode !== undefined && !(AGENT_MODES as readonly unknown[]).includes(mode)))
     throw new Error('The agent proposal is invalid: give stem, name, description, instructions and why, and tools of files or git only.');
-  const checked = parseAgentFile(`${stem}.md`, agentFileText({ name, description, tools: tools as AgentToolGroup[], instructions }));
+  const proposed = schedule === undefined ? undefined : proposedSchedule(schedule, context);
+  // Расписанию нужен провайдер: без своего берётся провайдер автора.
+  const runsOn = provider ?? (proposed === undefined ? undefined : caller.provider);
+  const checked = parseAgentFile(`${stem}.md`, agentFileText({ name, description, tools: tools as AgentToolGroup[], instructions,
+    mode: mode as AgentMode | undefined, provider: runsOn, model }));
   if (checked.status === 'invalid') throw new Error(`The agent proposal is invalid (${checked.code}): check the file name, name, description, tools and instructions.`);
   const result = await proposeAgent({ stem, name, description, tools: checked.agent.tools, instructions, why,
-    by: { workId: context.workId, sessionId } });
+    by: { workId: context.workId, sessionId },
+    ...(runsOn === undefined ? {} : { provider: runsOn }), ...(model === undefined ? {} : { model }),
+    ...(mode === undefined ? {} : { mode: mode as AgentMode }), ...(proposed === undefined ? {} : { schedule: proposed }) });
   if (result.status === 'pending') return { message: `proposed: ${result.id}; it waits for the human in the Agents tab` };
+  if (result.status === 'replaced') return { message: `replaced: ${result.id}; the new version waits for the human in the Agents tab` };
   if (result.status === 'duplicate') return { message: `already proposed: ${result.id}` };
   return { message: PROPOSE_AGENT_LINES[result.status] };
 }

@@ -757,13 +757,13 @@ it('предложения: блок над галереей; Refresh читае
   bridge.setHandler('agents.schedules', () => ({ schedules: [], budget: { spentMinutes: 0, reservedMinutes: 0, limitMinutes: 60 } }));
   bridge.setHandler('agents.proposals', () => ({ proposals: [makeProposal('p1')] }));
   render(<AgentsView bridge={bridge} />);
-  const proposalHeading = screen.getByRole('heading', { name: S.parleyAgents.proposals.title });
+  const proposalHeading = screen.getByRole('heading', { name: new RegExp(S.parleyAgents.proposals.title) });
   const gallery = document.querySelector('[data-agent]') ?? document.querySelector('[data-new-agent]');
   expect(gallery).not.toBeNull();
   expect(proposalHeading.compareDocumentPosition(gallery!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.refresh }));
   await waitFor(() => expect(bridge.calls.filter(call => call.method === 'agents.proposals').length).toBe(1));
-  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.proposals.review}: Proposal p1` }));
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.proposals.edit }));
   expect((screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value).toBe('Proposal p1');
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.form.back }));
   expect(document.querySelector('[data-proposal="p1"]')).not.toBeNull();
@@ -772,7 +772,7 @@ it('предложения: блок над галереей; Refresh читае
 it('пустое состояние не показывается при предложениях; без них — как раньше', () => {
   ready({ proposals: [makeProposal('p1')] });
   const { unmount } = render(<AgentsView bridge={createFakeBridge()} />);
-  expect(screen.getByRole('heading', { name: S.parleyAgents.proposals.title })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: new RegExp(S.parleyAgents.proposals.title) })).toBeTruthy();
   expect(screen.queryByText(S.parleyAgents.empty)).toBeNull();
   unmount();
   ready({ proposals: [] });

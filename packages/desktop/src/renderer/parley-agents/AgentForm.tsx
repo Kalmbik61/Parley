@@ -23,6 +23,7 @@ import { ModelField } from './ModelField.js';
 import { OneTurnNote } from './OneTurnNote.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { okProviders, providerForMode } from './provider-for-mode.js';
+import { FullAccessConsent, needsFullAccess, ProposalSchedule } from './ProposalStrip.js';
 
 export interface AgentFormProps {
   bridge: ParleyBridge;
@@ -88,6 +89,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
   /** Имя, под которым хост отдал агента при загрузке: подтверждение удаления называет сохранённый файл, а не черновик поля. */
   const [savedName, setSavedName] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [fullAccess, setFullAccess] = useState(false);
   /** Номер текущей формы: ответ, пришедший после закрытия или смены агента, ничего не трогает. */
   const generation = useRef(0);
   const uid = useId();
@@ -96,14 +98,15 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
   useEffect(() => {
     const current = ++generation.current;
     if (proposal !== undefined) {
-      setDraft(normalize({ ...EMPTY, name: proposal.name, description: proposal.description, tools: proposal.tools, instructions: proposal.instructions, stem: proposal.stem }));
+      setDraft(normalize({ ...EMPTY, name: proposal.name, description: proposal.description, tools: proposal.tools, instructions: proposal.instructions, stem: proposal.stem,
+        mode: proposal.mode, provider: proposal.provider, model: proposal.model }));
     } else if (stem === null && initial !== undefined) {
       setDraft(normalize({ ...EMPTY, ...initial, stem: initial.stem ?? undefined }));
     } else {
       setDraft(normalize({ ...EMPTY }));
     }
     setLoaded(stem === null); setGone(false);
-    setBusy(false); setError(null); setConfirmDelete(false); setSavedName('');
+    setBusy(false); setError(null); setConfirmDelete(false); setSavedName(''); setFullAccess(false);
     if (stem !== null) {
       void bridge.call('agents.get', { stem }).then((result) => {
         if (current !== generation.current) return;
@@ -137,6 +140,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
   };
 
   const problem = draftProblem(draft);
+  const consent = proposal !== undefined && needsFullAccess(proposal, draft.mode);
   const saveStem = stem ?? proposal?.stem ?? undefined;
 
   const fields = {
@@ -161,6 +165,8 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
         const answer = await bridge.call('agents.acceptProposal', {
           id: proposal.id,
           edit: saveStem !== undefined ? { stem: saveStem, ...fields } : fields,
+          ...(proposal.schedule === undefined ? {} : { schedule: true }),
+          ...(consent && fullAccess ? { fullAccess: true } : {}),
         });
         if (current !== generation.current) return;
         if (answer.status === 'exists') { setError(errorText('failed', S.errors.actions.saveAgent)); return; }
@@ -385,6 +391,8 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
       <div className="flex min-w-0 shrink-0 flex-col gap-2">
         <div className="flex min-w-0 flex-col gap-0.5 text-xs">
           {error !== null ? <p role="alert" className="break-words text-destructive">{error}</p> : null}
+          {proposal?.schedule !== undefined && <p className="break-words text-muted-foreground"><ProposalSchedule proposal={proposal} /></p>}
+          {consent && <FullAccessConsent checked={fullAccess} disabled={busy} onChange={setFullAccess} />}
           {problem !== null && (draft.name !== '' || draft.description !== '' || draft.instructions !== '')
             ? <p className="break-words text-muted-foreground">{problemText(problem)}</p> : null}
         </div>
@@ -398,7 +406,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" disabled={busy || problem !== null} onClick={() => void save()}>{busy ? F.saving : F.save}</Button>
+            <Button type="button" size="sm" disabled={busy || problem !== null || (consent && !fullAccess)} onClick={() => void save()}>{busy ? F.saving : proposal?.schedule !== undefined ? S.parleyAgents.proposals.acceptSchedule : F.save}</Button>
             <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>{F.back}</Button>
             {editing ? <Button type="button" size="sm" variant="outline" className="ms-auto" disabled={busy} onClick={() => setConfirmDelete(true)}>{F.deleteAgent}</Button> : null}
           </div>
