@@ -86,7 +86,7 @@ describe('board-send', () => {
     expect(call).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(methods()).toEqual(['backlog.take', 'rooms.send']);
-    expect(call.mock.calls[0]![1]).toEqual({ projectPath: '/p', id: 'b-001', version: 'v1', target: { projectPath: '/p', workId: 'w-01', sessionId: 's-01' } });
+    expect(call.mock.calls[0]![1]).toEqual({ projectPath: '/p', id: 'b-001', version: 'v1', commandId: expect.any(String), target: { projectPath: '/p', workId: 'w-01', sessionId: 's-01' } });
     expect(call.mock.calls[1]![1]).toMatchObject({ projectPath: '/p', workId: 'w-01', roomId: null, to: ['s-01'], kind: 'note' });
     expect(toast).toHaveBeenCalledWith(S.board.sent('S01'));
     expect(useBoardStore.getState().sending.size).toBe(0);
