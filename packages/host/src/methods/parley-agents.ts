@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   RULE_PROMPT_MAX, ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
   SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
-  isOwnSession, listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
+  isOwnSession, listAgentProposals, listParleyAgents, modelIdError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
 } from '@parley/core';
 import type { AgentMode, DispatchRow, DispatchState, ParleyAgent, ProviderEntry, SessionActivity } from '@parley/core';
 import { sessionAttention } from '@parley/core/attention';
@@ -41,7 +41,8 @@ function serialized<T>(task: () => Promise<T>): Promise<T> {
 
 const summary = (agent: ParleyAgent): AgentSummary => ({
   stem: agent.stem, id: agent.id, name: agent.name, description: agent.description, tools: [...agent.tools],
-  mode: agent.mode, color: agent.color, ...(agent.provider !== undefined ? { provider: agent.provider } : {}), hash: agent.hash,
+  mode: agent.mode, color: agent.color, ...(agent.provider !== undefined ? { provider: agent.provider } : {}),
+  ...(agent.model !== undefined ? { model: agent.model } : {}), hash: agent.hash,
 });
 
 export function dispatchAgentCard(
@@ -398,7 +399,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
         const stem = nextFreeStem(params.name, taken);
         const result = await writeAgent({
           stem, name: params.name, description: params.description, tools: params.tools, instructions: params.instructions,
-          mode: params.mode, color: params.color, provider: params.provider, replace: false,
+          mode: params.mode, color: params.color, provider: params.provider, model: params.model, replace: false,
         });
         if (result.status === 'saved') {
           request.host.broadcast('agents.changed', { what: 'agents' });
@@ -415,7 +416,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     const description = params.description?.trim() ? params.description : descriptionFromInstructions(params.instructions);
     const text = agentFileText({
       stem: params.stem, name: params.name, description, tools: params.tools, instructions: params.instructions,
-      mode: params.mode, color: params.color, provider: params.provider,
+      mode: params.mode, color: params.color, provider: params.provider, model: params.model,
     });
     // Файл должен пройти ту же проверку, что и при чтении каталога: иначе агент записался бы и не появился в списке.
     const parsed = parseAgentFile(`${params.stem}.md`, text);
@@ -471,7 +472,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
         const result = await writeAgent({
           stem, name, description: edit?.description ?? proposal.description,
           tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions,
-          mode: edit?.mode, color: edit?.color, provider: edit?.provider, replace: false,
+          mode: edit?.mode, color: edit?.color, provider: edit?.provider, model: edit?.model, replace: false,
         });
         if (result.status === 'saved') {
           await takeAgentProposal(id, home);
@@ -551,8 +552,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       throw new HostError('bad_request', hostText('scheduleResaveRequired'));
     }
     const entry = await providerEntry(params.provider);
-    // Модель, которой у провайдера нет, отказывает здесь, а не падает позже внутри исполнителя; без модели — по умолчанию провайдера.
-    const modelError = params.model === undefined || params.model === null ? null : modelChoiceError(entry, params.model);
+    // Список вендора — подсказка: проверяется только форма id, отказ вендора виден в запуске. Без модели — модель агента или провайдера.
+    const modelError = params.model === undefined || params.model === null ? null : modelIdError(params.model);
     if (modelError !== null) throw new HostError('bad_request', modelError);
     if (sessionRun) {
       if (!methodDeps.session) throw new HostError('bad_request', hostText('agentModeNotReady'));

@@ -43,7 +43,7 @@ import {
   loadConfig,
   markBoardReview,
   loadProviders,
-  modelChoiceError,
+  modelIdError,
   PARLEY,
   providerFamily,
   providerLabel,
@@ -1778,7 +1778,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       const registry = await loadProviders();
       const entry = Object.hasOwn(registry, schedule.provider) ? registry[schedule.provider] : undefined;
       if (entry === undefined) return { reason: 'target-unavailable', text: hostText('agentRunProviderUnknown', { provider: schedule.provider }) };
-      const modelError = schedule.model === null ? null : modelChoiceError(entry, schedule.model);
+      const modelError = schedule.model === null ? null : modelIdError(schedule.model);
       if (modelError !== null) return { reason: 'target-unavailable', text: modelError };
       if (mode === 'session') {
         const problem = await sessionScheduleProblem(entry, schedule.projectPath);

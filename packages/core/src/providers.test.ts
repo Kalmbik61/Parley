@@ -1936,6 +1936,14 @@ describe('effortsFor: уровни для выбора модели (спека 
   });
 });
 
+describe('resolveModelEffort: anyModel', () => {
+  it('свой id проходит, негодная форма — нет; без флага список по-прежнему обязателен', () => {
+    expect(resolveModelEffort(PROVIDERS.claude, { model: 'my-own' }, { anyModel: true })).toStrictEqual({ choice: { model: 'my-own' } });
+    expect(resolveModelEffort(PROVIDERS.claude, { model: '--x' }, { anyModel: true })).toHaveProperty('error');
+    expect(resolveModelEffort(PROVIDERS.claude, { model: 'my-own' })).toHaveProperty('error');
+  });
+});
+
 describe('resolveModelEffort: пара модели и effort для окна и MCP (спека нормалайзера модели и effort, 5.3)', () => {
   it('пустые строки и отсутствие полей — «Default»: в ответе полей нет вовсе', () => {
     expect(resolveModelEffort(PROVIDERS.claude, {})).toStrictEqual({ choice: {} });

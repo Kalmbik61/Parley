@@ -1353,6 +1353,16 @@ const isModelId = (value: unknown): value is string =>
   typeof value === 'string' && value.length <= MODEL_ID_MAX_LENGTH && MODEL_ID.test(value);
 
 /**
+ * Только форма значения `--model`, без списка вендора: у агентов, расписаний и карточек список — подсказка,
+ * человек может ввести свой id, а отказ вендора виден в запуске.
+ */
+export function modelIdError(model: string): string | null {
+  return isModelId(model)
+    ? null
+    : `model ${JSON.stringify(model)}: must be one word, must not start with a hyphen and must not be longer than ${MODEL_ID_MAX_LENGTH} characters`;
+}
+
+/**
  * Выбор модели против записи реестра: `null` — значение годится, иначе текст отказа. Одно правило на
  * два входа, `sessions.create` хоста и `spawn_session` MCP, чтобы они не разошлись: одно слово, не с
  * дефиса (CLI принял бы его за флаг), и — если у провайдера есть список (`selectableModels`) — из списка.
@@ -1360,9 +1370,8 @@ const isModelId = (value: unknown): value is string =>
  * списка принимает любое значение прежней формы: дойдёт ли оно до команды, решает шаблон запуска.
  */
 export function modelChoiceError(entry: ProviderEntry, model: string): string | null {
-  if (!isModelId(model)) {
-    return `model ${JSON.stringify(model)}: must be one word, must not start with a hyphen and must not be longer than ${MODEL_ID_MAX_LENGTH} characters`;
-  }
+  const form = modelIdError(model);
+  if (form !== null) return form;
   const list = selectableModels(entry);
   if (list !== null && !list.some((option) => option.id === model)) {
     const allowed = list.map((option) => option.id).join(', ');
@@ -1425,11 +1434,12 @@ export type ModelEffortResolution = { choice: ModelEffortChoice } | { error: str
 export function resolveModelEffort(
   entry: ProviderEntry,
   choice: ModelEffortChoice,
+  { anyModel = false }: { anyModel?: boolean } = {},
 ): ModelEffortResolution {
   const model = choice.model === '' ? undefined : choice.model;
   const effort = choice.effort === '' ? undefined : choice.effort;
   if (model !== undefined) {
-    const refusal = modelChoiceError(entry, model);
+    const refusal = anyModel ? modelIdError(model) : modelChoiceError(entry, model);
     if (refusal !== null) return { error: refusal };
   }
   const kept = model !== undefined && supportsModel(entry) ? model : undefined;

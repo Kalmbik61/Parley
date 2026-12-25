@@ -15,6 +15,7 @@ export type AgentMode = (typeof AGENT_MODES)[number];
 export const AGENT_COLORS = ['clay', 'olive', 'slate', 'plum', 'ochre', 'teal'] as const;
 export type AgentColor = (typeof AGENT_COLORS)[number];
 export const AGENT_PROVIDER_MAX = 64;
+export const AGENT_MODEL_MAX = 200;
 export type AgentFileCode =
   | 'invalid-id' | 'missing-frontmatter' | 'invalid-yaml' | 'invalid-schema'
   | 'invalid-utf8' | 'file-too-large' | 'unreadable' | 'discovery-limit';
@@ -29,7 +30,9 @@ export interface ParleyAgent {
   mode: AgentMode;
   color: AgentColor;
   provider?: string;
-  /** sha256 (hex) текста файла. */
+  /** Модель по умолчанию для запусков на том же провайдере; любой id, не только из списка вендора. */
+  model?: string;
+  /** sha256 (hex) текста файла без строки `model`: смена одной модели не ставит расписания на паузу. */
   hash: string;
 }
 export interface AgentFileInput {
@@ -41,6 +44,7 @@ export interface AgentFileInput {
   mode?: AgentMode | undefined;
   color?: AgentColor | undefined;
   provider?: string | undefined;
+  model?: string | undefined;
 }
 export type ParsedAgent =
   | { status: 'valid'; agent: ParleyAgent }
@@ -52,7 +56,7 @@ const hasControl = (value: string): boolean => [...value].some(char => {
   return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
     || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
 });
-const KEYS = ['name', 'description', 'tools', 'mode', 'color', 'provider'];
+const KEYS = ['name', 'description', 'tools', 'mode', 'color', 'provider', 'model'];
 
 /** Имя файла без `.md`, если оно подходит под образец; иначе `null`. */
 function fileStem(file: string): string | null {
@@ -69,6 +73,9 @@ const isColor = (value: unknown): value is AgentColor =>
 /** Провайдер: однострочная строка без управляющих символов, 1–64 знака. */
 const isProvider = (value: unknown): value is string =>
   typeof value === 'string' && !!value.trim() && value.length <= AGENT_PROVIDER_MAX && !hasControl(value);
+/** Значение `--model`: одно слово, не с дефиса (CLI принял бы его за флаг). */
+const isModel = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= AGENT_MODEL_MAX && /^[^\s-]\S*$/.test(value) && !hasControl(value);
 /** Однострочная строка без управляющих символов, не пустая после обрезки пробелов. */
 const label = (value: unknown, max: number): value is string =>
   typeof value === 'string' && !!value.trim() && value.length <= max && !hasControl(value);
@@ -95,6 +102,7 @@ export function parseAgentFile(file: string, text: string): ParsedAgent {
   if (data.mode !== undefined && !isMode(data.mode)) return fail('invalid-schema');
   if (data.color !== undefined && !isColor(data.color)) return fail('invalid-schema');
   if (data.provider !== undefined && !isProvider(data.provider)) return fail('invalid-schema');
+  if (data.model !== undefined && !isModel(data.model)) return fail('invalid-schema');
   const rawTools = data.tools === undefined ? [] : data.tools;
   if (!Array.isArray(rawTools) || !rawTools.every(isToolGroup) || new Set(rawTools).size !== rawTools.length) return fail('invalid-schema');
   // Тело — всё после закрывающей черты заголовка, байт в байт.
@@ -109,7 +117,11 @@ export function parseAgentFile(file: string, text: string): ParsedAgent {
     stem, id: `parley:${stem}`, name: data.name, description: data.description,
     tools: [...rawTools] as AgentToolGroup[], instructions, mode, color,
     ...(data.provider !== undefined ? { provider: data.provider } : {}),
-    hash: createHash('sha256').update(text).digest('hex'),
+    ...(data.model !== undefined ? { model: data.model } : {}),
+    // Только строка заголовка: тело инструкций хешируется как есть. У файла без `model` хеш прежний.
+    hash: createHash('sha256')
+      .update(text.slice(0, closing.index).replace(/^model[ \t]*:.*\r?\n/m, '') + text.slice(closing.index))
+      .digest('hex'),
   } };
 }
 
@@ -126,6 +138,7 @@ export function agentFileText(input: AgentFileInput): string {
     lines.push(`color: ${input.color}`);
   }
   if (input.provider !== undefined) lines.push(`provider: ${quoted(input.provider)}`);
+  if (input.model !== undefined) lines.push(`model: ${quoted(input.model)}`);
   lines.push('---');
   return `${lines.join('\n')}\n${input.instructions}`;
 }

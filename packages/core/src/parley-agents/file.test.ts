@@ -112,6 +112,26 @@ it('файл v1 разбирается в mode: reads, детерминиров�
   expect(parsed.agent.hash).toBe(createHash('sha256').update(text).digest('hex'));
 });
 
+it('model читается и пишется, в том числе не из списка вендора; негодная форма — invalid-schema', () => {
+  const text = agentFileText({ name: 'A', description: 'B', tools: [], instructions: 'Do.\n', provider: 'claude', model: 'my/own-model' });
+  const parsed = parseAgentFile('a.md', text);
+  expect(parsed.status === 'valid' && parsed.agent.model).toBe('my/own-model');
+  for (const model of ['', '-x', 'two words', 'x'.repeat(201)]) {
+    expect(code('a.md', doc(`${base}\nmodel: ${JSON.stringify(model)}`))).toBe('invalid-schema');
+  }
+});
+
+it('хеш не зависит от строки model, но зависит от инструкций; строка model в теле хешируется', () => {
+  const hash = (input: { model?: string; instructions?: string }) => {
+    const parsed = parseAgentFile('a.md', agentFileText({ name: 'A', description: 'B', tools: [], instructions: 'Do.\n', ...input }));
+    return parsed.status === 'valid' ? parsed.agent.hash : parsed.code;
+  };
+  expect(hash({ model: 'opus' })).toBe(hash({}));
+  expect(hash({ model: 'haiku' })).toBe(hash({ model: 'opus' }));
+  expect(hash({ model: 'opus', instructions: 'Else.\n' })).not.toBe(hash({ model: 'opus' }));
+  expect(hash({ instructions: 'Do.\nmodel: a\n' })).not.toBe(hash({ instructions: 'Do.\nmodel: b\n' }));
+});
+
 it('неизвестные mode и color дают invalid-schema', () => {
   expect(code('a.md', doc(`${base}\nmode: auto`))).toBe('invalid-schema');
   expect(code('a.md', doc(`${base}\ncolor: cyan`))).toBe('invalid-schema');

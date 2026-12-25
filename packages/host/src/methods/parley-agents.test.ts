@@ -422,21 +422,19 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(t.runs.list({})).toEqual([]);
   });
 
-  it('модель: чужая отказывает у двери — до agentRunReady, записи нет; из списка провайдера и без модели — в очереди', async () => {
+  it('модель: негодная форма отказывает у двери — до agentRunReady, записи нет; любая годная и без модели — в очереди', async () => {
     const t = setup();
     await seed();
     await seed('other');
-    // Слово не из списка провайдера: ответ называет модель и провайдера.
-    await expect(t.run('agents.runNow', now({ model: 'gpt-5' }))).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/^model gpt-5 is not in the list of provider claude; allowed: .*sonnet/) });
-    // Значение, которое CLI прочёл бы как флаг, и два слова: отказ той же функции, что у `sessions.create`.
+    // Значение, которое CLI прочёл бы как флаг, и два слова: отказ по форме, как у `sessions.create`.
     await expect(t.run('agents.runNow', now({ model: '--help' }))).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('"--help"') });
     await expect(t.run('agents.runNow', now({ model: 'sonnet extra' }))).rejects.toMatchObject({ code: 'bad_request' });
     expect(t.ready).not.toHaveBeenCalled();
     expect(t.runs.list({})).toEqual([]);
     expect(t.execute).not.toHaveBeenCalled();
-    // Модель из списка `providers.list` (то же `selectableModels`): в записи именно она.
-    const listed = await t.runReads(now({ model: 'opus' }));
-    expect(t.runs.get(listed.runId)?.model).toBe('opus');
+    // Список вендора — подсказка: свой id доходит до записи.
+    const listed = await t.runReads(now({ model: 'my-own-model' }));
+    expect(t.runs.get(listed.runId)?.model).toBe('my-own-model');
     // Без модели — по умолчанию провайдера: `null`.
     const bare = await t.runReads(now({ stem: 'other' }));
     expect(t.runs.get(bare.runId)?.model).toBeNull();
@@ -798,7 +796,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
       { name: 'project unknown', apply: (params) => { params.projectPath = '/elsewhere'; } },
       { name: 'provider unknown', apply: (params) => { params.provider = 'nope'; } },
       { name: 'provider inherited property', apply: (params) => { params.provider = 'constructor'; } },
-      { name: 'model', apply: (params) => { params.model = 'gpt-5'; } },
+      { name: 'model', apply: (params) => { params.model = '--help'; } },
       { name: 'not ready', apply: () => {}, notReady: true },
       { name: 'task length', apply: (params) => { params.task = '  '; } },
       { name: 'task NUL', apply: (params) => { params.task = 'a\0b'; } },
@@ -1186,7 +1184,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(t.rearm).toHaveBeenCalledTimes(2);
   });
 
-  it('возобновление проходит те же проверки, что сохранение, по полям расписания: неизвестный проект и модель, которой у провайдера нет, отказывают; расписание остаётся на паузе как было', async () => {
+  it('возобновление проходит те же проверки, что сохранение, по полям расписания: неизвестный проект и негодная модель отказывают; расписание остаётся на паузе как было', async () => {
     const t = setup();
     await seed();
     const { id } = await t.run('agents.saveSchedule', sched());
@@ -1209,10 +1207,10 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(t.ready).not.toHaveBeenCalled();
     untouched();
 
-    // Модель, которой нет в списке провайдера: отказ той же функции, что у сохранения и «Run now».
-    t.store.update(id, { projectPath: PROJECT, model: 'gpt-5' });
+    // Негодная форма модели: отказ той же функции, что у сохранения и «Run now».
+    t.store.update(id, { projectPath: PROJECT, model: '--help' });
     before = t.store.get(id);
-    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/^model gpt-5 is not in the list of provider claude/) });
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('"--help"') });
     expect(t.ready).not.toHaveBeenCalled();
     untouched();
 
@@ -1936,5 +1934,16 @@ describe('agents.activity', () => {
     expect(filtered.counters).toEqual(counts);
     expect((await t.activity({ state: 'waits' })).items.map(item => item.kind)).toEqual(['card', 'run']);
     t.db.close();
+  });
+});
+
+describe('model в файле агента', () => {
+  it('save пишет model, list отдаёт её; смена только модели не меняет хеш, по которому стоят расписания', async () => {
+    await call('agents.save', save({ provider: 'claude', model: 'opus' }));
+    const first = (await call('agents.list', {})).agents[0]!;
+    expect(first.model).toBe('opus');
+    await call('agents.save', save({ provider: 'claude', model: 'my-own', replace: true }));
+    const second = (await call('agents.list', {})).agents[0]!;
+    expect(second).toMatchObject({ model: 'my-own', hash: first.hash });
   });
 });

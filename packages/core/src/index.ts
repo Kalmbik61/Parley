@@ -158,6 +158,7 @@ export {
   ownsHookToken,
   claudeConfigDirFor,
   modelChoiceError,
+  modelIdError,
   printCommand,
   providersFile,
   providersWithHistory,

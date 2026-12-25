@@ -22,6 +22,7 @@ export async function resolveModelChoice(
   provider: string,
   model?: string,
   effort?: string,
+  options: { anyModel?: boolean } = {},
 ): Promise<ModelEffortChoice> {
   const choice: ModelEffortChoice = {
     ...(model === undefined || model === '' ? {} : { model }),
@@ -31,7 +32,7 @@ export async function resolveModelChoice(
 
   const entry = (await loadProviders())[provider];
   if (entry === undefined) return choice;
-  const resolved = resolveModelEffort(entry, choice);
+  const resolved = resolveModelEffort(entry, choice, options);
   if ('error' in resolved) throw new HostError('bad_request', resolved.error);
   return resolved.choice;
 }
