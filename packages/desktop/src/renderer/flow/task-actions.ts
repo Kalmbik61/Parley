@@ -5,7 +5,7 @@
 import { toast } from 'sonner';
 import { decideTaskMove, type TaskMoveState } from '@parley/core/task-move';
 import type { TaskColumn } from '@parley/core';
-import type { TaskMethodParams } from '@parley/protocol';
+import type { TaskMethodParams, TaskMethodResults } from '@parley/protocol';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
 import { columnTitle, moveOption, type MoveNames } from './move-text.js';
@@ -13,9 +13,9 @@ import { moveNeighbours } from './filters.js';
 import { tasksByColumn, type FlowTask } from './task-model.js';
 import type { FlowBridge, TaskStore } from './task-store.js';
 
-export interface MoveQuestion { title: string; text: string; note: boolean; confirm?: string }
+export interface MoveQuestion { title: string; text: string; note: boolean; confirm?: string; alternative?: string }
 /** `null` — человек отказался. */
-export type AskMove = (question: MoveQuestion) => Promise<{ note: string } | null>;
+export type AskMove = (question: MoveQuestion) => Promise<{ note: string; alternative?: boolean } | null>;
 
 export interface MoveRequest {
   /** Перед какой задачей колонки встать; `null` — в конец. */
@@ -33,7 +33,7 @@ export interface TaskActions {
   /** Удаление только после вопроса. */
   remove(task: FlowTask): Promise<boolean>;
   /** Задача из формы New task. Отказ пробрасывается: форма сама показывает причину и бережёт черновик. */
-  create(params: Omit<TaskMethodParams<'tasks.create'>, 'projectId'>): Promise<void>;
+  create(params: Omit<TaskMethodParams<'tasks.create'>, 'projectId'>): Promise<TaskMethodResults['tasks.create']>;
   /** Приоритет и срок выбранных задач: меняются все или ни одна. */
   bulkPatch(ids: readonly string[], patch: Pick<NonNullable<TaskMethodParams<'tasks.bulk'>['patch']>, 'priority' | 'dueDate' | 'addLabelIds' | 'removeLabelIds'>): Promise<boolean>;
   /** Выбранные задачи в колонку. Возвращает тех, с кого человек согласился снять выбор: их переносят по одной. */
@@ -242,7 +242,7 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       if (projectId === null) throw new Error('task list is not read yet');
       try {
         while (reorder !== null) await reorder;
-        await bridge.call('tasks.create', { projectId, ...params });
+        return await bridge.call('tasks.create', { projectId, ...params });
       } finally {
         void store.refresh();
       }

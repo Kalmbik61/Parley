@@ -1,0 +1,176 @@
+/**
+ * Команда агентов на карточке (этап 7): предложение до Start и ход работы после. Состояние читает `tasks.flow.get`,
+ * любое действие отвечает свежим — его и показываем. Что делать по каждой остановке, рисуют `Proposal` и `TaskFlow`.
+ */
+import { useEffect, useRef, useState } from 'react';
+import type { TaskFlowView } from '@parley/protocol';
+import type { FlowProposalContent } from '@parley/core';
+import type { ParleyBridge } from '../../shared/bridge.js';
+import { decodeIpcError } from '../../shared/ipc-error.js';
+import { S } from '../../shared/strings.js';
+import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
+import { Button } from '../ui/button.js';
+import { MoveDialog } from './MoveDialog.js';
+import { Proposal } from './Proposal.js';
+import { TaskFlow, type FlowStop, type TaskFlowActions } from './TaskFlow.js';
+import type { MoveQuestion } from './task-actions.js';
+import type { FlowTask } from './task-model.js';
+
+type Answer = { note: string; alternative?: boolean } | null;
+type Command = { projectId: string; commandId: string; taskId: string };
+
+export function TaskTeam({ bridge, projectPath, task, seq }: {
+  bridge: ParleyBridge; projectPath: string; task: FlowTask;
+  /** Позиция журнала проекта: движок двигает её, и состояние читается заново. */
+  seq: number;
+}): JSX.Element | null {
+  const [view, setView] = useState<TaskFlowView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [question, setQuestion] = useState<(MoveQuestion & { answer(value: Answer): void }) | null>(null);
+  const latest = useRef(view);
+  latest.current = view;
+  const taskRef = useRef(task);
+  taskRef.current = task;
+  /** Правки предложения идут по одной: каждая берёт версию из ответа прежней. */
+  const chain = useRef<Promise<void>>(Promise.resolve());
+  const [draft, setDraft] = useState<FlowProposalContent | null>(null);
+  const projectId = task.projectId;
+  const taskId = task.id;
+
+  useEffect(() => {
+    let stale = false;
+    // Отказ чтения оставляет прежнее: хост без команды просто не показывает раздел.
+    void bridge.call('tasks.flow.get', { projectId, taskId }).then(next => { if (!stale && typeof next === 'object' && next !== null) setView(next); }, () => {});
+    return () => { stale = true; };
+  }, [bridge, projectId, taskId, seq]);
+
+  const command = (): Command => ({ projectId, taskId, commandId: crypto.randomUUID() });
+  const apply = async (call: Promise<TaskFlowView>): Promise<void> => {
+    const next = await call;
+    latest.current = next;
+    setView(next);
+  };
+  /** Кнопки `Proposal` причину отказа не показывают сами — она строкой над ними. */
+  const guarded = (call: () => Promise<void>): Promise<void> => {
+    chain.current = chain.current.then(async () => {
+      setError(null);
+      try {
+        await call();
+      } catch (failure) {
+        setError(decodeIpcError(failure).message);
+      }
+    });
+    return chain.current;
+  };
+  const ask = (asked: MoveQuestion): Promise<Answer> =>
+    new Promise(resolve => setQuestion({ ...asked, answer: value => { setQuestion(null); resolve(value); } }));
+
+  const proposal = view?.proposal ?? null;
+  const run = view?.run ?? null;
+  if (view === null || (proposal === null && run === null)) return null;
+  const open = run === null || run.releasedAt !== null;
+  const agents = view.agents.map(agent => ({ ...agent, model: agent.model ?? S.flow.team.defaultModel }));
+
+  const content = draft ?? proposal?.content ?? null;
+  const change = (next: FlowProposalContent): void => {
+    setDraft(next);
+    void guarded(async () => {
+      const { version } = latest.current!.proposal!;
+      await apply(bridge.call('tasks.flow.edit', { ...command(), version, content: next }));
+    }).finally(() => setDraft(current => (current === next ? null : current)));
+  };
+
+  const resume = (kind: 'continue' | 'ask-again' | 'start-over' | 'hint' | 'allow-rework', stop: FlowStop, note?: string): Promise<void> =>
+    apply(bridge.call('tasks.flow.continue', { ...command(), kind, reason: stop.reason, attemptId: stop.attemptId, ...(note === undefined ? {} : { note }) }));
+  const attemptOf = (stop: FlowStop) => view.attempts.find(item => item.id === stop.attemptId)
+    ?? view.attempts.findLast(item => ['starting', 'running', 'submitted', 'unknown'].includes(item.state));
+  const result = (): { projectId: string; commandId: string; taskId: string; runId: string; codeSha: string; criteriaVersion: number } => {
+    const shown = latest.current!;
+    return { ...command(), runId: shown.run!.id, codeSha: shown.run!.headSha!, criteriaVersion: shown.criteriaVersion };
+  };
+  /** Ветку сдвинули после проверки: без слова человека ничего не принимаем и не продолжаем. */
+  const moved = (failure: unknown): { branchSha: string | null } | null => {
+    const { data } = decodeIpcError(failure);
+    return data?.['code'] === 'flow-branch-moved' ? { branchSha: (data['branchSha'] as string | null | undefined) ?? null } : null;
+  };
+
+  const actions: TaskFlowActions = {
+    onAnswer: (questionId, answer) => apply(bridge.call('tasks.flow.answer', { ...command(), questionId, answer })),
+    onContinue: stop => resume('continue', stop),
+    onAskAgain: stop => resume('ask-again', stop),
+    onStartOver: stop => resume('start-over', stop),
+    onHint: (_criterionId, note) => resume('hint', { reason: 'criterion', attemptId: null }, note),
+    onAllowRework: stop => resume('allow-rework', stop),
+    onChangeCriterion: (criterionId, text) => apply(bridge.call('tasks.flow.criteria', {
+      ...command(), version: taskRef.current.version,
+      criteria: latest.current!.criteria.filter(item => item.removedAt === null).map(item => ({ id: item.id, text: item.id === criterionId ? text : item.text })),
+    })),
+    onOpenSession: stop => {
+      const attempt = attemptOf(stop);
+      const entry = attempt?.workId == null || attempt.sessionId == null ? null : { attempt, sessionId: attempt.sessionId, workId: attempt.workId };
+      if (entry === null) throw new Error(S.flow.team.noSession);
+      applyFocusTarget({ kind: 'session', ref: { projectPath, workId: entry.workId, sessionId: entry.sessionId } }, buildFocusTargetDeps());
+    },
+    onStopProcess: stop => apply(bridge.call('tasks.flow.stopProcess', { projectId, taskId, attemptId: attemptOf(stop)?.id ?? '' })),
+    onOpenCopy: async path => {
+      const attemptId = view.attempts.find(item => item.copyPath === path)?.id ?? '';
+      const copy = await bridge.call('tasks.flow.copy', { projectId, taskId, attemptId });
+      await bridge.app.openPath(copy.path);
+    },
+    onStop: () => apply(bridge.call('tasks.flow.stop', { ...command(), runId: latest.current!.run!.id, to: 'backlog' })),
+    onAccept: async ({ sha, criteriaVersion }) => {
+      const shown = { ...result(), codeSha: sha, criteriaVersion };
+      try {
+        await apply(bridge.call('tasks.flow.accept', shown));
+      } catch (failure) {
+        const branch = moved(failure);
+        if (branch === null) throw failure;
+        if (await ask({ title: S.flow.team.branchMoved, text: decodeIpcError(failure).message, note: false, confirm: S.flow.team.acceptChecked }) === null) return;
+        await apply(bridge.call('tasks.flow.accept', { ...shown, commandId: crypto.randomUUID(), branchSha: branch.branchSha }));
+      }
+    },
+    onReturn: async remark => {
+      const column = taskRef.current.column === 'done' ? 'done' as const : 'review' as const;
+      const shown = { ...result(), version: taskRef.current.version, column, remark };
+      try {
+        await apply(bridge.call('tasks.flow.return', shown));
+      } catch (failure) {
+        const branch = moved(failure);
+        if (branch === null) throw failure;
+        const answer = await ask({
+          title: S.flow.team.branchMoved, text: decodeIpcError(failure).message, note: false, confirm: S.flow.team.fromChecked,
+          ...(branch.branchSha === null ? {} : { alternative: S.flow.team.fromBranch }),
+        });
+        if (answer === null) throw failure;
+        await apply(bridge.call('tasks.flow.return', {
+          ...shown, commandId: crypto.randomUUID(), branchSha: branch.branchSha, from: answer.alternative === true ? 'branch' : 'checked',
+        }));
+      }
+    },
+  };
+
+  return (
+    <div className="flex min-w-0 flex-col gap-2" data-task-team="">
+      {error !== null && <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">{error}</p>}
+      {open && proposal !== null && content === null && (
+        <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3 text-sm" data-team-parsing={proposal.state}>
+          <span>{proposal.reason ?? S.flow.team.parsing}</span>
+          {proposal.reason !== null && (
+            <Button type="button" size="sm" className="self-start"
+              onClick={() => { void guarded(() => apply(bridge.call('tasks.flow.request', { ...command(), version: taskRef.current.version }))); }}>{S.flow.team.startOver}</Button>
+          )}
+        </div>
+      )}
+      {open && proposal !== null && content !== null && (
+        <Proposal proposal={content} agents={agents} onChange={change}
+          onStart={() => { void guarded(() => apply(bridge.call('tasks.flow.start', { ...command(), version: taskRef.current.version, proposalVersion: latest.current!.proposal!.version }))); }}
+          onDismiss={() => { void guarded(() => apply(bridge.call('tasks.flow.dismiss', { ...command(), version: latest.current!.proposal!.version }))); }} />
+      )}
+      {run !== null && (
+        <TaskFlow run={run} criteriaVersion={view.criteriaVersion} attempts={view.attempts.filter(item => item.stage !== 'parse')} criteria={view.criteria}
+          checks={view.checks} questions={view.questions} result={view.result} agents={agents} actions={run.releasedAt === null ? actions : {}} />
+      )}
+      {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}
+    </div>
+  );
+}

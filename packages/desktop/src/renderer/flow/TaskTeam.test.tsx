@@ -1,0 +1,60 @@
+/** Команда на карточке: что уходит хосту с предложением, остановкой и приёмкой. */
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { TaskFlowView } from '@parley/protocol';
+import { S } from '../../shared/strings.js';
+import { makeTask } from '../../../test/fixtures/flow-tasks.js';
+import { TaskTeam } from './TaskTeam.js';
+
+afterEach(cleanup);
+
+const task = makeTask(1);
+const view = (patch: Partial<TaskFlowView>): TaskFlowView => ({
+  projectId: task.projectId, seq: 1, criteriaVersion: 1, proposal: null, run: null, attempts: [], criteria: [], checks: [], questions: [], result: null,
+  agents: [{ id: 'builtin:developer', name: 'Developer', vendor: 'Claude', model: null, permission: 'auto', reportsHelpers: true }], ...patch,
+});
+const proposal: TaskFlowView['proposal'] = {
+  version: 3, state: 'ready', reason: null, action: null, attempt: null,
+  content: { title: 'T', route: 'change', criteria: [{ text: 'kept', author: 'human' }], stages: [{ stage: 'develop', agent: 'builtin:developer', spares: [], why: '', namedByHuman: false }] },
+};
+const run: TaskFlowView['run'] = {
+  id: 'run-1', round: 1, state: 'review', waitReason: null, waits: [], stages: [{ stage: 'develop', agent: 'builtin:developer', spares: [] }] as never,
+  headSha: 'a'.repeat(40), branch: 'parley/b-001', branchSha: 'a'.repeat(40), releasedAt: null,
+};
+
+function show(first: TaskFlowView, answer: (method: string, params: Record<string, unknown>) => Promise<unknown> = async () => first) {
+  const call = vi.fn((method: string, params: Record<string, unknown>) => (method === 'tasks.flow.get' ? Promise.resolve(first) : answer(method, params)));
+  render(<TaskTeam bridge={{ call } as never} projectPath="/p" task={task} seq={1} />);
+  return call;
+}
+
+describe('TaskTeam', () => {
+  it('без предложения и запуска раздела нет', async () => {
+    const call = show(view({}));
+    await act(async () => {});
+    expect(call).toHaveBeenCalled();
+    expect(document.querySelector('[data-task-team]')).toBeNull();
+  });
+
+  it('Start называет версии задачи и предложения, которые видел человек', async () => {
+    const call = show(view({ proposal }));
+    fireEvent.click(await screen.findByRole('button', { name: S.flow.proposal.start }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.start', expect.objectContaining({ taskId: task.id, version: task.version, proposalVersion: 3 })));
+  });
+
+  it('сдвинутая ветка: приёмка спрашивает и повторяется только с согласия и с новым коммитом', async () => {
+    const accepts: Record<string, unknown>[] = [];
+    show(view({ run }), async (method, params) => {
+      if (method !== 'tasks.flow.accept') return view({ run });
+      accepts.push(params);
+      if (accepts.length === 1) throw { code: 'conflict', message: 'moved', data: { code: 'flow-branch-moved', branch: 'parley/b-001', branchSha: 'b'.repeat(40) } };
+      return view({ run });
+    });
+    fireEvent.click(await screen.findByRole('button', { name: S.flow.team.accept }));
+    fireEvent.click(await screen.findByRole('button', { name: S.flow.team.acceptChecked }));
+    await waitFor(() => expect(accepts).toHaveLength(2));
+    expect(accepts[0]).not.toHaveProperty('branchSha');
+    expect(accepts[1]).toMatchObject({ runId: 'run-1', codeSha: 'a'.repeat(40), branchSha: 'b'.repeat(40) });
+    expect(accepts[1]!['commandId']).not.toBe(accepts[0]!['commandId']);
+  });
+});
