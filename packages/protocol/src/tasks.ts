@@ -4,7 +4,7 @@
  * В `METHODS` каждый попадает вместе с обработчиком: `hello` объявляет все имена оттуда.
  */
 import { z } from 'zod';
-import type { Task, TaskCloseKind, TaskEventKind, TaskMoveRequirement, TaskPriority, TaskStoreErrorCode } from '@parley/core';
+import type { Task, TaskCloseKind, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode } from '@parley/core';
 import { backlogState } from './backlog.js';
 
 /**
@@ -47,6 +47,12 @@ export const taskCard = z.strictObject({
   archivedAt: iso.nullable(), version, createdAt: iso.nullable(), updatedAt: iso,
   /** Последняя сдача в Review, из журнала (`readSubmittedAt`); null — не сдана или время неизвестно. */
   submittedAt: iso.nullable(),
+  /** Из чего окно считает последствия переноса, как и хост (`readTaskMoveStates`). */
+  execution: z.strictObject({
+    /** `ref: null` — запуск ещё в очереди. `exclusive` — запуск выделен под карточку. */
+    owner: z.strictObject({ ref: text.nullable(), exclusive: z.boolean() }).nullable(),
+    submitted: z.boolean(), unaccepted: z.boolean(), analysis: z.literal(false),
+  }),
 });
 /** Версия порядка каждой колонки. */
 export const taskOrderVersions = z.strictObject({ backlog: seq, 'in-progress': seq, review: seq, done: seq });
@@ -75,8 +81,8 @@ const editable = {
 const command = { projectId: id, commandId: id };
 const change = { ...command, taskId: id, version };
 
-/** Методы, у которых есть обработчик: они же входят в `METHODS`. */
-export const readyTaskMethodSchemas = {
+export const taskMoveRequirement = z.enum(['confirm', 'stop-run', 'withdraw', 'accept', 'return-note', 'start-proposal', 'start-rule']);
+export const taskMethodSchemas = {
   'tasks.list': z.strictObject({ projectPath, cursor: cursor.optional() }),
   'tasks.get': z.strictObject({ projectId: id, taskId: id }),
   'tasks.history': z.strictObject({ projectId: id, taskId: id.optional(), after: seq.optional() }),
@@ -88,12 +94,8 @@ export const readyTaskMethodSchemas = {
   }),
   'tasks.remove': z.strictObject(change),
   'tasks.transfer': z.strictObject({ ...change, toProjectId: id }).refine(value => value.toProjectId !== value.projectId),
-};
-export const taskMoveRequirement = z.enum(['confirm', 'stop-run', 'withdraw', 'accept', 'return-note', 'start-proposal', 'start-rule']);
-export const taskMethodSchemas = {
-  ...readyTaskMethodSchemas,
   /**
-   * Ждёт команду перехода (5.3г.4). Соседи задают место в колонке `toColumn`: `previousTaskId` — выше, `nextTaskId` — ниже;
+   * Соседи задают место в колонке `toColumn`: `previousTaskId` — выше, `nextTaskId` — ниже;
    * у пустой колонки их нет. `requires` — все последствия, которые окно показало человеку: хост считает их заново, и при
    * расхождении перенос не выполняется. `note` — замечание исполнителю, только вместе с `return-note`.
    */
@@ -127,8 +129,9 @@ export const taskTypesMatchCore: [
   Equal<z.infer<typeof taskPriority>, TaskPriority>,
   Equal<z.infer<typeof taskCloseKind>, TaskCloseKind>,
   Equal<z.infer<typeof taskEventKind>, TaskEventKind>,
-  Equal<Exclude<keyof z.infer<typeof taskCard>, 'submittedAt'>, keyof Task>,
+  Equal<Exclude<keyof z.infer<typeof taskCard>, 'submittedAt' | 'execution'>, keyof Task>,
   Equal<Exclude<TaskErrorCode, 'task-cursor-stale'>, TaskStoreErrorCode>,
   Equal<z.infer<typeof taskMoveRequirement>, TaskMoveRequirement>,
-] = [true, true, true, true, true, true];
+  Equal<z.infer<typeof taskCard>['execution'], TaskMoveSummary>,
+] = [true, true, true, true, true, true, true];
 export const taskCardMatchesCore = (card: z.infer<typeof taskCard>): Task => card;

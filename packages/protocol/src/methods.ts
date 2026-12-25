@@ -57,7 +57,7 @@ import { backlogMethodSchemas } from './backlog.js';
 import { boardDispatchMethodSchemas } from './board-dispatch.js';
 import type { BoardDispatchMethodResults } from './board-dispatch.js';
 import type { BacklogMethodResults } from './backlog.js';
-import { readyTaskMethodSchemas } from './tasks.js';
+import { taskMethodSchemas } from './tasks.js';
 import type { TaskMethodResults } from './tasks.js';
 import { worksSyncRequest } from './works-sync.js';
 import type { WorksSyncResult } from './works-sync.js';
@@ -129,7 +129,7 @@ export const METHODS = {
   ...capabilitySkillMethodSchemas,
   ...backlogMethodSchemas,
   ...boardDispatchMethodSchemas,
-  ...readyTaskMethodSchemas,
+  ...taskMethodSchemas,
   ...planMethodSchemas,
   ...journalMethodSchemas,
   ...memoryMethodSchemas,

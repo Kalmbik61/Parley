@@ -152,7 +152,7 @@ export interface MethodDeps {
   /** Барьер перевода бэклога: методы, которые меняют карточки, считаются операциями своего проекта. */
   taskGate?: TaskGate;
   /** Диспетчер доски (`board.dispatch.*`, окно); без него методов нет, а методы бэклога карточку не сообщают. */
-  boardDispatch?: BoardDispatchMethodDeps & { dispatcher: Pick<import('../board/dispatcher.js').BoardDispatcher, 'cardChanged'> };
+  boardDispatch?: BoardDispatchMethodDeps & { dispatcher: Pick<import('../board/dispatcher.js').BoardDispatcher, 'cardChanged' | 'moveTask'> };
   /** One host authority for durable plan delivery and export retries. */
   planEffects?: PlanEffectsService;
   autonomousEngine?: Pick<import('../rooms/autonomous-engine.js').AutonomousEngine, 'cancel'>;
