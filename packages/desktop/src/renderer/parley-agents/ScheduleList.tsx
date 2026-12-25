@@ -7,21 +7,23 @@ import { S } from '../../shared/strings.js';
 import { hostMethods } from '../lib/capabilities.js';
 import { isoMs } from '../lib/iso-time.js';
 import { useHostStore } from '../store/host.js';
+import { useWorksStore } from '../store/works.js';
 import { useNow } from '../lib/use-now.js';
 import { projectName } from '../lib/project-name.js';
 import { relativeTime } from '../lib/relative-time.js';
 import { Button } from '../ui/button.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { Switch } from '../ui/switch.js';
+import { AgentAvatar } from './AgentAvatar.js';
 import { AgentProvider } from './AgentProvider.js';
 import { openBoard } from './open-board.js';
 import { ScheduleHistory } from './ScheduleHistory.js';
 import { useParleyAgentsStore } from './agents-store.js';
-import { BLOCK, BLOCK_BODY, BLOCK_HEADING } from './block-style.js';
+import { BLOCK, BLOCK_HEADING } from './block-style.js';
 import { hostSentence } from './run-text.js';
 import {
   isWaiting, localScheduleDate, nextRuns, scheduleExpired, scheduleExpiry, scheduleResultEntries, scheduleRunBlocked,
-  scheduleStateText, scheduleWhenText,
+  scheduleStateText, scheduleWhenText, localScheduleTime,
 } from './schedule-text.js';
 
 /** Какие методы есть у хоста: кнопка без метода не показывается. */
@@ -34,9 +36,12 @@ export interface ScheduleListProps {
   /** Последнее чтение расписаний не удалось. */
   readFailed: boolean;
   can: ScheduleCapabilities;
-  onNew: () => void;
+  /** Без места — новое расписание; с местом — «Add» в группе работы. */
+  onNew: (place?: SchedulePlace) => void;
   onEdit: (id: string) => void;
 }
+
+export interface SchedulePlace { projectPath: string; workId: string; title: string }
 
 type Action = 'runNow' | 'pause' | 'resume' | 'delete' | 'cancelRun';
 
@@ -95,6 +100,7 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
+  const agent = useParleyAgentsStore(s => s.agents.find(row => row.stem === schedule.agent));
   const agentName = schedule.agentName ?? schedule.agent;
   const name = schedule.name || agentName;
   const when = scheduleWhenText(schedule);
@@ -159,37 +165,36 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
   const remove = (): Promise<void> => act('delete', () => bridge.call('agents.deleteSchedule', { id: schedule.id }));
 
   return (
-    <>
-      <tr className="border-b border-border text-sm" data-schedule={schedule.id} data-schedule-state={schedule.state}
-        data-schedule-pause={schedule.pauseReason ?? ''} data-schedule-running={schedule.running ? 'true' : 'false'}>
-        <th scope="row" className="px-2 py-2 text-left font-medium">
-          <span className="block break-words" data-schedule-agent>{name}</span>
-          <div className="flex flex-wrap items-center gap-x-1.5 text-xs font-normal text-muted-foreground">
-            <span className="min-w-0 break-words" title={schedule.task} data-schedule-task>
-              {schedule.name ? `${agentName} · ` : ''}{projectName(schedule.projectPath)}
-            </span>
-            <AgentProvider provider={schedule.provider} model={schedule.model} />
-          </div>
-        </th>
-        <td className="px-2 py-2" data-schedule-every>{when}</td>
-        <td className={`px-2 py-2 text-xs ${waiting ? '' : 'text-muted-foreground'}`}>
-          <span className="block" data-schedule-status>{state}</span>
-          {expiry !== null && !expired && <time className="block text-muted-foreground" dateTime={schedule.expiresAt}>
-            {L.form.expiryDate(localScheduleDate(new Date(expiry)))}
-          </time>}
-          {cannotResume && <p className="text-muted-foreground">{L.form.problems.afterExpiry}</p>}
-          {needsResave && can.save && <Button type="button" size="xs" variant="outline" className="mt-1"
-            disabled={busy} aria-label={`${L.reviewSchedule}: ${name}`} onClick={() => onEdit(schedule.id)}>
-            {L.reviewSchedule}
-          </Button>}
-          {paused && !needsResave && can.set && <Button type="button" size="xs" variant="outline" className="mt-1"
-            disabled={busy || cannotResume} aria-label={`${L.resume}: ${name}`} onClick={() => void setState('active')}>
-            {L.resume}
-          </Button>}
-        </td>
-        <td className="px-2 py-2 text-xs text-muted-foreground" data-schedule-last>{lastText}</td>
-        <td className="px-2 py-2">
-          <div className="flex items-center justify-end gap-1">
+    <li className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3 py-2 text-sm" data-schedule={schedule.id}
+      data-schedule-state={schedule.state} data-schedule-pause={schedule.pauseReason ?? ''} data-schedule-running={schedule.running ? 'true' : 'false'}>
+      <AgentAvatar agent={{ name: agentName, color: agent?.color ?? 'slate' }} size="sm" />
+      <div className="flex min-w-0 flex-1 basis-48 flex-col">
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+          <span className="min-w-0 break-words font-medium" data-schedule-agent>{name}</span>
+          <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground" data-schedule-every>{when}</span>
+        </span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground" title={schedule.task} data-schedule-task>
+          {schedule.name ? `${agentName} · ` : ''}{schedule.task}
+        </span>
+        <AgentProvider provider={schedule.provider} model={schedule.model} />
+      </div>
+      <div className={`flex min-w-0 flex-1 basis-36 flex-col items-start text-xs ${waiting ? '' : 'text-muted-foreground'}`}>
+        <span className="break-words" data-schedule-status>{state}</span>
+        {expiry !== null && !expired && <time className="text-muted-foreground" dateTime={schedule.expiresAt}>
+          {L.form.expiryDate(localScheduleDate(new Date(expiry)))}
+        </time>}
+        <span className="text-muted-foreground" data-schedule-last>{lastText}</span>
+        {cannotResume && <p className="text-muted-foreground">{L.form.problems.afterExpiry}</p>}
+        {needsResave && can.save && <Button type="button" size="xs" variant="outline" className="mt-1"
+          disabled={busy} aria-label={`${L.reviewSchedule}: ${name}`} onClick={() => onEdit(schedule.id)}>
+          {L.reviewSchedule}
+        </Button>}
+        {paused && !needsResave && can.set && <Button type="button" size="xs" variant="outline" className="mt-1"
+          disabled={busy || cannotResume} aria-label={`${L.resume}: ${name}`} onClick={() => void setState('active')}>
+          {L.resume}
+        </Button>}
+      </div>
+      <div className="ms-auto flex items-center justify-end gap-1">
             {can.run && timer && <Button type="button" size="icon-xs" variant="ghost" aria-label={L.runNow}
               title={runBlocked ?? L.runNow}
               disabled={runBusy || runBlocked !== null} onClick={() => void runNow()}>
@@ -211,12 +216,10 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-          </div>
-          {showHistory && <ScheduleHistory bridge={bridge} scheduleId={schedule.id} name={name} onClose={() => setShowHistory(false)} />}
-        </td>
-      </tr>
+      </div>
+      {showHistory && <ScheduleHistory bridge={bridge} scheduleId={schedule.id} name={name} onClose={() => setShowHistory(false)} />}
       {(error !== null || started || confirmDelete) && (
-        <tr><td colSpan={5} className="px-2 py-2">
+        <div className="min-w-0 basis-full">
           {error !== null && <p role="alert" className="break-words text-xs text-destructive" data-schedule-error>{error}</p>}
           {started && error === null && <p role="status" className="text-xs text-muted-foreground">{L.runStarted}</p>}
           {confirmDelete && (
@@ -229,42 +232,84 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
               </div>
             </div>
           )}
-        </td></tr>
+        </div>
       )}
-    </>
+    </li>
   );
 }
 
 export function ScheduleList({ bridge, schedules, budget, readFailed, can, onNew, onEdit }: ScheduleListProps): JSX.Element {
   const L = S.parleyAgents.schedules;
   const now = useNow(60_000);
+  const entries = useWorksStore(s => s.entries);
+  const workTitle = (projectPath: string, workId: string | null): string | undefined =>
+    entries.find(row => row.projectPath === projectPath && row.map.work.id === workId)?.map.work.title;
+  // Расписания по работам, в порядке хоста.
+  const groups = new Map<string, ScheduleView[]>();
+  for (const schedule of schedules) {
+    const key = `${schedule.projectPath}\0${schedule.workId ?? ''}`;
+    groups.set(key, [...(groups.get(key) ?? []), schedule]);
+  }
+  const upcoming = schedules
+    .filter(schedule => schedule.kind === 'timer' && schedule.state === 'active' && !scheduleExpired(schedule, now.getTime()) && isoMs(schedule.nextDueAt) !== null)
+    .sort((a, b) => a.nextDueAt.localeCompare(b.nextDueAt));
   return (
-    <section aria-label={L.title} className={BLOCK} data-schedules>
+    <section aria-label={L.title} className={`${BLOCK} @container/schedules`} data-schedules>
       <div className="flex min-w-0 items-center gap-2">
         <h3 className={`${BLOCK_HEADING} flex-1 truncate`}>{L.title}</h3>
-        {can.save && <button type="button" className={BUTTON} onClick={onNew}>{L.newSchedule}</button>}
+        {can.save && <button type="button" className={BUTTON} onClick={() => onNew()}>{L.newSchedule}</button>}
       </div>
-      <div className={BLOCK_BODY}>
       {budget !== null && <p className="text-xs text-muted-foreground" data-schedule-budget>{L.budget(Math.round(budget.spentMinutes), budget.limitMinutes, Math.ceil(budget.reservedMinutes))}</p>}
       {!can.run && schedules.some(schedule => schedule.kind === 'timer') &&
         <p className="text-xs text-muted-foreground">{L.runUnavailable}</p>}
       {readFailed && <p role="alert" className="text-xs text-destructive">{L.readFailed}</p>}
       {schedules.length === 0 ? <p className="text-sm text-muted-foreground">{L.empty}</p> : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[30rem] table-fixed text-left">
-            <thead className="border-b border-border text-xs text-muted-foreground">
-              <tr>
-                {L.headings.map(heading => <th scope="col" key={heading} className="px-2 py-2">{heading}</th>)}
-                <th scope="col" className="w-28"><span className="sr-only">{L.menu}</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              {schedules.map(schedule => <ScheduleRow key={schedule.id} bridge={bridge} schedule={schedule} now={now} can={can} onEdit={onEdit} />)}
-            </tbody>
-          </table>
+        <div className="grid min-w-0 grid-cols-1 items-start gap-4 @min-[760px]/schedules:grid-cols-[minmax(0,800px)_minmax(240px,370px)]">
+          <div className="flex min-w-0 flex-col gap-3">
+            {[...groups].map(([key, rows]) => {
+              const { projectPath, workId } = rows[0]!;
+              const work = workTitle(projectPath, workId);
+              const title = work ?? projectName(projectPath);
+              return (
+                <section key={key} aria-label={L.inWorkspace(title)} className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card">
+                  <div className="flex min-w-0 items-center gap-2 px-3 py-2">
+                    <h4 className="min-w-0 truncate font-medium">{title}</h4>
+                    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={projectPath}>{projectName(projectPath)} · {rows.length}</span>
+                    {can.save && workId !== null && work !== undefined && <Button type="button" size="xs" variant="outline"
+                      aria-label={`${L.add}: ${title}`} onClick={() => onNew({ projectPath, workId, title: work })}>{L.add}</Button>}
+                  </div>
+                  <ul>{rows.map(schedule => <ScheduleRow key={schedule.id} bridge={bridge} schedule={schedule} now={now} can={can} onEdit={onEdit} />)}</ul>
+                </section>
+              );
+            })}
+          </div>
+          <aside aria-label={L.nextRunsTitle} className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border bg-card p-3" data-next-runs>
+            <h4 className="font-medium">{L.nextRunsTitle}</h4>
+            {upcoming.length === 0 ? <p className="text-xs text-muted-foreground">{L.nothingScheduled}</p> : (
+              <ul className="divide-y divide-border">
+                {upcoming.map(schedule => {
+                  const due = new Date(schedule.nextDueAt);
+                  return (
+                    <li key={schedule.id} className="flex min-w-0 items-center gap-2 py-1.5 text-xs" data-next-run={schedule.id}>
+                      <time className="w-20 shrink-0" dateTime={schedule.nextDueAt}>
+                        <span className="block font-medium">{localScheduleTime(due)}</span>
+                        <span className="block text-muted-foreground">{localScheduleDate(due)}</span>
+                      </time>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium">{schedule.name || schedule.agentName || schedule.agent}</span>
+                        <span className="block truncate text-muted-foreground">
+                          {workTitle(schedule.projectPath, schedule.workId) ?? projectName(schedule.projectPath)} · {scheduleWhenText(schedule)}
+                        </span>
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <p className="text-xs text-muted-foreground">{L.neverAsks}</p>
+          </aside>
         </div>
       )}
-      </div>
     </section>
   );
 }

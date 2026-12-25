@@ -483,7 +483,11 @@ const en = {
     /** Блок «On schedule»: расписания автономных запусков. Причины паузы — полные тексты состояния; причины пропуска — `runs.reasons`. */
     schedules: {
       title: 'On schedule',
-      headings: ['Schedule', 'When', 'Next', 'Last result'] as const,
+      inWorkspace: (title: string) => `Schedules in ${title}`,
+      add: 'Add',
+      nextRunsTitle: 'Next runs',
+      nothingScheduled: 'Nothing scheduled.',
+      neverAsks: 'Scheduled runs never stop to ask you.',
       menu: 'Schedule actions',
       history: 'History',
       historyTitle: (name: string) => `History · ${name}`,
@@ -1315,7 +1319,11 @@ const ru = {
     },
     schedules: {
       title: 'По расписанию',
-      headings: ['Расписание', 'Когда', 'Дальше', 'Последний итог'] as const,
+      inWorkspace: (title: string) => `Расписания в «${title}»`,
+      add: 'Добавить',
+      nextRunsTitle: 'Ближайшие запуски',
+      nothingScheduled: 'Ничего не запланировано.',
+      neverAsks: 'Запуски по расписанию ни о чём вас не спрашивают.',
       menu: 'Действия расписания',
       history: 'История',
       historyTitle: (name: string) => `История · ${name}`,

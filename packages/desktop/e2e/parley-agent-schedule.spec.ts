@@ -700,7 +700,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(window.locator('[data-agent="reviewer"]')).toBeVisible({ timeout: 20_000 });
 
     const block = window.locator('[data-schedules]');
-    const rows = block.locator('tr[data-schedule]');
+    const rows = block.locator('[data-schedule]');
     const budget = block.locator('[data-schedule-budget]');
     const runRows = window.getByRole('region', { name: 'Runs', exact: true }).locator('[data-activity^="run:"]');
     const badge = nav.locator('[data-agents-waiting]');

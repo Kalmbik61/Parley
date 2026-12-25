@@ -18,7 +18,7 @@ import { RunDetails } from './RunDetails.js';
 import { RunNowForm } from './RunNowForm.js';
 import { ActivityRuns, RunsList } from './RunsList.js';
 import { ScheduleForm } from './ScheduleForm.js';
-import { ScheduleList } from './ScheduleList.js';
+import { ScheduleList, type SchedulePlace } from './ScheduleList.js';
 
 const BUTTON = 'shrink-0 rounded-md px-2 py-1 text-sm hover:bg-accent';
 const ICON_BUTTON = 'ml-auto shrink-0 rounded-full p-1 text-muted-foreground outline-none transition-colors hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring';
@@ -70,6 +70,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   type FormTarget = { stem: string | null; initial?: AgentInitialDraft | undefined };
   const [form, setForm] = useState<FormTarget | null>(null);
   const [scheduleForm, setScheduleForm] = useState<'new' | string | null>(null);
+  const [schedulePlace, setSchedulePlace] = useState<SchedulePlace>();
   const [scheduleAgent, setScheduleAgent] = useState<string | null>(null);
   const [runNow, setRunNow] = useState<string | null>(null);
   const [openRun, setOpenRun] = useState<string | null>(null);
@@ -112,7 +113,8 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
-      {scheduleForm !== null && <ScheduleForm bridge={bridge} id={scheduleForm === 'new' ? null : scheduleForm} agent={scheduleAgent ?? undefined} onClose={() => { setScheduleForm(null); setScheduleAgent(null); }} />}
+      {scheduleForm !== null && <ScheduleForm bridge={bridge} id={scheduleForm === 'new' ? null : scheduleForm} agent={scheduleAgent ?? undefined} place={schedulePlace}
+        onClose={() => { setScheduleForm(null); setScheduleAgent(null); setSchedulePlace(undefined); }} />}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h2 className="shrink-0 font-heading text-lg">{S.parleyAgents.title}</h2>
         <span className="inline-flex shrink-0 items-center rounded-lg bg-muted p-0.5">
@@ -187,7 +189,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
         )}
         {section === 'schedules' && showSchedules && (
           <ScheduleList bridge={bridge} schedules={schedules} budget={budget} readFailed={schedulesFailed} can={scheduleCan}
-            onNew={() => setScheduleForm('new')} onEdit={setScheduleForm} />
+            onNew={(place) => { setSchedulePlace(place); setScheduleForm('new'); }} onEdit={setScheduleForm} />
         )}
       </div>
     </div>

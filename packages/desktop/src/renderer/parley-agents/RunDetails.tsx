@@ -80,7 +80,7 @@ function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAv
     return () => { ticket++; unsubscribe(); };
   }, [bridge, runId, connections, stepsAvailable]);
 
-  const back = <Button type="button" size="sm" variant="ghost" className="self-start shrink-0" onClick={onClose}><ArrowLeft aria-hidden />{D.back}</Button>;
+  const back = <Button type="button" size="sm" variant="ghost" className="self-start shrink-0 @min-[690px]/runs:hidden" onClick={onClose}><ArrowLeft aria-hidden />{D.back}</Button>;
   if (run === undefined || run === null) {
     return (
       <div className="flex h-full min-h-0 flex-col gap-2 p-(--space-3)">

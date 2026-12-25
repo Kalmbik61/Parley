@@ -21,6 +21,8 @@ export interface ScheduleFormProps {
   id: string | null;
   agent?: string | undefined;
   columnRule?: { projectPath: string; column: 'in-progress' | 'review' };
+  /** Работа, выбранная заранее: «Add» в её группе расписаний. */
+  place?: { projectPath: string; workId: string; title: string } | undefined;
   onClose: () => void;
 }
 
@@ -40,7 +42,7 @@ function initialPreset(when: ScheduleWhen | undefined): Preset {
   return 'daily';
 }
 
-export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onClose }: ScheduleFormProps): JSX.Element {
+export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, place, onClose }: ScheduleFormProps): JSX.Element {
   const L = S.parleyAgents.schedules;
   const F = L.form;
   const now = useNow(60_000).getTime();
@@ -78,7 +80,7 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
   const inflight = useRef(false);
   const gone = id !== null && schedule === undefined;
 
-  const projectPath = columnRule?.projectPath ?? initial?.projectPath;
+  const projectPath = columnRule?.projectPath ?? initial?.projectPath ?? place?.projectPath;
   const runTarget = useRunTarget(bridge, projectPath === undefined ? undefined : {
     project: projectPath, provider: initial?.provider ?? null, model: initial?.model ?? null,
   }, { kind: mode, preferredProvider: selectedAgent?.provider, scheduleTimer: kind === 'timer' });
@@ -87,7 +89,8 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
     : mode === 'reads' && (target.provider === 'codex' || target.provider === 'qwen' || target.provider === 'kimi')
       ? 'sandboxedReads' : mode;
   const { workspace, workspaceField, creating } = useRunWorkspace(bridge, target.project, pending,
-    initial?.workId == null ? undefined : { id: initial.workId, projectPath: initial.projectPath, title: initial.workId });
+    initial?.workId != null ? { id: initial.workId, projectPath: initial.projectPath, title: initial.workId }
+      : place === undefined ? undefined : { id: place.workId, projectPath: place.projectPath, title: place.title });
   const busy = pending || creating;
   const calendar = preset === 'daily' || preset === 'weekdays' || preset === 'mondays';
   const minutes = preset === 'hourly' ? 60 : preset === 'halfHour' ? 30 : Number(every) * UNIT_MINUTES[unit];
