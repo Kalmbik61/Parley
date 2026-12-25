@@ -23,6 +23,7 @@ import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { Textarea } from '../ui/textarea.js';
+import { DEFAULT_DISPLAY, type CardFields } from './filters.js';
 import { taskCard } from './task-activity.js';
 import { isOverdue, type FlowTask } from './task-model.js';
 
@@ -47,6 +48,8 @@ export interface TaskCardProps {
   actions?: TaskCardActions | undefined;
   /** Агент правила колонки, которое можно запустить по этой задаче. */
   rule?: string | undefined;
+  /** Что показывать сверх номера и названия (меню Display). Кнопки приёмки и предупреждения не скрываются. */
+  fields?: CardFields | undefined;
 }
 
 const PRIORITY_ICONS = { urgent: TriangleAlert, high: SignalHigh, medium: SignalMedium, low: SignalLow } as const;
@@ -71,7 +74,7 @@ const NO_ACTIVITY = {};
 const NO_ACTIONS: TaskCardActions = {};
 const muted = 'min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]';
 
-export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, today, actions = NO_ACTIONS, rule }: TaskCardProps): JSX.Element {
+export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, today, actions = NO_ACTIONS, rule, fields = DEFAULT_DISPLAY.fields }: TaskCardProps): JSX.Element {
   const card = taskCard(task, projectPath);
   const { state } = card;
   const entries = useWorksStore(s => s.entries);
@@ -149,7 +152,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
       data-attention={alive?.state === 'needs-you' || targetLost || returnFailed !== null || (state === 'review' && !capturing) ? '' : undefined}>
       <div className="flex min-h-6 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">{task.number}</span>
-        {task.priority !== 'none' && <Priority value={task.priority} />}
+        {fields.priority && task.priority !== 'none' && <Priority value={task.priority} />}
         {items.length > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -167,9 +170,9 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
       {actions.onOpen === undefined
         ? <p className="line-clamp-3 min-w-0 font-medium [overflow-wrap:anywhere]">{task.title}</p>
         : <button type="button" className="line-clamp-3 min-w-0 text-left font-medium [overflow-wrap:anywhere]" onClick={() => actions.onOpen?.(task)}>{task.title}</button>}
-      {(task.dueDate !== null || task.section !== null) && (
+      {((fields.due && task.dueDate !== null) || task.section !== null) && (
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-          {task.dueDate !== null && (
+          {fields.due && task.dueDate !== null && (
             <span className={overdue ? 'text-destructive' : undefined} data-task-due={overdue ? 'overdue' : ''}>
               {(overdue ? S.flow.overdue : S.flow.due)(displayCalendarDay(task.dueDate))}
             </span>
@@ -177,7 +180,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           {task.section !== null && <span className="min-w-0 truncate">{task.section}</span>}
         </div>
       )}
-      {showTarget && (
+      {fields.agent && showTarget && (
         <div className={`flex items-center gap-1.5 ${muted}`}>
           {gone ? <span className="min-w-0 truncate">{S.board.targetGone}</span>
             : ownLive ? <span className="min-w-0 truncate">{target.label}</span>
@@ -190,7 +193,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
             )}
         </div>
       )}
-      {showTarget && !gone && target.plan !== undefined && (
+      {fields.agent && showTarget && !gone && target.plan !== undefined && (
         <div className={`flex items-center gap-1.5 ${muted}`}>
           <span className="min-w-0 truncate">{target.plan.progress}</span>
           {target.plan.working.length > 0 && (
@@ -205,7 +208,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           )}
         </div>
       )}
-      {dispatch !== null && agent != null && (
+      {fields.agent && dispatch !== null && agent != null && (
         <div className="flex min-w-0 items-center gap-1.5">
           <AgentAvatar agent={agent} size="xs" />
           <div className="min-w-0 truncate text-xs">
@@ -226,7 +229,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           {state === 'backlog' && waitLine(dispatch) !== '' && <span className="line-clamp-3" title={waitLine(dispatch)}>{waitLine(dispatch)}</span>}
         </div>
       )}
-      {branch !== null && <BranchLine result={branch} />}
+      {fields.result && branch !== null && <BranchLine result={branch} />}
       {agentOutcome === null && returnFailed !== null && (
         <div className={`line-clamp-3 ${muted}`} data-task-run="return-failed">{dispatchLine(returnFailed, now, null)}</div>
       )}
@@ -239,7 +242,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           ? retry.reason !== 'attempts-used' && <span className={muted}>{S.board.dispatch.attemptsUsed(ATTEMPTS_MAX)}</span>
           : <div><Button type="button" size="sm" data-card-action="dispatch-start-again" onClick={() => act('board.dispatch.retry', retry)}>{S.board.dispatch.startAgain}</Button></div>
       )}
-      {review !== null && card.item.review !== undefined && (
+      {fields.result && review !== null && card.item.review !== undefined && (
         <p className={`line-clamp-3 whitespace-pre-line ${muted}`}>
           {review.author === null ? missingReviewReport(review.target)
             : `${review.author.label}: ${review.author.summary?.trim() || S.board.reviewResult.artifacts}`}

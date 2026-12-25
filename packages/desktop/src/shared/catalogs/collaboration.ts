@@ -698,6 +698,14 @@ const en = {
     stale: 'The list changed while it was being read. Refresh to read it again.',
     failed: 'Tasks could not be read. Refresh to try again.',
     loading: 'Loading tasks…',
+    view: {
+      search: 'Search by number or title', filter: 'Filter', display: 'Display', who: 'Who works on it', anyone: 'Anyone', nobody: 'Nobody',
+      noPriority: 'No priority', order: 'Order', sort: { manual: 'Manual', priority: 'Priority', due: 'Due date' },
+      onCard: 'Show on cards', fields: { priority: 'Priority', due: 'Due date', agent: 'Who works on it', result: 'Result' },
+      noMatch: 'Nothing matches the filters.', clear: 'Clear filters',
+      searchFor: (query: string): string => `Search: ${query}`, remove: (filter: string): string => `Remove filter: ${filter}`,
+      shown: (shown: number, total: number): string => `${shown} of ${total}`,
+    },
     panel: {
       history: 'History', historyFailed: 'The history could not be read.', more: 'Show more', priority: 'Priority', none: 'None',
       due: 'Due date', workspace: 'Workspace', executor: 'Who works on it',
@@ -1608,6 +1616,14 @@ const ru = {
     stale: 'Список менялся, пока его читали. Нажмите «Обновить».',
     failed: 'Не удалось прочитать задачи. Нажмите «Обновить».',
     loading: 'Загрузка задач…',
+    view: {
+      search: 'Поиск по номеру и названию', filter: 'Фильтр', display: 'Вид', who: 'Кто делает', anyone: 'Все', nobody: 'Никто',
+      noPriority: 'Без приоритета', order: 'Порядок', sort: { manual: 'Вручную', priority: 'По приоритету', due: 'По сроку' },
+      onCard: 'Показывать на карточке', fields: { priority: 'Приоритет', due: 'Срок', agent: 'Кто делает', result: 'Результат' },
+      noMatch: 'Под фильтр ничего не подходит.', clear: 'Сбросить фильтры',
+      searchFor: (query: string): string => `Поиск: ${query}`, remove: (filter: string): string => `Убрать фильтр: ${filter}`,
+      shown: (shown: number, total: number): string => `${shown} из ${total}`,
+    },
     panel: {
       history: 'История', historyFailed: 'Не удалось прочитать историю.', more: 'Показать ещё', priority: 'Приоритет', none: 'Нет',
       due: 'Срок', workspace: 'Работа', executor: 'Кто делает',

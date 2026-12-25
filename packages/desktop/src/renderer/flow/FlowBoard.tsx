@@ -1,11 +1,20 @@
 /** Доска Flow: четыре колонки по задачам из стора. Данные и записи даёт вызывающий. */
-import { useCallback, useMemo, type ReactNode } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import type { TaskColumn } from '@parley/core';
 import { S } from '../../shared/strings.js';
 import type { RuleControl } from '../board/BoardColumn.js';
 import type { BoardBridge } from '../board/board-store.js';
+import { resolveTaken, type BoardProject } from '../board/board-model.js';
+import { cardAgentOutcome, cardDispatch } from '../board/dispatch-text.js';
+import { useDispatchStore } from '../board/dispatch-store.js';
+import { targetInfo } from '../board/target-info.js';
+import { useActivityStore } from '../store/activity.js';
+import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
 import { FlowColumn } from './FlowColumn.js';
+import { DisplayMenu } from './DisplayMenu.js';
+import { FilterMenu, type WhoOption } from './FilterMenu.js';
+import { DEFAULT_DISPLAY, NO_FILTERS, filterTasks, hasFilters, sortColumn, type TaskWho } from './filters.js';
 import { TaskCard, type TaskCardActions } from './TaskCard.js';
 import { FLOW_COLUMNS, tasksByColumn, type FlowTask } from './task-model.js';
 import type { FlowStatus } from './task-store.js';
@@ -32,10 +41,40 @@ export interface FlowBoardProps {
 }
 
 export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel }: FlowBoardProps): JSX.Element {
-  const columns = useMemo(() => tasksByColumn(tasks), [tasks]);
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const [display, setDisplay] = useState(DEFAULT_DISPLAY);
+  const rows = useDispatchStore(state => (state.supported ? state.rows.get(projectPath) : undefined));
+  const entries = useWorksStore(state => state.entries);
+  const whoOf = useCallback((task: FlowTask): TaskWho => {
+    const { alive, last } = cardDispatch(rows ?? [], task.number);
+    const agent = (alive ?? cardAgentOutcome(rows ?? [], task.number) ?? last)?.agent?.stem;
+    return { agent, owner: task.taken };
+  }, [rows]);
+  const live = useMemo(() => tasks.filter(task => task.archivedAt === null), [tasks]);
+  const options = useMemo((): WhoOption[] => {
+    const found = new Map<string, string>();
+    const project = { inbox: false, paths: [projectPath] } as unknown as BoardProject;
+    for (const task of live) {
+      const { agent, owner } = whoOf(task);
+      if (agent !== undefined) {
+        found.set(`agent:${agent}`, rows?.find(row => row.agent?.stem === agent)?.agent?.name ?? agent);
+      }
+      if (owner !== undefined && !found.has(`owner:${owner}`)) {
+        const label = targetInfo(resolveTaken(owner, project, entries), useActivityStore.getState().byRef, new Date())?.label;
+        found.set(`owner:${owner}`, label === undefined ? owner : `${label} (${owner})`);
+      }
+    }
+    return [...found].map(([value, label]) => ({ value, label }));
+  }, [live, whoOf, rows, entries, projectPath]);
+  const filtered = useMemo(() => filterTasks(live, filters, whoOf), [live, filters, whoOf]);
+  const columns = useMemo(() => {
+    const full = tasksByColumn(filtered);
+    for (const column of FLOW_COLUMNS) full[column] = sortColumn(full[column], display.sort) as FlowTask[];
+    return full;
+  }, [filtered, display.sort]);
   const renderCard = useCallback((task: FlowTask) => (
-    <TaskCard bridge={bridge} projectPath={projectPath} task={task} today={today} actions={actions} rule={ruleFor?.(task)} />
-  ), [bridge, projectPath, today, actions, ruleFor]);
+    <TaskCard bridge={bridge} projectPath={projectPath} task={task} today={today} actions={actions} rule={ruleFor?.(task)} fields={display.fields} />
+  ), [bridge, projectPath, today, actions, ruleFor, display.fields]);
   const problem = status === 'stale' ? S.flow.stale : status === 'error' ? S.flow.failed : offline ? S.flow.offline : null;
   // Пока первого списка нет, пустые колонки утверждали бы, что задач нет.
   const unread = tasks.length === 0 && status !== 'ready';
@@ -48,12 +87,19 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
           <Button type="button" size="sm" onClick={onRefresh}>{S.board.refresh}</Button>
         </div>
       )}
+      {!unread && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <FilterMenu filters={filters} onChange={setFilters} options={options} shown={filtered.length} total={live.length} />
+          <DisplayMenu display={display} onChange={setDisplay} />
+        </div>
+      )}
       {unread
         ? status === 'loading' && <p className="text-sm text-muted-foreground">{S.flow.loading}</p>
         : (
           <div className="scrollbar-sleek flex min-h-0 flex-1 gap-3 overflow-x-auto" data-flow-board="">
             {FLOW_COLUMNS.map(column => (
-              <FlowColumn key={column} title={S.board.columns[column === 'in-progress' ? 'inProgress' : column]} empty={S.flow.emptyColumn[column]}
+              <FlowColumn key={column} title={S.board.columns[column === 'in-progress' ? 'inProgress' : column]}
+                empty={hasFilters(filters) ? S.flow.view.noMatch : S.flow.emptyColumn[column]}
                 tasks={columns[column]} renderCard={renderCard} rules={rules?.[column]} top={column === 'backlog' ? suggestions : undefined}
                 onAdd={onAdd === undefined ? undefined : () => onAdd(column)} />
             ))}

@@ -100,6 +100,19 @@ describe('FlowBoard', () => {
     expect(screen.queryByText(S.flow.emptyColumn.backlog)).toBeNull();
   });
 
+  it('фильтр: счётчик «N of M», пустой результат не похож на пустую колонку, фильтр снимается по одному', () => {
+    const tasks = [makeTask(1, { priority: 'high' }), makeTask(2), makeTask(3)];
+    render(board({ tasks }));
+    fireEvent.change(screen.getByLabelText(S.flow.view.search), { target: { value: 'task 1' } });
+    expect(cards().map(card => card.dataset['task'])).toEqual(['b-001']);
+    expect(document.querySelector('[data-flow-shown]')!.textContent).toBe(S.flow.view.shown(1, 3));
+    expect(screen.getAllByText(S.flow.view.noMatch)).toHaveLength(3);
+    fireEvent.click(screen.getByLabelText(S.flow.view.remove(S.flow.view.searchFor('task 1'))));
+    expect(cards()).toHaveLength(3);
+    expect(document.querySelector('[data-flow-shown]')).toBeNull();
+    expect(screen.getByText(S.flow.emptyColumn.review)).toBeTruthy();
+  });
+
   it('устаревший список оставляет данные и предлагает Refresh', () => {
     const onRefresh = vi.fn();
     render(board({ status: 'stale', onRefresh }));
