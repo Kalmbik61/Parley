@@ -315,6 +315,17 @@ describe('резерв и запись диспетчера', () => {
 });
 
 describe('правило Review', () => {
+  it('пока карточку ведёт флоу, правило молчит, а прямая постановка отклоняется', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const rule = w.schedule({ kind: 'column', columnKey: 'review' });
+    await submitted(w);
+    w.db.prepare("UPDATE task_runs SET kind = 'flow', owner = NULL, state = 'review' WHERE task_id = ?").run(w.task.id);
+    expect(await host.dispatcher.startRule(w.task.number, w.projectPath, 'in-progress')).toBeNull();
+    await expect(host.delegate({ trigger: 'rule:review', scheduleId: rule.id })).rejects.toMatchObject({ code: 'conflict' });
+    expect(w.store.listProject(w.projectPath)).toEqual([]);
+  });
+
   it('привязано к сдавшему назначению, второго владельца нет; одно перемещение — один запуск, новое — новый', async () => {
     const w = await world();
     const host = hostOf(w);

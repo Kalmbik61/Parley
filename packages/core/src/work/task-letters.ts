@@ -4,18 +4,19 @@
  * фиксируются одной транзакцией: обрыв не теряет его и не удваивает.
  */
 import type { DatabaseSync } from 'node:sqlite';
+import { FLOW_TARGET } from './flow-effects.js';
 import { writeLettersAsync } from './letter-store.js';
 import { isRoomArchived, liveLead } from './rooms.js';
 import { sql } from './sql-statements.js';
 import { WorkNotFoundError, writeLocked } from './store.js';
 import { HUMAN } from './types.js';
 
-/** Доставляет ждущие письма. Исполнителя уже нет — `undeliverable`; прочий сбой оставляет письмо до следующего вызова. */
+/** Доставляет ждущие письма. Исполнителя уже нет — `undeliverable`; прочий сбой оставляет письмо до следующего вызова. Шаги флоу в той же очереди ведёт движок. */
 export async function deliverTaskLetters(db: DatabaseSync, log: (line: string) => void = () => undefined): Promise<void> {
   const settle = (row: Record<string, unknown>, state: string): boolean => sql(db, `UPDATE task_outbox SET state = ?, attempts = attempts + 1, acked_at = ?
     WHERE project_id = ? AND effect_key = ? AND state = 'pending'`)
     .run(state, state === 'delivered' ? new Date().toISOString() : null, String(row['project_id']), String(row['effect_key'])).changes === 1;
-  for (const row of sql(db, "SELECT * FROM task_outbox WHERE state = 'pending' ORDER BY rowid").all()) {
+  for (const row of sql(db, "SELECT * FROM task_outbox WHERE state = 'pending' AND target NOT LIKE ? ORDER BY rowid").all(`${FLOW_TARGET}%`)) {
     const [workId, target] = String(row['target']).split('/') as [string, string];
     const { projectPath, text } = JSON.parse(String(row['payload_json'])) as { projectPath: string; text: string };
     let gone = false;

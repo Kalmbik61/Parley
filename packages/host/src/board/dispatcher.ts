@@ -2278,7 +2278,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       const candidates = [];
       for (const key of new Set(keyed.map(row => row.key))) {
         const card = (await deps.readCards(key)).find(item => item.id === cardId);
-        if (!card) continue;
+        // Карточку ведёт флоу: правило колонки на ней ничего не запускает.
+        if (!card || card.taken === 'flow') continue;
         const column = from ? (card.state === ruleColumn(from) ? ruleColumn(from) : null)
           : card.state === 'review' ? 'review' : card.state === 'backlog' ? 'in-progress' : null;
         const rule = keyed.find(row => row.key === key && row.schedule.columnKey === column)?.schedule;

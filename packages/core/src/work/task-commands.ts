@@ -8,6 +8,7 @@ import { statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { validateBacklogInput } from './backlog.js';
 import { ALIVE_STATES } from './board-dispatch.js';
+import { revokeFlowProposal } from './flow-effects.js';
 import { sql } from './sql-statements.js';
 import { isRoomArchived, isRoomClosed } from './rooms.js';
 import { SharedStateError, WorkNotFoundError, readTransaction, viewMap, writeLocked } from './store.js';
@@ -130,12 +131,12 @@ export function runTaskCommand<T>(db: DatabaseSync, command: TaskCommand, input:
 }
 
 /** Карточками напрямую управляет только человек; у агентов свои команды: предложить, взять, сдать. */
-function requireHuman(command: TaskCommand): void {
+export function requireHuman(command: TaskCommand): void {
   if (command.actor !== TASK_HUMAN) throw new TaskStoreError('task-forbidden');
 }
 
 /** Команды, которые кроме человека выполняет и сам хост. Агенту они закрыты. */
-function requireHost(command: TaskCommand): void {
+export function requireHost(command: TaskCommand): void {
   if (![TASK_HUMAN, TASK_SYSTEM].includes(command.actor)) throw new TaskStoreError('task-forbidden');
 }
 
@@ -144,7 +145,7 @@ async function humanCommand<T>(db: DatabaseSync, command: TaskCommand, input: ob
   return runTaskCommand(db, command, input, body);
 }
 
-function requireTask(db: DatabaseSync, projectId: string, change: TaskChange): Task {
+export function requireTask(db: DatabaseSync, projectId: string, change: TaskChange): Task {
   const task = readTask(db, projectId, change.taskId);
   if (!task) throw new TaskStoreError('task-not-found');
   if (task.version !== change.version) throw conflict();
@@ -292,6 +293,7 @@ export async function removeTask(db: DatabaseSync, command: TaskCommand, change:
     const projectId = tx.project.id;
     const task = requireTask(db, projectId, change);
     requireFree(tx, task);
+    revokeFlowProposal(db, tx, taskId);
     deleteTask(db, task);
     bumpColumnOrder(db, projectId, task.column);
     return { projectId, seq: tx.event({ kind: 'removed', taskId, fromColumn: task.column, data: { number: task.number, title: task.title } }) };
@@ -315,6 +317,7 @@ export async function transferTask(db: DatabaseSync, command: TaskCommand, chang
     const source = requireTask(db, tx.project.id, change);
     if (source.column === 'done') throw conflict();
     requireFree(tx, source);
+    revokeFlowProposal(db, tx, taskId);
 
     const { id, number } = allocateTaskNumber(db, to.id);
     const { title, description, author, priority, dueDate, column, lastWorkAt, createdAt } = source;
@@ -399,7 +402,7 @@ function isLive(owner: TaskOwner): boolean {
 }
 
 /** Карточка в другой колонке встаёт наверх; назначение и его снятие — рабочие события. */
-function reassigned(db: DatabaseSync, tx: TaskCommandTx, task: Task, column: TaskColumn): Task {
+export function reassigned(db: DatabaseSync, tx: TaskCommandTx, task: Task, column: TaskColumn): Task {
   const moved = task.column !== column;
   const next: Task = {
     ...task, column, position: moved ? topPosition(db, task.projectId, column, task.id) : task.position,
@@ -503,9 +506,9 @@ export function readTaskMoveStates(db: DatabaseSync, projectId: string): Map<str
   });
 }
 
-const busy = (run: TaskRun): TaskStoreError => new TaskStoreError('task-conflict', undefined, run.owner);
+export const busy = (run: TaskRun): TaskStoreError => new TaskStoreError('task-conflict', undefined, run.owner);
 
-function addRun(db: DatabaseSync, tx: TaskCommandTx, taskId: string, initiator: string,
+export function addRun(db: DatabaseSync, tx: TaskCommandTx, taskId: string, initiator: string,
   { kind, workProjectPath, owner, state }: Pick<TaskRun, 'kind' | 'workProjectPath' | 'owner' | 'state'>): TaskRun {
   const last = readLastRun(db, taskId);
   // Круг растёт в пределах задачи: возврат без исполнителя засчитывается следующему.
@@ -530,6 +533,7 @@ export function reserveTaskRun(db: DatabaseSync, tx: TaskCommandTx, task: Task, 
   const open = currentRun(db, tx, task.id);
   if (open) throw busy(open);
   if (task.column !== 'backlog' && task.column !== 'in-progress') throw conflict();
+  revokeFlowProposal(db, tx, task.id);
   return addRun(db, tx, task.id, initiator, { ...place, kind: 'agent', owner: null, state: 'queued' });
 }
 
@@ -561,6 +565,7 @@ export async function takeTask(db: DatabaseSync, command: TaskCommand, taskId: s
     // Сданное возвращает в работу человек, с замечанием.
     if (task.column === 'review' && readTaskWork(db, task).submitted) throw conflict();
 
+    revokeFlowProposal(db, tx, taskId);
     const working = { workProjectPath: projectPath, owner: ref, state: 'working' } as const;
     const run: TaskRun = queued ? { ...queued, ...working }
       : addRun(db, tx, taskId, command.actor, { ...working, kind: 'sessionId' in owner ? 'session' : 'room' });
@@ -617,6 +622,8 @@ export async function releaseTask(db: DatabaseSync, command: TaskCommand, run: S
     const task = readTask(db, projectId, taskId);
     if (!task) throw new TaskStoreError('task-not-found');
     const open = requireRun(db, run);
+    // Карточку флоу отпускают только его команды: завершение остановки и Accept.
+    if (open.kind === 'flow') throw busy(open);
     if (keepsQueue()) sql(db, "UPDATE task_runs SET owner = NULL, state = 'queued' WHERE id = ?").run(id);
     else sql(db, 'UPDATE task_runs SET released_at = ? WHERE id = ?').run(tx.at, id);
     const next = reassigned(db, tx, task, 'backlog');
@@ -650,12 +657,18 @@ function planMove(db: DatabaseSync, project: TaskProject, change: TaskChange, mo
   const last = readLastRun(db, task.id);
   // Остановка закрывает сессию, и снять её назначение могли раньше самого переноса.
   const run = last && (last.id === stopped || (last.releasedAt === null && !hasEnded(db, project, last))) ? last : null;
+  // Карточку флоу двигают его команды: Stop, Accept и Return сверяют SHA и сами ведут резерв.
+  if (run?.kind === 'flow' && move.toColumn !== task.column) throw busy(run);
   const work = readTaskWork(db, task);
+  const stored = sql(db, "SELECT state FROM flow_proposals WHERE task_id = ? AND state IN ('parsing', 'ready')").get(task.id)?.['state'];
+  const proposal = (stored ?? null) as 'parsing' | 'ready' | null;
   const decision = decideTaskMove(
-    { from: task.column, owner: run && { exclusive: isExclusive(run) }, ...work, analysis: false, proposal: null, rule }, move.toColumn);
+    { from: task.column, owner: run && { exclusive: isExclusive(run) }, ...work, analysis: false, proposal, rule }, move.toColumn);
   const set = (values: readonly string[]): string => [...new Set(values)].sort().join();
   if (!decision.allowed || set(decision.requires) !== set(move.requires ?? [])) throw conflict();
   if (decision.requires.includes('return-note') !== (move.note !== undefined)) throw conflict();
+  // Готовое предложение запускает Start, а возврат после флоу — его Return.
+  if (decision.requires.includes('start-proposal') || (decision.requires.includes('return-note') && last?.kind === 'flow')) throw conflict();
   return { task, run, decision, work };
 }
 
@@ -697,6 +710,7 @@ export async function moveTask(db: DatabaseSync, command: TaskCommand, change: T
     if (needs('stop-run') && context.stopped !== run!.id) throw conflict();
     const last = readLastRun(db, taskId);
     if (!run) currentRun(db, tx, taskId);
+    revokeFlowProposal(db, tx, taskId);
 
     const column = columnSlots(db, projectId, from);
     const at = column.findIndex((slot) => slot.id === taskId);
