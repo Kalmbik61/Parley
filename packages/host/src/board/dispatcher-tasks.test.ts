@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, DEFAULT_RESOURCE_LIMITS, WorkNotFoundError, addRoom, addSession, appendTaskEvent, archiveRoom, attachedFiles, closeWorkDb, createTask,
+  BOARD_READ_FAILURES_MAX, BOARD_START_DELAY_MS, BOARD_WAITING_MAX, DEFAULT_RESOURCE_LIMITS, WorkNotFoundError, addRoom, addSession, appendTaskEvent, archiveRoom, attachedFiles, closeWorkDb, createTask,
   createWork, isRoomArchived, moveTask, openTaskProject, readLastRun, readLetters, readMap, readOpenRun, readTaskList, readTaskMoveStates, releaseTask, setResult, takeTask, taskFilesDir,
   transitionSession, updateMap, withAttachments, workDb, workPaths,
 } from '@parley/core';
@@ -1145,6 +1145,50 @@ describe('перенос человеком', () => {
     await host.tick();
     expect(w.store.listProject(w.projectPath)).toHaveLength(count);
     expect(host.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it('набор: правило стартует на каждой карточке один раз, отмена снимает всю очередь', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    w.schedule({ kind: 'column', columnKey: 'in-progress' });
+    const second = (await createTask(w.db, w.command(), { title: 'Second' })).task;
+    const place = { toColumn: 'in-progress', orderVersion: readTaskList(w.db, w.projectId).orderVersions['in-progress'] } as const;
+    const moves = [w.current(), second].map(({ id, version }) => ({ taskId: id, version, requires: ['start-rule'] as const }));
+    const command = w.command();
+    await expect(host.dispatcher.moveTasks(w.command(), [moves[0]!, { ...moves[1]!, requires: [] }], place)).rejects.toMatchObject({ code: 'task-conflict', number: second.number });
+    expect(w.store.listProject(w.projectPath)).toEqual([]);
+    const result = await host.dispatcher.moveTasks(command, moves, place);
+    expect(await host.dispatcher.moveTasks(command, moves, place)).toEqual(result);
+    const rows = () => w.store.listProject(w.projectPath).map((row) => [row.cardId, row.trigger, row.state]).sort();
+    expect(rows()).toEqual([[w.task.number, 'rule:in-progress', 'waiting'], [second.number, 'rule:in-progress', 'waiting']]);
+    const seen: [number | null, string][] = [];
+    host.dispatcher.onChanged((_path, row) => { seen.push([row.cardId, row.state]); });
+    await host.dispatcher.undoMoves(w.command(), command.commandId);
+    expect(seen.sort()).toEqual([[w.task.number, 'cancelled'], [second.number, 'cancelled']]);
+    expect(rows()).toEqual([[w.task.number, 'rule:in-progress', 'cancelled'], [second.number, 'rule:in-progress', 'cancelled']]);
+    expect(readTaskList(w.db, w.projectId).tasks.map((task) => task.column)).toEqual(['backlog', 'backlog']);
+    await host.tick();
+    expect(host.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['in-progress', 'review'] as const)('набор: правило %s не помещается в очередь работы — не переносится никто', async (column) => {
+    const w = await world();
+    const host = hostOf(w);
+    w.schedule({ kind: 'column', columnKey: column });
+    if (column === 'review') await host.move('in-progress');
+    const second = (await createTask(w.db, w.command(), { title: 'Second' })).task;
+    if (column === 'review') await moveTask(w.db, w.command(), { taskId: second.id, version: 1 }, { toColumn: 'in-progress', orderVersion: 1, nextTaskId: w.task.id }, { rule: false });
+    const { tasks, orderVersions } = readTaskList(w.db, w.projectId);
+    const move = () => host.dispatcher.moveTasks(w.command(), tasks.map(({ id, version }) => ({ taskId: id, version, ...(column === 'review' ? {} : { requires: ['start-rule'] as const }) })), { toColumn: column, orderVersion: orderVersions[column] });
+    // Место есть только для одной.
+    const waiting = vi.spyOn(w.store, 'waiting').mockReturnValue(BOARD_WAITING_MAX - 1);
+    await expect(move()).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('Too many cards') });
+    expect(readTaskList(w.db, w.projectId).tasks).toEqual(tasks);
+    expect(w.store.listProject(w.projectPath)).toEqual([]);
+    waiting.mockReturnValue(BOARD_WAITING_MAX - 2);
+    await move();
+    expect(w.store.listProject(w.projectPath).map((row) => row.trigger)).toEqual([`rule:${column}`, `rule:${column}`]);
+    expect(host.notices).toEqual([]);
   });
 
   it('правило уже начало старт или человек поставил другого агента — отмены переноса нет', async () => {

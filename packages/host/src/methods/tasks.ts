@@ -1,10 +1,10 @@
 /** Методы задач в базе (спецификация 2026-12-25, §8). Автора, поколение и право записи решает хост, а не запрос. */
 import path from 'node:path';
 import {
-  SharedStateError, TASK_HUMAN, TaskStoreError, createTask, isTaskCommandDone, openTaskProject, readSubmittedAt, readTask, readTaskEvents, readTaskList, readTaskMoveStates, readTaskProject,
-  readTransaction, removeTask, transferTask, updateTask, withAttachments, workDb,
+  SharedStateError, TASK_HUMAN, TaskStoreError, createTask, createTaskView, isTaskCommandDone, openTaskProject, readSubmittedAt, readTask, readTaskEvents, readTaskList, readTaskMoveStates, readTaskProject, readTaskViews,
+  readTransaction, removeTask, removeTaskView, setColumnLimit, transferTask, updateTask, updateTaskView, updateTasks, withAttachments, workDb,
 } from '@parley/core';
-import type { NewTaskParts, TaskCommand, TaskMoveSummary, TaskResult } from '@parley/core';
+import type { NewTaskParts, TaskBulkResult, TaskCommand, TaskMoveSummary, TaskResult } from '@parley/core';
 import type { ErrorCode, TaskErrorCode, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
 import { withTaskFiles } from '../backlog/task-attachments.js';
 import { CARD_READS, writesTasks } from '../backlog/task-access.js';
@@ -28,9 +28,9 @@ const CATEGORIES: Record<TaskErrorCode, ErrorCode> = {
   'task-conflict': 'conflict', 'task-cursor-stale': 'conflict', 'task-project-files': 'conflict', 'task-not-found': 'not_found',
   'task-project-unavailable': 'not_found', 'task-invalid': 'bad_request', 'task-forbidden': 'bad_request',
 };
-/** Код ошибки задач — в `data.code`; путь, текст карточки и сообщение базы наружу не идут. `owner` — кто держит карточку, null — очередь. */
+/** Код ошибки задач — в `data.code`; путь, текст карточки и сообщение базы наружу не идут. `owner` — кто держит карточку, null — очередь; `number` — какая карточка отменила весь набор. */
 export function taskHostError(error: TaskStoreError): HostError {
-  return refusal(error.code, error.owner === undefined ? {} : { owner: error.owner });
+  return refusal(error.code, { ...(error.owner === undefined ? {} : { owner: error.owner }), ...(error.number === undefined ? {} : { number: error.number }) });
 }
 const refusal = (code: TaskErrorCode, data: Record<string, unknown> = {}): HostError =>
   new HostError(CATEGORIES[code], hostText('backlogFailed'), { code, ...data });
@@ -56,13 +56,15 @@ function storedProject(projectId: string) {
   return project;
 }
 
-export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<BoardDispatcher, 'cardChanged' | 'createTask' | 'moveTask' | 'undoMove'>): TaskHandlers {
+export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<BoardDispatcher, 'cardChanged' | 'createTask' | 'moveTask' | 'moveTasks' | 'undoMove' | 'undoMoves'>): TaskHandlers {
   const command = ({ projectId, commandId }: { projectId: string; commandId: string }): TaskCommand =>
     ({ projectId, commandId, actor: TASK_HUMAN, generation: readTaskProject(workDb(), projectId).generation });
   const card = ({ projectId, seq, task }: TaskResult): TaskMethodResults['tasks.get'] =>
     ({ projectId, seq, task: {
       ...task, submittedAt: readSubmittedAt(workDb(), projectId, task.id).get(task.id) ?? null, execution: readTaskMoveStates(workDb(), projectId).get(task.id) ?? UNTOUCHED,
     } });
+  const bulk = ({ projectId, seq, tasks }: TaskBulkResult): TaskMethodResults['tasks.bulk'] =>
+    ({ projectId, seq, tasks: tasks.map(({ id, version }) => ({ id, version })) });
   const watch = (request: RequestInfo | undefined): { service: TasksService; request: RequestInfo } => {
     if (!service || !request) throw new HostError('internal', hostText('backlogWatchUnavailable'), { code: 'backlog-watch-unavailable' });
     return { service, request };
@@ -142,6 +144,31 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
       if (!dispatcher) throw new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
       return card(await dispatcher.undoMove({ projectId, commandId, generation: readTaskProject(workDb(), projectId).generation, moveCommandId }));
     },
+    'tasks.bulk': async ({ projectId, commandId, tasks, patch, move }) => {
+      const by = command({ projectId, commandId });
+      if (patch) {
+        const result = await updateTasks(workDb(), by, tasks, patch);
+        const { path: projectPath } = readTaskProject(workDb(), projectId);
+        for (const { number } of result.tasks) dispatcher?.cardChanged(projectPath, number);
+        return bulk(result);
+      }
+      if (!dispatcher || !move) throw new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
+      return bulk(await dispatcher.moveTasks(by, tasks, move));
+    },
+    'tasks.undoBulk': async ({ projectId, commandId, moveCommandId }) => {
+      if (!dispatcher) throw new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
+      return bulk(await dispatcher.undoMoves(command({ projectId, commandId }), moveCommandId));
+    },
+    'tasks.views': async ({ projectId }) => readTransaction(workDb(), () => {
+      const { seq } = storedProject(projectId);
+      return { projectId, seq, ...readTaskViews(workDb(), projectId) };
+    }),
+    'tasks.view.create': async ({ projectId, commandId, name, settings }) => createTaskView(workDb(), command({ projectId, commandId }), { name, settings }),
+    'tasks.view.update': async ({ projectId, commandId, viewId, version, name, settings }) =>
+      updateTaskView(workDb(), command({ projectId, commandId }), { viewId, version }, { name, settings }),
+    'tasks.view.remove': async ({ projectId, commandId, viewId, version }) => removeTaskView(workDb(), command({ projectId, commandId }), { viewId, version }),
+    'tasks.column.limit': async ({ projectId, commandId, column, limit, previous }) =>
+      setColumnLimit(workDb(), command({ projectId, commandId }), column, { limit, previous }),
     'tasks.transfer': async ({ projectId, commandId, taskId, version, toProjectId }) => card(await transferTask(workDb(), command({ projectId, commandId }),
       { taskId, version }, { projectId: toProjectId, generation: readTaskProject(workDb(), toProjectId).generation })),
   };
