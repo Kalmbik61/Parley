@@ -2,6 +2,8 @@
  * Переход задач проекта из файлов в базу и обратно (этап 5, 5.4б.3). Сверка (`tasks.transition.check`) ничего не меняет,
  * переход выполняет только показанную. Диалог сам ничего не останавливает и без кнопки человека ничего не переводит.
  */
+import { Chevron, SUMMARY } from './disclosure.js';
+import { columnTitle } from './move-text.js';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type {
   TaskExternalChange, TaskTransitionCheck, TaskTransitionMethodParams,
@@ -39,7 +41,7 @@ function changes(before: TaskTransitionCheck, after: TaskTransitionCheck): strin
   const count = (label: string, a: number, b: number): void => { if (a !== b) out.push(`${label}: ${a} → ${b}`); };
   if (before.cards && after.cards) {
     count(T.total, before.cards.total, after.cards.total);
-    for (const column of COLUMNS) count(T.column[column], before.cards[column], after.cards[column]);
+    for (const column of COLUMNS) count(columnTitle(column), before.cards[column], after.cards[column]);
   }
   const lists = (a: string[], b: string[]): void => {
     for (const line of b) if (!a.includes(line)) out.push(T.appeared(line));
@@ -204,8 +206,8 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
   const other = check?.notices.filter(notice => notice.code !== 'field-lost') ?? [];
 
   const noticeList = (list: TaskTransitionCheck['notices']): ReactNode => list.map(notice => (
-    <details key={`${notice.code}:${notice.field ?? ''}`} className="min-w-0">
-      <summary className="cursor-pointer text-sm">{noticeTitle(notice)} · {T.cards(notice.total)}</summary>
+    <details key={`${notice.code}:${notice.field ?? ''}`} className="group min-w-0">
+      <summary className={SUMMARY}><Chevron />{noticeTitle(notice)} · {T.cards(notice.total)}</summary>
       {notice.cards.slice(0, LISTED).map(card => <p key={card.number} className={note}>{card.number} {card.title}</p>)}
       {notice.total > LISTED && <p className={note}>{T.more(notice.total - LISTED)}</p>}
     </details>
@@ -245,7 +247,7 @@ export function TransitionDialog({ open, onClose, bridge, projectPath, to }: Tra
                     <Section title={T.whatTitle}>
                       <p className={line}>{T.what[target]}</p>
                       {check.cards && (
-                        <p className={note} data-counts>{T.cards(check.cards.total)}: {COLUMNS.map(column => `${T.column[column]} ${check.cards![column]}`).join(' · ')}</p>
+                        <p className={note} data-counts>{T.cards(check.cards.total)}: {COLUMNS.map(column => `${columnTitle(column)} ${check.cards![column]}`).join(' · ')}</p>
                       )}
                       {!!check.suggestions && <p className={note}>{T.suggestions(check.suggestions)}</p>}
                       {check.files.map(file => <p key={file} className={note}><code>{file}</code></p>)}
