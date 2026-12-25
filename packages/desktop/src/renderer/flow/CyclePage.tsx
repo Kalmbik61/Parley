@@ -68,7 +68,7 @@ export function CyclePage({ cycle, running, today, now = new Date(), actions }: 
         <h1 className="m-0 text-2xl font-semibold [overflow-wrap:anywhere]">{cycle.name}</h1>
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1 text-xs font-semibold" data-cycle-state><Icon className="size-3.5" aria-hidden="true" />{finished ? C.finished : cycle.state === 'planned' ? C.notStarted : left > 0 ? C.daysLeft(left) : C.timeUp}</span>
-          <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{cycleDates(cycle)} · {cycle.purpose}</span>
+          <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{cycleDates(cycle)}{cycle.purpose !== '' && ` · ${cycle.purpose}`}</span>
           <span className="flex-1" />
           {!finished && <Button type="button" size="sm" variant="outline" onClick={() => actions.showOnBoard(cycle)}><Kanban className="size-3.5" aria-hidden="true" />{S.flow.goals.onBoard}</Button>}
           {cycle.state === 'active' && <Button type="button" size="sm" onClick={() => actions.finish(cycle)}>{C.finish}</Button>}

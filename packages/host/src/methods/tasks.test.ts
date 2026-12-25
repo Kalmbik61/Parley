@@ -123,9 +123,8 @@ describe('методы', () => {
     const created = await call('tasks.create', create);
     expect(taskGetResult.parse(created).task).toMatchObject({ number: 'b-001', author: null, priority: 'high', column: 'backlog', submittedAt: null });
     expect(await call('tasks.create', create)).toEqual(created);
-    const fresh = { returned: false, reopened: false, complete: true };
-    expect(created.task.acceptance).toEqual(fresh);
-    expect((await call('tasks.list', { projectPath: project })).tasks[0]!.acceptance).toEqual(fresh);
+    // История решений нужна только принятым на этой неделе.
+    expect(created.task).not.toHaveProperty('acceptance');
     // Журнал моложе недели: окон для графика ещё нет.
     expect(await call('tasks.overview', { projectId: id })).toEqual({ projectId: id, seq: created.seq, weeks: [], usage: [] });
     const { task } = await call('tasks.update', { ...command(id), taskId: created.task.id, version: 1, patch: { description: 'Text' } });
@@ -141,8 +140,7 @@ describe('методы', () => {
     expect((await call('tasks.get', { projectId: id, taskId: task.id })).task).toEqual(task);
     await stored(other);
     const moved = await call('tasks.transfer', transfer);
-    // История переехавшей задачи продолжается от создания в прежнем проекте.
-    expect(moved).toMatchObject({ projectId: otherId, task: { title: 'Card', description: 'Text', acceptance: fresh } });
+    expect(moved).toMatchObject({ projectId: otherId, task: { title: 'Card', description: 'Text' } });
     await call('tasks.remove', { ...command(otherId), taskId: moved.task.id, version: moved.task.version });
     expect((await send('tasks.get', { projectId: otherId, taskId: moved.task.id })).error).toMatchObject({ code: 'not_found', data: { code: 'task-not-found' } });
     const history = await call('tasks.history', { projectId: id, taskId: task.id });

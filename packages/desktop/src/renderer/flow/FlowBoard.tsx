@@ -14,6 +14,7 @@ import { Button } from '../ui/button.js';
 import { BulkBar, type BulkControl } from './BulkBar.js';
 import { ColumnCount } from './ColumnCount.js';
 import { LabelsContext } from './task-extras.js';
+import { usePlanningData } from './planning.js';
 import { ViewsMenu } from './ViewsMenu.js';
 import { fromSettings, viewSettings, type ViewsControl } from './views.js';
 import { FlowColumn } from './FlowColumn.js';
@@ -26,7 +27,7 @@ import { FlowTable } from './FlowTable.js';
 import { columnTitle } from './move-text.js';
 import { DisplayMenu } from './DisplayMenu.js';
 import { FilterMenu, type WhoOption } from './FilterMenu.js';
-import { DEFAULT_DISPLAY, NO_FILTERS, PRIORITIES, filterTasks, hasFilters, sortColumn, type FlowSort, type TaskWho } from './filters.js';
+import { DEFAULT_DISPLAY, NO_FILTERS, PRIORITIES, filterTasks, hasFilters, laneOf, sortColumn, type FlowFilters, type FlowLane, type FlowRows, type FlowSort, type TaskWho } from './filters.js';
 import { TaskCard, type TaskCardActions } from './TaskCard.js';
 import { FLOW_COLUMNS, tasksByColumn, type FlowTask } from './task-model.js';
 import type { FlowStatus } from './task-store.js';
@@ -62,10 +63,14 @@ export interface FlowBoardProps {
   views?: ViewsControl | undefined;
   /** Вкладка активна: клавиши `N`, `F`, `1`, `2` её. */
   keys?: boolean | undefined;
+  /** Фильтр по цели или циклу, заданный извне; новый объект применяется заново. */
+  show?: Pick<FlowFilters, 'goalId' | 'cycleId'> | undefined;
 }
 
-export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel, drag, onSortChange, bulk, views, keys = false }: FlowBoardProps): JSX.Element {
+export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel, drag, onSortChange, bulk, views, keys = false, show }: FlowBoardProps): JSX.Element {
   const [filters, setFilters] = useState(NO_FILTERS);
+  // «Show on the board» со страницы цели или цикла: один фильтр вместо прежних.
+  useEffect(() => { if (show !== undefined) setFilters({ ...NO_FILTERS, ...show }); }, [show]);
   const [display, setDisplay] = useState(DEFAULT_DISPLAY);
   const rows = useDispatchStore(state => (state.supported ? state.rows.get(projectPath) : undefined));
   const entries = useWorksStore(state => state.entries);
@@ -101,15 +106,26 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     for (const column of FLOW_COLUMNS) full[column] = sortColumn(full[column], display.sort) as FlowTask[];
     return full;
   }, [filtered, display.sort]);
+  const planning = usePlanningData();
+  // Вид мог помнить полосы по целям, а хост их уже не отдаёт.
+  const laneRows: FlowRows = (display.rows === 'goal' && planning.goals === null) || (display.rows === 'cycle' && planning.cycles === null) ? 'none' : display.rows;
+  const lanes = useMemo((): FlowLane[] => {
+    if (laneRows === 'priority') return PRIORITIES.map(value => ({ key: value, name: value === 'none' ? S.flow.view.noPriority : S.flow.priority[value] }));
+    if (laneRows === 'goal') return [...(planning.goals ?? []).map(goal => ({ key: goal.id, name: goal.name })), { key: '', name: S.flow.view.noGoal }];
+    // Идущий и запланированные выше завершённых.
+    const cycles = [...(planning.cycles ?? [])].sort((a, b) => Number(a.state === 'closed') - Number(b.state === 'closed'));
+    return [...cycles.map(cycle => ({ key: cycle.id, name: cycle.name })), { key: '', name: S.flow.view.noCycle }];
+  }, [laneRows, planning]);
+  const currentCycle = planning.cycles?.find(cycle => cycle.state === 'active');
   const [dragged, setDragged] = useState<string | null>(null);
   const [selection, setSelection] = useState(NO_SELECTION);
   // Видимый порядок, по нему идёт диапазон: колонки по очереди, а в полосах — полоса за полосой.
   const visible = useMemo(() => {
     const flat = FLOW_COLUMNS.flatMap(column => columns[column]);
-    const ordered = display.layout === 'board' && display.rows === 'priority'
-      ? PRIORITIES.flatMap(priority => flat.filter(task => task.priority === priority)) : flat;
+    const ordered = display.layout === 'board' && laneRows !== 'none'
+      ? lanes.flatMap(lane => flat.filter(task => laneOf(task, laneRows, lanes) === lane.key)) : flat;
     return ordered.map(task => task.id);
-  }, [columns, display.layout, display.rows]);
+  }, [columns, display.layout, laneRows, lanes]);
   const order = useRef(visible);
   order.current = visible;
   // Смена фильтра снимает выбор со скрытых; до первого списка снимать нечего.
@@ -165,7 +181,7 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     table: () => setDisplay(current => ({ ...current, layout: 'table' })),
   });
   const orderOf = (to: FlowColumnDrop): string[] =>
-    columns[to.column].filter(task => to.priority === undefined || display.rows !== 'priority' || task.priority === to.priority).map(task => task.id);
+    columns[to.column].filter(task => to.priority === undefined || laneRows !== 'priority' || task.priority === to.priority).map(task => task.id);
   const problem = status === 'stale' ? S.flow.stale : status === 'error' ? S.flow.failed : offline ? S.flow.offline : null;
   // Пока первого списка нет, пустые колонки утверждали бы, что задач нет.
   const unread = tasks.length === 0 && status !== 'ready';
@@ -201,8 +217,10 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     const step = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1;
     const column = sideways ? FLOW_COLUMNS[FLOW_COLUMNS.indexOf(task.column) + step] : task.column;
     if (column === undefined) return;
-    const to: FlowColumnDrop = { kind: 'flow-column', projectPath: drag.projectPath, column, priority: display.rows === 'priority' && display.layout === 'board' ? task.priority : undefined };
-    const order = orderOf(to);
+    const to: FlowColumnDrop = { kind: 'flow-column', projectPath: drag.projectPath, column, priority: laneRows === 'priority' && display.layout === 'board' ? task.priority : undefined };
+    // Вверх и вниз — в пределах своей полосы.
+    const lane = display.layout === 'board' && laneRows !== 'none' && !sideways ? laneOf(task, laneRows, lanes) : null;
+    const order = orderOf(to).filter(id => lane === null || laneOf(columns[to.column].find(row => row.id === id)!, laneRows, lanes) === lane);
     const at = order.indexOf(task.id);
     // В другую колонку карточка встаёт первой: так её видно.
     const before = sideways ? order[0] ?? null : order[at + (step < 0 ? -1 : 2)] ?? null;
@@ -230,6 +248,13 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
       {!unread && (
         <div className="flex flex-wrap items-center gap-1.5">
           <FilterMenu open={filterOpen} onOpenChange={setFilterOpen} filters={filters} onChange={setFilters} options={options} labels={labels} shown={filtered.length} total={live.length} />
+          {currentCycle !== undefined && (
+            <Button type="button" size="sm" variant={filters.cycleId === currentCycle.id ? 'default' : 'secondary'} data-current-cycle=""
+              aria-pressed={filters.cycleId === currentCycle.id} title={currentCycle.name}
+              onClick={() => setFilters(current => ({ ...current, cycleId: current.cycleId === currentCycle.id ? null : currentCycle.id }))}>
+              {S.flow.view.currentCycle}
+            </Button>
+          )}
           <DisplayMenu display={display} onChange={next => { setDisplay(next); if (next.sort !== display.sort) onSortChange?.(next.sort); }} />
           {onAdd !== undefined && (
             <Button type="button" size="sm" className="ml-auto" data-new-task="" aria-keyshortcuts="N" onClick={() => onAdd('backlog')}>
@@ -257,8 +282,8 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
         : display.layout === 'table' ? (
           <FlowTable bridge={bridge} projectPath={projectPath} tasks={FLOW_COLUMNS.flatMap(column => columns[column])} today={today}
             empty={hasFilters(filters) ? S.flow.view.noMatch : S.flow.emptyColumn.backlog} actions={taskActions} ruleFor={ruleFor} selected={chosen} />
-        ) : display.rows === 'priority' ? (
-          <FlowLanes columns={columns} renderCard={renderCard} rules={rules} top={suggestions} onAdd={onAdd}
+        ) : laneRows !== 'none' ? (
+          <FlowLanes lanes={lanes} laneOf={task => laneOf(task, laneRows, lanes)} byPriority={laneRows === 'priority'} columns={columns} renderCard={renderCard} rules={rules} top={suggestions} onAdd={onAdd}
             empty={hasFilters(filters) ? S.flow.view.noMatch : S.flow.emptyColumn.backlog} dropPath={dropPath} dragged={dragged} countOf={countOf} />
         ) : (
           <div className="scrollbar-sleek flex min-h-0 flex-1 gap-3 overflow-x-auto" data-flow-board="">

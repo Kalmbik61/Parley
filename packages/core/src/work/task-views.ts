@@ -9,11 +9,11 @@ import { TaskStoreError } from './task-store.js';
 /** Что вид помнит. Удалённая метка в `labelIds` остаётся: окно показывает такой фильтр недоступным, а не прячет задачи молча. */
 export interface TaskViewSettings {
   layout: 'board' | 'table';
-  rows: 'none' | 'priority';
+  rows: 'none' | 'priority' | 'goal' | 'cycle';
   sort: 'manual' | 'priority' | 'due';
   /** Состав карточки: поле → показывать ли. */
   fields: Record<string, boolean>;
-  filters: { priorities: TaskPriority[]; labelIds: string[]; who: string | null; query: string };
+  filters: { priorities: TaskPriority[]; labelIds: string[]; who: string | null; query: string; goalId?: string | null | undefined; cycleId?: string | null | undefined };
 }
 export interface TaskView { id: string; name: string; version: number; settings: TaskViewSettings }
 /** Лимит ничего не запрещает, окно только предупреждает; null — лимита нет. */
