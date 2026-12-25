@@ -21,6 +21,7 @@ import { useHostStore } from '../store/host.js';
 import { useWorksStore } from '../store/works.js';
 import { useLayoutStore } from '../layout/store.js';
 import { workKey } from '../../shared/work-keys.js';
+import { LabelsContext, useLabels } from './task-extras.js';
 import { NewTask, type NewTaskRequest } from './NewTask.js';
 import { FlowBoard } from './FlowBoard.js';
 import type { BulkControl } from './BulkBar.js';
@@ -47,6 +48,7 @@ export function FlowProject({ bridge, project, header, fallback }: {
   const [writer] = useState(() => applyingBridge(bridge, store));
   const connections = useHostStore(s => s.connections);
   const [connected] = useState(connections);
+  const labels = useLabels(bridge, state.projectId, state.seq);
   useEffect(() => () => store.close(), [store]);
   useEffect(() => { if (connections !== connected) void store.reconnect(); }, [connections, connected, store]);
 
@@ -164,6 +166,7 @@ export function FlowProject({ bridge, project, header, fallback }: {
   if (state.status === 'files') return <>{fallback}</>;
   const opened = state.tasks.find(task => task.id === openId);
   return (
+    <LabelsContext.Provider value={labels}>
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex min-w-0 items-center gap-2 px-(--space-3) pt-(--space-3)">{header}</div>
       <div className="min-h-0 flex-1">
@@ -174,6 +177,7 @@ export function FlowProject({ bridge, project, header, fallback }: {
           suggestions={<SuggestedStrip bridge={bridge} projects={[project]} />}
           panel={opened !== undefined && state.projectId !== null && (
             <TaskPanel bridge={writer} board={bridge} projectId={state.projectId} projectPath={projectPath} task={opened}
+              tasks={state.tasks} files={bridge.app} workKey={works[0]?.id}
               actions={cardActions} onClose={() => setOpenId(null)} />
           )} />
       </div>
@@ -183,5 +187,6 @@ export function FlowProject({ bridge, project, header, fallback }: {
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}
       {ruleForm !== null && <ScheduleForm bridge={bridge} id={ruleForm.id} columnRule={ruleForm} onClose={() => setRuleForm(null)} />}
     </div>
+    </LabelsContext.Provider>
   );
 }

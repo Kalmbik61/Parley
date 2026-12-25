@@ -603,6 +603,38 @@ CREATE UNIQUE INDEX IF NOT EXISTS task_runs_open ON task_runs (task_id) WHERE re
 `;
 
 /**
+ * Метки, подзадачи, связи и документы карточки (спецификация 2026-12-25, §2.1; доска, Х6–Х9). Строки уходят вместе с
+ * карточкой; перенос в другой проект переписывает их заранее. `goal_id` у документов добавит этап 8.
+ */
+const SCHEMA_TASK_EXTRAS = `
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_identity ON tasks (project_id, id);
+CREATE TABLE IF NOT EXISTS labels (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id), name TEXT NOT NULL, name_key TEXT NOT NULL,
+  color TEXT NOT NULL, version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE (project_id, name_key), UNIQUE (project_id, id));
+CREATE TABLE IF NOT EXISTS task_labels (
+  project_id TEXT NOT NULL, task_id TEXT NOT NULL, label_id TEXT NOT NULL,
+  PRIMARY KEY (task_id, label_id),
+  FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (project_id, label_id) REFERENCES labels(project_id, id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS task_items (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, text TEXT NOT NULL, position INTEGER NOT NULL,
+  done INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS task_items_task ON task_items (task_id, position);
+CREATE TABLE IF NOT EXISTS task_links (
+  project_id TEXT NOT NULL, from_task_id TEXT NOT NULL, to_task_id TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY (from_task_id, to_task_id, kind), CHECK (from_task_id <> to_task_id),
+  FOREIGN KEY (project_id, from_task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (project_id, to_task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS document_links (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT, position INTEGER NOT NULL, label TEXT, kind TEXT NOT NULL,
+  path TEXT NOT NULL, created_at TEXT NOT NULL,
+  UNIQUE (task_id, kind, path),
+  FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE);
+`;
+
+/**
  * Переводы проекта между файлами и базой (спецификация 2026-12-25, §7; этап 5, задачи 5.3е.2 и 5.3ж). `kind` — `import` или
  * `export`, `generation` — поколение проекта, для которого перевод готовили. В `before_bytes` исходный файл байт в байт
  * (NULL — файла не было), в `after_bytes` — он же после перевода: у импорта файлы не меняются, и там текст с выданными
@@ -900,6 +932,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
     addColumns(db, FLOW_COLUMNS);
     db.exec(SCHEMA_FLOW);
   } },
+  // 37: метки, подзадачи, связи и документы задач (доска, Х6–Х9).
+  { version: 37, up: (db) => db.exec(SCHEMA_TASK_EXTRAS) },
   // 39: сохранённые виды доски и мягкий лимит колонки (доска, Х10).
   { version: 39, up: (db) => {
     addColumns(db, TASK_VIEW_COLUMNS);

@@ -111,6 +111,18 @@ describe('форма', () => {
     expect(who('none').getAttribute('aria-checked')).toBe('true');
   });
 
+  it('вставленный из буфера файл и брошенный на форму вне поля становятся вложениями, картинка — копией', async () => {
+    const fake = bridge();
+    fake.app.pathForFile = file => `/tmp/${file.name}`;
+    fake.app.fileFacts = async paths => paths.map(path => ({ path, size: 1, mtimeMs: 1 }));
+    fake.app.importDropImage = async () => '/drops/shot.png';
+    show({ bridge: fake });
+    fireEvent.paste(field(), { clipboardData: { files: [new File([], 'a.txt')], items: [] } });
+    await waitFor(() => expect(useNewTaskDrafts.getState().drafts['/p']?.attachments.map(file => file.path)).toEqual(['/tmp/a.txt']));
+    fireEvent.drop(screen.getByRole('dialog'), { dataTransfer: { types: ['Files'], files: [new File([], 'shot.png')] } });
+    await waitFor(() => expect(useNewTaskDrafts.getState().drafts['/p']?.attachments.map(file => file.path)).toEqual(['/tmp/a.txt', '/drops/shot.png']));
+  });
+
   it('пока задача записывается, файлы не принимаются, и после переоткрытия вторую не создать', async () => {
     let release = (): void => {};
     const gate = new Promise<void>(resolve => { release = resolve; });

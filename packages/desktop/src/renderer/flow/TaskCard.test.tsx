@@ -10,6 +10,7 @@ import { useDispatchStore } from '../board/dispatch-store.js';
 import { FLOW_PROJECT, makeDispatch, makeFlowFixture, makeTask } from '../../../test/fixtures/flow-tasks.js';
 import type { FlowTask } from './task-model.js';
 import { TaskCard, type TaskCardActions } from './TaskCard.js';
+import { LabelsContext } from './task-extras.js';
 
 const bridge = { call: vi.fn(async (): Promise<unknown> => []), on: vi.fn(() => () => {}) };
 const TODAY = '2026-12-25';
@@ -206,5 +207,23 @@ describe('TaskCard', () => {
     expect(button('accept')).toBeNull();
     expect(button('return')).toBeNull();
     expect(document.querySelector(`[title="${S.board.cardMenu}"]`)).toBeNull();
+  });
+});
+
+describe('дополнения карточки (6.4б)', () => {
+  it('метки по именам, прогресс подзадач и «Blocked by», пока задача не закрыта', () => {
+    useDispatchStore.setState({ supported: true, rows: new Map([[FLOW_PROJECT, []]]) });
+    const task = makeTask(1, { labelIds: ['l1'], items: { done: 2, total: 5 }, blockedBy: ['b-002'] });
+    const card = (next: FlowTask): JSX.Element => (
+      <LabelsContext.Provider value={[{ id: 'l1', name: 'Bug', color: 'teal', version: 1 }]}>
+        <TaskCard bridge={bridge as never} projectPath={FLOW_PROJECT} task={next} today={TODAY} />
+      </LabelsContext.Provider>
+    );
+    const view = render(card(task));
+    expect(document.querySelector('[data-label="Bug"]')).not.toBeNull();
+    expect(document.querySelector('[data-task-progress]')?.textContent).toBe(S.flow.extras.progress(2, 5));
+    expect(document.querySelector('[data-task-blocked]')?.textContent).toBe(S.flow.extras.blockedBy('b-002'));
+    view.rerender(card({ ...task, column: 'done' }));
+    expect(document.querySelector('[data-task-blocked]')).toBeNull();
   });
 });

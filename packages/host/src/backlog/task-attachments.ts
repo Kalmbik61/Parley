@@ -122,3 +122,28 @@ export async function dropUnfinishedCopies(db: DatabaseSync): Promise<void> {
     await alone(id, async () => { if (existsSync(markOf(id))) await settle(db, id); });
   }
 }
+
+/**
+ * Копия вложения к уже существующей задаче. Имя задаёт ключ команды: повтор не заводит вторую, а отказ записи убирает
+ * свою. Зовёт `add` с путём копии.
+ */
+export async function withTaskDocument<T>(db: DatabaseSync, command: TaskCommand, taskId: string, source: string,
+  add: (file: string) => Promise<T>): Promise<T> {
+  // `taskId` пришёл от окна: папка строится только по настоящему идентификатору.
+  if (!/^[0-9a-f-]{36}$/.test(taskId)) return add(source);
+  const dir = taskFilesDir(taskId);
+  const file = path.join(dir, `${createHash('sha256').update(command.commandId).digest('hex').slice(0, 8)}-${copyNames([source])[0]!}`);
+  if (isTaskCommandDone(db, command)) return add(file);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await rm(file, { force: true });
+  // Выбран файл по ссылке — копируется тот, на который она ведёт. Нет его — отказ даст само копирование.
+  const real = await realpath(source).catch(() => source);
+  const info = await stat(real).catch(() => null);
+  await copyInto({ path: real, size: info?.size ?? -1, mtimeMs: info?.mtimeMs ?? -1 }, file);
+  try {
+    return await add(file);
+  } catch (error) {
+    if (!isTaskCommandDone(db, command)) await rm(file, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}

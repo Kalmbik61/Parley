@@ -6,6 +6,7 @@ import { useWorksStore } from '../store/works.js';
 import { useDispatchStore } from '../board/dispatch-store.js';
 import { FLOW_PROJECT, FLOW_PROJECT_ID, createFlowFixtureBridge, makeFlowFixture, makeTask } from '../../../test/fixtures/flow-tasks.js';
 import { TaskPanel, type TaskPanelProps } from './TaskPanel.js';
+import { LabelsContext } from './task-extras.js';
 import type { FlowTask } from './task-model.js';
 
 const board = { call: vi.fn(async (): Promise<unknown> => []), on: vi.fn(() => () => {}) };
@@ -166,5 +167,82 @@ describe('TaskPanel', () => {
     fireEvent.change(screen.getByLabelText(S.board.returnNote), { target: { value: 'redo' } });
     await act(async () => { fireEvent.click(screen.getByText(S.board.returnSend)); });
     expect((screen.getByLabelText(S.board.returnNote) as HTMLTextAreaElement).value).toBe('redo');
+  });
+});
+
+describe('блоки панели (6.4б)', () => {
+  const T = S.flow.extras;
+  const details = {
+    projectId: FLOW_PROJECT_ID, seq: 1,
+    items: [{ id: 'i1', text: 'one', done: true }, { id: 'i2', text: 'two', done: false }],
+    links: [{ taskId: 'task-00002', number: 'b-002', title: 'Fixture task 2', column: 'backlog' as const, kind: 'blocked-by' as const }],
+    documents: [{ id: 'd1', kind: 'project' as const, path: 'docs/spec.md', label: null, missing: true }],
+  };
+  function open(patch: Partial<TaskPanelProps> = {}) {
+    const task = makeTask(1, { labelIds: ['l1'] });
+    const bridge = createFlowFixtureBridge([task]);
+    const real = bridge.call.bind(bridge);
+    const sent: [string, Record<string, unknown>][] = [];
+    bridge.call = (async (method: string, params: Record<string, unknown>) => {
+      if (method === 'tasks.details') return details;
+      if (method === 'tasks.history') return real(method as never, params as never);
+      sent.push([method, params]);
+      return { projectId: FLOW_PROJECT_ID, seq: 2, task: { ...task, version: task.version + 1 } };
+    }) as typeof bridge.call;
+    render(
+      <LabelsContext.Provider value={[{ id: 'l1', name: 'Bug', color: 'teal', version: 1 }]}>
+        <TaskPanel bridge={bridge} board={board as never} projectId={FLOW_PROJECT_ID} projectPath={FLOW_PROJECT} task={task}
+          tasks={[task, makeTask(2), makeTask(3)]} onClose={vi.fn()} {...patch} />
+      </LabelsContext.Provider>,
+    );
+    return { sent };
+  }
+
+  it('метки: снятие шлёт оставшийся набор с версией задачи', async () => {
+    const { sent } = open();
+    await settle();
+    fireEvent.click(screen.getByLabelText(T.unset('Bug')));
+    await settle();
+    expect(sent).toMatchObject([['tasks.labels.set', { labelIds: [], version: 1, taskId: 'task-00001' }]]);
+  });
+
+  it('подзадачи: прогресс, отметка, порядок и новый пункт', async () => {
+    const { sent } = open();
+    await settle();
+    expect(document.querySelector('[data-items-progress]')?.textContent?.trim()).toBe(T.progress(1, 2));
+    fireEvent.click(screen.getByLabelText(T.done('two')));
+    fireEvent.click(screen.getByLabelText(T.up('two')));
+    fireEvent.change(screen.getByLabelText(T.newItem), { target: { value: ' three ' } });
+    fireEvent.submit(screen.getByLabelText(T.newItem).closest('form')!);
+    await settle();
+    expect(sent).toMatchObject([
+      ['tasks.item.update', { itemId: 'i2', done: true }], ['tasks.item.move', { itemId: 'i2', afterItemId: null }], ['tasks.item.add', { text: 'three' }],
+    ]);
+  });
+
+  it('связи: добавить и убрать; саму себя выбрать нельзя', async () => {
+    const { sent } = open();
+    await settle();
+    const task = screen.getByLabelText(T.linkTask) as HTMLSelectElement;
+    expect([...task.options].map(option => option.value)).toEqual(['', 'task-00002', 'task-00003']);
+    fireEvent.change(task, { target: { value: 'task-00003' } });
+    fireEvent.submit(task.closest('form')!);
+    fireEvent.click(screen.getByLabelText(T.unlink('b-002')));
+    await settle();
+    expect(sent).toMatchObject([['tasks.link.add', { otherTaskId: 'task-00003', kind: 'blocked-by' }], ['tasks.link.remove', { otherTaskId: 'task-00002', kind: 'blocked-by' }]]);
+  });
+
+  it('документы: пропавший помечен; выбранные файлы добавляются по очереди с новой версией; перенос спрашивает о том, что останется', async () => {
+    const { sent } = open({ files: { chooseFiles: async () => ['/a', '/b'] }, transferTargets: [{ projectId: 'other', title: 'Other' }] });
+    await settle();
+    expect(document.querySelector('[data-document="spec.md"]')?.textContent).toContain(T.missing);
+    fireEvent.click(screen.getByText(T.addProjectFile));
+    await settle();
+    expect(sent).toMatchObject([['tasks.document.add', { path: '/a', version: 1 }], ['tasks.document.add', { path: '/b', version: 2 }]]);
+    menu();
+    fireEvent.click(document.querySelector('[data-panel-action="transfer"]')!);
+    await settle();
+    expect(document.querySelector('[data-transfer-confirm]')?.textContent).toContain('docs/spec.md');
+    expect(sent.some(([method]) => method === 'tasks.transfer')).toBe(false);
   });
 });
