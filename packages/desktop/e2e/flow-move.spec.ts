@@ -105,6 +105,12 @@ test('мышью: место в колонке, другая колонка, Esc
   await drag(window, card(window, 'b-001'), done.x + done.width / 2, done.y + 60);
   await expect.poll(() => columnOf('b-001')).toBe('done');
 
+  // Отмена переноса возвращает карточку к прежним соседям.
+  await window.locator('[data-sonner-toast]').getByRole('button', { name: 'Undo' }).first().click();
+  await expect.poll(() => order('backlog')).toEqual(['b-006', 'b-004', 'b-003', 'b-005', 'b-002', 'b-001']);
+  await drag(window, card(window, 'b-001'), done.x + done.width / 2, done.y + 60);
+  await expect.poll(() => columnOf('b-001')).toBe('done');
+
   done = await doneBox();
   // Из работы в Review человек не переносит: полоса объясняет причину, а Esc ничего не пишет.
   await drag(window, card(window, 'b-003'), done.x + done.width / 2, done.y + 200, false);

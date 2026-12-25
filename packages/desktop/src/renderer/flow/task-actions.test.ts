@@ -16,12 +16,14 @@ const submitted = makeTask(1, { column: 'review', execution: { owner: null, subm
 async function setup(task: FlowTask, move: () => Promise<unknown> = async () => ({}), ask: AskMove = async () => ({ note: 'redo' })) {
   const fixture = createFlowFixtureBridge([task]);
   const sent = vi.fn(move);
+  const undone = vi.fn(async () => ({}));
   const bridge = { on: fixture.on.bind(fixture), call: ((method: never, params: never) =>
-    (method === 'tasks.move' ? sent(...[params] as unknown as []) : fixture.call(method, params))) as FlowBridge['call'] };
+    (method === 'tasks.move' ? sent(...[params] as unknown as [])
+      : method === 'tasks.undoMove' ? undone(...[params] as unknown as []) : fixture.call(method, params))) as FlowBridge['call'] };
   const store = createTaskStore(bridge, FLOW_PROJECT);
   await settle();
   const asked = vi.fn(ask);
-  return { store, sent, asked, actions: createTaskActions(bridge, store, { ask: asked, ruleAgent: () => undefined }) };
+  return { store, sent, undone, asked, actions: createTaskActions(bridge, store, { ask: asked, ruleAgent: () => undefined }) };
 }
 
 describe('createTaskActions', () => {
@@ -37,6 +39,22 @@ describe('createTaskActions', () => {
     const { actions, sent } = await setup(taken);
     expect(await actions.move(taken, 'backlog')).toBe(true);
     expect(sent).toHaveBeenCalledWith(expect.objectContaining({ run: { id: 'run-1', owner: 'w-01/s-01' } }));
+  });
+
+  it('после переноса предлагает отмену и зовёт tasks.undoMove с ключом переноса; после приёмки отмены нет', async () => {
+    const task = makeTask(1);
+    const { actions, sent, undone } = await setup(task);
+    await actions.move(task, 'done');
+    const [message, options] = vi.mocked(toast).mock.lastCall as unknown as [string, { action: { label: string; onClick(): void } }];
+    expect([message, options.action.label]).toEqual([S.flow.movedTo(S.board.columns.done), S.flow.undo]);
+    options.action.onClick();
+    await settle();
+    const move = sent.mock.lastCall as unknown as [{ commandId: string }];
+    expect(undone).toHaveBeenCalledWith(expect.objectContaining({ moveCommandId: move[0].commandId }));
+    vi.mocked(toast).mockClear();
+    const accept = await setup(submitted);
+    await accept.actions.move(submitted, 'done', { confirmed: true });
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it('отказ в вопросе ничего не пишет; Accept на карточке не переспрашивает', async () => {

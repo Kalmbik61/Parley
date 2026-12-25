@@ -106,9 +106,10 @@ for (const locale of ['en', 'ru'] as const) {
 
     // Создать в окне.
     await window.locator('[data-flow-column]').first().getByRole('button').first().click();
-    await window.locator('[data-flow-new]').fill('Synthetic first task');
-    await window.keyboard.press('Enter');
-    await window.keyboard.press('Escape');
+    await window.locator('[data-new-task-box] textarea').fill('Synthetic first task');
+    if (shots !== undefined) await window.screenshot({ path: path.join(shots, `flow-new-task-${locale}.png`) });
+    await window.locator('[data-new-task-box] textarea').press('Enter');
+    await expect(window.getByRole('dialog')).toHaveCount(0);
     const card = window.locator('article[data-task="b-001"]');
     await expect(card).toBeVisible();
     await expect.poll(async () => (await list()).tasks.map(task => task.title)).toEqual(['Synthetic first task']);
@@ -142,3 +143,35 @@ for (const locale of ['en', 'ru'] as const) {
     second.close();
   });
 }
+
+test('New task с файлом: хост копирует приложенное, а изменённое после выбора отклоняет', async () => {
+  test.setTimeout(180_000);
+  await storeInDb();
+  const file = path.join(project, 'note.txt');
+  await writeFile(file, 'synthetic note');
+  app = await electron.launch({ args: [path.resolve(dirname, '../out/main/index.js')],
+    env: { ...process.env, PARLEY_HOME: home, PARLEY_TERMINAL_RENDERER: 'dom', PARLEY_SKIP_VERSION_PROBE: '' } as Record<string, string> });
+  const window = await app.firstWindow();
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1440, height: 900 }));
+  await app.evaluate(({ dialog }, chosen) => { dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [chosen] })) as typeof dialog.showOpenDialog; }, file);
+  await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+  await window.evaluate(projectPath => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } })
+    .parley.call('works.create', { projectPath, title: 'e2e-flow', goal: '' }), project);
+  await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ timeout: 20_000 });
+  await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  await window.locator('[data-flow-column]').first().getByRole('button').first().click({ timeout: 20_000 });
+  const form = window.getByRole('dialog');
+  const attach = (): Promise<void> => form.getByRole('button', { name: 'Attach' }).first().click();
+  await window.locator('[data-new-task-box] textarea').fill('Task with a file');
+  await attach();
+  await expect(form.getByRole('button', { name: /note\.txt/ }).first()).toBeVisible();
+  await writeFile(file, 'synthetic note, edited after it was chosen');
+  await form.locator('[data-new-task-create]').click();
+  await expect(form.getByRole('alert')).toContainText('note.txt');
+  await expect(form.locator('[data-file-error]')).toHaveCount(1);
+  await attach();
+  await expect(form.locator('[data-file-error]')).toHaveCount(0);
+  await form.locator('[data-new-task-create]').click();
+  await expect(form).toHaveCount(0);
+  await expect(window.locator('article[data-task="b-001"]')).toContainText('Task with a file');
+});

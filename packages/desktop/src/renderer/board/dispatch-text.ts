@@ -162,6 +162,8 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       if (row.reason === 'silent' && row.detail === 'workspace-unreadable') return S.board.dispatch.waitsFor(S.board.dispatch.workUnreadable);
       return row.reason === 'silent' ? S.board.dispatch.noActivity : S.board.dispatch.waitsFor(reasonText(row));
     case 'returning':
+      // Остановка не выходит дольше минуты: хост называет причину и сессию своими словами.
+      if (row.held !== undefined) return row.held;
       // Карточку в базе хост держит, пока процесс не закроется, и освобождает сам.
       if (live.stored === true) return row.reason === null ? S.board.dispatch.stopping : `${sentence(reasonText(row))} ${S.board.dispatch.stopping}`;
       return S.board.dispatch.failed(`${sentence(reasonText(row))} ${S.board.dispatch.returnFailed}`);

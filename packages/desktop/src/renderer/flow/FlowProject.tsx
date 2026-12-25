@@ -16,7 +16,10 @@ import { useHostSupports } from '../lib/capabilities.js';
 import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { ScheduleForm } from '../parley-agents/ScheduleForm.js';
 import { useHostStore } from '../store/host.js';
-import { Input } from '../ui/input.js';
+import { useWorksStore } from '../store/works.js';
+import { useLayoutStore } from '../layout/store.js';
+import { workKey } from '../../shared/work-keys.js';
+import { NewTask, type NewTaskRequest } from './NewTask.js';
 import { FlowBoard } from './FlowBoard.js';
 import { MoveDialog } from './MoveDialog.js';
 import { createTaskActions, type MoveQuestion } from './task-actions.js';
@@ -54,7 +57,34 @@ export function FlowProject({ bridge, project, header, fallback }: {
 
   const [question, setQuestion] = useState<(MoveQuestion & { answer(value: { note: string } | null): void }) | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const entries = useWorksStore(s => s.entries);
+  const activeKey = useLayoutStore(s => s.activeWorkKey);
+  // Работы проекта; активная — первой, она и будет по умолчанию.
+  const works = entries.filter(entry => project.paths.includes(entry.projectPath) && entry.map.work.status !== 'archived')
+    .map(entry => ({ id: workKey(entry.projectPath, entry.map.work.id), title: entry.map.work.title, entry }))
+    .sort((a, b) => Number(b.id === activeKey) - Number(a.id === activeKey));
+  const create = async (request: NewTaskRequest): Promise<void> => {
+    const work = works.find(item => item.id === request.workId)?.entry;
+    const criteria = request.criteria ?? [];
+    // Отдельного поля для критериев у задачи одного агента нет: он читает их в описании.
+    const description = criteria.length === 0 ? request.description : `${request.description}\n\n${S.flow.newTask.doneWhen}\n${criteria.map(line => `- ${line}`).join('\n')}`;
+    let agent;
+    if (request.who === 'agent') {
+      const [agents, providers] = await Promise.all([bridge.call('agents.list', {}), bridge.call('providers.list', {})]);
+      const chosen = agents.agents.find(item => item.id === request.agent);
+      const ready = chosen === undefined || chosen.mode === 'reads' ? [] : providers.providers.filter(item => item.agentModes?.[chosen.mode as 'own'].ok === true);
+      const provider = ready.find(item => item.id === chosen?.provider) ?? ready[0];
+      if (chosen === undefined || provider === undefined || work === undefined) throw new Error('the agent cannot start');
+      agent = { role: chosen.id, provider: provider.id, model: null, workId: work.map.work.id, workProjectPath: work.projectPath, worktree: false };
+    }
+    await actions.create({
+      commandId: request.commandId, title: request.title, description, priority: request.priority, dueDate: request.dueDate,
+      workId: work?.map.work.id ?? null,
+      ...(request.attachments.length === 0 ? {} : { attachments: request.attachments }),
+      ...(agent === undefined ? {} : { agent }),
+    });
+  };
   // Правило и проект меняются чаще, чем должны перерисовываться карточки: действия читают их в момент нажатия.
   // Действия живут столько же, сколько стор: они помнят незаконченную запись.
   const latest = useRef(project);
@@ -65,16 +95,16 @@ export function FlowProject({ bridge, project, header, fallback }: {
   }), [writer, store]);
   const cardActions = useMemo((): TaskCardActions => ({
     onOpen: task => setOpenId(task.id),
-    onAccept: task => { void actions.move(task, 'done', { confirmed: true }); },
+    onAccept: task => actions.move(task, 'done', { confirmed: true }),
     onReturn: (task, note) => actions.move(task, 'in-progress', { note }),
-    onBackToBacklog: task => { void actions.move(task, 'backlog'); },
-    onToReview: task => { void actions.move(task, 'review'); },
-    onMarkDone: task => { void actions.move(task, 'done'); },
+    onBackToBacklog: task => actions.move(task, 'backlog'),
+    onToReview: task => actions.move(task, 'review'),
+    onMarkDone: task => actions.move(task, 'done'),
     onStartRule: task => {
       const rule = columnRule(useParleyAgentsStore.getState().schedules, latest.current, task.column === 'review' ? 'review' : 'in-progress');
       if (rule !== undefined) void startColumnRule(bridge, taskCard(task, projectPath), rule.projectPath);
     },
-    onPriority: (task, priority) => { void actions.setPriority(task, priority); },
+    onPriority: (task, priority) => actions.setPriority(task, priority),
   }), [actions, bridge, projectPath]);
   // Порядок колонки выбирает человек только при ручной сортировке.
   const [sorted, setSorted] = useState(false);
@@ -122,12 +152,6 @@ export function FlowProject({ bridge, project, header, fallback }: {
 
   if (state.status === 'files') return <>{fallback}</>;
   const opened = state.tasks.find(task => task.id === openId);
-  const submit = (): void => {
-    const title = draft?.trim() ?? '';
-    if (title === '') return;
-    // Поле, закрытое пока шла запись, не открывается снова.
-    void actions.create(title).then(done => { if (done) setDraft(current => (current === null ? null : '')); });
-  };
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex min-w-0 items-center gap-2 px-(--space-3) pt-(--space-3)">{header}</div>
@@ -135,25 +159,15 @@ export function FlowProject({ bridge, project, header, fallback }: {
         <FlowBoard bridge={bridge} projectPath={projectPath} tasks={state.tasks} status={state.status} offline={state.offline}
           today={new Date().toISOString().slice(0, 10)} onRefresh={() => { void store.refresh(); }} actions={cardActions} ruleFor={ruleFor}
           rules={{ 'in-progress': control('in-progress', inProgress), review: control('review', review) }}
-          onAdd={() => setDraft(current => current ?? '')} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}
-          suggestions={(
-            <>
-              {draft !== null && (
-                <Input autoFocus value={draft} aria-label={S.flow.newTitle} placeholder={S.flow.newTitle} data-flow-new=""
-                  onChange={event => setDraft(event.target.value)}
-                  onKeyDown={event => {
-                    if (event.key === 'Enter') { event.preventDefault(); submit(); }
-                    if (event.key === 'Escape') setDraft(null);
-                  }} />
-              )}
-              <SuggestedStrip bridge={bridge} projects={[project]} />
-            </>
-          )}
+          onAdd={() => setAdding(true)} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}
+          suggestions={<SuggestedStrip bridge={bridge} projects={[project]} />}
           panel={opened !== undefined && state.projectId !== null && (
             <TaskPanel bridge={writer} board={bridge} projectId={state.projectId} projectPath={projectPath} task={opened}
               actions={cardActions} onClose={() => setOpenId(null)} />
           )} />
       </div>
+      <NewTask open={adding} onClose={() => setAdding(false)} onReopen={() => setAdding(true)} bridge={bridge} projectPath={projectPath}
+        workspaces={works} teamUnavailable={S.flow.newTask.engineNotReady} onCreate={create} />
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}
       {ruleForm !== null && <ScheduleForm bridge={bridge} id={ruleForm.id} columnRule={ruleForm} onClose={() => setRuleForm(null)} />}
     </div>

@@ -9,14 +9,13 @@ import { toast } from 'sonner';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { TaskPriority } from '@parley/core';
-import type { AgentSummary } from '@parley/protocol';
+import type { AgentSummary, TaskAttachment } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { isImagePath } from '../../shared/image-path.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
 import { AgentChoiceList } from '../board/AgentChoiceList.js';
 import { AttachmentChip } from '../chat/AttachmentChip.js';
-import { addAttachments } from '../chat/attachments.js';
 import { pasteClipboardImage } from '../chat/paste-image.js';
 import { useProvidersStore } from '../store/providers.js';
 import { dragHasFiles, pasteHasOnlyImage } from '../terminal/drop.js';
@@ -38,7 +37,7 @@ export interface NewTaskRequest {
   commandId: string;
   title: string;
   description: string;
-  attachments: string[];
+  attachments: TaskAttachment[];
   who: TaskWhoChoice;
   /** ID агента при `who: 'agent'`. */
   agent?: string;
@@ -53,7 +52,8 @@ export interface NewTaskRequest {
 
 interface Draft {
   text: string;
-  attachments: readonly string[];
+  /** Файл, каким он был в момент выбора: хост копирует только такой же. */
+  attachments: readonly TaskAttachment[];
   agent: string;
   criteria: string;
   wishes: string;
@@ -90,7 +90,7 @@ export const useNewTaskDrafts = create<DraftState>()(persist(set => ({
     return { drafts };
   }),
   setWho: who => set({ who }),
-}), { name: 'parley.new-task', version: 1, partialize: ({ drafts, who }) => ({ drafts, who }) }));
+}), { name: 'parley.new-task', version: 2, partialize: ({ drafts, who }) => ({ drafts, who }) }));
 
 export const TASK_TITLE_MAX = 120;
 
@@ -137,9 +137,22 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
   const who = chosen === 'team' && teamUnavailable !== undefined ? 'none' : chosen;
   const patch = (next: Partial<Draft>): void => useNewTaskDrafts.getState().patch(projectPath, next);
   const current = (): Draft => useNewTaskDrafts.getState().drafts[projectPath] ?? EMPTY_DRAFT;
-  const attach = (paths: readonly string[]): void => {
+  const attach = async (paths: readonly string[]): Promise<void> => {
     // Пока задача записывается, новые файлы в неё уже не попадут и пропали бы вместе с черновиком.
-    if (paths.length > 0 && useNewTaskDrafts.getState().sending[projectPath] !== true) patch({ attachments: addAttachments(current().attachments, paths) });
+    if (paths.length === 0 || useNewTaskDrafts.getState().sending[projectPath] === true) return;
+    try {
+      const facts = await bridge.app.fileFacts([...paths]);
+      const files = facts.filter((file): file is TaskAttachment => file !== null);
+      if (files.length < facts.length) toast(N.notFile);
+      if (files.length === 0 || useNewTaskDrafts.getState().sending[projectPath] === true) return;
+      // Файл, приложенный снова, заменяет прежний: у него новые размер и время.
+      const fresh = new Map(files.map(file => [file.path, file]));
+      const known = current().attachments;
+      patch({ attachments: [...known.map(file => fresh.get(file.path) ?? file), ...files.filter(file => !known.some(item => item.path === file.path))] });
+      setRefused(null);
+    } catch (error) {
+      console.warn('[parley] fileFacts', decodeIpcError(error).message);
+    }
   };
 
   const [agents, setAgents] = useState<AgentSummary[]>([]);
@@ -159,12 +172,14 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
   // Двойное нажатие успевает прийти раньше перерисовки: сторож читает стор напрямую, а не отрисованное значение.
   const busy = useNewTaskDrafts(state => state.sending[projectPath] === true);
   const sending = (): boolean => useNewTaskDrafts.getState().sending[projectPath] === true;
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  /** Файл, из-за которого хост не создал задачу. */
+  const [refused, setRefused] = useState<string | null>(null);
   // Открыта ли форма сейчас — для ответа, который пришёл позже.
   const shown = useRef(open);
   shown.current = open;
   useEffect(() => () => { shown.current = false; }, []);
-  useEffect(() => { if (!open) setFailed(false); }, [open]);
+  useEffect(() => { if (!open) setFailed(null); }, [open]);
   // Кто открыл форму: запоминаем при отрисовке, пока поле не забрало фокус себе.
   const opener = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
@@ -179,7 +194,8 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
     if (onCreate === undefined || useDictationStore.getState().finishBeforeSend(dictationId)) return;
     if (missing !== null || sending()) return;
     useNewTaskDrafts.getState().setSending(projectPath, true);
-    setFailed(false);
+    setFailed(null);
+    setRefused(null);
     const sent = current();
     try {
       const request = {
@@ -196,9 +212,13 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
       useNewTaskDrafts.getState().clear(projectPath);
       onClose();
     } catch (error) {
-      console.warn('[parley] new task', decodeIpcError(error).message);
-      if (shown.current) setFailed(true);
-      else toast.error(N.failed, { action: { label: N.reopen, onClick: onReopen } });
+      const { message, data } = decodeIpcError(error);
+      console.warn('[parley] new task', message);
+      // Отказ по файлу хост называет сам: его текст и чип говорят, какой приложить снова.
+      const file = String(data?.['code']).startsWith('task-file-') ? String(data?.['file']) : null;
+      const text = file === null ? N.failed : message;
+      if (shown.current) { setFailed(text); setRefused(file); }
+      else toast.error(text, { action: { label: N.reopen, onClick: onReopen } });
     } finally {
       useNewTaskDrafts.getState().setSending(projectPath, false);
     }
@@ -207,7 +227,7 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
   const pickFiles = async (): Promise<void> => {
     try {
       const chosenFiles = await bridge.app.chooseFiles();
-      attach(await Promise.all(chosenFiles.map(path => (isImagePath(path) ? bridge.app.importDropImage(path) : path))));
+      await attach(await Promise.all(chosenFiles.map(path => (isImagePath(path) ? bridge.app.importDropImage(path) : path))));
     } catch (error) {
       console.warn('[parley] chooseFiles', decodeIpcError(error).message);
     }
@@ -215,13 +235,13 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
     if (!pasteHasOnlyImage(event.clipboardData)) return;
     event.preventDefault();
-    void pasteClipboardImage(bridge).then(saved => { if (saved !== null) attach([saved]); });
+    void pasteClipboardImage(bridge).then(saved => { if (saved !== null) void attach([saved]); });
   };
   const onDrop = (event: DragEvent): void => {
     if (!dragHasFiles(event.dataTransfer)) return;
     event.preventDefault();
     if (sending()) return;
-    attach(Array.from(event.dataTransfer.files).map(file => bridge.app.pathForFile(file)).filter(path => path !== ''));
+    void attach(Array.from(event.dataTransfer.files).map(file => bridge.app.pathForFile(file)).filter(path => path !== ''));
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -257,9 +277,11 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
             onDragOver={event => { if (dragHasFiles(event.dataTransfer)) event.preventDefault(); }} onDrop={onDrop}>
             {draft.attachments.length > 0 && (
               <div className="flex max-h-[124px] flex-wrap items-center gap-2 overflow-y-auto">
-                {draft.attachments.map(path => (
-                  <AttachmentChip key={path} path={path} bridge={bridge} size="composer"
-                    onRemove={() => !sending() && patch({ attachments: draft.attachments.filter(item => item !== path) })} />
+                {draft.attachments.map(({ path }) => (
+                  <span key={path} data-file-error={refused === path ? '' : undefined} className="rounded-xl data-[file-error]:ring-2 data-[file-error]:ring-destructive">
+                    <AttachmentChip path={path} bridge={bridge} size="composer"
+                      onRemove={() => !sending() && patch({ attachments: draft.attachments.filter(item => item.path !== path) })} />
+                  </span>
                 ))}
               </div>
             )}
@@ -331,7 +353,7 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
             </div>
           </details>
 
-          {failed && <p role="alert" className="m-0 text-xs text-destructive">{N.failed}</p>}
+          {failed !== null && <p role="alert" className="m-0 text-xs text-destructive [overflow-wrap:anywhere]">{failed}</p>}
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <span className="min-w-0 flex-1 text-xs text-muted-foreground">{missing ?? N.note[who]}</span>
             {onCreate !== undefined && (

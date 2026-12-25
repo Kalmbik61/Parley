@@ -1,4 +1,4 @@
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createParleyMd, sharedProjectPaths } from '@parley/core';
 import { guestOwnerMethodSchemas, linkOwnerMethodSchemas, AGENT_LIMITS, DECISION_FILE_NAME, METHODS, NOTIFICATIONS, SHARED_FILE_PATH, progressResult, FEED_PROGRESS_RETRY_AFTER_MAX_MS, WORKS_SYNC_PAGE_BYTES } from '@parley/protocol';
@@ -224,6 +224,21 @@ export function parseAgentOpenTabResult(raw: unknown): AgentOpenTabResult | null
   if (typeof tabId !== 'string' || !(tabId.startsWith('browser:') || tabId.startsWith('bp-')) || tabId.length > 200) return null;
   if (typeof reused !== 'boolean' || typeof mounted !== 'boolean') return null;
   return { tabId, reused, mounted };
+}
+
+/** Настоящий путь, размер и время изменения каждого файла; `null` — это не файл или прочитать его нельзя. */
+export function fileFacts(paths: unknown): Promise<({ path: string; size: number; mtimeMs: number } | null)[]> {
+  if (!Array.isArray(paths)) return Promise.resolve([]);
+  return Promise.all(paths.map(async (path: unknown) => {
+    if (typeof path !== 'string') return null;
+    try {
+      const real = await realpath(path);
+      const facts = await stat(real);
+      return facts.isFile() ? { path: real, size: facts.size, mtimeMs: facts.mtimeMs } : null;
+    } catch {
+      return null;
+    }
+  }));
 }
 
 export interface RegisterIpcOptions {
@@ -754,6 +769,8 @@ export function registerIpc(options: RegisterIpcOptions): void {
 
   ipcMain.handle('app:choose-folder', withIpcError(() => chooseFolder()));
   ipcMain.handle('app:choose-files', withIpcError(() => chooseFiles()));
+  // Что именно человек приложил к задаче: хост копирует только файл с тем же путём, размером и временем изменения.
+  ipcMain.handle('app:file-facts', withIpcError((_event, paths: unknown) => fileFacts(paths)));
 
   ipcMain.handle('app:restart-host', withIpcError(() => connection.restartHost()));
   ipcMain.handle('app:reconnect', withIpcError(() => connection.connect()));

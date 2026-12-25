@@ -8,7 +8,7 @@ import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { TooltipProvider } from '../ui/tooltip.js';
 import { NewTask, TASK_TITLE_MAX, taskTitle, useNewTaskDrafts, type NewTaskProps } from './NewTask.js';
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const N = S.flow.newTask;
 const agent: AgentSummary = { stem: 'developer', id: 'parley:developer', name: 'Developer', description: '', tools: [], hash: 'h', mode: 'session', color: 'clay' };
@@ -66,7 +66,7 @@ describe('форма', () => {
     const ids = onCreate.mock.calls.map(([request]) => request.commandId);
     expect(ids[1]).toBe(ids[0]);
     expect(ids[2]).not.toBe(ids[0]);
-    act(() => useNewTaskDrafts.getState().patch('/p', { attachments: Array.from({ length: 17 }, (_, i) => `/tmp/${i}.txt`) }));
+    act(() => useNewTaskDrafts.getState().patch('/p', { attachments: Array.from({ length: 17 }, (_, i) => ({ path: `/tmp/${i}.txt`, size: 1, mtimeMs: 1 })) }));
     expect(createButton().disabled).toBe(true);
     expect(screen.getByText(N.tooManyFiles(16))).toBeTruthy();
   });
@@ -168,9 +168,34 @@ describe('форма', () => {
     show({ bridge: fake });
     fireEvent.click(screen.getByRole('button', { name: S.chat.composer.attach }));
     const remove = await screen.findByRole('button', { name: S.chat.composer.removeAttachment('notes.txt') });
-    expect(useNewTaskDrafts.getState().drafts['/p']?.attachments).toEqual(['/tmp/notes.txt']);
+    expect(useNewTaskDrafts.getState().drafts['/p']?.attachments).toEqual([{ path: '/tmp/notes.txt', size: 1, mtimeMs: 1 }]);
     fireEvent.click(remove);
     expect(useNewTaskDrafts.getState().drafts['/p']?.attachments).toEqual([]);
+  });
+
+  it('папку не прикладывает; отказ по файлу называет его, отмечает чип, а приложенный снова идёт новой командой', async () => {
+    const fake = bridge();
+    let size = 1;
+    fake.app.fileFacts = vi.fn(async (paths: string[]) => paths.map(path => (path.endsWith('dir') ? null : { path, size, mtimeMs: 1 })));
+    fake.app.chooseFiles = vi.fn(async () => ['/tmp/dir', '/tmp/notes.txt']);
+    const onCreate = vi.fn(async () => { throw { code: 'conflict', message: 'File notes.txt has changed, attach it again', data: { code: 'task-file-changed', file: '/tmp/notes.txt' } }; });
+    show({ bridge: fake, onCreate });
+    type('With a file');
+    const attach = (): void => { fireEvent.click(screen.getByRole('button', { name: S.chat.composer.attach })); };
+    attach();
+    await screen.findByRole('button', { name: S.chat.composer.removeAttachment('notes.txt') });
+    expect(toast).toHaveBeenCalledWith(N.notFile);
+    fireEvent.click(createButton());
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('File notes.txt has changed, attach it again'));
+    expect(document.querySelector('[data-file-error]')).not.toBeNull();
+    size = 2;
+    attach();
+    await waitFor(() => expect(document.querySelector('[data-file-error]')).toBeNull());
+    fireEvent.click(createButton());
+    await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(2));
+    const sent = onCreate.mock.calls as unknown as [{ commandId: string; attachments: unknown }][];
+    expect(sent[1]![0].attachments).toEqual([{ path: '/tmp/notes.txt', size: 2, mtimeMs: 1 }]);
+    expect(sent[1]![0].commandId).not.toBe(sent[0]![0].commandId);
   });
 
   it('Workspace спрашиваем только при нескольких; без onCreate кнопки нет', () => {

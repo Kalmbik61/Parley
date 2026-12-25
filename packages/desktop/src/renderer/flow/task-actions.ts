@@ -5,9 +5,10 @@
 import { toast } from 'sonner';
 import { decideTaskMove, type TaskMoveState } from '@parley/core/task-move';
 import type { TaskColumn } from '@parley/core';
+import type { TaskMethodParams } from '@parley/protocol';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
-import { moveOption, type MoveNames } from './move-text.js';
+import { columnTitle, moveOption, type MoveNames } from './move-text.js';
 import { moveNeighbours } from './filters.js';
 import { tasksByColumn, type FlowTask } from './task-model.js';
 import type { FlowBridge, TaskStore } from './task-store.js';
@@ -28,11 +29,14 @@ export interface MoveRequest {
 export interface TaskActions {
   move(task: FlowTask, to: TaskColumn, request?: MoveRequest): Promise<boolean>;
   setPriority(task: FlowTask, priority: FlowTask['priority']): Promise<boolean>;
-  create(title: string): Promise<boolean>;
+  /** Задача из формы New task. Отказ пробрасывается: форма сама показывает причину и бережёт черновик. */
+  create(params: Omit<TaskMethodParams<'tasks.create'>, 'projectId'>): Promise<void>;
   /** Факты о задаче для меню и перетаскивания. */
   moveState(task: FlowTask): TaskMoveState;
   names(task: FlowTask): MoveNames;
 }
+
+const FINAL: ReadonlySet<string> = new Set(['stop-run', 'withdraw', 'accept', 'return-note']);
 
 export const moveState = (task: FlowTask, rule: boolean): TaskMoveState => ({
   from: task.column,
@@ -100,7 +104,9 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
         if (answer === null) return false;
         if (decision.requires.includes('return-note')) note = answer.note;
       }
-      return write(task.id, async (commandId, projectId) => {
+      let moveCommandId = '';
+      const moved = await write(task.id, async (commandId, projectId) => {
+        moveCommandId = commandId;
         const next = column.find(row => row.id === neighbours.nextTaskId);
         const previous = column.find(row => row.id === neighbours.previousTaskId);
         const position = previous !== undefined && next !== undefined ? (previous.position + next.position) / 2
@@ -115,9 +121,25 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
           ...(decision.requires.includes('return-note') ? { note: note ?? '' } : {}),
         });
       }, true);
+      // Отмены нет у переноса, который уже остановил запуск, забрал задачу, принял или вернул работу.
+      if (moved && !decision.requires.some(item => FINAL.has(item))) {
+        toast(task.column === to ? S.flow.orderChanged : S.flow.movedTo(columnTitle(to)), { action: { label: S.flow.undo, onClick: () => {
+          void write(task.id, (commandId, projectId) => bridge.call('tasks.undoMove', { projectId, commandId, moveCommandId }), true);
+        } } });
+      }
+      return moved;
     },
     setPriority: (task, priority) => write(task.id, (commandId, projectId) =>
       bridge.call('tasks.update', { projectId, commandId, taskId: task.id, version: task.version, patch: { priority } })),
-    create: title => write('create', (commandId, projectId) => bridge.call('tasks.create', { projectId, commandId, title }), true),
+    async create(params) {
+      const { projectId } = store.getState();
+      if (projectId === null) throw new Error('task list is not read yet');
+      try {
+        while (reorder !== null) await reorder;
+        await bridge.call('tasks.create', { projectId, ...params });
+      } finally {
+        void store.refresh();
+      }
+    },
   };
 }
